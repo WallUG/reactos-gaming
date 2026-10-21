@@ -1,0 +1,334 @@
+{
+  "failures": 268,
+  "image": "build-nt6-regtest (5.2, LiveCD)",
+  "results": {
+    "ActCtxWithXmlNamespaces": {
+      "failures": 0,
+      "skipped": 0,
+      "tests": 3
+    },
+    "ApiSet": {
+      "failures": 0,
+      "skipped": 0,
+      "tests": 4
+    },
+    "ConsoleCP": {
+      "failures": 0,
+      "skipped": 3,
+      "tests": 860
+    },
+    "ConvertSecurityDescriptor": {
+      "failures": 0,
+      "skipped": 0,
+      "tests": 15
+    },
+    "CreateProcess": {
+      "failures": 0,
+      "skipped": 0,
+      "tests": 2
+    },
+    "CreateService": {
+      "failures": 0,
+      "skipped": 0,
+      "tests": 29
+    },
+    "DefaultActCtx": {
+      "failures": 4,
+      "skipped": 4,
+      "tests": 8
+    },
+    "DeviceIoControl": {
+      "failures": 0,
+      "skipped": 1,
+      "tests": 43
+    },
+    "DuplicateTokenEx": {
+      "failures": 0,
+      "skipped": 0,
+      "tests": 15
+    },
+    "EnumSystemCodePages": {
+      "failures": 18,
+      "skipped": 0,
+      "tests": 518
+    },
+    "FLS": {
+      "failures": 0,
+      "skipped": 0,
+      "tests": 120
+    },
+    "FindActCtxSectionStringW": {
+      "failures": 11,
+      "skipped": 1,
+      "tests": 161
+    },
+    "FindFiles": {
+      "failures": 40,
+      "skipped": 0,
+      "tests": 367
+    },
+    "FormatMessage": {
+      "failures": 0,
+      "skipped": 0,
+      "tests": 11
+    },
+    "GetCPInfo": {
+      "failures": 0,
+      "skipped": 0,
+      "tests": 23
+    },
+    "GetComputerNameEx": {
+      "failures": 10,
+      "skipped": 2,
+      "tests": 260
+    },
+    "GetCurrentDirectory": {
+      "failures": 20,
+      "skipped": 0,
+      "tests": 28
+    },
+    "GetDriveType": {
+      "failures": 2,
+      "skipped": 0,
+      "tests": 15
+    },
+    "GetEnvironmentVariable": {
+      "failures": 0,
+      "skipped": 0,
+      "tests": 34
+    },
+    "GetFinalPathNameByHandle": {
+      "failures": 6,
+      "skipped": 1,
+      "tests": 67
+    },
+    "GetLocaleInfo": {
+      "failures": 0,
+      "skipped": 0,
+      "tests": 11
+    },
+    "GetModuleFileName": {
+      "failures": 0,
+      "skipped": 0,
+      "tests": 8
+    },
+    "GetVolumeInformation": {
+      "failures": 10,
+      "skipped": 0,
+      "tests": 21
+    },
+    "HKEY_CLASSES_ROOT": {
+      "failures": 0,
+      "skipped": 0,
+      "tests": 158
+    },
+    "Hash": {
+      "failures": 2,
+      "skipped": 0,
+      "tests": 42
+    },
+    "InitOnce": {
+      "failures": 0,
+      "skipped": 3,
+      "tests": 0
+    },
+    "IsDBCSLeadByteEx": {
+      "failures": 0,
+      "skipped": 0,
+      "tests": 15
+    },
+    "IsTextUnicode": {
+      "failures": 0,
+      "skipped": 0,
+      "tests": 82
+    },
+    "LCMapString": {
+      "failures": 0,
+      "skipped": 0,
+      "tests": 9
+    },
+    "LoadLibraryExW": {
+      "failures": 0,
+      "skipped": 0,
+      "tests": 27
+    },
+    "LocaleNameToLCID": {
+      "failures": 0,
+      "skipped": 0,
+      "tests": 81
+    },
+    "LockServiceDatabase": {
+      "failures": 13,
+      "skipped": 0,
+      "tests": 114
+    },
+    "MailslotRead": {
+      "failures": 0,
+      "skipped": 0,
+      "tests": 7
+    },
+    "Pipes": {
+      "failures": 0,
+      "skipped": 0,
+      "tests": 17
+    },
+    "PrivMoveFileIdentityW": {
+      "failures": 0,
+      "skipped": 1,
+      "tests": 0
+    },
+    "PsGetVersion": {
+      "failures": 0,
+      "skipped": 0,
+      "tests": 13
+    },
+    "QueryServiceConfig2": {
+      "failures": 0,
+      "skipped": 0,
+      "tests": 60
+    },
+    "QueueUserAPC": {
+      "failures": 0,
+      "skipped": 0,
+      "tests": 80
+    },
+    "ReadFile": {
+      "failures": 0,
+      "skipped": 0,
+      "tests": 68
+    },
+    "RegCreateKeyEx": {
+      "failures": 0,
+      "skipped": 0,
+      "tests": 21
+    },
+    "RegEnumKey": {
+      "failures": 0,
+      "skipped": 0,
+      "tests": 25
+    },
+    "RegEnumValueW": {
+      "failures": 0,
+      "skipped": 0,
+      "tests": 47
+    },
+    "RegOpenKeyExW": {
+      "failures": 0,
+      "skipped": 0,
+      "tests": 5
+    },
+    "RegQueryInfoKey": {
+      "failures": 0,
+      "skipped": 0,
+      "tests": 66
+    },
+    "RegQueryValueExW": {
+      "failures": 0,
+      "skipped": 0,
+      "tests": 102
+    },
+    "RtlEncryptMemory": {
+      "failures": 0,
+      "skipped": 0,
+      "tests": 2
+    },
+    "ServiceArgs": {
+      "failures": 0,
+      "skipped": 0,
+      "tests": 817
+    },
+    "ServiceEnv": {
+      "failures": 0,
+      "skipped": 0,
+      "tests": 19
+    },
+    "ServiceNetwork": {
+      "failures": 0,
+      "skipped": 0,
+      "tests": 39
+    },
+    "SetComputerNameExW": {
+      "failures": 82,
+      "skipped": 0,
+      "tests": 1228
+    },
+    "SetConsoleWindowInfo": {
+      "failures": 10,
+      "skipped": 0,
+      "tests": 62
+    },
+    "SetCurrentDirectory": {
+      "failures": 24,
+      "skipped": 0,
+      "tests": 28
+    },
+    "SetFileInformationByHandle": {
+      "failures": 0,
+      "skipped": 1,
+      "tests": 0
+    },
+    "SetUnhandledExceptionFilter": {
+      "failures": 0,
+      "skipped": 0,
+      "tests": 11
+    },
+    "SystemFirmware": {
+      "failures": 10,
+      "skipped": 2,
+      "tests": 207
+    },
+    "TerminateProcess": {
+      "failures": 0,
+      "skipped": 0,
+      "tests": 51
+    },
+    "TunnelCache": {
+      "failures": 0,
+      "skipped": 3,
+      "tests": 0
+    },
+    "UEFIFirmware": {
+      "failures": 0,
+      "skipped": 2,
+      "tests": 1
+    },
+    "VistaResourceAndTimer": {
+      "failures": 0,
+      "skipped": 1,
+      "tests": 0
+    },
+    "WideCharToMultiByte": {
+      "failures": 0,
+      "skipped": 0,
+      "tests": 477
+    },
+    "WriteFile": {
+      "failures": 0,
+      "skipped": 1,
+      "tests": 0
+    },
+    "dosdev": {
+      "failures": 6,
+      "skipped": 0,
+      "tests": 146
+    },
+    "interlck": {
+      "failures": 0,
+      "skipped": 0,
+      "tests": 14
+    },
+    "lstrcpynW": {
+      "failures": 0,
+      "skipped": 0,
+      "tests": 6
+    },
+    "lstrlen": {
+      "failures": 0,
+      "skipped": 0,
+      "tests": 8
+    }
+  },
+  "skipped": 26,
+  "suites": 65,
+  "tests": 6778
+}
