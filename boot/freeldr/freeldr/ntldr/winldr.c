@@ -1221,6 +1221,19 @@ LoadAndBootWindows(
         return EINVAL;
     }
 
+#if defined(NT6_PRODUCT_VERSION) && (NT6_PRODUCT_VERSION)
+    /* The NT 6.0 kernel rejects a loader whose major version differs from
+     * its own, so the boot entry has to request the matching OS version
+     * (BootType=WindowsVista). Fail here with a clear message instead of
+     * letting the kernel bugcheck with MISMATCHED_HAL later on. */
+    if (((OperatingSystemVersion & 0xFF00) >> 8) != VER_PRODUCTMAJORVERSION)
+    {
+        ERR("Boot type '%s' does not match the NT %u.%u kernel, aborting!\n",
+            ArgValue, VER_PRODUCTMAJORVERSION, VER_PRODUCTMINORVERSION);
+        return EINVAL;
+    }
+#endif
+
     /* Retrieve the (mandatory) system partition */
     SystemPartition = GetArgumentValue(Argc, Argv, "SystemPartition");
     if (!SystemPartition || !*SystemPartition)

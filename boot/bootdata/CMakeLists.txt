@@ -49,7 +49,16 @@ if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/welcome_config/)
 endif()
 
 # freeldr.ini
-add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/bootcd.ini DESTINATION root NO_CAB NAME_ON_CD freeldr.ini FOR bootcd)
+if(NT6_PRODUCT_VERSION)
+    # The NT 6.0 kernel only accepts a loader that reports the same major
+    # version, so the live boot entries have to request the Vista boot type.
+    file(READ ${CMAKE_CURRENT_SOURCE_DIR}/bootcd.ini _bootcd_ini)
+    string(REPLACE "BootType=Windows2003" "BootType=WindowsVista" _bootcd_ini "${_bootcd_ini}")
+    file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/bootcd_nt6.ini "${_bootcd_ini}")
+    add_cd_file(FILE ${CMAKE_CURRENT_BINARY_DIR}/bootcd_nt6.ini DESTINATION root NO_CAB NAME_ON_CD freeldr.ini FOR bootcd)
+else()
+    add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/bootcd.ini DESTINATION root NO_CAB NAME_ON_CD freeldr.ini FOR bootcd)
+endif()
 add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/bootcd_regtest.ini DESTINATION root NO_CAB NAME_ON_CD freeldr.ini FOR regtest)
 
 # Unattend

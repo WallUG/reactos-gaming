@@ -245,6 +245,16 @@ Enable this if the module uses typeid or dynamic_cast. You will probably need to
                     -DDXGKDDI_INTERFACE_VERSION=0x1052 # Vista
                     -DDLL_EXPORT_VERSION=${DLL_EXPORT_VERSION})
 
+    if(NT6_PRODUCT_VERSION)
+        add_definitions(-DNT6_PRODUCT_VERSION=1)
+        if(DLL_EXPORT_VERSION LESS 0x600)
+            message(WARNING "NT6_PRODUCT_VERSION=ON with "
+                            "DLL_EXPORT_VERSION=${DLL_EXPORT_VERSION}: the system "
+                            "reports NT 6.0 but the user mode export set is the "
+                            "NT 5.2 one. This is an experimental combination.")
+        endif()
+    endif()
+
     # Arch Options
     if(ARCH STREQUAL "i386")
         # clang-cl defines this one for itself

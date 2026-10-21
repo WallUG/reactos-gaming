@@ -941,6 +941,11 @@ ExpInitializeExecutive(IN ULONG Cpu,
     PCHAR RcEnd = NULL;
     CHAR VersionBuffer[65];
 
+    DPRINT1("NT version %lu.%lu build %lu\n",
+            NtMajorVersion,
+            NtMinorVersion,
+            NtBuildNumber & 0xFFFF);
+
     /* Validate Loader */
     if (!ExpIsLoaderValid(LoaderBlock))
     {
