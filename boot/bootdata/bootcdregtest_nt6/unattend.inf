@@ -28,6 +28,32 @@ TimeZoneIndex=85
 ; Enable this setting to disable daylight saving changes.
 ;DisableAutoDaylightTimeSet = 1
 
+; Enable this setting to format the selected partition.
+; 1 - format enabled
+; 0 - format disabled
+FormatPartition=1
+
+; Enable this setting to automatically create a partition during installation.
+; 1 - enabled
+; 0 - disabled
+AutoPartition = 1
+
+; Choose default file system type.
+; 0 - FAT
+; 1 - BtrFS
+FsType = 0
+
+; Set this option to automatically specify language in 2nd mode setup.
+; See hivesys.inf for available languages.
+LocaleID = 409
+
+; Enable this section to automatically launch programs after 3rd boot.
 [GuiRunOnce]
 %SystemRoot%\system32\cmd.exe /c "regtest.cmd"
 %SystemRoot%\system32\cmd.exe /c "nt6regtest.cmd"
+
+[Display]
+BitsPerPel = 16
+XResolution = 800
+YResolution = 600
+VRefresh = 0

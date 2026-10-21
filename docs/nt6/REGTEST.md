@@ -58,7 +58,35 @@ python3 tools/nt6/regtest.py \
 El comando devuelve 0 si todas las suites pasan, 1 si alguna falla y 2 si la
 tanda no llego a terminarse.
 
-## Diagnóstico: por qué el LiveCD no lanza el arnés
+## Diagnóstico (revisado con el log de la ejecucion manual)
+
+El log de una ejecucion manual de la variante NT 6.0 corrige dos puntos del
+diagnostico inicial:
+
+- **El shell si arranca** cuando hay alguien que conteste al dialogo del
+  `userinit` del LiveCD: en el log hay actividad real de explorer (comctl32,
+  shlexec, shlwapi, setupapi, perfil de usuario). El error de las clases
+  versionadas aparece ahi y **no es fatal**: user32 lo recupera con el
+  fallback `RegisterClassNameW` de comctl32 (`win32ss/user/user32/windows/class.c:208`),
+  que es justamente el mecanismo que existe para dar de alta las clases
+  versionadas bajo demanda.
+- **El LiveCD no puede usarse en headless**: su `userinit` (`base/system/userinit/livecd.c`)
+  muestra un dialogo "Instalar / Ejecutar LiveCD" y hasta que alguien lo
+  pulse no arranca el shell. Con `-display none` el dialogo es invisible y el
+  entorno se queda en el wizard de syssetup.
+
+Por eso el arnes tiene dos caminos, y los dos fallan por motivos concretos:
+
+| Camino | Estado |
+| --- | --- |
+| LiveCD (entorno vivo) | bloqueado: el shell no arranca sin pulsar el dialogo, asi que ni la clave `Run` ni el valor `Shell` se llegan a procesar |
+| ISO de regresion (instalacion desatendida) | instala (390 MB en el disco) pero **el sistema instalado no arranca**: freeldr no puede leer las hives (`SYSTEM.LOG is corrupt`, `LogFileSize is 0`) |
+
+Ademas, el `Run` del shell solo expande `%VARIABLES%` si el valor es
+**REG_EXPAND_SZ**; con REG_SZ el comando falla en silencio. Y `BootExecute` si
+funciona (SMSS lo ejecuta) pero solo acepta imagenes *nativas*.
+
+## Resumen de las vías probadas
 
 Se probaron cuatro vías de arranque desde el entorno vivo del LiveCD:
 

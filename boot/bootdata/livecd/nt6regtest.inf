@@ -3,8 +3,8 @@
 ; -DNT6_REGTEST=ON).
 ;
 ; The harness is started as the "shell" of the session: userinit.exe reads the
-; Shell value and starts it before explorer.exe, so the harness does not
-; depend on the shell being able to create its windows.
+; Shell value (HKCU, then HKLM) and starts it before explorer.exe, so the
+; harness does not depend on the shell being able to create its windows.
 ;
 ; The script runs the suites through dbgprint, which sends their output to the
 ; kernel debug output, so that the results can be collected from the serial
@@ -13,10 +13,4 @@
 
 [AddReg]
 
-HKLM,"Software\Microsoft\Windows NT\CurrentVersion\Winlogon","Shell",0x00020000,"%SystemRoot%\system32\cmd.exe /c %SystemRoot%\bin\nt6regtest.cmd"
-
-HKLM,"SYSTEM\CurrentControlSet\Services\nt6regtest","Type",0x00010001,0x10
-HKLM,"SYSTEM\CurrentControlSet\Services\nt6regtest","Start",0x00010001,2
-HKLM,"SYSTEM\CurrentControlSet\Services\nt6regtest","ImagePath",0x00020000,"%SystemRoot%\system32\cmd.exe /c %SystemRoot%\bin\nt6regtest.cmd"
-HKLM,"SYSTEM\CurrentControlSet\Services\nt6regtest","DisplayName",0x00020000,"NT6 regression test harness"
-HKLM,"SYSTEM\CurrentControlSet\Services\nt6regtest","ObjectName",0x00020000,"LocalSystem"
+HKLM,"Software\Microsoft\Windows NT\CurrentVersion\Winlogon","Shell",0x00020000,"X:\reactos\system32\dbgprint.exe NT6REGTEST-DIRECT"

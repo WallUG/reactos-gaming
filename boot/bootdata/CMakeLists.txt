@@ -73,7 +73,7 @@ endif()
 # Unattend
 add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/bootcd/unattend.inf DESTINATION reactos NO_CAB FOR bootcd)
 if(NT6_REGTEST)
-    add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/bootcdregtest/nt6unattend.inf DESTINATION reactos NO_CAB FOR regtest)
+    add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/bootcdregtest_nt6/unattend.inf DESTINATION reactos NO_CAB FOR regtest)
 else()
     add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/bootcdregtest/unattend.inf DESTINATION reactos NO_CAB FOR regtest)
 endif()
