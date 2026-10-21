@@ -49,7 +49,7 @@ typedef NTSTATUS
     _In_ KPROCESSOR_MODE AccessMode
 );
 
-struct OBJECT_TYPE_INITIALIZER_WS03
+struct KMT_OBJECT_TYPE_INITIALIZER_WS03
 {
     USHORT Length;                                      // 0x00
     UCHAR UseDefaultObject;                             // 0x02
@@ -72,7 +72,7 @@ struct OBJECT_TYPE_INITIALIZER_WS03
     OB_QUERYNAME_METHOD QueryNameProcedure;             // 0x60
     OB_OKAYTOCLOSE_METHOD OkayToCloseProcedure;         // 0x68
 };
-struct OBJECT_TYPE_INITIALIZER_VISTA
+struct KMT_OBJECT_TYPE_INITIALIZER_VISTA
 {
     USHORT Length;                                      // 0x00
     union
@@ -105,7 +105,7 @@ struct OBJECT_TYPE_INITIALIZER_VISTA
     OB_OKAYTOCLOSE_METHOD OkayToCloseProcedure;         // 0x68
 };
 
-struct OBJECT_TYPE_INITIALIZER_VISTASP1
+struct KMT_OBJECT_TYPE_INITIALIZER_VISTASP1
 {
     USHORT Length;                                      // 0x00
     union
@@ -141,10 +141,10 @@ struct OBJECT_TYPE_INITIALIZER_VISTASP1
 };
 
 template<unsigned NtDdiVersion> struct TOBJECT_TYPE_INITIALIZER;
-template<> struct TOBJECT_TYPE_INITIALIZER<NTDDI_WS03> : public OBJECT_TYPE_INITIALIZER_WS03 {};
-template<> struct TOBJECT_TYPE_INITIALIZER<NTDDI_VISTA> : public OBJECT_TYPE_INITIALIZER_VISTA {};
-template<> struct TOBJECT_TYPE_INITIALIZER<NTDDI_VISTASP1> : public OBJECT_TYPE_INITIALIZER_VISTASP1 {};
-template<> struct TOBJECT_TYPE_INITIALIZER<NTDDI_WIN7> : public OBJECT_TYPE_INITIALIZER_VISTASP1 {};
+template<> struct TOBJECT_TYPE_INITIALIZER<NTDDI_WS03> : public KMT_OBJECT_TYPE_INITIALIZER_WS03 {};
+template<> struct TOBJECT_TYPE_INITIALIZER<NTDDI_VISTA> : public KMT_OBJECT_TYPE_INITIALIZER_VISTA {};
+template<> struct TOBJECT_TYPE_INITIALIZER<NTDDI_VISTASP1> : public KMT_OBJECT_TYPE_INITIALIZER_VISTASP1 {};
+template<> struct TOBJECT_TYPE_INITIALIZER<NTDDI_WIN7> : public KMT_OBJECT_TYPE_INITIALIZER_VISTASP1 {};
 
 struct OBJECT_TYPE_WS03
 {
@@ -157,7 +157,7 @@ struct OBJECT_TYPE_WS03
     ULONG TotalNumberOfHandles;                         // 0x98
     ULONG HighWaterNumberOfObjects;                     // 0x9c
     ULONG HighWaterNumberOfHandles;                     // 0xa0
-    OBJECT_TYPE_INITIALIZER_WS03 TypeInfo;              // 0xa8
+    KMT_OBJECT_TYPE_INITIALIZER_WS03 TypeInfo;              // 0xa8
     ULONG Key;                                          // 0x118
     ERESOURCE ObjectLocks[4];                           // 0x120
 };
@@ -172,7 +172,7 @@ struct OBJECT_TYPE_VISTASP1
     ULONG TotalNumberOfHandles;                         // 0x30
     ULONG HighWaterNumberOfObjects;                     // 0x34
     ULONG HighWaterNumberOfHandles;                     // 0x38
-    OBJECT_TYPE_INITIALIZER_VISTASP1 TypeInfo;          // 0x40
+    KMT_OBJECT_TYPE_INITIALIZER_VISTASP1 TypeInfo;          // 0x40
     ERESOURCE Mutex;                                    // 0xb0
     EX_PUSH_LOCK TypeLock;                              // 0x118
     ULONG Key;                                          // 0x120
@@ -190,7 +190,7 @@ struct OBJECT_TYPE_WIN7
     ULONG TotalNumberOfHandles;                         // 0x30
     ULONG HighWaterNumberOfObjects;                     // 0x34
     ULONG HighWaterNumberOfHandles;                     // 0x38
-    OBJECT_TYPE_INITIALIZER_VISTASP1 TypeInfo;          // 0x40
+    KMT_OBJECT_TYPE_INITIALIZER_VISTASP1 TypeInfo;          // 0x40
     EX_PUSH_LOCK TypeLock;                              // 0xb0
     ULONG Key;                                          // 0xb8
     LIST_ENTRY CallbackList;                            // 0xc0

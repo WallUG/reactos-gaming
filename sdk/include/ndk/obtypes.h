@@ -370,6 +370,13 @@ typedef struct _OBJECT_CREATE_INFORMATION
 //
 // Object Type Initialize for ObCreateObjectType
 //
+// The structure below is the Windows NT 5.1/5.2 x86 layout (0x4C bytes, the
+// callbacks starting at 0x2C) and it is the one ReactOS uses internally. The
+// Windows NT 6.0 layouts are expressed below, they only differ in the flags
+// and in the extra ObjectTypeCode/RetainAccess fields. The reference is
+// modules/rostests/kmtests/ntos_ob/ObTypes.hpp, whose comments describe the
+// x64 layout.
+//
 typedef struct _OBJECT_TYPE_INITIALIZER
 {
     USHORT Length;
@@ -393,6 +400,81 @@ typedef struct _OBJECT_TYPE_INITIALIZER
     OB_QUERYNAME_METHOD QueryNameProcedure;
     OB_OKAYTOCLOSE_METHOD OkayToCloseProcedure;
 } OBJECT_TYPE_INITIALIZER, *POBJECT_TYPE_INITIALIZER;
+
+//
+// Windows NT 6.0 (Vista) layout of the object type initializer
+//
+typedef struct _OBJECT_TYPE_INITIALIZER_VISTA
+{
+    USHORT Length;                                      // 0x00
+    union
+    {
+        UCHAR ObjectTypeFlags;                          // 0x02
+        struct
+        {
+            UCHAR CaseInsensitive:1;
+            UCHAR UnnamedObjectsOnly:1;
+            UCHAR UseDefaultObject:1;
+            UCHAR SecurityRequired:1;
+            UCHAR MaintainHandleCount:1;
+            UCHAR MaintainTypeList:1;
+            UCHAR SupportsObjectCallbacks:1;
+        };
+    };
+    ULONG ObjectTypeCode;                               // 0x04
+    ULONG InvalidAttributes;                            // 0x08
+    GENERIC_MAPPING GenericMapping;                     // 0x0c
+    ULONG ValidAccessMask;                              // 0x1c
+    POOL_TYPE PoolType;                                 // 0x20
+    ULONG DefaultPagedPoolCharge;                       // 0x24
+    ULONG DefaultNonPagedPoolCharge;                    // 0x28
+    OB_DUMP_METHOD DumpProcedure;                       // 0x2c
+    OB_OPEN_METHOD OpenProcedure;                       // 0x30
+    OB_CLOSE_METHOD CloseProcedure;                     // 0x34
+    OB_DELETE_METHOD DeleteProcedure;                   // 0x38
+    OB_PARSE_METHOD ParseProcedure;                     // 0x3c
+    OB_SECURITY_METHOD SecurityProcedure;               // 0x40
+    OB_QUERYNAME_METHOD QueryNameProcedure;             // 0x44
+    OB_OKAYTOCLOSE_METHOD OkayToCloseProcedure;         // 0x48
+} OBJECT_TYPE_INITIALIZER_VISTA, *POBJECT_TYPE_INITIALIZER_VISTA;
+
+//
+// Windows NT 6.0 SP1 (Vista SP1) layout: adds RetainAccess
+//
+typedef struct _OBJECT_TYPE_INITIALIZER_VISTASP1
+{
+    USHORT Length;                                      // 0x00
+    union
+    {
+        UCHAR ObjectTypeFlags;                          // 0x02
+        struct
+        {
+            UCHAR CaseInsensitive:1;
+            UCHAR UnnamedObjectsOnly:1;
+            UCHAR UseDefaultObject:1;
+            UCHAR SecurityRequired:1;
+            UCHAR MaintainHandleCount:1;
+            UCHAR MaintainTypeList:1;
+            UCHAR SupportsObjectCallbacks:1;
+        };
+    };
+    ULONG ObjectTypeCode;                               // 0x04
+    ULONG InvalidAttributes;                            // 0x08
+    GENERIC_MAPPING GenericMapping;                     // 0x0c
+    ULONG ValidAccessMask;                              // 0x1c
+    ULONG RetainAccess;                                 // 0x20
+    POOL_TYPE PoolType;                                 // 0x24
+    ULONG DefaultPagedPoolCharge;                       // 0x28
+    ULONG DefaultNonPagedPoolCharge;                    // 0x2c
+    OB_DUMP_METHOD DumpProcedure;                       // 0x30
+    OB_OPEN_METHOD OpenProcedure;                       // 0x34
+    OB_CLOSE_METHOD CloseProcedure;                     // 0x38
+    OB_DELETE_METHOD DeleteProcedure;                   // 0x3c
+    OB_PARSE_METHOD ParseProcedure;                     // 0x40
+    OB_SECURITY_METHOD SecurityProcedure;               // 0x44
+    OB_QUERYNAME_METHOD QueryNameProcedure;             // 0x48
+    OB_OKAYTOCLOSE_METHOD OkayToCloseProcedure;         // 0x4c
+} OBJECT_TYPE_INITIALIZER_VISTASP1, *POBJECT_TYPE_INITIALIZER_VISTASP1;
 
 //
 // Object Type Object

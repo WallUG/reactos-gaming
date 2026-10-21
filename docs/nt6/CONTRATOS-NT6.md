@@ -16,10 +16,11 @@ NT 6.0. Los contratos no se activan globalmente: `NT6_CONTRACTS=ON` y
 | C7 | `KPROCESS` base de paginas | `DirectoryTableBase[2]` | `DirectoryTableBase` + `Unused0` | `sdk/include/ndk/ketypes.h:2234` | `nt6_contract_probe` |
 | C8 | `KDPC_DATA` lista | `LIST_ENTRY DpcListHead` | `KDPC_LIST DpcList` | `sdk/include/ndk/ketypes.h:994` | compilacion NDK |
 | C9 | `ETHREAD`/`EPROCESS` Vista | layout NT 5.2 | `KeyedWaitSemaphore`, `RateControlApc`, `SpareUlong0`, `AlpcWaitSemaphore` | `sdk/include/ndk/pstypes.h:1240` | pendiente ABI completa |
-| C10 | `OBJECT_TYPE_INITIALIZER` | 0x4C, `OpenProcedure` 0x30 | 0x6C, `OpenProcedure` 0x38, `SecurityProcedure` 0x58 | `sdk/include/ndk/obtypes.h:381` | pendiente (ver nota) |
+| C10 | `OBJECT_TYPE_INITIALIZER` | 0x4C, callbacks 0x2C-0x48 (x86) | mismos offsets, +`ObjectTypeFlags`/`ObjectTypeCode`; SP1 anade `RetainAccess` (0x50) | `sdk/include/ndk/obtypes.h:374` | probe ABI |
 | C11 | Syscalls NT 6.0 | 297 syscalls | 22 adiciones (ALPC, keyed events, etc.) | `ntoskrnl/include/sysfuncs.h:301` | `tools/nt6/inventory.py` |
 | C12 | `NtDrawText` | presente en `sysfuncs.h` | - | `ntoskrnl/include/sysfuncs.h:73` | `tools/nt6/inventory.py` |
 | C13 | Version del loader | freeldr reporta 5.2 | freeldr reporta la version del kernel | `boot/freeldr/freeldr/ntldr/winldr.c:79` | arranque (S1.2) |
+| C14 | Version lie del KSE | sin mecanismo (el motor no aplica exports) | el driver exento ve 5.2 aunque el sistema sea 6.0 | `ntoskrnl/kse/versionlie.c` | kmtest `PsGetVersion` |
 
 ## Notas por contrato
 
@@ -75,13 +76,24 @@ migracion del kernel.
 
 ### C10 — OBJECT_TYPE_INITIALIZER
 
-Windows Vista usa una estructura distinta (0x6C, `ObjectTypeFlags` en 0x02,
-`ObjectTypeCode` en 0x04, `OpenProcedure` en 0x38, `SecurityProcedure` en
-0x58, `RetainAccess` en 0x20 desde VISTASP1). ReactOS conserva la estructura
-NT 5.2 (0x4C, `OpenProcedure` en 0x30, `SecurityProcedure` en 0x40). Es una
-diferencia de contrato pendiente, fijada con `C_ASSERT` en el probe para que
-la migracion del kernel no la cambie por descuido. La referencia de Windows
-esta en `modules/rostests/kmtests/ntos_ob/ObTypes.hpp`.
+En x86, el layout de ReactOS (0x4C, callbacks desde 0x2C) **coincide con el de
+Windows NT 5.2**. La diferencia con Vista esta en la cabecera de la
+estructura: Vista sustituye los bytes sueltos de flags por un union
+`ObjectTypeFlags` y anade `ObjectTypeCode` en 0x04, lo que desplaza
+`InvalidAttributes`, `GenericMapping` y `ValidAccessMask`; los callbacks se
+quedan en los mismos offsets. Vista SP1 anade `RetainAccess` en 0x20 y ahi si
+se desplazan los callbacks (la estructura pasa a 0x50).
+
+Los tres layouts quedan expresados en el NDK como `OBJECT_TYPE_INITIALIZER`
+(el activo, forma 5.2), `OBJECT_TYPE_INITIALIZER_VISTA` y
+`OBJECT_TYPE_INITIALIZER_VISTASP1`, con las aserciones de offset y tamano en
+el probe.
+
+**Aviso sobre la referencia del kmtest**: los comentarios de
+`modules/rostests/kmtests/ntos_ob/ObTypes.hpp` describen el layout **x64**
+(los punteros ocupan 8 bytes y los callbacks van de 0x30 a 0x68 con saltos de
+8). Sus structs se renombraron a `KMT_OBJECT_TYPE_INITIALIZER_*` para que no
+choquen con los typedef del NDK, que son la fuente canonica y son x86.
 
 ### C13 — Version del loader
 

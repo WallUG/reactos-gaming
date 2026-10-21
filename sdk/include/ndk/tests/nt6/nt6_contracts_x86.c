@@ -160,16 +160,40 @@ Nt6TebContract(
 }
 
 /*
- * ReactOS still uses the NT 5.2 OBJECT_TYPE_INITIALIZER layout (0x4C) while
- * Windows Vista uses a different one (0x6C, OpenProcedure at 0x38 and
- * SecurityProcedure at 0x58). These assertions pin the current ReactOS
- * contract so that the kernel migration cannot change it unnoticed.
+ * ReactOS uses the Windows NT 5.1/5.2 x86 layout of the object type
+ * initializer (0x4C, the callbacks starting at 0x2C), with the Vista
+ * callback prototypes. The Windows NT 6.0 layouts are expressed in the NDK as
+ * OBJECT_TYPE_INITIALIZER_VISTA and OBJECT_TYPE_INITIALIZER_VISTASP1, and
+ * these assertions pin them down.
  */
 C_ASSERT(sizeof(OBJECT_TYPE_INITIALIZER) == 0x4C);
+C_ASSERT(FIELD_OFFSET(OBJECT_TYPE_INITIALIZER, DumpProcedure) == 0x2C);
 C_ASSERT(FIELD_OFFSET(OBJECT_TYPE_INITIALIZER, OpenProcedure) == 0x30);
 C_ASSERT(FIELD_OFFSET(OBJECT_TYPE_INITIALIZER, SecurityProcedure) == 0x40);
 C_ASSERT(FIELD_SIZE(OBJECT_TYPE_INITIALIZER, OpenProcedure) == sizeof(PVOID));
 C_ASSERT(FIELD_SIZE(OBJECT_TYPE_INITIALIZER, SecurityProcedure) == sizeof(PVOID));
+
+/* Windows NT 6.0 (Vista) layout */
+C_ASSERT(sizeof(OBJECT_TYPE_INITIALIZER_VISTA) == 0x4C);
+C_ASSERT(FIELD_OFFSET(OBJECT_TYPE_INITIALIZER_VISTA, ObjectTypeCode) == 0x04);
+C_ASSERT(FIELD_OFFSET(OBJECT_TYPE_INITIALIZER_VISTA, InvalidAttributes) == 0x08);
+C_ASSERT(FIELD_OFFSET(OBJECT_TYPE_INITIALIZER_VISTA, GenericMapping) == 0x0C);
+C_ASSERT(FIELD_OFFSET(OBJECT_TYPE_INITIALIZER_VISTA, ValidAccessMask) == 0x1C);
+C_ASSERT(FIELD_OFFSET(OBJECT_TYPE_INITIALIZER_VISTA, PoolType) == 0x20);
+C_ASSERT(FIELD_OFFSET(OBJECT_TYPE_INITIALIZER_VISTA, DumpProcedure) == 0x2C);
+C_ASSERT(FIELD_OFFSET(OBJECT_TYPE_INITIALIZER_VISTA, OpenProcedure) == 0x30);
+C_ASSERT(FIELD_OFFSET(OBJECT_TYPE_INITIALIZER_VISTA, CloseProcedure) == 0x34);
+C_ASSERT(FIELD_OFFSET(OBJECT_TYPE_INITIALIZER_VISTA, SecurityProcedure) == 0x40);
+C_ASSERT(FIELD_OFFSET(OBJECT_TYPE_INITIALIZER_VISTA, OkayToCloseProcedure) == 0x48);
+
+/* Windows NT 6.0 SP1 layout: RetainAccess shifts the callbacks by 4 bytes */
+C_ASSERT(sizeof(OBJECT_TYPE_INITIALIZER_VISTASP1) == 0x50);
+C_ASSERT(FIELD_OFFSET(OBJECT_TYPE_INITIALIZER_VISTASP1, RetainAccess) == 0x20);
+C_ASSERT(FIELD_OFFSET(OBJECT_TYPE_INITIALIZER_VISTASP1, PoolType) == 0x24);
+C_ASSERT(FIELD_OFFSET(OBJECT_TYPE_INITIALIZER_VISTASP1, DumpProcedure) == 0x30);
+C_ASSERT(FIELD_OFFSET(OBJECT_TYPE_INITIALIZER_VISTASP1, OpenProcedure) == 0x34);
+C_ASSERT(FIELD_OFFSET(OBJECT_TYPE_INITIALIZER_VISTASP1, SecurityProcedure) == 0x44);
+C_ASSERT(FIELD_OFFSET(OBJECT_TYPE_INITIALIZER_VISTASP1, OkayToCloseProcedure) == 0x4C);
 
 /* PEB: Vista replaces ReadOnlySharedMemoryHeap with HotpatchInformation */
 C_ASSERT(FIELD_OFFSET(PEB, HotpatchInformation) == 0x50);
