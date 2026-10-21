@@ -843,6 +843,15 @@ function(create_registry_hives)
             ${CMAKE_SOURCE_DIR}/boot/bootdata/hiveinst.inf)
     endif()
 
+    # Test harness: the live environment runs the NT6 regression suites at
+    # start up and sends their output to the debug port, so that the results
+    # can be collected from the serial log. Only for the images that are built
+    # with -DNT6_REGTEST=ON, the regular live environment is not touched.
+    if(NT6_REGTEST)
+        list(APPEND _livecd_inf_files
+            ${CMAKE_SOURCE_DIR}/boot/bootdata/livecd/nt6regtest.inf)
+    endif()
+
     add_custom_command(
         OUTPUT ${CMAKE_BINARY_DIR}/boot/bootdata/system
                ${CMAKE_BINARY_DIR}/boot/bootdata/software

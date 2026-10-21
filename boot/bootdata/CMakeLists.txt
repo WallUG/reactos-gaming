@@ -19,6 +19,11 @@ add_registry_inf(
 # Regtest
 add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/bootcdregtest/regtest.cmd DESTINATION reactos/bin FOR all)
 
+# NT6 regression harness: only in the images built with -DNT6_REGTEST=ON
+if(NT6_REGTEST)
+    add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/livecd/nt6regtest.cmd DESTINATION reactos/bin NO_CAB FOR all)
+endif()
+
 # autorun.inf
 add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/autorun.inf DESTINATION root NO_CAB FOR bootcd)
 
@@ -59,11 +64,19 @@ if(NT6_PRODUCT_VERSION)
 else()
     add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/bootcd.ini DESTINATION root NO_CAB NAME_ON_CD freeldr.ini FOR bootcd)
 endif()
-add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/bootcd_regtest.ini DESTINATION root NO_CAB NAME_ON_CD freeldr.ini FOR regtest)
+if(NT6_REGTEST)
+    add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/bootcd_regtest_nt6.ini DESTINATION root NO_CAB NAME_ON_CD freeldr.ini FOR regtest)
+else()
+    add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/bootcd_regtest.ini DESTINATION root NO_CAB NAME_ON_CD freeldr.ini FOR regtest)
+endif()
 
 # Unattend
 add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/bootcd/unattend.inf DESTINATION reactos NO_CAB FOR bootcd)
-add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/bootcdregtest/unattend.inf DESTINATION reactos NO_CAB FOR regtest)
+if(NT6_REGTEST)
+    add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/bootcdregtest/nt6unattend.inf DESTINATION reactos NO_CAB FOR regtest)
+else()
+    add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/bootcdregtest/unattend.inf DESTINATION reactos NO_CAB FOR regtest)
+endif()
 add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/livecd/unattend.inf DESTINATION reactos NO_CAB FOR livecd)
 
 # LiveImage shortcuts

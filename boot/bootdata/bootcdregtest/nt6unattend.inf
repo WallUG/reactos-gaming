@@ -1,0 +1,33 @@
+[Unattend]
+Signature = "$ReactOS$"
+
+; Set UnattendSetupEnabled to yes in order to get unattended setup working.
+; yes - unattend setup enabled
+; no - unattend setup disabled
+UnattendSetupEnabled = yes
+
+; Install to \Device\Harddisk0\Partition1\Windows for taming unreliable Winetests (ROSTESTS-416)
+DestinationDiskNumber = 0
+DestinationPartitionNumber = 1
+InstallationDirectory=Windows
+
+; BootLoaderLocation=0  Skip installation
+; BootLoaderLocation=1  Install on removable media (floppy)
+; BootLoaderLocation=2  Install on system partition (for MBR disks: MBR and VBR)
+; BootLoaderLocation=3  Install on VBR only (for MBR disks)
+BootLoaderLocation=2
+
+FullName="MyName"
+;OrgName="MyOrg"
+ComputerName="MYCOMPUTERNAME"
+;AdminPassword="MyPassword"
+
+; TimeZone is set to GMT as default.
+TimeZoneIndex=85
+
+; Enable this setting to disable daylight saving changes.
+;DisableAutoDaylightTimeSet = 1
+
+[GuiRunOnce]
+%SystemRoot%\system32\cmd.exe /c "regtest.cmd"
+%SystemRoot%\system32\cmd.exe /c "nt6regtest.cmd"

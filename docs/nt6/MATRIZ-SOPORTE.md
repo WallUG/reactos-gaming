@@ -39,6 +39,7 @@ la base 5.2.
 | D4 | 348 API sets apuntan a componentes que ReactOS no tiene | Esas API sets no estan disponibles | `docs/nt6/APISETS.md` |
 | D5 | El SCM no soporta los niveles 3, 4 y 5 de `ChangeServiceConfig2` | Sin arranque diferido ni SID de servicio | `docs/nt6/ETAPA3.md` |
 | D6 | El nombre normalizado es la ruta NT (`\Device\...`), no `\??\C:\...` | Formato, no contenido | `docs/nt6/ETAPA2.md` |
+| D7 | El escritorio del LiveCD no arranca: el `userinit` del LiveCD espera un dialogo y el shell no encuentra las clases versionadas de comctl32 v6 (activacion SxS) | El entorno vivo se queda a medias; bloquea el arnes de tests | `docs/nt6/REGTEST.md` |
 
 ## Fases del plan
 
@@ -55,13 +56,19 @@ la base 5.2.
 
 ## Que falta para la siguiente ronda
 
-1. **PC de pruebas con la GT710**: desbloquea F1 (lie por proceso para el
+1. **Activacion SxS de comctl32 v6 (D7)**: es el siguiente paso natural y
+   tiene doble valor: arregla el escritorio del LiveCD (hoy no arranca) y
+   desbloquea el arnes de tests, que necesita un shell que funcione. Es
+   trabajo de la Etapa 2 (API sets y SxS).
+2. **PC de pruebas con la GT710**: desbloquea F1 (lie por proceso para el
    componente de modo usuario del driver) y la validacion real de D1, D5 y de
    las fases 4 a 6.
-2. **Ejecucion automatizada de los apitests**: los tests de esta ronda
-   compilan y se distribuyen, pero ejecutarlos requiere la ISO de regresion
-   (`bootcdregtest`), que todavia no esta integrada en este repositorio.
-3. **Cerrar los stubs de kernel32 y advapi32** (234 en total) por prioridad de
+3. **Ejecucion automatizada de los apitests**: el arnes esta escrito
+   (`tools/nt6/regtest.py`, opcion de build `NT6_REGTEST`) pero no puede
+   lanzar las suites hasta que el shell funcione (D7). El mecanismo de
+   `BootExecute` queda verificado: SMSS lo ejecuta, pero solo acepta imagenes
+   nativas.
+4. **Cerrar los stubs de kernel32 y advapi32** (234 en total) por prioridad de
    uso real.
-4. **Etapa 4 (graficos)**: el catalogo de contratos y el inventario dan la
+5. **Etapa 4 (graficos)**: el catalogo de contratos y el inventario dan la
    base, pero el trabajo grafico (WDDM, DWM) es independiente de este eje.
