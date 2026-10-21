@@ -158,3 +158,40 @@ Aceptacion:
 - El apitest `SetFileInformationByHandle` compila y cubre `FileBasicInfo`,
   `FileEndOfFileInfo` y el error de clase no soportada.
 - Las tres imagenes arrancan a userland.
+
+# Ronda 3 — F2 contratos del kernel, F3 Etapa 2 (nucleo) y F4 compatibilidad
+
+## F2/C2 — Layouts del kernel en el NDK
+
+Uniones que mantienen el tamano y dan los dos nombres: `KTHREAD`
+(`OtherPlatformFill`/`Iopl`), `KPROCESS` (`DirectoryTableBase`/`Unused0`/
+`DirectoryTableBaseArray[2]`), `ETHREAD` (`SpareUlong0`/`GrantedAccess`) y
+`EPROCESS` (`ExceptionPort`, `RotateInProgress`/`HyperSpaceLock`).
+
+Las desviaciones que no se pueden unificar sin tocar el kernel (los campos
+solo-ReactOS `ETHREAD.CycleTime` y `EPROCESS.CycleTime`, que hacen que las
+estructuras sean 0x10 y 0x08 bytes mas grandes que en Windows) quedan fijadas
+con aserciones en el probe y documentadas en el catalogo.
+
+## F3/E2 — Etapa 2, nucleo de kernel32 y advapi32
+
+- `SetFileInformationByHandle` (yadone en la ronda 2) mas
+  `GetFileInformationByHandleEx` con `FileRenameInfoEx` y
+  `FileNormalizedNameInfo` resueltos en modo usuario.
+- advapi32: `ConvertSecurityDescriptorToAccessA/W` y
+  `ConvertAccessToSecurityDescriptorA/W`, con el limite documentado de que no
+  se expanden los grupos del fiduciario.
+- kernel32: `EnumResourceNamesExA/W`, `EnumResourceTypesExA/W`,
+  `EnumResourceLanguagesExA/W` y `CreateWaitableTimerExA/W`.
+
+## F4/E3 — Compatibilidad
+
+- Auditoria de API sets: la tabla comiteada estaba obsoleta (277 entradas
+  apuntaban a `kernelbase.dll`, que en este arbol se llama
+  `kernelbase_ros.dll`). Se aplica el mapa `REDIRECT_HOSTS` del generador.
+  Detalle en `docs/nt6/APISETS.md`.
+- Test con manifiesto de Windows 7 embebido que activa la redireccion
+  (`modules/rostests/apitests/apisetredir/`).
+- Inventario de los caminos de codigo que dependen de la version, en
+  `docs/nt6/COMPORTAMIENTO-VERSION.md`: en la variante NT 6.0 toman el camino
+  de Vista, que es lo correcto para un sistema que se declara Vista.

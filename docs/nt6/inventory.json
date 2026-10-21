@@ -1,16 +1,16 @@
 {
   "git": {
     "branch": "feat/nt6-integration",
-    "commit": "2599b30e22633c9bbfd397ed6b32abf0ce101e8b",
-    "short_commit": "2599b30e226",
+    "commit": "abb6d14c4aefc2eed878ff82c1d275730d93c7a6",
+    "short_commit": "abb6d14c4ae",
     "dirty": true
   },
   "summary": {
-    "targets": 1252,
-    "unique_targets": 1238,
+    "targets": 1253,
+    "unique_targets": 1239,
     "spec_files": 630,
-    "spec_exports": 38258,
-    "spec_stubs": 6718
+    "spec_exports": 38266,
+    "spec_stubs": 6714
   },
   "categories": {
     "base": {
@@ -22,7 +22,7 @@
       "targets": 2
     },
     "dll": {
-      "files": 8544,
+      "files": 8548,
       "targets": 409
     },
     "drivers": {
@@ -34,8 +34,8 @@
       "targets": 2
     },
     "modules": {
-      "files": 3997,
-      "targets": 358
+      "files": 4004,
+      "targets": 359
     },
     "ntoskrnl": {
       "files": 491,
@@ -55,7 +55,7 @@
     }
   },
   "targets": {
-    "total": 1252,
+    "total": 1253,
     "top": [
       [
         "pseh",
@@ -195,8 +195,8 @@
   },
   "specs": {
     "files": 630,
-    "exports": 38258,
-    "stubs": 6718,
+    "exports": 38266,
+    "stubs": 6714,
     "top": [
       {
         "file": "dll/win32/ucrtbase/ucrtbase.spec",
@@ -261,7 +261,7 @@
       {
         "file": "dll/win32/advapi32/advapi32.spec",
         "exports": 653,
-        "stubs": 120
+        "stubs": 116
       },
       {
         "file": "dll/win32/msvcrt/msvcrt.spec",
@@ -739,20 +739,20 @@
   },
   "hotspots": {
     "EPROCESS": {
-      "files": 36,
-      "occurrences": 57
+      "files": 37,
+      "occurrences": 63
     },
     "ETHREAD": {
-      "files": 24,
-      "occurrences": 40
+      "files": 25,
+      "occurrences": 44
     },
     "KPROCESS": {
       "files": 11,
       "occurrences": 52
     },
     "KTHREAD": {
-      "files": 31,
-      "occurrences": 1344
+      "files": 32,
+      "occurrences": 1349
     },
     "KUSER_SHARED_DATA": {
       "files": 26,

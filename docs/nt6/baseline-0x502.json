@@ -1,11 +1,11 @@
 {
   "schema": 1,
-  "generated_at": "2026-10-21T05:21:30.684865+00:00",
+  "generated_at": "2026-10-21T07:02:53.466960+00:00",
   "git": {
     "branch": "feat/nt6-integration",
-    "commit": "2599b30e22633c9bbfd397ed6b32abf0ce101e8b",
-    "short_commit": "2599b30e226",
-    "status": "M dll/win32/kernel32/kernel32.spec\n M dll/win32/kernel32/kernel32_vista/CMakeLists.txt\n M dll/win32/kernel32/kernel32_vista/kernel32_vista.spec\n M docs/nt6/CONTRATOS-NT6.md\n M docs/nt6/baseline-0x502-nt6.json\n M docs/nt6/baseline-0x502.json\n M docs/nt6/baseline-0x600.json\n M gan-harness/spec.md\n M modules/rostests/apitests/kernel32/CMakeLists.txt\n M modules/rostests/apitests/kernel32/testlist.c\n M modules/rostests/kmtests/CMakeLists.txt\n M modules/rostests/kmtests/include/kmt_platform.h\n M modules/rostests/kmtests/kmtest_drv/testlist.c\n M modules/rostests/kmtests/ntos_ob/ObTypes.hpp\n M ntoskrnl/include/internal/kse.h\n M ntoskrnl/include/ntoskrnl.h\n M ntoskrnl/kse/kse.c\n M ntoskrnl/kse/versionlie.c\n M ntoskrnl/ntoskrnl.spec\n M ntoskrnl/ps/psmgr.c\n M ntoskrnl/rtl/misc.c\n M sdk/include/ndk/ntndk.h\n M sdk/include/ndk/obtypes.h\n M sdk/include/ndk/rtlfuncs.h\n M sdk/include/ndk/tests/nt6/nt6_contracts_x86.c\n?? dll/win32/kernel32/kernel32_vista/SetFileInformationByHandle.c\n?? docs/nt6/ETAPA2.md\n?? docs/nt6/KSE-VERSIONLIE.md\n?? modules/rostests/apitests/kernel32/SetFileInformationByHandle.c\n?? modules/rostests/kmtests/ntos_ps/PsGetVersion.c\n?? ntoskrnl/io/iomgr/rwverify.c\n?? sdk/include/ndk/ksefuncs.h",
+    "commit": "abb6d14c4aefc2eed878ff82c1d275730d93c7a6",
+    "short_commit": "abb6d14c4ae",
+    "status": "M dll/win32/advapi32/CMakeLists.txt\n M dll/win32/advapi32/advapi32.spec\n M dll/win32/kernel32/kernel32.spec\n M dll/win32/kernel32/kernel32_vista/CMakeLists.txt\n M dll/win32/kernel32/kernel32_vista/GetFileInformationByHandleEx.c\n M dll/win32/kernel32/kernel32_vista/SetFileInformationByHandle.c\n M dll/win32/kernel32/kernel32_vista/kernel32_vista.spec\n M docs/nt6/CONTRATOS-NT6.md\n M docs/nt6/ETAPA2.md\n M docs/nt6/baseline-0x502-nt6.json\n M docs/nt6/baseline-0x502.json\n M docs/nt6/baseline-0x600.json\n M gan-harness/spec.md\n M modules/rostests/apitests/CMakeLists.txt\n M modules/rostests/apitests/advapi32/CMakeLists.txt\n M modules/rostests/apitests/advapi32/testlist.c\n M modules/rostests/apitests/kernel32/CMakeLists.txt\n M modules/rostests/apitests/kernel32/SetFileInformationByHandle.c\n M modules/rostests/apitests/kernel32/testlist.c\n M sdk/include/ndk/ketypes.h\n M sdk/include/ndk/pstypes.h\n M sdk/include/ndk/tests/nt6/nt6_contracts_x86.c\n M sdk/lib/apisets/apisets.table.c\n?? dll/win32/advapi32/sec/convertsd.c\n?? dll/win32/kernel32/kernel32_vista/fileinfo.c\n?? dll/win32/kernel32/kernel32_vista/fileinfo.h\n?? dll/win32/kernel32/kernel32_vista/resource.c\n?? docs/nt6/APISETS.md\n?? docs/nt6/COMPORTAMIENTO-VERSION.md\n?? modules/rostests/apitests/advapi32/ConvertSecurityDescriptor.c\n?? modules/rostests/apitests/apisetredir/\n?? modules/rostests/apitests/kernel32/VistaResourceAndTimer.c\n?? ntoskrnl/io/iomgr/rwverify.c",
     "dirty": true
   },
   "version": "0x502",
@@ -15,19 +15,19 @@
   "build": {
     "target": "bootcd",
     "returncode": 0,
-    "tail": "ninja: Entering directory `/home/demox/build-nt6-502'\n[1/13299] Performing build step for 'host-tools'\nninja: no work to do.\n[2/9] cd /home/demox/build-nt6-502/boot && /home/demox/build-nt6-502/host-tools/bin/fatten /home/demox/build-nt6-502/boot/efisys.bin -format 2880 EFIBOOT -boot /home/demox/build-nt6-502/boot/freeldr/bootsect/fat.bin -mkdir EFI -mkdir EFI/BOOT -add /home/demox/build-nt6-502/boot/freeldr/freeldr/uefildr.efi EFI/BOOT/bootia32.efi\n[3/9] Generating winemsi.tlb\n[4/7] Generating reactos.inf, __some_non_existent_file\n[5/6] cd /home/demox/build-nt6-502/boot && /home/demox/build-nt6-502/host-tools/bin/mkisofs -quiet -o /home/demox/build-nt6-502/liveimg.iso -iso-level 4 -publisher \"ReactOS Project\" -preparer \"ReactOS Project\" -volid ReactOS -volset ReactOS -duplicates-once -no-cache-inodes -graft-points -path-list /home/demox/build-nt6-502/boot/livecd.Debug.lst\nWarning: Creating ISO-9660:1999 (version 2) filesystem.\nWarning: ISO-9660 filenames longer than 31 may cause buffer overflows in the OS.\n[6/6] cd /home/demox/build-nt6-502/boot && /home/demox/build-nt6-502/host-tools/bin/mkisofs -quiet -o /home/demox/build-nt6-502/bootcd.iso -iso-level 4 -publisher \"ReactOS Project\" -preparer \"ReactOS Project\" -volid ReactOS -volset ReactOS -eltorito-platform x86 -eltorito-boot loader/isoboot.bin -no-emul-boot -boot-load-size 4 -eltorito-alt-boot -eltorito-platform efi -eltorito-boot loader/efisys.bin -no-emul-boot -hide boot.catalog -sort /home/demox/build-nt6-502/boot/bootfiles.sort -duplicates-once -no-cache-inodes -graft-points -path-list /home/demox/build-nt6-502/boot/bootcd.Debug.lst && /home/demox/build-nt6-502/host-tools/bin/isohybrid -b /home/demox/build-nt6-502/boot/freeldr/bootsect/isombr.bin -t 0x96 /home/demox/build-nt6-502/bootcd.iso\nWarning: Creating ISO-9660:1999 (version 2) filesystem.\nWarning: ISO-9660 filenames longer than 31 may cause buffer overflows in the OS.\n"
+    "tail": "ninja: Entering directory `/home/demox/build-nt6-502'\n[1/13307] Performing build step for 'host-tools'\nninja: no work to do.\n[2/9] cd /home/demox/build-nt6-502/boot && /home/demox/build-nt6-502/host-tools/bin/fatten /home/demox/build-nt6-502/boot/efisys.bin -format 2880 EFIBOOT -boot /home/demox/build-nt6-502/boot/freeldr/bootsect/fat.bin -mkdir EFI -mkdir EFI/BOOT -add /home/demox/build-nt6-502/boot/freeldr/freeldr/uefildr.efi EFI/BOOT/bootia32.efi\n[3/9] Generating winemsi.tlb\n[4/7] Generating reactos.inf, __some_non_existent_file\n[5/6] cd /home/demox/build-nt6-502/boot && /home/demox/build-nt6-502/host-tools/bin/mkisofs -quiet -o /home/demox/build-nt6-502/liveimg.iso -iso-level 4 -publisher \"ReactOS Project\" -preparer \"ReactOS Project\" -volid ReactOS -volset ReactOS -duplicates-once -no-cache-inodes -graft-points -path-list /home/demox/build-nt6-502/boot/livecd.Debug.lst\nWarning: Creating ISO-9660:1999 (version 2) filesystem.\nWarning: ISO-9660 filenames longer than 31 may cause buffer overflows in the OS.\n[6/6] cd /home/demox/build-nt6-502/boot && /home/demox/build-nt6-502/host-tools/bin/mkisofs -quiet -o /home/demox/build-nt6-502/bootcd.iso -iso-level 4 -publisher \"ReactOS Project\" -preparer \"ReactOS Project\" -volid ReactOS -volset ReactOS -eltorito-platform x86 -eltorito-boot loader/isoboot.bin -no-emul-boot -boot-load-size 4 -eltorito-alt-boot -eltorito-platform efi -eltorito-boot loader/efisys.bin -no-emul-boot -hide boot.catalog -sort /home/demox/build-nt6-502/boot/bootfiles.sort -duplicates-once -no-cache-inodes -graft-points -path-list /home/demox/build-nt6-502/boot/bootcd.Debug.lst && /home/demox/build-nt6-502/host-tools/bin/isohybrid -b /home/demox/build-nt6-502/boot/freeldr/bootsect/isombr.bin -t 0x96 /home/demox/build-nt6-502/bootcd.iso\nWarning: Creating ISO-9660:1999 (version 2) filesystem.\nWarning: ISO-9660 filenames longer than 31 may cause buffer overflows in the OS.\n"
   },
   "smoke": {
     "returncode": 0,
     "passed": true,
-    "output": "PASS: booted to userland (17.1s, serial=/home/demox/build-nt6-502/nt6-smoke-serial.log)\n",
+    "output": "PASS: booted to userland (17.0s, serial=/home/demox/build-nt6-502/nt6-smoke-serial.log)\n",
     "reason": "booted to userland",
     "timeout": false,
-    "elapsed_seconds": 17.1,
+    "elapsed_seconds": 17.0,
     "iso": "/home/demox/build-nt6-502/bootcd.iso",
-    "iso_sha256": "102d7fe4ff64677e5b3fe3239b2d5442a3fb4d48abe18e454570fbea5189cc66",
+    "iso_sha256": "7a9036f479b17c6465912dbe446a5516eb7fa9d505d7aeac512feac1ca2ee86e",
     "serial_log": "/home/demox/build-nt6-502/nt6-smoke-serial.log",
-    "qemu_log": "/tmp/nt6-smoke-jd5wj6g9/qemu.log",
+    "qemu_log": "/tmp/nt6-smoke-v1r30zzi/qemu.log",
     "failures": [],
     "debugger": [],
     "booted": true,
@@ -44,55 +44,55 @@
       "path": "bootcd.iso",
       "present": true,
       "size": 502267904,
-      "sha256": "102d7fe4ff64677e5b3fe3239b2d5442a3fb4d48abe18e454570fbea5189cc66"
+      "sha256": "7a9036f479b17c6465912dbe446a5516eb7fa9d505d7aeac512feac1ca2ee86e"
     },
     {
       "path": "liveimg.iso",
       "present": true,
-      "size": 385021952,
-      "sha256": "2db52e4bccc2f9cf4d865cbce16af981ce6c5775c0c4e94ee8c4176339a970c5"
+      "size": 384974848,
+      "sha256": "7ea95286086e0413c2002060682d827ae0af73da2f87ffbc361683f1d20c89d1"
     },
     {
       "path": "ntoskrnl/ntoskrnl.exe",
       "present": true,
       "size": 5316608,
-      "sha256": "8046f51c249478cb0779c617603cc690fdaea91e39080a50b74a9d782fa808fe"
+      "sha256": "c24111f14321bc320a23f41185a0f38222888646f6b9120abe629226257997fd"
     },
     {
       "path": "ntoskrnl/ntkrnlmp/ntkrnlmp.exe",
       "present": true,
       "size": 5464064,
-      "sha256": "9e2b06f4d51074f811bd29e8bf036a9c4e27bef7725c250b7bfd3dbf5d2b1112"
+      "sha256": "6efbd6c43485be09184f91d6d83f4341d0de03b0c6b8a43136ecc1ab9f37e4d7"
     },
     {
       "path": "dll/ntdll/ntdll.dll",
       "present": true,
       "size": 1426432,
-      "sha256": "e3f4f5d5391f5d56f0b623fda65531ef66a40fd7f8e63bcc11b4a1f72d2ada66"
+      "sha256": "5558c6a3b61a580d26e4d2df4d8eb1baee634460ef607f6ea37073e458d36c2b"
     },
     {
       "path": "dll/ntdll/nt_0600/ntdll_vista.dll",
       "present": true,
       "size": 114688,
-      "sha256": "465758a0328beab48c4d98330d0a2b449836c60d2414ad715f81c30aa2bdbf45"
+      "sha256": "de89b205de2524cb75a165420c5b97d42412b12fa3ede93986c3cbaba1ab248c"
     },
     {
       "path": "dll/win32/kernel32/kernel32.dll",
       "present": true,
       "size": 3186688,
-      "sha256": "8fdba0abedcfeecff261a9f155cbf52684548dbb28a9d52f80220d7ed337357a"
+      "sha256": "7d685bc37dedf246ed8aae430458a188cdd7fa5b5e92b8cc7269160c1656f0a6"
     },
     {
       "path": "dll/win32/kernelbase/kernelbase_ros.dll",
       "present": true,
       "size": 209408,
-      "sha256": "3b321c6a93ff04235dca657adb509d808251df88f9020171db1b277c2ff306d5"
+      "sha256": "28cd94f381fe9a3b1e25b431881ad2a0b050567aac66cfdbf726c7dafff7b5b0"
     },
     {
       "path": "win32ss/win32k.sys",
       "present": true,
       "size": 3559424,
-      "sha256": "18cc9317ae0762ef12b5c5b852faff5dcc36ae52421c2110d49216289ddfdace"
+      "sha256": "b6e0b60c711f1252d356f6c9a9bfa2a4fd777af2b105c19617d87968579a2398"
     }
   ],
   "config": {

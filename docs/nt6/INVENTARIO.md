@@ -1,16 +1,16 @@
 # Inventario NT 5.2 -> NT 6.0
 
-Generado desde `2599b30e226` (`feat/nt6-integration`).
+Generado desde `abb6d14c4ae` (`feat/nt6-integration`).
 
 ## Resumen
 
 | Metrica | Valor |
 | --- | ---: |
-| Targets CMake | 1252 |
-| Targets unicos | 1238 |
+| Targets CMake | 1253 |
+| Targets unicos | 1239 |
 | Ficheros .spec | 630 |
-| Lineas de export declaradas | 38258 |
-| Lineas de stub declaradas | 6718 |
+| Lineas de export declaradas | 38266 |
+| Lineas de stub declaradas | 6714 |
 | Syscalls listadas | 296 |
 | Syscalls NT 5.2 | 297 |
 | Syscalls NT 6.0 | 22 |
@@ -23,10 +23,10 @@ Generado desde `2599b30e226` (`feat/nt6-integration`).
 | --- | ---: | ---: |
 | `base` | 3986 | 164 |
 | `boot` | 342 | 2 |
-| `dll` | 8544 | 409 |
+| `dll` | 8548 | 409 |
 | `drivers` | 2583 | 110 |
 | `hal` | 147 | 2 |
-| `modules` | 3997 | 358 |
+| `modules` | 4004 | 359 |
 | `ntoskrnl` | 491 | 4 |
 | `sdk` | 6444 | 127 |
 | `subsystems` | 257 | 9 |
@@ -87,10 +87,10 @@ Top dependencias (in-degree):
 
 | Contrato | Ficheros | Ocurrencias |
 | --- | ---: | ---: |
-| `EPROCESS` | 36 | 57 |
-| `ETHREAD` | 24 | 40 |
+| `EPROCESS` | 37 | 63 |
+| `ETHREAD` | 25 | 44 |
 | `KPROCESS` | 11 | 52 |
-| `KTHREAD` | 31 | 1344 |
+| `KTHREAD` | 32 | 1349 |
 | `KUSER_SHARED_DATA` | 26 | 858 |
 | `OBJECT_TYPE_INITIALIZER` | 22 | 32 |
 | `PEB` | 26 | 102 |
@@ -116,7 +116,7 @@ Los recuentos de exports y stubs cuentan lineas de `.spec` declaradas, no la tab
 | `modules/rostests/apitests/win32u/win32u_xpsp2/win32u_xpsp2.spec` | 667 | 0 |
 | `modules/rostests/apitests/win32u/win32u_2k3sp2/win32u_2k3sp2.spec` | 666 | 0 |
 | `win32ss/win32u/win32u.spec` | 661 | 0 |
-| `dll/win32/advapi32/advapi32.spec` | 653 | 120 |
+| `dll/win32/advapi32/advapi32.spec` | 653 | 116 |
 | `dll/win32/msvcrt/msvcrt.spec` | 644 | 13 |
 | `dll/win32/setupapi/setupapi.spec` | 584 | 76 |
 
