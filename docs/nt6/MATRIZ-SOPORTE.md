@@ -39,7 +39,10 @@ la base 5.2.
 | D4 | 348 API sets apuntan a componentes que ReactOS no tiene | Esas API sets no estan disponibles | `docs/nt6/APISETS.md` |
 | D5 | El SCM no soporta los niveles 3, 4 y 5 de `ChangeServiceConfig2` | Sin arranque diferido ni SID de servicio | `docs/nt6/ETAPA3.md` |
 | D6 | El nombre normalizado es la ruta NT (`\Device\...`), no `\??\C:\...` | Formato, no contenido | `docs/nt6/ETAPA2.md` |
-| D7 | El escritorio del LiveCD no arranca: el `userinit` del LiveCD espera un dialogo y el shell no encuentra las clases versionadas de comctl32 v6 (activacion SxS) | El entorno vivo se queda a medias; bloquea el arnes de tests | `docs/nt6/REGTEST.md` |
+| D7 | El escritorio del LiveCD no arranca en modo desatendido: el `userinit` del LiveCD espera un dialogo | Resuelto: el modo desatendido (`IsLiveCDHeadless()`) arranca la sesion sin dialogos | `docs/nt6/REGTEST.md` |
+| D8 | El error `Class "6.0.2600.2982!Static" not found` al crear las ventanas del shell | Ninguno: user32 lo recupera con el fallback `RegisterClassNameW` de comctl32 | `docs/nt6/REGTEST.md` |
+| D9 | La instalacion dejaba las hives del sistema instalado vacias (`CmpNoWrite` en un arranque de setup) | Resuelto: el sistema instalado arranca | `docs/nt6/REGTEST.md` |
+| D10 | El OOBE (`syssetup`) del sistema instalado muestra ventanas modales | El `RunOnce` del sistema instalado no se ejecuta en headless; el arnes usa el entorno vivo del LiveCD | `docs/nt6/REGTEST.md` |
 
 ## Fases del plan
 
@@ -56,18 +59,17 @@ la base 5.2.
 
 ## Que falta para la siguiente ronda
 
-1. **Activacion SxS de comctl32 v6 (D7)**: es el siguiente paso natural y
-   tiene doble valor: arregla el escritorio del LiveCD (hoy no arranca) y
-   desbloquea el arnes de tests, que necesita un shell que funcione. Es
-   trabajo de la Etapa 2 (API sets y SxS).
-2. **PC de pruebas con la GT710**: desbloquea F1 (lie por proceso para el
+1. **PC de pruebas con la GT710**: desbloquea F1 (lie por proceso para el
    componente de modo usuario del driver) y la validacion real de D1, D5 y de
    las fases 4 a 6.
-3. **Ejecucion automatizada de los apitests**: el arnes esta escrito
-   (`tools/nt6/regtest.py`, opcion de build `NT6_REGTEST`) pero no puede
-   lanzar las suites hasta que el shell funcione (D7). El mecanismo de
-   `BootExecute` queda verificado: SMSS lo ejecuta, pero solo acepta imagenes
-   nativas.
+2. **Ejecucion automatizada de los apitests**: ya funciona (el arnes ejecuta
+   las cinco suites en el entorno vivo del LiveCD, 32 tests, 0 fallos). Falta
+   cubrir el sistema instalado (D10: el OOBE muestra ventanas modales) y las
+   suites que solo existen en la variante NT 6.0.
+3. **Etapa 2 y 3**: siguen abiertas las 114 APIs de kernel32 y 120 de advapi32
+   pendientes, y los huecos de contrato de la Etapa 3. El arnes da el ciclo de
+   prueba automatico que faltaba para avanzarlas sin depender del PC de
+   pruebas.
 4. **Cerrar los stubs de kernel32 y advapi32** (234 en total) por prioridad de
    uso real.
 5. **Etapa 4 (graficos)**: el catalogo de contratos y el inventario dan la

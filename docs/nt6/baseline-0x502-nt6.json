@@ -1,11 +1,11 @@
 {
   "schema": 1,
-  "generated_at": "2026-10-21T20:18:15.995653+00:00",
+  "generated_at": "2026-10-21T21:23:32.443067+00:00",
   "git": {
     "branch": "feat/nt6-integration",
-    "commit": "b47f619f4393649be2c6cbdd755f340b38ed6341",
-    "short_commit": "b47f619f439",
-    "status": "M boot/bootdata/CMakeLists.txt\n D boot/bootdata/bootcdregtest/nt6unattend.inf\n M boot/bootdata/livecd/nt6regtest.inf\n M docs/nt6/REGTEST.md\n M docs/nt6/baseline-0x502.json\n M docs/nt6/baseline-0x600.json\n?? boot/bootdata/bootcdregtest_nt6/\n?? ntoskrnl/io/iomgr/rwverify.c",
+    "commit": "514a4df6d2884981571aa58cd6f104da5979ac35",
+    "short_commit": "514a4df6d28",
+    "status": "M docs/nt6/baseline-0x502.json\n M docs/nt6/baseline-0x600.json\n?? ntoskrnl/io/iomgr/rwverify.c",
     "dirty": true
   },
   "version": "0x502",
@@ -15,7 +15,7 @@
   "build": {
     "target": "bootcd",
     "returncode": 0,
-    "tail": "ninja: Entering directory `/home/demox/build-nt6-502-nt6'\n[1/13307] Performing build step for 'host-tools'\nninja: no work to do.\n[2/9] cd /home/demox/build-nt6-502-nt6/boot && /home/demox/build-nt6-502-nt6/host-tools/bin/fatten /home/demox/build-nt6-502-nt6/boot/efisys.bin -format 2880 EFIBOOT -boot /home/demox/build-nt6-502-nt6/boot/freeldr/bootsect/fat.bin -mkdir EFI -mkdir EFI/BOOT -add /home/demox/build-nt6-502-nt6/boot/freeldr/freeldr/uefildr.efi EFI/BOOT/bootia32.efi\n[3/9] Generating winemsi.tlb\n[4/7] Generating reactos.inf, __some_non_existent_file\n[5/6] cd /home/demox/build-nt6-502-nt6/boot && /home/demox/build-nt6-502-nt6/host-tools/bin/mkisofs -quiet -o /home/demox/build-nt6-502-nt6/liveimg.iso -iso-level 4 -publisher \"ReactOS Project\" -preparer \"ReactOS Project\" -volid ReactOS -volset ReactOS -duplicates-once -no-cache-inodes -graft-points -path-list /home/demox/build-nt6-502-nt6/boot/livecd.Debug.lst\nWarning: Creating ISO-9660:1999 (version 2) filesystem.\nWarning: ISO-9660 filenames longer than 31 may cause buffer overflows in the OS.\n[6/6] cd /home/demox/build-nt6-502-nt6/boot && /home/demox/build-nt6-502-nt6/host-tools/bin/mkisofs -quiet -o /home/demox/build-nt6-502-nt6/bootcd.iso -iso-level 4 -publisher \"ReactOS Project\" -preparer \"ReactOS Project\" -volid ReactOS -volset ReactOS -eltorito-platform x86 -eltorito-boot loader/isoboot.bin -no-emul-boot -boot-load-size 4 -eltorito-alt-boot -eltorito-platform efi -eltorito-boot loader/efisys.bin -no-emul-boot -hide boot.catalog -sort /home/demox/build-nt6-502-nt6/boot/bootfiles.sort -duplicates-once -no-cache-inodes -graft-points -path-list /home/demox/build-nt6-502-nt6/boot/bootcd.Debug.lst && /home/demox/build-nt6-502-nt6/host-tools/bin/isohybrid -b /home/demox/build-nt6-502-nt6/boot/freeldr/bootsect/isombr.bin -t 0x96 /home/demox/build-nt6-502-nt6/bootcd.iso\nWarning: Creating ISO-9660:1999 (version 2) filesystem.\nWarning: ISO-9660 filenames longer than 31 may cause buffer overflows in the OS.\n"
+    "tail": "ninja: Entering directory `/home/demox/build-nt6-502-nt6'\n[1/13307] Performing build step for 'host-tools'\nninja: no work to do.\n[2/9] Generating winemsi.tlb\n[3/7] cd /home/demox/build-nt6-502-nt6/boot && /home/demox/build-nt6-502-nt6/host-tools/bin/fatten /home/demox/build-nt6-502-nt6/boot/efisys.bin -format 2880 EFIBOOT -boot /home/demox/build-nt6-502-nt6/boot/freeldr/bootsect/fat.bin -mkdir EFI -mkdir EFI/BOOT -add /home/demox/build-nt6-502-nt6/boot/freeldr/freeldr/uefildr.efi EFI/BOOT/bootia32.efi\n[4/7] Generating reactos.inf, __some_non_existent_file\n[5/6] cd /home/demox/build-nt6-502-nt6/boot && /home/demox/build-nt6-502-nt6/host-tools/bin/mkisofs -quiet -o /home/demox/build-nt6-502-nt6/liveimg.iso -iso-level 4 -publisher \"ReactOS Project\" -preparer \"ReactOS Project\" -volid ReactOS -volset ReactOS -duplicates-once -no-cache-inodes -graft-points -path-list /home/demox/build-nt6-502-nt6/boot/livecd.Debug.lst\nWarning: Creating ISO-9660:1999 (version 2) filesystem.\nWarning: ISO-9660 filenames longer than 31 may cause buffer overflows in the OS.\n[6/6] cd /home/demox/build-nt6-502-nt6/boot && /home/demox/build-nt6-502-nt6/host-tools/bin/mkisofs -quiet -o /home/demox/build-nt6-502-nt6/bootcd.iso -iso-level 4 -publisher \"ReactOS Project\" -preparer \"ReactOS Project\" -volid ReactOS -volset ReactOS -eltorito-platform x86 -eltorito-boot loader/isoboot.bin -no-emul-boot -boot-load-size 4 -eltorito-alt-boot -eltorito-platform efi -eltorito-boot loader/efisys.bin -no-emul-boot -hide boot.catalog -sort /home/demox/build-nt6-502-nt6/boot/bootfiles.sort -duplicates-once -no-cache-inodes -graft-points -path-list /home/demox/build-nt6-502-nt6/boot/bootcd.Debug.lst && /home/demox/build-nt6-502-nt6/host-tools/bin/isohybrid -b /home/demox/build-nt6-502-nt6/boot/freeldr/bootsect/isombr.bin -t 0x96 /home/demox/build-nt6-502-nt6/bootcd.iso\nWarning: Creating ISO-9660:1999 (version 2) filesystem.\nWarning: ISO-9660 filenames longer than 31 may cause buffer overflows in the OS.\n"
   },
   "smoke": {
     "returncode": 0,
@@ -26,9 +26,9 @@
     "profile": "session",
     "elapsed_seconds": 17.0,
     "iso": "/home/demox/build-nt6-502-nt6/bootcd.iso",
-    "iso_sha256": "79c26c451d8dc1d710766f50e8cbb7d4c46bc29fe24fa6f52037fe6ad43c0f05",
+    "iso_sha256": "8e59e8e400dce940b6538ab8d2b0c0906200b2cc1eac8f522354f4d1e2ee3436",
     "serial_log": "/home/demox/build-nt6-502-nt6/nt6-smoke-serial.log",
-    "qemu_log": "/tmp/nt6-smoke-h55e13zs/qemu.log",
+    "qemu_log": "/tmp/nt6-smoke-9vdjfedj/qemu.log",
     "failures": [],
     "debugger": [],
     "booted": true,
@@ -45,25 +45,25 @@
       "path": "bootcd.iso",
       "present": true,
       "size": 502267904,
-      "sha256": "79c26c451d8dc1d710766f50e8cbb7d4c46bc29fe24fa6f52037fe6ad43c0f05"
+      "sha256": "8e59e8e400dce940b6538ab8d2b0c0906200b2cc1eac8f522354f4d1e2ee3436"
     },
     {
       "path": "liveimg.iso",
       "present": true,
-      "size": 384980992,
-      "sha256": "d0a19307127389185cf7f33d6db723f8767118545e02faccdef06dd96554d241"
+      "size": 384983040,
+      "sha256": "811939aac7ed53be000adeb63328ea61d726baffd04a83f1fd0eb4f8cc5ad48c"
     },
     {
       "path": "ntoskrnl/ntoskrnl.exe",
       "present": true,
       "size": 5316608,
-      "sha256": "3ce4044a90dae4f88433519f131181e5b368903068c9e5afddbd77cffafcbce4"
+      "sha256": "7aced65851575769c0d385e367e6eac47a03715a77698e5f0cba2a8cbde8b22b"
     },
     {
       "path": "ntoskrnl/ntkrnlmp/ntkrnlmp.exe",
       "present": true,
       "size": 5464064,
-      "sha256": "b70a20ac92e8391f346d40893e28b4fdb60efb14befe3f8eb2ba235cb3b61839"
+      "sha256": "975aa9bd500d61e85cfb247faf0131c7ffdbcdb8f0a02eb70e99450279abe9de"
     },
     {
       "path": "dll/ntdll/ntdll.dll",
@@ -75,13 +75,13 @@
       "path": "dll/ntdll/nt_0600/ntdll_vista.dll",
       "present": true,
       "size": 114688,
-      "sha256": "8518a41182217a0d1e96c377a00180f6f9341ce05249540ebac26b3c3215e1c2"
+      "sha256": "0253d1262f78a1f104b1536aa801a4a84f740ef4f4ee337df0998aadaabcacdd"
     },
     {
       "path": "dll/win32/kernel32/kernel32.dll",
       "present": true,
       "size": 3186688,
-      "sha256": "1128dfa7eac71460140580ac475a5446285059ea0d8f1223b11a69556dd32579"
+      "sha256": "abc66407b36059d677795afa9b51f6d7732cc4c59691ed0726cc8edb7435c69f"
     },
     {
       "path": "dll/win32/kernelbase/kernelbase_ros.dll",
@@ -93,7 +93,7 @@
       "path": "win32ss/win32k.sys",
       "present": true,
       "size": 3559424,
-      "sha256": "d290c2a0ffd3739e0d60d4688a7d53ed0d2f9483afef0f25f0698c5899474c97"
+      "sha256": "b5c01582304039649a8b9864371bffa5483af37925d8d478a00903fd6c68bcea"
     }
   ],
   "config": {

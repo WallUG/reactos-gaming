@@ -156,6 +156,23 @@ es fatal**: `user32` lo recupera con el fallback `RegisterClassNameW` de
 precisamente para dar de alta las clases versionadas bajo demanda. En el log de
 una ejecucion manual con escritorio, el shell funciona con normalidad.
 
+## El sistema instalado (ISO de regresion)
+
+La ISO de regresion (`bootcdregtest`) instala de forma desatendida y deja un
+sistema instalable. Con el arreglo de `CmpNoWrite` (ver mas arriba) el sistema
+instalado **arranca** y llega a la sesion:
+
+```
+(ntoskrnl/kd64/kdinit.c:100) Command Line: DEBUG DEBUGPORT=COM1 BAUDRATE=115200 SOS KDSERIAL
+(ntoskrnl/kd64/kdinit.c:103) ARC Paths: multi(0)disk(0)rdisk(0)partition(1) \ ... \Windows\
+```
+
+Lo que queda es el OOBE (`syssetup`): en el primer arranque del sistema
+instalado muestra sus ventanas modales (una de ellas es un `MessageBox` por
+un `dmband.dll` que no existe), asi que en headless el `RunOnce` que
+registra el instalador no llega a ejecutarse. Por eso el arnes usa el entorno
+vivo del LiveCD, donde el modo desatendido resuelve el problema.
+
 ## Limitaciones
 
 - La imagen del arnes es el **entorno vivo** del LiveCD, no una instalacion: no
