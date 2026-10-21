@@ -116,3 +116,6 @@ set(USE_DUMMY_PSEH FALSE CACHE BOOL
 
 set(DLL_EXPORT_VERSION "0xA00" CACHE STRING
 "The NT version the user mode DLLs target.")
+
+option(NT6_CONTRACTS "Enable NT 6.0 contract paths for selected components" OFF)
+option(NT6_PRODUCT_VERSION "Report Windows NT 6.0.6002 as the product version" OFF)

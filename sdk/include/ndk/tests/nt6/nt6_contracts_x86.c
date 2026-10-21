@@ -1,0 +1,185 @@
+/*
+ * PROJECT:     ReactOS NDK tests
+ * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
+ * PURPOSE:     NT 6.0 (Vista) contract probe for x86
+ * COPYRIGHT:   Copyright 2026 ReactOS NT6 integration work
+ */
+
+#include <ntifs.h>
+#include <ndk/ntndk.h>
+
+#if !defined(NT6_CONTRACTS)
+#error NT6_CONTRACTS must be defined
+#endif
+
+#if (NTDDI_VERSION < NTDDI_VISTA)
+#error nt6_contract_probe requires NTDDI_VERSION >= NTDDI_VISTA
+#endif
+
+/*
+ * Windows NT 6.0 object manager callbacks. The Vista ABI adds the
+ * KPROCESSOR_MODE argument to the open callback, passes the granted access
+ * mask by pointer and adds the AccessMode argument to the security
+ * callback. ReactOS implements the Vista shapes; the NT 5.2 shapes are
+ * kept here as the reference for the kernel migration, in the same spirit
+ * as modules/rostests/kmtests/ntos_ob/ObTypes.hpp.
+ */
+
+typedef NTSTATUS
+(NTAPI *NT6_OB_OPEN_METHOD_WS03)(
+    _In_ OB_OPEN_REASON Reason,
+    _In_opt_ PEPROCESS Process,
+    _In_ PVOID ObjectBody,
+    _In_ ACCESS_MASK GrantedAccess,
+    _In_ ULONG HandleCount
+);
+
+typedef NTSTATUS
+(NTAPI *NT6_OB_SECURITY_METHOD_WS03)(
+    _In_ PVOID Object,
+    _In_ SECURITY_OPERATION_CODE OperationType,
+    _In_ PSECURITY_INFORMATION SecurityInformation,
+    _In_ PSECURITY_DESCRIPTOR SecurityDescriptor,
+    _Inout_ PULONG CapturedLength,
+    _Inout_ PSECURITY_DESCRIPTOR *ObjectSecurityDescriptor,
+    _In_ POOL_TYPE PoolType,
+    _In_ PGENERIC_MAPPING GenericMapping
+);
+
+static NTSTATUS NTAPI
+Nt6ObOpenProcedure(
+    _In_ OB_OPEN_REASON Reason,
+    _In_ KPROCESSOR_MODE AccessMode,
+    _In_opt_ PEPROCESS Process,
+    _In_ PVOID ObjectBody,
+    _In_ PACCESS_MASK GrantedAccess,
+    _In_ ULONG HandleCount)
+{
+    UNREFERENCED_PARAMETER(Reason);
+    UNREFERENCED_PARAMETER(AccessMode);
+    UNREFERENCED_PARAMETER(Process);
+    UNREFERENCED_PARAMETER(ObjectBody);
+    UNREFERENCED_PARAMETER(GrantedAccess);
+    UNREFERENCED_PARAMETER(HandleCount);
+    return STATUS_SUCCESS;
+}
+
+OB_OPEN_METHOD
+Nt6GetObOpenProcedure(VOID)
+{
+    return Nt6ObOpenProcedure;
+}
+
+static NTSTATUS NTAPI
+Nt6ObOpenProcedureWs03(
+    _In_ OB_OPEN_REASON Reason,
+    _In_opt_ PEPROCESS Process,
+    _In_ PVOID ObjectBody,
+    _In_ ACCESS_MASK GrantedAccess,
+    _In_ ULONG HandleCount)
+{
+    UNREFERENCED_PARAMETER(Reason);
+    UNREFERENCED_PARAMETER(Process);
+    UNREFERENCED_PARAMETER(ObjectBody);
+    UNREFERENCED_PARAMETER(GrantedAccess);
+    UNREFERENCED_PARAMETER(HandleCount);
+    return STATUS_SUCCESS;
+}
+
+NT6_OB_OPEN_METHOD_WS03
+Nt6GetObOpenProcedureWs03(VOID)
+{
+    return Nt6ObOpenProcedureWs03;
+}
+
+static NTSTATUS NTAPI
+Nt6ObSecurityProcedure(
+    _In_ PVOID Object,
+    _In_ SECURITY_OPERATION_CODE OperationType,
+    _In_ PSECURITY_INFORMATION SecurityInformation,
+    _In_ PSECURITY_DESCRIPTOR SecurityDescriptor,
+    _Inout_ PULONG CapturedLength,
+    _Inout_ PSECURITY_DESCRIPTOR *ObjectSecurityDescriptor,
+    _In_ POOL_TYPE PoolType,
+    _In_ PGENERIC_MAPPING GenericMapping,
+    _In_ KPROCESSOR_MODE AccessMode)
+{
+    UNREFERENCED_PARAMETER(Object);
+    UNREFERENCED_PARAMETER(OperationType);
+    UNREFERENCED_PARAMETER(SecurityInformation);
+    UNREFERENCED_PARAMETER(SecurityDescriptor);
+    UNREFERENCED_PARAMETER(CapturedLength);
+    UNREFERENCED_PARAMETER(ObjectSecurityDescriptor);
+    UNREFERENCED_PARAMETER(PoolType);
+    UNREFERENCED_PARAMETER(GenericMapping);
+    UNREFERENCED_PARAMETER(AccessMode);
+    return STATUS_SUCCESS;
+}
+
+OB_SECURITY_METHOD
+Nt6GetObSecurityProcedure(VOID)
+{
+    return Nt6ObSecurityProcedure;
+}
+
+static NTSTATUS NTAPI
+Nt6ObSecurityProcedureWs03(
+    _In_ PVOID Object,
+    _In_ SECURITY_OPERATION_CODE OperationType,
+    _In_ PSECURITY_INFORMATION SecurityInformation,
+    _In_ PSECURITY_DESCRIPTOR SecurityDescriptor,
+    _Inout_ PULONG CapturedLength,
+    _Inout_ PSECURITY_DESCRIPTOR *ObjectSecurityDescriptor,
+    _In_ POOL_TYPE PoolType,
+    _In_ PGENERIC_MAPPING GenericMapping)
+{
+    UNREFERENCED_PARAMETER(Object);
+    UNREFERENCED_PARAMETER(OperationType);
+    UNREFERENCED_PARAMETER(SecurityInformation);
+    UNREFERENCED_PARAMETER(SecurityDescriptor);
+    UNREFERENCED_PARAMETER(CapturedLength);
+    UNREFERENCED_PARAMETER(ObjectSecurityDescriptor);
+    UNREFERENCED_PARAMETER(PoolType);
+    UNREFERENCED_PARAMETER(GenericMapping);
+    return STATUS_SUCCESS;
+}
+
+NT6_OB_SECURITY_METHOD_WS03
+Nt6GetObSecurityProcedureWs03(VOID)
+{
+    return Nt6ObSecurityProcedureWs03;
+}
+
+VOID
+Nt6TebContract(
+    _Inout_ PTEB Teb)
+{
+    /* Vista moved these from plain BOOLEAN fields to SameTebFlags bits */
+    Teb->DbgInDebugPrint = 0;
+    Teb->DbgHasFiberData = 0;
+}
+
+/*
+ * ReactOS still uses the NT 5.2 OBJECT_TYPE_INITIALIZER layout (0x4C) while
+ * Windows Vista uses a different one (0x6C, OpenProcedure at 0x38 and
+ * SecurityProcedure at 0x58). These assertions pin the current ReactOS
+ * contract so that the kernel migration cannot change it unnoticed.
+ */
+C_ASSERT(sizeof(OBJECT_TYPE_INITIALIZER) == 0x4C);
+C_ASSERT(FIELD_OFFSET(OBJECT_TYPE_INITIALIZER, OpenProcedure) == 0x30);
+C_ASSERT(FIELD_OFFSET(OBJECT_TYPE_INITIALIZER, SecurityProcedure) == 0x40);
+C_ASSERT(FIELD_SIZE(OBJECT_TYPE_INITIALIZER, OpenProcedure) == sizeof(PVOID));
+C_ASSERT(FIELD_SIZE(OBJECT_TYPE_INITIALIZER, SecurityProcedure) == sizeof(PVOID));
+
+/* PEB: Vista replaces ReadOnlySharedMemoryHeap with HotpatchInformation */
+C_ASSERT(FIELD_OFFSET(PEB, HotpatchInformation) == 0x50);
+C_ASSERT(FIELD_SIZE(PEB, HotpatchInformation) == sizeof(PVOID));
+
+/* KPROCESS: Vista uses a scalar DirectoryTableBase plus Unused0 */
+C_ASSERT(FIELD_OFFSET(KPROCESS, DirectoryTableBase) == 0x18);
+C_ASSERT(FIELD_OFFSET(KPROCESS, Unused0) == 0x1C);
+C_ASSERT(FIELD_SIZE(KPROCESS, DirectoryTableBase) == sizeof(ULONG_PTR));
+
+/* KUSER_SHARED_DATA: the version fields keep their Vista offsets */
+C_ASSERT(FIELD_OFFSET(KUSER_SHARED_DATA, NtMajorVersion) == 0x26C);
+C_ASSERT(FIELD_OFFSET(KUSER_SHARED_DATA, NtMinorVersion) == 0x270);

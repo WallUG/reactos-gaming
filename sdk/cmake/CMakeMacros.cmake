@@ -970,3 +970,15 @@ function(set_target_cpp_properties _target)
         set_target_properties(${_target} PROPERTIES WITH_CXX_RTTI TRUE)
     endif()
 endfunction()
+
+function(nt6_enable_contracts)
+    if(NOT NT6_CONTRACTS)
+        return()
+    endif()
+    remove_definitions(-D_WIN32_WINNT=0x502 -DWINVER=0x502
+                       -D_WIN32_WINDOWS=0x502 -D_SETUPAPI_VER=0x502
+                       -D_WIN32_IE=0x603)
+    add_definitions(-D_WIN32_WINNT=0x600 -DWINVER=0x600
+                    -D_WIN32_WINDOWS=0x600 -D_SETUPAPI_VER=0x600
+                    -D_WIN32_IE=0x0700 -DNT6_CONTRACTS=1)
+endfunction()

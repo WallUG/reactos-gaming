@@ -17,6 +17,10 @@ elseif(ARCH STREQUAL "i386")
         win10_x86.c)
 endif()
 
+if(NT6_CONTRACTS AND ARCH STREQUAL "i386")
+    add_subdirectory(nt6)
+endif()
+
 if(TARGET ndk_tests)
     add_dependencies(ndk_tests xdk psdk bugcodes)
 endif()
