@@ -56,6 +56,7 @@ Author:
 #include <extypes.h>        // Executive Types
 #include <kdtypes.h>        // Kernel Debugger Types
 #include <ketypes.h>        // Kernel Types
+#include <ksefuncs.h>       // Kernel Shim Engine Functions
 #include <haltypes.h>       // Hardware Abstraction Layer Types
 #include <ifssupp.h>        // IFS Support Header
 #include <iotypes.h>        // Input/Output Manager Types

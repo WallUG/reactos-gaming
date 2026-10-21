@@ -569,9 +569,21 @@ PsGetVersion(OUT PULONG MajorVersion OPTIONAL,
              OUT PULONG BuildNumber  OPTIONAL,
              OUT PUNICODE_STRING CSDVersion OPTIONAL)
 {
-    if (MajorVersion) *MajorVersion = NtMajorVersion;
-    if (MinorVersion) *MinorVersion = NtMinorVersion;
-    if (BuildNumber ) *BuildNumber  = NtBuildNumber & 0x3FFF;
+    PVOID Caller = _ReturnAddress();
+
+    if (KseShouldLieToCaller(Caller))
+    {
+        /* The caller is a driver covered by the version lie shim */
+        if (MajorVersion) *MajorVersion = KSE_VERSION_LIE_MAJOR_VERSION;
+        if (MinorVersion) *MinorVersion = KSE_VERSION_LIE_MINOR_VERSION;
+        if (BuildNumber ) *BuildNumber  = KSE_VERSION_LIE_BUILD_NUMBER;
+    }
+    else
+    {
+        if (MajorVersion) *MajorVersion = NtMajorVersion;
+        if (MinorVersion) *MinorVersion = NtMinorVersion;
+        if (BuildNumber ) *BuildNumber  = NtBuildNumber & 0x3FFF;
+    }
 
     if (CSDVersion)
     {

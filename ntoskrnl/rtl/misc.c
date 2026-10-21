@@ -40,12 +40,24 @@ NTSTATUS
 NTAPI
 RtlGetVersion(IN OUT PRTL_OSVERSIONINFOW lpVersionInformation)
 {
+    PVOID Caller = _ReturnAddress();
+
     PAGED_CODE();
 
     /* Return the basics */
-    lpVersionInformation->dwMajorVersion = NtMajorVersion;
-    lpVersionInformation->dwMinorVersion = NtMinorVersion;
-    lpVersionInformation->dwBuildNumber = NtBuildNumber & 0x3FFF;
+    if (KseShouldLieToCaller(Caller))
+    {
+        /* The caller is a driver covered by the version lie shim */
+        lpVersionInformation->dwMajorVersion = KSE_VERSION_LIE_MAJOR_VERSION;
+        lpVersionInformation->dwMinorVersion = KSE_VERSION_LIE_MINOR_VERSION;
+        lpVersionInformation->dwBuildNumber = KSE_VERSION_LIE_BUILD_NUMBER;
+    }
+    else
+    {
+        lpVersionInformation->dwMajorVersion = NtMajorVersion;
+        lpVersionInformation->dwMinorVersion = NtMinorVersion;
+        lpVersionInformation->dwBuildNumber = NtBuildNumber & 0x3FFF;
+    }
     lpVersionInformation->dwPlatformId = VER_PLATFORM_WIN32_NT;
 
     /* Check if this is the extended version */

@@ -22,6 +22,7 @@
 #include <ntifs.h>
 #include <ndk/exfuncs.h>
 #include <ndk/kefuncs.h>
+#include <ndk/ksefuncs.h>
 #include <ndk/mmfuncs.h>
 #include <ndk/obfuncs.h>
 #include <ndk/psfuncs.h>

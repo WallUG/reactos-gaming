@@ -2,7 +2,7 @@
 * PROJECT:     ReactOS Kernel
 * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
 * PURPOSE:     Kernel Shim Engine types
-* COPYRIGHT:   Copyright 2020 Hervé Poussineau (hpoussin@reactos.org)
+* COPYRIGHT:   Copyright 2020 Hervï¿½ Poussineau (hpoussin@reactos.org)
 * COPYRIGHT:   Copyright 2020 Mark Jansen (mark.jansen@reactos.org)
 */
 
@@ -152,3 +152,21 @@ KseVersionLieInitialize(VOID);
 NTSTATUS
 NTAPI
 KseDriverScopeInitialize(VOID);
+
+/*
+ * Version lie support.
+ *
+ * The shim engine in this tree cannot patch export tables, so the version lie
+ * is decided by the module the caller belongs to: a driver that is listed as
+ * version lie exempt is told that the system is Windows NT 5.2 even when the
+ * system itself reports another version.
+ */
+BOOLEAN
+NTAPI
+KseShouldLieToCaller(
+    IN PVOID CallerAddress);
+
+VOID
+KseVersionLieInitializeDrivers(VOID);
+
+/* KseAddVersionLieDriver() is declared in <ndk/ksefuncs.h> */

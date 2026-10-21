@@ -240,6 +240,10 @@ KseInitialize(
     NTSTATUS Status;
     ULONG Flags;
 
+    /* The version lie does not depend on the shim engine being enabled, so
+     * its driver list is always initialized. */
+    KseVersionLieInitializeDrivers();
+
     if (InitSafeBootMode != 0 || /* Safe Boot enabled */
         NT_SUCCESS(MmIsVerifierEnabled(&Flags))) /* Driver Verifier enabled */
     {
