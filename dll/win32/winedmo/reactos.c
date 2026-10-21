@@ -30,10 +30,17 @@ HMODULE AVCodecLibrary = NULL;
 HMODULE AVFormatLibrary = NULL;
 HMODULE SWScale = NULL;
 
+static BOOL bFFmpegMessageShown = FALSE;
+
+void ShowFFmpegRequiredMessage(void);
+
 #define ResolveFFmpegFunction(module, type, name, fail)       \
     do {                                                    \
         if (!(module))                                     \
+        {                                                   \
+            ShowFFmpegRequiredMessage();                    \
             return (fail);                                 \
+        }                                                  \
         if (!fn)                                           \
             fn = (type)GetProcAddress((module), #name);    \
         if (!fn)                                           \
@@ -50,6 +57,27 @@ HMODULE SWScale = NULL;
             return;                                         \
     } while (0)
 
+
+void ShowFFmpegRequiredMessage(void)
+{
+    if (bFFmpegMessageShown)
+        return;
+
+    /* While the shell is starting up it asks for the media types, which ends
+     * up here. A modal dialog at that point blocks the session, so the
+     * message is only shown once the shell is running, that is, when the user
+     * really tries to use the media. */
+    if (GetShellWindow() == NULL)
+        return;
+
+    bFFmpegMessageShown = TRUE;
+
+    MessageBoxW(
+        GetActiveWindow(),
+        L"FFMpeg is required to view this media.\nPlease install FFmpeg from RAPPS to proceed",
+        L"ReactOS - Media Foundation Error", MB_ICONERROR
+    );
+}
 
 BOOL LoadFFmpeg()
 {
@@ -70,14 +98,10 @@ BOOL LoadFFmpeg()
     Result = TRUE;
 end:
 
-    if (!Result)
-    {
-        MessageBoxW(
-            GetActiveWindow(), 
-            L"FFMpeg is required to view this media.\nPlease install FFmpeg from RAPPS to proceed", 
-            L"ReactOS - Media Foundation Error", MB_ICONERROR
-        );
-    }
+    /* The message is not shown here: this function runs when the module is
+     * loaded, which happens while the shell starts up, and a modal dialog at
+     * that point blocks the session. The user is told when the media
+     * functions are actually used. */
     return Result;
 }
 
