@@ -2,15 +2,22 @@
 ; NT6 regression test harness (only in the images built with
 ; -DNT6_REGTEST=ON).
 ;
-; The harness is started as the "shell" of the session: userinit.exe reads the
-; Shell value (HKCU, then HKLM) and starts it before explorer.exe, so the
-; harness does not depend on the shell being able to create its windows.
+; The live environment is started in headless mode: userinit.exe skips the
+; dialogs of the LiveCD (which nobody can answer when the graphical output
+; is not available) and starts the session directly. See
+; base/system/userinit/livecd.c:IsLiveCDHeadless().
 ;
-; The script runs the suites through dbgprint, which sends their output to the
-; kernel debug output, so that the results can be collected from the serial
-; log.
+; The suites are then started by the shell, from the "Run" key, which is
+; processed at start up by explorer.exe. The value has to be of type
+; REG_EXPAND_SZ, otherwise the shell does not expand the %VARIABLES% it
+; contains (base/shell/explorer/startup.cpp:ProcessRunKeys).
+;
+; The script runs the suites through dbgprint, which sends their output to
+; the kernel debug output, so that the results can be collected from the
+; serial log.
 ;
 
 [AddReg]
 
-HKLM,"Software\Microsoft\Windows NT\CurrentVersion\Winlogon","Shell",0x00020000,"X:\reactos\system32\dbgprint.exe NT6REGTEST-DIRECT"
+HKLM,"Software\ReactOS\LiveCD","Headless",0x00010001,0x00000001
+HKLM,"Software\Microsoft\Windows\CurrentVersion\Run","NT6RegTest",0x00020000,"%WINDIR%\system32\cmd.exe /c %WINDIR%\bin\nt6regtest.cmd"

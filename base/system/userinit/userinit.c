@@ -554,7 +554,7 @@ wWinMain(IN HINSTANCE hInst,
 Restart:
     SetUserSettings();
 
-    if (bIsLiveCD)
+    if (bIsLiveCD && !IsLiveCDHeadless())
     {
         State.NextPage = LOCALEPAGE;
         State.Run = SHELL;

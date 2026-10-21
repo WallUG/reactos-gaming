@@ -124,6 +124,48 @@ IsMiniNT(VOID)
     return (rc == ERROR_SUCCESS);
 }
 
+/**
+ * @brief   Check whether the LiveCD has to start without any user interaction.
+ *
+ * The LiveCD normally shows a dialog asking the user whether to install
+ * ReactOS or to run the live environment. That dialog needs somebody to
+ * answer it, so the live environment can not be started unattended (which is
+ * required for automated testing, or when the graphical output is not
+ * available at all).
+ *
+ * When the "Headless" value of the "HKLM\SOFTWARE\ReactOS\LiveCD" key is set
+ * to a non-zero value, the dialogs are skipped and the live environment is
+ * started directly.
+ **/
+BOOL
+IsLiveCDHeadless(VOID)
+{
+    HKEY hKey;
+    LONG rc;
+    DWORD dwType = 0, dwValue = 0, cbData = sizeof(dwValue);
+
+    rc = RegOpenKeyExW(HKEY_LOCAL_MACHINE,
+                       L"SOFTWARE\\ReactOS\\LiveCD",
+                       0,
+                       KEY_QUERY_VALUE,
+                       &hKey);
+    if (rc != ERROR_SUCCESS)
+        return FALSE;
+
+    rc = RegQueryValueExW(hKey,
+                          L"Headless",
+                          NULL,
+                          &dwType,
+                          (LPBYTE)&dwValue,
+                          &cbData);
+    RegCloseKey(hKey);
+
+    if (rc != ERROR_SUCCESS || dwType != REG_DWORD)
+        return FALSE;
+
+    return (dwValue != 0);
+}
+
 
 static BOOL CALLBACK
 LocalesEnumProc(LPTSTR lpLocale)

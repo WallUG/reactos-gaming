@@ -847,9 +847,14 @@ function(create_registry_hives)
     # start up and sends their output to the debug port, so that the results
     # can be collected from the serial log. Only for the images that are built
     # with -DNT6_REGTEST=ON, the regular live environment is not touched.
+    #
+    # NOTE: the .inf files that are passed to mkhive have to be in UTF-16LE
+    #       (with a BOM), otherwise their content is silently ignored.
     if(NT6_REGTEST)
+        utf16le_convert(${CMAKE_SOURCE_DIR}/boot/bootdata/livecd/nt6regtest.inf
+                         ${CMAKE_BINARY_DIR}/boot/bootdata/livecd/nt6regtest_utf16.inf)
         list(APPEND _livecd_inf_files
-            ${CMAKE_SOURCE_DIR}/boot/bootdata/livecd/nt6regtest.inf)
+            ${CMAKE_BINARY_DIR}/boot/bootdata/livecd/nt6regtest_utf16.inf)
     endif()
 
     add_custom_command(

@@ -19,14 +19,28 @@ kernel y las Etapas 4 y 5).
 ## Como funciona
 
 1. La imagen se construye con `-DNT6_REGTEST=ON`. Eso anade:
-   - `boot/bootdata/livecd/nt6regtest.inf`: una entrada en la clave `Run` del
-     registro del LiveCD que lanza `nt6regtest.cmd` al arrancar el entorno
-     vivo.
+   - `boot/bootdata/livecd/nt6regtest.inf`: dos entradas en el registro del
+     LiveCD:
+     - `HKLM\Software\ReactOS\LiveCD\Headless` (DWORD) pone el
+       `userinit` en modo desatendido: se salta los dialogos del LiveCD (que
+       en headless no puede contestar nadie) y arranca la sesion directamente.
+       La implementacion esta en `base/system/userinit/livecd.c`
+       (`IsLiveCDHeadless()`).
+     - `HKLM\Software\Microsoft\Windows\CurrentVersion\Run` (REG_EXPAND_SZ)
+       lanza `nt6regtest.cmd` al arrancar la sesion. El valor tiene que ser
+       REG_EXPAND_SZ, porque el shell solo expande los `%VARIABLES%` en ese
+       tipo (`base/shell/explorer/startup.cpp:ProcessRunKeys()`).
    - `boot/bootdata/livecd/nt6regtest.cmd`: ejecuta cada suite con
      `dbgprint --process`, que manda la salida del proceso al puerto de
      depuracion del kernel, es decir, al puerto serie.
    - Ninguna de las dos cosas toca las imagenes normales: solo entran cuando la
      opcion esta activa.
+
+   **Ojo**: los `.inf` que se pasan a `mkhive` tienen que estar en UTF-16LE con
+   BOM, o su contenido se ignora en silencio (ver
+   `sdk/cmake/CMakeMacros.cmake`, `create_registry_hives()`). Ademas, `mkhive`
+   solo crea valores bajo claves que ya existen, asi que la clave
+   `Software\ReactOS\LiveCD` tiene que ir en la hive `SOFTWARE`.
 2. `tools/nt6/regtest.py` arranca esa imagen en QEMU sin interfaz, con el
    puerto serie a un fichero, y espera a que aparezca el marcador
    `NT6REGTEST-DONE`.
@@ -57,6 +71,22 @@ python3 tools/nt6/regtest.py \
 
 El comando devuelve 0 si todas las suites pasan, 1 si alguna falla y 2 si la
 tanda no llego a terminarse.
+
+## Resultados
+
+Con la imagen de 5.2 (`build-nt6-regtest`):
+
+```
+SetFileInformationByHandle: 0 tests executed (0 marked as todo, 0 failures), 1 skipped.
+VistaResourceAndTimer: 0 tests executed (0 marked as todo, 0 failures), 1 skipped.
+ConvertSecurityDescriptor: 15 tests executed (0 marked as todo, 0 failures), 0 skipped.
+ApiSet: 4 tests executed (0 marked as todo, 0 failures), 0 skipped.
+PsGetVersion: 13 tests executed (0 marked as todo, 0 failures), 0 skipped.
+```
+
+Las dos primeras se saltan porque el `kernel32` de 5.2 no exporta las APIs de
+fichero por handle ni las de recursos y temporizador de Vista; con la imagen
+que se identifica como NT 6.0 se ejecutan.
 
 ## Diagnóstico (revisado con el log de la ejecucion manual)
 
@@ -97,23 +127,34 @@ Se probaron cuatro vías de arranque desde el entorno vivo del LiveCD:
 | `BootExecute` del Session Manager | **se ejecuta**, pero SMSS solo acepta imágenes *nativas*: `cmd.exe` da `STATUS_INVALID_IMAGE_FORMAT` (0xc000007b) |
 | Valor `Shell` de Winlogon | el LiveCD usa su propio `userinit` (`base/system/userinit/livecd.c`), que muestra un diálogo "Instalar / Ejecutar LiveCD" y no lee ese valor |
 
-La causa de fondo son dos problemas del entorno vivo:
+La causa de fondo era que el `userinit` del LiveCD espera a que alguien pulse
+un botón, así que en headless el shell no se lanza nunca. Con el modo
+desatendido (`IsLiveCDHeadless()`) eso ya no hace falta: el `userinit` salta
+los diálogos y arranca la sesión, el shell procesa la clave `Run` y las suites
+se ejecutan.
 
-1. **`userinit` del LiveCD** espera a que alguien pulse un botón, así que el shell
-   no se lanza nunca. Con `-display none` el diálogo es invisible y el
-   entorno se queda a medias.
-2. **El shell no puede crear sus ventanas**: el registro de clases da
-   `Class "6.0.2600.2982!Static" not found`. Es la activacion SxS de
-   **comctl32 v6**: la/store en la imagen existe
-   (`reactos\winsxs\x86_microsoft.windows.common-controls_6595b64144ccf1df_6.0.2600.2982_none_deadbeef`),
-   pero el `comctl32.dll` que se instala ahi es el clasico, que no registra las
-   clases versionadas. Es un bug de compatibilidad de la Etapa 2 (API sets y
-   SxS), y es el siguiente paso natural: **arreglar la activacion SxS de
-   comctl32 v6**, que ademas es visible (el escritorio del LiveCD no arranca).
+### Lo que el modo desatendido destapa
 
-Mientras tanto, el flujo que si funciona es el de la ISO de regresion
-(instalacion desatendida + `GuiRunOnce`), que necesita un escritorio
-funcionando.
+- **La instalacion dejaba las hives vacias**: en un arranque de *setup* el
+  Configuration Manager se ponia en `CmpNoWrite = TRUE` (porque el arranque es
+  en modo PE) y descartaba en silencio todas las escrituras de las hives. El
+  instalador creaba `SYSTEM`, `SOFTWARE` y `DEFAULT` de 0 bytes, informaba
+  "instalacion correcta", y el sistema instalado no arrancaba porque freeldr
+  no podia leer el registro (`SYSTEM.LOG is corrupt`). Arreglado en
+  `ntoskrnl/config/cmlazy.c`: en un arranque de setup las escrituras se
+  permiten.
+- **`LookupAccountNameW` se colgaba** (access violation) cuando el llamante
+  pasaba `NULL` como `ReferencedDomainName`, que es un uso legitimo (el
+  llamante solo quiere el SID). Arreglado en
+  `dll/win32/advapi32/sec/misc.c`.
+
+### Lo que no es un bloqueo
+
+El error `Class "6.0.2600.2982!Static" not found` que aparece en el log **no
+es fatal**: `user32` lo recupera con el fallback `RegisterClassNameW` de
+`comctl32` (`win32ss/user/user32/windows/class.c:208`), que existe
+precisamente para dar de alta las clases versionadas bajo demanda. En el log de
+una ejecucion manual con escritorio, el shell funciona con normalidad.
 
 ## Limitaciones
 
@@ -121,5 +162,7 @@ funcionando.
   cubre el arranque de la instalacion ni el cambio de usuario. Para eso esta la
   ISO de regresion (`bootcdregtest`), que instala de forma desatendida, pero
   tarda mucho mas y su salida va a la consola y no al puerto de serie.
+- El modo desatendido solo affects al LiveCD: en una instalacion normal el
+  `userinit` arranca el shell como siempre.
 - El kmtest necesita arrancar su driver (`kmtest_drv.sys`); el `kmtest.exe` lo
   crea y lo arranca solo.
