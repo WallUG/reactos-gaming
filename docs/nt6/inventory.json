@@ -1,0 +1,786 @@
+{
+  "git": {
+    "branch": "feat/nt6-integration",
+    "commit": "7846249175bdd11f46c0b49991258c822a86eb78",
+    "short_commit": "7846249175b",
+    "dirty": true
+  },
+  "summary": {
+    "targets": 1252,
+    "unique_targets": 1238,
+    "spec_files": 630,
+    "spec_exports": 38256,
+    "spec_stubs": 6718
+  },
+  "categories": {
+    "base": {
+      "files": 3986,
+      "targets": 164
+    },
+    "boot": {
+      "files": 342,
+      "targets": 2
+    },
+    "dll": {
+      "files": 8543,
+      "targets": 409
+    },
+    "drivers": {
+      "files": 2583,
+      "targets": 110
+    },
+    "hal": {
+      "files": 147,
+      "targets": 2
+    },
+    "modules": {
+      "files": 3995,
+      "targets": 358
+    },
+    "ntoskrnl": {
+      "files": 491,
+      "targets": 4
+    },
+    "sdk": {
+      "files": 6443,
+      "targets": 127
+    },
+    "subsystems": {
+      "files": 257,
+      "targets": 9
+    },
+    "win32ss": {
+      "files": 2329,
+      "targets": 62
+    }
+  },
+  "targets": {
+    "total": 1252,
+    "top": [
+      [
+        "pseh",
+        3
+      ],
+      [
+        "kdcom",
+        2
+      ],
+      [
+        "usbstor",
+        2
+      ],
+      [
+        "atapi",
+        2
+      ],
+      [
+        "acpi",
+        2
+      ],
+      [
+        "ddraw",
+        2
+      ],
+      [
+        "dsound",
+        2
+      ],
+      [
+        "charmap",
+        2
+      ],
+      [
+        "ndk_tests",
+        2
+      ],
+      [
+        "rossym",
+        2
+      ],
+      [
+        "cportlib",
+        2
+      ],
+      [
+        "vga",
+        2
+      ],
+      [
+        "vgaddi",
+        2
+      ],
+      [
+        "processr",
+        1
+      ],
+      [
+        "cmipci",
+        1
+      ],
+      [
+        "cmicontrol",
+        1
+      ],
+      [
+        "cmicpl",
+        1
+      ],
+      [
+        "ac97",
+        1
+      ],
+      [
+        "sysaudio",
+        1
+      ],
+      [
+        "kmixer",
+        1
+      ]
+    ],
+    "duplicates": [
+      [
+        "kdcom",
+        2
+      ],
+      [
+        "usbstor",
+        2
+      ],
+      [
+        "atapi",
+        2
+      ],
+      [
+        "acpi",
+        2
+      ],
+      [
+        "ddraw",
+        2
+      ],
+      [
+        "dsound",
+        2
+      ],
+      [
+        "charmap",
+        2
+      ],
+      [
+        "ndk_tests",
+        2
+      ],
+      [
+        "pseh",
+        3
+      ],
+      [
+        "rossym",
+        2
+      ],
+      [
+        "cportlib",
+        2
+      ],
+      [
+        "vga",
+        2
+      ],
+      [
+        "vgaddi",
+        2
+      ]
+    ]
+  },
+  "specs": {
+    "files": 630,
+    "exports": 38256,
+    "stubs": 6718,
+    "top": [
+      {
+        "file": "dll/win32/ucrtbase/ucrtbase.spec",
+        "exports": 2236,
+        "stubs": 95
+      },
+      {
+        "file": "ntoskrnl/ntoskrnl.spec",
+        "exports": 1463,
+        "stubs": 0
+      },
+      {
+        "file": "dll/win32/kernelbase/wine/kernelbase.spec",
+        "exports": 1389,
+        "stubs": 71
+      },
+      {
+        "file": "dll/ntdll/def/ntdll.spec",
+        "exports": 1277,
+        "stubs": 0
+      },
+      {
+        "file": "dll/win32/msvcrt40/msvcrt40.spec",
+        "exports": 1010,
+        "stubs": 449
+      },
+      {
+        "file": "dll/win32/msvcrt20/msvcrt20.spec",
+        "exports": 1006,
+        "stubs": 441
+      },
+      {
+        "file": "dll/win32/kernel32/kernel32.spec",
+        "exports": 939,
+        "stubs": 0
+      },
+      {
+        "file": "modules/rostests/apitests/win32u/win32u_vista/win32u_vista.spec",
+        "exports": 771,
+        "stubs": 0
+      },
+      {
+        "file": "win32ss/user/user32/user32.spec",
+        "exports": 726,
+        "stubs": 0
+      },
+      {
+        "file": "modules/rostests/apitests/win32u/win32u_xpsp2/win32u_xpsp2.spec",
+        "exports": 667,
+        "stubs": 0
+      },
+      {
+        "file": "modules/rostests/apitests/win32u/win32u_2k3sp2/win32u_2k3sp2.spec",
+        "exports": 666,
+        "stubs": 0
+      },
+      {
+        "file": "win32ss/win32u/win32u.spec",
+        "exports": 661,
+        "stubs": 0
+      },
+      {
+        "file": "dll/win32/advapi32/advapi32.spec",
+        "exports": 653,
+        "stubs": 120
+      },
+      {
+        "file": "dll/win32/msvcrt/msvcrt.spec",
+        "exports": 644,
+        "stubs": 13
+      },
+      {
+        "file": "dll/win32/setupapi/setupapi.spec",
+        "exports": 584,
+        "stubs": 76
+      }
+    ]
+  },
+  "syscalls": {
+    "listed": 296,
+    "nt5": 297,
+    "nt6": 22,
+    "nt5_names": [
+      "NtAcceptConnectPort",
+      "NtAccessCheck",
+      "NtAccessCheckAndAuditAlarm",
+      "NtAccessCheckByType",
+      "NtAccessCheckByTypeAndAuditAlarm",
+      "NtAccessCheckByTypeResultList",
+      "NtAccessCheckByTypeResultListAndAuditAlarm",
+      "NtAccessCheckByTypeResultListAndAuditAlarmByHandle",
+      "NtAddAtom",
+      "NtAddBootEntry",
+      "NtAddDriverEntry",
+      "NtAdjustGroupsToken",
+      "NtAdjustPrivilegesToken",
+      "NtAlertResumeThread",
+      "NtAlertThread",
+      "NtAllocateLocallyUniqueId",
+      "NtAllocateUserPhysicalPages",
+      "NtAllocateUuids",
+      "NtAllocateVirtualMemory",
+      "NtApphelpCacheControl",
+      "NtAreMappedFilesTheSame",
+      "NtAssignProcessToJobObject",
+      "NtCallbackReturn",
+      "NtCancelDeviceWakeupRequest",
+      "NtCancelIoFile",
+      "NtCancelTimer",
+      "NtClearEvent",
+      "NtClose",
+      "NtCloseObjectAuditAlarm",
+      "NtCompactKeys",
+      "NtCompareTokens",
+      "NtCompleteConnectPort",
+      "NtCompressKey",
+      "NtConnectPort",
+      "NtContinue",
+      "NtCreateDebugObject",
+      "NtCreateDirectoryObject",
+      "NtCreateEvent",
+      "NtCreateEventPair",
+      "NtCreateFile",
+      "NtCreateIoCompletion",
+      "NtCreateJobObject",
+      "NtCreateJobSet",
+      "NtCreateKey",
+      "NtCreateMailslotFile",
+      "NtCreateMutant",
+      "NtCreateNamedPipeFile",
+      "NtCreatePagingFile",
+      "NtCreatePort",
+      "NtCreateProcess",
+      "NtCreateProcessEx",
+      "NtCreateProfile",
+      "NtCreateSection",
+      "NtCreateSemaphore",
+      "NtCreateSymbolicLinkObject",
+      "NtCreateThread",
+      "NtCreateTimer",
+      "NtCreateToken",
+      "NtCreateWaitablePort",
+      "NtDebugActiveProcess",
+      "NtDebugContinue",
+      "NtDelayExecution",
+      "NtDeleteAtom",
+      "NtDeleteBootEntry",
+      "NtDeleteDriverEntry",
+      "NtDeleteFile",
+      "NtDeleteKey",
+      "NtDeleteObjectAuditAlarm",
+      "NtDeleteValueKey",
+      "NtDeviceIoControlFile",
+      "NtDisplayString",
+      "NtDrawText",
+      "NtDuplicateObject",
+      "NtDuplicateToken",
+      "NtEnumerateBootEntries",
+      "NtEnumerateDriverEntries",
+      "NtEnumerateKey",
+      "NtEnumerateSystemEnvironmentValuesEx",
+      "NtEnumerateValueKey",
+      "NtExtendSection",
+      "NtFilterToken",
+      "NtFindAtom",
+      "NtFlushBuffersFile",
+      "NtFlushInstructionCache",
+      "NtFlushKey",
+      "NtFlushVirtualMemory",
+      "NtFlushWriteBuffer",
+      "NtFreeUserPhysicalPages",
+      "NtFreeVirtualMemory",
+      "NtFsControlFile",
+      "NtGetContextThread",
+      "NtGetDevicePowerState",
+      "NtGetPlugPlayEvent",
+      "NtGetWriteWatch",
+      "NtImpersonateAnonymousToken",
+      "NtImpersonateClientOfPort",
+      "NtImpersonateThread",
+      "NtInitializeRegistry",
+      "NtInitiatePowerAction",
+      "NtIsProcessInJob",
+      "NtIsSystemResumeAutomatic",
+      "NtListenPort",
+      "NtLoadDriver",
+      "NtLoadKey",
+      "NtLoadKey2",
+      "NtLoadKeyEx",
+      "NtLockFile",
+      "NtLockProductActivationKeys",
+      "NtLockRegistryKey",
+      "NtLockVirtualMemory",
+      "NtMakePermanentObject",
+      "NtMakeTemporaryObject",
+      "NtMapUserPhysicalPages",
+      "NtMapUserPhysicalPagesScatter",
+      "NtMapViewOfSection",
+      "NtModifyBootEntry",
+      "NtModifyDriverEntry",
+      "NtNotifyChangeDirectoryFile",
+      "NtNotifyChangeKey",
+      "NtNotifyChangeMultipleKeys",
+      "NtOpenDirectoryObject",
+      "NtOpenEvent",
+      "NtOpenEventPair",
+      "NtOpenFile",
+      "NtOpenIoCompletion",
+      "NtOpenJobObject",
+      "NtOpenKey",
+      "NtOpenMutant",
+      "NtOpenObjectAuditAlarm",
+      "NtOpenProcess",
+      "NtOpenProcessToken",
+      "NtOpenProcessTokenEx",
+      "NtOpenSection",
+      "NtOpenSemaphore",
+      "NtOpenSymbolicLinkObject",
+      "NtOpenThread",
+      "NtOpenThreadToken",
+      "NtOpenThreadTokenEx",
+      "NtOpenTimer",
+      "NtPlugPlayControl",
+      "NtPowerInformation",
+      "NtPrivilegeCheck",
+      "NtPrivilegeObjectAuditAlarm",
+      "NtPrivilegedServiceAuditAlarm",
+      "NtProtectVirtualMemory",
+      "NtPulseEvent",
+      "NtQueryAttributesFile",
+      "NtQueryBootEntryOrder",
+      "NtQueryBootOptions",
+      "NtQueryDebugFilterState",
+      "NtQueryDefaultLocale",
+      "NtQueryDefaultUILanguage",
+      "NtQueryDirectoryFile",
+      "NtQueryDirectoryObject",
+      "NtQueryDriverEntryOrder",
+      "NtQueryEaFile",
+      "NtQueryEvent",
+      "NtQueryFullAttributesFile",
+      "NtQueryInformationAtom",
+      "NtQueryInformationFile",
+      "NtQueryInformationJobObject",
+      "NtQueryInformationPort",
+      "NtQueryInformationProcess",
+      "NtQueryInformationThread",
+      "NtQueryInformationToken",
+      "NtQueryInstallUILanguage",
+      "NtQueryIntervalProfile",
+      "NtQueryIoCompletion",
+      "NtQueryKey",
+      "NtQueryMultipleValueKey",
+      "NtQueryMutant",
+      "NtQueryObject",
+      "NtQueryOpenSubKeys",
+      "NtQueryOpenSubKeysEx",
+      "NtQueryPerformanceCounter",
+      "NtQueryQuotaInformationFile",
+      "NtQuerySection",
+      "NtQuerySecurityObject",
+      "NtQuerySemaphore",
+      "NtQuerySymbolicLinkObject",
+      "NtQuerySystemEnvironmentValue",
+      "NtQuerySystemEnvironmentValueEx",
+      "NtQuerySystemInformation",
+      "NtQuerySystemTime",
+      "NtQueryTimer",
+      "NtQueryTimerResolution",
+      "NtQueryValueKey",
+      "NtQueryVirtualMemory",
+      "NtQueryVolumeInformationFile",
+      "NtQueueApcThread",
+      "NtRaiseException",
+      "NtRaiseHardError",
+      "NtReadFile",
+      "NtReadFileScatter",
+      "NtReadRequestData",
+      "NtReadVirtualMemory",
+      "NtRegisterThreadTerminatePort",
+      "NtReleaseMutant",
+      "NtReleaseSemaphore",
+      "NtRemoveIoCompletion",
+      "NtRemoveProcessDebug",
+      "NtRenameKey",
+      "NtReplaceKey",
+      "NtReplyPort",
+      "NtReplyWaitReceivePort",
+      "NtReplyWaitReceivePortEx",
+      "NtReplyWaitReplyPort",
+      "NtRequestDeviceWakeup",
+      "NtRequestPort",
+      "NtRequestWaitReplyPort",
+      "NtRequestWakeupLatency",
+      "NtResetEvent",
+      "NtResetWriteWatch",
+      "NtRestoreKey",
+      "NtResumeProcess",
+      "NtResumeThread",
+      "NtSaveKey",
+      "NtSaveKeyEx",
+      "NtSaveMergedKeys",
+      "NtSecureConnectPort",
+      "NtSetBootEntryOrder",
+      "NtSetBootOptions",
+      "NtSetContextThread",
+      "NtSetDebugFilterState",
+      "NtSetDefaultHardErrorPort",
+      "NtSetDefaultLocale",
+      "NtSetDefaultUILanguage",
+      "NtSetDriverEntryOrder",
+      "NtSetEaFile",
+      "NtSetEvent",
+      "NtSetEventBoostPriority",
+      "NtSetHighEventPair",
+      "NtSetHighWaitLowEventPair",
+      "NtSetInformationDebugObject",
+      "NtSetInformationFile",
+      "NtSetInformationJobObject",
+      "NtSetInformationKey",
+      "NtSetInformationObject",
+      "NtSetInformationProcess",
+      "NtSetInformationThread",
+      "NtSetInformationToken",
+      "NtSetIntervalProfile",
+      "NtSetIoCompletion",
+      "NtSetLdtEntries",
+      "NtSetLowEventPair",
+      "NtSetLowWaitHighEventPair",
+      "NtSetQuotaInformationFile",
+      "NtSetSecurityObject",
+      "NtSetSystemEnvironmentValue",
+      "NtSetSystemEnvironmentValueEx",
+      "NtSetSystemInformation",
+      "NtSetSystemPowerState",
+      "NtSetSystemTime",
+      "NtSetThreadExecutionState",
+      "NtSetTimer",
+      "NtSetTimerResolution",
+      "NtSetUuidSeed",
+      "NtSetValueKey",
+      "NtSetVolumeInformationFile",
+      "NtShutdownSystem",
+      "NtSignalAndWaitForSingleObject",
+      "NtStartProfile",
+      "NtStopProfile",
+      "NtSuspendProcess",
+      "NtSuspendThread",
+      "NtSystemDebugControl",
+      "NtTerminateJobObject",
+      "NtTerminateProcess",
+      "NtTerminateThread",
+      "NtTestAlert",
+      "NtTraceEvent",
+      "NtTranslateFilePath",
+      "NtUnloadDriver",
+      "NtUnloadKey",
+      "NtUnloadKey2",
+      "NtUnloadKeyEx",
+      "NtUnlockFile",
+      "NtUnlockVirtualMemory",
+      "NtUnmapViewOfSection",
+      "NtVdmControl",
+      "NtWaitForDebugEvent",
+      "NtWaitForMultipleObjects",
+      "NtWaitForSingleObject",
+      "NtWaitHighEventPair",
+      "NtWaitLowEventPair",
+      "NtWriteFile",
+      "NtWriteFileGather",
+      "NtWriteRequestData",
+      "NtWriteVirtualMemory",
+      "NtYieldExecution",
+      "NtCreateKeyedEvent",
+      "NtOpenKeyedEvent",
+      "NtReleaseKeyedEvent",
+      "NtWaitForKeyedEvent",
+      "NtQueryPortInformationProcess",
+      "NtGetCurrentProcessorNumber",
+      "NtWaitForMultipleObjects32"
+    ],
+    "nt6_names": [
+      "GetCurrentProcessorNumberEx",
+      "AlpcAcceptConnectPort",
+      "AlpcCancelMessage",
+      "AlpcConnectPort",
+      "AlpcCreatePort",
+      "AlpcCreatePortSection",
+      "AlpcCreateResourceReserve",
+      "AlpcCreateSectionView",
+      "AlpcCreateSecurityContext",
+      "AlpcDeletePortSection",
+      "AlpcDeleteResourceReserve",
+      "AlpcDeleteSectionView",
+      "AlpcDeleteSecurityContext",
+      "AlpcDisconnectPort",
+      "AlpcImpersonateClientOfPort",
+      "AlpcOpenSenderProcess",
+      "AlpcOpenSenderThread",
+      "AlpcQueryInformation",
+      "AlpcQueryInformationMessage",
+      "AlpcRevokeSecurityContext",
+      "AlpcSendWaitReceivePort",
+      "AlpcSetInformation"
+    ],
+    "listed_missing_nt5": [
+      "NtDrawText"
+    ],
+    "list_only": [],
+    "expected_nt5": 297,
+    "expected_nt6": 22
+  },
+  "dependencies": {
+    "nodes": 613,
+    "edges": 3085,
+    "top_out": [
+      [
+        "msi",
+        21
+      ],
+      [
+        "mfmp4srcsnk",
+        16
+      ],
+      [
+        "mfsrcsnk",
+        16
+      ],
+      [
+        "quartz",
+        15
+      ],
+      [
+        "shellbtrfs",
+        15
+      ],
+      [
+        "mfreadwrite",
+        15
+      ],
+      [
+        "windowscodecs",
+        15
+      ],
+      [
+        "winedmo",
+        15
+      ],
+      [
+        "desk",
+        14
+      ],
+      [
+        "sysdm",
+        14
+      ],
+      [
+        "dwrite",
+        14
+      ],
+      [
+        "stobject",
+        14
+      ],
+      [
+        "browseui",
+        14
+      ],
+      [
+        "devmgr",
+        14
+      ],
+      [
+        "mfplat",
+        14
+      ]
+    ],
+    "top_in": [
+      [
+        "kernel32",
+        442
+      ],
+      [
+        "ntdll",
+        427
+      ],
+      [
+        "msvcrt",
+        405
+      ],
+      [
+        "user32",
+        211
+      ],
+      [
+        "advapi32",
+        195
+      ],
+      [
+        "ntoskrnl",
+        137
+      ],
+      [
+        "ole32",
+        123
+      ],
+      [
+        "hal",
+        121
+      ],
+      [
+        "gdi32",
+        102
+      ],
+      [
+        "kernel32_vista",
+        70
+      ],
+      [
+        "comctl32",
+        61
+      ],
+      [
+        "oleaut32",
+        61
+      ],
+      [
+        "shlwapi",
+        53
+      ],
+      [
+        "shell32",
+        44
+      ],
+      [
+        "rpcrt4",
+        37
+      ]
+    ]
+  },
+  "hotspots": {
+    "EPROCESS": {
+      "files": 36,
+      "occurrences": 57
+    },
+    "ETHREAD": {
+      "files": 24,
+      "occurrences": 40
+    },
+    "KPROCESS": {
+      "files": 11,
+      "occurrences": 52
+    },
+    "KTHREAD": {
+      "files": 31,
+      "occurrences": 1344
+    },
+    "KUSER_SHARED_DATA": {
+      "files": 26,
+      "occurrences": 858
+    },
+    "OBJECT_TYPE_INITIALIZER": {
+      "files": 22,
+      "occurrences": 32
+    },
+    "PEB": {
+      "files": 25,
+      "occurrences": 101
+    },
+    "TEB": {
+      "files": 40,
+      "occurrences": 545
+    },
+    "IRP": {
+      "files": 249,
+      "occurrences": 1384
+    },
+    "KAPC": {
+      "files": 24,
+      "occurrences": 68
+    },
+    "KDPC": {
+      "files": 58,
+      "occurrences": 99
+    }
+  }
+}
