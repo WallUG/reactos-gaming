@@ -40,6 +40,7 @@ list(APPEND SOURCE
     ReadFile.c
     SetComputerNameExW.c
     SetConsoleWindowInfo.c
+    SetFileInformationByHandle.c
     SetCurrentDirectory.c
     SetUnhandledExceptionFilter.c
     SystemFirmware.c

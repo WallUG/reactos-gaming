@@ -1,11 +1,11 @@
 {
   "schema": 1,
-  "generated_at": "2026-10-21T02:26:04.648602+00:00",
+  "generated_at": "2026-10-21T05:22:57.527841+00:00",
   "git": {
     "branch": "feat/nt6-integration",
-    "commit": "7846249175bdd11f46c0b49991258c822a86eb78",
-    "short_commit": "7846249175b",
-    "status": "M .gitignore\n M CMakeLists.txt\n M boot/bootdata/CMakeLists.txt\n M boot/freeldr/freeldr/include/freeldr.h\n M boot/freeldr/freeldr/ntldr/winldr.c\n M dll/win32/CMakeLists.txt\n M dll/win32/rtworkq/CMakeLists.txt\n M ntoskrnl/ex/init.c\n M sdk/cmake/CMakeMacros.cmake\n M sdk/cmake/config.cmake\n M sdk/include/ndk/tests/CMakeLists.txt\n M sdk/include/psdk/ntverp.h\n?? docs/nt6/\n?? gan-harness/\n?? ntoskrnl/io/iomgr/rwverify.c\n?? sdk/include/ndk/tests/nt6/\n?? tools/",
+    "commit": "2599b30e22633c9bbfd397ed6b32abf0ce101e8b",
+    "short_commit": "2599b30e226",
+    "status": "M dll/win32/kernel32/kernel32.spec\n M dll/win32/kernel32/kernel32_vista/CMakeLists.txt\n M dll/win32/kernel32/kernel32_vista/kernel32_vista.spec\n M docs/nt6/CONTRATOS-NT6.md\n M docs/nt6/baseline-0x502-nt6.json\n M docs/nt6/baseline-0x502.json\n M docs/nt6/baseline-0x600.json\n M gan-harness/spec.md\n M modules/rostests/apitests/kernel32/CMakeLists.txt\n M modules/rostests/apitests/kernel32/testlist.c\n M modules/rostests/kmtests/CMakeLists.txt\n M modules/rostests/kmtests/include/kmt_platform.h\n M modules/rostests/kmtests/kmtest_drv/testlist.c\n M modules/rostests/kmtests/ntos_ob/ObTypes.hpp\n M ntoskrnl/include/internal/kse.h\n M ntoskrnl/include/ntoskrnl.h\n M ntoskrnl/kse/kse.c\n M ntoskrnl/kse/versionlie.c\n M ntoskrnl/ntoskrnl.spec\n M ntoskrnl/ps/psmgr.c\n M ntoskrnl/rtl/misc.c\n M sdk/include/ndk/ntndk.h\n M sdk/include/ndk/obtypes.h\n M sdk/include/ndk/rtlfuncs.h\n M sdk/include/ndk/tests/nt6/nt6_contracts_x86.c\n?? dll/win32/kernel32/kernel32_vista/SetFileInformationByHandle.c\n?? docs/nt6/ETAPA2.md\n?? docs/nt6/KSE-VERSIONLIE.md\n?? modules/rostests/apitests/kernel32/SetFileInformationByHandle.c\n?? modules/rostests/kmtests/ntos_ps/PsGetVersion.c\n?? ntoskrnl/io/iomgr/rwverify.c\n?? sdk/include/ndk/ksefuncs.h",
     "dirty": true
   },
   "version": "0x502",
@@ -15,19 +15,19 @@
   "build": {
     "target": "bootcd",
     "returncode": 0,
-    "tail": "ninja: Entering directory `/home/demox/build-nt6-502-nt6'\n[1/10758] Performing build step for 'host-tools'\nninja: no work to do.\n[2/9] cd /home/demox/build-nt6-502-nt6/boot && /home/demox/build-nt6-502-nt6/host-tools/bin/fatten /home/demox/build-nt6-502-nt6/boot/efisys.bin -format 2880 EFIBOOT -boot /home/demox/build-nt6-502-nt6/boot/freeldr/bootsect/fat.bin -mkdir EFI -mkdir EFI/BOOT -add /home/demox/build-nt6-502-nt6/boot/freeldr/freeldr/uefildr.efi EFI/BOOT/bootia32.efi\n[3/9] Generating winemsi.tlb\n[4/7] Generating reactos.inf, __some_non_existent_file\n[5/6] cd /home/demox/build-nt6-502-nt6/boot && /home/demox/build-nt6-502-nt6/host-tools/bin/mkisofs -quiet -o /home/demox/build-nt6-502-nt6/liveimg.iso -iso-level 4 -publisher \"ReactOS Project\" -preparer \"ReactOS Project\" -volid ReactOS -volset ReactOS -duplicates-once -no-cache-inodes -graft-points -path-list /home/demox/build-nt6-502-nt6/boot/livecd.Debug.lst\nWarning: Creating ISO-9660:1999 (version 2) filesystem.\nWarning: ISO-9660 filenames longer than 31 may cause buffer overflows in the OS.\n[6/6] cd /home/demox/build-nt6-502-nt6/boot && /home/demox/build-nt6-502-nt6/host-tools/bin/mkisofs -quiet -o /home/demox/build-nt6-502-nt6/bootcd.iso -iso-level 4 -publisher \"ReactOS Project\" -preparer \"ReactOS Project\" -volid ReactOS -volset ReactOS -eltorito-platform x86 -eltorito-boot loader/isoboot.bin -no-emul-boot -boot-load-size 4 -eltorito-alt-boot -eltorito-platform efi -eltorito-boot loader/efisys.bin -no-emul-boot -hide boot.catalog -sort /home/demox/build-nt6-502-nt6/boot/bootfiles.sort -duplicates-once -no-cache-inodes -graft-points -path-list /home/demox/build-nt6-502-nt6/boot/bootcd.Debug.lst && /home/demox/build-nt6-502-nt6/host-tools/bin/isohybrid -b /home/demox/build-nt6-502-nt6/boot/freeldr/bootsect/isombr.bin -t 0x96 /home/demox/build-nt6-502-nt6/bootcd.iso\nWarning: Creating ISO-9660:1999 (version 2) filesystem.\nWarning: ISO-9660 filenames longer than 31 may cause buffer overflows in the OS.\n"
+    "tail": "module hal/halx86/halmacpi.dll\n[993/1014] Linking C shared module hal/halx86/halacpi.dll\n[994/1014] Linking C shared module hal/halx86/halxbox.dll\n[995/1014] Linking C shared module hal/halx86/hal.dll\n[996/1014] cd /home/demox/build-nt6-502-nt6/boot && /home/demox/build-nt6-502-nt6/host-tools/bin/fatten /home/demox/build-nt6-502-nt6/boot/efisys.bin -format 2880 EFIBOOT -boot /home/demox/build-nt6-502-nt6/boot/freeldr/bootsect/fat.bin -mkdir EFI -mkdir EFI/BOOT -add /home/demox/build-nt6-502-nt6/boot/freeldr/freeldr/uefildr.efi EFI/BOOT/bootia32.efi\n[997/1014] Linking C shared module hal/halx86/halpc98.dll\n[998/1014] Linking C shared module sdk/lib/drivers/wdf/wdfldr/wdfldr.sys\n[999/1014] Generating freeldr.sys\n[1000/1014] Linking CXX executable boot/freeldr/fdebug/fdebug.exe\n[1001/1014] Linking C shared module hal/halx86/halaacpi.dll\n[1002/1014] Linking CXX executable boot/freeldr/install/installfreeldr.exe\n[1003/1014] Linking C executable boot/freeldr/freeldr/rosload.exe\n[1004/1014] Linking C shared library base/setup/lib/setuplib.dll\n[1005/1014] Linking C executable base/setup/usetup/usetup.exe\n[1006/1014] Linking CXX executable base/setup/reactos/reactos.exe\n[1007/1014] Linking CXX shared library sdk/lib/drivers/wdf/wdf01000.sys\n[1008/1014] Linking CXX executable ntoskrnl/ntkrnlmp/ntkrnlmp.exe\n[1009/1014] Linking CXX executable ntoskrnl/ntoskrnl.exe\n[1010/1014] Linking CXX shared module win32ss/dwm/milcore/core/dll/milcore.dll\n[1011/1014] Generating reactos.inf, __some_non_existent_file\n[1012/1014] cd /home/demox/build-nt6-502-nt6/boot && /home/demox/build-nt6-502-nt6/host-tools/bin/mkisofs -quiet -o /home/demox/build-nt6-502-nt6/liveimg.iso -iso-level 4 -publisher \"ReactOS Project\" -preparer \"ReactOS Project\" -volid ReactOS -volset ReactOS -duplicates-once -no-cache-inodes -graft-points -path-list /home/demox/build-nt6-502-nt6/boot/livecd.Debug.lst\nWarning: Creating ISO-9660:1999 (version 2) filesystem.\nWarning: ISO-9660 filenames longer than 31 may cause buffer overflows in the OS.\n[1013/1014] Generating reactos.cab\nOptional file skipped (does not exist): /home/demox/reactos-gaming/modules/optional/DroidSansFallback.ttf.\nOptional file skipped (does not exist): /home/demox/reactos-gaming/modules/optional/mingliu.ttc.\nOptional file skipped (does not exist): /home/demox/reactos-gaming/modules/optional/simsun.ttc.\nOptional file skipped (does not exist): /home/demox/reactos-gaming/modules/optional/mssong.ttf.\nOptional file skipped (does not exist): /home/demox/reactos-gaming/modules/optional/msgothic.ttc.\nOptional file skipped (does not exist): /home/demox/reactos-gaming/modules/optional/msmincho.ttc.\nOptional file skipped (does not exist): /home/demox/reactos-gaming/modules/optional/gulim.ttc.\nOptional file skipped (does not exist): /home/demox/reactos-gaming/modules/optional/batang.ttc.\nOptional file skipped (does not exist): /home/demox/reactos-gaming/modules/optional/NOTICE_for_Droid_Font.txt.\nOptional file skipped (does not exist): /home/demox/reactos-gaming/modules/optional/viostor.inf.\nOptional file skipped (does not exist): /home/demox/reactos-gaming/modules/optional/viostor.cat.\nOptional file skipped (does not exist): /home/demox/reactos-gaming/modules/optional/viostor.sys.\nOptional file skipped (does not exist): /home/demox/reactos-gaming/modules/optional/qxl.inf.\nOptional file skipped (does not exist): /home/demox/reactos-gaming/modules/optional/qxl.cat.\nOptional file skipped (does not exist): /home/demox/reactos-gaming/modules/optional/qxl.sys.\nOptional file skipped (does not exist): /home/demox/reactos-gaming/modules/optional/qxldd.dll.\nOptional file skipped (does not exist): /home/demox/reactos-gaming/modules/optional/b57win32.inf.\nOptional file skipped (does not exist): /home/demox/reactos-gaming/modules/optional/b57win32.cat.\nOptional file skipped (does not exist): /home/demox/reactos-gaming/modules/optional/b57xp32.sys.\nOptional file skipped (does not exist): /home/demox/reactos-gaming/modules/optional/bcmwl5.inf.\nOptional file skipped (does not exist): /home/demox/reactos-gaming/modules/optional/bcm43xx.cat.\nOptional file skipped (does not exist): /home/demox/reactos-gaming/modules/optional/bcmwl5.sys.\nOptional file skipped (does not exist): /home/demox/reactos-gaming/modules/optional/alcxwdm.inf.\nOptional file skipped (does not exist): /home/demox/reactos-gaming/modules/optional/alcxwdm.sys.\nOptional file skipped (does not exist): /home/demox/reactos-gaming/modules/optional/mfc42.dll.\nOptional file skipped (does not exist): /home/demox/reactos-gaming/modules/optional/mfc42u.dll.\nOptional file skipped (does not exist): /home/demox/reactos-gaming/modules/optional/mfc71.dll.\nOptional file skipped (does not exist): /home/demox/reactos-gaming/modules/optional/mfc71u.dll.\nOptional file skipped (does not exist): /home/demox/reactos-gaming/modules/optional/msvbvm50.dll.\nOptional file skipped (does not exist): /home/demox/reactos-gaming/modules/optional/msvbvm60.dll.\nOptional file skipped (does not exist): /home/demox/reactos-gaming/modules/optional/msvcirt.dll.\nOptional file skipped (does not exist): /home/demox/reactos-gaming/modules/optional/msvcp71.dll.\nOptional file skipped (does not exist): /home/demox/reactos-gaming/modules/optional/msvcr71.dll.\nOptional file skipped (does not exist): /home/demox/reactos-gaming/modules/optional/vmx_fb.dll.\nOptional file skipped (does not exist): /home/demox/reactos-gaming/modules/optional/vmx_mode.dll.\nOptional file skipped (does not exist): /home/demox/reactos-gaming/modules/optional/vmx_svga.inf.\nOptional file skipped (does not exist): /home/demox/reactos-gaming/modules/optional/vmx_svga.sys.\nOptional file skipped (does not exist): /home/demox/reactos-gaming/modules/optional/vmx_svgaver.dll.\nOptional file skipped (does not exist): /home/demox/reactos-gaming/modules/optional/vmwogl32.dll.\nOptional file skipped (does not exist): /home/demox/reactos-gaming/modules/optional/vmwogl64.dll.\nOptional file skipped (does not exist): /home/demox/reactos-gaming/modules/optional/vmxnet3ndis5.inf.\nOptional file skipped (does not exist): /home/demox/reactos-gaming/modules/optional/vmxnet3n51x86.sys.\nOptional file skipped (does not exist): /home/demox/reactos-gaming/modules/optional/wine_gecko-2.40-x86.msi.\nOptional file skipped (does not exist): /home/demox/reactos-gaming/modules/optional/winevdm_setup.exe.\nOptional file skipped (does not exist): /home/demox/reactos-gaming/modules/optional/avcodec-62.dll.\nOptional file skipped (does not exist): /home/demox/reactos-gaming/modules/optional/avdevice-62.dll.\nOptional file skipped (does not exist): /home/demox/reactos-gaming/modules/optional/avfilter-11.dll.\nOptional file skipped (does not exist): /home/demox/reactos-gaming/modules/optional/avformat-62.dll.\nOptional file skipped (does not exist): /home/demox/reactos-gaming/modules/optional/avutil-60.dll.\nOptional file skipped (does not exist): /home/demox/reactos-gaming/modules/optional/swresample-6.dll.\nOptional file skipped (does not exist): /home/demox/reactos-gaming/modules/optional/swscale-9.dll.\n[1014/1014] cd /home/demox/build-nt6-502-nt6/boot && /home/demox/build-nt6-502-nt6/host-tools/bin/mkisofs -quiet -o /home/demox/build-nt6-502-nt6/bootcd.iso -iso-level 4 -publisher \"ReactOS Project\" -preparer \"ReactOS Project\" -volid ReactOS -volset ReactOS -eltorito-platform x86 -eltorito-boot loader/isoboot.bin -no-emul-boot -boot-load-size 4 -eltorito-alt-boot -eltorito-platform efi -eltorito-boot loader/efisys.bin -no-emul-boot -hide boot.catalog -sort /home/demox/build-nt6-502-nt6/boot/bootfiles.sort -duplicates-once -no-cache-inodes -graft-points -path-list /home/demox/build-nt6-502-nt6/boot/bootcd.Debug.lst && /home/demox/build-nt6-502-nt6/host-tools/bin/isohybrid -b /home/demox/build-nt6-502-nt6/boot/freeldr/bootsect/isombr.bin -t 0x96 /home/demox/build-nt6-502-nt6/bootcd.iso\nWarning: Creating ISO-9660:1999 (version 2) filesystem.\nWarning: ISO-9660 filenames longer than 31 may cause buffer overflows in the OS.\n"
   },
   "smoke": {
     "returncode": 0,
     "passed": true,
-    "output": "PASS: booted to userland (18.0s, serial=/home/demox/build-nt6-502-nt6/nt6-smoke-serial.log)\n",
+    "output": "PASS: booted to userland (17.0s, serial=/home/demox/build-nt6-502-nt6/nt6-smoke-serial.log)\n",
     "reason": "booted to userland",
     "timeout": false,
-    "elapsed_seconds": 18.0,
+    "elapsed_seconds": 17.0,
     "iso": "/home/demox/build-nt6-502-nt6/bootcd.iso",
-    "iso_sha256": "b9754577d5964b30b785d51b43568e6da6980fa840621e2800da5c7623d308ec",
+    "iso_sha256": "4f0fb9f8432c993a55adc8263388fea560f595a1ab64378c661be81a7d4f37e2",
     "serial_log": "/home/demox/build-nt6-502-nt6/nt6-smoke-serial.log",
-    "qemu_log": "/tmp/nt6-smoke-2f5724zk/qemu.log",
+    "qemu_log": "/tmp/nt6-smoke-soqelj2e/qemu.log",
     "failures": [],
     "debugger": [],
     "booted": true,
@@ -43,64 +43,64 @@
     {
       "path": "bootcd.iso",
       "present": true,
-      "size": 390070272,
-      "sha256": "b9754577d5964b30b785d51b43568e6da6980fa840621e2800da5c7623d308ec"
+      "size": 502267904,
+      "sha256": "4f0fb9f8432c993a55adc8263388fea560f595a1ab64378c661be81a7d4f37e2"
     },
     {
       "path": "liveimg.iso",
       "present": true,
-      "size": 298858496,
-      "sha256": "8370b336e453ce1af60a2308540b539f40fbe9bb0e8d088fd2a9f8a358c493f0"
+      "size": 384903168,
+      "sha256": "ee3d15a665b8fd997df7bbb43c876be1c630c802e64816eee79b15ac8acf881f"
     },
     {
       "path": "ntoskrnl/ntoskrnl.exe",
       "present": true,
-      "size": 5312512,
-      "sha256": "13543ae8779796c64af0d54602e2ef731b0069de637a49e1cb24a960861043ae"
+      "size": 5316608,
+      "sha256": "ab094ec142a29c8c58ee845aa41fcc92d5fc259ba345c263bc3666ab6960c03f"
     },
     {
       "path": "ntoskrnl/ntkrnlmp/ntkrnlmp.exe",
       "present": true,
-      "size": 5455872,
-      "sha256": "bb2b23edc2385c9987da9a6254a17982db2028f2cb19cb822cbfd580941cc042"
+      "size": 5464064,
+      "sha256": "fdbbb178927f4c774ccd6921109d8029de446f2d4a67bc860c72c6cdb6d7db72"
     },
     {
       "path": "dll/ntdll/ntdll.dll",
       "present": true,
       "size": 1426432,
-      "sha256": "e157da4ae313150f164d764bbc543461a4a749e4703541a75ddbfd7b4e2cb5f7"
+      "sha256": "216a5bccf0dea43bfe65d1caec3ae29260ff08e3eab64207feccd388ed3901cb"
     },
     {
       "path": "dll/ntdll/nt_0600/ntdll_vista.dll",
       "present": true,
       "size": 114688,
-      "sha256": "af1256b5596242fc22ff1ef940c572f13d956724aaf448f728869df7787ea86b"
+      "sha256": "f74bc32cfc1bae7141a5918ec21edfb1203f0e267b24f28a5110839fce8d47f6"
     },
     {
       "path": "dll/win32/kernel32/kernel32.dll",
       "present": true,
       "size": 3186688,
-      "sha256": "f881e846036f5e5201cdcc1a216c18a724a21cbde470ec3d4690ae1eeadd8af1"
+      "sha256": "28ea2f76ff53bab46b400e517afc2ed247f6b5a702f36976f8bfe9d1eb0ebe07"
     },
     {
       "path": "dll/win32/kernelbase/kernelbase_ros.dll",
       "present": true,
       "size": 209408,
-      "sha256": "293d3ed7115fb3ce29cedbfef3a064e13e139daede392f6af17129930d6c8527"
+      "sha256": "ae7e2f14fb7b9c0eaa64f45d8acde5a2aaf9a0722a088e65634e0eeaf81800e8"
     },
     {
       "path": "win32ss/win32k.sys",
       "present": true,
       "size": 3559424,
-      "sha256": "34d5344c4a34c2b9b994480f4accb4a3df21cc35cedbb0565e7f148bef51e3b9"
+      "sha256": "e83a672b4739163c5061d2da3649449a400d89c56d720c2f382ab88e34b03238"
     }
   ],
   "config": {
     "CMAKE_BUILD_TYPE": "Debug",
     "ARCH": "i386",
     "DLL_EXPORT_VERSION": "0x502",
-    "ENABLE_ROSTESTS": "OFF",
-    "ENABLE_ROSAPPS": "OFF",
+    "ENABLE_ROSTESTS": "1",
+    "ENABLE_ROSAPPS": "1",
     "GENERATE_DEPENDENCY_GRAPH": "ON",
     "NT6_CONTRACTS": "OFF",
     "NT6_PRODUCT_VERSION": "ON",

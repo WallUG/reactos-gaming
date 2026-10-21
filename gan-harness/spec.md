@@ -109,3 +109,52 @@ ninja -C <build> ndk_tests
 - `docs/nt6/baseline-0x502-nt6.json`
 - `docs/nt6/INVENTARIO.md`
 - logs de `nt6-smoke.json` y serial por slice
+
+# Ronda 2 — KSE version lie, contratos NT 6.0 y primera vertical de Etapa 2
+
+## K1 — KSE version lie por modulo del llamante
+
+El shim "versionlie" no protegia al driver NVIDIA: el motor KSE de este arbol
+no aplica las colecciones de exportacion (`KsepGetShimForDriver` es
+`UNIMPLEMENTED_ONCE`) y el SDB no se parsea en runtime.
+
+La mentira se decide ahora por el modulo del llamante:
+`KseShouldLieToCaller()` busca el modulo cargado que contiene la direccion
+del llamante y comprueba su nombre contra la lista de drivers exentos
+(`nv4_mini.sys` por defecto, mas el valor de registro
+`HKLM\SYSTEM\CurrentControlSet\Control\Kse\VersionLieDrivers` y la API
+exportada `KseAddVersionLieDriver()`). `PsGetVersion()` y `RtlGetVersion()`
+consultan esa funcion.
+
+Aceptacion:
+
+- El kernel y el kmtest compilan en 0x502 y en la variante NT 6.0.
+- Test kernel-mode `PsGetVersion`: tras registrarse como exento, el driver
+  recibe 5.2.3790.
+- 0x502 y 0x600 arrancan a userland sin regresion.
+- `docs/nt6/KSE-VERSIONLIE.md` documenta el alcance, los limites y los pasos
+  de verificacion en el target de gaming.
+
+## C1 — Layouts NT 6.0 en el NDK
+
+`OBJECT_TYPE_INITIALIZER_VISTA` y `OBJECT_TYPE_INITIALIZER_VISTASP1` se
+expresan en el NDK con los offsets exactos, y el probe los verifica. El
+layout activo de ReactOS (0x4C, forma 5.2) se deja intacto: cambiarlo es
+trabajo de Etapa 5/6.
+
+Aceptacion:
+
+- El probe compila con las nuevas aserciones.
+- 0x502 y 0x600 compilan y arrancan sin cambios de comportamiento.
+
+## E1 — Primera vertical de Etapa 2
+
+`SetFileInformationByHandle` (kernel32) deja de ser un stub de version
+0x600+ y se implementa sobre `NtSetInformationFile`, con test de API.
+
+Aceptacion:
+
+- El export existe con `DLL_EXPORT_VERSION >= 0x600` y no en 0x502.
+- El apitest `SetFileInformationByHandle` compila y cubre `FileBasicInfo`,
+  `FileEndOfFileInfo` y el error de clase no soportada.
+- Las tres imagenes arrancan a userland.

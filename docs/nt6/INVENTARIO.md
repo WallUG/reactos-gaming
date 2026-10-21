@@ -1,6 +1,6 @@
 # Inventario NT 5.2 -> NT 6.0
 
-Generado desde `7846249175b` (`feat/nt6-integration`).
+Generado desde `2599b30e226` (`feat/nt6-integration`).
 
 ## Resumen
 
@@ -9,7 +9,7 @@ Generado desde `7846249175b` (`feat/nt6-integration`).
 | Targets CMake | 1252 |
 | Targets unicos | 1238 |
 | Ficheros .spec | 630 |
-| Lineas de export declaradas | 38256 |
+| Lineas de export declaradas | 38258 |
 | Lineas de stub declaradas | 6718 |
 | Syscalls listadas | 296 |
 | Syscalls NT 5.2 | 297 |
@@ -23,12 +23,12 @@ Generado desde `7846249175b` (`feat/nt6-integration`).
 | --- | ---: | ---: |
 | `base` | 3986 | 164 |
 | `boot` | 342 | 2 |
-| `dll` | 8543 | 409 |
+| `dll` | 8544 | 409 |
 | `drivers` | 2583 | 110 |
 | `hal` | 147 | 2 |
-| `modules` | 3995 | 358 |
+| `modules` | 3997 | 358 |
 | `ntoskrnl` | 491 | 4 |
-| `sdk` | 6443 | 127 |
+| `sdk` | 6444 | 127 |
 | `subsystems` | 257 | 9 |
 | `win32ss` | 2329 | 62 |
 
@@ -93,7 +93,7 @@ Top dependencias (in-degree):
 | `KTHREAD` | 31 | 1344 |
 | `KUSER_SHARED_DATA` | 26 | 858 |
 | `OBJECT_TYPE_INITIALIZER` | 22 | 32 |
-| `PEB` | 25 | 101 |
+| `PEB` | 26 | 102 |
 | `TEB` | 40 | 545 |
 | `IRP` | 249 | 1384 |
 | `KAPC` | 24 | 68 |
@@ -105,7 +105,7 @@ Los recuentos de exports y stubs cuentan lineas de `.spec` declaradas, no la tab
 | Fichero | Exports | Stubs |
 | --- | ---: | ---: |
 | `dll/win32/ucrtbase/ucrtbase.spec` | 2236 | 95 |
-| `ntoskrnl/ntoskrnl.spec` | 1463 | 0 |
+| `ntoskrnl/ntoskrnl.spec` | 1464 | 0 |
 | `dll/win32/kernelbase/wine/kernelbase.spec` | 1389 | 71 |
 | `dll/ntdll/def/ntdll.spec` | 1277 | 0 |
 | `dll/win32/msvcrt40/msvcrt40.spec` | 1010 | 449 |

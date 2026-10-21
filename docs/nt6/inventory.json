@@ -1,15 +1,15 @@
 {
   "git": {
     "branch": "feat/nt6-integration",
-    "commit": "7846249175bdd11f46c0b49991258c822a86eb78",
-    "short_commit": "7846249175b",
+    "commit": "2599b30e22633c9bbfd397ed6b32abf0ce101e8b",
+    "short_commit": "2599b30e226",
     "dirty": true
   },
   "summary": {
     "targets": 1252,
     "unique_targets": 1238,
     "spec_files": 630,
-    "spec_exports": 38256,
+    "spec_exports": 38258,
     "spec_stubs": 6718
   },
   "categories": {
@@ -22,7 +22,7 @@
       "targets": 2
     },
     "dll": {
-      "files": 8543,
+      "files": 8544,
       "targets": 409
     },
     "drivers": {
@@ -34,7 +34,7 @@
       "targets": 2
     },
     "modules": {
-      "files": 3995,
+      "files": 3997,
       "targets": 358
     },
     "ntoskrnl": {
@@ -42,7 +42,7 @@
       "targets": 4
     },
     "sdk": {
-      "files": 6443,
+      "files": 6444,
       "targets": 127
     },
     "subsystems": {
@@ -195,7 +195,7 @@
   },
   "specs": {
     "files": 630,
-    "exports": 38256,
+    "exports": 38258,
     "stubs": 6718,
     "top": [
       {
@@ -205,7 +205,7 @@
       },
       {
         "file": "ntoskrnl/ntoskrnl.spec",
-        "exports": 1463,
+        "exports": 1464,
         "stubs": 0
       },
       {
@@ -763,8 +763,8 @@
       "occurrences": 32
     },
     "PEB": {
-      "files": 25,
-      "occurrences": 101
+      "files": 26,
+      "occurrences": 102
     },
     "TEB": {
       "files": 40,
