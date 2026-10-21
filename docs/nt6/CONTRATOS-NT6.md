@@ -13,9 +13,9 @@ NT 6.0. Los contratos no se activan globalmente: `NT6_CONTRACTS=ON` y
 | C4 | `TEB` flags de debug | `InDbgPrint`, `HasFiberData` (BOOLEAN) | `DbgInDebugPrint`, `DbgHasFiberData` (bits) | `sdk/include/ndk/peb_teb.h:366`, `:447` | `nt6_contract_probe` |
 | C5 | `KTHREAD` Vista | `Iopl`, sin `CycleTime`/`QuantumTarget` | `OtherPlatformFill`, `CycleTime` 0x10, `QuantumTarget` 0x20 | `sdk/include/ndk/ketypes.h:1699` | `winvista_x86.c` |
 | C6 | `KUSER_SHARED_DATA` Vista | `TraceLogging` | `SharedDataFlags`, version en 0x26C/0x270 | `sdk/include/ndk/ketypes.h:648` | `winvista_x86.c` |
-| C7 | `KPROCESS` base de paginas | `DirectoryTableBase[2]` | `DirectoryTableBase` + `Unused0` | `sdk/include/ndk/ketypes.h:2234` | `nt6_contract_probe` |
-| C8 | `KDPC_DATA` lista | `LIST_ENTRY DpcListHead` | `KDPC_LIST DpcList` | `sdk/include/ndk/ketypes.h:994` | compilacion NDK |
-| C9 | `ETHREAD`/`EPROCESS` Vista | layout NT 5.2 | `KeyedWaitSemaphore`, `RateControlApc`, `SpareUlong0`, `AlpcWaitSemaphore` | `sdk/include/ndk/pstypes.h:1240` | pendiente ABI completa |
+| C7 | `KPROCESS` base de paginas | `DirectoryTableBase[2]` | `DirectoryTableBase` + `Unused0` | `sdk/include/ndk/ketypes.h:2243` | union en el NDK, probe |
+| C8 | `KDPC_DATA` lista | `LIST_ENTRY DpcListHead` | `KDPC_LIST DpcList` | `sdk/include/ndk/ketypes.h:1000` | probe |
+| C9 | `ETHREAD`/`EPROCESS` Vista | layout NT 5.2 | `KeyedWaitSemaphore`, `RateControlApc`, `SpareUlong0`, `AlpcWaitSemaphore` | `sdk/include/ndk/pstypes.h:1240` | union en el NDK, desviacion de tamano fijada |
 | C10 | `OBJECT_TYPE_INITIALIZER` | 0x4C, callbacks 0x2C-0x48 (x86) | mismos offsets, +`ObjectTypeFlags`/`ObjectTypeCode`; SP1 anade `RetainAccess` (0x50) | `sdk/include/ndk/obtypes.h:374` | probe ABI |
 | C11 | Syscalls NT 6.0 | 297 syscalls | 22 adiciones (ALPC, keyed events, etc.) | `ntoskrnl/include/sysfuncs.h:301` | `tools/nt6/inventory.py` |
 | C12 | `NtDrawText` | presente en `sysfuncs.h` | - | `ntoskrnl/include/sysfuncs.h:73` | `tools/nt6/inventory.py` |
@@ -123,15 +123,35 @@ El layout Vista es compatible en tamano con la ruta ReactOS, pero ReactOS usa
 en `ntoskrnl` hacen falta overlays como los del arbol de referencia
 (`ReactOS-NT6.0/sdk/include/ndk/ketypes.h`), no un simple cambio de rama.
 
-### C9 — ETHREAD/EPROCESS
+### C7/C8/C9 — Estructuras del kernel
 
 Los campos Vista (`KeyedWaitSemaphore`, `RateControlApc`, `SpareUlong0`,
-`AlpcWaitSemaphore`) existen bajo `NTDDI_LONGHORN`. Ademas, el arbol define
-campos solo-ReactOS bajo `__REACTOS__`: `ETHREAD.CycleTime` (0x2A0),
-`ETHREAD.CycleTimeHigh` y `EPROCESS.CycleTime` (0x270). Eso hace que
-`sizeof(ETHREAD)`/`sizeof(EPROCESS)` no coincidan con Windows Vista. Es una
-desviacion conocida; la referencia la resuelve con unions y overlays. No se
-declara ABI completa hasta corregirla.
+`AlpcWaitSemaphore`) existen bajo `NTDDI_LONGHORN`. Lo que se ha hecho en esta
+fase es **unificar lo unificable y fijar lo que se aparta**:
+
+Uniones en el NDK (mismo tamano que antes, los dos nombres disponibles):
+
+- `KTHREAD`: `OtherPlatformFill` (Vista) y `Iopl` (ReactOS) en el mismo byte.
+- `KPROCESS`: `DirectoryTableBase` (Vista), `Unused0` (Vista) y
+  `DirectoryTableBaseArray[2]` (ReactOS, lo usa el gestor de memoria ARM3
+  para la tabla de paginas del hiperespacio) en el mismo slot de 8 bytes.
+- `ETHREAD`: `SpareUlong0` (Vista) y `GrantedAccess` (ReactOS).
+- `EPROCESS`: `ExceptionPort` junto a `ExceptionPortData`/`Value`/`State`, y
+  `RotateInProgress` (ReactOS) junto a `HyperSpaceLock`.
+
+Desviaciones que **no** se pueden unificar sin tocar el kernel, y que quedan
+fijadas con aserciones en el probe:
+
+| Estructura | ReactOS | Windows NT 6.0 | Motivo |
+| --- | --- | --- | --- |
+| `ETHREAD` | 0x2B0 | 0x2A0 | `ETHREAD.CycleTime` (0x2A0) y `CycleTimeHigh`, campos solo-ReactOS: en Windows el tiempo de ciclo vive en `KTHREAD` |
+| `EPROCESS` | 0x278 | 0x270 | `EPROCESS.CycleTime` (0x270), mismo origen |
+
+Eliminar esas dos desviaciones exige mover el tiempo de ciclo a
+`KTHREAD`/`KPROCESS`, que es un cambio del kernel (Etapa 5/6). Hasta entonces
+el probe fija los tamamos de ReactOS y esta tabla deja constancia de los de
+Windows, para que la migracion del kernel no pueda cambiar el layout sin
+avisar.
 
 ### C11/C12 — Syscalls
 

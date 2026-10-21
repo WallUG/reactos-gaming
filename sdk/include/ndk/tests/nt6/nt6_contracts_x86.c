@@ -199,10 +199,46 @@ C_ASSERT(FIELD_OFFSET(OBJECT_TYPE_INITIALIZER_VISTASP1, OkayToCloseProcedure) ==
 C_ASSERT(FIELD_OFFSET(PEB, HotpatchInformation) == 0x50);
 C_ASSERT(FIELD_SIZE(PEB, HotpatchInformation) == sizeof(PVOID));
 
-/* KPROCESS: Vista uses a scalar DirectoryTableBase plus Unused0 */
+/*
+ * Kernel structures.
+ *
+ * KTHREAD has the Windows NT 6.0 layout, and the ReactOS names are available
+ * in the same slot (Iopl / OtherPlatformFill).
+ */
+C_ASSERT(sizeof(KTHREAD) == 0x1E0);
+C_ASSERT(FIELD_OFFSET(KTHREAD, OtherPlatformFill) == 0x16F);
+C_ASSERT(FIELD_OFFSET(KTHREAD, Iopl) == 0x16F);
+
+/*
+ * ETHREAD is 0x10 bytes bigger than in Windows NT 6.0 (0x2A0): ReactOS keeps
+ * the cycle time fields that Windows moved to KTHREAD. The deviation goes
+ * away when the kernel moves them, in Etapa 5/6.
+ */
+C_ASSERT(sizeof(ETHREAD) == 0x2B0);
+C_ASSERT(FIELD_OFFSET(ETHREAD, SpareUlong0) == 0x25C);
+C_ASSERT(FIELD_OFFSET(ETHREAD, GrantedAccess) == 0x25C);
+
+/*
+ * EPROCESS is 0x8 bytes bigger than in Windows NT 6.0 (0x270), for the same
+ * reason.
+ */
+C_ASSERT(sizeof(EPROCESS) == 0x278);
+C_ASSERT(FIELD_OFFSET(EPROCESS, ExceptionPortData) == 0xE8);
+C_ASSERT(FIELD_OFFSET(EPROCESS, ExceptionPort) == 0xE8);
+C_ASSERT(FIELD_OFFSET(EPROCESS, RotateInProgress) == 0xFC);
+C_ASSERT(FIELD_OFFSET(EPROCESS, HyperSpaceLock) == 0xFC);
+
+/*
+ * KPROCESS: Windows NT 6.0 uses a scalar DirectoryTableBase plus Unused0,
+ * ReactOS keeps the two entry array for the ARM3 memory manager. The union
+ * holds both and keeps the size of both variants.
+ */
+C_ASSERT(sizeof(KPROCESS) == 0x80);
 C_ASSERT(FIELD_OFFSET(KPROCESS, DirectoryTableBase) == 0x18);
-C_ASSERT(FIELD_OFFSET(KPROCESS, Unused0) == 0x1C);
-C_ASSERT(FIELD_SIZE(KPROCESS, DirectoryTableBase) == sizeof(ULONG_PTR));
+C_ASSERT(sizeof(((KPROCESS *)0)->DirectoryTableBaseArray) == 2 * sizeof(ULONG_PTR));
+
+/* KDPC_DATA: the NT 6.0 layout uses a KDPC_LIST */
+C_ASSERT(sizeof(KDPC_DATA) == 0x18);
 
 /* KUSER_SHARED_DATA: the version fields keep their Vista offsets */
 C_ASSERT(FIELD_OFFSET(KUSER_SHARED_DATA, NtMajorVersion) == 0x26C);

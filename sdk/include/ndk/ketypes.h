@@ -1696,7 +1696,13 @@ typedef struct _KTHREAD
 #endif // ]
 #if defined(_M_IX86) // [
 #if (NTDDI_VERSION >= NTDDI_LONGHORN) // [
-    UCHAR OtherPlatformFill;
+    /* Windows NT 6.0 calls this byte OtherPlatformFill, ReactOS uses it for
+     * the I/O privilege level. Both names are available at the same offset. */
+    union
+    {
+        UCHAR OtherPlatformFill;
+        UCHAR Iopl;
+    };
 #else // ][
     UCHAR Iopl;
 #endif // ]
@@ -2231,8 +2237,16 @@ typedef struct _KPROCESS
     DISPATCHER_HEADER Header;
     LIST_ENTRY ProfileListHead;
 #if (NTDDI_VERSION >= NTDDI_LONGHORN)
-    ULONG_PTR DirectoryTableBase;
-    ULONG_PTR Unused0;
+    /* Windows NT 6.0 uses a scalar DirectoryTableBase followed by Unused0.
+     * ReactOS keeps the two entry array, because the ARM3 memory manager
+     * uses the second entry for the hyperspace page directory. The union
+     * keeps the size of both variants. */
+    union
+    {
+        ULONG_PTR DirectoryTableBase;
+        ULONG_PTR DirectoryTableBaseArray[2];
+        ULONG_PTR Unused0;
+    };
 #else
     ULONG_PTR DirectoryTableBase[2];
 #endif

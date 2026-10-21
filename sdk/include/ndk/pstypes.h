@@ -1273,7 +1273,13 @@ typedef struct _ETHREAD
 #endif
     ULONG ReadClusterSize;
 #if (NTDDI_VERSION >= NTDDI_LONGHORN)
-    ULONG SpareUlong0;
+    /* Windows NT 6.0 calls this slot SpareUlong0, ReactOS uses it for the
+     * granted access mask. Both names are available at the same offset. */
+    union
+    {
+        ULONG SpareUlong0;
+        ACCESS_MASK GrantedAccess;
+    };
 #else
     ACCESS_MASK GrantedAccess;
 #endif
@@ -1401,6 +1407,7 @@ typedef struct _EPROCESS
         PVOID ExceptionPortData;
         ULONG ExceptionPortValue;
         UCHAR ExceptionPortState:3;
+        PVOID ExceptionPort;
     };
 #else
     PVOID ExceptionPort;
@@ -1410,7 +1417,14 @@ typedef struct _EPROCESS
     PFN_NUMBER WorkingSetPage;
 #if (NTDDI_VERSION >= NTDDI_LONGHORN)
     EX_PUSH_LOCK AddressCreationLock;
-    PETHREAD RotateInProgress;
+    /* Windows NT 6.0 has no per process field here, ReactOS uses the slot
+     * for the per process hyperspace lock. Both names are available at the
+     * same offset. */
+    union
+    {
+        PETHREAD RotateInProgress;
+        KSPIN_LOCK HyperSpaceLock;
+    };
 #else
     KGUARDED_MUTEX AddressCreationLock;
     KSPIN_LOCK HyperSpaceLock;
