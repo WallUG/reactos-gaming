@@ -1,0 +1,127 @@
+{
+  "schema": 1,
+  "generated_at": "2026-10-21T02:25:35.116045+00:00",
+  "git": {
+    "branch": "feat/nt6-integration",
+    "commit": "7846249175bdd11f46c0b49991258c822a86eb78",
+    "short_commit": "7846249175b",
+    "status": "M .gitignore\n M CMakeLists.txt\n M boot/bootdata/CMakeLists.txt\n M boot/freeldr/freeldr/include/freeldr.h\n M boot/freeldr/freeldr/ntldr/winldr.c\n M dll/win32/CMakeLists.txt\n M dll/win32/rtworkq/CMakeLists.txt\n M ntoskrnl/ex/init.c\n M sdk/cmake/CMakeMacros.cmake\n M sdk/cmake/config.cmake\n M sdk/include/ndk/tests/CMakeLists.txt\n M sdk/include/psdk/ntverp.h\n?? docs/nt6/\n?? gan-harness/\n?? ntoskrnl/io/iomgr/rwverify.c\n?? sdk/include/ndk/tests/nt6/\n?? tools/",
+    "dirty": true
+  },
+  "version": "0x600",
+  "label": "0x600",
+  "build_dir": "/home/demox/build-nt6-600",
+  "configure": null,
+  "build": {
+    "target": "bootcd",
+    "returncode": 0,
+    "tail": "ninja: Entering directory `/home/demox/build-nt6-600'\n[1/13310] Performing build step for 'host-tools'\nninja: no work to do.\n[2/9] cd /home/demox/build-nt6-600/boot && /home/demox/build-nt6-600/host-tools/bin/fatten /home/demox/build-nt6-600/boot/efisys.bin -format 2880 EFIBOOT -boot /home/demox/build-nt6-600/boot/freeldr/bootsect/fat.bin -mkdir EFI -mkdir EFI/BOOT -add /home/demox/build-nt6-600/boot/freeldr/freeldr/uefildr.efi EFI/BOOT/bootia32.efi\n[3/9] Generating winemsi.tlb\n[4/7] Generating reactos.inf, __some_non_existent_file\n[5/6] cd /home/demox/build-nt6-600/boot && /home/demox/build-nt6-600/host-tools/bin/mkisofs -quiet -o /home/demox/build-nt6-600/liveimg.iso -iso-level 4 -publisher \"ReactOS Project\" -preparer \"ReactOS Project\" -volid ReactOS -volset ReactOS -duplicates-once -no-cache-inodes -graft-points -path-list /home/demox/build-nt6-600/boot/livecd.Debug.lst\nWarning: Creating ISO-9660:1999 (version 2) filesystem.\nWarning: ISO-9660 filenames longer than 31 may cause buffer overflows in the OS.\n[6/6] cd /home/demox/build-nt6-600/boot && /home/demox/build-nt6-600/host-tools/bin/mkisofs -quiet -o /home/demox/build-nt6-600/bootcd.iso -iso-level 4 -publisher \"ReactOS Project\" -preparer \"ReactOS Project\" -volid ReactOS -volset ReactOS -eltorito-platform x86 -eltorito-boot loader/isoboot.bin -no-emul-boot -boot-load-size 4 -eltorito-alt-boot -eltorito-platform efi -eltorito-boot loader/efisys.bin -no-emul-boot -hide boot.catalog -sort /home/demox/build-nt6-600/boot/bootfiles.sort -duplicates-once -no-cache-inodes -graft-points -path-list /home/demox/build-nt6-600/boot/bootcd.Debug.lst && /home/demox/build-nt6-600/host-tools/bin/isohybrid -b /home/demox/build-nt6-600/boot/freeldr/bootsect/isombr.bin -t 0x96 /home/demox/build-nt6-600/bootcd.iso\nWarning: Creating ISO-9660:1999 (version 2) filesystem.\nWarning: ISO-9660 filenames longer than 31 may cause buffer overflows in the OS.\n"
+  },
+  "smoke": {
+    "returncode": 0,
+    "passed": true,
+    "output": "PASS: booted to userland (17.0s, serial=/home/demox/build-nt6-600/nt6-smoke-serial.log)\n",
+    "reason": "booted to userland",
+    "timeout": false,
+    "elapsed_seconds": 17.0,
+    "iso": "/home/demox/build-nt6-600/bootcd.iso",
+    "iso_sha256": "b52ebd86fd5d28bb0f341c43fd5910e1a4dbc1a6b45858db8b4b7086f2bbf580",
+    "serial_log": "/home/demox/build-nt6-600/nt6-smoke-serial.log",
+    "qemu_log": "/tmp/nt6-smoke-vq58rf4k/qemu.log",
+    "failures": [],
+    "debugger": [],
+    "booted": true,
+    "userland": [
+      "winlogon.exe",
+      "services.c",
+      "EventLog service",
+      "sminit.c"
+    ],
+    "version": "5.2"
+  },
+  "artifacts": [
+    {
+      "path": "bootcd.iso",
+      "present": true,
+      "size": 504365056,
+      "sha256": "b52ebd86fd5d28bb0f341c43fd5910e1a4dbc1a6b45858db8b4b7086f2bbf580"
+    },
+    {
+      "path": "liveimg.iso",
+      "present": true,
+      "size": 386758656,
+      "sha256": "6c6ab4806e23ef1b2616790111ecb4e6b50d220bc3b06f9bda351c169bec3cb3"
+    },
+    {
+      "path": "ntoskrnl/ntoskrnl.exe",
+      "present": true,
+      "size": 5312512,
+      "sha256": "ce47d5fd9fff66594be000cb35080af47469d922c84cad82697ac649a8673f32"
+    },
+    {
+      "path": "ntoskrnl/ntkrnlmp/ntkrnlmp.exe",
+      "present": true,
+      "size": 5459968,
+      "sha256": "e343f58341d4b186a63ffbd22cf30a736fbbaa07252e334eac04d1866004319c"
+    },
+    {
+      "path": "dll/ntdll/ntdll.dll",
+      "present": true,
+      "size": 1532416,
+      "sha256": "e92ae5073cbea42ecd68bf8a0ca69e49d2e33361aef3c066b1f5127d2d023819"
+    },
+    {
+      "path": "dll/ntdll/nt_0600/ntdll_vista.dll",
+      "present": true,
+      "size": 114688,
+      "sha256": "67c1a5c094e171cc34a66397bab45f8f8f793e9ec2fadbcf8321d0599db808af"
+    },
+    {
+      "path": "dll/win32/kernel32/kernel32.dll",
+      "present": true,
+      "size": 3283456,
+      "sha256": "ab8bc38440556bd4382894d54d3c38ca7274bfbe0b461ad7dba45a6558cc21bc"
+    },
+    {
+      "path": "dll/win32/kernelbase/kernelbase_ros.dll",
+      "present": true,
+      "size": 208896,
+      "sha256": "095d32a6d485fe6eabb8986cfdde1b8e7c0892a0cc48483bb24340a2aa2a3a55"
+    },
+    {
+      "path": "win32ss/win32k.sys",
+      "present": true,
+      "size": 3559424,
+      "sha256": "a3e6476f249e4e1f0eb8a8d99ef2927a3be92ee832cdc276652502cbb3f21275"
+    }
+  ],
+  "config": {
+    "CMAKE_BUILD_TYPE": "Debug",
+    "ARCH": "i386",
+    "DLL_EXPORT_VERSION": "0x600",
+    "ENABLE_ROSTESTS": "1",
+    "ENABLE_ROSAPPS": "1",
+    "GENERATE_DEPENDENCY_GRAPH": "ON",
+    "NT6_CONTRACTS": "OFF",
+    "NT6_PRODUCT_VERSION": "OFF",
+    "CMAKE_C_COMPILER": "/home/demox/RosBE/i386/bin/i686-w64-mingw32-gcc",
+    "CMAKE_CXX_COMPILER": "/home/demox/RosBE/i386/bin/i686-w64-mingw32-g++"
+  },
+  "toolchain": {
+    "gcc": {
+      "command": "i686-w64-mingw32-gcc --version",
+      "returncode": 0,
+      "version": "i686-w64-mingw32-gcc (RosBE-Unix) 8.4.0"
+    },
+    "cmake": {
+      "command": "/home/demox/RosBE/bin/cmake --version",
+      "returncode": 0,
+      "version": "cmake version 3.17.2-ReactOS"
+    },
+    "ninja": {
+      "command": "/home/demox/RosBE/bin/ninja --version",
+      "returncode": 0,
+      "version": "1.13.2"
+    }
+  }
+}
