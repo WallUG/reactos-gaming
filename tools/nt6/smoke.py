@@ -23,6 +23,13 @@ USER_MARKERS = [
     "EventLog service",
     "sminit.c",
 ]
+# Markers that show that the session and the service control manager are up.
+SESSION_MARKERS = [
+    "SMSS",
+    "winlogon.exe",
+    "services.c",
+    "EventLog service",
+]
 FAILURE_MARKERS = [
     "Fatal System Error",
     "*** STOP",
@@ -74,11 +81,12 @@ def use_kvm():
         return False
 
 
-def classify(serial_text, timeout, expect_version):
+def classify(serial_text, timeout, expect_version, profile="boot"):
     failures = [marker for marker in FAILURE_MARKERS if marker in serial_text]
     debuggers = [marker for marker in DEBUGGER_MARKERS if marker in serial_text]
     booted = any(marker in serial_text for marker in SUCCESS_MARKERS)
-    userland = [marker for marker in USER_MARKERS if marker in serial_text]
+    markers = SESSION_MARKERS if profile == "session" else USER_MARKERS
+    userland = [marker for marker in markers if marker in serial_text]
     version_match = VERSION_RE.search(serial_text)
     version = f"{version_match.group(1)}.{version_match.group(2)}" if version_match else None
 
@@ -118,6 +126,9 @@ def main():
     parser.add_argument("--work-dir", type=Path, default=None)
     parser.add_argument("--keep", action="store_true")
     parser.add_argument("--expect-nt-version", default=None)
+    parser.add_argument("--profile", choices=["boot", "session"], default="boot",
+                        help="boot: userland is up; session: the session manager "
+                             "and the service control manager are up")
     parser.add_argument("--qemu", default="qemu-system-i386")
     args = parser.parse_args()
 
@@ -231,7 +242,8 @@ def main():
 
     elapsed = round(time.monotonic() - started, 1)
     serial_text = read_text(serial_log)
-    passed, reason, details = classify(serial_text, timeout, args.expect_nt_version)
+    passed, reason, details = classify(serial_text, timeout, args.expect_nt_version,
+                                        args.profile)
     if sha256(args.iso) != iso_sha256:
         passed = False
         reason = "the ISO changed while the smoke test was running"
@@ -239,6 +251,7 @@ def main():
         "passed": passed,
         "reason": reason,
         "timeout": timeout,
+        "profile": args.profile,
         "elapsed_seconds": elapsed,
         "iso": str(args.iso),
         "iso_sha256": iso_sha256,

@@ -190,6 +190,7 @@ def smoke(args, artifacts):
     ]
     if args.expect_nt_version:
         command.extend(["--expect-nt-version", args.expect_nt_version])
+    command.extend(["--profile", args.profile])
     try:
         json_out.unlink()
     except FileNotFoundError:
@@ -243,6 +244,8 @@ def main():
     parser.add_argument("--smoke", action="store_true")
     parser.add_argument("--smoke-timeout", type=int, default=150)
     parser.add_argument("--expect-nt-version", default=None)
+    parser.add_argument("--profile", choices=["boot", "session"], default="boot",
+                        help="Level that the smoke has to reach")
     parser.add_argument(
         "--output",
         type=Path,

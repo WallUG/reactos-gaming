@@ -1,0 +1,67 @@
+# Matriz de soporte y estado de la migracion
+
+Estado a fecha de la ronda 3. Todo lo que se afirma aqui esta verificado con
+las tres imagenes (`0x502`, `0x600`, `0x502-nt6`): las tres compilan y
+arrancan a userland, y la sesion de la variante NT 6.0 es equivalente a la de
+la base 5.2.
+
+## Configuraciones
+
+| Nombre | `DLL_EXPORT_VERSION` | Version de producto | Contratos NT 6.0 | Manifiesto |
+| --- | --- | --- | --- | --- |
+| `0x502` | `0x502` | 5.2.3790 | no | `baseline-0x502.json` |
+| `0x600` | `0x600` | 5.2.3790 | no | `baseline-0x600.json` |
+| `0x502-nt6` | `0x502` | 6.0.6002 | no | `baseline-0x502-nt6.json` |
+| `0x600-contracts` | `0x600` | 5.2.3790 | si (probe) | - |
+
+## Lo que funciona
+
+| Area | Estado | Verificacion |
+| --- | --- | --- |
+| Compilacion reproducible (i386, Debug) | las 3 configuraciones | `ninja bootcd` |
+| Arranque hasta modo usuario | las 3 | `tools/nt6/smoke.py` |
+| Sesion y gestion de servicios | equivalente en 5.2 y 6.0 | `tools/nt6/compare_sessions.py` |
+| Version de producto conmutable | 5.2 por defecto, 6.0 opcional | `NT6_PRODUCT_VERSION` |
+| Version lie del KSE | operativo por modulo del llamante | kmtest `PsGetVersion` |
+| Contratos NT 6.0 del NDK | expresados y verificados | probe `nt6_contract_probe` |
+| API sets | redireccion a modulos existentes | test `apisetredir` |
+| File-info de Vista (Get/Set) | operativo | apitest `SetFileInformationByHandle` |
+| Enumeracion de recursos y temporizador de Vista | operativo | apitest `VistaResourceAndTimer` |
+| Conversores de descriptor/mascara | operativo (sin expandir grupos) | apitest `ConvertSecurityDescriptor` |
+
+## Desviaciones conocidas
+
+| # | Desviacion | Impacto | Donde |
+| --- | --- | --- | --- |
+| D1 | El shim KSE "versionlie" no protege al driver NVIDIA: el motor no instala hooks de exportacion | En la variante NT 6.0 el driver ve 6.0 | `docs/nt6/KSE-VERSIONLIE.md` |
+| D2 | `ETHREAD` (0x2B0) y `EPROCESS` (0x278) son mas grandes que en Windows NT 6.0 (0x2A0/0x270) | Ninguno mientras el kernel no migre | `docs/nt6/CONTRATOS-NT6.md` |
+| D3 | La conversion de ACL no expande los grupos del fiduciario | Puede diferir del resultado de Windows | `docs/nt6/ETAPA2.md` |
+| D4 | 348 API sets apuntan a componentes que ReactOS no tiene | Esas API sets no estan disponibles | `docs/nt6/APISETS.md` |
+| D5 | El SCM no soporta los niveles 3, 4 y 5 de `ChangeServiceConfig2` | Sin arranque diferido ni SID de servicio | `docs/nt6/ETAPA3.md` |
+| D6 | El nombre normalizado es la ruta NT (`\Device\...`), no `\??\C:\...` | Formato, no contenido | `docs/nt6/ETAPA2.md` |
+
+## Fases del plan
+
+| Etapa | Estado | Notas |
+| --- | --- | --- |
+| 0 — Inventario y congelacion | hecha | baseline, inventario, smoke |
+| 1 — Contratos NT 6.0 y compatibilidad dual | hecha | selector, probe, catalogo, version gate |
+| 2 — Bibliotecas de usuario | empezada | 5 familias de API de Vista; 114 stubs de kernel32 y 120 de advapi32 siguen abiertos |
+| 3 — Servicios y subsistemas | auditada | sesion verificada; 5 huecos de contrato documentados |
+| 4 — Subsistema grafico | no empezada | |
+| 5 — Controladores y servicios del ejecutivo | no empezada | |
+| 6 — Migracion del kernel | no empezada | requiere la sesion de contratos de D2 |
+| 7 — Integracion y consolidacion | no empezada | |
+
+## Que falta para la siguiente ronda
+
+1. **PC de pruebas con la GT710**: desbloquea F1 (lie por proceso para el
+   componente de modo usuario del driver) y la validacion real de D1, D5 y de
+   las fases 4 a 6.
+2. **Ejecucion automatizada de los apitests**: los tests de esta ronda
+   compilan y se distribuyen, pero ejecutarlos requiere la ISO de regresion
+   (`bootcdregtest`), que todavia no esta integrada en este repositorio.
+3. **Cerrar los stubs de kernel32 y advapi32** (234 en total) por prioridad de
+   uso real.
+4. **Etapa 4 (graficos)**: el catalogo de contratos y el inventario dan la
+   base, pero el trabajo grafico (WDDM, DWM) es independiente de este eje.

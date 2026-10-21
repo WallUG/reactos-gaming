@@ -1,11 +1,11 @@
 {
   "schema": 1,
-  "generated_at": "2026-10-21T07:03:22.863863+00:00",
+  "generated_at": "2026-10-21T10:52:32.463587+00:00",
   "git": {
     "branch": "feat/nt6-integration",
-    "commit": "abb6d14c4aefc2eed878ff82c1d275730d93c7a6",
-    "short_commit": "abb6d14c4ae",
-    "status": "M dll/win32/advapi32/CMakeLists.txt\n M dll/win32/advapi32/advapi32.spec\n M dll/win32/kernel32/kernel32.spec\n M dll/win32/kernel32/kernel32_vista/CMakeLists.txt\n M dll/win32/kernel32/kernel32_vista/GetFileInformationByHandleEx.c\n M dll/win32/kernel32/kernel32_vista/SetFileInformationByHandle.c\n M dll/win32/kernel32/kernel32_vista/kernel32_vista.spec\n M docs/nt6/CONTRATOS-NT6.md\n M docs/nt6/ETAPA2.md\n M docs/nt6/baseline-0x502-nt6.json\n M docs/nt6/baseline-0x502.json\n M docs/nt6/baseline-0x600.json\n M gan-harness/spec.md\n M modules/rostests/apitests/CMakeLists.txt\n M modules/rostests/apitests/advapi32/CMakeLists.txt\n M modules/rostests/apitests/advapi32/testlist.c\n M modules/rostests/apitests/kernel32/CMakeLists.txt\n M modules/rostests/apitests/kernel32/SetFileInformationByHandle.c\n M modules/rostests/apitests/kernel32/testlist.c\n M sdk/include/ndk/ketypes.h\n M sdk/include/ndk/pstypes.h\n M sdk/include/ndk/tests/nt6/nt6_contracts_x86.c\n M sdk/lib/apisets/apisets.table.c\n?? dll/win32/advapi32/sec/convertsd.c\n?? dll/win32/kernel32/kernel32_vista/fileinfo.c\n?? dll/win32/kernel32/kernel32_vista/fileinfo.h\n?? dll/win32/kernel32/kernel32_vista/resource.c\n?? docs/nt6/APISETS.md\n?? docs/nt6/COMPORTAMIENTO-VERSION.md\n?? modules/rostests/apitests/advapi32/ConvertSecurityDescriptor.c\n?? modules/rostests/apitests/apisetredir/\n?? modules/rostests/apitests/kernel32/VistaResourceAndTimer.c\n?? ntoskrnl/io/iomgr/rwverify.c",
+    "commit": "255096bd90018da724b5fcc3d369878844cffe27",
+    "short_commit": "255096bd900",
+    "status": "M docs/nt6/baseline-0x502.json\n M tools/nt6/baseline.py\n M tools/nt6/smoke.py\n?? docs/nt6/ETAPA3.md\n?? docs/nt6/MATRIZ-SOPORTE.md\n?? ntoskrnl/io/iomgr/rwverify.c\n?? tools/nt6/compare_sessions.py",
     "dirty": true
   },
   "version": "0x600",
@@ -23,19 +23,20 @@
     "output": "PASS: booted to userland (17.0s, serial=/home/demox/build-nt6-600/nt6-smoke-serial.log)\n",
     "reason": "booted to userland",
     "timeout": false,
+    "profile": "session",
     "elapsed_seconds": 17.0,
     "iso": "/home/demox/build-nt6-600/bootcd.iso",
-    "iso_sha256": "9295b72cf6fed9e06c601f8cdb8ba0c6e8d08693516aeb15a15241c57ba29781",
+    "iso_sha256": "12d6f6a7ac501949e2073954d2170f5d1931e72b0d64d6fa2abaf0b594c97dc7",
     "serial_log": "/home/demox/build-nt6-600/nt6-smoke-serial.log",
-    "qemu_log": "/tmp/nt6-smoke-_6xntry_/qemu.log",
+    "qemu_log": "/tmp/nt6-smoke-is3emtva/qemu.log",
     "failures": [],
     "debugger": [],
     "booted": true,
     "userland": [
+      "SMSS",
       "winlogon.exe",
       "services.c",
-      "EventLog service",
-      "sminit.c"
+      "EventLog service"
     ],
     "version": "5.2"
   },
@@ -44,13 +45,13 @@
       "path": "bootcd.iso",
       "present": true,
       "size": 504365056,
-      "sha256": "9295b72cf6fed9e06c601f8cdb8ba0c6e8d08693516aeb15a15241c57ba29781"
+      "sha256": "12d6f6a7ac501949e2073954d2170f5d1931e72b0d64d6fa2abaf0b594c97dc7"
     },
     {
       "path": "liveimg.iso",
       "present": true,
       "size": 386850816,
-      "sha256": "c842f2ea1b5f0e07827e8db876bb8e94cef49a7f07d7189e8289f9f13b5ec3ae"
+      "sha256": "ba6ee449ec148a8cdfb0fca33d580390d4f4d4635921a616c065d403a6c90407"
     },
     {
       "path": "ntoskrnl/ntoskrnl.exe",
