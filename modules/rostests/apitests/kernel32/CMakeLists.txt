@@ -47,6 +47,7 @@ list(APPEND SOURCE
     TerminateProcess.c
     TunnelCache.c
     UEFIFirmware.c
+    VistaResourceAndTimer.c
     WideCharToMultiByte.c
     WriteFile.c
 )

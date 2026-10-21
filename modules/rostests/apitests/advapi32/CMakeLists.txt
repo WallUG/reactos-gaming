@@ -1,5 +1,6 @@
 
 list(APPEND SOURCE
+    ConvertSecurityDescriptor.c
     CreateService.c
     DuplicateTokenEx.c
     eventlog.c

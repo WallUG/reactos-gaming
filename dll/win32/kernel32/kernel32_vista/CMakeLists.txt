@@ -11,6 +11,8 @@ list(APPEND SOURCE
     firmware.c
     GetLocaleInfoEx.c
     GetFileInformationByHandleEx.c
+    fileinfo.c
+    resource.c
     SetFileInformationByHandle.c
     GetFinalPathNameByHandle.c
     GetNamedPipeClientProcessId.c

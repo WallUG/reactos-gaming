@@ -47,6 +47,74 @@ clases no se pueden expresar todavia. `FileStandardInfo` y `FileStreamInfo` no
 se pueden establecer en Windows tampoco (el kernel no las soporta para
 escritura: `IopSetOperationLength` las marca como no soportadas).
 
+## S2 — `GetFileInformationByHandleEx` completada
+
+Las seis clases que devolvian `ERROR_CALL_NOT_IMPLEMENTED` se han revisado
+contra las clases NT que el kernel soporta (`IopQueryOperationLength`):
+
+| Clase | Estado | Motivo |
+| --- | --- | --- |
+| `FileRenameInfoEx` | implementada | el layout Ex es el mismo que el de `FILE_RENAME_INFORMATION` con los flags delante; se resuelve en user mode |
+| `FileNormalizedNameInfo` | implementada | el nombre normalizado es la ruta NT del objeto, la misma que devuelve `GetFinalPathNameByHandleW(VOLUME_NAME_NT)` |
+| `FileRemoteProtocolInfo` | pendiente | necesita `FileRemoteProtocolInformation` en el kernel (Etapa 5) |
+| `FileStorageInfo` | pendiente | necesita `FileStorageInformation` en el kernel (Etapa 5) |
+| `FileDispositionInfoEx` | pendiente | necesita `FileDispositionInformationEx` en el kernel (Etapa 5) |
+| `FileCaseSensitiveInfo` | pendiente | no existe como clase NT; es un concepto de Windows 10 |
+
+El renombrado (en `Set` y en `Get`) comparte el helper `Nt6RenameFileByHandle()`
+(`dll/win32/kernel32/kernel32_vista/fileinfo.c`), que convierte la ruta DOS a
+ruta NT y reconstruye el `FILE_RENAME_INFORMATION`. Se reenvia tambien
+`RootDirectory` y se valida que el nombre quepa en el bucle del llamante y que
+esta terminado en null.
+
+`FileNormalizedNameInfo` devuelve la ruta NT del objeto
+(`\Device\HarddiskVolumeN\...`), que es la que produce
+`GetFinalPathNameByHandleW(VOLUME_NAME_NT)` en este arbol; Windows devuelve
+`\??\C:\...`. Es una diferencia de formato, no de contenido.
+
+Los tipos `FILE_RENAME_INFORMATION_EX` y `FILE_NORMALIZED_NAME_INFORMATION` no
+los declara el NDK de este arbol (que apunta a NT 5.2), asi que estan definidos
+en la cabecera privada del modulo Vista.
+
+## S3 — advapi32: conversion entre descriptor y mascara de acceso
+
+`ConvertSecurityDescriptorToAccessA/W` y `ConvertAccessToSecurityDescriptorA/W`
+eran stubs (tambien en el arbol longhorn de referencia).
+
+- `dll/win32/advapi32/sec/convertsd.c`:
+  - La conversion descriptor -> mascara recorre el DACL y suma las mascaras de
+    los ACE que conceden al fiduciario indicado, restando las de los que
+    deniegan. El ACE se recorre a mano porque ni el kernel ni este arbol
+    implementan `GetAce`.
+  - El fiduciario se resuelve con `LookupAccountNameW`.
+  - La conversion mascara -> descriptor construye un descriptor con un unico
+    ACE de acceso concedido, en una sola asignacion (descriptor y ACL juntos),
+    conservando el propietario y el grupo del descriptor anterior.
+- **Limites documentados**:
+  - No se expanden los grupos a los que pertenece el fiduciario, porque
+    `GetEffectiveRightsFromAcl` (que lo haria) es un stub en este arbol. El
+    resultado es el acceso directo del fiduciario, sin los derechos que le
+    llegan por sus grupos: **puede ser mas permisivo que el de Windows**
+    (un ACE de denegar por grupo no se aplica) y **puede ser menos permisivo**
+    (un ACE de conceder por grupo no se aplica). Los ACE `INHERIT_ONLY_ACE` se
+    ignoran, igual que en Windows.
+  - El descriptor que se devuelve es absoluto (no relativo a si mismo), con el
+    propietario y el grupo copiados dentro de la misma asignacion para que no
+    apunten a memoria que el llamante pueda liberar.
+- Test de API: `modules/rostests/apitests/advapi32/ConvertSecurityDescriptor.c`.
+
+## S4 — kernel32: enumeracion de recursos y temporizador
+
+- `dll/win32/kernel32/kernel32_vista/resource.c`:
+  - `EnumResourceNamesExA/W`, `EnumResourceTypesExA/W` y
+    `EnumResourceLanguagesExA/W` sobre las variantes existentes, con la
+    conversion a ANSI cuando el tipo de caracter lo pide.
+  - `CreateWaitableTimerExA/W` sobre `CreateWaitableTimer`, con la
+    validacion de las banderas de creacion.
+- Test de API: `modules/rostests/apitests/kernel32/VistaResourceAndTimer.c`.
+  Las APIs solo existen en el conjunto de exports NT 6.0, asi que el test las
+  resuelve de forma dinamica y se salta si no estan.
+
 ## Verificacion
 
 ```sh
@@ -66,7 +134,7 @@ kernel32_apitest -t SetFileInformationByHandle
   los servicios para comprobar permisos sin abrir el objeto.
 - `kernel32`: la familia `EnumResource*Ex` (hoy stubs) y
   `CreateWaitableTimerEx`.
-- `kernel32`: `GetFileInformationByHandleEx` sigue devolviendo
-  `ERROR_CALL_NOT_IMPLEMENTED` para `FileRemoteProtocolInfo`,
-  `FileStorageInfo`, `FileDispositionInfoEx`, `FileRenameInfoEx`,
-  `FileCaseSensitiveInfo` y `FileNormalizedNameInfo`.
+- `kernel32`: las cuatro clases de `GetFileInformationByHandleEx` que quedan
+  pendientes necesitan clases NT que el kernel todavia no implementa
+  (Etapa 5): `FileRemoteProtocolInfo`, `FileStorageInfo`,
+  `FileDispositionInfoEx` y `FileCaseSensitiveInfo`.

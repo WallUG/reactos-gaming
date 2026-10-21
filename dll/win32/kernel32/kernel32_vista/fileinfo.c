@@ -1,0 +1,89 @@
+/*
+ * PROJECT:     ReactOS Win32 Base API
+ * LICENSE:     MIT (https://spdx.org/licenses/MIT)
+ * PURPOSE:     Shared helpers for the file information by handle APIs
+ * COPYRIGHT:   Copyright 2026 Gustavo Garcia <gustavo.garciagom@ug.edu.ec>
+ */
+
+#include "fileinfo.h"
+
+#define NDEBUG
+#include <debug.h>
+
+BOOL
+Nt6FileRenameInfoIsValid(
+    _In_ PFILE_RENAME_INFORMATION RenameInfo,
+    _In_ DWORD BufferSize)
+{
+    ULONG Available;
+
+    if (RenameInfo == NULL)
+        return FALSE;
+
+    if (BufferSize < FIELD_OFFSET(FILE_RENAME_INFORMATION, FileName))
+        return FALSE;
+
+    Available = (BufferSize - FIELD_OFFSET(FILE_RENAME_INFORMATION, FileName)) / sizeof(WCHAR);
+    if (RenameInfo->FileNameLength / sizeof(WCHAR) > Available)
+        return FALSE;
+
+    /* The name has to be null terminated for the conversion */
+    if (RenameInfo->FileNameLength / sizeof(WCHAR) >= Available)
+        return FALSE;
+
+    return TRUE;
+}
+
+BOOL
+Nt6RenameFileByHandle(
+    _In_ HANDLE hFile,
+    _In_z_ PCWSTR DosPath,
+    _In_ BOOLEAN ReplaceIfExists,
+    _In_opt_ HANDLE RootDirectory)
+{
+    NTSTATUS Status;
+    IO_STATUS_BLOCK IoStatusBlock;
+    UNICODE_STRING NtName;
+    PBYTE Buffer;
+    PFILE_RENAME_INFORMATION RenameInfo;
+    ULONG BufferSize;
+    BOOL Success = FALSE;
+
+    Status = RtlDosPathNameToNtPathName_U_WithStatus(DosPath, &NtName, NULL, NULL);
+    if (!NT_SUCCESS(Status))
+    {
+        SetLastError(RtlNtStatusToDosError(Status));
+        return FALSE;
+    }
+
+    BufferSize = FIELD_OFFSET(FILE_RENAME_INFORMATION, FileName) + NtName.Length;
+    Buffer = RtlAllocateHeap(RtlGetProcessHeap(), 0, BufferSize);
+    if (Buffer == NULL)
+    {
+        RtlFreeUnicodeString(&NtName);
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return FALSE;
+    }
+
+    RenameInfo = (PFILE_RENAME_INFORMATION)Buffer;
+    RenameInfo->ReplaceIfExists = ReplaceIfExists;
+    RenameInfo->RootDirectory = RootDirectory;
+    RenameInfo->FileNameLength = NtName.Length;
+    RtlCopyMemory(RenameInfo->FileName, NtName.Buffer, NtName.Length);
+
+    Status = NtSetInformationFile(hFile, &IoStatusBlock, Buffer, BufferSize,
+                                  FileRenameInformation);
+    if (!NT_SUCCESS(Status))
+    {
+        SetLastError(RtlNtStatusToDosError(Status));
+    }
+    else
+    {
+        Success = TRUE;
+    }
+
+    RtlFreeHeap(RtlGetProcessHeap(), 0, Buffer);
+    RtlFreeUnicodeString(&NtName);
+
+    return Success;
+}

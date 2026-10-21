@@ -9,6 +9,26 @@
 #include <winbase.h>
 
 /*
+ * FILE_RENAME_INFORMATION_EX and FILE_NORMALIZED_NAME_INFORMATION are not
+ * declared by the SDK of this tree.
+ */
+#define FILE_RENAME_FLAG_REPLACE_IF_EXISTS 0x00000001
+
+typedef struct
+{
+    ULONG Flags;
+    HANDLE RootDirectory;
+    ULONG FileNameLength;
+    WCHAR FileName[1];
+} FILE_RENAME_INFORMATION_EX;
+
+typedef struct
+{
+    ULONG FileNameLength;
+    WCHAR FileName[1];
+} FILE_NORMALIZED_NAME_INFORMATION;
+
+/*
  * The API only exists in the NT6 export set of kernel32, so the test is
  * resolved dynamically and skipped when the running kernel32 does not export
  * it.
@@ -122,6 +142,94 @@ static void Test_EndOfFileInfo(void)
     DeleteFileW(FilePath);
 }
 
+static void Test_RenameInfoEx(void)
+{
+    WCHAR FilePath[MAX_PATH];
+    WCHAR NewPath[MAX_PATH];
+    HANDLE hFile;
+    FILE_RENAME_INFORMATION_EX *RenameInfo;
+    BYTE Buffer[sizeof(FILE_RENAME_INFORMATION_EX) + MAX_PATH * sizeof(WCHAR)];
+    DWORD Error;
+
+    if (!GetTempFileNameW(L"C:\\", L"sfih", 0, FilePath))
+    {
+        skip("GetTempFileNameW failed\n");
+        return;
+    }
+
+    swprintf(NewPath, ARRAYSIZE(NewPath), L"%s.renamed", FilePath);
+
+    hFile = CreateFileW(FilePath,
+                        GENERIC_READ | GENERIC_WRITE | DELETE,
+                        FILE_SHARE_READ | FILE_SHARE_WRITE,
+                        NULL,
+                        OPEN_EXISTING,
+                        FILE_ATTRIBUTE_NORMAL,
+                        NULL);
+    ok(hFile != INVALID_HANDLE_VALUE, "Opening '%S' failed\n", FilePath);
+    if (hFile == INVALID_HANDLE_VALUE)
+    {
+        DeleteFileW(FilePath);
+        return;
+    }
+
+    RenameInfo = (FILE_RENAME_INFORMATION_EX *)Buffer;
+    RenameInfo->Flags = FILE_RENAME_FLAG_REPLACE_IF_EXISTS;
+    RenameInfo->RootDirectory = NULL;
+    RenameInfo->FileNameLength = (DWORD)(wcslen(NewPath) * sizeof(WCHAR));
+    wcscpy(RenameInfo->FileName, NewPath);
+
+    ok(pSetFileInformationByHandle(hFile, FileRenameInfoEx, RenameInfo,
+                                   sizeof(FILE_RENAME_INFORMATION_EX) + RenameInfo->FileNameLength),
+       "SetFileInformationByHandle(FileRenameInfoEx) failed: %lu\n", GetLastError());
+
+    /* The old name must be gone and the new one must exist */
+    Error = GetFileAttributesW(FilePath);
+    ok(Error == INVALID_FILE_ATTRIBUTES, "The old name still exists\n");
+    ok(GetFileAttributesW(NewPath) != INVALID_FILE_ATTRIBUTES,
+       "The new name does not exist\n");
+
+    CloseHandle(hFile);
+    DeleteFileW(NewPath);
+}
+
+static void Test_NormalizedNameInfo(void)
+{
+    WCHAR FilePath[MAX_PATH];
+    HANDLE hFile;
+    BYTE Buffer[sizeof(FILE_NORMALIZED_NAME_INFORMATION) + MAX_PATH * sizeof(WCHAR)];
+    FILE_NORMALIZED_NAME_INFORMATION *NormalizedName = (FILE_NORMALIZED_NAME_INFORMATION *)Buffer;
+    DWORD Size;
+
+    if (!GetTempFileNameW(L"C:\\", L"sfih", 0, FilePath))
+    {
+        skip("GetTempFileNameW failed\n");
+        return;
+    }
+
+    hFile = CreateFileW(FilePath,
+                        GENERIC_READ,
+                        FILE_SHARE_READ | FILE_SHARE_WRITE,
+                        NULL,
+                        OPEN_EXISTING,
+                        FILE_ATTRIBUTE_NORMAL,
+                        NULL);
+    ok(hFile != INVALID_HANDLE_VALUE, "Opening '%S' failed\n", FilePath);
+    if (hFile == INVALID_HANDLE_VALUE)
+    {
+        DeleteFileW(FilePath);
+        return;
+    }
+
+    Size = sizeof(FILE_NORMALIZED_NAME_INFORMATION) + MAX_PATH * sizeof(WCHAR);
+    ok(pGetFileInformationByHandleEx(hFile, FileNormalizedNameInfo, NormalizedName, Size),
+       "GetFileInformationByHandleEx(FileNormalizedNameInfo) failed: %lu\n", GetLastError());
+    ok(NormalizedName->FileNameLength > 0, "The normalized name is empty\n");
+
+    CloseHandle(hFile);
+    DeleteFileW(FilePath);
+}
+
 static void Test_InvalidClass(void)
 {
     WCHAR FilePath[MAX_PATH];
@@ -180,5 +288,7 @@ START_TEST(SetFileInformationByHandle)
 
     Test_BasicInfo();
     Test_EndOfFileInfo();
+    Test_RenameInfoEx();
+    Test_NormalizedNameInfo();
     Test_InvalidClass();
 }

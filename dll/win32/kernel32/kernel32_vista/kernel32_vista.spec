@@ -6,6 +6,14 @@
 
 @ stdcall GetFileInformationByHandleEx(long long ptr long)
 @ stdcall SetFileInformationByHandle(long long ptr long)
+@ stdcall CreateWaitableTimerExA(ptr str long long)
+@ stdcall CreateWaitableTimerExW(ptr wstr long long)
+@ stdcall EnumResourceLanguagesExA(long str str ptr long long long)
+@ stdcall EnumResourceLanguagesExW(long wstr wstr ptr long long long)
+@ stdcall EnumResourceNamesExA(long str str ptr long long long)
+@ stdcall EnumResourceNamesExW(long wstr wstr ptr long long long)
+@ stdcall EnumResourceTypesExA(long ptr long long long)
+@ stdcall EnumResourceTypesExW(long ptr long long long)
 @ stdcall -ret64 GetTickCount64()
 
 @ stdcall InitializeSRWLock(ptr)

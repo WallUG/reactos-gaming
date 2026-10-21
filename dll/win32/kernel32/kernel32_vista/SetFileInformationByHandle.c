@@ -6,72 +6,10 @@
  */
 
 #include "k32_vista.h"
+#include "fileinfo.h"
 
 #define NDEBUG
 #include <debug.h>
-
-/*
- * The Win32 API takes a DOS path in the FILE_RENAME_INFORMATION, while the
- * kernel expects an NT path. The structure is rebuilt with the converted
- * name.
- */
-static BOOL WINAPI
-SetFileRenameInformation(HANDLE hFile, LPVOID lpFileInformation, DWORD dwBufferSize)
-{
-    FILE_RENAME_INFORMATION *RenameInfo = (FILE_RENAME_INFORMATION *)lpFileInformation;
-    NTSTATUS Status;
-    IO_STATUS_BLOCK IoStatusBlock;
-    UNICODE_STRING NtName;
-    PBYTE Buffer;
-    PFILE_RENAME_INFORMATION NtRenameInfo;
-    ULONG BufferSize;
-    BOOLEAN Success = FALSE;
-
-    if (dwBufferSize < sizeof(FILE_RENAME_INFORMATION) ||
-        RenameInfo->FileNameLength > (dwBufferSize - FIELD_OFFSET(FILE_RENAME_INFORMATION, FileName)) / sizeof(WCHAR))
-    {
-        SetLastError(ERROR_INVALID_PARAMETER);
-        return FALSE;
-    }
-
-    Status = RtlDosPathNameToNtPathName_U_WithStatus(RenameInfo->FileName, &NtName, NULL, NULL);
-    if (!NT_SUCCESS(Status))
-    {
-        SetLastError(RtlNtStatusToDosError(Status));
-        return FALSE;
-    }
-
-    BufferSize = FIELD_OFFSET(FILE_RENAME_INFORMATION, FileName) + NtName.Length;
-    Buffer = RtlAllocateHeap(RtlGetProcessHeap(), 0, BufferSize);
-    if (Buffer == NULL)
-    {
-        RtlFreeUnicodeString(&NtName);
-        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
-        return FALSE;
-    }
-
-    NtRenameInfo = (PFILE_RENAME_INFORMATION)Buffer;
-    NtRenameInfo->ReplaceIfExists = RenameInfo->ReplaceIfExists;
-    NtRenameInfo->RootDirectory = RenameInfo->RootDirectory;
-    NtRenameInfo->FileNameLength = NtName.Length;
-    RtlCopyMemory(NtRenameInfo->FileName, NtName.Buffer, NtName.Length);
-
-    Status = NtSetInformationFile(hFile, &IoStatusBlock, Buffer, BufferSize,
-                                  FileRenameInformation);
-    if (!NT_SUCCESS(Status))
-    {
-        SetLastError(RtlNtStatusToDosError(Status));
-    }
-    else
-    {
-        Success = TRUE;
-    }
-
-    RtlFreeHeap(RtlGetProcessHeap(), 0, Buffer);
-    RtlFreeUnicodeString(&NtName);
-
-    return Success;
-}
 
 /***********************************************************************
  *	SetFileInformationByHandle   (kernelbase.@)
@@ -88,6 +26,8 @@ BOOL WINAPI DECLSPEC_HOTPATCH SetFileInformationByHandle(HANDLE hFile,
     NTSTATUS Status;
     IO_STATUS_BLOCK IoStatusBlock;
     FILE_INFORMATION_CLASS InformationClass;
+    FILE_RENAME_INFORMATION *RenameInfo;
+    FILE_RENAME_INFORMATION_EX *RenameInfoEx;
 
     switch (FileInformationClass)
     {
@@ -95,16 +35,56 @@ BOOL WINAPI DECLSPEC_HOTPATCH SetFileInformationByHandle(HANDLE hFile,
             InformationClass = FileBasicInformation;
             break;
 
+        case FileRenameInfo:
+        {
+            /* The caller provides a DOS path, the kernel expects an NT path */
+            if (dwBufferSize < FIELD_OFFSET(FILE_RENAME_INFORMATION, FileName))
+            {
+                SetLastError(ERROR_INVALID_PARAMETER);
+                return FALSE;
+            }
+
+            RenameInfo = (FILE_RENAME_INFORMATION *)lpFileInformation;
+            if (!Nt6FileRenameInfoIsValid(RenameInfo, dwBufferSize))
+            {
+                SetLastError(ERROR_INVALID_PARAMETER);
+                return FALSE;
+            }
+
+            return Nt6RenameFileByHandle(hFile, RenameInfo->FileName,
+                                         RenameInfo->ReplaceIfExists,
+                                         RenameInfo->RootDirectory);
+        }
+
+        case FileRenameInfoEx:
+        {
+            /* The Ex variant only adds the flags in front of the same layout */
+            if (dwBufferSize < FIELD_OFFSET(FILE_RENAME_INFORMATION_EX, FileName))
+            {
+                SetLastError(ERROR_INVALID_PARAMETER);
+                return FALSE;
+            }
+
+            RenameInfoEx = (FILE_RENAME_INFORMATION_EX *)lpFileInformation;
+            if (!Nt6FileRenameInfoIsValid((FILE_RENAME_INFORMATION *)RenameInfoEx,
+                                          dwBufferSize))
+            {
+                SetLastError(ERROR_INVALID_PARAMETER);
+                return FALSE;
+            }
+
+            return Nt6RenameFileByHandle(hFile, RenameInfoEx->FileName,
+                                         (RenameInfoEx->Flags & FILE_RENAME_FLAG_REPLACE_IF_EXISTS) ?
+                                             TRUE : FALSE,
+                                         RenameInfoEx->RootDirectory);
+        }
+
         case FileNameInfo:
             /* A FILE_NAME_INFO is not a FILE_RENAME_INFORMATION: the name is
              * at a different offset and there is no root directory, so it
              * cannot be forwarded as it is. */
             SetLastError(ERROR_INVALID_PARAMETER);
             return FALSE;
-
-        case FileRenameInfo:
-            /* The caller provides a DOS path, the kernel expects an NT path */
-            return SetFileRenameInformation(hFile, lpFileInformation, dwBufferSize);
 
         case FileDispositionInfo:
             InformationClass = FileDispositionInformation;

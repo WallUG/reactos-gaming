@@ -74,14 +74,14 @@
 @ stdcall -version=0x600+ ControlTraceA(double str ptr long) EtwControlTraceA
 @ stdcall -version=0x502 ControlTraceW(double wstr ptr long) ntdll.EtwControlTraceW
 @ stdcall -version=0x600+ ControlTraceW(double wstr ptr long) EtwControlTraceW
-@ stub ConvertAccessToSecurityDescriptorA
-@ stub ConvertAccessToSecurityDescriptorW
+@ stdcall ConvertAccessToSecurityDescriptorA(long str long ptr ptr ptr)
+@ stdcall ConvertAccessToSecurityDescriptorW(long wstr long ptr ptr ptr)
 @ stub ConvertSDToStringSDRootDomainA
 @ stub ConvertSDToStringSDRootDomainW
-@ stub ConvertSecurityDescriptorToAccessA
+@ stdcall ConvertSecurityDescriptorToAccessA(ptr ptr str long)
 @ stub ConvertSecurityDescriptorToAccessNamedA #ConvertSecurityDescriptorToAccessA
 @ stub ConvertSecurityDescriptorToAccessNamedW #ConvertSecurityDescriptorToAccessW
-@ stub ConvertSecurityDescriptorToAccessW
+@ stdcall ConvertSecurityDescriptorToAccessW(ptr ptr wstr long)
 @ stdcall ConvertSecurityDescriptorToStringSecurityDescriptorA(ptr long long ptr ptr)
 @ stdcall ConvertSecurityDescriptorToStringSecurityDescriptorW(ptr long long ptr ptr)
 @ stdcall ConvertSidToStringSidA(ptr ptr)

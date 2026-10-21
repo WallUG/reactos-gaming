@@ -26,6 +26,7 @@ list(APPEND SOURCE
     misc/sysfunc.c
     misc/unicode.c
     sec/ac.c
+    sec/convertsd.c
     sec/audit.c
     sec/lsa.c
     sec/misc.c
