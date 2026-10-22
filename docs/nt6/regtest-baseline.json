@@ -333,7 +333,7 @@
     "tests": 6778
   },
   "0x502-instalado": {
-    "failures": 58,
+    "failures": 43,
     "results": {
       "ActCtxWithXmlNamespaces": {
         "failures": 0,
@@ -371,7 +371,7 @@
         "tests": 8
       },
       "DeviceIoControl": {
-        "failures": 8,
+        "failures": 0,
         "skipped": 1,
         "tests": 48
       },
@@ -456,7 +456,7 @@
         "tests": 158
       },
       "Hash": {
-        "failures": 2,
+        "failures": 0,
         "skipped": 0,
         "tests": 42
       },
@@ -636,7 +636,7 @@
         "tests": 44
       },
       "dosdev": {
-        "failures": 5,
+        "failures": 0,
         "skipped": 0,
         "tests": 146
       },
