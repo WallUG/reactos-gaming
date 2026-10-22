@@ -153,6 +153,18 @@ VOID NTAPI MD4Final( MD4_CTX *ctx )
     byteReverse( (unsigned char *)ctx->buf, 4 );
     memcpy( ctx->digest, ctx->buf, 16 );
     memset(ctx->in, 0, sizeof(ctx->in));
+
+    /*
+     * The count of bits includes the padding, as on Windows.
+     */
+    {
+        ULONGLONG TotalBits = ((ULONGLONG)ctx->i[1] << 32) | ctx->i[0];
+        ULONGLONG Bytes = TotalBits >> 3;
+
+        TotalBits = (((Bytes + 8) / 64) + 1) * 64 * 8;
+        ctx->i[1] = (unsigned int)(TotalBits >> 32);
+        ctx->i[0] = (unsigned int)(TotalBits & 0xFFFFFFFF);
+    }
 }
 
 /* The three core functions */
