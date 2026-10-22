@@ -63,7 +63,7 @@
 @ stdcall ChangeTimerQueueTimer(ptr ptr long long)
 @ stdcall -stub -version=0x600+ CheckElevation(ptr ptr ptr ptr ptr)
 @ stdcall -stub -version=0x600+ CheckElevationEnabled(ptr)
-@ stub -version=0x600+ CheckForReadOnlyResource
+@ stdcall -version=0x600+ CheckForReadOnlyResource(ptr long)
 @ stdcall CheckNameLegalDOS8Dot3A(str str long long long)
 @ stdcall CheckNameLegalDOS8Dot3W(wstr str long long long)
 @ stdcall CheckRemoteDebuggerPresent(long ptr)
@@ -1230,9 +1230,9 @@
 @ stub -version=0x600+ WerUnregisterMemoryBlock
 @ stub -version=0x600+ WerpCleanupMessageMapping
 @ stub -version=0x600+ WerpInitiateRemoteRecovery
-@ stub -version=0x600+ WerpNotifyLoadStringResource
-@ stub -version=0x600+ WerpNotifyLoadStringResourceEx
-@ stub -version=0x600+ WerpNotifyUseStringResource
+@ stdcall -version=0x600+ WerpNotifyLoadStringResource(ptr long long long)
+@ stdcall -version=0x600+ WerpNotifyLoadStringResourceEx(ptr long long long long)
+@ stdcall -version=0x600+ WerpNotifyUseStringResource(ptr long long long)
 @ stub -version=0x600+ WerpStringLookup
 @ stdcall WideCharToMultiByte(long long wstr long ptr long ptr ptr)
 @ stdcall WinExec(str long)

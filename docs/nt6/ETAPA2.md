@@ -158,10 +158,40 @@ grep -c ConvertSecurityDescriptorToAccessNamed <build-0x502>/dll/win32/advapi32/
 advapi32_apitest -t ConvertSecurityDescriptorNamed
 ```
 
+## S6 — kernel32: `CheckForReadOnlyResource` y `WerpNotify*`
+
+Estas cuatro funciones eran stubs en `kernel32.spec` y ahora están implementadas
+en `dll/win32/kernel32/client/except.c`.
+
+| Función | Estado | Notas |
+| --- | --- | --- |
+| `CheckForReadOnlyResource` | implementado | wrapper sobre `BasepCheckForReadOnlyResource`, que ya existía internamente para el manejador de excepciones de InstallShield |
+| `WerpNotifyLoadStringResource` | stub funcional | no-op que retorna `ERROR_SUCCESS` (WER no está implementado) |
+| `WerpNotifyLoadStringResourceEx` | stub funcional | no-op que retorna `ERROR_SUCCESS` |
+| `WerpNotifyUseStringResource` | stub funcional | no-op que retorna `ERROR_SUCCESS` |
+
+- `CheckForReadOnlyResource` expone la lógica ya usada por el manejador de
+  excepciones de kernel32 (`except.c:172`): si un hilo intenta escribir en una
+  página de solo lectura de una imagen que pertenece a la sección de recursos,
+  la página se marca como escribible y la ejecución continúa.
+- Las funciones `WerpNotify*` son notificaciones de Windows Error Reporting.
+  Como WER no está implementado en este árbol, son no-operaciones que reportan
+  éxito.
+- El test de API está en `modules/rostests/apitests/kernel32/CheckForReadOnlyResource.c`.
+
+## Verificacion
+
+```sh
+# el export solo existe con el conjunto de exports NT 6.0
+grep CheckForReadOnlyResource <build-0x600>/dll/win32/kernel32/kernel32.def
+grep -c CheckForReadOnlyResource <build-0x502>/dll/win32/kernel32/kernel32.def || true
+
+# test de API (dentro del LiveCD o del regtest)
+kernel32_apitest -t CheckForReadOnlyResource
+```
+
 ## Siguientes candidatos
 
-- `kernel32`: la familia `EnumResource*Ex` (hoy stubs) y
-  `CreateWaitableTimerEx`.
 - `kernel32`: las cuatro clases de `GetFileInformationByHandleEx` que quedan
   pendientes necesitan clases NT que el kernel todavia no implementa
   (Etapa 5): `FileRemoteProtocolInfo`, `FileStorageInfo`,
