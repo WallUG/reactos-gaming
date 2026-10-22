@@ -917,7 +917,7 @@ PartitionHandleDeviceControl(
             // return NameLength back
             if (!VerifyIrpOutBufferSize(Irp, sizeof(USHORT) + name->NameLength))
             {
-                Irp->IoStatus.Information = sizeof(USHORT);
+                Irp->IoStatus.Information = sizeof(MOUNTDEV_NAME);
                 status = STATUS_BUFFER_OVERFLOW;
                 break;
             }
@@ -926,6 +926,22 @@ PartitionHandleDeviceControl(
 
             status = STATUS_SUCCESS;
             Irp->IoStatus.Information = sizeof(USHORT) + name->NameLength;
+            break;
+        }
+        case IOCTL_MOUNTDEV_QUERY_SUGGESTED_LINK_NAME:
+        {
+            if (!VerifyIrpOutBufferSize(Irp, sizeof(MOUNTDEV_SUGGESTED_LINK_NAME)))
+            {
+                Irp->IoStatus.Information = 0;
+                status = STATUS_INVALID_PARAMETER;
+                break;
+            }
+
+            /*
+             * A partition of a fixed disk has no suggested link name: the
+             * mount point of a removable volume is the one that has it.
+             */
+            status = STATUS_NOT_FOUND;
             break;
         }
         case IOCTL_MOUNTDEV_QUERY_UNIQUE_ID:
@@ -977,7 +993,7 @@ PartitionHandleDeviceControl(
             if (!VerifyIrpOutBufferSize(Irp, headerSize + uniqueId->UniqueIdLength))
             {
                 PartMgrReleaseLayoutLock(fdoExtension);
-                Irp->IoStatus.Information = headerSize;
+                Irp->IoStatus.Information = sizeof(MOUNTDEV_UNIQUE_ID);
                 status = STATUS_BUFFER_OVERFLOW;
                 break;
             }
@@ -1018,7 +1034,6 @@ PartitionHandleDeviceControl(
             Irp->IoStatus.Information = headerSize + uniqueId->UniqueIdLength;
             break;
         }
-        case IOCTL_MOUNTDEV_QUERY_SUGGESTED_LINK_NAME:
         case IOCTL_MOUNTDEV_LINK_CREATED:
         case IOCTL_MOUNTDEV_LINK_DELETED:
 #if (NTDDI_VERSION >= NTDDI_WS03)
