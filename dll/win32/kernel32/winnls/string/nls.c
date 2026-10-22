@@ -997,6 +997,37 @@ IntWideCharToMultiByteSYMBOL(DWORD Flags,
  * @see WideCharToMultiByte
  */
 
+#if defined(NT6_PRODUCT_VERSION) && (NT6_PRODUCT_VERSION)
+/*
+ * Checks whether the string is a valid UTF-16 sequence, that is, whether all
+ * its surrogates are paired. This is what the WC_ERR_INVALID_CHARS flag
+ * checks, and it is only supported since Windows Vista.
+ */
+static BOOL
+IntIsValidUTF16String(LPCWSTR String, INT Count)
+{
+    INT i;
+
+    for (i = 0; i < Count; i++)
+    {
+        if (String[i] >= 0xd800 && String[i] < 0xdc00)
+        {
+            /* A high surrogate has to be followed by a low surrogate */
+            if (i + 1 >= Count || String[i + 1] < 0xdc00 || String[i + 1] > 0xdfff)
+                return FALSE;
+            i++;
+        }
+        else if (String[i] >= 0xdc00 && String[i] <= 0xdfff)
+        {
+            /* A low surrogate without a high surrogate */
+            return FALSE;
+        }
+    }
+
+    return TRUE;
+}
+#endif
+
 static INT
 WINAPI
 IntWideCharToMultiByteUTF8(UINT CodePage,
@@ -1010,16 +1041,41 @@ IntWideCharToMultiByteUTF8(UINT CodePage,
 {
     INT TempLength;
     DWORD Char;
+#if defined(NT6_PRODUCT_VERSION) && (NT6_PRODUCT_VERSION)
+    BOOL bInvalidChar = FALSE;
+#endif
 
-    if (Flags)
+#if defined(NT6_PRODUCT_VERSION) && (NT6_PRODUCT_VERSION)
+    /*
+     * Since Windows Vista, WC_ERR_INVALID_CHARS is supported for UTF-8: the
+     * conversion fails if the string has characters that cannot be encoded.
+     * The output is written anyway, with the invalid characters replaced.
+     */
+    if (Flags & ~(DWORD)WC_ERR_INVALID_CHARS)
     {
         SetLastError(ERROR_INVALID_FLAGS);
         return 0;
     }
 
+#else
+    if (Flags)
+    {
+        SetLastError(ERROR_INVALID_FLAGS);
+        return 0;
+    }
+#endif
+
     /* Does caller query for output buffer size? */
     if (MultiByteCount == 0)
     {
+#if defined(NT6_PRODUCT_VERSION) && (NT6_PRODUCT_VERSION)
+        if ((Flags & WC_ERR_INVALID_CHARS) &&
+            !IntIsValidUTF16String(WideCharString, WideCharCount))
+        {
+            SetLastError(ERROR_NO_UNICODE_TRANSLATION);
+            return 0;
+        }
+#endif
         for (TempLength = 0; WideCharCount;
             WideCharCount--, WideCharString++)
         {
@@ -1108,12 +1164,37 @@ IntWideCharToMultiByteUTF8(UINT CodePage,
             SetLastError(ERROR_INSUFFICIENT_BUFFER);
             break;
         }
+#if defined(NT6_PRODUCT_VERSION) && (NT6_PRODUCT_VERSION)
+        /*
+         * Since Windows Vista, a surrogate that is not part of a pair is
+         * replaced by the replacement character (U+FFFD). Before that, it
+         * was encoded as it was.
+         */
+        if (Char >= 0xd800 && Char <= 0xdfff)
+        {
+            bInvalidChar = TRUE;
+            MultiByteString[0] = 0xef;
+            MultiByteString[1] = 0xbf;
+            MultiByteString[2] = 0xbd;
+            MultiByteString += 3;
+            TempLength -= 3;
+            continue;
+        }
+#endif
         MultiByteString[2] = 0x80 | (Char & 0x3f); Char >>= 6;
         MultiByteString[1] = 0x80 | (Char & 0x3f); Char >>= 6;
         MultiByteString[0] = 0xe0 | Char;
         MultiByteString += 3;
         TempLength -= 3;
     }
+
+#if defined(NT6_PRODUCT_VERSION) && (NT6_PRODUCT_VERSION)
+    if ((Flags & WC_ERR_INVALID_CHARS) && bInvalidChar)
+    {
+        SetLastError(ERROR_NO_UNICODE_TRANSLATION);
+        return 0;
+    }
+#endif
 
     return MultiByteCount - TempLength;
 }
