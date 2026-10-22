@@ -333,7 +333,7 @@
     "tests": 6778
   },
   "0x502-instalado": {
-    "failures": 75,
+    "failures": 58,
     "results": {
       "ActCtxWithXmlNamespaces": {
         "failures": 0,
@@ -381,9 +381,9 @@
         "tests": 15
       },
       "EnumSystemCodePages": {
-        "failures": 18,
+        "failures": 0,
         "skipped": 0,
-        "tests": 518
+        "tests": 512
       },
       "FLS": {
         "failures": 0,
@@ -480,13 +480,18 @@
         "skipped": 0,
         "tests": 9
       },
+      "LoadLibraryExW": {
+        "failures": 10,
+        "skipped": 0,
+        "tests": 27
+      },
       "LocaleNameToLCID": {
         "failures": 0,
         "skipped": 0,
         "tests": 81
       },
       "LockServiceDatabase": {
-        "failures": 13,
+        "failures": 4,
         "skipped": 0,
         "tests": 114
       },
@@ -652,8 +657,8 @@
       }
     },
     "skipped": 19,
-    "suites": 63,
-    "tests": 6930
+    "suites": 64,
+    "tests": 6951
   },
   "0x502-nt6": {
     "failures": 258,

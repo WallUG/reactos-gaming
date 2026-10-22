@@ -43,6 +43,8 @@ la base 5.2.
 | D8 | El error `Class "6.0.2600.2982!Static" not found` al crear las ventanas del shell | Ninguno: user32 lo recupera con el fallback `RegisterClassNameW` de comctl32 | `docs/nt6/REGTEST.md` |
 | D9 | La instalacion dejaba las hives del sistema instalado vacias (`CmpNoWrite` en un arranque de setup) | Resuelto: el sistema instalado arranca | `docs/nt6/REGTEST.md` |
 | D10 | El OOBE (`syssetup`) del sistema instalado mostraba ventanas modales | Resuelto: en un setup desatendido no muestra dialogos y el arnes corre sobre el sistema instalado | `docs/nt6/REGTEST.md` |
+| D11 | El SCM no informa de quien tiene bloqueada la base de datos (`QueryServiceLockStatus` devuelve el propietario nulo) | El que bloquea no se puede saber; el resto de la suite ya pasa | `docs/nt6/BASELINE-TESTS.md` |
+| D12 | El runtime RPC no limpia el ultimo error cuando la llamada tiene exito | Resuelto: ahora una llamada RPC correcta deja el ultimo error a ERROR_SUCCESS | `docs/nt6/BASELINE-TESTS.md` |
 
 ## Fases del plan
 

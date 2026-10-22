@@ -7,9 +7,9 @@ Generado con el arnes de regresion sobre las suites de kernel32 y advapi32
 | --- | ---: | ---: | ---: | ---: |
 | LiveCD 0x502 (5.2) | 65 | 6778 | 258 | 26 |
 | LiveCD 0x502-nt6 (6.0) | 65 | 6909 | 258 | 26 |
-| **Instalado 0x502 (5.2)** | 63 | 6930 | 75 | 19 |
+| **Instalado 0x502 (5.2)** | 64 | 6951 | 58 | 19 |
 
-La diferencia entre el LiveCD y el sistema instalado (258 frente a 75 fallos)
+La diferencia entre el LiveCD y el sistema instalado (258 frente a 58 fallos)
 es el precio del entorno: en el LiveCD el ejecutable de los tests esta en el
 CD, la sesion es la del "Default User" y no hay firmware real. Los fallos que
 desaparecen en el sistema instalado son, por tanto, ambientales:
@@ -26,14 +26,14 @@ desaparecen en el sistema instalado son, por tanto, ambientales:
 
 | Suite | Tests | Fallos | Saltados |
 | --- | ---: | ---: | ---: |
-| EnumSystemCodePages | 518 | 18 | 0 |
-| LockServiceDatabase | 114 | 13 | 0 |
 | FindActCtxSectionStringW | 161 | 11 | 1 |
+| LoadLibraryExW | 27 | 10 | 0 |
 | SystemFirmware | 207 | 10 | 2 |
 | DeviceIoControl | 48 | 8 | 1 |
 | dosdev | 146 | 5 | 0 |
 | DefaultActCtx | 8 | 4 | 4 |
 | FindFiles | 367 | 4 | 0 |
+| LockServiceDatabase | 114 | 4 | 0 |
 | Hash | 42 | 2 | 0 |
 | ActCtxWithXmlNamespaces | 3 | 0 | 0 |
 | ApiSet | 4 | 0 | 0 |
@@ -42,6 +42,7 @@ desaparecen en el sistema instalado son, por tanto, ambientales:
 | CreateProcess | 2 | 0 | 0 |
 | CreateService | 29 | 0 | 0 |
 | DuplicateTokenEx | 15 | 0 | 0 |
+| EnumSystemCodePages | 512 | 0 | 0 |
 | FLS | 120 | 0 | 0 |
 | FormatMessage | 11 | 0 | 0 |
 | GetCPInfo | 23 | 0 | 0 |
@@ -90,10 +91,16 @@ desaparecen en el sistema instalado son, por tanto, ambientales:
 | lstrcpynW | 6 | 0 | 0 |
 | lstrlen | 8 | 0 | 0 |
 
-Los 75 fallos que quedan son los que hay
-que mirar: `EnumSystemCodePages` (18), `LockServiceDatabase` (13),
-`FindActCtxSectionStringW` (11), `SystemFirmware` (10), `DeviceIoControl`
-(8), `dosdev` (5), `FindFiles` (4), `DefaultActCtx` (4) y `Hash` (2).
+Los 58 fallos que quedan:
+
+- `FindActCtxSectionStringW` (11), `FindFiles` (4), `DefaultActCtx` (4): la
+  activacion SxS de los manifiestos.
+- `SystemFirmware` (10): el firmware que expone QEMU.
+- `LoadLibraryExW` (10): las DLL versionadas y los manifiestos del test no
+  llegan al sistema instalado.
+- `DeviceIoControl` (8), `dosdev` (5), `Hash` (2): por ver.
+- `LockServiceDatabase` (4): el SCM no informa de quien tiene el bloqueo de
+  la base de datos (el resto de la suite ya pasa).
 
 ## Build 0x502 (5.2) en el LiveCD
 
@@ -244,8 +251,13 @@ que mirar: `EnumSystemCodePages` (18), `LockServiceDatabase` (13),
   comportamiento de Vista con los surrogates sueltos;
 - el PEB guardaba los callbacks del FLS con el layout de XP en vez del de
   Vista;
+- `EnumSystemCodePages` enumeraba los nombres de los code pages en vez de
+  sus numeros, y rechazaba los flags 0;
+- el runtime RPC no limpiaba el ultimo error cuando la llamada tinha exito;
 - el OOBE mostraba dialogos modales en un setup desatendido;
 - el shell solo procesaba la clave `RunOnce` en el primer inicio de sesion,
-  asi que el `RunOnce` del OOBE no se ejecutaba nunca.
+  asi que el `RunOnce` del OOBE no se ejecutaba nunca;
+- el test de `LoadLibraryExW` llamaba a un puntero nulo y tumbaba el proceso
+  entero, con lo que se perdian las suites siguientes.
 
 El arnes queda documentado en `docs/nt6/REGTEST.md`.
