@@ -482,12 +482,20 @@ INT ProcessStartupItems(BOOL bRunOnce)
     {
         if (res && bNormalBoot)
             ProcessRunOnceEx(HKEY_LOCAL_MACHINE);
-
-        if (res && (SHRestricted(REST_NOLOCALMACHINERUNONCE) == 0))
-            res = ProcessRunKeys(HKEY_LOCAL_MACHINE, L"RunOnce", TRUE, TRUE);
-
-        return !res;
     }
+
+    /*
+     * The values of the RunOnce keys are deleted when they are run, so the
+     * key is processed on every logon, not only on the first one: the values
+     * that are written after the first logon (for example by the
+     * out-of-box experience, which runs at the same time as the session)
+     * are run in the next logon.
+     */
+    if (res && bNormalBoot && (SHRestricted(REST_NOLOCALMACHINERUNONCE) == 0))
+        res = ProcessRunKeys(HKEY_LOCAL_MACHINE, L"RunOnce", TRUE, TRUE);
+
+    if (bRunOnce)
+        return !res;
 
     if (res && bNormalBoot && (SHRestricted(REST_NOLOCALMACHINERUN) == 0))
         res = ProcessRunKeys(HKEY_LOCAL_MACHINE, L"Run", FALSE, FALSE);
