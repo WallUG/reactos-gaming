@@ -182,6 +182,39 @@ struct string_index
     ULONG rosterindex;
 };
 
+/*
+ * The data of an assembly in the assembly information section: the encoded
+ * identity of the assembly, the path of its manifest and the name of its
+ * directory. The offsets are relative to the section.
+ *
+ * The structure is packed, as the one of Windows.
+ */
+#ifdef _MSC_VER
+#pragma pack(push,1)
+#else
+#pragma pack(1)
+#endif
+struct assembly_info_data
+{
+    DWORD size;
+    DWORD ulFlags;
+    DWORD ulEncodedAssemblyIdentityLength;
+    DWORD ulEncodedAssemblyIdentityOffset;
+    DWORD ulManifestPathType;
+    DWORD ulManifestPathLength;
+    DWORD ulManifestPathOffset;
+    LARGE_INTEGER liManifestLastWriteTime;
+    DWORD unk3[11];
+    DWORD ulAssemblyDirectoryNameLength;
+    DWORD ulAssemblyDirectoryNameOffset;
+    DWORD unk4[3];
+};
+#ifdef _MSC_VER
+#pragma pack(pop)
+#else
+#pragma pack()
+#endif
+
 struct guidsection_header
 {
     DWORD magic;
@@ -619,6 +652,7 @@ typedef struct _ACTIVATION_CONTEXT
     DWORD               sections;
     struct strsection_header  *wndclass_section;
     struct strsection_header  *dllredirect_section;
+    struct strsection_header  *assembly_info_section;
     struct strsection_header  *progid_section;
     struct strsection_header  *activatable_class_section;
     struct guidsection_header *tlib_section;
@@ -1172,6 +1206,7 @@ static void actctx_release( ACTIVATION_CONTEXT *actctx )
         RtlFreeHeap( GetProcessHeap(), 0, actctx->appdir.info );
         RtlFreeHeap( GetProcessHeap(), 0, actctx->assemblies );
         RtlFreeHeap( GetProcessHeap(), 0, actctx->dllredirect_section );
+        RtlFreeHeap( GetProcessHeap(), 0, actctx->assembly_info_section );
         RtlFreeHeap( GetProcessHeap(), 0, actctx->wndclass_section );
         RtlFreeHeap( GetProcessHeap(), 0, actctx->tlib_section );
         RtlFreeHeap( GetProcessHeap(), 0, actctx->comserver_section );
@@ -3782,6 +3817,182 @@ static inline ACTIVATION_CONTEXT_DATA_DLL_REDIRECTION *get_dllredirect_data(ACTI
     return (ACTIVATION_CONTEXT_DATA_DLL_REDIRECTION *)((BYTE *)ctxt->dllredirect_section + index->data_offset);
 }
 
+/*
+ * Builds the section with the information of the assemblies of the context.
+ * The format is the same as the other string sections: a fixed size header,
+ * an array of index records and the data with the strings.
+ */
+static NTSTATUS build_assembly_info_section(ACTIVATION_CONTEXT* actctx,
+                                             struct strsection_header **section)
+{
+    unsigned int i;
+    ULONG total_len = 0, assembly_count = 0;
+    struct strsection_header *header;
+    struct string_index *index;
+    struct assembly_info_data *info;
+    ULONG data_offset, strings_offset;
+
+    if (!actctx->num_assemblies) return STATUS_SXS_KEY_NOT_FOUND;
+
+    for (i = 0; i < actctx->num_assemblies; i++)
+    {
+        struct assembly *assembly = &actctx->assemblies[i];
+        WCHAR *assembly_id;
+
+        assembly_id = build_assembly_id(&assembly->id);
+        if (!assembly_id) return STATUS_NO_MEMORY;
+
+        total_len += sizeof(*index);
+        total_len += sizeof(*info);
+        total_len += aligned_string_len((wcslen(assembly->id.name) + 1) * sizeof(WCHAR));
+        total_len += aligned_string_len((wcslen(assembly_id) + 1) * sizeof(WCHAR));
+        if (assembly->manifest.info)
+            total_len += aligned_string_len((wcslen(assembly->manifest.info) + 1) * sizeof(WCHAR));
+        if (assembly->directory)
+            total_len += aligned_string_len((wcslen(assembly->directory) + 1) * sizeof(WCHAR));
+
+        RtlFreeHeap(GetProcessHeap(), 0, assembly_id);
+        assembly_count++;
+    }
+
+    total_len += sizeof(*header);
+
+    header = RtlAllocateHeap(GetProcessHeap(), 0, total_len);
+    if (!header) return STATUS_NO_MEMORY;
+
+    memset(header, 0, sizeof(*header));
+    header->magic = STRSECTION_MAGIC;
+    header->size  = sizeof(*header);
+    header->count = assembly_count;
+    header->index_offset = sizeof(*header);
+    index = (struct string_index*)((BYTE*)header + header->index_offset);
+    data_offset = header->index_offset + header->count * sizeof(*index);
+    strings_offset = data_offset + header->count * sizeof(*info);
+
+    info = (struct assembly_info_data*)((BYTE*)header + data_offset);
+
+    for (i = 0; i < actctx->num_assemblies; i++)
+    {
+        struct assembly *assembly = &actctx->assemblies[i];
+        UNICODE_STRING str;
+        WCHAR *assembly_id, *ptrW;
+        ULONG name_len, id_len, manifest_len = 0, directory_len = 0;
+
+        assembly_id = build_assembly_id(&assembly->id);
+        if (!assembly_id)
+        {
+            RtlFreeHeap(GetProcessHeap(), 0, header);
+            return STATUS_NO_MEMORY;
+        }
+
+        name_len = (wcslen(assembly->id.name) + 1) * sizeof(WCHAR);
+        id_len = (wcslen(assembly_id) + 1) * sizeof(WCHAR);
+        if (assembly->manifest.info)
+            manifest_len = (wcslen(assembly->manifest.info) + 1) * sizeof(WCHAR);
+        if (assembly->directory)
+            directory_len = (wcslen(assembly->directory) + 1) * sizeof(WCHAR);
+
+        /* setup new index entry */
+        str.Buffer = assembly->id.name;
+        str.Length = wcslen(assembly->id.name) * sizeof(WCHAR);
+        str.MaximumLength = str.Length + sizeof(WCHAR);
+        RtlHashUnicodeString(&str, TRUE, HASH_STRING_ALGORITHM_X65599, &index->hash);
+
+        index->name_offset = strings_offset;
+        index->name_len = str.Length;
+        index->data_offset = data_offset + i * sizeof(*info);
+        index->data_len = sizeof(*info) + id_len + manifest_len + directory_len;
+        index->rosterindex = i + 1;
+
+        /* the name of the assembly */
+        ptrW = (WCHAR*)((BYTE*)header + index->name_offset);
+        memcpy(ptrW, assembly->id.name, name_len);
+        strings_offset += aligned_string_len(name_len);
+
+        /* the data of the assembly */
+        memset(info, 0, sizeof(*info));
+        info->size = sizeof(*info);
+        info->ulEncodedAssemblyIdentityLength = id_len - sizeof(WCHAR);
+        info->ulEncodedAssemblyIdentityOffset = strings_offset;
+        info->ulManifestPathType = assembly->manifest.type;
+        info->ulManifestPathLength = manifest_len ? manifest_len - sizeof(WCHAR) : 0;
+        info->ulManifestPathOffset = strings_offset + aligned_string_len(id_len);
+        info->ulAssemblyDirectoryNameLength = directory_len ? directory_len - sizeof(WCHAR) : 0;
+        info->ulAssemblyDirectoryNameOffset = strings_offset + aligned_string_len(id_len) +
+                                              aligned_string_len(manifest_len);
+
+        /* the encoded identity of the assembly */
+        ptrW = (WCHAR*)((BYTE*)header + info->ulEncodedAssemblyIdentityOffset);
+        memcpy(ptrW, assembly_id, id_len);
+
+        /* the path of the manifest */
+        if (manifest_len)
+        {
+            ptrW = (WCHAR*)((BYTE*)header + info->ulManifestPathOffset);
+            memcpy(ptrW, assembly->manifest.info, manifest_len);
+        }
+
+        /* the name of the directory */
+        if (directory_len)
+        {
+            ptrW = (WCHAR*)((BYTE*)header + info->ulAssemblyDirectoryNameOffset);
+            memcpy(ptrW, assembly->directory, directory_len);
+        }
+
+        strings_offset += aligned_string_len(id_len) +
+                          aligned_string_len(manifest_len) +
+                          aligned_string_len(directory_len);
+
+        info++;
+        RtlFreeHeap(GetProcessHeap(), 0, assembly_id);
+    }
+
+    *section = header;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS find_assembly_info(ACTIVATION_CONTEXT* actctx, const UNICODE_STRING *name,
+                                    PACTCTX_SECTION_KEYED_DATA data)
+{
+    struct string_index *index;
+    struct assembly_info_data *info;
+
+    if (!actctx->assembly_info_section)
+    {
+        struct strsection_header *section;
+
+        NTSTATUS status = build_assembly_info_section(actctx, &section);
+        if (status) return status;
+
+        if (InterlockedCompareExchangePointer((void**)&actctx->assembly_info_section, section, NULL))
+            RtlFreeHeap(GetProcessHeap(), 0, section);
+    }
+
+    index = find_string_index(actctx->assembly_info_section, name);
+    if (!index) return STATUS_SXS_KEY_NOT_FOUND;
+
+    if (data)
+    {
+        info = (struct assembly_info_data*)((BYTE*)actctx->assembly_info_section + index->data_offset);
+
+        data->ulDataFormatVersion = 1;
+        data->lpData = info;
+        data->ulLength = info->size + info->ulEncodedAssemblyIdentityLength +
+                         info->ulManifestPathLength + info->ulAssemblyDirectoryNameLength +
+                         2 * sizeof(WCHAR);
+        data->lpSectionGlobalData = NULL;
+        data->ulSectionGlobalDataLength = 0;
+        data->lpSectionBase = actctx->assembly_info_section;
+        data->ulSectionTotalLength = RtlSizeHeap(GetProcessHeap(), 0, actctx->assembly_info_section);
+        data->hActCtx = NULL;
+
+        if (data->cbSize >= FIELD_OFFSET(ACTCTX_SECTION_KEYED_DATA, ulAssemblyRosterIndex) + sizeof(ULONG))
+            data->ulAssemblyRosterIndex = index->rosterindex;
+    }
+
+    return STATUS_SUCCESS;
+}
+
 static NTSTATUS find_dll_redirection(ACTIVATION_CONTEXT* actctx, const UNICODE_STRING *name,
                                      PACTCTX_SECTION_KEYED_DATA data)
 {
@@ -5374,8 +5585,8 @@ static NTSTATUS find_string(ACTIVATION_CONTEXT* actctx, ULONG section_kind,
     {
 #ifdef __REACTOS__
     case ACTIVATION_CONTEXT_SECTION_ASSEMBLY_INFORMATION:
-        DPRINT1("Unsupported yet section_kind %x\n", section_kind);
-        return STATUS_SXS_KEY_NOT_FOUND;
+        status = find_assembly_info(actctx, section_name, data);
+        break;
 #endif // __REACTOS__
     case ACTIVATION_CONTEXT_SECTION_DLL_REDIRECTION:
         status = find_dll_redirection(actctx, section_name, data);
@@ -5865,14 +6076,22 @@ NTSTATUS WINAPI RtlQueryInformationActivationContext( ULONG flags, HANDLE handle
             SIZE_T len, manifest_len = 0, config_len = 0, appdir_len = 0;
             LPWSTR ptr;
 
-            if (!(actctx = check_actctx(handle))) return STATUS_INVALID_PARAMETER;
+            /*
+             * If there is no active activation context, the information is
+             * empty, as on Windows, instead of the query failing.
+             */
+            if (handle)
+            {
+                if (!(actctx = check_actctx(handle))) return STATUS_INVALID_PARAMETER;
+            }
+            else actctx = NULL;
 
-            if (actctx->num_assemblies) assembly = actctx->assemblies;
+            if (actctx && actctx->num_assemblies) assembly = actctx->assemblies;
 
             if (assembly && assembly->manifest.info)
                 manifest_len = wcslen(assembly->manifest.info) + 1;
-            if (actctx->config.info) config_len = wcslen(actctx->config.info) + 1;
-            if (actctx->appdir.info) appdir_len = wcslen(actctx->appdir.info) + 1;
+            if (actctx && actctx->config.info) config_len = wcslen(actctx->config.info) + 1;
+            if (actctx && actctx->appdir.info) appdir_len = wcslen(actctx->appdir.info) + 1;
             len = sizeof(*acdi) + (manifest_len + config_len + appdir_len) * sizeof(WCHAR);
 
             if (retlen) *retlen = len;
@@ -5880,13 +6099,13 @@ NTSTATUS WINAPI RtlQueryInformationActivationContext( ULONG flags, HANDLE handle
 
             acdi->dwFlags = 0;
             acdi->ulFormatVersion = assembly ? 1 : 0; /* FIXME */
-            acdi->ulAssemblyCount = actctx->num_assemblies;
+            acdi->ulAssemblyCount = actctx ? actctx->num_assemblies : 0;
             acdi->ulRootManifestPathType = assembly ? assembly->manifest.type : 0 /* FIXME */;
             acdi->ulRootManifestPathChars = assembly && assembly->manifest.info ? manifest_len - 1 : 0;
-            acdi->ulRootConfigurationPathType = actctx->config.type;
-            acdi->ulRootConfigurationPathChars = actctx->config.info ? config_len - 1 : 0;
-            acdi->ulAppDirPathType = actctx->appdir.type;
-            acdi->ulAppDirPathChars = actctx->appdir.info ? appdir_len - 1 : 0;
+            acdi->ulRootConfigurationPathType = actctx ? actctx->config.type : 0;
+            acdi->ulRootConfigurationPathChars = actctx && actctx->config.info ? config_len - 1 : 0;
+            acdi->ulAppDirPathType = actctx ? actctx->appdir.type : 0;
+            acdi->ulAppDirPathChars = actctx && actctx->appdir.info ? appdir_len - 1 : 0;
             ptr = (LPWSTR)(acdi + 1);
             if (manifest_len)
             {
@@ -5915,26 +6134,39 @@ NTSTATUS WINAPI RtlQueryInformationActivationContext( ULONG flags, HANDLE handle
         {
             ACTIVATION_CONTEXT_ASSEMBLY_DETAILED_INFORMATION *afdi = buffer;
             struct assembly *assembly;
-            WCHAR *assembly_id;
+            WCHAR *assembly_id = NULL;
             DWORD index;
             SIZE_T len, id_len = 0, ad_len = 0, path_len = 0;
             LPWSTR ptr;
 
-            if (!(actctx = check_actctx(handle))) return STATUS_INVALID_PARAMETER;
             if (!subinst) return STATUS_INVALID_PARAMETER;
 
             index = *(DWORD*)subinst;
-            if (!index || index > actctx->num_assemblies) return STATUS_INVALID_PARAMETER;
 
-            assembly = &actctx->assemblies[index - 1];
+            /*
+             * If there is no active activation context, or the index does
+             * not match any assembly, the information is empty, as on
+             * Windows, instead of the query failing.
+             */
+            if (handle)
+            {
+                if (!(actctx = check_actctx(handle))) return STATUS_INVALID_PARAMETER;
+                if (!index || index > actctx->num_assemblies) return STATUS_INVALID_PARAMETER;
 
-            if (!(assembly_id = build_assembly_id( &assembly->id ))) return STATUS_NO_MEMORY;
-            id_len = wcslen(assembly_id) + 1;
-            if (assembly->directory) ad_len = wcslen(assembly->directory) + 1;
+                assembly = &actctx->assemblies[index - 1];
+            }
+            else assembly = NULL;
 
-            if (assembly->manifest.info &&
-                (assembly->type == ASSEMBLY_MANIFEST || assembly->type == ASSEMBLY_SHARED_MANIFEST))
-                path_len  = wcslen(assembly->manifest.info) + 1;
+            if (assembly)
+            {
+                if (!(assembly_id = build_assembly_id( &assembly->id ))) return STATUS_NO_MEMORY;
+                id_len = wcslen(assembly_id) + 1;
+                if (assembly->directory) ad_len = wcslen(assembly->directory) + 1;
+
+                if (assembly->manifest.info &&
+                    (assembly->type == ASSEMBLY_MANIFEST || assembly->type == ASSEMBLY_SHARED_MANIFEST))
+                    path_len  = wcslen(assembly->manifest.info) + 1;
+            }
 
             len = sizeof(*afdi) + (id_len + ad_len + path_len) * sizeof(WCHAR);
 
@@ -5946,9 +6178,9 @@ NTSTATUS WINAPI RtlQueryInformationActivationContext( ULONG flags, HANDLE handle
             }
 
             afdi->ulFlags = 0;  /* FIXME */
-            afdi->ulEncodedAssemblyIdentityLength = (id_len - 1) * sizeof(WCHAR);
-            afdi->ulManifestPathType = assembly->manifest.type;
-            afdi->ulManifestPathLength = assembly->manifest.info ? (path_len - 1) * sizeof(WCHAR) : 0;
+            afdi->ulEncodedAssemblyIdentityLength = id_len ? (id_len - 1) * sizeof(WCHAR) : 0;
+            afdi->ulManifestPathType = assembly ? assembly->manifest.type : 0;
+            afdi->ulManifestPathLength = (assembly && assembly->manifest.info) ? (path_len - 1) * sizeof(WCHAR) : 0;
             /* FIXME afdi->liManifestLastWriteTime = 0; */
             afdi->ulPolicyPathType = ACTIVATION_CONTEXT_PATH_TYPE_NONE; /* FIXME */
             afdi->ulPolicyPathLength = 0;
@@ -5960,9 +6192,13 @@ NTSTATUS WINAPI RtlQueryInformationActivationContext( ULONG flags, HANDLE handle
             afdi->ulPolicyVersionMinor = 0; /* FIXME */
             afdi->ulAssemblyDirectoryNameLength = ad_len ? (ad_len - 1) * sizeof(WCHAR) : 0;
             ptr = (LPWSTR)(afdi + 1);
-            afdi->lpAssemblyEncodedAssemblyIdentity = ptr;
-            memcpy( ptr, assembly_id, id_len * sizeof(WCHAR) );
-            ptr += id_len;
+            if (id_len)
+            {
+                afdi->lpAssemblyEncodedAssemblyIdentity = ptr;
+                memcpy( ptr, assembly_id, id_len * sizeof(WCHAR) );
+                ptr += id_len;
+            }
+            else afdi->lpAssemblyEncodedAssemblyIdentity = NULL;
             if (path_len)
             {
                 afdi->lpAssemblyManifestPath = ptr;
