@@ -1,10 +1,10 @@
 {
   "schema": 1,
-  "generated_at": "2026-10-22T05:27:33.592387+00:00",
+  "generated_at": "2026-10-22T07:10:19.007704+00:00",
   "git": {
     "branch": "feat/nt6-integration",
-    "commit": "fee06adcce332f17ac3ae7a2d9c0512b29a2dff4",
-    "short_commit": "fee06adcce3",
+    "commit": "ad2e045471ee18a0c7538cfb427a7c15ec7165ea",
+    "short_commit": "ad2e045471e",
     "status": "?? ntoskrnl/io/iomgr/rwverify.c",
     "dirty": true
   },
@@ -26,9 +26,9 @@
     "profile": "session",
     "elapsed_seconds": 17.0,
     "iso": "/home/demox/build-nt6-502/bootcd.iso",
-    "iso_sha256": "f5cf6f5b8433efcc4451d971c54b0551bd5a751433f34801071017ab90441704",
+    "iso_sha256": "619f5a361112992ab0a6c9ea67dfdd0a8409e15eb5f616cb2c86500956f0fee3",
     "serial_log": "/home/demox/build-nt6-502/nt6-smoke-serial.log",
-    "qemu_log": "/tmp/nt6-smoke-6y7fe1ty/qemu.log",
+    "qemu_log": "/tmp/nt6-smoke-imtly5cn/qemu.log",
     "failures": [],
     "debugger": [],
     "booted": true,
@@ -45,13 +45,13 @@
       "path": "bootcd.iso",
       "present": true,
       "size": 502267904,
-      "sha256": "f5cf6f5b8433efcc4451d971c54b0551bd5a751433f34801071017ab90441704"
+      "sha256": "619f5a361112992ab0a6c9ea67dfdd0a8409e15eb5f616cb2c86500956f0fee3"
     },
     {
       "path": "liveimg.iso",
       "present": true,
       "size": 384983040,
-      "sha256": "d22fd5d1d0c0f860a31ec15f92945016a1c84557cbee3d859235b1c8a8b9adaf"
+      "sha256": "473b6c48987ea69b68ef99565063855bbb3055536f6986e64ae29cdd60143721"
     },
     {
       "path": "ntoskrnl/ntoskrnl.exe",
@@ -81,7 +81,7 @@
       "path": "dll/win32/kernel32/kernel32.dll",
       "present": true,
       "size": 3188224,
-      "sha256": "ba0abe876c5b9b402d365567bee2da1ccd6454bd437921a3b5a8796d4f0113a3"
+      "sha256": "9fd51baf730d417c14714e5c4b3430017a8e31c426b013eb61d3c254960d1dcb"
     },
     {
       "path": "dll/win32/kernelbase/kernelbase_ros.dll",

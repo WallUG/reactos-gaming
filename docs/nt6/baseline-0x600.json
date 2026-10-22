@@ -1,10 +1,10 @@
 {
   "schema": 1,
-  "generated_at": "2026-10-22T05:28:01.673776+00:00",
+  "generated_at": "2026-10-22T07:10:46.604893+00:00",
   "git": {
     "branch": "feat/nt6-integration",
-    "commit": "fee06adcce332f17ac3ae7a2d9c0512b29a2dff4",
-    "short_commit": "fee06adcce3",
+    "commit": "ad2e045471ee18a0c7538cfb427a7c15ec7165ea",
+    "short_commit": "ad2e045471e",
     "status": "M docs/nt6/baseline-0x502.json\n?? ntoskrnl/io/iomgr/rwverify.c",
     "dirty": true
   },
@@ -26,9 +26,9 @@
     "profile": "session",
     "elapsed_seconds": 17.0,
     "iso": "/home/demox/build-nt6-600/bootcd.iso",
-    "iso_sha256": "6eb7cbdd339ddaa4e0f04657aada623c42ce3eb1c21d2f88bbc6bff37b421ce5",
+    "iso_sha256": "4621dd5856b6689a1588dd8dd47fde8bdd4082efe36a3f4d0dd37a09274b930c",
     "serial_log": "/home/demox/build-nt6-600/nt6-smoke-serial.log",
-    "qemu_log": "/tmp/nt6-smoke-6q3tnc72/qemu.log",
+    "qemu_log": "/tmp/nt6-smoke-hbgrmdve/qemu.log",
     "failures": [],
     "debugger": [],
     "booted": true,
@@ -45,13 +45,13 @@
       "path": "bootcd.iso",
       "present": true,
       "size": 504365056,
-      "sha256": "6eb7cbdd339ddaa4e0f04657aada623c42ce3eb1c21d2f88bbc6bff37b421ce5"
+      "sha256": "4621dd5856b6689a1588dd8dd47fde8bdd4082efe36a3f4d0dd37a09274b930c"
     },
     {
       "path": "liveimg.iso",
       "present": true,
       "size": 386863104,
-      "sha256": "cbebbd720a00dd10d870a3c8714d9307d17e4d7166380a813c524f133519953f"
+      "sha256": "abb09343b1b8e2ecfb7d31cc115274f312d45beededc4bd2b1c9cc84c676bb0c"
     },
     {
       "path": "ntoskrnl/ntoskrnl.exe",
@@ -69,7 +69,7 @@
       "path": "dll/ntdll/ntdll.dll",
       "present": true,
       "size": 1532416,
-      "sha256": "e65f8c86e8cfa67090114198d41bf97006e64a5e5626dae3407a53d12bd80517"
+      "sha256": "fc5e031a5168cf25d6e9602c64184db8f190456b14ee7c41607eb762be4aad82"
     },
     {
       "path": "dll/ntdll/nt_0600/ntdll_vista.dll",
@@ -81,7 +81,7 @@
       "path": "dll/win32/kernel32/kernel32.dll",
       "present": true,
       "size": 3290112,
-      "sha256": "4e3054de9f3bc1da96b7689c94a4858e8183078b8189290b5417d91c45241f84"
+      "sha256": "e9e969c1ab7dcbf26407f5080c007d09699ba3cf7bd1c4f6ef97be5daf783b95"
     },
     {
       "path": "dll/win32/kernelbase/kernelbase_ros.dll",
