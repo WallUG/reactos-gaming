@@ -5232,12 +5232,32 @@ typedef struct
 } ENUMSYSTEMCODEPAGES_CALLBACKS;
 
 /* Internal implementation of EnumSystemCodePagesA/W */
+/*
+ * Checks whether the string is a decimal number, which is how the code pages
+ * are named in the registry, as opposed to the aliases (ACP, OEMCP, MACCP).
+ */
+static BOOL NLS_IsDecimalNumber(LPCWSTR szString)
+{
+    if (!szString || !*szString)
+        return FALSE;
+
+    while (*szString)
+    {
+        if (*szString < L'0' || *szString > L'9')
+            return FALSE;
+        szString++;
+    }
+
+    return TRUE;
+}
+
 static BOOL NLS_EnumSystemCodePages(ENUMSYSTEMCODEPAGES_CALLBACKS *lpProcs)
 {
     WCHAR szNumber[5 + 1], szValue[MAX_PATH];
     HANDLE hKey;
     BOOL bContinue = TRUE;
     ULONG ulIndex = 0;
+    DWORD dwFlags;
 
     if (!lpProcs)
     {
@@ -5245,10 +5265,16 @@ static BOOL NLS_EnumSystemCodePages(ENUMSYSTEMCODEPAGES_CALLBACKS *lpProcs)
         return FALSE;
     }
 
-    switch (lpProcs->dwFlags)
+    dwFlags = lpProcs->dwFlags;
+
+    switch (dwFlags)
     {
         case CP_INSTALLED:
         case CP_SUPPORTED:
+            break;
+        case 0:
+            /* Windows handles the flags 0 as CP_SUPPORTED */
+            dwFlags = CP_SUPPORTED;
             break;
         default:
             SetLastError(ERROR_INVALID_FLAGS);
@@ -5267,18 +5293,32 @@ static BOOL NLS_EnumSystemCodePages(ENUMSYSTEMCODEPAGES_CALLBACKS *lpProcs)
         if (NLS_RegEnumValue(hKey, ulIndex, szNumber, sizeof(szNumber),
                              szValue, sizeof(szValue)))
         {
-            if ((lpProcs->dwFlags == CP_SUPPORTED)||
-                ((lpProcs->dwFlags == CP_INSTALLED)&&(wcslen(szValue) > 2)))
+            /*
+             * The name of the value is the number of the code page, except
+             * for the aliases (ACP, OEMCP and MACCP), whose value is the
+             * number of the code page they refer to. Those are the code
+             * pages that are installed in the system, the other ones are
+             * just supported.
+             */
+            BOOL bAlias = !NLS_IsDecimalNumber(szNumber);
+            WCHAR szCodePage[5 + 1];
+
+            if (bAlias)
+                wcscpy(szCodePage, szValue);
+            else
+                wcscpy(szCodePage, szNumber);
+
+            if ((dwFlags == CP_INSTALLED) == bAlias)
             {
                 if (lpProcs->procW)
                 {
-                    bContinue = lpProcs->procW(szNumber);
+                    bContinue = lpProcs->procW(szCodePage);
                 }
                 else
                 {
                     char szNumberA[sizeof(szNumber)/sizeof(WCHAR)];
 
-                    WideCharToMultiByte(CP_ACP, 0, szNumber, -1, szNumberA, sizeof(szNumberA), 0, 0);
+                    WideCharToMultiByte(CP_ACP, 0, szCodePage, -1, szNumberA, sizeof(szNumberA), 0, 0);
                     bContinue = lpProcs->procA(szNumberA);
                 }
             }
