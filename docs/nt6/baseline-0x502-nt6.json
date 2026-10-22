@@ -1,10 +1,10 @@
 {
   "schema": 1,
-  "generated_at": "2026-10-22T03:50:28.101058+00:00",
+  "generated_at": "2026-10-22T05:28:29.076458+00:00",
   "git": {
     "branch": "feat/nt6-integration",
-    "commit": "148f70f298849ed56f48b8bef0b57961d2abc873",
-    "short_commit": "148f70f2988",
+    "commit": "fee06adcce332f17ac3ae7a2d9c0512b29a2dff4",
+    "short_commit": "fee06adcce3",
     "status": "M docs/nt6/baseline-0x502.json\n M docs/nt6/baseline-0x600.json\n?? ntoskrnl/io/iomgr/rwverify.c",
     "dirty": true
   },
@@ -26,9 +26,9 @@
     "profile": "session",
     "elapsed_seconds": 17.0,
     "iso": "/home/demox/build-nt6-502-nt6/bootcd.iso",
-    "iso_sha256": "fa34871a3ca39351bede8e671e1288cd43db3b92b9ca05c72d05cafbb72b90c6",
+    "iso_sha256": "bc4ab695e9f053199dabbbcaf543a214d416de759661cd7690d9b46ebfd62203",
     "serial_log": "/home/demox/build-nt6-502-nt6/nt6-smoke-serial.log",
-    "qemu_log": "/tmp/nt6-smoke-_b4q_2nu/qemu.log",
+    "qemu_log": "/tmp/nt6-smoke-fsxp9_38/qemu.log",
     "failures": [],
     "debugger": [],
     "booted": true,
@@ -45,13 +45,13 @@
       "path": "bootcd.iso",
       "present": true,
       "size": 502267904,
-      "sha256": "fa34871a3ca39351bede8e671e1288cd43db3b92b9ca05c72d05cafbb72b90c6"
+      "sha256": "bc4ab695e9f053199dabbbcaf543a214d416de759661cd7690d9b46ebfd62203"
     },
     {
       "path": "liveimg.iso",
       "present": true,
-      "size": 384985088,
-      "sha256": "5ef1f6a763cdfab1cdccb031d1dc46b40fb8e85721feb750c33f8ad14d7d8fb7"
+      "size": 384987136,
+      "sha256": "141cf98f383d16e5ff7d8657b1b4bd3cb54659c236f3daf453f5db878c48fb04"
     },
     {
       "path": "ntoskrnl/ntoskrnl.exe",
@@ -80,8 +80,8 @@
     {
       "path": "dll/win32/kernel32/kernel32.dll",
       "present": true,
-      "size": 3188736,
-      "sha256": "6db9691840e40fa027b6f2791d4ec92c188a4a04fb239d9a2bc7a766c456b76a"
+      "size": 3189248,
+      "sha256": "609131dd8051cc3a2fceee7ff0c4a235501baa7bbbed9590d86781d636ff93f1"
     },
     {
       "path": "dll/win32/kernelbase/kernelbase_ros.dll",
