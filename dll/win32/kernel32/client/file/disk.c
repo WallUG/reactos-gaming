@@ -579,11 +579,11 @@ GetDriveTypeW(IN LPCWSTR lpRootPathName)
             {
                 return DeviceMap.Query.DriveType[Index];
             }
-            /* Otherwise, return we don't know the type */
-            else
-            {
-                return DRIVE_UNKNOWN;
-            }
+            /*
+             * The type of the drive is not known (this is the case of a
+             * substituted drive, for instance). Do it the slow way, from the
+             * volume itself, instead of giving up here.
+             */
         }
 
         /* We couldn't find ourselves, do it the slow way */
