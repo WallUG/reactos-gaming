@@ -167,11 +167,30 @@ instalado **arranca** y llega a la sesion:
 (ntoskrnl/kd64/kdinit.c:103) ARC Paths: multi(0)disk(0)rdisk(0)partition(1) \ ... \Windows\
 ```
 
-Lo que queda es el OOBE (`syssetup`): en el primer arranque del sistema
-instalado muestra sus ventanas modales (una de ellas es un `MessageBox` por
-un `dmband.dll` que no existe), asi que en headless el `RunOnce` que
-registra el instalador no llega a ejecutarse. Por eso el arnes usa el entorno
-vivo del LiveCD, donde el modo desatendido resuelve el problema.
+Y las suites se ejecutan en el. El flujo son tres arranques:
+
+1. **Instalacion**: el setup de texto instala y reinicia el equipo.
+2. **OOBE**: el `syssetup` del sistema instalado hace su trabajo (crear el
+   usuario, registrar los DLLs) y reinicia el equipo al terminar. En un setup
+   desatendido no muestra ningun dialogo modal, que si no, se quedaria
+   parado a mitad.
+3. **Sesion**: el shell procesa la clave `RunOnce` (que el OOBE escribio) y
+   lanza el script del arnes.
+
+Para que todo eso funcione hizo falta arreglar tres cosas:
+
+- El OOBE no puede mostrar dialogos modales en un setup desatendido (se
+  quedaba esperando a que alguien los cerrara).
+- El shell tiene que procesar la clave `RunOnce` en **todos** los inicios de
+  sesion, no solo en el primero: el OOBE la escribe despues de que el shell
+  haya procesado las claves de inicio, asi que con el comportamiento anterior
+  no se ejecutaba nunca.
+- El script tiene que ir **dentro del cabinet** (`reactos.dff.in`): el
+  instalador copia al sistema el contenido del cabinet, no los ficheros
+  sueltos del CD.
+
+La linea base del sistema instalado esta en `docs/nt6/BASELINE-TESTS.md`:
+6930 tests y 75 fallos, frente a los 258 del entorno vivo del LiveCD.
 
 ## Limitaciones
 

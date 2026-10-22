@@ -1,14 +1,101 @@
 # Linea base de los apitests
 
-Generado con el arnes de regresion sobre el entorno vivo del LiveCD, con las
-suites de kernel32 y advapi32 (67 tests, uno por invocacion).
+Generado con el arnes de regresion sobre las suites de kernel32 y advapi32
+(67 tests, uno por invocacion).
 
-| Build | Suites | Tests | Fallos | Saltados |
+| Entorno | Suites | Tests | Fallos | Saltados |
 | --- | ---: | ---: | ---: | ---: |
-| 0x502 (5.2) | 65 | 6778 | 258 | 26 |
-| 0x502-nt6 (6.0) | 65 | 6909 | 258 | 26 |
+| LiveCD 0x502 (5.2) | 65 | 6778 | 258 | 26 |
+| LiveCD 0x502-nt6 (6.0) | 65 | 6909 | 258 | 26 |
+| **Instalado 0x502 (5.2)** | 63 | 6930 | 75 | 19 |
 
-## Build 0x502 (5.2)
+La diferencia entre el LiveCD y el sistema instalado (258 frente a 75 fallos)
+es el precio del entorno: en el LiveCD el ejecutable de los tests esta en el
+CD, la sesion es la del "Default User" y no hay firmware real. Los fallos que
+desaparecen en el sistema instalado son, por tanto, ambientales:
+
+- `SetComputerNameExW` (82), `GetComputerNameEx` (10): la sesion y el
+  ComputerName del LiveCD;
+- `SetCurrentDirectory` (24), `GetCurrentDirectory` (20),
+  `SetConsoleWindowInfo` (10): el directorio de trabajo y la consola de la
+  sesion del LiveCD;
+- `GetVolumeInformation` (10), `GetDriveType` (2), `GetFinalPathNameByHandle`
+  (6): el volumen es el CD, no un disco.
+
+## Sistema instalado (la linea base real)
+
+| Suite | Tests | Fallos | Saltados |
+| --- | ---: | ---: | ---: |
+| EnumSystemCodePages | 518 | 18 | 0 |
+| LockServiceDatabase | 114 | 13 | 0 |
+| FindActCtxSectionStringW | 161 | 11 | 1 |
+| SystemFirmware | 207 | 10 | 2 |
+| DeviceIoControl | 48 | 8 | 1 |
+| dosdev | 146 | 5 | 0 |
+| DefaultActCtx | 8 | 4 | 4 |
+| FindFiles | 367 | 4 | 0 |
+| Hash | 42 | 2 | 0 |
+| ActCtxWithXmlNamespaces | 3 | 0 | 0 |
+| ApiSet | 4 | 0 | 0 |
+| ConsoleCP | 860 | 0 | 3 |
+| ConvertSecurityDescriptor | 15 | 0 | 0 |
+| CreateProcess | 2 | 0 | 0 |
+| CreateService | 29 | 0 | 0 |
+| DuplicateTokenEx | 15 | 0 | 0 |
+| FLS | 120 | 0 | 0 |
+| FormatMessage | 11 | 0 | 0 |
+| GetCPInfo | 23 | 0 | 0 |
+| GetComputerNameEx | 365 | 0 | 0 |
+| GetCurrentDirectory | 32 | 0 | 0 |
+| GetDriveType | 15 | 0 | 0 |
+| GetEnvironmentVariable | 34 | 0 | 0 |
+| GetFinalPathNameByHandle | 67 | 0 | 1 |
+| GetLocaleInfo | 11 | 0 | 0 |
+| GetModuleFileName | 8 | 0 | 0 |
+| GetVolumeInformation | 21 | 0 | 0 |
+| HKEY_CLASSES_ROOT | 158 | 0 | 0 |
+| InitOnce | 0 | 0 | 3 |
+| IsDBCSLeadByteEx | 15 | 0 | 0 |
+| IsTextUnicode | 82 | 0 | 0 |
+| LCMapString | 9 | 0 | 0 |
+| LocaleNameToLCID | 81 | 0 | 0 |
+| MailslotRead | 7 | 0 | 0 |
+| Pipes | 17 | 0 | 0 |
+| PrivMoveFileIdentityW | 21 | 0 | 0 |
+| PsGetVersion | 13 | 0 | 0 |
+| QueryServiceConfig2 | 60 | 0 | 0 |
+| QueueUserAPC | 80 | 0 | 0 |
+| ReadFile | 68 | 0 | 0 |
+| RegCreateKeyEx | 21 | 0 | 0 |
+| RegEnumKey | 25 | 0 | 0 |
+| RegEnumValueW | 47 | 0 | 0 |
+| RegOpenKeyExW | 5 | 0 | 0 |
+| RegQueryInfoKey | 66 | 0 | 0 |
+| RegQueryValueExW | 102 | 0 | 0 |
+| RtlEncryptMemory | 2 | 0 | 0 |
+| ServiceArgs | 817 | 0 | 0 |
+| ServiceEnv | 19 | 0 | 0 |
+| ServiceNetwork | 39 | 0 | 0 |
+| SetComputerNameExW | 1228 | 0 | 0 |
+| SetConsoleWindowInfo | 62 | 0 | 0 |
+| SetCurrentDirectory | 28 | 0 | 0 |
+| SetFileInformationByHandle | 0 | 0 | 1 |
+| SetUnhandledExceptionFilter | 11 | 0 | 0 |
+| TerminateProcess | 51 | 0 | 0 |
+| UEFIFirmware | 1 | 0 | 2 |
+| VistaResourceAndTimer | 0 | 0 | 1 |
+| WideCharToMultiByte | 477 | 0 | 0 |
+| WriteFile | 44 | 0 | 0 |
+| interlck | 14 | 0 | 0 |
+| lstrcpynW | 6 | 0 | 0 |
+| lstrlen | 8 | 0 | 0 |
+
+Los 75 fallos que quedan son los que hay
+que mirar: `EnumSystemCodePages` (18), `LockServiceDatabase` (13),
+`FindActCtxSectionStringW` (11), `SystemFirmware` (10), `DeviceIoControl`
+(8), `dosdev` (5), `FindFiles` (4), `DefaultActCtx` (4) y `Hash` (2).
+
+## Build 0x502 (5.2) en el LiveCD
 
 | Suite | Tests | Fallos | Saltados |
 | --- | ---: | ---: | ---: |
@@ -78,7 +165,7 @@ suites de kernel32 y advapi32 (67 tests, uno por invocacion).
 | lstrcpynW | 6 | 0 | 0 |
 | lstrlen | 8 | 0 | 0 |
 
-## Build 0x502-nt6 (6.0)
+## Build 0x502-nt6 (6.0) en el LiveCD
 
 | Suite | Tests | Fallos | Saltados |
 | --- | ---: | ---: | ---: |
@@ -148,24 +235,6 @@ suites de kernel32 y advapi32 (67 tests, uno por invocacion).
 | lstrcpynW | 6 | 0 | 0 |
 | lstrlen | 8 | 0 | 0 |
 
-## Como leerlo
-
-Esta es la linea base del entorno vivo del LiveCD (no de un sistema
-instalado), asi que hay fallos que son del entorno y no del codigo:
-
-- `GetFinalPathNameByHandle` y `GetVolumeInformation` esperan un volumen de
-  disco duro, pero en el LiveCD el ejecutable esta en el CD;
-- `SetComputerNameExW`, `GetComputerNameEx`, `SetCurrentDirectory`,
-  `GetCurrentDirectory` y `SetConsoleWindowInfo` dependen de la sesion y del
-  perfil del usuario;
-- `FindFiles` y `FindActCtxSectionStringW` dependen de la activacion SxS;
-- `SystemFirmware` y `UEFIFirmware` necesitan una maquina con firmware real.
-
-En la build que se identifica como NT 6.0 hay 131 tests mas (los que solo
-existen con los exports 0x600) y los mismos 258 fallos: la diferencia entre
-las dos lineas base son los 10 fallos que resolvio la correccion de
-`LookupAccountNameW`.
-
 ## Lo que el arnes ha encontrado
 
 - `LookupAccountNameW` se colgaba con un `ReferencedDomainName` NULL;
@@ -174,6 +243,9 @@ las dos lineas base son los 10 fallos que resolvio la correccion de
 - `WideCharToMultiByte` no soportaba `WC_ERR_INVALID_CHARS` ni el
   comportamiento de Vista con los surrogates sueltos;
 - el PEB guardaba los callbacks del FLS con el layout de XP en vez del de
-  Vista.
+  Vista;
+- el OOBE mostraba dialogos modales en un setup desatendido;
+- el shell solo procesaba la clave `RunOnce` en el primer inicio de sesion,
+  asi que el `RunOnce` del OOBE no se ejecutaba nunca.
 
 El arnes queda documentado en `docs/nt6/REGTEST.md`.

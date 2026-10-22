@@ -42,7 +42,7 @@ la base 5.2.
 | D7 | El escritorio del LiveCD no arranca en modo desatendido: el `userinit` del LiveCD espera un dialogo | Resuelto: el modo desatendido (`IsLiveCDHeadless()`) arranca la sesion sin dialogos | `docs/nt6/REGTEST.md` |
 | D8 | El error `Class "6.0.2600.2982!Static" not found` al crear las ventanas del shell | Ninguno: user32 lo recupera con el fallback `RegisterClassNameW` de comctl32 | `docs/nt6/REGTEST.md` |
 | D9 | La instalacion dejaba las hives del sistema instalado vacias (`CmpNoWrite` en un arranque de setup) | Resuelto: el sistema instalado arranca | `docs/nt6/REGTEST.md` |
-| D10 | El OOBE (`syssetup`) del sistema instalado muestra ventanas modales | El `RunOnce` del sistema instalado no se ejecuta en headless; el arnes usa el entorno vivo del LiveCD | `docs/nt6/REGTEST.md` |
+| D10 | El OOBE (`syssetup`) del sistema instalado mostraba ventanas modales | Resuelto: en un setup desatendido no muestra dialogos y el arnes corre sobre el sistema instalado | `docs/nt6/REGTEST.md` |
 
 ## Fases del plan
 
@@ -62,10 +62,11 @@ la base 5.2.
 1. **PC de pruebas con la GT710**: desbloquea F1 (lie por proceso para el
    componente de modo usuario del driver) y la validacion real de D1, D5 y de
    las fases 4 a 6.
-2. **Ejecucion automatizada de los apitests**: ya funciona (el arnes ejecuta
-   las cinco suites en el entorno vivo del LiveCD, 32 tests, 0 fallos). Falta
-   cubrir el sistema instalado (D10: el OOBE muestra ventanas modales) y las
-   suites que solo existen en la variante NT 6.0.
+2. **Ejecucion automatizada de los apitests**: ya funciona, tanto en el
+   entorno vivo del LiveCD como sobre el sistema instalado (6930 tests, 75
+   fallos: `docs/nt6/BASELINE-TESTS.md`). Queda por mirar esos 75 fallos
+   (que son los que no dependen del entorno) y por cubrir las suites que
+   solo existen en la variante NT 6.0.
 3. **Etapa 2 y 3**: siguen abiertas las 114 APIs de kernel32 y 120 de advapi32
    pendientes, y los huecos de contrato de la Etapa 3. El arnes da el ciclo de
    prueba automatico que faltaba para avanzarlas sin depender del PC de
