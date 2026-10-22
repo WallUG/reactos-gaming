@@ -1262,7 +1262,7 @@ LdrShutdownThread(VOID)
 
         for (n = 1; n <= FlsHighIndex; ++n)
         {
-            lpCallback = NtCurrentPeb()->FlsCallback[n];
+            lpCallback = (PFLS_CALLBACK_FUNCTION)FLS_GET_CALLBACK(NtCurrentPeb(), n);
             if (lpCallback && pFlsData->Data[n])
             {
                 lpCallback(pFlsData->Data[n]);

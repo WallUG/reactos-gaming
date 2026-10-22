@@ -46,6 +46,27 @@ Author:
 #define PPEB PPEB_RENAMED
 #endif
 
+/*
+ * Since Windows Vista, the PEB holds the callbacks of the fiber local
+ * storage in an array of structures instead of an array of plain pointers.
+ */
+typedef struct _RTL_FLS_CALLBACK_INFO
+{
+    PTR(PVOID) lpCallback;
+    PTR(PVOID) Unknown;
+} RTL_FLS_CALLBACK_INFO, *PRTL_FLS_CALLBACK_INFO;
+
+#if defined(NT6_PRODUCT_VERSION) && (NT6_PRODUCT_VERSION)
+#define FLS_CALLBACK_ENTRY_SIZE      sizeof(RTL_FLS_CALLBACK_INFO)
+#define FLS_GET_CALLBACK(Peb, Index) (((PRTL_FLS_CALLBACK_INFO)(Peb)->FlsCallback)[Index].lpCallback)
+#define FLS_SET_CALLBACK(Peb, Index, Callback) \
+    (((PRTL_FLS_CALLBACK_INFO)(Peb)->FlsCallback)[Index].lpCallback = (Callback))
+#else
+#define FLS_CALLBACK_ENTRY_SIZE      sizeof(PVOID)
+#define FLS_GET_CALLBACK(Peb, Index) ((Peb)->FlsCallback[Index])
+#define FLS_SET_CALLBACK(Peb, Index, Callback) ((Peb)->FlsCallback[Index] = (Callback))
+#endif
+
 typedef struct STRUCT(_PEB)
 {
     BOOLEAN InheritedAddressSpace;
