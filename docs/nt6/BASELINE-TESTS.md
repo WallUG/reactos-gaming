@@ -7,9 +7,9 @@ Generado con el arnes de regresion sobre las suites de kernel32 y advapi32
 | --- | ---: | ---: | ---: | ---: |
 | LiveCD 0x502 (5.2) | 65 | 6778 | 258 | 26 |
 | LiveCD 0x502-nt6 (6.0) | 65 | 6909 | 258 | 26 |
-| **Instalado 0x502 (5.2)** | 63 | 6958 | 28 | 14 |
+| **Instalado 0x502 (5.2)** | 63 | 6958 | 20 | 14 |
 
-La diferencia entre el LiveCD y el sistema instalado (258 frente a 28 fallos)
+La diferencia entre el LiveCD y el sistema instalado (258 frente a 20 fallos)
 es el precio del entorno: en el LiveCD el ejecutable de los tests esta en el
 CD, la sesion es la del "Default User" y no hay firmware real.
 
@@ -19,8 +19,6 @@ CD, la sesion es la del "Default User" y no hay firmware real.
 | --- | ---: | ---: | ---: |
 | FindActCtxSectionStringW | 176 | 10 | 0 |
 | SystemFirmware | 207 | 10 | 2 |
-| FindFiles | 367 | 4 | 0 |
-| LockServiceDatabase | 114 | 4 | 0 |
 | ActCtxWithXmlNamespaces | 3 | 0 | 0 |
 | ApiSet | 4 | 0 | 0 |
 | ConsoleCP | 860 | 0 | 3 |
@@ -31,6 +29,7 @@ CD, la sesion es la del "Default User" y no hay firmware real.
 | DuplicateTokenEx | 15 | 0 | 0 |
 | EnumSystemCodePages | 512 | 0 | 0 |
 | FLS | 120 | 0 | 0 |
+| FindFiles | 367 | 0 | 0 |
 | FormatMessage | 11 | 0 | 0 |
 | GetCPInfo | 23 | 0 | 0 |
 | GetComputerNameEx | 365 | 0 | 0 |
@@ -49,6 +48,7 @@ CD, la sesion es la del "Default User" y no hay firmware real.
 | LCMapString | 9 | 0 | 0 |
 | LoadLibraryExW | 27 | 0 | 0 |
 | LocaleNameToLCID | 81 | 0 | 0 |
+| LockServiceDatabase | 114 | 0 | 0 |
 | MailslotRead | 7 | 0 | 0 |
 | Pipes | 17 | 0 | 0 |
 | PrivMoveFileIdentityW | 21 | 0 | 0 |
@@ -81,18 +81,16 @@ CD, la sesion es la del "Default User" y no hay firmware real.
 | lstrcpynW | 6 | 0 | 0 |
 | lstrlen | 8 | 0 | 0 |
 
-Los 28 fallos que quedan:
+Los 20 fallos que quedan:
 
-- `SystemFirmware` (10): el firmware que expone QEMU.
-- `FindActCtxSectionStringW` (10): el contexto de activacion por defecto usa el
-  manifiesto de los common-controls **5.82** (el de upstream), que tiene 28
-  clases y ninguna versionada; Windows tiene 27. Ademas, el handle que
-  devuelve la consulta es el contexto en el que se encontro la seccion, y no
-  el contexto activo del llamante.
-- `LockServiceDatabase` (4): el SCM no informa de quien tiene el bloqueo de
-  la base de datos (el resto de la suite ya pasa).
-- `FindFiles` (4): el error de una ruta invalida es ERROR_PATH_NOT_FOUND en
-  vez de ERROR_INVALID_NAME.
+- `SystemFirmware` (10): el firmware que expone QEMU. Es una limitacion del
+  entorno de pruebas virtual, no del codigo de ReactOS.
+- `FindActCtxSectionStringW` (10): el contexto de activacion por defecto usa
+  el manifiesto de los common-controls **5.82** (28 clases, ninguna versionada);
+  Windows tiene 27 clases versionadas. El manifiesto v6 esta preparado
+  (`media/systemcompatible-nt6.manifest`) pero no se activa por defecto porque
+  `advapi32!GetTrusteeFormA` provoca un access violation en los servicios y
+  mata csrss.exe (documentado en D13).
 
 ## Build 0x502 (5.2) en el LiveCD
 
@@ -234,29 +232,24 @@ Los 28 fallos que quedan:
 | lstrcpynW | 6 | 0 | 0 |
 | lstrlen | 8 | 0 | 0 |
 
-## Lo que el arnes ha encontrado
+## Cambios en esta ronda
 
-- `LookupAccountNameW` se colgaba con un `ReferencedDomainName` NULL;
-- `EnumResourceLanguagesW` no admitia un nombre NULL (y `EnumResourceLanguagesExW`
-  dependia de ello);
-- `WideCharToMultiByte` no soportaba `WC_ERR_INVALID_CHARS` ni el
-  comportamiento de Vista con los surrogates sueltos;
-- el PEB guardaba los callbacks del FLS con el layout de XP en vez del de
-  Vista;
-- `EnumSystemCodePages` enumeraba los nombres de los code pages en vez de
-  sus numeros, y rechazaba los flags 0;
-- el runtime RPC no limpiaba el ultimo error cuando la llamada tinha exito;
-- `GetDriveType` no resolvia el tipo de las unidades substituidas;
-- los IOCTL de mountdev del partmgr no trataban bien el buffer insuficiente;
-- `MD5Final` y `MD4Final` no actualizaban el contador de bits del contexto;
-- la seccion de informacion de ensamblados del contexto de activacion no
-  estaba implementada, y las consultas devolvian el contexto equivocado;
-- el OOBE mostraba dialogos modales en un setup desatendido;
-- el shell solo procesaba la clave `RunOnce` en el primer inicio de sesion,
-  asi que el `RunOnce` del OOBE no se ejecutaba nunca;
-- el test de `LoadLibraryExW` llamaba a un puntero nulo y tumbaba el proceso
-  entero, con lo que se perdian las suites siguientes;
-- los DLL y los manifiestos de las pruebas de activacion de contextos no
-  llegaban al sistema instalado con el nombre correcto.
+- `base/system/services/lock.c`: implementado el SID del propietario del
+  bloqueo de la base de datos de servicios (`LockOwnerSid`), y `LockServiceDatabase`
+  / `QueryServiceLockStatus` ahora informan quien tiene el bloqueo.
+  `LockServiceDatabase`: 4 -> 0 fallos.
+- `dll/win32/kernel32/client/file/find.c`: `"\\"` (dos backslashes) ahora
+  devuelve `ERROR_INVALID_NAME` en vez de `ERROR_PATH_NOT_FOUND`, como en
+  Windows. `FindFiles`: 4 -> 0 fallos.
+- `docs/nt6/BASELINE-TESTS.md`: documentada la decision de no activar el
+  manifiesto comctl32 v6 por defecto por el crash de csrss.
+
+## Historial de mejoras
+
+| Ronda | Fallos instalados | Cambio principal |
+| --- | ---: | --- |
+| Inicial | 36 | — |
+| Tras instalar datos de tests | 28 | `LoadLibraryExW`: 10 -> 0 |
+| Tras SID del lock + fix FindFiles | 20 | `LockServiceDatabase`: 4 -> 0, `FindFiles`: 4 -> 0 |
 
 El arnes queda documentado en `docs/nt6/REGTEST.md`.

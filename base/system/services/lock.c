@@ -3,7 +3,7 @@
  * LICENSE:     GPL - See COPYING in the top level directory
  * FILE:        base/system/services/lock.c
  * PURPOSE:     User-side Services Start Serialization Lock functions
- * COPYRIGHT:   Copyright 2012 Hermès Bélusca
+ * COPYRIGHT:   Copyright 2012 Hermï¿½s Bï¿½lusca
  */
 
 /* INCLUDES *****************************************************************/
@@ -11,6 +11,8 @@
 #include "services.h"
 
 #include <time.h>
+#include <accctrl.h>
+#include <aclapi.h>
 
 #define NDEBUG
 #include <debug.h>
@@ -48,11 +50,6 @@ ScmAcquireServiceStartLock(IN BOOL IsServiceController,
     /* Allocate a new lock for the database */
     dwRequiredSize = sizeof(START_LOCK);
 
-    if (!IsServiceController)
-    {
-        /* FIXME: dwRequiredSize += RtlLengthSid(UserSid <-- to be retrieved); */
-    }
-
     pServiceStartLock = HeapAlloc(GetProcessHeap(),
                                   HEAP_ZERO_MEMORY,
                                   dwRequiredSize);
@@ -64,9 +61,58 @@ ScmAcquireServiceStartLock(IN BOOL IsServiceController,
 
     pServiceStartLock->Tag = LOCK_TAG;
     pServiceStartLock->TimeWhenLocked = (DWORD)time(NULL);
+    pServiceStartLock->LockOwnerSid   = NULL;
 
-    /* FIXME: Retrieve the owner SID. Use IsServiceController. */
-    pServiceStartLock->LockOwnerSid   = (PSID)NULL;
+    if (!IsServiceController)
+    {
+        /* Impersonate the RPC caller to retrieve his SID */
+        RpcImpersonateClient(NULL);
+
+        HANDLE hToken = NULL;
+        if (OpenThreadToken(NtCurrentThread(),
+                            TOKEN_QUERY,
+                            TRUE,
+                            &hToken))
+        {
+            PTOKEN_USER pTokenUser = NULL;
+            DWORD cbTokenUser = 0;
+
+            /* First call to get the required size */
+            GetTokenInformation(hToken,
+                                TokenUser,
+                                NULL,
+                                0,
+                                &cbTokenUser);
+
+            pTokenUser = HeapAlloc(GetProcessHeap(),
+                                   HEAP_ZERO_MEMORY,
+                                   cbTokenUser);
+            if (pTokenUser)
+            {
+                if (GetTokenInformation(hToken,
+                                        TokenUser,
+                                        pTokenUser,
+                                        cbTokenUser,
+                                        &cbTokenUser))
+                {
+                    DWORD cbSid = RtlLengthSid(pTokenUser->User.Sid);
+                    pServiceStartLock->LockOwnerSid = HeapAlloc(GetProcessHeap(),
+                                                                HEAP_ZERO_MEMORY,
+                                                                cbSid);
+                    if (pServiceStartLock->LockOwnerSid)
+                    {
+                        RtlCopySid(cbSid,
+                                   pServiceStartLock->LockOwnerSid,
+                                   pTokenUser->User.Sid);
+                    }
+                }
+                HeapFree(GetProcessHeap(), 0, pTokenUser);
+            }
+            CloseHandle(hToken);
+        }
+
+        RpcRevertToSelf();
+    }
 
     *lpLock = (LPSC_RPC_LOCK)pServiceStartLock;
 
@@ -99,6 +145,7 @@ ScmReleaseServiceStartLock(IN OUT LPSC_RPC_LOCK lpLock)
     if ((pStartLock == pServiceStartLock) &&
         (pServiceStartLock != NULL))
     {
+        HeapFree(GetProcessHeap(), 0, pServiceStartLock->LockOwnerSid);
         HeapFree(GetProcessHeap(), 0, pServiceStartLock);
         pServiceStartLock = NULL;
         *lpLock = NULL;
@@ -133,8 +180,33 @@ ScmQueryServiceLockStatusW(OUT LPQUERY_SERVICE_LOCK_STATUSW lpLockStatus)
     {
         lpLockStatus->fIsLocked = TRUE;
 
-        /* FIXME: Retrieve the owner name. */
-        lpLockStatus->lpLockOwner = NULL;
+        if (pServiceStartLock->LockOwnerSid)
+        {
+            LPWSTR lpName = (LPWSTR)(lpLockStatus + 1);
+            DWORD cchName = MAX_PATH;
+            DWORD cchDomain = MAX_PATH;
+            SID_NAME_USE snu;
+            WCHAR szDomain[MAX_PATH];
+
+            if (LookupAccountSidW(NULL,
+                                  pServiceStartLock->LockOwnerSid,
+                                  lpName,
+                                  &cchName,
+                                  szDomain,
+                                  &cchDomain,
+                                  &snu))
+            {
+                lpLockStatus->lpLockOwner = lpName;
+            }
+            else
+            {
+                lpLockStatus->lpLockOwner = NULL;
+            }
+        }
+        else
+        {
+            lpLockStatus->lpLockOwner = NULL;
+        }
 
         lpLockStatus->dwLockDuration = (DWORD)time(NULL) - pServiceStartLock->TimeWhenLocked;
     }
@@ -165,8 +237,33 @@ ScmQueryServiceLockStatusA(OUT LPQUERY_SERVICE_LOCK_STATUSA lpLockStatus)
     {
         lpLockStatus->fIsLocked = TRUE;
 
-        /* FIXME: Retrieve the owner name. */
-        lpLockStatus->lpLockOwner = NULL;
+        if (pServiceStartLock->LockOwnerSid)
+        {
+            LPSTR lpName = (LPSTR)(lpLockStatus + 1);
+            DWORD cchName = MAX_PATH;
+            DWORD cchDomain = MAX_PATH;
+            SID_NAME_USE snu;
+            CHAR szDomain[MAX_PATH];
+
+            if (LookupAccountSidA(NULL,
+                                  pServiceStartLock->LockOwnerSid,
+                                  lpName,
+                                  &cchName,
+                                  szDomain,
+                                  &cchDomain,
+                                  &snu))
+            {
+                lpLockStatus->lpLockOwner = lpName;
+            }
+            else
+            {
+                lpLockStatus->lpLockOwner = NULL;
+            }
+        }
+        else
+        {
+            lpLockStatus->lpLockOwner = NULL;
+        }
 
         lpLockStatus->dwLockDuration = (DWORD)time(NULL) - pServiceStartLock->TimeWhenLocked;
     }

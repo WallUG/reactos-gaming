@@ -333,7 +333,7 @@
     "tests": 6778
   },
   "0x502-instalado": {
-    "failures": 28,
+    "failures": 20,
     "results": {
       "ActCtxWithXmlNamespaces": {
         "failures": 0,
@@ -391,7 +391,7 @@
         "tests": 176
       },
       "FindFiles": {
-        "failures": 4,
+        "failures": 0,
         "skipped": 0,
         "tests": 367
       },
@@ -486,7 +486,7 @@
         "tests": 81
       },
       "LockServiceDatabase": {
-        "failures": 4,
+        "failures": 0,
         "skipped": 0,
         "tests": 114
       },
