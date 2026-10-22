@@ -901,9 +901,14 @@ PartitionHandleDeviceControl(
         {
             PMOUNTDEV_NAME name = Irp->AssociatedIrp.SystemBuffer;
 
-            if (!VerifyIrpOutBufferSize(Irp, sizeof(USHORT)))
+            /*
+             * The buffer has to be able to hold the structure itself, as
+             * on Windows. The name is checked separately below.
+             */
+            if (!VerifyIrpOutBufferSize(Irp, sizeof(MOUNTDEV_NAME)))
             {
-                status = STATUS_BUFFER_TOO_SMALL;
+                Irp->IoStatus.Information = 0;
+                status = STATUS_INVALID_PARAMETER;
                 break;
             }
 
@@ -930,10 +935,14 @@ PartitionHandleDeviceControl(
             PBASIC_VOLUME_UNIQUE_ID basicVolId = (PBASIC_VOLUME_UNIQUE_ID)&uniqueId->UniqueId;
             PUNICODE_STRING InterfaceName;
 
-            // Check whether the minimal header size was provided
-            if (!VerifyIrpOutBufferSize(Irp, headerSize))
+            /*
+             * The buffer has to be able to hold the structure itself, as on
+             * Windows. The unique id is checked separately below.
+             */
+            if (!VerifyIrpOutBufferSize(Irp, sizeof(MOUNTDEV_UNIQUE_ID)))
             {
-                status = STATUS_BUFFER_TOO_SMALL;
+                Irp->IoStatus.Information = 0;
+                status = STATUS_INVALID_PARAMETER;
                 break;
             }
 
