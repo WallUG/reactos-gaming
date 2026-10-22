@@ -49,8 +49,11 @@ LocaleID = 409
 
 ; Enable this section to automatically launch programs after 3rd boot.
 [GuiRunOnce]
-%SystemRoot%\system32\cmd.exe /c "regtest.cmd"
-%SystemRoot%\system32\cmd.exe /c "nt6regtest.cmd"
+; Solo el script del arnes: el regtest.cmd de upstream lanza la
+; bateria completa de autotest, que tarda horas.
+; La ruta del script tiene que ser absoluta: el directorio de trabajo del
+; RunOnce es el directorio del sistema, no el directorio bin.
+%SystemRoot%\system32\cmd.exe /c "%SystemRoot%\bin\nt6regtest.cmd"
 
 [Display]
 BitsPerPel = 16

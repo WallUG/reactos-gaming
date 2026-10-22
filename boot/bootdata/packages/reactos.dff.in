@@ -162,4 +162,5 @@ Signature = "$Windows NT$"
 "modules/optional/swresample-6.dll"                     2  optional
 "modules/optional/swscale-9.dll"                     2  optional
 "boot/bootdata/bootcdregtest/AHKAppTests.cmd"         7  optional
+"boot/bootdata/livecd/nt6regtest.cmd"                 7  optional
 ; DON'T REMOVE THE FOLLOWING NEW LINE ! THIS MEANS YOU !

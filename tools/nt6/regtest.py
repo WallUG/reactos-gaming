@@ -118,11 +118,20 @@ def boot(iso, timeout, work_dir, memory=2048, smp=2, two_stages=False):
         stage1 = work_dir / "serial-install.log"
         run_qemu(iso, disk, stage1, monitor, timeout, work_dir, memory, smp,
                  wait_marker=False)
-        # Second stage: the installed system, which runs the suites.
+        # Second stage: the installed system. On its first boot the OOBE
+        # (syssetup) runs and reboots the machine at the end, so a third
+        # boot is needed: that is the one where the RunOnce of the installer
+        # (and with it the suites) is executed.
+        stage2 = work_dir / "serial-oobe.log"
+        run_qemu(None, disk, stage2, monitor, timeout, work_dir, memory, smp,
+                 wait_marker=False)
         run_qemu(None, disk, serial_log, monitor, timeout, work_dir, memory, smp,
                  wait_marker=True)
-        # The output of the installation is kept with the results
+        # The output of the installation and of the OOBE are kept with the
+        # results
         with serial_log.open("a", encoding="utf-8") as out:
+            out.write("\n===== OOBE stage =====\n")
+            out.write(stage2.read_text(encoding="utf-8", errors="ignore"))
             out.write("\n===== installation stage =====\n")
             out.write(stage1.read_text(encoding="utf-8", errors="ignore"))
     else:
