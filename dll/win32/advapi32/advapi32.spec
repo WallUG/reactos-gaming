@@ -79,8 +79,8 @@
 @ stub ConvertSDToStringSDRootDomainA
 @ stub ConvertSDToStringSDRootDomainW
 @ stdcall ConvertSecurityDescriptorToAccessA(ptr ptr str long)
-@ stub ConvertSecurityDescriptorToAccessNamedA #ConvertSecurityDescriptorToAccessA
-@ stub ConvertSecurityDescriptorToAccessNamedW #ConvertSecurityDescriptorToAccessW
+@ stdcall ConvertSecurityDescriptorToAccessNamedA(ptr ptr ptr long long)
+@ stdcall ConvertSecurityDescriptorToAccessNamedW(ptr wstr ptr long long)
 @ stdcall ConvertSecurityDescriptorToAccessW(ptr ptr wstr long)
 @ stdcall ConvertSecurityDescriptorToStringSecurityDescriptorA(ptr long long ptr ptr)
 @ stdcall ConvertSecurityDescriptorToStringSecurityDescriptorW(ptr long long ptr ptr)
@@ -236,8 +236,8 @@
 @ stdcall FreeEncryptionCertificateHashList(ptr)
 @ stdcall FreeInheritedFromArray(ptr long ptr)
 @ stdcall FreeSid(ptr)
-@ stub GetAccessPermissionsForObjectA
-@ stub GetAccessPermissionsForObjectW
+@ stdcall GetAccessPermissionsForObjectA(ptr long ptr ptr long)
+@ stdcall GetAccessPermissionsForObjectW(wstr long ptr ptr long)
 @ stdcall GetAce(ptr long ptr)
 @ stdcall GetAclInformation(ptr ptr long long)
 @ stdcall GetAuditedPermissionsFromAclA(ptr ptr ptr ptr)

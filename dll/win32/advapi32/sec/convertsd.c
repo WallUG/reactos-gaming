@@ -456,3 +456,292 @@ ConvertAccessToSecurityDescriptorA(DWORD dwAccess,
                                               pNewSecurityDescriptor,
                                               lpbSecurityDescriptorAllocated);
 }
+
+static BOOL
+Nt6AceSid(PACE_HEADER Ace, PSID *SidOut)
+{
+    switch (Ace->AceType)
+    {
+        case ACCESS_ALLOWED_ACE_TYPE:
+        case ACCESS_DENIED_ACE_TYPE:
+            *SidOut = &((PACCESS_ALLOWED_ACE)Ace)->SidStart;
+            return TRUE;
+        case ACCESS_ALLOWED_OBJECT_ACE_TYPE:
+        case ACCESS_DENIED_OBJECT_ACE_TYPE:
+            *SidOut = &((PACCESS_ALLOWED_OBJECT_ACE)Ace)->SidStart;
+            return TRUE;
+        default:
+            return FALSE;
+    }
+}
+
+/*
+ * Returns TRUE if Sid is already present in the list of SeenSids.
+ */
+static BOOL
+Nt6SidSeen(PSID *SeenSids, ULONG SeenCount, PSID Sid)
+{
+    ULONG i;
+    for (i = 0; i < SeenCount; i++)
+        if (EqualSid(SeenSids[i], Sid))
+            return TRUE;
+    return FALSE;
+}
+
+/*
+ * Evaluates the DACL of a security descriptor and returns one TRUSTEE_ACCESS
+ * entry per unique trustee (SID) found in the DACL. Each entry holds the
+ * effective access (allow ACEs grant, deny ACEs revoke) for that trustee.
+ *
+ * pObjectName is accepted for API compatibility but is not used to resolve
+ * the descriptor: the caller is expected to have already supplied it through
+ * psd.
+ */
+DWORD
+WINAPI
+ConvertSecurityDescriptorToAccessNamedW(
+    PSECURITY_DESCRIPTOR psd,
+    LPCWSTR              pObjectName,
+    PTRUSTEE_ACCESSW     pTrusteeAccess,
+    LPDWORD              lpcTrusteeAccess,
+    LPDWORD              lpcAccessEntries)
+{
+    PACL Dacl = NULL;
+    BOOL DaclPresent = FALSE;
+    BOOL DaclDefaulted = FALSE;
+    PSID SeenSids[32];
+    ULONG SeenCount = 0;
+    ULONG UniqueCount = 0;
+    ULONG i, j;
+    DWORD error = ERROR_SUCCESS;
+
+    UNREFERENCED_PARAMETER(pObjectName);
+
+    if (psd == NULL || lpcTrusteeAccess == NULL || lpcAccessEntries == NULL)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return ERROR_INVALID_PARAMETER;
+    }
+
+    *lpcTrusteeAccess = 0;
+    *lpcAccessEntries = 0;
+
+    if (!GetSecurityDescriptorDacl(psd, &DaclPresent, &Dacl, &DaclDefaulted))
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return ERROR_INVALID_PARAMETER;
+    }
+
+    /* Without a DACL everybody has full access: no trustee entries to report */
+    if (!DaclPresent || Dacl == NULL)
+        return ERROR_SUCCESS;
+
+    /* First pass: count unique trustees (SIDs) in the DACL */
+    for (i = 0; i < Dacl->AceCount; i++)
+    {
+        PACE_HEADER Ace;
+        ULONG AceSize;
+        PSID AceSid;
+
+        if (!Nt6GetAce(Dacl, i, &Ace, &AceSize))
+            break;
+        if (Ace->AceFlags & INHERIT_ONLY_ACE)
+            continue;
+        if (!Nt6AceSid(Ace, &AceSid))
+            continue;
+        if (!IsValidSid(AceSid))
+            continue;
+        if (Nt6SidSeen(SeenSids, SeenCount, AceSid))
+            continue;
+        if (SeenCount < ARRAYSIZE(SeenSids))
+            SeenSids[SeenCount++] = AceSid;
+        UniqueCount++;
+    }
+
+    if (UniqueCount == 0)
+        return ERROR_SUCCESS;
+
+    if (pTrusteeAccess == NULL)
+    {
+        *lpcTrusteeAccess = UniqueCount;
+        *lpcAccessEntries = UniqueCount;
+        SetLastError(ERROR_INSUFFICIENT_BUFFER);
+        return ERROR_INSUFFICIENT_BUFFER;
+    }
+
+    if (*lpcTrusteeAccess < UniqueCount)
+    {
+        *lpcTrusteeAccess = UniqueCount;
+        *lpcAccessEntries = UniqueCount;
+        SetLastError(ERROR_INSUFFICIENT_BUFFER);
+        return ERROR_INSUFFICIENT_BUFFER;
+    }
+
+    /* Second pass: fill the result array */
+    SeenCount = 0;
+    for (i = 0; i < Dacl->AceCount; i++)
+    {
+        PACE_HEADER Ace;
+        ULONG AceSize;
+        PSID AceSid;
+        ACCESS_MASK Granted = 0;
+        ACCESS_MASK Denied = 0;
+
+        if (!Nt6GetAce(Dacl, i, &Ace, &AceSize))
+            break;
+        if (Ace->AceFlags & INHERIT_ONLY_ACE)
+            continue;
+        if (!Nt6AceSid(Ace, &AceSid))
+            continue;
+        if (!IsValidSid(AceSid))
+            continue;
+        if (Nt6SidSeen(SeenSids, SeenCount, AceSid))
+            continue;
+
+        /* Mark this SID as seen */
+        if (SeenCount < ARRAYSIZE(SeenSids))
+            SeenSids[SeenCount++] = AceSid;
+
+        /* Compute effective access for this trustee across all ACEs */
+        for (j = 0; j < Dacl->AceCount; j++)
+        {
+            PACE_HEADER Ace2;
+            ULONG AceSize2;
+            PSID Ace2Sid;
+
+            if (!Nt6GetAce(Dacl, j, &Ace2, &AceSize2))
+                break;
+            if (Ace2->AceFlags & INHERIT_ONLY_ACE)
+                continue;
+            if (!Nt6AceSid(Ace2, &Ace2Sid))
+                continue;
+            if (!IsValidSid(Ace2Sid))
+                continue;
+            if (!EqualSid(Ace2Sid, AceSid))
+                continue;
+
+            switch (Ace2->AceType)
+            {
+                case ACCESS_ALLOWED_ACE_TYPE:
+                case ACCESS_ALLOWED_OBJECT_ACE_TYPE:
+                    Granted |= ((PACCESS_ALLOWED_ACE)Ace2)->Mask;
+                    break;
+                case ACCESS_DENIED_ACE_TYPE:
+                case ACCESS_DENIED_OBJECT_ACE_TYPE:
+                    Denied |= ((PACCESS_DENIED_ACE)Ace2)->Mask;
+                    break;
+                default:
+                    break;
+            }
+        }
+
+        pTrusteeAccess[SeenCount - 1].lpProperty = NULL;
+        pTrusteeAccess[SeenCount - 1].Access = Granted & ~Denied;
+        pTrusteeAccess[SeenCount - 1].fAccessFlags = 0;
+        pTrusteeAccess[SeenCount - 1].fReturnedAccess = 0;
+    }
+
+    *lpcTrusteeAccess = UniqueCount;
+    *lpcAccessEntries = UniqueCount;
+
+    return error;
+}
+
+/*
+ * ANSI wrapper: converts the object name from ANSI to UTF-16 and delegates
+ * to the wide variant.
+ */
+DWORD
+WINAPI
+ConvertSecurityDescriptorToAccessNamedA(
+    PSECURITY_DESCRIPTOR psd,
+    LPCSTR               pObjectName,
+    PTRUSTEE_ACCESSA     pTrusteeAccess,
+    LPDWORD              lpcTrusteeAccess,
+    LPDWORD              lpcAccessEntries)
+{
+    WCHAR NameBuffer[256];
+    DWORD result;
+
+    if (psd == NULL || lpcTrusteeAccess == NULL || lpcAccessEntries == NULL)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return ERROR_INVALID_PARAMETER;
+    }
+
+    if (pObjectName != NULL &&
+        !MultiByteToWideChar(CP_ACP, 0, pObjectName, -1,
+                             NameBuffer, ARRAYSIZE(NameBuffer)))
+    {
+        return GetLastError();
+    }
+
+    /* The wide variant does not use pObjectName, so we can pass NULL. */
+    result = ConvertSecurityDescriptorToAccessNamedW(psd, NULL,
+                                                     (PTRUSTEE_ACCESSW)pTrusteeAccess,
+                                                     lpcTrusteeAccess,
+                                                     lpcAccessEntries);
+    return result;
+}
+
+/*
+ * GetAccessPermissionsForObjectW delegates to ConvertSecurityDescriptorToAccessNamedW.
+ * The ObjectType parameter is accepted for API compatibility.
+ */
+DWORD
+WINAPI
+GetAccessPermissionsForObjectW(
+    LPCWSTR        lpObjectName,
+    SE_OBJECT_TYPE ObjectType,
+    PSECURITY_DESCRIPTOR psd,
+    PTRUSTEE_ACCESSW pTrusteeAccess,
+    LPDWORD        lpcTrusteeAccess)
+{
+    DWORD cEntries = 0;
+
+    UNREFERENCED_PARAMETER(lpObjectName);
+    UNREFERENCED_PARAMETER(ObjectType);
+
+    if (psd == NULL || lpcTrusteeAccess == NULL)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return ERROR_INVALID_PARAMETER;
+    }
+
+    return ConvertSecurityDescriptorToAccessNamedW(psd, NULL, pTrusteeAccess,
+                                                   lpcTrusteeAccess, &cEntries);
+}
+
+/*
+ * ANSI wrapper for GetAccessPermissionsForObjectW.
+ */
+DWORD
+WINAPI
+GetAccessPermissionsForObjectA(
+    LPCSTR         lpObjectName,
+    SE_OBJECT_TYPE ObjectType,
+    PSECURITY_DESCRIPTOR psd,
+    PTRUSTEE_ACCESSA pTrusteeAccess,
+    LPDWORD        lpcTrusteeAccess)
+{
+    WCHAR NameBuffer[256];
+    DWORD result;
+
+    if (psd == NULL || lpcTrusteeAccess == NULL)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return ERROR_INVALID_PARAMETER;
+    }
+
+    if (lpObjectName != NULL &&
+        !MultiByteToWideChar(CP_ACP, 0, lpObjectName, -1,
+                             NameBuffer, ARRAYSIZE(NameBuffer)))
+    {
+        return GetLastError();
+    }
+
+    result = GetAccessPermissionsForObjectW(NULL, ObjectType, psd,
+                                            (PTRUSTEE_ACCESSW)pTrusteeAccess,
+                                            lpcTrusteeAccess);
+    return result;
+}

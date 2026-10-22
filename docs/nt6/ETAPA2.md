@@ -126,12 +126,40 @@ grep -c SetFileInformationByHandle <build-0x502>/dll/win32/kernel32/kernel32.def
 kernel32_apitest -t SetFileInformationByHandle
 ```
 
+## S5 — advapi32: `ConvertSecurityDescriptorToAccessNamed*` y `GetAccessPermissionsForObject*`
+
+Estas cuatro funciones eran stubs en `advapi32.spec` y ahora están implementadas
+en `dll/win32/advapi32/sec/convertsd.c`, siguiendo el patrón de
+`ConvertSecurityDescriptorToAccess*` (sección S3).
+
+| Función | Estado | Notas |
+| --- | --- | --- |
+| `ConvertSecurityDescriptorToAccessNamedW` | implementado | recorre el DACL y devuelve una entrada `TRUSTEE_ACCESSW` por SID único con el acceso efectivo (`Granted & ~Denied`) |
+| `ConvertSecurityDescriptorToAccessNamedA` | implementado | wrapper ANSI que convierte el nombre del objeto y delega en la variante W |
+| `GetAccessPermissionsForObjectW` | implementado | delega en `ConvertSecurityDescriptorToAccessNamedW` |
+| `GetAccessPermissionsForObjectA` | implementado | wrapper ANSI de `GetAccessPermissionsForObjectW` |
+
+- `pObjectName` / `lpObjectName` se aceptan por compatibilidad con la API de
+  Windows pero no se usan para resolver el descriptor: el llamante ya lo
+  suministra a través de `psd`.
+- `ObjectType` se acepta por compatibilidad pero no influye en el resultado.
+- El resultado es el acceso directo del fiduciario, sin expandir membresías de
+  grupo (misma limitación documentada en S3).
+- El test de API está en `modules/rostests/apitests/advapi32/ConvertSecurityDescriptorNamed.c`.
+
+## Verificacion
+
+```sh
+# el export solo existe con el conjunto de exports NT 6.0
+grep ConvertSecurityDescriptorToAccessNamed <build-0x600>/dll/win32/advapi32/advapi32.def
+grep -c ConvertSecurityDescriptorToAccessNamed <build-0x502>/dll/win32/advapi32/advapi32.def || true
+
+# test de API (dentro del LiveCD o del regtest)
+advapi32_apitest -t ConvertSecurityDescriptorNamed
+```
+
 ## Siguientes candidatos
 
-- `advapi32`: `ConvertSecurityDescriptorToAccessW` y
-  `ConvertAccessToSecurityDescriptorW` (hoy stubs): conversion entre
-  descriptores de seguridad y mascaras de acceso, que usan los instaladores y
-  los servicios para comprobar permisos sin abrir el objeto.
 - `kernel32`: la familia `EnumResource*Ex` (hoy stubs) y
   `CreateWaitableTimerEx`.
 - `kernel32`: las cuatro clases de `GetFileInformationByHandleEx` que quedan

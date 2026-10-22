@@ -489,4 +489,56 @@ typedef FN_PROGRESSA FN_PROGRESS;
 }
 #endif
 
+#if (_WIN32_WINNT >= 0x0600)
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+DWORD
+WINAPI
+ConvertSecurityDescriptorToAccessNamedA(
+    PSECURITY_DESCRIPTOR psd,
+    LPCSTR               pObjectName,
+    PTRUSTEE_ACCESSA     pTrusteeAccess,
+    LPDWORD              lpcTrusteeAccess,
+    LPDWORD              lpcAccessEntries
+    );
+
+DWORD
+WINAPI
+ConvertSecurityDescriptorToAccessNamedW(
+    PSECURITY_DESCRIPTOR psd,
+    LPCWSTR              pObjectName,
+    PTRUSTEE_ACCESSW     pTrusteeAccess,
+    LPDWORD              lpcTrusteeAccess,
+    LPDWORD              lpcAccessEntries
+    );
+
+DWORD
+WINAPI
+GetAccessPermissionsForObjectA(
+    LPCSTR         lpObjectName,
+    SE_OBJECT_TYPE ObjectType,
+    PSECURITY_DESCRIPTOR psd,
+    PTRUSTEE_ACCESSA pTrusteeAccess,
+    LPDWORD        lpcTrusteeAccess
+    );
+
+DWORD
+WINAPI
+GetAccessPermissionsForObjectW(
+    LPCWSTR        lpObjectName,
+    SE_OBJECT_TYPE ObjectType,
+    PSECURITY_DESCRIPTOR psd,
+    PTRUSTEE_ACCESSW pTrusteeAccess,
+    LPDWORD        lpcTrusteeAccess
+    );
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* (_WIN32_WINNT >= 0x0600) */
+
 #endif /* _ACCCTRL_H */
