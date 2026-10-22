@@ -45,6 +45,7 @@ la base 5.2.
 | D10 | El OOBE (`syssetup`) del sistema instalado mostraba ventanas modales | Resuelto: en un setup desatendido no muestra dialogos y el arnes corre sobre el sistema instalado | `docs/nt6/REGTEST.md` |
 | D11 | El SCM no informa de quien tiene bloqueada la base de datos (`QueryServiceLockStatus` devuelve el propietario nulo) | El que bloquea no se puede saber; el resto de la suite ya pasa | `docs/nt6/BASELINE-TESTS.md` |
 | D12 | El runtime RPC no limpia el ultimo error cuando la llamada tiene exito | Resuelto: ahora una llamada RPC correcta deja el ultimo error a ERROR_SUCCESS | `docs/nt6/BASELINE-TESTS.md` |
+| D13 | El contexto de activacion implicito usa el manifiesto de los common-controls 5.82 (28 clases, ninguna versionada) | Las clases de comctl32 v6 no se redirigen; el D7 sigue abierto. El manifiesto con la version 6 esta preparado (media/systemcompatible-nt6.manifest) pero no se usa por defecto: con el activada, advapi32!GetTrusteeFormA provocaba un access violation en los servicios | `docs/nt6/BASELINE-TESTS.md` |
 
 ## Fases del plan
 

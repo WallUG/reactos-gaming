@@ -333,7 +333,7 @@
     "tests": 6778
   },
   "0x502-instalado": {
-    "failures": 43,
+    "failures": 28,
     "results": {
       "ActCtxWithXmlNamespaces": {
         "failures": 0,
@@ -365,11 +365,6 @@
         "skipped": 0,
         "tests": 29
       },
-      "DefaultActCtx": {
-        "failures": 4,
-        "skipped": 4,
-        "tests": 8
-      },
       "DeviceIoControl": {
         "failures": 0,
         "skipped": 1,
@@ -391,9 +386,9 @@
         "tests": 120
       },
       "FindActCtxSectionStringW": {
-        "failures": 11,
-        "skipped": 1,
-        "tests": 161
+        "failures": 10,
+        "skipped": 0,
+        "tests": 176
       },
       "FindFiles": {
         "failures": 4,
@@ -481,7 +476,7 @@
         "tests": 9
       },
       "LoadLibraryExW": {
-        "failures": 10,
+        "failures": 0,
         "skipped": 0,
         "tests": 27
       },
@@ -656,9 +651,9 @@
         "tests": 8
       }
     },
-    "skipped": 19,
-    "suites": 64,
-    "tests": 6951
+    "skipped": 14,
+    "suites": 63,
+    "tests": 6958
   },
   "0x502-nt6": {
     "failures": 258,

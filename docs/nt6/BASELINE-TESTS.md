@@ -7,29 +7,18 @@ Generado con el arnes de regresion sobre las suites de kernel32 y advapi32
 | --- | ---: | ---: | ---: | ---: |
 | LiveCD 0x502 (5.2) | 65 | 6778 | 258 | 26 |
 | LiveCD 0x502-nt6 (6.0) | 65 | 6909 | 258 | 26 |
-| **Instalado 0x502 (5.2)** | 64 | 6951 | 43 | 19 |
+| **Instalado 0x502 (5.2)** | 63 | 6958 | 28 | 14 |
 
-La diferencia entre el LiveCD y el sistema instalado (258 frente a 43 fallos)
+La diferencia entre el LiveCD y el sistema instalado (258 frente a 28 fallos)
 es el precio del entorno: en el LiveCD el ejecutable de los tests esta en el
-CD, la sesion es la del "Default User" y no hay firmware real. Los fallos que
-desaparecen en el sistema instalado son, por tanto, ambientales:
-
-- `SetComputerNameExW` (82), `GetComputerNameEx` (10): la sesion y el
-  ComputerName del LiveCD;
-- `SetCurrentDirectory` (24), `GetCurrentDirectory` (20),
-  `SetConsoleWindowInfo` (10): el directorio de trabajo y la consola de la
-  sesion del LiveCD;
-- `GetVolumeInformation` (10), `GetDriveType` (2), `GetFinalPathNameByHandle`
-  (6): el volumen es el CD, no un disco.
+CD, la sesion es la del "Default User" y no hay firmware real.
 
 ## Sistema instalado (la linea base real)
 
 | Suite | Tests | Fallos | Saltados |
 | --- | ---: | ---: | ---: |
-| FindActCtxSectionStringW | 161 | 11 | 1 |
-| LoadLibraryExW | 27 | 10 | 0 |
+| FindActCtxSectionStringW | 176 | 10 | 0 |
 | SystemFirmware | 207 | 10 | 2 |
-| DefaultActCtx | 8 | 4 | 4 |
 | FindFiles | 367 | 4 | 0 |
 | LockServiceDatabase | 114 | 4 | 0 |
 | ActCtxWithXmlNamespaces | 3 | 0 | 0 |
@@ -58,6 +47,7 @@ desaparecen en el sistema instalado son, por tanto, ambientales:
 | IsDBCSLeadByteEx | 15 | 0 | 0 |
 | IsTextUnicode | 82 | 0 | 0 |
 | LCMapString | 9 | 0 | 0 |
+| LoadLibraryExW | 27 | 0 | 0 |
 | LocaleNameToLCID | 81 | 0 | 0 |
 | MailslotRead | 7 | 0 | 0 |
 | Pipes | 17 | 0 | 0 |
@@ -91,15 +81,18 @@ desaparecen en el sistema instalado son, por tanto, ambientales:
 | lstrcpynW | 6 | 0 | 0 |
 | lstrlen | 8 | 0 | 0 |
 
-Los 43 fallos que quedan:
+Los 28 fallos que quedan:
 
-- `FindActCtxSectionStringW` (11), `FindFiles` (4), `DefaultActCtx` (4): la
-  activacion SxS de los manifiestos.
 - `SystemFirmware` (10): el firmware que expone QEMU.
-- `LoadLibraryExW` (10): las DLL versionadas y los manifiestos del test no
-  llegan al sistema instalado.
+- `FindActCtxSectionStringW` (10): el contexto de activacion por defecto usa el
+  manifiesto de los common-controls **5.82** (el de upstream), que tiene 28
+  clases y ninguna versionada; Windows tiene 27. Ademas, el handle que
+  devuelve la consulta es el contexto en el que se encontro la seccion, y no
+  el contexto activo del llamante.
 - `LockServiceDatabase` (4): el SCM no informa de quien tiene el bloqueo de
   la base de datos (el resto de la suite ya pasa).
+- `FindFiles` (4): el error de una ruta invalida es ERROR_PATH_NOT_FOUND en
+  vez de ERROR_INVALID_NAME.
 
 ## Build 0x502 (5.2) en el LiveCD
 
@@ -256,10 +249,14 @@ Los 43 fallos que quedan:
 - `GetDriveType` no resolvia el tipo de las unidades substituidas;
 - los IOCTL de mountdev del partmgr no trataban bien el buffer insuficiente;
 - `MD5Final` y `MD4Final` no actualizaban el contador de bits del contexto;
+- la seccion de informacion de ensamblados del contexto de activacion no
+  estaba implementada, y las consultas devolvian el contexto equivocado;
 - el OOBE mostraba dialogos modales en un setup desatendido;
 - el shell solo procesaba la clave `RunOnce` en el primer inicio de sesion,
   asi que el `RunOnce` del OOBE no se ejecutaba nunca;
 - el test de `LoadLibraryExW` llamaba a un puntero nulo y tumbaba el proceso
-  entero, con lo que se perdian las suites siguientes.
+  entero, con lo que se perdian las suites siguientes;
+- los DLL y los manifiestos de las pruebas de activacion de contextos no
+  llegaban al sistema instalado con el nombre correcto.
 
 El arnes queda documentado en `docs/nt6/REGTEST.md`.
