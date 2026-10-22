@@ -496,6 +496,64 @@ BOOL WINAPI EnumResourceLanguagesW( HMODULE hmod, LPCWSTR type, LPCWSTR name,
         goto done;
     if ((status = get_res_nameW( type, &typeW )) != STATUS_SUCCESS)
         goto done;
+
+    if (name == NULL)
+    {
+        /*
+         * If the name is NULL, the languages of every resource of the given
+         * type are enumerated, as on Windows.
+         */
+        info.Type = (ULONG_PTR)typeW.Buffer;
+        info.Name = 0;
+        if ((status = LdrFindResourceDirectory_U( hmod, &info, 1, &resdir )) != STATUS_SUCCESS)
+            goto done;
+
+        et = (const IMAGE_RESOURCE_DIRECTORY_ENTRY *)(resdir + 1);
+        __TRY
+        {
+            for (i = 0; i < resdir->NumberOfNamedEntries + resdir->NumberOfIdEntries; i++)
+            {
+                IMAGE_RESOURCE_DIRECTORY *langdir;
+                const IMAGE_RESOURCE_DIRECTORY_ENTRY *langet;
+                LPCWSTR resname;
+                int j;
+
+                if (et[i].NameIsString)
+                {
+                    const IMAGE_RESOURCE_DIR_STRING_U *str =
+                        (const IMAGE_RESOURCE_DIR_STRING_U *)((const BYTE *)basedir + et[i].NameOffset);
+                    resname = str->NameString;
+                }
+                else
+                {
+                    resname = UIntToPtr(et[i].Id);
+                }
+
+                info.Name = (ULONG_PTR)resname;
+                if ((status = LdrFindResourceDirectory_U( hmod, &info, 2, &langdir )) != STATUS_SUCCESS)
+                {
+                    ret = FALSE;
+                    break;
+                }
+
+                langet = (const IMAGE_RESOURCE_DIRECTORY_ENTRY *)(langdir + 1);
+                for (j = 0; j < langdir->NumberOfNamedEntries + langdir->NumberOfIdEntries; j++)
+                {
+                    ret = lpfun( hmod, type, resname, langet[j].Id, lparam );
+                    if (!ret) break;
+                }
+                if (!ret) break;
+            }
+        }
+        __EXCEPT_PAGE_FAULT
+        {
+            ret = FALSE;
+            status = STATUS_ACCESS_VIOLATION;
+        }
+        __ENDTRY
+        goto done;
+    }
+
     if ((status = get_res_nameW( name, &nameW )) != STATUS_SUCCESS)
         goto done;
     info.Type = (ULONG_PTR)typeW.Buffer;

@@ -63,14 +63,14 @@ static void Test_EnumResourceNamesEx(void)
     HMODULE hModule = GetModuleHandleW(NULL);
 
     EnumResourceNamesCount = 0;
-    ok(pEnumResourceNamesExW(hModule, (LPCWSTR)(ULONG_PTR)RT_RCDATA, NULL,
+    ok(pEnumResourceNamesExW(hModule, (LPCWSTR)(ULONG_PTR)RT_VERSION, NULL,
                               CountResourceNames, 0,
                               RESOURCE_ENUM_UNICODE, 0),
        "EnumResourceNamesExW failed: %lu\n", GetLastError());
     ok(EnumResourceNamesCount > 0, "No resource name was enumerated\n");
 
     /* The reserved flags have to be rejected */
-    ok(!pEnumResourceNamesExW(hModule, (LPCWSTR)(ULONG_PTR)RT_RCDATA, NULL,
+    ok(!pEnumResourceNamesExW(hModule, (LPCWSTR)(ULONG_PTR)RT_VERSION, NULL,
                                CountResourceNames, 0,
                                RESOURCE_ENUM_UNICODE, 1),
        "EnumResourceNamesExW should fail with reserved flags\n");
@@ -92,7 +92,7 @@ static void Test_EnumResourceLanguagesEx(void)
     HMODULE hModule = GetModuleHandleW(NULL);
 
     EnumResourceLanguagesCount = 0;
-    ok(pEnumResourceLanguagesExW(hModule, (LPCWSTR)(ULONG_PTR)RT_RCDATA, NULL,
+    ok(pEnumResourceLanguagesExW(hModule, (LPCWSTR)(ULONG_PTR)RT_VERSION, NULL,
                                  CountResourceLanguages, 0,
                                  RESOURCE_ENUM_UNICODE, 0),
        "EnumResourceLanguagesExW failed: %lu\n", GetLastError());
