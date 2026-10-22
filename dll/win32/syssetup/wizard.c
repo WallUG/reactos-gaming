@@ -2567,6 +2567,18 @@ ShowItemError(
     LPWSTR ErrorMessage = NULL;
     WCHAR UnknownError[84];
     WCHAR Title[64];
+    PSETUPDATA SetupData;
+
+    /*
+     * In an unattended setup nobody can answer a dialog, so the error is
+     * only logged and the setup continues.
+     */
+    SetupData = (PSETUPDATA)GetWindowLongPtr(hwndDlg, GWLP_USERDATA);
+    if (SetupData != NULL && SetupData->UnattendSetup)
+    {
+        DPRINT1("ShowItemError: error %lu\n", LastError);
+        return;
+    }
 
     if (FormatMessageW(FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM,
                        NULL, LastError, 0, ErrorMessage, 0, NULL) == 0)
@@ -2609,6 +2621,21 @@ ShowStepError(
 {
     WCHAR ErrorMessage[128];
     WCHAR Title[64];
+    PSETUPDATA SetupData;
+
+    /*
+     * In an unattended setup nobody can answer a dialog, so the error is
+     * only logged and the setup continues. Most of the DLLs that Windows
+     * registers do not exist in ReactOS, so this is the normal case.
+     */
+    SetupData = (PSETUPDATA)GetWindowLongPtr(hwndDlg, GWLP_USERDATA);
+    if (SetupData != NULL && SetupData->UnattendSetup)
+    {
+        DPRINT1("ShowStepError: error %lu while registering %S\n",
+                RegistrationNotify->LastError,
+                RegistrationNotify->CurrentItem ? RegistrationNotify->CurrentItem : L"");
+        return;
+    }
 
     if (LoadStringW(hDllInstance, RegistrationNotify->MessageID,
                     ErrorMessage,
