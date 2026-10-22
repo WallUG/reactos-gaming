@@ -11,6 +11,17 @@
 #define TESTING_SERVICEA      "Spooler"
 
 /*
+ * SERVICE_DELAYED_AUTO_START_INFO may not be declared in the SDK headers
+ * of this tree; declare it locally if needed.
+ */
+#ifndef SERVICE_DELAYED_AUTO_START_INFO_DEFINED
+typedef struct _SERVICE_DELAYED_AUTO_START_INFO {
+    BOOL fDelayedAutoStart;
+} SERVICE_DELAYED_AUTO_START_INFO, *LPSERVICE_DELAYED_AUTO_START_INFO;
+#define SERVICE_DELAYED_AUTO_START_INFO_DEFINED
+#endif
+
+/*
  * Taken from base/system/services/config.c and adapted.
  */
 static DWORD
@@ -275,6 +286,33 @@ static int QueryConfig2W(SC_HANDLE hService, LPCWSTR serviceName, DWORD dwInfoLe
             break;
         }
 
+        case SERVICE_CONFIG_DELAYED_AUTO_START_INFO:
+        {
+            LPSERVICE_DELAYED_AUTO_START_INFO lpDelayedAutoStart =
+                (LPSERVICE_DELAYED_AUTO_START_INFO)lpBuffer;
+            DWORD dwDelayedAutoStart = 0;
+            DWORD dwRequiredSize = sizeof(DWORD);
+            DWORD dwType;
+
+            /* Retrieve the delayed auto-start flag via the registry */
+            lRet = RegQueryValueExW(hKey,
+                                    L"DelayedAutoStart",
+                                    NULL,
+                                    &dwType,
+                                    (LPBYTE)&dwDelayedAutoStart,
+                                    &dwRequiredSize);
+            ok(lRet == ERROR_SUCCESS || lRet == ERROR_FILE_NOT_FOUND,
+               "RegQueryValueExW returned 0x%08lx\n", lRet);
+            ok(dwType == REG_DWORD || lRet == ERROR_FILE_NOT_FOUND,
+               "dwType = %lu, expected REG_DWORD\n", dwType);
+
+            /* Compare with the value retrieved via QueryServiceConfig2 */
+            ok(lpDelayedAutoStart->fDelayedAutoStart == (dwDelayedAutoStart != 0),
+               "Retrieved delayed auto-start flag does not match registry value\n");
+
+            break;
+        }
+
         default:
             skip("Unknown dwInfoLevel %lu, cannot proceed with QueryConfig2W --> %lu test\n", dwInfoLevel, dwInfoLevel);
             break;
@@ -469,6 +507,33 @@ static int QueryConfig2A(SC_HANDLE hService, LPCSTR serviceName, DWORD dwInfoLev
             break;
         }
 
+        case SERVICE_CONFIG_DELAYED_AUTO_START_INFO:
+        {
+            LPSERVICE_DELAYED_AUTO_START_INFO lpDelayedAutoStart =
+                (LPSERVICE_DELAYED_AUTO_START_INFO)lpBuffer;
+            DWORD dwDelayedAutoStart = 0;
+            DWORD dwRequiredSize = sizeof(DWORD);
+            DWORD dwType;
+
+            /* Retrieve the delayed auto-start flag via the registry */
+            lRet = RegQueryValueExA(hKey,
+                                    "DelayedAutoStart",
+                                    NULL,
+                                    &dwType,
+                                    (LPBYTE)&dwDelayedAutoStart,
+                                    &dwRequiredSize);
+            ok(lRet == ERROR_SUCCESS || lRet == ERROR_FILE_NOT_FOUND,
+               "RegQueryValueExA returned 0x%08lx\n", lRet);
+            ok(dwType == REG_DWORD || lRet == ERROR_FILE_NOT_FOUND,
+               "dwType = %lu, expected REG_DWORD\n", dwType);
+
+            /* Compare with the value retrieved via QueryServiceConfig2 */
+            ok(lpDelayedAutoStart->fDelayedAutoStart == (dwDelayedAutoStart != 0),
+               "Retrieved delayed auto-start flag does not match registry value\n");
+
+            break;
+        }
+
         default:
             skip("Unknown dwInfoLevel %lu, cannot proceed with QueryConfig2A --> %lu test\n", dwInfoLevel, dwInfoLevel);
             break;
@@ -515,6 +580,9 @@ static void Test_QueryServiceConfig2W(void)
     if (QueryConfig2W(hService, TESTING_SERVICEW, SERVICE_CONFIG_FAILURE_ACTIONS) != 0)
         goto cleanup;
 
+    if (QueryConfig2W(hService, TESTING_SERVICEW, SERVICE_CONFIG_DELAYED_AUTO_START_INFO) != 0)
+        goto cleanup;
+
 cleanup:
     if (hService)
         CloseServiceHandle(hService);
@@ -554,6 +622,9 @@ static void Test_QueryServiceConfig2A(void)
         goto cleanup;
 
     if (QueryConfig2A(hService, TESTING_SERVICEA, SERVICE_CONFIG_FAILURE_ACTIONS) != 0)
+        goto cleanup;
+
+    if (QueryConfig2A(hService, TESTING_SERVICEA, SERVICE_CONFIG_DELAYED_AUTO_START_INFO) != 0)
         goto cleanup;
 
 cleanup:

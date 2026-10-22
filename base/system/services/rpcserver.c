@@ -5043,7 +5043,7 @@ RChangeServiceConfig2A(
     DPRINT("dwInfoLevel = %lu\n", Info.dwInfoLevel);
 
     if ((Info.dwInfoLevel < SERVICE_CONFIG_DESCRIPTION) ||
-        (Info.dwInfoLevel > SERVICE_CONFIG_FAILURE_ACTIONS))
+        (Info.dwInfoLevel > SERVICE_CONFIG_DELAYED_AUTO_START_INFO))
     {
         return ERROR_INVALID_LEVEL;
     }
@@ -5449,7 +5449,7 @@ RChangeServiceConfig2W(
         return ERROR_SHUTDOWN_IN_PROGRESS;
 
     if ((Info.dwInfoLevel < SERVICE_CONFIG_DESCRIPTION) ||
-        (Info.dwInfoLevel > SERVICE_CONFIG_FAILURE_ACTIONS))
+        (Info.dwInfoLevel > SERVICE_CONFIG_DELAYED_AUTO_START_INFO))
     {
         return ERROR_INVALID_LEVEL;
     }
@@ -5547,6 +5547,26 @@ RChangeServiceConfig2W(
         dwError = ScmSetFailureActions(hServiceKey,
                                        (LPSERVICE_FAILURE_ACTIONSW)Info.psfa);
     }
+    else if (Info.dwInfoLevel == SERVICE_CONFIG_DELAYED_AUTO_START_INFO)
+    {
+        LPSERVICE_DELAYED_AUTO_START_INFO lpDelayedAutoStart =
+            (LPSERVICE_DELAYED_AUTO_START_INFO)Info.psda;
+
+        if (lpDelayedAutoStart != NULL)
+        {
+            DWORD dwDelayed = lpDelayedAutoStart->fDelayedAutoStart ? 1 : 0;
+            dwError = RegSetValueExW(hServiceKey,
+                                     L"DelayedAutoStart",
+                                     0,
+                                     REG_DWORD,
+                                     (LPBYTE)&dwDelayed,
+                                     sizeof(DWORD));
+        }
+        else
+        {
+            dwError = ERROR_SUCCESS;
+        }
+    }
 
 done:
     if (hServiceKey != NULL)
@@ -5591,7 +5611,7 @@ RQueryServiceConfig2A(
         return ERROR_SHUTDOWN_IN_PROGRESS;
 
     if ((dwInfoLevel < SERVICE_CONFIG_DESCRIPTION) ||
-        (dwInfoLevel > SERVICE_CONFIG_FAILURE_ACTIONS))
+        (dwInfoLevel > SERVICE_CONFIG_DELAYED_AUTO_START_INFO))
     {
         return ERROR_INVALID_LEVEL;
     }
@@ -5785,6 +5805,42 @@ RQueryServiceConfig2A(
 
         dwError = ERROR_SUCCESS;
     }
+    else if (dwInfoLevel == SERVICE_CONFIG_DELAYED_AUTO_START_INFO)
+    {
+        LPSERVICE_DELAYED_AUTO_START_INFO lpDelayedAutoStart =
+            (LPSERVICE_DELAYED_AUTO_START_INFO)lpBuffer;
+        DWORD dwDelayed = 0;
+        DWORD dwRequiredSize = sizeof(DWORD);
+        DWORD dwType;
+
+        *pcbBytesNeeded = sizeof(SERVICE_DELAYED_AUTO_START_INFO);
+
+        if (cbBufSize < *pcbBytesNeeded)
+        {
+            dwError = ERROR_INSUFFICIENT_BUFFER;
+            goto done;
+        }
+
+        dwError = RegQueryValueExW(hServiceKey,
+                                   L"DelayedAutoStart",
+                                   NULL,
+                                   &dwType,
+                                   (LPBYTE)&dwDelayed,
+                                   &dwRequiredSize);
+        if (dwError == ERROR_FILE_NOT_FOUND)
+        {
+            lpDelayedAutoStart->fDelayedAutoStart = FALSE;
+            dwError = ERROR_SUCCESS;
+        }
+        else if (dwError == ERROR_SUCCESS)
+        {
+            lpDelayedAutoStart->fDelayedAutoStart = (dwDelayed != 0);
+        }
+        else
+        {
+            goto done;
+        }
+    }
 
 done:
     /* Unlock the service database */
@@ -5837,7 +5893,7 @@ RQueryServiceConfig2W(
         return ERROR_SHUTDOWN_IN_PROGRESS;
 
     if ((dwInfoLevel < SERVICE_CONFIG_DESCRIPTION) ||
-        (dwInfoLevel > SERVICE_CONFIG_FAILURE_ACTIONS))
+        (dwInfoLevel > SERVICE_CONFIG_DELAYED_AUTO_START_INFO))
     {
         return ERROR_INVALID_LEVEL;
     }
@@ -6008,6 +6064,42 @@ RQueryServiceConfig2W(
         }
 
         dwError = ERROR_SUCCESS;
+    }
+    else if (dwInfoLevel == SERVICE_CONFIG_DELAYED_AUTO_START_INFO)
+    {
+        LPSERVICE_DELAYED_AUTO_START_INFO lpDelayedAutoStart =
+            (LPSERVICE_DELAYED_AUTO_START_INFO)lpBuffer;
+        DWORD dwDelayed = 0;
+        DWORD dwRequiredSize = sizeof(DWORD);
+        DWORD dwType;
+
+        *pcbBytesNeeded = sizeof(SERVICE_DELAYED_AUTO_START_INFO);
+
+        if (cbBufSize < *pcbBytesNeeded)
+        {
+            dwError = ERROR_INSUFFICIENT_BUFFER;
+            goto done;
+        }
+
+        dwError = RegQueryValueExW(hServiceKey,
+                                   L"DelayedAutoStart",
+                                   NULL,
+                                   &dwType,
+                                   (LPBYTE)&dwDelayed,
+                                   &dwRequiredSize);
+        if (dwError == ERROR_FILE_NOT_FOUND)
+        {
+            lpDelayedAutoStart->fDelayedAutoStart = FALSE;
+            dwError = ERROR_SUCCESS;
+        }
+        else if (dwError == ERROR_SUCCESS)
+        {
+            lpDelayedAutoStart->fDelayedAutoStart = (dwDelayed != 0);
+        }
+        else
+        {
+            goto done;
+        }
     }
 
 done:

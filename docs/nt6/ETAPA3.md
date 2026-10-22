@@ -36,22 +36,21 @@ mismos marcadores y ninguna clase de error nueva.
 
 ### 1. Contrato de configuracion del servicio (Vista)
 
-`base/system/services/rpcserver.c:5452` (y el equivalente en ANSI) solo
-implementa dos niveles de `ChangeServiceConfig2`/`QueryServiceConfig2`:
+`base/system/services/rpcserver.c:5452` (y el equivalente en ANSI) implementa
+tres niveles de `ChangeServiceConfig2`/`QueryServiceConfig2`:
 
 | Nivel | Nombre | Estado |
 | --- | --- | --- |
 | 1 | `SERVICE_CONFIG_FAILURE_ACTIONS` | implementado |
 | 2 | `SERVICE_CONFIG_DESCRIPTION` | implementado |
-| 3 | `SERVICE_CONFIG_DELAYED_AUTO_START_INFO` | **no implementado** (Vista) |
+| 3 | `SERVICE_CONFIG_DELAYED_AUTO_START_INFO` | implementado |
 | 4 | `SERVICE_CONFIG_REQUIRED_PRIVILEGES_INFO` | **no implementado** (Vista) |
 | 5 | `SERVICE_CONFIG_SERVICE_SID_INFO` | **no implementado** (Vista) |
 
-El nivel 3 (arranque diferido) es el que usan los instaladores modernos. No es
-trivial: el SCM guarda el registro del servicio en un almacen estructurado con
-un esquema fijo (`base/system/services/database.c`), asi que anadir la marca
-obliga a cambiar el esquema y al instalador que lo crea. Riesgo: alto (afecta
-a las instalaciones existentes).
+El nivel 3 (arranque diferido) se almacena como el valor de registro
+`DelayedAutoStart` (REG_DWORD) bajo `HKLM\System\CurrentControlSet\Services\<servicio>`, siguiendo el mismo patrón que los niveles 1 y 2. El test de API en `modules/rostests/apitests/advapi32/QueryServiceConfig2.c` cubre el nivel 3.
+
+El nivel 4 y el 5 siguen sin implementarse. El nivel 4 toca el token del servicio (riesgo alto, necesita validación en el target con la GT710). El nivel 5 requiere el SID de servicio por servicio, que tampoco existe en este arbol.
 
 Los niveles 4 y 5 tocan el token del servicio, o sea el camino de seguridad:
 riesgo alto, y su validacion real necesita el PC con la GT710.
