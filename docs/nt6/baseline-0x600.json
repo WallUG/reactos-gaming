@@ -1,11 +1,11 @@
 {
   "schema": 1,
-  "generated_at": "2026-10-21T21:22:44.753123+00:00",
+  "generated_at": "2026-10-22T00:55:04.136652+00:00",
   "git": {
     "branch": "feat/nt6-integration",
-    "commit": "514a4df6d2884981571aa58cd6f104da5979ac35",
-    "short_commit": "514a4df6d28",
-    "status": "M docs/nt6/baseline-0x502.json\n?? ntoskrnl/io/iomgr/rwverify.c",
+    "commit": "26d41cd43858d8de208b4e726ffd9b947f8d5538",
+    "short_commit": "26d41cd4385",
+    "status": "M docs/nt6/BASELINE-TESTS.md\n M docs/nt6/baseline-0x502.json\n M docs/nt6/regtest-baseline.json\n?? ntoskrnl/io/iomgr/rwverify.c",
     "dirty": true
   },
   "version": "0x600",
@@ -20,15 +20,15 @@
   "smoke": {
     "returncode": 0,
     "passed": true,
-    "output": "PASS: booted to userland (22.0s, serial=/home/demox/build-nt6-600/nt6-smoke-serial.log)\n",
+    "output": "PASS: booted to userland (17.0s, serial=/home/demox/build-nt6-600/nt6-smoke-serial.log)\n",
     "reason": "booted to userland",
     "timeout": false,
     "profile": "session",
-    "elapsed_seconds": 22.0,
+    "elapsed_seconds": 17.0,
     "iso": "/home/demox/build-nt6-600/bootcd.iso",
-    "iso_sha256": "08318d8c941597431c9ffcf0b3f74df8b4440d80accaffd986bd60e02dfbac45",
+    "iso_sha256": "22b04876ef06cdd5cf94c5d0e41dcbf2c2351f89eb3e736b6995dd358cc3878f",
     "serial_log": "/home/demox/build-nt6-600/nt6-smoke-serial.log",
-    "qemu_log": "/tmp/nt6-smoke-tvybgq6q/qemu.log",
+    "qemu_log": "/tmp/nt6-smoke-67ai44am/qemu.log",
     "failures": [],
     "debugger": [],
     "booted": true,
@@ -45,55 +45,55 @@
       "path": "bootcd.iso",
       "present": true,
       "size": 504365056,
-      "sha256": "08318d8c941597431c9ffcf0b3f74df8b4440d80accaffd986bd60e02dfbac45"
+      "sha256": "22b04876ef06cdd5cf94c5d0e41dcbf2c2351f89eb3e736b6995dd358cc3878f"
     },
     {
       "path": "liveimg.iso",
       "present": true,
-      "size": 386859008,
-      "sha256": "31353e0a8ad16c44c35c17ce0deced0968f33f6fcef62c945c8c7835c17a3be6"
+      "size": 386861056,
+      "sha256": "34c966a550bad94877ab750475d34d62897ebf38cec3f5922d91b7d9115c4bfa"
     },
     {
       "path": "ntoskrnl/ntoskrnl.exe",
       "present": true,
       "size": 5316608,
-      "sha256": "a93dadc51d97e6a9f73158df5a0af946df6a04d3b15ff9827a88456f7fa4ddb9"
+      "sha256": "262d13e6a65b13a885f8a6aeab04e62048c0555c110270dbfa7891b1dfa7ad49"
     },
     {
       "path": "ntoskrnl/ntkrnlmp/ntkrnlmp.exe",
       "present": true,
       "size": 5464064,
-      "sha256": "60451e9b74161315b324d06a2428b47fef9d51be7df41693d2196e935afe800e"
+      "sha256": "57492813aad89d3e90fecdc53807b0a8364a7dc98d613e3fe08c1e52752a095b"
     },
     {
       "path": "dll/ntdll/ntdll.dll",
       "present": true,
       "size": 1532416,
-      "sha256": "82bc83d9269dcc743ce6a4076a8d30ec7cabf6b7a6cdb4e933ba70c58c85cd10"
+      "sha256": "e65f8c86e8cfa67090114198d41bf97006e64a5e5626dae3407a53d12bd80517"
     },
     {
       "path": "dll/ntdll/nt_0600/ntdll_vista.dll",
       "present": true,
       "size": 114688,
-      "sha256": "5a61f43b0c7992d0ca180c5841a1b83184d03c8966c972a893b4eeb11cb4e847"
+      "sha256": "05f5bf7e946a7fa2d953cef8fc1d90847e7fbaaacd55e0514b7a6e0f7b007e27"
     },
     {
       "path": "dll/win32/kernel32/kernel32.dll",
       "present": true,
-      "size": 3288576,
-      "sha256": "8e60a44e6c2f735dc6fb326113bcd7411cd52c1eea439be9e57493077d86fa3d"
+      "size": 3289600,
+      "sha256": "8d8786f1ae0ec5dddb4b32230b0a348a9f52086f0525ef4a68501be2eff68a4d"
     },
     {
       "path": "dll/win32/kernelbase/kernelbase_ros.dll",
       "present": true,
       "size": 208896,
-      "sha256": "798fb4ce69c47272a04e8925008f54308f063a654c83f13a4465094623ed4c53"
+      "sha256": "ad811e03ddb315e05fd80fe5d92e3079e020be4766dcdab32472bbef902efb71"
     },
     {
       "path": "win32ss/win32k.sys",
       "present": true,
       "size": 3559424,
-      "sha256": "14f23143309521c176a8e80ef17c894154cb121db808286e7091f8572ce63c41"
+      "sha256": "6ff72026a8dcc2189014309f7c1266fbae59809d0844026122be229f0a7e893b"
     }
   ],
   "config": {
