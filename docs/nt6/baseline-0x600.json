@@ -1,11 +1,11 @@
 {
   "schema": 1,
-  "generated_at": "2026-10-22T00:55:04.136652+00:00",
+  "generated_at": "2026-10-22T03:49:59.788728+00:00",
   "git": {
     "branch": "feat/nt6-integration",
-    "commit": "26d41cd43858d8de208b4e726ffd9b947f8d5538",
-    "short_commit": "26d41cd4385",
-    "status": "M docs/nt6/BASELINE-TESTS.md\n M docs/nt6/baseline-0x502.json\n M docs/nt6/regtest-baseline.json\n?? ntoskrnl/io/iomgr/rwverify.c",
+    "commit": "148f70f298849ed56f48b8bef0b57961d2abc873",
+    "short_commit": "148f70f2988",
+    "status": "M docs/nt6/baseline-0x502.json\n?? ntoskrnl/io/iomgr/rwverify.c",
     "dirty": true
   },
   "version": "0x600",
@@ -26,9 +26,9 @@
     "profile": "session",
     "elapsed_seconds": 17.0,
     "iso": "/home/demox/build-nt6-600/bootcd.iso",
-    "iso_sha256": "22b04876ef06cdd5cf94c5d0e41dcbf2c2351f89eb3e736b6995dd358cc3878f",
+    "iso_sha256": "b2c4276b94ea597b32dfa69e5ef9d73aab6301f7f42615402c52f75264ab739a",
     "serial_log": "/home/demox/build-nt6-600/nt6-smoke-serial.log",
-    "qemu_log": "/tmp/nt6-smoke-67ai44am/qemu.log",
+    "qemu_log": "/tmp/nt6-smoke-6m7_u8p6/qemu.log",
     "failures": [],
     "debugger": [],
     "booted": true,
@@ -45,25 +45,25 @@
       "path": "bootcd.iso",
       "present": true,
       "size": 504365056,
-      "sha256": "22b04876ef06cdd5cf94c5d0e41dcbf2c2351f89eb3e736b6995dd358cc3878f"
+      "sha256": "b2c4276b94ea597b32dfa69e5ef9d73aab6301f7f42615402c52f75264ab739a"
     },
     {
       "path": "liveimg.iso",
       "present": true,
-      "size": 386861056,
-      "sha256": "34c966a550bad94877ab750475d34d62897ebf38cec3f5922d91b7d9115c4bfa"
+      "size": 386863104,
+      "sha256": "743148d505998b6a04b05356655f5402cd4f75d5ecdf53d1a9ae94c543c38ac3"
     },
     {
       "path": "ntoskrnl/ntoskrnl.exe",
       "present": true,
       "size": 5316608,
-      "sha256": "262d13e6a65b13a885f8a6aeab04e62048c0555c110270dbfa7891b1dfa7ad49"
+      "sha256": "105c34f6425c08c46f8d92a7fa99569d9b77cccf666bed4ce2676b56e81b1436"
     },
     {
       "path": "ntoskrnl/ntkrnlmp/ntkrnlmp.exe",
       "present": true,
       "size": 5464064,
-      "sha256": "57492813aad89d3e90fecdc53807b0a8364a7dc98d613e3fe08c1e52752a095b"
+      "sha256": "a79ea6fe3a6aab11beb2adbf5960573b9f97ec67a84b5caa4227126aa39905bf"
     },
     {
       "path": "dll/ntdll/ntdll.dll",
@@ -75,13 +75,13 @@
       "path": "dll/ntdll/nt_0600/ntdll_vista.dll",
       "present": true,
       "size": 114688,
-      "sha256": "05f5bf7e946a7fa2d953cef8fc1d90847e7fbaaacd55e0514b7a6e0f7b007e27"
+      "sha256": "dca73dfa3c36283a687a40f59014d62fcf4964eb27626fc14527fc1cfe64853c"
     },
     {
       "path": "dll/win32/kernel32/kernel32.dll",
       "present": true,
       "size": 3289600,
-      "sha256": "8d8786f1ae0ec5dddb4b32230b0a348a9f52086f0525ef4a68501be2eff68a4d"
+      "sha256": "2d91ca9def1a44196149a5aa43914b3a651f04bdc2fdaafd16af3bc3f614a4cc"
     },
     {
       "path": "dll/win32/kernelbase/kernelbase_ros.dll",
@@ -93,7 +93,7 @@
       "path": "win32ss/win32k.sys",
       "present": true,
       "size": 3559424,
-      "sha256": "6ff72026a8dcc2189014309f7c1266fbae59809d0844026122be229f0a7e893b"
+      "sha256": "dfa644d64db3404be95ec50f32a362e8cba1598bb79d31815c562bb988b1644d"
     }
   ],
   "config": {
