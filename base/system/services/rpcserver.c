@@ -5043,7 +5043,7 @@ RChangeServiceConfig2A(
     DPRINT("dwInfoLevel = %lu\n", Info.dwInfoLevel);
 
     if ((Info.dwInfoLevel < SERVICE_CONFIG_DESCRIPTION) ||
-        (Info.dwInfoLevel > SERVICE_CONFIG_DELAYED_AUTO_START_INFO))
+        (Info.dwInfoLevel > SERVICE_CONFIG_PRESHUTDOWN_INFO))
     {
         return ERROR_INVALID_LEVEL;
     }
@@ -5197,6 +5197,14 @@ RChangeServiceConfig2A(
             ptr = lpServiceFailureActionsW;
             InfoW.psfa = lpServiceFailureActionsW;
         }
+    }
+    else if (Info.dwInfoLevel == SERVICE_CONFIG_FAILURE_ACTIONS_FLAG)
+    {
+        InfoW.psfaf = Info.psfaf;
+    }
+    else if (Info.dwInfoLevel == SERVICE_CONFIG_SERVICE_SID_INFO)
+    {
+        InfoW.pssid = Info.pssid;
     }
 
     dwRet = RChangeServiceConfig2W(hService, InfoW);
@@ -5449,7 +5457,7 @@ RChangeServiceConfig2W(
         return ERROR_SHUTDOWN_IN_PROGRESS;
 
     if ((Info.dwInfoLevel < SERVICE_CONFIG_DESCRIPTION) ||
-        (Info.dwInfoLevel > SERVICE_CONFIG_DELAYED_AUTO_START_INFO))
+        (Info.dwInfoLevel > SERVICE_CONFIG_PRESHUTDOWN_INFO))
     {
         return ERROR_INVALID_LEVEL;
     }
@@ -5567,6 +5575,44 @@ RChangeServiceConfig2W(
             dwError = ERROR_SUCCESS;
         }
     }
+    else if (Info.dwInfoLevel == SERVICE_CONFIG_FAILURE_ACTIONS_FLAG)
+    {
+        LPSERVICE_FAILURE_ACTIONS_FLAG lpFlag =
+            (LPSERVICE_FAILURE_ACTIONS_FLAG)Info.psfaf;
+
+        if (lpFlag != NULL)
+        {
+            DWORD dwFlag = lpFlag->fFailureActionsOnNonCrashFailures ? 1 : 0;
+            dwError = RegSetValueExW(hServiceKey,
+                                     L"FailureActionsOnNonCrashFailures",
+                                     0,
+                                     REG_DWORD,
+                                     (LPBYTE)&dwFlag,
+                                     sizeof(DWORD));
+        }
+        else
+        {
+            dwError = ERROR_SUCCESS;
+        }
+    }
+    else if (Info.dwInfoLevel == SERVICE_CONFIG_SERVICE_SID_INFO)
+    {
+        LPSERVICE_SID_INFO lpSidInfo = (LPSERVICE_SID_INFO)Info.pssid;
+
+        if (lpSidInfo != NULL)
+        {
+            dwError = RegSetValueExW(hServiceKey,
+                                     L"ServiceSidType",
+                                     0,
+                                     REG_DWORD,
+                                     (LPBYTE)&lpSidInfo->dwServicesSidType,
+                                     sizeof(DWORD));
+        }
+        else
+        {
+            goto done;
+        }
+    }
 
 done:
     if (hServiceKey != NULL)
@@ -5611,7 +5657,7 @@ RQueryServiceConfig2A(
         return ERROR_SHUTDOWN_IN_PROGRESS;
 
     if ((dwInfoLevel < SERVICE_CONFIG_DESCRIPTION) ||
-        (dwInfoLevel > SERVICE_CONFIG_DELAYED_AUTO_START_INFO))
+        (dwInfoLevel > SERVICE_CONFIG_PRESHUTDOWN_INFO))
     {
         return ERROR_INVALID_LEVEL;
     }
@@ -5841,6 +5887,77 @@ RQueryServiceConfig2A(
             goto done;
         }
     }
+    else if (dwInfoLevel == SERVICE_CONFIG_FAILURE_ACTIONS_FLAG)
+    {
+        LPSERVICE_FAILURE_ACTIONS_FLAG lpFlag =
+            (LPSERVICE_FAILURE_ACTIONS_FLAG)lpBuffer;
+        DWORD dwFlag = 0;
+        DWORD dwRequiredSize = sizeof(DWORD);
+        DWORD dwType;
+
+        *pcbBytesNeeded = sizeof(SERVICE_FAILURE_ACTIONS_FLAG);
+
+        if (cbBufSize < *pcbBytesNeeded)
+        {
+            dwError = ERROR_INSUFFICIENT_BUFFER;
+            goto done;
+        }
+
+        dwError = RegQueryValueExW(hServiceKey,
+                                   L"FailureActionsOnNonCrashFailures",
+                                   NULL,
+                                   &dwType,
+                                   (LPBYTE)&dwFlag,
+                                   &dwRequiredSize);
+        if (dwError == ERROR_FILE_NOT_FOUND)
+        {
+            lpFlag->fFailureActionsOnNonCrashFailures = FALSE;
+            dwError = ERROR_SUCCESS;
+        }
+        else if (dwError == ERROR_SUCCESS)
+        {
+            lpFlag->fFailureActionsOnNonCrashFailures = (dwFlag != 0);
+        }
+        else
+        {
+            goto done;
+        }
+    }
+    else if (dwInfoLevel == SERVICE_CONFIG_SERVICE_SID_INFO)
+    {
+        LPSERVICE_SID_INFO lpSidInfo = (LPSERVICE_SID_INFO)lpBuffer;
+        DWORD dwSidType = 0;
+        DWORD dwRequiredSize = sizeof(DWORD);
+        DWORD dwType;
+
+        *pcbBytesNeeded = sizeof(SERVICE_SID_INFO);
+
+        if (cbBufSize < *pcbBytesNeeded)
+        {
+            dwError = ERROR_INSUFFICIENT_BUFFER;
+            goto done;
+        }
+
+        dwError = RegQueryValueExW(hServiceKey,
+                                   L"ServiceSidType",
+                                   NULL,
+                                   &dwType,
+                                   (LPBYTE)&dwSidType,
+                                   &dwRequiredSize);
+        if (dwError == ERROR_FILE_NOT_FOUND)
+        {
+            lpSidInfo->dwServicesSidType = 0;
+            dwError = ERROR_SUCCESS;
+        }
+        else if (dwError == ERROR_SUCCESS)
+        {
+            lpSidInfo->dwServicesSidType = dwSidType;
+        }
+        else
+        {
+            goto done;
+        }
+    }
 
 done:
     /* Unlock the service database */
@@ -5893,7 +6010,7 @@ RQueryServiceConfig2W(
         return ERROR_SHUTDOWN_IN_PROGRESS;
 
     if ((dwInfoLevel < SERVICE_CONFIG_DESCRIPTION) ||
-        (dwInfoLevel > SERVICE_CONFIG_DELAYED_AUTO_START_INFO))
+        (dwInfoLevel > SERVICE_CONFIG_PRESHUTDOWN_INFO))
     {
         return ERROR_INVALID_LEVEL;
     }
@@ -6095,6 +6212,77 @@ RQueryServiceConfig2W(
         else if (dwError == ERROR_SUCCESS)
         {
             lpDelayedAutoStart->fDelayedAutoStart = (dwDelayed != 0);
+        }
+        else
+        {
+            goto done;
+        }
+    }
+    else if (dwInfoLevel == SERVICE_CONFIG_FAILURE_ACTIONS_FLAG)
+    {
+        LPSERVICE_FAILURE_ACTIONS_FLAG lpFlag =
+            (LPSERVICE_FAILURE_ACTIONS_FLAG)lpBuffer;
+        DWORD dwFlag = 0;
+        DWORD dwRequiredSize = sizeof(DWORD);
+        DWORD dwType;
+
+        *pcbBytesNeeded = sizeof(SERVICE_FAILURE_ACTIONS_FLAG);
+
+        if (cbBufSize < *pcbBytesNeeded)
+        {
+            dwError = ERROR_INSUFFICIENT_BUFFER;
+            goto done;
+        }
+
+        dwError = RegQueryValueExW(hServiceKey,
+                                   L"FailureActionsOnNonCrashFailures",
+                                   NULL,
+                                   &dwType,
+                                   (LPBYTE)&dwFlag,
+                                   &dwRequiredSize);
+        if (dwError == ERROR_FILE_NOT_FOUND)
+        {
+            lpFlag->fFailureActionsOnNonCrashFailures = FALSE;
+            dwError = ERROR_SUCCESS;
+        }
+        else if (dwError == ERROR_SUCCESS)
+        {
+            lpFlag->fFailureActionsOnNonCrashFailures = (dwFlag != 0);
+        }
+        else
+        {
+            goto done;
+        }
+    }
+    else if (dwInfoLevel == SERVICE_CONFIG_SERVICE_SID_INFO)
+    {
+        LPSERVICE_SID_INFO lpSidInfo = (LPSERVICE_SID_INFO)lpBuffer;
+        DWORD dwSidType = 0;
+        DWORD dwRequiredSize = sizeof(DWORD);
+        DWORD dwType;
+
+        *pcbBytesNeeded = sizeof(SERVICE_SID_INFO);
+
+        if (cbBufSize < *pcbBytesNeeded)
+        {
+            dwError = ERROR_INSUFFICIENT_BUFFER;
+            goto done;
+        }
+
+        dwError = RegQueryValueExW(hServiceKey,
+                                   L"ServiceSidType",
+                                   NULL,
+                                   &dwType,
+                                   (LPBYTE)&dwSidType,
+                                   &dwRequiredSize);
+        if (dwError == ERROR_FILE_NOT_FOUND)
+        {
+            lpSidInfo->dwServicesSidType = 0;
+            dwError = ERROR_SUCCESS;
+        }
+        else if (dwError == ERROR_SUCCESS)
+        {
+            lpSidInfo->dwServicesSidType = dwSidType;
         }
         else
         {

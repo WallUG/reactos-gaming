@@ -21,6 +21,20 @@ typedef struct _SERVICE_DELAYED_AUTO_START_INFO {
 #define SERVICE_DELAYED_AUTO_START_INFO_DEFINED
 #endif
 
+#ifndef SERVICE_FAILURE_ACTIONS_FLAG_DEFINED
+#define SERVICE_FAILURE_ACTIONS_FLAG_DEFINED
+typedef struct _SERVICE_FAILURE_ACTIONS_FLAG {
+    BOOL fFailureActionsOnNonCrashFailures;
+} SERVICE_FAILURE_ACTIONS_FLAG, *LPSERVICE_FAILURE_ACTIONS_FLAG;
+#endif
+
+#ifndef SERVICE_SID_INFO_DEFINED
+#define SERVICE_SID_INFO_DEFINED
+typedef struct _SERVICE_SID_INFO {
+    DWORD dwServiceSidType;
+} SERVICE_SID_INFO, *LPSERVICE_SID_INFO;
+#endif
+
 /*
  * Taken from base/system/services/config.c and adapted.
  */
@@ -313,6 +327,56 @@ static int QueryConfig2W(SC_HANDLE hService, LPCWSTR serviceName, DWORD dwInfoLe
             break;
         }
 
+        case SERVICE_CONFIG_FAILURE_ACTIONS_FLAG:
+        {
+            LPSERVICE_FAILURE_ACTIONS_FLAG lpFlag =
+                (LPSERVICE_FAILURE_ACTIONS_FLAG)lpBuffer;
+            DWORD dwFlag = 0;
+            DWORD dwRequiredSize = sizeof(DWORD);
+            DWORD dwType;
+
+            lRet = RegQueryValueExW(hKey,
+                                    L"FailureActionsOnNonCrashFailures",
+                                    NULL,
+                                    &dwType,
+                                    (LPBYTE)&dwFlag,
+                                    &dwRequiredSize);
+            ok(lRet == ERROR_SUCCESS || lRet == ERROR_FILE_NOT_FOUND,
+               "RegQueryValueExW returned 0x%08lx\n", lRet);
+            ok(dwType == REG_DWORD || lRet == ERROR_FILE_NOT_FOUND,
+               "dwType = %lu, expected REG_DWORD\n", dwType);
+
+            ok(lpFlag->fFailureActionsOnNonCrashFailures == (dwFlag != 0),
+               "Retrieved failure actions on non-crash failures flag does not "
+               "match registry value\n");
+
+            break;
+        }
+
+        case SERVICE_CONFIG_SERVICE_SID_INFO:
+        {
+            LPSERVICE_SID_INFO lpSidInfo = (LPSERVICE_SID_INFO)lpBuffer;
+            DWORD dwSidType = 0;
+            DWORD dwRequiredSize = sizeof(DWORD);
+            DWORD dwType;
+
+            lRet = RegQueryValueExW(hKey,
+                                    L"ServiceSidType",
+                                    NULL,
+                                    &dwType,
+                                    (LPBYTE)&dwSidType,
+                                    &dwRequiredSize);
+            ok(lRet == ERROR_SUCCESS || lRet == ERROR_FILE_NOT_FOUND,
+               "RegQueryValueExW returned 0x%08lx\n", lRet);
+            ok(dwType == REG_DWORD || lRet == ERROR_FILE_NOT_FOUND,
+               "dwType = %lu, expected REG_DWORD\n", dwType);
+
+            ok(lpSidInfo->dwServiceSidType == dwSidType,
+               "Retrieved service SID type does not match registry value\n");
+
+            break;
+        }
+
         default:
             skip("Unknown dwInfoLevel %lu, cannot proceed with QueryConfig2W --> %lu test\n", dwInfoLevel, dwInfoLevel);
             break;
@@ -534,6 +598,56 @@ static int QueryConfig2A(SC_HANDLE hService, LPCSTR serviceName, DWORD dwInfoLev
             break;
         }
 
+        case SERVICE_CONFIG_FAILURE_ACTIONS_FLAG:
+        {
+            LPSERVICE_FAILURE_ACTIONS_FLAG lpFlag =
+                (LPSERVICE_FAILURE_ACTIONS_FLAG)lpBuffer;
+            DWORD dwFlag = 0;
+            DWORD dwRequiredSize = sizeof(DWORD);
+            DWORD dwType;
+
+            lRet = RegQueryValueExA(hKey,
+                                    "FailureActionsOnNonCrashFailures",
+                                    NULL,
+                                    &dwType,
+                                    (LPBYTE)&dwFlag,
+                                    &dwRequiredSize);
+            ok(lRet == ERROR_SUCCESS || lRet == ERROR_FILE_NOT_FOUND,
+               "RegQueryValueExA returned 0x%08lx\n", lRet);
+            ok(dwType == REG_DWORD || lRet == ERROR_FILE_NOT_FOUND,
+               "dwType = %lu, expected REG_DWORD\n", dwType);
+
+            ok(lpFlag->fFailureActionsOnNonCrashFailures == (dwFlag != 0),
+               "Retrieved failure actions on non-crash failures flag does not "
+               "match registry value\n");
+
+            break;
+        }
+
+        case SERVICE_CONFIG_SERVICE_SID_INFO:
+        {
+            LPSERVICE_SID_INFO lpSidInfo = (LPSERVICE_SID_INFO)lpBuffer;
+            DWORD dwSidType = 0;
+            DWORD dwRequiredSize = sizeof(DWORD);
+            DWORD dwType;
+
+            lRet = RegQueryValueExA(hKey,
+                                    "ServiceSidType",
+                                    NULL,
+                                    &dwType,
+                                    (LPBYTE)&dwSidType,
+                                    &dwRequiredSize);
+            ok(lRet == ERROR_SUCCESS || lRet == ERROR_FILE_NOT_FOUND,
+               "RegQueryValueExA returned 0x%08lx\n", lRet);
+            ok(dwType == REG_DWORD || lRet == ERROR_FILE_NOT_FOUND,
+               "dwType = %lu, expected REG_DWORD\n", dwType);
+
+            ok(lpSidInfo->dwServiceSidType == dwSidType,
+               "Retrieved service SID type does not match registry value\n");
+
+            break;
+        }
+
         default:
             skip("Unknown dwInfoLevel %lu, cannot proceed with QueryConfig2A --> %lu test\n", dwInfoLevel, dwInfoLevel);
             break;
@@ -583,6 +697,12 @@ static void Test_QueryServiceConfig2W(void)
     if (QueryConfig2W(hService, TESTING_SERVICEW, SERVICE_CONFIG_DELAYED_AUTO_START_INFO) != 0)
         goto cleanup;
 
+    if (QueryConfig2W(hService, TESTING_SERVICEW, SERVICE_CONFIG_FAILURE_ACTIONS_FLAG) != 0)
+        goto cleanup;
+
+    if (QueryConfig2W(hService, TESTING_SERVICEW, SERVICE_CONFIG_SERVICE_SID_INFO) != 0)
+        goto cleanup;
+
 cleanup:
     if (hService)
         CloseServiceHandle(hService);
@@ -625,6 +745,12 @@ static void Test_QueryServiceConfig2A(void)
         goto cleanup;
 
     if (QueryConfig2A(hService, TESTING_SERVICEA, SERVICE_CONFIG_DELAYED_AUTO_START_INFO) != 0)
+        goto cleanup;
+
+    if (QueryConfig2A(hService, TESTING_SERVICEA, SERVICE_CONFIG_FAILURE_ACTIONS_FLAG) != 0)
+        goto cleanup;
+
+    if (QueryConfig2A(hService, TESTING_SERVICEA, SERVICE_CONFIG_SERVICE_SID_INFO) != 0)
         goto cleanup;
 
 cleanup:

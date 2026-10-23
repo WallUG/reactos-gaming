@@ -37,23 +37,34 @@ mismos marcadores y ninguna clase de error nueva.
 ### 1. Contrato de configuracion del servicio (Vista)
 
 `base/system/services/rpcserver.c:5452` (y el equivalente en ANSI) implementa
-tres niveles de `ChangeServiceConfig2`/`QueryServiceConfig2`:
+cinco niveles de `ChangeServiceConfig2`/`QueryServiceConfig2`:
 
 | Nivel | Nombre | Estado |
 | --- | --- | --- |
 | 1 | `SERVICE_CONFIG_FAILURE_ACTIONS` | implementado |
 | 2 | `SERVICE_CONFIG_DESCRIPTION` | implementado |
 | 3 | `SERVICE_CONFIG_DELAYED_AUTO_START_INFO` | implementado |
-| 4 | `SERVICE_CONFIG_REQUIRED_PRIVILEGES_INFO` | **no implementado** (Vista) |
-| 5 | `SERVICE_CONFIG_SERVICE_SID_INFO` | **no implementado** (Vista) |
+| 4 | `SERVICE_CONFIG_FAILURE_ACTIONS_FLAG` | implementado |
+| 5 | `SERVICE_CONFIG_SERVICE_SID_INFO` | implementado |
+| 6 | `SERVICE_CONFIG_REQUIRED_PRIVILEGES_INFO` | **no implementado** (Vista) |
 
-El nivel 3 (arranque diferido) se almacena como el valor de registro
-`DelayedAutoStart` (REG_DWORD) bajo `HKLM\System\CurrentControlSet\Services\<servicio>`, siguiendo el mismo patrón que los niveles 1 y 2. El test de API en `modules/rostests/apitests/advapi32/QueryServiceConfig2.c` cubre el nivel 3.
+Los niveles 3, 4 y 5 se almacenan como valores de registro bajo
+`HKLM\System\CurrentControlSet\Services\<servicio>`:
 
-El nivel 4 y el 5 siguen sin implementarse. El nivel 4 toca el token del servicio (riesgo alto, necesita validación en el target con la GT710). El nivel 5 requiere el SID de servicio por servicio, que tampoco existe en este arbol.
+| Nivel | Valor de registro | Tipo | Campo |
+| --- | --- | --- | --- |
+| 3 | `DelayedAutoStart` | REG_DWORD | `fDelayedAutoStart` (BOOL) |
+| 4 | `FailureActionsOnNonCrashFailures` | REG_DWORD | `fFailureActionsOnNonCrashFailures` (BOOL) |
+| 5 | `ServiceSidType` | REG_DWORD | `dwServiceSidType` (DWORD) |
 
-Los niveles 4 y 5 tocan el token del servicio, o sea el camino de seguridad:
-riesgo alto, y su validacion real necesita el PC con la GT710.
+Todos siguen el mismo patrón que los niveles 1 y 2: validación de rango,
+`ScmOpenServiceKey`, `RegQueryValueExW`/`RegSetValueExW`, y `ScmUnlockDatabase`.
+El test de API en `modules/rostests/apitests/advapi32/QueryServiceConfig2.c`
+cubre los niveles 1 a 5.
+
+Los niveles 6 y 7 siguen sin implementarse. El nivel 6 (`REQUIRED_PRIVILEGES_INFO`)
+toca el token del servicio (riesgo alto, necesita validación en el target con
+la GT710). El nivel 7 (`PRESHUTDOWN_INFO`) también queda pendiente.
 
 ### 2. SID de servicio por servicio
 

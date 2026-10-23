@@ -272,6 +272,14 @@ ChangeServiceConfig2A(SC_HANDLE hService,
             Info.psda = lpInfo;
             break;
 
+        case SERVICE_CONFIG_FAILURE_ACTIONS_FLAG:
+            Info.psfaf = lpInfo;
+            break;
+
+        case SERVICE_CONFIG_SERVICE_SID_INFO:
+            Info.pssid = lpInfo;
+            break;
+
         default:
             WARN("Unknown info level 0x%lx\n", dwInfoLevel);
             SetLastError(ERROR_INVALID_PARAMETER);
@@ -332,6 +340,14 @@ ChangeServiceConfig2W(SC_HANDLE hService,
 
         case SERVICE_CONFIG_DELAYED_AUTO_START_INFO:
             Info.psda = lpInfo;
+            break;
+
+        case SERVICE_CONFIG_FAILURE_ACTIONS_FLAG:
+            Info.psfaf = lpInfo;
+            break;
+
+        case SERVICE_CONFIG_SERVICE_SID_INFO:
+            Info.pssid = lpInfo;
             break;
 
         default:
@@ -2427,6 +2443,8 @@ QueryServiceConfig2A(SC_HANDLE hService,
     SERVICE_DESCRIPTIONA ServiceDescription;
     SERVICE_FAILURE_ACTIONSA ServiceFailureActions;
     SERVICE_DELAYED_AUTO_START_INFO ServiceDelayedAutoStart;
+    SERVICE_FAILURE_ACTIONS_FLAG ServiceFailureActionsFlag;
+    SERVICE_SID_INFO ServiceSidInfo;
     LPBYTE lpTempBuffer;
     BOOL bUseTempBuffer = FALSE;
     DWORD dwBufferSize;
@@ -2463,6 +2481,24 @@ QueryServiceConfig2A(SC_HANDLE hService,
             {
                 lpTempBuffer = (LPBYTE)&ServiceDelayedAutoStart;
                 dwBufferSize = sizeof(SERVICE_DELAYED_AUTO_START_INFO);
+                bUseTempBuffer = TRUE;
+            }
+            break;
+
+        case SERVICE_CONFIG_FAILURE_ACTIONS_FLAG:
+            if ((lpBuffer == NULL) || (cbBufSize < sizeof(SERVICE_FAILURE_ACTIONS_FLAG)))
+            {
+                lpTempBuffer = (LPBYTE)&ServiceFailureActionsFlag;
+                dwBufferSize = sizeof(SERVICE_FAILURE_ACTIONS_FLAG);
+                bUseTempBuffer = TRUE;
+            }
+            break;
+
+        case SERVICE_CONFIG_SERVICE_SID_INFO:
+            if ((lpBuffer == NULL) || (cbBufSize < sizeof(SERVICE_SID_INFO)))
+            {
+                lpTempBuffer = (LPBYTE)&ServiceSidInfo;
+                dwBufferSize = sizeof(SERVICE_SID_INFO);
                 bUseTempBuffer = TRUE;
             }
             break;
@@ -2554,6 +2590,8 @@ QueryServiceConfig2W(SC_HANDLE hService,
     SERVICE_DESCRIPTIONW ServiceDescription;
     SERVICE_FAILURE_ACTIONSW ServiceFailureActions;
     SERVICE_DELAYED_AUTO_START_INFO ServiceDelayedAutoStart;
+    SERVICE_FAILURE_ACTIONS_FLAG ServiceFailureActionsFlag;
+    SERVICE_SID_INFO ServiceSidInfo;
     LPBYTE lpTempBuffer;
     BOOL bUseTempBuffer = FALSE;
     DWORD dwBufferSize;
@@ -2590,6 +2628,24 @@ QueryServiceConfig2W(SC_HANDLE hService,
             {
                 lpTempBuffer = (LPBYTE)&ServiceDelayedAutoStart;
                 dwBufferSize = sizeof(SERVICE_DELAYED_AUTO_START_INFO);
+                bUseTempBuffer = TRUE;
+            }
+            break;
+
+        case SERVICE_CONFIG_FAILURE_ACTIONS_FLAG:
+            if ((lpBuffer == NULL) || (cbBufSize < sizeof(SERVICE_FAILURE_ACTIONS_FLAG)))
+            {
+                lpTempBuffer = (LPBYTE)&ServiceFailureActionsFlag;
+                dwBufferSize = sizeof(SERVICE_FAILURE_ACTIONS_FLAG);
+                bUseTempBuffer = TRUE;
+            }
+            break;
+
+        case SERVICE_CONFIG_SERVICE_SID_INFO:
+            if ((lpBuffer == NULL) || (cbBufSize < sizeof(SERVICE_SID_INFO)))
+            {
+                lpTempBuffer = (LPBYTE)&ServiceSidInfo;
+                dwBufferSize = sizeof(SERVICE_SID_INFO);
                 bUseTempBuffer = TRUE;
             }
             break;
