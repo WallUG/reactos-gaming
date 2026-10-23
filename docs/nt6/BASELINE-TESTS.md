@@ -88,9 +88,10 @@ Los 20 fallos que quedan:
 - `FindActCtxSectionStringW` (10): el contexto de activacion por defecto usa
   el manifiesto de los common-controls **5.82** (28 clases, ninguna versionada);
   Windows tiene 27 clases versionadas. El manifiesto v6 esta preparado
-  (`media/systemcompatible-nt6.manifest`) pero no se activa por defecto porque
-  `advapi32!GetTrusteeFormA` provoca un access violation en los servicios y
-  mata csrss.exe (documentado en D13).
+  (`media/systemcompatible-nt6.manifest`) y el access violation de
+  `advapi32!GetTrusteeFormA` esta corregido (validacion de `TrusteeForm` en
+  `dll/win32/advapi32/wine/security.c`), pero el manifiesto v6 no se activa
+  por defecto pendiente de validacion completa en el entorno de regresion.
 
 ## Build 0x502 (5.2) en el LiveCD
 

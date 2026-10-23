@@ -2,6 +2,7 @@
 list(APPEND SOURCE
     ConvertSecurityDescriptor.c
     ConvertSecurityDescriptorNamed.c
+    GetTrusteeForm.c
     CreateService.c
     DuplicateTokenEx.c
     eventlog.c
