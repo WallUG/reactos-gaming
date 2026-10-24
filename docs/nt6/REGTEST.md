@@ -32,7 +32,11 @@ kernel y las Etapas 4 y 5).
        tipo (`base/shell/explorer/startup.cpp:ProcessRunKeys()`).
    - `boot/bootdata/livecd/nt6regtest.cmd`: ejecuta cada suite con
      `dbgprint --process`, que manda la salida del proceso al puerto de
-     depuracion del kernel, es decir, al puerto serie.
+     depuracion del kernel, es decir, al puerto serie. Antes de lanzar cada
+     suite emite `dbgprint NT6SUITE <nombre>`. Ese marcador es lo que permite
+     al arnes distinguir "la suite no fallo" de "la suite se perdio": el
+     prefijo no puede empezar por guiones, porque `dbgprint` los interpretaria
+     como opciones y no imprimiria nada.
    - Ninguna de las dos cosas toca las imagenes normales: solo entran cuando la
      opcion esta activa.
 
@@ -52,6 +56,18 @@ kernel y las Etapas 4 y 5).
    ```
 
    y las lineas `Test failed: ...` con el detalle de cada fallo.
+
+   Cada linea se atribuye a la suite vigente, la marcada con el ultimo
+   `NT6SUITE`. Los resumenes se **acumulan**: una suite puede imprimir mas de
+   uno (el framework agrupa varios binarios de test bajo el mismo nombre) y
+   una suite puede lanzarse mas de una vez. Sin acumular, esas ejecuciones se
+   pierden en silencio.
+
+4. Si una suite se lanza pero no imprime su linea de resumen, el arnes la
+   reporta como perdida. La causa habitual es una excepcion no controlada: el
+   bloque `Unhandled exception` del log lleva el codigo (`ExceptionCode:
+   c0000005`) y la direccion de fallo, y el arnes lo asocia a la suite que
+   estaba en curso.
 
 ## Uso
 
@@ -74,7 +90,7 @@ tanda no llego a terminarse.
 
 ## Resultados
 
-Con la imagen de 5.2 (`build-nt6-regtest`):
+Con la imagen de 5.2 (`build-nt6-regtest`, sistema instalado):
 
 ```
 SetFileInformationByHandle: 0 tests executed (0 marked as todo, 0 failures), 1 skipped.
@@ -87,6 +103,11 @@ PsGetVersion: 13 tests executed (0 marked as todo, 0 failures), 0 skipped.
 Las dos primeras se saltan porque el `kernel32` de 5.2 no exporta las APIs de
 fichero por handle ni las de recursos y temporizador de Vista; con la imagen
 que se identifica como NT 6.0 se ejecutan.
+
+La tanda completa sobre el sistema instalado son **72 suites lanzadas** (69
+distintas), **7767 tests** y **25 fallos**, mas una suite que **termina con una
+excepcion no controlada** (`DefaultActCtx`, `0xc0000005` en `QueryActCtxW`) y
+por eso no produce resumen. Detalle en `docs/nt6/BASELINE-TESTS.md`.
 
 ## Diagnóstico (revisado con el log de la ejecucion manual)
 
@@ -177,7 +198,7 @@ Y las suites se ejecutan en el. El flujo son tres arranques:
 3. **Sesion**: el shell procesa la clave `RunOnce` (que el OOBE escribio) y
    lanza el script del arnes.
 
-Para que todo eso funcione hizo falta arreglar tres cosas:
+Para que todo eso funcione hizo falta arreglar cuatro cosas:
 
 - El OOBE no puede mostrar dialogos modales en un setup desatendido (se
   quedaba esperando a que alguien los cerrara).
@@ -188,9 +209,16 @@ Para que todo eso funcione hizo falta arreglar tres cosas:
 - El script tiene que ir **dentro del cabinet** (`reactos.dff.in`): el
   instalador copia al sistema el contenido del cabinet, no los ficheros
   sueltos del CD.
+- El cabinet tiene que **reconstruirse** cuando cambia un fichero empaquetado.
+  Antes no lo hacia: `reactos.dff` solo concatena listas de ficheros, asi que
+  su contenido no cambia, `copy_if_different` conservaba su fecha y
+  `reactos.cab` se quedaba con la version anterior del script. Una correccion
+  del arnes necesitaba una reconstruccion completa para llegar a la imagen.
+  Ahora los ficheros de `reactos.dff.in` se declaran como dependencia del
+  cabinet (`boot/bootdata/packages/CMakeLists.txt`).
 
 La linea base del sistema instalado esta en `docs/nt6/BASELINE-TESTS.md`:
-6930 tests y 75 fallos, frente a los 258 del entorno vivo del LiveCD.
+7767 tests y 25 fallos, frente a los 258 del entorno vivo del LiveCD.
 
 ## Limitaciones
 

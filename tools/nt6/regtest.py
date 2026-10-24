@@ -28,6 +28,13 @@ SUMMARY_RE = re.compile(
     r"(?P<skipped>\d+) skipped\."
 )
 FAIL_RE = re.compile(r"Test failed:\s*(?P<msg>.*)")
+# The harness script announces every suite before launching it. The marker
+# cannot start with a dash: dbgprint would parse it as an option.
+MARKER_RE = re.compile(r"^NT6SUITE\s+(?P<label>.+?)\s*$")
+# A test process that dies leaves an unhandled exception block behind and
+# never prints its summary line.
+CRASH_RE = re.compile(r"^Unhandled exception\s*$")
+EXCEPTION_RE = re.compile(r"^ExceptionCode:\s*(?P<code>\S+)")
 
 
 def send_enter(monitor_path, delay):
@@ -145,30 +152,75 @@ def parse(serial_log):
     text = serial_log.read_text(encoding="utf-8", errors="ignore")
     suites = {}
     failures = []
+    launched = []
+    crashes = {}
     current = None
+    crash_pending = False
 
     for raw in text.splitlines():
         line = raw.strip()
         if not line:
             continue
 
+        marker = MARKER_RE.match(line)
+        if marker:
+            current = marker.group("label").split()[-1]
+            launched.append(current)
+            crash_pending = False
+            continue
+
+        if CRASH_RE.match(line):
+            crash_pending = True
+            continue
+
+        exception = EXCEPTION_RE.match(line)
+        if exception and crash_pending:
+            crashes[current] = exception.group("code")
+            crash_pending = False
+            continue
+
         match = SUMMARY_RE.match(line)
         if match:
-            current = match.group("name").strip()
-            entry = suites.setdefault(current, {"checks": 0, "failures": 0, "skipped": 0})
-            entry["checks"] = int(match.group("total"))
-            entry["failures"] = int(match.group("failures"))
-            entry["skipped"] = int(match.group("skipped"))
+            # A suite can print more than one summary line: the apitest
+            # framework groups several test binaries under the same name. The
+            # counts are accumulated so no execution is lost.
+            if current is not None:
+                entry = suites.setdefault(
+                    current, {"checks": 0, "failures": 0, "skipped": 0})
+                entry["checks"] += int(match.group("total"))
+                entry["failures"] += int(match.group("failures"))
+                entry["skipped"] += int(match.group("skipped"))
             continue
 
         fail = FAIL_RE.search(line)
         if fail:
             failures.append(f"{current or '?'}: {fail.group('msg')}")
 
+    # A suite that was launched but produced no summary line died (or failed
+    # to start). It has to be reported: otherwise the harness under-reports
+    # the coverage and the baseline quietly loses the suite.
+    missing = []
+    for name in launched:
+        if name in suites:
+            continue
+        code = crashes.get(name)
+        if code:
+            failures.append(
+                f"{name}: el proceso de test termino con una excepcion no "
+                f"controlada ({code}) y no produjo resumen"
+            )
+        else:
+            failures.append(f"{name}: se lanzo pero no produjo resumen")
+        if name not in missing:
+            missing.append(name)
+
     return {
         "finished": DONE_MARKER in text,
         "suites": suites,
         "failures": failures,
+        "launched": len(launched),
+        "missing": missing,
+        "crashed": sorted(name for name in crashes if name not in suites),
     }
 
 
@@ -212,9 +264,13 @@ def main():
 
     total = sum(s["checks"] for s in result["suites"].values())
     failed = sum(s["failures"] for s in result["suites"].values())
+    incomplete = len(result["missing"])
     print(f"terminado   : {result['finished']}")
-    print(f"suites      : {len(result['suites'])}")
+    print(f"suites      : {len(result['suites'])} de {result['launched']} lanzadas")
+    print(f"tests       : {total}")
     print(f"fallos      : {failed}")
+    if incomplete:
+        print(f"sin resumen : {', '.join(result['missing'])}")
     for line in result["failures"][:20]:
         print(f"  {line}")
 
@@ -223,7 +279,7 @@ def main():
 
     if not result["finished"]:
         return 2
-    return 1 if failed else 0
+    return 1 if failed or incomplete else 0
 
 
 if __name__ == "__main__":

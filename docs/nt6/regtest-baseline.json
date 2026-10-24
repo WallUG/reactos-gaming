@@ -333,7 +333,10 @@
     "tests": 6778
   },
   "0x502-instalado": {
-    "failures": 20,
+    "crashed": [
+      "DefaultActCtx"
+    ],
+    "failures": 25,
     "results": {
       "ActCtxWithXmlNamespaces": {
         "failures": 0,
@@ -353,7 +356,7 @@
       "ConvertSecurityDescriptor": {
         "failures": 0,
         "skipped": 0,
-        "tests": 15
+        "tests": 30
       },
       "CreateProcess": {
         "failures": 0,
@@ -438,7 +441,7 @@
       "GetModuleFileName": {
         "failures": 0,
         "skipped": 0,
-        "tests": 8
+        "tests": 11
       },
       "GetVolumeInformation": {
         "failures": 0,
@@ -470,6 +473,11 @@
         "skipped": 0,
         "tests": 82
       },
+      "JapaneseCalendar": {
+        "failures": 1,
+        "skipped": 0,
+        "tests": 48
+      },
       "LCMapString": {
         "failures": 0,
         "skipped": 0,
@@ -495,6 +503,11 @@
         "skipped": 0,
         "tests": 7
       },
+      "MultiByteToWideChar": {
+        "failures": 1,
+        "skipped": 67,
+        "tests": 580
+      },
       "Pipes": {
         "failures": 0,
         "skipped": 0,
@@ -512,8 +525,8 @@
       },
       "QueryServiceConfig2": {
         "failures": 0,
-        "skipped": 0,
-        "tests": 60
+        "skipped": 1,
+        "tests": 127
       },
       "QueueUserAPC": {
         "failures": 0,
@@ -558,7 +571,12 @@
       "RtlEncryptMemory": {
         "failures": 0,
         "skipped": 0,
-        "tests": 2
+        "tests": 33
+      },
+      "SaferIdentifyLevel": {
+        "failures": 1,
+        "skipped": 0,
+        "tests": 32
       },
       "ServiceArgs": {
         "failures": 0,
@@ -592,7 +610,7 @@
       },
       "SetFileInformationByHandle": {
         "failures": 0,
-        "skipped": 1,
+        "skipped": 2,
         "tests": 0
       },
       "SetUnhandledExceptionFilter": {
@@ -610,6 +628,11 @@
         "skipped": 0,
         "tests": 51
       },
+      "TunnelCache": {
+        "failures": 1,
+        "skipped": 1,
+        "tests": 16
+      },
       "UEFIFirmware": {
         "failures": 0,
         "skipped": 2,
@@ -617,7 +640,7 @@
       },
       "VistaResourceAndTimer": {
         "failures": 0,
-        "skipped": 1,
+        "skipped": 2,
         "tests": 0
       },
       "WideCharToMultiByte": {
@@ -635,6 +658,11 @@
         "skipped": 0,
         "tests": 146
       },
+      "eventlog_supp": {
+        "failures": 1,
+        "skipped": 0,
+        "tests": 17
+      },
       "interlck": {
         "failures": 0,
         "skipped": 0,
@@ -651,9 +679,9 @@
         "tests": 8
       }
     },
-    "skipped": 14,
-    "suites": 63,
-    "tests": 6958
+    "skipped": 85,
+    "suites": 68,
+    "tests": 7767
   },
   "0x502-nt6": {
     "failures": 258,
