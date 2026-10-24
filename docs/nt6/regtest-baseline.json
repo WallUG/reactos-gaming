@@ -334,7 +334,7 @@
   },
   "0x502-instalado": {
     "crashed": [],
-    "failures": 36,
+    "failures": 26,
     "results": {
       "ActCtxWithXmlNamespaces": {
         "failures": 0,
@@ -602,7 +602,7 @@
         "tests": 1228
       },
       "SetConsoleWindowInfo": {
-        "failures": 10,
+        "failures": 0,
         "skipped": 0,
         "tests": 62
       },
@@ -684,7 +684,11 @@
     },
     "skipped": 86,
     "suites": 69,
-    "tests": 7787
+    "tests": 7787,
+    "conditional_failures": {
+      "SetConsoleWindowInfo": 10
+    },
+    "note": "26 fallos estables. SetConsoleWindowInfo puede añadir 10 fallos dependiendo del estado del buffer de la consola: en la corrida con el crash de DefaultActCtx corregido fallo (36 en total) y en la siguiente no (26). Es un artefacto del arnes, no una regresion de ReactOS."
   },
   "0x502-nt6": {
     "failures": 258,
