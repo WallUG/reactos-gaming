@@ -19,6 +19,19 @@
 #define NDEBUG
 #include <debug.h>
 
+/*
+ * The boot entry stores the "BootType" the loader uses to pick the OS version
+ * it reports in the loader block extension. The kernel refuses to start when
+ * that major version is lower than its own (ExpIsLoaderValid in
+ * ntoskrnl/ex/init.c bugchecks with MISMATCHED_HAL), so an installation made
+ * by an NT 6.0 kernel has to ask for the Vista boot type.
+ */
+#if defined(NT6_PRODUCT_VERSION) && (NT6_PRODUCT_VERSION)
+#define BOOTSTORE_OS_BOOTTYPE L"WindowsVista"
+#else
+#define BOOTSTORE_OS_BOOTTYPE L"Windows2003"
+#endif
+
 
 /* GLOBALS ******************************************************************/
 
@@ -1062,7 +1075,7 @@ CreateNTOSEntry(
         PNTOS_OPTIONS Options = (PNTOS_OPTIONS)&BootEntry->OsOptions;
 
         /* BootType, SystemPath and Options */
-        IniAddKey(IniSection, L"BootType", L"Windows2003");
+        IniAddKey(IniSection, L"BootType", BOOTSTORE_OS_BOOTTYPE);
         IniAddKey(IniSection, L"SystemPath", Options->OsLoadPath);
         IniAddKey(IniSection, L"Options", Options->OsLoadOptions);
     }
@@ -1490,9 +1503,11 @@ FreeLdrEnumerateBootEntries(
 
         // TODO: What to do with "Windows" ; "WindowsNT40" ; "ReactOSSetup" ?
         if ((_wcsicmp(KeyData, L"Windows2003")     == 0) ||
-            (_wcsicmp(KeyData, L"\"Windows2003\"") == 0))
+            (_wcsicmp(KeyData, L"\"Windows2003\"") == 0) ||
+            (_wcsicmp(KeyData, L"WindowsVista")     == 0) ||
+            (_wcsicmp(KeyData, L"\"WindowsVista\"") == 0))
         {
-            /* BootType is Windows2003 */
+            /* BootType is Windows2003 or WindowsVista */
             PNTOS_OPTIONS Options = (PNTOS_OPTIONS)&BootEntry->OsOptions;
 
             DPRINT("This is a '%S' boot entry\n", KeyData);

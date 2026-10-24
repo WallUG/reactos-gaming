@@ -15,6 +15,19 @@
 #include <debug.h>
 DBG_DEFAULT_CHANNEL(WINDOWS);
 
+/*
+ * The loader block extension carries the version of the OS being booted, and
+ * the kernel refuses to start when that major version is lower than its own
+ * (ExpIsLoaderValid in ntoskrnl/ex/init.c bugchecks with MISMATCHED_HAL).
+ * The setup loader therefore has to report the same major version as the
+ * kernel it is going to boot.
+ */
+#if defined(NT6_PRODUCT_VERSION) && (NT6_PRODUCT_VERSION)
+#define SETUPLDR_VERSION_TO_BOOT _WIN32_WINNT_VISTA
+#else
+#define SETUPLDR_VERSION_TO_BOOT _WIN32_WINNT_WS03
+#endif
+
 /* Architecture name suffixes for architecture-specific INF sections */
 #if defined(_M_IX86)
 #define INF_ARCH "x86"
@@ -696,7 +709,7 @@ LoadReactOSSetup(
         UiResetForSOS();
 
     /* Allocate and minimally-initialize the Loader Parameter Block */
-    AllocateAndInitLPB(_WIN32_WINNT_WS03, &LoaderBlock);
+    AllocateAndInitLPB(SETUPLDR_VERSION_TO_BOOT, &LoaderBlock);
 
     /* Allocate and initialize the setup loader block */
     SetupBlock = &WinLdrSystemBlock->SetupBlock;
@@ -734,7 +747,7 @@ LoadReactOSSetup(
     UiDrawStatusText("The Setup program is starting...");
 
     /* Finish loading */
-    return LoadAndBootWindowsCommon(_WIN32_WINNT_WS03,
+    return LoadAndBootWindowsCommon(SETUPLDR_VERSION_TO_BOOT,
                                     LoaderBlock,
                                     BootOptions,
                                     SystemPartition,
