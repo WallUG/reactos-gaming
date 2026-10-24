@@ -1,16 +1,16 @@
 {
   "git": {
     "branch": "feat/nt6-integration",
-    "commit": "abb6d14c4aefc2eed878ff82c1d275730d93c7a6",
-    "short_commit": "abb6d14c4ae",
+    "commit": "d9a9032238d1eecc050b662365490042dd165bc9",
+    "short_commit": "d9a9032238d",
     "dirty": true
   },
   "summary": {
     "targets": 1253,
     "unique_targets": 1239,
     "spec_files": 630,
-    "spec_exports": 38266,
-    "spec_stubs": 6714
+    "spec_exports": 38273,
+    "spec_stubs": 6710
   },
   "categories": {
     "base": {
@@ -18,7 +18,7 @@
       "targets": 164
     },
     "boot": {
-      "files": 342,
+      "files": 346,
       "targets": 2
     },
     "dll": {
@@ -34,7 +34,7 @@
       "targets": 2
     },
     "modules": {
-      "files": 4004,
+      "files": 4008,
       "targets": 359
     },
     "ntoskrnl": {
@@ -195,8 +195,8 @@
   },
   "specs": {
     "files": 630,
-    "exports": 38266,
-    "stubs": 6714,
+    "exports": 38273,
+    "stubs": 6710,
     "top": [
       {
         "file": "dll/win32/ucrtbase/ucrtbase.spec",
@@ -261,7 +261,7 @@
       {
         "file": "dll/win32/advapi32/advapi32.spec",
         "exports": 653,
-        "stubs": 116
+        "stubs": 112
       },
       {
         "file": "dll/win32/msvcrt/msvcrt.spec",
@@ -276,7 +276,7 @@
     ]
   },
   "syscalls": {
-    "listed": 296,
+    "listed": 297,
     "nt5": 297,
     "nt6": 22,
     "nt5_names": [
@@ -602,9 +602,7 @@
       "AlpcSendWaitReceivePort",
       "AlpcSetInformation"
     ],
-    "listed_missing_nt5": [
-      "NtDrawText"
-    ],
+    "listed_missing_nt5": [],
     "list_only": [],
     "expected_nt5": 297,
     "expected_nt6": 22
@@ -764,7 +762,7 @@
     },
     "PEB": {
       "files": 26,
-      "occurrences": 102
+      "occurrences": 103
     },
     "TEB": {
       "files": 40,

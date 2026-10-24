@@ -1,6 +1,6 @@
 # Inventario NT 5.2 -> NT 6.0
 
-Generado desde `abb6d14c4ae` (`feat/nt6-integration`).
+Generado desde `d9a9032238d` (`feat/nt6-integration`).
 
 ## Resumen
 
@@ -9,9 +9,9 @@ Generado desde `abb6d14c4ae` (`feat/nt6-integration`).
 | Targets CMake | 1253 |
 | Targets unicos | 1239 |
 | Ficheros .spec | 630 |
-| Lineas de export declaradas | 38266 |
-| Lineas de stub declaradas | 6714 |
-| Syscalls listadas | 296 |
+| Lineas de export declaradas | 38273 |
+| Lineas de stub declaradas | 6710 |
+| Syscalls listadas | 297 |
 | Syscalls NT 5.2 | 297 |
 | Syscalls NT 6.0 | 22 |
 | Nodos de dependencia | 613 |
@@ -22,11 +22,11 @@ Generado desde `abb6d14c4ae` (`feat/nt6-integration`).
 | Categoria | Ficheros | Targets |
 | --- | ---: | ---: |
 | `base` | 3986 | 164 |
-| `boot` | 342 | 2 |
+| `boot` | 346 | 2 |
 | `dll` | 8548 | 409 |
 | `drivers` | 2583 | 110 |
 | `hal` | 147 | 2 |
-| `modules` | 4004 | 359 |
+| `modules` | 4008 | 359 |
 | `ntoskrnl` | 491 | 4 |
 | `sdk` | 6444 | 127 |
 | `subsystems` | 257 | 9 |
@@ -35,11 +35,7 @@ Generado desde `abb6d14c4ae` (`feat/nt6-integration`).
 ## Syscalls NT 6.0
 
 La tabla `sysfuncs.h` contiene 297 syscalls NT 5.2 y 22 adiciones NT 6.0.
-`sysfuncs.lst` lista 296 entradas.
-
-Entradas presentes en `sysfuncs.h` pero ausentes de `sysfuncs.lst`:
-
-- `NtDrawText`
+`sysfuncs.lst` lista 297 entradas.
 
 ## Dependencias
 
@@ -93,7 +89,7 @@ Top dependencias (in-degree):
 | `KTHREAD` | 32 | 1349 |
 | `KUSER_SHARED_DATA` | 26 | 858 |
 | `OBJECT_TYPE_INITIALIZER` | 22 | 32 |
-| `PEB` | 26 | 102 |
+| `PEB` | 26 | 103 |
 | `TEB` | 40 | 545 |
 | `IRP` | 249 | 1384 |
 | `KAPC` | 24 | 68 |
@@ -116,7 +112,7 @@ Los recuentos de exports y stubs cuentan lineas de `.spec` declaradas, no la tab
 | `modules/rostests/apitests/win32u/win32u_xpsp2/win32u_xpsp2.spec` | 667 | 0 |
 | `modules/rostests/apitests/win32u/win32u_2k3sp2/win32u_2k3sp2.spec` | 666 | 0 |
 | `win32ss/win32u/win32u.spec` | 661 | 0 |
-| `dll/win32/advapi32/advapi32.spec` | 653 | 116 |
+| `dll/win32/advapi32/advapi32.spec` | 653 | 112 |
 | `dll/win32/msvcrt/msvcrt.spec` | 644 | 13 |
 | `dll/win32/setupapi/setupapi.spec` | 584 | 76 |
 
