@@ -3844,7 +3844,10 @@ static NTSTATUS build_assembly_info_section(ACTIVATION_CONTEXT* actctx,
 
         total_len += sizeof(*index);
         total_len += sizeof(*info);
-        total_len += aligned_string_len((wcslen(assembly->id.name) + 1) * sizeof(WCHAR));
+        if (assembly->id.name)
+            total_len += aligned_string_len((wcslen(assembly->id.name) + 1) * sizeof(WCHAR));
+        else
+            total_len += aligned_string_len(sizeof(WCHAR));
         total_len += aligned_string_len((wcslen(assembly_id) + 1) * sizeof(WCHAR));
         if (assembly->manifest.info)
             total_len += aligned_string_len((wcslen(assembly->manifest.info) + 1) * sizeof(WCHAR));
@@ -3885,7 +3888,7 @@ static NTSTATUS build_assembly_info_section(ACTIVATION_CONTEXT* actctx,
             return STATUS_NO_MEMORY;
         }
 
-        name_len = (wcslen(assembly->id.name) + 1) * sizeof(WCHAR);
+        name_len = assembly->id.name ? (wcslen(assembly->id.name) + 1) * sizeof(WCHAR) : sizeof(WCHAR);
         id_len = (wcslen(assembly_id) + 1) * sizeof(WCHAR);
         if (assembly->manifest.info)
             manifest_len = (wcslen(assembly->manifest.info) + 1) * sizeof(WCHAR);
@@ -3893,8 +3896,8 @@ static NTSTATUS build_assembly_info_section(ACTIVATION_CONTEXT* actctx,
             directory_len = (wcslen(assembly->directory) + 1) * sizeof(WCHAR);
 
         /* setup new index entry */
-        str.Buffer = assembly->id.name;
-        str.Length = wcslen(assembly->id.name) * sizeof(WCHAR);
+        str.Buffer = assembly->id.name ? assembly->id.name : L"";
+        str.Length = assembly->id.name ? wcslen(assembly->id.name) * sizeof(WCHAR) : 0;
         str.MaximumLength = str.Length + sizeof(WCHAR);
         RtlHashUnicodeString(&str, TRUE, HASH_STRING_ALGORITHM_X65599, &index->hash);
 
@@ -3906,7 +3909,10 @@ static NTSTATUS build_assembly_info_section(ACTIVATION_CONTEXT* actctx,
 
         /* the name of the assembly */
         ptrW = (WCHAR*)((BYTE*)header + index->name_offset);
-        memcpy(ptrW, assembly->id.name, name_len);
+        if (assembly->id.name)
+            memcpy(ptrW, assembly->id.name, name_len);
+        else
+            *ptrW = 0;
         strings_offset += aligned_string_len(name_len);
 
         /* the data of the assembly */
