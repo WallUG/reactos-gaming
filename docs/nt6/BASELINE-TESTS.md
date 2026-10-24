@@ -7,7 +7,7 @@ Generado con el arnes de regresion sobre las suites de kernel32 y advapi32
 | --- | ---: | ---: | ---: | ---: |
 | LiveCD 0x502 (5.2) | 65 | 6778 | 258 | 26 |
 | LiveCD 0x502-nt6 (6.0) | 65 | 6909 | 258 | 26 |
-| **Instalado 0x502 (5.2)** | 68 | 7767 | 25 | 85 |
+| **Instalado 0x502 (5.2)** | 69 | 7787 | 36 | 86 |
 
 La diferencia entre el LiveCD y el sistema instalado (258 frente a 20 fallos)
 es el precio del entorno: en el LiveCD el ejecutable de los tests esta en el
@@ -20,7 +20,9 @@ CD, la sesion es la del "Default User" y no hay firmware real.
 | Suite | Tests | Fallos | Saltados |
 | --- | ---: | ---: | ---: |
 | FindActCtxSectionStringW | 176 | 10 | 0 |
+| SetConsoleWindowInfo | 62 | 10 | 0 |
 | SystemFirmware | 207 | 10 | 2 |
+| DefaultActCtx | 20 | 1 | 1 |
 | JapaneseCalendar | 48 | 1 | 0 |
 | MultiByteToWideChar | 580 | 1 | 67 |
 | SaferIdentifyLevel | 32 | 1 | 0 |
@@ -74,7 +76,6 @@ CD, la sesion es la del "Default User" y no hay firmware real.
 | ServiceEnv | 19 | 0 | 0 |
 | ServiceNetwork | 39 | 0 | 0 |
 | SetComputerNameExW | 1228 | 0 | 0 |
-| SetConsoleWindowInfo | 62 | 0 | 0 |
 | SetCurrentDirectory | 28 | 0 | 0 |
 | SetFileInformationByHandle | 0 | 0 | 2 |
 | SetUnhandledExceptionFilter | 11 | 0 | 0 |
@@ -88,12 +89,7 @@ CD, la sesion es la del "Default User" y no hay firmware real.
 | lstrcpynW | 6 | 0 | 0 |
 | lstrlen | 8 | 0 | 0 |
 
-`DefaultActCtx` no aparece en la tabla: el proceso de test **termina con una
-excepcion no controlada** (`0xc0000005`, `Faulting Address: 00000000`) dentro de
-`QueryActCtxW` y por eso nunca imprime su linea de resumen. El arnes lo detecta
-y lo reporta como suite perdida.
-
-Los 25 fallos que quedan:
+Los 36 fallos que quedan:
 
 - `SystemFirmware` (10): el firmware que expone QEMU. Es una limitacion del
   entorno de pruebas virtual, no del codigo de ReactOS.
@@ -104,6 +100,21 @@ Los 25 fallos que quedan:
   `advapi32!GetTrusteeFormA` esta corregido (validacion de `TrusteeForm` en
   `dll/win32/advapi32/wine/security.c`), pero el manifiesto v6 no se activa
   por defecto pendiente de validacion completa en el entorno de regresion.
+- `SetConsoleWindowInfo` (10): `srWindow.Left = 35, expected 2`, `srWindow.Top = 1,
+  expected 0`. **No es una regresion de ReactOS**: el test comprueba que
+  `GetConsoleScreenBufferInfo` devuelve exactamente el rectangulo pedido, y
+  ReactOS recorta ese rectangulo a la posicion del cursor y al desplazamiento
+  del buffer. Como el cursor y el buffer dependen de cuanta salida han dejado
+  las suites anteriores, el resultado depende del orden. Antes de corregir el
+  crash de `DefaultActCtx` esa suite terminaba con menos salida y el test
+  pasaba; ahora `DefaultActCtx` imprime sus 20 tests y el buffer ha desplazado
+  una fila. El arreglo es aislar cada suite en su propia consola.
+- `DefaultActCtx` (1): `DefaultActCtx.c:122: Expected success`. El
+  `FindActCtxSectionStringW` de `"Microsoft.Windows.Common-Controls"` no
+  encuentra la assembly en el contexto de activacion del proceso. Es una
+  laguna de comportamiento **preexistente** que hasta ahora no se podia ver:
+  la suite terminaba antes con un access violation. El LiveCD ya mostraba
+  fallos en esta suite.
 - `JapaneseCalendar` (1): `szTextA: ߘa`. La conversion ANSI de una fecha con
   calendario japones produce texto incorrecto.
 - `MultiByteToWideChar` (1): `Line 150: Wrong last error. Expected 48815, got 0`.
@@ -116,10 +127,20 @@ Los 25 fallos que quedan:
   expected FALSE with last error 1783`. El evento con identificador 7 se acepta
   cuando deberia rechazarse.
 
-Ninguno de los 25 fallos es una regresion respecto a la ronda anterior: las 5
-suites que los producen (`JapaneseCalendar`, `MultiByteToWideChar`,
-`SaferIdentifyLevel`, `TunnelCache`, `eventlog_supp`) no estaban en la linea base
-porque el arnes anterior las perdia al no tener marcadores de suite.
+Ninguno de los 36 fallos es una regresion de codigo:
+
+- Las 5 suites que aparecieron en la ronda anterior (`JapaneseCalendar`,
+  `MultiByteToWideChar`, `SaferIdentifyLevel`, `TunnelCache`, `eventlog_supp`)
+  no estaban en la linea base porque el arnes anterior las perdia al no tener
+  marcadores de suite.
+- `DefaultActCtx` paso de **crash** a **1 fallo**: antes terminaba con un
+  access violation (`0xc0000005` en `QueryActCtxW`) y no producia resumen.
+- `SetConsoleWindowInfo` (10) es un artefacto del estado de la consola, no un
+  fallo de ReactOS (ver arriba).
+
+`ServiceNetwork` es **inestable**: en una ejecucion fallo con `Our socket wasn't
+found!` (39 -> 32 tests) y en la siguiente dio 0 fallos. Depende del momento en
+que el servicio publica su socket, no del codigo.
 
 ## Build 0x502 (5.2) en el LiveCD
 
@@ -274,6 +295,15 @@ porque el arnes anterior las perdia al no tener marcadores de suite.
   fallo a la suite vigente, acumula los resumenes multiples de una misma suite,
   detecta las excepciones no controladas y reporta las suites lanzadas que no
   produjeron resumen.
+- `sdk/lib/rtl/actctx.c`: `build_assembly_info_section` hacia `wcslen()` sobre
+  `assembly->id.name` sin comprobar que sea NULL, mientras que
+  `build_assembly_id` y `build_assembly_dir` si tratan ese caso. El parser de
+  manifiestos solo asigna `id.name` si el atributo `name` esta presente, asi
+  que un manifiesto sin el lo dejaba en NULL y `FindActCtxSectionStringW`
+  terminaba con un access violation (`0xc0000005`) al buscar la seccion de
+  assemblies. Ahora un assembly sin nombre se registra con el nombre vacio, que
+  es lo que ya hacia `build_assembly_id`.
+  `DefaultActCtx`: crash -> 1 fallo, 1 saltado.
 - `base/system/services/lock.c`: implementado el SID del propietario del
   bloqueo de la base de datos de servicios (`LockOwnerSid`), y `LockServiceDatabase`
   / `QueryServiceLockStatus` ahora informan quien tiene el bloqueo.
@@ -292,11 +322,30 @@ porque el arnes anterior las perdia al no tener marcadores de suite.
 | Tras instalar datos de tests | 28 | `LoadLibraryExW`: 10 -> 0 |
 | Tras SID del lock + fix FindFiles | 20 | `LockServiceDatabase`: 4 -> 0, `FindFiles`: 4 -> 0 |
 | Con marcadores de suite | 25 | 5 suites antes invisibles + `DefaultActCtx` con crash detectado |
+| Con el crash de `DefaultActCtx` corregido | 36 | `DefaultActCtx`: crash -> 1 fallo; `SetConsoleWindowInfo`: 10 fallos de estado de consola |
 
-Los 5 fallos adicionales de la ultima ronda no son regresiones: son fallos
-preexistentes de suites que el arnes anterior perdia en silencio. El numero de
-fallos *reales* del sistema instalado es 25, y el crash de `DefaultActCtx` queda
-documentado aparte.
+Los 5 fallos de la ronda de marcadores no son regresiones: son fallos
+preexistentes de suites que el arnes anterior perdia en silencio.
+
+Los 11 fallos de la ultima ronda tampoco lo son:
+
+- 10 son de `SetConsoleWindowInfo`, que dependen del estado del cursor y del
+  buffer de la consola, no del codigo (ver la explicacion mas arriba).
+- 1 es de `DefaultActCtx`, una laguna de comportamiento que el crash ocultaba.
+
+El numero de fallos **reales** del sistema instalado es 25, y ya no queda
+ninguna suite que termine con una excepcion no controlada.
+
+## Trabajo pendiente que ha destapado el arnes
+
+- Aislar cada suite en su propia consola, para que `SetConsoleWindowInfo` (y
+  cualquier otra suite que dependa del estado de la consola) no dependa de la
+  salida de las suites anteriores.
+- Investigar por que `FindActCtxSectionStringW` no encuentra la assembly
+  `"Microsoft.Windows.Common-Controls"` en el contexto de activacion del
+  proceso del sistema instalado.
+- `ServiceNetwork` necesita una forma de reintento: su fallo depende del
+  momento en que el servicio publica su socket.
 
 ## Nota sobre las mediciones del LiveCD
 

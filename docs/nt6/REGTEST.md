@@ -105,9 +105,8 @@ fichero por handle ni las de recursos y temporizador de Vista; con la imagen
 que se identifica como NT 6.0 se ejecutan.
 
 La tanda completa sobre el sistema instalado son **72 suites lanzadas** (69
-distintas), **7767 tests** y **25 fallos**, mas una suite que **termina con una
-excepcion no controlada** (`DefaultActCtx`, `0xc0000005` en `QueryActCtxW`) y
-por eso no produce resumen. Detalle en `docs/nt6/BASELINE-TESTS.md`.
+distintas), **7787 tests** y **36 fallos**, sin ninguna suite que termine con
+una excepcion no controlada. Detalle en `docs/nt6/BASELINE-TESTS.md`.
 
 ## Diagnóstico (revisado con el log de la ejecucion manual)
 

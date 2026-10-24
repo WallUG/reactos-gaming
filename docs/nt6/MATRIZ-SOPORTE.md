@@ -66,10 +66,10 @@ la base 5.2.
    componente de modo usuario del driver) y la validacion real de D1 y de
    las fases 4 a 6.
 2. **Ejecucion automatizada de los apitests**: ya funciona, tanto en el
-   entorno vivo del LiveCD como sobre el sistema instalado (7767 tests, 25
-   fallos y un crash de `DefaultActCtx`: `docs/nt6/BASELINE-TESTS.md`). Queda
-   por mirar esos 25 fallos (que son los que no dependen del entorno) y por
-   cubrir las suites que solo existen en la variante NT 6.0.
+   entorno vivo del LiveCD como sobre el sistema instalado (7787 tests, 36
+   fallos: `docs/nt6/BASELINE-TESTS.md`). Queda por mirar esos 36 fallos
+   (que son los que no dependen del entorno) y por cubrir las suites que
+   solo existen en la variante NT 6.0.
 3. **Etapa 2 y 3**: siguen abiertas las 114 APIs de kernel32 y 120 de advapi32
    pendientes, y los huecos de contrato de la Etapa 3. El arnes da el ciclo de
    prueba automatico que faltaba para avanzarlas sin depender del PC de
