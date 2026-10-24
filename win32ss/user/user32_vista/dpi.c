@@ -80,21 +80,23 @@ SetProcessDPIAware(VOID)
     return TRUE;
 }
 
+static DPI_AWARENESS_CONTEXT g_dpiAwarenessContext = DPI_AWARENESS_CONTEXT_UNAWARE;
+
 /*
- * @stub
+ * @implemented
  */
 BOOL
 WINAPI
 SetProcessDpiAwarenessContext(
     _In_ DPI_AWARENESS_CONTEXT context)
 {
-    UNREFERENCED_PARAMETER(context);
-    g_bProcessDPIAware = TRUE;
+    g_dpiAwarenessContext = context;
+    g_bProcessDPIAware = (context != DPI_AWARENESS_CONTEXT_UNAWARE);
     return TRUE;
 }
 
 /*
- * @stub
+ * @implemented
  */
 BOOL
 WINAPI
@@ -103,9 +105,47 @@ GetProcessDpiAwarenessInternal(
     _Out_ DPI_AWARENESS *awareness)
 {
     UNREFERENCED_PARAMETER(process);
-    if (awareness)
-        *awareness = g_bProcessDPIAware ? DPI_AWARENESS_UNAWARE : DPI_AWARENESS_UNAWARE;
-    return g_bProcessDPIAware;
+    if (!awareness)
+        return FALSE;
+
+    if (g_dpiAwarenessContext == DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE ||
+        g_dpiAwarenessContext == DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
+    {
+        *awareness = DPI_AWARENESS_PER_MONITOR_AWARE;
+    }
+    else if (g_dpiAwarenessContext == DPI_AWARENESS_CONTEXT_SYSTEM_AWARE)
+    {
+        *awareness = DPI_AWARENESS_SYSTEM_AWARE;
+    }
+    else
+    {
+        *awareness = DPI_AWARENESS_UNAWARE;
+    }
+    return TRUE;
+}
+
+/*
+ * @implemented
+ */
+BOOL
+WINAPI
+SetProcessDpiAwarenessInternal(
+    _In_ DPI_AWARENESS awareness)
+{
+    if (awareness == DPI_AWARENESS_PER_MONITOR_AWARE)
+    {
+        g_dpiAwarenessContext = DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE;
+    }
+    else if (awareness == DPI_AWARENESS_SYSTEM_AWARE)
+    {
+        g_dpiAwarenessContext = DPI_AWARENESS_CONTEXT_SYSTEM_AWARE;
+    }
+    else
+    {
+        g_dpiAwarenessContext = DPI_AWARENESS_CONTEXT_UNAWARE;
+    }
+    g_bProcessDPIAware = (awareness != DPI_AWARENESS_UNAWARE);
+    return TRUE;
 }
 
 /*

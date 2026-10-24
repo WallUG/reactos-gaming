@@ -19,6 +19,10 @@ BOOL WINAPI GetDpiForMonitorInternal(_In_ HMONITOR hmonitor,
                                      _In_ UINT dpiType,
                                      _Out_ UINT *dpiX,
                                      _Out_ UINT *dpiY);
+BOOL WINAPI SetProcessDpiAwarenessContext(_In_ DPI_AWARENESS_CONTEXT context);
+BOOL WINAPI GetProcessDpiAwarenessInternal(_In_ HANDLE process,
+                                           _Out_ DPI_AWARENESS *awareness);
+BOOL WINAPI SetProcessDpiAwarenessInternal(_In_ DPI_AWARENESS awareness);
 
 #define MDT_EFFECTIVE_DPI 0
 #define MDT_ANGULAR_DPI 1
@@ -101,9 +105,55 @@ void Test_DPIAware_Monitor(void)
     ok(bRet == FALSE, "GetDpiForMonitorInternal(NULL) should fail, returned %d\n", bRet);
 }
 
+void Test_DPIAwarenessContext(void)
+{
+    BOOL bRet;
+    DPI_AWARENESS awareness;
+    DPI_AWARENESS_CONTEXT ctx;
+
+    /* SetProcessDpiAwarenessContext with PER_MONITOR_AWARE */
+    ctx = DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE;
+    bRet = SetProcessDpiAwarenessContext(ctx);
+    ok(bRet == TRUE, "SetProcessDpiAwarenessContext(PER_MONITOR_AWARE) returned %d\n", bRet);
+
+    /* GetProcessDpiAwarenessInternal should report PER_MONITOR_AWARE */
+    bRet = GetProcessDpiAwarenessInternal((HANDLE)-1, &awareness);
+    ok(bRet == TRUE, "GetProcessDpiAwarenessInternal returned %d\n", bRet);
+    ok(awareness == DPI_AWARENESS_PER_MONITOR_AWARE,
+       "GetProcessDpiAwarenessInternal returned %d, expected %d\n",
+       awareness, DPI_AWARENESS_PER_MONITOR_AWARE);
+
+    /* SetProcessDpiAwarenessInternal with SYSTEM_AWARE */
+    bRet = SetProcessDpiAwarenessInternal(DPI_AWARENESS_SYSTEM_AWARE);
+    ok(bRet == TRUE, "SetProcessDpiAwarenessInternal(SYSTEM_AWARE) returned %d\n", bRet);
+
+    /* IsProcessDPIAware should return TRUE */
+    bRet = IsProcessDPIAware();
+    ok(bRet == TRUE, "IsProcessDPIAware after SetProcessDpiAwarenessInternal(SYSTEM_AWARE) returned %d\n", bRet);
+
+    /* GetProcessDpiAwarenessInternal should report SYSTEM_AWARE */
+    bRet = GetProcessDpiAwarenessInternal((HANDLE)-1, &awareness);
+    ok(bRet == TRUE, "GetProcessDpiAwarenessInternal returned %d\n", bRet);
+    ok(awareness == DPI_AWARENESS_SYSTEM_AWARE,
+       "GetProcessDpiAwarenessInternal returned %d, expected %d\n",
+       awareness, DPI_AWARENESS_SYSTEM_AWARE);
+
+    /* Reset to UNAWARE */
+    bRet = SetProcessDpiAwarenessInternal(DPI_AWARENESS_UNAWARE);
+    ok(bRet == TRUE, "SetProcessDpiAwarenessInternal(UNAWARE) returned %d\n", bRet);
+
+    bRet = IsProcessDPIAware();
+    ok(bRet == FALSE, "IsProcessDPIAware after SetProcessDpiAwarenessInternal(UNAWARE) returned %d\n", bRet);
+
+    /* GetProcessDpiAwarenessInternal with NULL awareness should fail */
+    bRet = GetProcessDpiAwarenessInternal((HANDLE)-1, NULL);
+    ok(bRet == FALSE, "GetProcessDpiAwarenessInternal(NULL awareness) returned %d\n", bRet);
+}
+
 START_TEST(DPIAware)
 {
     Test_DPIAware_Basic();
     Test_DPIAware_InvalidParams();
     Test_DPIAware_Monitor();
+    Test_DPIAwarenessContext();
 }

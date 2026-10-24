@@ -4,3 +4,6 @@
 @ stdcall SetProcessDPIAware()
 @ stdcall LogicalToPhysicalPoint(long ptr)
 @ stdcall GetDpiForMonitorInternal(ptr long ptr ptr)
+@ stdcall SetProcessDpiAwarenessContext(long)
+@ stdcall GetProcessDpiAwarenessInternal(long ptr)
+@ stdcall SetProcessDpiAwarenessInternal(long)

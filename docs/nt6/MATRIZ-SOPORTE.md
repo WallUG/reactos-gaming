@@ -55,7 +55,7 @@ la base 5.2.
 | 1 — Contratos NT 6.0 y compatibilidad dual | hecha | selector, probe, catalogo, version gate |
 | 2 — Bibliotecas de usuario | empezada | 5 familias de API de Vista; 114 stubs de kernel32 y 120 de advapi32 siguen abiertos |
 | 3 — Servicios y subsistemas | auditada | sesion verificada; 5 huecos de contrato documentados |
-| 4 — Subsistema grafico | empezada | APIs DPI de user32_vista implementadas: IsProcessDPIAware, SetProcessDPIAware, GetDpiForWindow, LogicalToPhysicalPoint, GetDpiForMonitorInternal; WDDM/DWM/DXGI pendientes |
+| 4 — Subsistema grafico | empezada | APIs DPI de user32_vista implementadas: GetDpiForSystem, GetDpiForWindow, IsProcessDPIAware, SetProcessDPIAware, SetProcessDpiAwarenessContext, GetProcessDpiAwarenessInternal, SetProcessDpiAwarenessInternal, GetDpiForMonitorInternal, LogicalToPhysicalPoint; WDDM/DWM/DXGI pendientes |
 | 5 — Controladores y servicios del ejecutivo | no empezada | |
 | 6 — Migracion del kernel | no empezada | requiere la sesion de contratos de D2 |
 | 7 — Integracion y consolidacion | no empezada | |
