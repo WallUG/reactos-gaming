@@ -13,6 +13,15 @@ NT 6.0 (la aridad declarada en `kernel32.spec` para
 solo un forwarder, dentro de `user32_vista/dpi.c`). Los dos estan corregidos y
 las tres configuraciones compilan y generan `bootcd.iso` de verdad.
 
+Nota de la ronda 5: la variante NT 6.0 completa (`0x600` + `NT6_PRODUCT_VERSION`
++ `NT6_REGTEST`) tampoco arrancaba: el cargador de setup y la entrada de
+arranque que escribe el instalador informaban de la version 5.2, y el kernel 6.0
+bugchequeaba con `MISMATCHED_HAL` (0x79) al validar el bloque de parametros del
+cargador (`ExpIsLoaderValid`, `ntoskrnl/ex/init.c:770-791`). Corregido en
+`boot/freeldr/freeldr/ntldr/setupldr.c` y `base/setup/lib/utils/bldrsup.c`. Con
+eso la variante NT 6.0 instala, arranca y corre las 69 suites de regresion:
+**7966 tests y 27 fallos**, frente a los 7787 tests y 26 fallos de 5.2.
+
 ## Configuraciones
 
 | Nombre | `DLL_EXPORT_VERSION` | Version de producto | Contratos NT 6.0 | Manifiesto |
@@ -20,21 +29,23 @@ las tres configuraciones compilan y generan `bootcd.iso` de verdad.
 | `0x502` | `0x502` | 5.2.3790 | no | `baseline-0x502.json` |
 | `0x600` | `0x600` | 5.2.3790 | no | `baseline-0x600.json` |
 | `0x502-nt6` | `0x502` | 6.0.6002 | no | `baseline-0x502-nt6.json` |
+| `0x600-nt6` | `0x600` | 6.0.6002 | no | `baseline-0x600.json` (mismo conjunto de exports) |
 | `0x600-contracts` | `0x600` | 5.2.3790 | si (probe) | - |
 
 ## Lo que funciona
 
 | Area | Estado | Verificacion |
 | --- | --- | --- |
-| Compilacion reproducible (i386, Debug) | las 3 configuraciones | `ninja bootcd` |
-| Arranque hasta modo usuario | las 3 | `tools/nt6/smoke.py` |
+| Compilacion reproducible (i386, Debug) | las 4 configuraciones | `ninja bootcd` |
+| Arranque hasta modo usuario | las 4 | `tools/nt6/smoke.py` |
+| Regresion sobre el sistema instalado | 0x502 y 0x600-nt6 | `tools/nt6/regtest.py --two-stages` |
 | Sesion y gestion de servicios | equivalente en 5.2 y 6.0 | `tools/nt6/compare_sessions.py` |
 | Version de producto conmutable | 5.2 por defecto, 6.0 opcional | `NT6_PRODUCT_VERSION` |
 | Version lie del KSE | operativo por modulo del llamante | kmtest `PsGetVersion` |
 | Contratos NT 6.0 del NDK | expresados y verificados | probe `nt6_contract_probe` |
 | API sets | redireccion a modulos existentes | test `apisetredir` |
-| File-info de Vista (Get/Set) | operativo | apitest `SetFileInformationByHandle` |
-| Enumeracion de recursos y temporizador de Vista | operativo | apitest `VistaResourceAndTimer` |
+| File-info de Vista (Get/Set) | operativo | apitest `SetFileInformationByHandle` (40 tests, 0 fallos) |
+| Enumeracion de recursos y temporizador de Vista | operativo | apitest `VistaResourceAndTimer` (16 tests, 0 fallos) |
 | Conversores de descriptor/mascara | operativo (sin expandir grupos) | apitest `ConvertSecurityDescriptor` |
 
 ## Desviaciones conocidas
@@ -55,6 +66,7 @@ las tres configuraciones compilan y generan `bootcd.iso` de verdad.
 | D12 | El runtime RPC no limpia el ultimo error cuando la llamada tiene exito | Resuelto: ahora una llamada RPC correcta deja el ultimo error a ERROR_SUCCESS | `docs/nt6/BASELINE-TESTS.md` |
 | D13 | El contexto de activacion implicito usa el manifiesto de los common-controls 5.82 (28 clases, ninguna versionada) | Las clases de comctl32 v6 no se redirigen; el D7 sigue abierto. El manifiesto con la version 6 esta preparado (media/systemcompatible-nt6.manifest) y el access violation de advapi32!GetTrusteeFormA esta corregido (validacion de TrusteeForm en wine/security.c), pero el manifiesto v6 no se activa por defecto pendiente de validacion completa en el entorno de regresion | `docs/nt6/BASELINE-TESTS.md` |
 | D14 | Resuelto: la configuracion `0x600` no enlazaba (`CheckForReadOnlyResource@8` no definido, `GetDC@4` sin resolver en `user32_vista/dpi.c`) | Ninguno: ambos fallos de enlace estan corregidos y las tres configuraciones compilan | `docs/nt6/ETAPA2.md` |
+| D15 | Resuelto: la variante NT 6.0 completa bugchequeaba con `MISMATCHED_HAL` (0x79) al arrancar: el cargador de setup y la entrada de arranque que escribe el instalador informaban de la version 5.2 a un kernel 6.0 | Ninguno: `setupldr.c` y `bldrsup.c` informan ya de la version del producto que se compilo, y la variante NT 6.0 instala y arranca | `docs/nt6/REGTEST.md` |
 
 ## Fases del plan
 
@@ -76,9 +88,10 @@ las tres configuraciones compilan y generan `bootcd.iso` de verdad.
    las fases 4 a 6.
 2. **Ejecucion automatizada de los apitests**: ya funciona, tanto en el
    entorno vivo del LiveCD como sobre el sistema instalado (7787 tests, 26 fallos
-   estables: `docs/nt6/BASELINE-TESTS.md`). Queda por mirar esos 26 fallos
-   (que son los que no dependen del entorno) y por cubrir las suites que
-   solo existen en la variante NT 6.0.
+   estables en 5.2; 7966 tests, 27 fallos en la variante NT 6.0:
+   `docs/nt6/BASELINE-TESTS.md`). Queda por mirar esos fallos (que son los que
+   no dependen del entorno) y por cubrir las suites que solo existen en la
+   variante NT 6.0.
 3. **Etapa 2 y 3**: siguen abiertas las 114 APIs de kernel32 y 120 de advapi32
    pendientes, y los huecos de contrato de la Etapa 3. El arnes da el ciclo de
    prueba automatico que faltaba para avanzarlas sin depender del PC de

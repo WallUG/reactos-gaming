@@ -77,12 +77,41 @@ cmake -G Ninja -S . -B /home/demox/build-nt6-regtest \
   -DCMAKE_TOOLCHAIN_FILE=toolchain-gcc.cmake -DARCH=i386 \
   -DCMAKE_BUILD_TYPE=Debug -DENABLE_CCACHE=0 -DDLL_EXPORT_VERSION=0x502 \
   -DENABLE_ROSTESTS=1 -DENABLE_ROSAPPS=1 -DNT6_REGTEST=ON
-ninja -C /home/demox/build-nt6-regtest bootcd
+ninja -C /home/demox/build-nt6-regtest bootcdregtest
 
-# Ejecutar las suites
+# Ejecutar las suites sobre el sistema instalado (tres arranques)
 python3 tools/nt6/regtest.py \
-  --iso /home/demox/build-nt6-regtest/bootcd.iso \
+  --iso /home/demox/build-nt6-regtest/bootcdregtest.iso --two-stages \
   --json docs/nt6/regtest.json
+```
+
+Tres cosas de esa invocacion que no son evidentes:
+
+- **`-DENABLE_ROSTESTS=1` es obligatorio**. La opcion esta apagada por
+  defecto (`modules/CMakeLists.txt`), y sin ella **no se construye ningun
+  ejecutable de apitest**: el directorio `modules/rostests/apitests` no aparece
+  en el arbol de compilacion, el `kernel32_apitest.exe` no existe en la imagen
+  y el arnes informa de las 69 suites como perdidas, con 0 tests y 0 fallos. Es
+  un fallo silencioso: el resumen parece bueno y no lo es.
+- **El target es `bootcdregtest`, no `bootcd`**. Las dos imagenes llevan el
+  script `nt6regtest.cmd`, pero `bootcd.ini` arranca el entorno vivo del
+  LiveCD (`DefaultOS=LiveImg_Debug`) mientras que `bootcd_regtest_nt6.ini`
+  arranca directamente el setup (`DefaultOS=Setup`, `TimeOut=0`). La
+  instalacion desatendida solo ocurre con la segunda.
+- **`--two-stages` hace tres arranques**: instalacion, OOBE y sesion. Sin el,
+  el arnes solo corre una vez y las suites no llegan a ejecutarse sobre el
+  sistema instalado.
+
+La variante NT 6.0 usa los mismos pasos cambiando el conjunto de exports y la
+version de producto:
+
+```sh
+cmake -G Ninja -S . -B /home/demox/build-nt6-regtest-nt6 \
+  -DCMAKE_TOOLCHAIN_FILE=toolchain-gcc.cmake -DARCH=i386 \
+  -DCMAKE_BUILD_TYPE=Debug -DENABLE_CCACHE=0 -DDLL_EXPORT_VERSION=0x600 \
+  -DENABLE_ROSTESTS=1 -DENABLE_ROSAPPS=1 -DNT6_PRODUCT_VERSION=ON \
+  -DNT6_REGTEST=ON
+ninja -C /home/demox/build-nt6-regtest-nt6 bootcdregtest
 ```
 
 El comando devuelve 0 si todas las suites pasan, 1 si alguna falla y 2 si la
@@ -109,6 +138,43 @@ distintas), **7787 tests** y **26 fallos estables** (hasta 36 si
 `SetConsoleWindowInfo` falla por el estado previo de la consola), sin ninguna
 suite que termine con una excepcion no controlada. Detalle en
 `docs/nt6/BASELINE-TESTS.md`.
+
+Con el conjunto de exports de Vista (`0x600`, version de producto 6.0) la
+tanda son **69 suites, 7966 tests y 27 fallos**, y por primera vez se ejecutan
+de verdad las tres suites que en 5.2 se saltaban porque sus APIs no existen en
+el `kernel32` de 5.2:
+
+```
+SetFileInformationByHandle: 40 tests executed (0 marked as todo, 0 failures), 0 skipped.
+VistaResourceAndTimer: 16 tests executed (0 marked as todo, 0 failures), 0 skipped.
+InitOnce: 21 tests executed (0 marked as todo, 0 failures), 0 skipped.
+```
+
+### La variante NT 6.0 no arrancaba: `MISMATCHED_HAL`
+
+La variante `0x600` + `NT6_PRODUCT_VERSION=ON` se quedaba en
+`Fatal System Error: 0x00000079` durante la **etapa de instalacion**, antes de
+llegar al OOBE. La causa es que el version que informa el cargador tiene que
+coincidir con la del kernel:
+
+- `ntoskrnl/ex/init.c:770-791` (`ExpIsLoaderValid`) rechaza un cargador cuya
+  version principal sea menor que la del kernel, y
+  `ntoskrnl/ex/init.c:950-956` lanza
+  `KeBugCheckEx(MISMATCHED_HAL, 3, Extension->Size, MajorVersion, MinorVersion)`.
+- La version la toma el cargador del **`BootType`** de la entrada de arranque
+  (`boot/freeldr/freeldr/ntldr/winldr.c:105-106`), y hay dos rutas que lo
+  fijaban a 5.2 sin condiciones:
+  - `boot/freeldr/freeldr/ntldr/setupldr.c`: el cargador de setup pasaba
+    `_WIN32_WINNT_WS03` tanto a `AllocateAndInitLPB()` como a
+    `LoadAndBootWindowsCommon()`.
+  - `base/setup/lib/utils/bldrsup.c`: la entrada que escribe el instalador en
+    el disco ponia `BootType=Windows2003`.
+
+Las dos usan ahora una macro que depende de `NT6_PRODUCT_VERSION`
+(`SETUPLDR_VERSION_TO_BOOT` y `BOOTSTORE_OS_BOOTTYPE`), de modo que la version
+que se informa es la del producto que se compilo. La ruta de arranque de
+Windows ya estaba adaptada desde antes (`bootcd.ini` con `BootType=WindowsVista`
+y el aviso de `winldr.c:1224`): lo que faltaba era la ruta de setup.
 
 ## Diagnóstico (revisado con el log de la ejecucion manual)
 
@@ -219,15 +285,23 @@ Para que todo eso funcione hizo falta arreglar cuatro cosas:
   cabinet (`boot/bootdata/packages/CMakeLists.txt`).
 
 La linea base del sistema instalado esta en `docs/nt6/BASELINE-TESTS.md`:
-7767 tests y 25 fallos, frente a los 258 del entorno vivo del LiveCD.
+7787 tests y 26 fallos en 5.2, y 7966 tests y 27 fallos en la variante NT 6.0,
+frente a los 258 del entorno vivo del LiveCD.
 
 ## Limitaciones
 
-- La imagen del arnes es el **entorno vivo** del LiveCD, no una instalacion: no
-  cubre el arranque de la instalacion ni el cambio de usuario. Para eso esta la
-  ISO de regresion (`bootcdregtest`), que instala de forma desatendida, pero
-  tarda mucho mas y su salida va a la consola y no al puerto de serie.
+- El arnes tiene dos modos. Con `--two-stages` corre sobre el **sistema
+  instalado** (tres arranques: instalacion, OOBE y sesion), que es la linea base
+  real. Sin el, corre sobre el **entorno vivo del LiveCD**, que no cubre el
+  arranque de la instalacion ni el cambio de usuario y tiene muchos mas fallos
+  (258 frente a 26) por las limitaciones del entorno, no del codigo.
 - El modo desatendido solo affects al LiveCD: en una instalacion normal el
   `userinit` arranca el shell como siempre.
 - El kmtest necesita arrancar su driver (`kmtest_drv.sys`); el `kmtest.exe` lo
   crea y lo arranca solo.
+- El arnes **no sabe responder al prompt `kdb:`**. En una corrida en la que el
+  heap Assert (`sdk/lib/rtl/heap.c:448`) dejo el invitado parado en el
+  depurador, la tanda se perdio sin que el arnes lo dijera. Para esa situacion
+  hay que arrancar a mano con la entrada "ReactOS (RosDbg)" (`/KDSERIAL`), que
+  es la unica que acepta entrada por el puerto serie
+  (`ntoskrnl/kd/kdmain.c:36-39`).

@@ -8,8 +8,9 @@ Generado con el arnes de regresion sobre las suites de kernel32 y advapi32
 | LiveCD 0x502 (5.2) | 65 | 6778 | 258 | 26 |
 | LiveCD 0x502-nt6 (6.0) | 65 | 6909 | 258 | 26 |
 | **Instalado 0x502 (5.2)** | 69 | 7787 | 26 | 86 |
+| **Instalado 0x600-nt6 (6.0)** | 69 | 7966 | 27 | 79 |
 
-La diferencia entre el LiveCD y el sistema instalado (258 frente a 20 fallos)
+La diferencia entre el LiveCD y el sistema instalado (258 frente a 26 fallos)
 es el precio del entorno: en el LiveCD el ejecutable de los tests esta en el
 CD, la sesion es la del "Default User" y no hay firmware real.
 
@@ -146,6 +147,139 @@ Ninguno de los 26 fallos estables es una regresion de codigo:
 `ServiceNetwork` es **inestable**: en una ejecucion fallo con `Our socket wasn't
 found!` (39 -> 32 tests) y en la siguiente dio 0 fallos. Depende del momento en
 que el servicio publica su socket, no del codigo.
+
+## Sistema instalado 0x600-nt6 (6.0)
+
+La variante NT 6.0 completa (`DLL_EXPORT_VERSION=0x600`, `NT6_PRODUCT_VERSION=ON`,
+`-DNT6_REGTEST=ON`) corre **69 suites, 7966 tests y 27 fallos**, sin ninguna
+suite perdida ni ninguna excepcion no controlada.
+
+La diferencia con la linea base de 5.2 no son 177 tests sueltos: es que el
+conjunto de exports de Vista **activa tres suites que en 5.2 se saltaban**,
+porque las APIs que exercitan no existen en el `kernel32` de 5.2:
+
+| Suite | 0x502 (5.2) | 0x600-nt6 (6.0) |
+| --- | --- | --- |
+| `InitOnce` | 0 tests, 3 saltados | **21 tests**, 0 fallos |
+| `SetFileInformationByHandle` | 0 tests, 2 saltados | **40 tests**, 0 fallos |
+| `VistaResourceAndTimer` | 0 tests, 2 saltados | **16 tests**, 0 fallos |
+
+Y ademas amplia las que ya corrian: `FLS` pasa de 120 a 136 tests,
+`WideCharToMultiByte` de 477 a 563, y `SetConsoleWindowInfo` deja de saltarse.
+
+| Suite | Tests | Fallos | Saltados |
+| --- | ---: | ---: | ---: |
+| FindActCtxSectionStringW | 176 | 10 | 0 |
+| SystemFirmware | 207 | 10 | 2 |
+| DefaultActCtx | 20 | 1 | 1 |
+| JapaneseCalendar | 48 | 1 | 0 |
+| LockServiceDatabase | 114 | 1 | 0 |
+| MultiByteToWideChar | 580 | 1 | 67 |
+| SaferIdentifyLevel | 32 | 1 | 0 |
+| TunnelCache | 16 | 1 | 1 |
+| eventlog_supp | 17 | 1 | 0 |
+| ActCtxWithXmlNamespaces | 3 | 0 | 0 |
+| ApiSet | 4 | 0 | 0 |
+| ConsoleCP | 860 | 0 | 3 |
+| ConvertSecurityDescriptor | 30 | 0 | 0 |
+| CreateProcess | 2 | 0 | 0 |
+| CreateService | 29 | 0 | 0 |
+| DeviceIoControl | 48 | 0 | 1 |
+| DuplicateTokenEx | 15 | 0 | 0 |
+| EnumSystemCodePages | 512 | 0 | 0 |
+| FLS | 136 | 0 | 0 |
+| FindFiles | 367 | 0 | 0 |
+| FormatMessage | 11 | 0 | 0 |
+| GetCPInfo | 23 | 0 | 0 |
+| GetComputerNameEx | 365 | 0 | 0 |
+| GetCurrentDirectory | 32 | 0 | 0 |
+| GetDriveType | 15 | 0 | 0 |
+| GetEnvironmentVariable | 34 | 0 | 0 |
+| GetFinalPathNameByHandle | 67 | 0 | 1 |
+| GetLocaleInfo | 11 | 0 | 0 |
+| GetModuleFileName | 11 | 0 | 0 |
+| GetVolumeInformation | 21 | 0 | 0 |
+| HKEY_CLASSES_ROOT | 158 | 0 | 0 |
+| Hash | 42 | 0 | 0 |
+| InitOnce | 21 | 0 | 0 |
+| IsDBCSLeadByteEx | 15 | 0 | 0 |
+| IsTextUnicode | 82 | 0 | 0 |
+| LCMapString | 9 | 0 | 0 |
+| LoadLibraryExW | 27 | 0 | 0 |
+| LocaleNameToLCID | 81 | 0 | 0 |
+| MailslotRead | 7 | 0 | 0 |
+| Pipes | 17 | 0 | 0 |
+| PrivMoveFileIdentityW | 21 | 0 | 0 |
+| PsGetVersion | 13 | 0 | 0 |
+| QueryServiceConfig2 | 127 | 0 | 1 |
+| QueueUserAPC | 80 | 0 | 0 |
+| ReadFile | 68 | 0 | 0 |
+| RegCreateKeyEx | 21 | 0 | 0 |
+| RegEnumKey | 25 | 0 | 0 |
+| RegEnumValueW | 47 | 0 | 0 |
+| RegOpenKeyExW | 5 | 0 | 0 |
+| RegQueryInfoKey | 66 | 0 | 0 |
+| RegQueryValueExW | 102 | 0 | 0 |
+| RtlEncryptMemory | 33 | 0 | 0 |
+| ServiceArgs | 817 | 0 | 0 |
+| ServiceEnv | 19 | 0 | 0 |
+| ServiceNetwork | 39 | 0 | 0 |
+| SetComputerNameExW | 1228 | 0 | 0 |
+| SetConsoleWindowInfo | 62 | 0 | 0 |
+| SetCurrentDirectory | 28 | 0 | 0 |
+| SetFileInformationByHandle | 40 | 0 | 0 |
+| SetUnhandledExceptionFilter | 11 | 0 | 0 |
+| TerminateProcess | 51 | 0 | 0 |
+| UEFIFirmware | 1 | 0 | 2 |
+| VistaResourceAndTimer | 16 | 0 | 0 |
+| WideCharToMultiByte | 563 | 0 | 0 |
+| WriteFile | 44 | 0 | 0 |
+| dosdev | 146 | 0 | 0 |
+| interlck | 14 | 0 | 0 |
+| lstrcpynW | 6 | 0 | 0 |
+| lstrlen | 8 | 0 | 0 |
+
+Los 27 fallos son los mismos 26 de la linea base de 5.2 mas uno condicional:
+
+- `LockServiceDatabase` (1): `*lpLockOwner = "\0", expected non-zero`. Es la
+  desviacion **D11**: el SCM toma el SID del propietario del bloqueo del token
+  de suplantacion del cliente (`base/system/services/lock.c:85-113`), y si ese
+  token no esta disponible el propietario queda vacio. Depende del estado, no
+  del codigo: la misma suite dio 0 fallos en las dos corridas anteriores.
+
+### `SetFileInformationByHandle` en FAT
+
+La primera vez que esta suite se ejecuto de verdad (con el conjunto de exports
+de Vista) dio 3 fallos por invocacion. La causa no era el codigo de NT6 sino
+**el propio test**:
+
+- Usaba `Time.QuadPart = 1000000000LL`, que son 100 segundos despues de 1601,
+  es decir, el ano 1601. Un volumen FAT solo representa fechas entre
+  1980-01-01 y 2107-12-31, y `FatSetBasicInfo` rechaza lo que quede fuera con
+  `STATUS_INVALID_PARAMETER`
+  (`drivers/filesystems/fastfat/fileinfo.c:2067-2072`). En Windows sobre FAT
+  pasa lo mismo.
+- Ademas, el error se leia en los argumentos de `ok()`:
+
+  ```c
+  ok(pSetFileInformationByHandle(...), "failed: %lu\n", GetLastError());
+  ```
+
+  El orden de evaluacion de los argumentos de una funcion no esta definido, asi
+  que `GetLastError()` se evaluaba **antes** de la llamada y el test imprimia
+  `0` en lugar del error real. Ahora el resultado se guarda en una variable y
+  el error se lee en la sentencia siguiente, que es el idiom del resto de la
+  suite.
+
+Con un instante representable (2020-06-15 12:00:00 UTC, con segundo par porque
+FAT tiene granularidad de dos segundos) la escritura y la lectura coinciden.
+
+La comparacion exacta del **tiempo de acceso** no se puede hacer en FAT: la
+entrada de directorio guarda la fecha de acceso **sin la hora** (2 bytes), y
+`fastfat` la reconstruye como la medianoche local de esa fecha
+(`drivers/filesystems/fastfat/dirctrl.c:1410-1422`). Por eso el test comprueba
+que el tiempo de acceso cae en el mismo dia local que el de escritura, que si
+se puede comparar al milisegundo.
 
 ## Build 0x502 (5.2) en el LiveCD
 
