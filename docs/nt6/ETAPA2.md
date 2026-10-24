@@ -174,6 +174,13 @@ en `dll/win32/kernel32/client/except.c`.
   excepciones de kernel32 (`except.c:172`): si un hilo intenta escribir en una
   página de solo lectura de una imagen que pertenece a la sección de recursos,
   la página se marca como escribible y la ejecución continúa.
+- La firma es `LONG WINAPI CheckForReadOnlyResource(PVOID)`, con **un** solo
+  argumento. El `.def` de ReactOS declara la aridad, así que la entrada del
+  spec debe ser `CheckForReadOnlyResource(ptr)`: con `ptr long` el enlazador
+  busca el símbolo decorado `CheckForReadOnlyResource@8` mientras que la
+  implementación exporta `@4`, y el build 0x600 deja de enlazar. El test de
+  API (`kernel32/CheckForReadOnlyResource.c:14`) también la declara con un
+  único `PVOID`.
 - Las funciones `WerpNotify*` son notificaciones de Windows Error Reporting.
   Como WER no está implementado en este árbol, son no-operaciones que reportan
   éxito.
@@ -185,6 +192,9 @@ en `dll/win32/kernel32/client/except.c`.
 # el export solo existe con el conjunto de exports NT 6.0
 grep CheckForReadOnlyResource <build-0x600>/dll/win32/kernel32/kernel32.def
 grep -c CheckForReadOnlyResource <build-0x502>/dll/win32/kernel32/kernel32.def || true
+
+# el build 0x600 tiene que enlazar kernel32 (la aridad del spec importa)
+ninja -C <build-0x600> dll/win32/kernel32/kernel32.dll
 
 # test de API (dentro del LiveCD o del regtest)
 kernel32_apitest -t CheckForReadOnlyResource

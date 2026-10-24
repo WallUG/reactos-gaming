@@ -46,7 +46,7 @@ GetDpiForWindow(
     HDC hDC;
     UINT Dpi;
 
-    hDC = GetDC(hWnd);
+    hDC = NtUserGetDC(hWnd);
     if (hDC)
     {
         Dpi = GetDeviceCaps(hDC, LOGPIXELSY);
@@ -168,7 +168,7 @@ GetDpiForMonitorInternal(
     if (!x || !y)
         return FALSE;
 
-    hDC = GetDC(NULL);
+    hDC = NtUserGetDC(NULL);
     if (hDC)
     {
         dpi = GetDeviceCaps(hDC, LOGPIXELSX);
@@ -198,7 +198,7 @@ LogicalToPhysicalPoint(
     if (!point)
         return FALSE;
 
-    hDC = GetDC(hwnd);
+    hDC = NtUserGetDC(hwnd);
     if (hDC)
     {
         dpiX = GetDeviceCaps(hDC, LOGPIXELSX);
