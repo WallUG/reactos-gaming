@@ -63,11 +63,14 @@ Los niveles 3, 4, 5, 6 y 7 se almacenan como valores de registro bajo
 Todos siguen el mismo patrón que los niveles 1 y 2: validación de rango,
 `ScmOpenServiceKey`, `RegQueryValueExW`/`RegSetValueExW`, y `ScmUnlockDatabase`.
 El test de API en `modules/rostests/apitests/advapi32/QueryServiceConfig2.c`
-cubre los niveles 1 a 7.
+cubre los niveles 1 a 7 en la variante `W` y 1 a 6 en la variante `A` (la `A`
+aún no cubre `PRESHUTDOWN_INFO`).
 
-Todos los niveles de ChangeServiceConfig2/QueryServiceConfig2 (1-7) están implementados.
-toca el token del servicio (riesgo alto, necesita validación en el target con
-la GT710). El nivel 7 (`PRESHUTDOWN_INFO`) también queda pendiente.
+Los niveles 1 a 7 de `ChangeServiceConfig2`/`QueryServiceConfig2` están
+implementados en el SCM. Lo que queda abierto no es el contrato del SCM sino
+su efecto: el token del servicio todavía no lleva el SID de servicio (hueco 2
+de más abajo), lo que es de riesgo alto y necesita validación en el target
+con la GT710.
 
 ### 2. SID de servicio por servicio
 
@@ -100,15 +103,13 @@ posterior, con el componente de WMI presente.
 
 ## Orden recomendado
 
-1. **Nivel 3 (`SERVICE_CONFIG_DELAYED_AUTO_START_INFO`)** — es el que mas
-   afecta a las aplicaciones moderne. Antes hay que decidir como se extiende
-   el esquema del almacen de servicios sin romper las instalaciones
-   existentes (opcion: un almacen nuevo o una version del esquema con
-   conversion).
-2. **SID de servicio por servicio** — necesita el camino del token del
-   servicio y la validacion en el target con la GT710.
-3. **Disparadores de servicio** — menos impacto inmediato.
-4. **Contratos WMI** — depende de lo que se Priorice.
+1. **SID de servicio por servicio** — el SCM ya acepta y almacena
+   `SERVICE_CONFIG_SERVICE_SID_INFO` (nivel 5), pero el token del servicio no
+   lleva el SID. Requiere el camino del token y validación en el target con
+   la GT710.
+2. **Disparadores de servicio** — el SCM no tiene la tabla de disparadores, así
+   que los servicios con *trigger* no arrancan solos. Menos impacto inmediato.
+3. **Contratos WMI** — depende de lo que se priorice.
 
-Los tres primeros necesitan el PC de pruebas con la GT710 para su validacion
+Los dos primeros necesitan el PC de pruebas con la GT710 para su validación
 final (que es justamente lo que bloquea la fase F1).

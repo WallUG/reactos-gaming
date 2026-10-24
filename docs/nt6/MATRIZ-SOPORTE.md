@@ -37,7 +37,7 @@ la base 5.2.
 | D2 | `ETHREAD` (0x2B0) y `EPROCESS` (0x278) son mas grandes que en Windows NT 6.0 (0x2A0/0x270) | Ninguno mientras el kernel no migre | `docs/nt6/CONTRATOS-NT6.md` |
 | D3 | La conversion de ACL no expande los grupos del fiduciario | Puede diferir del resultado de Windows | `docs/nt6/ETAPA2.md` |
 | D4 | 348 API sets apuntan a componentes que ReactOS no tiene | Esas API sets no estan disponibles | `docs/nt6/APISETS.md` |
-| D5 | El SCM no soporta los niveles 3, 4 y 5 de `ChangeServiceConfig2` | Sin arranque diferido ni SID de servicio | `docs/nt6/ETAPA3.md` |
+| D5 | Resuelto: el SCM acepta y almacena los niveles 1 a 7 de `ChangeServiceConfig2`/`QueryServiceConfig2` | Ninguno en el contrato del SCM. El token del servicio aun no lleva el SID (hueco 2 de `docs/nt6/ETAPA3.md`) | `docs/nt6/ETAPA3.md` |
 | D6 | El nombre normalizado es la ruta NT (`\Device\...`), no `\??\C:\...` | Formato, no contenido | `docs/nt6/ETAPA2.md` |
 | D7 | El escritorio del LiveCD no arranca en modo desatendido: el `userinit` del LiveCD espera un dialogo | Resuelto: el modo desatendido (`IsLiveCDHeadless()`) arranca la sesion sin dialogos | `docs/nt6/REGTEST.md` |
 | D8 | El error `Class "6.0.2600.2982!Static" not found` al crear las ventanas del shell | Ninguno: user32 lo recupera con el fallback `RegisterClassNameW` de comctl32 | `docs/nt6/REGTEST.md` |
@@ -55,7 +55,7 @@ la base 5.2.
 | 1 — Contratos NT 6.0 y compatibilidad dual | hecha | selector, probe, catalogo, version gate |
 | 2 — Bibliotecas de usuario | empezada | 5 familias de API de Vista; 114 stubs de kernel32 y 120 de advapi32 siguen abiertos |
 | 3 — Servicios y subsistemas | auditada | sesion verificada; 5 huecos de contrato documentados |
-| 4 — Subsistema grafico | empezada | APIs DPI de user32_vista implementadas: GetDpiForSystem, GetDpiForWindow, IsProcessDPIAware, SetProcessDPIAware, SetProcessDpiAwarenessContext, GetProcessDpiAwarenessInternal, SetProcessDpiAwarenessInternal, GetDpiForMonitorInternal, LogicalToPhysicalPoint; 51 syscalls NtGdiDdDDI* implementadas en el kernel (43 devuelven STATUS_PROCEDURE_NOT_FOUND pendientes de DxgKrnl); WDDM/DWM/DXGI pendientes |
+| 4 — Subsistema grafico | empezada | APIs DPI de user32_vista implementadas: GetDpiForSystem, GetDpiForWindow, IsProcessDPIAware, SetProcessDPIAware, SetProcessDpiAwarenessContext, GetProcessDpiAwarenessInternal, SetProcessDpiAwarenessInternal, GetDpiForMonitorInternal, LogicalToPhysicalPoint; 55 syscalls NtGdiDdDDI* registradas en la tabla de win32k (`win32ss/w32ksvc32.h`) e implementadas en `win32ss/gdi/ntgdi/d3dkmt.c`, de las que 47 devuelven STATUS_PROCEDURE_NOT_FOUND porque la interfaz DxgKrnl no se inicializa (CORE-20027). Segun el plan original, WDDM/DWM/DXGI se evaluan por separado y no son alcance automatico de esta etapa |
 | 5 — Controladores y servicios del ejecutivo | no empezada | |
 | 6 — Migracion del kernel | no empezada | requiere la sesion de contratos de D2 |
 | 7 — Integracion y consolidacion | no empezada | |
@@ -63,13 +63,13 @@ la base 5.2.
 ## Que falta para la siguiente ronda
 
 1. **PC de pruebas con la GT710**: desbloquea F1 (lie por proceso para el
-   componente de modo usuario del driver) y la validacion real de D1, D5 y de
+   componente de modo usuario del driver) y la validacion real de D1 y de
    las fases 4 a 6.
 2. **Ejecucion automatizada de los apitests**: ya funciona, tanto en el
-   entorno vivo del LiveCD como sobre el sistema instalado (6930 tests, 75
-   fallos: `docs/nt6/BASELINE-TESTS.md`). Queda por mirar esos 75 fallos
-   (que son los que no dependen del entorno) y por cubrir las suites que
-   solo existen en la variante NT 6.0.
+   entorno vivo del LiveCD como sobre el sistema instalado (7767 tests, 25
+   fallos y un crash de `DefaultActCtx`: `docs/nt6/BASELINE-TESTS.md`). Queda
+   por mirar esos 25 fallos (que son los que no dependen del entorno) y por
+   cubrir las suites que solo existen en la variante NT 6.0.
 3. **Etapa 2 y 3**: siguen abiertas las 114 APIs de kernel32 y 120 de advapi32
    pendientes, y los huecos de contrato de la Etapa 3. El arnes da el ciclo de
    prueba automatico que faltaba para avanzarlas sin depender del PC de
