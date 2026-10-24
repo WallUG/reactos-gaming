@@ -60,6 +60,7 @@ static void Test_BasicInfo(void)
     FILE_BASIC_INFORMATION BasicInfo;
     FILE_BASIC_INFORMATION NewInfo;
     LARGE_INTEGER Time;
+    BOOL Result;
 
     if (!GetTempFileNameW(L"C:\\", L"sfih", 0, FilePath))
     {
@@ -81,24 +82,39 @@ static void Test_BasicInfo(void)
         return;
     }
 
-    ok(pGetFileInformationByHandleEx(hFile, FileBasicInfo, &BasicInfo, sizeof(BasicInfo)),
-       "GetFileInformationByHandleEx(FileBasicInfo) failed: %lu\n", GetLastError());
+    Result = pGetFileInformationByHandleEx(hFile, FileBasicInfo, &BasicInfo, sizeof(BasicInfo));
+    ok(Result, "GetFileInformationByHandleEx(FileBasicInfo) failed: %lu\n", GetLastError());
 
-    /* Move the timestamps to a fixed value */
-    Time.QuadPart = 1000000000LL;
+    /* Move the timestamps to a fixed value.
+     *
+     * The volume is FAT, so the instant has to be one that a FAT timestamp
+     * can represent: between 1980-01-01 and 2107-12-31, with a granularity
+     * of two seconds, and stored in local time. Anything outside that range
+     * is rejected with ERROR_INVALID_PARAMETER, on Windows as well, so the
+     * old value was asking the filesystem for something it cannot do. */
+    Time.QuadPart = 132366960000000000LL; /* 2020-06-15 12:00:00 UTC */
     NewInfo = BasicInfo;
     NewInfo.LastAccessTime = Time;
     NewInfo.LastWriteTime = Time;
     NewInfo.ChangeTime = Time;
 
-    ok(pSetFileInformationByHandle(hFile, FileBasicInfo, &NewInfo, sizeof(NewInfo)),
-       "SetFileInformationByHandle(FileBasicInfo) failed: %lu\n", GetLastError());
+    Result = pSetFileInformationByHandle(hFile, FileBasicInfo, &NewInfo, sizeof(NewInfo));
+    ok(Result, "SetFileInformationByHandle(FileBasicInfo) failed: %lu\n", GetLastError());
 
     memset(&BasicInfo, 0, sizeof(BasicInfo));
-    ok(pGetFileInformationByHandleEx(hFile, FileBasicInfo, &BasicInfo, sizeof(BasicInfo)),
-       "GetFileInformationByHandleEx(FileBasicInfo) failed: %lu\n", GetLastError());
-    ok_eq_longlong(NewInfo.LastAccessTime.QuadPart, BasicInfo.LastAccessTime.QuadPart);
+    Result = pGetFileInformationByHandleEx(hFile, FileBasicInfo, &BasicInfo, sizeof(BasicInfo));
+    ok(Result, "GetFileInformationByHandleEx(FileBasicInfo) failed: %lu\n", GetLastError());
     ok_eq_longlong(NewInfo.LastWriteTime.QuadPart, BasicInfo.LastWriteTime.QuadPart);
+
+    /* The directory entry of a FAT file keeps the last access date without
+     * the time of day, so the access time comes back as the local midnight
+     * of the date that was set, on Windows as well. Only the day can be
+     * compared: the access time has to fall on the same local day as the
+     * write time, which is the one that was set with the full resolution. */
+    ok(BasicInfo.LastAccessTime.QuadPart <= BasicInfo.LastWriteTime.QuadPart,
+       "The last access time is later than the last write time\n");
+    ok(BasicInfo.LastWriteTime.QuadPart - BasicInfo.LastAccessTime.QuadPart < 24 * 60 * 60 * 10000000LL,
+       "The last access time is not on the same day as the last write time\n");
 
     CloseHandle(hFile);
     DeleteFileW(FilePath);
@@ -110,6 +126,7 @@ static void Test_EndOfFileInfo(void)
     HANDLE hFile;
     FILE_END_OF_FILE_INFORMATION EndOfFileInfo;
     LARGE_INTEGER FileSize;
+    BOOL Result;
 
     if (!GetTempFileNameW(L"C:\\", L"sfih", 0, FilePath))
     {
@@ -132,10 +149,11 @@ static void Test_EndOfFileInfo(void)
     }
 
     EndOfFileInfo.EndOfFile.QuadPart = 0;
-    ok(pSetFileInformationByHandle(hFile, FileEndOfFileInfo, &EndOfFileInfo, sizeof(EndOfFileInfo)),
-       "SetFileInformationByHandle(FileEndOfFileInfo) failed: %lu\n", GetLastError());
+    Result = pSetFileInformationByHandle(hFile, FileEndOfFileInfo, &EndOfFileInfo, sizeof(EndOfFileInfo));
+    ok(Result, "SetFileInformationByHandle(FileEndOfFileInfo) failed: %lu\n", GetLastError());
 
-    ok(GetFileSizeEx(hFile, &FileSize), "GetFileSizeEx failed: %lu\n", GetLastError());
+    Result = GetFileSizeEx(hFile, &FileSize);
+    ok(Result, "GetFileSizeEx failed: %lu\n", GetLastError());
     ok_eq_longlong(FileSize.QuadPart, 0);
 
     CloseHandle(hFile);
@@ -150,6 +168,7 @@ static void Test_RenameInfoEx(void)
     FILE_RENAME_INFORMATION_EX *RenameInfo;
     BYTE Buffer[sizeof(FILE_RENAME_INFORMATION_EX) + MAX_PATH * sizeof(WCHAR)];
     DWORD Error;
+    BOOL Result;
 
     if (!GetTempFileNameW(L"C:\\", L"sfih", 0, FilePath))
     {
@@ -179,9 +198,9 @@ static void Test_RenameInfoEx(void)
     RenameInfo->FileNameLength = (DWORD)(wcslen(NewPath) * sizeof(WCHAR));
     wcscpy(RenameInfo->FileName, NewPath);
 
-    ok(pSetFileInformationByHandle(hFile, FileRenameInfoEx, RenameInfo,
-                                   sizeof(FILE_RENAME_INFORMATION_EX) + RenameInfo->FileNameLength),
-       "SetFileInformationByHandle(FileRenameInfoEx) failed: %lu\n", GetLastError());
+    Result = pSetFileInformationByHandle(hFile, FileRenameInfoEx, RenameInfo,
+                                         sizeof(FILE_RENAME_INFORMATION_EX) + RenameInfo->FileNameLength);
+    ok(Result, "SetFileInformationByHandle(FileRenameInfoEx) failed: %lu\n", GetLastError());
 
     /* The old name must be gone and the new one must exist */
     Error = GetFileAttributesW(FilePath);
@@ -200,6 +219,7 @@ static void Test_NormalizedNameInfo(void)
     BYTE Buffer[sizeof(FILE_NORMALIZED_NAME_INFORMATION) + MAX_PATH * sizeof(WCHAR)];
     FILE_NORMALIZED_NAME_INFORMATION *NormalizedName = (FILE_NORMALIZED_NAME_INFORMATION *)Buffer;
     DWORD Size;
+    BOOL Result;
 
     if (!GetTempFileNameW(L"C:\\", L"sfih", 0, FilePath))
     {
@@ -222,8 +242,8 @@ static void Test_NormalizedNameInfo(void)
     }
 
     Size = sizeof(FILE_NORMALIZED_NAME_INFORMATION) + MAX_PATH * sizeof(WCHAR);
-    ok(pGetFileInformationByHandleEx(hFile, FileNormalizedNameInfo, NormalizedName, Size),
-       "GetFileInformationByHandleEx(FileNormalizedNameInfo) failed: %lu\n", GetLastError());
+    Result = pGetFileInformationByHandleEx(hFile, FileNormalizedNameInfo, NormalizedName, Size);
+    ok(Result, "GetFileInformationByHandleEx(FileNormalizedNameInfo) failed: %lu\n", GetLastError());
     ok(NormalizedName->FileNameLength > 0, "The normalized name is empty\n");
 
     CloseHandle(hFile);
