@@ -6,6 +6,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import xml.etree.ElementTree as ET
 from collections import Counter
 from pathlib import Path
@@ -381,6 +382,31 @@ def render_markdown(inventory):
     return "\n".join(lines)
 
 
+def validate_syscalls(inventory, strict=False):
+    """Comprueba que `sysfuncs.lst` y `sysfuncs.h` describan la misma tabla.
+
+    `sysfuncs.h` es la tabla activa (la consumen `ntdll.S`, `ntdll_nt6.S`,
+    `zw.S` e `internal/napi.h`). `sysfuncs.lst` es su espejo documental: una
+    entrada que solo existe en la lista describe una syscall que el kernel no
+    expone, y una entrada que solo existe en la cabecera describe una que no
+    esta inventariada.
+    """
+    syscalls = inventory["syscalls"]
+    errors = [
+        f"`{name}` esta en `sysfuncs.lst` pero no en `sysfuncs.h`: "
+        "la tabla del kernel no la expone"
+        for name in syscalls["list_only"]
+    ]
+    warnings = [
+        f"`{name}` esta en `sysfuncs.h` pero no en `sysfuncs.lst`: "
+        "la tabla del kernel no la inventaria"
+        for name in syscalls["listed_missing_nt5"]
+    ]
+    if strict:
+        errors += warnings
+    return errors, warnings
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -407,6 +433,16 @@ def main():
         default=None,
         help="JSON output path (default: docs/nt6/inventory.json)",
     )
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="Solo validar: no escribe el informe ni el JSON",
+    )
+    parser.add_argument(
+        "--strict",
+        action="store_true",
+        help="Tratar tambien como error las entradas que faltan en sysfuncs.lst",
+    )
     parser.add_argument("--quiet", action="store_true")
     args = parser.parse_args()
 
@@ -415,12 +451,15 @@ def main():
     json_output = args.json or source / "docs" / "nt6" / "inventory.json"
 
     inventory = build_inventory(source, args.graph)
-    output.parent.mkdir(parents=True, exist_ok=True)
-    json_output.parent.mkdir(parents=True, exist_ok=True)
-    json_output.write_text(
-        json.dumps(inventory, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
-    )
-    output.write_text(render_markdown(inventory) + "\n", encoding="utf-8")
+    errors, warnings = validate_syscalls(inventory, strict=args.strict)
+
+    if not args.check:
+        output.parent.mkdir(parents=True, exist_ok=True)
+        json_output.parent.mkdir(parents=True, exist_ok=True)
+        json_output.write_text(
+            json.dumps(inventory, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+        )
+        output.write_text(render_markdown(inventory) + "\n", encoding="utf-8")
 
     if not args.quiet:
         summary = inventory["summary"]
@@ -434,9 +473,21 @@ def main():
                 f"graph_nodes={inventory['dependencies']['nodes']} "
                 f"graph_edges={inventory['dependencies']['edges']}"
             )
-        print(f"wrote {output}")
-        print(f"wrote {json_output}")
+        if not args.check:
+            print(f"wrote {output}")
+            print(f"wrote {json_output}")
+
+    for warning in warnings:
+        print(f"AVISO: {warning}", file=sys.stderr)
+    for error in errors:
+        print(f"ERROR: {error}", file=sys.stderr)
+    if errors:
+        print(
+            "El contrato de la tabla de syscalls no se cumple.", file=sys.stderr
+        )
+        return 1
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
