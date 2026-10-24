@@ -5206,6 +5206,73 @@ RChangeServiceConfig2A(
     {
         InfoW.pssid = Info.pssid;
     }
+    else if (Info.dwInfoLevel == SERVICE_CONFIG_REQUIRED_PRIVILEGES_INFO)
+    {
+        LPSERVICE_RPC_REQUIRED_PRIVILEGES_INFO lpRpcReqPrivs =
+            (LPSERVICE_RPC_REQUIRED_PRIVILEGES_INFO)Info.psrp;
+        LPSERVICE_RPC_REQUIRED_PRIVILEGES_INFO lpRpcReqPrivsW = NULL;
+
+        if (lpRpcReqPrivs && lpRpcReqPrivs->pRequiredPrivileges)
+        {
+            /* Convert the REG_MULTI_SZ buffer from ANSI to UTF-16 */
+            DWORD cbNeededW = 0;
+            LPBYTE pSrc = lpRpcReqPrivs->pRequiredPrivileges;
+            LPBYTE pEnd = pSrc + lpRpcReqPrivs->cbRequiredPrivileges;
+            LPWSTR pDst;
+
+            /* First pass: count the required wide-char buffer size */
+            while (pSrc < pEnd)
+            {
+                DWORD cch = MultiByteToWideChar(CP_ACP, 0, (LPCSTR)pSrc, -1, NULL, 0);
+                if (cch == 0)
+                    break;
+                cbNeededW += cch * sizeof(WCHAR);
+                pSrc += cch;
+            }
+
+            lpRpcReqPrivsW = HeapAlloc(GetProcessHeap(),
+                                       HEAP_ZERO_MEMORY,
+                                       sizeof(SERVICE_RPC_REQUIRED_PRIVILEGES_INFO) +
+                                       cbNeededW);
+            if (!lpRpcReqPrivsW)
+            {
+                dwRet = ERROR_NOT_ENOUGH_MEMORY;
+                HeapFree(GetProcessHeap(), 0, ptr);
+                return dwRet;
+            }
+
+            lpRpcReqPrivsW->cbRequiredPrivileges = cbNeededW;
+            pDst = (LPWSTR)(lpRpcReqPrivsW + 1);
+            pSrc = lpRpcReqPrivs->pRequiredPrivileges;
+
+            /* Second pass: convert each string to wide chars */
+            while (pSrc < lpRpcReqPrivs->pRequiredPrivileges +
+                   lpRpcReqPrivs->cbRequiredPrivileges)
+            {
+                DWORD cch = MultiByteToWideChar(CP_ACP, 0, (LPCSTR)pSrc, -1,
+                                                pDst,
+                                                (cbNeededW - (DWORD)((LPBYTE)pDst -
+                                                (LPBYTE)lpRpcReqPrivsW->pRequiredPrivileges)) /
+                                                sizeof(WCHAR));
+                if (cch == 0)
+                    break;
+                pDst += cch;
+                pSrc += cch;
+            }
+
+            lpRpcReqPrivsW->pRequiredPrivileges = (PBYTE)pDst;
+            InfoW.psrp = lpRpcReqPrivsW;
+            ptr = lpRpcReqPrivsW;
+        }
+        else
+        {
+            InfoW.psrp = Info.psrp;
+        }
+    }
+    else if (Info.dwInfoLevel == SERVICE_CONFIG_PRESHUTDOWN_INFO)
+    {
+        InfoW.psps = Info.psps;
+    }
 
     dwRet = RChangeServiceConfig2W(hService, InfoW);
 
@@ -5613,6 +5680,44 @@ RChangeServiceConfig2W(
             goto done;
         }
     }
+    else if (Info.dwInfoLevel == SERVICE_CONFIG_REQUIRED_PRIVILEGES_INFO)
+    {
+        LPSERVICE_RPC_REQUIRED_PRIVILEGES_INFO lpReqPrivs =
+            (LPSERVICE_RPC_REQUIRED_PRIVILEGES_INFO)Info.psrp;
+
+        if (lpReqPrivs != NULL && lpReqPrivs->pRequiredPrivileges != NULL)
+        {
+            dwError = RegSetValueExW(hServiceKey,
+                                     L"RequiredPrivileges",
+                                     0,
+                                     REG_MULTI_SZ,
+                                     (LPBYTE)lpReqPrivs->pRequiredPrivileges,
+                                     lpReqPrivs->cbRequiredPrivileges);
+        }
+        else
+        {
+            dwError = ERROR_SUCCESS;
+        }
+    }
+    else if (Info.dwInfoLevel == SERVICE_CONFIG_PRESHUTDOWN_INFO)
+    {
+        LPSERVICE_PRESHUTDOWN_INFO lpPreshutdown =
+            (LPSERVICE_PRESHUTDOWN_INFO)Info.psps;
+
+        if (lpPreshutdown != NULL)
+        {
+            dwError = RegSetValueExW(hServiceKey,
+                                     L"PreshutdownTimeout",
+                                     0,
+                                     REG_DWORD,
+                                     (LPBYTE)&lpPreshutdown->dwPreshutdownTimeout,
+                                     sizeof(DWORD));
+        }
+        else
+        {
+            dwError = ERROR_SUCCESS;
+        }
+    }
 
 done:
     if (hServiceKey != NULL)
@@ -5958,6 +6063,133 @@ RQueryServiceConfig2A(
             goto done;
         }
     }
+    else if (dwInfoLevel == SERVICE_CONFIG_REQUIRED_PRIVILEGES_INFO)
+    {
+        LPSERVICE_REQUIRED_PRIVILEGES_INFOA lpReqPrivs =
+            (LPSERVICE_REQUIRED_PRIVILEGES_INFOA)lpBuffer;
+        DWORD cbRequiredPrivileges = 0;
+        DWORD dwType;
+        PBYTE pMultiSzData = NULL;
+
+        *pcbBytesNeeded = sizeof(SERVICE_REQUIRED_PRIVILEGES_INFOA);
+
+        if (cbBufSize < *pcbBytesNeeded)
+        {
+            dwError = ERROR_INSUFFICIENT_BUFFER;
+            goto done;
+        }
+
+        dwError = RegQueryValueExW(hServiceKey,
+                                   L"RequiredPrivileges",
+                                   NULL,
+                                   &dwType,
+                                   NULL,
+                                   &cbRequiredPrivileges);
+        if (dwError == ERROR_FILE_NOT_FOUND)
+        {
+            lpReqPrivs->pmszRequiredPrivileges = NULL;
+            dwError = ERROR_SUCCESS;
+        }
+        else if (dwError == ERROR_MORE_DATA ||
+                 dwError == ERROR_SUCCESS)
+        {
+            if (cbRequiredPrivileges == 0)
+            {
+                lpReqPrivs->pmszRequiredPrivileges = NULL;
+                dwError = ERROR_SUCCESS;
+            }
+            else if (cbBufSize < *pcbBytesNeeded + cbRequiredPrivileges)
+            {
+                dwError = ERROR_INSUFFICIENT_BUFFER;
+                goto done;
+            }
+            else
+            {
+                pMultiSzData = HeapAlloc(GetProcessHeap(),
+                                         HEAP_ZERO_MEMORY,
+                                         cbRequiredPrivileges);
+                if (!pMultiSzData)
+                {
+                    dwError = ERROR_NOT_ENOUGH_MEMORY;
+                    goto done;
+                }
+
+                dwError = RegQueryValueExW(hServiceKey,
+                                           L"RequiredPrivileges",
+                                           NULL,
+                                           &dwType,
+                                           pMultiSzData,
+                                           &cbRequiredPrivileges);
+                if (dwError == ERROR_SUCCESS)
+                {
+                    /* Convert the REG_MULTI_SZ buffer from UTF-16 to ANSI */
+                    LPBYTE pSrc = pMultiSzData;
+                    LPBYTE pEnd = pSrc + cbRequiredPrivileges;
+                    LPSTR pDst = (LPSTR)(lpReqPrivs + 1);
+                    DWORD cbDst = cbBufSize - sizeof(SERVICE_REQUIRED_PRIVILEGES_INFOA);
+
+                    while (pSrc < pEnd && cbDst > 0)
+                    {
+                        DWORD cch = WideCharToMultiByte(CP_ACP, 0,
+                                                        (LPCWSTR)pSrc, -1,
+                                                        pDst, (int)cbDst,
+                                                        NULL, NULL);
+                        if (cch == 0)
+                            break;
+
+                        cbDst -= cch;
+                        pDst += cch;
+                        pSrc += cch * sizeof(WCHAR);
+                    }
+
+                    lpReqPrivs->pmszRequiredPrivileges = (LPSTR)(lpReqPrivs + 1);
+                    *pcbBytesNeeded += cbRequiredPrivileges;
+                }
+
+                HeapFree(GetProcessHeap(), 0, pMultiSzData);
+            }
+        }
+        else
+        {
+            goto done;
+        }
+    }
+    else if (dwInfoLevel == SERVICE_CONFIG_PRESHUTDOWN_INFO)
+    {
+        LPSERVICE_PRESHUTDOWN_INFO lpPreshutdown =
+            (LPSERVICE_PRESHUTDOWN_INFO)lpBuffer;
+        DWORD dwPreshutdownTimeout = 0;
+        DWORD dwRequiredSize = sizeof(DWORD);
+        DWORD dwType;
+
+        *pcbBytesNeeded = sizeof(SERVICE_PRESHUTDOWN_INFO);
+
+        if (cbBufSize < *pcbBytesNeeded)
+        {
+            dwError = ERROR_INSUFFICIENT_BUFFER;
+            goto done;
+        }
+
+        dwError = RegQueryValueExW(hServiceKey,
+                                   L"PreshutdownTimeout",
+                                   NULL,
+                                   &dwType,
+                                   (LPBYTE)&dwPreshutdownTimeout,
+                                   &dwRequiredSize);
+        if (dwError == ERROR_FILE_NOT_FOUND)
+        {
+            lpPreshutdown->dwPreshutdownTimeout = 0;
+            dwError = ERROR_SUCCESS;
+        }
+        else if (dwError == ERROR_SUCCESS)
+        {
+            lpPreshutdown->dwPreshutdownTimeout = dwPreshutdownTimeout;
+        }
+        else
+        {
+            goto done;
+        }
+    }
 
 done:
     /* Unlock the service database */
@@ -6283,6 +6515,107 @@ RQueryServiceConfig2W(
         else if (dwError == ERROR_SUCCESS)
         {
             lpSidInfo->dwServicesSidType = dwSidType;
+        }
+        else
+        {
+            goto done;
+        }
+    }
+    else if (dwInfoLevel == SERVICE_CONFIG_REQUIRED_PRIVILEGES_INFO)
+    {
+        LPSERVICE_REQUIRED_PRIVILEGES_INFOW lpReqPrivs =
+            (LPSERVICE_REQUIRED_PRIVILEGES_INFOW)lpBuffer;
+        DWORD cbRequiredPrivileges = 0;
+        DWORD dwType;
+
+        *pcbBytesNeeded = sizeof(SERVICE_REQUIRED_PRIVILEGES_INFOW);
+
+        if (cbBufSize < *pcbBytesNeeded)
+        {
+            dwError = ERROR_INSUFFICIENT_BUFFER;
+            goto done;
+        }
+
+        dwError = RegQueryValueExW(hServiceKey,
+                                   L"RequiredPrivileges",
+                                   NULL,
+                                   &dwType,
+                                   NULL,
+                                   &cbRequiredPrivileges);
+        if (dwError == ERROR_FILE_NOT_FOUND)
+        {
+            lpReqPrivs->pmszRequiredPrivileges = NULL;
+            dwError = ERROR_SUCCESS;
+        }
+        else if (dwError == ERROR_MORE_DATA ||
+                 dwError == ERROR_SUCCESS)
+        {
+            if (cbRequiredPrivileges == 0)
+            {
+                lpReqPrivs->pmszRequiredPrivileges = NULL;
+                dwError = ERROR_SUCCESS;
+            }
+            else if (cbBufSize < *pcbBytesNeeded + cbRequiredPrivileges)
+            {
+                dwError = ERROR_INSUFFICIENT_BUFFER;
+                goto done;
+            }
+            else
+            {
+                dwError = RegQueryValueExW(hServiceKey,
+                                           L"RequiredPrivileges",
+                                           NULL,
+                                           &dwType,
+                                           (LPBYTE)((PBYTE)lpReqPrivs +
+                                            sizeof(SERVICE_REQUIRED_PRIVILEGES_INFOW)),
+                                           &cbRequiredPrivileges);
+                if (dwError == ERROR_SUCCESS)
+                {
+                    lpReqPrivs->pmszRequiredPrivileges = (LPWSTR)((PBYTE)lpReqPrivs +
+                        sizeof(SERVICE_REQUIRED_PRIVILEGES_INFOW));
+                    *pcbBytesNeeded += cbRequiredPrivileges;
+                }
+                else
+                {
+                    goto done;
+                }
+            }
+        }
+        else
+        {
+            goto done;
+        }
+    }
+    else if (dwInfoLevel == SERVICE_CONFIG_PRESHUTDOWN_INFO)
+    {
+        LPSERVICE_PRESHUTDOWN_INFO lpPreshutdown =
+            (LPSERVICE_PRESHUTDOWN_INFO)lpBuffer;
+        DWORD dwPreshutdownTimeout = 0;
+        DWORD dwRequiredSize = sizeof(DWORD);
+        DWORD dwType;
+
+        *pcbBytesNeeded = sizeof(SERVICE_PRESHUTDOWN_INFO);
+
+        if (cbBufSize < *pcbBytesNeeded)
+        {
+            dwError = ERROR_INSUFFICIENT_BUFFER;
+            goto done;
+        }
+
+        dwError = RegQueryValueExW(hServiceKey,
+                                   L"PreshutdownTimeout",
+                                   NULL,
+                                   &dwType,
+                                   (LPBYTE)&dwPreshutdownTimeout,
+                                   &dwRequiredSize);
+        if (dwError == ERROR_FILE_NOT_FOUND)
+        {
+            lpPreshutdown->dwPreshutdownTimeout = 0;
+            dwError = ERROR_SUCCESS;
+        }
+        else if (dwError == ERROR_SUCCESS)
+        {
+            lpPreshutdown->dwPreshutdownTimeout = dwPreshutdownTimeout;
         }
         else
         {

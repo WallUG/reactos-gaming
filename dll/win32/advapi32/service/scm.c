@@ -280,6 +280,14 @@ ChangeServiceConfig2A(SC_HANDLE hService,
             Info.pssid = lpInfo;
             break;
 
+        case SERVICE_CONFIG_REQUIRED_PRIVILEGES_INFO:
+            Info.psrp = lpInfo;
+            break;
+
+        case SERVICE_CONFIG_PRESHUTDOWN_INFO:
+            Info.psps = lpInfo;
+            break;
+
         default:
             WARN("Unknown info level 0x%lx\n", dwInfoLevel);
             SetLastError(ERROR_INVALID_PARAMETER);
@@ -348,6 +356,14 @@ ChangeServiceConfig2W(SC_HANDLE hService,
 
         case SERVICE_CONFIG_SERVICE_SID_INFO:
             Info.pssid = lpInfo;
+            break;
+
+        case SERVICE_CONFIG_REQUIRED_PRIVILEGES_INFO:
+            Info.psrp = lpInfo;
+            break;
+
+        case SERVICE_CONFIG_PRESHUTDOWN_INFO:
+            Info.psps = lpInfo;
             break;
 
         default:
@@ -2445,6 +2461,8 @@ QueryServiceConfig2A(SC_HANDLE hService,
     SERVICE_DELAYED_AUTO_START_INFO ServiceDelayedAutoStart;
     SERVICE_FAILURE_ACTIONS_FLAG ServiceFailureActionsFlag;
     SERVICE_SID_INFO ServiceSidInfo;
+    SERVICE_REQUIRED_PRIVILEGES_INFOA ServiceRequiredPrivilegesInfoA;
+    SERVICE_PRESHUTDOWN_INFO ServicePreshutdownInfo;
     LPBYTE lpTempBuffer;
     BOOL bUseTempBuffer = FALSE;
     DWORD dwBufferSize;
@@ -2499,6 +2517,24 @@ QueryServiceConfig2A(SC_HANDLE hService,
             {
                 lpTempBuffer = (LPBYTE)&ServiceSidInfo;
                 dwBufferSize = sizeof(SERVICE_SID_INFO);
+                bUseTempBuffer = TRUE;
+            }
+            break;
+
+        case SERVICE_CONFIG_REQUIRED_PRIVILEGES_INFO:
+            if ((lpBuffer == NULL) || (cbBufSize < sizeof(SERVICE_REQUIRED_PRIVILEGES_INFOA)))
+            {
+                lpTempBuffer = (LPBYTE)&ServiceRequiredPrivilegesInfoA;
+                dwBufferSize = sizeof(SERVICE_REQUIRED_PRIVILEGES_INFOA);
+                bUseTempBuffer = TRUE;
+            }
+            break;
+
+        case SERVICE_CONFIG_PRESHUTDOWN_INFO:
+            if ((lpBuffer == NULL) || (cbBufSize < sizeof(SERVICE_PRESHUTDOWN_INFO)))
+            {
+                lpTempBuffer = (LPBYTE)&ServicePreshutdownInfo;
+                dwBufferSize = sizeof(SERVICE_PRESHUTDOWN_INFO);
                 bUseTempBuffer = TRUE;
             }
             break;
@@ -2592,6 +2628,8 @@ QueryServiceConfig2W(SC_HANDLE hService,
     SERVICE_DELAYED_AUTO_START_INFO ServiceDelayedAutoStart;
     SERVICE_FAILURE_ACTIONS_FLAG ServiceFailureActionsFlag;
     SERVICE_SID_INFO ServiceSidInfo;
+    SERVICE_REQUIRED_PRIVILEGES_INFOW ServiceRequiredPrivilegesInfoW;
+    SERVICE_PRESHUTDOWN_INFO ServicePreshutdownInfo;
     LPBYTE lpTempBuffer;
     BOOL bUseTempBuffer = FALSE;
     DWORD dwBufferSize;
@@ -2646,6 +2684,24 @@ QueryServiceConfig2W(SC_HANDLE hService,
             {
                 lpTempBuffer = (LPBYTE)&ServiceSidInfo;
                 dwBufferSize = sizeof(SERVICE_SID_INFO);
+                bUseTempBuffer = TRUE;
+            }
+            break;
+
+        case SERVICE_CONFIG_REQUIRED_PRIVILEGES_INFO:
+            if ((lpBuffer == NULL) || (cbBufSize < sizeof(SERVICE_REQUIRED_PRIVILEGES_INFOW)))
+            {
+                lpTempBuffer = (LPBYTE)&ServiceRequiredPrivilegesInfoW;
+                dwBufferSize = sizeof(SERVICE_REQUIRED_PRIVILEGES_INFOW);
+                bUseTempBuffer = TRUE;
+            }
+            break;
+
+        case SERVICE_CONFIG_PRESHUTDOWN_INFO:
+            if ((lpBuffer == NULL) || (cbBufSize < sizeof(SERVICE_PRESHUTDOWN_INFO)))
+            {
+                lpTempBuffer = (LPBYTE)&ServicePreshutdownInfo;
+                dwBufferSize = sizeof(SERVICE_PRESHUTDOWN_INFO);
                 bUseTempBuffer = TRUE;
             }
             break;
@@ -2713,6 +2769,23 @@ QueryServiceConfig2W(SC_HANDLE hService,
                     lpPtr->lpsaActions =
                         (LPSC_ACTION)((ULONG_PTR)lpPtr + (ULONG_PTR)lpPtr->lpsaActions);
             }
+            break;
+
+        case SERVICE_CONFIG_REQUIRED_PRIVILEGES_INFO:
+        {
+            LPSERVICE_REQUIRED_PRIVILEGES_INFOW lpPtr =
+                (LPSERVICE_REQUIRED_PRIVILEGES_INFOW)lpTempBuffer;
+
+            if (lpPtr->pmszRequiredPrivileges != NULL)
+                lpPtr->pmszRequiredPrivileges =
+                    (LPWSTR)((ULONG_PTR)lpPtr + (ULONG_PTR)lpPtr->pmszRequiredPrivileges);
+        }
+            break;
+
+        case SERVICE_CONFIG_PRESHUTDOWN_INFO:
+        {
+            /* PreshutdownTimeout is a DWORD, no pointer fixup needed */
+        }
             break;
     }
 

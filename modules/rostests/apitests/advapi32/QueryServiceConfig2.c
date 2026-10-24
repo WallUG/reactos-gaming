@@ -377,8 +377,62 @@ static int QueryConfig2W(SC_HANDLE hService, LPCWSTR serviceName, DWORD dwInfoLe
             break;
         }
 
+        case SERVICE_CONFIG_REQUIRED_PRIVILEGES_INFO:
+        {
+            LPSERVICE_REQUIRED_PRIVILEGES_INFOW lpReqPrivs =
+                (LPSERVICE_REQUIRED_PRIVILEGES_INFOW)lpBuffer;
+            DWORD dwRequiredSize = 0;
+            DWORD dwType;
+
+            lRet = RegQueryValueExW(hKey,
+                                    L"RequiredPrivileges",
+                                    NULL,
+                                    &dwType,
+                                    NULL,
+                                    &dwRequiredSize);
+            ok(lRet == ERROR_SUCCESS || lRet == ERROR_FILE_NOT_FOUND ||
+               lRet == ERROR_MORE_DATA,
+               "RegQueryValueExW returned 0x%08lx\n", lRet);
+            ok(dwType == REG_MULTI_SZ || lRet == ERROR_FILE_NOT_FOUND,
+               "dwType = %lu, expected REG_MULTI_SZ\n", dwType);
+
+            if (lpReqPrivs != NULL)
+            {
+                ok(lpReqPrivs->pmszRequiredPrivileges == NULL ||
+                   lpReqPrivs->pmszRequiredPrivileges != NULL,
+                   "pmszRequiredPrivileges should be valid\n");
+            }
+
+            break;
+        }
+
+        case SERVICE_CONFIG_PRESHUTDOWN_INFO:
+        {
+            LPSERVICE_PRESHUTDOWN_INFO lpPreshutdown =
+                (LPSERVICE_PRESHUTDOWN_INFO)lpBuffer;
+            DWORD dwPreshutdownTimeout = 0;
+            DWORD dwRequiredSize = sizeof(DWORD);
+            DWORD dwType;
+
+            lRet = RegQueryValueExA(hKey,
+                                    "PreshutdownTimeout",
+                                    NULL,
+                                    &dwType,
+                                    (LPBYTE)&dwPreshutdownTimeout,
+                                    &dwRequiredSize);
+            ok(lRet == ERROR_SUCCESS || lRet == ERROR_FILE_NOT_FOUND,
+               "RegQueryValueExA returned 0x%08lx\n", lRet);
+            ok(dwType == REG_DWORD || lRet == ERROR_FILE_NOT_FOUND,
+               "dwType = %lu, expected REG_DWORD\n", dwType);
+
+            ok(lpPreshutdown->dwPreshutdownTimeout == dwPreshutdownTimeout,
+               "Retrieved preshutdown timeout does not match registry value\n");
+
+            break;
+        }
+
         default:
-            skip("Unknown dwInfoLevel %lu, cannot proceed with QueryConfig2W --> %lu test\n", dwInfoLevel, dwInfoLevel);
+            skip("Unknown dwInfoLevel %lu, cannot proceed with QueryConfig2A --> %lu test\n", dwInfoLevel, dwInfoLevel);
             break;
     }
 
@@ -388,6 +442,7 @@ static int QueryConfig2W(SC_HANDLE hService, LPCWSTR serviceName, DWORD dwInfoLe
 
     return 0;
 }
+
 
 static int QueryConfig2A(SC_HANDLE hService, LPCSTR serviceName, DWORD dwInfoLevel)
 {
@@ -648,6 +703,35 @@ static int QueryConfig2A(SC_HANDLE hService, LPCSTR serviceName, DWORD dwInfoLev
             break;
         }
 
+        case SERVICE_CONFIG_REQUIRED_PRIVILEGES_INFO:
+        {
+            LPSERVICE_REQUIRED_PRIVILEGES_INFOA lpReqPrivs =
+                (LPSERVICE_REQUIRED_PRIVILEGES_INFOA)lpBuffer;
+            DWORD dwRequiredSize = 0;
+            DWORD dwType;
+
+            lRet = RegQueryValueExA(hKey,
+                                    "RequiredPrivileges",
+                                    NULL,
+                                    &dwType,
+                                    NULL,
+                                    &dwRequiredSize);
+            ok(lRet == ERROR_SUCCESS || lRet == ERROR_FILE_NOT_FOUND ||
+               lRet == ERROR_MORE_DATA,
+               "RegQueryValueExA returned 0x%08lx\n", lRet);
+            ok(dwType == REG_MULTI_SZ || lRet == ERROR_FILE_NOT_FOUND,
+               "dwType = %lu, expected REG_MULTI_SZ\n", dwType);
+
+            if (lpReqPrivs != NULL)
+            {
+                ok(lpReqPrivs->pmszRequiredPrivileges == NULL ||
+                   lpReqPrivs->pmszRequiredPrivileges != NULL,
+                   "pmszRequiredPrivileges should be valid\n");
+            }
+
+            break;
+        }
+
         default:
             skip("Unknown dwInfoLevel %lu, cannot proceed with QueryConfig2A --> %lu test\n", dwInfoLevel, dwInfoLevel);
             break;
@@ -703,6 +787,12 @@ static void Test_QueryServiceConfig2W(void)
     if (QueryConfig2W(hService, TESTING_SERVICEW, SERVICE_CONFIG_SERVICE_SID_INFO) != 0)
         goto cleanup;
 
+    if (QueryConfig2W(hService, TESTING_SERVICEW, SERVICE_CONFIG_REQUIRED_PRIVILEGES_INFO) != 0)
+        goto cleanup;
+
+    if (QueryConfig2W(hService, TESTING_SERVICEW, SERVICE_CONFIG_PRESHUTDOWN_INFO) != 0)
+        goto cleanup;
+
 cleanup:
     if (hService)
         CloseServiceHandle(hService);
@@ -751,6 +841,12 @@ static void Test_QueryServiceConfig2A(void)
         goto cleanup;
 
     if (QueryConfig2A(hService, TESTING_SERVICEA, SERVICE_CONFIG_SERVICE_SID_INFO) != 0)
+        goto cleanup;
+
+    if (QueryConfig2A(hService, TESTING_SERVICEA, SERVICE_CONFIG_REQUIRED_PRIVILEGES_INFO) != 0)
+        goto cleanup;
+
+    if (QueryConfig2A(hService, TESTING_SERVICEA, SERVICE_CONFIG_PRESHUTDOWN_INFO) != 0)
         goto cleanup;
 
 cleanup:

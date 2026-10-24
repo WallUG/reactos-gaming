@@ -46,9 +46,10 @@ cinco niveles de `ChangeServiceConfig2`/`QueryServiceConfig2`:
 | 3 | `SERVICE_CONFIG_DELAYED_AUTO_START_INFO` | implementado |
 | 4 | `SERVICE_CONFIG_FAILURE_ACTIONS_FLAG` | implementado |
 | 5 | `SERVICE_CONFIG_SERVICE_SID_INFO` | implementado |
-| 6 | `SERVICE_CONFIG_REQUIRED_PRIVILEGES_INFO` | **no implementado** (Vista) |
+| 6 | `SERVICE_CONFIG_REQUIRED_PRIVILEGES_INFO` | implementado |
+| 7 | `SERVICE_CONFIG_PRESHUTDOWN_INFO` | implementado |
 
-Los niveles 3, 4 y 5 se almacenan como valores de registro bajo
+Los niveles 3, 4, 5, 6 y 7 se almacenan como valores de registro bajo
 `HKLM\System\CurrentControlSet\Services\<servicio>`:
 
 | Nivel | Valor de registro | Tipo | Campo |
@@ -56,13 +57,15 @@ Los niveles 3, 4 y 5 se almacenan como valores de registro bajo
 | 3 | `DelayedAutoStart` | REG_DWORD | `fDelayedAutoStart` (BOOL) |
 | 4 | `FailureActionsOnNonCrashFailures` | REG_DWORD | `fFailureActionsOnNonCrashFailures` (BOOL) |
 | 5 | `ServiceSidType` | REG_DWORD | `dwServiceSidType` (DWORD) |
+| 6 | `RequiredPrivileges` | REG_MULTI_SZ | `pmszRequiredPrivileges` (LPSTR/LPWSTR) |
+| 7 | `PreshutdownTimeout` | REG_DWORD | `dwPreshutdownTimeout` (DWORD) |
 
 Todos siguen el mismo patrón que los niveles 1 y 2: validación de rango,
 `ScmOpenServiceKey`, `RegQueryValueExW`/`RegSetValueExW`, y `ScmUnlockDatabase`.
 El test de API en `modules/rostests/apitests/advapi32/QueryServiceConfig2.c`
-cubre los niveles 1 a 5.
+cubre los niveles 1 a 7.
 
-Los niveles 6 y 7 siguen sin implementarse. El nivel 6 (`REQUIRED_PRIVILEGES_INFO`)
+Todos los niveles de ChangeServiceConfig2/QueryServiceConfig2 (1-7) están implementados.
 toca el token del servicio (riesgo alto, necesita validación en el target con
 la GT710). El nivel 7 (`PRESHUTDOWN_INFO`) también queda pendiente.
 
