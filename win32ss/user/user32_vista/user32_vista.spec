@@ -1,2 +1,6 @@
 @ stdcall GetDpiForSystem()
 @ stdcall GetDpiForWindow(ptr)
+@ stdcall IsProcessDPIAware()
+@ stdcall SetProcessDPIAware()
+@ stdcall LogicalToPhysicalPoint(long ptr)
+@ stdcall GetDpiForMonitorInternal(ptr long ptr ptr)

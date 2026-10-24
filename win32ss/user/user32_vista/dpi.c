@@ -33,39 +33,51 @@ GetDpiForSystem(VOID)
     return Dpi;
 }
 
+static BOOL g_bProcessDPIAware = FALSE;
+
 /*
- * @stub
+ * @implemented
  */
 UINT
 WINAPI
 GetDpiForWindow(
     _In_ HWND hWnd)
 {
-    UNIMPLEMENTED_ONCE;
-    UNREFERENCED_PARAMETER(hWnd);
-    return GetDpiForSystem();
+    HDC hDC;
+    UINT Dpi;
+
+    hDC = GetDC(hWnd);
+    if (hDC)
+    {
+        Dpi = GetDeviceCaps(hDC, LOGPIXELSY);
+        ReleaseDC(hWnd, hDC);
+    }
+    else
+    {
+        Dpi = GetDpiForSystem();
+    }
+    return Dpi;
 }
 
 /*
- * @stub
+ * @implemented
  */
 BOOL
 WINAPI
 IsProcessDPIAware(VOID)
 {
-    UNIMPLEMENTED;
-    return FALSE;
+    return g_bProcessDPIAware;
 }
 
 /*
- * @stub
+ * @implemented
  */
 BOOL
 WINAPI
 SetProcessDPIAware(VOID)
 {
-    UNIMPLEMENTED;
-    return FALSE;
+    g_bProcessDPIAware = TRUE;
+    return TRUE;
 }
 
 /*
@@ -76,8 +88,9 @@ WINAPI
 SetProcessDpiAwarenessContext(
     _In_ DPI_AWARENESS_CONTEXT context)
 {
-    UNIMPLEMENTED;
-    return FALSE;
+    UNREFERENCED_PARAMETER(context);
+    g_bProcessDPIAware = TRUE;
+    return TRUE;
 }
 
 /*
@@ -89,24 +102,14 @@ GetProcessDpiAwarenessInternal(
     _In_  HANDLE process,
     _Out_ DPI_AWARENESS *awareness)
 {
-    UNIMPLEMENTED;
-    return FALSE;
+    UNREFERENCED_PARAMETER(process);
+    if (awareness)
+        *awareness = g_bProcessDPIAware ? DPI_AWARENESS_UNAWARE : DPI_AWARENESS_UNAWARE;
+    return g_bProcessDPIAware;
 }
 
 /*
- * @stub
- */
-BOOL
-WINAPI
-SetProcessDpiAwarenessInternal(
-    _In_ DPI_AWARENESS awareness)
-{
-    UNIMPLEMENTED;
-    return FALSE;
-}
-
-/*
- * @stub
+ * @implemented
  */
 BOOL
 WINAPI
@@ -116,20 +119,61 @@ GetDpiForMonitorInternal(
     _Out_ UINT *x,
     _Out_ UINT *y)
 {
-    UNIMPLEMENTED;
-    return FALSE;
+    HDC hDC;
+    UINT dpi;
+
+    UNREFERENCED_PARAMETER(monitor);
+    UNREFERENCED_PARAMETER(type);
+
+    if (!x || !y)
+        return FALSE;
+
+    hDC = GetDC(NULL);
+    if (hDC)
+    {
+        dpi = GetDeviceCaps(hDC, LOGPIXELSX);
+        *x = dpi;
+        *y = GetDeviceCaps(hDC, LOGPIXELSY);
+        ReleaseDC(NULL, hDC);
+        return TRUE;
+    }
+
+    *x = GetDpiForSystem();
+    *y = GetDpiForSystem();
+    return TRUE;
 }
 
 /*
- * @stub
+ * @implemented
  */
 BOOL
 WINAPI
 LogicalToPhysicalPoint(
-    _In_ HWND hwnd, 
-    _Inout_ POINT *point )
+    _In_ HWND hwnd,
+    _Inout_ POINT *point)
 {
-    UNIMPLEMENTED;
+    HDC hDC;
+    UINT dpiX, dpiY;
+
+    if (!point)
+        return FALSE;
+
+    hDC = GetDC(hwnd);
+    if (hDC)
+    {
+        dpiX = GetDeviceCaps(hDC, LOGPIXELSX);
+        dpiY = GetDeviceCaps(hDC, LOGPIXELSY);
+        ReleaseDC(hwnd, hDC);
+    }
+    else
+    {
+        dpiX = GetDpiForSystem();
+        dpiY = GetDpiForSystem();
+    }
+
+    point->x = (LONG)((LONGLONG)point->x * dpiX / 96);
+    point->y = (LONG)((LONGLONG)point->y * dpiY / 96);
+
     return TRUE;
 }
 
