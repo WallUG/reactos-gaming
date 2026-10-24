@@ -5,6 +5,14 @@ las tres imagenes (`0x502`, `0x600`, `0x502-nt6`): las tres compilan y
 arrancan a userland, y la sesion de la variante NT 6.0 es equivalente a la de
 la base 5.2.
 
+Nota de la ronda 4: la afirmacion anterior de que "las tres compilan" era
+incorrecta para `0x600`. Al compilar de verdad esa configuracion aparecieron
+dos fallos de enlace que solo se manifiestan con el conjunto de exports de
+NT 6.0 (la aridad declarada en `kernel32.spec` para
+`CheckForReadOnlyResource` y el uso del `GetDC` publico, que en user32 es
+solo un forwarder, dentro de `user32_vista/dpi.c`). Los dos estan corregidos y
+las tres configuraciones compilan y generan `bootcd.iso` de verdad.
+
 ## Configuraciones
 
 | Nombre | `DLL_EXPORT_VERSION` | Version de producto | Contratos NT 6.0 | Manifiesto |
@@ -46,6 +54,7 @@ la base 5.2.
 | D11 | El SCM no informa de quien tiene bloqueada la base de datos (`QueryServiceLockStatus` devuelve el propietario nulo) | El que bloquea no se puede saber; el resto de la suite ya pasa | `docs/nt6/BASELINE-TESTS.md` |
 | D12 | El runtime RPC no limpia el ultimo error cuando la llamada tiene exito | Resuelto: ahora una llamada RPC correcta deja el ultimo error a ERROR_SUCCESS | `docs/nt6/BASELINE-TESTS.md` |
 | D13 | El contexto de activacion implicito usa el manifiesto de los common-controls 5.82 (28 clases, ninguna versionada) | Las clases de comctl32 v6 no se redirigen; el D7 sigue abierto. El manifiesto con la version 6 esta preparado (media/systemcompatible-nt6.manifest) y el access violation de advapi32!GetTrusteeFormA esta corregido (validacion de TrusteeForm en wine/security.c), pero el manifiesto v6 no se activa por defecto pendiente de validacion completa en el entorno de regresion | `docs/nt6/BASELINE-TESTS.md` |
+| D14 | Resuelto: la configuracion `0x600` no enlazaba (`CheckForReadOnlyResource@8` no definido, `GetDC@4` sin resolver en `user32_vista/dpi.c`) | Ninguno: ambos fallos de enlace estan corregidos y las tres configuraciones compilan | `docs/nt6/ETAPA2.md` |
 
 ## Fases del plan
 
