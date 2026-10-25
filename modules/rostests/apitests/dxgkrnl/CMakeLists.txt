@@ -1,5 +1,6 @@
 list(APPEND SOURCE
     StartDxgKrnl.c
+    StartWddmDod.c
     testlist.c)
 
 add_executable(dxgkrnl_apitest

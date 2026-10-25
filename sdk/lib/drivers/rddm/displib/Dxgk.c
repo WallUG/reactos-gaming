@@ -37,7 +37,7 @@ RDDM_INTERFACE_CHOICE RddmChoice = 0;
 ULONG
 RDDM_FindIoControlCode()
 {
-    if (RddmChoice == FullWddm)
+    if (RddmChoice == FullWddm || RddmChoice == KmDod)
     {
         return IOCTL_VIDEO_DDI_FUNC_REGISTER;
     }
@@ -68,15 +68,15 @@ DxgkInitialize(
     /* This is internal and gets filled out VIA a IOCTRL */
     NTSTATUS (*DpiInitialize)(PDRIVER_OBJECT, PUNICODE_STRING, PDRIVER_INITIALIZATION_DATA);
     UNICODE_STRING DxgkrnlServiceName;
-    DEVICE_OBJECT *DxgkrnlDeviceObject;
+    PFILE_OBJECT FileObject = NULL;
+    PDEVICE_OBJECT DxgkrnlDeviceObject = NULL;
     IO_STATUS_BLOCK IoStatusBlock;
     UNICODE_STRING DeviceName;
     NTSTATUS Status;
     KEVENT Event;
     IRP *Irp;
+    BOOLEAN DxgkrnlLoadedHere = FALSE;
 
-    DxgkrnlDeviceObject = 0;
-    DpiInitialize = NULL;
     DPRINT1("Displib: DxgkInitialize - Starting a WDDM Driver\n");
     if (!DriverObject || !RegistryPath)
     {
@@ -84,67 +84,93 @@ DxgkInitialize(
         return STATUS_INVALID_PARAMETER;
     }
 
-    if (DriverInitializationData)
+    if (!DriverInitializationData)
     {
+        DPRINT1("DriverInitializationData is NULL\n");
+        return STATUS_INVALID_PARAMETER;
+    }
 
-        /* It appears Windows will actually fail if the Miniport is below a specific version - we don't care */
-        DPRINT1("Displib: This WDDM Miniport version is %X", DriverInitializationData->Version);
+    /* It appears Windows will actually fail if the Miniport is below a specific version - we don't care */
+    DPRINT1("Displib: This WDDM Miniport version is %X\r\n", DriverInitializationData->Version);
 
-        /* First load DXGKrnl itself */
-        RtlInitUnicodeString(&DxgkrnlServiceName, L"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\DXGKrnl");
-        Status = ZwLoadDriver(&DxgkrnlServiceName);
-        if (Status == STATUS_SUCCESS)
-        {
-            /* Okay we suceeded, Go ahead and grab the DxgkrnlDeviceObject */
-            RtlInitUnicodeString(&DeviceName, L"\\Device\\DxgKrnl");
-            Status = IoGetDeviceObjectPointer(&DeviceName,
-                                              FILE_ALL_ACCESS,
-                                              (PFILE_OBJECT*)&DriverInitializationData,
-                                              &DxgkrnlDeviceObject);
-            if (Status != STATUS_SUCCESS)
-            {
-                RDDM_UnloadDxgkrnl(&DxgkrnlServiceName);
-                return Status;
-            }
-            /* Grab a function pointer to DpiInitialize via IOCTRL */
-            KeInitializeEvent(&Event, NotificationEvent, 0);
-            Irp = IoBuildDeviceIoControlRequest(RDDM_FindIoControlCode(),
-                                                DxgkrnlDeviceObject,
-                                                NULL,
-                                                0,
-                                                &DpiInitialize,
-                                                sizeof(DpiInitialize),
-                                                TRUE,
-                                                &Event,
-                                                &IoStatusBlock);
+    /* First load DXGKrnl itself */
+    RtlInitUnicodeString(&DxgkrnlServiceName, L"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\DXGKrnl");
+    Status = ZwLoadDriver(&DxgkrnlServiceName);
+    if (NT_SUCCESS(Status))
+    {
+        DxgkrnlLoadedHere = TRUE;
+    }
+    else
+    {
+        /* If DXGKrnl is already loaded ZwLoadDriver fails, but the device is there */
+        DPRINT1("Displib: ZwLoadDriver(DXGKrnl) devolvio 0x%lx, se sigue si el device existe\r\n", Status);
+    }
 
-            /* Can't continue without being able to call this routine */
-            if (!Irp)
-            {
-              Status = STATUS_INSUFFICIENT_RESOURCES;
-              /* So fail */
-              RDDM_UnloadDxgkrnl(&DxgkrnlServiceName);
-              return Status;
-            }
-
-            Status = IofCallDriver(DxgkrnlDeviceObject, Irp);
-        }
-
-        /* Execute the thing */
-        if ( Status != STATUS_SUCCESS)
+    /* Go ahead and grab the DxgkrnlDeviceObject */
+    RtlInitUnicodeString(&DeviceName, L"\\Device\\DxgKrnl");
+    Status = IoGetDeviceObjectPointer(&DeviceName,
+                                      FILE_ALL_ACCESS,
+                                      &FileObject,
+                                      &DxgkrnlDeviceObject);
+    if (Status != STATUS_SUCCESS)
+    {
+        DPRINT1("Displib: IoGetDeviceObjectPointer(\\Device\\DxgKrnl) fallo 0x%lx\r\n", Status);
+        if (DxgkrnlLoadedHere)
         {
             RDDM_UnloadDxgkrnl(&DxgkrnlServiceName);
         }
-        else
+        return Status;
+    }
+
+    /* Grab a function pointer to DpiInitialize via IOCTRL */
+    KeInitializeEvent(&Event, NotificationEvent, 0);
+    Irp = IoBuildDeviceIoControlRequest(RDDM_FindIoControlCode(),
+                                        DxgkrnlDeviceObject,
+                                        NULL,
+                                        0,
+                                        &DpiInitialize,
+                                        sizeof(DpiInitialize),
+                                        TRUE,
+                                        &Event,
+                                        &IoStatusBlock);
+
+    /* Can't continue without being able to call this routine */
+    if (!Irp)
+    {
+      DPRINT1("Displib: IoBuildDeviceIoControlRequest no devolvio IRP\r\n");
+      Status = STATUS_INSUFFICIENT_RESOURCES;
+      ObDereferenceObject(FileObject);
+      if (DxgkrnlLoadedHere)
+      {
+          RDDM_UnloadDxgkrnl(&DxgkrnlServiceName);
+      }
+      return Status;
+    }
+
+    Status = IofCallDriver(DxgkrnlDeviceObject, Irp);
+    if (Status == STATUS_PENDING)
+    {
+        /* The IOCTL was queued: the event is signaled when it completes */
+        KeWaitForSingleObject(&Event, Executive, KernelMode, FALSE, NULL);
+    }
+    Status = IoStatusBlock.Status;
+    ObDereferenceObject(FileObject);
+
+    /* Execute the thing */
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("Displib: IOCTL_VIDEO_DDI_FUNC_REGISTER fallo 0x%lx\r\n", Status);
+        if (DxgkrnlLoadedHere)
         {
-          DPRINT1("Displib: Custom RDDM Driver has passed - IOCTL_VIDEO_DDI_FUNC_REGISTER sent\n");
-          Status = DpiInitialize(DriverObject, RegistryPath, DriverInitializationData);
-          DPRINT1("Displib: return from DpiInitialize Success\n");
-          return Status;
+            RDDM_UnloadDxgkrnl(&DxgkrnlServiceName);
         }
         return Status;
     }
-    return STATUS_INVALID_PARAMETER;
+
+    DPRINT1("Displib: Custom RDDM Driver has passed - IOCTL_VIDEO_DDI_FUNC_REGISTER sent\r\n");
+    Status = DpiInitialize(DriverObject, RegistryPath, DriverInitializationData);
+    DPRINT1("Displib: return from DpiInitialize: 0x%lx\r\n", Status);
+    return Status;
 }
 
 #if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WIN8)

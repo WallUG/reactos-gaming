@@ -13,3 +13,14 @@ HKLM,"SYSTEM\CurrentControlSet\Services\DXGKrnl","Group",0x00000000,"Video Init"
 HKLM,"SYSTEM\CurrentControlSet\Services\DXGKrnl","ImagePath",0x00020000,"system32\drivers\dxgkrnl.sys"
 HKLM,"SYSTEM\CurrentControlSet\Services\DXGKrnl","Start",0x00010001,0x00000003
 HKLM,"SYSTEM\CurrentControlSet\Services\DXGKrnl","Type",0x00010001,0x00000001
+
+; RDDM display-only miniport: se registra con dxgkrnl por el IOCTL
+; IOCTL_VIDEO_DDI_FUNC_REGISTER. Tambien solo en las builds con el conjunto
+; de exports de Vista.
+HKLM,"SYSTEM\CurrentControlSet\Services\WddmDod","DisplayName",0x00000000,"WDDM Display Only Miniport"
+HKLM,"SYSTEM\CurrentControlSet\Services\WddmDod","Description",0x00000000,"RDDM display-only miniport for dxgkrnl"
+HKLM,"SYSTEM\CurrentControlSet\Services\WddmDod","ErrorControl",0x00010001,0x00000000
+HKLM,"SYSTEM\CurrentControlSet\Services\WddmDod","Group",0x00000000,"Video Init"
+HKLM,"SYSTEM\CurrentControlSet\Services\WddmDod","ImagePath",0x00020000,"system32\drivers\wddm_dod.sys"
+HKLM,"SYSTEM\CurrentControlSet\Services\WddmDod","Start",0x00010001,0x00000003
+HKLM,"SYSTEM\CurrentControlSet\Services\WddmDod","Type",0x00010001,0x00000001

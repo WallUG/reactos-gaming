@@ -3,6 +3,12 @@
 remove_definitions(-D_WIN32_WINNT=0x502)
 add_definitions(-D_WIN32_WINNT=0x600)
 
+# The KMDOD (display only) miniports need the Win8 WDDM contract: the
+# structures that cross the DDI boundary (DXGK_START_INFO, DXGKRNL_INTERFACE)
+# have to be the same on both sides.
+remove_definitions(-DDXGKDDI_INTERFACE_VERSION=0x1052)
+add_definitions(-DDXGKDDI_INTERFACE_VERSION=0x300E)
+
 spec2def(dxgkrnl.sys dxgkrnl.spec ADD_IMPORTLIB)
 
 list(APPEND SOURCE

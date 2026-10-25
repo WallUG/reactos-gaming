@@ -7,6 +7,8 @@ PDRIVER_OBJECT g_DxgkrnlDriverObject = NULL;
 DRIVER_INITIALIZATION_DATA g_MiniportInitData;
 BOOLEAN g_DxgkrnlInitialized = FALSE;
 PDEVICE_OBJECT g_DxgkrnlDeviceObject = NULL;
+static PDEVICE_OBJECT g_DxgkrnlAdapterPdo = NULL;
+static PDEVICE_OBJECT g_DxgkrnlAdapterFdo = NULL;
 
 static
 NTSTATUS
@@ -14,6 +16,16 @@ DpiInitialize(
     _In_ PDRIVER_OBJECT DriverObject,
     _In_ PUNICODE_STRING RegistryPath,
     _In_ PDRIVER_INITIALIZATION_DATA DriverInitializationData);
+
+static
+VOID
+DxgkCreateSyntheticAdapter(
+    _In_ PDRIVER_INITIALIZATION_DATA PreviousInitData);
+
+static
+VOID
+DxgkDestroySyntheticAdapter(
+    _In_ BOOLEAN SameMiniport);
 
 static
 NTSTATUS
@@ -215,6 +227,12 @@ DxgkDriverUnload(
 
     DPRINT1("DxgKrnl: Unload\n");
 
+    /* No se llama a StopDevice/RemoveDevice del miniport: al descargar
+       dxgkrnl no hay forma de saber si el miniport sigue cargado y sus
+       punteros DDI podrian estar colgando. */
+    if (g_DxgkrnlAdapterFdo)
+        DxgkDestroySyntheticAdapter(FALSE);
+
     if (g_DxgkrnlDeviceObject)
     {
         IoDeleteSymbolicLink(&SymbolicLinkName);
@@ -240,6 +258,7 @@ DpiInitialize(
     _In_ PUNICODE_STRING RegistryPath,
     _In_ PDRIVER_INITIALIZATION_DATA DriverInitializationData)
 {
+    DRIVER_INITIALIZATION_DATA PreviousInitData;
     UNREFERENCED_PARAMETER(RegistryPath);
 
     DPRINT1("DxgKrnl: DpiInitialize Version=0x%lx AddDevice=%p StartDevice=%p\n",
@@ -265,20 +284,33 @@ DpiInitialize(
         return STATUS_INVALID_PARAMETER;
     }
 
+    RtlCopyMemory(&PreviousInitData, &g_MiniportInitData,
+                  sizeof(DRIVER_INITIALIZATION_DATA));
     RtlCopyMemory(&g_MiniportInitData, DriverInitializationData,
                   sizeof(DRIVER_INITIALIZATION_DATA));
-    g_DxgkrnlDriverObject = DriverObject;
     g_DxgkrnlInitialized = TRUE;
 
-    DriverObject->DriverExtension->AddDevice = DxgkAddDevice;
-    DriverObject->MajorFunction[IRP_MJ_CREATE] = DxgkDispatchCreateClose;
-    DriverObject->MajorFunction[IRP_MJ_CLOSE] = DxgkDispatchCreateClose;
-    DriverObject->MajorFunction[IRP_MJ_PNP] = DxgkDispatchPnp;
-    DriverObject->MajorFunction[IRP_MJ_DEVICE_CONTROL] = DxgkDispatchDeviceControl;
-    DriverObject->MajorFunction[IRP_MJ_INTERNAL_DEVICE_CONTROL] = DxgkDispatchDeviceControl;
-    DriverObject->DriverUnload = DxgkDriverUnload;
+    /* El DriverObject que llega aqui es el del miniport: los dispatches y el
+       AddDevice se instalan en el DriverObject de dxgkrnl, no en el del
+       miniport (que es el que manda el IOCTL). */
+    if (g_DxgkrnlDriverObject)
+    {
+        g_DxgkrnlDriverObject->DriverExtension->AddDevice = DxgkAddDevice;
+        g_DxgkrnlDriverObject->MajorFunction[IRP_MJ_CREATE] = DxgkDispatchCreateClose;
+        g_DxgkrnlDriverObject->MajorFunction[IRP_MJ_CLOSE] = DxgkDispatchCreateClose;
+        g_DxgkrnlDriverObject->MajorFunction[IRP_MJ_PNP] = DxgkDispatchPnp;
+        g_DxgkrnlDriverObject->MajorFunction[IRP_MJ_DEVICE_CONTROL] = DxgkDispatchDeviceControl;
+        g_DxgkrnlDriverObject->MajorFunction[IRP_MJ_INTERNAL_DEVICE_CONTROL] = DxgkDispatchDeviceControl;
+        g_DxgkrnlDriverObject->DriverUnload = DxgkDriverUnload;
+    }
 
     DPRINT1("DxgKrnl: inicializado, esperando miniport (Start=3 manual)\n");
+
+    /* En Windows el adaptador lo trae el PnP de display; en ReactOS no hay
+       PDO de display al que dxgkrnl se anexe, asi que el propio driver crea
+       un adaptador sintetico y le pasa por AddDevice/StartDevice al miniport
+       que se acaba de registrar. */
+    DxgkCreateSyntheticAdapter(&PreviousInitData);
     return STATUS_SUCCESS;
 }
 
@@ -298,15 +330,16 @@ DxgkInitialize(
 }
 
 /*
- * DxgkAddDevice: AddDevice de dxgkrnl. Crea FDO con extension, lo anexa a la
- * pila y llama al miniport guardado en DxgkInitialize. Sin miniport (QEMU
+ * DxgkCreateAdapterFdo: crea el FDO de dxgkrnl para un adaptador, lo anexa a
+ * la pila y llama al miniport guardado en DpiInitialize. Sin miniport (QEMU
  * std VGA es XDDM) queda FDO display-only 1x1 operativo en PnP.
  */
+static
 NTSTATUS
-NTAPI
-DxgkAddDevice(
+DxgkCreateAdapterFdo(
     _In_ PDRIVER_OBJECT DriverObject,
-    _In_ PDEVICE_OBJECT PhysicalDeviceObject)
+    _In_ PDEVICE_OBJECT PhysicalDeviceObject,
+    _Out_opt_ PDEVICE_OBJECT *CreatedFdo)
 {
     PDEVICE_OBJECT Fdo = NULL;
     PDXGKRNL_FDO_EXTENSION Ext;
@@ -339,7 +372,7 @@ DxgkAddDevice(
     }
     Ext->LowerDevice = Lower;
 
-    /* Invoca al miniport si DxgkInitialize lo registro */
+    /* Invoca al miniport si DpiInitialize lo registro */
     if (g_DxgkrnlInitialized && g_MiniportInitData.DxgkDdiAddDevice)
     {
         PVOID MiniportContext = NULL;
@@ -364,7 +397,130 @@ DxgkAddDevice(
     Fdo->Flags &= ~DO_DEVICE_INITIALIZING;
     DPRINT1("DxgKrnl: FDO %p creado (lower=%p ctx=%p)\n",
            Fdo, Lower, Ext->MiniportDeviceContext);
+    if (CreatedFdo)
+        *CreatedFdo = Fdo;
     return STATUS_SUCCESS;
+}
+
+/*
+ * DxgkAddDevice: AddDevice de dxgkrnl.
+ */
+NTSTATUS
+NTAPI
+DxgkAddDevice(
+    _In_ PDRIVER_OBJECT DriverObject,
+    _In_ PDEVICE_OBJECT PhysicalDeviceObject)
+{
+    return DxgkCreateAdapterFdo(DriverObject, PhysicalDeviceObject, NULL);
+}
+
+/*
+ * DxgkDestroySyntheticAdapter: tira el adaptador sintetico anterior. Solo
+ * llama a StopDevice/RemoveDevice del miniport si es el mismo que lo creo
+ * (los punteros DDI coinciden): si otro miniport se registro antes, el
+ * anterior puede haberse descargado ya y sus punteros estar colgando.
+ */
+static
+VOID
+DxgkDestroySyntheticAdapter(
+    _In_ BOOLEAN SameMiniport)
+{
+    PDXGKRNL_FDO_EXTENSION Ext;
+
+    if (!g_DxgkrnlAdapterFdo)
+        return;
+
+    Ext = (PDXGKRNL_FDO_EXTENSION)g_DxgkrnlAdapterFdo->DeviceExtension;
+
+    if (SameMiniport && Ext && Ext->MiniportDeviceContext)
+    {
+        if (g_MiniportInitData.DxgkDdiStopDevice)
+            g_MiniportInitData.DxgkDdiStopDevice(Ext->MiniportDeviceContext);
+        if (g_MiniportInitData.DxgkDdiRemoveDevice)
+            g_MiniportInitData.DxgkDdiRemoveDevice(Ext->MiniportDeviceContext);
+    }
+
+    if (Ext)
+    {
+        if (Ext->LowerDevice)
+        {
+            IoDetachDevice(Ext->LowerDevice);
+            Ext->LowerDevice = NULL;
+        }
+        Ext->MiniportDeviceContext = NULL;
+        Ext->Started = FALSE;
+    }
+
+    IoDeleteDevice(g_DxgkrnlAdapterFdo);
+    g_DxgkrnlAdapterFdo = NULL;
+
+    if (g_DxgkrnlAdapterPdo)
+    {
+        IoDeleteDevice(g_DxgkrnlAdapterPdo);
+        g_DxgkrnlAdapterPdo = NULL;
+    }
+}
+
+/*
+ * DxgkCreateSyntheticAdapter: crea el adaptador sintetico (el PDO de display
+ * no existe en ReactOS para dxgkrnl) y le pasa por AddDevice y StartDevice al
+ * miniport registrado.
+ */
+static
+VOID
+DxgkCreateSyntheticAdapter(
+    _In_ PDRIVER_INITIALIZATION_DATA PreviousInitData)
+{
+    PDEVICE_OBJECT Pdo = NULL;
+    PDEVICE_OBJECT Fdo = NULL;
+    UNICODE_STRING AdapterName = RTL_CONSTANT_STRING(L"\\Device\\DxgKrnlAdapter");
+    BOOLEAN SameMiniport;
+    NTSTATUS Status;
+
+    SameMiniport = (PreviousInitData->DxgkDdiAddDevice != NULL) &&
+                   (PreviousInitData->DxgkDdiAddDevice == g_MiniportInitData.DxgkDdiAddDevice) &&
+                   (PreviousInitData->DxgkDdiStopDevice == g_MiniportInitData.DxgkDdiStopDevice);
+
+    if (g_DxgkrnlAdapterFdo)
+        DxgkDestroySyntheticAdapter(SameMiniport);
+
+    if (!g_MiniportInitData.DxgkDdiAddDevice)
+        return;
+
+    Status = IoCreateDevice(g_DxgkrnlDriverObject,
+                            0,
+                            &AdapterName,
+                            FILE_DEVICE_VIDEO,
+                            FILE_DEVICE_SECURE_OPEN,
+                            FALSE,
+                            &Pdo);
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("DxgKrnl: IoCreateDevice(adaptador sintetico) fallo 0x%lx\n", Status);
+        return;
+    }
+
+    /* Sin un PDO real de display el adaptador se queda sin device inferior:
+       se marca como inicializando para que el attach falle, igual que en la
+       prueba de la Fase 4.2. */
+    Pdo->Flags |= DO_DEVICE_INITIALIZING;
+
+    Status = DxgkCreateAdapterFdo(g_DxgkrnlDriverObject, Pdo, &Fdo);
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("DxgKrnl: AddDevice del adaptador sintetico fallo 0x%lx\n", Status);
+        IoDeleteDevice(Pdo);
+        return;
+    }
+
+    g_DxgkrnlAdapterPdo = Pdo;
+    g_DxgkrnlAdapterFdo = Fdo;
+
+    Status = DxgkStartDevice(Fdo);
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("DxgKrnl: StartDevice del adaptador sintetico fallo 0x%lx\n", Status);
+    }
 }
 
 /*
@@ -421,6 +577,8 @@ DriverEntry(
     UNREFERENCED_PARAMETER(RegistryPath);
 
     DPRINT1("DxgKrnl: DriverEntry (operativo display-only, Start=3 manual, invoca miniport si hay)\n");
+
+    g_DxgkrnlDriverObject = DriverObject;
 
     /* Sin miniport aun: solo registra dispatches base para carga manual `sc start` */
     DriverObject->DriverExtension->AddDevice = DxgkAddDevice;

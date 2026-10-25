@@ -242,4 +242,11 @@ if exist "%WINDIR%\system32\drivers\dxgkrnl.sys" (
     dbgprint --process "%WINDIR%\bin\kmtest.exe DxgKrnlHandshake"
 )
 
+rem The display-only miniport goes last: it registers with dxgkrnl through
+rem the same IOCTL, and dxgkrnl then calls its AddDevice and StartDevice.
+if exist "%WINDIR%\system32\drivers\wddm_dod.sys" (
+    dbgprint NT6SUITE dxgkrnl StartWddmDod
+    dbgprint --process "%WINDIR%\bin\dxgkrnl_apitest.exe StartWddmDod"
+)
+
 dbgprint NT6REGTEST-DONE

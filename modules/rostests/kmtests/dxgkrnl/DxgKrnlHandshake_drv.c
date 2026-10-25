@@ -20,6 +20,7 @@ typedef NTSTATUS (*PDPI_INITIALIZE)(
     _In_ PDRIVER_INITIALIZATION_DATA DriverInitializationData);
 
 static ULONG MiniportAddDeviceCalls;
+static ULONG MiniportStartDeviceCalls;
 
 static
 NTSTATUS
@@ -51,6 +52,8 @@ TestMiniportStartDevice(
     UNREFERENCED_PARAMETER(MiniportDeviceContext);
     UNREFERENCED_PARAMETER(DxgkStartInfo);
     UNREFERENCED_PARAMETER(DxgkInterface);
+
+    MiniportStartDeviceCalls++;
 
     if (NumberOfVideoPresentSources)
         *NumberOfVideoPresentSources = 1;
@@ -123,9 +126,6 @@ TestEntry(
     PDRIVER_UNLOAD SavedUnload;
     PFILE_OBJECT FileObject = NULL;
     PDEVICE_OBJECT DeviceObject = NULL;
-    PDEVICE_OBJECT FakePdo = NULL;
-    PDEVICE_OBJECT Fdo = NULL;
-    PDEVICE_OBJECT Device;
     NTSTATUS Status;
     BOOLEAN LoadedHere = FALSE;
 
@@ -168,11 +168,13 @@ TestEntry(
     InitData.DxgkDdiStartDevice = TestMiniportStartDevice;
     Status = DpiInitialize(DriverObject, (PUNICODE_STRING)RegistryPath, &InitData);
     ok_eq_hex(Status, STATUS_NOT_SUPPORTED);
+    ok_eq_ulong(MiniportAddDeviceCalls, 0);
 
     InitData.Version = DXGKDDI_INTERFACE_VERSION_VISTA;
     InitData.DxgkDdiAddDevice = NULL;
     Status = DpiInitialize(DriverObject, (PUNICODE_STRING)RegistryPath, &InitData);
     ok_eq_hex(Status, STATUS_INVALID_PARAMETER);
+    ok_eq_ulong(MiniportAddDeviceCalls, 0);
 
     SavedAddDevice = DriverObject->DriverExtension->AddDevice;
     SavedUnload = DriverObject->DriverUnload;
@@ -181,44 +183,17 @@ TestEntry(
     Status = DpiInitialize(DriverObject, (PUNICODE_STRING)RegistryPath, &InitData);
     ok_eq_hex(Status, STATUS_SUCCESS);
 
-    ok(DriverObject->DriverExtension->AddDevice != SavedAddDevice,
-       "DpiInitialize did not install the AddDevice of DxgKrnl\n");
-    ok(DriverObject->DriverUnload != SavedUnload,
-       "DpiInitialize did not install the unload routine of DxgKrnl\n");
+    /* El DriverObject que se pasa es el del miniport: DpiInitialize no debe
+       tocarlo, los dispatches se instalan en el DriverObject de dxgkrnl. */
+    ok(DriverObject->DriverExtension->AddDevice == SavedAddDevice,
+       "DpiInitialize installed its AddDevice in the miniport DriverObject\n");
+    ok(DriverObject->DriverUnload == SavedUnload,
+       "DpiInitialize installed its unload routine in the miniport DriverObject\n");
 
-    Status = IoCreateDevice(DriverObject,
-                            0,
-                            NULL,
-                            FILE_DEVICE_UNKNOWN,
-                            0,
-                            FALSE,
-                            &FakePdo);
-    ok_eq_hex(Status, STATUS_SUCCESS);
-    if (!NT_SUCCESS(Status))
-        goto restore;
-
-    Status = DriverObject->DriverExtension->AddDevice(DriverObject, FakePdo);
-    ok_eq_hex(Status, STATUS_SUCCESS);
+    /* Al registrarse el miniport, dxgkrnl crea el adaptador sintetico y le
+       pasa por AddDevice y StartDevice. */
     ok_eq_ulong(MiniportAddDeviceCalls, 1);
-
-    for (Device = DriverObject->DeviceObject; Device; Device = Device->NextDevice)
-    {
-        if (Device != FakePdo)
-        {
-            Fdo = Device;
-            break;
-        }
-    }
-    ok(Fdo != NULL, "DxgKrnl did not create the FDO of the adapter\n");
-
-restore:
-    DriverObject->DriverExtension->AddDevice = SavedAddDevice;
-    DriverObject->DriverUnload = SavedUnload;
-
-    if (Fdo)
-        IoDeleteDevice(Fdo);
-    if (FakePdo)
-        IoDeleteDevice(FakePdo);
+    ok_eq_ulong(MiniportStartDeviceCalls, 1);
 
 cleanup:
     if (FileObject)
