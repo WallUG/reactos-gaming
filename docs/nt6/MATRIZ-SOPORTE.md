@@ -1,5 +1,10 @@
 # Matriz de soporte y estado de la migracion
 
+> Al empezar una sesion nueva (o al cambiar de modelo de IA), lee primero
+> `docs/nt6/HANDOFF-AI.md`: es un prompt de traspaso autocontenido con el
+> estado verificado, las reglas de trabajo y las trampas del entorno. Se
+> actualiza al cerrar cada fase.
+
 Estado a fecha de la ronda 3. Todo lo que se afirma aqui esta verificado con
 las tres imagenes (`0x502`, `0x600`, `0x502-nt6`): las tres compilan y
 arrancan a userland, y la sesion de la variante NT 6.0 es equivalente a la de
