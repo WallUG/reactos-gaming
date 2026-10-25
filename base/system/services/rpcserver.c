@@ -1614,42 +1614,18 @@ WINAPI
 ScmStopThread(PVOID pParam)
 {
     PSERVICE lpService = (PSERVICE)pParam;
-    PSERVICE_IMAGE pServiceImage;
     WCHAR szLogBuffer[80];
     LPCWSTR lpLogStrings[2];
 
-    /* Check if we are about to stop this service */
-    if (lpService->lpImage->dwImageRunCount == 1)
-    {
-        /* Stop the dispatcher thread.
-         * We must not send a control message while holding the database lock, otherwise it can cause timeouts
-         * We are sure that the service won't be deleted in the meantime because we still have a reference to it. */
-        DPRINT("Stopping the dispatcher thread for service %S\n", lpService->lpServiceName);
-        ScmControlService(lpService->lpImage->hControlPipe,
-                          L"",
-                          SERVICE_CONTROL_STOP,
-                          (SERVICE_STATUS_HANDLE)lpService);
-    }
+    /*
+     * Stop the dispatcher thread if this service was the last one of its
+     * image and release the image. The image run counter is shared with the
+     * start path, so this has to be done under the same lock.
+     */
+    ScmStopServiceImage(lpService);
 
     /* Lock the service database exclusively */
     ScmLockDatabaseExclusive();
-
-    pServiceImage = lpService->lpImage;
-
-    DPRINT("Service %S image count:%d\n", lpService->lpServiceName, pServiceImage->dwImageRunCount);
-
-    /* Decrement the image run counter */
-    pServiceImage->dwImageRunCount--;
-
-    /* If we just stopped the last running service... */
-    if (pServiceImage->dwImageRunCount == 0)
-    {
-        /* Remove the service image */
-        DPRINT("Removing service image for %S\n", lpService->lpServiceName);
-        ScmClearServiceImageReferences(pServiceImage);
-        ScmRemoveServiceImage(pServiceImage);
-        lpService->lpImage = NULL;
-    }
 
     /* Report the results of the status change here */
     if (lpService->Status.dwWin32ExitCode != ERROR_SUCCESS)

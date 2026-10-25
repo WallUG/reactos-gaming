@@ -1648,6 +1648,75 @@ ScmControlService(
 }
 
 
+VOID
+ScmStopServiceImage(PSERVICE lpService)
+{
+    PSERVICE_IMAGE pServiceImage;
+    HANDLE hControlPipe = INVALID_HANDLE_VALUE;
+    BOOL bStopDispatcher = FALSE;
+
+    /*
+     * The image run counter is shared with the start path, which holds the
+     * service control critical section while it references the image. The
+     * same lock has to be taken here: with two different locks the counter
+     * could be decremented twice and the image freed while another thread
+     * was still using it.
+     */
+    EnterCriticalSection(&ControlServiceCriticalSection);
+
+    pServiceImage = lpService->lpImage;
+    if (pServiceImage != NULL)
+    {
+        bStopDispatcher = (pServiceImage->dwImageRunCount == 1);
+        hControlPipe = pServiceImage->hControlPipe;
+    }
+
+    LeaveCriticalSection(&ControlServiceCriticalSection);
+
+    /*
+     * Stop the dispatcher thread if this was the last service of the image.
+     * We must not send a control message while holding the database lock,
+     * otherwise it can cause timeouts.
+     */
+    if (bStopDispatcher)
+    {
+        DPRINT("Stopping the dispatcher thread for service %S\n", lpService->lpServiceName);
+        ScmControlService(hControlPipe,
+                          L"",
+                          SERVICE_CONTROL_STOP,
+                          (SERVICE_STATUS_HANDLE)lpService);
+    }
+
+    EnterCriticalSection(&ControlServiceCriticalSection);
+
+    /* Lock the service database exclusively */
+    ScmLockDatabaseExclusive();
+
+    pServiceImage = lpService->lpImage;
+    if (pServiceImage != NULL)
+    {
+        DPRINT("Service %S image count:%d\n", lpService->lpServiceName, pServiceImage->dwImageRunCount);
+
+        /* Decrement the image run counter */
+        pServiceImage->dwImageRunCount--;
+
+        /* If we just stopped the last running service... */
+        if (pServiceImage->dwImageRunCount == 0)
+        {
+            /* Remove the service image */
+            DPRINT("Removing service image for %S\n", lpService->lpServiceName);
+            ScmClearServiceImageReferences(pServiceImage);
+            ScmRemoveServiceImage(pServiceImage);
+            lpService->lpImage = NULL;
+        }
+    }
+
+    ScmUnlockDatabase();
+
+    LeaveCriticalSection(&ControlServiceCriticalSection);
+}
+
+
 static DWORD
 ScmWaitForServiceConnect(PSERVICE Service)
 {
@@ -2016,12 +2085,17 @@ ScmLoadService(PSERVICE Service,
             }
             else
             {
+                ScmLockDatabaseExclusive();
+
                 Service->lpImage->dwImageRunCount--;
                 if (Service->lpImage->dwImageRunCount == 0)
                 {
+                    ScmClearServiceImageReferences(Service->lpImage);
                     ScmRemoveServiceImage(Service->lpImage);
                     Service->lpImage = NULL;
                 }
+
+                ScmUnlockDatabase();
             }
         }
     }

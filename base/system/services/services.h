@@ -193,6 +193,7 @@ DWORD ScmDereferenceService(PSERVICE lpService);
 
 VOID ScmRemoveServiceImage(PSERVICE_IMAGE pServiceImage);
 VOID ScmClearServiceImageReferences(PSERVICE_IMAGE pServiceImage);
+VOID ScmStopServiceImage(PSERVICE lpService);
 PSERVICE ScmGetServiceEntryByName(LPCWSTR lpServiceName);
 PSERVICE ScmGetServiceEntryByDisplayName(LPCWSTR lpDisplayName);
 PSERVICE ScmGetServiceEntryByResumeCount(DWORD dwResumeCount);
