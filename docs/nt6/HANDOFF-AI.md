@@ -361,6 +361,7 @@ fuentes), pero es una libreria estatica (`libvkd3d.a`) enlazada dentro de
 ### 3.4 Commits recientes (no reverterlos)
 
 ```
+f8e7aff9498 [NT6] Documenta la Fase 4.3 y los dos bugs pre-existentes que destapo
 ee8205f5c30 [NT6] Fase 4.3: el miniport RDDM display-only se registra con dxgkrnl
 c0076c92d27 [NT6] Corrige la carrera del SCM que liberaba la imagen de un servicio mientras otro hilo la usaba
 0bd8f58335b [NT6] Corrige la desincronizacion del heap de RTL entre el bitmap de clases y la lista libre
