@@ -240,8 +240,10 @@ GPU en `docs/nt6/WDDM-ROADMAP.md`. Resumen:
 - **Fase 4.5**: contrato honesto de las 57 syscalls + emulacion de las 52
   exports user-mode muertas.
 
-**Estado de la Fase 4.2 (PR2)**: el contrato de `displib` **ya lo sirve
-`dxgkrnl`** y esta verificado en el invitado:
+**Estado de la Fase 4.2 (PR2)**: commiteada (`3f4f377175d`, `[NT6] Fase 4.2:
+dxgkrnl sirve el contrato de displib (device, IOCTL y DpiInitialize)`). El
+contrato de `displib` **ya lo sirve `dxgkrnl`** y esta verificado en el
+invitado:
 
 - `dxgkrnl` crea en `DriverEntry` el device de control `\Device\DxgKrnl` (y
   el enlace `\DosDevices\DxgKrnl`), ademas del FDO del adaptador, que sigue
@@ -283,6 +285,8 @@ fuentes), pero es una libreria estatica (`libvkd3d.a`) enlazada dentro de
 ### 3.4 Commits recientes (no reverterlos)
 
 ```
+3f4f377175d [NT6] Fase 4.2: dxgkrnl sirve el contrato de displib (device, IOCTL y DpiInitialize)
+25c8c59749f [NT6] Anade el hash del arreglo del SCM y las puertas finales de la 4.1
 0d13f272a36 [NT6] Corrige el use-after-free de la imagen de servicio en el SCM
 7062af3d12a [NT6] Port de DxgKrnl (Fase 4.1): el driver se instala y arranca en 0x600
 dab45143ad6 [NT6] Anade el prompt de traspaso para sesiones con otro modelo de IA
