@@ -318,6 +318,76 @@ Las tres piezas de la seccion 3.4, mas la correccion del operador coma en
 `\Device\DxgKrnl`, IOCTL) y verifique que devuelve un puntero ejecutable y que
 llamarlo registra el miniport en `g_MiniportInitData`.
 
+**Lo que resulto al ejecutarlo** (verificado, no supuesto):
+
+- **El device de control se crea en `DriverEntry`**, no en `AddDevice`: el
+  miniport lo necesita **antes** de que exista ningun adaptador (`\Device\
+  DxgKrnl` + el enlace simbolico `\DosDevices\DxgKrnl` para el acceso de
+  usuario). El FDO del adaptador sigue siendo lo que crea `DxgkAddDevice`,
+  con nombre `NULL` como estaba. El unload borra el enlace y el device.
+- **`DpiInitialize` es el cuerpo que ya existia** en `DxgkInitialize`
+  (`dxgkrnl.c:236-287`): se extrajo tal cual a una funcion estatica y
+  `DxgkInitialize` (el export) la llama. El puntero que devuelve el IOCTL es
+  la direccion de `DpiInitialize`, con la **convencion cdecl** que declara
+  `displib` (`NTSTATUS (*DpiInitialize)(PDRIVER_OBJECT, PUNICODE_STRING,
+  PDRIVER_INITIALIZATION_DATA)`), no `NTAPI`.
+- **El IOCTL es `METHOD_NEITHER`**, asi que el buffer es un puntero crudo: el
+  driver lo escribe tal cual si el solicitante es de kernel (el miniport lo
+  es) y lo sondea con `ProbeForWrite` si el solicitante es de usuario. El
+  dispatch se registra **tambien** en `IRP_MJ_INTERNAL_DEVICE_CONTROL`, que es
+  lo que construye `displib` (`IoBuildDeviceIoControlRequest(..., TRUE, ...)`
+  es una llamada interna, no de usuario).
+- **La version del miniport se valida con una sola comparacion**: el codigo
+  anterior era `Version < DXGKDDI_INTERFACE_VERSION_VISTA && Version < 0x1052`,
+  que es la misma prueba dos veces (`DXGKDDI_INTERFACE_VERSION_VISTA` es
+  `0x1052`). Ahora es `Version < DXGKDDI_INTERFACE_VERSION_VISTA`.
+- **El operador coma de `displib/Dxgk.c`** (`if (!DriverObject, !RegistryPath)`)
+  era un bug: solo comprobaba `RegistryPath`. Ahora es `||`.
+- **El test es un kmtest de kernel** (`modules/rostests/kmtests/dxgkrnl/`),
+  porque el puntero que devuelve el IOCTL es una **direccion de kernel** que
+  el modo de usuario no puede llamar. El driver de test hace el handshake
+  entero: carga `DXGKrnl` con `ZwLoadDriver` (tolerando
+  `STATUS_IMAGE_ALREADY_LOADED`), abre `\Device\DxgKrnl` con
+  `IoGetDeviceObjectPointer`, pide el puntero por el IOCTL (por
+  `IRP_MJ_DEVICE_CONTROL` y por `IRP_MJ_INTERNAL_DEVICE_CONTROL`) y lo llama.
+- **Como se verifica que el miniport quedo registrado en
+  `g_MiniportInitData`**: la copia es interna de `dxgkrnl.sys`, asi que no se
+  puede leer desde fuera. La prueba es su **efecto observable**: tras la
+  llamada, `dxgkrnl` invoca `DxgkDdiAddDevice` del miniport, y el stub del
+  test cuenta la llamada. Para provocarlo sin un adaptador de display real,
+  el test crea un PDO de mentira (sin `DO_DEVICE_INITIALIZING`, para que el
+  attach falle sin riesgo) y llama al `AddDevice` que `DpiInitialize` instalo
+  en su `DriverObject`. Los devices que aparecen (el FDO de `dxgkrnl` y el
+  PDO de mentira) se borran al final.
+- El test **restaura** el `DriverObject` que `DpiInitialize` secuestra
+  (`AddDevice`, `DriverUnload`), porque el miniport de verdad es quien debe
+  seguir siendo el dueno de su driver object.
+
+**Criterios de aceptacion (hito)**:
+
+1. `ninja` termina sin errores en las cuatro configuraciones.
+2. Corrida dirigida: **2 suites, 24 tests, 0 fallos** (`StartDxgKrnl` 5 tests y
+   `DxgKrnlHandshake` 19 tests, 0 fallos en las dos). El log de serie muestra
+   el handshake entero: `device \Device\DxgKrnl creado`, dos veces
+   `IOCTL_VIDEO_DDI_FUNC_REGISTER -> DpiInitialize=...`, el rechazo de la
+   version `0x1000`, el rechazo del miniport sin `AddDevice`, el
+   `DpiInitialize` con `Version=0x1052`, el `attach fallo` previsto y la
+   llamada al `DxgkDdiAddDevice` del miniport (`ctx=D0D0D0D0`).
+3. Regresion 0x600: **71 suites** (70 + la nueva), **>= 7983 tests**,
+   **<= 28 fallos**, `missing=[]`, `crashed=[]`. La linea base de 0x502 sigue
+   siendo **69 suites**: el test se lanza con la guarda
+   `if exist "%WINDIR%\system32\drivers\dxgkrnl.sys"`, que en 0x502 no se
+   cumple.
+4. Smoke 0x600: `passed: true`.
+
+**Lo que queda fuera de esta fase** (con honestidad): `displib` sigue sin
+enlazarse con nadie. Su camino de `ZwLoadDriver` exige que `dxgkrnl` **no**
+este cargado, asi que el test hace el handshake a mano en vez de llamar a
+`displib::DxgkInitialize`; el miniport real de la 4.3 es quien hara ese
+llamado. En la 4.2 tampoco hay adaptador de display, asi que el FDO de
+`dxgkrnl` se queda sin lower y el `DxgkDdiStartDevice` del miniport no llega
+a invoked (el stub solo cubre `AddDevice`).
+
 ### Fase 4.3 — PR3 · El miniport RDDM display-only
 
 La pieza que falta en los tres arboles: **no existe ningun driver de display

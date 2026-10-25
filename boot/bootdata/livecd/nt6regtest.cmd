@@ -233,4 +233,13 @@ if exist "%WINDIR%\bin\dxgkrnl_apitest.exe" (
     dbgprint --process "%WINDIR%\bin\dxgkrnl_apitest.exe StartDxgKrnl"
 )
 
+rem The handshake test needs the driver as well: it loads it, opens
+rem \Device\DxgKrnl and asks for the DpiInitialize pointer with
+rem IOCTL_VIDEO_DDI_FUNC_REGISTER. It goes after the suite above so the
+rem driver is already loaded and the state of its service stays consistent.
+if exist "%WINDIR%\system32\drivers\dxgkrnl.sys" (
+    dbgprint NT6SUITE dxgkrnl DxgKrnlHandshake
+    dbgprint --process "%WINDIR%\bin\kmtest.exe DxgKrnlHandshake"
+)
+
 dbgprint NT6REGTEST-DONE

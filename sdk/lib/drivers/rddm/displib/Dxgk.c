@@ -78,8 +78,7 @@ DxgkInitialize(
     DxgkrnlDeviceObject = 0;
     DpiInitialize = NULL;
     DPRINT1("Displib: DxgkInitialize - Starting a WDDM Driver\n");
-    if (!DriverObject,
-        !RegistryPath)
+    if (!DriverObject || !RegistryPath)
     {
         DPRINT1("DriverObject or RegistryPath is NULL\n");
         return STATUS_INVALID_PARAMETER;

@@ -63,6 +63,25 @@ trampas: `docs/nt6/HANDOFF-AI.md` seccion 4.5. Siguiente paso: **Fase 4.2**
 `IOCTL_VIDEO_DDI_FUNC_REGISTER`, la funcion de entrada `DpiInitialize` y el
 operador coma de `displib/Dxgk.c:82-84`).
 
+Nota de la ronda 9: **Fase 4.2 cerrada**. `dxgkrnl` ya sirve el contrato de
+`displib`: crea el device `\Device\DxgKrnl` (con su enlace simbolico) en su
+`DriverEntry`, atiende `IOCTL_VIDEO_DDI_FUNC_REGISTER` devolviendo la direccion
+de `DpiInitialize` (que es el cuerpo que ya existia dentro de `DxgkInitialize`,
+extraido tal cual y en cdecl como lo declara `displib`), registra el dispatch
+tambien en `IRP_MJ_INTERNAL_DEVICE_CONTROL` (que es el camino que usa
+`displib`) y corrige el operador coma de `displib/Dxgk.c`. La prueba es un
+**kmtest de kernel** (`modules/rostests/kmtests/dxgkrnl/`), porque el puntero
+que devuelve el IOCTL es una direccion de kernel: hace el handshake entero
+(cargar, abrir `\Device\DxgKrnl`, IOCTL por los dos caminos, llamar al
+puntero) y comprueba que el miniport queda registrado viendo como `dxgkrnl`
+invoca su `DxgkDdiAddDevice`: **19 checks, 0 fallos**. La regresion 0x600 queda
+en **71 suites, 7983 tests y 27 fallos** (`missing=[]`, `crashed=[]`) y la de
+0x502 **no cambia** (69 suites, 7780 tests, 27 fallos): la suite nueva va
+guardada en el `.cmd` por la existencia del driver, que en 5.2 no esta. Smoke
+0x600: `passed: true`. Siguiente paso: **Fase 4.3**, el miniport RDDM
+display-only (`win32ss/drivers/displays/wddm_dod/`), que es la pieza que no
+existe en ningun arbol.
+
 ## Configuraciones
 
 | Nombre | `DLL_EXPORT_VERSION` | Version de producto | Contratos NT 6.0 | Manifiesto |
@@ -88,6 +107,8 @@ operador coma de `displib/Dxgk.c:82-84`).
 | File-info de Vista (Get/Set) | operativo | apitest `SetFileInformationByHandle` (40 tests, 0 fallos) |
 | Enumeracion de recursos y temporizador de Vista | operativo | apitest `VistaResourceAndTimer` (16 tests, 0 fallos) |
 | Conversores de descriptor/mascara | operativo (sin expandir grupos) | apitest `ConvertSecurityDescriptor` |
+| Driver `dxgkrnl` | instalado y arrancando en 0x600 | apitest `StartDxgKrnl` (5 checks, 0 fallos) |
+| Contrato `dxgkrnl` <-> miniport (RDDM) | operativo: `\Device\DxgKrnl` + `IOCTL_VIDEO_DDI_FUNC_REGISTER` + `DpiInitialize` | kmtest `DxgKrnlHandshake` (19 checks, 0 fallos) |
 
 ## Desviaciones conocidas
 
@@ -139,12 +160,14 @@ operador coma de `displib/Dxgk.c:82-84`).
    pruebas.
 4. **Cerrar los stubs de kernel32 y advapi32** (234 en total) por prioridad de
    uso real.
-5. **Etapa 4 (graficos)**: la **Fase 4.1 esta cerrada** (`dxgkrnl.sys` compila,
-   se instala y arranca en 0x600; suite propia 5/5; regresion 70 suites,
-   7964 tests, 28 y 27 fallos, `missing=[]`, `crashed=[]`). Continua con la
-   **Fase 4.2**: el contrato RDDM↔DxgKrnl de verdad (`\Device\DxgKrnl`, el
-   IOCTL `IOCTL_VIDEO_DDI_FUNC_REGISTER`, `DpiInitialize` y el operador coma
-   de `displib/Dxgk.c:82-84`). El plan completo esta en
+5. **Etapa 4 (graficos)**: las **Fases 4.1 y 4.2 estan cerradas**
+   (`dxgkrnl.sys` compila, se instala y arranca en 0x600; suite propia 5/5;
+   kmtest del handshake 19/19; regresion 71 suites, 7983 tests, 27 fallos,
+   `missing=[]`, `crashed=[]`; 0x502 sin cambios: 69 suites, 7780 tests, 27
+   fallos). Continua con la **Fase 4.3**: el miniport RDDM display-only en
+   `win32ss/drivers/displays/wddm_dod/`, que es la pieza que no existe en
+   ningun arbol (y el punto donde hay que decidir como se enlaza el miniport
+   con el PDO de display de `videoprt`). El plan completo esta en
    `docs/nt6/ETAPA4.md` y el camino a WDDM completo con GPU en
    `docs/nt6/WDDM-ROADMAP.md`.
 6. **`win32u.dll`**: exporta 375 `NtGdi*` pero **nadie lo importa** y sus stubs

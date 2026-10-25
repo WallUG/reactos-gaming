@@ -1,10 +1,19 @@
 #include "dxgkrnl.h"
+#include <reactos/rddm/rddm_private.h>
 #define NDEBUG
 #include <debug.h>
 
 PDRIVER_OBJECT g_DxgkrnlDriverObject = NULL;
 DRIVER_INITIALIZATION_DATA g_MiniportInitData;
 BOOLEAN g_DxgkrnlInitialized = FALSE;
+PDEVICE_OBJECT g_DxgkrnlDeviceObject = NULL;
+
+static
+NTSTATUS
+DpiInitialize(
+    _In_ PDRIVER_OBJECT DriverObject,
+    _In_ PUNICODE_STRING RegistryPath,
+    _In_ PDRIVER_INITIALIZATION_DATA DriverInitializationData);
 
 static
 NTSTATUS
@@ -45,7 +54,36 @@ DxgkDispatchDeviceControl(
     _In_ PDEVICE_OBJECT DeviceObject,
     _In_ PIRP Irp)
 {
+    PIO_STACK_LOCATION Stack = IoGetCurrentIrpStackLocation(Irp);
     PDXGKRNL_FDO_EXTENSION Ext = (PDXGKRNL_FDO_EXTENSION)DeviceObject->DeviceExtension;
+
+    if (DeviceObject == g_DxgkrnlDeviceObject &&
+        Stack->Parameters.DeviceIoControl.IoControlCode == IOCTL_VIDEO_DDI_FUNC_REGISTER)
+    {
+        PVOID Buffer = Irp->UserBuffer;
+        ULONG Length = Stack->Parameters.DeviceIoControl.OutputBufferLength;
+
+        if (!Buffer || Length < sizeof(PVOID))
+        {
+            Irp->IoStatus.Status = STATUS_BUFFER_TOO_SMALL;
+            Irp->IoStatus.Information = 0;
+            IoCompleteRequest(Irp, IO_NO_INCREMENT);
+            return STATUS_BUFFER_TOO_SMALL;
+        }
+
+        if (Irp->RequestorMode == UserMode)
+            ProbeForWrite(Buffer, Length, sizeof(PVOID));
+
+        *(PVOID *)Buffer = (PVOID)DpiInitialize;
+
+        DPRINT1("DxgKrnl: IOCTL_VIDEO_DDI_FUNC_REGISTER -> DpiInitialize=%p\n", (PVOID)DpiInitialize);
+
+        Irp->IoStatus.Status = STATUS_SUCCESS;
+        Irp->IoStatus.Information = sizeof(PVOID);
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+        return STATUS_SUCCESS;
+    }
+
     /* Sin lower ni miniport no hay nada que atender: no fingir SUCCESS */
     if (Ext && Ext->LowerDevice)
         return DxgkForwardIrp(DeviceObject, Irp);
@@ -173,27 +211,38 @@ NTAPI
 DxgkDriverUnload(
     _In_ PDRIVER_OBJECT DriverObject)
 {
+    UNICODE_STRING SymbolicLinkName = RTL_CONSTANT_STRING(L"\\DosDevices\\DxgKrnl");
+
     DPRINT1("DxgKrnl: Unload\n");
+
+    if (g_DxgkrnlDeviceObject)
+    {
+        IoDeleteSymbolicLink(&SymbolicLinkName);
+        IoDeleteDevice(g_DxgkrnlDeviceObject);
+        g_DxgkrnlDeviceObject = NULL;
+    }
+
     g_DxgkrnlDriverObject = NULL;
     g_DxgkrnlInitialized = FALSE;
     RtlZeroMemory(&g_MiniportInitData, sizeof(g_MiniportInitData));
 }
 
 /*
- * DxgkInitialize: exportada por dxgkrnl.sys, llamada por el miniport WDDM.
- * Fase 1: valida version, guarda DRIVER_INITIALIZATION_DATA, instala
- * AddDevice + dispatches PnP/Create. Mantiene Start=3 manual (hivesys.inf),
- * nunca boot driver (txtsetup.sif comentado).
+ * DpiInitialize: el puntero que el miniport recibe por el IOCTL
+ * IOCTL_VIDEO_DDI_FUNC_REGISTER. Es el mismo cuerpo que DxgkInitialize
+ * (el export que usa el modelo WDDM clasico): valida la version del
+ * miniport, guarda DRIVER_INITIALIZATION_DATA y instala los dispatches.
  */
+static
 NTSTATUS
-DxgkInitialize(
+DpiInitialize(
     _In_ PDRIVER_OBJECT DriverObject,
     _In_ PUNICODE_STRING RegistryPath,
     _In_ PDRIVER_INITIALIZATION_DATA DriverInitializationData)
 {
     UNREFERENCED_PARAMETER(RegistryPath);
 
-    DPRINT1("DxgKrnl: DxgkInitialize Version=0x%lx AddDevice=%p StartDevice=%p\n",
+    DPRINT1("DxgKrnl: DpiInitialize Version=0x%lx AddDevice=%p StartDevice=%p\n",
            DriverInitializationData ? DriverInitializationData->Version : 0,
            DriverInitializationData ? DriverInitializationData->DxgkDdiAddDevice : NULL,
            DriverInitializationData ? DriverInitializationData->DxgkDdiStartDevice : NULL);
@@ -202,8 +251,7 @@ DxgkInitialize(
         return STATUS_INVALID_PARAMETER;
 
     /* Acepta Vista (0x1052+) y Win7+; rechaza resto */
-    if (DriverInitializationData->Version < DXGKDDI_INTERFACE_VERSION_VISTA &&
-        DriverInitializationData->Version < 0x1052)
+    if (DriverInitializationData->Version < DXGKDDI_INTERFACE_VERSION_VISTA)
     {
         DPRINT1("DxgKrnl: miniport version 0x%lx no soportada\n",
                 DriverInitializationData->Version);
@@ -227,10 +275,26 @@ DxgkInitialize(
     DriverObject->MajorFunction[IRP_MJ_CLOSE] = DxgkDispatchCreateClose;
     DriverObject->MajorFunction[IRP_MJ_PNP] = DxgkDispatchPnp;
     DriverObject->MajorFunction[IRP_MJ_DEVICE_CONTROL] = DxgkDispatchDeviceControl;
+    DriverObject->MajorFunction[IRP_MJ_INTERNAL_DEVICE_CONTROL] = DxgkDispatchDeviceControl;
     DriverObject->DriverUnload = DxgkDriverUnload;
 
     DPRINT1("DxgKrnl: inicializado, esperando miniport (Start=3 manual)\n");
     return STATUS_SUCCESS;
+}
+
+/*
+ * DxgkInitialize: exportada por dxgkrnl.sys, llamada por el miniport WDDM.
+ * Fase 1: valida version, guarda DRIVER_INITIALIZATION_DATA, instala
+ * AddDevice + dispatches PnP/Create. Mantiene Start=3 manual (hivesys.inf),
+ * nunca boot driver (txtsetup.sif comentado).
+ */
+NTSTATUS
+DxgkInitialize(
+    _In_ PDRIVER_OBJECT DriverObject,
+    _In_ PUNICODE_STRING RegistryPath,
+    _In_ PDRIVER_INITIALIZATION_DATA DriverInitializationData)
+{
+    return DpiInitialize(DriverObject, RegistryPath, DriverInitializationData);
 }
 
 /*
@@ -350,6 +414,10 @@ DriverEntry(
     IN PDRIVER_OBJECT DriverObject,
     IN PUNICODE_STRING RegistryPath)
 {
+    UNICODE_STRING DeviceName = RTL_CONSTANT_STRING(L"\\Device\\DxgKrnl");
+    UNICODE_STRING SymbolicLinkName = RTL_CONSTANT_STRING(L"\\DosDevices\\DxgKrnl");
+    NTSTATUS Status;
+
     UNREFERENCED_PARAMETER(RegistryPath);
 
     DPRINT1("DxgKrnl: DriverEntry (operativo display-only, Start=3 manual, invoca miniport si hay)\n");
@@ -360,7 +428,38 @@ DriverEntry(
     DriverObject->MajorFunction[IRP_MJ_CLOSE] = DxgkDispatchCreateClose;
     DriverObject->MajorFunction[IRP_MJ_PNP] = DxgkDispatchPnp;
     DriverObject->MajorFunction[IRP_MJ_DEVICE_CONTROL] = DxgkDispatchDeviceControl;
+    DriverObject->MajorFunction[IRP_MJ_INTERNAL_DEVICE_CONTROL] = DxgkDispatchDeviceControl;
     DriverObject->DriverUnload = DxgkDriverUnload;
+
+    /* Device de control: por el el miniport obtiene el puntero a
+       DpiInitialize con IOCTL_VIDEO_DDI_FUNC_REGISTER (contrato RDDM). */
+    Status = IoCreateDevice(DriverObject,
+                            sizeof(DXGKRNL_FDO_EXTENSION),
+                            &DeviceName,
+                            FILE_DEVICE_VIDEO,
+                            FILE_DEVICE_SECURE_OPEN,
+                            FALSE,
+                            &g_DxgkrnlDeviceObject);
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("DxgKrnl: IoCreateDevice(\\Device\\DxgKrnl) fallo 0x%lx\n", Status);
+        return Status;
+    }
+
+    RtlZeroMemory(g_DxgkrnlDeviceObject->DeviceExtension,
+                  sizeof(DXGKRNL_FDO_EXTENSION));
+    g_DxgkrnlDeviceObject->Flags &= ~DO_DEVICE_INITIALIZING;
+
+    Status = IoCreateSymbolicLink(&SymbolicLinkName, &DeviceName);
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("DxgKrnl: IoCreateSymbolicLink fallo 0x%lx\n", Status);
+        IoDeleteDevice(g_DxgkrnlDeviceObject);
+        g_DxgkrnlDeviceObject = NULL;
+        return Status;
+    }
+
+    DPRINT1("DxgKrnl: device \\Device\\DxgKrnl creado (%p)\n", g_DxgkrnlDeviceObject);
 
     return STATUS_SUCCESS;
 } // end DriverEntry()

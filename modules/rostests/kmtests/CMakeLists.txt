@@ -4,6 +4,7 @@ include_directories(include)
 #
 # subdirectories containing special-purpose drivers
 #
+add_subdirectory(dxgkrnl)
 add_subdirectory(example)
 add_subdirectory(fltmgr)
 add_subdirectory(hidparse)
@@ -160,6 +161,7 @@ list(APPEND KMTEST_SOURCE
     kmtest/support.c
     kmtest/testlist.c
 
+    dxgkrnl/DxgKrnlHandshake_user.c
     example/Example_user.c
 
     fltmgr/fltmgr_load/fltmgr_user.c

@@ -148,7 +148,7 @@ Cuando un test falle y el error impreso no cuadre, **sospecha de esto primero**.
 | Config | Suites | Tests | Fallos | Condicionales | Perdidas | Crash |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | `0x502` (5.2) | 69 | 7787 | **26** | +10 (`SetConsoleWindowInfo`), +1 (`ServiceNetwork`, inestable) | 0 | 0 |
-| `0x600-nt6` (6.0) | 70 | 7964 | **28** | +10 (`SetConsoleWindowInfo`), +1 (`LockServiceDatabase`), +1 (`ServiceNetwork`, inestable) | 0 | 0 |
+| `0x600-nt6` (6.0) | 71 | 7983 | **27** | +10 (`SetConsoleWindowInfo`), +1 (`LockServiceDatabase`), +1 (`ServiceNetwork`, inestable) | 0 | 0 |
 
 Los 26 fallos estables de 5.2 (identicos en NT6): `FindActCtxSectionStringW` (10),
 `SystemFirmware` (10), `DefaultActCtx` (1), `JapaneseCalendar` (1),
@@ -161,10 +161,13 @@ suites que en 5.2 se saltaban, las tres con 0 fallos: `InitOnce` (21 tests),
 `SetFileInformationByHandle` (40), `VistaResourceAndTimer` (16).
 
 Desde la Fase 4.1, la variante 0x600 tiene **70 suites**: se sumo
-`StartDxgKrnl` (5 checks, 0 fallos), la suite del propio PR. La linea base de
-0x502 **no cambia**: ni el driver, ni el servicio, ni la suite existen en 5.2.
+`StartDxgKrnl` (5 checks, 0 fallos), la suite del propio PR. Desde la Fase 4.2
+tiene **71**: se sumo `DxgKrnlHandshake` (19 checks, 0 fallos), el handshake
+`dxgkrnl` <-> miniport. La linea base de 0x502 **no cambia**: ni el driver, ni
+el servicio, ni las suites existen en 5.2 (la segunda va guardada en el `.cmd`
+por `if exist "%WINDIR%\system32\drivers\dxgkrnl.sys"`).
 
-### 3.3 Etapa 4 (graficos): Fase 4.1 verificada (driver carga)
+### 3.3 Etapa 4 (graficos): Fase 4.1 y 4.2 verificadas
 
 Decidido: **el driver `dxgkrnl` es 0x600-only**. No se compila ni se instala
 en las builds 0x502: la migracion va hacia NT 6.0, el `.spec` ya usa
@@ -229,18 +232,49 @@ GPU en `docs/nt6/WDDM-ROADMAP.md`. Resumen:
   `dxgkrnl.sys` carga.** Ojo: ese prototipo **nunca se ha compilado**.
 - **Fase 4.2**: que dxgkrnl sirva el contrato de displib (device
   `\Device\DxgKrnl` + IOCTL `IOCTL_VIDEO_DDI_FUNC_REGISTER` + `DpiInitialize`).
+  **Hecha**: las tres piezas estan implementadas y verificadas con el kmtest
+  `DxgKrnlHandshake` (19 checks, 0 fallos).
 - **Fase 4.3**: el miniport RDDM display-only, que **no existe en ningun
   arbol** (va en `win32ss/drivers/displays/wddm_dod/`).
 - **Fase 4.4**: implementar `DxStartupDxgkInt()` (CORE-20027).
 - **Fase 4.5**: contrato honesto de las 57 syscalls + emulacion de las 52
   exports user-mode muertas.
 
+**Estado de la Fase 4.2 (PR2)**: el contrato de `displib` **ya lo sirve
+`dxgkrnl`** y esta verificado en el invitado:
+
+- `dxgkrnl` crea en `DriverEntry` el device de control `\Device\DxgKrnl` (y
+  el enlace `\DosDevices\DxgKrnl`), ademas del FDO del adaptador, que sigue
+  siendo lo de `DxgkAddDevice`.
+- `DxgkDispatchDeviceControl` atiende `IOCTL_VIDEO_DDI_FUNC_REGISTER` y
+  devuelve en el buffer la direccion de `DpiInitialize`. El dispatch se
+  registra tambien en `IRP_MJ_INTERNAL_DEVICE_CONTROL`, que es el camino que
+  usa `displib` (`IoBuildDeviceIoControlRequest(..., TRUE, ...)` es interno).
+- `DpiInitialize` es el cuerpo que ya existia dentro de `DxgkInitialize`
+  (extraido tal cual); `DxgkInitialize` lo llama. Es **cdecl**, como lo
+  declara `displib`.
+- Corregido el **operador coma** de `displib/Dxgk.c` (`if (!DriverObject,
+  !RegistryPath)` solo comprobaba `RegistryPath`).
+- Test propio: `modules/rostests/kmtests/dxgkrnl/` (kmtest de kernel, porque
+  el puntero que devuelve el IOCTL es una direccion de kernel): **19 checks, 0
+  fallos**. Hace el handshake entero (cargar, abrir `\Device\DxgKrnl`, IOCTL
+  por los dos caminos, llamar al puntero) y comprueba que el miniport queda
+  registrado viendo como `dxgkrnl` invoca su `DxgkDdiAddDevice`.
+- Regresion 0x600: **71 suites, 7983 tests, 27 fallos**, `missing=[]`,
+  `crashed=[]`. Regresion 0x502: **69 suites, 7780 tests, 27 fallos** (sin
+  cambios: la suite va guardada por la existencia del driver). Smoke 0x600:
+  `passed: true`.
+- **Lo que sigue fuera de la 4.2**: `displib` sigue sin enlazarse con nadie
+  (su `ZwLoadDriver` exige que `dxgkrnl` no este cargado, asi que el test hace
+  el handshake a mano) y no hay adaptador de display, asi que el
+  `DxgkDdiStartDevice` del miniport no llega a invoked.
+
 Lo que hay que saber antes de tocarlo, y que no esta en ningun sitio mas:
 **las dos mitades del prototipo no encajan**. `displib` espera que el miniport
 cargue dxgkrnl y se registre via `\Device\DxgKrnl` + IOCTL; el prototipo de
 dxgkrnl espera que win32k lo llame por la export `DxgkInitialize` y que el
 miniport se registre por el global `g_MiniportInitData`. Hay que reconciliarlos
-adoptando el modelo de `displib`.
+adoptando el modelo de `displib` (eso ya esta hecho en la 4.2).
 
 Y un aviso sobre la linea base: **`vkd3d` si existe** (`sdk/lib/vkd3d/`, 27
 fuentes), pero es una libreria estatica (`libvkd3d.a`) enlazada dentro de
@@ -589,23 +623,23 @@ python3 tools/nt6/inventory.py --help
    en `docs/nt6/INVENTARIO.md`. Cerrarlos por prioridad de uso real, con el
    arnes como puerta.
 3. **Etapa 3 (servicios y subsistemas)**: 5 huecos de contrato documentados.
-4. **Etapa 4 (graficos)**: **Fase 4.1 cerrada y commiteada**
-   (`7062af3d12a`). El driver compila en 0x600, no existe en 0x502, **se
-   instala y carga**, y la suite propia del PR da **0 fallos**. La regresion
-   0x600 esta **limpia** (70 suites, 7964 tests, 28 y 27 fallos,
-   `missing=[]`, `crashed=[]`) despues de corregir el bug del SCM (§4.5).
-   Lo que queda es la **Fase 4.2**. El plan esta en `docs/nt6/ETAPA4.md` (6
-   fases, con el hito de que `dxgkrnl.sys` compile y cargue). Corregido el dato
-   que estaba mal: son **57** syscalls `GdiDdDDI*` en la tabla de win32k (55 en
-   `ntgdi/d3dkmt.c` y 2 en `reactx/ntddraw/d3dkmt.c`), **48** devuelven
+4. **Etapa 4 (graficos)**: **Fases 4.1 y 4.2 cerradas**. El driver compila en
+   0x600, no existe en 0x502, **se instala y carga**, y sus dos suites propias
+   dan **0 fallos** (`StartDxgKrnl` 5 checks, `DxgKrnlHandshake` 19 checks).
+   La regresion 0x600 esta **limpia** (71 suites, 7983 tests, 27 fallos,
+   `missing=[]`, `crashed=[]`) y la de 0x502 no cambia (69 suites, 7780 tests,
+   27 fallos). El plan esta en `docs/nt6/ETAPA4.md` (6 fases, con el hito de
+   que `dxgkrnl.sys` compile y cargue). Corregido el dato que estaba mal: son
+   **57** syscalls `GdiDdDDI*` en la tabla de win32k (55 en `ntgdi/d3dkmt.c` y
+   2 en `reactx/ntddraw/d3dkmt.c`), **48** devuelven
    `STATUS_PROCEDURE_NOT_FOUND`, 4 devuelven STATUS_UNKNOWN con `return 1` y 2
    devuelven STATUS_SUCCESS sin rellenar la struct (`OpenAdapterFromHdc`,
    `OpenAdapterFromGdiDisplayName`). De las 60 exports user-mode `D3DKMT*`,
    solo 8 tienen emulacion. Decidido: el driver `dxgkrnl` es **0x600-only**.
    El camino a WDDM completo con GPU esta en `docs/nt6/WDDM-ROADMAP.md`.
-   Siguiente paso: **Fase 4.2**, que es reconciliar las dos mitades (device
-   `\Device\DxgKrnl` + IOCTL `IOCTL_VIDEO_DDI_FUNC_REGISTER` + `DpiInitialize`)
-   y corregir el bug del operador coma de `displib/Dxgk.c:82-84`.
+   Siguiente paso: **Fase 4.3**, el miniport RDDM display-only en
+   `win32ss/drivers/displays/wddm_dod/`, que es la pieza que no existe en
+   ningun arbol.
 5. **Etapas 5 a 7** (controladores, migracion del kernel, consolidacion): la
    6 depende de cerrar los contratos de D2 (`ETHREAD`/`EPROCESS` mas grandes
    que en Windows NT 6.0).
@@ -707,8 +741,10 @@ sustituido) que que haya una regresion real.
 
 ReactOS con migracion a NT 6.0; cuatro configuraciones que compilan y
 arrancan; regresion real con 69 suites sobre el sistema instalado en 5.2
-(7787 tests y 26 fallos) y 70 suites en 6.0 (7964 tests y 28 fallos), con el
-driver `dxgkrnl` de la Fase 4.1 **instalado y cargando** en el invitado; y
+(7787 tests y 26 fallos) y 71 suites en 6.0 (7983 tests y 27 fallos), con el
+driver `dxgkrnl` **instalado y cargando** en el invitado y el handshake
+`dxgkrnl` <-> miniport (`\Device\DxgKrnl` + `IOCTL_VIDEO_DDI_FUNC_REGISTER` +
+`DpiInitialize`) **verificado con un kmtest de kernel**; y
 **la leccion central de esta rama: ninguna afirmacion de este repo se acepta
 sin un comando que la demuestre**, porque el trabajo previo de otro modelo de
 IA la lleno de afirmaciones que no resistieron la primera verificacion real.

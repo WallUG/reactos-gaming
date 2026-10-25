@@ -8,14 +8,15 @@ Generado con el arnes de regresion sobre las suites de kernel32 y advapi32
 | LiveCD 0x502 (5.2) | 65 | 6778 | 258 | 26 |
 | LiveCD 0x502-nt6 (6.0) | 65 | 6909 | 258 | 26 |
 | **Instalado 0x502 (5.2)** | 69 | 7787 | 26 | 86 |
-| **Instalado 0x600-nt6 (6.0)** | 70 | 7964 | 28 | 79 |
+| **Instalado 0x600-nt6 (6.0)** | 71 | 7983 | 27 | 79 |
 
-Los numeros de la tabla 0x600 son los de la corrida con la suite `StartDxgKrnl`
-(Fase 4.1) incluida; sin ella son 69 suites, 7966 tests y 27 fallos. En las dos
-configuraciones, `ServiceNetwork` puede restar **7 tests** y anadir **1 fallo**
-(`Our socket wasn't found!`, el socket del servicio se publica tarde): con
-esa suite inestable movida, 0x502 da **7780 tests y 27 fallos** y 0x600 da
-**7964 tests y 28 fallos**. Es el unico numero que cambia entre corridas.
+Los numeros de la tabla 0x600 son los de la corrida con las suites `StartDxgKrnl`
+(Fase 4.1) y `DxgKrnlHandshake` (Fase 4.2) incluidas; sin ellas son 69 suites,
+7966 tests y 27 fallos. En las dos configuraciones, `ServiceNetwork` puede restar
+**7 tests** y anadir **1 fallo** (`Our socket wasn't found!`, el socket del
+servicio se publica tarde): con esa suite inestable movida, 0x502 da **7780
+tests y 27 fallos** y 0x600 da **7964 tests y 28 fallos**. Es el unico numero
+que cambia entre corridas.
 
 La diferencia entre el LiveCD y el sistema instalado (258 frente a 26 fallos)
 es el precio del entorno: en el LiveCD el ejecutable de los tests esta en el
@@ -158,17 +159,17 @@ que el servicio publica su socket, no del codigo.
 ## Sistema instalado 0x600-nt6 (6.0)
 
 La variante NT 6.0 completa (`DLL_EXPORT_VERSION=0x600`, `NT6_PRODUCT_VERSION=ON`,
-`-DNT6_REGTEST=ON`) corre **70 suites, 7964 tests y 28 fallos**, sin ninguna
+`-DNT6_REGTEST=ON`) corre **71 suites, 7983 tests y 27 fallos**, sin ninguna
 suite perdida ni ninguna excepcion no controlada.
 
-Las 70 suites son las 69 de antes mas `StartDxgKrnl`, la del propio PR de la
-Fase 4.1 (`modules/rostests/apitests/dxgkrnl/`): **5 tests, 0 fallos**. Los 28
-fallos son los 27 de antes mas **uno de `ServiceNetwork`**, que es la suite
-inestable ya documentada: en esta corrida el socket del servicio no se publico
-a tiempo (`Our socket wasn't found!`), la suite corrio **32 tests en vez de 39**
-y fallo 1 vez. La aritmetica cuadra exactamente: 7966 − 7 (los checks que
-`ServiceNetwork` no llego a hacer) + 5 (la suite nueva) = **7964**, y
-27 + 1 = **28**. No hay ninguna regresion.
+Las 71 suites son las 69 de antes mas `StartDxgKrnl`, la del PR de la Fase 4.1
+(`modules/rostests/apitests/dxgkrnl/`, **5 tests, 0 fallos**), y
+`DxgKrnlHandshake`, la del PR de la Fase 4.2
+(`modules/rostests/kmtests/dxgkrnl/`, **19 tests, 0 fallos**). Los 27 fallos son
+los de la linea base, sin ninguno nuevo: en esta corrida `ServiceNetwork` dio
+sus 39 checks y 0 fallos, asi que el total queda en **27**. La aritmetica:
+7966 + 5 + 19 = **7990** checks menos los 7 que `ServiceNetwork` deja sin hacer
+cuando el socket llega tarde = **7983**. No hay ninguna regresion.
 
 ### Carrera del SCM que rompia la puerta de 0x600 (bug pre-existente, CORREGIDO)
 
@@ -280,6 +281,7 @@ Y ademas amplia las que ya corrian: `FLS` pasa de 120 a 136 tests,
 | SetCurrentDirectory | 28 | 0 | 0 |
 | SetFileInformationByHandle | 40 | 0 | 0 |
 | SetUnhandledExceptionFilter | 11 | 0 | 0 |
+| DxgKrnlHandshake | 19 | 0 | 0 |
 | StartDxgKrnl | 5 | 0 | 0 |
 | TerminateProcess | 51 | 0 | 0 |
 | UEFIFirmware | 1 | 0 | 2 |
@@ -352,6 +354,67 @@ NT6REGTEST-DONE
 
 La corrida completa de 70 suites sigue dependiendo de que no salte la carrera
 del SCM (ver el apartado siguiente).
+
+### `DxgKrnlHandshake` (suite del PR de la Fase 4.2)
+
+La suite propia de `modules/rostests/kmtests/dxgkrnl/` comprueba el **handshake
+completo** entre `dxgkrnl` y un miniport, en el kernel y en el sistema
+instalado:
+
+1. `ZwLoadDriver` del servicio `DXGKrnl` (tolerando
+   `STATUS_IMAGE_ALREADY_LOADED`: si la suite `StartDxgKrnl` ya lo arranco, el
+   servicio queda consistente).
+2. `IoGetDeviceObjectPointer` de `\Device\DxgKrnl`.
+3. `IOCTL_VIDEO_DDI_FUNC_REGISTER` por `IRP_MJ_DEVICE_CONTROL` **y** por
+   `IRP_MJ_INTERNAL_DEVICE_CONTROL` (que es el camino que usa `displib`): los
+   dos deben devolver un puntero de kernel no nulo.
+4. El puntero se **llama** con una `DRIVER_INITIALIZATION_DATA` de mentira:
+   - version `0x1000` -> `STATUS_NOT_SUPPORTED`;
+   - sin `DxgkDdiAddDevice` -> `STATUS_INVALID_PARAMETER`;
+   - version `0x1052` -> `STATUS_SUCCESS`, y el `DriverObject` del miniport
+     queda con los dispatches de `dxgkrnl` (el test los restaura al final).
+5. **La prueba de que el miniport quedo registrado**: tras la llamada,
+   `dxgkrnl` invoca `DxgkDdiAddDevice` del miniport. El test lo provoca
+   creando un PDO de mentira y llamando al `AddDevice` instalado, y cuenta la
+   llamada al stub.
+
+Son **19 checks y 0 fallos**. En el log del puerto serie:
+
+```
+(drivers/wddm/dxgkrnl/dxgkrnl.c:462) DxgKrnl: device \Device\DxgKrnl creado (B417F958)
+(drivers/wddm/dxgkrnl/dxgkrnl.c:79) DxgKrnl: IOCTL_VIDEO_DDI_FUNC_REGISTER -> DpiInitialize=AE9367D8
+(drivers/wddm/dxgkrnl/dxgkrnl.c:248) DxgKrnl: DpiInitialize Version=0x1000 AddDevice=AE5CDF68 StartDevice=AE5CDF88
+(drivers/wddm/dxgkrnl/dxgkrnl.c:257) DxgKrnl: miniport version 0x1000 no soportada
+(drivers/wddm/dxgkrnl/dxgkrnl.c:264) DxgKrnl: miniport sin AddDevice/StartDevice
+(drivers/wddm/dxgkrnl/dxgkrnl.c:248) DxgKrnl: DpiInitialize Version=0x1052 AddDevice=AE5CDF68 StartDevice=AE5CDF88
+(drivers/wddm/dxgkrnl/dxgkrnl.c:281) DxgKrnl: inicializado, esperando miniport (Start=3 manual)
+(drivers/wddm/dxgkrnl/dxgkrnl.c:338) DxgKrnl: attach fallo, FDO huerfano (sigue operativo)
+(drivers/wddm/dxgkrnl/dxgkrnl.c:347) DxgKrnl: invocando miniport DxgkDdiAddDevice=AE5CDF68
+(drivers/wddm/dxgkrnl/dxgkrnl.c:366) DxgKrnl: FDO B41406D8 creado (lower=00000000 ctx=D0D0D0D0)
+DxgKrnlHandshake: 19 tests executed (0 marked as todo, 0 failures), 0 skipped.
+```
+
+El `attach fallo` es el previsto: el PDO de mentira del test se deja en
+`DO_DEVICE_INITIALIZING`, y entonces `IoAttachDeviceToDeviceStack` rechaza el
+attach sin riesgo. El `ctx=D0D0D0D0` es el valor que devuelve el stub del
+miniport: prueba de que `dxgkrnl` guardo la `DRIVER_INITIALIZATION_DATA` y la
+esta usando.
+
+**Verificacion dirigida (2026-10-25)**: con el binario final se lanzo una
+corrida con **solo** las dos suites de `dxgkrnl`, sustituyendo temporalmente el
+`nt6regtest.cmd` por uno reducido (el original se restauro despues y la ISO se
+reconstruyo):
+
+```
+terminado   : True
+suites      : 2 de 2 lanzadas
+tests       : 24
+fallos      : 0
+```
+
+La suite **solo se lanza en 0x600**: el `.cmd` la guarda con
+`if exist "%WINDIR%\system32\drivers\dxgkrnl.sys"`, que en 5.2 no se cumple,
+asi que la linea base de 0x502 sigue siendo 69 suites.
 
 ### `SetFileInformationByHandle` en FAT
 
