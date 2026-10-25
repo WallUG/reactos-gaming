@@ -82,6 +82,43 @@ guardada en el `.cmd` por la existencia del driver, que en 5.2 no esta. Smoke
 display-only (`win32ss/drivers/displays/wddm_dod/`), que es la pieza que no
 existe en ningun arbol.
 
+Nota de la ronda 10: **Fase 4.3 cerrada**. El miniport RDDM display-only
+(`win32ss/drivers/displays/wddm_dod/`, `wddm_dod.sys`) **existe de verdad** y
+**se registra con `dxgkrnl`** por el contrato de `displib`: el servicio
+`WddmDod` arranca, `displib` habla el IOCTL `IOCTL_VIDEO_DDI_FUNC_REGISTER`,
+`DpiInitialize` acepta la version `0x300e` de la ruta KMDOD y `dxgkrnl`
+invoca el `DxgkDdiAddDevice` y el `DxgkDdiStartDevice` **del miniport**: las
+**dos mitades** hablan en el log del puerto serie (`registrado con dxgkrnl`).
+La prueba es un apitest nuevo (`StartWddmDod`, **5 checks, 0 fallos**); la
+corrida dirigida de las tres suites de graficos da **29 tests, 0 fallos**. La
+regresion 0x600 queda en **72 suites, 7988 tests y 27 fallos**
+(`missing=[]`, `crashed=[]`) y la de 0x502 **no cambia** (69 suites, 7780
+tests, 27 fallos): el driver y el servicio son 0x600-only y la suite va
+guardada en el `.cmd` por la existencia del `.sys`. Smoke 0x600: `passed: true`.
+
+La primera regresion de esta fase, ademas, destapo un **bug pre-existente del
+heap de RTL** (`sdk/lib/rtl/heap.c:342`): el heap guarda las clases de tamano
+en el bitmap `FreeHintBitmap` y en la lista global `FreeLists`, y los dos se
+desincronizaban de forma **intermitente** (2 de 5 corridas). Cuando eso pasa,
+la busqueda de la clase mayor devuelve `0xFFFFFFFF` y el codigo escribia
+**fuera del heap** (`Heap->FreeHints[0xFFFFFFFF]`), con lo que el heap se
+corrompia y la corrida se colgaba con tres asserts. **Corregido**: esa rama
+no vuelve a usar un indice de hint invalido y, si el bitmap y la lista estan
+desincronizados, el heap **se reconstruye solo**
+(`RtlpRebuildFreeList()`). La razon por la que se desincronizan no se ha
+identificado. Diagnostico completo: `docs/nt6/HANDOFF-AI.md` seccion 4.6.
+
+La regresion **0x502** destapo ademas una **carrera del SCM** (tambien
+pre-existente): el contador de ejecucion de la imagen de un servicio se
+modificaba bajo **dos locks distintos** (la seccion critica del control en el
+arranque, el lock de la base de datos en la parada), y la imagen se liberaba
+mientras otro hilo la usaba. **Corregido** con `ScmStopServiceImage()`: el
+contador se lee y se modifica **siempre bajo el `ControlServiceCriticalSection`**
+y el paquete `SERVICE_CONTROL_STOP` se envia fuera de ese lock. Con el
+arreglo, 0x502 vuelve a la linea base. Diagnostico completo:
+`docs/nt6/HANDOFF-AI.md` seccion 4.7. Siguiente paso: **Fase 4.4**,
+que win32k enganche a `dxgkrnl` de verdad (`DxStartupDxgkInt()`, CORE-20027).
+
 ## Configuraciones
 
 | Nombre | `DLL_EXPORT_VERSION` | Version de producto | Contratos NT 6.0 | Manifiesto |
@@ -109,6 +146,7 @@ existe en ningun arbol.
 | Conversores de descriptor/mascara | operativo (sin expandir grupos) | apitest `ConvertSecurityDescriptor` |
 | Driver `dxgkrnl` | instalado y arrancando en 0x600 | apitest `StartDxgKrnl` (5 checks, 0 fallos) |
 | Contrato `dxgkrnl` <-> miniport (RDDM) | operativo: `\Device\DxgKrnl` + `IOCTL_VIDEO_DDI_FUNC_REGISTER` + `DpiInitialize` | kmtest `DxgKrnlHandshake` (19 checks, 0 fallos) |
+| Miniport RDDM display-only | registrado con `dxgkrnl`: `DxgkDdiAddDevice` + `DxgkDdiStartDevice` invoked de verdad | apitest `StartWddmDod` (5 checks, 0 fallos) |
 
 ## Desviaciones conocidas
 
@@ -160,14 +198,19 @@ existe en ningun arbol.
    pruebas.
 4. **Cerrar los stubs de kernel32 y advapi32** (234 en total) por prioridad de
    uso real.
-5. **Etapa 4 (graficos)**: las **Fases 4.1 y 4.2 estan cerradas**
+5. **Etapa 4 (graficos)**: las **Fases 4.1, 4.2 y 4.3 estan cerradas**
    (`dxgkrnl.sys` compila, se instala y arranca en 0x600; suite propia 5/5;
-   kmtest del handshake 19/19; regresion 71 suites, 7983 tests, 27 fallos,
-   `missing=[]`, `crashed=[]`; 0x502 sin cambios: 69 suites, 7780 tests, 27
-   fallos). Continua con la **Fase 4.3**: el miniport RDDM display-only en
-   `win32ss/drivers/displays/wddm_dod/`, que es la pieza que no existe en
-   ningun arbol (y el punto donde hay que decidir como se enlaza el miniport
-   con el PDO de display de `videoprt`). El plan completo esta en
+   kmtest del handshake 19/19; apitest del miniport 5/5; regresion 72 suites,
+   7988 tests, 27 fallos, `missing=[]`, `crashed=[]`, sin asserts del heap;
+   0x502 sin cambios: 69 suites, 7780 tests, 27 fallos). El miniport RDDM
+   display-only (`win32ss/drivers/displays/wddm_dod/`) ya se registra con
+   `dxgkrnl` y recibe su `AddDevice`/`StartDevice`; la costura con `videoprt`
+   se resolvio con un **adaptador sintetico** que crea el propio `dxgkrnl`
+   (ReactOS no tiene PDO de display para el). Continua con la **Fase 4.4**:
+   `DxStartupDxgkInt()` (CORE-20027), que win32k enganche a `dxgkrnl` de
+   verdad, con el VidPn de verdad (y los tres DDI que faltan en este arbol:
+   `QueryDisplayConfig`, `SetVidPnSourceOwner` y
+   `WaitForVerticalBlankEvent`). El plan completo esta en
    `docs/nt6/ETAPA4.md` y el camino a WDDM completo con GPU en
    `docs/nt6/WDDM-ROADMAP.md`.
 6. **`win32u.dll`**: exporta 375 `NtGdi*` pero **nadie lo importa** y sus stubs

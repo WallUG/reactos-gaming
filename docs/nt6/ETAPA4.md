@@ -353,15 +353,12 @@ llamarlo registra el miniport en `g_MiniportInitData`.
 - **Como se verifica que el miniport quedo registrado en
   `g_MiniportInitData`**: la copia es interna de `dxgkrnl.sys`, asi que no se
   puede leer desde fuera. La prueba es su **efecto observable**: tras la
-  llamada, `dxgkrnl` invoca `DxgkDdiAddDevice` del miniport, y el stub del
-  test cuenta la llamada. Para provocarlo sin un adaptador de display real,
-  el test crea un PDO de mentira (sin `DO_DEVICE_INITIALIZING`, para que el
-  attach falle sin riesgo) y llama al `AddDevice` que `DpiInitialize` instalo
-  en su `DriverObject`. Los devices que aparecen (el FDO de `dxgkrnl` y el
-  PDO de mentira) se borran al final.
-- El test **restaura** el `DriverObject` que `DpiInitialize` secuestra
-  (`AddDevice`, `DriverUnload`), porque el miniport de verdad es quien debe
-  seguir siendo el dueno de su driver object.
+  llamada, `dxgkrnl` invoca `DxgkDdiAddDevice` y `DxgkDdiStartDevice` del
+  miniport, y el stub del test cuenta las llamadas. La 4.2 lo provocaba con
+  un PDO de mentira y una llamada manual al `AddDevice`; desde la 4.3 lo
+  hace el propio `dxgkrnl`, que crea un **adaptador sintetico** al
+  registrarse un miniport (la costura con el PnP de display de ReactOS, que
+  no existe).
 
 **Criterios de aceptacion (hito)**:
 
@@ -395,19 +392,17 @@ que use RDDM**. `drivers/video` no existe en ningun arbol; los drivers de
 display de ReactOS viven en `win32ss/drivers/displays/` (`vga`, `vga_new`) y
 los miniports en `win32ss/drivers/miniport/`.
 
-Ubicacion nueva: **`win32ss/drivers/displays/wddm_dod/`**, modelado sobre
-`vga_new` mas `displib`.
+Ubicacion nueva: **`win32ss/drivers/displays/wddm_dod/`** (`wddm_dod.sys`),
+modelado sobre `vga_new` mas `displib`.
 
-- Entra por `DxgkInitializeDisplayOnlyDriver` (ruta KMDOD,
-  `displib/Dxgk.c:156-164`), que exige
+- Entra por `DxgkInitializeDisplayOnlyDriver` (ruta KMDOD), que exige
   `DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WIN8`.
 - Juego minimo de DDI: `DxgkDdiAddDevice`, `DxgkDdiStartDevice`,
   `DxgkDdiStopDevice`, `DxgkDdiRemoveDevice`, `DxgkDdiQueryAdapterInfo`,
   `DxgkDdiQueryDisplayConfig`, `DxgkDdiSetVidPnSourceOwner`,
   `DxgkDdiCommitVidPn`, `DxgkDdiWaitForVerticalBlankEvent`.
-- Display-only: un VidPn source y un VidPn target, modo 1x1 o el del
-  framebuffer existente.
-- Registro en `hivesys.inf` (Start=3, grupo "Video Init").
+- Display-only: un VidPn source y un VidPn target, modo 1x1.
+- Registro en el servicio `WddmDod` (Start=3, grupo "Video Init").
 
 **Criterios**: `sc start` del miniport -> se registra con dxgkrnl via el IOCTL
 -> dxgkrnl invoca `DxgkDdiAddDevice` y `DxgkDdiStartDevice` -> aparecen en el
@@ -417,6 +412,125 @@ serial log las trazas de **ambas** mitades.
 es el de `videoprt`, no el de DxgKrnl. Hay que decidir como se enlaza el
 miniport con el PDO de display y como conviven los dos caminos de
 presentacion.
+
+**Lo que resulto al ejecutarlo** (verificado, no supuesto):
+
+- **El miniport es un driver de kernel mas (`wddm_dod.sys`)**, no una
+  biblioteca: se carga como servicio (`WddmDod`, Start=3, grupo "Video Init",
+  en `boot/bootdata/hivesys-dxgkrnl.inf`, o sea **solo en 0x600** como
+  `dxgkrnl`). Su `DriverEntry` llena un `KMDDOD_INITIALIZATION_DATA` y llama a
+  `DxgkInitializeDisplayOnlyDriver`, que es `displib` hablando con `dxgkrnl`.
+- **La ruta KMDOD necesita el contrato Win8 y el arbol esta en Vista**: el
+  arbol define `DXGKDDI_INTERFACE_VERSION=0x1052` y la funcion KMDOD solo
+  existe desde `0x300E`. La solucion es **local**, no global: los tres
+  sitios que hablan del contrato WDDM (el miniport, `displib` y `dxgkrnl`)
+  cambian la definicion a `0x300E` en su `CMakeLists.txt` con
+  `remove_definitions` + `add_definitions`, como ya hacia la suite de gdi32.
+  Es importante que los **tres** lo hagan: `DXGK_START_INFO` y
+  `DXGKRNL_INTERFACE` cruzan la frontera del DDI y sus tamanos tienen que
+  coincidir en los dos lados.
+- **`displib` estaba roto de verdad y el miniport no podia registrar-se**:
+  - `IoGetDeviceObjectPointer` recibe cuatro argumentos
+    (`ObjectName`, `Access`, `PFILE_OBJECT *FileObject`,
+    `PDEVICE_OBJECT *DeviceObject`) y el codigo pasaba
+    `(PFILE_OBJECT *)&DriverInitializationData` en el hueco del
+    `PFILE_OBJECT`: el driver escribia ahi un `PFILE_OBJECT` y **machacaba la
+    tabla de DDI del miniport**.
+  - El IOCTL se construia **asincrono** (`IoBuildDeviceIoControlRequest` con
+    evento) y **no se esperaba**: `DpiInitialize` se llamaba con un puntero
+    que todavia no estava escrito.
+  - `ZwLoadDriver` fallaba con `STATUS_IMAGE_ALREADY_LOADED` cuando
+    `dxgkrnl` ya estaba cargado (que es el caso normal: el servicio
+    `DXGKrnl` ya esta instalado), y el camino de error **descargaba**
+    `dxgkrnl` aunque no lo hubiera cargado esta llamada.
+  - `RDDM_FindIoControlCode` devolvia `0` (con `UNIMPLEMENTED`) para la ruta
+    `KmDod`.
+- **`DpiInitialize` instaba los dispatches de `dxgkrnl` sobre el
+  `DriverObject` del miniport**: en el modelo RDDM el `DriverObject` que
+  llega por el puntero es **el del miniport**, no el de `dxgkrnl`. Ahora los
+  dispatches, el `AddDevice` y el unload se instalan en el `DriverObject` de
+  `dxgkrnl` (que es el suyo propio, no el que le pasa el miniport).
+- **La costura con `videoprt`**: en ReactOS no hay ningun PDO de display al
+  que `dxgkrnl` pueda anexarse (la pila de display es de `videoprt`, que
+  crea su propio `\Device\VideoN`). Decision: **el propio `dxgkrnl` crea un
+  adaptador sintetico** (`\Device\DxgKrnlAdapter`) cuando se registra un
+  miniport, y le pasa por `AddDevice` y `StartDevice` su DDI. El adaptador
+  sintetico se queda **sin device inferior** (el attach falla a proposito,
+  igual que en la prueba de la 4.2) porque no hay hardware debajo. Si se
+  registra otro miniport, el adaptador anterior se rehace: solo se llaman
+  `StopDevice`/`RemoveDevice` del miniport anterior si los punteros DDI
+  coinciden con los nuevos (si no coinciden, el miniport anterior puede
+  haberse descargado ya y sus punteros estarian colgando).
+- **El juego de DDI que de verdad existe en este arbol**: el plan pedia
+  nueve DDI, pero `QueryDisplayConfig`, `SetVidPnSourceOwner` y
+  `WaitForVerticalBlankEvent` **no estan declarados** en las cabeceras de
+  este arbol (`d3dkmddi.h`/`dispmprt.h` son un port parcial), y sus
+  estructuras (`DXGK_QUERYDISPLAYCONFIG`, `DXGK_VIDPNSOURCEOWNER`, ...)
+  tampoco. Implementarlos habia que inventar el contrato WDDM entero, asi que
+  el miniport implementa los que **si** existen: `AddDevice`, `StartDevice`,
+  `StopDevice`, `RemoveDevice`, `QueryAdapterInfo`, `CommitVidPn` y
+  `PresentDisplayOnly`. Los tres que faltan quedan para cuando win32k (la
+  4.4) sea el que pida el VidPn de verdad.
+- **La presentacion no existe todavia**: `PresentDisplayOnly` cuenta y
+  descarta; `CommitVidPn` solo valida. El VidPn es de un source y un target
+  en modo 1x1 a 32 bpp.
+- **La regresion completa destapo un bug del heap de RTL (pre-existente de
+  ReactOS, no del trabajo NT6)**: la primera corrida de la 4.3 se quedo
+  **colgada** en la suite `ServiceArgs` con tres asserts
+  `NextHintIndex != 0xFFFFFFFF` (`sdk/lib/rtl/heap.c:335`) y el invitado
+  parado en el prompt del depurador (`finished=False`, 65 de 69 suites
+  lanzadas). El sintoma es **intermitente** (2 de 5 corridas). La causa: el
+  heap guarda las clases de tamano en **dos sitios que tienen que ir en
+  sincronia** (el bitmap `FreeHintBitmap` y la lista global `FreeLists`) y se
+  desincronizan; cuando eso pasa, la busqueda de la clase mayor devuelve
+  `0xFFFFFFFF` (no hay **ningun** bit puesto), salta el assert y, al
+  continuar, el codigo hace `InsertTailList(Heap->FreeHints[0xFFFFFFFF], ...)`:
+  **escribe fuera del heap**. El arreglo: esa rama no vuelve a usar un indice
+  de hint invalido, el hint de la lista dedicada solo puede apuntar a un bloque
+  de esa lista y, si el bitmap y la lista estan desincronizados, el heap **se
+  reconstruye solo** (`RtlpRebuildFreeList()`). La razon por la que se
+  desincronizan **no se ha identificado** (con instrumentacion se ve una lista
+  sin orden con todos los hints a NULL). Diagnostico completo:
+  `HANDOFF-AI.md` seccion 4.6.
+- **La regresion 0x502 destapo una carrera del SCM (pre-existente de ReactOS,
+  tampoco del trabajo NT6)**: el contador de ejecucion de la imagen de un
+  servicio se modificaba **bajo dos locks distintos** (la seccion critica del
+  control en el camino de arranque, el lock de la base de datos en el de
+  parada), de modo que la imagen se podia liberar mientras otro hilo la
+  usaba (use-after-free en `dwImageRunCount`). Corregido con
+  `ScmStopServiceImage()`: el contador se lee y se modifica **siempre bajo el
+  `ControlServiceCriticalSection`**, y el paquete `SERVICE_CONTROL_STOP` se
+  envia fuera de ese lock y fuera del lock de la base de datos. Con el
+  arreglo, 0x502 vuelve a la linea base. Diagnostico completo:
+  `HANDOFF-AI.md` seccion 4.7.
+
+**Criterios de aceptacion (hito)**:
+
+1. `ninja` termina sin errores en las cuatro configuraciones.
+2. Corrida dirigida: **3 suites, 29 tests, 0 fallos** (`StartDxgKrnl` 5,
+   `DxgKrnlHandshake` 19, `StartWddmDod` 5). El log de serie muestra las
+   trazas de **las dos mitades**: `Displib: DxgkInitialize`, el
+   `IOCTL_VIDEO_DDI_FUNC_REGISTER -> DpiInitialize=...`, el
+   `DpiInitialize Version=0x300e`, el `DxgkDdiAddDevice` del miniport
+   (`contexto ... creado`), su `DxgkDdiStartDevice` (`display-only 1x1 32
+   bpp`) y el `registrado con dxgkrnl`.
+3. Regresion 0x600: **72 suites** (71 + la nueva), **7988 tests**,
+   **27 fallos**, `missing=[]`, `crashed=[]`, **sin asserts del heap**. La
+   aritmetica: 7983 (linea base de la 4.2) + 5 (`StartWddmDod`) = 7988, con
+   `ServiceNetwork` haciendo 32 checks en vez de 39 (su socket llega tarde:
+   la suite se salta 7 tests y anade 1 fallo, como ya estaba documentado).
+   Regresion 0x502: **69 suites, 7780 tests, 27 fallos**, `missing=[]`,
+   `crashed=[]`, **sin asserts y sin deadlocks**. La linea base de 0x502 no
+   cambia en numero de suites: el servicio `WddmDod` y el driver no existen
+   en 0x502, y el `.cmd` lo lanza con la guarda
+   `if exist "%WINDIR%\system32\drivers\wddm_dod.sys"`.
+4. Smoke 0x600: `passed: true`.
+
+**Lo que queda fuera de esta fase**: el miniport **no dibuja nada** (no hay
+framebuffer al que presentar, no hay DMA, no hay fences) y **no es el
+responsable de la pantalla**: el camino de presentacion real sigue siendo el
+de `videoprt` + el driver de display de ReactOS. El miniport solo demuestra
+que el contrato RDDM de verdad funciona de punta a punta.
 
 ### Fase 4.4 — PR4 · win32k engancha a dxgkrnl (CORE-20027)
 

@@ -8,11 +8,11 @@ Generado con el arnes de regresion sobre las suites de kernel32 y advapi32
 | LiveCD 0x502 (5.2) | 65 | 6778 | 258 | 26 |
 | LiveCD 0x502-nt6 (6.0) | 65 | 6909 | 258 | 26 |
 | **Instalado 0x502 (5.2)** | 69 | 7787 | 26 | 86 |
-| **Instalado 0x600-nt6 (6.0)** | 71 | 7983 | 27 | 79 |
+| **Instalado 0x600-nt6 (6.0)** | 72 | 7988 | 27 | 79 |
 
 Los numeros de la tabla 0x600 son los de la corrida con las suites `StartDxgKrnl`
-(Fase 4.1) y `DxgKrnlHandshake` (Fase 4.2) incluidas; sin ellas son 69 suites,
-7966 tests y 27 fallos. En las dos configuraciones, `ServiceNetwork` puede restar
+(Fase 4.1), `DxgKrnlHandshake` (Fase 4.2) y `StartWddmDod` (Fase 4.3)
+incluidas; sin ellas son 69 suites, 7966 tests y 27 fallos. En las dos configuraciones, `ServiceNetwork` puede restar
 **7 tests** y anadir **1 fallo** (`Our socket wasn't found!`, el socket del
 servicio se publica tarde): con esa suite inestable movida, 0x502 da **7780
 tests y 27 fallos** y 0x600 da **7964 tests y 28 fallos**. Es el unico numero
@@ -159,17 +159,20 @@ que el servicio publica su socket, no del codigo.
 ## Sistema instalado 0x600-nt6 (6.0)
 
 La variante NT 6.0 completa (`DLL_EXPORT_VERSION=0x600`, `NT6_PRODUCT_VERSION=ON`,
-`-DNT6_REGTEST=ON`) corre **71 suites, 7983 tests y 27 fallos**, sin ninguna
+`-DNT6_REGTEST=ON`) corre **72 suites, 7988 tests y 27 fallos**, sin ninguna
 suite perdida ni ninguna excepcion no controlada.
 
-Las 71 suites son las 69 de antes mas `StartDxgKrnl`, la del PR de la Fase 4.1
-(`modules/rostests/apitests/dxgkrnl/`, **5 tests, 0 fallos**), y
+Las 72 suites son las 69 de antes mas `StartDxgKrnl`, la del PR de la Fase 4.1
+(`modules/rostests/apitests/dxgkrnl/`, **5 tests, 0 fallos**),
 `DxgKrnlHandshake`, la del PR de la Fase 4.2
-(`modules/rostests/kmtests/dxgkrnl/`, **19 tests, 0 fallos**). Los 27 fallos son
+(`modules/rostests/kmtests/dxgkrnl/`, **19 tests, 0 fallos**), y
+`StartWddmDod`, la del PR de la Fase 4.3
+(`modules/rostests/apitests/dxgkrnl/`, **5 tests, 0 fallos**). Los 27 fallos son
 los de la linea base, sin ninguno nuevo: en esta corrida `ServiceNetwork` dio
-sus 39 checks y 0 fallos, asi que el total queda en **27**. La aritmetica:
-7966 + 5 + 19 = **7990** checks menos los 7 que `ServiceNetwork` deja sin hacer
-cuando el socket llega tarde = **7983**. No hay ninguna regresion.
+32 de sus 39 checks y 1 fallo (el socket llega tarde, la inestabilidad ya
+documentada), asi que el total queda en **27**. La aritmetica:
+7966 + 5 + 19 + 5 = **7995** checks menos los 7 que `ServiceNetwork` deja sin
+hacer cuando el socket llega tarde = **7988**. No hay ninguna regresion.
 
 ### Carrera del SCM que rompia la puerta de 0x600 (bug pre-existente, CORREGIDO)
 
@@ -205,6 +208,79 @@ consecutivas y limpias (70 suites, 7964 tests, **28 y 27 fallos**,
 `ControlServiceCriticalSection`; la suite `LockServiceDatabase` queda con **1
 solo fallo**, el conocido de `*lpLockStatus->lpLockOwner`. El total de fallos
 baila entre 27 y 28 por la inestabilidad ya documentada de `ServiceNetwork`.
+
+### Bug del heap de RTL que colgaba la corrida (bug pre-existente, CORREGIDO)
+
+La primera regresion de la **Fase 4.3** (0x600) se quedo **colgada** en la
+suite `ServiceArgs`: tres asserts `NextHintIndex != 0xFFFFFFFF`
+(`sdk/lib/rtl/heap.c:335`) y el invitado parado en el prompt del depurador.
+El JSON daba `finished=False`, 65 de 69 suites lanzadas y
+`sin resumen: ServiceArgs`. El sintoma es **intermitente** (2 de 5 corridas
+completas).
+
+La causa no era del trabajo NT6 (la corrida de la 4.2, con el mismo codigo del
+SCM, no tenia **ningun** assert): el heap guarda las clases de tamano en **dos
+sitios que tienen que ir en sincronia**, el bitmap `Heap->FreeHintBitmap` y la
+lista global `Heap->FreeLists`, y se desincronizaban. Cuando eso pasa:
+
+1. `RtlpInsertFreeBlockHelper()` busca la clase mayor con
+   `RtlFindSetBits(&Heap->FreeHintBitmap, 1, HintIndex)`; si el bitmap no tiene
+   **ningun** bit puesto devuelve `0xFFFFFFFF`, salta el `ASSERT` y, al
+   continuar, el codigo hace `InsertTailList(Heap->FreeHints[0xFFFFFFFF], ...)`:
+   **escribe fuera del heap** (fuera del array `FreeHints`).
+2. `RtlpRemoveFreeBlock()` afirma
+   `RtlTestBit(&Heap->FreeHintBitmap, HintIndex)` (`heap.c:453`) sobre el
+   bloque que quita: si el bit de su clase ya esta limpio, salta el **otro**
+   assert del heap.
+
+**Corregido** con tres cambios en `sdk/lib/rtl/heap.c`: la rama "no hay
+ninguna clase mayor" no vuelve a usar un indice de hint invalido (el bloque se
+inserta antes de la lista dedicada o al final de la lista global), el hint de
+la lista dedicada solo puede apuntar a un bloque de esa lista, y si el bitmap y
+la lista estan desincronizados el heap **se reconstruye solo**
+(`RtlpRebuildFreeList()`): vacia la lista en una temporal, limpia el bitmap y
+los hints y vuelve a insertar cada bloque por la via normal, que los deja
+ordenados por tamano y deja el bitmap y los hints en sincronia. La razon por la
+que se desincronizan **no se ha identificado** (con instrumentacion se ve una
+lista sin orden con todos los hints a NULL): es un bug **intermitente** y
+**pre-existente** de ReactOS. Diagnostico completo, mecanismo y trampas:
+`HANDOFF-AI.md` seccion 4.6.
+
+**Verificado despues del arreglo**: regresion completa 0x600 **limpia** (72
+suites, **7988 tests, 27 fallos**, `missing=[]`, `crashed=[]`), **sin un solo
+assert** en todo el log de serie, **dos corridas seguidas**. Commit:
+`0bd8f58335b`. `ServiceArgs` hace sus 817 checks con 0
+fallos y `LockServiceDatabase` sus 114 con 0 fallos.
+
+### Carrera del SCM: la imagen se liberaba mientras otro hilo la usaba (bug pre-existente, CORREGIDO)
+
+La regresion **0x502** (la que no tiene el driver) seguia fallando aunque el
+heap ya estuviera arreglado: `Free heap block 0023F338 modified at 0023F348
+after it was freed` (`sdk/lib/rtl/heap.c:512`), el assert de
+`RtlTestBit(&Heap->FreeHintBitmap, HintIndex)` (`heap.c:453`) y un
+`Exception 0xc0000005 while executing IO work item`
+(`sdk/lib/rtl/workitem.c:230`). La direccion liberada + 0x10 es el
+desplazamiento de `dwImageRunCount` dentro de `SERVICE_IMAGE`.
+
+El contador de ejecucion de la imagen se modificaba **bajo dos locks
+distintos**: el arranque lo hace bajo el `ControlServiceCriticalSection`
+(`database.c:2103`, `database.c:2175`) y la parada bajo el **lock de la base
+de datos** (`rpcserver.c`, `ScmStopThread()`). Con dos locks, un hilo puede
+decrementar el contador a 0 y liberar la imagen mientras otroTodavia esta
+incrementandolo.
+
+**Corregido**: nueva `ScmStopServiceImage()` (`base/system/services/database.c`)
+que lee y modifica el contador **siempre bajo el `ControlServiceCriticalSection`**
+(enviando el paquete `SERVICE_CONTROL_STOP` fuera de ese lock y fuera del lock
+de la base de datos, porque enviarlo con la base de datos bloqueada puede dar
+timeouts); `ScmStopThread()` la usa, y el fallo de arranque toma ahora el lock
+de la base de datos y limpia las referencias. Diagnostico completo, mecanismo y
+orden de locks: `HANDOFF-AI.md` seccion 4.7.
+
+**Verificado despues del arreglo**: regresion completa 0x502 **limpia** (69
+suites, **7780 tests, 27 fallos**, `missing=[]`, `crashed=[]`), **0 asserts**,
+**0 deadlocks** y **ningun** "modified after it was freed". Antes del arreglo
+fallaban **2 de 2** corridas.
 
 La diferencia con la linea base de 5.2 no son 177 tests sueltos: es que el
 conjunto de exports de Vista **activa tres suites que en 5.2 se saltaban**,
@@ -283,6 +359,7 @@ Y ademas amplia las que ya corrian: `FLS` pasa de 120 a 136 tests,
 | SetUnhandledExceptionFilter | 11 | 0 | 0 |
 | DxgKrnlHandshake | 19 | 0 | 0 |
 | StartDxgKrnl | 5 | 0 | 0 |
+| StartWddmDod | 5 | 0 | 0 |
 | TerminateProcess | 51 | 0 | 0 |
 | UEFIFirmware | 1 | 0 | 2 |
 | VistaResourceAndTimer | 16 | 0 | 0 |
@@ -371,34 +448,34 @@ instalado:
 4. El puntero se **llama** con una `DRIVER_INITIALIZATION_DATA` de mentira:
    - version `0x1000` -> `STATUS_NOT_SUPPORTED`;
    - sin `DxgkDdiAddDevice` -> `STATUS_INVALID_PARAMETER`;
-   - version `0x1052` -> `STATUS_SUCCESS`, y el `DriverObject` del miniport
-     queda con los dispatches de `dxgkrnl` (el test los restaura al final).
+   - version `0x1052` -> `STATUS_SUCCESS`. El test comprueba ademas que
+     **`DpiInitialize` no toca el `DriverObject` del miniport** (en RDDM el
+     `DriverObject` que llega por el puntero es el del miniport, no el de
+     `dxgkrnl`: instalar los dispatches ahi los machaca).
 5. **La prueba de que el miniport quedo registrado**: tras la llamada,
-   `dxgkrnl` invoca `DxgkDdiAddDevice` del miniport. El test lo provoca
-   creando un PDO de mentira y llamando al `AddDevice` instalado, y cuenta la
-   llamada al stub.
+   `dxgkrnl` invoca `DxgkDdiAddDevice` del miniport. El test cuenta la
+   llamada al stub. En la Fase 4.3 el camino de "PDO de mentira" del test se
+   elimino: ahora el adaptador sintetico lo crea el propio `dxgkrnl` cuando se
+   registra un miniport de verdad (`wddm_dod.sys`), y el kmtest comprueba que
+   `DpiInitialize` **no** se lleva por delante el `DriverObject` del miniport.
 
 Son **19 checks y 0 fallos**. En el log del puerto serie:
 
 ```
-(drivers/wddm/dxgkrnl/dxgkrnl.c:462) DxgKrnl: device \Device\DxgKrnl creado (B417F958)
-(drivers/wddm/dxgkrnl/dxgkrnl.c:79) DxgKrnl: IOCTL_VIDEO_DDI_FUNC_REGISTER -> DpiInitialize=AE9367D8
-(drivers/wddm/dxgkrnl/dxgkrnl.c:248) DxgKrnl: DpiInitialize Version=0x1000 AddDevice=AE5CDF68 StartDevice=AE5CDF88
-(drivers/wddm/dxgkrnl/dxgkrnl.c:257) DxgKrnl: miniport version 0x1000 no soportada
-(drivers/wddm/dxgkrnl/dxgkrnl.c:264) DxgKrnl: miniport sin AddDevice/StartDevice
-(drivers/wddm/dxgkrnl/dxgkrnl.c:248) DxgKrnl: DpiInitialize Version=0x1052 AddDevice=AE5CDF68 StartDevice=AE5CDF88
-(drivers/wddm/dxgkrnl/dxgkrnl.c:281) DxgKrnl: inicializado, esperando miniport (Start=3 manual)
-(drivers/wddm/dxgkrnl/dxgkrnl.c:338) DxgKrnl: attach fallo, FDO huerfano (sigue operativo)
-(drivers/wddm/dxgkrnl/dxgkrnl.c:347) DxgKrnl: invocando miniport DxgkDdiAddDevice=AE5CDF68
-(drivers/wddm/dxgkrnl/dxgkrnl.c:366) DxgKrnl: FDO B41406D8 creado (lower=00000000 ctx=D0D0D0D0)
+(drivers/wddm/dxgkrnl/dxgkrnl.c:620) DxgKrnl: device \Device\DxgKrnl creado (B4093EC8)
+(drivers/wddm/dxgkrnl/dxgkrnl.c:91) DxgKrnl: IOCTL_VIDEO_DDI_FUNC_REGISTER -> DpiInitialize=AE931B82
+(drivers/wddm/dxgkrnl/dxgkrnl.c:267) DxgKrnl: DpiInitialize Version=0x1000 AddDevice=AE5ADF68 StartDevice=AE5ADF88
+(drivers/wddm/dxgkrnl/dxgkrnl.c:276) DxgKrnl: miniport version 0x1000 no soportada
+(drivers/wddm/dxgkrnl/dxgkrnl.c:283) DxgKrnl: miniport sin AddDevice/StartDevice
+(drivers/wddm/dxgkrnl/dxgkrnl.c:267) DxgKrnl: DpiInitialize Version=0x1052 AddDevice=00000000 StartDevice=AE5ADF88
+(drivers/wddm/dxgkrnl/dxgkrnl.c:283) DxgKrnl: miniport sin AddDevice/StartDevice
+(drivers/wddm/dxgkrnl/dxgkrnl.c:307) DxgKrnl: inicializado, esperando miniport (Start=3 manual)
 DxgKrnlHandshake: 19 tests executed (0 marked as todo, 0 failures), 0 skipped.
 ```
 
-El `attach fallo` es el previsto: el PDO de mentira del test se deja en
-`DO_DEVICE_INITIALIZING`, y entonces `IoAttachDeviceToDeviceStack` rechaza el
-attach sin riesgo. El `ctx=D0D0D0D0` es el valor que devuelve el stub del
-miniport: prueba de que `dxgkrnl` guardo la `DRIVER_INITIALIZATION_DATA` y la
-esta usando.
+El `attach fallo` ya no aparece en el log del kmtest: en la Fase 4.3 el PDO de
+mentira del test desaparecio y el adaptador sintetico lo crea el propio
+`dxgkrnl` (ver el apartado de `StartWddmDod`).
 
 **Verificacion dirigida (2026-10-25)**: con el binario final se lanzo una
 corrida con **solo** las dos suites de `dxgkrnl`, sustituyendo temporalmente el
@@ -415,6 +492,67 @@ fallos      : 0
 La suite **solo se lanza en 0x600**: el `.cmd` la guarda con
 `if exist "%WINDIR%\system32\drivers\dxgkrnl.sys"`, que en 5.2 no se cumple,
 asi que la linea base de 0x502 sigue siendo 69 suites.
+
+### `StartWddmDod` (suite del PR de la Fase 4.3)
+
+La suite propia de `modules/rostests/apitests/dxgkrnl/` comprueba que el
+**miniport RDDM display-only** (`win32ss/drivers/displays/wddm_dod/`,
+`wddm_dod.sys`) quedo registrado en el SCM y arranca como servicio:
+
+1. `OpenSCManagerW` sobre `SC_MANAGER_CONNECT`.
+2. `OpenServiceW` de `WddmDod`.
+3. `StartServiceW`; si ya esta arrancado (`ERROR_SERVICE_ALREADY_RUNNING`) se
+   acepta.
+4. Espera activa con `QueryServiceStatusEx` hasta `SERVICE_RUNNING` (15 s).
+5. `GetFileAttributesW` de `%WINDIR%\system32\drivers\wddm_dod.sys`.
+
+Son **5 checks y 0 fallos**. El valor de la suite esta en el log del puerto
+serie: son las **dos mitades** del contrato RDDM hablando.
+
+```
+(win32ss/drivers/displays/wddm_dod/wddm_dod.c:243) WddmDod: DriverEntry
+(sdk/lib/drivers/rddm/displib/Dxgk.c:80) Displib: DxgkInitialize - Starting a WDDM Driver
+(sdk/lib/drivers/rddm/displib/Dxgk.c:94) Displib: This WDDM Miniport version is 300E
+(sdk/lib/drivers/rddm/displib/Dxgk.c:106) Displib: ZwLoadDriver(DXGKrnl) devolvio 0xc000010e, se sigue si el device existe
+(drivers/wddm/dxgkrnl/dxgkrnl.c:91) DxgKrnl: IOCTL_VIDEO_DDI_FUNC_REGISTER -> DpiInitialize=AE931B82
+(sdk/lib/drivers/rddm/displib/Dxgk.c:170) Displib: Custom RDDM Driver has passed - IOCTL_VIDEO_DDI_FUNC_REGISTER sent
+(drivers/wddm/dxgkrnl/dxgkrnl.c:267) DxgKrnl: DpiInitialize Version=0x300e AddDevice=AE6B54B6 StartDevice=AE6B51D6
+(drivers/wddm/dxgkrnl/dxgkrnl.c:307) DxgKrnl: inicializado, esperando miniport (Start=3 manual)
+(drivers/wddm/dxgkrnl/dxgkrnl.c:349) DxgKrnl: DxgkAddDevice PDO=B40B3DE8
+(drivers/wddm/dxgkrnl/dxgkrnl.c:371) DxgKrnl: attach fallo, FDO huerfano (sigue operativo)
+(drivers/wddm/dxgkrnl/dxgkrnl.c:380) DxgKrnl: invocando miniport DxgkDdiAddDevice=AE6B54B6
+(win32ss/drivers/displays/wddm_dod/wddm_dod.c:76) WddmDod: DxgkDdiAddDevice PDO=B40B3DE8
+(win32ss/drivers/displays/wddm_dod/wddm_dod.c:92) WddmDod: contexto B40B3FD8 creado
+(drivers/wddm/dxgkrnl/dxgkrnl.c:399) DxgKrnl: FDO B4099AD8 creado (lower=00000000 ctx=B40B3FD8)
+(win32ss/drivers/displays/wddm_dod/wddm_dod.c:110) WddmDod: DxgkDdiStartDevice ctx=B40B3FD8
+(win32ss/drivers/displays/wddm_dod/wddm_dod.c:122) WddmDod: display-only 1x1 32 bpp, DxgkInterface=AF5F19C0 size=132
+(sdk/lib/drivers/rddm/displib/Dxgk.c:172) Displib: return from DpiInitialize: 0x0
+(win32ss/drivers/displays/wddm_dod/wddm_dod.c:262) WddmDod: registrado con dxgkrnl
+StartWddmDod: 5 tests executed (0 marked as todo, 0 failures), 0 skipped.
+```
+
+Lo que prueba ese log, linea a linea:
+
+- `version is 300E`: la ruta KMDOD (la unica que existe para un display-only)
+  pide `DXGKDDI_INTERFACE_VERSION >= 0x300E`, y el miniport, `displib` y
+  `dxgkrnl` tienen que **coincidir** en ese valor.
+- `ZwLoadDriver ... 0xc000010e` (`STATUS_IMAGE_ALREADY_LOADED`): `dxgkrnl` ya
+  estaba cargado (lo arranca el servicio `DXGKrnl`), y `displib` **sigue**
+  adelante en vez de descargar un driver que no ha cargado esta llamada.
+- `DpiInitialize Version=0x300e`: la version del miniport es la que espera la
+  ruta KMDOD.
+- `attach fallo, FDO huerfano`: es el previsto. ReactOS no tiene ningun PDO de
+  display al que `dxgkrnl` pueda anexarse (la pila de display es de
+  `videoprt`, que crea su propio `\Device\VideoN`), asi que el propio
+  `dxgkrnl` crea un **adaptador sintetico** y lo deja sin device inferior.
+- `DxgkDdiAddDevice` + `DxgkDdiStartDevice` del miniport: el DDI **de verdad**
+  lo invoca `dxgkrnl`, y el miniport responde con su modo display-only 1x1 a
+  32 bpp.
+
+La suite **solo se lanza en 0x600**: el `.cmd` la guarda con
+`if exist "%WINDIR%\system32\drivers\wddm_dod.sys"`, que en 5.2 no se cumple
+(el driver y el servicio `WddmDod` son 0x600-only), asi que la linea base de
+0x502 sigue siendo 69 suites.
 
 ### `SetFileInformationByHandle` en FAT
 

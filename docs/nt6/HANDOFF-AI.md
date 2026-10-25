@@ -271,6 +271,82 @@ invitado:
   el handshake a mano) y no hay adaptador de display, asi que el
   `DxgkDdiStartDevice` del miniport no llega a invoked.
 
+**Estado de la Fase 4.3 (PR3)**: implementada, **verificada en el invitado** y
+**commiteada** (`ee8205f5c30`, `[NT6] Fase 4.3: el miniport RDDM display-only se
+registra con dxgkrnl`). El miniport RDDM display-only existe de verdad (`wddm_dod.sys`), se registra
+con `dxgkrnl` por el contrato de `displib` y las **dos mitades** hablan en el
+log de serie:
+
+- **Ficheros nuevos**: `win32ss/drivers/displays/wddm_dod/` (`wddm_dod.c`,
+  `.h`, `.rc`, `CMakeLists.txt`). Es un **driver de kernel mas**, no una
+  biblioteca: `DriverEntry` llena un `KMDDOD_INITIALIZATION_DATA` y llama a
+  `DxgkInitializeDisplayOnlyDriver`.
+- **El define del contrato hay que cambiarlo en los tres sitios** que cruzan
+  el DDI (el miniport, `displib` y `dxgkrnl`): el arbol define
+  `DXGKDDI_INTERFACE_VERSION=0x1052` (Vista) y la ruta KMDOD solo existe
+  desde `0x300E` (Win8). Se hace **local** con `remove_definitions` +
+  `add_definitions` en cada `CMakeLists.txt`, como ya hacia gdi32. Si los tres
+  no lo hacen, `DXGK_START_INFO` y `DXGKRNL_INTERFACE` no tienen el mismo
+  tamano en los dos lados de la frontera.
+- **`displib` estaba roto de verdad** (no podia registrar ningun miniport):
+  `IoGetDeviceObjectPointer` recibe cuatro argumentos y el codigo pasaba el
+  hueco del `PFILE_OBJECT` (machacaba la tabla de DDI del miniport), el IOCTL
+  se construia asincrono y **no se esperaba**, `ZwLoadDriver` fallaba con
+  `STATUS_IMAGE_ALREADY_LOADED` cuando `dxgkrnl` ya estaba cargado (y el
+  camino de error descargaba un driver que no habia cargado esta llamada), y
+  `RDDM_FindIoControlCode` devolvia `0` para la ruta `KmDod`.
+- **`DpiInitialize` instaba los dispatches de `dxgkrnl` sobre el
+  `DriverObject` del miniport** (en RDDM el que llega por el puntero es el del
+  miniport, no el de `dxgkrnl`). Ahora se instalan sobre el `DriverObject` de
+  `dxgkrnl`. Ademas `DriverEntry` no asignaba `g_DxgkrnlDriverObject`: se
+  quedaba en NULL y el primer `IoCreateDevice` hacia un bugcheck 0x50.
+- **La costura con `videoprt`**: ReactOS no tiene ningun PDO de display al que
+  `dxgkrnl` pueda anexarse (la pila de display es de `videoprt`, que crea su
+  propio `\Device\VideoN`). Decision: **el propio `dxgkrnl` crea un adaptador
+  sintetico** (`\Device\DxgKrnlAdapter`) al registrarse un miniport y le pasa
+  su DDI por `AddDevice` y `StartDevice`. El PDO sintetico se deja con
+  `DO_DEVICE_INITIALIZING` a proposito (el attach falla y el FDO queda
+  huerfano, igual que en la 4.2): no hay hardware debajo. Si se registra otro
+  miniport, el adaptador anterior se rehace y solo se llaman
+  `StopDevice`/`RemoveDevice` del miniport anterior si sus punteros DDI
+  coinciden con los nuevos.
+- **El juego de DDI que existe en este arbol**: el plan pedia nueve, pero
+  `QueryDisplayConfig`, `SetVidPnSourceOwner` y `WaitForVerticalBlankEvent`
+  **no estan declarados** en las cabeceras de aqui (`d3dkmddi.h`/`dispmprt.h`
+  son un port parcial) y sus estructuras tampoco. El miniport implementa los
+  que **si** existen: `AddDevice`, `StartDevice`, `StopDevice`, `RemoveDevice`,
+  `QueryAdapterInfo`, `CommitVidPn` y `PresentDisplayOnly`. Los tres que faltan
+  quedan para la 4.4 (cuando win32k sea el que pida el VidPn de verdad).
+- **La presentacion no existe todavia**: `PresentDisplayOnly` cuenta y
+  descarta, `CommitVidPn` solo valida. El miniport **no dibuja nada** y **no
+  es el responsable de la pantalla**: el camino de presentacion real sigue
+  siendo el de `videoprt` + el driver de display de ReactOS.
+- **Test propio**: apitest nuevo `StartWddmDod` (5 checks) en
+  `modules/rostests/apitests/dxgkrnl/`, y el kmtest `DxgKrnlHandshake` de la
+  4.2 actualizado (sigue con 19 checks). Corrida dirigida: **3 suites, 29
+  tests, 0 fallos**.
+- **Regresion 0x600**: **72 suites, 7988 tests, 27 fallos**, `missing=[]`,
+  `crashed=[]`, sin asserts del heap, **dos corridas seguidas limpias** (la
+  primera corrida de esta fase se colgo por un **bug pre-existente del heap de
+  RTL**, ya corregido: seccion 4.6).
+  Regresion 0x502: **69 suites, 7780 tests, 27 fallos**, `missing=[]`,
+  `crashed=[]`, sin asserts ni deadlocks (sin cambios: el servicio `WddmDod` y
+  el driver no existen en 0x502, y la suite va guardada por la existencia del
+  `.sys`). Smoke 0x600: `passed: true`.
+- **La regresion 0x502 destapo una segunda carrera del SCM** (seccion 4.7): la
+  imagen de un servicio se liberaba mientras otro hilo la usaba, porque su
+  contador de ejecucion se modificaba bajo dos locks distintos (la seccion
+  critica del control en el arranque, el lock de la base de datos en la
+  parada). Corregido con `ScmStopServiceImage()`: el contador se lee y se
+  modifica **siempre bajo el `ControlServiceCriticalSection`**, y el paquete
+  `SERVICE_CONTROL_STOP` se envia fuera de ese lock (enviarlo con la base de
+  datos bloqueada puede dar timeouts). Con el arreglo, 0x502 vuelve a la linea
+  base: **69 suites, 7780 tests, 27 fallos**, `missing=[]`, `crashed=[]`, **0
+  asserts, 0 deadlocks** y sin "modified after it was freed"; antes del
+  arreglo fallaban **2 de 2** corridas.
+- **Lo que sigue fuera de la 4.3**: no hay framebuffer al que presentar, ni
+  DMA, ni fences, ni `DxStartupDxgkInt()` (CORE-20027): eso es la 4.4.
+
 Lo que hay que saber antes de tocarlo, y que no esta en ningun sitio mas:
 **las dos mitades del prototipo no encajan**. `displib` espera que el miniport
 cargue dxgkrnl y se registre via `\Device\DxgKrnl` + IOCTL; el prototipo de
@@ -285,6 +361,9 @@ fuentes), pero es una libreria estatica (`libvkd3d.a`) enlazada dentro de
 ### 3.4 Commits recientes (no reverterlos)
 
 ```
+ee8205f5c30 [NT6] Fase 4.3: el miniport RDDM display-only se registra con dxgkrnl
+c0076c92d27 [NT6] Corrige la carrera del SCM que liberaba la imagen de un servicio mientras otro hilo la usaba
+0bd8f58335b [NT6] Corrige la desincronizacion del heap de RTL entre el bitmap de clases y la lista libre
 3f4f377175d [NT6] Fase 4.2: dxgkrnl sirve el contrato de displib (device, IOCTL y DpiInitialize)
 25c8c59749f [NT6] Anade el hash del arreglo del SCM y las puertas finales de la 4.1
 0d13f272a36 [NT6] Corrige el use-after-free de la imagen de servicio en el SCM
@@ -354,6 +433,12 @@ Ver la seccion 2.5 y 4.4 de las reglas. **El fallo era del test, no del codigo
 de NT6**: por eso la implementacion no se toco.
 
 ### 4.5 Bug del SCM: use-after-free de la imagen de un servicio (CORREGIDO)
+
+**Aviso**: este arreglo era **incompleto**; el destino del contador se
+modificaba ademas bajo dos locks distintos. La carrera que quedaba esta
+documentada y corregida en la **seccion 4.7** (commit `c0076c92d27`, `[NT6]
+Corrige la carrera del SCM que liberaba la imagen de un servicio mientras otro
+hilo la usaba`).
 
 **Bug pre-existente del gestor de servicios (`services.exe`) de ReactOS, que la
 Fase 4.1 destapo al cambiar el layout del heap del SCM, y que ya esta
@@ -451,6 +536,180 @@ el detector de deadlock lo mataba con `STATUS_POSSIBLE_DEADLOCK` (0x80000003) y
 el cliente RPC recibia un *fault* 998 ("cancelled"). Por eso el sintoma visible
 en el apitest era `UnlockServiceDatabase` devolviendo FALSE y
 `QueryServiceLockStatus` con la base de datos sin bloquear.
+
+---
+
+### 4.6 Bug del heap de RTL: el bitmap de clases se desincronizaba de la lista libre (CORREGIDO)
+
+**Commit**: `0bd8f58335b`, `[NT6] Corrige la desincronizacion del heap de RTL
+entre el bitmap de clases y la lista libre`.
+
+**Sintoma**: la regresion completa de la **Fase 4.3** (0x600) se quedaba
+**colgada** en la suite `ServiceArgs` con **tres asserts**
+`NextHintIndex != 0xFFFFFFFF` (`sdk/lib/rtl/heap.c:335`) y el invitado parado
+en el prompt del depurador. El JSON de la corrida daba `finished=False`, 65 de
+69 suites lanzadas y `sin resumen: ServiceArgs`. La corrida de la 4.2 (el mismo
+codigo del SCM, sin la 4.3) no tenia **ningun** assert. El sintoma es
+**intermitente** (2 de 5 corridas completas lo dieron), asi que no aparece en
+todas las regresiones.
+
+**Causa**: el heap guarda las clases de tamano en dos sitios que tienen que ir
+**en sincronia**: el bitmap `Heap->FreeHintBitmap` (un bit por clase con
+bloques) y la lista global `Heap->FreeLists` (ordenada de menor a mayor).
+Cuando se desincronizan (el bitmap dice "no hay ninguna clase" y la lista
+tiene bloques, o al reves), pasan dos cosas:
+
+1. `RtlpInsertFreeBlockHelper()` (`sdk/lib/rtl/heap.c:242`, rama de la
+   linea 354) busca la clase
+   mayor con `RtlFindSetBits(&Heap->FreeHintBitmap, 1, HintIndex)`
+   (`sdk/lib/rtl/bitmap.c:575`). Si el bitmap no tiene **ningun** bit puesto,
+   devuelve `0xFFFFFFFF`, salta el `ASSERT` y, si el depurador continua, el
+   codigo hace `InsertTailList(Heap->FreeHints[0xFFFFFFFF], ...)`: **escribe
+   fuera del heap** (fuera del array `FreeHints`) y el heap queda corrupto.
+2. `RtlpRemoveFreeBlock()` (`heap.c:519`) afirma
+   `RtlTestBit(&Heap->FreeHintBitmap, HintIndex)` sobre el bloque que quita:
+   si el bit de su clase ya esta limpio, salta el **otro** assert del heap.
+
+**Lo que NO se ha identificado**: la razon por la que el bitmap y la lista se
+desincronizan. Se descarto la causa obvia (el bloque liberado es mayor que
+todas las clases): la busqueda de `RtlFindSetBits` **da la vuelta** y devuelve
+una clase menor, que es el caso "soy el mas grande" y esta contemplado. Con
+instrumentacion (volcar la lista y los hints cuando falla) lo que se ve es una
+lista **sin orden** (`[116, 2, 2]`: un bloque grande delante de dos pequenos)
+con **todos** los hints a NULL: la lista se ha roto antes, no despues. Es un
+bug **pre-existente de ReactOS** (no del trabajo NT6; lo destapo el servicio
+nuevo del miniport en la hive, que cambia el reparto de la memoria) y es
+**intermitente**.
+
+**Arreglo** (tres cambios en `sdk/lib/rtl/heap.c`, sin cambiar el modelo del
+heap):
+1. La rama "no hay ninguna clase mayor" **no vuelve a usar un indice de hint
+   invalido**: el bloque se inserta antes de la lista dedicada (`FreeHints[0]`,
+   que guarda los bloques mas grandes) o al final de la lista global. Asi
+   **nunca** se escribe fuera del array `FreeHints`.
+2. El hint de la **lista dedicada** (`FreeHints[0]`) solo puede apuntar a un
+   bloque que sea de esa lista (bloques por encima del umbral): si su
+   sucesor no lo es, el hint se limpia en vez de apuntar a un bloque de otra
+   clase, que es lo que desordenaba la lista.
+3. Si el bitmap y la lista **estan desincronizados**, el heap **se reconstruye
+   solo**: `RtlpRebuildFreeList()` (`heap.c:388`) vacia la lista en una temporal,
+   limpia el
+   bitmap y los hints, y vuelve a insertar cada bloque por la via normal, que
+   los deja **ordenados por tamano** y deja el bitmap y los hints de nuevo en
+   sincronia. Es una reparacion, no una cura: lo que evita es que el heap
+   continue con la lista rota (y con escrituras fuera de rango).
+
+**Como se localizo**: el `ASSERT` dice el fichero y la linea pero no el camino;
+la tecnica que sirve es **acotar la corrida**: sustituir temporalmente
+`boot/bootdata/livecd/nt6regtest.cmd` por uno con solo las suites del SCM
+(`CreateService`, `ServiceArgs`, `LockServiceDatabase`, con saltos de linea
+CRLF) y reconstruir la ISO. **Aisladas la corrupcion no se reproduce**: hace
+falta la secuencia completa de suites, porque lo que dispara el caso es el
+reparto de bloques libres del heap en ese momento. Ademas, el arnes ahora
+tiene `--kdb-stack`: responde `o` (break once), `bt` (pila) y `g` (seguir) en
+los prompts del depurador, de modo que el log de serie trae la pila del
+contexto que ha fallado en vez de solo el mensaje del assert.
+
+**Evidencia**: con el arreglo, la regresion completa 0x600 de la 4.3 termina
+**limpia**: 72 suites, **7988 tests, 27 fallos**, `missing=[]`, `crashed=[]`,
+**sin un solo assert** en todo el log de serie. La suite `ServiceArgs` hace sus
+817 checks con 0 fallos y `LockServiceDatabase` sus 114 con 0 fallos.
+
+**Aviso**: este bug se diagnostico **dos veces** y la primera lectura era
+equivocada. La primera version documento "el bloque liberado es mayor que
+todas las clases, no hay clase mayor" y arreglo solo la rama del `0xFFFFFFFF`;
+al repetir la regresion, el assert se movio a `heap.c:453`
+(`RtlTestBit(&Heap->FreeHintBitmap, HintIndex)`), que es **el otro sintoma de
+la misma desincronizacion**. Y el arreglo del "hint" que se probo (hacer que
+el hint sea el bloque nuevo en vez del primero de la clase) **empeoro** las
+cosas: `InsertHeadList(hint, bloque)` inserta el bloque **despues** del hint,
+de modo que el hint sigue siendo el primero de la clase y **no hay que
+tocarlo**. La leccion: cuando dos asserts del heap aparecen en el mismo
+binario, buscar el **invariant** que los dos rompen (el bitmap y la lista van
+en sincronia), no el primero que se ve; y antes de "arreglar" el hint, leer
+bien lo que hace `InsertHeadList` con una lista circular.
+
+**Refs**: `sdk/lib/rtl/heap.c:237` (`RtlpRebuildFreeList`),
+`sdk/lib/rtl/heap.c:342` (la rama sin clase mayor),
+`sdk/lib/rtl/heap.c:462` (remocion y recalculo del hint),
+`sdk/lib/rtl/heap.c:217` (init del bitmap), `sdk/lib/rtl/bitmap.c:575`
+(`RtlFindSetBits`), `tools/nt6/regtest.py`, `docs/nt6/BASELINE-TESTS.md`.
+
+---
+
+### 4.7 Carrera del SCM: la imagen se liberaba mientras otro hilo la usaba (CORREGIDO)
+
+**Commit**: `c0076c92d27`, `[NT6] Corrige la carrera del SCM que liberaba la
+imagen de un servicio mientras otro hilo la usaba`.
+
+**El arreglo de la seccion 4.5 era incompleto**: arreglaba el doble
+decremento, pero no la carrera de fondo. El sintoma seguia vivo: la regresion
+**0x502** (no la 0x600) terminaba con
+`Free heap block 0023F338 modified at 0023F348 after it was freed`
+(`sdk/lib/rtl/heap.c:512`), el assert de
+`RtlTestBit(&Heap->FreeHintBitmap, HintIndex)` (`heap.c:453`) y un
+`Exception 0xc0000005 while executing IO work item`
+(`sdk/lib/rtl/workitem.c:230`). La direccion liberada + 0x10 es exactamente el
+desplazamiento de `dwImageRunCount` dentro de `SERVICE_IMAGE`.
+
+**Mecanica**: el contador de ejecucion de la imagen se modificaba **bajo dos
+locks distintos**:
+- el **arranque** lo hace bajo el `ControlServiceCriticalSection`
+  (`ScmCreateOrReferenceServiceImage()` desde `ScmLoadService()`, y ese camino
+  ya toma la seccion critica en `database.c:2103` y `database.c:2175`);
+- la **parada** lo hacia bajo el **lock de la base de datos**
+  (`ScmStopThread()`, `rpcserver.c:1614`), sin la seccion critica.
+
+Con dos locks distintos, un hilo puede decrementar el contador a 0 y liberar la
+`SERVICE_IMAGE` (`ScmRemoveServiceImage()`) mientras otro, dentro del camino de
+arranque,Todavia esta incrementando ese mismo contador: **escritura sobre un
+bloque ya liberado** => use-after-free. El heap de RTL lo detecta y el AV
+mata el work item del SCM.
+
+El **fallo de arranque** (`database.c:2019-2024`) tenia el mismo defecto: no
+cogia el lock de la base de datos y no llamaba a
+`ScmClearServiceImageReferences()`, de modo que las demas `SERVICE` de esa
+imagen conservaban un puntero a una imagen liberada.
+
+**Arreglo** (`base/system/services/`):
+1. Nueva `ScmStopServiceImage(PSERVICE)` (`database.c`): lee el contador y el
+   pipe de control **bajo el `ControlServiceCriticalSection`** (el mismo lock
+   que usa el arranque), envia el `SERVICE_CONTROL_STOP` **fuera** de la
+   seccion critica y **fuera** del lock de la base de datos (enviar el control
+   con la base de datos bloqueada puede dar timeouts), y despues toma
+   **seccion critica -> lock de base de datos** para decrementar el contador,
+   limpiar las referencias, liberar la imagen y poner `lpImage = NULL`.
+2. `ScmStopThread()` (`rpcserver.c`) delega ese trabajo en `ScmStopServiceImage()`
+   en vez de manipulate la imagen por su cuenta.
+3. El **fallo de arranque** toma ahora el lock de la base de datos y llama a
+   `ScmClearServiceImageReferences()` antes de liberar la imagen.
+4. `ScmStopServiceImage()` se exporta en `services.h`.
+
+El **orden de locks** es CS -> base de datos y no se invierte en ningun sitio:
+la seccion critica es una hoja (el unico I/O que hace con ella es el pipe de
+control de `ScmSendControlPacket()`, `database.c:1428/1445`, que no coge el
+lock de la base de datos).
+
+**Refs**: `base/system/services/database.c` (`ScmStopServiceImage()`),
+`base/system/services/database.c:2103`, `base/system/services/database.c:2175`,
+`base/system/services/rpcserver.c` (`ScmStopThread()`),
+`base/system/services/services.h`.
+
+**Evidencia**: con el arreglo, la regresion completa **0x502** vuelve a la linea
+base: **69 suites, 7780 tests, 27 fallos**, `missing=[]`, `crashed=[]`,
+`finished=True`, **0 asserts**, **0 deadlocks** y **ningun** "modified after it
+was freed" en todo el log de serie. Antes del arreglo fallaban **2 de 2**
+corridas (la primera con AV 0xc0000005 en `ntdll+0x30964` (desenlace de lista
+del heap) + `MessageBox` + deadlock `RtlpWaitForCriticalSection
+(sdk/lib/rtl/critical.c:179)`, la segunda con el assert de
+`RtlTestBit(&Heap->FreeHintBitmap, HintIndex)` (`heap.c:453`) y el AV en el
+work item del SCM).
+
+**Lo que aprendio el arreglo**: un bug que "ya esta corregido" puede seguir
+vivo por debajo. El arreglo de la 4.5 quito el doble decremento, pero el
+contador seguia vivo bajo dos locks; el sintoma (use-after-free) solo cambio
+de forma. Cuando un use-after-free reaparece, hay que mirar **quien escribe el
+campo**, no solo quien lo libera.
 
 ---
 
@@ -627,13 +886,21 @@ python3 tools/nt6/inventory.py --help
    en `docs/nt6/INVENTARIO.md`. Cerrarlos por prioridad de uso real, con el
    arnes como puerta.
 3. **Etapa 3 (servicios y subsistemas)**: 5 huecos de contrato documentados.
-4. **Etapa 4 (graficos)**: **Fases 4.1 y 4.2 cerradas**. El driver compila en
-   0x600, no existe en 0x502, **se instala y carga**, y sus dos suites propias
-   dan **0 fallos** (`StartDxgKrnl` 5 checks, `DxgKrnlHandshake` 19 checks).
-   La regresion 0x600 esta **limpia** (71 suites, 7983 tests, 27 fallos,
-   `missing=[]`, `crashed=[]`) y la de 0x502 no cambia (69 suites, 7780 tests,
-   27 fallos). El plan esta en `docs/nt6/ETAPA4.md` (6 fases, con el hito de
-   que `dxgkrnl.sys` compile y cargue). Corregido el dato que estaba mal: son
+4. **Etapa 4 (graficos)**: **Fases 4.1, 4.2 y 4.3 cerradas**. El driver compila
+   en 0x600, no existe en 0x502, **se instala y carga**, y sus tres suites
+   propias dan **0 fallos** (`StartDxgKrnl` 5 checks, `DxgKrnlHandshake` 19
+   checks, `StartWddmDod` 5 checks). El miniport RDDM display-only
+   (`win32ss/drivers/displays/wddm_dod/`) **se registra de verdad** con
+   `dxgkrnl` por el contrato de `displib` y las dos mitades hablan en el log
+   de serie (`DxgkDdiAddDevice`, `DxgkDdiStartDevice` y
+   `registrado con dxgkrnl`). La regresion 0x600 esta **limpia** (72 suites,
+   7988 tests, 27 fallos, `missing=[]`, `crashed=[]`, sin asserts del heap) y
+   la de 0x502 tampoco (69 suites, 7780 tests, 27 fallos). Esta fase destapo
+   ademas **dos bugs pre-existentes ya corregidos**: el del heap de RTL
+   (4.6) y una **carrera del SCM** que liberaba la imagen de un servicio
+   mientras otro hilo la usaba (4.7). El plan esta en
+   `docs/nt6/ETAPA4.md` (6 fases, con el hito de que `dxgkrnl.sys` compile y
+   cargue). Corregido el dato que estaba mal: son
    **57** syscalls `GdiDdDDI*` en la tabla de win32k (55 en `ntgdi/d3dkmt.c` y
    2 en `reactx/ntddraw/d3dkmt.c`), **48** devuelven
    `STATUS_PROCEDURE_NOT_FOUND`, 4 devuelven STATUS_UNKNOWN con `return 1` y 2
@@ -641,9 +908,10 @@ python3 tools/nt6/inventory.py --help
    `OpenAdapterFromGdiDisplayName`). De las 60 exports user-mode `D3DKMT*`,
    solo 8 tienen emulacion. Decidido: el driver `dxgkrnl` es **0x600-only**.
    El camino a WDDM completo con GPU esta en `docs/nt6/WDDM-ROADMAP.md`.
-   Siguiente paso: **Fase 4.3**, el miniport RDDM display-only en
-   `win32ss/drivers/displays/wddm_dod/`, que es la pieza que no existe en
-   ningun arbol.
+   Siguiente paso: **Fase 4.4**, `DxStartupDxgkInt()` (CORE-20027): que win32k
+   enganche a `dxgkrnl` de verdad, con el VidPn de verdad (y los DDI que faltan
+   en este arbol: `QueryDisplayConfig`, `SetVidPnSourceOwner` y
+   `WaitForVerticalBlankEvent`).
 5. **Etapas 5 a 7** (controladores, migracion del kernel, consolidacion): la
    6 depende de cerrar los contratos de D2 (`ETHREAD`/`EPROCESS` mas grandes
    que en Windows NT 6.0).
@@ -671,20 +939,25 @@ win32ss/gdi/ntgdi/d3dkmt.c     las 55 NtGdiDdDDI* del kernel (todas stub)
 win32ss/gdi/gdi32_vista/       emulacion user-mode de D3DKMT (8 de 60)
 win32ss/win32u/                win32u.dll: 375 NtGdi*, huerfano, nadie lo importa
 win32ss/reactx/ntdxvista/      solo dxprivate.h con DxStartupDxgkInt
-win32ss/drivers/displays/      drivers de display de ReactOS (aqui va el miniport WDDM)
+win32ss/drivers/displays/      drivers de display de ReactOS
+win32ss/drivers/displays/wddm_dod/  miniport RDDM display-only (fase 4.3)
 drivers/wddm/dxgkrnl/          driver DxgKrnl (0x600-only, creado en la fase 4.1)
 sdk/lib/drivers/rddm/displib/  interfaz RDDM <-> DxgKrnl (creado en la fase 4.1)
 sdk/include/ddk/d3dkmddi.h      cabecera WDDM RTM (2083 lineas, sustituye a las 241)
 sdk/include/ddk/dispmprt.h      cabecera RDDM/WDK (1828 lineas)
 sdk/include/reactos/rddm/rddm_private.h  define IOCTL_VIDEO_DDI_FUNC_REGISTER
-boot/bootdata/hivesys-dxgkrnl.inf  servicio DXGKrnl, solo en 0x600
+sdk/lib/rtl/heap.c              heap de RTL (bug de la lista libre: seccion 4.6)
+boot/bootdata/hivesys-dxgkrnl.inf  servicios DXGKrnl y WddmDod, solo en 0x600
 modules/rostests/apitests/dxgkrnl/ test propio del PR: arrancar el servicio
+modules/rostests/kmtests/dxgkrnl/  kmtest del handshake RDDM <-> DxgKrnl
 sdk/lib/rtl/actctx.c          contexto de activacion
 sdk/lib/rtl/heap.c            heap (Assert intermitente en la linea 448)
 dll/win32/kernel32/kernel32.spec            exports de kernel32 (declaran aridad)
 dll/win32/kernel32/kernel32_vista/          implementacion de las APIs de Vista
 dll/win32/advapi32/service/scm.c             SCM
 base/system/services/lock.c                  bloqueo de la base de datos del SCM
+base/system/services/database.c              imagenes del SCM y ScmStopServiceImage (4.7)
+base/system/services/rpcserver.c             caminos de arranque y parada del SCM
 win32ss/user/user32_vista/dpi.c             APIs DPI
 win32ss/user/user32/include/ntwrapper.h     wrappers NtUser*
 drivers/filesystems/fastfat/fileinfo.c       semantica de tiempos en FAT
@@ -745,10 +1018,16 @@ sustituido) que que haya una regresion real.
 
 ReactOS con migracion a NT 6.0; cuatro configuraciones que compilan y
 arrancan; regresion real con 69 suites sobre el sistema instalado en 5.2
-(7787 tests y 26 fallos) y 71 suites en 6.0 (7983 tests y 27 fallos), con el
-driver `dxgkrnl` **instalado y cargando** en el invitado y el handshake
+(7780 tests y 27 fallos) y 72 suites en 6.0 (7988 tests y 27 fallos), con el
+driver `dxgkrnl` **instalado y cargando** en el invitado, el handshake
 `dxgkrnl` <-> miniport (`\Device\DxgKrnl` + `IOCTL_VIDEO_DDI_FUNC_REGISTER` +
-`DpiInitialize`) **verificado con un kmtest de kernel**; y
+`DpiInitialize`) **verificado con un kmtest de kernel** y el **miniport RDDM
+display-only** (`wddm_dod.sys`) **registrandose de verdad** con `dxgkrnl` (las
+dos mitades hablando en el log de serie); la Fase 4.3 destapo y dejo
+corregidos **dos bugs pre-existentes** (la escritura fuera del array de hints del
+heap de RTL al insertar un bloque libre sin clase mayor, con el bitmap de
+clases desincronizado de la lista libre, y la carrera del SCM que liberaba la
+imagen de un servicio mientras otro hilo la usaba); y
 **la leccion central de esta rama: ninguna afirmacion de este repo se acepta
 sin un comando que la demuestre**, porque el trabajo previo de otro modelo de
 IA la lleno de afirmaciones que no resistieron la primera verificacion real.
