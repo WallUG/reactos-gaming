@@ -16,10 +16,15 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
 DONE_MARKER = "NT6REGTEST-DONE"
+# A guest that stops talking for this long while the suites are still running
+# is stuck, not busy. The usual cause is an apitest waiting for a service whose
+# thread died after a heap corruption.
+STALL_TIMEOUT = 300
 # The test framework prints one summary line per test:
 #   <name>: <n> tests executed (<n> marked as todo, <n> failures), <n> skipped.
 SUMMARY_RE = re.compile(
@@ -35,6 +40,11 @@ MARKER_RE = re.compile(r"^NT6SUITE\s+(?P<label>.+?)\s*$")
 # never prints its summary line.
 CRASH_RE = re.compile(r"^Unhandled exception\s*$")
 EXCEPTION_RE = re.compile(r"^ExceptionCode:\s*(?P<code>\S+)")
+# The kernel debugger prompt. When the guest stops there, the serial port is
+# the only way out: the prompt offers "break repeatedly, break Once, Ignore,
+# terminate Process or terminate Thread (boipt)", and "i" is Ignore.
+KDB_PROMPT = "kdb:>"
+KDB_IGNORE = b"i\n"
 
 
 def send_enter(monitor_path, delay):
@@ -54,9 +64,77 @@ def send_enter(monitor_path, delay):
         pass
 
 
+def serial_reader(path, serial_log, stop):
+    """Copy the guest serial output to the log and answer the debugger.
+
+    The serial port is a socket instead of a plain file so that the kernel
+    debugger can be told to carry on. Without this, a guest that stops at the
+    "kdb:>" prompt stays there forever and the whole run is lost.
+
+    The answer is repeated: the debugger flushes its input buffer right after
+    printing the prompt (KdpFlushTerminalInput in ntoskrnl/kd/kdprompt.c), so
+    an answer that arrives too early is discarded and has to be sent again.
+    """
+    pending = ""
+    at_prompt = False
+    last_prompt = 0.0
+    try:
+        with open(serial_log, "w", encoding="utf-8", errors="ignore") as out:
+            while not stop.is_set():
+                try:
+                    client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                    client.settimeout(5)
+                    client.connect(str(path))
+                except OSError:
+                    time.sleep(0.2)
+                    continue
+                with client:
+                    client.settimeout(1.0)
+                    while not stop.is_set():
+                        try:
+                            data = client.recv(4096)
+                        except socket.timeout:
+                            data = None
+                        except OSError:
+                            break
+                        if data is not None:
+                            if not data:
+                                break
+                            text = data.decode("utf-8", errors="ignore")
+                            out.write(text)
+                            out.flush()
+                            pending = (pending + text)[-8192:]
+                            if KDB_PROMPT in pending:
+                                pending = ""
+                                at_prompt = True
+                                last_prompt = time.monotonic()
+                                try:
+                                    client.sendall(KDB_IGNORE)
+                                except OSError:
+                                    pass
+                            elif at_prompt:
+                                # The guest keeps talking: it is not waiting
+                                # for an answer any more
+                                at_prompt = False
+                        elif at_prompt and time.monotonic() - last_prompt >= 2.0:
+                            # Nothing came back: the answer was flushed, so
+                            # send it again
+                            at_prompt = False
+                            last_prompt = time.monotonic()
+                            try:
+                                client.sendall(KDB_IGNORE)
+                            except OSError:
+                                pass
+    except OSError:
+        pass
+
+
 def run_qemu(iso, disk, serial_log, monitor, timeout, work_dir, memory=2048, smp=2,
              wait_marker=True):
     kvm = os.access("/dev/kvm", os.R_OK | os.W_OK)
+    serial_sock = work_dir / "serial.sock"
+    if serial_sock.exists():
+        serial_sock.unlink()
     command = [
         "qemu-system-i386",
         "-accel", "kvm" if kvm else "tcg",
@@ -70,10 +148,16 @@ def run_qemu(iso, disk, serial_log, monitor, timeout, work_dir, memory=2048, smp
     command += [
         "-drive", f"file={disk},format=qcow2,if=ide,index=0,media=disk",
         "-display", "none",
-        "-serial", f"file:{serial_log}",
+        "-chardev", f"socket,id=serial0,path={serial_sock},server=on,wait=off",
+        "-serial", "chardev:serial0",
         "-monitor", f"unix:{monitor},server,nowait",
         "-no-reboot",
     ]
+
+    stop = threading.Event()
+    reader = threading.Thread(target=serial_reader,
+                              args=(serial_sock, serial_log, stop), daemon=True)
+    reader.start()
 
     with open(work_dir / "qemu.log", "a", encoding="utf-8") as log:
         process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT,
@@ -85,6 +169,8 @@ def run_qemu(iso, disk, serial_log, monitor, timeout, work_dir, memory=2048, smp
         send_enter(str(monitor), delay)
 
     started = time.monotonic()
+    last_size = -1
+    last_growth = started
     while process.poll() is None:
         if time.monotonic() - started > timeout:
             process.terminate()
@@ -103,7 +189,27 @@ def run_qemu(iso, disk, serial_log, monitor, timeout, work_dir, memory=2048, smp
             except subprocess.TimeoutExpired:
                 process.kill()
             break
+        try:
+            size = serial_log.stat().st_size
+        except OSError:
+            size = 0
+        if size != last_size:
+            last_size = size
+            last_growth = time.monotonic()
+        elif wait_marker and time.monotonic() - last_growth > STALL_TIMEOUT:
+            # The guest is not saying anything any more: it is stuck (the
+            # usual cause is a test that waits for a service whose thread
+            # died). Stop it instead of waiting for the whole timeout.
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+            break
         time.sleep(2)
+
+    stop.set()
+    reader.join(timeout=2)
 
     return serial_log
 

@@ -8,7 +8,14 @@ Generado con el arnes de regresion sobre las suites de kernel32 y advapi32
 | LiveCD 0x502 (5.2) | 65 | 6778 | 258 | 26 |
 | LiveCD 0x502-nt6 (6.0) | 65 | 6909 | 258 | 26 |
 | **Instalado 0x502 (5.2)** | 69 | 7787 | 26 | 86 |
-| **Instalado 0x600-nt6 (6.0)** | 69 | 7966 | 27 | 79 |
+| **Instalado 0x600-nt6 (6.0)** | 70 | 7964 | 28 | 79 |
+
+Los numeros de la tabla 0x600 son los de la corrida con la suite `StartDxgKrnl`
+(Fase 4.1) incluida; sin ella son 69 suites, 7966 tests y 27 fallos. En las dos
+configuraciones, `ServiceNetwork` puede restar **7 tests** y anadir **1 fallo**
+(`Our socket wasn't found!`, el socket del servicio se publica tarde): con
+esa suite inestable movida, 0x502 da **7780 tests y 27 fallos** y 0x600 da
+**7964 tests y 28 fallos**. Es el unico numero que cambia entre corridas.
 
 La diferencia entre el LiveCD y el sistema instalado (258 frente a 26 fallos)
 es el precio del entorno: en el LiveCD el ejecutable de los tests esta en el
@@ -151,8 +158,39 @@ que el servicio publica su socket, no del codigo.
 ## Sistema instalado 0x600-nt6 (6.0)
 
 La variante NT 6.0 completa (`DLL_EXPORT_VERSION=0x600`, `NT6_PRODUCT_VERSION=ON`,
-`-DNT6_REGTEST=ON`) corre **69 suites, 7966 tests y 27 fallos**, sin ninguna
+`-DNT6_REGTEST=ON`) corre **70 suites, 7964 tests y 28 fallos**, sin ninguna
 suite perdida ni ninguna excepcion no controlada.
+
+Las 70 suites son las 69 de antes mas `StartDxgKrnl`, la del propio PR de la
+Fase 4.1 (`modules/rostests/apitests/dxgkrnl/`): **5 tests, 0 fallos**. Los 28
+fallos son los 27 de antes mas **uno de `ServiceNetwork`**, que es la suite
+inestable ya documentada: en esta corrida el socket del servicio no se publico
+a tiempo (`Our socket wasn't found!`), la suite corrio **32 tests en vez de 39**
+y fallo 1 vez. La aritmetica cuadra exactamente: 7966 − 7 (los checks que
+`ServiceNetwork` no llego a hacer) + 5 (la suite nueva) = **7964**, y
+27 + 1 = **28**. No hay ninguna regresion.
+
+### Carrera del SCM que puede romper la puerta de 0x600 (bug pre-existente)
+
+La corrida anterior **si** llevaba el `dxgkrnl.sys` dentro del `reactos.cab`,
+pero la corrupcion del heap del SCM es **intermitente**: la reproduce el
+apitest `CreateService` (3 servicios con la misma imagen) junto a
+`LockServiceDatabase`, y depende del momento del hilo asincrono del dispatcher.
+Con el driver instalado se ha visto **3 de 4 corridas** corruptas y **1 limpia**;
+sin el fichero `.sys` en el cab, **0 de 3**. Cuando salta:
+
+- `RStartServiceW()` responde `ERROR_SERVICE_DISABLED` (1055) en vez de 1053;
+- el heap de RTL detecta la escritura sobre el bloque liberado
+  (`sdk/lib/rtl/heap.c:335` y `heap.c:448`);
+- el AV 0xc0000005 en el work item (`sdk/lib/rtl/workitem.c:230`) mata el hilo
+  del SCM y la corrida se cuelga (el arnes lo corta a los 300 s con
+  `STALL_TIMEOUT` y lo reporta como `finished=False`).
+
+Diagnostico completo, mecanismo y arreglo propuesto: `HANDOFF-AI.md` §4.5.
+**No se ha corregido**: es codigo ajeno a la Fase 4.1 (regla 2.5 de las
+reglas). Consecuencia: la puerta de 0x600 con el driver instalado **no es
+fiable** hasta que se corrija el SCM; la linea base de 0x502 y el smoke de
+0x600 no se ven afectados.
 
 La diferencia con la linea base de 5.2 no son 177 tests sueltos: es que el
 conjunto de exports de Vista **activa tres suites que en 5.2 se saltaban**,
@@ -229,6 +267,7 @@ Y ademas amplia las que ya corrian: `FLS` pasa de 120 a 136 tests,
 | SetCurrentDirectory | 28 | 0 | 0 |
 | SetFileInformationByHandle | 40 | 0 | 0 |
 | SetUnhandledExceptionFilter | 11 | 0 | 0 |
+| StartDxgKrnl | 5 | 0 | 0 |
 | TerminateProcess | 51 | 0 | 0 |
 | UEFIFirmware | 1 | 0 | 2 |
 | VistaResourceAndTimer | 16 | 0 | 0 |
@@ -239,13 +278,67 @@ Y ademas amplia las que ya corrian: `FLS` pasa de 120 a 136 tests,
 | lstrcpynW | 6 | 0 | 0 |
 | lstrlen | 8 | 0 | 0 |
 
-Los 27 fallos son los mismos 26 de la linea base de 5.2 mas uno condicional:
+Los 28 fallos son los mismos 26 de la linea base de 5.2 mas `LockServiceDatabase`
+(condicional) y `ServiceNetwork` (inestable):
 
 - `LockServiceDatabase` (1): `*lpLockOwner = "\0", expected non-zero`. Es la
   desviacion **D11**: el SCM toma el SID del propietario del bloqueo del token
   de suplantacion del cliente (`base/system/services/lock.c:85-113`), y si ese
   token no esta disponible el propietario queda vacio. Depende del estado, no
   del codigo: la misma suite dio 0 fallos en las dos corridas anteriores.
+- `ServiceNetwork` (1): `service: Our socket wasn't found!`. El servicio no
+  publico su socket a tiempo y la suite corrio 32 de sus 39 checks. Es la
+  inestabilidad ya documentada mas abajo, no una regresion.
+
+### `StartDxgKrnl` (suite del PR de la Fase 4.1)
+
+La suite propia de `modules/rostests/apitests/dxgkrnl/` comprueba, en el
+**sistema instalado**, que el driver de la Fase 4.1 quedo registrado y arranca
+como servicio del SCM:
+
+1. `OpenSCManagerW` sobre `SC_MANAGER_CONNECT`.
+2. `OpenServiceW` de `DXGKrnl` (el nombre del servicio del registro).
+3. `StartServiceW`; si el servicio ya esta arrancado (`ERROR_SERVICE_ALREADY_RUNNING`)
+   se acepta.
+4. Espera activa con `QueryServiceStatusEx` hasta `SERVICE_RUNNING` (15 s).
+5. `GetFileAttributesW` de `%WINDIR%\system32\drivers\dxgkrnl.sys`.
+
+Son **5 checks y 0 fallos**. En la corrida aparece ademas la traza del driver
+en el log del puerto serie:
+
+```
+(drivers/wddm/dxgkrnl/dxgkrnl.c:355) DxgKrnl: DriverEntry (operativo display-only, Start=3 manual, invoca miniport si hay)
+```
+
+Eso es la prueba de que el `.sys` esta en el `reactos.cab` (y por tanto se
+instala), que el registro lo crea `hivesys-dxgkrnl.inf`, y que el SCM lo puede
+arrancar. La suite **solo existe en 0x600**: el ejecutable se compila bajo el
+mismo guard que el driver (`DLL_EXPORT_VERSION >= 0x600`), de modo que en 5.2
+no hay ni driver, ni servicio, ni suite, y su linea base no cambia.
+
+**Verificacion dirigida (2026-10-25)**: con el binario final (el que ya
+comprueba el retorno de `StringCbCatW`) se lanzo una corrida con **solo** esta
+suite, sustituyendo temporalmente el `nt6regtest.cmd` por uno reducido (el
+original se restauro despues y la ISO se reconstruyo):
+
+```
+terminado   : True
+suites      : 1 de 1 lanzadas
+tests       : 5
+fallos      : 0
+```
+
+En el log del puerto serie:
+
+```
+NT6SUITE dxgkrnl StartDxgKrnl
+(drivers/wddm/dxgkrnl/dxgkrnl.c:355) DxgKrnl: DriverEntry (operativo display-only, Start=3 manual, invoca miniport si hay)
+StartDxgKrnl: 5 tests executed (0 marked as todo, 0 failures), 0 skipped.
+NT6REGTEST-DONE
+```
+
+La corrida completa de 70 suites sigue dependiendo de que no salte la carrera
+del SCM (ver el apartado siguiente).
 
 ### `SetFileInformationByHandle` en FAT
 

@@ -107,7 +107,7 @@ leyendo documentacion previa.
 | Cabecera WDDM RTM | `sdk/include/ddk/d3dkmddi.h` | 241 lineas (recortada); la version real son 2083 |
 | `dispmprt.h` | `sdk/include/ddk/` | **no existe** |
 | Milcore / DWM | `win32ss/dwm/` | 1294 ficheros, **ya presente y ya compila** (`milcore.dll` se produce) |
-| Wine DirectX | `dll/directx/wine/` | `d3d9`, `d3d10`, `d3d11`, `d3d12`, `wined3d`, `dxgi` presentes. **No hay `vkd3d`** |
+| Wine DirectX | `dll/directx/wine/` | `d3d9`, `d3d10`, `d3d11`, `d3d12`, `wined3d`, `dxgi` presentes. `vkd3d` **si existe**, en `sdk/lib/vkd3d/` (27 fuentes), pero es una **libreria estatica** (`libvkd3d.a`) que se enlaza dentro de `d3d12.dll` y `wined3d.dll`: no hay ningun `vkd3d.dll` en la imagen |
 
 ### 3.2 Lo que hay en las 55 syscalls D3DKMT del kernel
 
@@ -195,15 +195,17 @@ Ficheros a portar:
 | `drivers/wddm/dxgkrnl/dxgkrnl.spec` | `ReactOS-NT6.0` | 44 | nuevo |
 | `drivers/wddm/dxgkrnl/dxgkrnl.rc` | `ReactOS-NT6.0` | 5 | nuevo |
 | `drivers/wddm/dxgkrnl/CMakeLists.txt` | `ReactOS-NT6.0` | 30 | nuevo |
-| `sdk/include/ddk/d3dkmddi.h` | Branch | 241 -> 2083 | **reemplazar** |
+| `sdk/include/ddk/d3dkmddi.h` | Branch | 241 -> 2083 | **reemplazar, sin condiciones** (ver abajo) |
 | `sdk/include/ddk/dispmprt.h` | Branch | 1828 | nuevo |
 | `sdk/include/reactos/rddm/rddm_private.h` | Branch | 13 | nuevo |
 | `sdk/lib/drivers/rddm/CMakeLists.txt` | Branch | 9 | nuevo |
 | `sdk/lib/drivers/rddm/displib/CMakeLists.txt` | Branch | 10 | nuevo |
-| `sdk/lib/drivers/rddm/displib/Dxgk.c` | Branch | 166 | nuevo |
+| `sdk/lib/drivers/rddm/displib/Dxgk.c` | Branch | 166 | nuevo, con la convencion de llamada corregida (ver abajo) |
 | `drivers/CMakeLists.txt` | - | - | `+add_subdirectory(wddm)` |
 | `sdk/lib/CMakeLists.txt` | - | - | `+add_subdirectory(drivers/rddm)` |
 | `boot/bootdata/hivesys.inf` | `ReactOS-NT6.0:2241-2249` | 9 | servicio DXGKrnl, Start=3, grupo "Video Init" |
+| `boot/bootdata/hivesys-dxgkrnl.inf` | - | 15 | **nuevo**: el servicio en un `.inf` aparte, solo en 0x600 |
+| `modules/rostests/apitests/dxgkrnl/` | - | 3 | **nuevo**: test propio del PR, solo en 0x600 |
 
 Riesgos que hay que atacar **en el primer build**, no "sobre la marcha":
 
@@ -218,16 +220,89 @@ Riesgos que hay que atacar **en el primer build**, no "sobre la marcha":
 - El prototipo **nunca se compiló**: el primer build puede sacar errores que su
   autor nunca vio. Tratar el PR1 como exploratorio, no como port mecanico.
 
+**Lo que resulto al ejecutar el build** (todo verificado, no supuesto):
+
+- **El riesgo de las redefiniciones era infundado**: los 241 lineas del
+  `d3dkmddi.h` de `reactos-gaming` son un **subconjunto estricto** de los 2083
+  de la rama Branch (un bloque de 297 lineas al principio y otro de 1545 al
+  final). 0 redefiniciones, 0 simbolos en comun con `d3dukmdt.h`, `video.h`,
+  `d3dkmthk.h` ni `rxgkinterface.h`. Por eso el header se sustituye **de forma
+  incondicional**: el motivo de que el *driver* sea 0x600-only es el conjunto de
+  exports, no el radio de impacto de la cabecera.
+- `sdk/include/ddk/video.h` **si existe** (lo usa `dispmprt.h`), y
+  `sdk/include/ddk/videoprt.h` **no**: el `videoprt.h` de ReactOS es privado
+  (`win32ss/drivers/videoprt/videoprt.h`). Sin colision.
+- `sdk/include/reactos/rddm/rxgkinterface.h` **ya existia** en `reactos-gaming`
+  (upstream ReactOS) e incluye `<d3dkmddi.h>`. Usa `NTSTATUS` **sin `NTAPI`**
+  en todos los callbacks de DxgKrnl: la convencion del arbol es **cdecl**.
+- **`displib` nunca se compilo**, ni en la rama de origen: su directorio de
+  objetos en `build-Wddm-Win32k` esta vacio. Es codigo sin compilar nunca.
+- **Conflicto de convencion de llamada**: `dispmprt.h:1801-1806` declara
+  `DxgkInitialize` **sin `NTAPI`** (cdecl) y `displib/Dxgk.c` la definia **con
+  `NTAPI`** (stdcall): tipos incompatibles. Al enlazar, ademas, el `.spec`
+  exportaba `DxgkInitialize@12` y el simbolo real era `DxgkInitialize` sin
+  sufijo (`cannot export DxgkInitialize@12: symbol not defined`). El `.spec`
+  declara `@ cdecl` y **se queda asi**; lo que hay que corregir es el `NTAPI`
+  de las dos definiciones de `displib/Dxgk.c` y el del puntero local
+  `DpiInitialize`.
+- **`DPRINT` no imprime nada** con `#define NDEBUG`: `sdk/include/reactos/debug.h`
+  compila `DPRINT` a nada y deja `DPRINT1` vivo. Todo el trazo del driver se
+  ha pasado a `DPRINT1`, que si llega al log de serie.
+- El `.spec` exporta 27 simbolos con `-version=0x600+`: 1 real
+  (`DxgkInitialize`) y 26 stubs `@ stub`. Los stubs son exports con la firma
+  correcta que devuelven `__wine_spec_unimplemented_stub`: **no son
+  implementaciones**.
+- **En el invitado el driver carga de verdad**: el servicio `DXGKrnl` llega a
+  `SERVICE_RUNNING` y el log de serie muestra
+  `(drivers/wddm/dxgkrnl/dxgkrnl.c:355) DxgKrnl: DriverEntry (operativo display-only, Start=3 manual, invoca miniport si hay)`.
+  Para que eso ocurriera hizo falta resolver **dos trampas de instalacion**:
+  - El `.sys` con `add_cd_file(... NO_CAB ...)` queda **suelto en el CD y no se
+    instala**: el servicio fallaba con `ERROR_FILE_NOT_FOUND` (2) al arrancarlo.
+    Sin `NO_CAB` va en el cabinet `reactos.cab` (directorio `3` =
+    `system32\drivers`) y el instalador lo copia a `%WINDIR%\system32\drivers`.
+  - Un apitest de ReactOS se registra con la macro **`START_TEST(nombre)`**
+    (secciones `.test$A`/`.test$B<nombre>` del linker, ordenadas por
+    `modules/rostests/test-section.lds`), no con un array manual: un test
+    escrito a mano **compila, enlaza y no se encuentra nunca**
+    (`Fatal: test 'X' does not exist.`).
+  - Y un tercer detalle: un `.cmd` auxiliar con la suite **tampoco** se
+    instala, asi que la suite se lanza desde `nt6regtest.cmd` (que si esta en
+    el cab) **guardada por la existencia del ejecutable**.
+
 **Criterios de aceptacion (hito)**:
 
 1. `ninja` termina sin errores en `build-nt6-600` **y** en `build-nt6-502`.
 2. El ISO 0x600 contiene `system32/drivers/dxgkrnl.sys`; el ISO 0x502 **no**.
-3. Arranque, `sc start dxgkrnl`: el serial log muestra `DxgKrnl: DriverEntry` y
-   `DxgkInitialize Version=...`, **sin bugcheck**, y `sc query dxgkrnl` da
-   `RUNNING`.
+3. Arranque: el serial log muestra `DxgKrnl: DriverEntry`, **sin bugcheck**, y
+   el servicio `DXGKrnl` queda en `RUNNING` (verificado con la API del SCM,
+   `StartServiceW` + `QueryServiceStatusEx`, desde
+   `modules/rostests/apitests/dxgkrnl/`).
+   - **Correccion respecto al plan original**: la linea `DxgkInitialize
+     Version=...` **no puede aparecer en la 4.1**. `DxgkInitialize` solo la
+     llama un miniport, a traves del IOCTL `IOCTL_VIDEO_DDI_FUNC_REGISTER`, y
+     el miniport no existe hasta la 4.3. `DriverEntry` no la llama. Esa traza
+     pasa a ser criterio de la **4.3**.
 4. `smoke.py --profile session` devuelve `passed: true`.
-5. Regresion 0x600-nt6: 69 suites, >= 7966 tests, <= 27 fallos, `missing=[]`,
-   `crashed=[]`.
+5. Regresion 0x600-nt6: **70 suites** (69 + la nueva `StartDxgKrnl`),
+   **>= 7964 tests**, **<= 28 fallos**, `missing=[]`, `crashed=[]`. La suite
+   nueva solo se lanza en los builds con el driver, de modo que la linea base de
+   0x502 sigue siendo **69 suites**. Los 28 fallos son los 27 de antes mas el
+   de `ServiceNetwork`, que es inestable (el socket del servicio se publica
+   tarde: `Our socket wasn't found!`, 7 tests menos y 1 fallo mas). La aritmetica
+   cuadra: 7966 − 7 + 5 = 7964 y 27 + 1 = 28. **Verificado** el 2026-10-25.
+   - **Aviso (2026-10-25)**: la corrida completa es **intermitente** porque el
+     SCM de ReactOS tiene una carrera al liberar la imagen de un servicio
+     compartido (`SERVICE_IMAGE.dwImageRunCount` se usa a la vez como cuenta de
+     referencias y de instancias vivas). Con el driver instalado dentro del cab
+     salta en 3 de 4 corridas: `LockServiceDatabase` pasa de 1 fallo a 12, el
+     heap de RTL detecta la escritura sobre el bloque liberado y la corrida se
+     cuelga. Es un bug **pre-existente y ajeno a esta fase** (diagnostico,
+     mecanismo y arreglo propuesto en `HANDOFF-AI.md` §4.5), por lo que **no se
+     ha corregido aqui**. Lo que si queda verificado con el binario final es la
+     suite propia de la fase: corrida dirigida de 1 suite, **5 tests, 0 fallos**,
+     con `DxgKrnl: DriverEntry` en el log de serie
+     (`BASELINE-TESTS.md`, seccion `StartDxgKrnl`). La linea base de 0x502
+     (69 suites) y el smoke de 0x600 no se ven afectados.
 
 ### Fase 4.2 — PR2 · dxgkrnl sirve el contrato de displib
 

@@ -16,6 +16,11 @@ add_registry_inf(
     hivesys.inf
     hivebcd.inf)
 
+# WDDM graphics kernel service: only in the builds with the Vista export set
+if(DLL_EXPORT_VERSION GREATER_EQUAL 0x600)
+    add_registry_inf(hivesys-dxgkrnl.inf)
+endif()
+
 # Regtest
 add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/bootcdregtest/regtest.cmd DESTINATION reactos/bin FOR all)
 

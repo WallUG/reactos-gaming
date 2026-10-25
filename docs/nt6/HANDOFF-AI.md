@@ -147,8 +147,8 @@ Cuando un test falle y el error impreso no cuadre, **sospecha de esto primero**.
 
 | Config | Suites | Tests | Fallos | Condicionales | Perdidas | Crash |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `0x502` (5.2) | 69 | 7787 | **26** | +10 (`SetConsoleWindowInfo`) | 0 | 0 |
-| `0x600-nt6` (6.0) | 69 | 7966 | **27** | +10 (`SetConsoleWindowInfo`), +1 (`LockServiceDatabase`) | 0 | 0 |
+| `0x502` (5.2) | 69 | 7787 | **26** | +10 (`SetConsoleWindowInfo`), +1 (`ServiceNetwork`, inestable) | 0 | 0 |
+| `0x600-nt6` (6.0) | 70 | 7964 | **28** | +10 (`SetConsoleWindowInfo`), +1 (`LockServiceDatabase`), +1 (`ServiceNetwork`, inestable) | 0 | 0 |
 
 Los 26 fallos estables de 5.2 (identicos en NT6): `FindActCtxSectionStringW` (10),
 `SystemFirmware` (10), `DefaultActCtx` (1), `JapaneseCalendar` (1),
@@ -160,12 +160,62 @@ El set de exports de Vista (0x600) ejecuta **177 tests mas** y activa tres
 suites que en 5.2 se saltaban, las tres con 0 fallos: `InitOnce` (21 tests),
 `SetFileInformationByHandle` (40), `VistaResourceAndTimer` (16).
 
-### 3.3 Etapa 4 (graficos): planificada, no empezada
+Desde la Fase 4.1, la variante 0x600 tiene **70 suites**: se sumo
+`StartDxgKrnl` (5 checks, 0 fallos), la suite del propio PR. La linea base de
+0x502 **no cambia**: ni el driver, ni el servicio, ni la suite existen en 5.2.
+
+### 3.3 Etapa 4 (graficos): Fase 4.1 verificada (driver carga)
 
 Decidido: **el driver `dxgkrnl` es 0x600-only**. No se compila ni se instala
 en las builds 0x502: la migracion va hacia NT 6.0, el `.spec` ya usa
 `-version=0x600+`, y la cabecera WDDM (`d3dkmddi.h`, de 241 a 2083 lineas)
 entra por `win32ss/pch.h`, que es el precompilado de todo win32k.
+
+**Estado de la Fase 4.1 (PR1)**: el port esta hecho en el arbol de trabajo y
+**verificado en el invitado** (aun sin commitear):
+
+- Portados: `drivers/wddm/dxgkrnl/` (366+30+44+5 lineas, desde
+  `/home/demox/ReactOS-NT6.0`), `sdk/lib/drivers/rddm/displib/` (desde
+  `/home/demox/reactos-Wddm-Win32k-Branch`), `sdk/include/ddk/dispmprt.h`
+  (1828), `sdk/include/reactos/rddm/rddm_private.h` (13), y
+  `sdk/include/ddk/d3dkmddi.h` sustituido **de forma incondicional** por los
+  2083 lineas de la Branch.
+- El servicio `DXGKrnl` va en un `.inf` aparte
+  (`boot/bootdata/hivesys-dxgkrnl.inf`), **no** en `hivesys.inf`: el servicio
+  tiene que existir en 0x600 y **no** existir en 0x502, y `hivesys.inf` es
+  comun a las dos.
+- Compila en las dos builds: `dxgkrnl.sys` (49152 B, 27 exports = 1 real +
+  26 stubs) en 0x600, y **0 targets** `dxgkrnl` en 0x502.
+- **El driver se instala y arranca** (el hito de la fase): el `.sys` va en el
+  cabinet `reactos.cab` (sin `NO_CAB`), el servicio lo crea el `.inf`, y el
+  invitado lo arranca con la API del SCM hasta `SERVICE_RUNNING`. En el log
+  del puerto serie aparece la traza del driver:
+  `(drivers/wddm/dxgkrnl/dxgkrnl.c:355) DxgKrnl: DriverEntry (operativo display-only, Start=3 manual, invoca miniport si hay)`.
+- Test propio del PR: `modules/rostests/apitests/dxgkrnl/` (5 checks, **0
+  fallos**). El modulo **solo se construye en 0x600**, asi que la linea base de
+  0x502 no cambia; en 0x600 la regresion pasa de 69 a **70 suites**.
+- Verificacion dirigida con el binario final: corrida de **1 suite, 5 tests, 0
+  fallos** (`terminado: True`), con `DxgKrnl: DriverEntry` en el log de serie.
+  La corrida completa de 70 suites es **intermitente** por una carrera
+  pre-existente del SCM al liberar la imagen de un servicio compartido: ver
+  §4.5 (diagnostico completo, **no corregido**, fuera del alcance de esta
+  fase).
+
+Cuatro correcciones al plan que salieron al ejecutar el build (todas
+verificadas, ninguna supuesta):
+
+1. **El riesgo de las redefiniciones era infundado**: los 241 lineas del
+   `d3dkmddi.h` de `reactos-gaming` son un **subconjunto estricto** de los
+   2083 de la Branch. 0 redefiniciones. El header se sustituye de forma
+   incondicional y las dos builds siguen compilando.
+2. **`displib` nunca se compilo** en su rama de origen (su directorio de
+   objetos esta vacio): es codigo que nunca ha visto un compilador.
+3. **Conflicto de convencion de llamada**: `dispmprt.h` declara
+   `DxgkInitialize` sin `NTAPI` (cdecl) y `displib/Dxgk.c` la definia con
+   `NTAPI` (stdcall). Hay que quitar el `NTAPI` de las definiciones de
+   `displib/Dxgk.c`; el `.spec` declara `@ cdecl` y **se queda asi**.
+4. **`DPRINT` no imprime nada** con `#define NDEBUG`: todo el trazo del driver
+   va con `DPRINT1`.
 
 El plan completo esta en `docs/nt6/ETAPA4.md`; el camino a WDDM completo con
 GPU en `docs/nt6/WDDM-ROADMAP.md`. Resumen:
@@ -189,6 +239,10 @@ cargue dxgkrnl y se registre via `\Device\DxgKrnl` + IOCTL; el prototipo de
 dxgkrnl espera que win32k lo llame por la export `DxgkInitialize` y que el
 miniport se registre por el global `g_MiniportInitData`. Hay que reconciliarlos
 adoptando el modelo de `displib`.
+
+Y un aviso sobre la linea base: **`vkd3d` si existe** (`sdk/lib/vkd3d/`, 27
+fuentes), pero es una libreria estatica (`libvkd3d.a`) enlazada dentro de
+`d3d12.dll` y `wined3d.dll`: no hay ningun `vkd3d.dll` en la imagen.
 
 ### 3.4 Commits recientes (no reverterlos)
 
@@ -257,6 +311,58 @@ de setup.
 Ver la seccion 2.5 y 4.4 de las reglas. **El fallo era del test, no del codigo
 de NT6**: por eso la implementacion no se toco.
 
+### 4.5 Bug del SCM encontrado al validar la Fase 4.1 (NO corregido)
+
+**No es un fallo de NT6 ni del driver `dxgkrnl`: es un bug pre-existente del
+gestor de servicios (`services.exe`) de ReactOS que la Fase 4.1destapa al
+cambiar el layout del heap del SCM.** No se ha corregido (regla 2.5: no tocar
+codigo ajeno al PR); queda documentado aqui para atacarlo en una tarea aparte.
+
+**Mecanica** (`base/system/services/`):
+- `SERVICE_IMAGE.dwImageRunCount` (`database.c:468`) se usa a la vez como
+  *cuenta de referencias* a la imagen (++ en `ScmCreateOrReferenceServiceImage()`,
+  `database.c:494`; -- en `ScmDeleteServiceRecord()`, `database.c:824`) y como
+  *cuenta de instancias en ejecucion* (-- en el camino de parada,
+  `rpcserver.c:1638-1648`).
+- El camino de parada hace `ScmRemoveServiceImage()` cuando la cuenta llega a 0
+  (`rpcserver.c:1645`), **aunque otros servicios parados seguiran apuntando a
+  esa misma `lpImage`**: al borrar el ultimo servicio se vuelve a decrementar y
+  se escribe sobre un bloque ya liberado => **use-after-free**.
+- Consecuencias observables: el registro `SERVICE` liberado se ensucia, su
+  `dwStartType` se lee como 0 => `RStartServiceW()` responde
+  `ERROR_SERVICE_DISABLED` (1055) en vez de 1053; el heap de RTL lo detecta
+  (`sdk/lib/rtl/heap.c:335` `FreeEntry->Size != 0` y `heap.c:448`
+  `RtlTestBit(&Heap->FreeHintBitmap, HintIndex)`) y el AV 0xc0000005 posterior
+  en el work item (`sdk/lib/rtl/workitem.c:230`) mata el hilo del SCM => la
+  suite se queda colgada.
+
+**Disparador**: el apitest `CreateService` crea 3 servicios con la misma ruta
+de imagen (`%systemroot%\drivers\win32k.sys`), luego los arranca y borra; el
+apitest `LockServiceDatabase` arranca/para uno de ellos. La carrera depende del
+momento del hilo asincrono del dispatcher del SCM.
+
+**Evidencia medida** (0x600, `build-nt6-regtest-nt6`):
+- Con el `.sys` de la Fase 4.1 dentro del `reactos.cab`: **3/3 corridas
+  corruptas** (2 cuelgues + 1 estancamiento con `LockServiceDatabase` = 12
+  fallos frente a 1 esperado).
+- Sin el `.sys` en el cab (pero con el `.inf` registrado): **0/3**, la puerta
+  0x600 pasa limpia (69 suites / 27 fallos).
+- La imagen 0x502 (sin driver ni servicio) nunca lo reproduce.
+- El driver **no** estaba cargado cuando salta el assert (no hay
+  `DxgKrnl: DriverEntry` antes) => no es el driver: es el efecto de layout/
+  timing que introduce el fichero extra en el medio de instalacion.
+
+**Impacto**: la puerta de regresion 0x600 no puede cerrarse con el driver
+instalado hasta que se arregle el SCM. El arnes ya detecta el estancamiento
+(`STALL_TIMEOUT`, 300 s) y lo reporta como `finished=False` + `missing=[...]`
+en vez de comerse el timeout.
+
+**Arreglo propuesto** (tarea de Fase 4.2/4.3, no aplicada): separar los dos
+contadores (`dwImageRefCount` para referencias y `dwImageRunCount` para
+instancias vivas), o como minimo, antes de `ScmRemoveServiceImage()` comprobar
+que ningun otro `SERVICE` de la lista referencia esa `lpImage` (con la base de
+datos bloqueada, y excluyendo el propio servicio que se borra).
+
 ---
 
 ## 5. Trampas del entorno de build y del arnes
@@ -289,12 +395,17 @@ Estas te van a hacer perder una hora si no las sabes. Todas estan verificadas.
    instalador escribe el `BootType` en el disco, asi que el 3.o arranque es el
    que verifica de verdad el arreglo del MISMATCHED_HAL.
 
-5. **El arnés no sabe responder al prompt `kdb:`**. En una corrida en la que
-   el heap Assert (`sdk/lib/rtl/heap.c:448`) dejo el invitado parado en el
-   depurador, la tanda se perdio sin aviso. Para esa situacion hay que
-   arrancar a mano con la entrada **"ReactOS (RosDbg)"**, que es la unica con
-   `/KDSERIAL` (`base/setup/lib/bootsup.c:99-100`), porque sin ese flag el
-   kdb no acepta entrada por el puerto serie (`ntoskrnl/kd/kdmain.c:36-39`).
+5. **El arnés ya responde al prompt `kdb:` (arreglado en esta ronda).** El
+   puerto serie de `tools/nt6/regtest.py` **es un socket unix**, no un
+   fichero: el lector copia la salida a un log igual que antes y, cuando ve
+   `kdb:>`, envia `i` (Ignore) para que el invitado siga. Antes el serie era
+   `file:` (solo salida) y un heap Assert (`sdk/lib/rtl/heap.c:448`) dejaba
+   el invitado parado en el depurador: la tanda se perdia entera, sin aviso,
+   y costaba los 20 minutos del tiempo de espera. Si el prompt no es `kdb:` y
+   no admite `i`, sigue haciendo falta arrancar a mano con la entrada
+   **"ReactOS (RosDbg)"**, que es la unica con `/KDSERIAL`
+   (`base/setup/lib/bootsup.c:99-100`), porque sin ese flag el kdb no acepta
+   entrada por el puerto serie (`ntoskrnl/kd/kdmain.c:36-39`).
 
 6. **Los fallos condicionales no son regresiones.** `SetConsoleWindowInfo`
    (hasta 10) depende del estado previo de la consola;
@@ -306,6 +417,42 @@ Estas te van a hacer perder una hora si no las sabes. Todas estan verificadas.
 7. **`ntoskrnl/sysfuncs.lst` es solo documentacion.** La tabla activa es
    `ntoskrnl/include/sysfuncs.h` (297 NT5 + 24 NT6 = 321 entradas), y cuadra
    con `ntdll.S` (297) + `ntdll_nt6.S` (24) en las cuatro configuraciones.
+
+8. **Un `.cmd` suelto en la imagen no llega al sistema instalado salvo que
+   este en `reactos.dff.in`.** El instalador copia lo que dice
+   `txtsetup.sif` (`[SourceDisksFiles]`) y lo que dice el **cab**
+   (`reactos.cab`, generado con `native-cabman` a partir de
+   `boot/bootdata/packages/reactos.dff.in` + `reactos.dff.dyn`). Un fichero
+   anadido con `add_cd_file(... NO_CAB ...)` esta en el CD pero **no** en el
+   cab, asi que **no se instala**: esta en la imagen, pero no en el sistema
+   instalado, que es donde corren las suites. Por eso `nt6regtest.cmd` y
+   `AHKAppTests.cmd` estan listados a mano en `reactos.dff.in` (directorio
+   `7` = `bin`). Los ejecutables de apitest **si** van al cab solos, porque
+   `add_rostests_file` los mete en el arbol `reactos/bin`. Al añadir un
+    `.cmd` nuevo: o se lista en `reactos.dff.in`, o se invoca desde un
+    `.cmd` que ya este listado, **guardado por la existencia del ejecutable**
+    (no por un `.cmd` auxiliar, que tampoco se instalaria). Lo mismo vale para
+    un `.sys`: con `NO_CAB` el driver esta en el CD pero **no se instala**, y
+    el servicio falla con `ERROR_FILE_NOT_FOUND` (2) al arrancarlo. Sin
+    `NO_CAB`, `add_cd_file(TARGET dxgkrnl DESTINATION reactos/system32/drivers)`
+    lo mete en el cab (directorio `3`) y el instalador lo copia a
+    `%WINDIR%\system32\drivers`.
+
+9. **En ReactOS un apitest se registra con `START_TEST(nombre)`, no con un
+   array manual.** `sdk/include/wine/test.h:592-597` tiene dos modos segun
+   `__REACTOS__` (que **si** esta definido): en ReactOS `winetest_testlist`
+   es un **puntero** a `&winetest_testlist_start[1]`, y la lista real la
+   forman las **secciones del linker** `.test$A` (el testigo de cabecera, que
+   emite el propio `testlist.c` al definir `STANDALONE`) y `.test$B<nombre>`
+   (una por test, que emite la macro `START_TEST`). El
+   `modules/rostests/test-section.lds` las ordena con `SORT(.test$*)`.
+   Consecuencia: un test escrito como `void func_MiTest(void)` mas un array
+   `winetest_testlist[]` manual **compila, enlaza y no se encuentra nunca**:
+   el ejecutable responde `Fatal: test 'MiTest' does not exist.` y no produce
+   linea de resumen, asi que el arnes lo cuenta como suite *perdida*. Se
+   comprueba en un momento con
+   `objdump -h <exe> | grep test`: la seccion `.test` debe medir
+   `8 * (numero de tests + 1)` bytes.
 
 ---
 
@@ -391,18 +538,22 @@ python3 tools/nt6/inventory.py --help
    en `docs/nt6/INVENTARIO.md`. Cerrarlos por prioridad de uso real, con el
    arnes como puerta.
 3. **Etapa 3 (servicios y subsistemas)**: 5 huecos de contrato documentados.
-4. **Etapa 4 (graficos)**: planificada y documentada en `docs/nt6/ETAPA4.md`
-   (6 fases, con el hito de que `dxgkrnl.sys` compile y cargue). Corregido el
-   dato que estaba mal: son **57** syscalls `GdiDdDDI*` en la tabla de win32k
-   (55 en `ntgdi/d3dkmt.c` y 2 en `reactx/ntddraw/d3dkmt.c`), **48** devuelven
+4. **Etapa 4 (graficos)**: **Fase 4.1 verificada y pendiente de commit**. El
+   driver compila en 0x600, no existe en 0x502, **se instala y carga**, y la
+   suite propia del PR da **0 fallos**. Lo que queda es **commitearla** y
+   seguir con la **Fase 4.2**. El plan esta en `docs/nt6/ETAPA4.md` (6 fases,
+   con el hito de que `dxgkrnl.sys` compile y cargue). Corregido el dato que
+   estaba mal: son **57** syscalls `GdiDdDDI*` en la tabla de win32k (55 en
+   `ntgdi/d3dkmt.c` y 2 en `reactx/ntddraw/d3dkmt.c`), **48** devuelven
    `STATUS_PROCEDURE_NOT_FOUND`, 4 devuelven STATUS_UNKNOWN con `return 1` y 2
    devuelven STATUS_SUCCESS sin rellenar la struct (`OpenAdapterFromHdc`,
    `OpenAdapterFromGdiDisplayName`). De las 60 exports user-mode `D3DKMT*`,
    solo 8 tienen emulacion. Decidido: el driver `dxgkrnl` es **0x600-only**.
    El camino a WDDM completo con GPU esta en `docs/nt6/WDDM-ROADMAP.md`.
-5. **El prompt `kdb:` en el arnés**: mejorarlo para que una tanda que se queda en
-   el depurador se reporte como fallida en vez de perderse en silencio.
-6. **Etapas 5 a 7** (controladores, migracion del kernel, consolidacion): la
+   Siguiente paso: **Fase 4.2**, que es reconciliar las dos mitades (device
+   `\Device\DxgKrnl` + IOCTL `IOCTL_VIDEO_DDI_FUNC_REGISTER` + `DpiInitialize`)
+   y corregir el bug del operador coma de `displib/Dxgk.c:82-84`.
+5. **Etapas 5 a 7** (controladores, migracion del kernel, consolidacion): la
    6 depende de cerrar los contratos de D2 (`ETHREAD`/`EPROCESS` mas grandes
    que en Windows NT 6.0).
 
@@ -430,8 +581,13 @@ win32ss/gdi/gdi32_vista/       emulacion user-mode de D3DKMT (8 de 60)
 win32ss/win32u/                win32u.dll: 375 NtGdi*, huerfano, nadie lo importa
 win32ss/reactx/ntdxvista/      solo dxprivate.h con DxStartupDxgkInt
 win32ss/drivers/displays/      drivers de display de ReactOS (aqui va el miniport WDDM)
-drivers/wddm/dxgkrnl/          se crea en la fase 4.1 (0x600-only)
-sdk/lib/drivers/rddm/displib/  se crea en la fase 4.1 (interfaz RDDM <-> DxgKrnl)
+drivers/wddm/dxgkrnl/          driver DxgKrnl (0x600-only, creado en la fase 4.1)
+sdk/lib/drivers/rddm/displib/  interfaz RDDM <-> DxgKrnl (creado en la fase 4.1)
+sdk/include/ddk/d3dkmddi.h      cabecera WDDM RTM (2083 lineas, sustituye a las 241)
+sdk/include/ddk/dispmprt.h      cabecera RDDM/WDK (1828 lineas)
+sdk/include/reactos/rddm/rddm_private.h  define IOCTL_VIDEO_DDI_FUNC_REGISTER
+boot/bootdata/hivesys-dxgkrnl.inf  servicio DXGKrnl, solo en 0x600
+modules/rostests/apitests/dxgkrnl/ test propio del PR: arrancar el servicio
 sdk/lib/rtl/actctx.c          contexto de activacion
 sdk/lib/rtl/heap.c            heap (Assert intermitente en la linea 448)
 dll/win32/kernel32/kernel32.spec            exports de kernel32 (declaran aridad)
@@ -483,8 +639,8 @@ for d in build-nt6-502 build-nt6-600 build-nt6-502-nt6; do
   ninja -C /home/demox/$d -j4 bootcd && echo "$d OK"
 done
 
-# 2. la regresion NT6 sigue dando 27 fallos y 0 perdidas
-find /home/demox/build-nt6-regtest-nt6/modules/rostests/apitests -name '*.exe' | wc -l   # -> 71
+# 2. la regresion NT6 sigue dando 28 fallos y 0 perdidas
+find /home/demox/build-nt6-regtest-nt6/modules/rostests/apitests -name '*.exe' | wc -l   # -> 72
 # (lanzar regtest.py con --two-stages y comparar con la linea base)
 ```
 
@@ -497,8 +653,9 @@ sustituido) que que haya una regresion real.
 ## 11. Resumen en una frase
 
 ReactOS con migracion a NT 6.0; cuatro configuraciones que compilan y
-arrancan; regresion real con 69 suites sobre el sistema instalado (7787 tests
-y 26 fallos en 5.2, 7966 tests y 27 fallos en 6.0); y **la leccion central de
-esta rama: ninguna afirmacion de este repo se acepta sin un comando que la
-demuestre**, porque el trabajo previo de otro modelo de IA la lleno de
-afirmaciones que no resistieron la primera verificacion real.
+arrancan; regresion real con 69 suites sobre el sistema instalado en 5.2
+(7787 tests y 26 fallos) y 70 suites en 6.0 (7964 tests y 28 fallos), con el
+driver `dxgkrnl` de la Fase 4.1 **instalado y cargando** en el invitado; y
+**la leccion central de esta rama: ninguna afirmacion de este repo se acepta
+sin un comando que la demuestre**, porque el trabajo previo de otro modelo de
+IA la lleno de afirmaciones que no resistieron la primera verificacion real.

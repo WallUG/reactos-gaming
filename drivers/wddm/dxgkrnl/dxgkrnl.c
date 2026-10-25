@@ -1,0 +1,366 @@
+#include "dxgkrnl.h"
+#define NDEBUG
+#include <debug.h>
+
+PDRIVER_OBJECT g_DxgkrnlDriverObject = NULL;
+DRIVER_INITIALIZATION_DATA g_MiniportInitData;
+BOOLEAN g_DxgkrnlInitialized = FALSE;
+
+static
+NTSTATUS
+NTAPI
+DxgkDispatchCreateClose(
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _In_ PIRP Irp)
+{
+    Irp->IoStatus.Status = STATUS_SUCCESS;
+    Irp->IoStatus.Information = 0;
+    IoCompleteRequest(Irp, IO_NO_INCREMENT);
+    return STATUS_SUCCESS;
+}
+
+static
+NTSTATUS
+NTAPI
+DxgkForwardIrp(
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _In_ PIRP Irp)
+{
+    PDXGKRNL_FDO_EXTENSION Ext = (PDXGKRNL_FDO_EXTENSION)DeviceObject->DeviceExtension;
+    if (Ext && Ext->LowerDevice)
+    {
+        IoSkipCurrentIrpStackLocation(Irp);
+        return IoCallDriver(Ext->LowerDevice, Irp);
+    }
+    Irp->IoStatus.Status = STATUS_SUCCESS;
+    Irp->IoStatus.Information = 0;
+    IoCompleteRequest(Irp, IO_NO_INCREMENT);
+    return STATUS_SUCCESS;
+}
+
+static
+NTSTATUS
+NTAPI
+DxgkDispatchDeviceControl(
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _In_ PIRP Irp)
+{
+    PDXGKRNL_FDO_EXTENSION Ext = (PDXGKRNL_FDO_EXTENSION)DeviceObject->DeviceExtension;
+    /* Sin lower ni miniport no hay nada que atender: no fingir SUCCESS */
+    if (Ext && Ext->LowerDevice)
+        return DxgkForwardIrp(DeviceObject, Irp);
+    Irp->IoStatus.Status = STATUS_INVALID_DEVICE_REQUEST;
+    Irp->IoStatus.Information = 0;
+    IoCompleteRequest(Irp, IO_NO_INCREMENT);
+    return STATUS_INVALID_DEVICE_REQUEST;
+}
+
+static
+NTSTATUS
+NTAPI
+DxgkStartDevice(
+    _In_ PDEVICE_OBJECT DeviceObject)
+{
+    PDXGKRNL_FDO_EXTENSION Ext = (PDXGKRNL_FDO_EXTENSION)DeviceObject->DeviceExtension;
+    ULONG Sources = 1, Children = 1;
+    NTSTATUS Status = STATUS_SUCCESS;
+
+    if (Ext && g_DxgkrnlInitialized && g_MiniportInitData.DxgkDdiStartDevice &&
+        Ext->MiniportDeviceContext)
+    {
+        DXGK_START_INFO StartInfo;
+        DXGKRNL_INTERFACE DxgkInterface;
+        RtlZeroMemory(&StartInfo, sizeof(StartInfo));
+        RtlZeroMemory(&DxgkInterface, sizeof(DxgkInterface));
+        DxgkInterface.Size = sizeof(DXGKRNL_INTERFACE);
+        /* TODO Fase 2+: rellenar DxgkCb* reales (paginado, DMA, fences).
+         * Sin miniport en QEMU este path no se ejecuta. */
+        Status = g_MiniportInitData.DxgkDdiStartDevice(Ext->MiniportDeviceContext,
+                                                       &StartInfo,
+                                                       &DxgkInterface,
+                                                       &Sources,
+                                                       &Children);
+        if (!NT_SUCCESS(Status))
+        {
+            DPRINT1("DxgKrnl: miniport StartDevice fallo 0x%lx, fallback 1x1\n", Status);
+            Sources = 1; Children = 1;
+            Status = STATUS_SUCCESS;
+        }
+    }
+    else
+    {
+        /* Fallback display-only 1x1 sin miniport (QEMU std VGA es XDDM) */
+        DPRINT1("DxgKrnl: StartDevice fallback 1x1 VidPn\n");
+    }
+
+    if (Ext)
+    {
+        Ext->NumberOfVideoPresentSources = Sources;
+        Ext->NumberOfChildren = Children;
+        Ext->Started = TRUE;
+    }
+    return Status;
+}
+
+static
+NTSTATUS
+NTAPI
+DxgkDispatchPnp(
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _In_ PIRP Irp)
+{
+    PIO_STACK_LOCATION Stack = IoGetCurrentIrpStackLocation(Irp);
+    PDXGKRNL_FDO_EXTENSION Ext = (PDXGKRNL_FDO_EXTENSION)DeviceObject->DeviceExtension;
+    NTSTATUS Status;
+
+    switch (Stack->MinorFunction)
+    {
+        case IRP_MN_START_DEVICE:
+            DPRINT1("DxgKrnl: PnP START_DEVICE\n");
+            Status = DxgkStartDevice(DeviceObject);
+            Irp->IoStatus.Status = Status;
+            Irp->IoStatus.Information = 0;
+            /* Propaga al lower para completar el arranque PnP */
+            if (Ext && Ext->LowerDevice)
+            {
+                IoSkipCurrentIrpStackLocation(Irp);
+                return IoCallDriver(Ext->LowerDevice, Irp);
+            }
+            IoCompleteRequest(Irp, IO_NO_INCREMENT);
+            return Status;
+
+        case IRP_MN_REMOVE_DEVICE:
+            DPRINT1("DxgKrnl: PnP REMOVE_DEVICE\n");
+            if (Ext)
+            {
+                if (Ext->Started && g_DxgkrnlInitialized &&
+                    g_MiniportInitData.DxgkDdiStopDevice && Ext->MiniportDeviceContext)
+                {
+                    g_MiniportInitData.DxgkDdiStopDevice(Ext->MiniportDeviceContext);
+                }
+                if (g_DxgkrnlInitialized &&
+                    g_MiniportInitData.DxgkDdiRemoveDevice && Ext->MiniportDeviceContext)
+                {
+                    g_MiniportInitData.DxgkDdiRemoveDevice(Ext->MiniportDeviceContext);
+                    Ext->MiniportDeviceContext = NULL;
+                }
+                Ext->Started = FALSE;
+            }
+            Irp->IoStatus.Status = STATUS_SUCCESS;
+            Irp->IoStatus.Information = 0;
+            if (Ext && Ext->LowerDevice)
+            {
+                PDEVICE_OBJECT Lower = Ext->LowerDevice;
+                IoSkipCurrentIrpStackLocation(Irp);
+                Status = IoCallDriver(Lower, Irp);
+                IoDetachDevice(Lower);
+                IoDeleteDevice(DeviceObject);
+                return Status;
+            }
+            IoCompleteRequest(Irp, IO_NO_INCREMENT);
+            IoDeleteDevice(DeviceObject);
+            return STATUS_SUCCESS;
+
+        default:
+            DPRINT1("DxgKrnl: PnP Minor=%u forward\n", Stack->MinorFunction);
+            return DxgkForwardIrp(DeviceObject, Irp);
+    }
+}
+
+static
+VOID
+NTAPI
+DxgkDriverUnload(
+    _In_ PDRIVER_OBJECT DriverObject)
+{
+    DPRINT1("DxgKrnl: Unload\n");
+    g_DxgkrnlDriverObject = NULL;
+    g_DxgkrnlInitialized = FALSE;
+    RtlZeroMemory(&g_MiniportInitData, sizeof(g_MiniportInitData));
+}
+
+/*
+ * DxgkInitialize: exportada por dxgkrnl.sys, llamada por el miniport WDDM.
+ * Fase 1: valida version, guarda DRIVER_INITIALIZATION_DATA, instala
+ * AddDevice + dispatches PnP/Create. Mantiene Start=3 manual (hivesys.inf),
+ * nunca boot driver (txtsetup.sif comentado).
+ */
+NTSTATUS
+DxgkInitialize(
+    _In_ PDRIVER_OBJECT DriverObject,
+    _In_ PUNICODE_STRING RegistryPath,
+    _In_ PDRIVER_INITIALIZATION_DATA DriverInitializationData)
+{
+    UNREFERENCED_PARAMETER(RegistryPath);
+
+    DPRINT1("DxgKrnl: DxgkInitialize Version=0x%lx AddDevice=%p StartDevice=%p\n",
+           DriverInitializationData ? DriverInitializationData->Version : 0,
+           DriverInitializationData ? DriverInitializationData->DxgkDdiAddDevice : NULL,
+           DriverInitializationData ? DriverInitializationData->DxgkDdiStartDevice : NULL);
+
+    if (!DriverObject || !DriverInitializationData)
+        return STATUS_INVALID_PARAMETER;
+
+    /* Acepta Vista (0x1052+) y Win7+; rechaza resto */
+    if (DriverInitializationData->Version < DXGKDDI_INTERFACE_VERSION_VISTA &&
+        DriverInitializationData->Version < 0x1052)
+    {
+        DPRINT1("DxgKrnl: miniport version 0x%lx no soportada\n",
+                DriverInitializationData->Version);
+        return STATUS_NOT_SUPPORTED;
+    }
+
+    if (!DriverInitializationData->DxgkDdiAddDevice ||
+        !DriverInitializationData->DxgkDdiStartDevice)
+    {
+        DPRINT1("DxgKrnl: miniport sin AddDevice/StartDevice\n");
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    RtlCopyMemory(&g_MiniportInitData, DriverInitializationData,
+                  sizeof(DRIVER_INITIALIZATION_DATA));
+    g_DxgkrnlDriverObject = DriverObject;
+    g_DxgkrnlInitialized = TRUE;
+
+    DriverObject->DriverExtension->AddDevice = DxgkAddDevice;
+    DriverObject->MajorFunction[IRP_MJ_CREATE] = DxgkDispatchCreateClose;
+    DriverObject->MajorFunction[IRP_MJ_CLOSE] = DxgkDispatchCreateClose;
+    DriverObject->MajorFunction[IRP_MJ_PNP] = DxgkDispatchPnp;
+    DriverObject->MajorFunction[IRP_MJ_DEVICE_CONTROL] = DxgkDispatchDeviceControl;
+    DriverObject->DriverUnload = DxgkDriverUnload;
+
+    DPRINT1("DxgKrnl: inicializado, esperando miniport (Start=3 manual)\n");
+    return STATUS_SUCCESS;
+}
+
+/*
+ * DxgkAddDevice: AddDevice de dxgkrnl. Crea FDO con extension, lo anexa a la
+ * pila y llama al miniport guardado en DxgkInitialize. Sin miniport (QEMU
+ * std VGA es XDDM) queda FDO display-only 1x1 operativo en PnP.
+ */
+NTSTATUS
+NTAPI
+DxgkAddDevice(
+    _In_ PDRIVER_OBJECT DriverObject,
+    _In_ PDEVICE_OBJECT PhysicalDeviceObject)
+{
+    PDEVICE_OBJECT Fdo = NULL;
+    PDXGKRNL_FDO_EXTENSION Ext;
+    PDEVICE_OBJECT Lower = NULL;
+    NTSTATUS Status;
+
+    DPRINT1("DxgKrnl: DxgkAddDevice PDO=%p\n", PhysicalDeviceObject);
+
+    Status = IoCreateDevice(DriverObject,
+                            sizeof(DXGKRNL_FDO_EXTENSION),
+                            NULL,
+                            FILE_DEVICE_VIDEO,
+                            FILE_DEVICE_SECURE_OPEN,
+                            FALSE,
+                            &Fdo);
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("DxgKrnl: IoCreateDevice fallo 0x%lx\n", Status);
+        return Status;
+    }
+
+    Ext = (PDXGKRNL_FDO_EXTENSION)Fdo->DeviceExtension;
+    RtlZeroMemory(Ext, sizeof(*Ext));
+    Ext->PhysicalDeviceObject = PhysicalDeviceObject;
+
+    Lower = IoAttachDeviceToDeviceStack(Fdo, PhysicalDeviceObject);
+    if (!Lower)
+    {
+        DPRINT1("DxgKrnl: attach fallo, FDO huerfano (sigue operativo)\n");
+    }
+    Ext->LowerDevice = Lower;
+
+    /* Invoca al miniport si DxgkInitialize lo registro */
+    if (g_DxgkrnlInitialized && g_MiniportInitData.DxgkDdiAddDevice)
+    {
+        PVOID MiniportContext = NULL;
+        DPRINT1("DxgKrnl: invocando miniport DxgkDdiAddDevice=%p\n",
+               g_MiniportInitData.DxgkDdiAddDevice);
+        Status = g_MiniportInitData.DxgkDdiAddDevice(PhysicalDeviceObject,
+                                                     &MiniportContext);
+        if (!NT_SUCCESS(Status))
+        {
+            DPRINT1("DxgKrnl: miniport AddDevice fallo 0x%lx\n", Status);
+            if (Lower) IoDetachDevice(Lower);
+            IoDeleteDevice(Fdo);
+            return Status;
+        }
+        Ext->MiniportDeviceContext = MiniportContext;
+    }
+    else
+    {
+        DPRINT1("DxgKrnl: sin miniport, FDO display-only (fallback 1x1 en START)\n");
+    }
+
+    Fdo->Flags &= ~DO_DEVICE_INITIALIZING;
+    DPRINT1("DxgKrnl: FDO %p creado (lower=%p ctx=%p)\n",
+           Fdo, Lower, Ext->MiniportDeviceContext);
+    return STATUS_SUCCESS;
+}
+
+/*
+ * Fallbacks de bring-up para display-only sin miniport (fase 1).
+ * Cuando haya miniport real, dxgkrnl llamara a g_MiniportInitData.*.
+ */
+NTSTATUS
+NTAPI
+DxgkDdiAddDeviceFallback(
+    _In_ PVOID MiniportDeviceContext,
+    _In_ PDEVICE_OBJECT PhysicalDeviceObject,
+    _Out_ PDEVICE_OBJECT *FunctionalDeviceObject)
+{
+    UNREFERENCED_PARAMETER(MiniportDeviceContext);
+    UNREFERENCED_PARAMETER(PhysicalDeviceObject);
+
+    DPRINT1("DxgKrnl: AddDeviceFallback (sin miniport)\n");
+    if (FunctionalDeviceObject)
+        *FunctionalDeviceObject = NULL;
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS
+NTAPI
+DxgkDdiStartDeviceFallback(
+    _In_ PVOID MiniportDeviceContext,
+    _In_ PDXGK_START_INFO DxgkStartInfo,
+    _In_ PDXGKRNL_INTERFACE DxgkInterface,
+    _Out_ PULONG NumberOfVideoPresentSources,
+    _Out_ PULONG NumberOfVideoPresentTargets)
+{
+    UNREFERENCED_PARAMETER(MiniportDeviceContext);
+    UNREFERENCED_PARAMETER(DxgkStartInfo);
+    UNREFERENCED_PARAMETER(DxgkInterface);
+
+    DPRINT1("DxgKrnl: StartDeviceFallback 1x1 VidPn\n");
+    if (NumberOfVideoPresentSources)
+        *NumberOfVideoPresentSources = 1;
+    if (NumberOfVideoPresentTargets)
+        *NumberOfVideoPresentTargets = 1;
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS
+NTAPI
+DriverEntry(
+    IN PDRIVER_OBJECT DriverObject,
+    IN PUNICODE_STRING RegistryPath)
+{
+    UNREFERENCED_PARAMETER(RegistryPath);
+
+    DPRINT1("DxgKrnl: DriverEntry (operativo display-only, Start=3 manual, invoca miniport si hay)\n");
+
+    /* Sin miniport aun: solo registra dispatches base para carga manual `sc start` */
+    DriverObject->DriverExtension->AddDevice = DxgkAddDevice;
+    DriverObject->MajorFunction[IRP_MJ_CREATE] = DxgkDispatchCreateClose;
+    DriverObject->MajorFunction[IRP_MJ_CLOSE] = DxgkDispatchCreateClose;
+    DriverObject->MajorFunction[IRP_MJ_PNP] = DxgkDispatchPnp;
+    DriverObject->MajorFunction[IRP_MJ_DEVICE_CONTROL] = DxgkDispatchDeviceControl;
+    DriverObject->DriverUnload = DxgkDriverUnload;
+
+    return STATUS_SUCCESS;
+} // end DriverEntry()

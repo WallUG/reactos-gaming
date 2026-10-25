@@ -225,4 +225,12 @@ dbgprint --process "%WINDIR%\bin\advapi32_apitest.exe ServiceNetwork"
 dbgprint NT6SUITE advapi32 eventlog_supp
 dbgprint --process "%WINDIR%\bin\advapi32_apitest.exe eventlog_supp"
 
+rem The WDDM graphics kernel suite needs the DXGKrnl driver, which is only
+rem built for the images with the Vista export set. The test binary is in the
+rem cabinet, so its presence is what tells the suite apart from the others.
+if exist "%WINDIR%\bin\dxgkrnl_apitest.exe" (
+    dbgprint NT6SUITE dxgkrnl StartDxgKrnl
+    dbgprint --process "%WINDIR%\bin\dxgkrnl_apitest.exe StartDxgKrnl"
+)
+
 dbgprint NT6REGTEST-DONE

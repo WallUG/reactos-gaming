@@ -199,8 +199,10 @@ codigo, porque las respuestas cambian la arquitectura:
    no hay hardware disponible para desarrollo, R7 no se puede verificar y el
    resto del trabajo no tiene como probarse de punta a punta.
 2. **¿Direct3D propio o vkd3d?** El arbol tiene `wined3d` (OpenGL sobre
-   GDI) pero **no** tiene `vkd3d` (Vulkan sobre D3D12). El camino mas corto
-   para juegos es:
+   GDI) y **si** tiene `vkd3d` (`sdk/lib/vkd3d/`, 27 fuentes), pero como
+   **libreria estatica** (`libvkd3d.a`) enlazada dentro de `d3d12.dll` y
+   `wined3d.dll`: no hay ningun `vkd3d.dll` que se pueda usar como ICD de
+   Vulkan sobre D3D12. El camino mas corto para juegos es:
    - `wined3d` -> GDI/framebuffer: ya funciona, no necesita WDDM.
    - `vkd3d` -> D3D12 -> WDDM: necesita el camino completo de arriba.
    Decision a documentar explicitamente: **WDDM sirve para D3D12 nativo, no

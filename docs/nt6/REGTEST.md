@@ -40,14 +40,22 @@ kernel y las Etapas 4 y 5).
    - Ninguna de las dos cosas toca las imagenes normales: solo entran cuando la
      opcion esta activa.
 
-   **Ojo**: los `.inf` que se pasan a `mkhive` tienen que estar en UTF-16LE con
-   BOM, o su contenido se ignora en silencio (ver
-   `sdk/cmake/CMakeMacros.cmake`, `create_registry_hives()`). Ademas, `mkhive`
-   solo crea valores bajo claves que ya existen, asi que la clave
-   `Software\ReactOS\LiveCD` tiene que ir en la hive `SOFTWARE`.
+   **Ojo**: los `.inf` del **arbol de fuentes** van en **ASCII/UTF-8** (como
+   `hivesys.inf` y `nt6regtest.inf`), **no** en UTF-16. El build los convierte
+   con `utf16le_convert` (`native-utf16le`) y concatena el resultado en
+   `registry.inf`, que es lo unico que ve `mkhive`
+   (`sdk/cmake/CMakeMacros.cmake`, `create_registry_hives()`). Escribir el
+   `.inf` fuente en UTF-16 produce basura. Y cada `.inf` va a **una hive
+   concreta**: el de `nt6regtest.inf` va en `SOFTWARE` (de ahi la clave
+   `Software\ReactOS\LiveCD`), el de `hivesys-dxgkrnl.inf` en `SYSTEM`.
+   `mkhive` **si crea las claves que no existian**: la del servicio `DXGKrnl`
+   se creo desde cero.
 2. `tools/nt6/regtest.py` arranca esa imagen en QEMU sin interfaz, con el
-   puerto serie a un fichero, y espera a que aparezca el marcador
-   `NT6REGTEST-DONE`.
+   puerto serie conectado a un **socket unix** (no a un fichero), y espera a que
+   aparezca el marcador `NT6REGTEST-DONE`. El socket es lo que permite
+   **contestar al prompt del depurador del kernel**: el lector copia todo lo
+   que llega a un fichero de log (igual que antes) y, si ve `kdb:>`, envia `i`
+   (Ignore) para que el invitado siga.
 3. El log de serie se analiza: el framework de tests imprime una linea de
    resumen por test
 
@@ -101,6 +109,17 @@ Tres cosas de esa invocacion que no son evidentes:
 - **`--two-stages` hace tres arranques**: instalacion, OOBE y sesion. Sin el,
   el arnes solo corre una vez y las suites no llegan a ejecutarse sobre el
   sistema instalado.
+- **Las suites corren sobre el sistema instalado, no sobre el CD**. Por eso un
+  script que solo este en la imagen no sirve: el instalador copia lo que
+  declaran `txtsetup.sif` (`[SourceDisksFiles]`) y el **cab** `reactos.cab`,
+  que se genera con `native-cabman` a partir de
+  `boot/bootdata/packages/reactos.dff.in` (parte estatica) mas
+  `reactos.dff.dyn` (parte generada). `nt6regtest.cmd` y `AHKAppTests.cmd`
+  estan listados a mano en el `.dff.in`; un `.cmd` nuevo que no este ahi
+  **no llega al sistema instalado** y su suite no se lanza nunca. Los
+  ejecutables de apitest si van al cab solos (`add_rostests_file` los mete en
+  `reactos/bin`), asi que la forma de lanzar una suite que dependa de un
+  binario condicional es guardarla **por la existencia del ejecutable**.
 
 La variante NT 6.0 usa los mismos pasos cambiando el conjunto de exports y la
 version de producto:
@@ -140,14 +159,27 @@ suite que termine con una excepcion no controlada. Detalle en
 `docs/nt6/BASELINE-TESTS.md`.
 
 Con el conjunto de exports de Vista (`0x600`, version de producto 6.0) la
-tanda son **69 suites, 7966 tests y 27 fallos**, y por primera vez se ejecutan
-de verdad las tres suites que en 5.2 se saltaban porque sus APIs no existen en
-el `kernel32` de 5.2:
+tanda son **70 suites, 7964 tests y 28 fallos** (69 suites, 7966 tests y 27
+fallos antes de la Fase 4.1; el delta es la suite nueva mas la inestabilidad
+conocida de `ServiceNetwork`), y por primera vez se ejecutan de verdad las tres
+suites que en 5.2 se saltaban porque sus APIs no existen en el `kernel32` de
+5.2:
 
 ```
 SetFileInformationByHandle: 40 tests executed (0 marked as todo, 0 failures), 0 skipped.
 VistaResourceAndTimer: 16 tests executed (0 marked as todo, 0 failures), 0 skipped.
 InitOnce: 21 tests executed (0 marked as todo, 0 failures), 0 skipped.
+StartDxgKrnl: 5 tests executed (0 marked as todo, 0 failures), 0 skipped.
+```
+
+`StartDxgKrnl` es la suite del PR de la Fase 4.1: abre el SCM, arranca el
+servicio `DXGKrnl` y espera a que llegue a `SERVICE_RUNNING`, y comprueba que
+`%WINDIR%\system32\drivers\dxgkrnl.sys` esta instalado. La prueba de que el
+driver arranco de verdad esta en el log del puerto serie, con la traza del
+propio driver:
+
+```
+(drivers/wddm/dxgkrnl/dxgkrnl.c:355) DxgKrnl: DriverEntry (operativo display-only, Start=3 manual, invoca miniport si hay)
 ```
 
 ### La variante NT 6.0 no arrancaba: `MISMATCHED_HAL`
@@ -299,9 +331,22 @@ frente a los 258 del entorno vivo del LiveCD.
   `userinit` arranca el shell como siempre.
 - El kmtest necesita arrancar su driver (`kmtest_drv.sys`); el `kmtest.exe` lo
   crea y lo arranca solo.
-- El arnes **no sabe responder al prompt `kdb:`**. En una corrida en la que el
-  heap Assert (`sdk/lib/rtl/heap.c:448`) dejo el invitado parado en el
-  depurador, la tanda se perdio sin que el arnes lo dijera. Para esa situacion
-  hay que arrancar a mano con la entrada "ReactOS (RosDbg)" (`/KDSERIAL`), que
-  es la unica que acepta entrada por el puerto serie
-  (`ntoskrnl/kd/kdmain.c:36-39`).
+- El arnes **responde al prompt `kdb:`**. El puerto serie es un socket, no un
+  fichero, y el lector de `tools/nt6/regtest.py` envia `i` (Ignore) cuando ve
+  `kdb:>`, de modo que un invitado que se para en el depurador del kernel (por
+  ejemplo, con el heap Assert de `sdk/lib/rtl/heap.c:448`) sigue en vez de
+  perder la tanda entera. Antes el puerto serie era `file:`, solo de salida:
+  el prompt se quedaba esperando y el arnes se comia el tiempo de espera
+  entero sin decir nada. Queda el caso de un prompt que **no** sea `kdb:` (por
+  ejemplo, una pregunta de `kdb` que no admita `i`), que sigue necesitando una
+  ejecucion manual con la entrada "ReactOS (RosDbg)" (`/KDSERIAL`), la unica
+  que acepta entrada por el puerto serie (`ntoskrnl/kd/kdmain.c:36-39`).
+  - El lector **reintenta** la respuesta cada 2 s: `KdpFlushTerminalInput()`
+    (`ntoskrnl/kd/kdprompt.c:62`) descarta lo que llega antes de que el
+    depurador entre en `KdIoReadLine()`, asi que un unico envio puede
+    perderse.
+  - El arnes **detecta el estancamiento**: si el log de serie deja de crecer
+    durante `STALL_TIMEOUT` (300 s por defecto) mata al invitado y reporta
+    `terminado: False` con la suite que faltaba en `sin resumen`, en vez de
+    esperar el timeout entero. Sirve para distinguir "el invitado se cuelgo"
+    de "una suite tarda muchisimo".

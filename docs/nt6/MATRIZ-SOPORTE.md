@@ -35,6 +35,17 @@ compila ni se instala en las builds 0x502, porque la migracion va hacia NT
 detallado, con las 6 fases y sus criterios de aceptacion, esta en
 `docs/nt6/ETAPA4.md`.
 
+Nota de la ronda 7: ejecutada la **Fase 4.1** de la Etapa 4. El driver
+`dxgkrnl.sys` compila, **se instala y arranca** en el sistema 0x600: el
+servicio `DXGKrnl` llega a `SERVICE_RUNNING` y el driver imprime su `DriverEntry`
+en el log del puerto serie. La prueba es la suite propia del PR
+(`modules/rostests/apitests/dxgkrnl/`): **5 checks, 0 fallos**. La regresion
+0x600 queda en **70 suites, 7964 tests y 28 fallos** (antes 69/7966/27): el
+delta es la suite nueva mas la inestabilidad ya documentada de
+`ServiceNetwork`, sin ninguna regresion. La build 0x502 no cambia: ni driver,
+ni servicio, ni suite. Queda pendiente la Fase 4.2 (el contrato RDDM↔DxgKrnl
+de verdad: `\Device\DxgKrnl` y el IOCTL `IOCTL_VIDEO_DDI_FUNC_REGISTER`).
+
 ## Configuraciones
 
 | Nombre | `DLL_EXPORT_VERSION` | Version de producto | Contratos NT 6.0 | Manifiesto |
