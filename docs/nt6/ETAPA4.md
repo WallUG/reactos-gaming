@@ -305,7 +305,9 @@ Riesgos que hay que atacar **en el primer build**, no "sobre la marcha":
      consecutivas y limpias (70 suites, 7964 tests, 28 y 27 fallos,
      `missing=[]`, `crashed=[]`), sin assert del heap y sin deadlock del
      `ControlServiceCriticalSection`. El numero de fallos baila entre 27 y 28
-     por la inestabilidad conocida de `ServiceNetwork`.
+     por la inestabilidad conocida de `ServiceNetwork`. Con el mismo binario:
+     regresion 0x502 **69 suites, 7780 tests, 27 fallos**, `missing=[]`,
+     `crashed=[]`, y smoke de 0x600 `passed: true`.
 
 ### Fase 4.2 — PR2 · dxgkrnl sirve el contrato de displib
 

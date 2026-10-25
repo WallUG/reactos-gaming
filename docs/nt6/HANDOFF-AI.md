@@ -249,6 +249,7 @@ fuentes), pero es una libreria estatica (`libvkd3d.a`) enlazada dentro de
 ### 3.4 Commits recientes (no reverterlos)
 
 ```
+0d13f272a36 [NT6] Corrige el use-after-free de la imagen de servicio en el SCM
 7062af3d12a [NT6] Port de DxgKrnl (Fase 4.1): el driver se instala y arranca en 0x600
 dab45143ad6 [NT6] Anade el prompt de traspaso para sesiones con otro modelo de IA
 c6426ed529b [NT6] Documenta la regresion de la variante NT 6.0 y las desviaciones de la ronda 5
@@ -318,8 +319,8 @@ de NT6**: por eso la implementacion no se toco.
 
 **Bug pre-existente del gestor de servicios (`services.exe`) de ReactOS, que la
 Fase 4.1 destapo al cambiar el layout del heap del SCM, y que ya esta
-corregido en este repo** (commit propio, `[NT6] Corrige el use-after-free de la
-imagen de servicio en el SCM`).
+corregido en este repo** (commit `0d13f272a36`, `[NT6] Corrige el
+use-after-free de la imagen de servicio en el SCM`).
 
 **No lo introdujo el trabajo de NT6**: los apitests `CreateService` y
 `LockServiceDatabase` no se han tocado en esta rama (su ultimo cambio es de
