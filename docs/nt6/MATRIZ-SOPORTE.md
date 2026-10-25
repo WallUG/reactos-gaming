@@ -27,6 +27,14 @@ cargador (`ExpIsLoaderValid`, `ntoskrnl/ex/init.c:770-791`). Corregido en
 eso la variante NT 6.0 instala, arranca y corre las 69 suites de regresion:
 **7966 tests y 27 fallos**, frente a los 7787 tests y 26 fallos de 5.2.
 
+Nota de la ronda 6: evaluado el alcance de la Etapa 4 (graficos) contra los
+tres prototipos existentes y corregidos los datos que estaban mal en esta
+matriz. Decision tomada: **el driver `dxgkrnl` sera 0x600-only** (no se
+compila ni se instala en las builds 0x502, porque la migracion va hacia NT
+6.0 y la cabecera WDDM entra por el precompilado de todo win32k). El plan
+detallado, con las 6 fases y sus criterios de aceptacion, esta en
+`docs/nt6/ETAPA4.md`.
+
 ## Configuraciones
 
 | Nombre | `DLL_EXPORT_VERSION` | Version de producto | Contratos NT 6.0 | Manifiesto |
@@ -81,7 +89,7 @@ eso la variante NT 6.0 instala, arranca y corre las 69 suites de regresion:
 | 1 — Contratos NT 6.0 y compatibilidad dual | hecha | selector, probe, catalogo, version gate |
 | 2 — Bibliotecas de usuario | empezada | 5 familias de API de Vista; 114 stubs de kernel32 y 120 de advapi32 siguen abiertos |
 | 3 — Servicios y subsistemas | auditada | sesion verificada; 5 huecos de contrato documentados |
-| 4 — Subsistema grafico | empezada | APIs DPI de user32_vista implementadas: GetDpiForSystem, GetDpiForWindow, IsProcessDPIAware, SetProcessDPIAware, SetProcessDpiAwarenessContext, GetProcessDpiAwarenessInternal, SetProcessDpiAwarenessInternal, GetDpiForMonitorInternal, LogicalToPhysicalPoint; 55 syscalls NtGdiDdDDI* registradas en la tabla de win32k (`win32ss/w32ksvc32.h`) e implementadas en `win32ss/gdi/ntgdi/d3dkmt.c`, de las que 47 devuelven STATUS_PROCEDURE_NOT_FOUND porque la interfaz DxgKrnl no se inicializa (CORE-20027). Segun el plan original, WDDM/DWM/DXGI se evaluan por separado y no son alcance automatico de esta etapa |
+| 4 — Subsistema grafico | planificada | APIs DPI de user32_vista implementadas (GetDpiForSystem, GetDpiForWindow, IsProcessDPIAware, SetProcessDPIAware, SetProcessDpiAwarenessContext, GetProcessDpiAwarenessInternal, SetProcessDpiAwarenessInternal, GetDpiForMonitorInternal, LogicalToPhysicalPoint). La tabla de syscalls de win32k (`win32ss/w32ksvc32.h`) declara **57** entradas `GdiDdDDI*`: 55 implementadas en `win32ss/gdi/ntgdi/d3dkmt.c` y 2 en `win32ss/reactx/ntddraw/d3dkmt.c`. **Ninguna es una implementacion real**: 48 devuelven STATUS_PROCEDURE_NOT_FOUND, 4 devuelven STATUS_UNKNOWN con `return 1` y 2 devuelven STATUS_SUCCESS **sin rellenar la estructura de salida** (`OpenAdapterFromHdc` y `OpenAdapterFromGdiDisplayName`, que dejan un handle basura al llamante). De las 60 exports user-mode `D3DKMT*` de `gdi32.spec` (`-version=0x600+`), solo 8 tienen emulacion en `gdi32_vista/d3dkmt.c`; las otras 52 caen en los stubs del kernel. `DxStartupDxgkInt()` (`ntgdi/d3dkmt.c:25-32`) es un stub vacio (CORE-20027). Plan de ejecucion en `docs/nt6/ETAPA4.md`, camino a WDDM completo en `docs/nt6/WDDM-ROADMAP.md` |
 | 5 — Controladores y servicios del ejecutivo | no empezada | |
 | 6 — Migracion del kernel | no empezada | requiere la sesion de contratos de D2 |
 | 7 — Integracion y consolidacion | no empezada | |
@@ -103,5 +111,14 @@ eso la variante NT 6.0 instala, arranca y corre las 69 suites de regresion:
    pruebas.
 4. **Cerrar los stubs de kernel32 y advapi32** (234 en total) por prioridad de
    uso real.
-5. **Etapa 4 (graficos)**: el catalogo de contratos y el inventario dan la
-   base, pero el trabajo grafico (WDDM, DWM) es independiente de este eje.
+5. **Etapa 4 (graficos)**: planificada y documentada en
+   `docs/nt6/ETAPA4.md`. Empieza portando el esqueleto de `dxgkrnl` mas
+   `displib` y las cabeceras WDDM RTM desde `/home/demox/ReactOS-NT6.0` y
+   `/home/demox/reactos-Wddm-Win32k-Branch`, con el hito de que compile y que
+   `dxgkrnl.sys` cargue; despues, el miniport RDDM display-only que falta en
+   los tres arboles. El camino a WDDM completo con GPU esta en
+   `docs/nt6/WDDM-ROADMAP.md`.
+6. **`win32u.dll`**: exporta 375 `NtGdi*` pero **nadie lo importa** y sus stubs
+   usan `SyscallId=HEX(1000)`, que el kernel no atiende. Decidir si se cablea
+   (mover 375 syscalls, radio de impacto enorme) o se deja documentado como no
+   funcional.

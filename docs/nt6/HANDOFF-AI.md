@@ -35,6 +35,8 @@ El plan original esta en `/home/demox/PLAN_INTEGRACION_NT5.2_TO_NT6.0.md`
 | `docs/nt6/REGTEST.md` | Como funciona el arnes, como ejecutar cada variante, historial |
 | `docs/nt6/regtest-baseline.json` | Baseline machine-readable de la regresion |
 | `docs/nt6/ETAPA2.md`, `ETAPA3.md` | Detalle de las APIs de usuario implementadas y sus huecos |
+| `docs/nt6/ETAPA4.md` | **Plan de ejecucion de la Etapa 4 (graficos)**: decision 0x600-only, las 6 fases con sus criterios de aceptacion, los tres prototipos del usuario y su estado real, el hallazgo de que las dos mitades del prototipo no encajan, y la estrategia de agentes |
+| `docs/nt6/WDDM-ROADMAP.md` | Camino de largo plazo a WDDM completo con GPU (R0 a R7), dependencias entre segmentos y metricas de avance |
 | `docs/nt6/CONTRATOS-NT6.md` | Contratos NT 6.0 del NDK (ETHREAD/EPROCESS) |
 | `docs/nt6/APISETS.md`, `KSE-VERSIONLIE.md` | API sets y el shim de version lie del KSE |
 | `docs/nt6/INVENTARIO.md`, `inventory.json` | Inventario de stubs abiertos (kernel32, advapi32, user32) |
@@ -158,9 +160,40 @@ El set de exports de Vista (0x600) ejecuta **177 tests mas** y activa tres
 suites que en 5.2 se saltaban, las tres con 0 fallos: `InitOnce` (21 tests),
 `SetFileInformationByHandle` (40), `VistaResourceAndTimer` (16).
 
-### 3.3 Commits recientes (no reverterlos)
+### 3.3 Etapa 4 (graficos): planificada, no empezada
+
+Decidido: **el driver `dxgkrnl` es 0x600-only**. No se compila ni se instala
+en las builds 0x502: la migracion va hacia NT 6.0, el `.spec` ya usa
+`-version=0x600+`, y la cabecera WDDM (`d3dkmddi.h`, de 241 a 2083 lineas)
+entra por `win32ss/pch.h`, que es el precompilado de todo win32k.
+
+El plan completo esta en `docs/nt6/ETAPA4.md`; el camino a WDDM completo con
+GPU en `docs/nt6/WDDM-ROADMAP.md`. Resumen:
+
+- **Fase 4.1**: portar `drivers/wddm/dxgkrnl` (366+109 lineas, desde
+  `/home/demox/ReactOS-NT6.0`), `sdk/lib/drivers/rddm/displib` (196, desde
+  `/home/demox/reactos-Wddm-Win32k-Branch`), `dispmprt.h` (1828) y
+  `d3dkmddi.h` (2083), mas el servicio en `hivesys.inf`. **Hito: compila y
+  `dxgkrnl.sys` carga.** Ojo: ese prototipo **nunca se ha compilado**.
+- **Fase 4.2**: que dxgkrnl sirva el contrato de displib (device
+  `\Device\DxgKrnl` + IOCTL `IOCTL_VIDEO_DDI_FUNC_REGISTER` + `DpiInitialize`).
+- **Fase 4.3**: el miniport RDDM display-only, que **no existe en ningun
+  arbol** (va en `win32ss/drivers/displays/wddm_dod/`).
+- **Fase 4.4**: implementar `DxStartupDxgkInt()` (CORE-20027).
+- **Fase 4.5**: contrato honesto de las 57 syscalls + emulacion de las 52
+  exports user-mode muertas.
+
+Lo que hay que saber antes de tocarlo, y que no esta en ningun sitio mas:
+**las dos mitades del prototipo no encajan**. `displib` espera que el miniport
+cargue dxgkrnl y se registre via `\Device\DxgKrnl` + IOCTL; el prototipo de
+dxgkrnl espera que win32k lo llame por la export `DxgkInitialize` y que el
+miniport se registre por el global `g_MiniportInitData`. Hay que reconciliarlos
+adoptando el modelo de `displib`.
+
+### 3.4 Commits recientes (no reverterlos)
 
 ```
+dab45143ad6 [NT6] Anade el prompt de traspaso para sesiones con otro modelo de IA
 c6426ed529b [NT6] Documenta la regresion de la variante NT 6.0 y las desviaciones de la ronda 5
 03cacdb012f [NT6] Arregla el apitest SetFileInformationByHandle: usaba una fecha que FAT rechaza
 5f02eeb192d [NT6] Arregla MISMATCHED_HAL: el loader de setup y la entrada de arranque informan 5.2 a un kernel 6.0
@@ -358,9 +391,15 @@ python3 tools/nt6/inventory.py --help
    en `docs/nt6/INVENTARIO.md`. Cerrarlos por prioridad de uso real, con el
    arnes como puerta.
 3. **Etapa 3 (servicios y subsistemas)**: 5 huecos de contrato documentados.
-4. **Etapa 4 (graficos)**: 55 syscalls `NtGdiDdDDI*` registradas, 47 devuelven
-   `STATUS_PROCEDURE_NOT_FOUND` porque `DxgKrnl` no se inicializa
-   (CORE-20027). WDDM/DWM/DXGI se evaluan por separado.
+4. **Etapa 4 (graficos)**: planificada y documentada en `docs/nt6/ETAPA4.md`
+   (6 fases, con el hito de que `dxgkrnl.sys` compile y cargue). Corregido el
+   dato que estaba mal: son **57** syscalls `GdiDdDDI*` en la tabla de win32k
+   (55 en `ntgdi/d3dkmt.c` y 2 en `reactx/ntddraw/d3dkmt.c`), **48** devuelven
+   `STATUS_PROCEDURE_NOT_FOUND`, 4 devuelven STATUS_UNKNOWN con `return 1` y 2
+   devuelven STATUS_SUCCESS sin rellenar la struct (`OpenAdapterFromHdc`,
+   `OpenAdapterFromGdiDisplayName`). De las 60 exports user-mode `D3DKMT*`,
+   solo 8 tienen emulacion. Decidido: el driver `dxgkrnl` es **0x600-only**.
+   El camino a WDDM completo con GPU esta en `docs/nt6/WDDM-ROADMAP.md`.
 5. **El prompt `kdb:` en el arnés**: mejorarlo para que una tanda que se queda en
    el depurador se reporte como fallida en vez de perderse en silencio.
 6. **Etapas 5 a 7** (controladores, migracion del kernel, consolidacion): la
@@ -385,6 +424,14 @@ boot/freeldr/freeldr/ntldr/
 base/setup/lib/utils/bldrsup.c  entrada de arranque que escribe el instalador
 ntoskrnl/ex/init.c            ExpIsLoaderValid / MISMATCHED_HAL
 ntoskrnl/include/sysfuncs.h   tabla de syscalls activa
+win32ss/w32ksvc32.h            tabla de syscalls de win32k (742 entradas)
+win32ss/gdi/ntgdi/d3dkmt.c     las 55 NtGdiDdDDI* del kernel (todas stub)
+win32ss/gdi/gdi32_vista/       emulacion user-mode de D3DKMT (8 de 60)
+win32ss/win32u/                win32u.dll: 375 NtGdi*, huerfano, nadie lo importa
+win32ss/reactx/ntdxvista/      solo dxprivate.h con DxStartupDxgkInt
+win32ss/drivers/displays/      drivers de display de ReactOS (aqui va el miniport WDDM)
+drivers/wddm/dxgkrnl/          se crea en la fase 4.1 (0x600-only)
+sdk/lib/drivers/rddm/displib/  se crea en la fase 4.1 (interfaz RDDM <-> DxgKrnl)
 sdk/lib/rtl/actctx.c          contexto de activacion
 sdk/lib/rtl/heap.c            heap (Assert intermitente en la linea 448)
 dll/win32/kernel32/kernel32.spec            exports de kernel32 (declaran aridad)
