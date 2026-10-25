@@ -170,27 +170,40 @@ y fallo 1 vez. La aritmetica cuadra exactamente: 7966 − 7 (los checks que
 `ServiceNetwork` no llego a hacer) + 5 (la suite nueva) = **7964**, y
 27 + 1 = **28**. No hay ninguna regresion.
 
-### Carrera del SCM que puede romper la puerta de 0x600 (bug pre-existente)
+### Carrera del SCM que rompia la puerta de 0x600 (bug pre-existente, CORREGIDO)
 
 La corrida anterior **si** llevaba el `dxgkrnl.sys` dentro del `reactos.cab`,
-pero la corrupcion del heap del SCM es **intermitente**: la reproduce el
+pero la corrupcion del heap del SCM era **intermitente**: la reproducia el
 apitest `CreateService` (3 servicios con la misma imagen) junto a
-`LockServiceDatabase`, y depende del momento del hilo asincrono del dispatcher.
+`LockServiceDatabase`, y dependia del momento del hilo asincrono del dispatcher.
 Con el driver instalado se ha visto **3 de 4 corridas** corruptas y **1 limpia**;
-sin el fichero `.sys` en el cab, **0 de 3**. Cuando salta:
+sin el fichero `.sys` en el cab, **0 de 3**. Cuando saltaba:
 
-- `RStartServiceW()` responde `ERROR_SERVICE_DISABLED` (1055) en vez de 1053;
-- el heap de RTL detecta la escritura sobre el bloque liberado
-  (`sdk/lib/rtl/heap.c:335` y `heap.c:448`);
-- el AV 0xc0000005 en el work item (`sdk/lib/rtl/workitem.c:230`) mata el hilo
-  del SCM y la corrida se cuelga (el arnes lo corta a los 300 s con
+- `RStartServiceW()` respondia `ERROR_SERVICE_DISABLED` (1055) en vez de 1053;
+- el heap de RTL detectaba la escritura sobre el bloque liberado
+  (`sdk/lib/rtl/heap.c:440,448,507`);
+- el AV 0xc0000005 en el work item (`sdk/lib/rtl/workitem.c:230`) mataba el
+  hilo del SCM y la corrida se colgaba (el arnes lo corta a los 300 s con
   `STALL_TIMEOUT` y lo reporta como `finished=False`).
 
-Diagnostico completo, mecanismo y arreglo propuesto: `HANDOFF-AI.md` §4.5.
-**No se ha corregido**: es codigo ajeno a la Fase 4.1 (regla 2.5 de las
-reglas). Consecuencia: la puerta de 0x600 con el driver instalado **no es
-fiable** hasta que se corrija el SCM; la linea base de 0x502 y el smoke de
-0x600 no se ven afectados.
+La causa era un **doble decremento** de `SERVICE_IMAGE.dwImageRunCount`: la ruta
+de parada lo decrementa al parar el servicio, y `ScmDeleteServiceRecord()` lo
+decrementaba **otra vez** al borrar el registro del servicio (que solo se
+borra con el servicio ya parado). Con eso la imagen de un servicio compartido
+se liberaba mientras otros servicios seguian apuntando a ella.
+
+**Esta vez si es codigo nuestro y se ha corregido** (commit `[NT6] Corrige el
+use-after-free de la imagen de servicio en el SCM`): la ruta de borrado ya no
+decrementa la cuenta, y el camino de parada pone a NULL el `lpImage` de los
+servicios que compartian la imagen antes de liberarla. Diagnostico completo,
+mecanica y arreglo: `HANDOFF-AI.md` seccion 4.5.
+
+**Verificado despues del arreglo**: dos regresiones completas 0x600
+consecutivas y limpias (70 suites, 7964 tests, **28 y 27 fallos**,
+`missing=[]`, `crashed=[]`), sin assert del heap y sin el deadlock del
+`ControlServiceCriticalSection`; la suite `LockServiceDatabase` queda con **1
+solo fallo**, el conocido de `*lpLockStatus->lpLockOwner`. El total de fallos
+baila entre 27 y 28 por la inestabilidad ya documentada de `ServiceNetwork`.
 
 La diferencia con la linea base de 5.2 no son 177 tests sueltos: es que el
 conjunto de exports de Vista **activa tres suites que en 5.2 se saltaban**,

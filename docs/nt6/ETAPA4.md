@@ -290,19 +290,22 @@ Riesgos que hay que atacar **en el primer build**, no "sobre la marcha":
    de `ServiceNetwork`, que es inestable (el socket del servicio se publica
    tarde: `Our socket wasn't found!`, 7 tests menos y 1 fallo mas). La aritmetica
    cuadra: 7966 − 7 + 5 = 7964 y 27 + 1 = 28. **Verificado** el 2026-10-25.
-   - **Aviso (2026-10-25)**: la corrida completa es **intermitente** porque el
-     SCM de ReactOS tiene una carrera al liberar la imagen de un servicio
-     compartido (`SERVICE_IMAGE.dwImageRunCount` se usa a la vez como cuenta de
-     referencias y de instancias vivas). Con el driver instalado dentro del cab
-     salta en 3 de 4 corridas: `LockServiceDatabase` pasa de 1 fallo a 12, el
-     heap de RTL detecta la escritura sobre el bloque liberado y la corrida se
-     cuelga. Es un bug **pre-existente y ajeno a esta fase** (diagnostico,
-     mecanismo y arreglo propuesto en `HANDOFF-AI.md` §4.5), por lo que **no se
-     ha corregido aqui**. Lo que si queda verificado con el binario final es la
-     suite propia de la fase: corrida dirigida de 1 suite, **5 tests, 0 fallos**,
-     con `DxgKrnl: DriverEntry` en el log de serie
-     (`BASELINE-TESTS.md`, seccion `StartDxgKrnl`). La linea base de 0x502
-     (69 suites) y el smoke de 0x600 no se ven afectados.
+   - **Aviso (2026-10-25)**: la primera vez que se lanzo la corrida completa con
+     el driver dentro del cabinet, el SCM de ReactOS se caia: una carrera al
+     liberar la imagen de un servicio compartido (`SERVICE_IMAGE.dwImageRunCount`
+     se decrementaba dos veces: al parar el servicio y otra vez al borrar su
+     registro) dejaba punteros colgantes y el heap de RTL lo detectaba
+     (`heap.c:440,448,507`), con un AV posterior en el work item del SCM
+     (`workitem.c:230`) que colgaba la corrida. **Es un bug pre-existente del
+     SCM de ReactOS, no del driver**, y **ya esta corregido** en un commit
+     propio (`[NT6] Corrige el use-after-free de la imagen de servicio en el
+     SCM`): diagnostico, mecanismo y arreglo en `HANDOFF-AI.md` seccion 4.5.
+     La linea base de 0x502 (69 suites) y el smoke de 0x600 no se ven afectados.
+     **Verificado despues del arreglo**: dos regresiones completas 0x600
+     consecutivas y limpias (70 suites, 7964 tests, 28 y 27 fallos,
+     `missing=[]`, `crashed=[]`), sin assert del heap y sin deadlock del
+     `ControlServiceCriticalSection`. El numero de fallos baila entre 27 y 28
+     por la inestabilidad conocida de `ServiceNetwork`.
 
 ### Fase 4.2 — PR2 · dxgkrnl sirve el contrato de displib
 
@@ -389,10 +392,15 @@ Ver `WDDM-ROADMAP.md` en este mismo directorio.
    --json-out <json>` -> `passed: true`.
 3. Regresion sobre el sistema instalado:
    `python3 tools/nt6/regtest.py --iso <iso> --two-stages --timeout 1200
-   --json <json> --serial-log <log> --work-dir <dir>` -> 69 suites,
-   >= 7966 tests, <= 27 fallos, `missing=[]`, `crashed=[]`.
+   --json <json> --serial-log <log> --work-dir <dir>` -> 70 suites,
+   >= 7964 tests, <= 28 fallos, `missing=[]`, `crashed=[]`.
    Referencia de linea base: `regtest-baseline.json`, clave
    `0x600-nt6-instalado`.
+   - La variante 0x502 tiene su propia linea base: **69 suites, >= 7780 tests,
+     <= 27 fallos**, `missing=[]`, `crashed=[]`.
+   - Si la regresion se cuelga, el arnes la corta a los 300 s sin crecer el log
+     (`STALL_TIMEOUT`) y la reporta como `finished=False` con la suite que
+     faltaba en `sin resumen`: eso es un **cuelgue real**, no un timeout.
 4. El test propio del PR.
 5. `git status` y `git diff` revisados antes de commitear; stagear solo lo
    intencionado.

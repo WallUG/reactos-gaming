@@ -46,6 +46,23 @@ delta es la suite nueva mas la inestabilidad ya documentada de
 ni servicio, ni suite. Queda pendiente la Fase 4.2 (el contrato RDDM↔DxgKrnl
 de verdad: `\Device\DxgKrnl` y el IOCTL `IOCTL_VIDEO_DDI_FUNC_REGISTER`).
 
+Nota de la ronda 8: **Fase 4.1 cerrada**. Al ejecutar la regresion completa con
+el driver dentro del cabinet, el SCM de ReactOS se caia por una carrera
+**pre-existente** (no del trabajo NT6): `SERVICE_IMAGE.dwImageRunCount` se
+decrementaba dos veces (al parar el servicio y otra vez al borrar su registro),
+con lo que la imagen de un servicio compartido se liberaba mientras otros
+servicios seguian apuntando a ella (use-after-free, detectado por el heap de
+RTL en `heap.c:507`). **Corregido** en un commit propio (`[NT6] Corrige el
+use-after-free de la imagen de servicio en el SCM`) y verificado con **dos
+regresiones 0x600 limpias y consecutivas**: 70 suites, 7964 tests, 28 y 27
+fallos (la suite `ServiceNetwork` es inestable), `missing=[]`, `crashed=[]`,
+sin assert del heap y sin deadlock del `ControlServiceCriticalSection`. La linea
+base de 0x502 (69 suites) no se ve afectada. Diagnostico, mecanica, arreglo y
+trampas: `docs/nt6/HANDOFF-AI.md` seccion 4.5. Siguiente paso: **Fase 4.2**
+(el contrato RDDM↔DxgKrnl de verdad: `\Device\DxgKrnl`, el IOCTL
+`IOCTL_VIDEO_DDI_FUNC_REGISTER`, la funcion de entrada `DpiInitialize` y el
+operador coma de `displib/Dxgk.c:82-84`).
+
 ## Configuraciones
 
 | Nombre | `DLL_EXPORT_VERSION` | Version de producto | Contratos NT 6.0 | Manifiesto |
@@ -122,12 +139,13 @@ de verdad: `\Device\DxgKrnl` y el IOCTL `IOCTL_VIDEO_DDI_FUNC_REGISTER`).
    pruebas.
 4. **Cerrar los stubs de kernel32 y advapi32** (234 en total) por prioridad de
    uso real.
-5. **Etapa 4 (graficos)**: planificada y documentada en
-   `docs/nt6/ETAPA4.md`. Empieza portando el esqueleto de `dxgkrnl` mas
-   `displib` y las cabeceras WDDM RTM desde `/home/demox/ReactOS-NT6.0` y
-   `/home/demox/reactos-Wddm-Win32k-Branch`, con el hito de que compile y que
-   `dxgkrnl.sys` cargue; despues, el miniport RDDM display-only que falta en
-   los tres arboles. El camino a WDDM completo con GPU esta en
+5. **Etapa 4 (graficos)**: la **Fase 4.1 esta cerrada** (`dxgkrnl.sys` compila,
+   se instala y arranca en 0x600; suite propia 5/5; regresion 70 suites,
+   7964 tests, 28 y 27 fallos, `missing=[]`, `crashed=[]`). Continua con la
+   **Fase 4.2**: el contrato RDDM↔DxgKrnl de verdad (`\Device\DxgKrnl`, el
+   IOCTL `IOCTL_VIDEO_DDI_FUNC_REGISTER`, `DpiInitialize` y el operador coma
+   de `displib/Dxgk.c:82-84`). El plan completo esta en
+   `docs/nt6/ETAPA4.md` y el camino a WDDM completo con GPU en
    `docs/nt6/WDDM-ROADMAP.md`.
 6. **`win32u.dll`**: exporta 375 `NtGdi*` pero **nadie lo importa** y sus stubs
    usan `SyscallId=HEX(1000)`, que el kernel no atiende. Decidir si se cablea

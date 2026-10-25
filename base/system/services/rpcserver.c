@@ -1614,6 +1614,7 @@ WINAPI
 ScmStopThread(PVOID pParam)
 {
     PSERVICE lpService = (PSERVICE)pParam;
+    PSERVICE_IMAGE pServiceImage;
     WCHAR szLogBuffer[80];
     LPCWSTR lpLogStrings[2];
 
@@ -1633,17 +1634,20 @@ ScmStopThread(PVOID pParam)
     /* Lock the service database exclusively */
     ScmLockDatabaseExclusive();
 
-    DPRINT("Service %S image count:%d\n", lpService->lpServiceName, lpService->lpImage->dwImageRunCount);
+    pServiceImage = lpService->lpImage;
+
+    DPRINT("Service %S image count:%d\n", lpService->lpServiceName, pServiceImage->dwImageRunCount);
 
     /* Decrement the image run counter */
-    lpService->lpImage->dwImageRunCount--;
+    pServiceImage->dwImageRunCount--;
 
     /* If we just stopped the last running service... */
-    if (lpService->lpImage->dwImageRunCount == 0)
+    if (pServiceImage->dwImageRunCount == 0)
     {
         /* Remove the service image */
         DPRINT("Removing service image for %S\n", lpService->lpServiceName);
-        ScmRemoveServiceImage(lpService->lpImage);
+        ScmClearServiceImageReferences(pServiceImage);
+        ScmRemoveServiceImage(pServiceImage);
         lpService->lpImage = NULL;
     }
 

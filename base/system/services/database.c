@@ -618,6 +618,30 @@ done:
 
 
 VOID
+ScmClearServiceImageReferences(PSERVICE_IMAGE pServiceImage)
+{
+    PLIST_ENTRY ServiceEntry;
+    PSERVICE CurrentService;
+
+    ASSERT(pServiceImage != NULL);
+
+    DPRINT1("ScmClearServiceImageReferences() called\n");
+
+    ServiceEntry = ServiceListHead.Flink;
+    while (ServiceEntry != &ServiceListHead)
+    {
+        CurrentService = CONTAINING_RECORD(ServiceEntry,
+                                           SERVICE,
+                                           ServiceListEntry);
+        if (CurrentService->lpImage == pServiceImage)
+            CurrentService->lpImage = NULL;
+
+        ServiceEntry = ServiceEntry->Flink;
+    }
+}
+
+
+VOID
 ScmRemoveServiceImage(PSERVICE_IMAGE pServiceImage)
 {
     DPRINT1("ScmRemoveServiceImage() called\n");
@@ -820,18 +844,6 @@ ScmDeleteServiceRecord(PSERVICE lpService)
     if (lpService->lpDisplayName != NULL &&
         lpService->lpDisplayName != lpService->lpServiceName)
         HeapFree(GetProcessHeap(), 0, lpService->lpDisplayName);
-
-    /* Dereference the service image */
-    if (lpService->lpImage)
-    {
-        lpService->lpImage->dwImageRunCount--;
-
-        if (lpService->lpImage->dwImageRunCount == 0)
-        {
-            ScmRemoveServiceImage(lpService->lpImage);
-            lpService->lpImage = NULL;
-        }
-    }
 
     /* Decrement the group reference counter */
     ScmSetServiceGroup(lpService, NULL);

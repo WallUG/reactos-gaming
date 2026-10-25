@@ -171,8 +171,9 @@ en las builds 0x502: la migracion va hacia NT 6.0, el `.spec` ya usa
 `-version=0x600+`, y la cabecera WDDM (`d3dkmddi.h`, de 241 a 2083 lineas)
 entra por `win32ss/pch.h`, que es el precompilado de todo win32k.
 
-**Estado de la Fase 4.1 (PR1)**: el port esta hecho en el arbol de trabajo y
-**verificado en el invitado** (aun sin commitear):
+**Estado de la Fase 4.1 (PR1)**: el port esta **commiteado** (`7062af3d12a`,
+`[NT6] Port de DxgKrnl (Fase 4.1): el driver se instala y arranca en 0x600`) y
+**verificado en el invitado**:
 
 - Portados: `drivers/wddm/dxgkrnl/` (366+30+44+5 lineas, desde
   `/home/demox/ReactOS-NT6.0`), `sdk/lib/drivers/rddm/displib/` (desde
@@ -196,10 +197,11 @@ entra por `win32ss/pch.h`, que es el precompilado de todo win32k.
   0x502 no cambia; en 0x600 la regresion pasa de 69 a **70 suites**.
 - Verificacion dirigida con el binario final: corrida de **1 suite, 5 tests, 0
   fallos** (`terminado: True`), con `DxgKrnl: DriverEntry` en el log de serie.
-  La corrida completa de 70 suites es **intermitente** por una carrera
-  pre-existente del SCM al liberar la imagen de un servicio compartido: ver
-  §4.5 (diagnostico completo, **no corregido**, fuera del alcance de esta
-  fase).
+  La carrera pre-existente del SCM al liberar la imagen de un servicio
+  compartido que hacia la corrida completa intermitente **ya esta corregida**
+  (§4.5): con el arreglo, **dos** regresiones completas 0x600 consecutivas
+  limpias (70 suites, 7964 tests, 28 y 27 fallos, `missing=[]`,
+  `crashed=[]`).
 
 Cuatro correcciones al plan que salieron al ejecutar el build (todas
 verificadas, ninguna supuesta):
@@ -247,6 +249,7 @@ fuentes), pero es una libreria estatica (`libvkd3d.a`) enlazada dentro de
 ### 3.4 Commits recientes (no reverterlos)
 
 ```
+7062af3d12a [NT6] Port de DxgKrnl (Fase 4.1): el driver se instala y arranca en 0x600
 dab45143ad6 [NT6] Anade el prompt de traspaso para sesiones con otro modelo de IA
 c6426ed529b [NT6] Documenta la regresion de la variante NT 6.0 y las desviaciones de la ronda 5
 03cacdb012f [NT6] Arregla el apitest SetFileInformationByHandle: usaba una fecha que FAT rechaza
@@ -311,57 +314,104 @@ de setup.
 Ver la seccion 2.5 y 4.4 de las reglas. **El fallo era del test, no del codigo
 de NT6**: por eso la implementacion no se toco.
 
-### 4.5 Bug del SCM encontrado al validar la Fase 4.1 (NO corregido)
+### 4.5 Bug del SCM: use-after-free de la imagen de un servicio (CORREGIDO)
 
-**No es un fallo de NT6 ni del driver `dxgkrnl`: es un bug pre-existente del
-gestor de servicios (`services.exe`) de ReactOS que la Fase 4.1destapa al
-cambiar el layout del heap del SCM.** No se ha corregido (regla 2.5: no tocar
-codigo ajeno al PR); queda documentado aqui para atacarlo en una tarea aparte.
+**Bug pre-existente del gestor de servicios (`services.exe`) de ReactOS, que la
+Fase 4.1 destapo al cambiar el layout del heap del SCM, y que ya esta
+corregido en este repo** (commit propio, `[NT6] Corrige el use-after-free de la
+imagen de servicio en el SCM`).
+
+**No lo introdujo el trabajo de NT6**: los apitests `CreateService` y
+`LockServiceDatabase` no se han tocado en esta rama (su ultimo cambio es de
+2013), y los commits `[NT6]` de las Etapas 2 y 3 solo anaden
+`ChangeServiceConfig2`/`QueryServiceConfig2` a `rpcserver.c`: no tocan
+`ScmCreateOrReferenceServiceImage`, `ScmDeleteServiceRecord` ni
+`ScmStopThread`.
 
 **Mecanica** (`base/system/services/`):
-- `SERVICE_IMAGE.dwImageRunCount` (`database.c:468`) se usa a la vez como
-  *cuenta de referencias* a la imagen (++ en `ScmCreateOrReferenceServiceImage()`,
-  `database.c:494`; -- en `ScmDeleteServiceRecord()`, `database.c:824`) y como
-  *cuenta de instancias en ejecucion* (-- en el camino de parada,
-  `rpcserver.c:1638-1648`).
-- El camino de parada hace `ScmRemoveServiceImage()` cuando la cuenta llega a 0
-  (`rpcserver.c:1645`), **aunque otros servicios parados seguiran apuntando a
-  esa misma `lpImage`**: al borrar el ultimo servicio se vuelve a decrementar y
-  se escribe sobre un bloque ya liberado => **use-after-free**.
-- Consecuencias observables: el registro `SERVICE` liberado se ensucia, su
-  `dwStartType` se lee como 0 => `RStartServiceW()` responde
-  `ERROR_SERVICE_DISABLED` (1055) en vez de 1053; el heap de RTL lo detecta
-  (`sdk/lib/rtl/heap.c:335` `FreeEntry->Size != 0` y `heap.c:448`
-  `RtlTestBit(&Heap->FreeHintBitmap, HintIndex)`) y el AV 0xc0000005 posterior
-  en el work item (`sdk/lib/rtl/workitem.c:230`) mata el hilo del SCM => la
-  suite se queda colgada.
+- `SERVICE_IMAGE.dwImageRunCount` (`database.c:474`) es la cuenta de
+  **servicios en ejecucion** de esa imagen: se incrementa en
+  `ScmCreateOrReferenceServiceImage()` (`database.c:522,606`), se decrementa al
+  parar el servicio (`rpcserver.c:1641`) y se decrementa si el arranque falla
+  (`database.c:2011`).
+- `ScmDeleteServiceRecord()` (`database.c:815`) **decrementaba ese mismo
+  contador otra vez**. Ese camino solo se alcanza con el servicio **ya parado**
+  (`ScmDeleteService()` se llama desde `ScmDereferenceService()` cuando el
+  estado es `SERVICE_STOPPED`, `database.c:944-947`), es decir con la cuenta
+  de ejecucion ya liberada por el camino de parada: era un **doble
+  decremento**.
+- Efecto: al borrar el ultimo servicio de una imagen compartida, la cuenta
+  llegaba a 0 antes de tiempo y `ScmRemoveServiceImage()` **liberaba la
+  `SERVICE_IMAGE` mientras otros servicios seguian apuntando a ella**. El
+  siguiente `lpService->lpImage->dwImageRunCount--` escribia sobre el bloque ya
+  liberado => **use-after-free**.
+- El heap de RTL lo detecta: `sdk/lib/rtl/heap.c:507` ("Free heap block
+  0023EE38 modified at 0023EE48 after it was freed") con los asserts de
+  `heap.c:440` (`FreeEntry->Size != 0`) y `heap.c:448`
+  (`RtlTestBit(&Heap->FreeHintBitmap, HintIndex)`); despues el AV 0xc0000005 en
+  el work item del SCM (`sdk/lib/rtl/workitem.c:230`) mata el hilo =>
+  `RStartServiceW()` responde `ERROR_SERVICE_DISABLED` (1055) en vez de 1053 y
+  la suite se queda colgada.
 
 **Disparador**: el apitest `CreateService` crea 3 servicios con la misma ruta
-de imagen (`%systemroot%\drivers\win32k.sys`), luego los arranca y borra; el
-apitest `LockServiceDatabase` arranca/para uno de ellos. La carrera depende del
-momento del hilo asincrono del dispatcher del SCM.
+de imagen (`%systemroot%\drivers\win32k.sys`), los arranca y los borra; el
+apitest `LockServiceDatabase` arranca y para uno de ellos. La carrera depende
+del momento del hilo asincrono del dispatcher del SCM.
 
-**Evidencia medida** (0x600, `build-nt6-regtest-nt6`):
-- Con el `.sys` de la Fase 4.1 dentro del `reactos.cab`: **3/3 corridas
-  corruptas** (2 cuelgues + 1 estancamiento con `LockServiceDatabase` = 12
-  fallos frente a 1 esperado).
-- Sin el `.sys` en el cab (pero con el `.inf` registrado): **0/3**, la puerta
-  0x600 pasa limpia (69 suites / 27 fallos).
-- La imagen 0x502 (sin driver ni servicio) nunca lo reproduce.
-- El driver **no** estaba cargado cuando salta el assert (no hay
-  `DxgKrnl: DriverEntry` antes) => no es el driver: es el efecto de layout/
-  timing que introduce el fichero extra en el medio de instalacion.
+**Arreglo aplicado** (dos cambios, sin tocar el modelo del SCM):
+1. `ScmDeleteServiceRecord()` **no** decrementa `dwImageRunCount`: el servicio
+   esta parado y su referencia de ejecucion ya la solto el camino de parada.
+2. Nueva `ScmClearServiceImageReferences()` (`database.c:620`): el camino de
+   parada (`rpcserver.c:1648`) la llama **antes** de `ScmRemoveServiceImage()`
+   para poner a NULL el `lpImage` de todos los servicios que apuntaban a esa
+   imagen. Asi ninguna `SERVICE` conserva un puntero a una imagen liberada, y
+   `RControlService()` (que ya comprueba `lpService->lpImage == NULL`,
+   `rpcserver.c:1130`) ve justo el estado que espera.
 
-**Impacto**: la puerta de regresion 0x600 no puede cerrarse con el driver
-instalado hasta que se arregle el SCM. El arnes ya detecta el estancamiento
-(`STALL_TIMEOUT`, 300 s) y lo reporta como `finished=False` + `missing=[...]`
-en vez de comerse el timeout.
+**Trampa del propio arreglo**: la primera version pasaba
+`lpService->lpImage` a `ScmRemoveServiceImage()` **despues** de
+`ScmClearServiceImageReferences()`, que ya lo habia puesto a NULL => puntero
+nulo y AV en `services.exe` (0xc0000005 leyendo la direccion 0). El arreglo
+correcto guarda la imagen en una variable local (`pServiceImage`) antes de
+limpiar las referencias. Salio a la luz porque el SCM murio en el invariants
+guest y el AV quedo en el log de serie.
 
-**Arreglo propuesto** (tarea de Fase 4.2/4.3, no aplicada): separar los dos
-contadores (`dwImageRefCount` para referencias y `dwImageRunCount` para
-instancias vivas), o como minimo, antes de `ScmRemoveServiceImage()` comprobar
-que ningun otro `SERVICE` de la lista referencia esa `lpImage` (con la base de
-datos bloqueada, y excluyendo el propio servicio que se borra).
+**Evidencia** (0x600, `build-nt6-regtest-nt6`, con el driver de la 4.1 dentro
+del cabinet):
+- Antes del arreglo: **3 de 4** corridas corruptas (2 cuelgues + 1
+  estancamiento con `LockServiceDatabase` = 12 fallos frente a 1 esperado). Sin
+  el `.sys` en el cabinet: 0 de 3.
+- Despues del arreglo: **2 de 2** corridas completas limpias (0x600, el binario
+  final sin trazas de depuracion): **70 suites, 7964 tests, 28 y 27 fallos**
+  (la suite `ServiceNetwork` es inestable y por eso el numero de fallos
+  baila entre 27 y 28), `missing=[]` y `crashed=[]` en las dos. Sin assert del
+  heap ("modified after it was freed"), sin AV en el work item y sin el
+  deadlock del `ControlServiceCriticalSection`. La suite `LockServiceDatabase`
+  deja **1 solo fallo**, el conocido de `*lpLockStatus->lpLockOwner`.
+
+**Como se localizo (tecnica que se puede repetir)**: instrumentar el SCM con
+`DPRINT1` (que si imprime con `NDEBUG`; `DPRINT` no) y **acotar la corrida**:
+sustituir temporalmente `boot/bootdata/livecd/nt6regtest.cmd` por uno que solo
+lance `CreateService` + `LockServiceDatabase` (con saltos de linea CRLF) y
+reconstruir la ISO. Con esas dos suites **aisladas la carrera no se
+reproduce** (1 fallo, el conocido): hace falta la secuencia completa de 70
+suites. Instrumentando `RStartServiceW()`, `RChangeServiceConfigW()`,
+`ScmCreateNewServiceRecord()`, `ScmCreateOrReferenceServiceImage()`,
+`ScmStopThread()`, `ScmDeleteServiceRecord()` y `ScmRemoveServiceImage()` (esta
+ultima con un chequeo de "la imagen sigue referenciada por un servicio") se ve
+el ciclo de vida completo sin ruido. **Acordarse de restaurar el `.cmd` y
+reconstruir la ISO antes de commitear**: el `.cmd` esta en el arbol.
+
+**Como se manifestaba la carrera cuando no era el heap**: en una de las
+corridas corruptas el sintoma dominante no fue el assert sino un **deadlock**:
+`ERROR: RtlpWaitForCriticalSection at sdk/lib/rtl/critical.c:179` sobre el
+`ControlServiceCriticalSection` de `services.exe` (el unico critical section
+del proceso, `database.c:2408`), mientras el hilo del dispatcher no contestaba
+al paquete `SERVICE_CONTROL_STOP`; el hilo que esperaba lo tomaba para siempre,
+el detector de deadlock lo mataba con `STATUS_POSSIBLE_DEADLOCK` (0x80000003) y
+el cliente RPC recibia un *fault* 998 ("cancelled"). Por eso el sintoma visible
+en el apitest era `UnlockServiceDatabase` devolviendo FALSE y
+`QueryServiceLockStatus` con la base de datos sin bloquear.
 
 ---
 
@@ -538,12 +588,14 @@ python3 tools/nt6/inventory.py --help
    en `docs/nt6/INVENTARIO.md`. Cerrarlos por prioridad de uso real, con el
    arnes como puerta.
 3. **Etapa 3 (servicios y subsistemas)**: 5 huecos de contrato documentados.
-4. **Etapa 4 (graficos)**: **Fase 4.1 verificada y pendiente de commit**. El
-   driver compila en 0x600, no existe en 0x502, **se instala y carga**, y la
-   suite propia del PR da **0 fallos**. Lo que queda es **commitearla** y
-   seguir con la **Fase 4.2**. El plan esta en `docs/nt6/ETAPA4.md` (6 fases,
-   con el hito de que `dxgkrnl.sys` compile y cargue). Corregido el dato que
-   estaba mal: son **57** syscalls `GdiDdDDI*` en la tabla de win32k (55 en
+4. **Etapa 4 (graficos)**: **Fase 4.1 cerrada y commiteada**
+   (`7062af3d12a`). El driver compila en 0x600, no existe en 0x502, **se
+   instala y carga**, y la suite propia del PR da **0 fallos**. La regresion
+   0x600 esta **limpia** (70 suites, 7964 tests, 28 y 27 fallos,
+   `missing=[]`, `crashed=[]`) despues de corregir el bug del SCM (§4.5).
+   Lo que queda es la **Fase 4.2**. El plan esta en `docs/nt6/ETAPA4.md` (6
+   fases, con el hito de que `dxgkrnl.sys` compile y cargue). Corregido el dato
+   que estaba mal: son **57** syscalls `GdiDdDDI*` en la tabla de win32k (55 en
    `ntgdi/d3dkmt.c` y 2 en `reactx/ntddraw/d3dkmt.c`), **48** devuelven
    `STATUS_PROCEDURE_NOT_FOUND`, 4 devuelven STATUS_UNKNOWN con `return 1` y 2
    devuelven STATUS_SUCCESS sin rellenar la struct (`OpenAdapterFromHdc`,
