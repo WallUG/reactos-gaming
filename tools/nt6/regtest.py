@@ -45,6 +45,10 @@ EXCEPTION_RE = re.compile(r"^ExceptionCode:\s*(?P<code>\S+)")
 # terminate Process or terminate Thread (boipt)", and "i" is Ignore.
 KDB_PROMPT = "kdb:>"
 KDB_IGNORE = b"i\n"
+# When the debugger is asked for a stack trace, the "boipt" prompt is answered
+# with "o" (break once), the following prompt with "bt" (print the stack) and
+# the last one with "g" (go). The cycle restarts on the next break.
+KDB_STACK_ANSWERS = (b"o\n", b"bt\n", b"g\n")
 
 
 def send_enter(monitor_path, delay):
@@ -64,7 +68,7 @@ def send_enter(monitor_path, delay):
         pass
 
 
-def serial_reader(path, serial_log, stop):
+def serial_reader(path, serial_log, stop, kdb_stack=False):
     """Copy the guest serial output to the log and answer the debugger.
 
     The serial port is a socket instead of a plain file so that the kernel
@@ -74,10 +78,15 @@ def serial_reader(path, serial_log, stop):
     The answer is repeated: the debugger flushes its input buffer right after
     printing the prompt (KdpFlushTerminalInput in ntoskrnl/kd/kdprompt.c), so
     an answer that arrives too early is discarded and has to be sent again.
+
+    With kdb_stack the debugger is asked for the stack of the faulting
+    context before the guest is resumed.
     """
     pending = ""
     at_prompt = False
     last_prompt = 0.0
+    answer = KDB_IGNORE
+    prompt_index = 0
     try:
         with open(serial_log, "w", encoding="utf-8", errors="ignore") as out:
             while not stop.is_set():
@@ -108,8 +117,13 @@ def serial_reader(path, serial_log, stop):
                                 pending = ""
                                 at_prompt = True
                                 last_prompt = time.monotonic()
+                                if kdb_stack:
+                                    answer = KDB_STACK_ANSWERS[prompt_index % len(KDB_STACK_ANSWERS)]
+                                    prompt_index += 1
+                                else:
+                                    answer = KDB_IGNORE
                                 try:
-                                    client.sendall(KDB_IGNORE)
+                                    client.sendall(answer)
                                 except OSError:
                                     pass
                             elif at_prompt:
@@ -122,7 +136,7 @@ def serial_reader(path, serial_log, stop):
                             at_prompt = False
                             last_prompt = time.monotonic()
                             try:
-                                client.sendall(KDB_IGNORE)
+                                client.sendall(answer)
                             except OSError:
                                 pass
     except OSError:
@@ -130,7 +144,7 @@ def serial_reader(path, serial_log, stop):
 
 
 def run_qemu(iso, disk, serial_log, monitor, timeout, work_dir, memory=2048, smp=2,
-             wait_marker=True):
+             wait_marker=True, kdb_stack=False):
     kvm = os.access("/dev/kvm", os.R_OK | os.W_OK)
     serial_sock = work_dir / "serial.sock"
     if serial_sock.exists():
@@ -156,7 +170,8 @@ def run_qemu(iso, disk, serial_log, monitor, timeout, work_dir, memory=2048, smp
 
     stop = threading.Event()
     reader = threading.Thread(target=serial_reader,
-                              args=(serial_sock, serial_log, stop), daemon=True)
+                              args=(serial_sock, serial_log, stop, kdb_stack),
+                              daemon=True)
     reader.start()
 
     with open(work_dir / "qemu.log", "a", encoding="utf-8") as log:
@@ -214,7 +229,8 @@ def run_qemu(iso, disk, serial_log, monitor, timeout, work_dir, memory=2048, smp
     return serial_log
 
 
-def boot(iso, timeout, work_dir, memory=2048, smp=2, two_stages=False):
+def boot(iso, timeout, work_dir, memory=2048, smp=2, two_stages=False,
+         kdb_stack=False):
     serial_log = work_dir / "serial.log"
     monitor = work_dir / "monitor.sock"
     disk = work_dir / "disk.qcow2"
@@ -230,16 +246,16 @@ def boot(iso, timeout, work_dir, memory=2048, smp=2, two_stages=False):
         # the machine at the end, and with -no-reboot QEMU exits.
         stage1 = work_dir / "serial-install.log"
         run_qemu(iso, disk, stage1, monitor, timeout, work_dir, memory, smp,
-                 wait_marker=False)
+                 wait_marker=False, kdb_stack=kdb_stack)
         # Second stage: the installed system. On its first boot the OOBE
         # (syssetup) runs and reboots the machine at the end, so a third
         # boot is needed: that is the one where the RunOnce of the installer
         # (and with it the suites) is executed.
         stage2 = work_dir / "serial-oobe.log"
         run_qemu(None, disk, stage2, monitor, timeout, work_dir, memory, smp,
-                 wait_marker=False)
+                 wait_marker=False, kdb_stack=kdb_stack)
         run_qemu(None, disk, serial_log, monitor, timeout, work_dir, memory, smp,
-                 wait_marker=True)
+                 wait_marker=True, kdb_stack=kdb_stack)
         # The output of the installation and of the OOBE are kept with the
         # results
         with serial_log.open("a", encoding="utf-8") as out:
@@ -249,7 +265,7 @@ def boot(iso, timeout, work_dir, memory=2048, smp=2, two_stages=False):
             out.write(stage1.read_text(encoding="utf-8", errors="ignore"))
     else:
         run_qemu(iso, disk, serial_log, monitor, timeout, work_dir, memory, smp,
-                 wait_marker=True)
+                 wait_marker=True, kdb_stack=kdb_stack)
 
     return serial_log
 
@@ -340,6 +356,9 @@ def main():
     parser.add_argument("--two-stages", action="store_true",
                         help="The ISO installs the system and reboots: the suites "
                              "run on the installed system")
+    parser.add_argument("--kdb-stack", action="store_true",
+                        help="Print the stack of the context that breaks into the "
+                             "debugger before resuming the guest")
     args = parser.parse_args()
 
     if not args.iso.is_file():
@@ -354,7 +373,7 @@ def main():
     work_dir.mkdir(parents=True, exist_ok=True)
 
     serial_log = boot(args.iso, args.timeout, work_dir,
-                      two_stages=args.two_stages)
+                      two_stages=args.two_stages, kdb_stack=args.kdb_stack)
     result = parse(serial_log)
     result["serial_log"] = str(serial_log)
 

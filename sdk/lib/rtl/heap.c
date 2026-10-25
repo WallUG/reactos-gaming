@@ -234,6 +234,10 @@ RtlpInitializeHeap(OUT PHEAP Heap,
     return STATUS_SUCCESS;
 }
 
+static
+VOID
+RtlpRebuildFreeList(PHEAP Heap);
+
 VOID NTAPI
 RtlpInsertFreeBlockHelper(PHEAP Heap,
                           PHEAP_FREE_ENTRY FreeEntry,
@@ -313,7 +317,14 @@ RtlpInsertFreeBlockHelper(PHEAP Heap,
     {
         ASSERT(RtlTestBit(&Heap->FreeHintBitmap, HintIndex));
 
-        /* Insert it after our hint. */
+        /*
+         * Insert it after our hint. The hint has to stay the first entry of
+         * its size class: the removal code looks at its successor to find
+         * the next hint, and that successor must have the same size or a
+         * larger one. Inserting the block before the hint would move the
+         * hint to the second entry of the class and the class would be
+         * emptied while it still holds blocks.
+         */
         InsertHeadList(Heap->FreeHints[HintIndex], &FreeEntry->FreeList);
 
         return;
@@ -332,8 +343,33 @@ RtlpInsertFreeBlockHelper(PHEAP Heap,
 
     /* Find the closest one */
     NextHintIndex = RtlFindSetBits(&Heap->FreeHintBitmap, 1, HintIndex);
+    if ((NextHintIndex == 0xFFFFFFFF) && !IsListEmpty(&Heap->FreeLists))
+    {
+        /*
+         * The bitmap and the free list are out of sync: no size class is
+         * marked as used although the list still holds blocks. The list is
+         * rebuilt from its own contents, which puts every block back in its
+         * place and makes the bitmap and the hints match it again.
+         */
+        RtlpRebuildFreeList(Heap);
+        NextHintIndex = RtlFindSetBits(&Heap->FreeHintBitmap, 1, HintIndex);
+    }
     ASSERT(NextHintIndex != 0xFFFFFFFF);
-    if ((NextHintIndex == 0) || (NextHintIndex > HintIndex))
+    if ((NextHintIndex == 0xFFFFFFFF) || (NextHintIndex < HintIndex))
+    {
+        /*
+         * There is no larger size class in the free list: this entry is the
+         * biggest one. It has to be inserted before the dedicated list, whose
+         * entries hold the largest blocks. This should not happen (the
+         * bitmap and the list are kept in sync), but if it ever does, the
+         * block must not be inserted through an invalid hint index.
+         */
+        if (Heap->FreeHints[0] != NULL)
+            InsertTailList(Heap->FreeHints[0], &FreeEntry->FreeList);
+        else
+            InsertTailList(&Heap->FreeLists, &FreeEntry->FreeList);
+    }
+    else
     {
         /*
          * We found a larger entry. Insert this one before.
@@ -341,16 +377,51 @@ RtlpInsertFreeBlockHelper(PHEAP Heap,
          */
         InsertTailList(Heap->FreeHints[NextHintIndex], &FreeEntry->FreeList);
     }
-    else
-    {
-        /* We only found an entry smaller than us. Then we will be the largest one. */
-        ASSERT(CONTAINING_RECORD(Heap->FreeLists.Blink, HEAP_FREE_ENTRY, FreeList)->Size < BlockSize);
-        InsertTailList(&Heap->FreeLists, &FreeEntry->FreeList);
-    }
 
     /* Setup our hint */
     RtlSetBit(&Heap->FreeHintBitmap, HintIndex);
     Heap->FreeHints[HintIndex] = &FreeEntry->FreeList;
+}
+
+static
+VOID
+RtlpRebuildFreeList(PHEAP Heap)
+{
+    LIST_ENTRY TempList;
+    PLIST_ENTRY Entry;
+    PHEAP_FREE_ENTRY FreeEntry;
+
+    DPRINT1("HEAP: rebuilding the free list and the free hint bitmap.\n");
+
+    /*
+     * Take every entry out of the list, keeping them in a temporary one.
+     * The hints and the bitmap describe the list that has just been emptied,
+     * so they have to be cleared as well.
+     */
+    InitializeListHead(&TempList);
+    while (!IsListEmpty(&Heap->FreeLists))
+    {
+        Entry = Heap->FreeLists.Flink;
+        FreeEntry = CONTAINING_RECORD(Entry, HEAP_FREE_ENTRY, FreeList);
+        RemoveEntryList(&FreeEntry->FreeList);
+        InsertTailList(&TempList, &FreeEntry->FreeList);
+    }
+
+    RtlClearAllBits(&Heap->FreeHintBitmap);
+    RtlZeroMemory(&Heap->FreeHints[0], sizeof(Heap->FreeHints[0]) * Heap->DeCommitFreeBlockThreshold);
+
+    /*
+     * Put the entries back. The insertion helper puts every block in its
+     * place, so the list ends up sorted by size again and the bitmap and the
+     * hints match it.
+     */
+    while (!IsListEmpty(&TempList))
+    {
+        Entry = TempList.Flink;
+        FreeEntry = CONTAINING_RECORD(Entry, HEAP_FREE_ENTRY, FreeList);
+        RemoveEntryList(&FreeEntry->FreeList);
+        RtlpInsertFreeBlockHelper(Heap, FreeEntry, FreeEntry->Size, TRUE);
+    }
 }
 
 PHEAP_FREE_ENTRY
@@ -464,6 +535,16 @@ RtlpRemoveFreeBlock(PHEAP Heap,
             {
                 /* Of course this must be a larger one after us */
                 ASSERT(NewHintEntry->Size > FreeEntry->Size);
+                NewHintEntry = NULL;
+            }
+            else if ((HintIndex == 0) && (NewHintEntry->Size <= Heap->DeCommitFreeBlockThreshold))
+            {
+                /*
+                 * The dedicated list only holds the blocks that are bigger
+                 * than the threshold. Its hint must never point to a block of
+                 * another list, or the blocks of the dedicated list would be
+                 * lost and the list would get out of order.
+                 */
                 NewHintEntry = NULL;
             }
         }
