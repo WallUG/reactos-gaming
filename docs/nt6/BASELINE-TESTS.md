@@ -159,21 +159,23 @@ que el servicio publica su socket, no del codigo.
 ## Sistema instalado 0x600-nt6 (6.0)
 
 La variante NT 6.0 completa (`DLL_EXPORT_VERSION=0x600`, `NT6_PRODUCT_VERSION=ON`,
-`-DNT6_REGTEST=ON`) corre **73 suites, 8002 tests y 27 fallos**, sin ninguna
+`-DNT6_REGTEST=ON`) corre **74 suites, 8030 tests y 27 fallos**, sin ninguna
 suite perdida ni ninguna excepcion no controlada.
 
-Las 73 suites son las 69 de antes mas `StartDxgKrnl`, la del PR de la Fase 4.1
+Las 74 suites son las 69 de antes mas `StartDxgKrnl`, la del PR de la Fase 4.1
 (`modules/rostests/apitests/dxgkrnl/`, **5 tests, 0 fallos**),
 `DxgKrnlHandshake`, la del PR de la Fase 4.2
 (`modules/rostests/kmtests/dxgkrnl/`, **19 tests, 0 fallos**),
 `StartWddmDod`, la del PR de la Fase 4.3
-(`modules/rostests/apitests/dxgkrnl/`, **5 tests, 0 fallos**), y
+(`modules/rostests/apitests/dxgkrnl/`, **5 tests, 0 fallos**),
 `D3dkmtOpenAdapter`, la del PR de la Fase 4.4
-(`modules/rostests/apitests/dxgkrnl/`, **14 tests, 0 fallos**). Los 27 fallos son
+(`modules/rostests/apitests/dxgkrnl/`, **14 tests, 0 fallos**), y
+`D3dkmtContract`, la del PR de la Fase 4.5
+(`modules/rostests/apitests/gdi32/`, **28 tests, 0 fallos**). Los 27 fallos son
 los de la linea base, sin ninguno nuevo: en esta corrida `ServiceNetwork` dio
 32 de sus 39 checks y 1 fallo (el socket llega tarde, la inestabilidad ya
 documentada), asi que el total queda en **27**. La aritmetica:
-7988 + 14 = **8002**. No hay ninguna regresion.
+7988 + 14 + 28 = **8030**. No hay ninguna regresion.
 
 ### Carrera del SCM que rompia la puerta de 0x600 (bug pre-existente, CORREGIDO)
 
@@ -573,8 +575,10 @@ cierra:
 7. `D3DKMTCloseAdapter` ⇒ `STATUS_SUCCESS`.
 8. `D3DKMTOpenAdapterFromGdiDisplayName` ⇒ `STATUS_SUCCESS` o
    `STATUS_INVALID_PARAMETER` (tolerante: en 4.4 esa API **sigue** en la
-   emulacion de user mode de `gdi32_vista`; la delegacion por API es trabajo
-   de la Fase 4.5). Si abre, `hAdapter != 0` y `CloseAdapter` ⇒ `STATUS_SUCCESS`.
+   emulacion de user mode de `gdi32_vista`; desde la Fase 4.5 la emulacion
+   solo atiende lo que no hay provider, asi que en 0x600 con `dxgkrnl` esta
+   llamada la responde el provider). Si abre, `hAdapter != 0` y `CloseAdapter`
+   ⇒ `STATUS_SUCCESS`.
 
 Son **14 checks y 0 fallos**. El valor de la suite esta en el log del puerto
 serie: son **las dos mitades** del contrato win32k <-> dxgkrnl hablando.
@@ -601,6 +605,62 @@ La suite **solo se lanza en 0x600**: el `.cmd` la guarda con
 `if exist "%WINDIR%\system32\drivers\wddm_dod.sys"`, que en 5.2 no se cumple
 (el driver y el servicio `WddmDod` son 0x600-only), asi que la linea base de
 0x502 sigue siendo 69 suites.
+
+### `D3dkmtContract` (suite del PR de la Fase 4.5)
+
+La suite propia de `modules/rostests/apitests/gdi32/` comprueba el **contrato**
+de las exports `D3DKMT*` de gdi32 visto desde user mode:
+
+1. Se resuelven **por nombre** con `GetProcAddress`, primero en `gdi32.dll` y,
+   si no estan ahi, en `gdi32_vista.dll`. En 0x600 `gdi32.dll` exporta las 60
+   `D3DKMT*`; en 0x502 no exporta ninguna (la puerta del `.spec` es
+   `-version=0x600+`) y las 9 de `gdi32_vista.dll` son las unicas
+   disponibles. Por eso el mismo test corre en las dos lineas.
+2. **Ninguna export desreferencia un request que no esta**: las nueve del
+   camino display-only con `NULL` ⇒ `STATUS_INVALID_PARAMETER`.
+3. **El camino de ida y vuelta del subconjunto display-only**:
+   `D3DKMTOpenAdapterFromLuid` ⇒ `STATUS_SUCCESS` y `hAdapter != 0`;
+   `D3DKMTCreateDevice` ⇒ `STATUS_SUCCESS` y `hDevice != 0`;
+   `D3DKMTSetVidPnSourceOwner` con `VidPnSourceCount = 0` (soltar la propiedad)
+   ⇒ `STATUS_SUCCESS`; con `VidPnSourceCount = 1` (tomarla) ⇒
+   `STATUS_NOT_SUPPORTED` (no hay compositor que tenga la pantalla);
+   `D3DKMTDestroyDevice` ⇒ `STATUS_SUCCESS`; `D3DKMTCloseAdapter` ⇒
+   `STATUS_SUCCESS`; y un **segundo** `D3DKMTCloseAdapter` ⇒ un fallo (el
+   adaptador ya no esta).
+4. **Las llamadas que necesitan una GPU real no mienten**: `D3DKMTPresent` y
+   `D3DKMTQueryStatistics` ⇒ `STATUS_NOT_SUPPORTED`, no un exito falso ni el
+   ambiguo `STATUS_PROCEDURE_NOT_FOUND` ("nadie lo implemento").
+
+En 0x600 son **28 tests y 0 fallos**:
+
+```
+NT6SUITE gdi32 D3dkmtContract
+D3dkmtContract: 28 tests executed (0 marked as todo, 0 failures), 0 skipped.
+```
+
+En 0x502 la suite da **16 tests, 0 fallos y 1 saltado**: `gdi32.dll` no
+exporta ninguna `D3DKMT*` (la puerta del `.spec` es `-version=0x600+`) y
+`gdi32_vista.dll` solo exporta nueve, asi que `D3DKMTOpenAdapterFromHdc` y
+`D3DKMTCheckVidPnExclusiveOwnership` **no existen** en esa linea (y su
+comprobacion de "esta exportada" no es un fallo cuando la linea no tiene la API
+completa), y las llamadas de GPU tampoco estan exportadas (esa parte se salta).
+El camino de ida y vuelta del subconjunto display-only si se comprueba entero
+en las dos lineas.
+
+Lo que prueba el contrato, linea a linea:
+
+- El **reparto** de `win32ss/gdi/gdi32_vista/d3dkmtapi.c`: cada export pregunta
+  al kernel primero y solo recurre a la emulacion cuando el kernel contesta
+  `STATUS_PROCEDURE_NOT_FOUND` o `STATUS_DEVICE_NOT_CONNECTED` (la senal
+  unificada de "no hay provider"). Con `dxgkrnl` presente gana el provider; en
+  0x502, donde no existe, gana la emulacion; **el usuario ve la misma
+  respuesta**.
+- La **honestidad del status**: `STATUS_NOT_SUPPORTED` dice "este sistema no
+  puede hacer eso", que es un dato util para la aplicacion, mientras que
+  `STATUS_PROCEDURE_NOT_FOUND` solo dice "nadie lo implemento".
+- Que los **handles son opacos y no nulos**, y que un handle de la emulacion no
+  se confunde con uno del provider (etiquetas distintas: `0x0ada0000`/`0x0de00000`
+  frente a `0x0d3a0000`/`0x0d3e0000`).
 
 ### `SetFileInformationByHandle` en FAT
 
@@ -807,6 +867,28 @@ se puede comparar al milisegundo.
   Windows. `FindFiles`: 4 -> 0 fallos.
 - `docs/nt6/BASELINE-TESTS.md`: documentada la decision de no activar el
   manifiesto comctl32 v6 por defecto por el crash de csrss.
+
+### Cambios de la Fase 4.5 (contrato honesto y emulacion completa)
+
+- `win32ss/gdi/ntgdi/d3dkmt.c`: los tres `NtGdiDdDDIOpenAdapterFrom*` devuelven
+  `STATUS_PROCEDURE_NOT_FOUND` (y no `STATUS_DEVICE_NOT_CONNECTED`) cuando no
+  hay provider: es la senal unificada de "no hay provider" que usa la capa de
+  reparto de user mode.
+- `win32ss/gdi/gdi32_vista/d3dkmtapi.c` (nuevo): la capa de reparto de las 60
+  exports `D3DKMT*` de user mode. Pregunta al kernel primero; si no hay
+  provider, emula el subconjunto display-only y responde
+  `STATUS_NOT_SUPPORTED` para las 47 APIs que necesitan estado real de GPU.
+- `win32ss/gdi/gdi32_vista/d3dkmt.c`: la emulacion pasa a ser el camino de
+  reserva (funciones `D3DKMTEmu*`) y cubre el subconjunto display-only
+  completo, con sus propias etiquetas de handle.
+- `win32ss/gdi/gdi32/gdi32.spec`: 47 forwarders a `NtGdiDdDDI*` pasan a simbolo
+  local (se quedan 3: `CheckExclusiveOwnership` y los dos de prioridad de
+  proceso, que tienen implementacion real en el kernel).
+- `drivers/wddm/dxgkrnl/wddminterface.c`: el provider implementa tambien
+  `CreateDevice`, `DestroyDevice` y `SetVidPnSourceOwner`, con su propia tabla
+  de dispositivos.
+- `modules/rostests/apitests/gdi32/D3dkmtContract.c` (nuevo): el contrato de
+  las exports `D3DKMT*` desde user mode (28 checks en 0x600, 16 en 0x502).
 
 ## Historial de mejoras
 

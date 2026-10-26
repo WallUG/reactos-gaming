@@ -256,4 +256,10 @@ if exist "%WINDIR%\system32\drivers\wddm_dod.sys" (
     dbgprint --process "%WINDIR%\bin\dxgkrnl_apitest.exe D3dkmtOpenAdapter"
 )
 
+rem The contract of the D3DKMT exports of gdi32: the display-only subset
+rem has to work from end to end and the calls that need a real GPU have
+rem to say that this system cannot do them.
+dbgprint NT6SUITE gdi32 D3dkmtContract
+dbgprint --process "%WINDIR%\bin\gdi32_apitest.exe D3dkmtContract"
+
 dbgprint NT6REGTEST-DONE

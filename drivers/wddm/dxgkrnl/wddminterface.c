@@ -33,6 +33,14 @@
 #define DXGKRNL_ADAPTER_HANDLE_TAG 0x0d3a0000
 #define DXGKRNL_MAX_ADAPTERS 16
 
+/*
+ * The device of an adapter is a token of a table of this driver too, for the
+ * same reason the adapter is: the caller must not be able to close or use
+ * anything that is not a device.
+ */
+#define DXGKRNL_DEVICE_HANDLE_TAG 0x0d3e0000
+#define DXGKRNL_MAX_DEVICES 64
+
 typedef struct _DXGKRNL_ADAPTER_ENTRY
 {
     LONG InUse;
@@ -41,7 +49,15 @@ typedef struct _DXGKRNL_ADAPTER_ENTRY
     HANDLE OwnerProcess;
 } DXGKRNL_ADAPTER_ENTRY;
 
+typedef struct _DXGKRNL_DEVICE_ENTRY
+{
+    LONG InUse;
+    D3DKMT_HANDLE hAdapter;
+    HANDLE OwnerProcess;
+} DXGKRNL_DEVICE_ENTRY;
+
 static DXGKRNL_ADAPTER_ENTRY DxgAdapters[DXGKRNL_MAX_ADAPTERS];
+static DXGKRNL_DEVICE_ENTRY DxgDevices[DXGKRNL_MAX_DEVICES];
 
 /*
  * Display-only has a single adapter, so it has a single LUID. The value is
@@ -133,13 +149,36 @@ DxgIntOpenAdapterFromGdiDisplayName(
                              &pOpenAdapter->AdapterLuid,
                              &pOpenAdapter->VidPnSourceId);
 }
+/*
+ * DxgIntFindAdapter: the entry of the table of adapters of a handle, or NULL
+ * when the handle is not one of ours.
+ */
+static DXGKRNL_ADAPTER_ENTRY*
+DxgIntFindAdapter(
+    _In_ D3DKMT_HANDLE hAdapter)
+{
+    ULONG Index;
 
-static NTSTATUS
+    if ((hAdapter & 0xffff0000) != DXGKRNL_ADAPTER_HANDLE_TAG)
+        return NULL;
+
+    Index = (hAdapter & 0x0000ffff) - 1;
+    if (Index >= DXGKRNL_MAX_ADAPTERS)
+        return NULL;
+
+    if (!DxgAdapters[Index].InUse)
+        return NULL;
+
+    return &DxgAdapters[Index];
+}
+
+static
+NTSTATUS
 DxgIntCloseAdapter(
     _In_ const D3DKMT_CLOSEADAPTER *pCloseAdapter)
 {
-    ULONG Index;
     DXGKRNL_ADAPTER_ENTRY *Entry;
+    ULONG Index;
 
     if (!pCloseAdapter)
         return STATUS_INVALID_PARAMETER;
@@ -154,14 +193,114 @@ DxgIntCloseAdapter(
     if ((pCloseAdapter->hAdapter & 0xffff0000) != DXGKRNL_ADAPTER_HANDLE_TAG)
         return STATUS_PROCEDURE_NOT_FOUND;
 
-    Index = (pCloseAdapter->hAdapter & 0x0000ffff) - 1;
-    if (Index >= DXGKRNL_MAX_ADAPTERS)
-        return STATUS_PROCEDURE_NOT_FOUND;
+    Entry = DxgIntFindAdapter(pCloseAdapter->hAdapter);
+    if (!Entry)
+        return STATUS_INVALID_HANDLE;
 
-    Entry = &DxgAdapters[Index];
+    if (Entry->OwnerProcess != PsGetCurrentProcessId())
+        return STATUS_INVALID_HANDLE;
 
-    if (!Entry->InUse)
-        return STATUS_PROCEDURE_NOT_FOUND;
+    /* The devices of the adapter go with it. */
+    for (Index = 0; Index < DXGKRNL_MAX_DEVICES; Index++)
+    {
+        if (DxgDevices[Index].InUse &&
+            DxgDevices[Index].hAdapter == pCloseAdapter->hAdapter)
+        {
+            InterlockedExchange(&DxgDevices[Index].InUse, FALSE);
+        }
+    }
+
+    InterlockedExchange(&Entry->InUse, FALSE);
+
+    return STATUS_SUCCESS;
+}
+
+/*
+ * DxgIntFindDevice: the entry of the table of devices of a handle, or NULL
+ * when the handle is not one of ours.
+ */
+static DXGKRNL_DEVICE_ENTRY*
+DxgIntFindDevice(
+    _In_ D3DKMT_HANDLE hDevice)
+{
+    ULONG Index;
+
+    if ((hDevice & 0xffff0000) != DXGKRNL_DEVICE_HANDLE_TAG)
+        return NULL;
+
+    Index = (hDevice & 0x0000ffff) - 1;
+    if (Index >= DXGKRNL_MAX_DEVICES)
+        return NULL;
+
+    if (!DxgDevices[Index].InUse)
+        return NULL;
+
+    return &DxgDevices[Index];
+}
+
+/*
+ * DxgIntCreateDevice: the device of an adapter. With display-only there is
+ * nothing to draw with, but the caller needs a device to talk to the adapter
+ * with, so a token of the table of devices is handed out.
+ */
+static
+NTSTATUS
+DxgIntCreateDevice(
+    _Inout_ D3DKMT_CREATEDEVICE *pCreateDevice)
+{
+    DXGKRNL_ADAPTER_ENTRY *Adapter;
+    ULONG Index;
+
+    if (!pCreateDevice)
+        return STATUS_INVALID_PARAMETER;
+
+    Adapter = DxgIntFindAdapter(pCreateDevice->hAdapter);
+    if (!Adapter)
+        return STATUS_INVALID_HANDLE;
+
+    if (Adapter->OwnerProcess != PsGetCurrentProcessId())
+        return STATUS_INVALID_HANDLE;
+
+    for (Index = 0; Index < DXGKRNL_MAX_DEVICES; Index++)
+    {
+        if (InterlockedCompareExchange(&DxgDevices[Index].InUse, TRUE, FALSE))
+            continue;
+
+        DxgDevices[Index].hAdapter = pCreateDevice->hAdapter;
+        DxgDevices[Index].OwnerProcess = PsGetCurrentProcessId();
+
+        pCreateDevice->hDevice = DXGKRNL_DEVICE_HANDLE_TAG | (Index + 1);
+        pCreateDevice->pCommandBuffer = NULL;
+        pCreateDevice->CommandBufferSize = 0;
+        pCreateDevice->pAllocationList = NULL;
+        pCreateDevice->AllocationListSize = 0;
+        pCreateDevice->pPatchLocationList = NULL;
+        pCreateDevice->PatchLocationListSize = 0;
+
+        return STATUS_SUCCESS;
+    }
+
+    DPRINT1("DxgKrnl: no hay dispositivos libres\n");
+
+    return STATUS_INSUFFICIENT_RESOURCES;
+}
+
+/*
+ * DxgIntDestroyDevice: the device goes back to the table.
+ */
+static
+NTSTATUS
+DxgIntDestroyDevice(
+    _In_ const D3DKMT_DESTROYDEVICE *pDestroyDevice)
+{
+    DXGKRNL_DEVICE_ENTRY *Entry;
+
+    if (!pDestroyDevice)
+        return STATUS_INVALID_PARAMETER;
+
+    Entry = DxgIntFindDevice(pDestroyDevice->hDevice);
+    if (!Entry)
+        return STATUS_INVALID_HANDLE;
 
     if (Entry->OwnerProcess != PsGetCurrentProcessId())
         return STATUS_INVALID_HANDLE;
@@ -169,6 +308,34 @@ DxgIntCloseAdapter(
     InterlockedExchange(&Entry->InUse, FALSE);
 
     return STATUS_SUCCESS;
+}
+
+/*
+ * DxgIntSetVidPnSourceOwner: releasing the ownership of a source always
+ * works, taking it needs a compositor that owns the desktop, which ReactOS
+ * does not have.
+ */
+static
+NTSTATUS
+DxgIntSetVidPnSourceOwner(
+    _In_ const D3DKMT_SETVIDPNSOURCEOWNER *pSetVidPnSourceOwner)
+{
+    DXGKRNL_DEVICE_ENTRY *Entry;
+
+    if (!pSetVidPnSourceOwner)
+        return STATUS_INVALID_PARAMETER;
+
+    Entry = DxgIntFindDevice(pSetVidPnSourceOwner->hDevice);
+    if (!Entry)
+        return STATUS_INVALID_HANDLE;
+
+    if (Entry->OwnerProcess != PsGetCurrentProcessId())
+        return STATUS_INVALID_HANDLE;
+
+    if (pSetVidPnSourceOwner->VidPnSourceCount == 0)
+        return STATUS_SUCCESS;
+
+    return STATUS_NOT_SUPPORTED;
 }
 
 /*
@@ -258,12 +425,10 @@ DXG_INTERFACE_UNSUPPORTED(DxgIntCreateAllocation, D3DKMT_CREATEALLOCATION*)
 DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntCheckMonitorPowerState, const D3DKMT_CHECKMONITORPOWERSTATE*)
 DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntCheckOcclusion, const D3DKMT_CHECKOCCLUSION*)
 DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntCreateContext, const D3DKMT_CREATECONTEXT*)
-DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntCreateDevice, const D3DKMT_CREATEDEVICE*)
 DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntCreateOverlay, const D3DKMT_CREATEOVERLAY*)
 DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntCreateSynchronizationObject, const D3DKMT_CREATESYNCHRONIZATIONOBJECT*)
 DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntDestroyAllocation, const D3DKMT_DESTROYALLOCATION*)
 DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntDestroyContext, const D3DKMT_DESTROYCONTEXT*)
-DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntDestroyDevice, const D3DKMT_DESTROYDEVICE*)
 DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntDestroyOverlay, const D3DKMT_DESTROYOVERLAY*)
 DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntDestroySynchronizationObject, const D3DKMT_DESTROYSYNCHRONIZATIONOBJECT*)
 DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntEscape, const D3DKMT_ESCAPE*)
@@ -291,7 +456,6 @@ DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntSetDisplayMode, const D3DKMT_SETDISPLAYMOD
 DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntSetDisplayPrivateDriverFormat, const D3DKMT_SETDISPLAYPRIVATEDRIVERFORMAT*)
 DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntSetGammaRamp, const D3DKMT_SETGAMMARAMP*)
 DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntSetQueuedLimit, const D3DKMT_SETQUEUEDLIMIT*)
-DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntSetVidPnSourceOwner, const D3DKMT_SETVIDPNSOURCEOWNER*)
 DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntUnlock, const D3DKMT_UNLOCK*)
 DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntUpdateOverlay, const D3DKMT_UPDATEOVERLAY*)
 DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntWaitForIdle, const D3DKMT_WAITFORIDLE*)

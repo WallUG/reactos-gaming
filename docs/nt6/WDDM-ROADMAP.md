@@ -22,17 +22,26 @@ Estado: planificado, nada implementado.
 - Las 57 syscalls D3DKMT tienen un proveedor, con statuses honestos.
 - La emulacion user-mode de las 60 exports `D3DKMT*` es coherente.
 
-Nota de estado (Fase 4.4, ya cerrada): el punto de partida de este roadmap ya
-tiene **una** pieza real mas de las de arriba. `DxStartupDxgkInt()` **no** es
-un stub: win32k pide la tabla de callbacks por
-`IOCTL_VIDEO_DDI_FUNC_GET_INTERFACE`, hace el marshalling user/kernel (el
-provider recibe una copia del request en memoria de kernel) y el provider de
-`dxgkrnl` devuelve un token opaco de adaptador. Lo que **no** hay todavia son
-los tresUltimos puntos: las 57 syscalls no tienen todas un proveedor real (el
-provider responde `STATUS_PROCEDURE_NOT_FOUND` en lo que no implementa), los
-statuses no son honestos en las dos APIs que devolvian `STATUS_SUCCESS` sin
-rellenar la struct (eso es la Fase 4.5) y la emulacion user-mode sigue siendo
-de 8 exports. Ver `ETAPA4.md` (Fases 4.4 y 4.5).
+Nota de estado (Fases 4.4 y 4.5, ya cerradas): el punto de partida de este
+roadmap tiene **dos** piezas reales mas de las de arriba.
+
+- `DxStartupDxgkInt()` **no** es un stub: win32k pide la tabla de callbacks por
+  `IOCTL_VIDEO_DDI_FUNC_GET_INTERFACE`, hace el marshalling user/kernel (el
+  provider recibe una copia del request en memoria de kernel) y el provider de
+  `dxgkrnl` devuelve un token opaco de adaptador.
+- El **contrato de user mode es honesto y completo** (Fase 4.5): las 60
+  exports `D3DKMT*` de `gdi32.dll` pasan por una capa de reparto
+  (`win32ss/gdi/gdi32_vista/d3dkmtapi.c`) que pregunta al kernel primero y, si
+  no hay provider, emula el subconjunto display-only (8 APIs) o responde
+  `STATUS_NOT_SUPPORTED` para las 47 que necesitan estado real de GPU. Los
+  statuses ya no son ambiguos: `STATUS_NOT_SUPPORTED` ("este sistema no puede
+  hacer eso") en vez de `STATUS_PROCEDURE_NOT_FOUND` ("nadie lo implemento").
+
+Lo que **no** hay todavia es el nucleo: las 57 syscalls no tienen todas un
+provider real (el provider responde `STATUS_PROCEDURE_NOT_FOUND` en lo que no
+implementa, y la capa de user mode lo traduce a `STATUS_NOT_SUPPORTED`), no
+hay presentacion, ni fences, ni comandos de GPU, ni compositor. Ver
+`ETAPA4.md` (Fases 4.4 y 4.5).
 
 **Punto de llegada**: un juego DirectX 11/12 corre sobre un adaptador real,
 con DWM componiendo, sin emulacion de user mode.

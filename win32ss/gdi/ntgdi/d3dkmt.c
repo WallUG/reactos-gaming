@@ -451,7 +451,7 @@ NtGdiDdDDIOpenAdapterFromGdiDisplayName(_Inout_ D3DKMT_OPENADAPTERFROMGDIDISPLAY
     NTSTATUS Status;
 
     if (!DxgEnsureInterface() || !DxgAdapterCallbacks.RxgkIntPfnOpenAdapterFromGdiDisplayName)
-        return STATUS_DEVICE_NOT_CONNECTED;
+        return STATUS_PROCEDURE_NOT_FOUND;
 
     Status = DxgCopyFromUser(&Request, (PVOID)(ULONG_PTR)unnamedParam1, sizeof(Request));
     if (!NT_SUCCESS(Status))
@@ -476,7 +476,7 @@ NtGdiDdDDIOpenAdapterFromHdc(_Inout_ D3DKMT_OPENADAPTERFROMHDC* unnamedParam1)
     NTSTATUS Status;
 
     if (!DxgEnsureInterface() || !DxgAdapterCallbacks.RxgkIntPfnOpenAdapterFromHdc)
-        return STATUS_DEVICE_NOT_CONNECTED;
+        return STATUS_PROCEDURE_NOT_FOUND;
 
     Status = DxgCopyFromUser(&Request, (PVOID)(ULONG_PTR)unnamedParam1, sizeof(Request));
     if (!NT_SUCCESS(Status))
@@ -503,7 +503,7 @@ NtGdiDdDDIOpenAdapterFromDeviceName(_Inout_ D3DKMT_OPENADAPTERFROMDEVICENAME* un
     NTSTATUS Status;
 
     if (!DxgEnsureInterface() || !DxgAdapterCallbacks.RxgkIntPfnOpenAdapterFromDeviceName)
-        return STATUS_DEVICE_NOT_CONNECTED;
+        return STATUS_PROCEDURE_NOT_FOUND;
 
     Status = DxgCopyFromUser(&Request, (PVOID)(ULONG_PTR)unnamedParam1, sizeof(Request));
     if (!NT_SUCCESS(Status))

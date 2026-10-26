@@ -658,7 +658,7 @@ provider):
    `LockServiceDatabase: *lpLockStatus->lpLockOwner = "\0"`, el condicional ya
    documentado (no tiene nada que ver con D3DKMT) y que no salio en las otras
    dos corridas ni en las dos de 0x600.
-5. Smoke 0x600: `passed: true`.
+5. Smoke 0x600: `passed: true`. Smoke 0x502: `passed: true`.
 
 **Lo que queda fuera de esta fase**: el provider es un **esqueleto**: el
 adaptador existe, tiene LUID, se abre y se cierra, pero no hay presentacion,
@@ -673,21 +673,125 @@ y hoy solo se rebotan el nombre de dispositivo y los datos privados de
 
 Esta fase es la que hace que **los juegos funcionen**, y no necesita dxgkrnl.
 
-- **E4.1 (contrato)**: los 4 `return 1` pasan a `STATUS_PROCEDURE_NOT_FOUND`;
-  los 2 `return 0` sin rellenar la struct se corrigen (el bug del handle
-  basura en `OpenAdapterFromHdc` y `OpenAdapterFromGdiDisplayName`); el resto
-  queda coherente.
-- **E4.2 (emulacion)**: las 52 exports user-mode sin emulacion pasan a
-  emulacion coherente con el patron `D3DKMTEmu*` ya existente, o a
-  `STATUS_NOT_SUPPORTED` explicito cuando la API exija estado real de GPU.
-  **Decision a tomar aqui con los datos de 4.3 y 4.4**: para el subconjunto
-  display-only puede delegarse en dxgkrnl en vez de emularse.
-- **Test**: extender `modules/rostests/apitests/win32u/win32u_vista/` para
-  recorrer las 57 syscalls y comprobar que el status es coherente y que
-  ninguna estructura de salida queda sin rellenar.
+#### Que habia (medido, no supuesto)
 
-**Criterios**: la suite `win32u_vista` pasa de 0 a N checks reales; la
-regresion 0x600-nt6 no empeora; DXGI/D3D11/D3D12 enumeran un adaptador.
+`gdi32.dll` exporta **60** funciones `D3DKMT*`, todas con la puerta
+`-version=0x600+` (`win32ss/gdi/gdi32/gdi32.spec:616-675`). De esas 60:
+
+- **50** eran *forwarders* a las syscalls `NtGdiDdDDI*` del kernel: el
+  usuario no podia cambiar el status que recibia, y 45 de ellas no tenian
+  ninguna respuesta util (el provider de dxgkrnl respondia
+  `STATUS_PROCEDURE_NOT_FOUND` y el usuario se lo comia tal cual).
+- **10** eran simbolos locales implementados en
+  `win32ss/gdi/gdi32_vista/d3dkmt.c` (la "emulacion"): `CheckVidPnExclusiveOwnership`,
+  `CloseAdapter`, `CreateDCFromMemory`, `DestroyDCFromMemory`, `CreateDevice`,
+  `DestroyDevice`, `OpenAdapterFromGdiDisplayName`, `OpenAdapterFromLuid`,
+  `QueryVideoMemoryInfo` y `SetVidPnSourceOwner`.
+
+El plan de la 4.3 decia "las 52 exports user-mode sin emulacion": el numero
+real era **50**, y solo **3** de ellas no tienen syscall en el kernel
+(`OpenAdapterFromLuid`, `QueryVideoMemoryInfo` y `CheckVidPnExclusiveOwnership`:
+son user-mode por definicion). El resto son syscalls de win32k.
+
+#### Decisiones (y por que)
+
+1. **El reparto vive en el fuente compartido de `gdi32_vista`**, no en
+   `gdi32.dll`. wined3d importa **por nombre** las 9 exports de
+   `gdi32_vista.dll` (verificado con `objdump -p` sobre `d3dwine.dll`), y
+   `gdi32.dll` enlaza `gdi32_vista_static`. Por eso el codigo nuevo esta en
+   `win32ss/gdi/gdi32_vista/d3dkmtapi.c`, que se compila en las dos DLL: los
+   dos caminos (gdi32 de 0x600 y gdi32_vista de cualquier linea) dan la misma
+   respuesta.
+2. **El kernel responde primero; la emulacion es el camino de reserva**. Cada
+   export llama a la syscall y, solo si el kernel contesta
+   `STATUS_PROCEDURE_NOT_FOUND` o `STATUS_DEVICE_NOT_CONNECTED` (la senal
+   unificada de "no hay provider"), toma el camino de user mode. Con dxgkrnl
+   presente gana el provider; sin el (o sin miniport) gana la emulacion; y el
+   usuario ve la misma respuesta en los dos casos.
+3. **El subconjunto display-only se emula, el subconjunto de GPU no**:
+   - display-only (se emula): `OpenAdapterFromGdiDisplayName`,
+     `OpenAdapterFromDeviceName`, `OpenAdapterFromHdc`, `OpenAdapterFromLuid`,
+     `CloseAdapter`, `CreateDevice`, `DestroyDevice`, `SetVidPnSourceOwner`.
+   - estado real de GPU: las otras 47 ⇒ **`STATUS_NOT_SUPPORTED`**, que dice
+     "este sistema no puede hacer eso", en vez de
+     `STATUS_PROCEDURE_NOT_FOUND`, que dice "nadie lo implemento" y no
+     distingue de un fallo.
+   - `QueryVideoMemoryInfo` y `CheckVidPnExclusiveOwnership` no tienen
+     syscall: las responde la emulacion con `STATUS_NOT_SUPPORTED` (no hay
+     memoria de video que contar ni compositor que tenga la pantalla).
+4. **Los handles de la emulacion tienen su propia etiqueta** (`0x0ada0000` para
+   los adaptadores, `0x0de00000` para los dispositivos), distinta de la del
+   provider (`0x0d3a0000`/`0x0d3e0000`), para que un token de uno no se
+   confunda con un token del otro.
+5. **El provider de dxgkrnl amplia el subconjunto de dispositivos**:
+   `CreateDevice`, `DestroyDevice` y `SetVidPnSourceOwner` se implementaron
+   tambien en el provider (`drivers/wddm/dxgkrnl/wddminterface.c`), con su
+   propia tabla de dispositivos, para que en 0x600 el camino display-only
+   entero pase por dxgkrnl y la emulacion solo atienda a lo que no hay
+   provider.
+6. **5 forwarders se quedan**: `CheckExclusiveOwnership`,
+   `GetProcessSchedulingPriorityClass` y `SetProcessSchedulingPriorityClass`
+   (tienen implementacion real en el kernel y no dependen de la GPU) mas
+   `CreateDCFromMemory` y `DestroyDCFromMemory` (que ya tienen
+   implementacion real en `win32ss/reactx/ntddraw/d3dkmt.c`).
+
+#### El test
+
+La planificacion apuntaba a `modules/rostests/apitests/win32u/win32u_vista/`,
+pero **ese directorio no es una suite de tests**: es el stub DLL del API-set
+(`main.c`, `sys-stubs.S`, `w32ksvc32.h`, `w32ksvc64.h`, `win32u_vista.spec`). La
+suite real de win32u es `modules/rostests/apitests/win32u/`, y sus tests
+(`ntgdi/*.c`) **no pueden llegar a las syscalls D3DKMT** (son de win32k y de
+gdi32, no de user32).
+
+El test de esta fase es propio y va en la suite de gdi32:
+`modules/rostests/apitests/gdi32/D3dkmtContract.c`. Resuelve las exports **por
+nombre** con `GetProcAddress`, de gdi32.dll y, si no estan ahi, de
+`gdi32_vista.dll`, para que el mismo test corra en las dos lineas (en 0x502
+gdi32.dll no exporta ninguna `D3DKMT*`). Comprueba:
+
+- ninguna export desreferencia un request que no esta (todas con `NULL` ⇒
+  `STATUS_INVALID_PARAMETER`);
+- el camino de ida y vuelta del subconjunto display-only: abrir por LUID,
+  crear un dispositivo, soltar la propiedad de la fuente, destruir el
+  dispositivo y cerrar el adaptador, con handles no nulos y con el adaptador
+  ya cerrado rechazando un segundo `CloseAdapter`;
+- la liberacion de la propiedad de una fuente funciona y su toma responde
+  `STATUS_NOT_SUPPORTED` (mismo resultado en las dos lineas);
+- las llamadas de GPU (`Present`, `QueryStatistics`) responden
+  `STATUS_NOT_SUPPORTED` y no un exito falso.
+
+El `.cmd` del arnes lanza la suite nueva al final
+(`boot/bootdata/livecd/nt6regtest.cmd`), con lo que la linea base sube a **74
+suites** en 0x600 y **70** en 0x502.
+
+**Criterios de aceptacion (hito)**:
+
+1. `ninja` termina sin errores en las cuatro configuraciones (0x502, 0x600,
+   0x600 con `NT6_PRODUCT_VERSION`, y la variante de regtest).
+2. Corrida dirigida: la suite nueva `D3dkmtContract`
+   (`modules/rostests/apitests/gdi32/D3dkmtContract.c`) da **28 checks,
+   0 fallos** en 0x600 (y 16 checks, 0 fallos, 1 saltado en 0x502, donde
+   `gdi32.dll` no exporta ninguna `D3DKMT*`).
+3. Regresion 0x600: **74 suites** (73 + la nueva), **8030 tests**,
+   **27 fallos**, `missing=[]`, `crashed=[]`, **sin asserts del heap**. La
+   aritmetica: 8002 (linea base de la 4.4) + 28 (la suite nueva) = 8030, y
+   el numero de fallos no cambia.
+4. Regresion 0x502: **70 suites, 7796 tests, 27 fallos**, `missing=[]`,
+   `crashed=[]`. La linea base de 0x502 sube en **una suite** (la nueva, que
+   vive en `gdi32_apitest.exe`, que existe en las dos lineas) y en **16
+   checks**. Las tres suites de `dxgkrnl` siguen sin existir en 0x502 (el
+   driver y el servicio `WddmDod` no existen y el `.cmd` las guarda con
+   `if exist "%WINDIR%\system32\drivers\wddm_dod.sys"`).
+5. Smoke 0x600: `passed: true`. Smoke 0x502: `passed: true`.
+
+**Lo que queda fuera de esta fase**: las 47 APIs que necesitan estado real de
+GPU no se emulan (ni se deben emular: inventarse una GPU es peor que decir
+que no hay). `D3DKMTEnumAdapters` y `D3DKMTEnumAdapters2` **no** se anaden:
+no estan en `gdi32.spec` y el winetest de Wine que las usa espera 32 o 34
+adaptadores, que pasaria de "skip" a "fail". DXGI y D3D siguen siendo los
+ports de Wine (`dll/directx/wine/dxgi`, `dll/directx/wine/wined3d`): esta fase
+les da un camino de user mode que no se rompe, no un stack de DirectX.
 
 ### Fase 4.6 · Documentacion del camino a WDDM completo
 
@@ -704,11 +808,11 @@ Ver `WDDM-ROADMAP.md` en este mismo directorio.
    --json-out <json>` -> `passed: true`.
 3. Regresion sobre el sistema instalado:
    `python3 tools/nt6/regtest.py --iso <iso> --two-stages --timeout 1200
-   --json <json> --serial-log <log> --work-dir <dir>` -> 70 suites,
-   >= 7964 tests, <= 28 fallos, `missing=[]`, `crashed=[]`.
+   --json <json> --serial-log <log> --work-dir <dir>` -> 74 suites,
+   >= 8030 tests, <= 28 fallos, `missing=[]`, `crashed=[]`.
    Referencia de linea base: `regtest-baseline.json`, clave
    `0x600-nt6-instalado`.
-   - La variante 0x502 tiene su propia linea base: **69 suites, >= 7780 tests,
+   - La variante 0x502 tiene su propia linea base: **70 suites, >= 7796 tests,
      <= 27 fallos**, `missing=[]`, `crashed=[]`.
    - Si la regresion se cuelga, el arnes la corta a los 300 s sin crecer el log
      (`STALL_TIMEOUT`) y la reporta como `finished=False` con la suite que
@@ -746,7 +850,7 @@ contexto grande fallen con `Bad Request: Invalid request`. Reglas:
 | `d3dkmddi.h` entra por el PCH de todo win32k | Regresion completa obligatoria en cada PR, no solo en el final |
 | El prototipo nunca se compilo | El PR1 se trata como exploratorio; se espera que salgan errores |
 | Colision de `dispmprt.h` con `videoprt.h` | Revisar en el primer build; si choca, aislar por versionado |
-| Los 52 exports muertos los detecta una app, no un test | Test propio en la fase 4.5 que recorra las 57 syscalls |
+| Las exports de D3DKMT muertas las detecta una app, no un test | Test propio de la fase 4.5 (`D3dkmtContract`), que recorre el contrato de las 57 exports desde user mode |
 | El PnP de display de ReactOS y el de DxgKrnl son distintos | Costura a resolver explicitamente en la fase 4.3, no se improvisa |
 | `ntoskrnl/io/iomgr/rwverify.c` sigue untracked | No tocarlo, no commitearlo. Es debris de una sesion anterior |
 

@@ -147,8 +147,8 @@ Cuando un test falle y el error impreso no cuadre, **sospecha de esto primero**.
 
 | Config | Suites | Tests | Fallos | Condicionales | Perdidas | Crash |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `0x502` (5.2) | 69 | 7780 | **27** | +10 (`SetConsoleWindowInfo`), +1 (`ServiceNetwork`, inestable) | 0 | 0 |
-| `0x600-nt6` (6.0) | 73 | 8002 | **27** | +10 (`SetConsoleWindowInfo`), +1 (`LockServiceDatabase`), +1 (`ServiceNetwork`, inestable) | 0 | 0 |
+| `0x502` (5.2) | 70 | 7796 | **27** | +10 (`SetConsoleWindowInfo`), +1 (`ServiceNetwork`, inestable) | 0 | 0 |
+| `0x600-nt6` (6.0) | 74 | 8030 | **27** | +10 (`SetConsoleWindowInfo`), +1 (`LockServiceDatabase`), +1 (`ServiceNetwork`, inestable) | 0 | 0 |
 
 Los 26 fallos estables de 5.2 (identicos en NT6): `FindActCtxSectionStringW` (10),
 `SystemFirmware` (10), `DefaultActCtx` (1), `JapaneseCalendar` (1),
@@ -166,9 +166,15 @@ tiene **71**: se sumo `DxgKrnlHandshake` (19 checks, 0 fallos), el handshake
 `dxgkrnl` <-> miniport. Desde la Fase 4.3 tiene **72**: se sumo `StartWddmDod`
 (5 checks, 0 fallos), el miniport RDDM. Desde la Fase 4.4 tiene **73**: se sumo
 `D3dkmtOpenAdapter` (14 checks, 0 fallos), la apertura de adaptador con el
-provider de `dxgkrnl`. La linea base de 0x502 **no cambia**: ni el driver, ni
-el servicio, ni las suites existen en 5.2 (la segunda va guardada en el `.cmd`
-por `if exist "%WINDIR%\system32\drivers\dxgkrnl.sys"`).
+provider de `dxgkrnl`. Desde la Fase 4.5 tiene **74**: se sumo
+`D3dkmtContract` (28 checks, 0 fallos), el contrato de las exports `D3DKMT*` de
+gdi32 desde user mode. La linea base de 0x502 **tambien** sube a **70 suites**
+(7780 + 16 checks): la suite nueva vive en `gdi32_apitest.exe`, que existe en
+las dos lineas, y resuelve las exports por nombre en `gdi32.dll` o, en 5.2, en
+`gdi32_vista.dll` (en 5.2 `gdi32.dll` no exporta ninguna `D3DKMT*`: la puerta
+es `-version=0x600+`). Las tres suites de `dxgkrnl` siguen sin existir en 5.2
+(van guardadas en el `.cmd` por
+`if exist "%WINDIR%\system32\drivers\wddm_dod.sys"`).
 
 ### 3.3 Etapa 4 (graficos): Fase 4.1 y 4.2 verificadas
 
@@ -965,37 +971,43 @@ python3 tools/nt6/inventory.py --help
    en `docs/nt6/INVENTARIO.md`. Cerrarlos por prioridad de uso real, con el
    arnes como puerta.
 3. **Etapa 3 (servicios y subsistemas)**: 5 huecos de contrato documentados.
-4. **Etapa 4 (graficos)**: **Fases 4.1, 4.2, 4.3 y 4.4 cerradas**. El driver compila
-   en 0x600, no existe en 0x502, **se instala y carga**, y sus cuatro suites
-   propias dan **0 fallos** (`StartDxgKrnl` 5 checks, `DxgKrnlHandshake` 19
-   checks, `StartWddmDod` 5 checks, `D3dkmtOpenAdapter` 14 checks). El miniport
+4. **Etapa 4 (graficos)**: **Fases 4.1, 4.2, 4.3, 4.4 y 4.5 cerradas**. El driver
+   compila en 0x600, no existe en 0x502, **se instala y carga**, y sus cinco
+   suites propias dan **0 fallos** (`StartDxgKrnl` 5 checks, `DxgKrnlHandshake`
+   19 checks, `StartWddmDod` 5 checks, `D3dkmtOpenAdapter` 14 checks,
+   `D3dkmtContract` 28 checks en 0x600 y 16 en 0x502). El miniport
    RDDM display-only (`win32ss/drivers/displays/wddm_dod/`) **se registra de
    verdad** con `dxgkrnl` por el contrato de `displib` y las dos mitades hablan
    en el log de serie (`DxgkDdiAddDevice`, `DxgkDdiStartDevice` y
    `registrado con dxgkrnl`). Con la 4.4, **win32k engancha a `dxgkrnl`**:
    handshake por `IOCTL_VIDEO_DDI_FUNC_GET_INTERFACE`, tabla de 50 callbacks,
    marshalling user/kernel en win32k y un provider que devuelve un token opaco
-   de adaptador. La regresion 0x600 esta **limpia** (73 suites, 8002 tests,
-   27 fallos, `missing=[]`, `crashed=[]`, sin asserts del heap) y la de 0x502
-   tampoco (69 suites, 7780 tests, 27 fallos). Esta fase destapo ademas **dos
-   bugs pre-existentes ya corregidos**: el del heap de RTL (4.6) y una **carrera
-   del SCM** que liberaba la imagen de un servicio mientras otro hilo la usaba
-   (4.7). El plan esta en `docs/nt6/ETAPA4.md` (6 fases, con el hito de que
-   `dxgkrnl.sys` compile y cargue). Corregido el dato que estaba mal: son
-   **57** syscalls `GdiDdDDI*` en la tabla de win32k (55 en `ntgdi/d3dkmt.c` y
-   2 en `reactx/ntddraw/d3dkmt.c`); en la 4.4 **todas tienen proveedor**: los
-   44 forwarders genericos con las macros `DXG_FORWARD_IN`/`DXG_FORWARD_INOUT`
-   y los que necesitan rebote explicito (los tres `OpenAdapterFrom*`,
-   `QueryAdapterInfo` y la clase de prioridad del proceso). Lo que el provider
-   **no** implementa devuelve `STATUS_PROCEDURE_NOT_FOUND`, que es el status
-   que la emulacion de user mode de `gdi32_vista` ya esperaba para tomar el
-   relevo. De las 60 exports user-mode `D3DKMT*`, 8 tienen emulacion propia y
-   las demas llegan al kernel. Decidido: el driver `dxgkrnl` es **0x600-only**.
+   de adaptador. Con la 4.5, **el contrato de user mode es honesto y
+   completo**: las 60 exports `D3DKMT*` de `gdi32.dll` pasan por una capa de
+   reparto (`win32ss/gdi/gdi32_vista/d3dkmtapi.c`) que pregunta al kernel
+   primero y, si no hay provider, emula el subconjunto display-only (8 APIs) o
+   responde `STATUS_NOT_SUPPORTED` para las 47 que necesitan estado real de
+   GPU; el provider de `dxgkrnl` tambien implementa ya el subconjunto de
+   dispositivos (`CreateDevice`, `DestroyDevice`, `SetVidPnSourceOwner`). La
+   regresion 0x600 esta **limpia** (74 suites, 8030 tests, 27 fallos,
+   `missing=[]`, `crashed=[]`, sin asserts del heap) y la de 0x502 tampoco
+   (70 suites, 7796 tests, 27 fallos). Las fases 4.4 y 4.5 destaparon ademas
+   **dos bugs pre-existentes ya corregidos**: el del heap de RTL (4.6) y una
+   **carrera del SCM** que liberaba la imagen de un servicio mientras otro
+   hilo la usaba (4.7). El plan esta en `docs/nt6/ETAPA4.md` (6 fases, con el
+   hito de que `dxgkrnl.sys` compile y cargue). Corregido el dato que estaba
+   mal: son **57** syscalls `GdiDdDDI*` en la tabla de win32k (55 en
+   `ntgdi/d3dkmt.c` y 2 en `reactx/ntddraw/d3dkmt.c`); en la 4.4 **todas tienen
+   proveedor**: los 44 forwarders genericos con las macros
+   `DXG_FORWARD_IN`/`DXG_FORWARD_INOUT` y los que necesitan rebote explicito
+   (los tres `OpenAdapterFrom*`, `QueryAdapterInfo` y la clase de prioridad del
+   proceso). Decidido: el driver `dxgkrnl` es **0x600-only**.
    El camino a WDDM completo con GPU esta en `docs/nt6/WDDM-ROADMAP.md`.
-   Siguiente paso: **Fase 4.5**, el contrato honesto (los 4 `return 1` y los 2
-   `return 0` sin rellenar la struct) y la emulacion completa de las 52 exports
-   `D3DKMT*` que no tienen emulacion, decidiendo por API si delegan en
-   `dxgkrnl` o se emulan.
+   Siguiente paso: **Fase 4.6** (documentacion del camino a WDDM completo) y
+   despues lo que falta de GPU real (VidPn propio, presentacion, fences,
+   comandos). Ojo: el `STATUS_PROCEDURE_NOT_FOUND` del provider es la senal
+   "no implementado" que la capa de user mode traduce a `STATUS_NOT_SUPPORTED`
+   para el usuario; no se debe cambiar sin revisar las dos capas.
 5. **Etapas 5 a 7** (controladores, migracion del kernel, consolidacion): la
    6 depende de cerrar los contratos de D2 (`ETHREAD`/`EPROCESS` mas grandes
    que en Windows NT 6.0).
@@ -1021,9 +1033,19 @@ ntoskrnl/include/sysfuncs.h   tabla de syscalls activa
 win32ss/w32ksvc32.h            tabla de syscalls de win32k (742 entradas)
 win32ss/gdi/ntgdi/d3dkmt.c     las 55 NtGdiDdDDI* del kernel (fase 4.4: con
                                marshalling y tabla de callbacks de dxgkrnl)
-win32ss/gdi/gdi32_vista/       emulacion user-mode de D3DKMT (8 de 60)
+win32ss/gdi/gdi32_vista/d3dkmtapi.c   capa de reparto de las 60 exports
+                               D3DKMT* de user mode (fase 4.5): kernel
+                               primero, emulacion de reserva
+win32ss/gdi/gdi32_vista/d3dkmt.c      emulacion user-mode de D3DKMT (fase
+                               4.5: el subconjunto display-only, funciones
+                               D3DKMTEmu*)
+win32ss/gdi/gdi32_vista/d3dkmtprivate.h  cabecera privada de los dos de
+                               arriba
+win32ss/gdi/gdi32/gdi32.spec          las 60 exports D3DKMT* de gdi32
+                               (fase 4.5: 47 son simbolos locales)
 drivers/wddm/dxgkrnl/wddminterface.c  provider de dxgkrnl: tabla de tokens de
-                               adaptador y los 50 callbacks (fase 4.4)
+                               adaptador y de dispositivo y los 50 callbacks
+                               (fases 4.4 y 4.5)
 sdk/include/reactos/rddm/rxgkinterface.h  tabla de callbacks win32k <-> dxgkrnl
                                y contrato de marshalling (fase 4.4)
 ntoskrnl/io/iomgr/irp.c        IoBuildDeviceIoControlRequest fija RequestorMode
@@ -1040,6 +1062,8 @@ sdk/lib/rtl/heap.c              heap de RTL (bug de la lista libre: seccion 4.6)
 boot/bootdata/hivesys-dxgkrnl.inf  servicios DXGKrnl y WddmDod, solo en 0x600
 modules/rostests/apitests/dxgkrnl/ test propio del PR: arrancar el servicio
 modules/rostests/kmtests/dxgkrnl/  kmtest del handshake RDDM <-> DxgKrnl
+modules/rostests/apitests/gdi32/D3dkmtContract.c  contrato de las exports
+                               D3DKMT* desde user mode (fase 4.5)
 sdk/lib/rtl/actctx.c          contexto de activacion
 sdk/lib/rtl/heap.c            heap (Assert intermitente en la linea 448)
 dll/win32/kernel32/kernel32.spec            exports de kernel32 (declaran aridad)
@@ -1107,16 +1131,20 @@ sustituido) que que haya una regresion real.
 ## 11. Resumen en una frase
 
 ReactOS con migracion a NT 6.0; cuatro configuraciones que compilan y
-arrancan; regresion real con 69 suites sobre el sistema instalado en 5.2
-(7780 tests y 27 fallos) y 73 suites en 6.0 (8002 tests y 27 fallos), con el
+arrancan; regresion real con 70 suites sobre el sistema instalado en 5.2
+(7796 tests y 27 fallos) y 74 suites en 6.0 (8030 tests y 27 fallos), con el
 driver `dxgkrnl` **instalado y cargando** en el invitado, el handshake
 `dxgkrnl` <-> miniport (`\Device\DxgKrnl` + `IOCTL_VIDEO_DDI_FUNC_REGISTER` +
 `DpiInitialize`) **verificado con un kmtest de kernel**, el **miniport RDDM
 display-only** (`wddm_dod.sys`) **registrandose de verdad** con `dxgkrnl` (las
-dos mitades hablando en el log de serie) y **win32k enganchado a `dxgkrnl`**
+dos mitades hablando en el log de serie), **win32k enganchado a `dxgkrnl`**
 (handshake por `IOCTL_VIDEO_DDI_FUNC_GET_INTERFACE`, tabla de 50 callbacks,
 marshalling user/kernel y un token opaco de adaptador, verificado con un
-apitest propio de 14 checks); la Fase 4.3 destapo y dejo
+apitest propio de 14 checks) y **el contrato de las 60 exports `D3DKMT*` de
+user mode cerrado** (capa de reparto que pregunta al kernel primero, emulacion
+del subconjunto display-only y `STATUS_NOT_SUPPORTED` para las 47 APIs que
+necesitan una GPU real, verificado con un apitest propio de 28 checks en 6.0 y
+16 en 5.2); las Fases 4.3 a 4.5 destaparon y dejaron
 corregidos **dos bugs pre-existentes** (la escritura fuera del array de hints del
 heap de RTL al insertar un bloque libre sin clase mayor, con el bitmap de
 clases desincronizado de la lista libre, y la carrera del SCM que liberaba la
