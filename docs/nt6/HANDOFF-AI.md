@@ -444,6 +444,7 @@ fuentes), pero es una libreria estatica (`libvkd3d.a`) enlazada dentro de
 ### 3.4 Commits recientes (no reverterlos)
 
 ```
+88cc747dbe6 [NT6] Fase 4.6: el plan de largo plazo de WDDM completo, con el estado verificado
 a9a3496975c [NT6] Fase 4.5: el contrato de las 60 exports D3DKMT* es honesto y completo
 96bc3c91b5d [NT6] Fase 4.4: win32k engancha a dxgkrnl de verdad (CORE-20027)
 f8e7aff9498 [NT6] Documenta la Fase 4.3 y los dos bugs pre-existentes que destapo
