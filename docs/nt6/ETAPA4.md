@@ -795,7 +795,43 @@ les da un camino de user mode que no se rompe, no un stack de DirectX.
 
 ### Fase 4.6 · Documentacion del camino a WDDM completo
 
-Ver `WDDM-ROADMAP.md` en este mismo directorio.
+**Estado: cerrada** (fase de documentacion, sin codigo).
+
+`WDDM-ROADMAP.md` es el plan de largo plazo: el punto de partida **verificado**
+(que existe y que no, con referencias `fichero:linea`), las decisiones
+tomadas y su motivo, la segmentacion R0 a R7 con su salida verificable, la
+piramide de verificacion (arnes en QEMU, framebuffer de ReactOS, Vulkan por
+software con lavapipe, GPU fisica) y la **Fase 5.1 = R0** como siguiente paso
+ejecutable, con tareas, criterios de aceptacion, puertas y riesgos.
+
+**Criterios de aceptacion (hito)**:
+
+1. El punto de partida esta **verificado**, no supuesto: las 50 entradas de la
+   tabla de callbacks del provider (`drivers/wddm/dxgkrnl/wddminterface.c:486-537`)
+   con **9 implementadas y 41 stub** (`:424-464`); los **7** `DxgkDdi*` del
+   miniport (`win32ss/drivers/displays/wddm_dod/wddm_dod.c`); que **nada en
+   win32k** llama a las syscalls `D3DKMT*` (las unicas llamadas estan en
+   `win32ss/gdi/gdi32_vista/d3dkmtapi.c`, en user mode) y que
+   `DxgkDdiPresentDisplayOnly` **no lo invoca nadie**; que el `vkd3d` del
+   arbol es 1.x y **estatico** (enlazado dentro de `d3d12.dll` y
+   `wined3d.dll`, sin ningun `vkd3d.dll` ni ICD de Vulkan); y que esta
+   maquina **no tiene GPU PCI** (el arnes arranca en QEMU con el stdvga).
+2. Las decisiones que el roadmap pedia estan **tomadas y anotadas con su
+   motivo**: D3D12 por `vkd3d-proton` mas un ICD de Vulkan sobre WDDM (D-1);
+   R7 se verifica primero con **lavapipe** (el host ya tiene `lvp_icd.json`)
+   y la GPU fisica (GT 710 con adaptador serie) queda como segunda via (D-2);
+   `win32u.dll` se documenta y no se cablea (D-4); el siguiente paso
+   ejecutable es R0 (D-5).
+3. La segmentacion R0-R7 tiene **una salida verificable por segmento** y las
+   dependencias entre segmentos estan escritas.
+4. El siguiente paso ejecutable (Fase 5.1 = R0) tiene tareas, criterios de
+   aceptacion, puertas y riesgos.
+5. `docs/nt6/MATRIZ-SOPORTE.md` registra las desviaciones que salieron de las
+   decisiones: **D16** (no hay GPU fisica en la maquina de desarrollo, asi que
+   R7 se verifica con software) y **D17** (`win32u.dll` no funcional).
+
+**Lo que esta fase NO hace**: no escribe codigo. La primera linea de codigo
+de la Etapa 5 es la Fase 5.1 (R0).
 
 ---
 

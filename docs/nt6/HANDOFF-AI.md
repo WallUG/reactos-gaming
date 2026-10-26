@@ -1004,11 +1004,21 @@ python3 tools/nt6/inventory.py --help
    (los tres `OpenAdapterFrom*`, `QueryAdapterInfo` y la clase de prioridad del
    proceso). Decidido: el driver `dxgkrnl` es **0x600-only**.
    El camino a WDDM completo con GPU esta en `docs/nt6/WDDM-ROADMAP.md`.
-   Siguiente paso: **Fase 4.6** (documentacion del camino a WDDM completo) y
-   despues lo que falta de GPU real (VidPn propio, presentacion, fences,
-   comandos). Ojo: el `STATUS_PROCEDURE_NOT_FOUND` del provider es la senal
-   "no implementado" que la capa de user mode traduce a `STATUS_NOT_SUPPORTED`
-   para el usuario; no se debe cambiar sin revisar las dos capas.
+   La **Fase 4.6 esta cerrada** (es documentacion): `docs/nt6/WDDM-ROADMAP.md`
+   es el plan de largo plazo, con el punto de partida verificado (9 de 50
+   callbacks del provider implementados, 7 `DxgkDdi*` en el miniport, y el
+   hecho de que ni win32k ni dxgkrnl usan el path de presentacion), las
+   decisiones tomadas (D3D12 por `vkd3d-proton` mas un ICD de Vulkan sobre
+   WDDM; R7 se verifica con **lavapipe**, que el host ya tiene, y la GT710
+   fisica queda como segunda via; `win32u.dll` se documenta y no se cablea) y
+   la segmentacion R0-R7 con su salida verificable. Siguiente paso:
+   **Fase 5.1 = R0**, el VidPn propio (detallada en la seccion 7 del roadmap):
+   el path display-only de verdad en dxgkrnl, el `CommitVidPn` con la
+   configuracion real, la llamada a `DxgkDdiPresentDisplayOnly` y que win32k
+   presente el escritorio por esa ruta. Ojo: el
+   `STATUS_PROCEDURE_NOT_FOUND` del provider es la senal "no implementado" que
+   la capa de user mode traduce a `STATUS_NOT_SUPPORTED` para el usuario; no
+   se debe cambiar sin revisar las dos capas.
 5. **Etapas 5 a 7** (controladores, migracion del kernel, consolidacion): la
    6 depende de cerrar los contratos de D2 (`ETHREAD`/`EPROCESS` mas grandes
    que en Windows NT 6.0).

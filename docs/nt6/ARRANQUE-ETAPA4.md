@@ -77,9 +77,11 @@ La seccion 3.4 de `ETAPA4.md` tiene el detalle.
 - `python3 tools/nt6/smoke.py --iso <iso> --profile session --timeout 180
   --json-out <json>` -> `passed: true`.
 - `python3 tools/nt6/regtest.py --iso <iso> --two-stages --timeout 1200
-  --json <json> --serial-log <log> --work-dir <dir>` -> 69 suites,
-  **>= 7966 tests, <= 27 fallos**, `missing=[]`, `crashed=[]`. Referencia:
-  `docs/nt6/regtest-baseline.json`, clave `0x600-nt6-instalado`.
+  --json <json> --serial-log <log> --work-dir <dir>` -> 74 suites,
+  **>= 8030 tests, <= 27 fallos**, `missing=[]`, `crashed=[]`. Referencia:
+  `docs/nt6/regtest-baseline.json`, clave `0x600-nt6-instalado`. La variante
+  0x502 tiene su propia linea base: **70 suites, >= 7796 tests, <= 27
+  fallos**.
 - El test propio del PR.
 - `git status` y `git diff` revisados antes de commitear; stagear solo lo
   intencionado.

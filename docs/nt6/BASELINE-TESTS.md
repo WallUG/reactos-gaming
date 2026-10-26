@@ -7,16 +7,19 @@ Generado con el arnes de regresion sobre las suites de kernel32 y advapi32
 | --- | ---: | ---: | ---: | ---: |
 | LiveCD 0x502 (5.2) | 65 | 6778 | 258 | 26 |
 | LiveCD 0x502-nt6 (6.0) | 65 | 6909 | 258 | 26 |
-| **Instalado 0x502 (5.2)** | 69 | 7787 | 26 | 86 |
-| **Instalado 0x600-nt6 (6.0)** | 72 | 7988 | 27 | 79 |
+| **Instalado 0x502 (5.2)** | 70 | 7796 | 27 | 87 |
+| **Instalado 0x600-nt6 (6.0)** | 74 | 8030 | 27 | 79 |
 
 Los numeros de la tabla 0x600 son los de la corrida con las suites `StartDxgKrnl`
-(Fase 4.1), `DxgKrnlHandshake` (Fase 4.2) y `StartWddmDod` (Fase 4.3)
-incluidas; sin ellas son 69 suites, 7966 tests y 27 fallos. En las dos configuraciones, `ServiceNetwork` puede restar
-**7 tests** y anadir **1 fallo** (`Our socket wasn't found!`, el socket del
-servicio se publica tarde): con esa suite inestable movida, 0x502 da **7780
-tests y 27 fallos** y 0x600 da **7964 tests y 28 fallos**. Es el unico numero
-que cambia entre corridas.
+(Fase 4.1), `DxgKrnlHandshake` (Fase 4.2), `StartWddmDod` (Fase 4.3),
+`D3dkmtOpenAdapter` (Fase 4.4) y `D3dkmtContract` (Fase 4.5) incluidas. En las
+dos configuraciones, `ServiceNetwork` puede restar **7 tests** y anadir **1
+fallo** (`Our socket wasn't found!`, el socket del servicio se publica tarde):
+con esa suite inestable movida, 0x502 da **7789 tests y 28 fallos** y 0x600
+da **8023 tests y 28 fallos**. Es el unico numero que cambia entre corridas.
+Ademas, el SCM tiene una carrera intermitente (heap de RTL) que puede colgar
+la corrida entera: cuando pasa, el arnes la reporta como `finished=False` con
+la suite que falto, y hay que relanzarla.
 
 La diferencia entre el LiveCD y el sistema instalado (258 frente a 26 fallos)
 es el precio del entorno: en el LiveCD el ejecutable de los tests esta en el

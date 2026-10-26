@@ -1,54 +1,82 @@
 # Roadmap de WDDM completo con GPU
 
 Camino desde el estado actual (display-only, sin GPU) hasta un subsistema
-grafico WDDM funcional con GPU real, con la segmentacion, el orden y las
-dependencias.
+grafico WDDM funcional con GPU, con la segmentacion, el orden, las
+dependencias y la piramide de verificacion.
 
-DocumentoGemelo: `ETAPA4.md` contiene el plan **ejecutable** de la Etapa 4
+Documento gemelo: `ETAPA4.md` contiene el plan **ejecutable** de la Etapa 4
 (fases 4.1 a 4.6). Este documento es el camino **de largo plazo** que arranca
 donde termina la fase 4.6.
 
-Estado: planificado, nada implementado.
+Estado: **plan cerrado y decisionado** (Fase 4.6 de `ETAPA4.md`, documentacion).
+El codigo empieza en la **Fase 5.1 = R0** (VidPn propio), que se describe en
+la seccion 7.
+
+Todo lo que este documento afirma del estado actual esta verificado con
+comandos sobre el arbol; las referencias `fichero:linea` son la prueba.
 
 ---
 
-## 1. Punto de partida y punto de llegada
+## 1. Punto de partida verificado
 
-**Punto de partida** (tras la fase 4.6 de `ETAPA4.md`):
+### 1.1 Lo que ya existe (verificado)
 
-- `dxgkrnl.sys` existe, carga y se registra (0x600-only).
-- Un miniport RDDM display-only se engancha a el y completa el handshake.
-- `DxStartupDxgkInt()` conecta win32k con dxgkrnl (CORE-20027 cerrado).
-- Las 57 syscalls D3DKMT tienen un proveedor, con statuses honestos.
-- La emulacion user-mode de las 60 exports `D3DKMT*` es coherente.
+| Pieza | Donde | Estado |
+| --- | --- | --- |
+| `dxgkrnl.sys` (0x600-only) | `drivers/wddm/dxgkrnl/` | Compila, se instala, arranca y se registra |
+| Tabla de callbacks del provider | `drivers/wddm/dxgkrnl/wddminterface.c:486-537` | **50 entradas** |
+| Callbacks implementados en el provider | el mismo fichero | **9 de 50** (`QueryAdapterInfo`, `ReleaseProcessVidPnSourceOwners`, `CloseAdapter`, `CreateDevice`, `DestroyDevice`, `SetVidPnSourceOwner`, `OpenAdapterFromHdc`, `OpenAdapterFromDeviceName`, `OpenAdapterFromGdiDisplayName`) |
+| Callbacks que son stub | `drivers/wddm/dxgkrnl/wddminterface.c:424-464` | **41 de 50** devuelven `STATUS_PROCEDURE_NOT_FOUND` |
+| Miniport RDDM display-only | `win32ss/drivers/displays/wddm_dod/wddm_dod.c` | **7** `DxgkDdi*`: `AddDevice`, `RemoveDevice`, `StartDevice`, `StopDevice`, `CommitVidPn`, `PresentDisplayOnly`, `QueryAdapterInfo` |
+| VidPn del miniport | `wddm_dod.c:97-129`, `:193-205` | 1 source, 1 target, modo fijo; `CommitVidPn` solo acepta el path 1x1 |
+| Contrato de user mode | `win32ss/gdi/gdi32_vista/d3dkmtapi.c` | Las 60 exports `D3DKMT*`: kernel primero, emulacion display-only de reserva (10 APIs emuladas), `STATUS_NOT_SUPPORTED` para las 47 APIs de GPU |
+| Enganche de win32k | `win32ss/gdi/ntgdi/d3dkmt.c` | Las 57 syscalls `GdiDdDDI*` con proveedor y marshalling |
 
-Nota de estado (Fases 4.4 y 4.5, ya cerradas): el punto de partida de este
-roadmap tiene **dos** piezas reales mas de las de arriba.
+### 1.2 Lo que NO existe (verificado)
 
-- `DxStartupDxgkInt()` **no** es un stub: win32k pide la tabla de callbacks por
-  `IOCTL_VIDEO_DDI_FUNC_GET_INTERFACE`, hace el marshalling user/kernel (el
-  provider recibe una copia del request en memoria de kernel) y el provider de
-  `dxgkrnl` devuelve un token opaco de adaptador.
-- El **contrato de user mode es honesto y completo** (Fase 4.5): las 60
-  exports `D3DKMT*` de `gdi32.dll` pasan por una capa de reparto
-  (`win32ss/gdi/gdi32_vista/d3dkmtapi.c`) que pregunta al kernel primero y, si
-  no hay provider, emula el subconjunto display-only (8 APIs) o responde
-  `STATUS_NOT_SUPPORTED` para las 47 que necesitan estado real de GPU. Los
-  statuses ya no son ambiguos: `STATUS_NOT_SUPPORTED` ("este sistema no puede
-  hacer eso") en vez de `STATUS_PROCEDURE_NOT_FOUND` ("nadie lo implemento").
+- **El escritorio no pasa por dxgkrnl.** Nada en `win32ss/` llama a las
+  syscalls `D3DKMT*` desde win32k: las unicas llamadas estan en
+  `win32ss/gdi/gdi32_vista/d3dkmtapi.c` (user mode). El escritorio sigue por el
+  camino clasico de los drivers de display (`win32ss/drivers/displays/vga`,
+  `vga_new`, `framebuf`).
+- **El path display-only de dxgkrnl no existe.** `DxgkDdiPresentDisplayOnly`
+  esta declarado en el miniport (`wddm_dod.c`) y en la cabecera
+  (`sdk/include/ddk/dispmprt.h:1776`), pero **nadie lo invoca**: no hay
+  scheduler, ni gestor de sources/targets, ni `DxgkDdiCreateVidPnSourceOwner`.
+- **El ownership exclusivo esta simulado**: `NtGdiDdDDICheckExclusiveOwnership`
+  devuelve `FALSE` fijo (`win32ss/gdi/ntgdi/d3dkmt.c:327-333`).
+- **No hay D3D12 sobre WDDM.** El `vkd3d` del arbol (`sdk/lib/vkd3d/`,
+  version 1.x con `libs/vkd3d`, `libs/vkd3d-common`, `libs/vkd3d-shader`) es
+  una libreria **estatica** enlazada dentro de `d3d12.dll` y `wined3d.dll`
+  (`dll/directx/wine/d3d12/CMakeLists.txt:16`,
+  `dll/directx/wine/wined3d/CMakeLists.txt:62`): no hay ningun `vkd3d.dll` ni
+  ningun ICD de Vulkan.
+- **No hay GPU en la maquina de desarrollo.** El host no expone ninguna GPU
+  PCI (se comprueba en `/sys/bus/pci/devices/*/class`: ninguna clase `03`), y
+  el arnes arranca en `qemu-system-i386 -M pc` sin `-vga`, o sea con el
+  **stdvga** de QEMU.
 
-Lo que **no** hay todavia es el nucleo: las 57 syscalls no tienen todas un
-provider real (el provider responde `STATUS_PROCEDURE_NOT_FOUND` en lo que no
-implementa, y la capa de user mode lo traduce a `STATUS_NOT_SUPPORTED`), no
-hay presentacion, ni fences, ni comandos de GPU, ni compositor. Ver
-`ETAPA4.md` (Fases 4.4 y 4.5).
+### 1.3 Punto de llegada
 
-**Punto de llegada**: un juego DirectX 11/12 corre sobre un adaptador real,
-con DWM componiendo, sin emulacion de user mode.
+Un juego DirectX 12 corre sobre un adaptador real, con DWM componiendo, sin
+emulacion de user mode.
 
 ---
 
-## 2. La escala del problema, dicha sin adornos
+## 2. Decisiones tomadas (con su motivo)
+
+| # | Decision | Motivo |
+| --- | --- | --- |
+| D-1 | **D3D12 viene de `vkd3d-proton` + un ICD de Vulkan que habla con WDDM.** | Es el camino que da D3D12 nativo (lo que piden los juegos) sin escribir un runtime D3D12 desde cero. El `vkd3d` 1.x del arbol no sirve: su API no es la de D3D12 de Windows y va acoplada a una version antigua de Vulkan. |
+| D-2 | **R7 se verifica primero con software (lavapipe), no con una GPU fisica.** | El host ya tiene `lvp_icd.json` (lavapipe, rasterizador Vulkan por software) en `/usr/share/vulkan/icd.d/`. Un ICD de Vulkan sobre WDDM hablando con lavapipe permite verificar D3D12 de punta a punta **sin hardware y sin intervencion del operador**. |
+| D-3 | **La GPU fisica (GT 710 + adaptador serie) queda como segunda via, para fidelidad de hardware.** | Es la unica forma de medir rates de frames reales, TDR con un hang real y fences con reloj de hardware. Es la via que exige intervencion humana y por eso no es la primera. |
+| D-4 | **`win32u.dll` se documenta y no se cablea.** | Exporta 375 `NtGdi*` que nadie importa, con `SyscallId=HEX(1000)` que el kernel no atiende. Mover 375 syscalls tiene un radio de impacto enorme y no aporta nada al camino de WDDM. Queda como desviacion **D17**. |
+| D-5 | **El siguiente paso ejecutable es R0 (VidPn propio).** | Es la continuacion natural de la Etapa 4, no depende de GPU y es verificable con el arnés actual. |
+| D-6 | **`dxgkrnl` sigue siendo 0x600-only.** | Decidido en la fase 4.1 y confirmado por la 4.5: en 0x502 el driver no existe y la emulacion de user mode cubre el subconjunto display-only. |
+
+---
+
+## 3. La escala del problema, dicha sin adornos
 
 DxgKrnl de Windows real es un kernel grafico completo. Lo que hay que escribir
 no son "unas APIs", son cuatro subsistemas coordinados:
@@ -66,128 +94,164 @@ Por eso el orden natural es **de dentro hacia fuera**: primero la propiedad y
 la memoria, despues la planificacion, al final la GPU. Al reves, el scheduler
 no tiene sobre que trabajar.
 
-Estimacion honesta: **meses**, no dias. El display-only es el trampolin;
-la GPU real es el proyecto.
+Estimacion honesta: **meses**, no dias. El display-only es el trampolin; la
+GPU real es el proyecto.
 
 ---
 
-## 3. Segmentacion
+## 4. Segmentacion
+
+Cada segmento lleva su estado verificado, el trabajo y una salida que se
+puede comprobar con un comando.
 
 ### R0. Display-only con VidPn real (continuacion de la Etapa 4)
 
-Estado de partida: el fallback `DxgkDdiStartDeviceFallback` de 1x1 VidPn.
+Estado verificado: el miniport declara 1 source y 1 target con modo fijo
+(`wddm_dod.c:97-129`) y su `CommitVidPn` solo acepta el path 1x1
+(`wddm_dod.c:193-205`). No hay `CreateVidPnSourceOwner`, ni
+`AcquireFirstPathInfo`, ni `QueryDisplayConfig`, ni `EnumDisplayDevices` en el
+miniport, y **nadie** llama a `DxgkDdiPresentDisplayOnly`.
 
 Trabajo:
 
-- VidPn propio en vez del fallback: `DxgkDdiCreateVidPnSourceOwner`,
-  `DxgkDdiSetVidPnSourceOwner`, `DxgkDdiCommitVidPn`,
-  `DxgkDdiAcquireFirstPathInfo` / `ReleasePathInfo`.
-- `DxgkDdiQueryDisplayConfig` y `DxgkDdiEnumDisplayDevices` devolviendo la
-  configuracion real, no un 1x1 sintetico.
-- `DxgkDdiSetDisplayMode` y `DxgkDdiCommitVidPn` OverridesNullDesktop` sobre el
-  framebuffer de ReactOS.
-- Vsync via `DxgkDdiWaitForVerticalBlankEvent` contra el timer real del
-  framebuffer.
+- En dxgkrnl: el path display-only de verdad. Gestor de sources y targets,
+  `DxgkDdiCreateVidPnSourceOwner` / `SetVidPnSourceOwner` (soltar la propiedad
+  ya funciona; **tomarla** responde `STATUS_NOT_SUPPORTED` hoy), `CommitVidPn`
+  con la configuracion real, y la llamada a `DxgkDdiPresentDisplayOnly` con su
+  callback de progreso (`DXGKCB_PRESENT_DISPLAYONLY_PROGRESS`,
+  `sdk/include/ddk/d3dkmddi.h:72`).
+- En el miniport: `DxgkDdiQueryDisplayConfig` y `DxgkDdiEnumDisplayDevices`
+  devolviendo la configuracion real del framebuffer, no un 1x1 sintetico;
+  `DxgkDdiAcquireFirstPathInfo` / `ReleasePathInfo`; y
+  `DxgkDdiWaitForVerticalBlankEvent` contra el timer real del framebuffer
+  (hoy es uno de los 41 stubs del provider).
+- En win32k: que la superficie de redireccion del escritorio presente por
+  `NtGdiDdDDIPresent` en vez del camino directo del driver de display.
 
-Salida verificable: el escritorio de ReactOS pasa a drawerse a traves del
-camino DxgkKrnl en vez del camino directo de `videoprt`, y el modo de
-video se consulta a traves de dxgkrnl.
+Salida verificable: **el escritorio de ReactOS se dibuja a traves del camino
+DxgkKrnl** (y no por el camino clasico), el modo de video se consulta por
+dxgkrnl, y la regresion sigue verde.
+
+Es la Fase 5.1; se detalla en la seccion 7.
 
 ### R1. Allocations, residency y paging
 
+Estado verificado: `CreateAllocation`, `DestroyAllocation`,
+`SetAllocationPriority`, `QueryAllocationResidency`, `OpenResource` y
+`QueryResourceInfo` son stub en el provider (`wddminterface.c:424-464`).
+
 Trabajo:
 
-- `DxgkDdiCreateAllocation` / `DestroyAllocation` /
-  `SetAllocationPriority` / `QueryAllocationResidency`.
-- Modelo de segmentos (`DXGK_SEGMENTPREFERENCE`, `DXGK_SEGMENTBANKPREFERENCE`),
-  que ya estan en la cabecera `d3dkmddi.h` que se porta en la fase 4.1.
-- Paginacion:Traduccion de la direccion de video del allocation a la fisica.
+- Los seis callbacks de allocations, con el modelo de segmentos
+  (`DXGK_SEGMENTPREFERENCE`, `DXGK_SEGMENTBANKPREFERENCE`), que ya estan en
+  `sdk/include/ddk/d3dkmddi.h`.
+- Paginacion: traduccion de la direccion de video del allocation a la fisica.
   En el framebuffer esto es trivial (no hay paginacion real); con GPU ya no.
-- `DxgkDdiQueryResourceInfo` y `DxgkDdiOpenResource`.
+- Residency con verdad: `QueryAllocationResidency` tiene que responder si el
+  allocation esta en video o en la memoria del sistema.
 
 Salida verificable: las allocations del usuario se crean y se destruyen sin
 fugas, y `QueryAllocationResidency` responde con verdad.
 
 ### R2. Objetos de sincronizacion y fences
 
+Estado verificado: `CreateSynchronizationObject`, `DestroySynchronizationObject`,
+`WaitForSynchronizationObject` y `SignalSynchronizationObject` son stub.
+
 Trabajo:
 
-- `DxgkDdiCreateSynchronizationObject` / `DestroySynchronizationObject`.
-- `DxgkDdiWaitForSynchronizationObject` / `SignalSynchronizationObject`.
-- Integracion con el modelo de objetos del kernel, para poder esperar desde
-  user mode con timeout y cancelacion correctos.
+- Los cuatro callbacks, con integracion en el modelo de objetos del kernel
+  para que esperar desde user mode tenga timeout y cancelacion correctos.
 
-Salida verificable: una app puede sincronizar trabajo asincrono a traves de
-la ruta de kernel.
+Salida verificable: una app puede sincronizar trabajo asincrono a traves de la
+ruta de kernel, con timeout y cancelacion.
 
 ### R3. Planificador de GPU
 
+Estado verificado: `CreateContext`, `DestroyContext`, `Render`,
+`SetContextSchedulingPriority` y `GetContextSchedulingPriority` son stub.
+
 Trabajo:
 
-- Contextos: `DxgkDdiCreateContext` / `DestroyContext` / `Render` /
-  `SetContextSchedulingPriority` / `GetContextSchedulingPriority`.
+- Contextos y sus prioridades.
 - Colas de hardware (`DxgkDdiCreateHardwareQueue` en el modelo Win8+).
 - Preemption y callbacks de scheduler (`DxgkSqmSetSchedulerCallbackState`,
   `DpiSetSchedulerCallbackState`).
 - Construccion del comando submission: es la parte que de verdad habla con el
   hardware.
 
-Salida verificable: dos contextos con prioridades distintas compiten por la
-GPU de forma determinista.
+Salida verificable: dos contextos con prioridades distintas compiten por la GPU
+de forma determinista.
 
 ### R4. Flip y presentacion
+
+Estado verificado: `Present`, `InvalidateActiveVidPn`, `PollDisplayChildren`,
+`FlipOverlay` y `GetPresentHistory` son stub; el compositor existe
+(`win32ss/dwm/milcore`) pero nunca ha hablado con dxgkrnl.
 
 Trabajo:
 
 - Modelo de buffers en el path de presentacion, en vez de copia a pantalla.
 - `DxgkDdiPresent` / flip / `DxgkDdiFlipOverlay`.
-- `DxgkDdiInvalidateActiveVidPn` y `DxgkDdiPollDisplayChildren`.
-- Integracion con el compositor de Milcore/DWM, que **ya esta en el arbol**
-  (`win32ss/dwm/milcore`, 1294 ficheros) pero nunca ha hablado con dxgkrnl.
+- Integracion con el compositor de Milcore/DWM.
 
 Salida verificable: DWM compone frames que provienen de un path de flip real.
 
 ### R5. Ownership exclusivo y DWM
 
+Estado verificado: `NtGdiDdDDICheckExclusiveOwnership` devuelve `FALSE` fijo
+(`win32ss/gdi/ntgdi/d3dkmt.c:327-333`); `SetVidPnSourceOwner` con ownership
+exclusivo responde `STATUS_NOT_SUPPORTED`.
+
 Trabajo:
 
-- `DxgkDdDDI` de ownership exclusivo: `CheckExclusiveOwnership`,
-  `SetVidPnSourceOwner` con ownership exclusivo, y el bloqueo de salida que
-  hoy esta **simulado** con `return FALSE` en
-  `win32ss/gdi/ntgdi/d3dkmt.c:36-40`.
+- Ownership exclusivo de verdad: `CheckExclusiveOwnership` consultando el
+  estado real, y `SetVidPnSourceOwner`PUEDE tomar la propiedad.
 - El handover de la pantalla al compositor y de vuelta al escritorio.
 
-Salida verificable: un juego a pantalla completa y DWM alternando ownership
-sin artefactos.
+Salida verificable: un juego a pantalla completa y DWM alternando ownership sin
+artefactos.
 
 ### R6. TDR (timeout, detection and recovery)
 
+Estado verificado: las exportaciones TDR del `dxgkrnl.spec`
+(`TdrCreateRecoveryContext`, `TdrResetFromTimeout`,
+`TdrIsRecoveryRequired`, `TdrCompleteRecoveryContext`, ...) son todas stub, y
+`DxgkSqmSetDword` no esta implementado.
+
 Trabajo:
 
-- `DxgkSqmSetDword` para configuracion, y las exportaciones TDR del
-  `dxgkrnl.spec` (`TdrCreateRecoveryContext`, `TdrResetFromTimeout`,
-  `TdrIsRecoveryRequired`, `TdrCompleteRecoveryContext`, ...), hoy todas stub.
 - Watchdog de GPU, deteccion de cuelgue, reset del adaptador y reanudacion de
   los contextos.
+- Las exportaciones TDR y `DxgkSqmSetDword`.
 
 Salida verificable: un miniport colgado se detecta y el sistema se recupera.
 
-### R7. GPU real
+### R7. GPU real (y D3D12 encima)
 
-Trabajo:
+Estado verificado: no hay GPU en la maquina de desarrollo; el host si tiene
+ICD de Vulkan de software (`lvp_icd.json`, lavapipe) y tambien los de
+nouveau, radeon, intel, virtio, asahi y gfxstream.
 
-- Un miniport que hable con una GPU de verdad:PCI, BAR, registros, anillos de
-  comandos, heaps de video.
-- Busqueda de dispositivo, asignacion de recursos, interrupciones.
-- El punto donde el trabajo deja de ser "implementar una API" y pasa a ser
-  "escribir un driver de hardware".
+Trabajo (en este orden):
 
-Salida verificable: un juego DirectX real corre a la tasa de frames de la
-GPU.
+1. **El ICD de Vulkan sobre WDDM** (D-1): un driver de Vulkan que expondrá los
+   comandos de WDDM como una cola de Vulkan. Es el trabajo grande de este
+   segmento y no necesita GPU.
+2. **D3D12 encima**: `vkd3d-proton` (D3D12 -> Vulkan) construido contra ese
+   ICD.
+3. **El miniport real**: PCI, BAR, registros, anillos de comandos, heaps de
+   video, interrupciones.
+4. **La via fisica** (D-3): la misma interfaz probada contra una GPU real
+   (GT 710 con adaptador serie) para medir rates de frames, fences con reloj de
+   hardware y TDR con un hang real.
+
+Salida verificable: un juego DirectX 12 corre a la tasa de frames de la GPU
+(con lavapipe: la misma tuberia, con rates de software).
 
 ---
 
-## 4. Dependencias entre segmentos
+## 5. Dependencias entre segmentos
 
 ```
 R0 VidPn display-only
@@ -195,9 +259,9 @@ R0 VidPn display-only
  +--> R1 allocations/paging ----+
  |                              |
  +--> R2 sincronizacion --------+--> R3 scheduler --> R4 flip --> R5 ownership/DWM
-                                                     |
-                                                     +--> R6 TDR
-                                                     +--> R7 GPU real
+                                                      |
+                                                      +--> R6 TDR
+                                                      +--> R7 GPU real (ICD Vulkan + vkd3d-proton)
 ```
 
 - R1, R2 y R0 son paralelizables entre si.
@@ -207,63 +271,132 @@ R0 VidPn display-only
 - R5 necesita R4.
 - R6 puede empezar en cualquier momento, pero solo se puede **probar** cuando
   hay R3 (un planificador real que puede quedar colgado).
-- R7 es el mas caro y el que mas depende del hardware disponible.
+- R7 no necesita GPU fisica para su parte de ICD de Vulkan + D3D12: se
+  verifica con lavapipe (D-2). La parte de miniport real si la necesita (D-3).
 
 ---
 
-## 5. Lo que hay que decidir antes de empezar
+## 6. La piramide de verificacion
 
-Estas son preguntas abiertas que conviene resolver **antes** de escribir
-codigo, porque las respuestas cambian la arquitectura:
+Cada capa se puede comprobar sin la de arriba, y cada una mas abajo es mas
+caracteristica del hardware real:
 
-1. **¿Que GPU se usa como referencia?** De esto depende el miniport real. Si
-   no hay hardware disponible para desarrollo, R7 no se puede verificar y el
-   resto del trabajo no tiene como probarse de punta a punta.
-2. **¿Direct3D propio o vkd3d?** El arbol tiene `wined3d` (OpenGL sobre
-   GDI) y **si** tiene `vkd3d` (`sdk/lib/vkd3d/`, 27 fuentes), pero como
-   **libreria estatica** (`libvkd3d.a`) enlazada dentro de `d3d12.dll` y
-   `wined3d.dll`: no hay ningun `vkd3d.dll` que se pueda usar como ICD de
-   Vulkan sobre D3D12. El camino mas corto para juegos es:
-   - `wined3d` -> GDI/framebuffer: ya funciona, no necesita WDDM.
-   - `vkd3d` -> D3D12 -> WDDM: necesita el camino completo de arriba.
-   Decision a documentar explicitamente: **WDDM sirve para D3D12 nativo, no
-   para wined3d**.
-3. **¿El scheduler es por hardware o por software?** Un scheduler por software
-   sobre una GPU con colas propias puede ser suficiente para el primer
-   milestone real.
-4. **¿Que pasa con `win32u.dll`?** Esta pendiente desde antes de la Etapa 4:
-   exporta 375 `NtGdi*` pero **nadie lo importa**, y sus stubs usan
-   `SyscallId=HEX(1000)` que el kernel no atiende. En NT6.0 real el surface
-   `NtGdi` vive en win32u.exe. Decidir si se cablea (moviendo 375 syscalls, con
-   radio de impacto enorme) o se deja documentado como no funcional.
+| Capa | Que se verifica | Como |
+| --- | --- | --- |
+| V1 · Arnes en QEMU | El escritorio no se rompe, las syscalls no cuelgan, los status son los esperados | `tools/nt6/regtest.py` y `tools/nt6/smoke.py` (stdvga de QEMU) |
+| V2 · Framebuffer de ReactOS | VidPn, presentacion y modo de video por el path DxgkKrnl | El escritorio dibujandose a traves de dxgkrnl (R0) |
+| V3 · Vulkan por software | D3D12 completo (vkd3d-proton) sobre WDDM, sin hardware | El ICD de Vulkan de WDDM sobre `lvp_icd.json` (lavapipe) |
+| V4 · GPU fisica | Rates, fences con reloj de hardware, TDR real | GT 710 + adaptador serie (D-3) |
+
+Regla: **ningun segmento se da por terminado con una capa superior sin
+haberlo probado en la inferior**.
 
 ---
 
-## 6. Metricas de avance
+## 7. Fase 5.1 (R0): el siguiente paso ejecutable
 
-Para no perder el rumbo, un criterio verificable por segmento:
+### 7.1 Que hay que hacer
 
-| Segmento | Metrica |
-| --- | --- |
-| R0 | El escritorio se dibuja a traves del path de dxgkrnl |
-| R1 | `CreateAllocation`/`DestroyAllocation` sin fugas; `QueryAllocationResidency` veraz |
-| R2 | Espera con timeout y cancelacion correctas desde user mode |
-| R3 | Dos contextos con prioridades distintas compiten de forma determinista |
-| R4 | Flip real sin copia intermedia a pantalla |
-| R5 | Ownership exclusivo de pantalla handover y devuelta sin artefactos |
-| R6 | Un miniport colgado se detecta y se recupera |
-| R7 | Un juego DirectX corre a la tasa de frames de la GPU |
+T1. **El path display-only en dxgkrnl**: un gestor de sources y targets por
+   adaptador (la tabla que ya existe para los dispositivos en
+   `wddminterface.c:52-59` sirve de patron), con los callbacks del miniport
+   `DxgkDdiCreateVidPnSourceOwner`, `DxgkDdiSetVidPnSourceOwner` (tomar la
+   propiedad deja de responder `STATUS_NOT_SUPPORTED`) y
+   `DxgkDdiDestroyVidPnSourceOwner`.
 
-En todos los casos, la regresion de `ETAPA4.md` seccion 5 (smoke + 7966 tests /
-27 fallos) tiene que seguir verde: un segmento grafico que rompe el escritorio
-no esta terminado.
+T2. **`CommitVidPn` de verdad**: el provider pasa al miniport la
+   configuracion del VidPn (targets, modos, paths) y el miniport la acepta si
+   corresponde con su framebuffer, en vez de aceptar solo el 1x1.
+
+T3. **La presentacion**: dxgkrnl llama a `DxgkDdiPresentDisplayOnly` con el
+   callback de progreso, y el miniport copia al framebuffer. El kernel necesita
+   el equivalente de `DxgIntPresent` (hoy stub) y el camino de rebote de
+   punteros.
+
+T4. **win32k presenta por la ruta nueva**: la superficie de redireccion del
+   escritorio llama a `NtGdiDdDDIPresent` con el handle de adaptador que
+   devuelve `D3DKMTOpenAdapterFromHdc`.
+
+T5. **La configuracion real**: `DxgkDdiQueryDisplayConfig` y
+   `DxgkDdiEnumDisplayDevices` en el miniport, leyendo el modo y la
+   resolucion del framebuffer.
+
+T6. **El test propio**: un apitest que compruebe que el path nuevo responde
+   (adaptador, VidPn, presentacion) y que el escritorio sigue vivo.
+
+### 7.2 Criterios de aceptacion
+
+1. `ninja` termina sin errores en las cuatro configuraciones.
+2. El apitest propio de la fase da **0 fallos** en 0x600.
+3. Regresion 0x600: **74 suites, >= 8030 tests, <= 27 fallos**,
+   `missing=[]`, `crashed=[]`.
+4. Regresion 0x502: **70 suites, >= 7796 tests, <= 27 fallos**, `missing=[]`,
+   `crashed=[]` (el driver no existe en 5.2: el camino nuevo no debe cambiar
+   esa linea).
+5. Smoke 0x600 y 0x502: `passed: true`.
+6. En el log de serie aparece la presentacion por el path nuevo (no solo la
+   copia directa al framebuffer).
+
+### 7.3 Puertas de verificacion
+
+Las mismas de `ETAPA4.md` seccion 5 (`smoke.py`, `regtest.py` con
+`--two-stages`, el test propio del PR, y `git status`/`git diff` revisados
+antes de commitear). La puerta especifica de esta fase es la **6**: sin la
+evidencia en el log de serie, la fase no esta terminada.
+
+### 7.4 Riesgos de la fase
+
+- T4 toca el camino de presentacion del escritorio: es el punto donde un error
+  se ve como "pantalla negra". La puerta es el smoke mas la regresion, y el
+  log de serie.
+- T1/T2 dependen del contrato exacto de `D3DKMT_SETVIDPNSOURCEOWNER` (que
+  ya se usa en la 4.5) y de los structs de VidPn de `d3dkmddi.h`, que hay que
+  leer antes de escribir el codigo.
 
 ---
 
-## 7. Documentos relacionados
+## 8. Metricas de avance
 
-- `ETAPA4.md` — plan ejecutable de la Etapa 4 (lo que se hace ahora)
-- `MATRIZ-SOPORTE.md` — desviaciones conocidas (D1..D15)
+| Segmento | Metrica | Como se comprueba |
+| --- | --- | --- |
+| R0 | El escritorio se dibuja a traves del path de dxgkrnl | Evidencia en el log de serie + apitest propio |
+| R1 | `CreateAllocation`/`DestroyAllocation` sin fugas; `QueryAllocationResidency` veraz | Apitest propio con conteo de fugas |
+| R2 | Espera con timeout y cancelacion correctas desde user mode | Apitest propio con espera y cancelacion |
+| R3 | Dos contextos con prioridades distintas compiten de forma determinista | Apitest propio con dos contextos |
+| R4 | Flip real sin copia intermedia a pantalla | Evidencia en el log + captura del escritorio |
+| R5 | Ownership exclusivo de pantalla, handover y devuelta sin artefactos | Apitest propio + pruebas de alternancia |
+| R6 | Un miniport colgado se detecta y se recupera | Miniport de prueba que se cuelgue a proposito |
+| R7 | Un juego D3D12 corre sobre WDDM | vkd3d-proton + un test de D3D12 sobre el ICD propio |
+
+En todos los casos, la regresion de `ETAPA4.md` seccion 5 tiene que seguir
+verde: un segmento grafico que rompe el escritorio no esta terminado. La
+referencia actual es **8030 tests / 27 fallos** en 0x600 y **7796 tests / 27
+fallos** en 0x502.
+
+---
+
+## 9. Riesgos transversales
+
+- **El orden importa**: un scheduler sin memoria que planificar (R3 antes de
+  R1) o sin fences (R3 antes de R2) es trabajo que hay que deshacer.
+- **El radio de impacto de la superficie de user mode**: cambiar el camino de
+  presentacion toca `win32k`, `gdi32`, `dxgkrnl` y el miniport a la vez. Por
+  eso la fase 4.5 dejo el contrato de user mode aislado en una capa
+  (`d3dkmtapi.c`): tocar la presentacion no obliga a tocar el reparto.
+- **El coste real esta en el scheduler y en la presentacion**, no en las
+  APIs: la mayoria de los callbacks ya tienen su sitio en las tablas; lo que
+  falta es la logica que los coordina.
+- **La GPU fisica no esta aqui**: todo lo que se pueda verificar con lavapipe
+  (D-2) se verifica con lavapipe, y la via fisica (D-3) queda para lo que de
+  verdad necesita hardware (rates, TDR, fences de hardware).
+
+---
+
+## 10. Documentos relacionados
+
+- `ETAPA4.md` — plan ejecutable de la Etapa 4 (fases 4.1 a 4.6)
+- `MATRIZ-SOPORTE.md` — desviaciones conocidas (D1..D17)
 - `HANDOFF-AI.md` — prompt de traspaso entre sesiones
+- `BASELINE-TESTS.md` — linea base de la regresion
 - `/home/demox/PLAN_INTEGRACION_NT5.2_TO_NT6.0.md` — plan maestro, Etapa 4 en
   las lineas 94-105
