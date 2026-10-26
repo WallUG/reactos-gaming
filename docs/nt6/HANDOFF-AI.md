@@ -444,6 +444,7 @@ fuentes), pero es una libreria estatica (`libvkd3d.a`) enlazada dentro de
 ### 3.4 Commits recientes (no reverterlos)
 
 ```
+a9a3496975c [NT6] Fase 4.5: el contrato de las 60 exports D3DKMT* es honesto y completo
 96bc3c91b5d [NT6] Fase 4.4: win32k engancha a dxgkrnl de verdad (CORE-20027)
 f8e7aff9498 [NT6] Documenta la Fase 4.3 y los dos bugs pre-existentes que destapo
 ee8205f5c30 [NT6] Fase 4.3: el miniport RDDM display-only se registra con dxgkrnl
