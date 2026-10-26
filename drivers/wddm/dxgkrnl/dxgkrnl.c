@@ -7,8 +7,9 @@ PDRIVER_OBJECT g_DxgkrnlDriverObject = NULL;
 DRIVER_INITIALIZATION_DATA g_MiniportInitData;
 BOOLEAN g_DxgkrnlInitialized = FALSE;
 PDEVICE_OBJECT g_DxgkrnlDeviceObject = NULL;
-static PDEVICE_OBJECT g_DxgkrnlAdapterPdo = NULL;
-static PDEVICE_OBJECT g_DxgkrnlAdapterFdo = NULL;
+PDEVICE_OBJECT g_DxgkrnlAdapterPdo = NULL;
+PDEVICE_OBJECT g_DxgkrnlAdapterFdo = NULL;
+WCHAR g_DxgkrnlMiniportName[64] = {0};
 
 static
 NTSTATUS
@@ -83,8 +84,17 @@ DxgkDispatchDeviceControl(
             return STATUS_BUFFER_TOO_SMALL;
         }
 
-        if (Irp->RequestorMode == UserMode)
-            ProbeForWrite(Buffer, Length, sizeof(PVOID));
+        /* El puntero a DpiInitialize es una direccion de kernel: solo un
+         * llamante en modo kernel puede pedirlo, y el buffer tiene que
+         * estar en memoria de kernel. */
+        if (Irp->RequestorMode != KernelMode ||
+            (ULONG_PTR)Buffer < (ULONG_PTR)MmHighestUserAddress)
+        {
+            Irp->IoStatus.Status = STATUS_INVALID_DEVICE_REQUEST;
+            Irp->IoStatus.Information = 0;
+            IoCompleteRequest(Irp, IO_NO_INCREMENT);
+            return STATUS_INVALID_DEVICE_REQUEST;
+        }
 
         *(PVOID *)Buffer = (PVOID)DpiInitialize;
 
@@ -92,6 +102,52 @@ DxgkDispatchDeviceControl(
 
         Irp->IoStatus.Status = STATUS_SUCCESS;
         Irp->IoStatus.Information = sizeof(PVOID);
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+        return STATUS_SUCCESS;
+    }
+
+    if (DeviceObject == g_DxgkrnlDeviceObject &&
+        Stack->Parameters.DeviceIoControl.IoControlCode == IOCTL_VIDEO_DDI_FUNC_GET_INTERFACE)
+    {
+        PDXGKRNL_WIN32K_INTERFACE_REQUEST Request = Irp->UserBuffer;
+        ULONG Length = Stack->Parameters.DeviceIoControl.OutputBufferLength;
+
+        if (!Request || Length < sizeof(DXGKRNL_WIN32K_INTERFACE_REQUEST))
+        {
+            Irp->IoStatus.Status = STATUS_BUFFER_TOO_SMALL;
+            Irp->IoStatus.Information = 0;
+            IoCompleteRequest(Irp, IO_NO_INCREMENT);
+            return STATUS_BUFFER_TOO_SMALL;
+        }
+
+        /*
+         * La tabla contiene direcciones de kernel: solo un llamante en modo
+         * kernel puede pedirla, y el buffer tiene que estar en memoria de
+         * kernel, o un proceso podria escribir en cualquier direccion.
+         */
+        if (Irp->RequestorMode != KernelMode ||
+            (ULONG_PTR)Request < (ULONG_PTR)MmHighestUserAddress)
+        {
+            Irp->IoStatus.Status = STATUS_INVALID_DEVICE_REQUEST;
+            Irp->IoStatus.Information = 0;
+            IoCompleteRequest(Irp, IO_NO_INCREMENT);
+            return STATUS_INVALID_DEVICE_REQUEST;
+        }
+
+        if (Request->Size != sizeof(DXGKRNL_WIN32K_INTERFACE_REQUEST))
+        {
+            Irp->IoStatus.Status = STATUS_INVALID_PARAMETER;
+            Irp->IoStatus.Information = 0;
+            IoCompleteRequest(Irp, IO_NO_INCREMENT);
+            return STATUS_INVALID_PARAMETER;
+        }
+
+        DxgkrnlFillWin32kInterface(&Request->Interface);
+
+        DPRINT1("DxgKrnl: IOCTL_VIDEO_DDI_FUNC_GET_INTERFACE -> tabla win32k entregada\n");
+
+        Irp->IoStatus.Status = STATUS_SUCCESS;
+        Irp->IoStatus.Information = sizeof(DXGKRNL_WIN32K_INTERFACE_REQUEST);
         IoCompleteRequest(Irp, IO_NO_INCREMENT);
         return STATUS_SUCCESS;
     }
@@ -290,6 +346,27 @@ DpiInitialize(
                   sizeof(DRIVER_INITIALIZATION_DATA));
     g_DxgkrnlInitialized = TRUE;
 
+    /* El nombre del servicio que registro el miniport ("WddmDod") es lo que
+     * se devuelve cuando win32k pregunta por el nombre del driver. */
+    if (RegistryPath && RegistryPath->Length)
+    {
+        USHORT NameChars = RegistryPath->Length / sizeof(WCHAR);
+        const WCHAR *Name = RegistryPath->Buffer;
+
+        while (NameChars > 0 && Name[NameChars - 1] != L'\\')
+            NameChars--;
+
+        if (NameChars > 0)
+        {
+            NameChars--;
+            if (NameChars < sizeof(g_DxgkrnlMiniportName) / sizeof(WCHAR))
+            {
+                RtlCopyMemory(g_DxgkrnlMiniportName, Name, NameChars * sizeof(WCHAR));
+                g_DxgkrnlMiniportName[NameChars] = L'\0';
+            }
+        }
+    }
+
     /* El DriverObject que llega aqui es el del miniport: los dispatches y el
        AddDevice se instalan en el DriverObject de dxgkrnl, no en el del
        miniport (que es el que manda el IOCTL). */
@@ -339,6 +416,7 @@ NTSTATUS
 DxgkCreateAdapterFdo(
     _In_ PDRIVER_OBJECT DriverObject,
     _In_ PDEVICE_OBJECT PhysicalDeviceObject,
+    _In_opt_ PUNICODE_STRING DeviceName,
     _Out_opt_ PDEVICE_OBJECT *CreatedFdo)
 {
     PDEVICE_OBJECT Fdo = NULL;
@@ -350,7 +428,7 @@ DxgkCreateAdapterFdo(
 
     Status = IoCreateDevice(DriverObject,
                             sizeof(DXGKRNL_FDO_EXTENSION),
-                            NULL,
+                            DeviceName,
                             FILE_DEVICE_VIDEO,
                             FILE_DEVICE_SECURE_OPEN,
                             FALSE,
@@ -411,7 +489,7 @@ DxgkAddDevice(
     _In_ PDRIVER_OBJECT DriverObject,
     _In_ PDEVICE_OBJECT PhysicalDeviceObject)
 {
-    return DxgkCreateAdapterFdo(DriverObject, PhysicalDeviceObject, NULL);
+    return DxgkCreateAdapterFdo(DriverObject, PhysicalDeviceObject, NULL, NULL);
 }
 
 /*
@@ -487,9 +565,11 @@ DxgkCreateSyntheticAdapter(
     if (!g_MiniportInitData.DxgkDdiAddDevice)
         return;
 
+    /* El PDO sintetico no tiene nombre: el que se abre desde user mode es
+     * el FDO del adaptador, \Device\DxgKrnlAdapter. */
     Status = IoCreateDevice(g_DxgkrnlDriverObject,
                             0,
-                            &AdapterName,
+                            NULL,
                             FILE_DEVICE_VIDEO,
                             FILE_DEVICE_SECURE_OPEN,
                             FALSE,
@@ -505,7 +585,7 @@ DxgkCreateSyntheticAdapter(
        prueba de la Fase 4.2. */
     Pdo->Flags |= DO_DEVICE_INITIALIZING;
 
-    Status = DxgkCreateAdapterFdo(g_DxgkrnlDriverObject, Pdo, &Fdo);
+    Status = DxgkCreateAdapterFdo(g_DxgkrnlDriverObject, Pdo, &AdapterName, &Fdo);
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("DxgKrnl: AddDevice del adaptador sintetico fallo 0x%lx\n", Status);

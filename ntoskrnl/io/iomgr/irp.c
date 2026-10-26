@@ -931,6 +931,9 @@ IoBuildDeviceIoControlRequest(IN ULONG IoControlCode,
     /* Get the Stack */
     StackPtr = IoGetNextIrpStackLocation(Irp);
 
+    /* The caller of this function is a driver, so it is a kernel caller */
+    Irp->RequestorMode = KernelMode;
+
     /* Set the DevCtl Type */
     StackPtr->MajorFunction = InternalDeviceIoControl ?
                               IRP_MJ_INTERNAL_DEVICE_CONTROL :

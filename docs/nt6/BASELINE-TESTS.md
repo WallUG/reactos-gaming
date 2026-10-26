@@ -159,20 +159,21 @@ que el servicio publica su socket, no del codigo.
 ## Sistema instalado 0x600-nt6 (6.0)
 
 La variante NT 6.0 completa (`DLL_EXPORT_VERSION=0x600`, `NT6_PRODUCT_VERSION=ON`,
-`-DNT6_REGTEST=ON`) corre **72 suites, 7988 tests y 27 fallos**, sin ninguna
+`-DNT6_REGTEST=ON`) corre **73 suites, 8002 tests y 27 fallos**, sin ninguna
 suite perdida ni ninguna excepcion no controlada.
 
-Las 72 suites son las 69 de antes mas `StartDxgKrnl`, la del PR de la Fase 4.1
+Las 73 suites son las 69 de antes mas `StartDxgKrnl`, la del PR de la Fase 4.1
 (`modules/rostests/apitests/dxgkrnl/`, **5 tests, 0 fallos**),
 `DxgKrnlHandshake`, la del PR de la Fase 4.2
-(`modules/rostests/kmtests/dxgkrnl/`, **19 tests, 0 fallos**), y
+(`modules/rostests/kmtests/dxgkrnl/`, **19 tests, 0 fallos**),
 `StartWddmDod`, la del PR de la Fase 4.3
-(`modules/rostests/apitests/dxgkrnl/`, **5 tests, 0 fallos**). Los 27 fallos son
+(`modules/rostests/apitests/dxgkrnl/`, **5 tests, 0 fallos**), y
+`D3dkmtOpenAdapter`, la del PR de la Fase 4.4
+(`modules/rostests/apitests/dxgkrnl/`, **14 tests, 0 fallos**). Los 27 fallos son
 los de la linea base, sin ninguno nuevo: en esta corrida `ServiceNetwork` dio
 32 de sus 39 checks y 1 fallo (el socket llega tarde, la inestabilidad ya
 documentada), asi que el total queda en **27**. La aritmetica:
-7966 + 5 + 19 + 5 = **7995** checks menos los 7 que `ServiceNetwork` deja sin
-hacer cuando el socket llega tarde = **7988**. No hay ninguna regresion.
+7988 + 14 = **8002**. No hay ninguna regresion.
 
 ### Carrera del SCM que rompia la puerta de 0x600 (bug pre-existente, CORREGIDO)
 
@@ -548,6 +549,53 @@ Lo que prueba ese log, linea a linea:
 - `DxgkDdiAddDevice` + `DxgkDdiStartDevice` del miniport: el DDI **de verdad**
   lo invoca `dxgkrnl`, y el miniport responde con su modo display-only 1x1 a
   32 bpp.
+
+La suite **solo se lanza en 0x600**: el `.cmd` la guarda con
+`if exist "%WINDIR%\system32\drivers\wddm_dod.sys"`, que en 5.2 no se cumple
+(el driver y el servicio `WddmDod` son 0x600-only), asi que la linea base de
+0x502 sigue siendo 69 suites.
+
+### `D3dkmtOpenAdapter` (suite del PR de la Fase 4.4)
+
+La suite propia de `modules/rostests/apitests/dxgkrnl/` comprueba que win32k
+**engancha a `dxgkrnl` de verdad** y que el adaptador se abre, tiene LUID y se
+cierra:
+
+1. `GetModuleHandleW("gdi32.dll")` y se resuelven `D3DKMTOpenAdapterFromHdc`,
+   `D3DKMTOpenAdapterFromDeviceName`, `D3DKMTOpenAdapterFromGdiDisplayName` y
+   `D3DKMTCloseAdapter`.
+2. `GetDC(NULL)` (el HDC solo se usa para validar).
+3. `D3DKMTOpenAdapterFromHdc` con `hDC = NULL` ⇒ `STATUS_INVALID_PARAMETER`.
+4. `D3DKMTOpenAdapterFromHdc` ⇒ `STATUS_SUCCESS`, `hAdapter != 0` y LUID no nula.
+5. `D3DKMTCloseAdapter` ⇒ `STATUS_SUCCESS`.
+6. `D3DKMTOpenAdapterFromDeviceName` ⇒ `STATUS_SUCCESS` y `hAdapter != 0`
+   (camino que pasa por el provider de `dxgkrnl`).
+7. `D3DKMTCloseAdapter` ⇒ `STATUS_SUCCESS`.
+8. `D3DKMTOpenAdapterFromGdiDisplayName` ⇒ `STATUS_SUCCESS` o
+   `STATUS_INVALID_PARAMETER` (tolerante: en 4.4 esa API **sigue** en la
+   emulacion de user mode de `gdi32_vista`; la delegacion por API es trabajo
+   de la Fase 4.5). Si abre, `hAdapter != 0` y `CloseAdapter` ⇒ `STATUS_SUCCESS`.
+
+Son **14 checks y 0 fallos**. El valor de la suite esta en el log del puerto
+serie: son **las dos mitades** del contrato win32k <-> dxgkrnl hablando.
+
+```
+NT6SUITE dxgkrnl D3dkmtOpenAdapter
+(drivers/wddm/dxgkrnl/dxgkrnl.c:148) DxgKrnl: IOCTL_VIDEO_DDI_FUNC_GET_INTERFACE -> tabla win32k entregada
+(win32ss/gdi/ntgdi/d3dkmt.c:131) DxStartupDxgkInt: la interfaz de dxgkrnl esta lista
+D3dkmtOpenAdapter: 14 tests executed (0 marked as todo, 0 failures), 0 skipped.
+```
+
+Lo que prueba ese log, linea a linea:
+
+- `tabla win32k entregada`: el driver recibio el IOCTL
+  `IOCTL_VIDEO_DDI_FUNC_GET_INTERFACE` y devolvio la tabla de 50 callbacks.
+  La comprobacion es que el llamante sea de kernel (`RequestorMode ==
+  KernelMode`) **y** que el buffer este por encima de `MmHighestUserAddress`:
+  sin la segunda, un proceso de user mode podria pedir la tabla y escribir en
+  cualquier direccion de kernel.
+- `la interfaz de dxgkrnl esta lista`: win32k ya tiene la tabla cacheada y
+  `NtGdiDdDDIOpenAdapterFrom*` va al provider.
 
 La suite **solo se lanza en 0x600**: el `.cmd` la guarda con
 `if exist "%WINDIR%\system32\drivers\wddm_dod.sys"`, que en 5.2 no se cumple

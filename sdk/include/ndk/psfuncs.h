@@ -209,6 +209,19 @@ PsSetProcessPriorityByClass(
     _In_ PSPROCESSPRIORITYMODE Type
 );
 
+ULONG
+NTAPI
+PsGetProcessPriorityClass(
+    _In_ PEPROCESS Process
+);
+
+VOID
+NTAPI
+PsSetProcessPriorityClass(
+    _In_ PEPROCESS Process,
+    _In_ ULONG PriorityClass
+);
+
 HANDLE
 NTAPI
 PsGetProcessInheritedFromUniqueProcessId(

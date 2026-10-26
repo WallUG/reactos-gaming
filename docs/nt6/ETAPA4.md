@@ -534,14 +534,140 @@ que el contrato RDDM de verdad funciona de punta a punta.
 
 ### Fase 4.4 — PR4 · win32k engancha a dxgkrnl (CORE-20027)
 
-`DxStartupDxgkInt()` (`win32ss/gdi/ntgdi/d3dkmt.c:25-32`) deja de ser un stub
-vacio: abrir `\Device\DxgKrnl`, hacer el IOCTL, obtener la interfaz. El
-TODO original dice exactamente eso: "Let DxgKrnl know it's time to start all
-adapters, and obtain the win32k<->dxgkrnl interface via an IOCTRL".
+`DxStartupDxgkInt()` (`win32ss/gdi/ntgdi/d3dkmt.c:113`) deja de ser un stub
+vacio: win32k abre `\Device\DxgKrnl`, hace el IOCTL, obtiene la interfaz y la
+usa. El TODO original dice exactamente eso: "Let DxgKrnl know it's time to
+start all adapters, and obtain the win32k<->dxgkrnl interface via an IOCTRL".
 
-**Criterios**: `NtGdiDdDDIOpenAdapterFromHdc` deja de ser un stub y devuelve un
-adaptador real; el resto de las 57 syscalls tienen ya un proveedor al que
-preguntar.
+**Que se implemento** (tres piezas: el handshake, el marshalling y el
+provider):
+
+1. **Handshake win32k ↔ dxgkrnl** (`win32ss/gdi/ntgdi/d3dkmt.c:45`
+   `DxgQueryInterface()`, `:113` `DxStartupDxgkInt()`, `:141`
+   `DxgEnsureInterface()`): win32k abre `\Device\DxgKrnl` con
+   `IoGetDeviceObjectPointer()`, construye el IRP del IOCTL
+   `IOCTL_VIDEO_DDI_FUNC_GET_INTERFACE`
+   (`sdk/include/reactos/rddm/rddm_private.h`) con
+   `IoBuildDeviceIoControlRequest()` y recibe la tabla de 50 callbacks
+   (`REACTOS_WIN32K_DXGKRNL_INTERFACE`, en
+   `sdk/include/reactos/rddm/rxgkinterface.h`). El handshake es **perezoso**:
+   ocurre en la primera llamada que lo necesita, no al arrancar win32k, y su
+   resultado queda cacheado.
+   - El IRP se arma a mano en vez de con `EngDeviceIoControl()`: el IOCTL es
+     `METHOD_NEITHER` con un buffer de kernel, no con la envoltura de Win32
+     de GDI.
+   - `Irp->RequestorMode` se fija a `KernelMode` a proposito: el buffer
+     contiene direcciones de kernel (la tabla de callbacks), asi que el driver
+     exige llamante de kernel (`drivers/wddm/dxgkrnl/dxgkrnl.c:128`).
+   - Arreglo en ntoskrnl: `IoBuildDeviceIoControlRequest()` **no** fijaba
+     `RequestorMode` (`ntoskrnl/io/iomgr/irp.c`), con lo que el driver
+     recibia el modo obsoleto del lookaside y la comprobacion era
+     indeterminada. Ahora fija `KernelMode`, igual que Windows.
+
+2. **Marshalling user ↔ kernel**. El limite lo cruza win32k (es quien vive
+   entre los dos mundos), no el driver:
+   - helpers `DxgCopyFromUser()` (`:157`), `DxgCopyToUser()` (`:183`),
+     `DxgProbeUserWritable()` (`:214`) y `DxgCopyStringFromUser()` (`:242`),
+     todos con `_SEH2_TRY`/`_SEH2_EXCEPT`, `ProbeForRead()`/`ProbeForWrite()`
+     con alineacion 1 y `RtlCopyMemory()`.
+   - macros `DXG_FORWARD_IN` (`:284`) y `DXG_FORWARD_INOUT` (`:303`): el
+     proveedor **siempre** recibe una copia del request en memoria de kernel.
+     Que sea `IN` o `INOUT` lo decide la const-correctness del typedef del
+     provider, no el criterio del autor.
+   - 44 syscalls genericas quedan despachadas por las macros. Las que
+     necesitan rebote explicito lo tienen:
+     - `NtGdiDdDDIOpenAdapterFromDeviceName` (`:498`): `pDeviceName` se copia a
+       un buffer de kernel de 64 WCHAR (`DXG_MAX_DEVICE_NAME_CHARS`) y el
+       puntero original se **restaura** antes del copy-out (si no, el copy-out
+       escribiria encima del puntero del user).
+     - `NtGdiDdDDIQueryAdapterInfo` (`:749`): `pPrivateDriverData` se rebota
+       con `ExAllocatePoolWithTag('dXqB')`, con tope de 64 KB
+       (`DXG_MAX_PRIVATE_DRIVER_DATA`), y se devuelve al user tras la llamada.
+     - `NtGdiDdDDIGet/SetProcessSchedulingPriorityClass`: el proceso se
+       resuelve en kernel y la clase de prioridad se mapea en los dos
+       sentidos (Win32 ↔ `D3DKMT_SCHEDULINGPRIORITYCLASS`); el dato de user
+       se copia con `DxgCopyToUser()`.
+
+3. **Provider en dxgkrnl** (`drivers/wddm/dxgkrnl/wddminterface.c`, nuevo):
+   - `DxgIntOpenAdapter*` (`:59`, `:94`, `:111`) devuelven un **token opaco**
+     (`DXGKRNL_ADAPTER_HANDLE_TAG 0x0d3a0000` | indice, `:33`) y no un HANDLE
+     de NT: un HANDLE real se trunca en x64 y un `ZwClose()` sobre un token
+     malicioso podria cerrar cualquier objeto. La tabla tiene 16 entradas,
+     se toma con `InterlockedCompareExchange()` y se libera con
+     `InterlockedExchange()`, y guarda el PID del dueno
+     (`PsGetCurrentProcessId()`).
+   - `DxgIntCloseAdapter()` (`:138`) valida el token **y** el PID: token
+     desconocido ⇒ `STATUS_PROCEDURE_NOT_FOUND`; token de otro proceso ⇒
+     `STATUS_INVALID_HANDLE`.
+   - LUID sintetico `{0x524f5300, 0x00000001}` (mismo esquema 'ROS' que
+     `D3DKMTEmuMakeLuid()`, `win32ss/gdi/gdi32_vista/d3dkmt.c:127`) y
+     `VidPnSourceId = 0`.
+   - Lo que dxgkrnl todavia no implementa devuelve `STATUS_PROCEDURE_NOT_FOUND`:
+     es exactamente el status que la emulacion de user mode de `gdi32_vista`
+     ya usa para distinguir "el driver no lo hizo" de "el driver fallo", y por
+     eso la tabla de callbacks puede crecer sin romper el camino de reserva.
+
+**Decisiones que se tomaron (y por que)**:
+
+- **El marshalling lo hace win32k**, no el driver: quien cruza el limite
+  user/kernel es win32k, y asi el provider no tiene que decidir en cada
+  callback si un puntero es de kernel o de user.
+- **Token opaco en lugar de HANDLE de NT**: el handle que ve la aplicacion
+  tiene que ser opaco; con un HANDLE de kernel el usuario puede hacer
+  `CloseHandle()` sobre el descriptor de otro proceso o sobre uno recycled.
+- **`STATUS_PROCEDURE_NOT_FOUND` significa "no implementado"**: preserva el
+  status que el usuario ve hoy y mantiene el camino de reserva de la
+  emulacion, que llama al kernel primero para `CloseAdapter`, `CreateDevice`,
+  `DestroyDevice` y `SetVidPnSourceOwner`.
+- **No se toco `gdi32.spec`**: los alias experimentales que se llegaron a
+  poner (`D3DKMTCloseAdapter` y `D3DKMTOpenAdapterFromGdiDisplayName` con
+  destino en `gdi32_vista`) se revirtieron. Decidir por API "dxgkrnl o
+  emulacion" es trabajo de la **4.5**, y wined3d llama a
+  `D3DKMTOpenAdapterFromGdiDisplayName`, asi que en 4.4 no se toca el
+  routing de user mode.
+
+**Seguridad**:
+
+- El driver exige `RequestorMode == KernelMode` **y** buffer por encima de
+  `MmHighestUserAddress` (`drivers/wddm/dxgkrnl/dxgkrnl.c:90` y `:128`). Sin
+  la segunda comprobacion, un proceso de user mode podria pedir la tabla de
+  callbacks y escribir en cualquier direccion de kernel.
+- Se elimino el `ProbeForWrite(Buffer, Length, sizeof(ULONG))` del IOCTL de
+  registro: `Length` lo controlaba el usuario y una longitud invalida
+  producia una excepcion no controlada (BSOD).
+
+**Criterios de aceptacion (hito)**:
+
+1. `ninja` termina sin errores en las cuatro configuraciones (0x502, 0x600,
+   0x600 con `NT6_PRODUCT_VERSION`, y la variante de regtest).
+2. Corrida dirigida: la suite nueva `D3dkmtOpenAdapter`
+   (`modules/rostests/apitests/dxgkrnl/D3dkmtOpenAdapter.c`) da **14 checks,
+   0 fallos**. El log de serie muestra las tres mitades: el IOCTL
+   `IOCTL_VIDEO_DDI_FUNC_GET_INTERFACE -> tabla win32k entregada`, el
+   `DxStartupDxgkInt: la interfaz de dxgkrnl esta lista` y la apertura del
+   adaptador con LUID no nula.
+3. Regresion 0x600: **73 suites** (72 + la nueva), **8002 tests**,
+   **27 fallos**, `missing=[]`, `crashed=[]`, **sin asserts del heap**. La
+   aritmetica: 7988 (linea base de la 4.3) + 14 (la suite nueva) = 8002, y
+   el numero de fallos no cambia.
+4. Regresion 0x502: **69 suites, 7780 tests, 27 fallos**, `missing=[]`,
+   `crashed=[]`. La linea base de 0x502 no cambia: el driver y el servicio
+   `WddmDod` no existen en 0x502 y el `.cmd` lanza la suite con la guarda
+   `if exist "%WINDIR%\system32\drivers\wddm_dod.sys"`. En una de las tres
+   corridas de 0x502 de esta fase salio **28** fallos: el extra era
+   `LockServiceDatabase: *lpLockStatus->lpLockOwner = "\0"`, el condicional ya
+   documentado (no tiene nada que ver con D3DKMT) y que no salio en las otras
+   dos corridas ni en las dos de 0x600.
+5. Smoke 0x600: `passed: true`.
+
+**Lo que queda fuera de esta fase**: el provider es un **esqueleto**: el
+adaptador existe, tiene LUID, se abre y se cierra, pero no hay presentacion,
+ni fences, ni comandos de GPU. Los punteros anidados de los requests (rectangulos,
+superficies, datos privados del driver) siguen apuntando a memoria del
+proceso que llama: el provider no debe tocarlos salvo que win32k los rebote,
+y hoy solo se rebotan el nombre de dispositivo y los datos privados de
+`QueryAdapterInfo`. El contrato queda escrito en el propio
+`rxgkinterface.h`.
 
 ### Fase 4.5 — PR5 · E4.1 + E4.2: contrato honesto y emulacion completa
 

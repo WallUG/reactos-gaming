@@ -23,9 +23,18 @@ Nota de la ronda 5: la variante NT 6.0 completa (`0x600` + `NT6_PRODUCT_VERSION`
 arranque que escribe el instalador informaban de la version 5.2, y el kernel 6.0
 bugchequeaba con `MISMATCHED_HAL` (0x79) al validar el bloque de parametros del
 cargador (`ExpIsLoaderValid`, `ntoskrnl/ex/init.c:770-791`). Corregido en
-`boot/freeldr/freeldr/ntldr/setupldr.c` y `base/setup/lib/utils/bldrsup.c`. Con
-eso la variante NT 6.0 instala, arranca y corre las 69 suites de regresion:
+`boot/freeldr/freeldr/ntldr/setupldr.c` y `base/setup/lib/utils/bldrsup.c`. Con eso la variante NT 6.0 instala, arranca y corre las 69 suites de regresion:
 **7966 tests y 27 fallos**, frente a los 7787 tests y 26 fallos de 5.2.
+
+Nota de la ronda 7 (Fase 4.4): win32k **engancha a `dxgkrnl` de verdad**
+(`DxStartupDxgkInt()`, CORE-20027). El handshake es por
+`IOCTL_VIDEO_DDI_FUNC_GET_INTERFACE` (el driver exige llamante de kernel y
+buffer en memoria de kernel), el **marshalling user/kernel lo hace win32k**
+(el provider recibe siempre una copia del request en memoria de kernel) y el
+provider de `dxgkrnl` devuelve un **token opaco** de adaptador, no un HANDLE de
+NT. La suite nueva `D3dkmtOpenAdapter` da **14 checks y 0 fallos**. La linea
+base actual es **73 suites, 8002 tests y 27 fallos** en la variante NT 6.0 y
+**69 suites, 7780 tests y 27 fallos** en 5.2.
 
 Nota de la ronda 6: evaluado el alcance de la Etapa 4 (graficos) contra los
 tres prototipos existentes y corregidos los datos que estaban mal en esta
@@ -147,6 +156,7 @@ que win32k enganche a `dxgkrnl` de verdad (`DxStartupDxgkInt()`, CORE-20027).
 | Driver `dxgkrnl` | instalado y arrancando en 0x600 | apitest `StartDxgKrnl` (5 checks, 0 fallos) |
 | Contrato `dxgkrnl` <-> miniport (RDDM) | operativo: `\Device\DxgKrnl` + `IOCTL_VIDEO_DDI_FUNC_REGISTER` + `DpiInitialize` | kmtest `DxgKrnlHandshake` (19 checks, 0 fallos) |
 | Miniport RDDM display-only | registrado con `dxgkrnl`: `DxgkDdiAddDevice` + `DxgkDdiStartDevice` invoked de verdad | apitest `StartWddmDod` (5 checks, 0 fallos) |
+| win32k enganchado a `dxgkrnl` | handshake por `IOCTL_VIDEO_DDI_FUNC_GET_INTERFACE` + tabla de 50 callbacks + marshalling user/kernel en win32k | apitest `D3dkmtOpenAdapter` (14 checks, 0 fallos) |
 
 ## Desviaciones conocidas
 
@@ -176,7 +186,7 @@ que win32k enganche a `dxgkrnl` de verdad (`DxStartupDxgkInt()`, CORE-20027).
 | 1 — Contratos NT 6.0 y compatibilidad dual | hecha | selector, probe, catalogo, version gate |
 | 2 — Bibliotecas de usuario | empezada | 5 familias de API de Vista; 114 stubs de kernel32 y 120 de advapi32 siguen abiertos |
 | 3 — Servicios y subsistemas | auditada | sesion verificada; 5 huecos de contrato documentados |
-| 4 — Subsistema grafico | planificada | APIs DPI de user32_vista implementadas (GetDpiForSystem, GetDpiForWindow, IsProcessDPIAware, SetProcessDPIAware, SetProcessDpiAwarenessContext, GetProcessDpiAwarenessInternal, SetProcessDpiAwarenessInternal, GetDpiForMonitorInternal, LogicalToPhysicalPoint). La tabla de syscalls de win32k (`win32ss/w32ksvc32.h`) declara **57** entradas `GdiDdDDI*`: 55 implementadas en `win32ss/gdi/ntgdi/d3dkmt.c` y 2 en `win32ss/reactx/ntddraw/d3dkmt.c`. **Ninguna es una implementacion real**: 48 devuelven STATUS_PROCEDURE_NOT_FOUND, 4 devuelven STATUS_UNKNOWN con `return 1` y 2 devuelven STATUS_SUCCESS **sin rellenar la estructura de salida** (`OpenAdapterFromHdc` y `OpenAdapterFromGdiDisplayName`, que dejan un handle basura al llamante). De las 60 exports user-mode `D3DKMT*` de `gdi32.spec` (`-version=0x600+`), solo 8 tienen emulacion en `gdi32_vista/d3dkmt.c`; las otras 52 caen en los stubs del kernel. `DxStartupDxgkInt()` (`ntgdi/d3dkmt.c:25-32`) es un stub vacio (CORE-20027). Plan de ejecucion en `docs/nt6/ETAPA4.md`, camino a WDDM completo en `docs/nt6/WDDM-ROADMAP.md` |
+| 4 — Subsistema grafico | en curso | APIs DPI de user32_vista implementadas (GetDpiForSystem, GetDpiForWindow, IsProcessDPIAware, SetProcessDPIAware, SetProcessDpiAwarenessContext, GetProcessDpiAwarenessInternal, SetProcessDpiAwarenessInternal, GetDpiForMonitorInternal, LogicalToPhysicalPoint). La tabla de syscalls de win32k (`win32ss/w32ksvc32.h`) declara **57** entradas `GdiDdDDI*`: 55 implementadas en `win32ss/gdi/ntgdi/d3dkmt.c` y 2 en `win32ss/reactx/ntddraw/d3dkmt.c`. Las **Fases 4.1, 4.2 y 4.3 estan cerradas** y con ellas el driver, el contrato con el miniport y el miniport display-only. La **Fase 4.4 esta cerrada**: `DxStartupDxgkInt()` (CORE-20027) ya no es un stub vacio, win32k pide la tabla de callbacks por `IOCTL_VIDEO_DDI_FUNC_GET_INTERFACE` y **toda** llamada D3DKMT pasa por un provider (los 44 forwarders genericos con las macros `DXG_FORWARD_IN`/`DXG_FORWARD_INOUT`, que ademas hacen el marshalling user/kernel; los que necesitan rebote explicito, con rebote). El provider de `dxgkrnl` (`drivers/wddm/dxgkrnl/wddminterface.c`) devuelve un **token opaco** de adaptador (no un HANDLE de NT) y `STATUS_PROCEDURE_NOT_FOUND` para lo que todavia no implementa, que es lo que deja trabajar a la emulacion de user mode de `gdi32_vista`. De las 60 exports user-mode `D3DKMT*` de `gdi32.spec` (`-version=0x600+`), 8 tienen emulacion propia y las demas llegan al kernel; el reparto por API ("dxgkrnl o emulacion") es trabajo de la **Fase 4.5**. Plan de ejecucion en `docs/nt6/ETAPA4.md`, camino a WDDM completo en `docs/nt6/WDDM-ROADMAP.md` |
 | 5 — Controladores y servicios del ejecutivo | no empezada | |
 | 6 — Migracion del kernel | no empezada | requiere la sesion de contratos de D2 |
 | 7 — Integracion y consolidacion | no empezada | |
@@ -187,8 +197,8 @@ que win32k enganche a `dxgkrnl` de verdad (`DxStartupDxgkInt()`, CORE-20027).
    componente de modo usuario del driver) y la validacion real de D1 y de
    las fases 4 a 6.
 2. **Ejecucion automatizada de los apitests**: ya funciona, tanto en el
-   entorno vivo del LiveCD como sobre el sistema instalado (7787 tests, 26 fallos
-   estables en 5.2; 7966 tests, 27 fallos en la variante NT 6.0:
+   entorno vivo del LiveCD como sobre el sistema instalado (7780 tests, 27 fallos
+   estables en 5.2; 8002 tests, 27 fallos en la variante NT 6.0:
    `docs/nt6/BASELINE-TESTS.md`). Queda por mirar esos fallos (que son los que
    no dependen del entorno) y por cubrir las suites que solo existen en la
    variante NT 6.0.
@@ -198,19 +208,24 @@ que win32k enganche a `dxgkrnl` de verdad (`DxStartupDxgkInt()`, CORE-20027).
    pruebas.
 4. **Cerrar los stubs de kernel32 y advapi32** (234 en total) por prioridad de
    uso real.
-5. **Etapa 4 (graficos)**: las **Fases 4.1, 4.2 y 4.3 estan cerradas**
+5. **Etapa 4 (graficos)**: las **Fases 4.1, 4.2, 4.3 y 4.4 estan cerradas**
    (`dxgkrnl.sys` compila, se instala y arranca en 0x600; suite propia 5/5;
-   kmtest del handshake 19/19; apitest del miniport 5/5; regresion 72 suites,
-   7988 tests, 27 fallos, `missing=[]`, `crashed=[]`, sin asserts del heap;
-   0x502 sin cambios: 69 suites, 7780 tests, 27 fallos). El miniport RDDM
-   display-only (`win32ss/drivers/displays/wddm_dod/`) ya se registra con
+   kmtest del handshake 19/19; apitest del miniport 5/5; apitest de la apertura
+   de adaptador 14/14; regresion 73 suites, 8002 tests, 27 fallos,
+   `missing=[]`, `crashed=[]`, sin asserts del heap; 0x502 sin cambios: 69
+   suites, 7780 tests, 27 fallos). El miniport RDDM display-only
+   (`win32ss/drivers/displays/wddm_dod/`) ya se registra con
    `dxgkrnl` y recibe su `AddDevice`/`StartDevice`; la costura con `videoprt`
    se resolvio con un **adaptador sintetico** que crea el propio `dxgkrnl`
-   (ReactOS no tiene PDO de display para el). Continua con la **Fase 4.4**:
-   `DxStartupDxgkInt()` (CORE-20027), que win32k enganche a `dxgkrnl` de
-   verdad, con el VidPn de verdad (y los tres DDI que faltan en este arbol:
-   `QueryDisplayConfig`, `SetVidPnSourceOwner` y
-   `WaitForVerticalBlankEvent`). El plan completo esta en
+   (ReactOS no tiene PDO de display para el). Con la 4.4, **win32k engancha a
+   `dxgkrnl` de verdad** (`DxStartupDxgkInt()`, CORE-20027): handshake por
+   IOCTL, tabla de 50 callbacks, marshalling user/kernel en win32k y un
+   provider en `dxgkrnl` que devuelve un token opaco de adaptador. Continua con
+   la **Fase 4.5**: el contrato honesto (`STATUS_PROCEDURE_NOT_FOUND` en vez de
+   `STATUS_SUCCESS` con la struct sin rellenar) y la **emulacion completa** de
+   las 52 exports `D3DKMT*` sin emulacion, decidiendo por API si delegan en
+   `dxgkrnl` o se emulan (hoy `D3DKMTOpenAdapterFromGdiDisplayName` sigue en la
+   emulacion de user mode, y wined3d depende de ella). El plan completo esta en
    `docs/nt6/ETAPA4.md` y el camino a WDDM completo con GPU en
    `docs/nt6/WDDM-ROADMAP.md`.
 6. **`win32u.dll`**: exporta 375 `NtGdi*` pero **nadie lo importa** y sus stubs

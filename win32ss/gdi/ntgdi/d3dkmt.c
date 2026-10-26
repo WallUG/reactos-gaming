@@ -7,6 +7,7 @@
 
 #include <win32k.h>
 #include <reactos/rddm/rxgkinterface.h>
+#include <reactos/rddm/rddm_private.h>
 #include <debug.h>
 
 /*
@@ -16,20 +17,312 @@
  */
 static REACTOS_WIN32K_DXGKRNL_INTERFACE DxgAdapterCallbacks = {0};
 
+/* Set once the table above is filled in with the callbacks of dxgkrnl. */
+static volatile BOOLEAN DxgInterfaceConnected = FALSE;
+
+/* The device name of OpenAdapterFromDeviceName is copied to a kernel buffer
+ * of this size before the provider gets to see it. */
+#define DXG_MAX_DEVICE_NAME_CHARS 64
+
+/* The private driver data of QueryAdapterInfo is bounced through a kernel
+ * buffer of this size at most. */
+#define DXG_MAX_PRIVATE_DRIVER_DATA (64 * 1024)
+
 /*
- * This looks like it's done inside DxDdStartupDxGraphics, but I'd rather keep this organized.
- * Dxg gets start inevitably anyway it seems at least on vista.
+ * DxStartupDxgkInt: the handshake with dxgkrnl (CORE-20027).
+ *
+ * dxgkrnl exposes \Device\DxgKrnl. This opens it and asks for the callback
+ * table with IOCTL_VIDEO_DDI_FUNC_GET_INTERFACE. The table is the provider
+ * of the GdiDdDDI* syscalls: from here on win32k forwards them to dxgkrnl
+ * instead of answering "I don't know".
+ *
+ * The handshake is done lazily (the first time a DDI syscall arrives) and
+ * not at win32k startup: dxgkrnl is a service started by the SCM, so at the
+ * time win32k initializes it is usually not there yet.
  */
+static
+NTSTATUS
+DxgQueryInterface(
+    _Out_ PREACTOS_WIN32K_DXGKRNL_INTERFACE Interface)
+{
+    UNICODE_STRING DeviceName = RTL_CONSTANT_STRING(L"\\Device\\DxgKrnl");
+    DXGKRNL_WIN32K_INTERFACE_REQUEST Request;
+    PFILE_OBJECT FileObject = NULL;
+    PDEVICE_OBJECT DeviceObject = NULL;
+    IO_STATUS_BLOCK IoStatusBlock;
+    KEVENT Event;
+    PIRP Irp;
+    NTSTATUS Status;
+
+    RtlZeroMemory(&Request, sizeof(Request));
+    Request.Size = sizeof(Request);
+
+    Status = IoGetDeviceObjectPointer(&DeviceName,
+                                      FILE_READ_DATA,
+                                      &FileObject,
+                                      &DeviceObject);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    KeInitializeEvent(&Event, NotificationEvent, FALSE);
+
+    Irp = IoBuildDeviceIoControlRequest(IOCTL_VIDEO_DDI_FUNC_GET_INTERFACE,
+                                        DeviceObject,
+                                        NULL,
+                                        0,
+                                        &Request,
+                                        sizeof(Request),
+                                        FALSE,
+                                        &Event,
+                                        &IoStatusBlock);
+    if (!Irp)
+    {
+        ObDereferenceObject(FileObject);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    /*
+     * The table holds kernel addresses, so only a kernel caller may ask for
+     * it. IoBuildDeviceIoControlRequest already marks the IRP as a kernel
+     * one, this makes it explicit.
+     */
+    Irp->RequestorMode = KernelMode;
+
+    Status = IoCallDriver(DeviceObject, Irp);
+    if (Status == STATUS_PENDING)
+    {
+        (VOID)KeWaitForSingleObject(&Event, Executive, KernelMode, FALSE, NULL);
+        Status = IoStatusBlock.Status;
+    }
+
+    ObDereferenceObject(FileObject);
+
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    if (IoStatusBlock.Information < sizeof(Request))
+        return STATUS_DATA_ERROR;
+
+    RtlCopyMemory(Interface, &Request.Interface, sizeof(*Interface));
+
+    return STATUS_SUCCESS;
+}
+
 VOID
 APIENTRY
 DxStartupDxgkInt(VOID)
 {
+    REACTOS_WIN32K_DXGKRNL_INTERFACE Interface;
+
     DPRINT("DxStartupDxgkInt: Entry\n");
-    /*
-     * TODO: Let DxgKrnl know it's time to start all adapters, and obtain the win32k<->dxgkrnl interface via an IOCTRL. 
-     * https://jira.reactos.org/browse/CORE-20027
-     */
+
+    if (DxgInterfaceConnected)
+        return;
+
+    if (!NT_SUCCESS(DxgQueryInterface(&Interface)))
+    {
+        DPRINT("DxStartupDxgkInt: dxgkrnl no esta disponible\n");
+        return;
+    }
+
+    RtlCopyMemory(&DxgAdapterCallbacks, &Interface, sizeof(DxgAdapterCallbacks));
+    DxgInterfaceConnected = TRUE;
+
+    DPRINT("DxStartupDxgkInt: la interfaz de dxgkrnl esta lista\n");
 }
+
+/*
+ * DxgEnsureInterface: makes sure that the table of callbacks is there before
+ * a syscall uses it. The handshake is only attempted once per attempt, so
+ * a system without dxgkrnl does not pay for it on every call.
+ */
+static
+BOOLEAN
+DxgEnsureInterface(VOID)
+{
+    if (!DxgInterfaceConnected)
+        DxStartupDxgkInt();
+
+    return DxgInterfaceConnected;
+}
+
+/*
+ * The DDI syscalls get their arguments from the address space of the calling
+ * process, but the provider (dxgkrnl) runs in kernel mode. Win32k owns that
+ * boundary: it copies the request to kernel memory before handing it over,
+ * and copies the answer back when the provider may fill the request.
+ */
+static
+NTSTATUS
+DxgCopyFromUser(
+    _Out_writes_bytes_(Size) PVOID KernelBuffer,
+    _In_reads_bytes_(Size) PVOID UserBuffer,
+    _In_ SIZE_T Size)
+{
+    NTSTATUS Status = STATUS_SUCCESS;
+
+    if (!KernelBuffer || !UserBuffer || Size > MAXULONG)
+        return STATUS_INVALID_PARAMETER;
+
+    _SEH2_TRY
+    {
+        ProbeForRead(UserBuffer, (ULONG)Size, 1);
+        RtlCopyMemory(KernelBuffer, UserBuffer, Size);
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = STATUS_ACCESS_VIOLATION;
+    }
+    _SEH2_END;
+
+    return Status;
+}
+
+static
+NTSTATUS
+DxgCopyToUser(
+    _Out_writes_bytes_(Size) PVOID UserBuffer,
+    _In_reads_bytes_(Size) PVOID KernelBuffer,
+    _In_ SIZE_T Size)
+{
+    NTSTATUS Status = STATUS_SUCCESS;
+
+    if (!KernelBuffer || !UserBuffer || Size > MAXULONG)
+        return STATUS_INVALID_PARAMETER;
+
+    _SEH2_TRY
+    {
+        ProbeForWrite(UserBuffer, (ULONG)Size, 1);
+        RtlCopyMemory(UserBuffer, KernelBuffer, Size);
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = STATUS_ACCESS_VIOLATION;
+    }
+    _SEH2_END;
+
+    return Status;
+}
+
+/*
+ * Checks that the answer can be written back before the provider is called,
+ * so that a provider that fills the request does not leave the caller with
+ * a half done operation.
+ */
+static
+NTSTATUS
+DxgProbeUserWritable(
+    _Inout_ PVOID UserBuffer,
+    _In_ SIZE_T Size)
+{
+    NTSTATUS Status = STATUS_SUCCESS;
+
+    if (!UserBuffer || Size > MAXULONG)
+        return STATUS_INVALID_PARAMETER;
+
+    _SEH2_TRY
+    {
+        ProbeForWrite(UserBuffer, (ULONG)Size, 1);
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = STATUS_ACCESS_VIOLATION;
+    }
+    _SEH2_END;
+
+    return Status;
+}
+
+/*
+ * Copies a string of the calling process into a kernel buffer, so that the
+ * provider never sees a user mode pointer.
+ */
+static
+NTSTATUS
+DxgCopyStringFromUser(
+    _Out_writes_(BufferChars) PWCHAR Buffer,
+    _In_ SIZE_T BufferChars,
+    _In_ PCWSTR UserString)
+{
+    NTSTATUS Status = STATUS_SUCCESS;
+    SIZE_T Index;
+    volatile PWCHAR Source = (volatile PWCHAR)UserString;
+
+    if (!Buffer || !UserString || BufferChars == 0)
+        return STATUS_INVALID_PARAMETER;
+
+    _SEH2_TRY
+    {
+        ProbeForRead(UserString, (ULONG)(BufferChars * sizeof(WCHAR)), 1);
+
+        for (Index = 0; Index < BufferChars; Index++)
+        {
+            Buffer[Index] = Source[Index];
+            if (!Buffer[Index])
+                break;
+        }
+
+        if (Index == BufferChars)
+            Status = STATUS_BUFFER_TOO_SMALL;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = STATUS_ACCESS_VIOLATION;
+    }
+    _SEH2_END;
+
+    if (NT_SUCCESS(Status))
+        Buffer[BufferChars - 1] = L'\0';
+
+    return Status;
+}
+
+/*
+ * Forwards a request to the provider of dxgkrnl. The provider only sees a
+ * kernel mode copy of the request.
+ */
+#define DXG_FORWARD_IN(Type, Pfn) \
+    do \
+    { \
+        Type Request; \
+        NTSTATUS Status; \
+    \
+        if (!DxgEnsureInterface() || !DxgAdapterCallbacks.Pfn) \
+            return STATUS_PROCEDURE_NOT_FOUND; \
+    \
+        Status = DxgCopyFromUser(&Request, (PVOID)(ULONG_PTR)unnamedParam1, sizeof(Type)); \
+        if (!NT_SUCCESS(Status)) \
+            return Status; \
+    \
+        return DxgAdapterCallbacks.Pfn(&Request); \
+    } while (0)
+
+/*
+ * Same, for the requests whose answer is written back to the caller.
+ */
+#define DXG_FORWARD_INOUT(Type, Pfn) \
+    do \
+    { \
+        Type Request; \
+        NTSTATUS Status; \
+    \
+        if (!DxgEnsureInterface() || !DxgAdapterCallbacks.Pfn) \
+            return STATUS_PROCEDURE_NOT_FOUND; \
+    \
+        Status = DxgCopyFromUser(&Request, (PVOID)(ULONG_PTR)unnamedParam1, sizeof(Type)); \
+        if (!NT_SUCCESS(Status)) \
+            return Status; \
+    \
+        Status = DxgProbeUserWritable((PVOID)(ULONG_PTR)unnamedParam1, sizeof(Type)); \
+        if (!NT_SUCCESS(Status)) \
+            return Status; \
+    \
+        Status = DxgAdapterCallbacks.Pfn(&Request); \
+        if (NT_SUCCESS(Status)) \
+            DxgCopyToUser((PVOID)(ULONG_PTR)unnamedParam1, &Request, sizeof(Type)); \
+    \
+        return Status; \
+    } while (0)
 
 BOOLEAN
 APIENTRY
@@ -39,12 +332,78 @@ NtGdiDdDDICheckExclusiveOwnership(VOID)
     return FALSE;
 }
 
+/* The Win32 priority classes, as ReactOS keeps them. */
+#define DXG_PRIORITY_CLASS_IDLE   0x40
+#define DXG_PRIORITY_CLASS_NORMAL 0x20
+#define DXG_PRIORITY_CLASS_HIGH   0x80
+
+/*
+ * ReactOS keeps the priority class of a process in a byte and the values of
+ * the Win32 priority classes are not the ones of the D3DKMT enumeration. The
+ * classes that do not fit in a byte are stored as the D3DKMT value, so that
+ * the answer of the Get call is still the expected one.
+ */
+static
+D3DKMT_SCHEDULINGPRIORITYCLASS
+DxgProcessPriorityToD3DKMT(
+    _In_ ULONG ProcessPriorityClass)
+{
+    switch (ProcessPriorityClass)
+    {
+        case DXG_PRIORITY_CLASS_IDLE:
+            return D3DKMT_SCHEDULINGPRIORITYCLASS_IDLE;
+        case DXG_PRIORITY_CLASS_NORMAL:
+            return D3DKMT_SCHEDULINGPRIORITYCLASS_NORMAL;
+        case DXG_PRIORITY_CLASS_HIGH:
+            return D3DKMT_SCHEDULINGPRIORITYCLASS_HIGH;
+        default:
+            break;
+    }
+
+    if (ProcessPriorityClass <= D3DKMT_SCHEDULINGPRIORITYCLASS_REALTIME)
+        return (D3DKMT_SCHEDULINGPRIORITYCLASS)ProcessPriorityClass;
+
+    return D3DKMT_SCHEDULINGPRIORITYCLASS_NORMAL;
+}
+
+static
+ULONG
+DxgD3DKMTToProcessPriority(
+    _In_ D3DKMT_SCHEDULINGPRIORITYCLASS PriorityClass)
+{
+    switch (PriorityClass)
+    {
+        case D3DKMT_SCHEDULINGPRIORITYCLASS_IDLE:
+            return DXG_PRIORITY_CLASS_IDLE;
+        case D3DKMT_SCHEDULINGPRIORITYCLASS_NORMAL:
+            return DXG_PRIORITY_CLASS_NORMAL;
+        case D3DKMT_SCHEDULINGPRIORITYCLASS_HIGH:
+            return DXG_PRIORITY_CLASS_HIGH;
+        default:
+            return (ULONG)PriorityClass;
+    }
+}
+
 NTSTATUS
 APIENTRY
 NtGdiDdDDIGetProcessSchedulingPriorityClass(_In_  HANDLE unnamedParam1,
                                             _Out_ D3DKMT_SCHEDULINGPRIORITYCLASS *unnamedParam2)
 {
-    return 1;
+    D3DKMT_SCHEDULINGPRIORITYCLASS PriorityClass;
+    NTSTATUS Status;
+
+    UNREFERENCED_PARAMETER(unnamedParam1);
+
+    if (!unnamedParam2)
+        return STATUS_INVALID_PARAMETER;
+
+    PriorityClass = DxgProcessPriorityToD3DKMT(PsGetProcessPriorityClass(PsGetCurrentProcess()));
+
+    Status = DxgCopyToUser(unnamedParam2, &PriorityClass, sizeof(PriorityClass));
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    return STATUS_SUCCESS;
 }
 
 NTSTATUS
@@ -52,43 +411,131 @@ APIENTRY
 NtGdiDdDDISetProcessSchedulingPriorityClass(_In_ HANDLE unnamedParam1,
                                             _In_ D3DKMT_SCHEDULINGPRIORITYCLASS unnamedParam2)
 {
-    return 1;
+    UNREFERENCED_PARAMETER(unnamedParam1);
+
+    if (unnamedParam2 > D3DKMT_SCHEDULINGPRIORITYCLASS_REALTIME)
+        return STATUS_INVALID_PARAMETER;
+
+    /* Only the scheduling priority of the calling process is affected. */
+    PsSetProcessPriorityClass(PsGetCurrentProcess(),
+                              DxgD3DKMTToProcessPriority(unnamedParam2));
+
+    return STATUS_SUCCESS;
 }
 
 NTSTATUS
 APIENTRY
 NtGdiDdDDISharedPrimaryLockNotification(_In_ const D3DKMT_SHAREDPRIMARYLOCKNOTIFICATION* unnamedParam1)
 {
-    return 1;
+    UNREFERENCED_PARAMETER(unnamedParam1);
+
+    /* There is no shared primary surface without DWM. */
+    return STATUS_NOT_SUPPORTED;
 }
 
 NTSTATUS
 APIENTRY
 NtGdiDdDDISharedPrimaryUnLockNotification(_In_ const D3DKMT_SHAREDPRIMARYUNLOCKNOTIFICATION* unnamedParam1)
 {
-    return 1;
+    UNREFERENCED_PARAMETER(unnamedParam1);
+
+    /* There is no shared primary surface without DWM. */
+    return STATUS_NOT_SUPPORTED;
 }
 
 NTSTATUS
 APIENTRY
 NtGdiDdDDIOpenAdapterFromGdiDisplayName(_Inout_ D3DKMT_OPENADAPTERFROMGDIDISPLAYNAME* unnamedParam1)
 {
-   return 0;
+    D3DKMT_OPENADAPTERFROMGDIDISPLAYNAME Request;
+    NTSTATUS Status;
+
+    if (!DxgEnsureInterface() || !DxgAdapterCallbacks.RxgkIntPfnOpenAdapterFromGdiDisplayName)
+        return STATUS_DEVICE_NOT_CONNECTED;
+
+    Status = DxgCopyFromUser(&Request, (PVOID)(ULONG_PTR)unnamedParam1, sizeof(Request));
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Status = DxgProbeUserWritable(unnamedParam1, sizeof(Request));
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Status = DxgAdapterCallbacks.RxgkIntPfnOpenAdapterFromGdiDisplayName(&Request);
+    if (NT_SUCCESS(Status))
+        DxgCopyToUser(unnamedParam1, &Request, sizeof(Request));
+
+    return Status;
 }
 
 NTSTATUS
 APIENTRY
 NtGdiDdDDIOpenAdapterFromHdc(_Inout_ D3DKMT_OPENADAPTERFROMHDC* unnamedParam1)
 {
-    return 0;
-}
+    D3DKMT_OPENADAPTERFROMHDC Request;
+    NTSTATUS Status;
 
+    if (!DxgEnsureInterface() || !DxgAdapterCallbacks.RxgkIntPfnOpenAdapterFromHdc)
+        return STATUS_DEVICE_NOT_CONNECTED;
+
+    Status = DxgCopyFromUser(&Request, (PVOID)(ULONG_PTR)unnamedParam1, sizeof(Request));
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Status = DxgProbeUserWritable(unnamedParam1, sizeof(Request));
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Status = DxgAdapterCallbacks.RxgkIntPfnOpenAdapterFromHdc(&Request);
+    if (NT_SUCCESS(Status))
+        DxgCopyToUser(unnamedParam1, &Request, sizeof(Request));
+
+    return Status;
+}
 
 NTSTATUS
 APIENTRY
 NtGdiDdDDIOpenAdapterFromDeviceName(_Inout_ D3DKMT_OPENADAPTERFROMDEVICENAME* unnamedParam1)
 {
-    return 0;
+    D3DKMT_OPENADAPTERFROMDEVICENAME Request;
+    WCHAR DeviceName[DXG_MAX_DEVICE_NAME_CHARS];
+    PCWSTR UserDeviceName;
+    NTSTATUS Status;
+
+    if (!DxgEnsureInterface() || !DxgAdapterCallbacks.RxgkIntPfnOpenAdapterFromDeviceName)
+        return STATUS_DEVICE_NOT_CONNECTED;
+
+    Status = DxgCopyFromUser(&Request, (PVOID)(ULONG_PTR)unnamedParam1, sizeof(Request));
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Status = DxgProbeUserWritable(unnamedParam1, sizeof(Request));
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    UserDeviceName = Request.pDeviceName;
+    if (UserDeviceName)
+    {
+        Status = DxgCopyStringFromUser(DeviceName,
+                                       ARRAYSIZE(DeviceName),
+                                       UserDeviceName);
+        if (!NT_SUCCESS(Status))
+            return Status;
+
+        Request.pDeviceName = DeviceName;
+    }
+
+    Status = DxgAdapterCallbacks.RxgkIntPfnOpenAdapterFromDeviceName(&Request);
+
+    if (NT_SUCCESS(Status))
+    {
+        /* The provider must not leave the address of the kernel buffer in
+         * the answer that goes back to the caller. */
+        Request.pDeviceName = UserDeviceName;
+        DxgCopyToUser(unnamedParam1, &Request, sizeof(Request));
+    }
+
+    return Status;
 }
 
 
@@ -106,39 +553,21 @@ NTSTATUS
 APIENTRY
 NtGdiDdDDICreateAllocation(_Inout_ D3DKMT_CREATEALLOCATION* unnamedParam1)
 {
-    if (!unnamedParam1)
-        STATUS_INVALID_PARAMETER;
-
-    if (!DxgAdapterCallbacks.RxgkIntPfnCreateAllocation)
-        return STATUS_PROCEDURE_NOT_FOUND;
-
-    return DxgAdapterCallbacks.RxgkIntPfnCreateAllocation(unnamedParam1);
+    DXG_FORWARD_INOUT(D3DKMT_CREATEALLOCATION, RxgkIntPfnCreateAllocation);
 }
 
 NTSTATUS
 APIENTRY
 NtGdiDdDDICheckMonitorPowerState(_In_ const D3DKMT_CHECKMONITORPOWERSTATE* unnamedParam1)
 {
-    if (!unnamedParam1)
-        STATUS_INVALID_PARAMETER;
-
-    if (!DxgAdapterCallbacks.RxgkIntPfnCheckMonitorPowerState)
-        return STATUS_PROCEDURE_NOT_FOUND;
-
-    return DxgAdapterCallbacks.RxgkIntPfnCheckMonitorPowerState(unnamedParam1);
+    DXG_FORWARD_IN(D3DKMT_CHECKMONITORPOWERSTATE, RxgkIntPfnCheckMonitorPowerState);
 }
 
 NTSTATUS
 APIENTRY
 NtGdiDdDDICheckOcclusion(_In_ const D3DKMT_CHECKOCCLUSION* unnamedParam1)
 {
-    if (!unnamedParam1)
-        STATUS_INVALID_PARAMETER;
-
-    if (!DxgAdapterCallbacks.RxgkIntPfnCheckOcclusion)
-        return STATUS_PROCEDURE_NOT_FOUND;
-
-    return DxgAdapterCallbacks.RxgkIntPfnCheckOcclusion(unnamedParam1);
+    DXG_FORWARD_IN(D3DKMT_CHECKOCCLUSION, RxgkIntPfnCheckOcclusion);
 }
 
 
@@ -146,377 +575,249 @@ NTSTATUS
 APIENTRY
 NtGdiDdDDICloseAdapter(_In_ const D3DKMT_CLOSEADAPTER* unnamedParam1)
 {
-    if (!unnamedParam1)
-        STATUS_INVALID_PARAMETER;
-
-    if (!DxgAdapterCallbacks.RxgkIntPfnCloseAdapter)
-        return STATUS_PROCEDURE_NOT_FOUND;
-
-    return DxgAdapterCallbacks.RxgkIntPfnCloseAdapter(unnamedParam1);
+    DXG_FORWARD_IN(D3DKMT_CLOSEADAPTER, RxgkIntPfnCloseAdapter);
 }
 
 NTSTATUS
 APIENTRY
 NtGdiDdDDICreateContext(_Inout_ D3DKMT_CREATECONTEXT* unnamedParam1)
 {
-    if (!unnamedParam1)
-        STATUS_INVALID_PARAMETER;
-
-    if (!DxgAdapterCallbacks.RxgkIntPfnCreateContext)
-        return STATUS_PROCEDURE_NOT_FOUND;
-
-    return DxgAdapterCallbacks.RxgkIntPfnCreateContext(unnamedParam1);
+    DXG_FORWARD_IN(D3DKMT_CREATECONTEXT, RxgkIntPfnCreateContext);
 }
 
 NTSTATUS
 APIENTRY
 NtGdiDdDDICreateDevice(_Inout_ D3DKMT_CREATEDEVICE* unnamedParam1)
 {
-    if (!unnamedParam1)
-        STATUS_INVALID_PARAMETER;
-
-    if (!DxgAdapterCallbacks.RxgkIntPfnCreateDevice)
-        return STATUS_PROCEDURE_NOT_FOUND;
-
-    return DxgAdapterCallbacks.RxgkIntPfnCreateDevice(unnamedParam1);
+    DXG_FORWARD_IN(D3DKMT_CREATEDEVICE, RxgkIntPfnCreateDevice);
 }
 
 NTSTATUS
 APIENTRY
 NtGdiDdDDICreateOverlay(_Inout_ D3DKMT_CREATEOVERLAY* unnamedParam1)
 {
-    if (!unnamedParam1)
-        STATUS_INVALID_PARAMETER;
-
-    if (!DxgAdapterCallbacks.RxgkIntPfnCreateOverlay)
-        return STATUS_PROCEDURE_NOT_FOUND;
-
-    return DxgAdapterCallbacks.RxgkIntPfnCreateOverlay(unnamedParam1);
+    DXG_FORWARD_IN(D3DKMT_CREATEOVERLAY, RxgkIntPfnCreateOverlay);
 }
 
 NTSTATUS
 APIENTRY
 NtGdiDdDDICreateSynchronizationObject(_Inout_ D3DKMT_CREATESYNCHRONIZATIONOBJECT* unnamedParam1)
 {
-    if (!unnamedParam1)
-        STATUS_INVALID_PARAMETER;
-
-    if (!DxgAdapterCallbacks.RxgkIntPfnCreateSynchronizationObject)
-        return STATUS_PROCEDURE_NOT_FOUND;
-
-    return DxgAdapterCallbacks.RxgkIntPfnCreateSynchronizationObject(unnamedParam1);
+    DXG_FORWARD_IN(D3DKMT_CREATESYNCHRONIZATIONOBJECT, RxgkIntPfnCreateSynchronizationObject);
 }
 
 NTSTATUS
 APIENTRY
 NtGdiDdDDIDestroyAllocation(_In_ const D3DKMT_DESTROYALLOCATION* unnamedParam1)
 {
-  if (!unnamedParam1)
-        STATUS_INVALID_PARAMETER;
-
-    if (!DxgAdapterCallbacks.RxgkIntPfnDestroyAllocation)
-        return STATUS_PROCEDURE_NOT_FOUND;
-
-    return DxgAdapterCallbacks.RxgkIntPfnDestroyAllocation(unnamedParam1);
+    DXG_FORWARD_IN(D3DKMT_DESTROYALLOCATION, RxgkIntPfnDestroyAllocation);
 }
 
 NTSTATUS
 APIENTRY
 NtGdiDdDDIDestroyContext(_In_ const D3DKMT_DESTROYCONTEXT* unnamedParam1)
 {
-    if (!unnamedParam1)
-        STATUS_INVALID_PARAMETER;
-
-    if (!DxgAdapterCallbacks.RxgkIntPfnDestroyContext)
-        return STATUS_PROCEDURE_NOT_FOUND;
-
-    return DxgAdapterCallbacks.RxgkIntPfnDestroyContext(unnamedParam1);
+    DXG_FORWARD_IN(D3DKMT_DESTROYCONTEXT, RxgkIntPfnDestroyContext);
 }
 
 NTSTATUS
 APIENTRY
 NtGdiDdDDIDestroyDevice(_In_ const D3DKMT_DESTROYDEVICE* unnamedParam1)
 {
-    if (!unnamedParam1)
-        STATUS_INVALID_PARAMETER;
-
-    if (!DxgAdapterCallbacks.RxgkIntPfnDestroyDevice)
-        return STATUS_PROCEDURE_NOT_FOUND;
-
-    return DxgAdapterCallbacks.RxgkIntPfnDestroyDevice(unnamedParam1);
+    DXG_FORWARD_IN(D3DKMT_DESTROYDEVICE, RxgkIntPfnDestroyDevice);
 }
 
 NTSTATUS
 APIENTRY
 NtGdiDdDDIDestroyOverlay(_In_ const D3DKMT_DESTROYOVERLAY* unnamedParam1)
 {
-    if (!unnamedParam1)
-        STATUS_INVALID_PARAMETER;
-
-    if (!DxgAdapterCallbacks.RxgkIntPfnDestroyOverlay)
-        return STATUS_PROCEDURE_NOT_FOUND;
-
-    return DxgAdapterCallbacks.RxgkIntPfnDestroyOverlay(unnamedParam1);
+    DXG_FORWARD_IN(D3DKMT_DESTROYOVERLAY, RxgkIntPfnDestroyOverlay);
 }
 
 NTSTATUS
 APIENTRY
 NtGdiDdDDIDestroySynchronizationObject(_In_ const D3DKMT_DESTROYSYNCHRONIZATIONOBJECT* unnamedParam1)
 {
-    if (!unnamedParam1)
-        STATUS_INVALID_PARAMETER;
-
-    if (!DxgAdapterCallbacks.RxgkIntPfnDestroySynchronizationObject)
-        return STATUS_PROCEDURE_NOT_FOUND;
-
-    return DxgAdapterCallbacks.RxgkIntPfnDestroySynchronizationObject(unnamedParam1);
+    DXG_FORWARD_IN(D3DKMT_DESTROYSYNCHRONIZATIONOBJECT, RxgkIntPfnDestroySynchronizationObject);
 }
 
 NTSTATUS
 APIENTRY
 NtGdiDdDDIEscape(_In_ const D3DKMT_ESCAPE* unnamedParam1)
 {
-    if (!unnamedParam1)
-        STATUS_INVALID_PARAMETER;
-
-    if (!DxgAdapterCallbacks.RxgkIntPfnEscape)
-        return STATUS_PROCEDURE_NOT_FOUND;
-
-    return DxgAdapterCallbacks.RxgkIntPfnEscape(unnamedParam1);
+    DXG_FORWARD_IN(D3DKMT_ESCAPE, RxgkIntPfnEscape);
 }
 
 NTSTATUS
 APIENTRY
 NtGdiDdDDIFlipOverlay(_In_ const D3DKMT_FLIPOVERLAY* unnamedParam1)
 {
-    if (!unnamedParam1)
-        STATUS_INVALID_PARAMETER;
-
-    if (!DxgAdapterCallbacks.RxgkIntPfnFlipOverlay)
-        return STATUS_PROCEDURE_NOT_FOUND;
-
-    return DxgAdapterCallbacks.RxgkIntPfnFlipOverlay(unnamedParam1);
+    DXG_FORWARD_IN(D3DKMT_FLIPOVERLAY, RxgkIntPfnFlipOverlay);
 }
 
 NTSTATUS
 APIENTRY
 NtGdiDdDDIGetContextSchedulingPriority(_Inout_ D3DKMT_GETCONTEXTSCHEDULINGPRIORITY* unnamedParam1)
 {
-    if (!unnamedParam1)
-        STATUS_INVALID_PARAMETER;
-
-    if (!DxgAdapterCallbacks.RxgkIntPfnGetContextSchedulingPriority)
-        return STATUS_PROCEDURE_NOT_FOUND;
-
-    return DxgAdapterCallbacks.RxgkIntPfnGetContextSchedulingPriority(unnamedParam1);
+    DXG_FORWARD_IN(D3DKMT_GETCONTEXTSCHEDULINGPRIORITY, RxgkIntPfnGetContextSchedulingPriority);
 }
 
 NTSTATUS
 APIENTRY
 NtGdiDdDDIGetDeviceState(_Inout_ D3DKMT_GETDEVICESTATE* unnamedParam1)
 {
-    if (!unnamedParam1)
-        STATUS_INVALID_PARAMETER;
-
-    if (!DxgAdapterCallbacks.RxgkIntPfnGetDeviceState)
-        return STATUS_PROCEDURE_NOT_FOUND;
-
-    return DxgAdapterCallbacks.RxgkIntPfnGetDeviceState(unnamedParam1);
+    DXG_FORWARD_INOUT(D3DKMT_GETDEVICESTATE, RxgkIntPfnGetDeviceState);
 }
 
 NTSTATUS
 APIENTRY
 NtGdiDdDDIGetDisplayModeList(_Inout_ D3DKMT_GETDISPLAYMODELIST* unnamedParam1)
 {
-    if (!unnamedParam1)
-        STATUS_INVALID_PARAMETER;
-
-    if (!DxgAdapterCallbacks.RxgkIntPfnGetDisplayModeList)
-        return STATUS_PROCEDURE_NOT_FOUND;
-
-    return DxgAdapterCallbacks.RxgkIntPfnGetDisplayModeList(unnamedParam1);
+    DXG_FORWARD_INOUT(D3DKMT_GETDISPLAYMODELIST, RxgkIntPfnGetDisplayModeList);
 }
 
 NTSTATUS
 APIENTRY
 NtGdiDdDDIGetMultisampleMethodList(_Inout_ D3DKMT_GETMULTISAMPLEMETHODLIST* unnamedParam1)
 {
-    if (!unnamedParam1)
-        STATUS_INVALID_PARAMETER;
-
-    if (!DxgAdapterCallbacks.RxgkIntPfnGetMultisampleMethodList)
-        return STATUS_PROCEDURE_NOT_FOUND;
-
-    return DxgAdapterCallbacks.RxgkIntPfnGetMultisampleMethodList(unnamedParam1);
+    DXG_FORWARD_INOUT(D3DKMT_GETMULTISAMPLEMETHODLIST, RxgkIntPfnGetMultisampleMethodList);
 }
 
 NTSTATUS
 APIENTRY
 NtGdiDdDDIGetPresentHistory(_Inout_ D3DKMT_GETPRESENTHISTORY* unnamedParam1)
 {
-    if (!unnamedParam1)
-        STATUS_INVALID_PARAMETER;
-
-    if (!DxgAdapterCallbacks.RxgkIntPfnGetPresentHistory)
-        return STATUS_PROCEDURE_NOT_FOUND;
-
-    return DxgAdapterCallbacks.RxgkIntPfnGetPresentHistory(unnamedParam1);
+    DXG_FORWARD_INOUT(D3DKMT_GETPRESENTHISTORY, RxgkIntPfnGetPresentHistory);
 }
 
 NTSTATUS
 APIENTRY
 NtGdiDdDDIGetRuntimeData(_In_ const D3DKMT_GETRUNTIMEDATA* unnamedParam1)
 {
-    if (!unnamedParam1)
-        STATUS_INVALID_PARAMETER;
-
-    if (!DxgAdapterCallbacks.RxgkIntPfnGetRuntimeData)
-        return STATUS_PROCEDURE_NOT_FOUND;
-
-    return DxgAdapterCallbacks.RxgkIntPfnGetRuntimeData(unnamedParam1);
+    DXG_FORWARD_IN(D3DKMT_GETRUNTIMEDATA, RxgkIntPfnGetRuntimeData);
 }
 
 NTSTATUS
 APIENTRY
 NtGdiDdDDIGetScanLine(_In_ D3DKMT_GETSCANLINE* unnamedParam1)
 {
-    if (!unnamedParam1)
-        STATUS_INVALID_PARAMETER;
-
-    if (!DxgAdapterCallbacks.RxgkIntPfnGetScanLine)
-        return STATUS_PROCEDURE_NOT_FOUND;
-
-    return DxgAdapterCallbacks.RxgkIntPfnGetScanLine(unnamedParam1);
+    DXG_FORWARD_INOUT(D3DKMT_GETSCANLINE, RxgkIntPfnGetScanLine);
 }
 
 NTSTATUS
 APIENTRY
 NtGdiDdDDIGetSharedPrimaryHandle(_Inout_ D3DKMT_GETSHAREDPRIMARYHANDLE* unnamedParam1)
 {
-    if (!unnamedParam1)
-        STATUS_INVALID_PARAMETER;
-
-    if (!DxgAdapterCallbacks.RxgkIntPfnGetSharedPrimaryHandle)
-        return STATUS_PROCEDURE_NOT_FOUND;
-
-    return DxgAdapterCallbacks.RxgkIntPfnGetSharedPrimaryHandle(unnamedParam1);
+    DXG_FORWARD_INOUT(D3DKMT_GETSHAREDPRIMARYHANDLE, RxgkIntPfnGetSharedPrimaryHandle);
 }
 
 NTSTATUS
 APIENTRY
 NtGdiDdDDIInvalidateActiveVidPn(_In_ const D3DKMT_INVALIDATEACTIVEVIDPN* unnamedParam1)
 {
-    if (!unnamedParam1)
-        STATUS_INVALID_PARAMETER;
-
-    if (!DxgAdapterCallbacks.RxgkIntPfnInvalidateActiveVidPn)
-        return STATUS_PROCEDURE_NOT_FOUND;
-
-    return DxgAdapterCallbacks.RxgkIntPfnInvalidateActiveVidPn(unnamedParam1);
+    DXG_FORWARD_IN(D3DKMT_INVALIDATEACTIVEVIDPN, RxgkIntPfnInvalidateActiveVidPn);
 }
 
 NTSTATUS
 APIENTRY
 NtGdiDdDDILock(_Inout_ D3DKMT_LOCK* unnamedParam1)
 {
-    if (!unnamedParam1)
-        STATUS_INVALID_PARAMETER;
-
-    if (!DxgAdapterCallbacks.RxgkIntPfnLock)
-        return STATUS_PROCEDURE_NOT_FOUND;
-
-    return DxgAdapterCallbacks.RxgkIntPfnLock(unnamedParam1);
+    DXG_FORWARD_INOUT(D3DKMT_LOCK, RxgkIntPfnLock);
 }
 
 NTSTATUS
 APIENTRY
 NtGdiDdDDIOpenResource(_Inout_ D3DKMT_OPENRESOURCE* unnamedParam1)
 {
-    if (!unnamedParam1)
-        STATUS_INVALID_PARAMETER;
-
-    if (!DxgAdapterCallbacks.RxgkIntPfnOpenResource)
-        return STATUS_PROCEDURE_NOT_FOUND;
-
-    return DxgAdapterCallbacks.RxgkIntPfnOpenResource(unnamedParam1);
+    DXG_FORWARD_INOUT(D3DKMT_OPENRESOURCE, RxgkIntPfnOpenResource);
 }
 
 NTSTATUS
 APIENTRY
 NtGdiDdDDIPollDisplayChildren(_In_ const D3DKMT_POLLDISPLAYCHILDREN* unnamedParam1)
 {
-    if (!unnamedParam1)
-        STATUS_INVALID_PARAMETER;
-
-    if (!DxgAdapterCallbacks.RxgkIntPfnPollDisplayChildren)
-        return STATUS_PROCEDURE_NOT_FOUND;
-
-    return DxgAdapterCallbacks.RxgkIntPfnPollDisplayChildren(unnamedParam1);
+    DXG_FORWARD_IN(D3DKMT_POLLDISPLAYCHILDREN, RxgkIntPfnPollDisplayChildren);
 }
 
 NTSTATUS
 APIENTRY
 NtGdiDdDDIPresent(_In_ D3DKMT_PRESENT* unnamedParam1)
 {
-    if (!unnamedParam1)
-        STATUS_INVALID_PARAMETER;
-
-    if (!DxgAdapterCallbacks.RxgkIntPfnPresent)
-        return STATUS_PROCEDURE_NOT_FOUND;
-
-    return DxgAdapterCallbacks.RxgkIntPfnPresent(unnamedParam1);
+    DXG_FORWARD_INOUT(D3DKMT_PRESENT, RxgkIntPfnPresent);
 }
 
 NTSTATUS
 APIENTRY
 NtGdiDdDDIQueryAdapterInfo(_Inout_ const D3DKMT_QUERYADAPTERINFO* unnamedParam1)
 {
-    if (!unnamedParam1)
-        STATUS_INVALID_PARAMETER;
+    D3DKMT_QUERYADAPTERINFO Request;
+    PVOID UserData;
+    PVOID KernelData = NULL;
+    NTSTATUS Status;
 
-    if (!DxgAdapterCallbacks.RxgkIntPfnQueryAdapterInfo)
+    if (!DxgEnsureInterface() || !DxgAdapterCallbacks.RxgkIntPfnQueryAdapterInfo)
         return STATUS_PROCEDURE_NOT_FOUND;
 
-    return DxgAdapterCallbacks.RxgkIntPfnQueryAdapterInfo(unnamedParam1);
+    Status = DxgCopyFromUser(&Request, (PVOID)(ULONG_PTR)unnamedParam1, sizeof(Request));
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    UserData = Request.pPrivateDriverData;
+
+    if (!UserData || !Request.PrivateDriverDataSize)
+    {
+        Request.pPrivateDriverData = NULL;
+        return DxgAdapterCallbacks.RxgkIntPfnQueryAdapterInfo(&Request);
+    }
+
+    if (Request.PrivateDriverDataSize > DXG_MAX_PRIVATE_DRIVER_DATA)
+        return STATUS_BUFFER_TOO_SMALL;
+
+    /*
+     * The private data is a buffer of the calling process and the provider
+     * writes into it, so it gets a kernel buffer and the answer is copied
+     * back afterwards.
+     */
+    KernelData = ExAllocatePoolWithTag(NonPagedPool,
+                                       Request.PrivateDriverDataSize,
+                                       'dXqB');
+    if (!KernelData)
+        return STATUS_INSUFFICIENT_RESOURCES;
+
+    Status = DxgCopyFromUser(KernelData, UserData, Request.PrivateDriverDataSize);
+    if (NT_SUCCESS(Status))
+    {
+        Request.pPrivateDriverData = KernelData;
+        Status = DxgAdapterCallbacks.RxgkIntPfnQueryAdapterInfo(&Request);
+    }
+
+    if (NT_SUCCESS(Status))
+        Status = DxgCopyToUser(UserData, KernelData, Request.PrivateDriverDataSize);
+
+    ExFreePool(KernelData);
+
+    return Status;
 }
 
 NTSTATUS
 APIENTRY
 NtGdiDdDDIQueryAllocationResidency(_In_ const D3DKMT_QUERYALLOCATIONRESIDENCY* unnamedParam1)
 {
-    if (!unnamedParam1)
-        STATUS_INVALID_PARAMETER;
-
-    if (!DxgAdapterCallbacks.RxgkIntPfnQueryAllocationResidency)
-        return STATUS_PROCEDURE_NOT_FOUND;
-
-    return DxgAdapterCallbacks.RxgkIntPfnQueryAllocationResidency(unnamedParam1);
+    DXG_FORWARD_IN(D3DKMT_QUERYALLOCATIONRESIDENCY, RxgkIntPfnQueryAllocationResidency);
 }
 
 NTSTATUS
 APIENTRY
 NtGdiDdDDIQueryResourceInfo(_Inout_ D3DKMT_QUERYRESOURCEINFO* unnamedParam1)
 {
-    if (!unnamedParam1)
-        STATUS_INVALID_PARAMETER;
-
-    if (!DxgAdapterCallbacks.RxgkIntPfnQueryResourceInfo)
-        return STATUS_PROCEDURE_NOT_FOUND;
-
-    return DxgAdapterCallbacks.RxgkIntPfnQueryResourceInfo(unnamedParam1);
+    DXG_FORWARD_INOUT(D3DKMT_QUERYRESOURCEINFO, RxgkIntPfnQueryResourceInfo);
 }
 
 NTSTATUS
 APIENTRY
 NtGdiDdDDIQueryStatistics(_Inout_ const D3DKMT_QUERYSTATISTICS* unnamedParam1)
 {
-    if (!unnamedParam1)
-        STATUS_INVALID_PARAMETER;
-
-    if (!DxgAdapterCallbacks.RxgkIntPfnQueryStatistics)
-        return STATUS_PROCEDURE_NOT_FOUND;
-
-    return DxgAdapterCallbacks.RxgkIntPfnQueryStatistics(unnamedParam1);
+    DXG_FORWARD_IN(D3DKMT_QUERYSTATISTICS, RxgkIntPfnQueryStatistics);
 }
 
 NTSTATUS
@@ -524,9 +825,9 @@ APIENTRY
 NtGdiDdDDIReleaseProcessVidPnSourceOwners(_In_ HANDLE unnamedParam1)
 {
     if (!unnamedParam1)
-        STATUS_INVALID_PARAMETER;
+        return STATUS_INVALID_PARAMETER;
 
-    if (!DxgAdapterCallbacks.RxgkIntPfnReleaseProcessVidPnSourceOwners)
+    if (!DxgEnsureInterface() || !DxgAdapterCallbacks.RxgkIntPfnReleaseProcessVidPnSourceOwners)
         return STATUS_PROCEDURE_NOT_FOUND;
 
     return DxgAdapterCallbacks.RxgkIntPfnReleaseProcessVidPnSourceOwners(unnamedParam1);
@@ -536,78 +837,42 @@ NTSTATUS
 APIENTRY
 NtGdiDdDDIRender(_In_ D3DKMT_RENDER* unnamedParam1)
 {
-    if (!unnamedParam1)
-        STATUS_INVALID_PARAMETER;
-
-    if (!DxgAdapterCallbacks.RxgkIntPfnRender)
-        return STATUS_PROCEDURE_NOT_FOUND;
-
-    return DxgAdapterCallbacks.RxgkIntPfnRender(unnamedParam1);
+    DXG_FORWARD_INOUT(D3DKMT_RENDER, RxgkIntPfnRender);
 }
 
 NTSTATUS
 APIENTRY
 NtGdiDdDDISetAllocationPriority(_In_ const D3DKMT_SETALLOCATIONPRIORITY* unnamedParam1)
 {
-    if (!unnamedParam1)
-        STATUS_INVALID_PARAMETER;
-
-    if (!DxgAdapterCallbacks.RxgkIntPfnSetAllocationPriority)
-        return STATUS_PROCEDURE_NOT_FOUND;
-
-    return DxgAdapterCallbacks.RxgkIntPfnSetAllocationPriority(unnamedParam1);
+    DXG_FORWARD_IN(D3DKMT_SETALLOCATIONPRIORITY, RxgkIntPfnSetAllocationPriority);
 }
 
 NTSTATUS
 APIENTRY
 NtGdiDdDDISetContextSchedulingPriority(_In_ const D3DKMT_SETCONTEXTSCHEDULINGPRIORITY* unnamedParam1)
 {
-    if (!unnamedParam1)
-        STATUS_INVALID_PARAMETER;
-
-    if (!DxgAdapterCallbacks.RxgkIntPfnSetContextSchedulingPriority)
-        return STATUS_PROCEDURE_NOT_FOUND;
-
-    return DxgAdapterCallbacks.RxgkIntPfnSetContextSchedulingPriority(unnamedParam1);
+    DXG_FORWARD_IN(D3DKMT_SETCONTEXTSCHEDULINGPRIORITY, RxgkIntPfnSetContextSchedulingPriority);
 }
 
 NTSTATUS
 APIENTRY
 NtGdiDdDDISetDisplayMode(_In_ const D3DKMT_SETDISPLAYMODE* unnamedParam1)
 {
-    if (!unnamedParam1)
-        STATUS_INVALID_PARAMETER;
-
-    if (!DxgAdapterCallbacks.RxgkIntPfnSetDisplayMode)
-        return STATUS_PROCEDURE_NOT_FOUND;
-
-    return DxgAdapterCallbacks.RxgkIntPfnSetDisplayMode(unnamedParam1);
+    DXG_FORWARD_IN(D3DKMT_SETDISPLAYMODE, RxgkIntPfnSetDisplayMode);
 }
 
 NTSTATUS
 APIENTRY
 NtGdiDdDDISetDisplayPrivateDriverFormat(_In_ const D3DKMT_SETDISPLAYPRIVATEDRIVERFORMAT* unnamedParam1)
 {
-    if (!unnamedParam1)
-        STATUS_INVALID_PARAMETER;
-
-    if (!DxgAdapterCallbacks.RxgkIntPfnSetDisplayPrivateDriverFormat)
-        return STATUS_PROCEDURE_NOT_FOUND;
-
-    return DxgAdapterCallbacks.RxgkIntPfnSetDisplayPrivateDriverFormat(unnamedParam1);
+    DXG_FORWARD_IN(D3DKMT_SETDISPLAYPRIVATEDRIVERFORMAT, RxgkIntPfnSetDisplayPrivateDriverFormat);
 }
 
 NTSTATUS
 APIENTRY
 NtGdiDdDDISetGammaRamp(_In_ const D3DKMT_SETGAMMARAMP* unnamedParam1)
 {
-    if (!unnamedParam1)
-        STATUS_INVALID_PARAMETER;
-
-    if (!DxgAdapterCallbacks.RxgkIntPfnSetGammaRamp)
-        return STATUS_PROCEDURE_NOT_FOUND;
-
-    return DxgAdapterCallbacks.RxgkIntPfnSetGammaRamp(unnamedParam1);
+    DXG_FORWARD_IN(D3DKMT_SETGAMMARAMP, RxgkIntPfnSetGammaRamp);
 }
 
 
@@ -615,102 +880,54 @@ NTSTATUS
 APIENTRY
 NtGdiDdDDISetQueuedLimit(_Inout_ const D3DKMT_SETQUEUEDLIMIT* unnamedParam1)
 {
-    if (!unnamedParam1)
-        STATUS_INVALID_PARAMETER;
-
-    if (!DxgAdapterCallbacks.RxgkIntPfnSetQueuedLimit)
-        return STATUS_PROCEDURE_NOT_FOUND;
-
-    return DxgAdapterCallbacks.RxgkIntPfnSetQueuedLimit(unnamedParam1);
+    DXG_FORWARD_IN(D3DKMT_SETQUEUEDLIMIT, RxgkIntPfnSetQueuedLimit);
 }
 
 NTSTATUS
 APIENTRY
 NtGdiDdDDISetVidPnSourceOwner(_In_ const D3DKMT_SETVIDPNSOURCEOWNER* unnamedParam1)
 {
-    if (!unnamedParam1)
-        STATUS_INVALID_PARAMETER;
-
-    if (!DxgAdapterCallbacks.RxgkIntPfnSetVidPnSourceOwner)
-        return STATUS_PROCEDURE_NOT_FOUND;
-
-    return DxgAdapterCallbacks.RxgkIntPfnSetVidPnSourceOwner(unnamedParam1);
+    DXG_FORWARD_IN(D3DKMT_SETVIDPNSOURCEOWNER, RxgkIntPfnSetVidPnSourceOwner);
 }
 
 NTSTATUS
 WINAPI
 NtGdiDdDDIUnlock(_In_ const D3DKMT_UNLOCK* unnamedParam1)
 {
-    if (!unnamedParam1)
-        STATUS_INVALID_PARAMETER;
-
-    if (!DxgAdapterCallbacks.RxgkIntPfnUnlock)
-        return STATUS_PROCEDURE_NOT_FOUND;
-
-    return DxgAdapterCallbacks.RxgkIntPfnUnlock(unnamedParam1);
+    DXG_FORWARD_IN(D3DKMT_UNLOCK, RxgkIntPfnUnlock);
 }
 
 NTSTATUS
 APIENTRY
 NtGdiDdDDIUpdateOverlay(_In_ const D3DKMT_UPDATEOVERLAY* unnamedParam1)
 {
-    if (!unnamedParam1)
-        STATUS_INVALID_PARAMETER;
-
-    if (!DxgAdapterCallbacks.RxgkIntPfnUpdateOverlay)
-        return STATUS_PROCEDURE_NOT_FOUND;
-
-    return DxgAdapterCallbacks.RxgkIntPfnUpdateOverlay(unnamedParam1);
+    DXG_FORWARD_IN(D3DKMT_UPDATEOVERLAY, RxgkIntPfnUpdateOverlay);
 }
 
 NTSTATUS
 APIENTRY
 NtGdiDdDDIWaitForIdle(_In_ const D3DKMT_WAITFORIDLE* unnamedParam1)
 {
-    if (!unnamedParam1)
-        STATUS_INVALID_PARAMETER;
-
-    if (!DxgAdapterCallbacks.RxgkIntPfnWaitForIdle)
-        return STATUS_PROCEDURE_NOT_FOUND;
-
-    return DxgAdapterCallbacks.RxgkIntPfnWaitForIdle(unnamedParam1);
+    DXG_FORWARD_IN(D3DKMT_WAITFORIDLE, RxgkIntPfnWaitForIdle);
 }
 
 NTSTATUS
 APIENTRY
 NtGdiDdDDIWaitForSynchronizationObject(_In_ const D3DKMT_WAITFORSYNCHRONIZATIONOBJECT* unnamedParam1)
 {
-    if (!unnamedParam1)
-        STATUS_INVALID_PARAMETER;
-
-    if (!DxgAdapterCallbacks.RxgkIntPfnWaitForSynchronizationObject)
-        return STATUS_PROCEDURE_NOT_FOUND;
-
-    return DxgAdapterCallbacks.RxgkIntPfnWaitForSynchronizationObject(unnamedParam1);
+    DXG_FORWARD_IN(D3DKMT_WAITFORSYNCHRONIZATIONOBJECT, RxgkIntPfnWaitForSynchronizationObject);
 }
 
 NTSTATUS
 APIENTRY
 NtGdiDdDDIWaitForVerticalBlankEvent(_In_ const D3DKMT_WAITFORVERTICALBLANKEVENT* unnamedParam1)
 {
-    if (!unnamedParam1)
-        STATUS_INVALID_PARAMETER;
-
-    if (!DxgAdapterCallbacks.RxgkIntPfnWaitForVerticalBlankEvent)
-        return STATUS_PROCEDURE_NOT_FOUND;
-
-    return DxgAdapterCallbacks.RxgkIntPfnWaitForVerticalBlankEvent(unnamedParam1);
+    DXG_FORWARD_IN(D3DKMT_WAITFORVERTICALBLANKEVENT, RxgkIntPfnWaitForVerticalBlankEvent);
 }
 
 NTSTATUS
 APIENTRY
 NtGdiDdDDISignalSynchronizationObject(_In_ const D3DKMT_SIGNALSYNCHRONIZATIONOBJECT* unnamedParam1)
 {
-    if (!unnamedParam1)
-        STATUS_INVALID_PARAMETER;
-
-    if (!DxgAdapterCallbacks.RxgkIntPfnSignalSynchronizationObject)
-        return STATUS_PROCEDURE_NOT_FOUND;
-
-    return DxgAdapterCallbacks.RxgkIntPfnSignalSynchronizationObject(unnamedParam1);
+    DXG_FORWARD_IN(D3DKMT_SIGNALSYNCHRONIZATIONOBJECT, RxgkIntPfnSignalSynchronizationObject);
 }

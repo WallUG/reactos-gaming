@@ -7,7 +7,9 @@
 
 #pragma once
 
+#include <wingdi.h>
 #include <d3dkmddi.h>
+#include <d3dkmthk.h>
 
 /*
  * Every structure in here is shared across two or more modules and doesn't currently
@@ -351,12 +353,48 @@ DXGADAPTER_SETCONTEXTSCHEDULINGPRIORITY(_In_ const D3DKMT_SETCONTEXTSCHEDULINGPR
 typedef DXGADAPTER_SETCONTEXTSCHEDULINGPRIORITY *PDXGADAPTER_SETCONTEXTSCHEDULINGPRIORITY;
 
 /*
+ * Apertura de adaptador: en Windows la resuelve win32k, pero necesita el
+ * adaptador real de dxgkrnl (el handle, el LUID y el VidPnSourceId). Con
+ * display-only hay un solo adaptador, asi que el HDC y el nombre solo se
+ * usan para validar la peticion.
+ */
+typedef
+NTSTATUS
+DXGADAPTER_OPENADAPTERFROMHDC(_Inout_ D3DKMT_OPENADAPTERFROMHDC* unnamedParam1);
+
+typedef DXGADAPTER_OPENADAPTERFROMHDC *PDXGADAPTER_OPENADAPTERFROMHDC;
+
+typedef
+NTSTATUS
+DXGADAPTER_OPENADAPTERFROMDEVICENAME(_Inout_ D3DKMT_OPENADAPTERFROMDEVICENAME* unnamedParam1);
+
+typedef DXGADAPTER_OPENADAPTERFROMDEVICENAME *PDXGADAPTER_OPENADAPTERFROMDEVICENAME;
+
+typedef
+NTSTATUS
+DXGADAPTER_OPENADAPTERFROMGDIDISPLAYNAME(_Inout_ D3DKMT_OPENADAPTERFROMGDIDISPLAYNAME* unnamedParam1);
+
+typedef DXGADAPTER_OPENADAPTERFROMGDIDISPLAYNAME *PDXGADAPTER_OPENADAPTERFROMGDIDISPLAYNAME;
+
+/*
  * This structure is the callbacks list that exist between DXGKNRL and Win32k.
  * This private interface is undocumented and changes with every Windows update
  * that remotely touches WDDM.
  *
  * Reversing this isn't possible until we can throw our DxgKrnl into vista or above at runtime.
  * But this cannot happen without us first supporting watchdog.
+ *
+ * Contract of the table:
+ * - win32k calls the provider with a copy of the request in kernel memory, so
+ *   the provider never sees a pointer of the calling process. The pointers
+ *   that the request holds inside (the private data, the rectangles, the
+ *   surfaces) still belong to the calling process: the provider must not use
+ *   them unless win32k bounces them, which it only does for the calls that
+ *   need it (the device name of the opening by device name and the private
+ *   data of the query of the information of the adapter).
+ * - The provider answers STATUS_PROCEDURE_NOT_FOUND when it does not handle a
+ *   call. That is the answer that lets the emulation of user mode of gdi32
+ *   take over the call.
  */
 typedef struct _REACTOS_WIN32K_DXGKRNL_INTERFACE
 {
@@ -407,4 +445,18 @@ typedef struct _REACTOS_WIN32K_DXGKRNL_INTERFACE
     PDXGADAPTER_SETDISPLAYMODE RxgkIntPfnSetDisplayMode;
     PDXGADAPTER_SETDISPLAYPRIVATEDRIVERFORMAT RxgkIntPfnSetDisplayPrivateDriverFormat;
     PDXGADAPTER_UNLOCK RxgkIntPfnUnlock;
+    PDXGADAPTER_OPENADAPTERFROMHDC RxgkIntPfnOpenAdapterFromHdc;
+    PDXGADAPTER_OPENADAPTERFROMDEVICENAME RxgkIntPfnOpenAdapterFromDeviceName;
+    PDXGADAPTER_OPENADAPTERFROMGDIDISPLAYNAME RxgkIntPfnOpenAdapterFromGdiDisplayName;
 } REACTOS_WIN32K_DXGKRNL_INTERFACE, *PREACTOS_WIN32K_DXGKRNL_INTERFACE;
+
+/*
+ * Payload of IOCTL_VIDEO_DDI_FUNC_GET_INTERFACE: win32k asks dxgkrnl for
+ * the callback table and gets it back here. Size lets both sides detect a
+ * mismatch of the interface layout.
+ */
+typedef struct _DXGKRNL_WIN32K_INTERFACE_REQUEST
+{
+    ULONG Size;
+    REACTOS_WIN32K_DXGKRNL_INTERFACE Interface;
+} DXGKRNL_WIN32K_INTERFACE_REQUEST, *PDXGKRNL_WIN32K_INTERFACE_REQUEST;

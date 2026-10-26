@@ -249,4 +249,11 @@ if exist "%WINDIR%\system32\drivers\wddm_dod.sys" (
     dbgprint --process "%WINDIR%\bin\dxgkrnl_apitest.exe StartWddmDod"
 )
 
+rem win32k asks dxgkrnl for the win32k<->dxgkrnl interface and opens the
+rem adapter of display-only through it.
+if exist "%WINDIR%\system32\drivers\wddm_dod.sys" (
+    dbgprint NT6SUITE dxgkrnl D3dkmtOpenAdapter
+    dbgprint --process "%WINDIR%\bin\dxgkrnl_apitest.exe D3dkmtOpenAdapter"
+)
+
 dbgprint NT6REGTEST-DONE
