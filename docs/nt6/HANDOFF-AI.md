@@ -447,6 +447,7 @@ fuentes), pero es una libreria estatica (`libvkd3d.a`) enlazada dentro de
 ### 3.4 Commits recientes (no reverterlos)
 
 ```
+10562c61333 [NT6] Fase 5.1: el path display-only con VidPn propio (ownership, commit y presentacion)
 88cc747dbe6 [NT6] Fase 4.6: el plan de largo plazo de WDDM completo, con el estado verificado
 a9a3496975c [NT6] Fase 4.5: el contrato de las 60 exports D3DKMT* es honesto y completo
 96bc3c91b5d [NT6] Fase 4.4: win32k engancha a dxgkrnl de verdad (CORE-20027)
