@@ -181,9 +181,67 @@ DxgkInitializeDisplayOnlyDriver(
   _In_ PUNICODE_STRING             RegistryPath,
   _In_ PKMDDOD_INITIALIZATION_DATA KmdDodInitializationData)
 {
+    DRIVER_INITIALIZATION_DATA InitData;
+
     RddmChoice = KmDod;
-    /* We can just Call this */
-    return DxgkInitialize(DriverObject, RegistryPath, (PDRIVER_INITIALIZATION_DATA)KmdDodInitializationData);
+
+    if (!KmdDodInitializationData)
+        return STATUS_INVALID_PARAMETER;
+
+    /*
+     * El layout de KMDDOD no es el de WDDM completo, asi que la conversion
+     * se hace campo a campo. Con un cast los callbacks de VidPn
+     * (CommitVidPn y PresentDisplayOnly) acababan en los offsets de otros
+     * campos y dxgkrnl nunca llamaba al miniport.
+     */
+    RtlZeroMemory(&InitData, sizeof(InitData));
+
+    InitData.Version = KmdDodInitializationData->Version;
+    InitData.DxgkDdiAddDevice = KmdDodInitializationData->DxgkDdiAddDevice;
+    InitData.DxgkDdiStartDevice = KmdDodInitializationData->DxgkDdiStartDevice;
+    InitData.DxgkDdiStopDevice = KmdDodInitializationData->DxgkDdiStopDevice;
+    InitData.DxgkDdiRemoveDevice = KmdDodInitializationData->DxgkDdiRemoveDevice;
+    InitData.DxgkDdiDispatchIoRequest = KmdDodInitializationData->DxgkDdiDispatchIoRequest;
+    InitData.DxgkDdiInterruptRoutine = KmdDodInitializationData->DxgkDdiInterruptRoutine;
+    InitData.DxgkDdiDpcRoutine = KmdDodInitializationData->DxgkDdiDpcRoutine;
+    InitData.DxgkDdiQueryChildRelations = KmdDodInitializationData->DxgkDdiQueryChildRelations;
+    InitData.DxgkDdiQueryChildStatus = KmdDodInitializationData->DxgkDdiQueryChildStatus;
+    InitData.DxgkDdiQueryDeviceDescriptor = KmdDodInitializationData->DxgkDdiQueryDeviceDescriptor;
+    InitData.DxgkDdiSetPowerState = KmdDodInitializationData->DxgkDdiSetPowerState;
+    InitData.DxgkDdiNotifyAcpiEvent = KmdDodInitializationData->DxgkDdiNotifyAcpiEvent;
+    InitData.DxgkDdiResetDevice = KmdDodInitializationData->DxgkDdiResetDevice;
+    InitData.DxgkDdiUnload = KmdDodInitializationData->DxgkDdiUnload;
+    InitData.DxgkDdiQueryInterface = KmdDodInitializationData->DxgkDdiQueryInterface;
+    InitData.DxgkDdiControlEtwLogging = KmdDodInitializationData->DxgkDdiControlEtwLogging;
+    InitData.DxgkDdiQueryAdapterInfo = KmdDodInitializationData->DxgkDdiQueryAdapterInfo;
+    InitData.DxgkDdiSetPalette = KmdDodInitializationData->DxgkDdiSetPalette;
+    InitData.DxgkDdiSetPointerPosition = KmdDodInitializationData->DxgkDdiSetPointerPosition;
+    InitData.DxgkDdiSetPointerShape = KmdDodInitializationData->DxgkDdiSetPointerShape;
+    InitData.DxgkDdiEscape = KmdDodInitializationData->DxgkDdiEscape;
+    InitData.DxgkDdiCollectDbgInfo = KmdDodInitializationData->DxgkDdiCollectDbgInfo;
+    InitData.DxgkDdiIsSupportedVidPn = KmdDodInitializationData->DxgkDdiIsSupportedVidPn;
+    InitData.DxgkDdiRecommendFunctionalVidPn = KmdDodInitializationData->DxgkDdiRecommendFunctionalVidPn;
+    InitData.DxgkDdiEnumVidPnCofuncModality = KmdDodInitializationData->DxgkDdiEnumVidPnCofuncModality;
+    InitData.DxgkDdiSetVidPnSourceVisibility = KmdDodInitializationData->DxgkDdiSetVidPnSourceVisibility;
+    InitData.DxgkDdiCommitVidPn = KmdDodInitializationData->DxgkDdiCommitVidPn;
+    InitData.DxgkDdiUpdateActiveVidPnPresentPath = KmdDodInitializationData->DxgkDdiUpdateActiveVidPnPresentPath;
+    InitData.DxgkDdiRecommendMonitorModes = KmdDodInitializationData->DxgkDdiRecommendMonitorModes;
+    InitData.DxgkDdiGetScanLine = KmdDodInitializationData->DxgkDdiGetScanLine;
+    InitData.DxgkDdiQueryVidPnHWCapability = KmdDodInitializationData->DxgkDdiQueryVidPnHWCapability;
+    InitData.DxgkDdiStopDeviceAndReleasePostDisplayOwnership = KmdDodInitializationData->DxgkDdiStopDeviceAndReleasePostDisplayOwnership;
+    InitData.DxgkDdiSystemDisplayEnable = KmdDodInitializationData->DxgkDdiSystemDisplayEnable;
+    InitData.DxgkDdiSystemDisplayWrite = KmdDodInitializationData->DxgkDdiSystemDisplayWrite;
+    InitData.DxgkDdiGetChildContainerId = KmdDodInitializationData->DxgkDdiGetChildContainerId;
+    InitData.DxgkDdiSetPowerComponentFState = KmdDodInitializationData->DxgkDdiSetPowerComponentFState;
+    InitData.DxgkDdiPowerRuntimeControlRequest = KmdDodInitializationData->DxgkDdiPowerRuntimeControlRequest;
+    InitData.DxgkDdiNotifySurpriseRemoval = KmdDodInitializationData->DxgkDdiNotifySurpriseRemoval;
+#if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WDDM2_0)
+    InitData.DxgkDdiPowerRuntimeSetDeviceHandle = KmdDodInitializationData->DxgkDdiPowerRuntimeSetDeviceHandle;
+#endif
+    InitData.DxgkDdiPresentDisplayOnly = KmdDodInitializationData->DxgkDdiPresentDisplayOnly;
+    InitData.DxgkDdiQueryDisplayConfig = KmdDodInitializationData->DxgkDdiQueryDisplayConfig;
+
+    return DxgkInitialize(DriverObject, RegistryPath, &InitData);
 }
 
 #endif

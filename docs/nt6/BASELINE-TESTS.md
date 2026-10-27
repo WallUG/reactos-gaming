@@ -8,15 +8,16 @@ Generado con el arnes de regresion sobre las suites de kernel32 y advapi32
 | LiveCD 0x502 (5.2) | 65 | 6778 | 258 | 26 |
 | LiveCD 0x502-nt6 (6.0) | 65 | 6909 | 258 | 26 |
 | **Instalado 0x502 (5.2)** | 70 | 7796 | 27 | 87 |
-| **Instalado 0x600-nt6 (6.0)** | 74 | 8030 | 27 | 79 |
+| **Instalado 0x600-nt6 (6.0)** | 75 | 8057 | 27 | 79 |
 
 Los numeros de la tabla 0x600 son los de la corrida con las suites `StartDxgKrnl`
 (Fase 4.1), `DxgKrnlHandshake` (Fase 4.2), `StartWddmDod` (Fase 4.3),
-`D3dkmtOpenAdapter` (Fase 4.4) y `D3dkmtContract` (Fase 4.5) incluidas. En las
-dos configuraciones, `ServiceNetwork` puede restar **7 tests** y anadir **1
-fallo** (`Our socket wasn't found!`, el socket del servicio se publica tarde):
-con esa suite inestable movida, 0x502 da **7789 tests y 28 fallos** y 0x600
-da **8023 tests y 28 fallos**. Es el unico numero que cambia entre corridas.
+`D3dkmtOpenAdapter` (Fase 4.4), `D3dkmtContract` (Fase 4.5) y `DxgkrnlVidPn`
+(Fase 5.1) incluidas. En las dos configuraciones, `ServiceNetwork` puede restar
+**7 tests** y anadir **1 fallo** (`Our socket wasn't found!`, el socket del
+servicio se publica tarde): con esa suite inestable movida, 0x502 da **7789
+tests y 28 fallos** y 0x600 da **8047 tests y 28 fallos**. Es el unico numero
+que cambia entre corridas.
 Ademas, el SCM tiene una carrera intermitente (heap de RTL) que puede colgar
 la corrida entera: cuando pasa, el arnes la reporta como `finished=False` con
 la suite que falto, y hay que relanzarla.
@@ -162,23 +163,25 @@ que el servicio publica su socket, no del codigo.
 ## Sistema instalado 0x600-nt6 (6.0)
 
 La variante NT 6.0 completa (`DLL_EXPORT_VERSION=0x600`, `NT6_PRODUCT_VERSION=ON`,
-`-DNT6_REGTEST=ON`) corre **74 suites, 8030 tests y 27 fallos**, sin ninguna
+`-DNT6_REGTEST=ON`) corre **75 suites, 8057 tests y 27 fallos**, sin ninguna
 suite perdida ni ninguna excepcion no controlada.
 
-Las 74 suites son las 69 de antes mas `StartDxgKrnl`, la del PR de la Fase 4.1
+Las 75 suites son las 69 de antes mas `StartDxgKrnl`, la del PR de la Fase 4.1
 (`modules/rostests/apitests/dxgkrnl/`, **5 tests, 0 fallos**),
 `DxgKrnlHandshake`, la del PR de la Fase 4.2
 (`modules/rostests/kmtests/dxgkrnl/`, **19 tests, 0 fallos**),
 `StartWddmDod`, la del PR de la Fase 4.3
 (`modules/rostests/apitests/dxgkrnl/`, **5 tests, 0 fallos**),
 `D3dkmtOpenAdapter`, la del PR de la Fase 4.4
-(`modules/rostests/apitests/dxgkrnl/`, **14 tests, 0 fallos**), y
+(`modules/rostests/apitests/dxgkrnl/`, **14 tests, 0 fallos**),
 `D3dkmtContract`, la del PR de la Fase 4.5
-(`modules/rostests/apitests/gdi32/`, **28 tests, 0 fallos**). Los 27 fallos son
-los de la linea base, sin ninguno nuevo: en esta corrida `ServiceNetwork` dio
-32 de sus 39 checks y 1 fallo (el socket llega tarde, la inestabilidad ya
+(`modules/rostests/apitests/gdi32/`, **28 tests, 0 fallos**), y
+`DxgkrnlVidPn`, la de la Fase 5.1
+(`modules/rostests/apitests/dxgkrnl/`, **24 tests, 0 fallos**). Los 27 fallos
+son los de la linea base, sin ninguno nuevo: en esta corrida `ServiceNetwork`
+dio 32 de sus 39 checks y 1 fallo (el socket llega tarde, la inestabilidad ya
 documentada), asi que el total queda en **27**. La aritmetica:
-7988 + 14 + 28 = **8030**. No hay ninguna regresion.
+7988 + 14 + 28 + 27 = **8057**. No hay ninguna regresion.
 
 ### Carrera del SCM que rompia la puerta de 0x600 (bug pre-existente, CORREGIDO)
 
@@ -632,7 +635,11 @@ de las exports `D3DKMT*` de gdi32 visto desde user mode:
    adaptador ya no esta).
 4. **Las llamadas que necesitan una GPU real no mienten**: `D3DKMTPresent` y
    `D3DKMTQueryStatistics` ⇒ `STATUS_NOT_SUPPORTED`, no un exito falso ni el
-   ambiguo `STATUS_PROCEDURE_NOT_FOUND` ("nadie lo implemento").
+   ambiguo `STATUS_PROCEDURE_NOT_FOUND` ("nadie lo implemento"). Con la Fase
+   5.1, `D3DKMTPresent` **si llega al provider** en la linea de 0x600 (que ya
+   presenta de verdad), y entonces responde con la verdad del request
+   (`STATUS_INVALID_HANDLE` si no hay ese device). El test acepta las dos
+   respuestas honestas segun la linea, y sigue rechazando el exito falso.
 
 En 0x600 son **28 tests y 0 fallos**:
 
@@ -664,6 +671,68 @@ Lo que prueba el contrato, linea a linea:
 - Que los **handles son opacos y no nulos**, y que un handle de la emulacion no
   se confunde con uno del provider (etiquetas distintas: `0x0ada0000`/`0x0de00000`
   frente a `0x0d3a0000`/`0x0d3e0000`).
+
+### `DxgkrnlVidPn` (suite del PR de la Fase 5.1)
+
+La suite propia de `modules/rostests/apitests/dxgkrnl/` comprueba el **path
+display-only con VidPn real** de punta a punta, desde user mode:
+
+1. Se resuelven las exports `D3DKMT*` **por nombre** en `gdi32.dll`
+   (`D3DKMTOpenAdapterFromHdc`, `D3DKMTCreateDevice`, `D3DKMTDestroyDevice`,
+   `D3DKMTSetVidPnSourceOwner`, `D3DKMTQueryAdapterInfo`,
+   `D3DKMTCloseAdapter`).
+2. **El adaptador** se abre con el handle de DC de la pantalla y el kernel
+   pregunta al miniport por su display (`DxgkDdiQueryDisplayConfig`): el
+   miniport publica 1 source, 1 target y 640x480x32.
+3. **Los datos privados del miniport** se leen con
+   `D3DKMTQueryAdapterInfo(KMTQAITYPE_UMDRIVERPRIVATE)`: salen la firma
+   `0x4d446457`, el modo del display y los contadores de commit y de
+   presentacion.
+4. **El device** se crea con `D3DKMTCreateDevice` y devuelve un handle del
+   kernel (no de la emulacion: las etiquetas son distintas).
+5. **Tomar la propiedad de la fuente 0** (`D3DKMTSetVidPnSourceOwner` con
+   `EXCLUSIVE`) hace tres cosas, y las tres se comprueba en el miniport:
+   el **commit** del VidPn (el miniport valida que el target, el modo y los
+   paths correspondan con su display y lo acepta), la **presentacion** de la
+   fuente (se copian 1228800 bytes al framebuffer y sale un checksum) y el
+   **callback de progreso** del miniport, que termina con 0.
+6. **Los errores se responden con verdad**: una fuente que no existe en el
+   adaptador ⇒ `STATUS_INVALID_PARAMETER`; un device que no es del kernel ⇒
+   `STATUS_INVALID_HANDLE`.
+7. **Soltar la propiedad** (source count 0) vuelve a commitear el VidPn, esta
+   vez con 0 sources, y el miniport lo acepta.
+
+En 0x600 son **24 tests y 0 fallos**:
+
+```
+NT6SUITE dxgkrnl DxgkrnlVidPn
+WddmDod: commit 1 aceptado (1 source(s), 1 target(s), 1 path(s))
+DxgKrnl: commit 1: 1 source(s), 1 target(s), 1 path(s)
+WddmDod: DxgkDdiPresentDisplayOnly source=0 bytes=4
+DxgKrnl: la presentacion del source 0 termino con 0
+WddmDod: presentacion 1: 1228800 bytes copiados, suma 0xdcc1a800
+DxgkrnlVidPn: 24 tests executed (0 marked as todo, 0 failures), 0 skipped.
+```
+
+La suite **no corre en 0x502**: el miniport display-only no esta en la imagen
+de 5.2 (la linea de 5.2 no cambia con esta fase). El `.cmd` la guarda con
+`if exist "%WINDIR%\system32\drivers\wddm_dod.sys"`, igual que las otras
+suites de `dxgkrnl`.
+
+Lo que prueba, linea a linea:
+
+- Que el path display-only de dxgkrnl **existe de verdad**: antes de esta
+  fase, `DxgkDdiCommitVidPn` y `DxgkDdiPresentDisplayOnly` **no los invocaba
+  nadie**, porque `displib` hacia un cast entre `KMDDOD_INITIALIZATION_DATA` y
+  `DRIVER_INITIALIZATION_DATA` (layouts distintos) y los callbacks se leian en
+  offsets equivocados.
+- Que el **contrato con el miniport** es el de Windows: el kernel decide la
+  configuracion del VidPn y el miniport la acepta o la rechaza con su
+  validacion propia.
+- Que la **presentacion** llega al framebuffer con el callback de progreso de
+  Windows (`DXGK_PRESENT_DISPLAYONLY_PROGRESS_ID_COMPLETE`).
+- Que los **handles del kernel** no se confunden con los de la emulacion de
+  user mode (`0x0d3a0000`/`0x0d3e0000` frente a `0x0ada0000`/`0x0de00000`).
 
 ### `SetFileInformationByHandle` en FAT
 
@@ -870,6 +939,62 @@ se puede comparar al milisegundo.
   Windows. `FindFiles`: 4 -> 0 fallos.
 - `docs/nt6/BASELINE-TESTS.md`: documentada la decision de no activar el
   manifiesto comctl32 v6 por defecto por el crash de csrss.
+
+### Cambios de la Fase 5.1 (R0: el path display-only con VidPn real)
+
+- `sdk/lib/drivers/rddm/displib/Dxgk.c`: `DxgkInitializeDisplayOnlyDriver` ya
+  no hace un cast entre `KMDDOD_INITIALIZATION_DATA` y
+  `DRIVER_INITIALIZATION_DATA` (dos structs con layouts distintos: los
+  callbacks `DxgkDdiCommitVidPn` y `DxgkDdiPresentDisplayOnly` se leian en
+  offsets equivocados y **nadie los invocaba nunca**). Ahora el mapeo es campo
+  a campo.
+- `sdk/include/ddk/d3dkmddi.h`: los tipos del contrato del VidPn display-only
+  (`DXGK_VIDPN_SOURCE/TARGET/PATH/CONFIG`, `DXGKARG_QUERYDISPLAYCONFIG`,
+  `DXGKDDI_QUERYDISPLAYCONFIG`) y `DXGKARG_COMMITVIDPN` con la configuracion
+  del VidPn.
+- `sdk/include/ddk/dispmprt.h`: la extension de ReactOS con
+  `DxgkDdiPresentDisplayOnly` y `DxgkDdiQueryDisplayConfig`, al final de
+  `DRIVER_INITIALIZATION_DATA` y guardada por version de la interfaz (la
+  compilacion de 5.2 usa el contrato de Vista, donde esos tipos no existen).
+- `win32ss/drivers/displays/wddm_dod/`: el miniport publica su display real
+  (640x480x32) con `DxgkDdiQueryDisplayConfig`, valida el commit contra ese
+  display, presenta con `DxgkDdiPresentDisplayOnly` (copia al framebuffer,
+  checksum y callback de progreso) y expone los contadores por
+  `D3DKMTQueryAdapterInfo`.
+- `drivers/wddm/dxgkrnl/dxgvidpn.c` (nuevo): el gestor de VidPn por adaptador
+  (sources, targets, paths), el commit real con la configuracion que decide el
+  kernel, la presentacion real y el ownership de las fuentes.
+- `win32ss/gdi/ntgdi/d3dkmt.c`: tres arreglos. Uno, el rebote de `pType` y
+  `pVidPnSourceId` de `SetVidPnSourceOwner` (el macro generico no los rebota y
+  el kernel leia punteros de user mode). Dos, **los syscalls que devuelven
+  datos en el struct y usaban el macro `IN`** (`CreateDevice`, `CreateContext`,
+  `CreateOverlay`, `CreateSynchronizationObject`,
+  `GetContextSchedulingPriority`, `QueryStatistics`): con `IN` el resultado
+  **nunca se copiaba de vuelta** a user mode, asi que `D3DKMTCreateDevice`
+  devolvia un device handle vacio y todo lo que venia despues fallaba con
+  `STATUS_INVALID_HANDLE`. Tres, los que son `_In_ const` en su prototipo
+  (`CheckOcclusion`, `Escape`, `FlipOverlay`, `GetRuntimeData`,
+  `QueryAllocationResidency`, `SetDisplayMode`, `SetGammaRamp`) se quedan con
+  `IN`: no tienen campos de salida y `ProbeForWrite` escribe en la pagina en
+  ReactOS.
+- `drivers/wddm/dxgkrnl/`: el estado del VidPn se serializa con un
+  `ERESOURCE` por adaptador (lo comparten varios procesos: el que toma la
+  propiedad, el que presenta y el que cierra el adaptador, y al cerrar se
+  liberan los buffers de las fuentes). La toma del recurso **sube a
+  APC_LEVEL y bloquea las APCs de kernel**: el `ERESOURCE` de ReactOS avisa
+  (y entra en el depurador, con lo que la regresion se queda colgada) si se
+  toma por debajo de APC_LEVEL.
+- `win32ss/drivers/displays/wddm_dod/wddm_dod.c`: el miniport valida el
+  `Pitch` de la fuente, recorta el rect contra el framebuffer (no solo contra
+  la fuente), rechaza en el commit un source que no quepa en el display y
+  avisa del progreso de la presentacion **tambien cuando falla** (el kernel se
+  queda esperando si el miniport devuelve un error sin avisar).
+- `modules/rostests/apitests/gdi32/D3dkmtContract.c`: `D3DKMTPresent` ahora
+  llega al provider en la linea de 0x600 (que ya presenta de verdad) y
+  responde con la verdad del request; el test acepta las dos respuestas
+  honestas segun la linea y sigue rechazando el exito falso.
+- `modules/rostests/apitests/dxgkrnl/DxgkrnlVidPn.c` (nuevo): la suite de la
+  fase (27 checks, 0 fallos en 0x600).
 
 ### Cambios de la Fase 4.5 (contrato honesto y emulacion completa)
 

@@ -833,6 +833,84 @@ ejecutable, con tareas, criterios de aceptacion, puertas y riesgos.
 **Lo que esta fase NO hace**: no escribe codigo. La primera linea de codigo
 de la Etapa 5 es la Fase 5.1 (R0).
 
+### Fase 5.1 — R0 · El path display-only con VidPn real
+
+**Estado: cerrada** (fase de codigo, con apitest propio).
+
+El plan largo esta en `WDDM-ROADMAP.md` seccion 7 (que ademas cuenta lo que
+se cambio del plan original con el codigo delante). En resumen:
+
+- **El SDK**: los tipos del contrato del VidPn display-only
+  (`DXGK_VIDPN_SOURCE/TARGET/PATH/CONFIG`, `DXGKARG_QUERYDISPLAYCONFIG`,
+  `DXGKDDI_QUERYDISPLAYCONFIG`) en `sdk/include/ddk/d3dkmddi.h`, y la
+  extension de ReactOS con `DxgkDdiPresentDisplayOnly` y
+  `DxgkDdiQueryDisplayConfig` al final de `DRIVER_INITIALIZATION_DATA`
+  (`sdk/include/ddk/dispmprt.h`), guardada por version de la interfaz para no
+  romper la compilacion de 5.2.
+- **Los fallos de fondo** (sin ellos, nada de lo demas llega al miniport):
+  1. `displib` hacia un cast entre `KMDDOD_INITIALIZATION_DATA` y
+     `DRIVER_INITIALIZATION_DATA`, que tienen layouts distintos, asi que
+     `DxgkDdiCommitVidPn` y `DxgkDdiPresentDisplayOnly` se leian en offsets
+     equivocados. Ahora `DxgkInitializeDisplayOnlyDriver` mapea campo a campo
+     (`sdk/lib/drivers/rddm/displib/Dxgk.c`).
+  2. El marshalling de win32k no copiaba de vuelta el resultado de los
+     syscalls que lo devuelven en el struct (`D3DKMTCreateDevice` entre
+     otros): con `DXG_FORWARD_IN` el device salia vacio y todo lo de despues
+     fallaba con `STATUS_INVALID_HANDLE`. Los que son `_In_ const` en su
+     prototipo se quedan con `IN` (`ProbeForWrite` **escribe** en la pagina
+     en ReactOS).
+  3. (Falso positivo descartado: el layout de `D3DKMT_*` en el kernel y en
+     user mode **ya era el mismo**. Se comprobo con los flags reales del
+     kernel: el toolchain de ReactOS predefine `_WIN32`, asi que los dos lados
+     usan el puntero de 4 bytes. Un cambio en `sdk/include/psdk/d3dukmdt.h`
+     para alinear la union de 64 bits se probo y se **revierto** por ser
+     inerte dentro de ReactOS.)
+- **El miniport** (`win32ss/drivers/displays/wddm_dod/`): publica su display
+  (640x480x32) con `DxgkDdiQueryDisplayConfig`, valida el commit contra ese
+  display (un source que no quepa en el display se rechaza), presenta con
+  `DxgkDdiPresentDisplayOnly` (copia al framebuffer, checksum, callback de
+  progreso **tambien en los caminos de error**), valida el `Pitch` de la
+  fuente y recorta el rect contra el framebuffer, y expone contadores por
+  `D3DKMTQueryAdapterInfo` (`KMTQAITYPE_UMDRIVERPRIVATE`).
+- **dxgkrnl** (`drivers/wddm/dxgkrnl/dxgvidpn.c`, nuevo): el gestor de VidPn
+  por adaptador (sources, targets, paths), `SetVidPnSourceOwner` real (toma la
+  propiedad, commitea y presenta), el commit real con la configuracion del
+  VidPn, la presentacion real y la devolucion de la propiedad al soltar el
+  device. El estado se serializa con un `ERESOURCE` por adaptador (lo
+  comparten varios procesos): la toma sube a `APC_LEVEL` y bloquea las APCs de
+  kernel, porque el `ERESOURCE` de ReactOS entra en el depurador si se toma
+  por debajo de `APC_LEVEL` (eso cuelga la regresion entera).
+- **win32k** (`win32ss/gdi/ntgdi/d3dkmt.c`): el rebote de los arrays
+  `pType` y `pVidPnSourceId` de `SetVidPnSourceOwner` (el macro generico no los
+  rebota, y el kernel leia punteros de user mode).
+- **El apitest** (`modules/rostests/apitests/dxgkrnl/DxgkrnlVidPn.c`): adaptador,
+  device, propiedad de la fuente, commit, presentacion, datos privados del
+  miniport y los casos de error.
+
+**Lo que NO se hizo, y por que**:
+
+- **El escritorio no se dibuja por dxgkrnl.** ReactOS no tiene compositor ni
+  paso de presentacion del escritorio: GDI escribe directo al framebuffer del
+  driver de display. No hay ninguna superficie de redireccion que pueda llamar
+  a `NtGdiDdDDIPresent`. La presentacion por el path nuevo la dispara el kernel
+  tras un commit correcto (que es lo verificable hoy); la integracion con el
+  compositor es trabajo de R4/R5.
+- `DxgkDdiEnumDisplayDevices` no se implemento porque **no existe en el SDK de
+  ReactOS** (no hay `DXGK_ENUM_DISPLAY_DEVICES`): la lista de monitores sale de
+  `DxgkDdiQueryDisplayConfig`.
+- El path WDDM completo (allocations, fences, scheduler) es R1/R2/R3, no R0.
+
+**Criterios de aceptacion (hito)**:
+
+1. Las cuatro configuraciones compilan (`ninja` sin errores).
+2. El apitest `DxgkrnlVidPn` da **0 fallos** en 0x600.
+3. Regresion 0x600 sin perdidas: `missing=[]` y `crashed=[]`, y los fallos no
+   suben de 27.
+4. Regresion 0x502 igual que la linea base (el miniport no esta en la imagen
+   de 5.2: la linea de 5.2 no cambia).
+5. Smoke 0x600 y 0x502: `passed: true`.
+6. El log de serie muestra el commit y la presentacion por el path nuevo.
+
 ---
 
 ## 5. Puertas de verificacion (obligatorias en cada PR)
@@ -844,8 +922,8 @@ de la Etapa 5 es la Fase 5.1 (R0).
    --json-out <json>` -> `passed: true`.
 3. Regresion sobre el sistema instalado:
    `python3 tools/nt6/regtest.py --iso <iso> --two-stages --timeout 1200
-   --json <json> --serial-log <log> --work-dir <dir>` -> 74 suites,
-   >= 8030 tests, <= 28 fallos, `missing=[]`, `crashed=[]`.
+   --json <json> --serial-log <log> --work-dir <dir>` -> 75 suites,
+   >= 8057 tests, <= 28 fallos, `missing=[]`, `crashed=[]`.
    Referencia de linea base: `regtest-baseline.json`, clave
    `0x600-nt6-instalado`.
    - La variante 0x502 tiene su propia linea base: **70 suites, >= 7796 tests,

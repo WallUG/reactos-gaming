@@ -25,39 +25,11 @@
 #define DXGKRNL_ADAPTER_DEVICE_NAME L"\\Device\\DxgKrnlAdapter"
 
 /*
- * The handle of an adapter is a token of a table of this driver, not a
- * handle of the operating system: that way the caller cannot close anything
- * that is not an adapter, and the token is always 32 bits wide like the
- * D3DKMT_HANDLE of user mode.
+ * The tables of adapters and devices live in dxgkrnl.h because the VidPn
+ * manager needs them too.
  */
-#define DXGKRNL_ADAPTER_HANDLE_TAG 0x0d3a0000
-#define DXGKRNL_MAX_ADAPTERS 16
-
-/*
- * The device of an adapter is a token of a table of this driver too, for the
- * same reason the adapter is: the caller must not be able to close or use
- * anything that is not a device.
- */
-#define DXGKRNL_DEVICE_HANDLE_TAG 0x0d3e0000
-#define DXGKRNL_MAX_DEVICES 64
-
-typedef struct _DXGKRNL_ADAPTER_ENTRY
-{
-    LONG InUse;
-    LUID AdapterLuid;
-    D3DDDI_VIDEO_PRESENT_SOURCE_ID VidPnSourceId;
-    HANDLE OwnerProcess;
-} DXGKRNL_ADAPTER_ENTRY;
-
-typedef struct _DXGKRNL_DEVICE_ENTRY
-{
-    LONG InUse;
-    D3DKMT_HANDLE hAdapter;
-    HANDLE OwnerProcess;
-} DXGKRNL_DEVICE_ENTRY;
-
-static DXGKRNL_ADAPTER_ENTRY DxgAdapters[DXGKRNL_MAX_ADAPTERS];
-static DXGKRNL_DEVICE_ENTRY DxgDevices[DXGKRNL_MAX_DEVICES];
+DXGKRNL_ADAPTER_ENTRY DxgAdapters[DXGKRNL_MAX_ADAPTERS];
+DXGKRNL_DEVICE_ENTRY DxgDevices[DXGKRNL_MAX_DEVICES];
 
 /*
  * Display-only has a single adapter, so it has a single LUID. The value is
@@ -78,6 +50,7 @@ DxgIntOpenAdapter(
     _Out_ D3DDDI_VIDEO_PRESENT_SOURCE_ID *VidPnSourceId)
 {
     ULONG Index;
+    NTSTATUS Status;
 
     if (!g_DxgkrnlAdapterFdo)
         return STATUS_DEVICE_NOT_CONNECTED;
@@ -89,7 +62,24 @@ DxgIntOpenAdapter(
 
         DxgAdapters[Index].AdapterLuid = DxgAdapterLuid;
         DxgAdapters[Index].VidPnSourceId = 0;
-        DxgAdapters[Index].OwnerProcess = PsGetCurrentProcessId();
+        DxgAdapters[Index].OwnerProcessId = PsGetCurrentProcessId();
+
+        /* El estado del VidPn empieza limpio: el slot puede haberlo usado
+         * otro proceso antes. */
+        DxgIntVidPnReset(&DxgAdapters[Index]);
+
+        /*
+         * El miniport publica su display (los targets y el modo de cada uno)
+         * y con eso el kernel puede decidir el VidPn. Sin esa informacion no
+         * hay adaptador que abrir.
+         */
+        Status = DxgIntVidPnInitialize(&DxgAdapters[Index]);
+        if (!NT_SUCCESS(Status))
+        {
+            InterlockedExchange(&DxgAdapters[Index].InUse, FALSE);
+            DPRINT1("DxgKrnl: el miniport no publico su display (0x%lx)\n", Status);
+            return Status;
+        }
 
         if (Handle)
             *Handle = DXGKRNL_ADAPTER_HANDLE_TAG | (Index + 1);
@@ -197,7 +187,7 @@ DxgIntCloseAdapter(
     if (!Entry)
         return STATUS_INVALID_HANDLE;
 
-    if (Entry->OwnerProcess != PsGetCurrentProcessId())
+    if (Entry->OwnerProcessId != PsGetCurrentProcessId())
         return STATUS_INVALID_HANDLE;
 
     /* The devices of the adapter go with it. */
@@ -209,6 +199,9 @@ DxgIntCloseAdapter(
             InterlockedExchange(&DxgDevices[Index].InUse, FALSE);
         }
     }
+
+    /* Las fuentes del adaptador se van con el. */
+    DxgIntVidPnReset(Entry);
 
     InterlockedExchange(&Entry->InUse, FALSE);
 
@@ -258,7 +251,7 @@ DxgIntCreateDevice(
     if (!Adapter)
         return STATUS_INVALID_HANDLE;
 
-    if (Adapter->OwnerProcess != PsGetCurrentProcessId())
+    if (Adapter->OwnerProcessId != PsGetCurrentProcessId())
         return STATUS_INVALID_HANDLE;
 
     for (Index = 0; Index < DXGKRNL_MAX_DEVICES; Index++)
@@ -267,7 +260,7 @@ DxgIntCreateDevice(
             continue;
 
         DxgDevices[Index].hAdapter = pCreateDevice->hAdapter;
-        DxgDevices[Index].OwnerProcess = PsGetCurrentProcessId();
+        DxgDevices[Index].OwnerProcessId = PsGetCurrentProcessId();
 
         pCreateDevice->hDevice = DXGKRNL_DEVICE_HANDLE_TAG | (Index + 1);
         pCreateDevice->pCommandBuffer = NULL;
@@ -302,7 +295,7 @@ DxgIntDestroyDevice(
     if (!Entry)
         return STATUS_INVALID_HANDLE;
 
-    if (Entry->OwnerProcess != PsGetCurrentProcessId())
+    if (Entry->OwnerProcessId != PsGetCurrentProcessId())
         return STATUS_INVALID_HANDLE;
 
     InterlockedExchange(&Entry->InUse, FALSE);
@@ -311,9 +304,9 @@ DxgIntDestroyDevice(
 }
 
 /*
- * DxgIntSetVidPnSourceOwner: releasing the ownership of a source always
- * works, taking it needs a compositor that owns the desktop, which ReactOS
- * does not have.
+ * DxgIntSetVidPnSourceOwner: la propiedad de las fuentes de presentacion.
+ * Tomarla deja de ser "no soportado": el kernel registra la propiedad,
+ * commitea el VidPn con la configuracion que decide y presenta la fuente.
  */
 static
 NTSTATUS
@@ -321,6 +314,7 @@ DxgIntSetVidPnSourceOwner(
     _In_ const D3DKMT_SETVIDPNSOURCEOWNER *pSetVidPnSourceOwner)
 {
     DXGKRNL_DEVICE_ENTRY *Entry;
+    DXGKRNL_ADAPTER_ENTRY *Adapter;
 
     if (!pSetVidPnSourceOwner)
         return STATUS_INVALID_PARAMETER;
@@ -329,13 +323,18 @@ DxgIntSetVidPnSourceOwner(
     if (!Entry)
         return STATUS_INVALID_HANDLE;
 
-    if (Entry->OwnerProcess != PsGetCurrentProcessId())
+    if (Entry->OwnerProcessId != PsGetCurrentProcessId())
         return STATUS_INVALID_HANDLE;
 
-    if (pSetVidPnSourceOwner->VidPnSourceCount == 0)
-        return STATUS_SUCCESS;
+    Adapter = DxgIntFindAdapter(Entry->hAdapter);
+    if (!Adapter)
+        return STATUS_INVALID_HANDLE;
 
-    return STATUS_NOT_SUPPORTED;
+    return DxgIntVidPnSetSourceOwner(Adapter,
+                                     pSetVidPnSourceOwner->hDevice,
+                                     pSetVidPnSourceOwner->pType,
+                                     pSetVidPnSourceOwner->pVidPnSourceId,
+                                     pSetVidPnSourceOwner->VidPnSourceCount);
 }
 
 /*
@@ -350,6 +349,8 @@ DxgIntQueryAdapterInfo(
 {
     PDXGKRNL_FDO_EXTENSION Ext;
     DXGKARG_QUERYADAPTERINFO QueryInfo;
+    DXGKRNL_LOCKSTATE LockState;
+    NTSTATUS Status;
 
     if (!pQueryAdapterInfo)
         return STATUS_INVALID_PARAMETER;
@@ -381,6 +382,13 @@ DxgIntQueryAdapterInfo(
     if (pQueryAdapterInfo->Type != KMTQAITYPE_UMDRIVERPRIVATE)
         return STATUS_NOT_SUPPORTED;
 
+    /*
+     * Los datos privados del miniport solo se leen con un adaptador abierto:
+     * sin el, cualquier proceso podria leerlos.
+     */
+    if (!DxgIntFindAdapter(pQueryAdapterInfo->hAdapter))
+        return STATUS_INVALID_HANDLE;
+
     if (!g_DxgkrnlInitialized ||
         !g_MiniportInitData.DxgkDdiQueryAdapterInfo ||
         !Ext || !Ext->MiniportDeviceContext)
@@ -393,8 +401,14 @@ DxgIntQueryAdapterInfo(
     QueryInfo.pOutputData = pQueryAdapterInfo->pPrivateDriverData;
     QueryInfo.OutputDataSize = pQueryAdapterInfo->PrivateDriverDataSize;
 
-    return g_MiniportInitData.DxgkDdiQueryAdapterInfo(Ext->MiniportDeviceContext,
-                                                     &QueryInfo);
+    /* Con el recurso del miniport: el teardown no puede soltar el contexto
+     * mientras se le pregunta. */
+    DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
+    Status = g_MiniportInitData.DxgkDdiQueryAdapterInfo(Ext->MiniportDeviceContext,
+                                                        &QueryInfo);
+    DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
+
+    return Status;
 }
 
 /*
@@ -445,7 +459,6 @@ DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntInvalidateActiveVidPn, const D3DKMT_INVALI
 DXG_INTERFACE_UNSUPPORTED(DxgIntLock, D3DKMT_LOCK*)
 DXG_INTERFACE_UNSUPPORTED(DxgIntOpenResource, D3DKMT_OPENRESOURCE*)
 DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntPollDisplayChildren, const D3DKMT_POLLDISPLAYCHILDREN*)
-DXG_INTERFACE_UNSUPPORTED(DxgIntPresent, D3DKMT_PRESENT*)
 DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntQueryAllocationResidency, const D3DKMT_QUERYALLOCATIONRESIDENCY*)
 DXG_INTERFACE_UNSUPPORTED(DxgIntQueryResourceInfo, D3DKMT_QUERYRESOURCEINFO*)
 DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntQueryStatistics, const D3DKMT_QUERYSTATISTICS*)
@@ -463,12 +476,56 @@ DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntWaitForSynchronizationObject, const D3DKMT
 DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntWaitForVerticalBlankEvent, const D3DKMT_WAITFORVERTICALBLANKEVENT*)
 DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntSignalSynchronizationObject, const D3DKMT_SIGNALSYNCHRONIZATIONOBJECT*)
 
+/*
+ * DxgIntReleaseProcessVidPnSourceOwners: un proceso suelta las fuentes que
+ * tenia y el kernel vuelve a commitear el VidPn.
+ */
 static NTSTATUS
 DxgIntReleaseProcessVidPnSourceOwners(
     _In_ HANDLE hAdapter)
 {
-    UNREFERENCED_PARAMETER(hAdapter);
-    return STATUS_PROCEDURE_NOT_FOUND;
+    DXGKRNL_ADAPTER_ENTRY *Adapter;
+
+    Adapter = DxgIntFindAdapter((D3DKMT_HANDLE)hAdapter);
+    if (!Adapter)
+        return STATUS_INVALID_HANDLE;
+
+    if (Adapter->OwnerProcessId != PsGetCurrentProcessId())
+        return STATUS_INVALID_HANDLE;
+
+    return DxgIntVidPnReleaseProcessSourceOwners(Adapter,
+                                                  PsGetCurrentProcessId());
+}
+
+/*
+ * DxgIntPresent: la presentacion de una fuente. En display-only no hay
+ * compositor, asi que el kernel presenta el contenido de la fuente que el
+ * proceso posee. El path es el mismo que usara un DWM: win32k -> dxgkrnl ->
+ * miniport.
+ */
+static
+NTSTATUS
+DxgIntPresent(
+    _Inout_ D3DKMT_PRESENT *pPresent)
+{
+    DXGKRNL_DEVICE_ENTRY *Entry;
+    DXGKRNL_ADAPTER_ENTRY *Adapter;
+
+    if (!pPresent)
+        return STATUS_INVALID_PARAMETER;
+
+    Entry = DxgIntFindDevice(pPresent->hDevice);
+    if (!Entry)
+        return STATUS_INVALID_HANDLE;
+
+    if (Entry->OwnerProcessId != PsGetCurrentProcessId())
+        return STATUS_INVALID_HANDLE;
+
+    Adapter = DxgIntFindAdapter(Entry->hAdapter);
+    if (!Adapter)
+        return STATUS_INVALID_HANDLE;
+
+    return DxgIntVidPnPresent(Adapter, pPresent->VidPnSourceId);
 }
 
 /*

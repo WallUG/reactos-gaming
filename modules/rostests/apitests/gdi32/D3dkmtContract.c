@@ -365,9 +365,15 @@ D3dkmtTestGpuCallsAreNotSupported(
 
     ZeroMemory(&Present, sizeof(Present));
     Status = pPresent(&Present);
-    ok(Status == STATUS_NOT_SUPPORTED,
-       "D3DKMTPresent returned 0x%lx, expected 0x%lx\n",
-       (ULONG)Status, (ULONG)STATUS_NOT_SUPPORTED);
+    /*
+     * En la linea con dxgkrnl el present llega al provider, que responde con
+     * la verdad ("no hay ese device"); sin provider, la capa de user mode
+     * responde STATUS_NOT_SUPPORTED ("este sistema no puede hacer eso").
+     * Lo que no puede es responder con un exito falso.
+     */
+    ok(Status == STATUS_INVALID_HANDLE || Status == STATUS_NOT_SUPPORTED,
+       "D3DKMTPresent returned 0x%lx, expected 0x%lx or 0x%lx\n",
+       (ULONG)Status, (ULONG)STATUS_INVALID_HANDLE, (ULONG)STATUS_NOT_SUPPORTED);
 
     ZeroMemory(&QueryStatistics, sizeof(QueryStatistics));
     Status = pQueryStatistics(&QueryStatistics);

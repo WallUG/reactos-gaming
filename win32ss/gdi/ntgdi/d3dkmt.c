@@ -582,28 +582,28 @@ NTSTATUS
 APIENTRY
 NtGdiDdDDICreateContext(_Inout_ D3DKMT_CREATECONTEXT* unnamedParam1)
 {
-    DXG_FORWARD_IN(D3DKMT_CREATECONTEXT, RxgkIntPfnCreateContext);
+    DXG_FORWARD_INOUT(D3DKMT_CREATECONTEXT, RxgkIntPfnCreateContext);
 }
 
 NTSTATUS
 APIENTRY
 NtGdiDdDDICreateDevice(_Inout_ D3DKMT_CREATEDEVICE* unnamedParam1)
 {
-    DXG_FORWARD_IN(D3DKMT_CREATEDEVICE, RxgkIntPfnCreateDevice);
+    DXG_FORWARD_INOUT(D3DKMT_CREATEDEVICE, RxgkIntPfnCreateDevice);
 }
 
 NTSTATUS
 APIENTRY
 NtGdiDdDDICreateOverlay(_Inout_ D3DKMT_CREATEOVERLAY* unnamedParam1)
 {
-    DXG_FORWARD_IN(D3DKMT_CREATEOVERLAY, RxgkIntPfnCreateOverlay);
+    DXG_FORWARD_INOUT(D3DKMT_CREATEOVERLAY, RxgkIntPfnCreateOverlay);
 }
 
 NTSTATUS
 APIENTRY
 NtGdiDdDDICreateSynchronizationObject(_Inout_ D3DKMT_CREATESYNCHRONIZATIONOBJECT* unnamedParam1)
 {
-    DXG_FORWARD_IN(D3DKMT_CREATESYNCHRONIZATIONOBJECT, RxgkIntPfnCreateSynchronizationObject);
+    DXG_FORWARD_INOUT(D3DKMT_CREATESYNCHRONIZATIONOBJECT, RxgkIntPfnCreateSynchronizationObject);
 }
 
 NTSTATUS
@@ -659,7 +659,7 @@ NTSTATUS
 APIENTRY
 NtGdiDdDDIGetContextSchedulingPriority(_Inout_ D3DKMT_GETCONTEXTSCHEDULINGPRIORITY* unnamedParam1)
 {
-    DXG_FORWARD_IN(D3DKMT_GETCONTEXTSCHEDULINGPRIORITY, RxgkIntPfnGetContextSchedulingPriority);
+    DXG_FORWARD_INOUT(D3DKMT_GETCONTEXTSCHEDULINGPRIORITY, RxgkIntPfnGetContextSchedulingPriority);
 }
 
 NTSTATUS
@@ -817,7 +817,7 @@ NTSTATUS
 APIENTRY
 NtGdiDdDDIQueryStatistics(_Inout_ const D3DKMT_QUERYSTATISTICS* unnamedParam1)
 {
-    DXG_FORWARD_IN(D3DKMT_QUERYSTATISTICS, RxgkIntPfnQueryStatistics);
+    DXG_FORWARD_INOUT(D3DKMT_QUERYSTATISTICS, RxgkIntPfnQueryStatistics);
 }
 
 NTSTATUS
@@ -887,7 +887,80 @@ NTSTATUS
 APIENTRY
 NtGdiDdDDISetVidPnSourceOwner(_In_ const D3DKMT_SETVIDPNSOURCEOWNER* unnamedParam1)
 {
-    DXG_FORWARD_IN(D3DKMT_SETVIDPNSOURCEOWNER, RxgkIntPfnSetVidPnSourceOwner);
+    D3DKMT_SETVIDPNSOURCEOWNER Request;
+    D3DKMT_VIDPNSOURCEOWNER_TYPE *Types = NULL;
+    D3DDDI_VIDEO_PRESENT_SOURCE_ID *SourceIds = NULL;
+    NTSTATUS Status;
+
+    if (!DxgEnsureInterface() || !DxgAdapterCallbacks.RxgkIntPfnSetVidPnSourceOwner)
+        return STATUS_PROCEDURE_NOT_FOUND;
+
+    Status = DxgCopyFromUser(&Request, (PVOID)(ULONG_PTR)unnamedParam1, sizeof(Request));
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    /*
+     * Los dos arrays de la peticion (los tipos de propietario y los
+     * identificadores de source) son punteros del proceso que llama, asi que
+     * se rebotan a memoria de kernel antes de que el provider los vea.
+     */
+    if (Request.VidPnSourceCount)
+    {
+        if (!Request.pType || !Request.pVidPnSourceId)
+            return STATUS_INVALID_PARAMETER;
+
+        if (Request.VidPnSourceCount > DXGK_MAX_VIDPN_SOURCES)
+            return STATUS_INVALID_PARAMETER;
+
+        Types = ExAllocatePoolWithTag(NonPagedPool,
+                                      Request.VidPnSourceCount * sizeof(D3DKMT_VIDPNSOURCEOWNER_TYPE),
+                                      'dXqT');
+        SourceIds = ExAllocatePoolWithTag(NonPagedPool,
+                                          Request.VidPnSourceCount * sizeof(D3DDDI_VIDEO_PRESENT_SOURCE_ID),
+                                          'dXqS');
+        if (!Types || !SourceIds)
+        {
+            if (Types)
+                ExFreePoolWithTag(Types, 'dXqT');
+            if (SourceIds)
+                ExFreePoolWithTag(SourceIds, 'dXqS');
+            return STATUS_INSUFFICIENT_RESOURCES;
+        }
+
+        Status = DxgCopyFromUser(Types,
+                                 (PVOID)(ULONG_PTR)Request.pType,
+                                 Request.VidPnSourceCount * sizeof(D3DKMT_VIDPNSOURCEOWNER_TYPE));
+        if (NT_SUCCESS(Status))
+        {
+            Status = DxgCopyFromUser(SourceIds,
+                                     (PVOID)(ULONG_PTR)Request.pVidPnSourceId,
+                                     Request.VidPnSourceCount * sizeof(D3DDDI_VIDEO_PRESENT_SOURCE_ID));
+        }
+
+        if (!NT_SUCCESS(Status))
+        {
+            ExFreePoolWithTag(Types, 'dXqT');
+            ExFreePoolWithTag(SourceIds, 'dXqS');
+            return Status;
+        }
+
+        Request.pType = Types;
+        Request.pVidPnSourceId = SourceIds;
+    }
+    else
+    {
+        Request.pType = NULL;
+        Request.pVidPnSourceId = NULL;
+    }
+
+    Status = DxgAdapterCallbacks.RxgkIntPfnSetVidPnSourceOwner(&Request);
+
+    if (Types)
+        ExFreePoolWithTag(Types, 'dXqT');
+    if (SourceIds)
+        ExFreePoolWithTag(SourceIds, 'dXqS');
+
+    return Status;
 }
 
 NTSTATUS

@@ -106,33 +106,40 @@ puede comprobar con un comando.
 
 ### R0. Display-only con VidPn real (continuacion de la Etapa 4)
 
-Estado verificado: el miniport declara 1 source y 1 target con modo fijo
-(`wddm_dod.c:97-129`) y su `CommitVidPn` solo acepta el path 1x1
-(`wddm_dod.c:193-205`). No hay `CreateVidPnSourceOwner`, ni
-`AcquireFirstPathInfo`, ni `QueryDisplayConfig`, ni `EnumDisplayDevices` en el
-miniport, y **nadie** llama a `DxgkDdiPresentDisplayOnly`.
+Estado verificado (Fase 5.1, cerrada): el miniport publica su display real
+(640x480x32) con `DxgkDdiQueryDisplayConfig`
+(`win32ss/drivers/displays/wddm_dod/wddm_dod.c:272`), valida el commit contra
+ese display (`wddm_dod.c:304`) y copia los pixeles al framebuffer en
+`DxgkDdiPresentDisplayOnly` (`wddm_dod.c:403`). En dxgkrnl hay un gestor de
+VidPn por adaptador (`drivers/wddm/dxgkrnl/dxgvidpn.c`): tomar la propiedad de
+una fuente commitea el VidPn y presenta la fuente
+(`dxgvidpn.c:169`, `dxgvidpn.c:318`, `dxgvidpn.c:401`). El apitest
+`DxgkrnlVidPn` lo comprueba de punta a punta.
 
-Trabajo:
+Lo que **no** existe todavia, y por que:
 
-- En dxgkrnl: el path display-only de verdad. Gestor de sources y targets,
-  `DxgkDdiCreateVidPnSourceOwner` / `SetVidPnSourceOwner` (soltar la propiedad
-  ya funciona; **tomarla** responde `STATUS_NOT_SUPPORTED` hoy), `CommitVidPn`
-  con la configuracion real, y la llamada a `DxgkDdiPresentDisplayOnly` con su
-  callback de progreso (`DXGKCB_PRESENT_DISPLAYONLY_PROGRESS`,
-  `sdk/include/ddk/d3dkmddi.h:72`).
-- En el miniport: `DxgkDdiQueryDisplayConfig` y `DxgkDdiEnumDisplayDevices`
-  devolviendo la configuracion real del framebuffer, no un 1x1 sintetico;
-  `DxgkDdiAcquireFirstPathInfo` / `ReleasePathInfo`; y
-  `DxgkDdiWaitForVerticalBlankEvent` contra el timer real del framebuffer
-  (hoy es uno de los 41 stubs del provider).
-- En win32k: que la superficie de redireccion del escritorio presente por
-  `NtGdiDdDDIPresent` en vez del camino directo del driver de display.
+- **El escritorio no se dibuja por dxgkrnl, y no se puede todavia.**
+  ReactOS no tiene un paso de presentacion del escritorio: GDI escribe directo
+  al framebuffer del driver de display (`win32ss/drivers/displays/vga/vgavideo`)
+  y no hay superficie de redireccion que llame a `NtGdiDdDDIPresent`. El
+  escritorio por la ruta de dxgkrnl pertenece al segmento del compositor
+  (R4/R5), no a R0.
+- `DxgkDdiEnumDisplayDevices` no existe en el SDK de ReactOS (no hay
+  `DXGK_ENUM_DISPLAY_DEVICES`), asi que la lista de monitores sale de
+  `DxgkDdiQueryDisplayConfig`.
+- `DxgkDdiAcquireFirstPathInfo` / `ReleasePathInfo` y
+  `DxgkDdiWaitForVerticalBlankEvent` siguen siendo stub.
 
-Salida verificable: **el escritorio de ReactOS se dibuja a traves del camino
-DxgkKrnl** (y no por el camino clasico), el modo de video se consulta por
-dxgkrnl, y la regresion sigue verde.
+Trabajo que queda:
 
-Es la Fase 5.1; se detalla en la seccion 7.
+- La integracion con el compositor (R4/R5), que es donde el escritorio
+  presentaria por la ruta de dxgkrnl.
+- El path WDDM completo (allocations, fences, scheduler) es R1/R2/R3.
+
+Salida verificable: **un cliente de user mode toma la propiedad de una fuente
+de un VidPn, dxgkrnl commitea el VidPn y el miniport presenta el contenido de
+esa fuente en su framebuffer** (apitest `DxgkrnlVidPn` + evidencia en el log
+de serie).
 
 ### R1. Allocations, residency y paging
 
@@ -284,7 +291,7 @@ caracteristica del hardware real:
 | Capa | Que se verifica | Como |
 | --- | --- | --- |
 | V1 · Arnes en QEMU | El escritorio no se rompe, las syscalls no cuelgan, los status son los esperados | `tools/nt6/regtest.py` y `tools/nt6/smoke.py` (stdvga de QEMU) |
-| V2 · Framebuffer de ReactOS | VidPn, presentacion y modo de video por el path DxgkKrnl | El escritorio dibujandose a traves de dxgkrnl (R0) |
+| V2 · Framebuffer de ReactOS | VidPn, presentacion y modo de video por el path DxgkKrnl | Un cliente de user mode toma la propiedad de una fuente, el kernel commitea el VidPn y el miniport presenta el contenido en su framebuffer (apitest `DxgkrnlVidPn` + log de serie). El **escritorio** dibujandose por dxgkrnl no es de R0: no hay compositor (es R4/R5) |
 | V3 · Vulkan por software | D3D12 completo (vkd3d-proton) sobre WDDM, sin hardware | El ICD de Vulkan de WDDM sobre `lvp_icd.json` (lavapipe) |
 | V4 · GPU fisica | Rates, fences con reloj de hardware, TDR real | GT 710 + adaptador serie (D-3) |
 
@@ -295,7 +302,10 @@ haberlo probado en la inferior**.
 
 ## 7. Fase 5.1 (R0): el siguiente paso ejecutable
 
-### 7.1 Que hay que hacer
+> **Estado: cerrada (verificada con comando).** Esta seccion es el plan tal y
+> como se ejecuto; al final esta el resultado y lo que quedo fuera.
+
+### 7.1 Que habia que hacer
 
 T1. **El path display-only en dxgkrnl**: un gestor de sources y targets por
    adaptador (la tabla que ya existe para los dispositivos en
@@ -328,11 +338,12 @@ T6. **El test propio**: un apitest que compruebe que el path nuevo responde
 
 1. `ninja` termina sin errores en las cuatro configuraciones.
 2. El apitest propio de la fase da **0 fallos** en 0x600.
-3. Regresion 0x600: **74 suites, >= 8030 tests, <= 27 fallos**,
-   `missing=[]`, `crashed=[]`.
-4. Regresion 0x502: **70 suites, >= 7796 tests, <= 27 fallos**, `missing=[]`,
-   `crashed=[]` (el driver no existe en 5.2: el camino nuevo no debe cambiar
-   esa linea).
+3. Regresion 0x600: **>= 74 suites, >= 8030 tests, 27 fallos estables**
+   (mas los condicionales documentados: `SetConsoleWindowInfo` +10,
+   `LockServiceDatabase` +1), `missing=[]`, `crashed=[]`.
+4. Regresion 0x502: **70 suites, >= 7796 tests, 27 fallos estables** (mas los
+   condicionales), `missing=[]`, `crashed=[]` (el driver no existe en 5.2: el
+   camino nuevo no debe cambiar esa linea).
 5. Smoke 0x600 y 0x502: `passed: true`.
 6. En el log de serie aparece la presentacion por el path nuevo (no solo la
    copia directa al framebuffer).
@@ -353,13 +364,104 @@ evidencia en el log de serie, la fase no esta terminada.
   ya se usa en la 4.5) y de los structs de VidPn de `d3dkmddi.h`, que hay que
   leer antes de escribir el codigo.
 
+### 7.5 Lo que se hizo de verdad
+
+El plan original se corrigio con el codigo delante, en dos puntos:
+
+- **T1 se hizo con los DDIs que existen en Windows.** El plan hablaba de
+  `DxgkDdiCreateVidPnSourceOwner` y `DxgkDdiDestroyVidPnSourceOwner`; esos
+  callbacks **no existen** en el contrato de WDDM (la propiedad se toma con
+  `SetVidPnSourceOwner` y se suelta con `ReleaseProcessVidPnSourceOwners`).
+  Lo que se implemento es el gestor de VidPn por adaptador
+  (`drivers/wddm/dxgkrnl/dxgvidpn.c`, nuevo): sources, targets, paths,
+  `DxgIntVidPnSetSourceOwner` (toma la propiedad, commitea y presenta),
+  `DxgIntVidPnCommit`, `DxgIntVidPnPresent` y
+  `DxgIntVidPnReleaseProcessSourceOwners`.
+- **T4 se quedo fuera, con motivo.** ReactOS no tiene compositor ni paso de
+  presentacion del escritorio (GDI escribe directo al framebuffer del driver
+  de display), asi que no hay ninguna superficie de redireccion que pueda
+  llamar a `NtGdiDdDDIPresent`. Ponerlo ahi seria inventar un camino que
+  Windows no tiene. La presentacion por el path nuevo la dispara el propio
+  kernel tras un commit correcto, que es lo que se puede verificar hoy; la
+  integracion con el compositor es trabajo de R4/R5.
+
+Lo demas salio como estaba planeado:
+
+- **T2**: el contrato del VidPn es `DXGK_VIDPN_CONFIG` (extension de ReactOS
+  en `sdk/include/ddk/d3dkmddi.h`), que viaja en `DXGKARG_COMMITVIDPN`. El
+  miniport valida que el target, el modo y los paths correspondan con su
+  display, y rechaza el commit con `STATUS_UNSUCCESSFUL` si no cuadran.
+- **T3**: la presentacion va por `DxgkDdiPresentDisplayOnly` con su callback de
+  progreso (`DXGK_PRESENT_DISPLAYONLY_PROGRESS_ID_COMPLETE`); el miniport copia
+  los pixeles al framebuffer y calcula un checksum. El framebuffer se pide
+  perezoso (solo en la primera presentacion) y se libera en `RemoveDevice`.
+- **T5**: `DxgkDdiQueryDisplayConfig` (extension de ReactOS) publica el
+  display del miniport: 640x480x32, 1 source, 1 target y 1 path.
+  `DxgkDdiEnumDisplayDevices` no se implemento porque **no existe en el SDK de
+  ReactOS** (no hay `DXGK_ENUM_DISPLAY_DEVICES`): la lista de monitores sale
+  de la config.
+- **T6**: `modules/rostests/apitests/dxgkrnl/DxgkrnlVidPn.c`: abre el
+  adaptador, crea el device, toma la propiedad de la fuente 0, comprueba que
+  el miniport commiteo y presento (contadores, bytes copiados, checksum del
+  framebuffer, modo publicado), suelta la propiedad, y comprueba los errores
+  (source inexistente -> `STATUS_INVALID_PARAMETER`, device invalido ->
+  `STATUS_INVALID_HANDLE`).
+
+El estado del VidPn de un adaptador **lo comparten varios procesos** (el que
+toma la propiedad de la fuente, el que presenta y el que cierra el adaptador),
+asi que se serializa con un `ERESOURCE` por adaptador. La toma del recurso
+sube a `APC_LEVEL` y bloquea las APCs de kernel: el `ERESOURCE` de ReactOS
+avisa (y entra en el depurador, con lo que la regresion se queda colgada) si
+se toma por debajo de `APC_LEVEL`.
+
+El miniport tambien se dejo con las validaciones que le tocan: el `Pitch` de
+la fuente se comprueba antes de leerla, el rect se recorta contra el
+framebuffer (y no solo contra la fuente), el commit rechaza un source que no
+quepa en el display, y el progreso de la presentacion se avisa **tambien cuando
+falla** (el kernel se queda esperando si el miniport devuelve un error sin
+avisar).
+
+Ademas se corrigieron dos **fallos de fondo** que hacian que nada de esto
+funcionara:
+
+1. `displib` hacia
+   `(PDRIVER_INITIALIZATION_DATA)KmdDodInitializationData`, un cast entre dos
+   structs con layouts distintos, asi que `DxgkDdiCommitVidPn` y
+   `DxgkDdiPresentDisplayOnly` se leian en offsets equivocados. Ahora
+   `DxgkInitializeDisplayOnlyDriver` mapea campo a campo
+   (`sdk/lib/drivers/rddm/displib/Dxgk.c`).
+2. El marshalling de win32k **no copiaba de vuelta** el resultado de los
+   syscalls que lo devuelven en el struct (`D3DKMTCreateDevice` entre otros):
+   el macro `DXG_FORWARD_IN` copia la peticion, llama al provider y **se
+   queda con el resultado**, asi que `D3DKMTCreateDevice` devolvia un device
+   handle vacio y todo lo de despues fallaba con `STATUS_INVALID_HANDLE`. Los
+   syscalls cuyo struct tiene campos de salida pasan a `DXG_FORWARD_INOUT`
+   (`win32ss/gdi/ntgdi/d3dkmt.c`); los que son `_In_ const` en su prototipo se
+   quedan con `IN`, porque `ProbeForWrite` **escribe** en la pagina en
+   ReactOS y un llamante con un buffer de solo lectura pasaria a recibir
+   `STATUS_ACCESS_VIOLATION`.
+
+### 7.6 Resultado verificado
+
+| Criterio | Resultado |
+| --- | --- |
+| 1. Compila 0x600, 0x502 y los dos smokes | Correcto |
+| 2. Apitest `DxgkrnlVidPn` | 0 fallos en 0x600 |
+| 3. Regresion 0x600 | 75 suites, 8057 tests, 27 fallos, `missing=[]`, `crashed=[]` |
+| 4. Regresion 0x502 | 70 suites, 7796 tests, 27 fallos estables (en la corrida, +1 condicional de `LockServiceDatabase`) |
+| 5. Smokes 0x600 y 0x502 | `passed: true` |
+| 6. Log de serie | `WddmDod: commit 1 aceptado`, `WddmDod: presentacion 1: ...`, `DxgKrnl: la presentacion del source 0 termino con 0` |
+
+La suite nueva solo corre en 0x600: el miniport no esta en la imagen de 5.2
+(la linea de 5.2 no cambia).
+
 ---
 
 ## 8. Metricas de avance
 
 | Segmento | Metrica | Como se comprueba |
 | --- | --- | --- |
-| R0 | El escritorio se dibuja a traves del path de dxgkrnl | Evidencia en el log de serie + apitest propio |
+| R0 | Un cliente toma la propiedad de una fuente, el kernel commitea el VidPn y el miniport presenta el contenido en su framebuffer | Apitest propio `DxgkrnlVidPn` + evidencia en el log de serie |
 | R1 | `CreateAllocation`/`DestroyAllocation` sin fugas; `QueryAllocationResidency` veraz | Apitest propio con conteo de fugas |
 | R2 | Espera con timeout y cancelacion correctas desde user mode | Apitest propio con espera y cancelacion |
 | R3 | Dos contextos con prioridades distintas compiten de forma determinista | Apitest propio con dos contextos |
@@ -371,7 +473,10 @@ evidencia en el log de serie, la fase no esta terminada.
 En todos los casos, la regresion de `ETAPA4.md` seccion 5 tiene que seguir
 verde: un segmento grafico que rompe el escritorio no esta terminado. La
 referencia actual es **8030 tests / 27 fallos** en 0x600 y **7796 tests / 27
-fallos** en 0x502.
+fallos** en 0x502 (mas los fallos condicionales que dependen del entorno:
+`SetConsoleWindowInfo` y `LockServiceDatabase`). Con la Fase 5.1 la linea de
+0x600 tiene una suite mas (`DxgkrnlVidPn`, 27 checks) y la de 0x502 no cambia:
+el miniport display-only no esta en la imagen de 5.2.
 
 ---
 

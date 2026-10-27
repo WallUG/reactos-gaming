@@ -148,7 +148,7 @@ Cuando un test falle y el error impreso no cuadre, **sospecha de esto primero**.
 | Config | Suites | Tests | Fallos | Condicionales | Perdidas | Crash |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | `0x502` (5.2) | 70 | 7796 | **27** | +10 (`SetConsoleWindowInfo`), +1 (`ServiceNetwork`, inestable) | 0 | 0 |
-| `0x600-nt6` (6.0) | 74 | 8030 | **27** | +10 (`SetConsoleWindowInfo`), +1 (`LockServiceDatabase`), +1 (`ServiceNetwork`, inestable) | 0 | 0 |
+| `0x600-nt6` (6.0) | 75 | 8057 | **27** | +10 (`SetConsoleWindowInfo`), +1 (`LockServiceDatabase`), +1 (`ServiceNetwork`, inestable) | 0 | 0 |
 
 Los 26 fallos estables de 5.2 (identicos en NT6): `FindActCtxSectionStringW` (10),
 `SystemFirmware` (10), `DefaultActCtx` (1), `JapaneseCalendar` (1),
@@ -168,7 +168,10 @@ tiene **71**: se sumo `DxgKrnlHandshake` (19 checks, 0 fallos), el handshake
 `D3dkmtOpenAdapter` (14 checks, 0 fallos), la apertura de adaptador con el
 provider de `dxgkrnl`. Desde la Fase 4.5 tiene **74**: se sumo
 `D3dkmtContract` (28 checks, 0 fallos), el contrato de las exports `D3DKMT*` de
-gdi32 desde user mode. La linea base de 0x502 **tambien** sube a **70 suites**
+gdi32 desde user mode. Desde la Fase 5.1 tiene **75**: se sumo
+`DxgkrnlVidPn` (27 checks, 0 fallos), el path display-only con VidPn real
+(propiedad de la fuente, commit del VidPn y presentacion contra el miniport).
+La linea base de 0x502 **tambien** sube a **70 suites**
 (7780 + 16 checks): la suite nueva vive en `gdi32_apitest.exe`, que existe en
 las dos lineas, y resuelve las exports por nombre en `gdi32.dll` o, en 5.2, en
 `gdi32_vista.dll` (en 5.2 `gdi32.dll` no exporta ninguna `D3DKMT*`: la puerta
@@ -798,6 +801,133 @@ contador seguia vivo bajo dos locks; el sintoma (use-after-free) solo cambio
 de forma. Cuando un use-after-free reaparece, hay que mirar **quien escribe el
 campo**, no solo quien lo libera.
 
+### 4.8 El macro `IN` de win32k no copia el resultado de vuelta (CORREGIDO)
+
+**Commit**: (el de la Fase 5.1).
+
+**Sintoma**: `D3DKMTCreateDevice` devolvia `STATUS_SUCCESS` pero con
+`hDevice == 0`, y todo lo que hacia falta despues (tomar la propiedad de una
+fuente, presentar, destruir el device) fallaba con `STATUS_INVALID_HANDLE`.
+
+**Mecanica**: en `win32ss/gdi/ntgdi/d3dkmt.c` hay dos macros de reenvio al
+provider: `DXG_FORWARD_IN` (copia el request **de** user mode y no copia
+nada **de vuelta**) y `DXG_FORWARD_INOUT` (copia en los dos sentidos). Tres
+syscalls usaban `INOUT` (los `OpenAdapterFrom*` y `QueryAdapterInfo`, que
+tienen rebote explicito) y **13 usaban `IN` con structs que en el contrato de
+Windows son `INOUT`**: `CreateDevice`, `CreateContext`, `CreateOverlay`,
+`CreateSynchronizationObject`, `GetContextSchedulingPriority`,
+`GetRuntimeData`, `CheckOcclusion`, `Escape`, `FlipOverlay`, `SetGammaRamp`,
+`QueryStatistics`, `QueryAllocationResidency` y `SetDisplayMode`. El provider
+escribia el resultado en su copia del request, y esa copia se quedaba en el
+kernel.
+
+**Por que no lo habia detectado nadie**: la suite `D3dkmtContract` (4.5)
+comprueba `D3DKMTCreateDevice` ⇒ `hDevice != 0`, pero abre el adaptador con
+`D3DKMTOpenAdapterFromLuid`, que en la linea de 0x600 cae en la **emulacion**
+de user mode, y la emulacion si devuelve su handle. La suite nueva
+`DxgkrnlVidPn` (5.1) abre el adaptador con el handle del **kernel** (el
+miniport esta cargado y el provider responde), y ahi se ve: el device
+volvia vacio.
+
+**Arreglo**: los syscalls que de verdad devuelven datos en el struct pasan a
+`DXG_FORWARD_INOUT` (el macro copia el request, comprueba que el buffer de user
+mode sea escribible, llama al provider y copia el resultado de vuelta). Los
+que son `_In_ const` en su prototipo se quedan con `DXG_FORWARD_IN`: no tienen
+campos de salida y `ProbeForWrite` **escribe** en la pagina en ReactOS, asi
+que un llamante con un buffer de solo lectura pasaria a recibir
+`STATUS_ACCESS_VIOLATION`.
+
+**Un matiz que se comprobo despues**: `sdk/include/psdk/d3dukmdt.h` declara
+`D3DKMT_PTR` de dos maneras: en user mode (`_WIN32`) como un puntero normal, y
+fuera de user mode como una union alineada a 8 bytes. Se comprobo **con los
+flags reales del kernel** que el toolchain de ReactOS predefine `_WIN32`, asi
+que el kernel y user mode ya usaban (y usan) el puntero de 4 bytes: los dos
+lados miden lo mismo y **no habia un desbordamiento de 28 bytes**. El cambio
+que se probo en ese header (usar la union de 64 bits solo en compilaciones de
+64 bits) se **revierto**: es inerte dentro de ReactOS y solo alteraria el
+contrato de los consumidores externos que compilan ese header fuera de
+Windows.
+
+**Lo que aprendio**: un `STATUS_SUCCESS` con un handle vacio no es un exito:
+es un **resultado que no viaja**. Y los macros de reenvio tienen que seguir el
+contrato de Windows (IN/INOUT) y no solo "compilar". Antes de atribuir un
+fallo de copia a un desajuste de layouts, hay que **mirar con que flags se
+compila de verdad**: el toolchain predefine `_WIN32` y por eso el kernel ya
+veia el mismo layout que user mode.
+
+### 4.9 El `ERESOURCE` de ReactOS exige APC_LEVEL
+
+**Sintoma**: la regresion se queda **colgada en el depurador** en la suite
+`D3dkmtOpenAdapter`, con esta linea:
+
+```
+(ntoskrnl/ex/resource.c:149) EX: resource: APCs still enabled before resource ... acquire/release !!!
+Entered debugger on embedded INT3
+```
+
+**Causa**: `ExAcquireResourceExclusive` de ReactOS verifica (en las builds de
+depuracion) que se tome **por encima de APC_LEVEL** y que no seQedan APCs de
+kernel pendientes; si no, avisa y mete un `DbgBreakPoint()`, y el kernel se
+queda esperando una orden del depurador que nadie va a escribir.
+
+**Arreglo**: la toma del recurso sube a APC_LEVEL y bloquea las APCs de kernel
+con `KeEnterCriticalRegion()`/`KeLeaveCriticalRegion()`. ReactOS **no** tiene
+el `KeRaiseIrql` de tres argumentos con `KAPC_STATE` de Windows: el
+`KfRaiseIrql` de ReactOS recibe solo el IRQL nuevo y devuelve el anterior, y
+el estado de las APCs va en la pila del hilo (el recurso es del adaptador, pero
+el estado de la llamada es del hilo).
+
+**Lo que aprendio**: en ReactOS, un fallo de sincronizacion no se manifiesta
+como un fallo de sincronizacion: se manifiesta como **el kernel parado en el
+depurador**, y el arnes se queda colgado hasta que se agota el tiempo. Los
+codigos de "regresion colgada" hay que leerlos **en el log de serie**, no en el
+JSON de resultados.
+
+### 4.10 Lo que dijo la revision del codigo de la 5.1
+
+Una revision del diff completo (no solo de lo nuevo) encontro cosas que las
+cifras no venian a contar. Las que importan:
+
+1. **El teardown del miniport podia liberar el framebuffer mientras una
+   presentacion lo estaba usando.** El contexto del miniport es global y lo
+   destruye `DxgkDestroySyntheticAdapter` (o el PnP `REMOVE_DEVICE`), sin
+   ningun lock: si un proceso estaba dentro de `DxgkDdiPresentDisplayOnly`
+   copiando pixeles, el teardown le liberaba el framebuffer debajo
+   (use-after-free en el pool del kernel). Ahora hay un **recurso global del
+   miniport** (`g_DxgkrnlMiniportLock`) que toma el teardown y todas las
+   llamadas al miniport (query del display, commit, presentacion y datos
+   privados). El orden es siempre "recurso del adaptador" y luego "recurso
+   del miniport", para que no haya bloqueos cruzados.
+2. **El present no comprobaba la propiedad de la fuente.** El camino de
+   ownership si rechazaba que otro proceso tocase una fuente en exclusiva,
+   pero el present solo miraba que la fuente existiera: cualquier proceso con
+   un device del adaptador podia presentar una fuente ajena. Ahora el present
+   comprueba que quien llama es el propietario.
+3. **El buffer de la fuente se cacheaba sin mirar la geometria.** Si el modo
+   cambiaba, el buffer viejo se usaba con el `Pitch` del nuevo (la lectura se
+   salia del buffer). Ahora el buffer guarda la geometria para la que se pidio
+   y se vuelve a pedir si cambia.
+4. **El miniport no avisaba del progreso en dos caminos de error** (los
+   rectangulos sucios). El kernel se queda esperando si el miniport devuelve
+   un error sin avisar, asi que ahora todos los caminos de error avisan.
+5. **El apitest declaraba a mano los structs D3DKMT.** Ahora usa los del SDK
+   (`<ddk/d3dkmthk.h>`), que son los mismos que usa `gdi32.dll` y el kernel:
+   el layout coincide por construccion y el test no se rompe al compilarlo
+   para x64. Ademas el test llama a `D3DKMTPresent` (el camino que usara el
+   compositor) y sale en cuanto falla una precondicion, en vez de seguir y
+   producir fallos en cascada.
+6. **Un falso positivo que se descarto**: el layout de `D3DKMT_*` en el
+   kernel y en user mode **ya era el mismo** (el toolchain predefine
+   `_WIN32`). El cambio que se probo en `sdk/include/psdk/d3dukmdt.h` se
+   revirtio por ser inerte dentro de ReactOS.
+
+**Lo que aprendio**: una revision de codigo con el diff delante encuentra
+cosas que la regresion no puede ver (un use-after-free entre el teardown y la
+presentacion solo se ve con los dos a la vez). Y un hallazgo que se **descarta**
+con una comprobacion vale tanto como uno que se arregla: decir "esto no era un
+bug" con la evidencia a la vista evita dejar un cambio inutile (y su
+justificacion inventada) en el arbol.
+
 ---
 
 ## 5. Trampas del entorno de build y del arnes
@@ -973,11 +1103,18 @@ python3 tools/nt6/inventory.py --help
    en `docs/nt6/INVENTARIO.md`. Cerrarlos por prioridad de uso real, con el
    arnes como puerta.
 3. **Etapa 3 (servicios y subsistemas)**: 5 huecos de contrato documentados.
-4. **Etapa 4 (graficos)**: **Fases 4.1, 4.2, 4.3, 4.4 y 4.5 cerradas**. El driver
-   compila en 0x600, no existe en 0x502, **se instala y carga**, y sus cinco
-   suites propias dan **0 fallos** (`StartDxgKrnl` 5 checks, `DxgKrnlHandshake`
-   19 checks, `StartWddmDod` 5 checks, `D3dkmtOpenAdapter` 14 checks,
-   `D3dkmtContract` 28 checks en 0x600 y 16 en 0x502). El miniport
+4. **Etapa 4 (graficos)**: **Fases 4.1, 4.2, 4.3, 4.4, 4.5 y 5.1 cerradas**. El
+   driver compila en 0x600, no existe en 0x502, **se instala y carga**, y sus
+   seis suites propias dan **0 fallos** (`StartDxgKrnl` 5 checks,
+   `DxgKrnlHandshake` 19 checks, `StartWddmDod` 5 checks,
+   `D3dkmtOpenAdapter` 14 checks, `D3dkmtContract` 28 checks en 0x600 y 16 en
+   0x502 y `DxgkrnlVidPn` 27 checks en 0x600, que es el **path de VidPn
+   display-only real**: ownership de la fuente, commit de la configuracion y
+   presentacion por `DxgkDdiPresentDisplayOnly` con checksum del framebuffer).
+   La 5.1 ademas destapo y corrigio tres fallos de fondo mas (el cast roto de
+   `displib`, el marshalling D3DKMT que no copiaba de vuelta el resultado de
+   los syscalls que lo devuelven en el struct, y la excepcion del `ERESOURCE`
+   por tomarlo por debajo de `APC_LEVEL`, que colgaba la regresion). El miniport
    RDDM display-only (`win32ss/drivers/displays/wddm_dod/`) **se registra de
    verdad** con `dxgkrnl` por el contrato de `displib` y las dos mitades hablan
    en el log de serie (`DxgkDdiAddDevice`, `DxgkDdiStartDevice` y
@@ -991,9 +1128,9 @@ python3 tools/nt6/inventory.py --help
    responde `STATUS_NOT_SUPPORTED` para las 47 que necesitan estado real de
    GPU; el provider de `dxgkrnl` tambien implementa ya el subconjunto de
    dispositivos (`CreateDevice`, `DestroyDevice`, `SetVidPnSourceOwner`). La
-   regresion 0x600 esta **limpia** (74 suites, 8030 tests, 27 fallos,
+   regresion 0x600 esta **limpia** (75 suites, 8057 tests, 27 fallos,
    `missing=[]`, `crashed=[]`, sin asserts del heap) y la de 0x502 tampoco
-   (70 suites, 7796 tests, 27 fallos). Las fases 4.4 y 4.5 destaparon ademas
+   (70 suites, 7796 tests, 27 fallos estables). Las fases 4.4 y 4.5 destaparon ademas
    **dos bugs pre-existentes ya corregidos**: el del heap de RTL (4.6) y una
    **carrera del SCM** que liberaba la imagen de un servicio mientras otro
    hilo la usaba (4.7). El plan esta en `docs/nt6/ETAPA4.md` (6 fases, con el
@@ -1012,14 +1149,31 @@ python3 tools/nt6/inventory.py --help
    decisiones tomadas (D3D12 por `vkd3d-proton` mas un ICD de Vulkan sobre
    WDDM; R7 se verifica con **lavapipe**, que el host ya tiene, y la GT710
    fisica queda como segunda via; `win32u.dll` se documenta y no se cablea) y
-   la segmentacion R0-R7 con su salida verificable. Siguiente paso:
-   **Fase 5.1 = R0**, el VidPn propio (detallada en la seccion 7 del roadmap):
-   el path display-only de verdad en dxgkrnl, el `CommitVidPn` con la
-   configuracion real, la llamada a `DxgkDdiPresentDisplayOnly` y que win32k
-   presente el escritorio por esa ruta. Ojo: el
+   la segmentacion R0-R7 con su salida verificable. Con la **Fase 5.1 (R0)
+   cerrada** (codigo, con apitest propio): dxgkrnl tiene un **gestor de VidPn
+   por adaptador** (`drivers/wddm/dxgkrnl/dxgvidpn.c`, nuevo), tomar la
+   propiedad de una fuente **commitea el VidPn y presenta la fuente** contra el
+   miniport, que valida el commit contra su display real (640x480x32) y copia
+   los pixeles al framebuffer. Se arreglo de paso un **fallo de fondo**:
+   `displib` hacia un cast entre `KMDDOD_INITIALIZATION_DATA` y
+   `DRIVER_INITIALIZATION_DATA` (layouts distintos), asi que
+   `DxgkDdiCommitVidPn` y `DxgkDdiPresentDisplayOnly` se leian en offsets
+   equivocados y **nadie los invocaba nunca**; ahora el mapeo es campo a
+   campo (`sdk/lib/drivers/rddm/displib/Dxgk.c`). El apitest propio
+   `DxgkrnlVidPn` lo comprueba de punta a punta (adaptador, device,
+   propiedad, commit, presentacion, datos privados del miniport y casos de
+   error). **Ojo**: el escritorio **no** se dibuja por dxgkrnl, y no se puede
+   todavia: ReactOS no tiene compositor ni paso de presentacion del escritorio
+   (GDI escribe directo al framebuffer del driver de display), asi que no hay
+   superficie de redireccion que pueda llamar a `NtGdiDdDDIPresent`; la
+   presentacion por el path nuevo la dispara el kernel tras un commit
+   correcto, y la integracion con el compositor es trabajo de R4/R5. El
    `STATUS_PROCEDURE_NOT_FOUND` del provider es la senal "no implementado" que
    la capa de user mode traduce a `STATUS_NOT_SUPPORTED` para el usuario; no
-   se debe cambiar sin revisar las dos capas.
+   se debe cambiar sin revisar las dos capas. Siguiente paso: **R1**
+   (allocations, residency y paging) y, en paralelo, R2 (sincronizacion);
+   el detalle esta en `docs/nt6/WDDM-ROADMAP.md` (seccion 7 cuenta lo que se
+   hizo de verdad en la 5.1 y lo que quedo fuera).
 5. **Etapas 5 a 7** (controladores, migracion del kernel, consolidacion): la
    6 depende de cerrar los contratos de D2 (`ETHREAD`/`EPROCESS` mas grandes
    que en Windows NT 6.0).
@@ -1144,23 +1298,32 @@ sustituido) que que haya una regresion real.
 
 ReactOS con migracion a NT 6.0; cuatro configuraciones que compilan y
 arrancan; regresion real con 70 suites sobre el sistema instalado en 5.2
-(7796 tests y 27 fallos) y 74 suites en 6.0 (8030 tests y 27 fallos), con el
-driver `dxgkrnl` **instalado y cargando** en el invitado, el handshake
+(7796 tests y 27 fallos estables) y 75 suites en 6.0 (8057 tests y 27 fallos),
+con el driver `dxgkrnl` **instalado y cargando** en el invitado, el handshake
 `dxgkrnl` <-> miniport (`\Device\DxgKrnl` + `IOCTL_VIDEO_DDI_FUNC_REGISTER` +
 `DpiInitialize`) **verificado con un kmtest de kernel**, el **miniport RDDM
 display-only** (`wddm_dod.sys`) **registrandose de verdad** con `dxgkrnl` (las
 dos mitades hablando en el log de serie), **win32k enganchado a `dxgkrnl`**
 (handshake por `IOCTL_VIDEO_DDI_FUNC_GET_INTERFACE`, tabla de 50 callbacks,
 marshalling user/kernel y un token opaco de adaptador, verificado con un
-apitest propio de 14 checks) y **el contrato de las 60 exports `D3DKMT*` de
+apitest propio de 14 checks), **el contrato de las 60 exports `D3DKMT*` de
 user mode cerrado** (capa de reparto que pregunta al kernel primero, emulacion
 del subconjunto display-only y `STATUS_NOT_SUPPORTED` para las 47 APIs que
 necesitan una GPU real, verificado con un apitest propio de 28 checks en 6.0 y
-16 en 5.2); las Fases 4.3 a 4.5 destaparon y dejaron
-corregidos **dos bugs pre-existentes** (la escritura fuera del array de hints del
-heap de RTL al insertar un bloque libre sin clase mayor, con el bitmap de
-clases desincronizado de la lista libre, y la carrera del SCM que liberaba la
-imagen de un servicio mientras otro hilo la usaba); y
+16 en 5.2) y, con la **Fase 5.1**, el **path de VidPn display-only real**
+(ownership de la fuente, commit de la configuracion del VidPn y presentacion
+por `DxgkDdiPresentDisplayOnly` con checksum del framebuffer, verificado con
+un apitest propio de 27 checks en 6.0); las Fases 4.3 a 5.1 destaparon y
+dejaron corregidos **cinco bugs pre-existentes** (la escritura fuera del array
+de hints del heap de RTL al insertar un bloque libre sin clase mayor, con el
+bitmap de clases desincronizado de la lista libre; la carrera del SCM que
+liberaba la imagen de un servicio mientras otro hilo la usaba; el cast entre
+`KMDDOD_INITIALIZATION_DATA` y `DRIVER_INITIALIZATION_DATA` de `displib`, que
+leia los callbacks del miniport en offsets equivocados; el marshalling de los
+syscalls D3DKMT, que no copiaba el resultado de vuelta y ademas copiaba 28
+bytes de mas porque el kernel y user mode median el struct de forma distinta;
+y la excepcion del `ERESOURCE` de ReactOS por tomarlo por debajo de
+`APC_LEVEL`, que colgaba la regresion entera); y
 **la leccion central de esta rama: ninguna afirmacion de este repo se acepta
 sin un comando que la demuestre**, porque el trabajo previo de otro modelo de
 IA la lleno de afirmaciones que no resistieron la primera verificacion real.

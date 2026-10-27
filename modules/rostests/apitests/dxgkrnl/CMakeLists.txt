@@ -1,5 +1,6 @@
 list(APPEND SOURCE
     D3dkmtOpenAdapter.c
+    DxgkrnlVidPn.c
     StartDxgKrnl.c
     StartWddmDod.c
     testlist.c)

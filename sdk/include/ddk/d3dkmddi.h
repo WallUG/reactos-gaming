@@ -904,6 +904,58 @@ typedef struct _DXGK_COMMITVIDPN_FLAGS
     };
 } DXGK_COMMITVIDPN_FLAGS;
 
+/*
+ * El VidPn display-only: la configuracion que dxgkrnl decide (sources,
+ * targets y paths) y que entrega al miniport en el commit, y la que el
+ * miniport publica con DxgkDdiQueryDisplayConfig.
+ *
+ * Es una extension de ReactOS: el layout de WDDM completo describe el VidPn
+ * con estructuras que no estan en este SDK, y el modelo display-only
+ * necesita un contrato que los dos lados puedan entender sin ellas.
+ */
+#define DXGK_MAX_VIDPN_SOURCES 4
+#define DXGK_MAX_VIDPN_TARGETS 4
+#define DXGK_MAX_VIDPN_PATHS   4
+
+typedef struct _DXGK_VIDPN_SOURCE
+{
+    D3DDDI_VIDEO_PRESENT_SOURCE_ID VidPnSourceId;
+    ULONG Width;
+    ULONG Height;
+    ULONG BitsPerPixel;
+} DXGK_VIDPN_SOURCE, *PDXGK_VIDPN_SOURCE;
+
+typedef struct _DXGK_VIDPN_TARGET
+{
+    D3DDDI_VIDEO_PRESENT_TARGET_ID VidPnTargetId;
+    ULONG Width;
+    ULONG Height;
+    ULONG BitsPerPixel;
+    ULONG RefreshRate;
+} DXGK_VIDPN_TARGET, *PDXGK_VIDPN_TARGET;
+
+typedef struct _DXGK_VIDPN_PATH
+{
+    D3DDDI_VIDEO_PRESENT_SOURCE_ID VidPnSourceId;
+    D3DDDI_VIDEO_PRESENT_TARGET_ID VidPnTargetId;
+} DXGK_VIDPN_PATH, *PDXGK_VIDPN_PATH;
+
+typedef struct _DXGK_VIDPN_CONFIG
+{
+    ULONG SourceCount;
+    ULONG TargetCount;
+    ULONG PathCount;
+    DXGK_VIDPN_SOURCE Sources[DXGK_MAX_VIDPN_SOURCES];
+    DXGK_VIDPN_TARGET Targets[DXGK_MAX_VIDPN_TARGETS];
+    DXGK_VIDPN_PATH Paths[DXGK_MAX_VIDPN_PATHS];
+} DXGK_VIDPN_CONFIG, *PDXGK_VIDPN_CONFIG;
+
+typedef struct _DXGKARG_QUERYDISPLAYCONFIG
+{
+    /* Out: los targets del display y el modo de cada uno. */
+    DXGK_VIDPN_CONFIG VidPnConfig;
+} DXGKARG_QUERYDISPLAYCONFIG, *PDXGKARG_QUERYDISPLAYCONFIG;
+
 typedef struct _DXGKARG_COMMITVIDPN
 {
     D3DKMDT_HVIDPN hFunctionalVidPn;
@@ -911,6 +963,12 @@ typedef struct _DXGKARG_COMMITVIDPN
     DXGK_COMMITVIDPN_FLAGS Flags;
     HANDLE hPrimaryAllocation;
     D3DKMDT_MONITOR_CONNECTIVITY_CHECKS MonitorConnectivityChecks;
+    /*
+     * Extension de ReactOS (display-only): la configuracion que dxgkrnl
+     * decide para este VidPn. El miniport la valida contra su display y
+     * la acepta solo si corresponde con el.
+     */
+    DXGK_VIDPN_CONFIG VidPnConfig;
 } DXGKARG_COMMITVIDPN;
 
 typedef struct _DXGKARG_UPDATEACTIVEVIDPNPRESENTPATH
@@ -1796,6 +1854,23 @@ typedef DXGKDDI_QUERYVIDPNHWCAPABILITY *PDXGKDDI_QUERYVIDPNHWCAPABILITY;
 
 typedef DXGKDDI_QUERYADAPTERINFO                *PDXGKDDI_QUERYADAPTERINFO;
 typedef DXGKDDI_CREATEDEVICE                    *PDXGKDDI_CREATEDEVICE;
+
+/*
+ * Extension de ReactOS: el miniport display-only publica los targets de su
+ * display y el modo de cada uno, que es lo que dxgkrnl necesita para decidir
+ * el VidPn que le va a entregar en el commit.
+ */
+typedef
+_Check_return_
+NTSTATUS
+APIENTRY
+DXGKDDI_QUERYDISPLAYCONFIG(
+    _In_ const HANDLE                        hAdapter,
+    _Out_ DXGKARG_QUERYDISPLAYCONFIG* pQueryDisplayConfig
+    );
+
+typedef DXGKDDI_QUERYDISPLAYCONFIG *PDXGKDDI_QUERYDISPLAYCONFIG;
+
 // Allocation DDIs are now properly defined above
 #if 0
 // Legacy stub typedefs - now replaced by real definitions above

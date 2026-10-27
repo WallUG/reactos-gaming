@@ -6,6 +6,39 @@
 PDRIVER_OBJECT g_DxgkrnlDriverObject = NULL;
 DRIVER_INITIALIZATION_DATA g_MiniportInitData;
 BOOLEAN g_DxgkrnlInitialized = FALSE;
+
+/*
+ * El contexto del miniport lo destruye el teardown mientras un present puede
+ * estar copiando pixeles: este recurso serializa ambas cosas (ver
+ * DXGKRNL_LOCKSTATE en dxgkrnl.h).
+ */
+ERESOURCE g_DxgkrnlMiniportLock;
+
+/*
+ * La toma del recurso de ReactOS avisa (y entra en el depurador) si se hace
+ * por debajo de APC_LEVEL, asi que la toma sube a APC_LEVEL y bloquea las
+ * APCs de kernel. El estado es del hilo (va en la pila), no del recurso: dos
+ * hilos pueden estar esperando el mismo.
+ */
+VOID
+DxgIntLockAcquire(
+    _Inout_ PERESOURCE Resource,
+    _Inout_ PDXGKRNL_LOCKSTATE LockState)
+{
+    KeEnterCriticalRegion();
+    KeRaiseIrql(APC_LEVEL, &LockState->OldIrql);
+    ExAcquireResourceExclusive(Resource, TRUE);
+}
+
+VOID
+DxgIntLockRelease(
+    _Inout_ PERESOURCE Resource,
+    _In_ PDXGKRNL_LOCKSTATE LockState)
+{
+    ExReleaseResource(Resource);
+    KeLowerIrql(LockState->OldIrql);
+    KeLeaveCriticalRegion();
+}
 PDEVICE_OBJECT g_DxgkrnlDeviceObject = NULL;
 PDEVICE_OBJECT g_DxgkrnlAdapterPdo = NULL;
 PDEVICE_OBJECT g_DxgkrnlAdapterFdo = NULL;
@@ -205,6 +238,7 @@ DxgkStartDevice(
         Ext->NumberOfChildren = Children;
         Ext->Started = TRUE;
     }
+
     return Status;
 }
 
@@ -217,6 +251,7 @@ DxgkDispatchPnp(
 {
     PIO_STACK_LOCATION Stack = IoGetCurrentIrpStackLocation(Irp);
     PDXGKRNL_FDO_EXTENSION Ext = (PDXGKRNL_FDO_EXTENSION)DeviceObject->DeviceExtension;
+    DXGKRNL_LOCKSTATE LockState;
     NTSTATUS Status;
 
     switch (Stack->MinorFunction)
@@ -247,7 +282,9 @@ DxgkDispatchPnp(
                 if (g_DxgkrnlInitialized &&
                     g_MiniportInitData.DxgkDdiRemoveDevice && Ext->MiniportDeviceContext)
                 {
+                    DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
                     g_MiniportInitData.DxgkDdiRemoveDevice(Ext->MiniportDeviceContext);
+                    DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
                     Ext->MiniportDeviceContext = NULL;
                 }
                 Ext->Started = FALSE;
@@ -280,6 +317,7 @@ DxgkDriverUnload(
     _In_ PDRIVER_OBJECT DriverObject)
 {
     UNICODE_STRING SymbolicLinkName = RTL_CONSTANT_STRING(L"\\DosDevices\\DxgKrnl");
+    ULONG Index;
 
     DPRINT1("DxgKrnl: Unload\n");
 
@@ -295,6 +333,18 @@ DxgkDriverUnload(
         IoDeleteDevice(g_DxgkrnlDeviceObject);
         g_DxgkrnlDeviceObject = NULL;
     }
+
+    /*
+     * Los buffers de las fuentes y los recursos se sueltan aqui: si el
+     * driver se descarga con adaptadores vivos, sus buffers se quedan en el
+     * pool para siempre.
+     */
+    for (Index = 0; Index < DXGKRNL_MAX_ADAPTERS; Index++)
+    {
+        DxgIntVidPnFreeSourceBuffers(&DxgAdapters[Index]);
+        ExDeleteResourceLite(&DxgAdapters[Index].Lock);
+    }
+    ExDeleteResourceLite(&g_DxgkrnlMiniportLock);
 
     g_DxgkrnlDriverObject = NULL;
     g_DxgkrnlInitialized = FALSE;
@@ -503,6 +553,7 @@ VOID
 DxgkDestroySyntheticAdapter(
     _In_ BOOLEAN SameMiniport)
 {
+    DXGKRNL_LOCKSTATE LockState;
     PDXGKRNL_FDO_EXTENSION Ext;
 
     if (!g_DxgkrnlAdapterFdo)
@@ -512,10 +563,17 @@ DxgkDestroySyntheticAdapter(
 
     if (SameMiniport && Ext && Ext->MiniportDeviceContext)
     {
+        /*
+         * El teardown se serializa con las llamadas al miniport: si una
+         * presentacion esta copiando al framebuffer del miniport, este
+         *RemoveDevice lo liberaria mientras se usa.
+         */
+        DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
         if (g_MiniportInitData.DxgkDdiStopDevice)
             g_MiniportInitData.DxgkDdiStopDevice(Ext->MiniportDeviceContext);
         if (g_MiniportInitData.DxgkDdiRemoveDevice)
             g_MiniportInitData.DxgkDdiRemoveDevice(Ext->MiniportDeviceContext);
+        DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
     }
 
     if (Ext)
@@ -653,12 +711,19 @@ DriverEntry(
     UNICODE_STRING DeviceName = RTL_CONSTANT_STRING(L"\\Device\\DxgKrnl");
     UNICODE_STRING SymbolicLinkName = RTL_CONSTANT_STRING(L"\\DosDevices\\DxgKrnl");
     NTSTATUS Status;
+    ULONG Index;
 
     UNREFERENCED_PARAMETER(RegistryPath);
 
     DPRINT1("DxgKrnl: DriverEntry (operativo display-only, Start=3 manual, invoca miniport si hay)\n");
 
     g_DxgkrnlDriverObject = DriverObject;
+
+    /* El recurso de cada adaptador serializa su estado de VidPn, y el
+     * global serializa el contexto del miniport con su teardown. */
+    ExInitializeResourceLite(&g_DxgkrnlMiniportLock);
+    for (Index = 0; Index < DXGKRNL_MAX_ADAPTERS; Index++)
+        ExInitializeResourceLite(&DxgAdapters[Index].Lock);
 
     /* Sin miniport aun: solo registra dispatches base para carga manual `sc start` */
     DriverObject->DriverExtension->AddDevice = DxgkAddDevice;

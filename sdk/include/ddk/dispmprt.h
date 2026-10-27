@@ -1733,6 +1733,15 @@ typedef struct _DRIVER_INITIALIZATION_DATA {
     PDXGKDDI_CREATEPROTECTEDSESSION         DxgkDdiCreateProtectedSession;
     PDXGKDDI_DESTROYPROTECTEDSESSION        DxgkDdiDestroyProtectedSession;
 #endif // (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WDDM2_3)
+    /*
+     * Extension de ReactOS: los callbacks que solo existen en el layout
+     * display-only (KMDDOD) y que no tienen sitio en el de WDDM completo.
+     * Van al final para no mover ningun campo del layout de Windows.
+     */
+#if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WIN8)
+    PDXGKDDI_PRESENTDISPLAYONLY             DxgkDdiPresentDisplayOnly;
+    PDXGKDDI_QUERYDISPLAYCONFIG             DxgkDdiQueryDisplayConfig;
+#endif // (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WIN8)
 } DRIVER_INITIALIZATION_DATA, *PDRIVER_INITIALIZATION_DATA;
 
 #if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WIN8)
@@ -1784,6 +1793,12 @@ typedef struct _KMDDOD_INITIALIZATION_DATA {
 #if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WDDM2_0)
     PDXGKDDI_POWERRUNTIMESETDEVICEHANDLE    DxgkDdiPowerRuntimeSetDeviceHandle;
 #endif
+    /*
+     * Extension de ReactOS: la consulta de la configuracion del display, que
+     * el miniport display-only necesita para que dxgkrnl pueda decidir el
+     * VidPn. No existe en el layout de Windows.
+     */
+    PDXGKDDI_QUERYDISPLAYCONFIG            DxgkDdiQueryDisplayConfig;
 } KMDDOD_INITIALIZATION_DATA, *PKMDDOD_INITIALIZATION_DATA;
 #endif // DXGKDDI_INTERFACE_VERSION_WIN8
 
