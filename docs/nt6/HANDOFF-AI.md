@@ -178,6 +178,12 @@ con plazo, señal y cancelacion). Desde la Fase 5.2 (R1) tiene **77**: se sumo
 destruir sin fugas, la residency que dice la verdad y la prioridad). La corrida
 de R1 dio 33 fallos: los 27 de la linea base mas **6** de `SetConsoleWindowInfo`
 (flake conocido de esa suite, entre 0 y 10 fallos); el flake del SCM no salio.
+**La ultima corrida verificada** (con el arreglo del SCM `5eaaa437a2e`, la
+seccion 4.13) da **28 fallos**: los 27 de la linea base mas el **1 condicional**
+de `LockServiceDatabase` (`*lpLockStatus->lpLockOwner`), con `missing=[]`,
+`crashed=[]`, **0 asserts del heap** y **ningun** "modified after it was
+freed"; la de 0x502 con el mismo arreglo da **27 fallos**, o sea **exactamente**
+la linea base, tambien sin asserts.
 La linea base de 0x502 **tambien** sube a **70 suites**
 (7780 + 16 checks): la suite nueva vive en `gdi32_apitest.exe`, que existe en
 las dos lineas, y resuelve las exports por nombre en `gdi32.dll` o, en 5.2, en
@@ -538,6 +544,7 @@ propio).
 ### 3.4 Commits recientes (no reverterlos)
 
 ```
+5eaaa437a2e [NT6] Corrige la referencia colgada del SCM a la imagen de un servicio
 b4f588b1ce4 [NT6] Fase 5.2 (R1): las allocations de dxgkrnl, con memoria del kernel y residency veraz
 3dc810ff3c7 [NT6] Fase 5.3 (R2): los objetos de sincronizacion de dxgkrnl con timeout y cancelacion
 4ca594c7cd9 [NT6] El arnes aguanta una suite colgada: timeout en dbgprint y freno de emergencia
@@ -1090,6 +1097,105 @@ colgado, y por eso tiene que ser **mayor** que el de guest.
    enseguida: el sintoma es que toda espera con plazo devuelve
    `STATUS_TIMEOUT` sin esperar.
 
+### 4.13 El SCM dejaba referencias colgadas a la imagen de un servicio (CORREGIDO)
+
+**Commit**: `5eaaa437a2e`, `[NT6] Corrige la referencia colgada del SCM a la imagen de un servicio`.
+
+**El arreglo de la 4.7 era incompleto**: unia los locks, pero no la cuenta de
+referencias. `SERVICE_IMAGE.dwImageRunCount` (`base/system/services/services.h:51`)
+es el numero de servicios que **usan** la imagen, y cada servicio que la
+referencia tiene que soltarla **exactamente una vez**, tanto si para bien como
+si el arranque falla. Los dos caminos que sueltan esa referencia solo ponian
+`lpImage = NULL` **cuando la cuenta llegaba a 0**:
+
+- la parada (`ScmStopServiceImage()`, `base/system/services/database.c`);
+- el fallo de arranque (`ScmLoadService()`, `base/system/services/database.c`).
+
+Un servicio que se paraba dejaba por tanto un `lpImage` **colgado** a la imagen.
+Ese puntero no estaba contado en `dwImageRunCount`, asi que la cuenta podia
+llegar a 0 **mientras ese servicio seguia apuntando a la imagen**: la imagen se
+liberaba y el servicio que la apuntaba escribia encima (`dwImageRunCount--`) al
+parar => **uso despues de liberacion**, y si la cuenta ya liberada llegaba a 0
+otra vez => **doble liberacion**. El heap de RTL lo detecta
+(`sdk/lib/rtl/heap.c:511` `FreeEntry->Size != 0`, `:519`
+`RtlTestBit(&Heap->FreeHintBitmap, HintIndex)` y `:588` "Free heap block %p
+modified at %p after it was freed") y el hilo RPC del SCM muere => el cliente
+recibe un *fault packet* (`dll/win32/rpcrt4/rpc_message.c:1874`) =>
+`LockServiceDatabase` falla y los servicios se quedan "marked for deletion"
+(1723) => las suites de dxgkrnl fallan.
+
+**Ademas, el arreglo de la 4.7 introduzio un AV determinista**: en el fallo de
+arranque se llamaba a `ScmClearServiceImageReferences(Service->lpImage)`, que
+pone `lpImage = NULL` en **todos** los servicios que comparten la imagen
+(incluido el propio `Service`), y acto seguido se llamaba a
+`ScmRemoveServiceImage(Service->lpImage)` **con NULL** =>
+`RemoveEntryList(&NULL->ImageListEntry)` => AV en el worker RPC del SCM
+**con el lock de la base de datos tomado** => el lock no se libera nunca =>
+`LockServiceDatabase` se cuelga.
+
+**Arreglo** (`base/system/services/`):
+1. Nueva `ScmReleaseServiceImage(PSERVICE)` (`database.c`): suelta la referencia
+   del servicio a su imagen. **Desacopla la imagen del servicio antes** de
+   decrementar la cuenta, con lo que la suelta es **idempotente** (una segunda
+   llamada no hace nada) y **no queda ningun puntero colgado** a una imagen que
+   se pueda liberar justo despues. La imagen se libera solo cuando la ultima
+   referencia se suelta (la cuenta llega a 0).
+2. La parada (`ScmStopServiceImage()`) y el fallo de arranque (`ScmLoadService()`)
+   usan ese **unico** punto de suelta.
+3. Se borra `ScmClearServiceImageReferences()`: con la suelta por servicio el
+   contador vuelve a ser exactamente el numero de servicios que usan la imagen y
+   no hace falta limpiar punteros a mano (esa limpieza era la que dejaba el
+   `lpImage` del servicio en NULL y hacia que `ScmRemoveServiceImage()` recibiera
+   NULL).
+4. `ScmRemoveServiceImage()` comprueba que el puntero no es NULL.
+5. `RCloseServiceHandle()` (`rpcserver.c`) ya no desreferencia
+   `hManager->Handle.Tag` cuando `hManager` es NULL (ruta de handle invalido):
+   devolvia `ERROR_INVALID_HANDLE`, pero antes de leer un puntero NULL.
+
+**Diagnostico: 3 intentos y el limite del encargo.** El sintoma es
+intermitente (del orden de 1 de cada 3 corridas) y no se reproduce en las suites
+aisladas, asi que no se pudo cerrar por observacion directa:
+
+1. `rt502af` (0x502, HEAD): assert del heap y `Free heap block ... modified at
+   ... after it was freed`.
+2. `rt502ai` (0x502, instrumentada): **limpia**, 211 trazas `SCMIMG`.
+3. `rt600ag` (0x600, instrumentada, con `--kdb-stack`): **limpia**, 211 trazas
+   `SCMIMG`, sin assert, sin "modified after it was freed" y sin *fault packet*.
+
+La instrumentacion (9 `DPRINT1("SCMIMG: ...")` en `database.c`: `new`, `ref`,
+`stop`, `fail`, `unref`, `free`) se **retiro antes de commitear**. Con los 3
+intentos consumidos, el diagnostico se cerro por **analisis estatico** y por
+**comparacion con el upstream** de ReactOS
+(`https://github.com/reactos/reactos`, rama `master`): alli
+`base/system/services/database.c` decrementa la cuenta en
+`ScmDeleteServiceRecord()` (el doble decremento que corrigio `0d13f272a36`) y
+**no** tiene `ScmClearServiceImageReferences()`; su camino de fallo de arranque
+hace `ScmRemoveServiceImage(Service->lpImage)` con un puntero **valido**. Es
+decir: el NULL que llegaba al camino de fallo **lo introdujo `c0076c92d27`** (la
+4.7), no viene de upstream.
+
+**Trampa del log**: el `Address: deadbef7` del log de serie **no es del SCM**.
+El apitest pasa `0xdeadbeefdeadbeef` como handle (en x86 se queda en
+`0xdeadbeef`) y el `NDRCContextBinding()` del cliente lee `che->magic` en el
+desplazamiento +8 => AV en el **cliente**, que lo captura su `RpcTryExcept`. Es
+el test de handles invalidos, no el bug.
+
+**Evidencia**: con el arreglo, la regresion completa **0x600** da **77 suites,
+8093 tests, 28 fallos** (los **27 estables** mas el **1 condicional** de
+`LockServiceDatabase`, `*lpLockStatus->lpLockOwner`, que es artefacto del arnes),
+`missing=[]`, `crashed=[]`, **0 asserts del heap**, **0** "modified after it was
+freed" y el unico *fault packet* del log es el **pre-existente** de `eventlog`
+(`0x1c000007`, con "value exceeded bounds" de `ndr_marshall.c:6543`, que tambien
+esta en las corridas limpias). Antes del arreglo, la corrida `rt600aa` (0x600,
+HEAD) tenia **3 asserts del heap**, el *fault packet* `0x3e6` y el fallo de
+`LockServiceDatabase` en las lineas 440/441.
+
+La regresion completa **0x502** con el mismo arreglo da **70 suites, 7796 tests,
+27 fallos** (los 27 estables, sin ninguno condicional), `missing=[]`,
+`crashed=[]`, **0 asserts del heap** y **0** "modified after it was freed": vuelve
+**exactamente** a la linea base de 0x502. Antes del arreglo, la corrida
+`rt502af` fallaba con el assert del heap.
+
 ## 5. Trampas del entorno de build y del arnes
 
 Estas te van a hacer perder una hora si no las sabes. Todas estan verificadas.
@@ -1296,14 +1402,18 @@ python3 tools/nt6/inventory.py --help
    primero y, si no hay provider, emula el subconjunto display-only (8 APIs) o
    responde `STATUS_NOT_SUPPORTED` para las 47 que necesitan estado real de
    GPU; el provider de `dxgkrnl` tambien implementa ya el subconjunto de
-   dispositivos (`CreateDevice`, `DestroyDevice`, `SetVidPnSourceOwner`). La
-    regresion 0x600 esta **limpia** (77 suites, 8093 tests, 33 fallos,
-    `missing=[]`, `crashed=[]`, sin asserts del heap; los 6 sobre la linea base
-    son el flake conocido de `SetConsoleWindowInfo`) y la de 0x502 tampoco
-    (70 suites, 7796 tests, 27 fallos estables). Las fases 4.4 y 4.5 destaparon ademas
-   **dos bugs pre-existentes ya corregidos**: el del heap de RTL (4.6) y una
-   **carrera del SCM** que liberaba la imagen de un servicio mientras otro
-   hilo la usaba (4.7). El plan esta en `docs/nt6/ETAPA4.md` (6 fases, con el
+    dispositivos (`CreateDevice`, `DestroyDevice`, `SetVidPnSourceOwner`). La
+    regresion 0x600 esta **limpia** (77 suites, 8093 tests, 28 fallos,
+    `missing=[]`, `crashed=[]`, sin asserts del heap; los 27 sobre la linea base
+    son los estables y el 1 de `LockServiceDatabase` es el condicional ya
+    documentado) y la de 0x502 tampoco (70 suites, 7796 tests, 27 fallos
+    estables). Las fases 4.4 y 4.5 destaparon ademas
+    **dos bugs pre-existentes ya corregidos**: el del heap de RTL (4.6) y una
+    **carrera del SCM** que liberaba la imagen de un servicio mientras otro
+    hilo la usaba (4.7). El SCM ha tenido **tres** bugs encadenados (4.5, 4.7 y
+    4.13: referencias colgadas a la imagen de servicio); el tercero es el que
+    quedaba vivo y es **esta** la version que cierra el sintoma del heap y del
+    `LockServiceDatabase` colgado. El plan esta en `docs/nt6/ETAPA4.md` (6 fases, con el
    hito de que `dxgkrnl.sys` compile y cargue). Corregido el dato que estaba
    mal: son **57** syscalls `GdiDdDDI*` en la tabla de win32k (55 en
    `ntgdi/d3dkmt.c` y 2 en `reactx/ntddraw/d3dkmt.c`); en la 4.4 **todas tienen

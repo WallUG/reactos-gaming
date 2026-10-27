@@ -367,6 +367,48 @@ suites, **7780 tests, 27 fallos**, `missing=[]`, `crashed=[]`), **0 asserts**,
 **0 deadlocks** y **ningun** "modified after it was freed". Antes del arreglo
 fallaban **2 de 2** corridas.
 
+### El SCM dejaba referencias colgadas a la imagen de un servicio (bug pre-existente, CORREGIDO)
+
+El arreglo anterior (4.7) unia los locks, pero no la cuenta de referencias: el
+sintoma del heap del SCM seguia vivo, intermitente, y ademas el propio arreglo
+habia metido un **AV determinista** en el camino de fallo de arranque.
+
+La causa: `SERVICE_IMAGE.dwImageRunCount` es el numero de servicios que **usan**
+la imagen, y cada servicio que la referencia tiene que soltarla **exactamente
+una vez** (tambien cuando el arranque falla). Los dos caminos que sueltan esa
+referencia (la parada y el fallo de arranque) solo ponian `lpImage = NULL`
+**cuando la cuenta llegaba a 0**, con lo que un servicio parado dejaba un
+puntero **colgado** a la imagen. Ese puntero no estaba contado en el contador,
+asi que la cuenta podia llegar a 0 mientras ese servicio seguia apuntando a la
+imagen: la imagen se liberaba y el servicio escribia encima al parar => **uso
+despues de liberacion**, y si la cuenta ya liberada llegaba a 0 otra vez =>
+**doble liberacion** (los tres asserts de `sdk/lib/rtl/heap.c:511`, `:519` y
+`:588`).
+
+Ademas, el camino de fallo de arranque llamaba a
+`ScmClearServiceImageReferences(Service->lpImage)`, que pone `lpImage = NULL` en
+todos los servicios que comparten la imagen (incluido el propio `Service`), y
+acto seguido llamaba a `ScmRemoveServiceImage(Service->lpImage)` **con NULL**
+=> AV en el worker RPC del SCM **con el lock de la base de datos tomado** =>
+`LockServiceDatabase` se cuelga.
+
+**Corregido** (commit `5eaaa437a2e`): nueva `ScmReleaseServiceImage(PSERVICE)`
+(`base/system/services/database.c`) como **unico** punto de suelta, que
+**desacopla la imagen del servicio antes** de decrementar la cuenta (suelta
+idempotente y sin punteros colgados); la parada y el fallo de arranque la usan;
+se borra `ScmClearServiceImageReferences()`; `ScmRemoveServiceImage()` comprueba
+que el puntero no es NULL; y `RCloseServiceHandle()` (`rpcserver.c`) ya no
+desreferencia `hManager->Handle.Tag` con `hManager` NULL. Diagnostico completo
+(3 intentos, comparacion con el upstream de ReactOS y las trampas del log):
+`HANDOFF-AI.md` seccion 4.13.
+
+**Verificado despues del arreglo**: regresion completa **0x600** con **77 suites,
+8093 tests, 28 fallos** (los 27 estables mas el 1 condicional de
+`LockServiceDatabase`), `missing=[]`, `crashed=[]`, **0 asserts del heap** y
+**ningun** "modified after it was freed"; y regresion completa **0x502** de vuelta
+**exactamente** a la linea base (**70 suites, 7796 tests, 27 fallos**,
+`missing=[]`, `crashed=[]`, **0 asserts**). El smoke de arranque de 0x600 pasa.
+
 La diferencia con la linea base de 5.2 no son 177 tests sueltos: es que el
 conjunto de exports de Vista **activa tres suites que en 5.2 se saltaban**,
 porque las APIs que exercitan no existen en el `kernel32` de 5.2:

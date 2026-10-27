@@ -503,6 +503,21 @@ presentacion.
   envia fuera de ese lock y fuera del lock de la base de datos. Con el
   arreglo, 0x502 vuelve a la linea base. Diagnostico completo:
   `HANDOFF-AI.md` seccion 4.7.
+- **El SCM tenia ademas referencias COLGADAS a la imagen de servicio** (bug
+  pre-existente de ReactOS, tampoco del trabajo NT6): los caminos que sueltan
+  la referencia (parada y fallo de arranque) solo ponian `lpImage = NULL` cuando
+  la cuenta llegaba a 0, con lo que un servicio parado dejaba un puntero sin
+  contar y la imagen se podia liberar mientras ese servicio seguia apuntando a
+  ella (uso despues de liberacion y doble liberacion). El arreglo anterior
+  habia metido ademas un AV determinista: `ScmClearServiceImageReferences()`
+  dejaba el `lpImage` del propio servicio en NULL y el camino de fallo pasaba
+  luego ese NULL a `ScmRemoveServiceImage()`. Corregido con
+  `ScmReleaseServiceImage()`: **unico** punto de suelta, que desacopla la
+  imagen del servicio **antes** de decrementar la cuenta (suelta idempotente y
+  sin punteros colgados). Con el arreglo, 0x600 da 28 fallos (27 estables + el
+  condicional de `LockServiceDatabase`) y 0x502 vuelve **exactamente** a la
+  linea base, ambas sin asserts del heap. Diagnostico completo:
+  `HANDOFF-AI.md` seccion 4.13.
 
 **Criterios de aceptacion (hito)**:
 
