@@ -993,7 +993,7 @@ RCloseServiceHandle(
         return ERROR_SUCCESS;
     }
 
-    DPRINT("Invalid handle tag (Tag %lx)\n", hManager->Handle.Tag);
+    DPRINT("Invalid handle tag\n");
 
     return ERROR_INVALID_HANDLE;
 }

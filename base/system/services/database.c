@@ -617,26 +617,40 @@ done:
 }
 
 
+/*
+ * Releases the reference that the given service holds on its service image.
+ *
+ * The image run counter is the number of services currently using the image,
+ * so every service that references an image has to release that reference
+ * exactly once, whether it stops normally or fails to start.
+ *
+ * The image is detached from the service before the reference is released, so
+ * that the release is idempotent and no service is left with a stale pointer
+ * to an image that may be freed right after.
+ */
+static
 VOID
-ScmClearServiceImageReferences(PSERVICE_IMAGE pServiceImage)
+ScmReleaseServiceImage(PSERVICE lpService)
 {
-    PLIST_ENTRY ServiceEntry;
-    PSERVICE CurrentService;
+    PSERVICE_IMAGE pServiceImage;
 
-    ASSERT(pServiceImage != NULL);
+    if (lpService == NULL)
+        return;
 
-    DPRINT1("ScmClearServiceImageReferences() called\n");
+    pServiceImage = lpService->lpImage;
+    if (pServiceImage == NULL)
+        return;
 
-    ServiceEntry = ServiceListHead.Flink;
-    while (ServiceEntry != &ServiceListHead)
+    /* Detach the image first, so that the reference cannot be released twice */
+    lpService->lpImage = NULL;
+
+    ASSERT(pServiceImage->dwImageRunCount > 0);
+
+    pServiceImage->dwImageRunCount--;
+    if (pServiceImage->dwImageRunCount == 0)
     {
-        CurrentService = CONTAINING_RECORD(ServiceEntry,
-                                           SERVICE,
-                                           ServiceListEntry);
-        if (CurrentService->lpImage == pServiceImage)
-            CurrentService->lpImage = NULL;
-
-        ServiceEntry = ServiceEntry->Flink;
+        /* The last service using this image has released it */
+        ScmRemoveServiceImage(pServiceImage);
     }
 }
 
@@ -644,6 +658,8 @@ ScmClearServiceImageReferences(PSERVICE_IMAGE pServiceImage)
 VOID
 ScmRemoveServiceImage(PSERVICE_IMAGE pServiceImage)
 {
+    ASSERT(pServiceImage != NULL);
+
     DPRINT1("ScmRemoveServiceImage() called\n");
 
     /* FIXME: Terminate the process */
@@ -1697,18 +1713,13 @@ ScmStopServiceImage(PSERVICE lpService)
     {
         DPRINT("Service %S image count:%d\n", lpService->lpServiceName, pServiceImage->dwImageRunCount);
 
-        /* Decrement the image run counter */
-        pServiceImage->dwImageRunCount--;
-
-        /* If we just stopped the last running service... */
-        if (pServiceImage->dwImageRunCount == 0)
-        {
-            /* Remove the service image */
-            DPRINT("Removing service image for %S\n", lpService->lpServiceName);
-            ScmClearServiceImageReferences(pServiceImage);
-            ScmRemoveServiceImage(pServiceImage);
-            lpService->lpImage = NULL;
-        }
+        /*
+         * Release the reference that this service holds on the image. The
+         * service is detached from the image even when other services are
+         * still using it, so that it cannot keep a stale pointer to an image
+         * that is freed later on.
+         */
+        ScmReleaseServiceImage(lpService);
     }
 
     ScmUnlockDatabase();
@@ -2087,13 +2098,15 @@ ScmLoadService(PSERVICE Service,
             {
                 ScmLockDatabaseExclusive();
 
-                Service->lpImage->dwImageRunCount--;
-                if (Service->lpImage->dwImageRunCount == 0)
-                {
-                    ScmClearServiceImageReferences(Service->lpImage);
-                    ScmRemoveServiceImage(Service->lpImage);
-                    Service->lpImage = NULL;
-                }
+                /*
+                 * The start failed: release the reference that was taken on
+                 * the service image. The service is detached from the image
+                 * even when other services are still using it, otherwise it
+                 * would keep a reference that is not accounted for in the
+                 * image run counter, and the image could be freed while this
+                 * service still points to it.
+                 */
+                ScmReleaseServiceImage(Service);
 
                 ScmUnlockDatabase();
             }
