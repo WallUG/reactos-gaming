@@ -148,7 +148,7 @@ Cuando un test falle y el error impreso no cuadre, **sospecha de esto primero**.
 | Config | Suites | Tests | Fallos | Condicionales | Perdidas | Crash |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | `0x502` (5.2) | 70 | 7796 | **27** | +10 (`SetConsoleWindowInfo`), +1 (`ServiceNetwork`, inestable) | 0 | 0 |
-| `0x600-nt6` (6.0) | 75 | 8057 | **27** | +10 (`SetConsoleWindowInfo`), +1 (`LockServiceDatabase`), +1 (`ServiceNetwork`, inestable) | 0 | 0 |
+| `0x600-nt6` (6.0) | 77 | 8093 | **33** | +6 (`SetConsoleWindowInfo`, flake de la corrida), +1 (`LockServiceDatabase`), +1 (`ServiceNetwork`, inestable) | 0 | 0 |
 
 Los 26 fallos estables de 5.2 (identicos en NT6): `FindActCtxSectionStringW` (10),
 `SystemFirmware` (10), `DefaultActCtx` (1), `JapaneseCalendar` (1),
@@ -173,7 +173,11 @@ gdi32 desde user mode. Desde la Fase 5.1 tiene **75**: se sumo
 (propiedad de la fuente, commit del VidPn y presentacion contra el miniport).
 Desde la Fase 5.3 (R2) tiene **76**: se sumo `DxgkrnlSync` (19 checks, 0
 fallos), los objetos de sincronizacion de `dxgkrnl` (mutex y semaforo, espera
-con plazo, señal y cancelacion).
+con plazo, señal y cancelacion). Desde la Fase 5.2 (R1) tiene **77**: se sumo
+`DxgkrnlAlloc` (17 checks, 0 fallos), las allocations de `dxgkrnl` (crear y
+destruir sin fugas, la residency que dice la verdad y la prioridad). La corrida
+de R1 dio 33 fallos: los 27 de la linea base mas **6** de `SetConsoleWindowInfo`
+(flake conocido de esa suite, entre 0 y 10 fallos); el flake del SCM no salio.
 La linea base de 0x502 **tambien** sube a **70 suites**
 (7780 + 16 checks): la suite nueva vive en `gdi32_apitest.exe`, que existe en
 las dos lineas, y resuelve las exports por nombre en `gdi32.dll` o, en 5.2, en
@@ -486,6 +490,50 @@ con apitest propio).
 - **Dos trampas del kernel de ReactOS** que aparecieron al verificar esta fase
   (ver 4.12): `KeAcquireSpinLockAtDpcLevel` no sube el IRQL, y el plazo
   absoluto de `KeWaitForSingleObject` se compara con el reloj del **sistema**.
+
+### 3.3 ter Etapa 4 (graficos): Fase 5.2 (R1) verificada
+
+**Estado de la Fase 5.2 (R1, allocations)**: cerrada (codigo, con apitest
+propio).
+
+- **El kernel** (`drivers/wddm/dxgkrnl/dxgalloc.c`, nuevo): dos tablas, 64
+  allocations (handle tokenizado `0x0d540000 | indice`) y 16 recursos
+  (`0x0d550000 | indice`), con proceso dueno, device y adapter. Los cuatro
+  callbacks (`CreateAllocation`, `DestroyAllocation`, `SetAllocationPriority` y
+  `QueryAllocationResidency`) los implementa el kernel y no el miniport: el
+  display-only de este arbol no tiene los DDIs de allocations de la WDDM 1.0, y
+  el SDK tampoco los declara.
+- **La memoria**: la reserva el kernel (`NonPagedPool`, tag `dXaM`) para las
+  allocations que no traen memoria del usuario, con el tamano que dice la
+  allocation estandar del tipo `EXISTINGHEAP`; la memoria del usuario no se
+  toca nunca.
+- **La residency con verdad**: no hay memoria de video en este camino, asi que
+  una allocation con memoria esta en la del sistema
+  (`RESIDENTINSHAREDMEMORY`) y una que no tiene memoria responde `NOTRESIDENT`.
+- **Sin fugas**: el destroy del device se lleva las allocations y los recursos
+  que tenian; el destroy de las allocations se lleva el recurso cuando se
+  queda sin ellas; un fallo a mitad de un create se lleva lo que ya se habia
+  creado.
+- **El camino de user mode** (`win32ss/gdi/ntgdi/d3dkmt.c`): los arrays que
+  cruzan la frontera se rebotan a memoria de kernel y lo que el kernel escribe
+  se copia de vuelta al proceso. El puntero del usuario se guarda **antes** de
+  rebotarlo (leer `unnamedParam1->pAllocationInfo` en modo kernel es leer una
+  direccion de user mode).
+- **`OpenResource` y `QueryResourceInfo` siguen siendo stub**
+  (`STATUS_NOT_SUPPORTED`): son el camino del *global share*, que necesita
+  handles NT reales y una tabla de objetos compartidos entre procesos; es otra
+  fase.
+- **El apitest propio** `DxgkrnlAlloc`
+  (`modules/rostests/apitests/dxgkrnl/DxgkrnlAlloc.c`): **17 checks, 0 fallos**.
+  Cubre crear un recurso con dos allocations (una con la memoria del test y
+  otra con la que reserva el kernel), la residency de las dos, la prioridad, el
+  destroy y el uso de un allocation ya destruido (`STATUS_INVALID_HANDLE`).
+- Regresion 0x600: **77 suites, 8093 tests, 33 fallos**, `missing=[]`,
+  `crashed=[]`. Los 6 fallos sobre la linea base son el flake conocido de
+  `SetConsoleWindowInfo` (la linea base documenta entre 0 y 10 fallos de esa
+  suite); el flake del SCM no salio en esta corrida. Regresion 0x502: **70
+  suites, 7796 tests, 27 fallos**, sin cambios (la suite va guardada por la
+  existencia del driver). Smokes 0x600 y 0x502: `passed: true`.
 
 ### 3.4 Commits recientes (no reverterlos)
 
@@ -1248,9 +1296,10 @@ python3 tools/nt6/inventory.py --help
    responde `STATUS_NOT_SUPPORTED` para las 47 que necesitan estado real de
    GPU; el provider de `dxgkrnl` tambien implementa ya el subconjunto de
    dispositivos (`CreateDevice`, `DestroyDevice`, `SetVidPnSourceOwner`). La
-   regresion 0x600 esta **limpia** (75 suites, 8057 tests, 27 fallos,
-   `missing=[]`, `crashed=[]`, sin asserts del heap) y la de 0x502 tampoco
-   (70 suites, 7796 tests, 27 fallos estables). Las fases 4.4 y 4.5 destaparon ademas
+    regresion 0x600 esta **limpia** (77 suites, 8093 tests, 33 fallos,
+    `missing=[]`, `crashed=[]`, sin asserts del heap; los 6 sobre la linea base
+    son el flake conocido de `SetConsoleWindowInfo`) y la de 0x502 tampoco
+    (70 suites, 7796 tests, 27 fallos estables). Las fases 4.4 y 4.5 destaparon ademas
    **dos bugs pre-existentes ya corregidos**: el del heap de RTL (4.6) y una
    **carrera del SCM** que liberaba la imagen de un servicio mientras otro
    hilo la usaba (4.7). El plan esta en `docs/nt6/ETAPA4.md` (6 fases, con el
@@ -1292,25 +1341,33 @@ python3 tools/nt6/inventory.py --help
    la capa de user mode traduce a `STATUS_NOT_SUPPORTED` para el usuario; no
    se debe cambiar sin revisar las dos capas.
 6. **Siguiente paso, en este orden** (decidido el 27 de octubre de 2026):
-   - **R2 (sincronizacion)**: **CERRADA** (Fase 5.3). Los cuatro callbacks de
-     objetos de sincronizacion los implementa el kernel en
-     `drivers/wddm/dxgkrnl/dxgsync.c` (nuevo), con espera con plazo, señal y
-     cancelacion correctas desde user mode (apitest propio `DxgkrnlSync`, 19
-     checks, 0 fallos).
-   - **R1 (allocations, residency y paging)**: los seis callbacks de
-     allocations (`wddminterface.c:438,444,460,462,463,466` son stubs), la
-     tabla de allocations por adaptador y un residency que responda con
-     verdad. **Es el siguiente paso.**
-   - **El bug del SCM** (`base/system/services/lock.c`): la base de datos de
-     servicios se queda "marked for deletion" (`0x6BA`) y el test que la
-     bloquea deja el SCM inutilizable para el resto. Es un bug **real y
-     pre-existente** de otro subsistema: se ataca **despues** de R1/R2, en
-     commits aparte, y **con un limite de iteraciones** (tres intentos de
-     diagnostico; si no aparece la causa, se documenta lo que se sabe y se
-     sigue) para no quedarse horas buscando una aguja en un pajar. El arnes ya
-     no pierde la corrida por esto (ver 4.11).
-   El detalle de R1 y R2 esta en `docs/nt6/WDDM-ROADMAP.md` (seccion 7 cuenta
-   lo que se hizo de verdad en la 5.1 y lo que quedo fuera).
+    - **R2 (sincronizacion)**: **CERRADA** (Fase 5.3). Los cuatro callbacks de
+      objetos de sincronizacion los implementa el kernel en
+      `drivers/wddm/dxgkrnl/dxgsync.c` (nuevo), con espera con plazo, señal y
+      cancelacion correctas desde user mode (apitest propio `DxgkrnlSync`, 19
+      checks, 0 fallos).
+    - **R1 (allocations, residency y paging)**: **CERRADA** (Fase 5.2). Cuatro de
+      los seis callbacks de allocations los implementa el kernel en
+      `drivers/wddm/dxgkrnl/dxgalloc.c` (nuevo): `CreateAllocation`,
+      `DestroyAllocation`, `SetAllocationPriority` y
+      `QueryAllocationResidency`, con la memoria que reserva el kernel para las
+      allocations que no traen memoria del usuario, la residency que dice la
+      verdad (no hay memoria de video: `RESIDENTINSHAREDMEMORY` o
+      `NOTRESIDENT`) y sin fugas (apitest propio `DxgkrnlAlloc`, 17 checks, 0
+      fallos). **Queda fuera de la fase**: `OpenResource` y `QueryResourceInfo`
+      (`STATUS_NOT_SUPPORTED`), que son el camino del *global share* y
+      necesitan handles NT reales; el modelo de segmentos y la paginacion, que
+      solo tienen sentido con GPU; y el scheduler (R3).
+    - **El bug del SCM** (`base/system/services/lock.c`): la base de datos de
+      servicios se queda "marked for deletion" (`0x6BA`) y el test que la
+      bloquea deja el SCM inutilizable para el resto. Es un bug **real y
+      pre-existente** de otro subsistema: se ataca **despues** de R1/R2, en
+      commits aparte, y **con un limite de iteraciones** (tres intentos de
+      diagnostico; si no aparece la causa, se documenta lo que se sabe y se
+      sigue) para no quedarse horas buscando una aguja en un pajar. El arnes ya
+      no pierde la corrida por esto (ver 4.11). **Es el siguiente paso.**
+    El detalle de R1 y R2 esta en `docs/nt6/WDDM-ROADMAP.md` (seccion 7 cuenta
+    lo que se hizo de verdad en la 5.1 y lo que quedo fuera).
 5. **Etapas 5 a 7** (controladores, migracion del kernel, consolidacion): la
    6 depende de cerrar los contratos de D2 (`ETHREAD`/`EPROCESS` mas grandes
    que en Windows NT 6.0).

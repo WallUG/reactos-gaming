@@ -913,6 +913,58 @@ se cambio del plan original con el codigo delante). En resumen:
 
 ---
 
+### Fase 5.2 — R1 · Allocations (memoria, residency y sin fugas)
+
+**Estado: cerrada** (fase de codigo, con apitest propio). Se hizo **despues que
+R2** porque R2 no depende del modelo de allocations (el roadmap dice que R1, R2
+y R0 son paralelizables entre si).
+
+- **El kernel** (`drivers/wddm/dxgkrnl/dxgalloc.c`, nuevo): dos tablas, 64
+  allocations (handle tokenizado `0x0d540000 | indice`) y 16 recursos
+  (`0x0d550000 | indice`), con el proceso dueno y el device. Los cuatro
+  callbacks (`CreateAllocation`, `DestroyAllocation`, `SetAllocationPriority` y
+  `QueryAllocationResidency`) los implementa el kernel y no el miniport: el
+  display-only de este arbol no tiene los DDIs de allocations de la WDDM 1.0, y
+  el SDK tampoco los declara.
+- **La memoria**: la reserva el kernel (`NonPagedPool`, tag `dXaM`) para las
+  allocations que no traen memoria del usuario, con el tamano que dice la
+  allocation estandar del tipo `EXISTINGHEAP`; la memoria del usuario no se
+  toca nunca.
+- **La residency con verdad**: no hay memoria de video en este camino, asi que
+  una allocation con memoria esta en la del sistema
+  (`RESIDENTINSHAREDMEMORY`) y una que no tiene memoria no esta residente en
+  ninguna parte (`NOTRESIDENT`). La respuesta no inventa un sitio donde la
+  memoria no esta.
+- **Sin fugas**: el destroy del device se lleva las allocations y los recursos
+  que tenian; el destroy de las allocations se lleva el recurso cuando se
+  queda sin ellas; y un fallo a mitad de un create se lleva lo que ya se habia
+  creado (si no, el llamante se queda con objetos que no conoce).
+- **El camino de user mode** (`win32ss/gdi/ntgdi/d3dkmt.c`): los arrays que
+  cruzan la frontera (los de `D3DDDI_ALLOCATIONINFO`, los de handles y el del
+  estado de la residency) se rebotan a memoria de kernel y los que el kernel
+  escribe se copian de vuelta al proceso. El puntero del usuario se guarda
+  **antes** de rebotarlo: leer `unnamedParam1->pAllocationInfo` en modo kernel
+  es leer una direccion de user mode (fallo que el codigo evitaria).
+- **`OpenResource` y `QueryResourceInfo` siguen siendo stub**
+  (`STATUS_NOT_SUPPORTED`): son el camino del *global share*, que necesita
+  handles NT reales y una tabla de objetos compartidos entre procesos; es otra
+  fase, no un olvido.
+- **El apitest** (`modules/rostests/apitests/dxgkrnl/DxgkrnlAlloc.c`): crear
+  un recurso con dos allocations (una con la memoria del test y otra con la que
+  reserva el kernel), la residency de las dos, la prioridad, el destroy y el
+  uso de un allocation ya destruido (`STATUS_INVALID_HANDLE`).
+
+**Criterios de aceptacion (hito)**:
+
+1. Las cuatro configuraciones compilan (`ninja` sin errores).
+2. El apitest `DxgkrnlAlloc` da **0 fallos** en 0x600.
+3. Regresion 0x600 sin perdidas: `missing=[]` y `crashed=[]`.
+4. Regresion 0x502 igual que la linea base (la suite no va en la linea de 5.2:
+   no hay dxgkrnl).
+5. Smoke 0x600 y 0x502: `passed: true`.
+
+---
+
 ### Fase 5.3 — R2 · Objetos de sincronizacion (timeout y cancelacion)
 
 **Estado: cerrada** (fase de codigo, con apitest propio). Se hizo **antes que

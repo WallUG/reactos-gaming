@@ -197,6 +197,51 @@ extern DXGKRNL_ADAPTER_ENTRY DxgAdapters[DXGKRNL_MAX_ADAPTERS];
 extern DXGKRNL_DEVICE_ENTRY DxgDevices[DXGKRNL_MAX_DEVICES];
 extern DXGKRNL_SYNC_OBJECT DxgSyncObjects[DXGKRNL_MAX_SYNC_OBJECTS];
 
+/*
+ * Las allocations (R1): una allocation cuelga de un recurso y el recurso de
+ * un device. Los handles son tokens de las tablas de este driver, como el
+ * del adaptador, el del device y el del objeto de sincronizacion.
+ */
+#define DXGKRNL_ALLOCATION_HANDLE_TAG 0x0d540000
+#define DXGKRNL_RESOURCE_HANDLE_TAG 0x0d550000
+#define DXGKRNL_MAX_ALLOCATIONS 64
+#define DXGKRNL_MAX_RESOURCES 16
+
+/*
+ * La memoria de una allocation: la del usuario (pSystemMem) o la que
+ * reserva el kernel. La del usuario no se libera nunca.
+ */
+typedef struct _DXGKRNL_ALLOCATION_ENTRY
+{
+    LONG InUse;
+    D3DKMT_HANDLE hAdapter;
+    D3DKMT_HANDLE hDevice;
+    D3DKMT_HANDLE hResource;
+    /* El proceso que creo la allocation (su PID, como HANDLE). */
+    HANDLE OwnerProcessId;
+    SIZE_T Size;
+    PVOID pMemory;
+    BOOLEAN bUserMemory;
+    D3DDDI_VIDEO_PRESENT_SOURCE_ID VidPnSourceId;
+    ULONG Flags;
+    ULONG Priority;
+} DXGKRNL_ALLOCATION_ENTRY, *PDXGKRNL_ALLOCATION_ENTRY;
+
+/*
+ * El recurso: el grupo de allocations de un device. El hResource solo vale
+ * dentro del device que lo creo.
+ */
+typedef struct _DXGKRNL_RESOURCE_ENTRY
+{
+    LONG InUse;
+    D3DKMT_HANDLE hDevice;
+    HANDLE OwnerProcessId;
+    ULONG AllocationCount;
+} DXGKRNL_RESOURCE_ENTRY, *PDXGKRNL_RESOURCE_ENTRY;
+
+extern DXGKRNL_ALLOCATION_ENTRY DxgAllocations[DXGKRNL_MAX_ALLOCATIONS];
+extern DXGKRNL_RESOURCE_ENTRY DxgResources[DXGKRNL_MAX_RESOURCES];
+
 /* Name of the service that registered the miniport ("WddmDod"), used to
  * answer the driver name query of the win32k interface. */
 extern WCHAR g_DxgkrnlMiniportName[64];
@@ -278,5 +323,35 @@ DxgIntWaitForSynchronizationObject(
  */
 VOID
 DxgIntDestroyDeviceSyncObjects(
+    _In_ D3DKMT_HANDLE hDevice);
+
+/*
+ * Las allocations (R1): se crean y se destruyen por recurso, la prioridad se
+ * guarda y el residency responde donde esta cada una. En este camino
+ * display-only no hay memoria de video: la memoria de las allocations esta
+ * en la memoria del sistema.
+ */
+NTSTATUS
+DxgIntCreateAllocation(
+    _Inout_ D3DKMT_CREATEALLOCATION *pCreateAllocation);
+
+NTSTATUS
+DxgIntDestroyAllocation(
+    _In_ const D3DKMT_DESTROYALLOCATION *pDestroyAllocation);
+
+NTSTATUS
+DxgIntSetAllocationPriority(
+    _In_ const D3DKMT_SETALLOCATIONPRIORITY *pSetAllocationPriority);
+
+NTSTATUS
+DxgIntQueryAllocationResidency(
+    _In_ const D3DKMT_QUERYALLOCATIONRESIDENCY *pQueryAllocationResidency);
+
+/*
+ * DxgIntDestroyDeviceAllocations: las allocations y los recursos del device
+ * se van con el.
+ */
+VOID
+DxgIntDestroyDeviceAllocations(
     _In_ D3DKMT_HANDLE hDevice);
 

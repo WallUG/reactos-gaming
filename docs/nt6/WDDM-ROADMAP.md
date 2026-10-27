@@ -143,22 +143,49 @@ de serie).
 
 ### R1. Allocations, residency y paging
 
-Estado verificado: `CreateAllocation`, `DestroyAllocation`,
-`SetAllocationPriority`, `QueryAllocationResidency`, `OpenResource` y
-`QueryResourceInfo` son stub en el provider (`wddminterface.c:424-464`).
+Estado verificado (Fase 5.2, cerrada): `CreateAllocation`, `DestroyAllocation`,
+`SetAllocationPriority` y `QueryAllocationResidency` **ya no son stub**. Los
+implementa el kernel en `drivers/wddm/dxgkrnl/dxgalloc.c` (no el miniport: el
+display-only de este arbol no tiene los DDIs de allocations de la WDDM 1.0, y el
+SDK tampoco los declara). `OpenResource` y `QueryResourceInfo` **siguen siendo
+stub** (`STATUS_NOT_SUPPORTED`): son el camino del *global share*, que necesita
+handles NT reales y una tabla de objetos compartidos entre procesos; es otra
+fase.
 
-Trabajo:
+Lo que hay:
 
-- Los seis callbacks de allocations, con el modelo de segmentos
-  (`DXGK_SEGMENTPREFERENCE`, `DXGK_SEGMENTBANKPREFERENCE`), que ya estan en
-  `sdk/include/ddk/d3dkmddi.h`.
+- Dos tablas en el kernel: 64 allocations (handle tokenizado
+  `0x0d540000 | indice`) y 16 recursos (`0x0d550000 | indice`), con el proceso
+  dueno, el device y el adapter. Un handle que no es de estas tablas es
+  `STATUS_INVALID_HANDLE`.
+- La **memoria la reserva el kernel** para las allocations que no traen
+  memoria del usuario (`NonPagedPool`, tag `dXaM`), con el tamano que dice la
+  allocation estandar del tipo `EXISTINGHEAP`; la memoria que trae el usuario no
+  se toca nunca.
+- La **residency con verdad**: no hay memoria de video en este camino, asi que
+  una allocation con memoria esta en la memoria del sistema
+  (`RESIDENTINSHAREDMEMORY`) y una que no tiene memoria no esta residente en
+  ninguna parte (`NOTRESIDENT`).
+- El **destroy del device** se lleva las allocations y los recursos que
+  tenian, y el destroy de las allocations se lleva el recurso cuando se queda
+  sin ellas. Un fallo a mitad de un create se lleva lo que ya se habia creado.
+- La **prioridad** se guarda y se devuelve: en este camino no hay scheduler
+  (eso es R3), pero la llamada se acepta y el valor es el que se pidio.
+
+Trabajo que queda (para cuando haya GPU o el scheduler):
+
+- El modelo de segmentos (`DXGK_SEGMENTPREFERENCE`, `DXGK_SEGMENTBANKPREFERENCE`),
+  que ya esta en `sdk/include/ddk/d3dkmddi.h`.
 - Paginacion: traduccion de la direccion de video del allocation a la fisica.
   En el framebuffer esto es trivial (no hay paginacion real); con GPU ya no.
-- Residency con verdad: `QueryAllocationResidency` tiene que responder si el
-  allocation esta en video o en la memoria del sistema.
+- `OpenResource` y `QueryResourceInfo`: el global share con handles NT reales.
 
-Salida verificable: las allocations del usuario se crean y se destruyen sin
-fugas, y `QueryAllocationResidency` responde con verdad.
+Salida verificable (cumplida): apitest propio `DxgkrnlAlloc`
+(`modules/rostests/apitests/dxgkrnl/DxgkrnlAlloc.c`): **17 checks, 0 fallos**
+en 0x600. Cubre crear un recurso con dos allocations (una con la memoria del
+test y otra con la que reserva el kernel), la residency de las dos, la
+prioridad, el destroy y el uso de un allocation ya destruido
+(`STATUS_INVALID_HANDLE`).
 
 ### R2. Objetos de sincronizacion y fences
 

@@ -1110,7 +1110,7 @@
   "crashed": [],
   "failures": 27,
   "missing": [],
-  "note": "27 fallos estables. SetConsoleWindowInfo puede anadir 10 fallos y LockServiceDatabase 1, dependiendo del estado previo de la consola y del token de suplantacion del cliente que toma el bloqueo de la base de datos del SCM (desviacion D11). Son artefactos del arnes, no regresiones de ReactOS. Corrida final con las suites D3dkmtOpenAdapter (14 checks), D3dkmtContract (28 checks) y DxgkrnlVidPn (27 checks, 0 fallos) de las Fases 4.4, 4.5 y 5.1 incluidas, con el marshalling D3DKMT corregido (el resultado se copia de vuelta), el estado del VidPn serializado con un ERESOURCE y el contexto del miniport serializado con otro (el teardown no puede liberar el framebuffer durante una presentacion). Corrida con la suite DxgkrnlSync (19 checks, 0 fallos) de la Fase 5.3 (R2) incluida: los objetos de sincronizacion de dxgkrnl (mutex y semaforo, espera con plazo, senal y cancelacion) los implementa el kernel en drivers/wddm/dxgkrnl/dxgsync.c. La suite nueva solo va en la linea de 0x600 (va guardada por la existencia del miniport).",
+  "note": "27 fallos estables. SetConsoleWindowInfo puede anadir 10 fallos y LockServiceDatabase 1, dependiendo del estado previo de la consola y del token de suplantacion del cliente que toma el bloqueo de la base de datos del SCM (desviacion D11). Son artefactos del arnes, no regresiones de ReactOS. Corrida final con las suites D3dkmtOpenAdapter (14 checks), D3dkmtContract (28 checks) y DxgkrnlVidPn (27 checks, 0 fallos) de las Fases 4.4, 4.5 y 5.1 incluidas, con el marshalling D3DKMT corregido (el resultado se copia de vuelta), el estado del VidPn serializado con un ERESOURCE y el contexto del miniport serializado con otro (el teardown no puede liberar el framebuffer durante una presentacion). Corrida con la suite DxgkrnlSync (19 checks, 0 fallos) de la Fase 5.3 (R2) incluida: los objetos de sincronizacion de dxgkrnl (mutex y semaforo, espera con plazo, senal y cancelacion) los implementa el kernel en drivers/wddm/dxgkrnl/dxgsync.c. La suite nueva solo va en la linea de 0x600 (va guardada por la existencia del miniport). Corrida con la suite DxgkrnlAlloc (17 checks, 0 fallos) de la Fase 5.2 (R1) incluida: cuatro de los seis callbacks de allocations los implementa el kernel en drivers/wddm/dxgkrnl/dxgalloc.c (crear, destruir, prioridad y residency); la memoria la reserva el kernel para las allocations que no traen memoria del usuario y la residency dice la verdad (RESIDENTINSHAREDMEMORY o NOTRESIDENT, porque en este camino no hay memoria de video). La corrida dio 33 fallos: los 27 estables mas 6 de SetConsoleWindowInfo (flake conocido de esa suite, entre 0 y 10 fallos), sin ninguno nuevo. La suite nueva solo va en la linea de 0x600 (va guardada por la existencia del miniport).",
   "results": {
    "ActCtxWithXmlNamespaces": {
     "failures": 0,
@@ -1181,6 +1181,11 @@
     "failures": 0,
     "skipped": 0,
     "tests": 19
+   },
+   "DxgkrnlAlloc": {
+    "failures": 0,
+    "skipped": 0,
+    "tests": 17
    },
    "EnumSystemCodePages": {
     "failures": 0,
@@ -1509,6 +1514,7 @@
    "DxgKrnlHandshake": 0.8,
    "DxgkrnlVidPn": 0.7,
    "DxgkrnlSync": 1.4,
+   "DxgkrnlAlloc": 0.4,
    "EnumSystemCodePages": 81.7,
    "FLS": 0.4,
    "FindActCtxSectionStringW": 2.0,
@@ -1572,7 +1578,7 @@
    "lstrcpynW": 0.2,
    "lstrlen": 0.2
   },
-  "suites": 76,
-  "tests": 8076
+  "suites": 77,
+  "tests": 8093
  }
 }

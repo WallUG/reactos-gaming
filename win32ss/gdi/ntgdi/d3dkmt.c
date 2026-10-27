@@ -298,6 +298,13 @@ DxgCopyStringFromUser(
     } while (0)
 
 /*
+ * El numero maximo de allocations de una peticion. Lo limita el kernel (la
+ * tabla de allocations del driver), asi que el valor tiene que ser el mismo
+ * que DXGKRNL_MAX_ALLOCATIONS de drivers/wddm/dxgkrnl/dxgkrnl.h.
+ */
+#define DXG_MAX_ALLOCATIONS_PER_REQUEST 64
+
+/*
  * Same, for the requests whose answer is written back to the caller.
  */
 #define DXG_FORWARD_INOUT(Type, Pfn) \
@@ -553,7 +560,94 @@ NTSTATUS
 APIENTRY
 NtGdiDdDDICreateAllocation(_Inout_ D3DKMT_CREATEALLOCATION* unnamedParam1)
 {
-    DXG_FORWARD_INOUT(D3DKMT_CREATEALLOCATION, RxgkIntPfnCreateAllocation);
+    D3DKMT_CREATEALLOCATION Request;
+    D3DKMT_CREATESTANDARDALLOCATION *StandardAllocation = NULL;
+    D3DDDI_ALLOCATIONINFO *AllocationInfo = NULL;
+    PVOID UserAllocationInfo;
+    NTSTATUS Status;
+
+    if (!DxgEnsureInterface() || !DxgAdapterCallbacks.RxgkIntPfnCreateAllocation)
+        return STATUS_PROCEDURE_NOT_FOUND;
+
+    Status = DxgCopyFromUser(&Request, (PVOID)(ULONG_PTR)unnamedParam1, sizeof(Request));
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    if (Request.NumAllocations == 0 ||
+        Request.NumAllocations > DXG_MAX_ALLOCATIONS_PER_REQUEST)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    /* El puntero del proceso que llama: el del array de la peticion (el
+     * request ya es una copia, el puntero sigue siendo del usuario). */
+    UserAllocationInfo = (PVOID)(ULONG_PTR)Request.pAllocationInfo;
+
+    /*
+     * Los punteros de la peticion (la allocation estandar y el array de las
+     * allocations) son punteros del proceso que llama, asi que se rebotan a
+     * memoria de kernel antes de que el provider los vea. El array vuelve a
+     * copiarse al proceso porque el kernel escribe en el los handles de las
+     * allocations que crea.
+     */
+    if (Request.pStandardAllocation)
+    {
+        StandardAllocation = ExAllocatePoolWithTag(NonPagedPool,
+                                                   sizeof(D3DKMT_CREATESTANDARDALLOCATION),
+                                                   'dXaS');
+        if (!StandardAllocation)
+            return STATUS_INSUFFICIENT_RESOURCES;
+
+        Status = DxgCopyFromUser(StandardAllocation,
+                                 (PVOID)(ULONG_PTR)Request.pStandardAllocation,
+                                 sizeof(D3DKMT_CREATESTANDARDALLOCATION));
+        if (!NT_SUCCESS(Status))
+        {
+            ExFreePoolWithTag(StandardAllocation, 'dXaS');
+            return Status;
+        }
+
+        Request.pStandardAllocation = StandardAllocation;
+    }
+
+    AllocationInfo = ExAllocatePoolWithTag(NonPagedPool,
+                                            Request.NumAllocations * sizeof(D3DDDI_ALLOCATIONINFO),
+                                            'dXaI');
+    if (!AllocationInfo)
+    {
+        if (StandardAllocation)
+            ExFreePoolWithTag(StandardAllocation, 'dXaS');
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    Status = DxgCopyFromUser(AllocationInfo,
+                             (PVOID)(ULONG_PTR)Request.pAllocationInfo,
+                             Request.NumAllocations * sizeof(D3DDDI_ALLOCATIONINFO));
+    if (!NT_SUCCESS(Status))
+    {
+        ExFreePoolWithTag(AllocationInfo, 'dXaI');
+        if (StandardAllocation)
+            ExFreePoolWithTag(StandardAllocation, 'dXaS');
+        return Status;
+    }
+
+    Request.pAllocationInfo = AllocationInfo;
+
+    Status = DxgAdapterCallbacks.RxgkIntPfnCreateAllocation(&Request);
+
+    if (NT_SUCCESS(Status))
+    {
+        DxgCopyToUser(UserAllocationInfo,
+                      AllocationInfo,
+                      Request.NumAllocations * sizeof(D3DDDI_ALLOCATIONINFO));
+        DxgCopyToUser((PVOID)(ULONG_PTR)unnamedParam1, &Request, sizeof(Request));
+    }
+
+    ExFreePoolWithTag(AllocationInfo, 'dXaI');
+    if (StandardAllocation)
+        ExFreePoolWithTag(StandardAllocation, 'dXaS');
+
+    return Status;
 }
 
 NTSTATUS
@@ -610,7 +704,46 @@ NTSTATUS
 APIENTRY
 NtGdiDdDDIDestroyAllocation(_In_ const D3DKMT_DESTROYALLOCATION* unnamedParam1)
 {
-    DXG_FORWARD_IN(D3DKMT_DESTROYALLOCATION, RxgkIntPfnDestroyAllocation);
+    D3DKMT_DESTROYALLOCATION Request;
+    D3DKMT_HANDLE *AllocationList = NULL;
+    NTSTATUS Status;
+
+    if (!DxgEnsureInterface() || !DxgAdapterCallbacks.RxgkIntPfnDestroyAllocation)
+        return STATUS_PROCEDURE_NOT_FOUND;
+
+    Status = DxgCopyFromUser(&Request, (PVOID)(ULONG_PTR)unnamedParam1, sizeof(Request));
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    if (Request.AllocationCount == 0 ||
+        Request.AllocationCount > DXG_MAX_ALLOCATIONS_PER_REQUEST)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    /* El array de handles es del proceso que llama: se rebota a kernel. */
+    AllocationList = ExAllocatePoolWithTag(NonPagedPool,
+                                            Request.AllocationCount * sizeof(D3DKMT_HANDLE),
+                                            'dXaL');
+    if (!AllocationList)
+        return STATUS_INSUFFICIENT_RESOURCES;
+
+    Status = DxgCopyFromUser(AllocationList,
+                             (PVOID)(ULONG_PTR)Request.phAllocationList,
+                             Request.AllocationCount * sizeof(D3DKMT_HANDLE));
+    if (!NT_SUCCESS(Status))
+    {
+        ExFreePoolWithTag(AllocationList, 'dXaL');
+        return Status;
+    }
+
+    Request.phAllocationList = AllocationList;
+
+    Status = DxgAdapterCallbacks.RxgkIntPfnDestroyAllocation(&Request);
+
+    ExFreePoolWithTag(AllocationList, 'dXaL');
+
+    return Status;
 }
 
 NTSTATUS
@@ -803,7 +936,71 @@ NTSTATUS
 APIENTRY
 NtGdiDdDDIQueryAllocationResidency(_In_ const D3DKMT_QUERYALLOCATIONRESIDENCY* unnamedParam1)
 {
-    DXG_FORWARD_IN(D3DKMT_QUERYALLOCATIONRESIDENCY, RxgkIntPfnQueryAllocationResidency);
+    D3DKMT_QUERYALLOCATIONRESIDENCY Request;
+    D3DKMT_HANDLE *AllocationList = NULL;
+    D3DKMT_ALLOCATIONRESIDENCYSTATUS *ResidencyStatus = NULL;
+    PVOID UserResidencyStatus;
+    NTSTATUS Status;
+
+    if (!DxgEnsureInterface() || !DxgAdapterCallbacks.RxgkIntPfnQueryAllocationResidency)
+        return STATUS_PROCEDURE_NOT_FOUND;
+
+    Status = DxgCopyFromUser(&Request, (PVOID)(ULONG_PTR)unnamedParam1, sizeof(Request));
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    if (Request.AllocationCount == 0 ||
+        Request.AllocationCount > DXG_MAX_ALLOCATIONS_PER_REQUEST)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    /* El puntero del proceso que llama: el del array de estado. */
+    UserResidencyStatus = (PVOID)(ULONG_PTR)Request.pResidencyStatus;
+
+    /* El array de handles y el de estado son del proceso que llama: se
+     * rebotan a kernel y el estado vuelve a copiarse al proceso. */
+    AllocationList = ExAllocatePoolWithTag(NonPagedPool,
+                                            Request.AllocationCount * sizeof(D3DKMT_HANDLE),
+                                            'dXaL');
+    ResidencyStatus = ExAllocatePoolWithTag(NonPagedPool,
+                                             Request.AllocationCount * sizeof(D3DKMT_ALLOCATIONRESIDENCYSTATUS),
+                                             'dXaR');
+    if (!AllocationList || !ResidencyStatus)
+    {
+        if (AllocationList)
+            ExFreePoolWithTag(AllocationList, 'dXaL');
+        if (ResidencyStatus)
+            ExFreePoolWithTag(ResidencyStatus, 'dXaR');
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    Status = DxgCopyFromUser(AllocationList,
+                             (PVOID)(ULONG_PTR)Request.phAllocationList,
+                             Request.AllocationCount * sizeof(D3DKMT_HANDLE));
+    if (!NT_SUCCESS(Status))
+    {
+        ExFreePoolWithTag(AllocationList, 'dXaL');
+        ExFreePoolWithTag(ResidencyStatus, 'dXaR');
+        return Status;
+    }
+
+    Request.phAllocationList = AllocationList;
+    Request.pResidencyStatus = ResidencyStatus;
+
+    Status = DxgAdapterCallbacks.RxgkIntPfnQueryAllocationResidency(&Request);
+
+    if (NT_SUCCESS(Status))
+    {
+        DxgCopyToUser(UserResidencyStatus,
+                      ResidencyStatus,
+                      Request.AllocationCount * sizeof(D3DKMT_ALLOCATIONRESIDENCYSTATUS));
+    }
+
+    ExFreePoolWithTag(AllocationList, 'dXaL');
+    ExFreePoolWithTag(ResidencyStatus, 'dXaR');
+
+    return Status;
 }
 
 NTSTATUS
@@ -844,7 +1041,67 @@ NTSTATUS
 APIENTRY
 NtGdiDdDDISetAllocationPriority(_In_ const D3DKMT_SETALLOCATIONPRIORITY* unnamedParam1)
 {
-    DXG_FORWARD_IN(D3DKMT_SETALLOCATIONPRIORITY, RxgkIntPfnSetAllocationPriority);
+    D3DKMT_SETALLOCATIONPRIORITY Request;
+    D3DKMT_HANDLE *AllocationList = NULL;
+    UINT *Priorities = NULL;
+    NTSTATUS Status;
+
+    if (!DxgEnsureInterface() || !DxgAdapterCallbacks.RxgkIntPfnSetAllocationPriority)
+        return STATUS_PROCEDURE_NOT_FOUND;
+
+    Status = DxgCopyFromUser(&Request, (PVOID)(ULONG_PTR)unnamedParam1, sizeof(Request));
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    if (Request.AllocationCount == 0 ||
+        Request.AllocationCount > DXG_MAX_ALLOCATIONS_PER_REQUEST)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    /* Los dos arrays (los handles y las prioridades) son del proceso que
+     * llama: se rebotan a kernel. */
+    AllocationList = ExAllocatePoolWithTag(NonPagedPool,
+                                            Request.AllocationCount * sizeof(D3DKMT_HANDLE),
+                                            'dXaL');
+    Priorities = ExAllocatePoolWithTag(NonPagedPool,
+                                        Request.AllocationCount * sizeof(UINT),
+                                        'dXaP');
+    if (!AllocationList || !Priorities)
+    {
+        if (AllocationList)
+            ExFreePoolWithTag(AllocationList, 'dXaL');
+        if (Priorities)
+            ExFreePoolWithTag(Priorities, 'dXaP');
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    Status = DxgCopyFromUser(AllocationList,
+                             (PVOID)(ULONG_PTR)Request.phAllocationList,
+                             Request.AllocationCount * sizeof(D3DKMT_HANDLE));
+    if (NT_SUCCESS(Status))
+    {
+        Status = DxgCopyFromUser(Priorities,
+                                 (PVOID)(ULONG_PTR)Request.pPriorities,
+                                 Request.AllocationCount * sizeof(UINT));
+    }
+
+    if (!NT_SUCCESS(Status))
+    {
+        ExFreePoolWithTag(AllocationList, 'dXaL');
+        ExFreePoolWithTag(Priorities, 'dXaP');
+        return Status;
+    }
+
+    Request.phAllocationList = AllocationList;
+    Request.pPriorities = Priorities;
+
+    Status = DxgAdapterCallbacks.RxgkIntPfnSetAllocationPriority(&Request);
+
+    ExFreePoolWithTag(AllocationList, 'dXaL');
+    ExFreePoolWithTag(Priorities, 'dXaP');
+
+    return Status;
 }
 
 NTSTATUS

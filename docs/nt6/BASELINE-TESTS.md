@@ -163,10 +163,10 @@ que el servicio publica su socket, no del codigo.
 ## Sistema instalado 0x600-nt6 (6.0)
 
 La variante NT 6.0 completa (`DLL_EXPORT_VERSION=0x600`, `NT6_PRODUCT_VERSION=ON`,
-`-DNT6_REGTEST=ON`) corre **76 suites, 8076 tests y 28 fallos**, sin ninguna
+`-DNT6_REGTEST=ON`) corre **77 suites, 8093 tests y 33 fallos**, sin ninguna
 suite perdida ni ninguna excepcion no controlada.
 
-Las 76 suites son las 69 de antes mas `StartDxgKrnl`, la del PR de la Fase 4.1
+Las 77 suites son las 69 de antes mas `StartDxgKrnl`, la del PR de la Fase 4.1
 (`modules/rostests/apitests/dxgkrnl/`, **5 tests, 0 fallos**),
 `DxgKrnlHandshake`, la del PR de la Fase 4.2
 (`modules/rostests/kmtests/dxgkrnl/`, **19 tests, 0 fallos**),
@@ -177,9 +177,11 @@ Las 76 suites son las 69 de antes mas `StartDxgKrnl`, la del PR de la Fase 4.1
 `D3dkmtContract`, la del PR de la Fase 4.5
 (`modules/rostests/apitests/gdi32/`, **28 tests, 0 fallos**),
 `DxgkrnlVidPn`, la de la Fase 5.1
-(`modules/rostests/apitests/dxgkrnl/`, **24 tests, 0 fallos**), y
+(`modules/rostests/apitests/dxgkrnl/`, **24 tests, 0 fallos**),
 `DxgkrnlSync`, la de la Fase 5.3 (R2)
-(`modules/rostests/apitests/dxgkrnl/`, **19 tests, 0 fallos**). Los 27 fallos
+(`modules/rostests/apitests/dxgkrnl/`, **19 tests, 0 fallos**), y
+`DxgkrnlAlloc`, la de la Fase 5.2 (R1)
+(`modules/rostests/apitests/dxgkrnl/`, **17 tests, 0 fallos**). Los 27 fallos
 son los de la linea base, sin ninguno nuevo: en esta corrida `ServiceNetwork`
 dio 32 de sus 39 checks y 1 fallo (el socket llega tarde, la inestabilidad ya
 documentada), asi que el total queda en **27**. La aritmetica:
@@ -190,6 +192,43 @@ tests y 28 fallos**: los 27 de la linea base mas **1** de
 `LockServiceDatabase` (`*lpLockStatus->lpLockOwner = "\0", expected non-zero`),
 que es el flake del SCM ya documentado. La aritmetica: 8057 + 19 = **8076**.
 `missing=[]` y `crashed=[]`.
+
+La corrida de la Fase 5.2 (R1, las allocations) dio **8093 tests y 33
+fallos**: los 27 de la linea base mas **6** de `SetConsoleWindowInfo` (tres
+`srWindow.Top` y tres `srWindow.Bottom`), que es el flake conocido de esa suite
+(la linea base documenta entre 0 y 10 fallos de ese tipo). El flake del SCM no
+salio en esta corrida. La aritmetica: 8057 + 19 + 17 = **8093**.
+`missing=[]` y `crashed=[]`.
+
+### Las allocations de dxgkrnl (Fase 5.2, R1)
+
+La suite `DxgkrnlAlloc` (`modules/rostests/apitests/dxgkrnl/DxgkrnlAlloc.c`,
+**17 checks, 0 fallos**) comprueba el camino completo desde user mode:
+
+1. `D3DKMTOpenAdapterFromHdc` y `D3DKMTCreateDevice`.
+2. `D3DKMTCreateAllocation` de un recurso con **dos** allocations: una con la
+   memoria del propio test (`pSystemMem`) y otra sin ella, cuya memoria reserva
+   el kernel. Los handles de las dos y el del recurso vuelven distintos.
+3. `D3DKMTQueryAllocationResidency` de las dos: las dos estan en la memoria del
+   sistema (`RESIDENTINSHAREDMEMORY`), porque en este camino no hay memoria de
+   video.
+4. `D3DKMTSetAllocationPriority` de las dos (se acepta; el scheduler es R3).
+5. `D3DKMTDestroyAllocation` de las dos.
+6. La residency de un allocation **ya destruido**: `STATUS_INVALID_HANDLE`
+   (no hay fugas: lo que se destruyo ya no se puede usar).
+7. `D3DKMTDestroyDevice` y `D3DKMTCloseAdapter`.
+
+Dos fallos propios que se encontraron al escribir el camino de user mode (los
+dos estan documentados en `ETAPA4.md`, seccion "Fase 5.2"):
+
+- Los arrays que cruzan la frontera (los de `D3DDDI_ALLOCATIONINFO`, los de
+  handles y el del estado de la residency) se rebotan a memoria de kernel, y
+  lo que el kernel escribe se copia de vuelta al proceso. El puntero del
+  usuario se guarda **antes** de rebotarlo: leer
+  `unnamedParam1->pAllocationInfo` en modo kernel es leer una direccion de user
+  mode (y el `DxgCopyToUser` de ese puntero no era lo que se queria).
+- La residency no inventa un sitio donde la memoria no esta: una allocation sin
+  memoria responde `NOTRESIDENT`, no `RESIDENTINSHAREDMEMORY`.
 
 ### Los objetos de sincronizacion de dxgkrnl (Fase 5.3, R2)
 

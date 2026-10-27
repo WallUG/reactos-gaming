@@ -304,6 +304,9 @@ DxgIntDestroyDevice(
      * que queden en ellos se cancelan. */
     DxgIntDestroyDeviceSyncObjects(pDestroyDevice->hDevice);
 
+    /* Las allocations y los recursos del device se van con el. */
+    DxgIntDestroyDeviceAllocations(pDestroyDevice->hDevice);
+
     InterlockedExchange(&Entry->InUse, FALSE);
 
     return STATUS_SUCCESS;
@@ -441,16 +444,14 @@ DxgIntQueryAdapterInfo(
         return STATUS_PROCEDURE_NOT_FOUND; \
     }
 
-DXG_INTERFACE_UNSUPPORTED(DxgIntCreateAllocation, D3DKMT_CREATEALLOCATION*)
+/* La implementacion de DxgIntCreateAllocation esta en dxgalloc.c. */
 DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntCheckMonitorPowerState, const D3DKMT_CHECKMONITORPOWERSTATE*)
 DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntCheckOcclusion, const D3DKMT_CHECKOCCLUSION*)
 DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntCreateContext, const D3DKMT_CREATECONTEXT*)
 DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntCreateOverlay, const D3DKMT_CREATEOVERLAY*)
-/* La implementacion esta en dxgsync.c. */
-DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntDestroyAllocation, const D3DKMT_DESTROYALLOCATION*)
+/* La implementacion de DxgIntDestroyAllocation esta en dxgalloc.c. */
 DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntDestroyContext, const D3DKMT_DESTROYCONTEXT*)
 DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntDestroyOverlay, const D3DKMT_DESTROYOVERLAY*)
-/* La implementacion esta en dxgsync.c. */
 DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntEscape, const D3DKMT_ESCAPE*)
 DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntFlipOverlay, const D3DKMT_FLIPOVERLAY*)
 DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntGetContextSchedulingPriority, const D3DKMT_GETCONTEXTSCHEDULINGPRIORITY*)
@@ -465,11 +466,11 @@ DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntInvalidateActiveVidPn, const D3DKMT_INVALI
 DXG_INTERFACE_UNSUPPORTED(DxgIntLock, D3DKMT_LOCK*)
 DXG_INTERFACE_UNSUPPORTED(DxgIntOpenResource, D3DKMT_OPENRESOURCE*)
 DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntPollDisplayChildren, const D3DKMT_POLLDISPLAYCHILDREN*)
-DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntQueryAllocationResidency, const D3DKMT_QUERYALLOCATIONRESIDENCY*)
+/* La implementacion de DxgIntQueryAllocationResidency esta en dxgalloc.c. */
 DXG_INTERFACE_UNSUPPORTED(DxgIntQueryResourceInfo, D3DKMT_QUERYRESOURCEINFO*)
 DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntQueryStatistics, const D3DKMT_QUERYSTATISTICS*)
 DXG_INTERFACE_UNSUPPORTED(DxgIntRender, D3DKMT_RENDER*)
-DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntSetAllocationPriority, const D3DKMT_SETALLOCATIONPRIORITY*)
+/* La implementacion de DxgIntSetAllocationPriority esta en dxgalloc.c. */
 DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntSetContextSchedulingPriority, const D3DKMT_SETCONTEXTSCHEDULINGPRIORITY*)
 DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntSetDisplayMode, const D3DKMT_SETDISPLAYMODE*)
 DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntSetDisplayPrivateDriverFormat, const D3DKMT_SETDISPLAYPRIVATEDRIVERFORMAT*)
@@ -478,9 +479,7 @@ DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntSetQueuedLimit, const D3DKMT_SETQUEUEDLIMI
 DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntUnlock, const D3DKMT_UNLOCK*)
 DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntUpdateOverlay, const D3DKMT_UPDATEOVERLAY*)
 DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntWaitForIdle, const D3DKMT_WAITFORIDLE*)
-/* La implementacion esta en dxgsync.c. */
 DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntWaitForVerticalBlankEvent, const D3DKMT_WAITFORVERTICALBLANKEVENT*)
-/* La implementacion esta en dxgsync.c. */
 
 /*
  * DxgIntReleaseProcessVidPnSourceOwners: un proceso suelta las fuentes que

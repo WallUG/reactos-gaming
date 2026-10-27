@@ -269,6 +269,12 @@ if exist "%WINDIR%\system32\drivers\wddm_dod.sys" (
     dbgprint NT6SUITE dxgkrnl DxgkrnlSync
     dbgprint --process --timeout 180 "%WINDIR%\bin\dxgkrnl_apitest.exe DxgkrnlSync"
 )
+rem The allocations of dxgkrnl: create and destroy without leaks, and the
+rem residency that answers where each allocation is.
+if exist "%WINDIR%\system32\drivers\wddm_dod.sys" (
+    dbgprint NT6SUITE dxgkrnl DxgkrnlAlloc
+    dbgprint --process --timeout 180 "%WINDIR%\bin\dxgkrnl_apitest.exe DxgkrnlAlloc"
+)
 
 rem The contract of the D3DKMT exports of gdi32: the display-only subset
 rem has to work from end to end and the calls that need a real GPU have
