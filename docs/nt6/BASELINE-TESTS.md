@@ -940,6 +940,36 @@ se puede comparar al milisegundo.
 - `docs/nt6/BASELINE-TESTS.md`: documentada la decision de no activar el
   manifiesto comctl32 v6 por defecto por el crash de csrss.
 
+### Cambios de la fase del arnes (una suite colgada ya no pierde la corrida)
+
+- `base/applications/cmdutils/dbgprint/dbgprint.c`: el modo `--process` tiene
+  ahora una variante con plazo, `dbgprint --process --timeout <segundos>
+  "<comando>"`. El proceso y todo lo que arranca van en un **job object** con
+  `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, de modo que al vencer el plazo se
+  mata el arbol entero (el `cmd.exe` del shell y el test de verdad son dos
+  procesos distintos) y el script del invitado sigue con la suite siguiente.
+  El modo viejo (sin `--timeout`) se comporta igual que antes.
+- `boot/bootdata/livecd/nt6regtest.cmd`: las 78 suites se lanzan con
+  `--timeout 180`.
+- `tools/nt6/regtest.py`: nueva opcion `--suite-timeout` (240 s por defecto).
+  Si la suite que esta corriendo no acaba, el arnes para el invitado y da un
+  **veredicto parcial** en vez de esperar a que se agote el tiempo de la
+  etapa. Ademas mide la duracion de cada suite y la deja en el JSON
+  (`suite_durations`).
+- Por que 180 s: la suite legitita mas lenta es `EnumSystemCodePages`, con
+  78 s en 0x600 y 33 s en 0x502; la siguiente, con 16 s. Los plazos estan
+  en `regtest-baseline.json`, clave `suite_durations`.
+- Prueba: corrida `rt600w`, con un `ping -t 127.0.0.1` lanzado con
+  `--timeout 30`. El log de serie muestra las respuestas del ping (lineas
+  2206-2249), luego `dbgprint: the process was killed after the timeout`
+  (2253) y acto seguido `NT6REGTEST-DONE` (2254). La suite de prueba se
+  quito despues.
+- El bug de fondo que queda (el SCM con la base de datos marcada para borrar,
+  `0x6BA`) es pre-existente y de otro subsistema: se trata aparte, con un
+  limite de iteraciones. Antes de este cambio, una sola suite colgada
+  perdia la corrida entera (`finished: False`, 56 de 78 suites lanzadas,
+  19 sin ejecutar, la etapa quemada entera).
+
 ### Cambios de la Fase 5.1 (R0: el path display-only con VidPn real)
 
 - `sdk/lib/drivers/rddm/displib/Dxgk.c`: `DxgkInitializeDisplayOnlyDriver` ya

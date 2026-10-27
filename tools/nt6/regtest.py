@@ -51,6 +51,70 @@ KDB_IGNORE = b"i\n"
 KDB_STACK_ANSWERS = (b"o\n", b"bt\n", b"g\n")
 
 
+class SuiteTracker:
+    """Follows the suite that is running and how long each one takes.
+
+    The reader thread sees the serial output while it is being written, so it
+    can tell when a suite starts (the marker) and when it is over (its summary
+    line). The main thread uses it to stop a guest whose suite never ends.
+    """
+
+    def __init__(self):
+        # A reentrant lock: finish_current() calls finish() with the lock
+        # already taken.
+        self.lock = threading.RLock()
+        self.current = None
+        self.started = 0.0
+        self.durations = {}
+        self.buffer = ""
+
+    def start(self, name):
+        with self.lock:
+            self.current = name
+            self.started = time.monotonic()
+
+    def finish(self, name):
+        with self.lock:
+            if self.current != name:
+                return
+            elapsed = time.monotonic() - self.started
+            # A suite can print more than one summary line (the framework
+            # groups several binaries under the same name): the first one is
+            # the moment the suite is done.
+            if name not in self.durations:
+                self.durations[name] = elapsed
+            self.current = None
+            self.started = 0.0
+
+    def running(self):
+        """The suite that is running and the seconds it has been running."""
+        with self.lock:
+            if not self.current or not self.started:
+                return None, 0.0
+            return self.current, time.monotonic() - self.started
+
+    def feed(self, text):
+        """Read the serial output. The lines can arrive in pieces."""
+        with self.lock:
+            self.buffer += text
+            lines = self.buffer.split("\n")
+            self.buffer = lines.pop()
+        for line in lines:
+            line = line.strip()
+            if not line:
+                continue
+            marker = MARKER_RE.match(line)
+            if marker:
+                self.start(marker.group("label").split()[-1])
+            elif SUMMARY_RE.match(line):
+                self.finish_current()
+
+    def finish_current(self):
+        with self.lock:
+            if self.current:
+                self.finish(self.current)
+
+
 def send_enter(monitor_path, delay):
     time.sleep(delay)
     try:
@@ -68,7 +132,7 @@ def send_enter(monitor_path, delay):
         pass
 
 
-def serial_reader(path, serial_log, stop, kdb_stack=False):
+def serial_reader(path, serial_log, stop, kdb_stack=False, tracker=None):
     """Copy the guest serial output to the log and answer the debugger.
 
     The serial port is a socket instead of a plain file so that the kernel
@@ -112,6 +176,8 @@ def serial_reader(path, serial_log, stop, kdb_stack=False):
                             text = data.decode("utf-8", errors="ignore")
                             out.write(text)
                             out.flush()
+                            if tracker is not None:
+                                tracker.feed(text)
                             pending = (pending + text)[-8192:]
                             if KDB_PROMPT in pending:
                                 pending = ""
@@ -144,7 +210,7 @@ def serial_reader(path, serial_log, stop, kdb_stack=False):
 
 
 def run_qemu(iso, disk, serial_log, monitor, timeout, work_dir, memory=2048, smp=2,
-             wait_marker=True, kdb_stack=False):
+             wait_marker=True, kdb_stack=False, tracker=None, suite_timeout=0):
     kvm = os.access("/dev/kvm", os.R_OK | os.W_OK)
     serial_sock = work_dir / "serial.sock"
     if serial_sock.exists():
@@ -170,7 +236,7 @@ def run_qemu(iso, disk, serial_log, monitor, timeout, work_dir, memory=2048, smp
 
     stop = threading.Event()
     reader = threading.Thread(target=serial_reader,
-                              args=(serial_sock, serial_log, stop, kdb_stack),
+                              args=(serial_sock, serial_log, stop, kdb_stack, tracker),
                               daemon=True)
     reader.start()
 
@@ -187,6 +253,20 @@ def run_qemu(iso, disk, serial_log, monitor, timeout, work_dir, memory=2048, smp
     last_size = -1
     last_growth = started
     while process.poll() is None:
+        if suite_timeout and tracker is not None:
+            name, elapsed = tracker.running()
+            if name and elapsed > suite_timeout:
+                # The suite is not going to end: stop the guest instead of
+                # waiting for the whole timeout with the rest of the suites
+                # unrun.
+                print(f"la suite {name} lleva {elapsed:.0f}s sin terminar: "
+                      f"se para el guest", flush=True)
+                process.terminate()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                break
         if time.monotonic() - started > timeout:
             process.terminate()
             try:
@@ -230,7 +310,7 @@ def run_qemu(iso, disk, serial_log, monitor, timeout, work_dir, memory=2048, smp
 
 
 def boot(iso, timeout, work_dir, memory=2048, smp=2, two_stages=False,
-         kdb_stack=False):
+         kdb_stack=False, tracker=None, suite_timeout=0):
     serial_log = work_dir / "serial.log"
     monitor = work_dir / "monitor.sock"
     disk = work_dir / "disk.qcow2"
@@ -246,16 +326,19 @@ def boot(iso, timeout, work_dir, memory=2048, smp=2, two_stages=False,
         # the machine at the end, and with -no-reboot QEMU exits.
         stage1 = work_dir / "serial-install.log"
         run_qemu(iso, disk, stage1, monitor, timeout, work_dir, memory, smp,
-                 wait_marker=False, kdb_stack=kdb_stack)
+                 wait_marker=False, kdb_stack=kdb_stack, tracker=tracker,
+                 suite_timeout=0)
         # Second stage: the installed system. On its first boot the OOBE
         # (syssetup) runs and reboots the machine at the end, so a third
         # boot is needed: that is the one where the RunOnce of the installer
         # (and with it the suites) is executed.
         stage2 = work_dir / "serial-oobe.log"
         run_qemu(None, disk, stage2, monitor, timeout, work_dir, memory, smp,
-                 wait_marker=False, kdb_stack=kdb_stack)
+                 wait_marker=False, kdb_stack=kdb_stack, tracker=tracker,
+                 suite_timeout=0)
         run_qemu(None, disk, serial_log, monitor, timeout, work_dir, memory, smp,
-                 wait_marker=True, kdb_stack=kdb_stack)
+                 wait_marker=True, kdb_stack=kdb_stack, tracker=tracker,
+                 suite_timeout=suite_timeout)
         # The output of the installation and of the OOBE are kept with the
         # results
         with serial_log.open("a", encoding="utf-8") as out:
@@ -265,7 +348,8 @@ def boot(iso, timeout, work_dir, memory=2048, smp=2, two_stages=False,
             out.write(stage1.read_text(encoding="utf-8", errors="ignore"))
     else:
         run_qemu(iso, disk, serial_log, monitor, timeout, work_dir, memory, smp,
-                 wait_marker=True, kdb_stack=kdb_stack)
+                 wait_marker=True, kdb_stack=kdb_stack, tracker=tracker,
+                 suite_timeout=suite_timeout)
 
     return serial_log
 
@@ -359,6 +443,11 @@ def main():
     parser.add_argument("--kdb-stack", action="store_true",
                         help="Print the stack of the context that breaks into the "
                              "debugger before resuming the guest")
+    parser.add_argument("--suite-timeout", type=int, default=240,
+                        help="Seconds a suite may take before the guest is "
+                             "stopped (0: no limit). It has to be bigger than "
+                             "the timeout of dbgprint in the launcher script, "
+                             "so that the script can go on by itself")
     args = parser.parse_args()
 
     if not args.iso.is_file():
@@ -372,10 +461,14 @@ def main():
     work_dir = args.work_dir or Path(tempfile.mkdtemp(prefix="nt6-regtest-"))
     work_dir.mkdir(parents=True, exist_ok=True)
 
+    tracker = SuiteTracker()
     serial_log = boot(args.iso, args.timeout, work_dir,
-                      two_stages=args.two_stages, kdb_stack=args.kdb_stack)
+                      two_stages=args.two_stages, kdb_stack=args.kdb_stack,
+                      tracker=tracker, suite_timeout=args.suite_timeout)
     result = parse(serial_log)
     result["serial_log"] = str(serial_log)
+    result["suite_durations"] = {name: round(value, 1)
+                                 for name, value in tracker.durations.items()}
 
     if args.serial_log:
         args.serial_log.parent.mkdir(parents=True, exist_ok=True)
@@ -396,6 +489,10 @@ def main():
     print(f"fallos      : {failed}")
     if incomplete:
         print(f"sin resumen : {', '.join(result['missing'])}")
+    slowest = sorted(tracker.durations.items(), key=lambda item: -item[1])[:5]
+    if slowest:
+        print("mas lentas  : " +
+              ", ".join(f"{name} {value:.0f}s" for name, value in slowest))
     for line in result["failures"][:20]:
         print(f"  {line}")
 

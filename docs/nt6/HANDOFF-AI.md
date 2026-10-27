@@ -931,6 +931,52 @@ justificacion inventada) en el arbol.
 
 ---
 
+### 4.11 Una suite colgada perdia la corrida entera (CORREGIDO)
+
+Sintoma: la regresion se quedaba **sin veredicto**. En la corrida `rt600r`
+(de la Fase 5.1) la suite `advapi32/QueryServiceConfig2` se quedo colgada
+esperando al SCM (que ya estaba con la base de datos marcada para borrar,
+`0x6BA`, ver 4.12), el script del invitado seguia esperando ese proceso y
+**no lanzaba ninguna suite mas**: el resultado fue `finished: False`, 56 de
+78 suites lanzadas y las 19 siguientes sin ejecutar. La etapa se quemaba
+entera (los 1200 s del timeout) sin decir nada.
+
+Causa: `dbgprint --process`
+(base/applications/cmdutils/dbgprint/dbgprint.c) lanza el comando con
+`_tpopen` y espera a que termine **sin limite de tiempo**. Un test colgado
+bloquea el script para siempre, y con el todas las suites que vienen
+despues.
+
+Arreglo, en dos capas:
+
+1. **`dbgprint --process --timeout <segundos> "<comando>"`** (el modo viejo
+   sigue exactamente igual). El proceso y todo lo que arranca van en un
+   **job object** (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`), de modo que al
+   vencer el plazo se mata el **arbol entero** (el `cmd.exe` y el test de
+   verdad son dos procesos distintos: matar solo el shell dejaba al test
+   vivo) y el script sigue con la suite siguiente. Las 78 suites del
+   lanzador usan `--timeout 180`.
+2. **El arnes** (`tools/nt6/regtest.py`) tiene `--suite-timeout` (240 s por
+   defecto): si la suite que esta corriendo no acaba, para el invitado y da
+   un **veredicto parcial** en vez de esperar a que se agote el tiempo. Ademas
+   mide **cuanto tarda cada suite** y lo deja en el JSON
+   (`suite_durations`), que es lo que permite elegir los plazos con datos y
+   no de memoria.
+
+Prueba, corrida `rt600w`: se lanzo a proposito un `ping -t 127.0.0.1` con
+`--timeout 30`. El log de serie muestra las respuestas del ping (lineas
+2206-2249), luego `dbgprint: the process was killed after the timeout`
+(2253) y acto seguido `NT6REGTEST-DONE` (2254): el script **siguio y la
+corrida termino**. La suite de prueba se quito despues.
+
+El plazo de 180 s sale de los datos: la suite legitima mas lenta es
+`EnumSystemCodePages`, con 78 s; la siguiente, con 16 s.
+
+**Lo que aprendio**: el timeout de guest y el de host son cosas distintas. El
+de guest (matar el proceso) deja **seguir la corrida**; el de host (parar el
+invitado) es el freno de emergencia para cuando el invitado entero esta
+colgado, y por eso tiene que ser **mayor** que el de guest.
+
 ## 5. Trampas del entorno de build y del arnes
 
 Estas te van a hacer perder una hora si no las sabes. Todas estan verificadas.
@@ -1004,7 +1050,16 @@ Estas te van a hacer perder una hora si no las sabes. Todas estan verificadas.
     lo mete en el cab (directorio `3`) y el instalador lo copia a
     `%WINDIR%\system32\drivers`.
 
-9. **En ReactOS un apitest se registra con `START_TEST(nombre)`, no con un
+9. **Una suite colgada ya no pierde la corrida.** Las 78 suites del lanzador
+   (`boot/bootdata/livecd/nt6regtest.cmd`) se lanzan con
+   `dbgprint --process --timeout 180`, asi que un test que se cuelga se
+   mata (con todo su arbol de procesos) y el script sigue con la siguiente.
+   El arnes tiene ademas `--suite-timeout 240` como freno de emergencia y
+   mide la duracion de cada suite (`suite_durations` en el JSON). Si una suite
+   tarda mas de 180 s, algo va mal: hay que mirar el **log de serie**. La
+   suite legitita mas lenta es `EnumSystemCodePages`, con 78 s.
+
+10. **En ReactOS un apitest se registra con `START_TEST(nombre)`, no con un
    array manual.** `sdk/include/wine/test.h:592-597` tiene dos modos segun
    `__REACTOS__` (que **si** esta definido): en ReactOS `winetest_testlist`
    es un **puntero** a `&winetest_testlist_start[1]`, y la lista real la
@@ -1171,10 +1226,26 @@ python3 tools/nt6/inventory.py --help
    correcto, y la integracion con el compositor es trabajo de R4/R5. El
    `STATUS_PROCEDURE_NOT_FOUND` del provider es la senal "no implementado" que
    la capa de user mode traduce a `STATUS_NOT_SUPPORTED` para el usuario; no
-   se debe cambiar sin revisar las dos capas. Siguiente paso: **R1**
-   (allocations, residency y paging) y, en paralelo, R2 (sincronizacion);
-   el detalle esta en `docs/nt6/WDDM-ROADMAP.md` (seccion 7 cuenta lo que se
-   hizo de verdad en la 5.1 y lo que quedo fuera).
+   se debe cambiar sin revisar las dos capas.
+6. **Siguiente paso, en este orden** (decidido el 27 de octubre de 2026):
+   - **R2 (sincronizacion)**: los cuatro callbacks de objetos de
+     sincronizacion (`wddminterface.c:443,447,475,477` son stubs) con un
+     objeto de kernel que espere con timeout y cancelacion correctos. Es el
+     mas pequeno de los dos y R3 lo necesita.
+   - **R1 (allocations, residency y paging)**: los seis callbacks de
+     allocations (`wddminterface.c:438,444,460,462,463,466` son stubs), la
+     tabla de allocations por adaptador y un residency que responda con
+     verdad.
+   - **El bug del SCM** (`base/system/services/lock.c`): la base de datos de
+     servicios se queda "marked for deletion" (`0x6BA`) y el test que la
+     bloquea deja el SCM inutilizable para el resto. Es un bug **real y
+     pre-existente** de otro subsistema: se ataca **despues** de R1/R2, en
+     commits aparte, y **con un limite de iteraciones** (tres intentos de
+     diagnostico; si no aparece la causa, se documenta lo que se sabe y se
+     sigue) para no quedarse horas buscando una aguja en un pajar. El arnes ya
+     no pierde la corrida por esto (ver 4.11).
+   El detalle de R1 y R2 esta en `docs/nt6/WDDM-ROADMAP.md` (seccion 7 cuenta
+   lo que se hizo de verdad en la 5.1 y lo que quedo fuera).
 5. **Etapas 5 a 7** (controladores, migracion del kernel, consolidacion): la
    6 depende de cerrar los contratos de D2 (`ETHREAD`/`EPROCESS` mas grandes
    que en Windows NT 6.0).

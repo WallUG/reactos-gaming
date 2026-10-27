@@ -6,231 +6,231 @@ dbgprint NT6REGTEST-START
 rem The suites of the NT6 work are run one by one, so that the result of
 rem each of them can be told apart in the log.
 dbgprint NT6SUITE SetFileInformationByHandle
-dbgprint --process "%WINDIR%\bin\kernel32_apitest.exe SetFileInformationByHandle"
+dbgprint --process --timeout 180 "%WINDIR%\bin\kernel32_apitest.exe SetFileInformationByHandle"
 
 dbgprint NT6SUITE VistaResourceAndTimer
-dbgprint --process "%WINDIR%\bin\kernel32_apitest.exe VistaResourceAndTimer"
+dbgprint --process --timeout 180 "%WINDIR%\bin\kernel32_apitest.exe VistaResourceAndTimer"
 
 dbgprint NT6SUITE ConvertSecurityDescriptor
-dbgprint --process "%WINDIR%\bin\advapi32_apitest.exe ConvertSecurityDescriptor"
+dbgprint --process --timeout 180 "%WINDIR%\bin\advapi32_apitest.exe ConvertSecurityDescriptor"
 
 dbgprint NT6SUITE ApiSet
-dbgprint --process "%WINDIR%\bin\apisetredir_apitest.exe ApiSet"
+dbgprint --process --timeout 180 "%WINDIR%\bin\apisetredir_apitest.exe ApiSet"
 
 dbgprint NT6SUITE PsGetVersion
-dbgprint --process "%WINDIR%\bin\kmtest.exe PsGetVersion"
+dbgprint --process --timeout 180 "%WINDIR%\bin\kmtest.exe PsGetVersion"
 
 rem The whole kernel32 and advapi32 suites, one test at a time (the test
 rem framework only runs one test per invocation). They give the baseline of
 rem the open stubs of the Etapa 2.
 
 dbgprint NT6SUITE kernel32 ActCtxWithXmlNamespaces
-dbgprint --process "%WINDIR%\bin\kernel32_apitest.exe ActCtxWithXmlNamespaces"
+dbgprint --process --timeout 180 "%WINDIR%\bin\kernel32_apitest.exe ActCtxWithXmlNamespaces"
 
 dbgprint NT6SUITE kernel32 ConsoleCP
-dbgprint --process "%WINDIR%\bin\kernel32_apitest.exe ConsoleCP"
+dbgprint --process --timeout 180 "%WINDIR%\bin\kernel32_apitest.exe ConsoleCP"
 
 dbgprint NT6SUITE kernel32 CreateProcess
-dbgprint --process "%WINDIR%\bin\kernel32_apitest.exe CreateProcess"
+dbgprint --process --timeout 180 "%WINDIR%\bin\kernel32_apitest.exe CreateProcess"
 
 dbgprint NT6SUITE kernel32 DefaultActCtx
-dbgprint --process "%WINDIR%\bin\kernel32_apitest.exe DefaultActCtx"
+dbgprint --process --timeout 180 "%WINDIR%\bin\kernel32_apitest.exe DefaultActCtx"
 
 dbgprint NT6SUITE kernel32 DeviceIoControl
-dbgprint --process "%WINDIR%\bin\kernel32_apitest.exe DeviceIoControl"
+dbgprint --process --timeout 180 "%WINDIR%\bin\kernel32_apitest.exe DeviceIoControl"
 
 dbgprint NT6SUITE kernel32 EnumSystemCodePages
-dbgprint --process "%WINDIR%\bin\kernel32_apitest.exe EnumSystemCodePages"
+dbgprint --process --timeout 180 "%WINDIR%\bin\kernel32_apitest.exe EnumSystemCodePages"
 
 dbgprint NT6SUITE kernel32 FLS
-dbgprint --process "%WINDIR%\bin\kernel32_apitest.exe FLS"
+dbgprint --process --timeout 180 "%WINDIR%\bin\kernel32_apitest.exe FLS"
 
 dbgprint NT6SUITE kernel32 FindActCtxSectionStringW
-dbgprint --process "%WINDIR%\bin\kernel32_apitest.exe FindActCtxSectionStringW"
+dbgprint --process --timeout 180 "%WINDIR%\bin\kernel32_apitest.exe FindActCtxSectionStringW"
 
 dbgprint NT6SUITE kernel32 FindFiles
-dbgprint --process "%WINDIR%\bin\kernel32_apitest.exe FindFiles"
+dbgprint --process --timeout 180 "%WINDIR%\bin\kernel32_apitest.exe FindFiles"
 
 dbgprint NT6SUITE kernel32 FormatMessage
-dbgprint --process "%WINDIR%\bin\kernel32_apitest.exe FormatMessage"
+dbgprint --process --timeout 180 "%WINDIR%\bin\kernel32_apitest.exe FormatMessage"
 
 dbgprint NT6SUITE kernel32 GetCPInfo
-dbgprint --process "%WINDIR%\bin\kernel32_apitest.exe GetCPInfo"
+dbgprint --process --timeout 180 "%WINDIR%\bin\kernel32_apitest.exe GetCPInfo"
 
 dbgprint NT6SUITE kernel32 GetComputerNameEx
-dbgprint --process "%WINDIR%\bin\kernel32_apitest.exe GetComputerNameEx"
+dbgprint --process --timeout 180 "%WINDIR%\bin\kernel32_apitest.exe GetComputerNameEx"
 
 dbgprint NT6SUITE kernel32 GetCurrentDirectory
-dbgprint --process "%WINDIR%\bin\kernel32_apitest.exe GetCurrentDirectory"
+dbgprint --process --timeout 180 "%WINDIR%\bin\kernel32_apitest.exe GetCurrentDirectory"
 
 dbgprint NT6SUITE kernel32 GetDriveType
-dbgprint --process "%WINDIR%\bin\kernel32_apitest.exe GetDriveType"
+dbgprint --process --timeout 180 "%WINDIR%\bin\kernel32_apitest.exe GetDriveType"
 
 dbgprint NT6SUITE kernel32 GetEnvironmentVariable
-dbgprint --process "%WINDIR%\bin\kernel32_apitest.exe GetEnvironmentVariable"
+dbgprint --process --timeout 180 "%WINDIR%\bin\kernel32_apitest.exe GetEnvironmentVariable"
 
 dbgprint NT6SUITE kernel32 GetFinalPathNameByHandle
-dbgprint --process "%WINDIR%\bin\kernel32_apitest.exe GetFinalPathNameByHandle"
+dbgprint --process --timeout 180 "%WINDIR%\bin\kernel32_apitest.exe GetFinalPathNameByHandle"
 
 dbgprint NT6SUITE kernel32 GetLocaleInfo
-dbgprint --process "%WINDIR%\bin\kernel32_apitest.exe GetLocaleInfo"
+dbgprint --process --timeout 180 "%WINDIR%\bin\kernel32_apitest.exe GetLocaleInfo"
 
 dbgprint NT6SUITE kernel32 GetModuleFileName
-dbgprint --process "%WINDIR%\bin\kernel32_apitest.exe GetModuleFileName"
+dbgprint --process --timeout 180 "%WINDIR%\bin\kernel32_apitest.exe GetModuleFileName"
 
 dbgprint NT6SUITE kernel32 GetVolumeInformation
-dbgprint --process "%WINDIR%\bin\kernel32_apitest.exe GetVolumeInformation"
+dbgprint --process --timeout 180 "%WINDIR%\bin\kernel32_apitest.exe GetVolumeInformation"
 
 dbgprint NT6SUITE kernel32 InitOnce
-dbgprint --process "%WINDIR%\bin\kernel32_apitest.exe InitOnce"
+dbgprint --process --timeout 180 "%WINDIR%\bin\kernel32_apitest.exe InitOnce"
 
 dbgprint NT6SUITE kernel32 IsDBCSLeadByteEx
-dbgprint --process "%WINDIR%\bin\kernel32_apitest.exe IsDBCSLeadByteEx"
+dbgprint --process --timeout 180 "%WINDIR%\bin\kernel32_apitest.exe IsDBCSLeadByteEx"
 
 dbgprint NT6SUITE kernel32 JapaneseCalendar
-dbgprint --process "%WINDIR%\bin\kernel32_apitest.exe JapaneseCalendar"
+dbgprint --process --timeout 180 "%WINDIR%\bin\kernel32_apitest.exe JapaneseCalendar"
 
 dbgprint NT6SUITE kernel32 LCMapString
-dbgprint --process "%WINDIR%\bin\kernel32_apitest.exe LCMapString"
+dbgprint --process --timeout 180 "%WINDIR%\bin\kernel32_apitest.exe LCMapString"
 
 dbgprint NT6SUITE kernel32 LoadLibraryExW
-dbgprint --process "%WINDIR%\bin\kernel32_apitest.exe LoadLibraryExW"
+dbgprint --process --timeout 180 "%WINDIR%\bin\kernel32_apitest.exe LoadLibraryExW"
 
 dbgprint NT6SUITE kernel32 LocaleNameToLCID
-dbgprint --process "%WINDIR%\bin\kernel32_apitest.exe LocaleNameToLCID"
+dbgprint --process --timeout 180 "%WINDIR%\bin\kernel32_apitest.exe LocaleNameToLCID"
 
 dbgprint NT6SUITE kernel32 MailslotRead
-dbgprint --process "%WINDIR%\bin\kernel32_apitest.exe MailslotRead"
+dbgprint --process --timeout 180 "%WINDIR%\bin\kernel32_apitest.exe MailslotRead"
 
 dbgprint NT6SUITE kernel32 MultiByteToWideChar
-dbgprint --process "%WINDIR%\bin\kernel32_apitest.exe MultiByteToWideChar"
+dbgprint --process --timeout 180 "%WINDIR%\bin\kernel32_apitest.exe MultiByteToWideChar"
 
 dbgprint NT6SUITE kernel32 Pipes
-dbgprint --process "%WINDIR%\bin\kernel32_apitest.exe Pipes"
+dbgprint --process --timeout 180 "%WINDIR%\bin\kernel32_apitest.exe Pipes"
 
 dbgprint NT6SUITE kernel32 PrivMoveFileIdentityW
-dbgprint --process "%WINDIR%\bin\kernel32_apitest.exe PrivMoveFileIdentityW"
+dbgprint --process --timeout 180 "%WINDIR%\bin\kernel32_apitest.exe PrivMoveFileIdentityW"
 
 dbgprint NT6SUITE kernel32 QueueUserAPC
-dbgprint --process "%WINDIR%\bin\kernel32_apitest.exe QueueUserAPC"
+dbgprint --process --timeout 180 "%WINDIR%\bin\kernel32_apitest.exe QueueUserAPC"
 
 dbgprint NT6SUITE kernel32 ReadFile
-dbgprint --process "%WINDIR%\bin\kernel32_apitest.exe ReadFile"
+dbgprint --process --timeout 180 "%WINDIR%\bin\kernel32_apitest.exe ReadFile"
 
 dbgprint NT6SUITE kernel32 SetComputerNameExW
-dbgprint --process "%WINDIR%\bin\kernel32_apitest.exe SetComputerNameExW"
+dbgprint --process --timeout 180 "%WINDIR%\bin\kernel32_apitest.exe SetComputerNameExW"
 
 dbgprint NT6SUITE kernel32 SetConsoleWindowInfo
-dbgprint --process "%WINDIR%\bin\kernel32_apitest.exe SetConsoleWindowInfo"
+dbgprint --process --timeout 180 "%WINDIR%\bin\kernel32_apitest.exe SetConsoleWindowInfo"
 
 dbgprint NT6SUITE kernel32 SetCurrentDirectory
-dbgprint --process "%WINDIR%\bin\kernel32_apitest.exe SetCurrentDirectory"
+dbgprint --process --timeout 180 "%WINDIR%\bin\kernel32_apitest.exe SetCurrentDirectory"
 
 dbgprint NT6SUITE kernel32 SetFileInformationByHandle
-dbgprint --process "%WINDIR%\bin\kernel32_apitest.exe SetFileInformationByHandle"
+dbgprint --process --timeout 180 "%WINDIR%\bin\kernel32_apitest.exe SetFileInformationByHandle"
 
 dbgprint NT6SUITE kernel32 SetUnhandledExceptionFilter
-dbgprint --process "%WINDIR%\bin\kernel32_apitest.exe SetUnhandledExceptionFilter"
+dbgprint --process --timeout 180 "%WINDIR%\bin\kernel32_apitest.exe SetUnhandledExceptionFilter"
 
 dbgprint NT6SUITE kernel32 SystemFirmware
-dbgprint --process "%WINDIR%\bin\kernel32_apitest.exe SystemFirmware"
+dbgprint --process --timeout 180 "%WINDIR%\bin\kernel32_apitest.exe SystemFirmware"
 
 dbgprint NT6SUITE kernel32 TerminateProcess
-dbgprint --process "%WINDIR%\bin\kernel32_apitest.exe TerminateProcess"
+dbgprint --process --timeout 180 "%WINDIR%\bin\kernel32_apitest.exe TerminateProcess"
 
 dbgprint NT6SUITE kernel32 TunnelCache
-dbgprint --process "%WINDIR%\bin\kernel32_apitest.exe TunnelCache"
+dbgprint --process --timeout 180 "%WINDIR%\bin\kernel32_apitest.exe TunnelCache"
 
 dbgprint NT6SUITE kernel32 UEFIFirmware
-dbgprint --process "%WINDIR%\bin\kernel32_apitest.exe UEFIFirmware"
+dbgprint --process --timeout 180 "%WINDIR%\bin\kernel32_apitest.exe UEFIFirmware"
 
 dbgprint NT6SUITE kernel32 VistaResourceAndTimer
-dbgprint --process "%WINDIR%\bin\kernel32_apitest.exe VistaResourceAndTimer"
+dbgprint --process --timeout 180 "%WINDIR%\bin\kernel32_apitest.exe VistaResourceAndTimer"
 
 dbgprint NT6SUITE kernel32 WideCharToMultiByte
-dbgprint --process "%WINDIR%\bin\kernel32_apitest.exe WideCharToMultiByte"
+dbgprint --process --timeout 180 "%WINDIR%\bin\kernel32_apitest.exe WideCharToMultiByte"
 
 dbgprint NT6SUITE kernel32 WriteFile
-dbgprint --process "%WINDIR%\bin\kernel32_apitest.exe WriteFile"
+dbgprint --process --timeout 180 "%WINDIR%\bin\kernel32_apitest.exe WriteFile"
 
 dbgprint NT6SUITE kernel32 dosdev
-dbgprint --process "%WINDIR%\bin\kernel32_apitest.exe dosdev"
+dbgprint --process --timeout 180 "%WINDIR%\bin\kernel32_apitest.exe dosdev"
 
 dbgprint NT6SUITE kernel32 interlck
-dbgprint --process "%WINDIR%\bin\kernel32_apitest.exe interlck"
+dbgprint --process --timeout 180 "%WINDIR%\bin\kernel32_apitest.exe interlck"
 
 dbgprint NT6SUITE kernel32 lstrcpynW
-dbgprint --process "%WINDIR%\bin\kernel32_apitest.exe lstrcpynW"
+dbgprint --process --timeout 180 "%WINDIR%\bin\kernel32_apitest.exe lstrcpynW"
 
 dbgprint NT6SUITE kernel32 lstrlen
-dbgprint --process "%WINDIR%\bin\kernel32_apitest.exe lstrlen"
+dbgprint --process --timeout 180 "%WINDIR%\bin\kernel32_apitest.exe lstrlen"
 
 dbgprint NT6SUITE advapi32 ConvertSecurityDescriptor
-dbgprint --process "%WINDIR%\bin\advapi32_apitest.exe ConvertSecurityDescriptor"
+dbgprint --process --timeout 180 "%WINDIR%\bin\advapi32_apitest.exe ConvertSecurityDescriptor"
 
 dbgprint NT6SUITE advapi32 CreateService
-dbgprint --process "%WINDIR%\bin\advapi32_apitest.exe CreateService"
+dbgprint --process --timeout 180 "%WINDIR%\bin\advapi32_apitest.exe CreateService"
 
 dbgprint NT6SUITE advapi32 DuplicateTokenEx
-dbgprint --process "%WINDIR%\bin\advapi32_apitest.exe DuplicateTokenEx"
+dbgprint --process --timeout 180 "%WINDIR%\bin\advapi32_apitest.exe DuplicateTokenEx"
 
 dbgprint NT6SUITE advapi32 HKEY_CLASSES_ROOT
-dbgprint --process "%WINDIR%\bin\advapi32_apitest.exe HKEY_CLASSES_ROOT"
+dbgprint --process --timeout 180 "%WINDIR%\bin\advapi32_apitest.exe HKEY_CLASSES_ROOT"
 
 dbgprint NT6SUITE advapi32 Hash
-dbgprint --process "%WINDIR%\bin\advapi32_apitest.exe Hash"
+dbgprint --process --timeout 180 "%WINDIR%\bin\advapi32_apitest.exe Hash"
 
 dbgprint NT6SUITE advapi32 IsTextUnicode
-dbgprint --process "%WINDIR%\bin\advapi32_apitest.exe IsTextUnicode"
+dbgprint --process --timeout 180 "%WINDIR%\bin\advapi32_apitest.exe IsTextUnicode"
 
 dbgprint NT6SUITE advapi32 LockServiceDatabase
-dbgprint --process "%WINDIR%\bin\advapi32_apitest.exe LockServiceDatabase"
+dbgprint --process --timeout 180 "%WINDIR%\bin\advapi32_apitest.exe LockServiceDatabase"
 
 dbgprint NT6SUITE advapi32 QueryServiceConfig2
-dbgprint --process "%WINDIR%\bin\advapi32_apitest.exe QueryServiceConfig2"
+dbgprint --process --timeout 180 "%WINDIR%\bin\advapi32_apitest.exe QueryServiceConfig2"
 
 dbgprint NT6SUITE advapi32 RegCreateKeyEx
-dbgprint --process "%WINDIR%\bin\advapi32_apitest.exe RegCreateKeyEx"
+dbgprint --process --timeout 180 "%WINDIR%\bin\advapi32_apitest.exe RegCreateKeyEx"
 
 dbgprint NT6SUITE advapi32 RegEnumKey
-dbgprint --process "%WINDIR%\bin\advapi32_apitest.exe RegEnumKey"
+dbgprint --process --timeout 180 "%WINDIR%\bin\advapi32_apitest.exe RegEnumKey"
 
 dbgprint NT6SUITE advapi32 RegEnumValueW
-dbgprint --process "%WINDIR%\bin\advapi32_apitest.exe RegEnumValueW"
+dbgprint --process --timeout 180 "%WINDIR%\bin\advapi32_apitest.exe RegEnumValueW"
 
 dbgprint NT6SUITE advapi32 RegOpenKeyExW
-dbgprint --process "%WINDIR%\bin\advapi32_apitest.exe RegOpenKeyExW"
+dbgprint --process --timeout 180 "%WINDIR%\bin\advapi32_apitest.exe RegOpenKeyExW"
 
 dbgprint NT6SUITE advapi32 RegQueryInfoKey
-dbgprint --process "%WINDIR%\bin\advapi32_apitest.exe RegQueryInfoKey"
+dbgprint --process --timeout 180 "%WINDIR%\bin\advapi32_apitest.exe RegQueryInfoKey"
 
 dbgprint NT6SUITE advapi32 RegQueryValueExW
-dbgprint --process "%WINDIR%\bin\advapi32_apitest.exe RegQueryValueExW"
+dbgprint --process --timeout 180 "%WINDIR%\bin\advapi32_apitest.exe RegQueryValueExW"
 
 dbgprint NT6SUITE advapi32 RtlEncryptMemory
-dbgprint --process "%WINDIR%\bin\advapi32_apitest.exe RtlEncryptMemory"
+dbgprint --process --timeout 180 "%WINDIR%\bin\advapi32_apitest.exe RtlEncryptMemory"
 
 dbgprint NT6SUITE advapi32 SaferIdentifyLevel
-dbgprint --process "%WINDIR%\bin\advapi32_apitest.exe SaferIdentifyLevel"
+dbgprint --process --timeout 180 "%WINDIR%\bin\advapi32_apitest.exe SaferIdentifyLevel"
 
 dbgprint NT6SUITE advapi32 ServiceArgs
-dbgprint --process "%WINDIR%\bin\advapi32_apitest.exe ServiceArgs"
+dbgprint --process --timeout 180 "%WINDIR%\bin\advapi32_apitest.exe ServiceArgs"
 
 dbgprint NT6SUITE advapi32 ServiceEnv
-dbgprint --process "%WINDIR%\bin\advapi32_apitest.exe ServiceEnv"
+dbgprint --process --timeout 180 "%WINDIR%\bin\advapi32_apitest.exe ServiceEnv"
 
 dbgprint NT6SUITE advapi32 ServiceNetwork
-dbgprint --process "%WINDIR%\bin\advapi32_apitest.exe ServiceNetwork"
+dbgprint --process --timeout 180 "%WINDIR%\bin\advapi32_apitest.exe ServiceNetwork"
 
 dbgprint NT6SUITE advapi32 eventlog_supp
-dbgprint --process "%WINDIR%\bin\advapi32_apitest.exe eventlog_supp"
+dbgprint --process --timeout 180 "%WINDIR%\bin\advapi32_apitest.exe eventlog_supp"
 
 rem The WDDM graphics kernel suite needs the DXGKrnl driver, which is only
 rem built for the images with the Vista export set. The test binary is in the
 rem cabinet, so its presence is what tells the suite apart from the others.
 if exist "%WINDIR%\bin\dxgkrnl_apitest.exe" (
     dbgprint NT6SUITE dxgkrnl StartDxgKrnl
-    dbgprint --process "%WINDIR%\bin\dxgkrnl_apitest.exe StartDxgKrnl"
+    dbgprint --process --timeout 180 "%WINDIR%\bin\dxgkrnl_apitest.exe StartDxgKrnl"
 )
 
 rem The handshake test needs the driver as well: it loads it, opens
@@ -239,34 +239,35 @@ rem IOCTL_VIDEO_DDI_FUNC_REGISTER. It goes after the suite above so the
 rem driver is already loaded and the state of its service stays consistent.
 if exist "%WINDIR%\system32\drivers\dxgkrnl.sys" (
     dbgprint NT6SUITE dxgkrnl DxgKrnlHandshake
-    dbgprint --process "%WINDIR%\bin\kmtest.exe DxgKrnlHandshake"
+    dbgprint --process --timeout 180 "%WINDIR%\bin\kmtest.exe DxgKrnlHandshake"
 )
 
 rem The display-only miniport goes last: it registers with dxgkrnl through
 rem the same IOCTL, and dxgkrnl then calls its AddDevice and StartDevice.
 if exist "%WINDIR%\system32\drivers\wddm_dod.sys" (
     dbgprint NT6SUITE dxgkrnl StartWddmDod
-    dbgprint --process "%WINDIR%\bin\dxgkrnl_apitest.exe StartWddmDod"
+    dbgprint --process --timeout 180 "%WINDIR%\bin\dxgkrnl_apitest.exe StartWddmDod"
 )
 
 rem win32k asks dxgkrnl for the win32k<->dxgkrnl interface and opens the
 rem adapter of display-only through it.
 if exist "%WINDIR%\system32\drivers\wddm_dod.sys" (
     dbgprint NT6SUITE dxgkrnl D3dkmtOpenAdapter
-    dbgprint --process "%WINDIR%\bin\dxgkrnl_apitest.exe D3dkmtOpenAdapter"
+    dbgprint --process --timeout 180 "%WINDIR%\bin\dxgkrnl_apitest.exe D3dkmtOpenAdapter"
 )
 
 rem The VidPn path of dxgkrnl: the ownership of the source, the commit of the
 rem VidPn and the present of the source to the display-only miniport.
 if exist "%WINDIR%\system32\drivers\wddm_dod.sys" (
     dbgprint NT6SUITE dxgkrnl DxgkrnlVidPn
-    dbgprint --process "%WINDIR%\bin\dxgkrnl_apitest.exe DxgkrnlVidPn"
+    dbgprint --process --timeout 180 "%WINDIR%\bin\dxgkrnl_apitest.exe DxgkrnlVidPn"
 )
 
 rem The contract of the D3DKMT exports of gdi32: the display-only subset
 rem has to work from end to end and the calls that need a real GPU have
 rem to say that this system cannot do them.
 dbgprint NT6SUITE gdi32 D3dkmtContract
-dbgprint --process "%WINDIR%\bin\gdi32_apitest.exe D3dkmtContract"
+dbgprint --process --timeout 180 "%WINDIR%\bin\gdi32_apitest.exe D3dkmtContract"
+
 
 dbgprint NT6REGTEST-DONE

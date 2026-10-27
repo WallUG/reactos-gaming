@@ -931,6 +931,10 @@ se cambio del plan original con el codigo delante). En resumen:
    - Si la regresion se cuelga, el arnes la corta a los 300 s sin crecer el log
      (`STALL_TIMEOUT`) y la reporta como `finished=False` con la suite que
      faltaba en `sin resumen`: eso es un **cuelgue real**, no un timeout.
+   - Una suite colgada **no pierde la corrida**: el lanzador la lanza con
+     `dbgprint --process --timeout 180`, que mata el proceso (y todo su
+     arbol) al vencer el plazo, y el arnes tiene `--suite-timeout 240` como
+     freno de emergencia para cuando el invitado entero esta colgado.
 4. El test propio del PR.
 5. `git status` y `git diff` revisados antes de commitear; stagear solo lo
    intencionado.
