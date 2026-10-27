@@ -490,6 +490,7 @@ con apitest propio).
 ### 3.4 Commits recientes (no reverterlos)
 
 ```
+3dc810ff3c7 [NT6] Fase 5.3 (R2): los objetos de sincronizacion de dxgkrnl con timeout y cancelacion
 4ca594c7cd9 [NT6] El arnes aguanta una suite colgada: timeout en dbgprint y freno de emergencia
 10562c61333 [NT6] Fase 5.1: el path display-only con VidPn propio (ownership, commit y presentacion)
 88cc747dbe6 [NT6] Fase 4.6: el plan de largo plazo de WDDM completo, con el estado verificado
