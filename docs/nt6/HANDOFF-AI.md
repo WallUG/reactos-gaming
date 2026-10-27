@@ -538,6 +538,7 @@ propio).
 ### 3.4 Commits recientes (no reverterlos)
 
 ```
+b4f588b1ce4 [NT6] Fase 5.2 (R1): las allocations de dxgkrnl, con memoria del kernel y residency veraz
 3dc810ff3c7 [NT6] Fase 5.3 (R2): los objetos de sincronizacion de dxgkrnl con timeout y cancelacion
 4ca594c7cd9 [NT6] El arnes aguanta una suite colgada: timeout en dbgprint y freno de emergencia
 10562c61333 [NT6] Fase 5.1: el path display-only con VidPn propio (ownership, commit y presentacion)
