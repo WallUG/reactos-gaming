@@ -144,11 +144,30 @@ typedef struct _D3DKMT_OPENSYNCHRONIZATIONOBJECT
     D3DKMT_ALIGN64 UINT64       Reserved[8];
 } D3DKMT_OPENSYNCHRONIZATIONOBJECT;
 
+/*
+ * The flags of the wait of the synchronization objects.
+ */
+typedef enum _D3DKMT_WAITFLAGS
+{
+    D3DKMT_WAIT_ALL = 0x1,                                 // Wait for all the objects to be signaled.
+    D3DKMT_WAIT_TIMEOUT = 0x2,                             // The wait gives up when the timeout expires.
+    D3DKMT_WAIT_EXECUTION_TIMEOUT = 0x4,                   // The timeout is the one of the execution of the wait.
+} D3DKMT_WAITFLAGS;
+
+/*
+ * The wait of the synchronization objects. This is the layout of the user
+ * mode API, the one that crosses the syscall boundary: the timeout is in
+ * units of 100ns and the flags say how the wait behaves.
+ */
 typedef struct _D3DKMT_WAITFORSYNCHRONIZATIONOBJECT
 {
+    D3DKMT_HANDLE             hAdapter;                   // in: Handle to the adapter.
     D3DKMT_HANDLE             hContext;                   // in: Identifies the context that needs to wait.
     UINT                      ObjectCount;                // in: Specifies the number of object to wait on.
     D3DKMT_HANDLE             ObjectHandleArray[D3DDDI_MAX_OBJECT_WAITED_ON]; // in: Specifies the object to wait on.
+    UINT                      WaitFlags;                  // in: Specifies how the wait behaves (D3DKMT_WAITFLAGS).
+    UINT64                    Timeout;                    // in: The timeout of the wait, in units of 100ns.
+    UINT                      SignalCount;                // out: The number of signals that the wait consumed.
 } D3DKMT_WAITFORSYNCHRONIZATIONOBJECT;
 
 typedef struct _D3DKMT_WAITFORSYNCHRONIZATIONOBJECT2
@@ -5700,7 +5719,7 @@ EXTERN_C _Check_return_ NTSTATUS APIENTRY D3DKMTCreateSynchronizationObject(_Ino
 EXTERN_C _Check_return_ NTSTATUS APIENTRY D3DKMTCreateSynchronizationObject2(_Inout_ D3DKMT_CREATESYNCHRONIZATIONOBJECT2*);
 EXTERN_C _Check_return_ NTSTATUS APIENTRY D3DKMTOpenSynchronizationObject(_Inout_ D3DKMT_OPENSYNCHRONIZATIONOBJECT*);
 EXTERN_C _Check_return_ NTSTATUS APIENTRY D3DKMTDestroySynchronizationObject(_In_ CONST D3DKMT_DESTROYSYNCHRONIZATIONOBJECT*);
-EXTERN_C _Check_return_ NTSTATUS APIENTRY D3DKMTWaitForSynchronizationObject(_In_ CONST D3DKMT_WAITFORSYNCHRONIZATIONOBJECT*);
+EXTERN_C _Check_return_ NTSTATUS APIENTRY D3DKMTWaitForSynchronizationObject(_Inout_ D3DKMT_WAITFORSYNCHRONIZATIONOBJECT*);
 EXTERN_C _Check_return_ NTSTATUS APIENTRY D3DKMTWaitForSynchronizationObject2(_In_ CONST D3DKMT_WAITFORSYNCHRONIZATIONOBJECT2*);
 EXTERN_C _Check_return_ NTSTATUS APIENTRY D3DKMTSignalSynchronizationObject(_In_ CONST D3DKMT_SIGNALSYNCHRONIZATIONOBJECT*);
 EXTERN_C _Check_return_ NTSTATUS APIENTRY D3DKMTSignalSynchronizationObject2(_In_ CONST D3DKMT_SIGNALSYNCHRONIZATIONOBJECT2*);

@@ -913,6 +913,69 @@ se cambio del plan original con el codigo delante). En resumen:
 
 ---
 
+### Fase 5.3 — R2 · Objetos de sincronizacion (timeout y cancelacion)
+
+**Estado: cerrada** (fase de codigo, con apitest propio). Se hizo **antes que
+R1** porque no depende del modelo de allocations (el roadmap dice que R1, R2 y
+R0 son paralelizables entre si); R1 sigue pendiente.
+
+- **El SDK** (`sdk/include/ddk/d3dkmthk.h`): el enum `D3DKMT_WAITFLAGS`
+  (`WAIT_ALL`, `WAIT_TIMEOUT`, `WAIT_EXECUTION_TIMEOUT`) y el layout de
+  `D3DKMT_WAITFORSYNCHRONIZATIONOBJECT` **tal como lo tiene el user mode de
+  Windows** (hAdapter, hContext, ObjectCount, ObjectHandleArray[64], WaitFlags,
+  Timeout en unidades de 100ns y SignalCount de salida). El layout anterior no
+  cruzaba el limite de la syscall como debia, y el repositorio no admite
+  inventar un ABI: el commit `a88580367ad` ya revirpó una version falsa de
+  estas estructuras por lo mismo.
+- **El camino de user mode**: la espera pasa a `_Inout_` (escribe
+  `SignalCount`) en `sdk/include/psdk/ntgdi.h`, en el syscall de win32k
+  (`win32ss/gdi/ntgdi/d3dkmt.c`, `DXG_FORWARD_INOUT`) y en el export de
+  `gdi32_vista` (`win32ss/gdi/gdi32_vista/d3dkmtapi.c`).
+- **El kernel** (`drivers/wddm/dxgkrnl/dxgsync.c`, nuevo): una tabla de 64
+  objetos con handle tokenizado (`0x0d530000 | indice`), con referencias para
+  que el slot no se reutilice con esperas pendientes, el proceso dueno y el
+  device como dueno. Los dos tipos de la WDDM 1.0 (mutex binario y semaforo
+  con su cuenta maxima), la espera **de todos** los objetos con plazo
+  absoluto, la señal inmediata y la **cancelacion** de las esperas pendientes
+  al destruir el objeto o al destruir el device. `FENCE` y `CPU_NOTIFICATION`
+  (WDDM 2.0) responden `STATUS_NOT_SUPPORTED`, y un handle que no es de la
+  tabla responde `STATUS_INVALID_HANDLE`.
+- **El destroy del device** (`wddminterface.c`) y el **close del adapter**
+  cancelan las esperas de los objetos que se van con ellos.
+- **El apitest** (`modules/rostests/apitests/dxgkrnl/DxgkrnlSync.c`): crear,
+  esperar con plazo (expira), senalar, esperar (pasa, con `SignalCount == 1`),
+  el handle invalido, destruir y la cancelacion (el device se destruye con una
+  espera pendiente y el hilo recibe `STATUS_CANCELLED`).
+
+**Dos trampas del kernel que costaron una pasada de la regresion** (las dos
+estan en el codigo de ReactOS, no en el de este arbol):
+
+1. `KeAcquireSpinLockAtDpcLevel` **no sube el IRQL**: exige estar ya en
+   `DISPATCH_LEVEL` y si no, bugcheck (`IRQL_NOT_GREATER_OR_EQUAL`, 0x9). La
+   forma correcta en ReactOS es `KeRaiseIrql(DISPATCH_LEVEL, &OldIrql)` antes
+   y `KeReleaseSpinLock(&Lock, OldIrql)` despues. Con el error, el
+   `DxgkrnlVidPn` murio en un bugcheck al destruir el device (el bugcheck
+   dejo el invitado en el depurador y el arnes lo paro por el freno de suite).
+2. El **plazo absoluto** de `KeWaitForSingleObject` se compara contra el reloj
+   del **sistema** (`KeQuerySystemTime`), no contra el de las interrupciones:
+   `KxSetTimerForThreadWait` (`ntoskrnl/include/internal/ke_x.h`) calcula
+   `SystemTime - Interval` y, si el resultado es positivo, da el plazo por
+   expirado. Un plazo calculado sobre `KeQueryInterruptTime` (la escala del
+   arranque) expira **al instante**.
+
+**Criterios de aceptacion (hito)**:
+
+1. Las cuatro configuraciones compilan (`ninja` sin errores).
+2. El apitest `DxgkrnlSync` da **0 fallos** en 0x600.
+3. Regresion 0x600 sin perdidas: `missing=[]` y `crashed=[]`, y los fallos no
+   suben de 27 (la corrida de la fase dio 28: el unico sobre la linea base es
+   el flake conocido del SCM de `LockServiceDatabase`).
+4. Regresion 0x502 igual que la linea base (la suite no va en la linea de 5.2:
+   no hay dxgkrnl).
+5. Smoke 0x600 y 0x502: `passed: true`.
+
+---
+
 ## 5. Puertas de verificacion (obligatorias en cada PR)
 
 1. Las cuatro configuraciones compilan. Recordar: los fallos de enlace de la

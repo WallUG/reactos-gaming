@@ -163,10 +163,10 @@ que el servicio publica su socket, no del codigo.
 ## Sistema instalado 0x600-nt6 (6.0)
 
 La variante NT 6.0 completa (`DLL_EXPORT_VERSION=0x600`, `NT6_PRODUCT_VERSION=ON`,
-`-DNT6_REGTEST=ON`) corre **75 suites, 8057 tests y 27 fallos**, sin ninguna
+`-DNT6_REGTEST=ON`) corre **76 suites, 8076 tests y 28 fallos**, sin ninguna
 suite perdida ni ninguna excepcion no controlada.
 
-Las 75 suites son las 69 de antes mas `StartDxgKrnl`, la del PR de la Fase 4.1
+Las 76 suites son las 69 de antes mas `StartDxgKrnl`, la del PR de la Fase 4.1
 (`modules/rostests/apitests/dxgkrnl/`, **5 tests, 0 fallos**),
 `DxgKrnlHandshake`, la del PR de la Fase 4.2
 (`modules/rostests/kmtests/dxgkrnl/`, **19 tests, 0 fallos**),
@@ -175,13 +175,50 @@ Las 75 suites son las 69 de antes mas `StartDxgKrnl`, la del PR de la Fase 4.1
 `D3dkmtOpenAdapter`, la del PR de la Fase 4.4
 (`modules/rostests/apitests/dxgkrnl/`, **14 tests, 0 fallos**),
 `D3dkmtContract`, la del PR de la Fase 4.5
-(`modules/rostests/apitests/gdi32/`, **28 tests, 0 fallos**), y
+(`modules/rostests/apitests/gdi32/`, **28 tests, 0 fallos**),
 `DxgkrnlVidPn`, la de la Fase 5.1
-(`modules/rostests/apitests/dxgkrnl/`, **24 tests, 0 fallos**). Los 27 fallos
+(`modules/rostests/apitests/dxgkrnl/`, **24 tests, 0 fallos**), y
+`DxgkrnlSync`, la de la Fase 5.3 (R2)
+(`modules/rostests/apitests/dxgkrnl/`, **19 tests, 0 fallos**). Los 27 fallos
 son los de la linea base, sin ninguno nuevo: en esta corrida `ServiceNetwork`
 dio 32 de sus 39 checks y 1 fallo (el socket llega tarde, la inestabilidad ya
 documentada), asi que el total queda en **27**. La aritmetica:
 7988 + 14 + 28 + 27 = **8057**. No hay ninguna regresion.
+
+La corrida de la Fase 5.3 (R2, los objetos de sincronizacion) dio **8076
+tests y 28 fallos**: los 27 de la linea base mas **1** de
+`LockServiceDatabase` (`*lpLockStatus->lpLockOwner = "\0", expected non-zero`),
+que es el flake del SCM ya documentado. La aritmetica: 8057 + 19 = **8076**.
+`missing=[]` y `crashed=[]`.
+
+### Los objetos de sincronizacion de dxgkrnl (Fase 5.3, R2)
+
+La suite `DxgkrnlSync` (`modules/rostests/apitests/dxgkrnl/DxgkrnlSync.c`,
+**19 checks, 0 fallos**) comprueba el camino completo desde user mode:
+
+1. `D3DKMTOpenAdapterFromHdc` y `D3DKMTCreateDevice` (el device es el dueno
+   de los objetos).
+2. `D3DKMTCreateSynchronizationObject` de un semaforo (cuenta maxima 1, sin
+   senal).
+3. `D3DKMTWaitForSynchronizationObject` sin senal y con plazo de 500 ms:
+   responde `STATUS_TIMEOUT`.
+4. `D3DKMTSignalSynchronizationObject` y otra espera: responde
+   `STATUS_SUCCESS` y `SignalCount == 1`.
+5. Una espera con un handle que no es un objeto: `STATUS_INVALID_HANDLE`.
+6. `D3DKMTDestroySynchronizationObject`.
+7. La **cancelacion**: un hilo espera con un plazo de 10 s y, mientras espera,
+   el device se destruye; el hilo recibe `STATUS_CANCELLED`.
+
+Dos trampas del kernel de ReactOS aparecieron al verificar esta fase (las dos
+estan documentadas en `ETAPA4.md`, seccion "Fase 5.3"):
+
+- `KeAcquireSpinLockAtDpcLevel` no sube el IRQL (bugcheck 0x9 si se llama por
+  debajo de `DISPATCH_LEVEL`); la forma correcta es `KeRaiseIrql` antes y
+  `KeReleaseSpinLock(&Lock, OldIrql)` despues.
+- El plazo **absoluto** de `KeWaitForSingleObject` se compara con el reloj del
+  **sistema** (`KeQuerySystemTime`), no con el de las interrupciones: un plazo
+  calculado sobre `KeQueryInterruptTime` expira al instante.
+
 
 ### Carrera del SCM que rompia la puerta de 0x600 (bug pre-existente, CORREGIDO)
 

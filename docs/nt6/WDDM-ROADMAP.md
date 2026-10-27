@@ -162,16 +162,54 @@ fugas, y `QueryAllocationResidency` responde con verdad.
 
 ### R2. Objetos de sincronizacion y fences
 
-Estado verificado: `CreateSynchronizationObject`, `DestroySynchronizationObject`,
-`WaitForSynchronizationObject` y `SignalSynchronizationObject` son stub.
+Estado verificado (Fase 5.3, cerrada): `CreateSynchronizationObject`,
+`DestroySynchronizationObject`, `WaitForSynchronizationObject` y
+`SignalSynchronizationObject` **ya no son stub**. Los implementa el kernel en
+`drivers/wddm/dxgkrnl/dxgsync.c` (no el miniport: el display-only de este
+arbol no tiene los DDIs de sincronizacion de la WDDM 1.0, y el SDK tampoco los
+declara).
 
-Trabajo:
+Lo que hay:
 
-- Los cuatro callbacks, con integracion en el modelo de objetos del kernel
-  para que esperar desde user mode tenga timeout y cancelacion correctos.
+- Una tabla de 64 objetos con un handle tokenizado (`0x0d530000 | indice`),
+  como el del adaptador y el del device, con el proceso dueno y el device que
+  lo tiene. Un handle que no es de esta tabla es `STATUS_INVALID_HANDLE` (la
+  emulacion de user mode de gdi32 no implementa estos objetos, asi que no hay
+  nadie a quien pasarle la llamada).
+- Dos tipos de la WDDM 1.0: el **mutex** (binario) y el **semaforo** (con su
+  cuenta maxima). Los fences y la notificacion a la CPU son de la WDDM 2.0 y
+  responden `STATUS_NOT_SUPPORTED`.
+- La espera es **de todos** los objetos (`D3DKMT_WAIT_ALL`): la de cualquiera
+  de ellos necesita un evento para todos, que esta implementacion no tiene.
+- El plazo se respeta solo con `D3DKMT_WAIT_TIMEOUT` (en unidades de 100ns) y
+  es **absoluto**, para que un despertar que no es una señal no alargue la
+  espera. `0xffffffffffffffff` es esperar sin plazo.
+- La **cancelacion**: al destruir el objeto, o al destruir el device que lo
+  tiene, las esperas pendientes se cancelan y el hilo que espera recibe
+  `STATUS_CANCELLED`.
+- La señal es inmediata: la cuenta sube y los hilos que esperan se despiertan;
+  el primero que toma la señal la consume. Una espera de varios objetos es de
+  todos o de ninguno: si falla, las señales ya consumidas vuelven a sus
+  objetos.
 
-Salida verificable: una app puede sincronizar trabajo asincrono a traves de la
-ruta de kernel, con timeout y cancelacion.
+Salida verificable (cumplida): apitest propio `DxgkrnlSync`
+(`modules/rostests/apitests/dxgkrnl/DxgkrnlSync.c`): **19 checks, 0 fallos**
+en 0x600. Cubre crear, esperar con plazo (expira), senalar, esperar (pasa, con
+`SignalCount == 1`), el handle invalido, destruir y la cancelacion (el device
+se destruye con una espera pendiente y el hilo recibe `STATUS_CANCELLED`).
+Regresion 0x600: **76 suites, 8076 tests, 28 fallos**, `missing=[]`,
+`crashed=[]` (el unico fallo sobre la linea base es el flake conocido del SCM
+de `LockServiceDatabase`).
+
+Lo que NO hay, y por que:
+
+- **Los fences** (`D3DKMTWaitForSynchronizationObject2` y
+  `D3DKMTWaitForSynchronizationObjectFromCpu`) son de la WDDM 2.0 y no estan
+  implementados.
+- La señal con el modelo de "broadcast" a los context buffers.
+- El objeto de espera no sobrevive a la muerte del hilo que espera: cada
+  espera usa un evento en la pila del hilo (lo mismo que hace el kernel de
+  Windows con su dispatcher, pero aqui el hilo es el dueno del evento).
 
 ### R3. Planificador de GPU
 

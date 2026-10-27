@@ -986,9 +986,9 @@ NtGdiDdDDIWaitForIdle(_In_ const D3DKMT_WAITFORIDLE* unnamedParam1)
 
 NTSTATUS
 APIENTRY
-NtGdiDdDDIWaitForSynchronizationObject(_In_ const D3DKMT_WAITFORSYNCHRONIZATIONOBJECT* unnamedParam1)
+NtGdiDdDDIWaitForSynchronizationObject(_Inout_ D3DKMT_WAITFORSYNCHRONIZATIONOBJECT* unnamedParam1)
 {
-    DXG_FORWARD_IN(D3DKMT_WAITFORSYNCHRONIZATIONOBJECT, RxgkIntPfnWaitForSynchronizationObject);
+    DXG_FORWARD_INOUT(D3DKMT_WAITFORSYNCHRONIZATIONOBJECT, RxgkIntPfnWaitForSynchronizationObject);
 }
 
 NTSTATUS

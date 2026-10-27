@@ -171,6 +171,9 @@ provider de `dxgkrnl`. Desde la Fase 4.5 tiene **74**: se sumo
 gdi32 desde user mode. Desde la Fase 5.1 tiene **75**: se sumo
 `DxgkrnlVidPn` (27 checks, 0 fallos), el path display-only con VidPn real
 (propiedad de la fuente, commit del VidPn y presentacion contra el miniport).
+Desde la Fase 5.3 (R2) tiene **76**: se sumo `DxgkrnlSync` (19 checks, 0
+fallos), los objetos de sincronizacion de `dxgkrnl` (mutex y semaforo, espera
+con plazo, señal y cancelacion).
 La linea base de 0x502 **tambien** sube a **70 suites**
 (7780 + 16 checks): la suite nueva vive en `gdi32_apitest.exe`, que existe en
 las dos lineas, y resuelve las exports por nombre en `gdi32.dll` o, en 5.2, en
@@ -443,6 +446,46 @@ adoptando el modelo de `displib` (eso ya esta hecho en la 4.2).
 Y un aviso sobre la linea base: **`vkd3d` si existe** (`sdk/lib/vkd3d/`, 27
 fuentes), pero es una libreria estatica (`libvkd3d.a`) enlazada dentro de
 `d3d12.dll` y `wined3d.dll`: no hay ningun `vkd3d.dll` en la imagen.
+
+### 3.3 bis Etapa 4 (graficos): Fase 5.3 (R2) verificada
+
+**Estado de la Fase 5.3 (R2, objetos de sincronizacion)**: cerrada (codigo,
+con apitest propio).
+
+- **El SDK** (`sdk/include/ddk/d3dkmthk.h`): el enum `D3DKMT_WAITFLAGS` y el
+  layout de `D3DKMT_WAITFORSYNCHRONIZATIONOBJECT` **como lo tiene el user mode
+  de Windows** (hAdapter, hContext, ObjectCount, ObjectHandleArray[64],
+  WaitFlags, Timeout en 100ns y SignalCount de salida). El repositorio no
+  admite inventar un ABI (el commit `a88580367ad` revirpó una version falsa de
+  estas estructuras por lo mismo), asi que el layout se alineo con el
+  documentado en vez de inventar uno.
+- **El camino de user mode**: la espera pasa a `_Inout_` (escribe
+  `SignalCount`) en `sdk/include/psdk/ntgdi.h`, en el syscall de win32k
+  (`win32ss/gdi/ntgdi/d3dkmt.c`, `DXG_FORWARD_INOUT`) y en el export de
+  `gdi32_vista` (`win32ss/gdi/gdi32_vista/d3dkmtapi.c`).
+- **El kernel** (`drivers/wddm/dxgkrnl/dxgsync.c`, nuevo): tabla de 64 objetos
+  con handle tokenizado (`0x0d530000 | indice`), referencias para que el slot
+  no se reutilice con esperas pendientes, proceso dueno y device dueno. Los
+  dos tipos de la WDDM 1.0 (mutex binario y semaforo con su cuenta maxima),
+  la espera **de todos** los objetos (`D3DKMT_WAIT_ALL`) con plazo absoluto,
+  la señal inmediata y la **cancelacion** de las esperas pendientes al
+  destruir el objeto o al destruir el device. `FENCE` y `CPU_NOTIFICATION`
+  (WDDM 2.0) responden `STATUS_NOT_SUPPORTED`; un handle que no es de la tabla
+  responde `STATUS_INVALID_HANDLE` (la emulacion de user mode de gdi32 no
+  implementa estos objetos, asi que no hay nadie a quien pasarle la llamada).
+- **El apitest propio** `DxgkrnlSync`
+  (`modules/rostests/apitests/dxgkrnl/DxgkrnlSync.c`): **19 checks, 0 fallos**.
+  Cubre crear, esperar con plazo (expira), senalar, esperar (pasa, con
+  `SignalCount == 1`), el handle invalido, destruir y la cancelacion (el device
+  se destruye con una espera pendiente y el hilo recibe `STATUS_CANCELLED`).
+- Regresion 0x600: **76 suites, 8076 tests, 28 fallos**, `missing=[]`,
+  `crashed=[]` (el unico fallo sobre la linea base es el flake conocido del
+  SCM de `LockServiceDatabase`). Regresion 0x502: **70 suites, 7796 tests, 27
+  fallos**, sin cambios (la suite va guardada por la existencia del driver).
+  Smokes 0x600 y 0x502: `passed: true`.
+- **Dos trampas del kernel de ReactOS** que aparecieron al verificar esta fase
+  (ver 4.12): `KeAcquireSpinLockAtDpcLevel` no sube el IRQL, y el plazo
+  absoluto de `KeWaitForSingleObject` se compara con el reloj del **sistema**.
 
 ### 3.4 Commits recientes (no reverterlos)
 
@@ -978,6 +1021,25 @@ de guest (matar el proceso) deja **seguir la corrida**; el de host (parar el
 invitado) es el freno de emergencia para cuando el invitado entero esta
 colgado, y por eso tiene que ser **mayor** que el de guest.
 
+### 4.12 Dos trampas del kernel de ReactOS (destapadas por la Fase 5.3, R2)
+
+1. **`KeAcquireSpinLockAtDpcLevel` no sube el IRQL.** Exige estar ya en
+   `DISPATCH_LEVEL`: si se llama por debajo, bugcheck
+   `IRQL_NOT_GREATER_OR_EQUAL` (0x9) en
+   `ntoskrnl/ke/spinlock.c:249`. La forma correcta en ReactOS es
+   `KeRaiseIrql(DISPATCH_LEVEL, &OldIrql)` antes de tomar el lock y
+   `KeReleaseSpinLock(&Lock, OldIrql)` al soltarlo (baja el IRQL al que
+   habia). Con el error, `DxgkrnlVidPn` murio en un bugcheck al destruir el
+   device.
+2. **El plazo absoluto de `KeWaitForSingleObject` se compara con el reloj del
+   sistema, no con el de las interrupciones.** En
+   `ntoskrnl/include/internal/ke_x.h` (`KxSetTimerForThreadWait`) un plazo
+   absoluto se traduce a `SystemTime - Interval` y, si el resultado es
+   positivo, el plazo se da por **expirado al instante**. Un plazo calculado
+   sobre `KeQueryInterruptTime()` (la escala del arranque) expira siempre
+   enseguida: el sintoma es que toda espera con plazo devuelve
+   `STATUS_TIMEOUT` sin esperar.
+
 ## 5. Trampas del entorno de build y del arnes
 
 Estas te van a hacer perder una hora si no las sabes. Todas estan verificadas.
@@ -1229,14 +1291,15 @@ python3 tools/nt6/inventory.py --help
    la capa de user mode traduce a `STATUS_NOT_SUPPORTED` para el usuario; no
    se debe cambiar sin revisar las dos capas.
 6. **Siguiente paso, en este orden** (decidido el 27 de octubre de 2026):
-   - **R2 (sincronizacion)**: los cuatro callbacks de objetos de
-     sincronizacion (`wddminterface.c:443,447,475,477` son stubs) con un
-     objeto de kernel que espere con timeout y cancelacion correctos. Es el
-     mas pequeno de los dos y R3 lo necesita.
+   - **R2 (sincronizacion)**: **CERRADA** (Fase 5.3). Los cuatro callbacks de
+     objetos de sincronizacion los implementa el kernel en
+     `drivers/wddm/dxgkrnl/dxgsync.c` (nuevo), con espera con plazo, señal y
+     cancelacion correctas desde user mode (apitest propio `DxgkrnlSync`, 19
+     checks, 0 fallos).
    - **R1 (allocations, residency y paging)**: los seis callbacks de
      allocations (`wddminterface.c:438,444,460,462,463,466` son stubs), la
      tabla de allocations por adaptador y un residency que responda con
-     verdad.
+     verdad. **Es el siguiente paso.**
    - **El bug del SCM** (`base/system/services/lock.c`): la base de datos de
      servicios se queda "marked for deletion" (`0x6BA`) y el test que la
      bloquea deja el SCM inutilizable para el resto. Es un bug **real y

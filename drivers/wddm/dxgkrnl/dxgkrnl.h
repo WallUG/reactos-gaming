@@ -106,6 +106,50 @@ typedef struct _DXGKRNL_DEVICE_ENTRY
     HANDLE OwnerProcessId;
 } DXGKRNL_DEVICE_ENTRY, *PDXGKRNL_DEVICE_ENTRY;
 
+/*
+ * Los objetos de sincronizacion (R2): un mutex (binario) o un semaforo (con
+ * su cuenta maxima). Son de la WDDM 1.0, que es la que describe el SDK de
+ * este arbol: el tipo va en la informacion de la creacion.
+ *
+ * El handle es un token de una tabla de este driver, como el del adaptador y
+ * el del device: el llamante no puede usar ni cerrar nada que no sea un
+ * objeto de sincronizacion.
+ */
+#define DXGKRNL_SYNC_HANDLE_TAG 0x0d530000
+#define DXGKRNL_MAX_SYNC_OBJECTS 64
+
+/*
+ * El que espera en un objeto: cada uno tiene su propio evento, para poder
+ * despertarlo solo a el y para poder cancelarlo sin despertar a los demas.
+ */
+typedef struct _DXGKRNL_SYNC_WAITER
+{
+    LIST_ENTRY ListEntry;
+    KEVENT Event;
+    BOOLEAN Cancelled;
+} DXGKRNL_SYNC_WAITER, *PDXGKRNL_SYNC_WAITER;
+
+/*
+ * El estado del objeto (la cuenta de senales y la lista de los que esperan)
+ * esta bajo el spinlock de la tabla: la senal y la espera pueden venir de
+ * hilos distintos y el estado tiene que ser coherente entre ellos.
+ */
+typedef struct _DXGKRNL_SYNC_OBJECT
+{
+    LONG InUse;
+    /* Las referencias: el dueño del objeto y los que esperan en el. */
+    LONG References;
+    D3DKMT_HANDLE hDevice;
+    /* El proceso que creo el objeto (su PID, como HANDLE). */
+    HANDLE OwnerProcessId;
+    D3DDDI_SYNCHRONIZATIONOBJECT_TYPE Type;
+    ULONG MaxCount;
+    LONG SignalCount;
+    LIST_ENTRY Waiters;
+    /* El objeto se destruyo: las esperas que quedan en el se cancelan. */
+    BOOLEAN Destroyed;
+} DXGKRNL_SYNC_OBJECT, *PDXGKRNL_SYNC_OBJECT;
+
 extern PDRIVER_OBJECT g_DxgkrnlDriverObject;
 extern DRIVER_INITIALIZATION_DATA g_MiniportInitData;
 extern BOOLEAN g_DxgkrnlInitialized;
@@ -136,8 +180,22 @@ VOID
 DxgIntLockRelease(
     _Inout_ PERESOURCE Resource,
     _In_ PDXGKRNL_LOCKSTATE LockState);
+/*
+ * The lookup of the entries of the tables by handle. They are shared with
+ * the manager of the synchronization objects, which needs to know the device
+ * (and its adapter) of the object it waits on.
+ */
+DXGKRNL_ADAPTER_ENTRY*
+DxgIntFindAdapter(
+    _In_ D3DKMT_HANDLE hAdapter);
+
+DXGKRNL_DEVICE_ENTRY*
+DxgIntFindDevice(
+    _In_ D3DKMT_HANDLE hDevice);
+
 extern DXGKRNL_ADAPTER_ENTRY DxgAdapters[DXGKRNL_MAX_ADAPTERS];
 extern DXGKRNL_DEVICE_ENTRY DxgDevices[DXGKRNL_MAX_DEVICES];
+extern DXGKRNL_SYNC_OBJECT DxgSyncObjects[DXGKRNL_MAX_SYNC_OBJECTS];
 
 /* Name of the service that registered the miniport ("WddmDod"), used to
  * answer the driver name query of the win32k interface. */
@@ -191,3 +249,34 @@ NTSTATUS
 DxgIntVidPnPresent(
     _Inout_ PDXGKRNL_ADAPTER_ENTRY Adapter,
     _In_ D3DDDI_VIDEO_PRESENT_SOURCE_ID SourceId);
+
+/*
+ * Los objetos de sincronizacion (R2). El miniport de display-only no tiene
+ * los callbacks de la WDDM 1.0 para esto, asi que los objetos son del kernel:
+ * el mutex y el semaforo viven en la tabla de objetos y las esperas se
+ * hacen con un evento por cada hilo que espera.
+ */
+NTSTATUS
+DxgIntCreateSynchronizationObject(
+    _Inout_ D3DKMT_CREATESYNCHRONIZATIONOBJECT *pCreateSynchronizationObject);
+
+NTSTATUS
+DxgIntDestroySynchronizationObject(
+    _In_ const D3DKMT_DESTROYSYNCHRONIZATIONOBJECT *pDestroySynchronizationObject);
+
+NTSTATUS
+DxgIntSignalSynchronizationObject(
+    _In_ const D3DKMT_SIGNALSYNCHRONIZATIONOBJECT *pSignalSynchronizationObject);
+
+NTSTATUS
+DxgIntWaitForSynchronizationObject(
+    _Inout_ D3DKMT_WAITFORSYNCHRONIZATIONOBJECT *pWaitSynchronizationObject);
+
+/*
+ * DxgIntDestroyDeviceSyncObjects: los objetos de un device se van con el, y
+ * las esperas que queden en ellos se cancelan.
+ */
+VOID
+DxgIntDestroyDeviceSyncObjects(
+    _In_ D3DKMT_HANDLE hDevice);
+

@@ -13,6 +13,7 @@ spec2def(dxgkrnl.sys dxgkrnl.spec ADD_IMPORTLIB)
 
 list(APPEND SOURCE
     dxgkrnl.c
+    dxgsync.c
     dxgvidpn.c
     wddminterface.c)
 

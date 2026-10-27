@@ -143,7 +143,7 @@ DxgIntOpenAdapterFromGdiDisplayName(
  * DxgIntFindAdapter: the entry of the table of adapters of a handle, or NULL
  * when the handle is not one of ours.
  */
-static DXGKRNL_ADAPTER_ENTRY*
+DXGKRNL_ADAPTER_ENTRY*
 DxgIntFindAdapter(
     _In_ D3DKMT_HANDLE hAdapter)
 {
@@ -190,12 +190,14 @@ DxgIntCloseAdapter(
     if (Entry->OwnerProcessId != PsGetCurrentProcessId())
         return STATUS_INVALID_HANDLE;
 
-    /* The devices of the adapter go with it. */
+    /* The devices of the adapter go with it, and so do the synchronization
+     * objects of those devices. */
     for (Index = 0; Index < DXGKRNL_MAX_DEVICES; Index++)
     {
         if (DxgDevices[Index].InUse &&
             DxgDevices[Index].hAdapter == pCloseAdapter->hAdapter)
         {
+            DxgIntDestroyDeviceSyncObjects(DXGKRNL_DEVICE_HANDLE_TAG | (Index + 1));
             InterlockedExchange(&DxgDevices[Index].InUse, FALSE);
         }
     }
@@ -212,7 +214,7 @@ DxgIntCloseAdapter(
  * DxgIntFindDevice: the entry of the table of devices of a handle, or NULL
  * when the handle is not one of ours.
  */
-static DXGKRNL_DEVICE_ENTRY*
+DXGKRNL_DEVICE_ENTRY*
 DxgIntFindDevice(
     _In_ D3DKMT_HANDLE hDevice)
 {
@@ -297,6 +299,10 @@ DxgIntDestroyDevice(
 
     if (Entry->OwnerProcessId != PsGetCurrentProcessId())
         return STATUS_INVALID_HANDLE;
+
+    /* Los objetos de sincronizacion del device se van con el, y las esperas
+     * que queden en ellos se cancelan. */
+    DxgIntDestroyDeviceSyncObjects(pDestroyDevice->hDevice);
 
     InterlockedExchange(&Entry->InUse, FALSE);
 
@@ -440,11 +446,11 @@ DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntCheckMonitorPowerState, const D3DKMT_CHECK
 DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntCheckOcclusion, const D3DKMT_CHECKOCCLUSION*)
 DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntCreateContext, const D3DKMT_CREATECONTEXT*)
 DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntCreateOverlay, const D3DKMT_CREATEOVERLAY*)
-DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntCreateSynchronizationObject, const D3DKMT_CREATESYNCHRONIZATIONOBJECT*)
+/* La implementacion esta en dxgsync.c. */
 DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntDestroyAllocation, const D3DKMT_DESTROYALLOCATION*)
 DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntDestroyContext, const D3DKMT_DESTROYCONTEXT*)
 DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntDestroyOverlay, const D3DKMT_DESTROYOVERLAY*)
-DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntDestroySynchronizationObject, const D3DKMT_DESTROYSYNCHRONIZATIONOBJECT*)
+/* La implementacion esta en dxgsync.c. */
 DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntEscape, const D3DKMT_ESCAPE*)
 DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntFlipOverlay, const D3DKMT_FLIPOVERLAY*)
 DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntGetContextSchedulingPriority, const D3DKMT_GETCONTEXTSCHEDULINGPRIORITY*)
@@ -472,9 +478,9 @@ DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntSetQueuedLimit, const D3DKMT_SETQUEUEDLIMI
 DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntUnlock, const D3DKMT_UNLOCK*)
 DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntUpdateOverlay, const D3DKMT_UPDATEOVERLAY*)
 DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntWaitForIdle, const D3DKMT_WAITFORIDLE*)
-DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntWaitForSynchronizationObject, const D3DKMT_WAITFORSYNCHRONIZATIONOBJECT*)
+/* La implementacion esta en dxgsync.c. */
 DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntWaitForVerticalBlankEvent, const D3DKMT_WAITFORVERTICALBLANKEVENT*)
-DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntSignalSynchronizationObject, const D3DKMT_SIGNALSYNCHRONIZATIONOBJECT*)
+/* La implementacion esta en dxgsync.c. */
 
 /*
  * DxgIntReleaseProcessVidPnSourceOwners: un proceso suelta las fuentes que

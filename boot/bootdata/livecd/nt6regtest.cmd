@@ -263,6 +263,13 @@ if exist "%WINDIR%\system32\drivers\wddm_dod.sys" (
     dbgprint --process --timeout 180 "%WINDIR%\bin\dxgkrnl_apitest.exe DxgkrnlVidPn"
 )
 
+rem The synchronization objects of dxgkrnl: the mutex and the semaphore, the
+rem wait with a deadline, the signal and the cancellation of a pending wait.
+if exist "%WINDIR%\system32\drivers\wddm_dod.sys" (
+    dbgprint NT6SUITE dxgkrnl DxgkrnlSync
+    dbgprint --process --timeout 180 "%WINDIR%\bin\dxgkrnl_apitest.exe DxgkrnlSync"
+)
+
 rem The contract of the D3DKMT exports of gdi32: the display-only subset
 rem has to work from end to end and the calls that need a real GPU have
 rem to say that this system cannot do them.

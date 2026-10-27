@@ -4337,6 +4337,6 @@ W32KAPI
 NTSTATUS
 APIENTRY
 NtGdiDdDDIWaitForSynchronizationObject(
-    _In_ const D3DKMT_WAITFORSYNCHRONIZATIONOBJECT* unnamedParam1);
+    _Inout_ D3DKMT_WAITFORSYNCHRONIZATIONOBJECT* unnamedParam1);
 
 #endif /* _NTGDI_ */
