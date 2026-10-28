@@ -136,6 +136,14 @@ BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved)
                 ERR("tdata->connection should be NULL but is still set to %p\n", tdata->connection);
             if (tdata->server_binding)
                 ERR("tdata->server_binding should be NULL but is still set to %p\n", tdata->server_binding);
+
+            /*
+             * The thread data is about to be released, so the slot that
+             * points to it must be cleared: a stale pointer would be used
+             * again if this thread ever accesses rpcrt4 once more.
+             */
+            NtCurrentTeb()->ReservedForNtRpc = NULL;
+
             free(tdata);
         }
         break;

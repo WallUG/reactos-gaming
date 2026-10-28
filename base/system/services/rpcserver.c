@@ -2289,6 +2289,7 @@ RCreateServiceW(
     LPWSTR lpImagePath = NULL;
     LPWSTR lpClearTextPassword = NULL;
     HKEY hServiceKey = NULL;
+    BOOL bServiceKeyCreated = FALSE;
     LPWSTR lpObjectName;
 
     DPRINT("RCreateServiceW() called\n");
@@ -2487,6 +2488,8 @@ RCreateServiceW(
     if (dwError != ERROR_SUCCESS)
         goto done;
 
+    bServiceKeyCreated = TRUE;
+
     /* Set the display name */
     if (lpDisplayName != NULL && *lpDisplayName != 0)
     {
@@ -2644,11 +2647,47 @@ RCreateServiceW(
     DPRINT("CreateService - lpService->RefCount %u\n", lpService->RefCount);
 
 done:
+    if (hServiceKey != NULL)
+    {
+        RegCloseKey(hServiceKey);
+        hServiceKey = NULL;
+    }
+
+    if (dwError != ERROR_SUCCESS)
+    {
+        /*
+         * The creation failed, so the service record must not stay in the
+         * database: it would be released a second time when the database is
+         * cleaned up. The display name must not be released separately
+         * either, because it points inside the record whenever it is the
+         * same as the service name.
+         */
+        if (hServiceHandle != NULL)
+        {
+            /* Remove the service handle */
+            HeapFree(GetProcessHeap(), 0, hServiceHandle);
+            hServiceHandle = NULL;
+        }
+
+        if (lpService != NULL)
+        {
+            if (bServiceKeyCreated)
+            {
+                /* Remove the service and its registry key */
+                ScmDeleteService(lpService);
+            }
+            else
+            {
+                /* The registry key was not created yet, just drop the record */
+                ScmDeleteServiceRecord(lpService);
+            }
+
+            lpService = NULL;
+        }
+    }
+
     /* Unlock the service database */
     ScmUnlockDatabase();
-
-    if (hServiceKey != NULL)
-        RegCloseKey(hServiceKey);
 
     if (lpClearTextPassword != NULL)
     {
@@ -2665,26 +2704,6 @@ done:
 
         if (lpdwTagId != NULL)
             *lpdwTagId = lpService->dwTag;
-    }
-    else
-    {
-        if (lpService != NULL &&
-            lpService->lpServiceName != NULL)
-        {
-            /* Release the display name buffer */
-            HeapFree(GetProcessHeap(), 0, lpService->lpDisplayName);
-        }
-
-        if (hServiceHandle)
-        {
-            /* Remove the service handle */
-            HeapFree(GetProcessHeap(), 0, hServiceHandle);
-        }
-
-        if (lpService != NULL)
-        {
-            /* FIXME: remove the service entry */
-        }
     }
 
     if (lpImagePath != NULL)

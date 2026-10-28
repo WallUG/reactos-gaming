@@ -1160,6 +1160,15 @@ ScmDeleteMarkedServices(VOID)
 
         if (CurrentService->bDeleted != FALSE)
         {
+            /*
+             * A service that is still referenced is in use: its handles are
+             * still open, so the record must not be released here. It will be
+             * deleted by ScmDereferenceService() when the last reference is
+             * dropped.
+             */
+            if (CurrentService->RefCount != 0)
+                continue;
+
             dwError = RegOpenKeyExW(HKEY_LOCAL_MACHINE,
                                     L"System\\CurrentControlSet\\Services",
                                     0,
@@ -1171,8 +1180,11 @@ ScmDeleteMarkedServices(VOID)
                 RegCloseKey(hServicesKey);
                 if (dwError == ERROR_SUCCESS)
                 {
-                    RemoveEntryList(&CurrentService->ServiceListEntry);
-                    HeapFree(GetProcessHeap(), 0, CurrentService);
+                    /*
+                     * Release the record with the regular routine: it also
+                     * drops the group reference and the security descriptor.
+                     */
+                    ScmDeleteServiceRecord(CurrentService);
                 }
             }
 
@@ -1503,6 +1515,19 @@ ScmSendControlPacket(
                 DPRINT1("GetOverlappedResult(%S, %d) failed (Error %lu)\n", pServiceName, dwControl, dwError);
             }
         }
+        else
+        {
+            /*
+             * The wait failed for an unexpected reason, so the transaction is
+             * still pending. It has to be cancelled: the I/O manager writes
+             * the reply and the completion status into structures that live
+             * on the stack of this function.
+             */
+            CancelIo(hControlPipe);
+            DPRINT1("WaitForSingleObject(%S, %d) returned %lu (IO still pending), the pending transaction was cancelled\n",
+                    pServiceName, dwControl, dwError);
+            dwError = GetLastError();
+        }
     }
 
 Done:
@@ -1797,6 +1822,19 @@ ScmWaitForServiceConnect(PSERVICE Service)
                     return dwError;
                 }
             }
+            else
+            {
+                /*
+                 * The wait failed for an unexpected reason, so the connection
+                 * request is still pending. It has to be cancelled: the I/O
+                 * manager writes the completion status into the OVERLAPPED
+                 * structure, which lives on the stack of this function.
+                 */
+                CancelIo(Service->lpImage->hControlPipe);
+                DPRINT1("WaitForSingleObject() returned %lu, the pending connection was cancelled\n", dwError);
+
+                return GetLastError();
+            }
         }
         else if (dwError != ERROR_PIPE_CONNECTED)
         {
@@ -1869,7 +1907,17 @@ ScmWaitForServiceConnect(PSERVICE Service)
             }
             else
             {
-                DPRINT1("WaitForSingleObject() returned %lu\n", dwError);
+                /*
+                 * The wait failed for an unexpected reason, so the read is
+                 * still pending. It has to be cancelled: the I/O manager
+                 * writes the process id and the completion status into
+                 * structures that live on the stack of this function.
+                 */
+                CancelIo(Service->lpImage->hControlPipe);
+                DPRINT1("WaitForSingleObject() returned %lu (IO still pending), the pending read was cancelled\n",
+                        dwError);
+
+                return GetLastError();
             }
         }
         else
