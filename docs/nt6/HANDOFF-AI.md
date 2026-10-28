@@ -604,6 +604,7 @@ apitest propio).
 ### 3.4 Commits recientes (no reverterlos)
 
 ```
+24028af1203 [NT6] Corrige los use-after-free del SCM y las E/S que quedaban pendientes
 5c24dfa3a5f [NT6] No devuelve punteros de kernel al usuario en el camino de rebote de las allocations
 448aa191d04 [NT6] Fase 5.4 (R3): el planificador de la GPU de dxgkrnl, con contextos y arbitraje por prioridad
 04264c01b51 [NT6] Documenta la referencia colgada del SCM a la imagen de un servicio
@@ -1259,9 +1260,12 @@ La regresion completa **0x502** con el mismo arreglo da **70 suites, 7796 tests,
 **exactamente** a la linea base de 0x502. Antes del arreglo, la corrida
 `rt502af` fallaba con el assert del heap.
 
-### 4.14 El cuelgue de `ServiceArgs` por corrupcion del heap (ABIERTO, no es de la Fase 5.4)
+### 4.14 El cuelgue de `ServiceArgs` por corrupcion del heap (PARCIALMENTE ABIERTO, no es de la Fase 5.4)
 
-**Estado: abierto.** No se ha diagnosticado; no lo arregles "a ojo".
+**Estado: parcialmente abierto.** En esta fase se han corregido los **use-after-free
+del SCM** que lo disparaban (seccion 4.16), pero el **crash del proceso cliente**
+(`cs.DebugInfo == 0x0E` en el `threaddata` de rpcrt4) **sigue sin explicar**.
+No lo arregles "a ojo".
 
 **Encuadre (corregido el 27 de octubre de 2026, al definir la fase
 siguiente)**: esto **no** es un cuarto bug del SCM, es la **raiz sin identificar
@@ -1343,6 +1347,86 @@ El arreglo: antes de copiar la peticion de vuelta, los punteros vuelven a ser
 los del usuario (los que se guardaron **antes** de rebotarlos). El contenido de
 los arrays se sigue copiando de vuelta igual, asi que el camino funcional no
 cambia y la suite `DxgkrnlAlloc` (17 checks) sigue en verde.
+
+
+### 4.16 El SCM liberaba registros de servicio vivos y dejaba E/S pendiente (CORREGIDO)
+
+**Arreglado** en esta fase (commit aparte). Son cuatro defectos reales del SCM y de
+rpcrt4, encontrados mientras se buscaba la raiz del cuelgue de la 4.14. Todos son
+**use-after-free** o **E/S que sobrevive al return**, y los tres primeros explican
+el aviso de corrupcion del heap.
+
+**1. `ScmDeleteMarkedServices` liberaba un servicio que todavia tiene handles
+abiertos** (`base/system/services/database.c`). La rutina recorre los servicios
+marcados para borrar y hacia:
+
+```c
+RemoveEntryList(&CurrentService->ServiceListEntry);
+HeapFree(GetProcessHeap(), 0, CurrentService);
+```
+
+sin mirar `RefCount`. El test `ServiceArgs` hace exactamente
+`DeleteService(handle)` y despues `CloseServiceHandle(handle)`: entre esas dos
+llamadas el hilo del SCM que barre los servicios marcados puede liberar el
+registro, y el `CloseServiceHandle` posterior escribe en un bloque ya liberado.
+El layout real de `SERVICE` (`base/system/services/services.h:61`) es
+`ServiceListEntry` +0x00, `lpServiceName` +0x08, `lpDisplayName` +0x0C, ..., asi que
+un write-after-free en `+8` es un write-after-free de un **registro de servicio**,
+que es justo lo que reporto el detector del heap:
+
+```
+(sdk/lib/rtl/heap.c:588) Free heap block 002410C0 modified at 002410D0 after it was freed
+```
+
+(`002410C0` es el bloque, `002410D0` es el payload +8). El arreglo: saltar los
+servicios con `RefCount != 0` (los borra `ScmDereferenceService` cuando se suelta
+la ultima referencia) y usar `ScmDeleteServiceRecord()`, que ademas suelta la
+referencia del grupo y el descriptor de seguridad, cosa que el `HeapFree` a pelo
+no hacia.
+
+**2. `RCreateServiceW` liberaba un puntero que apunta DENTRO del registro**
+(`base/system/services/rpcserver.c`). En el camino de error hacia
+`HeapFree(GetProcessHeap(), 0, lpService->lpDisplayName)`. Ese puntero es igual
+al `lpServiceName` cuando el nombre visible coincide con el nombre del servicio
+(`ScmCreateNewServiceRecord` hace `lpService->lpDisplayName =
+lpService->lpServiceName`), o sea que se liberaba el **nombre del servicio que
+esta dentro del registro**: el registro quedaba vivo en la lista de servicios y
+con su memoria ya devuelta al heap. Los tests usan exactamente ese caso
+(`CreateServiceW(scm_handle, service_nameW, service_nameW, ...)`). Ademas el
+servicio a medio crear se quedaba en la base de datos con el FIXME "remove the
+service entry", o sea que se liberaba dos veces. El arreglo: en el camino de
+error se cierra la clave, se libera el handle, y el servicio a medio crear se
+borra de verdad (`ScmDeleteService()` si la clave del registro se llego a crear,
+`ScmDeleteServiceRecord()` si no), todo antes de liberar el cerrojo de la base de
+datos. El nombre visible no se suelta a pelo: lo suelta `ScmDeleteServiceRecord()`,
+que solo lo libera cuando es una asignacion propia.
+
+**3. Tres E/S solapadas quedaban pendientes al volver de la funcion** (las tres en
+`base/system/services/database.c`): la transaccion del pipe de control
+(`ScmSendControlPacket`), la conexion del pipe (`ScmWaitForServiceConnect`) y la
+lectura del id de proceso. En los tres, si la espera terminaba con un error
+inesperado (no `WAIT_TIMEOUT` ni `WAIT_OBJECT_0`) se retornaba **sin cancelar la
+E/S**: el gestor de E/S escribia luego el estado de terminacion en el `OVERLAPPED`
+y en el buffer de respuesta, que viven en la pila de la funcion que ya ha
+vuelto. El arreglo: `CancelIo()` en esos tres caminos (el `WAIT_TIMEOUT` ya lo
+hacia).
+
+**4. rpcrt4 dejaba un puntero colgante en el TEB** (`dll/win32/rpcrt4/rpcrt4_main.c`).
+`DllMain(DLL_THREAD_DETACH)` libera el `threaddata` del hilo pero no limpia
+`NtCurrentTeb()->ReservedForNtRpc`, asi que el slot queda apuntando a memoria
+liberada. El arreglo: limpiar el slot antes de liberar el `threaddata`.
+
+**Lo que sigue ABIERTO**: el aviso "modified at" de la corrida `rt600i` es del
+**proceso del SCM** (el del `threaddata` del cliente, en `rt600fin`, es otro
+bloque: `cs.DebugInfo` esta en +8 del `threaddata`, porque `entry` ocupa 8 bytes y
+la critical section va justo detras). El crash del cliente (`cs.DebugInfo ==
+0x0E`, que parece un puntero ID de NDR) **no** esta explicado todavia: se
+comparo `dll/win32/rpcrt4/ndr_marshall.c` con el de Wine y lo unico que
+difiere es el endurecimiento `safe_*` (que lanza `RPC_X_BAD_STUB_DATA` si la
+escritura se sale del buffer), la logica de tamano es identica. Ojo: las
+escrituras de punteros NDR (`NDR_LOCAL_UINT32_WRITE`) **no** pasan por el control
+de limites, asi que un subdimensionamiento del buffer seguiria corrompiendo el
+heap en silencio. Ver la 4.14.
 
 
 ## 5. Trampas del entorno de build y del arnes
