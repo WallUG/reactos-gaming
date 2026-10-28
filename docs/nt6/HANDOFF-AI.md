@@ -1259,9 +1259,20 @@ La regresion completa **0x502** con el mismo arreglo da **70 suites, 7796 tests,
 **exactamente** a la linea base de 0x502. Antes del arreglo, la corrida
 `rt502af` fallaba con el assert del heap.
 
-### 4.14 El SCM tiene otra corrupcion de heap (ABIERTO, no es de la Fase 5.4)
+### 4.14 El cuelgue de `ServiceArgs` por corrupcion del heap (ABIERTO, no es de la Fase 5.4)
 
 **Estado: abierto.** No se ha diagnosticado; no lo arregles "a ojo".
+
+**Encuadre (corregido el 27 de octubre de 2026, al definir la fase
+siguiente)**: esto **no** es un cuarto bug del SCM, es la **raiz sin identificar
+de la 4.6** (seccion 4.6) vueuelta a salir. La correccion de la 4.6 fue una
+**reparacion, no una cura**: cuando la lista libre y el bitmap de clases se
+desincronizan, el heap se reconstruye solo (`RtlpRebuildFreeList`,
+`sdk/lib/rtl/heap.c:388`) y sigue. El aviso del heap de esta corrida es
+exactamente esa reconstruccion. Lo que viene despues (la critical section que
+no era de nadie y el AV) es el bloque danado haciendo dano todavia. El SCM es
+el **disparador** (el reparto de bloques al crear y destruir servicios), no el
+culpable. La fase que toca esta definida al final de la seccion 7.
 
 Sintoma (1 corrida de 5 de la Fase 5.4, `/tmp/opencode/rt600fin`): la regresion
 se queda colgada en la suite `ServiceArgs` (la que crea un servicio con
@@ -1296,19 +1307,25 @@ Lo que **no** es:
   la imagen del servicio): el sintoma de ese era el *fault packet* y el fallo de
   `LockServiceDatabase`, no un AV en el work item.
 
-Lo que **si** se parece a la seccion 4.13: el heap del RTL detecting corrupcion
-y el hilo RPC del SCM muriendo. La critical section del SCM es
-`ControlServiceCriticalSection` (`base/system/services/database.c:36`), y el
-"Releasing critical section not owned!" apunta a que su estado se desincronizo
-(la vez que se suelta dos veces, o que la suelta un hilo que no la tiene, el
-`LeaveCriticalSection` de ReactOS avisa en `sdk/lib/rtl/critical.c:779`).
+Lo que **si** encaja con la seccion 4.6: el aviso del heap
+(`RtlpRebuildFreeList`) y, justo despues, el "Releasing critical section not
+owned!" (`sdk/lib/rtl/critical.c:779`). Ojo con ese aviso: es una comprobacion
+**de depuracion** que, cuando falla, **devuelve sin soltar** la critical
+section (la deja tomada por un hilo que no es el dueno), asi que el siguiente
+hilo que la pide se queda esperando: de ahi el cuelgue. La critical section
+sospechosa es `ControlServiceCriticalSection`
+(`base/system/services/database.c:36`), que se toma en `ScmSendControlPacket`
+(database.c:1461), `ScmStopServiceImage` (database.c:1681 y 1706),
+`ScmStartService` (database.c:2190) y `ScmAutoStartServices`
+(database.c:2262).
 
-Por donde empezar (siguiente sesion): `base/system/services/database.c` (la
-critical section del control de servicios, la lista de servicios y la de
-imagenes) y `base/system/services/rpcserver.c` (el work item de RPC y
-`RCloseServiceHandle`, que la seccion 4.13 ya toco). Instrumentar con una traza
-`SCMIMG` como en la 4.13 y reproducir en bucle (el sintoma es de ~1 de cada 5
-corridas).
+Por donde empezar: la **definicion de la fase** esta al final de la seccion 7
+("La siguiente fase"). En corto: instrumentar el heap (relleno magico al
+liberar y comprobacion al reservar) para saber **quien** escribe en un bloque
+liberado, porque la 4.6 ya vio la lista **sin orden** (`[116, 2, 2]`) con todos
+los hints a NULL, que es la firma de una escritura fuera de bloque y no de un
+error del propio heap. Reproducir en bucle (el sintoma es de ~1 de cada 5
+corridas completas; aislada no se reproduce).
 
 ### 4.15 El camino de rebote de las allocations devolvia punteros de kernel al usuario (CORREGIDO)
 
@@ -1619,16 +1636,163 @@ python3 tools/nt6/inventory.py --help
       sigue) para no quedarse horas buscando una aguja en un pajar. El arnes ya
       no pierde la corrida por esto (ver 4.11). **Es el siguiente paso.**
       Ojo: el de la seccion **4.13** ya esta corregido, y al verificar la Fase
-      5.4 aparecio un **cuarto** sintoma del SCM (seccion **4.14**: corrupcion
-      de heap en el proceso del SCM y AV en su work item de RPC, ~1 de cada 5
-      corridas). Ese es el que toca ahora: mismo subsistema, misma familia de
-      errores (referencias que se sueltan dos veces), mismo limite de
-      iteraciones.
+      5.4 aparecio un **cuarto** sintoma (seccion **4.14**): un cuelgue de
+      `ServiceArgs` por corrupcion del heap, ~1 de cada 5 corridas. Al definir la
+      fase se corrigio el encuadre: **no** es un bug del SCM, es la raiz sin
+      identificar de la **4.6** (el heap de RTL), con el SCM de disparador. La
+      **fase siguiente esta definida** al final de esta seccion 7 ("La
+      siguiente fase (DEFINIDA, NO EMPEZADA)"): instrumento del heap para
+      encontrar quien escribe en un bloque liberado, con un limite de tres
+      intentos. La alternativa por valor es **D13** (el manifiesto de
+      common-controls v6, 11 fallos), pero ensucia la puerta de verificacion de
+      todas las fases: una de cada cinco regresiones se pierde con el cuelgue.
     El detalle de R1, R2 y R3 esta en `docs/nt6/WDDM-ROADMAP.md` (seccion 7
     cuenta lo que se hizo de verdad en la 5.1 y lo que quedo fuera).
 5. **Etapas 5 a 7** (controladores, migracion del kernel, consolidacion): la
    6 depende de cerrar los contratos de D2 (`ETHREAD`/`EPROCESS` mas grandes
    que en Windows NT 6.0).
+
+### La siguiente fase (DEFINIDA, NO EMPEZADA): la causa de la corrupcion del heap de RTL
+
+**Estado: definida el 27 de octubre de 2026. El codigo no se toca hasta que se
+decida empezar.** Esta seccion es la definicion; el trabajo empieza en el
+proximo paso, no antes.
+
+**Objetivo**: encontrar **quien** escribe en un bloque del heap ya liberado (o
+que lo libera dos veces) durante el ciclo de vida de un servicio, que es lo que
+desincroniza la lista libre del bitmap de clases y hace que la regresion se
+cuelgue en `ServiceArgs` una de cada cinco veces.
+
+**Por que esta fase y no otra**:
+
+1. **Ensucia la puerta de verificacion de todas las fases siguientes**: el
+   sintoma cuelga la regresion entera (el arnes la corta, la corrida se pierde:
+   `finished=False`, `missing=['ServiceArgs']`, `crashed=['ServiceArgs']`) y sale
+   en ~1 de cada 5 corridas. Cada fase que venga necesita la regresion como
+   prueba, y con este bug una de cada cinco pruebas se pierde.
+2. **No es un sintoma nuevo**: es la raiz sin identificar de la **4.6** (seccion
+   4.6). La 4.6 lo dio en la Fase 4.3 (2 de 5 corridas) y su arreglo fue una
+   **reparacion, no una cura**: cuando la lista y el bitmap se desincronizan, el
+   heap se reconstruye solo (`RtlpRebuildFreeList`, `sdk/lib/rtl/heap.c:388`) y
+   sigue con el bloque danado. La 4.6 lo dice en su propio texto: "lo que evita
+   es que el heap continue con la lista rota (y con escrituras fuera de rango)".
+3. **El SCM es el disparador, no el culpable**: en la 4.3 lo destapo el servicio
+   nuevo del miniport en la hive, que cambia el reparto de la memoria. Por eso
+   la busqueda empieza en el heap, no en el SCM.
+
+**El sintoma, con la evidencia** (corrida `/tmp/opencode/rt600fin`, la primera
+del arbol final de la Fase 5.4; ese arbol no toca ni el SCM ni el RTL):
+
+```
+(sdk/lib/rtl/heap.c:394) HEAP: rebuilding the free list and the free hint bitmap.
+(sdk/lib/rtl/critical.c:779) Releasing critical section not owned!
+(sdk/lib/rtl/workitem.c:230) Exception 0xc0000005 while executing IO work item 0x7C00FD71
+...
+Unhandled exception   (el cliente: rpcrt4 -> ntdll, y el MessageBox que cuelga la corrida)
+```
+
+Desenlace: el servicio no arranca (`QueryServiceStatus failed: 998`,
+`status.dwCurrentState = 0`), `DeleteService failed: 998`, `Timeout waiting for
+thread`, y el arnes corta la corrida. Las otras **4** corridas de la misma fase
+pasaron `ServiceArgs` con 817 checks y 0 fallos.
+
+**Lo que ya se sabe (verificado, no supuesto)**:
+
+- La 4.6 vio la lista libre **sin orden** (`[116, 2, 2]`) con **todos** los
+  hints a NULL: la lista se rompe **antes** de que el heap la use. Esa es la
+  firma de una **escritura fuera de un bloque** (la cabecera de un bloque libre
+  pisada), no de un error del propio heap.
+- El aviso "Releasing critical section not owned!" es de una comprobacion **de
+  depuracion** (`sdk/lib/rtl/critical.c:770-782`) que **devuelve sin soltar**:
+  la critical section queda tomada por un hilo que no es el dueno y el
+  siguiente que la pide se queda esperando. Por eso el sintoma acaba en
+  cuelgue y no solo en ruido. La critical section sospechosa es
+  `ControlServiceCriticalSection` (`base/system/services/database.c:36`), que se
+  toma en `ScmSendControlPacket` (database.c:1461), `ScmStopServiceImage`
+  (database.c:1681 y 1706), `ScmStartService` (database.c:2190) y
+  `ScmAutoStartServices` (database.c:2262). Los dos primeros se han leido y
+  estan **equilibrados**; los otros dos estan por revisar.
+- El mapa que dejo la 4.6 en el heap: `RtlpInsertFreeBlockHelper`
+  (`sdk/lib/rtl/heap.c:242`, rama de la 354), `RtlpRemoveFreeBlock`
+  (heap.c:519), `RtlpRebuildFreeList` (heap.c:388) y el bitmap
+  (`RtlFindSetBits`, `sdk/lib/rtl/bitmap.c:575`).
+- **Aislada no se reproduce**: hacen falta las suites en su secuencia (lo
+  dijo la 4.6). El acotar la corrida sirve para acortarla, no para
+  reproducirla.
+
+**Las hipotesis, en orden, y como refutarlas**:
+
+- **H1. Una escritura fuera de bloque** en el camino del SCM (crear, arrancar o
+  destruir un servicio) pisa la cabecera de un bloque libre y rompe la lista.
+  *Refutarla*: instrumentar el heap (al liberar, rellenar el bloque con un
+  patron magico; al reservar, comprobarlo) para encontrar el primer bloque
+  liberado cuyo contenido cambia, con el stack del escritor. Es el experimento
+  que mas informacion da y el primero que hay que hacer.
+- **H2. Una doble liberacion o una referencia colgante en el SCM**: la ruta de
+  error de `RCreateServiceW` (`base/system/services/rpcserver.c:2267`) libera
+  `lpService->lpDisplayName` y el handle pero **deja el servicio en la lista**
+  ("FIXME: remove the service entry"), o sea un puntero a un bloque liberado
+  que sigue en uso; y `ScmDeleteMarkedServices`
+  (`base/system/services/database.c:1146`) libera el `SERVICE`
+  (database.c:1175) sin soltar su `lpImage` ni su descriptor de seguridad.
+  *Refutarla*: el instrumentador de H1 la delata si el bloque liberado es del
+  SCM; y un contador de referencias de imagenes (como la traza `SCMIMG` de la
+  4.13) la delata si el contador no cuadra.
+- **H3. Un bug del propio RTL** (una clase de tamano mal calculada, un bloque
+  liberado dos veces por el heap). *Refutarla*: si el instrumentador de H1 no
+  encuentra ninguna escritura externa, el culpable es el heap, y el objetivo
+  de la fase pasa a ser `sdk/lib/rtl/heap.c` entero.
+- **H4. El `OVERLAPPED` de la pila** de `ScmSendControlPacket`
+  (database.c:1453-1455): si `TransactNamedPipe` falla de una forma que deje la IO
+  encolada, el `OVERLAPPED` y el `SCM_REPLY_PACKET` de la pila mueren antes de
+  que la IO termine, y la completion escribe en una pila muerta (el AV del IO
+  work item). *Refutarla*: instrumentar el par (llamada, error, espera) y
+  comprobar que la IO se cancela siempre en ese camino.
+
+**El metodo, y su limite**:
+
+1. **Acotar la corrida** (como en la 4.6): sustituir temporalmente
+   `boot/bootdata/livecd/nt6regtest.cmd` por uno con las suites del SCM
+   (`CreateService`, `ServiceArgs`, `LockServiceDatabase`, con CRLF) y
+   reconstruir la ISO. Ojo: para **reproducir** hace falta la corrida
+   completa; el acotamiento solo acorta.
+2. **Instrumentar el heap** (temporal, se retira antes de commitear): patron
+   magico al liberar y comprobacion al reservar. Con eso, "la lista se rompio"
+   pasa a ser "el bloque X se libero en A y lo escribio B", que es el dato que
+   hace falta.
+3. **Si el heap no es el culpable**, instrumentar el SCM como en la 4.13 (traza
+   `SCMIMG` con contadores monotonicos de crear/destroy de servicio, de
+   referencia/liberacion de imagen y de crear/cerrar de handle) y comparar los
+   contadores en la corrida que rompe.
+4. **Limite: tres intentos**. Si en tres no aparece la causa, se documenta lo
+   que se ha descartado y los sospechosos que quedan (como se hizo en la 4.6) y
+   se pasa a la siguiente fase. No mas tiempo aqui.
+
+**Las puertas, si se encuentra la causa**:
+
+- El arreglo va en su **propio commit** `[NT6]`, con su evidencia: **5
+  corridas completas seguidas** de la regresion 0x600 sin el aviso del heap ni
+  el cuelgue (la tasa historica es de ~1 de cada 5), `missing=[]`,
+  `crashed=[]`, sin asserts del heap; 0x502 en su linea base (70 suites, 7796
+  checks, <= 28 fallos); smokes de las dos lineas `passed: true`.
+- **Ninguna instrumentacion se queda en el arbol** (la 4.13 hizo lo mismo con
+  `SCMIMG`).
+- Si el arreglo toca el RTL y el SCM, son **dos commits**: son dos subsistemas y
+  el handoff pide commits pequenos.
+
+**Lo que NO entra en esta fase**:
+
+- **D13** (activar el manifiesto de common-controls v6): es el item de mayor
+  valor por fallos (11) y es la desviacion D13 del plan, pero es otro cambio y
+  otro riesgo (mueve la linea base de muchas suites). Se puede tacklear en
+  paralelo, pero **nunca en el mismo commit**.
+- **R4, R5 y R7** (flip, compositor, colas de hardware): son la continuacion de
+  la Etapa 4.
+- Los **234 stubs** abiertos.
+
+**Lo que entrega la fase**: o el arreglo con su commit y su evidencia, o un
+diagnostico cerrado (que se escribira en la seccion 4.16 del handoff) con lo
+que se ha descartado, lo que se ha encontrado y por donde seguir.
 
 ---
 

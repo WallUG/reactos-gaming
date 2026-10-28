@@ -103,6 +103,12 @@ posterior, con el componente de WMI presente.
 
 ## Orden recomendado
 
+0. **El cuelgue de `ServiceArgs` por corrupcion del heap** (1 de cada 5
+   corridas completas). No es un bug del SCM: es la raiz sin identificar de la
+   4.6 del handoff (el heap de RTL), con el SCM de disparador, y esta
+   **definida** en `HANDOFF-AI.md` seccion 7 ("La siguiente fase"). Es lo
+   primero porque ensucia la puerta de verificacion de todo lo demas: cuelga
+   la regresion entera y la hace perder.
 1. **SID de servicio por servicio** — el SCM ya acepta y almacena
    `SERVICE_CONFIG_SERVICE_SID_INFO` (nivel 5), pero el token del servicio no
    lleva el SID. Requiere el camino del token y validación en el target con
