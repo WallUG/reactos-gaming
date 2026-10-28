@@ -604,6 +604,7 @@ apitest propio).
 ### 3.4 Commits recientes (no reverterlos)
 
 ```
+85858676f0a [NT6] Documenta los use-after-free del SCM y lo que sigue abierto del heap
 24028af1203 [NT6] Corrige los use-after-free del SCM y las E/S que quedaban pendientes
 5c24dfa3a5f [NT6] No devuelve punteros de kernel al usuario en el camino de rebote de las allocations
 448aa191d04 [NT6] Fase 5.4 (R3): el planificador de la GPU de dxgkrnl, con contextos y arbitraje por prioridad
@@ -1365,10 +1366,18 @@ RemoveEntryList(&CurrentService->ServiceListEntry);
 HeapFree(GetProcessHeap(), 0, CurrentService);
 ```
 
-sin mirar `RefCount`. El test `ServiceArgs` hace exactamente
-`DeleteService(handle)` y despues `CloseServiceHandle(handle)`: entre esas dos
-llamadas el hilo del SCM que barre los servicios marcados puede liberar el
-registro, y el `CloseServiceHandle` posterior escribe en un bloque ya liberado.
+sin mirar `RefCount` y sin soltar la referencia del grupo ni el descriptor de
+seguridad (eso solo lo hace `ScmDeleteServiceRecord()`). Ojo con el alcance: la
+rutina **solo** se llama al crear la base de datos y al pararla
+(`ScmCreateServiceDatabase` y `ScmShutdownServiceDatabase`), **no** hay barrido
+periodico; el borrado normal de un servicio lo hace `ScmDereferenceService()`
+cuando se cierra el ultimo handle (`RCloseServiceHandle` ->
+`ScmDereferenceService` -> `ScmDeleteService` si esta marcado y parado). El
+defecto es real: un servicio marcado para borrar al que le queda un handle
+abierto (un cliente que hizo `DeleteService` y no cerro el handle) se libera
+igual, y los handles que quedan apuntan a memoria liberada; ademas el grupo
+queda con la referencia puesta y apuntando al registro ya liberado.
+
 El layout real de `SERVICE` (`base/system/services/services.h:61`) es
 `ServiceListEntry` +0x00, `lpServiceName` +0x08, `lpDisplayName` +0x0C, ..., asi que
 un write-after-free en `+8` es un write-after-free de un **registro de servicio**,
@@ -1379,10 +1388,9 @@ que es justo lo que reporto el detector del heap:
 ```
 
 (`002410C0` es el bloque, `002410D0` es el payload +8). El arreglo: saltar los
-servicios con `RefCount != 0` (los borra `ScmDereferenceService` cuando se suelta
-la ultima referencia) y usar `ScmDeleteServiceRecord()`, que ademas suelta la
-referencia del grupo y el descriptor de seguridad, cosa que el `HeapFree` a pelo
-no hacia.
+servicios con `RefCount != 0` y usar `ScmDeleteServiceRecord()`, que ademas
+suelta la referencia del grupo y el descriptor de seguridad, cosa que el
+`HeapFree` a pelo no hacia.
 
 **2. `RCreateServiceW` liberaba un puntero que apunta DENTRO del registro**
 (`base/system/services/rpcserver.c`). En el camino de error hacia
@@ -1392,7 +1400,15 @@ al `lpServiceName` cuando el nombre visible coincide con el nombre del servicio
 lpService->lpServiceName`), o sea que se liberaba el **nombre del servicio que
 esta dentro del registro**: el registro quedaba vivo en la lista de servicios y
 con su memoria ya devuelta al heap. Los tests usan exactamente ese caso
-(`CreateServiceW(scm_handle, service_nameW, service_nameW, ...)`). Ademas el
+(`CreateServiceW(scm_handle, service_nameW, service_nameW, ...)`), y el camino
+de error es alcanzable: el nombre del servicio sale de `GetTickCount()`
+(`ServiceArgs.c:340`), asi que dos sub-casos dentro del mismo tick se quedan
+con el mismo nombre, el `CreateServiceW` falla con `ERROR_SERVICE_EXISTS` y se
+entra en el `done:` con error. Ahi se liberaba el bloque del registro y el
+servicio se quedaba en la lista de servicios, con lo que el siguiente acceso
+(escribir `lpServiceName`, +8) es un write-after-free: exactamente el aviso
+`Free heap block 002410C0 modified at 002410D0 after it was freed`.
+Ademas el
 servicio a medio crear se quedaba en la base de datos con el FIXME "remove the
 service entry", o sea que se liberaba dos veces. El arreglo: en el camino de
 error se cierra la clave, se libera el handle, y el servicio a medio crear se
