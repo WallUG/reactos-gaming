@@ -564,6 +564,7 @@ NtGdiDdDDICreateAllocation(_Inout_ D3DKMT_CREATEALLOCATION* unnamedParam1)
     D3DKMT_CREATESTANDARDALLOCATION *StandardAllocation = NULL;
     D3DDDI_ALLOCATIONINFO *AllocationInfo = NULL;
     PVOID UserAllocationInfo;
+    PVOID UserStandardAllocation;
     NTSTATUS Status;
 
     if (!DxgEnsureInterface() || !DxgAdapterCallbacks.RxgkIntPfnCreateAllocation)
@@ -582,6 +583,7 @@ NtGdiDdDDICreateAllocation(_Inout_ D3DKMT_CREATEALLOCATION* unnamedParam1)
     /* El puntero del proceso que llama: el del array de la peticion (el
      * request ya es una copia, el puntero sigue siendo del usuario). */
     UserAllocationInfo = (PVOID)(ULONG_PTR)Request.pAllocationInfo;
+    UserStandardAllocation = (PVOID)(ULONG_PTR)Request.pStandardAllocation;
 
     /*
      * Los punteros de la peticion (la allocation estandar y el array de las
@@ -640,6 +642,16 @@ NtGdiDdDDICreateAllocation(_Inout_ D3DKMT_CREATEALLOCATION* unnamedParam1)
         DxgCopyToUser(UserAllocationInfo,
                       AllocationInfo,
                       Request.NumAllocations * sizeof(D3DDDI_ALLOCATIONINFO));
+
+        /*
+         * Antes de copiar la peticion de vuelta, los punteros vuelven a ser
+         * los del usuario: en la copia de trabajo son los buffers de rebote
+         * del kernel y no se pueden dejar a la vista del proceso (una
+         * direccion del kernel no se devuelve al usuario).
+         */
+        Request.pAllocationInfo = (D3DDDI_ALLOCATIONINFO *)UserAllocationInfo;
+        Request.pStandardAllocation = (D3DKMT_CREATESTANDARDALLOCATION *)UserStandardAllocation;
+
         DxgCopyToUser((PVOID)(ULONG_PTR)unnamedParam1, &Request, sizeof(Request));
     }
 
