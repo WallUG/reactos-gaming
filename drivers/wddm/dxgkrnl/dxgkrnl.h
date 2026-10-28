@@ -96,6 +96,9 @@ typedef struct _DXGKRNL_ADAPTER_ENTRY
     /* El identificador del VidPn funcional: no se repite aunque el estado
      * del VidPn se reinicie (el valor 0 esta reservado). */
     ULONG FunctionalVidPn;
+    /* El contexto que tiene la GPU (R3): solo uno puede tenerla a la vez, y
+     * el planificador decide quien lo expulsa (ver dxgsched.c). */
+    D3DKMT_HANDLE GpuOwnerContext;
 } DXGKRNL_ADAPTER_ENTRY, *PDXGKRNL_ADAPTER_ENTRY;
 
 typedef struct _DXGKRNL_DEVICE_ENTRY
@@ -353,5 +356,75 @@ DxgIntQueryAllocationResidency(
  */
 VOID
 DxgIntDestroyDeviceAllocations(
+    _In_ D3DKMT_HANDLE hDevice);
+
+/*
+ * Los contextos y el scheduler (R3). Un contexto es un objeto del kernel con
+ * un handle tokenizado, como el del adaptador, el del device, el del objeto de
+ * sincronizacion y el de la allocation.
+ *
+ * La prioridad es la de las clases del SDK (D3DKMT_SCHEDULINGPRIORITYCLASS):
+ * seis valores, y el numero mas alto es el mas importante.
+ */
+#define DXGKRNL_CONTEXT_HANDLE_TAG 0x0d560000
+#define DXGKRNL_MAX_CONTEXTS 64
+
+typedef struct _DXGKRNL_CONTEXT_ENTRY
+{
+    LONG InUse;
+    /* El handle del contexto (el token de la tabla). */
+    D3DKMT_HANDLE hContext;
+    D3DKMT_HANDLE hAdapter;
+    D3DKMT_HANDLE hDevice;
+    /* El proceso que creo el contexto (su PID, como HANDLE). */
+    HANDLE OwnerProcessId;
+    INT Priority;
+    /* Los envios que esperan su turno en la cola del contexto. */
+    ULONG PendingPackets;
+    /* El orden del envio mas viejo de la cola (para desempatar por
+     * antiguedad). */
+    ULONG OldestPendingSequence;
+    ULONG SubmittedPackets;
+    ULONG ExecutedPackets;
+} DXGKRNL_CONTEXT_ENTRY, *PDXGKRNL_CONTEXT_ENTRY;
+
+extern DXGKRNL_CONTEXT_ENTRY DxgContexts[DXGKRNL_MAX_CONTEXTS];
+
+/*
+ * El scheduler (R3): la GPU es un recurso que solo un contexto puede tener a
+ * la vez. Un envio a un contexto con mas prioridad que el que tiene la GPU lo
+ * **expulsa** (preempcion) y se sirve en el acto; un envio a un contexto con
+ * la misma o menos prioridad **espera** en su cola. DxgIntWaitForIdle() drena
+ * las colas: sirve el trabajo pendiente por orden de prioridad.
+ */
+NTSTATUS
+DxgIntCreateContext(
+    _Inout_ D3DKMT_CREATECONTEXT *pCreateContext);
+
+NTSTATUS
+DxgIntDestroyContext(
+    _In_ const D3DKMT_DESTROYCONTEXT *pDestroyContext);
+
+NTSTATUS
+DxgIntSetContextSchedulingPriority(
+    _In_ const D3DKMT_SETCONTEXTSCHEDULINGPRIORITY *pSetPriority);
+
+NTSTATUS
+DxgIntGetContextSchedulingPriority(
+    _Inout_ D3DKMT_GETCONTEXTSCHEDULINGPRIORITY *pGetPriority);
+
+NTSTATUS
+DxgIntRender(
+    _Inout_ D3DKMT_RENDER *pRender);
+
+NTSTATUS
+DxgIntWaitForIdle(
+    _In_ const D3DKMT_WAITFORIDLE *pWaitForIdle);
+
+/*
+ * DxgIntDestroyDeviceContexts: los contextos de un device se van con el.
+ */
+VOID
+DxgIntDestroyDeviceContexts(
     _In_ D3DKMT_HANDLE hDevice);
 

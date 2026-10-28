@@ -15,6 +15,7 @@ list(APPEND SOURCE
     dxgkrnl.c
     dxgsync.c
     dxgalloc.c
+    dxgsched.c
     dxgvidpn.c
     wddminterface.c)
 

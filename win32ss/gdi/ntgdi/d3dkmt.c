@@ -1032,7 +1032,7 @@ NtGdiDdDDIReleaseProcessVidPnSourceOwners(_In_ HANDLE unnamedParam1)
 
 NTSTATUS
 APIENTRY
-NtGdiDdDDIRender(_In_ D3DKMT_RENDER* unnamedParam1)
+NtGdiDdDDIRender(_Inout_ D3DKMT_RENDER* unnamedParam1)
 {
     DXG_FORWARD_INOUT(D3DKMT_RENDER, RxgkIntPfnRender);
 }

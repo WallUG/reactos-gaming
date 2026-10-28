@@ -276,6 +276,13 @@ if exist "%WINDIR%\system32\drivers\wddm_dod.sys" (
     dbgprint --process --timeout 180 "%WINDIR%\bin\dxgkrnl_apitest.exe DxgkrnlAlloc"
 )
 
+rem The scheduler of dxgkrnl: two contexts with different priorities compete
+rem for the GPU, and the idle wait serves the pending work.
+if exist "%WINDIR%\system32\drivers\wddm_dod.sys" (
+    dbgprint NT6SUITE dxgkrnl DxgkrnlSched
+    dbgprint --process --timeout 180 "%WINDIR%\bin\dxgkrnl_apitest.exe DxgkrnlSched"
+)
+
 rem The contract of the D3DKMT exports of gdi32: the display-only subset
 rem has to work from end to end and the calls that need a real GPU have
 rem to say that this system cannot do them.

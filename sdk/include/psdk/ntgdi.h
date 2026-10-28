@@ -4252,7 +4252,7 @@ W32KAPI
 NTSTATUS
 APIENTRY
 NtGdiDdDDIRender(
-    _In_ D3DKMT_RENDER* unnamedParam1);
+    _Inout_ D3DKMT_RENDER* unnamedParam1);
 
 __kernel_entry
 W32KAPI
