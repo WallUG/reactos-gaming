@@ -119,7 +119,8 @@ DWORD ScmOpenServiceKey(LPWSTR lpServiceName,
 
 DWORD ScmCreateServiceKey(LPCWSTR lpServiceName,
                           REGSAM samDesired,
-                          PHKEY phKey);
+                          PHKEY phKey,
+                          _Out_ PBOOLEAN pbKeyCreated);
 
 DWORD ScmWriteDependencies(HKEY hServiceKey,
                            LPCWSTR lpDependencies,

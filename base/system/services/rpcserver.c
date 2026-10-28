@@ -2261,6 +2261,33 @@ done:
 }
 
 
+/*
+ * Deletes the registry key of a service. This is used to undo a partially
+ * created service, so it must not touch any key that was not created by the
+ * caller.
+ */
+static DWORD
+ScmDeleteServiceKey(LPCWSTR lpServiceName)
+{
+    HKEY hServicesKey = NULL;
+    DWORD dwError;
+
+    dwError = RegOpenKeyExW(HKEY_LOCAL_MACHINE,
+                            L"System\\CurrentControlSet\\Services",
+                            0,
+                            KEY_SET_VALUE | KEY_READ,
+                            &hServicesKey);
+    if (dwError != ERROR_SUCCESS)
+        return dwError;
+
+    dwError = ScmDeleteRegKey(hServicesKey, lpServiceName);
+
+    RegCloseKey(hServicesKey);
+
+    return dwError;
+}
+
+
 /* Function 12 */
 DWORD
 WINAPI
@@ -2289,7 +2316,7 @@ RCreateServiceW(
     LPWSTR lpImagePath = NULL;
     LPWSTR lpClearTextPassword = NULL;
     HKEY hServiceKey = NULL;
-    BOOL bServiceKeyCreated = FALSE;
+    BOOLEAN bServiceKeyCreated = FALSE;
     LPWSTR lpObjectName;
 
     DPRINT("RCreateServiceW() called\n");
@@ -2484,11 +2511,10 @@ RCreateServiceW(
     /* Create the service key */
     dwError = ScmCreateServiceKey(lpServiceName,
                                   KEY_WRITE,
-                                  &hServiceKey);
+                                  &hServiceKey,
+                                  &bServiceKeyCreated);
     if (dwError != ERROR_SUCCESS)
         goto done;
-
-    bServiceKeyCreated = TRUE;
 
     /* Set the display name */
     if (lpDisplayName != NULL && *lpDisplayName != 0)
@@ -2657,10 +2683,10 @@ done:
     {
         /*
          * The creation failed, so the service record must not stay in the
-         * database: it would be released a second time when the database is
-         * cleaned up. The display name must not be released separately
-         * either, because it points inside the record whenever it is the
-         * same as the service name.
+         * database: it would show up as a service that does not exist yet.
+         * The display name must not be released separately either, because
+         * it points inside the record whenever it is the same as the
+         * service name.
          */
         if (hServiceHandle != NULL)
         {
@@ -2673,14 +2699,17 @@ done:
         {
             if (bServiceKeyCreated)
             {
-                /* Remove the service and its registry key */
-                ScmDeleteService(lpService);
+                /*
+                 * The registry key was created for this service, so it has
+                 * to go away with it: a key left behind would bring the
+                 * service back when the database is loaded again.
+                 */
+                if (ScmDeleteServiceKey(lpService->lpServiceName) != ERROR_SUCCESS)
+                    DPRINT1("Failed to delete the service key %S\n", lpService->lpServiceName);
             }
-            else
-            {
-                /* The registry key was not created yet, just drop the record */
-                ScmDeleteServiceRecord(lpService);
-            }
+
+            /* Drop the service record */
+            ScmDeleteServiceRecord(lpService);
 
             lpService = NULL;
         }

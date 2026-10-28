@@ -887,7 +887,8 @@ Int_EnumDependentServicesW(HKEY hServicesKey,
                            LPDWORD pcbBytesNeeded,
                            LPDWORD lpServicesReturned);
 
-DWORD ScmDeleteService(PSERVICE lpService)
+DWORD
+ScmDeleteService(PSERVICE lpService)
 {
     DWORD dwError;
     DWORD pcbBytesNeeded = 0;
@@ -1523,10 +1524,18 @@ ScmSendControlPacket(
              * the reply and the completion status into structures that live
              * on the stack of this function.
              */
-            CancelIo(hControlPipe);
+            DWORD dwWaitError = dwError;
+
+            if (dwWaitError == WAIT_FAILED)
+                dwWaitError = GetLastError();
+
+            bResult = CancelIo(hControlPipe);
+            if (!bResult)
+                DPRINT1("CancelIo(%S, %d) failed (Error %lu)\n", pServiceName, dwControl, GetLastError());
+
             DPRINT1("WaitForSingleObject(%S, %d) returned %lu (IO still pending), the pending transaction was cancelled\n",
-                    pServiceName, dwControl, dwError);
-            dwError = GetLastError();
+                    pServiceName, dwControl, dwWaitError);
+            dwError = dwWaitError;
         }
     }
 
@@ -1830,10 +1839,18 @@ ScmWaitForServiceConnect(PSERVICE Service)
                  * manager writes the completion status into the OVERLAPPED
                  * structure, which lives on the stack of this function.
                  */
-                CancelIo(Service->lpImage->hControlPipe);
-                DPRINT1("WaitForSingleObject() returned %lu, the pending connection was cancelled\n", dwError);
+                DWORD dwWaitError = dwError;
 
-                return GetLastError();
+                if (dwWaitError == WAIT_FAILED)
+                    dwWaitError = GetLastError();
+
+                bResult = CancelIo(Service->lpImage->hControlPipe);
+                if (!bResult)
+                    DPRINT1("CancelIo() failed (Error: %lu)\n", GetLastError());
+
+                DPRINT1("WaitForSingleObject() returned %lu, the pending connection was cancelled\n", dwWaitError);
+
+                return dwWaitError;
             }
         }
         else if (dwError != ERROR_PIPE_CONNECTED)
@@ -1913,11 +1930,19 @@ ScmWaitForServiceConnect(PSERVICE Service)
                  * writes the process id and the completion status into
                  * structures that live on the stack of this function.
                  */
-                CancelIo(Service->lpImage->hControlPipe);
-                DPRINT1("WaitForSingleObject() returned %lu (IO still pending), the pending read was cancelled\n",
-                        dwError);
+                DWORD dwWaitError = dwError;
 
-                return GetLastError();
+                if (dwWaitError == WAIT_FAILED)
+                    dwWaitError = GetLastError();
+
+                bResult = CancelIo(Service->lpImage->hControlPipe);
+                if (!bResult)
+                    DPRINT1("CancelIo() failed (Error: %lu)\n", GetLastError());
+
+                DPRINT1("WaitForSingleObject() returned %lu (IO still pending), the pending read was cancelled\n",
+                        dwWaitError);
+
+                return dwWaitError;
             }
         }
         else
