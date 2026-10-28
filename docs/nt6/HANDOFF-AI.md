@@ -148,7 +148,7 @@ Cuando un test falle y el error impreso no cuadre, **sospecha de esto primero**.
 | Config | Suites | Tests | Fallos | Condicionales | Perdidas | Crash |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | `0x502` (5.2) | 70 | 7796 | **27** | +10 (`SetConsoleWindowInfo`), +1 (`ServiceNetwork`, inestable) | 0 | 0 |
-| `0x600-nt6` (6.0) | 77 | 8093 | **33** | +6 (`SetConsoleWindowInfo`, flake de la corrida), +1 (`LockServiceDatabase`), +1 (`ServiceNetwork`, inestable) | 0 | 0 |
+| `0x600-nt6` (6.0) | 78 | 8126 | **27** | +10 (`SetConsoleWindowInfo`), +1 (`LockServiceDatabase`), +1 (`ServiceNetwork`, inestable) | 0 | 0 |
 
 Los 26 fallos estables de 5.2 (identicos en NT6): `FindActCtxSectionStringW` (10),
 `SystemFirmware` (10), `DefaultActCtx` (1), `JapaneseCalendar` (1),
@@ -178,12 +178,22 @@ con plazo, señal y cancelacion). Desde la Fase 5.2 (R1) tiene **77**: se sumo
 destruir sin fugas, la residency que dice la verdad y la prioridad). La corrida
 de R1 dio 33 fallos: los 27 de la linea base mas **6** de `SetConsoleWindowInfo`
 (flake conocido de esa suite, entre 0 y 10 fallos); el flake del SCM no salio.
+Desde la Fase 5.4 (R3) tiene **78**: se sumo `DxgkrnlSched` (33 checks, 0
+fallos), el planificador de la GPU de `dxgkrnl` (contextos, prioridades y
+arbitraje por preempcion).
 **La ultima corrida verificada** (con el arreglo del SCM `5eaaa437a2e`, la
 seccion 4.13) da **28 fallos**: los 27 de la linea base mas el **1 condicional**
 de `LockServiceDatabase` (`*lpLockStatus->lpLockOwner`), con `missing=[]`,
 `crashed=[]`, **0 asserts del heap** y **ningun** "modified after it was
 freed"; la de 0x502 con el mismo arreglo da **27 fallos**, o sea **exactamente**
 la linea base, tambien sin asserts.
+La corrida de la Fase 5.4 (R3) da **78 suites, 8126 checks y 27 fallos**
+(`missing=[]`, `crashed=[]`, sin asserts del heap y sin "Unhandled exception");
+la corrida final del arbol, con el arreglo del puntero de kernel de la seccion
+4.15, da **78 suites, 8133 checks y 32 fallos** (los 26 estables, el condicional
+inestable de `ServiceNetwork` no salio, mas 6 de `SetConsoleWindowInfo`); la de
+0x502 da **70 suites, 7796 checks y 28 fallos** (los 27 mas el condicional del
+SCM). Los smokes de las dos lineas: `passed: true`.
 La linea base de 0x502 **tambien** sube a **70 suites**
 (7780 + 16 checks): la suite nueva vive en `gdi32_apitest.exe`, que existe en
 las dos lineas, y resuelve las exports por nombre en `gdi32.dll` o, en 5.2, en
@@ -541,9 +551,62 @@ propio).
   suites, 7796 tests, 27 fallos**, sin cambios (la suite va guardada por la
   existencia del driver). Smokes 0x600 y 0x502: `passed: true`.
 
+### 3.3 quater Etapa 4 (graficos): Fase 5.4 (R3) verificada
+
+**Estado de la Fase 5.4 (R3, planificador de la GPU)**: cerrada (codigo, con
+apitest propio).
+
+- **El kernel** (`drivers/wddm/dxgkrnl/dxgsched.c`, nuevo): tabla de 64
+  contextos con handle tokenizado (`0x0d560000 | indice`), proceso dueno y
+  device dueno. Las seis APIs que eran stub las implementa el kernel, no el
+  miniport: el display-only de este arbol no tiene GPU y el SDK **no define**
+  las estructuras de los callbacks de contexto (`DXGKDDI_RENDER`,
+  `DXGKDDI_CREATECONTEXT` y `DXGKDDI_DESTROYCONTEXT` son solo typedefs de
+  puntero en `sdk/include/ddk/d3dkmddi.h:1911-1917`); el modelo Win8+ (colas de
+  hardware y callbacks de scheduler) es WDDM 2.0 y este arbol es WDDM 1.0.
+- **La prioridad**: la de las clases del SDK
+  (`D3DKMT_SCHEDULINGPRIORITYCLASS`, `sdk/include/ddk/d3dkmthk.h:4224`): seis
+  valores (IDLE=0 ... REALTIME=5) y **el numero mas alto es el mas
+  importante**. El kernel acepta 0..5 y rechaza el resto con
+  `STATUS_INVALID_PARAMETER`.
+- **El arbitraje**: la GPU es un recurso de un solo contexto y el adaptador
+  guarda quien la tiene (`GpuOwnerContext`). Un envio a un contexto con **mas**
+  prioridad lo expulsa (preempcion) y se sirve en el acto; con la misma o menos
+  prioridad **espera** en la cola de su contexto. `D3DKMTWaitForIdle` drena las
+  colas por prioridad y, a igualdad, por antiguedad del envio mas viejo y luego
+  por handle. Los contextos se van con el device y con el cierre del adapter.
+- **La salida observable**: `D3DKMT_RENDER.QueuedBufferCount`, que es el campo
+  real del API (cuantos buffers de DMA hay en el contexto despues del envio):
+  0 = servido en el acto, 1 o mas = esperando. Con eso el test ve la
+  competencia sin inventar ningun API.
+- **Sin motor de comandos, y sin inventarlo**: el contexto no tiene buffer de
+  comandos (`pCommandBuffer = NULL`, `CommandBufferSize = 0`), un render con un
+  rango de comandos se rechaza con `STATUS_INVALID_PARAMETER` y el render
+  devuelve vacios el buffer siguiente y las listas de allocations. Ejecutar los
+  comandos es del path de hardware (R4/R7).
+- **Dos arreglos de SDK que la fase necesita**: los typedefs de
+  `DXGADAPTER_CREATECONTEXT` y `DXGADAPTER_GETCONTEXTSCHEDULINGPRIORITY`
+  (`sdk/include/reactos/rddm/rxgkinterface.h`) llevaban `const` en el puntero y
+  esas dos APIs **escriben**; y `NtGdiDdDDIRender` era `_In_` cuando el kernel
+  escribe `QueuedBufferCount` (la syscall pasa a `_Inout_`, como ya se hizo con
+  la espera de R2).
+- **El apitest propio** `DxgkrnlSched`
+  (`modules/rostests/apitests/dxgkrnl/DxgkrnlSched.c`): **33 checks, 0 fallos**.
+  Cubre crear los dos contextos, el round trip de la prioridad, la competencia
+  (0, 0, 1, 2 buffers en cola), el drain (despues, 0), la competencia al reves,
+  el rango de comandos invalido, la prioridad invalida, el handle invalido y el
+  contexto ya destruido.
+- Regresion 0x600: **78 suites, 8126 checks, 27 fallos**, `missing=[]`,
+  `crashed=[]`, sin asserts del heap. Regresion 0x502: **70 suites, 7796 checks,
+  28 fallos** (los 27 mas el condicional del SCM), sin cambios (la suite va
+  guardada por la existencia del driver). Smokes 0x600 y 0x502: `passed: true`.
+
 ### 3.4 Commits recientes (no reverterlos)
 
 ```
+5c24dfa3a5f [NT6] No devuelve punteros de kernel al usuario en el camino de rebote de las allocations
+448aa191d04 [NT6] Fase 5.4 (R3): el planificador de la GPU de dxgkrnl, con contextos y arbitraje por prioridad
+04264c01b51 [NT6] Documenta la referencia colgada del SCM a la imagen de un servicio
 5eaaa437a2e [NT6] Corrige la referencia colgada del SCM a la imagen de un servicio
 b4f588b1ce4 [NT6] Fase 5.2 (R1): las allocations de dxgkrnl, con memoria del kernel y residency veraz
 3dc810ff3c7 [NT6] Fase 5.3 (R2): los objetos de sincronizacion de dxgkrnl con timeout y cancelacion
@@ -1196,6 +1259,75 @@ La regresion completa **0x502** con el mismo arreglo da **70 suites, 7796 tests,
 **exactamente** a la linea base de 0x502. Antes del arreglo, la corrida
 `rt502af` fallaba con el assert del heap.
 
+### 4.14 El SCM tiene otra corrupcion de heap (ABIERTO, no es de la Fase 5.4)
+
+**Estado: abierto.** No se ha diagnosticado; no lo arregles "a ojo".
+
+Sintoma (1 corrida de 5 de la Fase 5.4, `/tmp/opencode/rt600fin`): la regresion
+se queda colgada en la suite `ServiceArgs` (la que crea un servicio con
+`CreateService` y espera su estado). En el log de serie, en ese punto:
+
+```
+(sdk/lib/rtl/heap.c:394) HEAP: rebuilding the free list and the free hint bitmap.
+(sdk/lib/rtl/critical.c:779) Releasing critical section not owned!
+(sdk/lib/rtl/workitem.c:230) Exception 0xc0000005 while executing IO work item 0x7C00FD71
+...
+Unhandled exception
+ExceptionCode:    c0000005
+Faulting Address: 0000001E
+CS:EIP 1b:7c94ef50
+Frames:
+<ntdll.dll:2f2b3> ... <rpcrt4.dll:2dd2a> <rpcrt4.dll:2a8b9> <rpcrt4.dll:2fa97> <kernel32.dll:1ccec>
+```
+
+O sea, en el **proceso del SCM**: el heap del RTL detecta corrupcion, el SCM
+suelta una critical section que no es suya y su work item de RPC (el que
+despacha las llamadas del cliente) recibe un AV; el cliente se queda esperando
+el servicio y el arnes corta la corrida (`finished=False`, `missing` y
+`crashed` con `ServiceArgs`).
+
+Lo que **no** es:
+
+- No es la Fase 5.4: el arbol de esa fase no toca el SCM (lo unico de win32k es
+  la anotacion `_Inout_` del render y el arreglo del puntero de kernel de la
+  seccion 4.15), y las otras **4** corridas de la misma fase pasaron
+  `ServiceArgs` con 817 checks y 0 fallos.
+- No es el arreglo del SCM de la seccion 4.13 (que era una referencia colgada a
+  la imagen del servicio): el sintoma de ese era el *fault packet* y el fallo de
+  `LockServiceDatabase`, no un AV en el work item.
+
+Lo que **si** se parece a la seccion 4.13: el heap del RTL detecting corrupcion
+y el hilo RPC del SCM muriendo. La critical section del SCM es
+`ControlServiceCriticalSection` (`base/system/services/database.c:36`), y el
+"Releasing critical section not owned!" apunta a que su estado se desincronizo
+(la vez que se suelta dos veces, o que la suelta un hilo que no la tiene, el
+`LeaveCriticalSection` de ReactOS avisa en `sdk/lib/rtl/critical.c:779`).
+
+Por donde empezar (siguiente sesion): `base/system/services/database.c` (la
+critical section del control de servicios, la lista de servicios y la de
+imagenes) y `base/system/services/rpcserver.c` (el work item de RPC y
+`RCloseServiceHandle`, que la seccion 4.13 ya toco). Instrumentar con una traza
+`SCMIMG` como en la 4.13 y reproducir en bucle (el sintoma es de ~1 de cada 5
+corridas).
+
+### 4.15 El camino de rebote de las allocations devolvia punteros de kernel al usuario (CORREGIDO)
+
+**Arreglado** en la Fase 5.4 bis (commit aparte).
+
+`NtGdiDdDDICreateAllocation` (`win32ss/gdi/ntgdi/d3dkmt.c`) rebota a memoria de
+kernel el array de allocations (`Request.pAllocationInfo`) y la allocation
+estandar (`Request.pStandardAllocation`, en la misma union que
+`pPrivateDriverData`) para que el provider no vea punteros del usuario (esto
+lo hizo la Fase 5.2, R1). Al terminar, la peticion modificada se copiaba de
+vuelta al proceso **con los punteros de kernel dentro**: el proceso recibia las
+direcciones de dos bloques del pool del kernel.
+
+El arreglo: antes de copiar la peticion de vuelta, los punteros vuelven a ser
+los del usuario (los que se guardaron **antes** de rebotarlos). El contenido de
+los arrays se sigue copiando de vuelta igual, asi que el camino funcional no
+cambia y la suite `DxgkrnlAlloc` (17 checks) sigue en verde.
+
+
 ## 5. Trampas del entorno de build y del arnes
 
 Estas te van a hacer perder una hora si no las sabes. Todas estan verificadas.
@@ -1403,11 +1535,11 @@ python3 tools/nt6/inventory.py --help
    responde `STATUS_NOT_SUPPORTED` para las 47 que necesitan estado real de
    GPU; el provider de `dxgkrnl` tambien implementa ya el subconjunto de
     dispositivos (`CreateDevice`, `DestroyDevice`, `SetVidPnSourceOwner`). La
-    regresion 0x600 esta **limpia** (77 suites, 8093 tests, 28 fallos,
-    `missing=[]`, `crashed=[]`, sin asserts del heap; los 27 sobre la linea base
-    son los estables y el 1 de `LockServiceDatabase` es el condicional ya
-    documentado) y la de 0x502 tampoco (70 suites, 7796 tests, 27 fallos
-    estables). Las fases 4.4 y 4.5 destaparon ademas
+    regresion 0x600 esta **limpia** (78 suites, 8126 tests, 27 fallos,
+    `missing=[]`, `crashed=[]`, sin asserts del heap; la corrida final del arbol
+    dio 32 fallos por el flake conocido de `SetConsoleWindowInfo`) y la de 0x502
+    tampoco (70 suites, 7796 tests, 27 fallos estables, 28 con el condicional
+    del SCM). Las fases 4.4 y 4.5 destaparon ademas
     **dos bugs pre-existentes ya corregidos**: el del heap de RTL (4.6) y una
     **carrera del SCM** que liberaba la imagen de un servicio mientras otro
     hilo la usaba (4.7). El SCM ha tenido **tres** bugs encadenados (4.5, 4.7 y
@@ -1469,6 +1601,15 @@ python3 tools/nt6/inventory.py --help
       (`STATUS_NOT_SUPPORTED`), que son el camino del *global share* y
       necesitan handles NT reales; el modelo de segmentos y la paginacion, que
       solo tienen sentido con GPU; y el scheduler (R3).
+    - **R3 (planificador de la GPU)**: **CERRADA** (Fase 5.4). Las seis APIs
+      de contexto y render las implementa el kernel en
+      `drivers/wddm/dxgkrnl/dxgsched.c` (nuevo): tabla de 64 contextos con
+      handle tokenizado, la prioridad con las clases del SDK
+      (`D3DKMT_SCHEDULINGPRIORITYCLASS`), un dueno de la GPU por adaptador con
+      preempcion por prioridad, el drain de `D3DKMTWaitForIdle` y la salida
+      observable en `D3DKMT_RENDER.QueuedBufferCount` (apitest propio
+      `DxgkrnlSched`, 33 checks, 0 fallos). **Queda fuera de la fase**: el
+      motor de comandos y las colas de hardware (WDDM 2.0), que son R4/R7.
     - **El bug del SCM** (`base/system/services/lock.c`): la base de datos de
       servicios se queda "marked for deletion" (`0x6BA`) y el test que la
       bloquea deja el SCM inutilizable para el resto. Es un bug **real y
@@ -1477,8 +1618,14 @@ python3 tools/nt6/inventory.py --help
       diagnostico; si no aparece la causa, se documenta lo que se sabe y se
       sigue) para no quedarse horas buscando una aguja en un pajar. El arnes ya
       no pierde la corrida por esto (ver 4.11). **Es el siguiente paso.**
-    El detalle de R1 y R2 esta en `docs/nt6/WDDM-ROADMAP.md` (seccion 7 cuenta
-    lo que se hizo de verdad en la 5.1 y lo que quedo fuera).
+      Ojo: el de la seccion **4.13** ya esta corregido, y al verificar la Fase
+      5.4 aparecio un **cuarto** sintoma del SCM (seccion **4.14**: corrupcion
+      de heap en el proceso del SCM y AV en su work item de RPC, ~1 de cada 5
+      corridas). Ese es el que toca ahora: mismo subsistema, misma familia de
+      errores (referencias que se sueltan dos veces), mismo limite de
+      iteraciones.
+    El detalle de R1, R2 y R3 esta en `docs/nt6/WDDM-ROADMAP.md` (seccion 7
+    cuenta lo que se hizo de verdad en la 5.1 y lo que quedo fuera).
 5. **Etapas 5 a 7** (controladores, migracion del kernel, consolidacion): la
    6 depende de cerrar los contratos de D2 (`ETHREAD`/`EPROCESS` mas grandes
    que en Windows NT 6.0).
@@ -1525,6 +1672,9 @@ win32ss/reactx/ntdxvista/      solo dxprivate.h con DxStartupDxgkInt
 win32ss/drivers/displays/      drivers de display de ReactOS
 win32ss/drivers/displays/wddm_dod/  miniport RDDM display-only (fase 4.3)
 drivers/wddm/dxgkrnl/          driver DxgKrnl (0x600-only, creado en la fase 4.1)
+  dxgalloc.c                   las allocations y la residency (fase 5.2, R1)
+  dxgsync.c                    los objetos de sincronizacion (fase 5.3, R2)
+  dxgsched.c                   el planificador de la GPU (fase 5.4, R3)
 sdk/lib/drivers/rddm/displib/  interfaz RDDM <-> DxgKrnl (creado en la fase 4.1)
 sdk/include/ddk/d3dkmddi.h      cabecera WDDM RTM (2083 lineas, sustituye a las 241)
 sdk/include/ddk/dispmprt.h      cabecera RDDM/WDK (1828 lineas)

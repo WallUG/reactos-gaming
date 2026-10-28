@@ -181,7 +181,9 @@ Las 77 suites son las 69 de antes mas `StartDxgKrnl`, la del PR de la Fase 4.1
 `DxgkrnlSync`, la de la Fase 5.3 (R2)
 (`modules/rostests/apitests/dxgkrnl/`, **19 tests, 0 fallos**), y
 `DxgkrnlAlloc`, la de la Fase 5.2 (R1)
-(`modules/rostests/apitests/dxgkrnl/`, **17 tests, 0 fallos**). Los 27 fallos
+(`modules/rostests/apitests/dxgkrnl/`, **17 tests, 0 fallos**), y
+`DxgkrnlSched`, la de la Fase 5.4 (R3)
+(`modules/rostests/apitests/dxgkrnl/`, **33 tests, 0 fallos**). Los 27 fallos
 son los de la linea base, sin ninguno nuevo: en esta corrida `ServiceNetwork`
 dio 32 de sus 39 checks y 1 fallo (el socket llega tarde, la inestabilidad ya
 documentada), asi que el total queda en **27**. La aritmetica:
@@ -199,6 +201,24 @@ fallos**: los 27 de la linea base mas **6** de `SetConsoleWindowInfo` (tres
 (la linea base documenta entre 0 y 10 fallos de ese tipo). El flake del SCM no
 salio en esta corrida. La aritmetica: 8057 + 19 + 17 = **8093**.
 `missing=[]` y `crashed=[]`.
+
+La corrida de la Fase 5.4 (R3, el planificador) dio **78 suites, 8126 tests y
+27 fallos** (la linea base limpia, sin ningun condicional): la aritmetica es
+8093 + 33 = **8126**. `missing=[]`, `crashed=[]`, sin asserts del heap y sin
+"Unhandled exception". En la corrida final del arbol (con el arreglo del
+puntero de kernel, `/tmp/opencode/rt600fin2`) los numeros fueron **78 suites,
+8133 tests y 32 fallos**: los 26 fallos estables (el condicional inestable de
+`ServiceNetwork` no salio) mas **6** de `SetConsoleWindowInfo` (el flake
+conocido). Los 7 checks de mas son los que `ServiceNetwork` ejecuta cuando su
+socket llega a tiempo. El apitest nuevo (`DxgkrnlSched`) dio **33 tests, 0
+fallos** en las dos corridas.
+
+Una corrida de las cinco de esa fase (la primera del arbol final) **se colgo**
+en la suite `ServiceArgs`: el heap del RTL detecto corrupcion, el SCM soltó una
+critical section que no era suya y su work item de RPC tuvo un AV. Las otras
+cuatro corridas de la misma fase pasaron `ServiceArgs` con 817 checks y 0
+fallos, y el arbol de esa fase no toca el SCM. Queda como bug abierto del SCM
+en `HANDOFF-AI.md` (seccion 4.14).
 
 ### Las allocations de dxgkrnl (Fase 5.2, R1)
 
@@ -229,6 +249,36 @@ dos estan documentados en `ETAPA4.md`, seccion "Fase 5.2"):
   mode (y el `DxgCopyToUser` de ese puntero no era lo que se queria).
 - La residency no inventa un sitio donde la memoria no esta: una allocation sin
   memoria responde `NOTRESIDENT`, no `RESIDENTINSHAREDMEMORY`.
+
+### El planificador de dxgkrnl (Fase 5.4, R3)
+
+La suite `DxgkrnlSched` (`modules/rostests/apitests/dxgkrnl/DxgkrnlSched.c`,
+**33 checks, 0 fallos**) comprueba el camino completo desde user mode:
+
+1. `D3DKMTOpenAdapterFromHdc` y `D3DKMTCreateDevice`.
+2. `D3DKMTCreateContext` de un contexto con la prioridad normal
+   (`D3DKMT_SCHEDULINGPRIORITYCLASS_NORMAL`) y el round trip de la prioridad
+   (`SetContextSchedulingPriority` y `GetContextSchedulingPriority`).
+3. `D3DKMTCreateContext` de un segundo contexto con la prioridad
+   `REALTIME`.
+4. La **competencia**: el render del contexto normal se sirve en el acto
+   (`QueuedBufferCount == 0`), el del contexto `REALTIME` **expulsa** al otro y
+   tambien se sirve en el acto (0), y los dos renders siguientes del contexto
+   normal **esperan** en su cola (`QueuedBufferCount` 1 y 2).
+5. `D3DKMTWaitForIdle`: drena las colas (el log del kernel dice `drain serves 2
+   packets`), y el render siguiente del contexto normal vuelve a servirse en el
+   acto (0).
+6. La competencia al reves: el contexto `REALTIME` vuelve a expulsar al otro.
+7. Un render con un rango de comandos: `STATUS_INVALID_PARAMETER` (este camino
+   no tiene motor de comandos).
+8. Una prioridad que no es una clase del SDK: `STATUS_INVALID_PARAMETER`.
+9. Un handle que no es un contexto: `STATUS_INVALID_HANDLE`.
+10. `D3DKMTDestroyContext` de los dos y el uso de un contexto ya destruido:
+    `STATUS_INVALID_HANDLE`.
+
+La salida que se mira es `D3DKMT_RENDER.QueuedBufferCount`, que es el campo real
+del API (cuantos buffers de DMA hay en el contexto despues del envio), asi que
+el test ve la competition sin inventar ningun API nuevo.
 
 ### Los objetos de sincronizacion de dxgkrnl (Fase 5.3, R2)
 

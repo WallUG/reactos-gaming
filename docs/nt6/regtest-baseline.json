@@ -340,7 +340,7 @@
   "crashed": [],
   "failures": 27,
   "missing": [],
-  "note": "27 fallos estables. SetConsoleWindowInfo puede anadir 10 fallos y LockServiceDatabase 1, dependiendo del estado previo de la consola y del token de suplantacion del cliente que toma el bloqueo de la base de datos del SCM (desviacion D11). Son artefactos del arnes, no regresiones de ReactOS. Corrida final con la suite D3dkmtContract de la Fase 4.5 incluida (16 checks, 0 fallos, 1 saltado, porque gdi32.dll no exporta ninguna D3DKMT* en 5.2). La linea de suites y tests no cambia con la Fase 5.1 porque el miniport display-only no esta en la imagen de 5.2.",
+  "note": "27 fallos estables. SetConsoleWindowInfo puede anadir 10 fallos y LockServiceDatabase 1. La linea no cambia con la Fase 5.4 (R3): la suite DxgkrnlSched va guardada por la existencia del miniport (wddm_dod.sys), que no existe en 5.2, asi que en 0x502 siguen siendo 70 suites y 7796 tests. La corrida final del arbol (con la suite nueva y el arreglo del puntero de kernel) dio 70 suites, 7796 tests y 28 fallos (los 27 estables mas el 1 condicional de LockServiceDatabase), missing=[], crashed=[], sin asserts del heap. El smoke de 5.2 pasa (passed: true, version 5.2).",
   "results": {
    "ActCtxWithXmlNamespaces": {
     "failures": 0,
@@ -1110,7 +1110,7 @@
   "crashed": [],
   "failures": 27,
   "missing": [],
-  "note": "27 fallos estables. SetConsoleWindowInfo puede anadir 10 fallos y LockServiceDatabase 1, dependiendo del estado previo de la consola y del token de suplantacion del cliente que toma el bloqueo de la base de datos del SCM (desviacion D11). Son artefactos del arnes, no regresiones de ReactOS. Corrida final con las suites D3dkmtOpenAdapter (14 checks), D3dkmtContract (28 checks) y DxgkrnlVidPn (27 checks, 0 fallos) de las Fases 4.4, 4.5 y 5.1 incluidas, con el marshalling D3DKMT corregido (el resultado se copia de vuelta), el estado del VidPn serializado con un ERESOURCE y el contexto del miniport serializado con otro (el teardown no puede liberar el framebuffer durante una presentacion). Corrida con la suite DxgkrnlSync (19 checks, 0 fallos) de la Fase 5.3 (R2) incluida: los objetos de sincronizacion de dxgkrnl (mutex y semaforo, espera con plazo, senal y cancelacion) los implementa el kernel en drivers/wddm/dxgkrnl/dxgsync.c. La suite nueva solo va en la linea de 0x600 (va guardada por la existencia del miniport). Corrida con la suite DxgkrnlAlloc (17 checks, 0 fallos) de la Fase 5.2 (R1) incluida: cuatro de los seis callbacks de allocations los implementa el kernel en drivers/wddm/dxgkrnl/dxgalloc.c (crear, destruir, prioridad y residency); la memoria la reserva el kernel para las allocations que no traen memoria del usuario y la residency dice la verdad (RESIDENTINSHAREDMEMORY o NOTRESIDENT, porque en este camino no hay memoria de video). La corrida dio 33 fallos: los 27 estables mas 6 de SetConsoleWindowInfo (flake conocido de esa suite, entre 0 y 10 fallos), sin ninguno nuevo. La suite nueva solo va en la linea de 0x600 (va guardada por la existencia del miniport). Corrida posterior con el arreglo del SCM (commit 5eaaa437a2e, referencias colgadas a la imagen de servicio): 77 suites, 8093 tests, 28 fallos (los 27 estables mas el 1 condicional de LockServiceDatabase, *lpLockStatus->lpLockOwner), missing=[], crashed=[], sin asserts del heap y sin 'modified after it was freed'. La regresion 0x502 con el mismo arreglo vuelve exactamente a esta linea base (70 suites, 7796 tests, 27 fallos, missing=[], crashed=[], sin asserts). Diagnostico: HANDOFF-AI.md seccion 4.13.",
+  "note": "27 fallos estables. SetConsoleWindowInfo puede anadir 10 fallos y LockServiceDatabase 1, dependiendo del estado previo de la consola y del token de suplantacion del cliente que toma el bloqueo de la base de datos del SCM (desviacion D11). Son artefactos del arnes, no regresiones de ReactOS. Corrida final con las suites D3dkmtOpenAdapter (14 checks), D3dkmtContract (28 checks) y DxgkrnlVidPn (27 checks, 0 fallos) de las Fases 4.4, 4.5 y 5.1 incluidas, con el marshalling D3DKMT corregido (el resultado se copia de vuelta), el estado del VidPn serializado con un ERESOURCE y el contexto del miniport serializado con otro (el teardown no puede liberar el framebuffer durante una presentacion). Corrida con la suite DxgkrnlSync (19 checks, 0 fallos) de la Fase 5.3 (R2) incluida: los objetos de sincronizacion de dxgkrnl (mutex y semaforo, espera con plazo, senal y cancelacion) los implementa el kernel en drivers/wddm/dxgkrnl/dxgsync.c. La suite nueva solo va en la linea de 0x600 (va guardada por la existencia del miniport). Corrida con la suite DxgkrnlAlloc (17 checks, 0 fallos) de la Fase 5.2 (R1) incluida: cuatro de los seis callbacks de allocations los implementa el kernel en drivers/wddm/dxgkrnl/dxgalloc.c (crear, destruir, prioridad y residency); la memoria la reserva el kernel para las allocations que no traen memoria del usuario y la residency dice la verdad (RESIDENTINSHAREDMEMORY o NOTRESIDENT, porque en este camino no hay memoria de video). Corrida posterior con el arreglo del SCM (commit 5eaaa437a2e, referencias colgadas a la imagen de servicio): 77 suites, 8093 tests, 28 fallos (los 27 estables mas el 1 condicional de LockServiceDatabase, *lpLockStatus->lpLockOwner), missing=[], crashed=[], sin asserts del heap y sin 'modified after it was freed'. La regresion 0x502 con el mismo arreglo vuelve exactamente a esta linea base (70 suites, 7796 tests, 27 fallos, missing=[], crashed=[], sin asserts). Diagnostico: HANDOFF-AI.md seccion 4.13. Corrida con la suite DxgkrnlSched (33 checks, 0 fallos) de la Fase 5.4 (R3) incluida: el planificador de la GPU lo implementa el kernel en drivers/wddm/dxgkrnl/dxgsched.c (contextos con handle tokenizado, la prioridad con las clases del SDK D3DKMT_SCHEDULINGPRIORITYCLASS, un dueno de la GPU por adaptador con preempcion por prioridad y el drain de D3DKMTWaitForIdle); la salida observable es D3DKMT_RENDER.QueuedBufferCount. La linea sube a 78 suites y 8126 tests (8093 + 33). La corrida final del arbol (con el arreglo del puntero de kernel que se devolvia al usuario en el camino de rebote de las allocations, commit aparte) dio 78 suites, 8133 tests y 32 fallos: los 26 estables (el condicional inestable de ServiceNetwork no salio) mas 6 de SetConsoleWindowInfo (el flake conocido de esa suite), missing=[], crashed=[], sin asserts del heap y sin 'Unhandled exception'; los 7 checks de mas son los que ServiceNetwork ejecuta cuando su socket llega a tiempo. La regresion 0x502 con el mismo arbol da 70 suites, 7796 tests, 28 fallos (los 27 estables mas el 1 condicional de LockServiceDatabase), missing=[], crashed=[]. Los smokes de las dos lineas pasan. Ojo: una corrida de las cinco de la Fase 5.4 se colgo en la suite ServiceArgs con corrupcion de heap en el proceso del SCM y un AV en su work item de RPC: es un bug del SCM abierto, documentado en HANDOFF-AI.md seccion 4.14, no de esta fase (las otras cuatro corridas pasaron ServiceArgs con 817 checks y 0 fallos).",
   "results": {
    "ActCtxWithXmlNamespaces": {
     "failures": 0,
@@ -1496,6 +1496,11 @@
     "failures": 0,
     "skipped": 0,
     "tests": 8
+   },
+   "DxgkrnlSched": {
+    "failures": 0,
+    "skipped": 0,
+    "tests": 33
    }
   },
   "skipped": 79,
@@ -1576,9 +1581,10 @@
    "eventlog_supp": 1.1,
    "interlck": 0.2,
    "lstrcpynW": 0.2,
-   "lstrlen": 0.2
+   "lstrlen": 0.2,
+   "DxgkrnlSched": 0.0
   },
-  "suites": 77,
-  "tests": 8093
+  "suites": 78,
+  "tests": 8126
  }
 }

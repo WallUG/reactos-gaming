@@ -240,20 +240,27 @@ Lo que NO hay, y por que:
 
 ### R3. Planificador de GPU
 
-Estado verificado: `CreateContext`, `DestroyContext`, `Render`,
-`SetContextSchedulingPriority` y `GetContextSchedulingPriority` son stub.
+Estado verificado: **hecho en la Fase 5.4** (el kernel implementa las seis APIs
+en `drivers/wddm/dxgkrnl/dxgsched.c`; antes eran stub). Lo que queda para el
+path de hardware:
 
-Trabajo:
-
-- Contextos y sus prioridades.
-- Colas de hardware (`DxgkDdiCreateHardwareQueue` en el modelo Win8+).
+- Colas de hardware (`DxgkDdiCreateHardwareQueue` en el modelo Win8+): son de
+  la WDDM 2.0 y este arbol es WDDM 1.0, con los callbacks de contexto sin
+  estructura definida en el SDK.
 - Preemption y callbacks de scheduler (`DxgkSqmSetSchedulerCallbackState`,
   `DpiSetSchedulerCallbackState`).
 - Construccion del comando submission: es la parte que de verdad habla con el
-  hardware.
+  hardware (el buffer de comandos y su ejecucion).
 
-Salida verificable: dos contextos con prioridades distintas compiten por la GPU
-de forma determinista.
+Lo que si hace el kernel ahora: contextos con dueno (proceso y device), las
+seis APIs de contexto y render, la prioridad con las clases del SDK
+(`D3DKMT_SCHEDULINGPRIORITYCLASS`), un dueno de la GPU por adaptador con
+preempcion por prioridad, el drain de `D3DKMTWaitForIdle` y la salida
+observable en `D3DKMT_RENDER.QueuedBufferCount`.
+
+Salida verificable: **cumplida** — dos contextos con prioridades distintas
+compiten por la GPU de forma determinista (apitest `DxgkrnlSched`: 33 checks,
+0 fallos).
 
 ### R4. Flip y presentacion
 

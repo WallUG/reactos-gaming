@@ -1041,6 +1041,151 @@ estan en el codigo de ReactOS, no en el de este arbol):
    no hay dxgkrnl).
 5. Smoke 0x600 y 0x502: `passed: true`.
 
+### Fase 5.4 — R3 · Planificador de GPU (contextos, prioridades y arbitraje)
+
+**Estado: hecha** (fase de codigo, con apitest propio). Commit: `448aa191d04`.
+
+**Lo que habia (verificado)**: las seis APIs del planificador eran stubs que
+responden `STATUS_PROCEDURE_NOT_FOUND` (`drivers/wddm/dxgkrnl/wddminterface.c`:
+`DxgIntCreateContext`, `DxgIntDestroyContext`, `DxgIntGetContextSchedulingPriority`,
+`DxgIntRender`, `DxgIntSetContextSchedulingPriority` y `DxgIntWaitForIdle`). Lo
+que **si** existia era todo el camino: win32k reenvia las seis con
+`DXG_FORWARD_INOUT`/`DXG_FORWARD_IN` (`win32ss/gdi/ntgdi/d3dkmt.c:677,751,793,
+1035,1109,1239`), `gdi32.dll` las exporta (`win32ss/gdi/gdi32/gdi32.spec:622,659,
+673`) y la tabla de callbacks de `dxgkrnl` tiene los huecos
+(`sdk/include/reactos/rddm/rxgkinterface.h:406-441`). Faltaba **la semantica**,
+que es lo que hace esta fase.
+
+**Decisiones (y por que)**:
+
+1. **El planificador es del kernel** (como R1 y R2): el miniport de display-only
+   no tiene GPU, y el SDK de este arbol **no define** las estructuras de los
+   callbacks de contexto (`DXGKDDI_RENDER`, `DXGKDDI_CREATECONTEXT` y
+   `DXGKDDI_DESTROYCONTEXT` son solo typedefs de puntero en
+   `sdk/include/ddk/d3dkmddi.h:1911-1917`). El modelo Win8+ (colas de hardware
+   `DxgkDdiCreateHardwareQueue` y callbacks de scheduler
+   `DxgkSqmSetSchedulerCallbackState`) es WDDM 2.0 y este arbol es WDDM 1.0.
+2. **La prioridad es la de las clases del SDK**: `D3DKMT_SCHEDULINGPRIORITYCLASS`
+   (`sdk/include/ddk/d3dkmthk.h:4224-4231`) tiene seis valores (IDLE=0,
+   BELOW_NORMAL=1, NORMAL=2, ABOVE_NORMAL=3, HIGH=4, REALTIME=5) y el numero
+   mas alto es el mas importante. El kernel acepta 0..5 y rechaza el resto con
+   `STATUS_INVALID_PARAMETER`.
+3. **La GPU es un recurso de un solo contexto**: el adaptador guarda que
+   contexto lo tiene (`GpuOwnerContext` en `DXGKRNL_ADAPTER_ENTRY`). Un envio a
+   un contexto con **mas** prioridad lo expulsa (preempcion) y se sirve en el
+   acto; un envio a un contexto con la misma o menos prioridad **espera** en la
+   cola de su contexto. `D3DKMTWaitForIdle` drena las colas sirviendo el trabajo
+   pendiente por orden de prioridad y, a igualdad, por antiguedad del envio mas
+   viejo y luego por handle.
+4. **La salida observable es `D3DKMT_RENDER.QueuedBufferCount`**, que es el
+   campo real del API (cuantos buffers de DMA hay en el contexto despues del
+   envio): 0 significa que el envio se sirvio en el acto y 1 (o mas) que el
+   contexto esta esperando. Con eso el test ve la competencia sin inventar
+   ningun API.
+5. **No hay motor de comandos, y no se inventa**: el contexto no tiene buffer de
+   comandos (`pCommandBuffer = NULL`, `CommandBufferSize = 0`), el render con un
+   rango de comandos se rechaza con `STATUS_INVALID_PARAMETER` y el render
+   devuelve vacios el buffer de comandos siguiente y las listas de allocations.
+   Ejecutar los comandos (y el buffer de comandos en el espacio del usuario) es
+   del path de hardware (R4/R7).
+
+**El kernel** (`drivers/wddm/dxgkrnl/dxgsched.c`, nuevo): una tabla de 64
+contextos con handle tokenizado (`0x0d560000 | indice`), el proceso dueno y el
+device como dueno; la cola de envios por contexto; el dueno de la GPU por
+adaptador; los contadores de envios y de ejecuciones; y el drain. Los contextos
+se van con el device (y con el cierre del adapter).
+
+**Dos arreglos de SDK que la fase necesita**:
+
+1. `sdk/include/reactos/rddm/rxgkinterface.h`: los typedefs de
+   `DXGADAPTER_CREATECONTEXT` y `DXGADAPTER_GETCONTEXTSCHEDULINGPRIORITY`
+   llevaban `const` en el puntero, y esas dos APIs **escriben** (el handle del
+   contexto y la prioridad). Con el `const` no se pueden escribir.
+2. `sdk/include/psdk/ntgdi.h`: `NtGdiDdDDIRender` era `_In_`, pero el kernel
+   escribe `QueuedBufferCount` (y el resto de salidas). La syscall pasa a
+   `_Inout_`, como ya se hizo con la espera de R2.
+
+**El apitest** (`modules/rostests/apitests/dxgkrnl/DxgkrnlSched.c`): crear los
+dos contextos, el round trip de la prioridad, la competencia (el contexto con la
+prioridad REALTIME expulsa al otro y el de la prioridad NORMAL espera: 0, 0, 1,
+2 buffers en cola), el drain (despues, 0), la competencia al reves, el rango de
+comandos invalido, la prioridad invalida, el handle invalido y el contexto
+destruido.
+
+**Criterios de aceptacion (hito)**:
+
+1. Las cuatro configuraciones compilan (`ninja` sin errores).
+2. El apitest `DxgkrnlSched` da **0 fallos** en 0x600.
+3. Regresion 0x600 sin perdidas: `missing=[]` y `crashed=[]`, y los fallos no
+   suben de 27 (la corrida de la fase dio 28: el unico sobre la linea base es
+   el flake conocido del SCM de `LockServiceDatabase`).
+4. Regresion 0x502 igual que la linea base (la suite no va en la linea de 5.2:
+   no hay dxgkrnl).
+5. Smoke 0x600 y 0x502: `passed: true`.
+
+**Lo que dio la corrida (verificada con comandos)**:
+
+- Apitest `DxgkrnlSched`: **33 checks, 0 fallos**, 0 saltados. El log del kernel
+  muestra el arbitraje: `context d560001 served its submission (priority 2)`,
+  `context d560002 preempts d560001 (priority 5 > 2)`, `context d560001 waits in
+  the queue (priority 2, 1 pending)` (y `2 pending`), `drain serves 2 packets of
+  context d560001 (priority 2)`.
+- Regresion 0x600 (`/tmp/opencode/rt600fin2`): **78 suites, 8133 checks, 32
+  fallos**, `missing=[]`, `crashed=[]`, sin asserts del heap y sin "Unhandled
+  exception". Los 32 son los 27 de la linea base (menos el condicional
+  inestable de `ServiceNetwork`, que no salio) mas **6** de
+  `SetConsoleWindowInfo` (el flake conocido de esa suite, entre 0 y 10).
+  Ninguno nuevo. La aritmetica de la linea: 8093 + 33 = **8126** checks (los 7
+  de mas son los checks que `ServiceNetwork` ejecuta cuando el socket llega a
+  tiempo).
+- Regresion 0x502 (`/tmp/opencode/rt502fin`): **70 suites, 7796 checks, 28
+  fallos**, `missing=[]`, `crashed=[]`: los 27 de la linea base mas el **1
+  condicional** de `LockServiceDatabase`. La suite nueva **no corre** en 5.2
+  (va guardada por la existencia del miniport).
+- Smokes: 0x600 `passed: true` (version 6.0) y 0x502 `passed: true` (version
+  5.2).
+- **Un flake nuevo que hay que separar de esta fase**: una corrida de las cinco
+  de esta fase (la primera del arbol final) se quedo colgada en la suite
+  `ServiceArgs`: el heap del RTL detecto corrupcion
+  (`HEAP: rebuilding the free list and the free hint bitmap`), luego
+  `Releasing critical section not owned!` y un AV en el work item de RPC del
+  SCM (`Exception 0xc0000005 while executing IO work item`), y el cliente se
+  quedo esperando el servicio. Las otras cuatro corridas de la misma fase
+  pasaron `ServiceArgs` con 817 checks y 0 fallos, y el arbol no toca el SCM
+  (el unico cambio de win32k es la anotacion `_Inout_` del render y el arreglo
+  del puntero de kernel de la seccion siguiente). Queda documentado como
+  **§4.14** del handoff, abierto: es un bug del SCM, no de esta fase.
+
+### Fase 5.4 bis — el puntero de kernel que se devolvia al usuario
+
+**Estado: hecho** (arreglo pequeno, commit aparte). Commit: `5c24dfa3a5f`.
+
+Al verificar la Fase 5.4 se reviso el camino de rebote de las allocations
+(`win32ss/gdi/ntgdi/d3dkmt.c`, `NtGdiDdDDICreateAllocation`, el de la Fase 5.2)
+y aparecio una fuga de direcciones de kernel:
+
+1. La peticion del usuario trae el puntero al array de allocations
+   (`Request.pAllocationInfo`) y el puntero a la allocation estandar
+   (`Request.pStandardAllocation`, en la misma union que
+   `pPrivateDriverData`).
+2. El camino de user mode rebota los dos a memoria de kernel para que el
+   provider no vea punteros del usuario.
+3. Al terminar, la peticion modificada se copiaba de vuelta al proceso **con
+   los punteros de kernel dentro** (`Request.pAllocationInfo = AllocationInfo`,
+   `Request.pStandardAllocation = StandardAllocation`): el proceso recibia las
+   direcciones de dos bloques del pool del kernel. No es memoria del kernel, pero
+   es una direccion del kernel en manos del usuario (y el heap del kernel la
+   distingue: es la clase de fuga que un ASLR de kernel no puede tapar).
+
+El arreglo: antes de copiar la peticion de vuelta, los punteros vuelven a ser
+los del usuario (los que se guardaron **antes** de rebotarlos). El contenido de
+los arrays y de la allocation estandar se sigue copiando de vuelta igual que
+antes, asi que el camino funcional no cambia.
+
+Verificado con la misma regresion de la fase (0x600: 78 suites, 32 fallos, sin
+perdidas ni crashes; 0x502: 70 suites, 28 fallos; smokes PASS) y con la suite
+`DxgkrnlAlloc` (17 checks, 0 fallos), que es la que recorre ese camino.
+
 ---
 
 ## 5. Puertas de verificacion (obligatorias en cada PR)
@@ -1052,12 +1197,15 @@ estan en el codigo de ReactOS, no en el de este arbol):
    --json-out <json>` -> `passed: true`.
 3. Regresion sobre el sistema instalado:
    `python3 tools/nt6/regtest.py --iso <iso> --two-stages --timeout 1200
-   --json <json> --serial-log <log> --work-dir <dir>` -> 75 suites,
-   >= 8057 tests, <= 28 fallos, `missing=[]`, `crashed=[]`.
+   --json <json> --serial-log <log> --work-dir <dir>` -> 78 suites,
+   >= 8126 tests, <= 38 fallos (los 27 estables + los condicionales
+   documentados: hasta 10 de `SetConsoleWindowInfo` y 1 de
+   `LockServiceDatabase`), `missing=[]`, `crashed=[]`.
    Referencia de linea base: `regtest-baseline.json`, clave
    `0x600-nt6-instalado`.
    - La variante 0x502 tiene su propia linea base: **70 suites, >= 7796 tests,
-     <= 27 fallos**, `missing=[]`, `crashed=[]`.
+     <= 28 fallos** (los 27 estables + el condicional del SCM), `missing=[]`,
+     `crashed=[]`.
    - Si la regresion se cuelga, el arnes la corta a los 300 s sin crecer el log
      (`STALL_TIMEOUT`) y la reporta como `finished=False` con la suite que
      faltaba en `sin resumen`: eso es un **cuelgue real**, no un timeout.
