@@ -1787,13 +1787,25 @@ python3 tools/nt6/inventory.py --help
     cuenta lo que se hizo de verdad en la 5.1 y lo que quedo fuera).
 5. **Etapas 5 a 7** (controladores, migracion del kernel, consolidacion): la
    6 depende de cerrar los contratos de D2 (`ETHREAD`/`EPROCESS` mas grandes
-   que en Windows NT 6.0).
+   que en Windows NT 6.0). **La Etapa 5 (controladores y servicios del
+   ejecutivo) ha empezado**: la primera rebanada, **E5.1**, es el contrato de
+   propiedades de dispositivo (DEVPKEY) de punta a punta, y esta definida en
+   `docs/nt6/ETAPA5.md` con sus criterios de aceptacion. Ojo con la
+   numeracion: las "Fases 5.1 a 5.4" de este documento son sub-fases de la
+   Etapa 4 (graficos, R0 a R3) y estan cerradas; la Etapa 5 del plan es otra
+   cosa.
 
-### La siguiente fase (DEFINIDA, NO EMPEZADA): la causa de la corrupcion del heap de RTL
+### La fase del heap de RTL (CERRADA): lo que quedo abierto
 
-**Estado: definida el 27 de octubre de 2026. El codigo no se toca hasta que se
-decida empezar.** Esta seccion es la definicion; el trabajo empieza en el
-proximo paso, no antes.
+**Estado: cerrada el 28 de octubre de 2026.** La causa del sintoma del heap
+la encontraron los bugs del SCM: tres use-after-free encadenados (4.5, 4.7 y
+4.13) mas la E/S pendiente del camino de error de `CreateServiceW` (4.16), los
+dos ultimos corregidos y verificados en las dos builds. Lo que **sigue
+abierto** es el crash del cliente (`threaddata->cs.DebugInfo == 0x0E`), cuyo
+origen no esta identificado: el motor NDR es identico a Wine salvo el
+endurecimiento `safe_*`, y las escrituras de punteros NDR no pasan por el
+control de limites, asi que la hipotesis NDR quedo descartada. La seccion que
+sigue es el historico de la busqueda, para no repetirla.
 
 **Objetivo**: encontrar **quien** escribe en un bloque del heap ya liberado (o
 que lo libera dos veces) durante el ciclo de vida de un servicio, que es lo que
