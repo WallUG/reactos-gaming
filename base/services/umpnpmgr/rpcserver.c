@@ -1916,6 +1916,8 @@ PNP_GetDeviceRegProp(
     HKEY hKey = NULL;
     LONG lError;
     NTSTATUS Status;
+    PNP_PROP_SIZE BufferSize;
+    PNP_PROP_SIZE RequiredSize;
 
     UNREFERENCED_PARAMETER(hBinding);
 
@@ -1942,8 +1944,11 @@ PNP_GetDeviceRegProp(
         goto done;
     }
 
-    if (*pulLength < *pulTransferLen)
-        *pulLength = *pulTransferLen;
+    /* The stub of the RPC reserved the output buffer with the size that the
+       client sent in *pulTransferLen (the size_is of the IDL). That is the
+       only size that can be used: announcing a bigger one would let the
+       registry or the kernel write past the end of the buffer. */
+    BufferSize = *pulTransferLen;
 
     *pulTransferLen = 0;
 
@@ -2121,12 +2126,14 @@ PNP_GetDeviceRegProp(
             goto done;
         }
 
+        RequiredSize = BufferSize;
         lError = RegQueryValueExW(hKey,
                                   lpValueName,
                                   NULL,
                                   pulRegDataType,
                                   Buffer,
-                                  pulLength);
+                                  &RequiredSize);
+        *pulLength = RequiredSize;
         if (lError != ERROR_SUCCESS)
         {
             if (lError == ERROR_MORE_DATA)
@@ -2139,6 +2146,12 @@ PNP_GetDeviceRegProp(
                 ret = CR_NO_SUCH_VALUE;
             }
         }
+        else if (RequiredSize > BufferSize)
+        {
+            /* The registry gave more data than the buffer that the stub of
+               the RPC reserved, so it cannot be transferred */
+            ret = CR_BUFFER_SMALL;
+        }
     }
     else
     {
@@ -2146,7 +2159,7 @@ PNP_GetDeviceRegProp(
         RtlInitUnicodeString(&PlugPlayData.DeviceInstance,
                              pDeviceID);
         PlugPlayData.Buffer = Buffer;
-        PlugPlayData.BufferSize = *pulLength;
+        PlugPlayData.BufferSize = BufferSize;
 
         Status = NtPlugPlayControl(PlugPlayControlProperty,
                                    (PVOID)&PlugPlayData,
@@ -2911,6 +2924,8 @@ PNP_GetClassRegProp(
     HKEY hInstKey = NULL;
     HKEY hPropKey = NULL;
     LONG lError;
+    PNP_RPC_STRING_LEN BufferSize;
+    PNP_RPC_STRING_LEN RequiredSize;
 
     UNREFERENCED_PARAMETER(hBinding);
 
@@ -2930,8 +2945,11 @@ PNP_GetClassRegProp(
         goto done;
     }
 
-    if (*pulLength < *pulTransferLen)
-        *pulLength = *pulTransferLen;
+    /* The stub of the RPC reserved the output buffer with the size that the
+       client sent in *pulTransferLen (the size_is of the IDL). That is the
+       only size that can be used: announcing a bigger one would let the
+       registry write past the end of the buffer. */
+    BufferSize = *pulTransferLen;
 
     *pulTransferLen = 0;
 
@@ -2984,12 +3002,14 @@ PNP_GetClassRegProp(
         goto done;
     }
 
+    RequiredSize = BufferSize;
     lError = RegQueryValueExW(hPropKey,
                               lpValueName,
                               NULL,
                               pulRegDataType,
                               Buffer,
-                              pulLength);
+                              &RequiredSize);
+    *pulLength = RequiredSize;
     if (lError != ERROR_SUCCESS)
     {
         if (lError == ERROR_MORE_DATA)
@@ -3001,6 +3021,12 @@ PNP_GetClassRegProp(
             *pulLength = 0;
             ret = CR_NO_SUCH_VALUE;
         }
+    }
+    else if (RequiredSize > BufferSize)
+    {
+        /* The registry gave more data than the buffer that the stub of the
+           RPC reserved, so it cannot be transferred */
+        ret = CR_BUFFER_SMALL;
     }
 
 done:
@@ -5450,6 +5476,8 @@ PNP_GetCustomDevProp(
     HKEY hParamKey = NULL;
     LONG lError;
     CONFIGRET ret = CR_SUCCESS;
+    PNP_RPC_STRING_LEN BufferSize;
+    PNP_RPC_STRING_LEN RequiredSize;
 
     UNREFERENCED_PARAMETER(hBinding);
 
@@ -5470,8 +5498,11 @@ PNP_GetCustomDevProp(
     if (!IsValidDeviceInstanceID(pDeviceID))
         return CR_INVALID_DEVINST;
 
-    if (*pulLength < *pulTransferLen)
-        *pulLength = *pulTransferLen;
+    /* The stub of the RPC reserved the output buffer with the size that the
+       client sent in *pulLength (the size_is of the IDL). That is the only
+       size that can be used: announcing a bigger one would let the registry
+       write past the end of the buffer. */
+    BufferSize = *pulLength;
 
     *pulTransferLen = 0;
 
@@ -5497,12 +5528,14 @@ PNP_GetCustomDevProp(
         goto done;
     }
 
+    RequiredSize = BufferSize;
     lError = RegQueryValueExW(hParamKey,
                               CustomPropName,
                               NULL,
                               pulRegDataType,
                               Buffer,
-                              pulLength);
+                              &RequiredSize);
+    *pulLength = RequiredSize;
     if (lError != ERROR_SUCCESS)
     {
         if (lError == ERROR_MORE_DATA)
@@ -5514,6 +5547,12 @@ PNP_GetCustomDevProp(
             *pulLength = 0;
             ret = CR_NO_SUCH_VALUE;
         }
+    }
+    else if (RequiredSize > BufferSize)
+    {
+        /* The registry gave more data than the buffer that the stub of the
+           RPC reserved, so it cannot be transferred */
+        ret = CR_BUFFER_SMALL;
     }
 
 done:
