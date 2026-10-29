@@ -648,6 +648,7 @@ apitest propio).
 ### 3.4 Commits recientes (no reverterlos)
 
 ```
+2847ee8defb [NT6] Documenta la rebanada de nodos de procesador
 1d2b1aed1c4 [NT6] Implementa las primitivas de nodos de procesador del kernel
 00b077002a8 [NT6] Documenta la rebanada de afinidad por hilo
 894e17b443c [NT6] Implementa las primitivas de afinidad por hilo del kernel

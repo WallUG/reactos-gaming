@@ -760,6 +760,7 @@ Se escribieron antes del cambio, en `/home/demox/orch/ESTADO-e6.md`.
 | Hash | Commit |
 | --- | --- |
 | `1d2b1aed1c4` | `[NT6] Implementa las primitivas de nodos de procesador del kernel` (E6.4, codigo) |
+| `2847ee8defb` | `[NT6] Documenta la rebanada de nodos de procesador` (E6.4, documentacion) |
 
 ### 5.7 Verificacion ejecutada
 
