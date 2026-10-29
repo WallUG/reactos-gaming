@@ -334,6 +334,7 @@ Se escribieron antes del cambio, en `/home/demox/orch/ESTADO-e6.md`.
 | Hash | Commit |
 | --- | --- |
 | `f4c20719a6f` | `[NT6] Implementa la enumeracion de procesadores con grupos` (E6.2, codigo) |
+| `830d5244db9` | `[NT6] Documenta la rebanada de enumeracion de procesadores con grupos` (E6.2, documentacion) |
 
 ### 3.7 Verificacion ejecutada
 

@@ -632,6 +632,7 @@ apitest propio).
 ### 3.4 Commits recientes (no reverterlos)
 
 ```
+830d5244db9 [NT6] Documenta la rebanada de enumeracion de procesadores con grupos
 f4c20719a6f [NT6] Implementa la enumeracion de procesadores con grupos
 fc0900da57b [NT6] Documenta la rebanada de numeracion de procesadores
 c48178ae4b0 [NT6] Implementa la numeracion de procesadores en el kernel
