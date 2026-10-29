@@ -624,6 +624,7 @@ apitest propio).
 ### 3.4 Commits recientes (no reverterlos)
 
 ```
+fc0900da57b [NT6] Documenta la rebanada de numeracion de procesadores
 c48178ae4b0 [NT6] Implementa la numeracion de procesadores en el kernel
 d53f0b806b8 [NT6] Documenta el cierre de la rebanada de propiedades de dispositivo
 48ee2ca398f [NT6] Anade la suite de pruebas de propiedades de dispositivo PnpDevProps

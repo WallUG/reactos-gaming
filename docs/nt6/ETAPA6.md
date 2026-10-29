@@ -157,7 +157,8 @@ Se escribieron antes del cambio, en `/home/demox/orch/ESTADO-e6.md`.
 
 | Hash | Commit |
 | --- | --- |
-| `c48178ae4b0` | `[NT6] Implementa la numeracion de procesadores en el kernel` (E6.1) |
+| `c48178ae4b0` | `[NT6] Implementa la numeracion de procesadores en el kernel` (E6.1, codigo) |
+| `fc0900da57b` | `[NT6] Documenta la rebanada de numeracion de procesadores` (E6.1, documentacion) |
 
 ### 2.7 Verificacion ejecutada
 
