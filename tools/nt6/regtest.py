@@ -49,6 +49,13 @@ KDB_IGNORE = b"i\n"
 # with "o" (break once), the following prompt with "bt" (print the stack) and
 # the last one with "g" (go). The cycle restarts on the next break.
 KDB_STACK_ANSWERS = (b"o\n", b"bt\n", b"g\n")
+# The debugger also stops at the pager of a long output (a stack trace, for
+# instance) and asks for a single key: "--- Press q to abort, any other key to
+# continue ---". The guest waits there forever if nobody answers, and the whole
+# run is lost, so any key other than "q" is sent. The newline that goes with it
+# leaves an empty command behind instead of half a command.
+PAGER_PROMPT = "Press q to abort"
+PAGER_ANSWER = b"r\n"
 
 
 class SuiteTracker:
@@ -145,6 +152,9 @@ def serial_reader(path, serial_log, stop, kdb_stack=False, tracker=None):
 
     With kdb_stack the debugger is asked for the stack of the faulting
     context before the guest is resumed.
+
+    The pager of the debugger ("Press q to abort") is answered as well: it
+    waits for a single key and the guest never comes back from it on its own.
     """
     pending = ""
     at_prompt = False
@@ -188,6 +198,15 @@ def serial_reader(path, serial_log, stop, kdb_stack=False, tracker=None):
                                     prompt_index += 1
                                 else:
                                     answer = KDB_IGNORE
+                                try:
+                                    client.sendall(answer)
+                                except OSError:
+                                    pass
+                            elif PAGER_PROMPT in pending:
+                                pending = ""
+                                at_prompt = True
+                                last_prompt = time.monotonic()
+                                answer = PAGER_ANSWER
                                 try:
                                     client.sendall(answer)
                                 except OSError:
