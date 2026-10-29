@@ -30,11 +30,12 @@ El plan original esta en `/home/demox/PLAN_INTEGRACION_NT5.2_TO_NT6.0.md`
 
 | Documento | Que contiene |
 | --- | --- |
-| `docs/nt6/MATRIZ-SOPORTE.md` | Estado por area, desviaciones conocidas (D1..D15), fases del plan, que falta |
+| `docs/nt6/MATRIZ-SOPORTE.md` | Estado por area, desviaciones conocidas (D1..D28), fases del plan, que falta |
 | `docs/nt6/BASELINE-TESTS.md` | Linea base real de la regresion (por suite, por config) |
 | `docs/nt6/REGTEST.md` | Como funciona el arnes, como ejecutar cada variante, historial |
 | `docs/nt6/regtest-baseline.json` | Baseline machine-readable de la regresion |
 | `docs/nt6/ETAPA2.md`, `ETAPA3.md` | Detalle de las APIs de usuario implementadas y sus huecos |
+| `docs/nt6/ETAPA6.md` | **Etapa 6 (migracion del kernel)**: la numeracion de procesadores (E6.1) y la enumeracion con grupos (E6.2), con su semantica, sus desviaciones, sus suites y los resultados medidos de las dos lineas base |
 | `docs/nt6/ETAPA4.md` | **Plan de ejecucion de la Etapa 4 (graficos)**: decision 0x600-only, las 6 fases con sus criterios de aceptacion, los tres prototipos del usuario y su estado real, el hallazgo de que las dos mitades del prototipo no encajan, y la estrategia de agentes |
 | `docs/nt6/WDDM-ROADMAP.md` | Camino de largo plazo a WDDM completo con GPU (R0 a R7), dependencias entre segmentos y metricas de avance |
 | `docs/nt6/CONTRATOS-NT6.md` | Contratos NT 6.0 del NDK (ETHREAD/EPROCESS) |
@@ -149,7 +150,7 @@ Cuando un test falle y el error impreso no cuadre, **sospecha de esto primero**.
 | Config | Suites | Tests | Fallos | Condicionales | Perdidas | Crash |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | `0x502` (5.2) | 70 | 7796 | **27** | +10 (`SetConsoleWindowInfo`), +1 (`ServiceNetwork`, inestable) | 0 | 0 |
-| `0x600-nt6` (6.0) | 80 | 8162 | **27** | +10 (`SetConsoleWindowInfo`), +1 (`LockServiceDatabase`), +1 (`ServiceNetwork`, inestable) | 0 | 0 |
+| `0x600-nt6` (6.0) | 81 | 8184 | **27** | +10 (`SetConsoleWindowInfo`), +1 (`LockServiceDatabase`), +1 (`ServiceNetwork`, inestable) | 0 | 0 |
 
 Los 26 fallos estables de 5.2 (identicos en NT6): `FindActCtxSectionStringW` (10),
 `SystemFirmware` (10), `DefaultActCtx` (1), `JapaneseCalendar` (1),
@@ -214,6 +215,13 @@ tests de modo usuario** de kmtest
 exportaciones de Vista. En 5.2 la suite **no existe** (ni en el binario ni
 en el arnes) y la corrida da **70 suites, 7796 checks y 27 fallos**. Smoke de
 la 0x600: `passed: true` (23.0 s). Detalle en `docs/nt6/ETAPA6.md`.
+La corrida de la rebanada de enumeracion con grupos (E6.2) da **81 suites,
+8184 checks y 27 fallos** (`missing=[]`, `crashed=[]`): se sumo
+`KeProcessorGroup` (kmtest, **22 checks y 0 fallos**), con la definicion
+`KMT_KE_PROCESSOR_GROUP_TEST` que, como la anterior, solo existe en la build
+con el conjunto de exportaciones de Vista. En 5.2 la suite **no existe** y la
+corrida sigue en **70 suites, 7796 checks y 27 fallos**. Smoke de la 0x600:
+`passed: true` (109.9 s). Detalle en `docs/nt6/ETAPA6.md` seccion 3.
 La linea base de 0x502 **tambien** sube a **70 suites**
 (7780 + 16 checks): la suite nueva vive en `gdi32_apitest.exe`, que existe en
 las dos lineas, y resuelve las exports por nombre en `gdi32.dll` o, en 5.2, en
@@ -624,6 +632,7 @@ apitest propio).
 ### 3.4 Commits recientes (no reverterlos)
 
 ```
+f4c20719a6f [NT6] Implementa la enumeracion de procesadores con grupos
 fc0900da57b [NT6] Documenta la rebanada de numeracion de procesadores
 c48178ae4b0 [NT6] Implementa la numeracion de procesadores en el kernel
 d53f0b806b8 [NT6] Documenta el cierre de la rebanada de propiedades de dispositivo
@@ -1621,6 +1630,25 @@ Estas te van a hacer perder una hora si no las sabes. Todas estan verificadas.
     `ListTests()` mezcla las dos listas con `CompareTestNames()`) y el alta en
     el `.cmd` del arnes.
 
+13. **Exportar una API cambia el comportamiento de quien la busca por
+    nombre.** `MmGetSystemRoutineAddress()` no pregunta si la API esta
+    implementada: pregunta si esta **exportada**. El WDF del arbol usa eso
+    para decidir que camino tomar: `FX_DRIVER_TRACKER_CACHE_AWARE::Register()`
+    (`sdk/lib/drivers/wdf/kmdf/src/core/fxbugcheckcallback.cpp:1038`) busca
+    `KeQueryMaximumProcessorCountEx` y, si la encuentra, la llama con
+    `ALL_PROCESSOR_GROUPS` (0xFFFF) para saber cuantos procesadores hay; si
+    no la encuentra, cae a `KeQueryMaximumProcessorCount` y, si tampoco, usa
+    `KeNumberProcessors`. Al exportar `KeQueryMaximumProcessorCountEx` en la
+    rebanada E6.2, el WDF paso a usar el camino nuevo, y una implementacion
+    que devolvia 0 para todo grupo distinto del 0 lo hizo **reservar 0
+    bytes**: el kernel caia en la asercion `NumberOfBytes != 0` de
+    `ExAllocatePoolWithTag` (`ntoskrnl/mm/ARM3/expool.c:1922`) al cargar
+    `cdrom.sys`, y **la regresion entera se perdia** (0 suites, no 81). La
+    solucion fue implementar el caso `ALL_PROCESSOR_GROUPS` como lo hace
+    Windows (devuelve la suma de todos los grupos). Regla: antes de exportar
+    una API, buscar en el arbol **quien la busca por nombre** y que hace con
+    cada valor de retorno, y no solo quien la llama por enlace directo.
+
 ---
 
 ## 6. Comandos exactos (copiar y pegar)
@@ -1840,20 +1868,31 @@ python3 tools/nt6/inventory.py --help
    criterio de salida de la etapa). Ojo con la numeracion: las "Fases 5.1 a
    5.4" de este documento son sub-fases de la Etapa 4 (graficos, R0 a R3) y
    estan cerradas; la Etapa 5 del plan es otra cosa.
-   **La Etapa 6 (migracion del kernel) ha empezado y su primera rebanada esta
-   CERRADA**: la numeracion de procesadores del kernel
+   **La Etapa 6 (migracion del kernel) ha empezado y sus dos primeras
+   rebanadas estan CERRADAS**: la numeracion de procesadores del kernel
    (`KeGetProcessorNumberFromIndex` y `KeGetProcessorIndexFromNumber`, en
    `ntoskrnl/ke/processor.c`, exportadas con `-version=0x600+`), con la suite
-   propia `KeProcessorNumber` (kmtest, 14 checks, 0 fallos). Las desviaciones
-   D23 a D25 de `docs/nt6/MATRIZ-SOPORTE.md` documentan que el arbol no tiene
-   grupos de procesadores, que el centinela de error es `MAXIMUM_PROCESSORS`
-   del arbol y que las dos APIs son de Windows 7 en el SDK pero se exportan
-   con 0x600 porque el proyecto solo tiene dos conjuntos de exportaciones.
-   La definicion de la etapa y el orden propuesto estan en
-   `docs/nt6/ETAPA6.md`; el siguiente bloque es la enumeracion con grupos
-   (`KeGetCurrentProcessorNumberEx`, `KeQueryActiveProcessorCountEx`,
-   `KeQueryMaximumProcessorCountEx`, `KeQueryActiveGroupCount` y
-   `KeQueryMaximumGroupCount`) y despues la afinidad por hilo.
+   propia `KeProcessorNumber` (kmtest, 14 checks, 0 fallos), y la
+   enumeracion con grupos (`KeQueryActiveGroupCount`,
+   `KeQueryMaximumGroupCount`, `KeQueryActiveProcessorCountEx`,
+   `KeQueryMaximumProcessorCountEx`, `KeQueryGroupAffinity`,
+   `KeGetCurrentProcessorNumberEx` y `KeQueryMaximumProcessorCount`), con la
+   suite propia `KeProcessorGroup` (kmtest, 22 checks, 0 fallos). Las
+   desviaciones D23 a D28 de `docs/nt6/MATRIZ-SOPORTE.md` documentan que el
+   arbol no tiene grupos de procesadores, que el centinela de error es
+   `MAXIMUM_PROCESSORS` del arbol, que las APIs son de Windows 7 en el SDK
+   pero se exportan con 0x600 porque el proyecto solo tiene dos conjuntos de
+   exportaciones, que las dos funciones de cuenta tienen que aceptar
+   `ALL_PROCESSOR_GROUPS` (lo exige el WDF, ver la trampa 13) y que
+   `KeMaximumProcessors` tiene que existir tambien en el kernel
+   monoprocessor. La definicion de la etapa esta en `docs/nt6/ETAPA6.md`; el
+   siguiente bloque es la **afinidad por hilo**
+   (`KeSetSystemAffinityThreadEx`, `KeRevertToUserAffinityThreadEx`,
+   `KeSetSystemGroupAffinityThread`, `KeRevertToUserGroupAffinityThread`),
+   que tiene estado por hilo y contrato de transicion, y despues los
+   **nodos de procesador** (`KeQueryNodeActiveAffinity`,
+   `KeQueryNodeMaximumProcessorCount`, `KeGetCurrentNodeNumber`,
+   `KeQueryHighestNodeNumber`).
 
 ### La fase del heap de RTL (CERRADA): lo que quedo abierto
 
@@ -2057,12 +2096,15 @@ boot/bootdata/hivesys-dxgkrnl.inf  servicios DXGKrnl y WddmDod, solo en 0x600
 modules/rostests/apitests/dxgkrnl/ test propio del PR: arrancar el servicio
 modules/rostests/kmtests/dxgkrnl/  kmtest del handshake RDDM <-> DxgKrnl
 modules/rostests/kmtests/ntos_ke/  kmtest de la numeracion de procesadores
-                               (etapa 6, E6.1): driver en modo kernel + test
-                               de modo usuario
+                               (etapa 6, E6.1) y de la enumeracion con
+                               grupos (etapa 6, E6.2): driver en modo kernel
+                               + test de modo usuario
 modules/rostests/kmtests/kmtest/testlist.c  lista MANUAL de los tests de modo
                                usuario de kmtest (trampa 12)
-ntoskrnl/ke/processor.c         KeGetProcessorNumberFromIndex y
-                               KeGetProcessorIndexFromNumber (etapa 6, E6.1)
+ntoskrnl/ke/processor.c         KeGetProcessorNumberFromIndex,
+                               KeGetProcessorIndexFromNumber (etapa 6, E6.1) y
+                               las seis primitivas de enumeracion con grupos
+                               mas KeQueryMaximumProcessorCount (E6.2)
 modules/rostests/apitests/gdi32/D3dkmtContract.c  contrato de las exports
                                D3DKMT* desde user mode (fase 4.5)
 sdk/lib/rtl/actctx.c          contexto de activacion
@@ -2133,8 +2175,11 @@ sustituido) que que haya una regresion real.
 
 ReactOS con migracion a NT 6.0; cuatro configuraciones que compilan y
 arrancan; regresion real con 70 suites sobre el sistema instalado en 5.2
-(7796 tests y 27 fallos estables) y 75 suites en 6.0 (8057 tests y 27 fallos),
-con el driver `dxgkrnl` **instalado y cargando** en el invitado, el handshake
+(7796 tests y 27 fallos estables) y 81 suites en 6.0 (8184 tests y 27 fallos),
+con la **Etapa 6 (migracion del kernel) empezada y sus dos primeras rebanadas
+cerradas** (la numeracion de procesadores y la enumeracion con grupos, ambas
+con suite propia de kmtest y con sus APIs exportadas solo en 0x600), el driver
+`dxgkrnl` **instalado y cargando** en el invitado, el handshake
 `dxgkrnl` <-> miniport (`\Device\DxgKrnl` + `IOCTL_VIDEO_DDI_FUNC_REGISTER` +
 `DpiInitialize`) **verificado con un kmtest de kernel**, el **miniport RDDM
 display-only** (`wddm_dod.sys`) **registrandose de verdad** con `dxgkrnl` (las
