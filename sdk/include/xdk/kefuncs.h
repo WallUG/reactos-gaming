@@ -1331,12 +1331,14 @@ KeRestoreExtendedProcessorState(
   _In_ _Requires_lock_held_(*_Curr_) _Releases_lock_(*_Curr_)
     PXSTATE_SAVE XStateSave);
 
+NTKERNELAPI
 NTSTATUS
 NTAPI
 KeGetProcessorNumberFromIndex(
   _In_ ULONG ProcIndex,
   _Out_ PPROCESSOR_NUMBER ProcNumber);
 
+NTKERNELAPI
 ULONG
 NTAPI
 KeGetProcessorIndexFromNumber(

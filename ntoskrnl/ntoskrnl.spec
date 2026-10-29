@@ -593,6 +593,8 @@
 @ stdcall KeGenericCallDpc(ptr ptr)
 @ stdcall KeGetCurrentThread()
 @ stdcall KeGetPreviousMode()
+@ stdcall -version=0x600+ KeGetProcessorIndexFromNumber(ptr)
+@ stdcall -version=0x600+ KeGetProcessorNumberFromIndex(long ptr)
 @ stdcall KeGetRecommendedSharedDataAlignment()
 @ stdcall -arch=i386 KeI386AbiosCall(long ptr ptr long)
 @ stdcall -arch=i386 KeI386AllocateGdtSelectors(ptr long)

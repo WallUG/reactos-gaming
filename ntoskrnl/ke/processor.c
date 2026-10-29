@@ -44,6 +44,74 @@ KeQueryActiveProcessors(VOID)
 }
 
 /**
+ * Counts the processors that are currently active.
+ *
+ * \return The number of bits set in the affinity mask of the active processors.
+ */
+static
+ULONG
+KiCountActiveProcessors(VOID)
+{
+    KAFFINITY Affinity = KeActiveProcessors;
+    ULONG Count = 0;
+
+    while (Affinity != 0)
+    {
+        Affinity &= Affinity - 1;
+        Count++;
+    }
+
+    return Count;
+}
+
+/**
+ * Retrieves the number of the processor with the given index.
+ *
+ * \param ProcIndex Index of the processor.
+ * \param ProcNumber Pointer to a PROCESSOR_NUMBER structure that receives the processor number.
+ *
+ * \return NTSTATUS STATUS_SUCCESS or STATUS_INVALID_PARAMETER.
+ */
+NTSTATUS
+NTAPI
+KeGetProcessorNumberFromIndex(
+    _In_ ULONG ProcIndex,
+    _Out_ PPROCESSOR_NUMBER ProcNumber)
+{
+    if (ProcIndex >= KiCountActiveProcessors())
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    ProcNumber->Group = 0;
+    ProcNumber->Number = (UCHAR)ProcIndex;
+    ProcNumber->Reserved = 0;
+
+    return STATUS_SUCCESS;
+}
+
+/**
+ * Retrieves the index of the processor with the given number.
+ *
+ * \param ProcNumber Pointer to a PROCESSOR_NUMBER structure with the processor number.
+ *
+ * \return The index of the processor, or MAXIMUM_PROCESSORS if the number is not valid.
+ */
+ULONG
+NTAPI
+KeGetProcessorIndexFromNumber(
+    _In_ PPROCESSOR_NUMBER ProcNumber)
+{
+    if ((ProcNumber->Group != 0) ||
+        (ProcNumber->Number >= KiCountActiveProcessors()))
+    {
+        return MAXIMUM_PROCESSORS;
+    }
+
+    return ProcNumber->Number;
+}
+
+/**
  * Retrieves the number of the current processor.
  *
  * \param ProcessorNumber Pointer to a PROCESSOR_NUMBER structure that receives the processor number.

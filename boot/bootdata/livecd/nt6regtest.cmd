@@ -297,5 +297,11 @@ if exist "%WINDIR%\bin\pnp_apitest.exe" (
     dbgprint --process --timeout 180 "%WINDIR%\bin\pnp_apitest.exe PnpDevProps"
 )
 
+rem The processor numbering contract of the kernel: the index of every
+rem active processor has to lead to its processor number and back.
+if exist "%WINDIR%\bin\KeProcessorNumber_drv.sys" (
+    dbgprint NT6SUITE KeProcessorNumber
+    dbgprint --process --timeout 180 "%WINDIR%\bin\kmtest.exe KeProcessorNumber"
+)
 
 dbgprint NT6REGTEST-DONE

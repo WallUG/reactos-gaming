@@ -11,6 +11,7 @@ add_subdirectory(hidparse)
 add_subdirectory(kernel32)
 add_subdirectory(ntos_cc)
 add_subdirectory(ntos_io)
+add_subdirectory(ntos_ke)
 add_subdirectory(ntos_mm)
 add_subdirectory(ntos_po)
 add_subdirectory(tcpip)
@@ -188,11 +189,21 @@ list(APPEND KMTEST_SOURCE
 
     kmtest/kmtest.rc)
 
+# The processor numbering test needs the kernel exports of the Vista set.
+if (DLL_EXPORT_VERSION GREATER_EQUAL 0x600)
+    list(APPEND KMTEST_SOURCE
+        ntos_ke/KeProcessorNumber_user.c)
+endif()
+
 add_executable(kmtest ${KMTEST_SOURCE})
 set_module_type(kmtest win32cui)
 target_link_libraries(kmtest ${PSEH_LIB})
 add_importlibs(kmtest fltlib advapi32 ws2_32 msvcrt kernel32 ntdll)
 target_compile_definitions(kmtest PRIVATE KMT_USER_MODE NTDDI_VERSION=NTDDI_WS03SP1)
+# The processor numbering test needs the kernel exports of the Vista set.
+if (DLL_EXPORT_VERSION GREATER_EQUAL 0x600)
+    target_compile_definitions(kmtest PRIVATE KMT_KE_PROCESSOR_NUMBER_TEST)
+endif()
 #add_pch(kmtest include/kmt_test.h)
 add_rostests_file(TARGET kmtest)
 
