@@ -725,6 +725,241 @@ IopGetDeviceProperty(PPLUGPLAY_CONTROL_PROPERTY_DATA PropertyData)
 }
 
 
+/*
+ * The biggest property that can be transferred in a single call. It keeps a
+ * caller from asking the kernel for an arbitrary amount of non paged pool.
+ */
+#define IOP_MAX_DEVICE_PROPERTY_SIZE (1024 * 1024)
+
+static NTSTATUS
+IopGetDevicePropertyData(PPLUGPLAY_CONTROL_DEVICE_PROPERTY_DATA PropertyData)
+{
+    PDEVICE_OBJECT DeviceObject = NULL;
+    UNICODE_STRING DeviceInstance;
+    NTSTATUS Status;
+    ULONG BufferSize;
+    ULONG RequiredSize = 0;
+    DEVPROPKEY PropertyKey;
+    DEVPROPTYPE PropertyType = DEVPROP_TYPE_EMPTY;
+    PVOID Buffer;
+
+    DPRINT("IopGetDevicePropertyData() called\n");
+
+    _SEH2_TRY
+    {
+        PropertyData->RequiredSize = 0;
+        PropertyData->PropertyType = DEVPROP_TYPE_EMPTY;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        return _SEH2_GetExceptionCode();
+    }
+    _SEH2_END;
+
+    Status = IopCaptureUnicodeString(&DeviceInstance, &PropertyData->DeviceInstance);
+    if (!NT_SUCCESS(Status))
+    {
+        return Status;
+    }
+
+    _SEH2_TRY
+    {
+        PropertyKey = PropertyData->PropertyKey;
+        BufferSize = PropertyData->BufferSize;
+        if (BufferSize > IOP_MAX_DEVICE_PROPERTY_SIZE)
+        {
+            Status = STATUS_INVALID_PARAMETER;
+        }
+        else if (BufferSize != 0)
+        {
+            ProbeForWrite(PropertyData->Buffer,
+                          BufferSize,
+                          sizeof(UCHAR));
+        }
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        if (DeviceInstance.Buffer != NULL)
+        {
+            ExFreePool(DeviceInstance.Buffer);
+        }
+        _SEH2_YIELD(return _SEH2_GetExceptionCode());
+    }
+    _SEH2_END;
+
+    if (!NT_SUCCESS(Status))
+    {
+        if (DeviceInstance.Buffer != NULL)
+        {
+            ExFreePool(DeviceInstance.Buffer);
+        }
+        return Status;
+    }
+
+    DeviceObject = IopGetDeviceObjectFromDeviceInstance(&DeviceInstance);
+    if (DeviceInstance.Buffer != NULL)
+    {
+        ExFreePool(DeviceInstance.Buffer);
+    }
+    if (DeviceObject == NULL)
+    {
+        return STATUS_NO_SUCH_DEVICE;
+    }
+
+    Buffer = ExAllocatePoolWithTag(NonPagedPool,
+                                   BufferSize ? BufferSize : 1,
+                                   TAG_IO);
+    if (Buffer == NULL)
+    {
+        ObDereferenceObject(DeviceObject);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    Status = IoGetDevicePropertyData(DeviceObject,
+                                     &PropertyKey,
+                                     0,
+                                     0,
+                                     BufferSize,
+                                     Buffer,
+                                     &RequiredSize,
+                                     &PropertyType);
+
+    ObDereferenceObject(DeviceObject);
+
+    if (NT_SUCCESS(Status) || (Status == STATUS_BUFFER_TOO_SMALL))
+    {
+        _SEH2_TRY
+        {
+            PropertyData->RequiredSize = RequiredSize;
+            PropertyData->PropertyType = PropertyType;
+
+            if (NT_SUCCESS(Status) && (RequiredSize != 0))
+            {
+                if (RequiredSize > BufferSize)
+                {
+                    /* The kernel should not report more data than what was asked for */
+                    Status = STATUS_BUFFER_TOO_SMALL;
+                }
+                else
+                {
+                    RtlCopyMemory(PropertyData->Buffer, Buffer, RequiredSize);
+                }
+            }
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            Status = _SEH2_GetExceptionCode();
+        }
+        _SEH2_END;
+    }
+
+    ExFreePool(Buffer);
+    return Status;
+}
+
+static NTSTATUS
+IopSetDevicePropertyData(PPLUGPLAY_CONTROL_DEVICE_PROPERTY_DATA PropertyData)
+{
+    PDEVICE_OBJECT DeviceObject = NULL;
+    UNICODE_STRING DeviceInstance;
+    NTSTATUS Status;
+    ULONG BufferSize;
+    DEVPROPKEY PropertyKey;
+    DEVPROPTYPE PropertyType;
+    PVOID Buffer;
+
+    DPRINT("IopSetDevicePropertyData() called\n");
+
+    Status = IopCaptureUnicodeString(&DeviceInstance, &PropertyData->DeviceInstance);
+    if (!NT_SUCCESS(Status))
+    {
+        return Status;
+    }
+
+    _SEH2_TRY
+    {
+        PropertyKey = PropertyData->PropertyKey;
+        PropertyType = PropertyData->PropertyType;
+        BufferSize = PropertyData->BufferSize;
+        if (BufferSize > IOP_MAX_DEVICE_PROPERTY_SIZE)
+        {
+            Status = STATUS_INVALID_PARAMETER;
+        }
+        else if (BufferSize != 0)
+        {
+            ProbeForRead(PropertyData->Buffer,
+                         BufferSize,
+                         sizeof(UCHAR));
+        }
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        if (DeviceInstance.Buffer != NULL)
+        {
+            ExFreePool(DeviceInstance.Buffer);
+        }
+        _SEH2_YIELD(return _SEH2_GetExceptionCode());
+    }
+    _SEH2_END;
+
+    if (!NT_SUCCESS(Status))
+    {
+        if (DeviceInstance.Buffer != NULL)
+        {
+            ExFreePool(DeviceInstance.Buffer);
+        }
+        return Status;
+    }
+
+    DeviceObject = IopGetDeviceObjectFromDeviceInstance(&DeviceInstance);
+    if (DeviceInstance.Buffer != NULL)
+    {
+        ExFreePool(DeviceInstance.Buffer);
+    }
+    if (DeviceObject == NULL)
+    {
+        return STATUS_NO_SUCH_DEVICE;
+    }
+
+    Buffer = ExAllocatePoolWithTag(NonPagedPool,
+                                   BufferSize ? BufferSize : 1,
+                                   TAG_IO);
+    if (Buffer == NULL)
+    {
+        ObDereferenceObject(DeviceObject);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    if (BufferSize != 0)
+    {
+        _SEH2_TRY
+        {
+            RtlCopyMemory(Buffer, PropertyData->Buffer, BufferSize);
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            Status = _SEH2_GetExceptionCode();
+        }
+        _SEH2_END;
+    }
+
+    if (NT_SUCCESS(Status))
+    {
+        Status = IoSetDevicePropertyData(DeviceObject,
+                                         &PropertyKey,
+                                         0,
+                                         0,
+                                         PropertyType,
+                                         BufferSize,
+                                         Buffer);
+    }
+
+    ObDereferenceObject(DeviceObject);
+    ExFreePool(Buffer);
+
+    return Status;
+}
+
 static NTSTATUS
 IopGetRelatedDevice(PPLUGPLAY_CONTROL_RELATED_DEVICE_DATA RelatedDeviceData)
 {
@@ -1653,6 +1888,16 @@ NtPlugPlayControl(IN PLUGPLAY_CONTROL_CLASS PlugPlayControlClass,
             if (!Buffer || BufferLength < sizeof(PLUGPLAY_CONTROL_PROPERTY_DATA))
                 return STATUS_INVALID_PARAMETER;
             return IopGetDeviceProperty((PPLUGPLAY_CONTROL_PROPERTY_DATA)Buffer);
+
+        case PlugPlayControlGetDevicePropertyData:
+            if (!Buffer || BufferLength < sizeof(PLUGPLAY_CONTROL_DEVICE_PROPERTY_DATA))
+                return STATUS_INVALID_PARAMETER;
+            return IopGetDevicePropertyData((PPLUGPLAY_CONTROL_DEVICE_PROPERTY_DATA)Buffer);
+
+        case PlugPlayControlSetDevicePropertyData:
+            if (!Buffer || BufferLength < sizeof(PLUGPLAY_CONTROL_DEVICE_PROPERTY_DATA))
+                return STATUS_INVALID_PARAMETER;
+            return IopSetDevicePropertyData((PPLUGPLAY_CONTROL_DEVICE_PROPERTY_DATA)Buffer);
 
         case PlugPlayControlDeviceClassAssociation:
             if (!Buffer || BufferLength < sizeof(PLUGPLAY_CONTROL_CLASS_ASSOCIATION_DATA))

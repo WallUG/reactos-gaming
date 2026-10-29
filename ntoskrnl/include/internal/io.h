@@ -647,6 +647,39 @@ IopInitiatePnpIrp(
     IN PIO_STACK_LOCATION Stack
 );
 
+NTSTATUS
+NTAPI
+PnpDeviceObjectToDeviceInstance(
+    IN PDEVICE_OBJECT DeviceObject,
+    OUT PHANDLE DeviceInstanceHandle,
+    IN ACCESS_MASK DesiredAccess
+);
+
+NTSTATUS
+NTAPI
+IoGetDevicePropertyData(
+    _In_ PDEVICE_OBJECT Pdo,
+    _In_ CONST DEVPROPKEY *PropertyKey,
+    _In_ LCID Lcid,
+    _Reserved_ ULONG Flags,
+    _In_ ULONG Size,
+    _Out_ PVOID Data,
+    _Out_ PULONG RequiredSize,
+    _Out_ PDEVPROPTYPE Type
+);
+
+NTSTATUS
+NTAPI
+IoSetDevicePropertyData(
+    _In_ PDEVICE_OBJECT Pdo,
+    _In_ CONST DEVPROPKEY *PropertyKey,
+    _In_ LCID Lcid,
+    _In_ ULONG Flags,
+    _In_ DEVPROPTYPE Type,
+    _In_ ULONG Size,
+    _In_reads_bytes_opt_(Size) PVOID Data
+);
+
 PDEVICE_NODE
 FASTCALL
 IopGetDeviceNode(

@@ -25,6 +25,7 @@ Author:
 #include <umtypes.h>
 #include <cfg.h>
 #include <iotypes.h>
+#include <devpropdef.h>
 
 #define MAX_BUS_NAME 24
 
@@ -243,6 +244,8 @@ typedef enum _PLUGPLAY_CONTROL_CLASS
     PlugPlayControlResetDevice,
     PlugPlayControlHaltDevice,
     PlugPlayControlGetBlockedDriverList,
+    PlugPlayControlGetDevicePropertyData,
+    PlugPlayControlSetDevicePropertyData,
     MaxPlugPlayControl
 } PLUGPLAY_CONTROL_CLASS;
 
@@ -552,6 +555,18 @@ typedef struct _PLUGPLAY_CONTROL_INTERFACE_ALIAS_DATA
     PWCHAR AliasSymbolicLinkName;
     ULONG AliasSymbolicLinkNameLength;
 } PLUGPLAY_CONTROL_INTERFACE_ALIAS_DATA, *PPLUGPLAY_CONTROL_INTERFACE_ALIAS_DATA;
+
+// PlugPlayControlGetDevicePropertyData (0x17)
+// PlugPlayControlSetDevicePropertyData (0x18)
+typedef struct _PLUGPLAY_CONTROL_DEVICE_PROPERTY_DATA
+{
+    UNICODE_STRING DeviceInstance;
+    DEVPROPKEY PropertyKey;
+    PVOID Buffer;
+    ULONG BufferSize;
+    ULONG RequiredSize;
+    DEVPROPTYPE PropertyType;
+} PLUGPLAY_CONTROL_DEVICE_PROPERTY_DATA, *PPLUGPLAY_CONTROL_DEVICE_PROPERTY_DATA;
 
 // PlugPlayControlDeviceStatus (0x0E)
 typedef struct _PLUGPLAY_CONTOL_STATUS_DATA
