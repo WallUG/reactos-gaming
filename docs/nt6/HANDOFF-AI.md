@@ -35,7 +35,7 @@ El plan original esta en `/home/demox/PLAN_INTEGRACION_NT5.2_TO_NT6.0.md`
 | `docs/nt6/REGTEST.md` | Como funciona el arnes, como ejecutar cada variante, historial |
 | `docs/nt6/regtest-baseline.json` | Baseline machine-readable de la regresion |
 | `docs/nt6/ETAPA2.md`, `ETAPA3.md` | Detalle de las APIs de usuario implementadas y sus huecos |
-| `docs/nt6/ETAPA6.md` | **Etapa 6 (migracion del kernel)**: la numeracion de procesadores (E6.1), la enumeracion con grupos (E6.2) y la afinidad por hilo (E6.3), con su semantica, sus desviaciones, sus suites y los resultados medidos de las dos lineas base |
+| `docs/nt6/ETAPA6.md` | **Etapa 6 (migracion del kernel)**: la numeracion de procesadores (E6.1), la enumeracion con grupos (E6.2), la afinidad por hilo (E6.3) y los nodos de procesador (E6.4), con su semantica, sus desviaciones, sus suites y los resultados medidos de las dos lineas base |
 | `docs/nt6/ETAPA4.md` | **Plan de ejecucion de la Etapa 4 (graficos)**: decision 0x600-only, las 6 fases con sus criterios de aceptacion, los tres prototipos del usuario y su estado real, el hallazgo de que las dos mitades del prototipo no encajan, y la estrategia de agentes |
 | `docs/nt6/WDDM-ROADMAP.md` | Camino de largo plazo a WDDM completo con GPU (R0 a R7), dependencias entre segmentos y metricas de avance |
 | `docs/nt6/CONTRATOS-NT6.md` | Contratos NT 6.0 del NDK (ETHREAD/EPROCESS) |
@@ -150,7 +150,7 @@ Cuando un test falle y el error impreso no cuadre, **sospecha de esto primero**.
 | Config | Suites | Tests | Fallos | Condicionales | Perdidas | Crash |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | `0x502` (5.2) | 70 | 7796 | **27** | +10 (`SetConsoleWindowInfo`), +1 (`ServiceNetwork`, inestable) | 0 | 0 |
-| `0x600-nt6` (6.0) | 82 | 8206 | **27** | +10 (`SetConsoleWindowInfo`), +1 (`LockServiceDatabase`), +1 (`ServiceNetwork`, inestable) | 0 | 0 |
+| `0x600-nt6` (6.0) | 83 | 8229 | **27** | +10 (`SetConsoleWindowInfo`), +1 (`LockServiceDatabase`), +1 (`ServiceNetwork`, inestable) | 0 | 0 |
 
 Los 26 fallos estables de 5.2 (identicos en NT6): `FindActCtxSectionStringW` (10),
 `SystemFirmware` (10), `DefaultActCtx` (1), `JapaneseCalendar` (1),
@@ -230,6 +230,14 @@ build con el conjunto de exportaciones de Vista. En 5.2 la suite **no
 existe** y la corrida sigue en **70 suites, 7796 checks y 27 fallos**. Smoke
 de la 0x600: `passed: true` (113.0 s). Detalle en `docs/nt6/ETAPA6.md`
 seccion 4.
+La corrida de la rebanada de nodos de procesador (E6.4) da **83 suites,
+8229 checks y 27 fallos** (`missing=[]`, `crashed=[]`): se sumo
+`KeProcessorNode` (kmtest, **23 checks y 0 fallos**), con la definicion
+`KMT_KE_PROCESSOR_NODE_TEST` que, como las anteriores, solo existe en la
+build con el conjunto de exportaciones de Vista. En 5.2 la suite **no
+existe** y la corrida sigue en **70 suites, 7796 checks y 27 fallos**. Smoke
+de la 0x600: `passed: true` (107.9 s). Detalle en `docs/nt6/ETAPA6.md`
+seccion 5.
 La linea base de 0x502 **tambien** sube a **70 suites**
 (7780 + 16 checks): la suite nueva vive en `gdi32_apitest.exe`, que existe en
 las dos lineas, y resuelve las exports por nombre en `gdi32.dll` o, en 5.2, en
@@ -640,6 +648,7 @@ apitest propio).
 ### 3.4 Commits recientes (no reverterlos)
 
 ```
+1d2b1aed1c4 [NT6] Implementa las primitivas de nodos de procesador del kernel
 00b077002a8 [NT6] Documenta la rebanada de afinidad por hilo
 894e17b443c [NT6] Implementa las primitivas de afinidad por hilo del kernel
 7bae4c57087 [NT6] El arnes contesta el prompt del paginador del depurador
@@ -1697,6 +1706,35 @@ Estas te van a hacer perder una hora si no las sabes. Todas estan verificadas.
     `/home/demox/orch/ESTADO-e5.md`, que aparece en algunas corridas y no en
     otras.
 
+16. **La biblioteca estatica `ntoskrnl_vista` es el respaldo de los drivers
+    cuando el kernel no exporta una API.** Es una biblioteca **estatica**
+    (`sdk/lib/drivers/ntoskrnl_vista`) que enlazan el kernel (`ntoskrnl` y
+    `ntkrnlmp`) y varios drivers (`classpnp`, `cdrom`, `disk`, `hdaudbus`,
+    `nfs`, `wdf01000`, `kmtest_drv`). Provee las APIs de Vista+ que el kernel
+    **no** exporta. Dos detalles que no son evidentes:
+    - `target_compile_definitions(ntoskrnl_vista PUBLIC NTKRNLVISTA)`
+      **propaga** `NTKRNLVISTA` a todo el que la enlaza, asi que
+      `NTKRNLVISTAAPI` (`sdk/include/xdk/wdm.template.h:96`) queda **vacio**
+      para esos drivers y la llamada se compila como simbolo normal (no
+      `__imp_`), resolvedo **contra la biblioteca estatica**. Comprobable con
+      `objdump -t xferpkt.c.obj`: la referencia es `_KeGetCurrentNodeNumber@0`.
+    - El `.spec` es lo que decide que se exporta, asi que una API puede estar
+      **enlazada en el kernel y no exportada**: eso es exactamente lo que
+      pasaba con `KeQueryHighestNodeNumber` y `KeGetCurrentNodeNumber`, que
+      estaban en la biblioteca y en ningun `.def`.
+    **La consecuencia al migrar una API al kernel**: si se borra la copia de
+    la biblioteca y el kernel la exporta solo con `-version=0x600+`, la build
+    de **0x600** funciona (el driver la resuelve contra la exportacion del
+    kernel) pero la de **0x502** **no enlaza**, porque el kernel de 5.2 no la
+    exporta y el driver la llama **por enlace**, no por nombre:
+    `undefined reference to KeQueryHighestNodeNumber@0`. La solucion que se
+    aplico en E6.4: las copias estaticas se compilan **solo cuando el kernel
+    no exporta la API**, con la condicion `DLL_EXPORT_VERSION < 0x600` (la
+    misma variable que `spec2def` usa para elegir el conjunto de exports,
+    `sdk/cmake/gcc.cmake:522`). Comprobaciones:
+    `objdump -p classpnp.sys | grep -i node` (tabla de importacion) y
+    `nm libntoskrnl_vista.a | grep NodeNumber` (lo que define la biblioteca).
+
 ---
 
 ## 6. Comandos exactos (copiar y pegar)
@@ -1916,7 +1954,7 @@ python3 tools/nt6/inventory.py --help
    criterio de salida de la etapa). Ojo con la numeracion: las "Fases 5.1 a
    5.4" de este documento son sub-fases de la Etapa 4 (graficos, R0 a R3) y
    estan cerradas; la Etapa 5 del plan es otra cosa.
-   **La Etapa 6 (migracion del kernel) ha empezado y sus tres primeras
+   **La Etapa 6 (migracion del kernel) ha empezado y sus cuatro primeras
    rebanadas estan CERRADAS**: la numeracion de procesadores del kernel
    (`KeGetProcessorNumberFromIndex` y `KeGetProcessorIndexFromNumber`, en
    `ntoskrnl/ke/processor.c`, exportadas con `-version=0x600+`), con la suite
@@ -1930,8 +1968,14 @@ python3 tools/nt6/inventory.py --help
    `KeRevertToUserAffinityThreadEx`, `KeSetSystemGroupAffinityThread` y
    `KeRevertToUserGroupAffinityThread`, en `ntoskrnl/ke/thrdobj.c`,
    exportadas con `-version=0x600+`), con la suite propia `KeThreadAffinity`
-   (kmtest, 22 checks, 0 fallos). Las
-   desviaciones D23 a D30 de `docs/nt6/MATRIZ-SOPORTE.md` documentan que el
+   (kmtest, 22 checks, 0 fallos), y los
+   **nodos de procesador** (`KeQueryNodeActiveAffinity`,
+   `KeQueryNodeMaximumProcessorCount`, `KeGetCurrentNodeNumber` y
+   `KeQueryHighestNodeNumber`, en `ntoskrnl/ke/processor.c`, exportadas con
+   `-version=0x600+`), con la suite propia `KeProcessorNode` (kmtest, 23
+   checks, 0 fallos) y con la **migracion** de las dos que estaban en la
+   biblioteca estatica `ntoskrnl_vista` (D33, ver la trampa 16). Las
+   desviaciones D23 a D33 de `docs/nt6/MATRIZ-SOPORTE.md` documentan que el
    arbol no tiene grupos de procesadores, que el centinela de error es
    `MAXIMUM_PROCESSORS` del arbol, que las APIs son de Windows 7 en el SDK
    pero se exportan con 0x600 porque el proyecto solo tiene dos conjuntos de
@@ -1939,13 +1983,23 @@ python3 tools/nt6/inventory.py --help
    `ALL_PROCESSOR_GROUPS` (lo exige el WDF, ver la trampa 13) y que
    `KeMaximumProcessors` tiene que existir tambien en el kernel
    monoprocessor, que un grupo de procesadores inexistente se rechaza sin
-   excepciones y sin hacer nada (D29) y que las variantes `Ex` y de grupo
-   aceptan hasta `DISPATCH_LEVEL` (D30). La definicion de la etapa esta en
-   `docs/nt6/ETAPA6.md`; el
-   siguiente bloque es el de los
-   **nodos de procesador** (`KeQueryNodeActiveAffinity`,
-   `KeQueryNodeMaximumProcessorCount`, `KeGetCurrentNodeNumber`,
-   `KeQueryHighestNodeNumber`).
+   excepciones y sin hacer nada (D29), que las variantes `Ex` y de grupo
+   aceptan hasta `DISPATCH_LEVEL` (D30), que un nodo de procesador
+   inexistente se rechaza igual que un grupo (D31), que el maximo de un nodo
+   es su **capacidad** y no el numero de activos (D32) y que las dos APIs de
+   nodos que estaban en la biblioteca estatica se han movido al kernel, con
+   las copias estaticas solo en la linea de 5.2 (D33). La definicion de la
+   etapa esta en `docs/nt6/ETAPA6.md`; el
+   siguiente bloque es el de la **familia de procesadores que queda**, ya
+   fuera de los grupos y los nodos: `KeQueryLogicalProcessorRelationship`
+   (las relaciones entre procesadores: SMT, nucleos, cachos y NUMA),
+   `KeRegisterProcessorChangeCallback` y
+   `KeDeregisterProcessorChangeCallback` (processor hot-add),
+   `KeSaveExtendedProcessorState` y `KeRestoreExtendedProcessorState` (el
+   estado extendido de los registros, con `KeSetTargetProcessorDpcEx`) y los
+   contadores de hardware (`KeQueryPerformanceCounter`,
+   `KeQueryHardwareCounterConfiguration` y
+   `KeSetHardwareCounterConfiguration`).
 
 ### La fase del heap de RTL (CERRADA): lo que quedo abierto
 
@@ -2150,15 +2204,21 @@ modules/rostests/apitests/dxgkrnl/ test propio del PR: arrancar el servicio
 modules/rostests/kmtests/dxgkrnl/  kmtest del handshake RDDM <-> DxgKrnl
 modules/rostests/kmtests/ntos_ke/  kmtest de la numeracion de procesadores
                                (etapa 6, E6.1), de la enumeracion con
-                               grupos (etapa 6, E6.2) y de la afinidad por
-                               hilo (etapa 6, E6.3): driver en modo kernel
-                               + test de modo usuario
+                               grupos (etapa 6, E6.2), de la afinidad por
+                               hilo (etapa 6, E6.3) y de los nodos de
+                               procesador (etapa 6, E6.4): driver en modo
+                               kernel + test de modo usuario
 modules/rostests/kmtests/kmtest/testlist.c  lista MANUAL de los tests de modo
                                usuario de kmtest (trampa 12)
 ntoskrnl/ke/processor.c         KeGetProcessorNumberFromIndex,
-                               KeGetProcessorIndexFromNumber (etapa 6, E6.1) y
-                               las seis primitivas de enumeracion con grupos
-                               mas KeQueryMaximumProcessorCount (E6.2)
+                               KeGetProcessorIndexFromNumber (etapa 6, E6.1), las
+                               seis primitivas de enumeracion con grupos mas
+                               KeQueryMaximumProcessorCount (E6.2) y las cuatro
+                               de nodos de procesador (E6.4)
+sdk/lib/drivers/ntoskrnl_vista/ke.c  las APIs de Vista+ para los drivers:
+                               sus copias estaticas de las dos primitivas de
+                               nodos se compilan solo en la linea de 5.2
+                               (D33, trampa 14)
 ntoskrnl/ke/thrdobj.c           KeSetSystemAffinityThreadEx,
                                KeRevertToUserAffinityThreadEx,
                                KeSetSystemGroupAffinityThread y
@@ -2236,11 +2296,11 @@ sustituido) que que haya una regresion real.
 
 ReactOS con migracion a NT 6.0; cuatro configuraciones que compilan y
 arrancan; regresion real con 70 suites sobre el sistema instalado en 5.2
-(7796 tests y 27 fallos estables) y 82 suites en 6.0 (8206 tests y 27 fallos),
-con la **Etapa 6 (migracion del kernel) empezada y sus tres primeras rebanadas
-cerradas** (la numeracion de procesadores, la enumeracion con grupos y la
-afinidad por hilo, las tres con suite propia de kmtest y con sus APIs
-exportadas solo en 0x600), el driver
+(7796 tests y 27 fallos estables) y 83 suites en 6.0 (8229 tests y 27 fallos),
+con la **Etapa 6 (migracion del kernel) empezada y sus cuatro primeras rebanadas
+cerradas** (la numeracion de procesadores, la enumeracion con grupos, la
+afinidad por hilo y los nodos de procesador, las cuatro con suite propia de
+kmtest y con sus APIs exportadas solo en 0x600), el driver
 `dxgkrnl` **instalado y cargando** en el invitado, el handshake
 `dxgkrnl` <-> miniport (`\Device\DxgKrnl` + `IOCTL_VIDEO_DDI_FUNC_REGISTER` +
 `DpiInitialize`) **verificado con un kmtest de kernel**, el **miniport RDDM

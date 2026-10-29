@@ -17,9 +17,9 @@ propia y su verificacion en las dos lineas base (`0x502` y `0x600`).
 
 | Punto del plan | Estado | Evidencia |
 | --- | --- | --- |
-| Portar las diferencias pendientes de `ke`, `mm`, `ob`, `ps`, `io`, `ex`, `se` y `cm`, segun el inventario real | empezada | La primera rebanada (E6.1) implementa la numeracion de procesadores del kernel (`ke`): `KeGetProcessorNumberFromIndex` y `KeGetProcessorIndexFromNumber` (seccion 2). La segunda (E6.2) implementa la enumeracion con grupos: `KeQueryActiveGroupCount`, `KeQueryMaximumGroupCount`, `KeQueryActiveProcessorCountEx`, `KeQueryMaximumProcessorCountEx`, `KeQueryGroupAffinity`, `KeGetCurrentProcessorNumberEx` y `KeQueryMaximumProcessorCount` (seccion 3) |
+| Portar las diferencias pendientes de `ke`, `mm`, `ob`, `ps`, `io`, `ex`, `se` y `cm`, segun el inventario real | empezada | La primera rebanada (E6.1) implementa la numeracion de procesadores del kernel (`ke`): `KeGetProcessorNumberFromIndex` y `KeGetProcessorIndexFromNumber` (seccion 2). La segunda (E6.2) implementa la enumeracion con grupos: `KeQueryActiveGroupCount`, `KeQueryMaximumGroupCount`, `KeQueryActiveProcessorCountEx`, `KeQueryMaximumProcessorCountEx`, `KeQueryGroupAffinity`, `KeGetCurrentProcessorNumberEx` y `KeQueryMaximumProcessorCount` (seccion 3). La tercera (E6.3) implementa la afinidad por hilo (seccion 4) y la cuarta (E6.4) los nodos de procesador (seccion 5) |
 | Revisar llamadas de sistema, estructuras de procesos e hilos, gestion de memoria, sincronizacion y ABI de controladores | parcial | La ABI de controladores ya tiene su propio camino (`docs/nt6/CONTRATOS-NT6.md` y la Etapa 5). Las estructuras de procesos e hilos y la gestion de memoria del kernel siguen sin tocar |
-| Integrar HAL, inicializacion, interrupciones y **gestion de procesadores** | parcial | E6.1 da la numeracion de procesadores y E6.2 la enumeracion con grupos. El HAL, la inicializacion y el camino de interrupciones siguen sin tocar |
+| Integrar HAL, inicializacion, interrupciones y **gestion de procesadores** | parcial | E6.1 da la numeracion de procesadores, E6.2 la enumeracion con grupos, E6.3 la afinidad por hilo y E6.4 los nodos de procesador. El HAL, la inicializacion y el camino de interrupciones siguen sin tocar |
 | Arrancar primero en maquinas virtuales y configuraciones minimas | hecha | Toda la verificacion de esta etapa se hace con `qemu-system-i386` (`tools/nt6/regtest.py` y `tools/nt6/smoke.py`), sobre el LiveCD y sobre el sistema instalado |
 | Activar progresivamente las funcionalidades nuevas, manteniendo una ruta de inversion mientras sea viable | parcial | Cada API nueva del kernel se exporta con `-version=0x600+`, asi que el conjunto de exportaciones de 5.2 no cambia y la variante de 5.2 sigue siendo la ruta de inversion |
 
@@ -28,9 +28,11 @@ del XDK del arbol (`sdk/include/xdk/kefuncs.h`) y el `.spec` del kernel
 (`ntoskrnl/ntoskrnl.spec`): hay 37 primitivas `Ke*` declaradas para modo
 kernel que el kernel **no exporta**, y la mayoria son de la familia de
 procesadores y de afinidad que Windows 7 introdujo con los grupos de
-procesadores. **E6.1 y E6.2 han cerrado nueve de ellas** (las dos de
-numeracion y las siete de enumeracion); el bloque principal que queda es el
-de la **afinidad por hilo** y el de los **nodos de procesador**.
+procesadores. **E6.1, E6.2, E6.3 y E6.4 han cerrado diecisiete de ellas** (las
+dos de numeracion, las siete de enumeracion, las cuatro de afinidad por hilo
+y las cuatro de nodos de procesador); lo que queda ya no es de esta familia:
+son primitivas de timers, de caches, de callbacks de processor y de
+relaciones entre procesadores.
 
 ## 2. Rebanada E6.1: la numeracion de procesadores del kernel
 
@@ -595,11 +597,231 @@ el del paginador (`--- Press q to abort, any other key to continue ---`), que
 espera **una sola tecla** y del que el invitado no sale solo. Con el prompt
 contestado, la corrida sigue en lugar de quedarse colgada.
 
-## 5. Que sigue despues de la rebanada de afinidad por hilo
+## 5. Rebanada E6.4: los nodos de procesador
 
-1. **Los nodos de procesador** (`KeGetNodeNumberFromProcessor`,
-   `KeGetProcessorNumberFromNode` y las consultas de nodos), que son el otro
-   bloque que queda de la familia de procesadores.
+### 5.1 Por que esta rebanada
+
+Windows Server 2008 y Windows 7 introdujeron los **nodos de procesador**
+(NUMA) como la capa que sits por encima de los grupos: un nodo reune varios
+grupos, y las consultas de nodo dan la afinidad de los procesadores **activos**
+de un nodo y cuantos procesadores puede contener. Para eso el kernel anadio
+cuatro primitivas:
+
+- `KeQueryNodeActiveAffinity(USHORT NodeNumber, PGROUP_AFFINITY Affinity, PUSHORT Count)`
+- `KeQueryNodeMaximumProcessorCount(USHORT NodeNumber)`
+- `KeQueryHighestNodeNumber(VOID)`
+- `KeGetCurrentNodeNumber(VOID)`
+
+En el arbol de ReactOS su estado era distinto al de las rebanadas
+anteriores: las dos primeras estaban declaradas para modo kernel
+(`NTKERNELAPI`) y **no existian en ninguna parte**, y las dos ultimas
+(`NTKRNLVISTAAPI`) existian **solo como copias de la biblioteca estatica**
+`sdk/lib/drivers/ntoskrnl_vista/ke.c`. Esa biblioteca la enlaza el propio
+kernel (`ntoskrnl/CMakeLists.txt:49`), pero el `.spec` es lo que decide que
+se exporta, y ahi no estaban: asi que el kernel tenia el codigo enlazado y
+**no lo exportaba**, y los drivers del arbol las usaban de la copia estatica
+y no del kernel.
+
+Por eso esta rebanada tiene **dos** trabajo: implementar las cuatro en el
+kernel y **migrar** las dos que ya existian, para que haya una sola
+implementacion y el kernel sea el que las exporta.
+
+### 5.2 Que se implementa
+
+**Kernel**
+
+1. `KeQueryHighestNodeNumber()`, `KeGetCurrentNodeNumber()`,
+   `KeQueryNodeMaximumProcessorCount()` y `KeQueryNodeActiveAffinity()` en
+   `ntoskrnl/ke/processor.c`, al lado de las de E6.1 y E6.2.
+2. Las cuatro exportaciones en `ntoskrnl/ntoskrnl.spec`, en su sitio
+   alfabetico, con `-version=0x600+`.
+
+**Migracion**
+
+3. Las dos copias de `sdk/lib/drivers/ntoskrnl_vista/ke.c` se **quitan** de
+   la biblioteca, con una excepcion que se explica en la seccion 5.8.
+
+**Pruebas**
+
+4. Una suite propia `KeProcessorNode` con el patron de los drivers en modo
+   kernel de kmtest (`modules/rostests/kmtests/ntos_ke/`): el driver hace
+   las comprobaciones en modo kernel y la parte de modo usuario solo carga
+   el driver. El alta en el arnes esta en
+   `boot/bootdata/livecd/nt6regtest.cmd`.
+
+### 5.3 La semantica y sus desviaciones
+
+ReactOS **no tiene nodos NUMA ni grupos de procesadores**, asi que hay
+exactamente un nodo, el 0, que es un solo grupo (D23) y contiene **todos** los
+procesadores.
+
+| Llamada | Efecto |
+| --- | --- |
+| `KeQueryHighestNodeNumber()` | `0` (un solo nodo) |
+| `KeGetCurrentNodeNumber()` | `0` (el procesador actual siempre esta en el nodo 0) |
+| `KeQueryNodeActiveAffinity(0, Aff, Count)` | `Aff->Mask` es la mascara de los procesadores activos, `Aff->Group` es 0, los tres `Reserved` son 0, y `*Count` es el numero de procesadores activos |
+| `KeQueryNodeActiveAffinity(0, NULL, Count)` | Igual, pero sin escribir la afinidad |
+| `KeQueryNodeActiveAffinity(0, Aff, NULL)` | Igual, pero sin escribir el contador |
+| `KeQueryNodeActiveAffinity(0, NULL, NULL)` | No hace nada y no da fallo (los dos parametros son opcionales) |
+| `KeQueryNodeActiveAffinity(n != 0, ...)` | **No hace nada**: ni la afinidad ni el contador se tocan |
+| `KeQueryNodeMaximumProcessorCount(0)` | La **capacidad** del nodo: `KeMaximumProcessors`, el mismo valor que `KeQueryMaximumProcessorCountEx(0)` |
+| `KeQueryNodeMaximumProcessorCount(n != 0)` | `0` (ese nodo no existe) |
+
+La pareja (maximo, activo) es la misma que la de los grupos en E6.2: el
+maximo es la **capacidad** y el activo es lo que hay encendido. Por eso
+`KeQueryNodeMaximumProcessorCount(0)` **no** es el numero de procesadores
+activos, que es lo que da `KeQueryNodeActiveAffinity`.
+
+Las desviaciones respecto de Windows quedan anotadas en
+`MATRIZ-SOPORTE.md`:
+
+- **D31**: un nodo distinto de 0 en `KeQueryNodeActiveAffinity` se **rechaza
+  de forma definitiva y sin excepciones**: la llamada **no hace nada** y deja
+  la afinidad y el contador como los dejo el llamador. Motivo: la funcion
+  devuelve `VOID`, asi que no puede devolver un estado, y una excepcion en una
+  API del kernel llamada desde un driver acabaria en un bugcheck del invitado.
+  El rechazo **no depende del `ASSERT`**: es un `if` normal, sin asercion.
+  `KeQueryNodeMaximumProcessorCount` si puede devolver un estado, y por eso
+  devuelve 0.
+- **D32**: `KeQueryNodeMaximumProcessorCount(0)` devuelve la **capacidad** del
+  nodo (`KeMaximumProcessors`), no el numero de procesadores activos. Es el
+  mismo criterio que `KeQueryMaximumProcessorCountEx(0)` en E6.2 y deja la
+  pareja (maximo, activo) coherente con la de los grupos. En Windows 7 con
+  nodos de verdad, el nodo 0 tiene capacidad para un grupo entero (64
+  procesadores en x64) aunque solo haya algunos encendidos.
+- **D33**: las dos primitivas que estaban en la biblioteca estatica
+  `ntoskrnl_vista` se **mueven al kernel**. Las copias estaticas se quedan
+  **solo en la linea de 5.2** (seccion 6.8).
+
+### 5.4 La prueba
+
+`modules/rostests/kmtests/ntos_ke/KeProcessorNode_drv.c` hace **22
+comprobaciones en modo kernel** (23 checks con el del modo usuario, que
+comprueba que el driver se carga):
+
+- el kernel informa de al menos un procesador activo;
+- el nodo mas alto y el nodo actual son el **0**;
+- la afinidad del nodo 0 es la **mascara de los activos**, con el **grupo 0**
+  y los tres `Reserved` a 0;
+- el contador de la afinidad del nodo es el **numero de procesadores
+  activos**, y coincide con el que da la familia de grupos
+  (`KeQueryActiveProcessorCountEx(0)`);
+- el procesador que ejecuta la prueba es uno de los activos del nodo
+  (`KeGetCurrentPrcb()->Number`);
+- los dos parametros de salida son **opcionales**: con `NULL` no hay fallo, y
+  el otro se rellena igual;
+- el maximo del nodo 0 coincide con `KeQueryMaximumProcessorCountEx(0)` y con
+  `MAXIMUM_PROCESSORS`, y no es menor que el numero de activos;
+- un **nodo inexistente** (1) se rechaza **sin cambiar nada**: la afinidad y
+  el contador se quedan con los centinelas que el llamador habia puesto, lo
+  que demuestra que el kernel no los toco, y
+  `KeQueryNodeMaximumProcessorCount(1)` devuelve 0.
+
+El rechazo del nodo invalido **no depende del `ASSERT`**, asi que la prueba
+es estable en un kernel de depuracion.
+
+La suite **solo se compila con el conjunto de exportaciones de Vista**
+(`DLL_EXPORT_VERSION GREATER_EQUAL 0x600`), porque es el unico conjunto de
+exports del kernel que tiene las cuatro funciones. El nombre de la suite
+ademas esta en la lista manual de tests de modo usuario de kmtest
+(`modules/rostests/kmtests/kmtest/testlist.c`), guarded con la definicion
+`KMT_KE_PROCESSOR_NODE_TEST`, que solo se define en ese mismo caso: en la
+build de 5.2 el test no existe, ni en el binario ni en el arnes.
+
+### 5.5 Criterios de aceptacion
+
+Se escribieron antes del cambio, en `/home/demox/orch/ESTADO-e6.md`.
+
+1. Build `0x600` limpio: `ninja` y `ninja bootcdregtest` en
+   `/home/demox/build-nt6-regtest-nt6` sin errores.
+2. Build `0x502` limpio: `ninja` y `ninja bootcdregtest` en
+   `/home/demox/build-nt6-regtest` sin errores.
+3. Las cuatro funciones existen en `ntoskrnl/ke/processor.c` y se exportan con
+   `-version=0x600+`: cuatro entradas nuevas en el `.def` de la build de
+   0x600 y **cero** en el de 0x502 (el conjunto de exports de 5.2 no
+   cambia).
+4. En la build de 0x600 la biblioteca estatica `ntoskrnl_vista` **no** define
+   las dos primitivas migradas: `classpnp` las resuelve contra la
+   **exportacion del kernel**. En la de 5.2 si las define, porque el kernel de
+   5.2 no las exporta.
+5. La suite propia `KeProcessorNode` da **0 fallos**.
+6. Regresion `0x600`: **83 suites** (82 + la nueva), la nueva con 0 fallos,
+   `missing=[]`, `crashed=[]` y **27 fallos** (los de la linea base, ninguno
+   nuevo). Los drivers de almacenamiento siguen cargando.
+7. Regresion `0x502`: **70 suites**, la suite nueva no existe, **27 fallos**,
+   `missing=[]`, `crashed=[]`.
+8. Smoke de la `0x600`: `passed: true`.
+9. Commits separados: el de codigo con `[NT6] <resumen en espanol>` y el de
+   documentacion en otro commit, con los hashes en `HANDOFF-AI.md` seccion
+   3.4.
+
+### 5.6 Commit
+
+| Hash | Commit |
+| --- | --- |
+| `1d2b1aed1c4` | `[NT6] Implementa las primitivas de nodos de procesador del kernel` (E6.4, codigo) |
+
+### 5.7 Verificacion ejecutada
+
+| Comprobacion | Resultado |
+| --- | --- |
+| `ninja` + `ninja bootcdregtest` en `/home/demox/build-nt6-regtest-nt6` (0x600) | OK |
+| `ninja` + `ninja bootcdregtest` en `/home/demox/build-nt6-regtest` (0x502) | OK |
+| Exports del kernel | `ntoskrnl.def` de 0x600: `KeGetCurrentNodeNumber` (ord 574), `KeQueryHighestNodeNumber` (629), `KeQueryNodeActiveAffinity` (633), `KeQueryNodeMaximumProcessorCount` (634). `ntoskrnl.def` de 0x502: **0** ocurrencias |
+| Migracion | `classpnp.sys` de 0x600 importa `KeGetCurrentNodeNumber` y `KeQueryHighestNodeNumber` de `ntoskrnl.exe` (`objdump -p`); el de 0x502 las resuelve contra la copia estatica, como antes |
+| Regresion 0x600 (`/tmp/opencode/e6run6/reg.json`) | **83 suites**, 8229 checks, `KeProcessorNode` 23 checks / **0 fallos**, `missing=[]`, `crashed=[]`, **27 fallos** (los de la linea base, ninguno nuevo) |
+| Regresion 0x502 (`/tmp/opencode/e6run502d/reg.json`) | **70 suites**, 7796 checks, `KeProcessorNode` **no existe**, `missing=[]`, `crashed=[]`, **27 fallos** (los de la linea base) |
+| Smoke (`tools/nt6/smoke.py --iso .../bootcdregtest.iso --profile session`) | **PASS** (`passed: true`, 107.9 s) |
+
+Los 27 fallos estables son los de siempre: `FindActCtxSectionStringW` (10),
+`SystemFirmware` (10), `DefaultActCtx`, `JapaneseCalendar`,
+`MultiByteToWideChar`, `SaferIdentifyLevel`, `TunnelCache`, `ServiceNetwork`
+y `eventlog_supp`.
+
+### 5.8 La migracion de la biblioteca estatica, y el obstaculo que puso
+
+Borrar las dos copias de `sdk/lib/drivers/ntoskrnl_vista/ke.c` es lo correcto
+en el modelo de la Etapa 6 (una sola implementacion, la del kernel), pero
+**rompia la build de 5.2**:
+
+```
+drivers/storage/class/classpnp/xferpkt.c:78: undefined reference to `KeQueryHighestNodeNumber@0'
+```
+
+El motivo es que el unico consumidor en-tree de las dos,
+`drivers/storage/class/classpnp/xferpkt.c`, las llama **por enlace** (no por
+nombre, como haria el WDF con `MmGetSystemRoutineAddress`), y el kernel de
+5.2 **no las exporta**, porque el conjunto de exportaciones de 5.2 no cambia
+(D25, D28). El `.spec` es lo que decide que se exporta, asi que quitar las
+copias de la biblioteca dejaba al driver de 5.2 sin simbolo.
+
+La solucion es que las copias estaticas se compilen **solo cuando el kernel
+no exporta las APIs**, con la condicion `DLL_EXPORT_VERSION < 0x600` (la
+misma variable que `spec2def` usa para elegir el conjunto de exports,
+`sdk/cmake/gcc.cmake:522`):
+
+- en la build de **0x600** la biblioteca **no** las define, `classpnp` las
+  resuelve contra la **exportacion del kernel** y hay una sola
+  implementacion;
+- en la build de **0x502** la biblioteca **si** las define (el kernel de 5.2
+  no las exporta) y `classpnp` las resuelve como antes, sin cambios.
+
+Las dos copias del kernel y las de la biblioteca **coinciden** en el
+comportamiento (devuelven 0), asi que el cambio no altera el comportamiento
+del driver de almacenamiento en ninguna de las dos lineas.
+
+## 6. Que sigue despues de la rebanada de los nodos de procesador
+
+1. **La familia de procesadores que queda**, ya fuera de los grupos y los
+   nodos: `KeQueryLogicalProcessorRelationship` (las relaciones entre
+   procesadores: SMT, nucleos, cachos y NUMA), `KeRegisterProcessorChangeCallback`
+   y `KeDeregisterProcessorChangeCallback` (los avisos de processor hot-add),
+   `KeSaveExtendedProcessorState` y `KeRestoreExtendedProcessorState` (el
+   estado extendido de los registros, con `KeSetTargetProcessorDpcEx`), y las
+   de contadores de hardware (`KeQueryPerformanceCounter`,
+   `KeQueryHardwareCounterConfiguration` y `KeSetHardwareCounterConfiguration`).
+   Son las veinte primitivas `Ke*` que quedan del inventario deprimido de la
+   etapa.
 2. **La maquina de estados de `IRP_MN_START_DEVICE`**, que quedo pendiente
    al cerrar la Etapa 5 (hoy `PiIrpStartDevice()` tira el estado que
    devuelve el driver y el propio codigo admite que Vista lo hace
