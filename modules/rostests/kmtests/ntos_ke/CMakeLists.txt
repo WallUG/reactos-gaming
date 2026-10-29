@@ -39,4 +39,18 @@ add_importlibs(KeProcessorGroup_drv ntoskrnl hal)
 target_compile_definitions(KeProcessorGroup_drv PRIVATE KMT_STANDALONE_DRIVER)
 add_rostests_file(TARGET KeProcessorGroup_drv)
 
+#
+# KeThreadAffinity
+#
+list(APPEND KETHREADAFFINITY_DRV_SOURCE
+    ../kmtest_drv/kmtest_standalone.c
+    KeThreadAffinity_drv.c)
+
+add_library(KeThreadAffinity_drv MODULE ${KETHREADAFFINITY_DRV_SOURCE})
+set_module_type(KeThreadAffinity_drv kernelmodedriver)
+target_link_libraries(KeThreadAffinity_drv kmtest_printf ${PSEH_LIB})
+add_importlibs(KeThreadAffinity_drv ntoskrnl hal)
+target_compile_definitions(KeThreadAffinity_drv PRIVATE KMT_STANDALONE_DRIVER)
+add_rostests_file(TARGET KeThreadAffinity_drv)
+
 endif()

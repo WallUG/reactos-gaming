@@ -692,6 +692,8 @@
 @ stdcall -arch=i386 KeRestoreFloatingPointState(ptr)
 @ stdcall -arch=x86_64 KeRestoreFloatingPointState(ptr) KxRestoreFloatingPointState
 @ stdcall KeRevertToUserAffinityThread()
+@ stdcall -version=0x600+ KeRevertToUserAffinityThreadEx(long)
+@ stdcall -version=0x600+ KeRevertToUserGroupAffinityThread(ptr)
 @ stdcall KeRundownQueue(ptr)
 @ stdcall -arch=i386 KeSaveFloatingPointState(ptr)
 @ stdcall -arch=x86_64 KeSaveFloatingPointState(ptr) KxSaveFloatingPointState
@@ -708,6 +710,8 @@
 @ stdcall KeSetPriorityThread(ptr long)
 @ stdcall KeSetProfileIrql(long)
 @ stdcall KeSetSystemAffinityThread(long)
+@ stdcall -version=0x600+ KeSetSystemAffinityThreadEx(long)
+@ stdcall -version=0x600+ KeSetSystemGroupAffinityThread(ptr ptr)
 @ stdcall KeSetTargetProcessorDpc(ptr long)
 @ stdcall KeSetTimeIncrement(long long)
 @ stdcall KeSetTimer(ptr long long ptr)

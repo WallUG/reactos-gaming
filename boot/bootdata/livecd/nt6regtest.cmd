@@ -311,4 +311,11 @@ if exist "%WINDIR%\bin\KeProcessorGroup_drv.sys" (
     dbgprint --process --timeout 180 "%WINDIR%\bin\kmtest.exe KeProcessorGroup"
 )
 
+rem The thread affinity contract of the kernel: the system affinity
+rem of the thread, its revert and the group variant of both.
+if exist "%WINDIR%\bin\KeThreadAffinity_drv.sys" (
+    dbgprint NT6SUITE KeThreadAffinity
+    dbgprint --process --timeout 180 "%WINDIR%\bin\kmtest.exe KeThreadAffinity"
+)
+
 dbgprint NT6REGTEST-DONE
