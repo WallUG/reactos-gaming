@@ -146,6 +146,9 @@ NtStatusToCrError(NTSTATUS Status)
         case STATUS_OBJECT_NAME_NOT_FOUND:
             return CR_NO_SUCH_VALUE;
 
+        case STATUS_NOT_SUPPORTED:
+            return CR_NO_SUCH_VALUE;
+
         default:
             return CR_FAILURE;
     }
@@ -5629,6 +5632,162 @@ PNP_GetServerSideDeviceInstallFlags(
 /* Function 65 */
 DWORD
 WINAPI
+PNP_GetDevicePropertyData(
+    handle_t hBinding,
+    LPWSTR pDeviceID,
+    DEVPROPKEY PropertyKey,
+    DWORD *pulPropertyType,
+    BYTE *Buffer,
+    PNP_PROP_SIZE *pulTransferLen,
+    PNP_PROP_SIZE *pulLength,
+    DWORD ulFlags)
+{
+    PLUGPLAY_CONTROL_DEVICE_PROPERTY_DATA PlugPlayData;
+    CONFIGRET ret = CR_SUCCESS;
+    NTSTATUS Status;
+    PNP_PROP_SIZE BufferSize;
+
+    UNREFERENCED_PARAMETER(hBinding);
+
+    DPRINT("PNP_GetDevicePropertyData(%p %S %p %p %p %p %p 0x%08lx)\n",
+           hBinding, pDeviceID, &PropertyKey, pulPropertyType, Buffer,
+           pulTransferLen, pulLength, ulFlags);
+
+    if (pulPropertyType == NULL || pulTransferLen == NULL || pulLength == NULL)
+    {
+        ret = CR_INVALID_POINTER;
+        goto done;
+    }
+
+    if (ulFlags != 0)
+    {
+        ret = CR_INVALID_FLAG;
+        goto done;
+    }
+
+    /* Check pDeviceID */
+    if (!IsValidDeviceInstanceID(pDeviceID))
+    {
+        ret = CR_INVALID_DEVINST;
+        goto done;
+    }
+
+    /* The stub of the RPC reserved the output buffer with the size that the
+       client sent in *pulLength (the size_is of the IDL). That is the only
+       size that can be used: announcing a bigger one would let the kernel
+       write past the end of the buffer. */
+    BufferSize = *pulLength;
+
+    *pulTransferLen = 0;
+    *pulLength = 0;
+    *pulPropertyType = DEVPROP_TYPE_EMPTY;
+
+    RtlInitUnicodeString(&PlugPlayData.DeviceInstance,
+                         pDeviceID);
+    PlugPlayData.PropertyKey = PropertyKey;
+    PlugPlayData.Buffer = Buffer;
+    PlugPlayData.BufferSize = BufferSize;
+    PlugPlayData.RequiredSize = 0;
+    PlugPlayData.PropertyType = DEVPROP_TYPE_EMPTY;
+
+    Status = NtPlugPlayControl(PlugPlayControlGetDevicePropertyData,
+                               (PVOID)&PlugPlayData,
+                               sizeof(PLUGPLAY_CONTROL_DEVICE_PROPERTY_DATA));
+    if (!NT_SUCCESS(Status))
+    {
+        ret = NtStatusToCrError(Status);
+        if (ret == CR_BUFFER_SMALL)
+        {
+            /* The caller needs to know how much data the property has, and
+               what type it is */
+            *pulLength = PlugPlayData.RequiredSize;
+            *pulPropertyType = PlugPlayData.PropertyType;
+        }
+        goto done;
+    }
+
+    /* The kernel tells how much data the property has */
+    *pulPropertyType = PlugPlayData.PropertyType;
+    *pulLength = PlugPlayData.RequiredSize;
+
+done:
+    if (pulTransferLen)
+        *pulTransferLen = (ret == CR_SUCCESS) ? *pulLength : 0;
+
+    DPRINT("PNP_GetDevicePropertyData() done (returns %lx)\n", ret);
+
+    return ret;
+}
+
+
+/* Function 66 */
+DWORD
+WINAPI
+PNP_SetDevicePropertyData(
+    handle_t hBinding,
+    LPWSTR pDeviceID,
+    DEVPROPKEY PropertyKey,
+    DWORD ulPropertyType,
+    BYTE *Buffer,
+    PNP_PROP_SIZE ulLength,
+    DWORD ulFlags)
+{
+    PLUGPLAY_CONTROL_DEVICE_PROPERTY_DATA PlugPlayData;
+    CONFIGRET ret = CR_SUCCESS;
+    NTSTATUS Status;
+
+    UNREFERENCED_PARAMETER(hBinding);
+
+    DPRINT("PNP_SetDevicePropertyData(%p %S %p %lu %p %lu 0x%08lx)\n",
+           hBinding, pDeviceID, &PropertyKey, ulPropertyType, Buffer,
+           ulLength, ulFlags);
+
+    if (ulFlags != 0)
+    {
+        return CR_INVALID_FLAG;
+    }
+
+    /* Check pDeviceID */
+    if (!IsValidDeviceInstanceID(pDeviceID))
+    {
+        return CR_INVALID_DEVINST;
+    }
+
+    if ((ulLength != 0) && (Buffer == NULL))
+    {
+        return CR_INVALID_POINTER;
+    }
+
+    RtlInitUnicodeString(&PlugPlayData.DeviceInstance,
+                         pDeviceID);
+    PlugPlayData.PropertyKey = PropertyKey;
+    PlugPlayData.Buffer = Buffer;
+    PlugPlayData.BufferSize = ulLength;
+    PlugPlayData.RequiredSize = 0;
+    PlugPlayData.PropertyType = ulPropertyType;
+
+    Status = NtPlugPlayControl(PlugPlayControlSetDevicePropertyData,
+                               (PVOID)&PlugPlayData,
+                               sizeof(PLUGPLAY_CONTROL_DEVICE_PROPERTY_DATA));
+    if (!NT_SUCCESS(Status))
+    {
+        ret = NtStatusToCrError(Status);
+    }
+
+    DPRINT("PNP_SetDevicePropertyData() done (returns %lx)\n", ret);
+
+    return ret;
+}
+
+
+/*
+ * The functions from 67 to 76 are the Vista ones, see r63565. They are not
+ * part of the interface definition, so they are not reachable.
+ */
+
+/* Function 67 */
+DWORD
+WINAPI
 PNP_GetObjectPropKeys(
     handle_t hBinding,
     LPWSTR ObjectName,
@@ -5644,7 +5803,7 @@ PNP_GetObjectPropKeys(
 }
 
 
-/* Function 66 */
+/* Function 68 */
 DWORD
 WINAPI
 PNP_GetObjectProp(
@@ -5664,7 +5823,7 @@ PNP_GetObjectProp(
 }
 
 
-/* Function 67 */
+/* Function 69 */
 DWORD
 WINAPI
 PNP_SetObjectProp(
@@ -5683,7 +5842,7 @@ PNP_SetObjectProp(
 }
 
 
-/* Function 68 */
+/* Function 70 */
 DWORD
 WINAPI
 PNP_InstallDevInst(
@@ -5694,7 +5853,7 @@ PNP_InstallDevInst(
 }
 
 
-/* Function 69 */
+/* Function 71 */
 DWORD
 WINAPI
 PNP_ApplyPowerSettings(
@@ -5705,7 +5864,7 @@ PNP_ApplyPowerSettings(
 }
 
 
-/* Function 70 */
+/* Function 72 */
 DWORD
 WINAPI
 PNP_DriverStoreAddDriverPackage(
@@ -5716,7 +5875,7 @@ PNP_DriverStoreAddDriverPackage(
 }
 
 
-/* Function 71 */
+/* Function 73 */
 DWORD
 WINAPI
 PNP_DriverStoreDeleteDriverPackage(
@@ -5727,7 +5886,7 @@ PNP_DriverStoreDeleteDriverPackage(
 }
 
 
-/* Function 72 */
+/* Function 74 */
 DWORD
 WINAPI
 PNP_RegisterServiceNotification(
@@ -5738,7 +5897,7 @@ PNP_RegisterServiceNotification(
 }
 
 
-/* Function 73 */
+/* Function 75 */
 DWORD
 WINAPI
 PNP_SetActiveService(
@@ -5751,7 +5910,7 @@ PNP_SetActiveService(
 }
 
 
-/* Function 74 */
+/* Function 76 */
 DWORD
 WINAPI
 PNP_DeleteServiceDevices(

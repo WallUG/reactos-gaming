@@ -26,10 +26,15 @@
 #define _CFGMGR32_H_
 
 #include <cfg.h>
+#include <windef.h>
 
 #ifndef GUID_DEFINED
 #include <guiddef.h>
 #endif
+
+/* The types of the device properties need the types of the windef.h and the
+   GUID of the guiddef.h, so this header has to come after both of them */
+#include <devpropdef.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -1693,6 +1698,20 @@ CM_Get_DevNode_Registry_PropertyW(
   _Inout_ PULONG pulLength,
   _In_ ULONG ulFlags);
 
+#if (_WIN32_WINNT >= _WIN32_WINNT_VISTA) || (DLL_EXPORT_VERSION >= _WIN32_WINNT_VISTA)
+CMAPI
+CONFIGRET
+WINAPI
+CM_Get_DevNode_PropertyW(
+  _In_ DEVINST dnDevNode,
+  _In_ const DEVPROPKEY *PropertyKey,
+  _In_ DEVPROPTYPE ExpectedType,
+  _Out_writes_bytes_to_opt_(PropertyBufferSize, *RequiredSize) PBYTE PropertyBuffer,
+  _In_ DWORD PropertyBufferSize,
+  _Out_opt_ PDWORD RequiredSize,
+  _Out_opt_ PDWORD Flags);
+#endif /* (_WIN32_WINNT >= _WIN32_WINNT_VISTA) || (DLL_EXPORT_VERSION >= _WIN32_WINNT_VISTA) */
+
 CMAPI
 CONFIGRET
 WINAPI
@@ -3058,6 +3077,19 @@ CM_Set_DevNode_Registry_PropertyW(
   _In_reads_bytes_opt_(ulLength) PCVOID Buffer,
   _In_ ULONG ulLength,
   _In_ ULONG ulFlags);
+
+#if (_WIN32_WINNT >= _WIN32_WINNT_VISTA) || (DLL_EXPORT_VERSION >= _WIN32_WINNT_VISTA)
+CMAPI
+CONFIGRET
+WINAPI
+CM_Set_DevNode_PropertyW(
+  _In_ DEVINST dnDevNode,
+  _In_ const DEVPROPKEY *PropertyKey,
+  _In_ DEVPROPTYPE PropertyType,
+  _In_reads_bytes_opt_(PropertyBufferSize) PBYTE PropertyBuffer,
+  _In_ DWORD PropertyBufferSize,
+  _Out_opt_ PDWORD Flags);
+#endif /* (_WIN32_WINNT >= _WIN32_WINNT_VISTA) || (DLL_EXPORT_VERSION >= _WIN32_WINNT_VISTA) */
 
 CMAPI
 CONFIGRET

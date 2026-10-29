@@ -21,6 +21,9 @@
 
 #include "setupapi_private.h"
 
+#include <pnp_c.h>
+#include <rpc_private.h>
+
 #include <pseh/pseh2.h>
 
 /* Unicode constants */
@@ -3506,6 +3509,248 @@ BOOL WINAPI SetupDiGetDeviceRegistryPropertyA(
     HeapFree(GetProcessHeap(), 0, PropertyBufferW);
     return ret;
 }
+
+#if (_WIN32_WINNT >= _WIN32_WINNT_VISTA) || (DLL_EXPORT_VERSION >= _WIN32_WINNT_VISTA)
+/***********************************************************************
+ *		SetupDiGetDevicePropertyW (SETUPAPI.@)
+ */
+BOOL WINAPI SetupDiGetDevicePropertyW(
+        HDEVINFO  DeviceInfoSet,
+        PSP_DEVINFO_DATA  DeviceInfoData,
+        const DEVPROPKEY *PropertyKey,
+        DEVPROPTYPE *PropertyType,
+        PBYTE   PropertyBuffer,
+        DWORD   PropertyBufferSize,
+        PDWORD  RequiredSize,
+        DWORD   Flags)
+{
+    struct DeviceInfoSet *set = (struct DeviceInfoSet *)DeviceInfoSet;
+    struct DeviceInfo *devInfo;
+    RPC_BINDING_HANDLE BindingHandle = NULL;
+    CONFIGRET cr;
+    ULONG ulPropertyType = DEVPROP_TYPE_EMPTY;
+    ULONG ulTransferLength = 0;
+    ULONG ulLength = PropertyBufferSize;
+
+    TRACE("%s(%p %p %p %p %p %lu %p %lu)\n", __FUNCTION__, DeviceInfoSet,
+        DeviceInfoData, PropertyKey, PropertyType, PropertyBuffer,
+        PropertyBufferSize, RequiredSize, Flags);
+
+    if (!DeviceInfoSet || DeviceInfoSet == INVALID_HANDLE_VALUE)
+    {
+        SetLastError(ERROR_INVALID_HANDLE);
+        return FALSE;
+    }
+    if (set->magic != SETUP_DEVICE_INFO_SET_MAGIC)
+    {
+        SetLastError(ERROR_INVALID_HANDLE);
+        return FALSE;
+    }
+    if (!DeviceInfoData || DeviceInfoData->cbSize != sizeof(SP_DEVINFO_DATA)
+            || !DeviceInfoData->Reserved)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    if (!PropertyKey)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    if ((PropertyBuffer == NULL) && (PropertyBufferSize != 0))
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    if (Flags != 0)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    /* The RPC interface of the PnP service can only transfer up to
+       PNP_MAX_PROP_SIZE bytes per call, so the size that is announced is
+       limited to that. A property that does not fit is reported as
+       ERROR_INVALID_DATA */
+    if (ulLength > PNP_MAX_PROP_SIZE)
+        ulLength = PNP_MAX_PROP_SIZE;
+
+    devInfo = (struct DeviceInfo *)DeviceInfoData->Reserved;
+
+    if (!PnpGetLocalHandles(&BindingHandle, NULL))
+    {
+        SetLastError(ERROR_SERVICE_NOT_ACTIVE);
+        return FALSE;
+    }
+
+    RpcTryExcept
+    {
+        cr = PNP_GetDevicePropertyData(BindingHandle,
+                                        devInfo->Data,
+                                        *PropertyKey,
+                                        &ulPropertyType,
+                                        PropertyBuffer,
+                                        &ulTransferLength,
+                                        &ulLength,
+                                        0);
+    }
+    RpcExcept(EXCEPTION_EXECUTE_HANDLER)
+    {
+        cr = RpcStatusToCmStatus(RpcExceptionCode());
+    }
+    RpcEndExcept;
+
+    if (PropertyType)
+        *PropertyType = ulPropertyType;
+
+    if (RequiredSize)
+        *RequiredSize = ulLength;
+
+    switch (cr)
+    {
+        case CR_SUCCESS:
+            return TRUE;
+
+        case CR_BUFFER_SMALL:
+            if (ulLength > PNP_MAX_PROP_SIZE)
+            {
+                /* The property is bigger than the maximum size that the RPC
+                   interface of the PnP service can transfer */
+                SetLastError(ERROR_INVALID_DATA);
+            }
+            else
+            {
+                SetLastError(ERROR_INSUFFICIENT_BUFFER);
+            }
+            break;
+
+        case CR_NO_SUCH_VALUE:
+        case CR_NO_SUCH_DEVINST:
+            SetLastError(ERROR_NOT_FOUND);
+            break;
+
+        case CR_INVALID_DEVNODE:
+        case CR_INVALID_POINTER:
+            SetLastError(ERROR_INVALID_PARAMETER);
+            break;
+
+        default:
+            SetLastError(ERROR_INVALID_DATA);
+            break;
+    }
+
+    return FALSE;
+}
+
+
+/***********************************************************************
+ *		SetupDiSetDevicePropertyW (SETUPAPI.@)
+ */
+BOOL WINAPI SetupDiSetDevicePropertyW(
+        HDEVINFO  DeviceInfoSet,
+        PSP_DEVINFO_DATA  DeviceInfoData,
+        const DEVPROPKEY *PropertyKey,
+        DEVPROPTYPE PropertyType,
+        PBYTE   PropertyBuffer,
+        DWORD   PropertyBufferSize,
+        DWORD   Flags)
+{
+    struct DeviceInfoSet *set = (struct DeviceInfoSet *)DeviceInfoSet;
+    struct DeviceInfo *devInfo;
+    RPC_BINDING_HANDLE BindingHandle = NULL;
+    CONFIGRET cr;
+
+    TRACE("%s(%p %p %p %lu %p %lu %lu)\n", __FUNCTION__, DeviceInfoSet,
+        DeviceInfoData, PropertyKey, PropertyType, PropertyBuffer,
+        PropertyBufferSize, Flags);
+
+    if (!DeviceInfoSet || DeviceInfoSet == INVALID_HANDLE_VALUE)
+    {
+        SetLastError(ERROR_INVALID_HANDLE);
+        return FALSE;
+    }
+    if (set->magic != SETUP_DEVICE_INFO_SET_MAGIC)
+    {
+        SetLastError(ERROR_INVALID_HANDLE);
+        return FALSE;
+    }
+    if (!DeviceInfoData || DeviceInfoData->cbSize != sizeof(SP_DEVINFO_DATA)
+            || !DeviceInfoData->Reserved)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    if (!PropertyKey)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    if ((PropertyBuffer == NULL) && (PropertyBufferSize != 0))
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    if (Flags != 0)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    if (PropertyBufferSize > PNP_MAX_PROP_SIZE)
+    {
+        /* The RPC interface of the PnP service can only transfer up to
+           PNP_MAX_PROP_SIZE bytes per call */
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    devInfo = (struct DeviceInfo *)DeviceInfoData->Reserved;
+
+    if (!PnpGetLocalHandles(&BindingHandle, NULL))
+    {
+        SetLastError(ERROR_SERVICE_NOT_ACTIVE);
+        return FALSE;
+    }
+
+    RpcTryExcept
+    {
+        cr = PNP_SetDevicePropertyData(BindingHandle,
+                                        devInfo->Data,
+                                        *PropertyKey,
+                                        PropertyType,
+                                        PropertyBuffer,
+                                        PropertyBufferSize,
+                                        0);
+    }
+    RpcExcept(EXCEPTION_EXECUTE_HANDLER)
+    {
+        cr = RpcStatusToCmStatus(RpcExceptionCode());
+    }
+    RpcEndExcept;
+
+    switch (cr)
+    {
+        case CR_SUCCESS:
+            return TRUE;
+
+        case CR_NO_SUCH_VALUE:
+        case CR_NO_SUCH_DEVINST:
+            SetLastError(ERROR_NOT_FOUND);
+            break;
+
+        case CR_INVALID_DEVNODE:
+        case CR_INVALID_POINTER:
+            SetLastError(ERROR_INVALID_PARAMETER);
+            break;
+
+        default:
+            SetLastError(ERROR_INVALID_DATA);
+            break;
+    }
+
+    return FALSE;
+}
+#endif /* (_WIN32_WINNT >= _WIN32_WINNT_VISTA) || (DLL_EXPORT_VERSION >= _WIN32_WINNT_VISTA) */
+
 
 /***********************************************************************
  *		SetupDiGetDeviceRegistryPropertyW (SETUPAPI.@)

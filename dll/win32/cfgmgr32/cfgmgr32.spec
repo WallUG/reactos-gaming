@@ -200,3 +200,5 @@
 @ stub CM_Remove_Unmarked_Children_Ex # setupapi.CM_Remove_Unmarked_Children_Ex
 @ stub CM_Reset_Children_Marks # setupapi.CM_Reset_Children_Marks
 @ stub CM_Reset_Children_Marks_Ex # setupapi.CM_Reset_Children_Marks_Ex
+@ stdcall -version=0x600+ CM_Get_DevNode_PropertyW(long ptr long ptr long ptr ptr) setupapi.CM_Get_DevNode_PropertyW
+@ stdcall -version=0x600+ CM_Set_DevNode_PropertyW(long ptr long ptr long ptr) setupapi.CM_Set_DevNode_PropertyW
