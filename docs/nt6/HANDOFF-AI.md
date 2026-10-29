@@ -35,7 +35,7 @@ El plan original esta en `/home/demox/PLAN_INTEGRACION_NT5.2_TO_NT6.0.md`
 | `docs/nt6/REGTEST.md` | Como funciona el arnes, como ejecutar cada variante, historial |
 | `docs/nt6/regtest-baseline.json` | Baseline machine-readable de la regresion |
 | `docs/nt6/ETAPA2.md`, `ETAPA3.md` | Detalle de las APIs de usuario implementadas y sus huecos |
-| `docs/nt6/ETAPA6.md` | **Etapa 6 (migracion del kernel)**: la numeracion de procesadores (E6.1) y la enumeracion con grupos (E6.2), con su semantica, sus desviaciones, sus suites y los resultados medidos de las dos lineas base |
+| `docs/nt6/ETAPA6.md` | **Etapa 6 (migracion del kernel)**: la numeracion de procesadores (E6.1), la enumeracion con grupos (E6.2) y la afinidad por hilo (E6.3), con su semantica, sus desviaciones, sus suites y los resultados medidos de las dos lineas base |
 | `docs/nt6/ETAPA4.md` | **Plan de ejecucion de la Etapa 4 (graficos)**: decision 0x600-only, las 6 fases con sus criterios de aceptacion, los tres prototipos del usuario y su estado real, el hallazgo de que las dos mitades del prototipo no encajan, y la estrategia de agentes |
 | `docs/nt6/WDDM-ROADMAP.md` | Camino de largo plazo a WDDM completo con GPU (R0 a R7), dependencias entre segmentos y metricas de avance |
 | `docs/nt6/CONTRATOS-NT6.md` | Contratos NT 6.0 del NDK (ETHREAD/EPROCESS) |
@@ -150,7 +150,7 @@ Cuando un test falle y el error impreso no cuadre, **sospecha de esto primero**.
 | Config | Suites | Tests | Fallos | Condicionales | Perdidas | Crash |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | `0x502` (5.2) | 70 | 7796 | **27** | +10 (`SetConsoleWindowInfo`), +1 (`ServiceNetwork`, inestable) | 0 | 0 |
-| `0x600-nt6` (6.0) | 81 | 8184 | **27** | +10 (`SetConsoleWindowInfo`), +1 (`LockServiceDatabase`), +1 (`ServiceNetwork`, inestable) | 0 | 0 |
+| `0x600-nt6` (6.0) | 82 | 8206 | **27** | +10 (`SetConsoleWindowInfo`), +1 (`LockServiceDatabase`), +1 (`ServiceNetwork`, inestable) | 0 | 0 |
 
 Los 26 fallos estables de 5.2 (identicos en NT6): `FindActCtxSectionStringW` (10),
 `SystemFirmware` (10), `DefaultActCtx` (1), `JapaneseCalendar` (1),
@@ -222,6 +222,14 @@ La corrida de la rebanada de enumeracion con grupos (E6.2) da **81 suites,
 con el conjunto de exportaciones de Vista. En 5.2 la suite **no existe** y la
 corrida sigue en **70 suites, 7796 checks y 27 fallos**. Smoke de la 0x600:
 `passed: true` (109.9 s). Detalle en `docs/nt6/ETAPA6.md` seccion 3.
+La corrida de la rebanada de afinidad por hilo (E6.3) da **82 suites,
+8206 checks y 27 fallos** (`missing=[]`, `crashed=[]`): se sumo
+`KeThreadAffinity` (kmtest, **22 checks y 0 fallos**), con la definicion
+`KMT_KE_THREAD_AFFINITY_TEST` que, como las anteriores, solo existe en la
+build con el conjunto de exportaciones de Vista. En 5.2 la suite **no
+existe** y la corrida sigue en **70 suites, 7796 checks y 27 fallos**. Smoke
+de la 0x600: `passed: true` (113.0 s). Detalle en `docs/nt6/ETAPA6.md`
+seccion 4.
 La linea base de 0x502 **tambien** sube a **70 suites**
 (7780 + 16 checks): la suite nueva vive en `gdi32_apitest.exe`, que existe en
 las dos lineas, y resuelve las exports por nombre en `gdi32.dll` o, en 5.2, en
@@ -1650,6 +1658,42 @@ Estas te van a hacer perder una hora si no las sabes. Todas estan verificadas.
     una API, buscar en el arbol **quien la busca por nombre** y que hace con
     cada valor de retorno, y no solo quien la llama por enlace directo.
 
+14. **El `KTHREAD` que ve un driver NO es el `KTHREAD` del kernel.** El
+    kernel se compila con `_WIN32_WINNT=0x502` (`NTDDI_VERSION =
+    NTDDI_WS03SP1`), asi que su `KTHREAD` tiene `UserAffinity` y `Affinity`
+    **planos** (`KAFFINITY`), mientras que un driver compilado con
+    `_WIN32_WINNT=0x601` ve el layout de Windows 7 (`GROUP_AFFINITY`, mas
+    grande) y **todos los offsets a partir de ahi se desplazan**. Un driver
+    que lea `KeGetCurrentThread()->Affinity` lee **basura**: no el valor, y
+    ni siquiera un crash, sino un numero que parece bueno. La forma segura
+    de observar el estado del hilo es por la **API**: el valor que devuelve
+    la llamada, la estructura que el propio llamador le pasa al kernel
+    (`PreviousAffinity`) y el procesador actual
+    (`KeGetCurrentPrcb()->Number`, que si es seguro porque el campo `Number`
+    del `KPRCB` esta antes de cualquier bloque condicional de
+    `NTDDI_VERSION`). Para demostrar que una llamada **cambio** la afinidad
+    sin tocar el hilo: se llama **dos veces con la misma mascara** y la
+    segunda tiene que devolver la mascara que fijo la primera. Lo mismo vale
+    para `KPRCB` y para cualquier otra estructura cuya forma dependa de
+    `NTDDI_VERSION`: mira **donde** esta el campo, no solo que exista.
+
+15. **El paginador del depurador tambien hay que contestarlo.** El arnes
+    (`tools/nt6/regtest.py`) responde al prompt `kdb:>` (trampa 5), pero el
+    depurador tiene **otro** prompt, el del paginador de una salida larga
+    (una pila de depuracion, por ejemplo):
+    `--- Press q to abort, any other key to continue ---`
+    (`ntoskrnl/kdbg/kdb_cli.c:3046`). Ahi espera **una sola tecla** y el
+    invitado **no sale solo**: la corrida se queda colgada hasta que vence el
+    tiempo de espera y **se pierde entera**. Ya contestado (una tecla que no
+    sea `q`); si vuelve a aparecer, mira `tools/nt6/regtest.py` (constante
+    `PAGER_PROMPT`). Ojo: este prompt aparece cuando el kernel **aserciona**
+    en el arranque, asi que contestarlo **no** significa que el arranque vaya
+    bien: mira el log de serie y busca el `*** Assertion failed` que lo
+    provoca. En el OOBE hay uno **pre-existente** de fastfat
+    (`STATUS_FILE_CORRUPT_ERROR` al leer `mf.dll`), documentado en
+    `/home/demox/orch/ESTADO-e5.md`, que aparece en algunas corridas y no en
+    otras.
+
 ---
 
 ## 6. Comandos exactos (copiar y pegar)
@@ -1869,28 +1913,33 @@ python3 tools/nt6/inventory.py --help
    criterio de salida de la etapa). Ojo con la numeracion: las "Fases 5.1 a
    5.4" de este documento son sub-fases de la Etapa 4 (graficos, R0 a R3) y
    estan cerradas; la Etapa 5 del plan es otra cosa.
-   **La Etapa 6 (migracion del kernel) ha empezado y sus dos primeras
+   **La Etapa 6 (migracion del kernel) ha empezado y sus tres primeras
    rebanadas estan CERRADAS**: la numeracion de procesadores del kernel
    (`KeGetProcessorNumberFromIndex` y `KeGetProcessorIndexFromNumber`, en
    `ntoskrnl/ke/processor.c`, exportadas con `-version=0x600+`), con la suite
-   propia `KeProcessorNumber` (kmtest, 14 checks, 0 fallos), y la
+   propia `KeProcessorNumber` (kmtest, 14 checks, 0 fallos), la
    enumeracion con grupos (`KeQueryActiveGroupCount`,
    `KeQueryMaximumGroupCount`, `KeQueryActiveProcessorCountEx`,
    `KeQueryMaximumProcessorCountEx`, `KeQueryGroupAffinity`,
    `KeGetCurrentProcessorNumberEx` y `KeQueryMaximumProcessorCount`), con la
-   suite propia `KeProcessorGroup` (kmtest, 22 checks, 0 fallos). Las
-   desviaciones D23 a D28 de `docs/nt6/MATRIZ-SOPORTE.md` documentan que el
+   suite propia `KeProcessorGroup` (kmtest, 22 checks, 0 fallos), y la
+   **afinidad por hilo** (`KeSetSystemAffinityThreadEx`,
+   `KeRevertToUserAffinityThreadEx`, `KeSetSystemGroupAffinityThread` y
+   `KeRevertToUserGroupAffinityThread`, en `ntoskrnl/ke/thrdobj.c`,
+   exportadas con `-version=0x600+`), con la suite propia `KeThreadAffinity`
+   (kmtest, 22 checks, 0 fallos). Las
+   desviaciones D23 a D30 de `docs/nt6/MATRIZ-SOPORTE.md` documentan que el
    arbol no tiene grupos de procesadores, que el centinela de error es
    `MAXIMUM_PROCESSORS` del arbol, que las APIs son de Windows 7 en el SDK
    pero se exportan con 0x600 porque el proyecto solo tiene dos conjuntos de
    exportaciones, que las dos funciones de cuenta tienen que aceptar
    `ALL_PROCESSOR_GROUPS` (lo exige el WDF, ver la trampa 13) y que
    `KeMaximumProcessors` tiene que existir tambien en el kernel
-   monoprocessor. La definicion de la etapa esta en `docs/nt6/ETAPA6.md`; el
-   siguiente bloque es la **afinidad por hilo**
-   (`KeSetSystemAffinityThreadEx`, `KeRevertToUserAffinityThreadEx`,
-   `KeSetSystemGroupAffinityThread`, `KeRevertToUserGroupAffinityThread`),
-   que tiene estado por hilo y contrato de transicion, y despues los
+   monoprocessor, que un grupo de procesadores inexistente se rechaza sin
+   excepciones y sin hacer nada (D29) y que las variantes `Ex` y de grupo
+   aceptan hasta `DISPATCH_LEVEL` (D30). La definicion de la etapa esta en
+   `docs/nt6/ETAPA6.md`; el
+   siguiente bloque es el de los
    **nodos de procesador** (`KeQueryNodeActiveAffinity`,
    `KeQueryNodeMaximumProcessorCount`, `KeGetCurrentNodeNumber`,
    `KeQueryHighestNodeNumber`).
@@ -2097,8 +2146,9 @@ boot/bootdata/hivesys-dxgkrnl.inf  servicios DXGKrnl y WddmDod, solo en 0x600
 modules/rostests/apitests/dxgkrnl/ test propio del PR: arrancar el servicio
 modules/rostests/kmtests/dxgkrnl/  kmtest del handshake RDDM <-> DxgKrnl
 modules/rostests/kmtests/ntos_ke/  kmtest de la numeracion de procesadores
-                               (etapa 6, E6.1) y de la enumeracion con
-                               grupos (etapa 6, E6.2): driver en modo kernel
+                               (etapa 6, E6.1), de la enumeracion con
+                               grupos (etapa 6, E6.2) y de la afinidad por
+                               hilo (etapa 6, E6.3): driver en modo kernel
                                + test de modo usuario
 modules/rostests/kmtests/kmtest/testlist.c  lista MANUAL de los tests de modo
                                usuario de kmtest (trampa 12)
@@ -2106,6 +2156,13 @@ ntoskrnl/ke/processor.c         KeGetProcessorNumberFromIndex,
                                KeGetProcessorIndexFromNumber (etapa 6, E6.1) y
                                las seis primitivas de enumeracion con grupos
                                mas KeQueryMaximumProcessorCount (E6.2)
+ntoskrnl/ke/thrdobj.c           KeSetSystemAffinityThreadEx,
+                               KeRevertToUserAffinityThreadEx,
+                               KeSetSystemGroupAffinityThread y
+                               KeRevertToUserGroupAffinityThread (etapa 6,
+                               E6.3), junto a las dos legacy y a los dos
+                               auxiliares privados KiSetSystemAffinity y
+                               KiRevertToUserAffinity
 modules/rostests/apitests/gdi32/D3dkmtContract.c  contrato de las exports
                                D3DKMT* desde user mode (fase 4.5)
 sdk/lib/rtl/actctx.c          contexto de activacion
@@ -2176,10 +2233,11 @@ sustituido) que que haya una regresion real.
 
 ReactOS con migracion a NT 6.0; cuatro configuraciones que compilan y
 arrancan; regresion real con 70 suites sobre el sistema instalado en 5.2
-(7796 tests y 27 fallos estables) y 81 suites en 6.0 (8184 tests y 27 fallos),
-con la **Etapa 6 (migracion del kernel) empezada y sus dos primeras rebanadas
-cerradas** (la numeracion de procesadores y la enumeracion con grupos, ambas
-con suite propia de kmtest y con sus APIs exportadas solo en 0x600), el driver
+(7796 tests y 27 fallos estables) y 82 suites en 6.0 (8206 tests y 27 fallos),
+con la **Etapa 6 (migracion del kernel) empezada y sus tres primeras rebanadas
+cerradas** (la numeracion de procesadores, la enumeracion con grupos y la
+afinidad por hilo, las tres con suite propia de kmtest y con sus APIs
+exportadas solo en 0x600), el driver
 `dxgkrnl` **instalado y cargando** en el invitado, el handshake
 `dxgkrnl` <-> miniport (`\Device\DxgKrnl` + `IOCTL_VIDEO_DDI_FUNC_REGISTER` +
 `DpiInitialize`) **verificado con un kmtest de kernel**, el **miniport RDDM

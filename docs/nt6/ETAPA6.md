@@ -379,12 +379,227 @@ El arreglo es el caso `ALL_PROCESSOR_GROUPS` de las dos funciones de cuenta
 `ALL_PROCESSOR_GROUPS` no es un detalle: exporting una API cambia el
 comportamiento de los consumidores in-tree que la buscan por nombre.
 
-## 4. Que sigue despues de la rebanada de enumeracion
+## 4. Rebanada E6.3: la afinidad por hilo
 
-1. **La afinidad por hilo** (`KeSetSystemAffinityThreadEx`,
-   `KeRevertToUserAffinityThreadEx`, `KeSetSystemGroupAffinityThread`,
-   `KeRevertToUserGroupAffinityThread`): aqui hay estado por hilo y nivel de
-   IRQL, asi que la rebanada tiene que incluir el contrato de transicion.
+### 4.1 Por que esta rebanada
+
+Windows Vista dividio el conjunto de procesadores en grupos, y con ello
+llego tambien la **afinidad por hilo**: la capacidad de que un hilo fije la
+mascara de procesadores en la que corre y la restores despues. Windows 7
+completo esa familia con las variantes **por grupo** y con las variantes
+**Ex**, que devuelven la afinidad anterior en vez de tener que deducirla.
+
+Las cuatro primitivas de esa familia estan **declaradas en el arbol y sin
+implementar**: los prototipos viven en `sdk/include/xdk/kefuncs.h` (el bloque
+`Win7` de las lineas 1106 a 1118 y el de las lineas 1283 a 1296), no hay
+ninguna definicion en `ntoskrnl/` ni exportacion en `ntoskrnl/ntoskrnl.spec`.
+
+A diferencia de E6.1 y E6.2, aqui hay **estado por hilo** y **contrato de
+transicion**: la llamada de sistema cambia la afinidad efectiva del hilo y
+la de reversa la restaura, asi que el par tiene que dejar el hilo como
+estaba. Es la rebanada con mas superficie de las tres, porque el kernel ya
+tenia las dos variantes legacy (`KeSetSystemAffinityThread` y
+`KeRevertToUserAffinityThread`), que son la base natural.
+
+**Una correccion sobre la consigna**: la tabla de la tarea daba
+`KeSetSystemAffinityThreadEx` como `VOID`, pero el prototipo **del arbol**
+(`sdk/include/xdk/kefuncs.h:1108`) y el de Windows devuelven `KAFFINITY`: la
+afinidad **anterior** del hilo, que es justo lo que el llamador tiene que
+guardar para pasarsela despues a `KeRevertToUserAffinityThreadEx`. La
+consigna es no cambiar firmas, asi que se implementa la del arbol
+(`KAFFINITY`) y queda documentada aqui.
+
+### 4.2 Que se implementa
+
+**Kernel**
+
+1. Las cuatro primitivas en `ntoskrnl/ke/thrdobj.c`, junto a las dos
+   legacy:
+   - `KiSetSystemAffinity()` (`:1022`), auxiliar privado que fija la
+     afinidad de sistema y **devuelve la afinidad anterior**;
+   - `KiRevertToUserAffinity()` (`:1082`), auxiliar privado que restaura la
+     afinidad y desactiva la de sistema;
+   - `KeSetSystemAffinityThreadEx()` (`:1212`),
+     `KeRevertToUserAffinityThreadEx()` (`:1149`),
+     `KeSetSystemGroupAffinityThread()` (`:1223`) y
+     `KeRevertToUserGroupAffinityThread()` (`:1257`).
+2. Las dos legacy quedan como envoltorios finos: `KeSetSystemAffinityThread()`
+   (`:1201`) y `KeRevertToUserAffinityThread()` (`:1135`) delegan en los
+   auxiliares. El **comportamiento no cambia**: el cuerpo es el mismo y la
+   afinidad de usuario se sigue leyendo **con el lock del dispatcher
+   tomado**.
+3. Las cuatro exportaciones en `ntoskrnl/ntoskrnl.spec:695,696,713,714`, en
+   su sitio alfabetico, con `-version=0x600+`.
+4. `sdk/include/xdk/kefuncs.h` **no cambia**: los cuatro prototipos ya
+   tenian `NTKERNELAPI`.
+
+**Pruebas**
+
+5. Una suite propia `KeThreadAffinity` con el patron de los drivers en modo
+   kernel de kmtest (`modules/rostests/kmtests/ntos_ke/`): el driver hace
+   las comprobaciones en modo kernel y la parte de modo usuario solo carga
+   el driver. El alta en el arnes esta en
+   `boot/bootdata/livecd/nt6regtest.cmd`.
+
+### 4.3 La semantica y sus desviaciones
+
+El kernel de ReactOS **no tiene grupos de procesadores**, asi que hay
+exactamente un grupo, el 0, y el resto de grupos no existen.
+
+| Llamada | Efecto |
+| --- | --- |
+| `KeSetSystemAffinityThreadEx(Mask)` | Fija la afinidad de sistema del hilo (`Thread->Affinity = Mask`, `SystemAffinityActive = TRUE`), **no toca la afinidad de usuario** y **devuelve la afinidad anterior** |
+| `KeRevertToUserAffinityThreadEx(Mask)` | Restaura la afinidad dada (`Thread->Affinity = Mask`), deja el procesador ideal en el de usuario y desactiva la afinidad de sistema |
+| `KeSetSystemGroupAffinityThread(Aff, Prev)` | Si `Aff->Group` es 0, fija la afinidad de sistema con `Aff->Mask` y escribe en `Prev` la afinidad anterior (mascara y grupo 0) |
+| `KeSetSystemGroupAffinityThread(Aff, NULL)` | Igual, pero sin escribir la afinidad anterior |
+| `KeSetSystemGroupAffinityThread(Aff, Prev)` con `Aff->Group != 0` | **No hace nada**: ni toca `Prev`, ni `Thread->Affinity`, ni `SystemAffinityActive` |
+| `KeRevertToUserGroupAffinityThread(Prev)` | Si `Prev->Group` es 0, restaura `Prev->Mask` y desactiva la afinidad de sistema |
+| `KeRevertToUserGroupAffinityThread(Prev)` con `Prev->Group != 0` | **No hace nada**: el hilo conserva su afinidad y su estado de afinidad de sistema |
+
+La mascara se valida con el **mismo criterio que la legacy**
+(`ASSERT((Affinity & KeActiveProcessors) != 0)`), y solo en las llamadas de
+fijar: las de revertir no la comprueban, para que restaurar una mascara
+guardada nunca provoque un bugcheck.
+
+Las desviaciones respecto de Windows quedan anotadas en
+`MATRIZ-SOPORTE.md`:
+
+- **D29**: un `Group != 0` se **rechaza de forma definitiva y sin
+  excepciones**: la llamada **no hace nada**. Motivo: la funcion devuelve
+  `VOID`, asi que no puede devolver un estado, y una excepcion en una API
+  del kernel llamada desde un driver acabaria en un bugcheck del invitado.
+  El rechazo **no depende del `ASSERT`**: es un `if` normal, sin asercion,
+  asi que el comportamiento es el mismo con el kernel de depuracion y con
+  el de produccion.
+- **D30**: las variantes `Ex` y de grupo aceptan hasta `DISPATCH_LEVEL`, como
+  las legacy, aunque el SDK de Windows las anote hasta `APC_LEVEL`: el propio
+  kernel las llama a ese nivel (`ntoskrnl/ke/dpc.c`, `ntoskrnl/ke/clock.c`,
+  `ntoskrnl/ke/i386/irqobj.c`). Ser mas permisivo que el SDK no rompe a
+  nadie que lo respete.
+
+### 4.4 La prueba
+
+`modules/rostests/kmtests/ntos_ke/KeThreadAffinity_drv.c` hace **21
+comprobaciones en modo kernel** (22 checks con el del modo usuario, que
+comprueba que el driver se carga):
+
+- el kernel informa de al menos un procesador activo;
+- `KeSetSystemAffinityThreadEx` devuelve una afinidad anterior **no nula** y
+  **dentro de la mascara de activos**;
+- llamarlo **dos veces con la misma mascara** devuelve la mascara que fijo
+  la primera vez: eso demuestra, sin tocar la estructura del hilo, que la
+  afinidad efectiva cambio;
+- el hilo sigue vivo y corre en un procesador valido
+  (`KeGetCurrentPrcb()->Number`);
+- `KeSetSystemGroupAffinityThread` **rellena** la afinidad anterior que le
+  pasa el llamador: mascara no nula, dentro de los activos, grupo 0 y los
+  tres `Reserved` a 0;
+- la segunda llamada de grupo devuelve la mascara que fijo la primera;
+- `KeRevertToUserGroupAffinityThread` acepta la afinidad anterior que el
+  llamador posee, y despues de la reversa la llamada siguiente vuelve a
+  devolver la afinidad original;
+- un **grupo inexistente** (1) se rechaza **sin cambiar nada**: la afinidad
+  anterior se queda con el centinela y el grupo invalido que el llamador
+  habia puesto, lo que demuestra que el kernel no la toco. La misma
+  llamada de reversa con un grupo inexistente tampoco cambia nada;
+- al final del ciclo el hilo sigue vivo y en un procesador valido.
+
+El rechazo del grupo invalido **no depende del `ASSERT`**, asi que la prueba
+es estable en un kernel de depuracion.
+
+La suite **solo se compila con el conjunto de exportaciones de Vista**
+(`DLL_EXPORT_VERSION GREATER_EQUAL 0x600`), porque es el unico conjunto de
+exports del kernel que tiene las cuatro funciones. El nombre de la suite
+ademas esta en la lista manual de tests de modo usuario de kmtest
+(`modules/rostests/kmtests/kmtest/testlist.c`), guarded con la definicion
+`KMT_KE_THREAD_AFFINITY_TEST`, que solo se define en ese mismo caso: en la
+build de 5.2 el test no existe, ni en el binario ni en el arnes.
+
+### 4.5 Criterios de aceptacion
+
+Se escribieron antes del cambio, en `/home/demox/orch/ESTADO-e6.md`.
+
+1. Build `0x600` limpio: `ninja` y `ninja bootcdregtest` en
+   `/home/demox/build-nt6-regtest-nt6` sin errores.
+2. Build `0x502` limpio: `ninja` y `ninja bootcdregtest` en
+   `/home/demox/build-nt6-regtest` sin errores.
+3. Las cuatro funciones existen en `ntoskrnl/ke/thrdobj.c` y se exportan con
+   `-version=0x600+`: cuatro entradas nuevas en el `.def` de la build de
+   0x600 y **cero** en el de 0x502 (el conjunto de exports de 5.2 no
+   cambia).
+4. La suite propia `KeThreadAffinity` da **0 fallos**.
+5. Regresion `0x600`: **82 suites** (81 + la nueva), la nueva con 0 fallos,
+   `missing=[]`, `crashed=[]` y **27 fallos** (los de la linea base, ninguno
+   nuevo).
+6. Regresion `0x502`: **70 suites**, la suite nueva no existe, **27 fallos**,
+   `missing=[]`, `crashed=[]`.
+7. Smoke de la `0x600`: `passed: true`.
+8. Commits separados: el de codigo con `[NT6] <resumen en espanol>` y el de
+   documentacion en otro commit, con los hashes en `HANDOFF-AI.md` seccion
+   3.4.
+
+### 4.6 Commit
+
+| Hash | Commit |
+| --- | --- |
+| `894e17b443c` | `[NT6] Implementa las primitivas de afinidad por hilo del kernel` (E6.3, codigo) |
+| `TBD` | `[NT6] Documenta la rebanada de afinidad por hilo` (E6.3, documentacion) |
+
+### 4.7 Verificacion ejecutada
+
+| Comprobacion | Resultado |
+| --- | --- |
+| `ninja` + `ninja bootcdregtest` en `/home/demox/build-nt6-regtest-nt6` (0x600) | OK |
+| `ninja` + `ninja bootcdregtest` en `/home/demox/build-nt6-regtest` (0x502) | OK |
+| Exports del kernel | `ntoskrnl.def` de 0x600: `KeRevertToUserAffinityThreadEx` (ord 666), `KeRevertToUserGroupAffinityThread` (667), `KeSetSystemAffinityThreadEx` (683), `KeSetSystemGroupAffinityThread` (684). `ntoskrnl.def` de 0x502: **0** ocurrencias |
+| Regresion 0x600 (`/tmp/opencode/e6run5/reg.json`) | **82 suites**, 8206 checks, `KeThreadAffinity` 22 checks / **0 fallos**, `missing=[]`, `crashed=[]`, **27 fallos** (los de la linea base, ninguno nuevo) |
+| Regresion 0x502 (`/tmp/opencode/e6run502c/reg.json`) | **70 suites**, 7796 checks, `KeThreadAffinity` **no existe**, `missing=[]`, `crashed=[]`, **27 fallos** (los de la linea base) |
+| Smoke (`tools/nt6/smoke.py --iso .../bootcdregtest.iso --profile session`) | **PASS** (`passed: true`, 113.0 s) |
+
+Los 27 fallos estables son los de siempre: `FindActCtxSectionStringW` (10),
+`SystemFirmware` (10), `DefaultActCtx`, `JapaneseCalendar`,
+`MultiByteToWideChar`, `SaferIdentifyLevel`, `TunnelCache`, `ServiceNetwork`
+y `eventlog_supp`.
+
+### 4.8 Las dos trampas de esta rebanada
+
+**La estructura del hilo que ve el driver no es la del kernel.** El kernel
+se compila con `_WIN32_WINNT=0x502` (`NTDDI_VERSION = NTDDI_WS03SP1`), asi
+que su `KTHREAD` tiene `UserAffinity` y `Affinity` **planos** (`KAFFINITY`),
+mientras que un driver compilado con `_WIN32_WINNT=0x601` ve el layout de
+Windows 7 (`GROUP_AFFINITY`, mas grande) y **todos los offsets a partir de
+ahi se desplazan**. Por eso el driver **no lee**
+`KeGetCurrentThread()->Affinity`: observa el estado por otras tres vias, que
+son las unicas que valen:
+
+1. por el **valor que devuelve** la llamada (la afinidad anterior);
+2. por la **afinidad anterior que el propio llamador posee** (el puntero
+   `PreviousAffinity` que le pasa al kernel);
+3. por el **procesador actual**, con `KeGetCurrentPrcb()->Number`, que si es
+   seguro: el campo `Number` del `KPRCB` esta antes de cualquier bloque
+   condicional de `NTDDI_VERSION`, asi que su offset es el mismo en el
+   kernel y en el driver.
+
+Y el truco para demostrar que la llamada **cambio** la afinidad sin tocar
+el hilo: se llama **dos veces con la misma mascara**, y la segunda tiene que
+devolver la mascara que fijo la primera.
+
+**La asercion de fastfat del OOBE no es de esta rebanada.** Una de las
+corridas se quedo parada en el arranque del sistema instalado con la
+asercion `IoRaiseInformationalHardError` (`STATUS_FILE_CORRUPT_ERROR`) al
+leer `mf.dll`: es el **fallo de entorno ya documentado** de la etapa 5
+(`/home/demox/orch/ESTADO-e5.md`), no del codigo de esta rebanada, y la
+corrida siguiente lo paso sin problema. Lo que si estaba mal era el **arnes**:
+`tools/nt6/regtest.py` contestaba el prompt del depurador (`kdb:>`) pero no
+el del paginador (`--- Press q to abort, any other key to continue ---`), que
+espera **una sola tecla** y del que el invitado no sale solo. Con el prompt
+contestado, la corrida sigue en lugar de quedarse colgada.
+
+## 5. Que sigue despues de la rebanada de afinidad por hilo
+
+1. **Los nodos de procesador** (`KeGetNodeNumberFromProcessor`,
+   `KeGetProcessorNumberFromNode` y las consultas de nodos), que son el otro
+   bloque que queda de la familia de procesadores.
 2. **La maquina de estados de `IRP_MN_START_DEVICE`**, que quedo pendiente
    al cerrar la Etapa 5 (hoy `PiIrpStartDevice()` tira el estado que
    devuelve el driver y el propio codigo admite que Vista lo hace
