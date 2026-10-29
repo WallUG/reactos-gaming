@@ -149,7 +149,7 @@ Cuando un test falle y el error impreso no cuadre, **sospecha de esto primero**.
 | Config | Suites | Tests | Fallos | Condicionales | Perdidas | Crash |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | `0x502` (5.2) | 70 | 7796 | **27** | +10 (`SetConsoleWindowInfo`), +1 (`ServiceNetwork`, inestable) | 0 | 0 |
-| `0x600-nt6` (6.0) | 78 | 8126 | **27** | +10 (`SetConsoleWindowInfo`), +1 (`LockServiceDatabase`), +1 (`ServiceNetwork`, inestable) | 0 | 0 |
+| `0x600-nt6` (6.0) | 79 | 8148 | **27** | +10 (`SetConsoleWindowInfo`), +1 (`LockServiceDatabase`), +1 (`ServiceNetwork`, inestable) | 0 | 0 |
 
 Los 26 fallos estables de 5.2 (identicos en NT6): `FindActCtxSectionStringW` (10),
 `SystemFirmware` (10), `DefaultActCtx` (1), `JapaneseCalendar` (1),
@@ -181,7 +181,10 @@ de R1 dio 33 fallos: los 27 de la linea base mas **6** de `SetConsoleWindowInfo`
 (flake conocido de esa suite, entre 0 y 10 fallos); el flake del SCM no salio.
 Desde la Fase 5.4 (R3) tiene **78**: se sumo `DxgkrnlSched` (33 checks, 0
 fallos), el planificador de la GPU de `dxgkrnl` (contextos, prioridades y
-arbitraje por preempcion).
+arbitraje por preempcion). Desde la rebanada de propiedades de dispositivo
+(DEVPKEY) tiene **79**: se sumo `PnpDevProps` (22 checks, 0 fallos), el
+contrato de las propiedades de dispositivo de punta a punta (kernel, servicio
+PnP, `setupapi` y `cfgmgr32`).
 **La ultima corrida verificada** (con el arreglo del SCM `5eaaa437a2e`, la
 seccion 4.13) da **28 fallos**: los 27 de la linea base mas el **1 condicional**
 de `LockServiceDatabase` (`*lpLockStatus->lpLockOwner`), con `missing=[]`,
@@ -195,6 +198,12 @@ la corrida final del arbol, con el arreglo del puntero de kernel de la seccion
 inestable de `ServiceNetwork` no salio, mas 6 de `SetConsoleWindowInfo`); la de
 0x502 da **70 suites, 7796 checks y 28 fallos** (los 27 mas el condicional del
 SCM). Los smokes de las dos lineas: `passed: true`.
+La corrida de la rebanada de DEVPKEY (0x600) da **79 suites y 27 fallos**, los
+27 de la linea base y **ninguno nuevo** (`PnpDevProps` con 22 checks y 0
+fallos, `ServiceArgs` 817/0, `missing=[]`, `crashed=[]`); la de 0x502 da **70
+suites y 27 fallos**, los mismos, y `PnpDevProps` **no existe** en 5.2 (la
+suite solo se compila con el conjunto de exportaciones de Vista). Smoke de la
+0x600: `passed: true` (23.0 s, version 6.0).
 La linea base de 0x502 **tambien** sube a **70 suites**
 (7780 + 16 checks): la suite nueva vive en `gdi32_apitest.exe`, que existe en
 las dos lineas, y resuelve las exports por nombre en `gdi32.dll` o, en 5.2, en
@@ -605,6 +614,11 @@ apitest propio).
 ### 3.4 Commits recientes (no reverterlos)
 
 ```
+48ee2ca398f [NT6] Anade la suite de pruebas de propiedades de dispositivo PnpDevProps
+a0c4d404c71 [NT6] Compila los drivers con el conjunto de exportaciones de Windows 5.2
+470f08cc380 [NT6] Implementa las propiedades de dispositivo por DEVPKEY en modo usuario
+e3757b51f09 [NT6] Corrige el desbordamiento de buffer en el servicio PnP de propiedades
+19209adf9b3 [NT6] Implementa las propiedades de dispositivo por DEVPKEY en el kernel
 ff7d38c4c48 [NT6] Endurece el camino de error de CreateService y el de la E/S pendiente
 eff4394386f [NT6] Ajusta el alcance de los arreglos del SCM y anota su hash
 85858676f0a [NT6] Documenta los use-after-free del SCM y lo que sigue abierto del heap
@@ -1788,12 +1802,17 @@ python3 tools/nt6/inventory.py --help
 5. **Etapas 5 a 7** (controladores, migracion del kernel, consolidacion): la
    6 depende de cerrar los contratos de D2 (`ETHREAD`/`EPROCESS` mas grandes
    que en Windows NT 6.0). **La Etapa 5 (controladores y servicios del
-   ejecutivo) ha empezado**: la primera rebanada, **E5.1**, es el contrato de
-   propiedades de dispositivo (DEVPKEY) de punta a punta, y esta definida en
-   `docs/nt6/ETAPA5.md` con sus criterios de aceptacion. Ojo con la
-   numeracion: las "Fases 5.1 a 5.4" de este documento son sub-fases de la
-   Etapa 4 (graficos, R0 a R3) y estan cerradas; la Etapa 5 del plan es otra
-   cosa.
+   ejecutivo) ha empezado y su primera rebanada esta CERRADA**: el contrato
+   de propiedades de dispositivo (DEVPKEY) de punta a punta, con el kernel
+   (`IoGetDevicePropertyData` e `IoSetDevicePropertyData`), el servicio PnP
+   (operaciones 65 y 66 del RPC), `setupapi`, `cfgmgr32` y la suite propia
+   `PnpDevProps` (22 checks, 0 fallos). Esta definida y verificada en
+   `docs/nt6/ETAPA5.md`, con las desviaciones D19 a D22 en
+   `docs/nt6/MATRIZ-SOPORTE.md`. **Lo que sigue** en la Etapa 5 es la maquina
+   de estados de `IRP_MN_START_DEVICE` y el inventario por driver (el
+   criterio de salida de la etapa). Ojo con la numeracion: las "Fases 5.1 a
+   5.4" de este documento son sub-fases de la Etapa 4 (graficos, R0 a R3) y
+   estan cerradas; la Etapa 5 del plan es otra cosa.
 
 ### La fase del heap de RTL (CERRADA): lo que quedo abierto
 

@@ -19,9 +19,9 @@ ella.
 | --- | --- | --- |
 | Auditar los contratos de `ntoskrnl.exe`, HAL y los controladores | parcial | `CONTRATOS-NT6.md` cubre C1-C13 (estructuras, syscalls, loader) y `MATRIZ-SOPORTE.md` las desviaciones D1-D18. Las 24 syscalls NT6 de `ntoskrnl/include/sysfuncs.h` estan implementadas. Falta el inventario por driver (que IRPs maneja cada uno y que delta de Vista se le aplica) |
 | Adaptar primero los controladores propios de ReactOS y los de arranque | 1 de ~20 | Solo `dxgkrnl` y el miniport `wddm_dod`. Siguen en contrato NT5.2: `classpnp`, `disk`, `cdrom`, `ramdisk`, `storport`, `scsiport`, `partmgr`, `fdc`, `pci`, `pcix`, `acpi`, `usbport`, `usbhub`, `hidclass`, `videoprt`, `vgavideo`, `processr` y el HAL (`hal/halx86/*/halpnpdd.c`) |
-| Revisar interfaces de I/O, PnP, energia, seguridad, memoria y sincronizacion | parcial | Sincronizacion NT6 hecha (keyed events en `ntoskrnl/ex/keyedevt.c`). Falta PnP (hecho aqui, seccion 2), energia, seguridad (falta MIC: solo el struct en `sdk/include/psdk/setypes.h:1072`, sin ACE ni kernel) y memoria |
-| Implementar las primitivas nuevas requeridas por los componentes anteriores | parcial | Hecho: las 24 syscalls NT6. Pendiente: devprops (esta fase) y `KeGetProcessorIndexFromNumber`, declarado en `sdk/include/xdk/kefuncs.h:1342` y sin implementar |
-| Crear pruebas de compatibilidad para controladores NT 5.2 y NT 6.0 | parcial | El patron de prueba de contrato existe (9 suites de dxgkrnl). No hay ninguna prueba de PnP: no existe `modules/rostests/apitests/pnp` y `modules/rostests/kmtests/ntos_io` no menciona ningun `IRP_MN_*` |
+| Revisar interfaces de I/O, PnP, energia, seguridad, memoria y sincronizacion | parcial | Sincronizacion NT6 hecha (keyed events en `ntoskrnl/ex/keyedevt.c`) y PnP hecho (seccion 2, cerrada y verificada). Falta energia, seguridad (falta MIC: solo el struct en `sdk/include/psdk/setypes.h:1072`, sin ACE ni kernel) y memoria |
+| Implementar las primitivas nuevas requeridas por los componentes anteriores | parcial | Hecho: las 24 syscalls NT6 y las propiedades de dispositivo por DEVPKEY (`IoGetDevicePropertyData` e `IoSetDevicePropertyData`, con su tabla de 14 DEVPKEY). Pendiente: `KeGetProcessorIndexFromNumber`, declarado en `sdk/include/xdk/kefuncs.h:1342` y sin implementar |
+| Crear pruebas de compatibilidad para controladores NT 5.2 y NT 6.0 | parcial | El patron de prueba de contrato existe (9 suites de dxgkrnl) y ya hay una prueba de PnP: `modules/rostests/apitests/pnp` (suite `PnpDevProps`, 22 checks, 0 fallos en la regresion 0x600). `modules/rostests/kmtests/ntos_io` no menciona ningun `IRP_MN_*` |
 
 ## 2. Rebanada E5.1: el contrato de propiedades de dispositivo (DEVPKEY)
 
@@ -171,16 +171,85 @@ Se escriben antes del cambio, como manda el handoff.
 | E5.3 | La suite `PnpDevProps` y su registro en el arnes |
 | E5.4 | Documentacion: esta seccion, los hashes en `HANDOFF-AI.md` y la desviacion en `MATRIZ-SOPORTE.md` |
 
-## 3. Que sigue despues de E5.1
+### 2.7 E5.2 y E5.3: cerradas
 
-- **E5.2**: la maquina de estados de `IRP_MN_START_DEVICE`. Hoy
+Las rebanadas de codigo estan commiteadas y verificadas:
+
+| Hash | Commit |
+| --- | --- |
+| `19209adf9b3` | `[NT6] Implementa las propiedades de dispositivo por DEVPKEY en el kernel` (E5.1) |
+| `e3757b51f09` | `[NT6] Corrige el desbordamiento de buffer en el servicio PnP de propiedades` (B1) |
+| `470f08cc380` | `[NT6] Implementa las propiedades de dispositivo por DEVPKEY en modo usuario` (E5.2) |
+| `a0c4d404c71` | `[NT6] Compila los drivers con el conjunto de exportaciones de Windows 5.2` |
+| `48ee2ca398f` | `[NT6] Anade la suite de pruebas de propiedades de dispositivo PnpDevProps` (E5.3) |
+
+**E5.2**: las dos operaciones RPC (`PNP_GetDevicePropertyData` y
+`PNP_SetDevicePropertyData`, numeros 65 y 66) viven en
+`base/services/umpnpmgr/rpcserver.c` y llegan al kernel por el control nuevo.
+Los clientes son `SetupDiGetDevicePropertyW` y `SetupDiSetDevicePropertyW`
+(`dll/win32/setupapi/devinst.c`) y `CM_Get_DevNode_PropertyW` y
+`CM_Set_DevNode_PropertyW` (`dll/win32/setupapi/cfgmgr.c`), con los
+reenviadores en `dll/win32/cfgmgr32/cfgmgr32.spec`. Los exports van con
+`-version=0x600+` y las declaraciones de las cabeceras con la guarda de
+Vista.
+
+**E5.3**: la suite `PnpDevProps`
+(`modules/rostests/apitests/pnp/`) hace 22 checks: la lectura del tipo y del
+valor, la comparacion con el registro de la instancia, el error de buffer
+pequeno con el tamano que hace falta, los errores de las claves que no
+existen, el mismo valor desde `cfgmgr32` y el viaje de ida y vuelta de la
+escritura. La suite solo se compila con el conjunto de exportaciones de
+Vista (`DLL_EXPORT_VERSION GREATER_EQUAL 0x600`).
+
+**B1 (desbordamiento de heap en el servicio)**: el servidor anunciaba al
+kernel un tamano de buffer mayor que el que el stub del RPC habia reservado
+(`max(*pulLength, *pulTransferLen)`), con lo que un cliente podia hacer que
+el kernel escribiese fuera de la reserva. Ahora cada operacion usa
+exactamente el puntero que su IDL declara como `size_is`, y avisa del tamano
+que hace falta cuando el dato no cabe. El fallo era alcanzable por cualquier
+usuario local, porque el pipe `plugplay` concede `GENERIC_READ|GENERIC_WRITE`
+a `Everyone`.
+
+**Arreglo del build 0x502** (`a0c4d404c71`): E5.1 borro los stubs de
+`IoGetDevicePropertyData` e `IoSetDevicePropertyData` de la biblioteca
+`ntoskrnl_vista`, y con ello el build 0x502 dejo de enlazar (`cdrom.sys`,
+`classpnp.sys` y `wdf01000.sys` se quedaban sin el simbolo, porque el kernel
+solo exporta esas dos funciones con `-version=0x600+`). Los stubs vuelven a
+estar, pero solo en los builds en los que el kernel no exporta las
+funciones.
+
+### 2.8 Verificacion ejecutada
+
+| Comprobacion | Resultado |
+| --- | --- |
+| `ninja` + `ninja bootcdregtest` en `/home/demox/build-nt6-regtest-nt6` (0x600) | OK |
+| `ninja` + `ninja bootcdregtest` en `/home/demox/build-nt6-regtest` (0x502) | OK (tras `a0c4d404c71`) |
+| Regresion 0x600 (`tools/nt6/regtest.py --two-stages`, `/tmp/opencode/e5run2/reg.json`) | **79 suites**, `PnpDevProps` 22 checks / 0 fallos, `ServiceArgs` 817/0, missing 0, crashed 0, **27 fallos** (los de la linea base, ninguno nuevo) |
+| Regresion 0x502 (`/tmp/opencode/e5run502/reg.json`) | **70 suites**, `PnpDevProps` no presente, `ServiceArgs` 817/0, missing 0, crashed 0, **27 fallos** (los de la linea base) |
+| Smoke (`tools/nt6/smoke.py --iso .../bootcd.iso --profile session`) | **PASS** (`passed: true`, version 6.0, 23.0 s) |
+| Ordinales de los exports | sin cambios: los exports nuevos van al final de cada `.spec` y el `.def` generado solo anade `CM_Get_DevNode_PropertyW` @681 y `CM_Set_DevNode_PropertyW` @682 en `setupapi`, y @201 y @202 en `cfgmgr32` |
+
+Los 27 fallos estables son los de siempre: `FindActCtxSectionStringW` (10),
+`SystemFirmware` (10), `DefaultActCtx`, `JapaneseCalendar`,
+`MultiByteToWideChar`, `SaferIdentifyLevel`, `TunnelCache`, `ServiceNetwork`
+y `eventlog_supp`. La comparacion con la vuelta anterior
+(`/tmp/opencode/e52run/reg.json`) da **cero fallos nuevos** y los dos fallos
+de `PnpDevProps` de aquella vuelta estan resueltos.
+
+## 3. Que sigue despues de la rebanada de DEVPKEY
+
+La numeracion de la tabla de commits de la seccion 2.6 (E5.1, E5.2, E5.3 y
+E5.4) es la de las rebanadas de esta etapa, y las cuatro estan cerradas. Las
+rebanadas que quedan del plan original son:
+
+- **La maquina de estados de `IRP_MN_START_DEVICE`**. Hoy
   `PiIrpStartDevice()` (`ntoskrnl/io/pnpmgr/pnpirp.c:95,104`) tira el estado
   que devuelve el driver, y el propio codigo admite que Vista lo hace
   asincrono (`pnpirp.c:103,191`). `PNP_DEVICE_STATE_DONT_START` no existe en
   el arbol.
-- **E5.3**: el contrato de `IRP_MN_READ_CONFIG` / `IRP_MN_WRITE_CONFIG` con
-  el tamano de las listas CM de 32 y 64 bits (la macro
+- **El contrato de `IRP_MN_READ_CONFIG` / `IRP_MN_WRITE_CONFIG` con
+  el tamano de las listas CM de 32 y 64 bits** (la macro
   `sizeofCmResourceList` de Vista no esta en el arbol).
-- **E5.4**: el inventario por driver (el criterio de salida de la etapa) en
+- **El inventario por driver** (el criterio de salida de la etapa) en
   `ETAPA5.md`, driver a driver, con que IRPs maneja cada uno y que delta de
   Vista se le aplica.
