@@ -614,6 +614,7 @@ apitest propio).
 ### 3.4 Commits recientes (no reverterlos)
 
 ```
+d53f0b806b8 [NT6] Documenta el cierre de la rebanada de propiedades de dispositivo
 48ee2ca398f [NT6] Anade la suite de pruebas de propiedades de dispositivo PnpDevProps
 a0c4d404c71 [NT6] Compila los drivers con el conjunto de exportaciones de Windows 5.2
 470f08cc380 [NT6] Implementa las propiedades de dispositivo por DEVPKEY en modo usuario
