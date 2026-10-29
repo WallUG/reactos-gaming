@@ -640,6 +640,9 @@ apitest propio).
 ### 3.4 Commits recientes (no reverterlos)
 
 ```
+00b077002a8 [NT6] Documenta la rebanada de afinidad por hilo
+894e17b443c [NT6] Implementa las primitivas de afinidad por hilo del kernel
+7bae4c57087 [NT6] El arnes contesta el prompt del paginador del depurador
 830d5244db9 [NT6] Documenta la rebanada de enumeracion de procesadores con grupos
 f4c20719a6f [NT6] Implementa la enumeracion de procesadores con grupos
 fc0900da57b [NT6] Documenta la rebanada de numeracion de procesadores

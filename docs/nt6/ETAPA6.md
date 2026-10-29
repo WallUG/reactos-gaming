@@ -543,7 +543,7 @@ Se escribieron antes del cambio, en `/home/demox/orch/ESTADO-e6.md`.
 | Hash | Commit |
 | --- | --- |
 | `894e17b443c` | `[NT6] Implementa las primitivas de afinidad por hilo del kernel` (E6.3, codigo) |
-| `TBD` | `[NT6] Documenta la rebanada de afinidad por hilo` (E6.3, documentacion) |
+| `00b077002a8` | `[NT6] Documenta la rebanada de afinidad por hilo` (E6.3, documentacion) |
 
 ### 4.7 Verificacion ejecutada
 
