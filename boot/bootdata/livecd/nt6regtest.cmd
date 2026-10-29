@@ -289,5 +289,13 @@ rem to say that this system cannot do them.
 dbgprint NT6SUITE gdi32 D3dkmtContract
 dbgprint --process --timeout 180 "%WINDIR%\bin\gdi32_apitest.exe D3dkmtContract"
 
+rem The device properties by DEVPKEY: the kernel has to give the same
+rem values that the registry of the instance has, and writing a property
+rem has to work from end to end.
+if exist "%WINDIR%\bin\pnp_apitest.exe" (
+    dbgprint NT6SUITE PnpDevProps
+    dbgprint --process --timeout 180 "%WINDIR%\bin\pnp_apitest.exe PnpDevProps"
+)
+
 
 dbgprint NT6REGTEST-DONE

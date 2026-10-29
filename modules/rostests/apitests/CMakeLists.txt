@@ -50,6 +50,11 @@ add_subdirectory(ntdll)
 add_subdirectory(ole32)
 add_subdirectory(opengl32)
 add_subdirectory(partmgr)
+# The device property contract is a Vista feature, so the tests
+# only exist in the builds with the Vista export set.
+if (DLL_EXPORT_VERSION GREATER_EQUAL 0x600)
+    add_subdirectory(pnp)
+endif()
 add_subdirectory(pefile)
 add_subdirectory(powrprof)
 add_subdirectory(rtl)
