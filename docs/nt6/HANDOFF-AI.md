@@ -141,6 +141,7 @@ Cuando un test falle y el error impreso no cuadre, **sospecha de esto primero**.
 | `0x600` | `0x600` | 5.2.3790 | `/home/demox/build-nt6-600` | compila, arranca, smoke PASS |
 | `0x502-nt6` | `0x502` | 6.0.6002 | `/home/demox/build-nt6-502-nt6` | compila, arranca, smoke PASS, version 6.0 |
 | `0x600-nt6` | `0x600` | 6.0.6002 | `/home/demox/build-nt6-regtest-nt6` | compila, instala, arranca, regresion completa |
+| `0x502-regtest` | `0x502` | 5.2.3790 | `/home/demox/build-nt6-regtest` | compila, instala, arranca, regresion completa (es el 0x502 con `NT6_REGTEST=ON`) |
 | `0x600-contracts` | `0x600` | 5.2.3790 | `/home/demox/build-nt6-contracts` | probe de contratos NDK |
 
 ### 3.2 Linea base de la regresion (sistema instalado, `--two-stages`)
@@ -604,6 +605,8 @@ apitest propio).
 ### 3.4 Commits recientes (no reverterlos)
 
 ```
+ff7d38c4c48 [NT6] Endurece el camino de error de CreateService y el de la E/S pendiente
+eff4394386f [NT6] Ajusta el alcance de los arreglos del SCM y anota su hash
 85858676f0a [NT6] Documenta los use-after-free del SCM y lo que sigue abierto del heap
 24028af1203 [NT6] Corrige los use-after-free del SCM y las E/S que quedaban pendientes
 5c24dfa3a5f [NT6] No devuelve punteros de kernel al usuario en el camino de rebote de las allocations
@@ -1432,6 +1435,28 @@ hacia).
 `NtCurrentTeb()->ReservedForNtRpc`, asi que el slot queda apuntando a memoria
 liberada. El arreglo: limpiar el slot antes de liberar el `threaddata`.
 
+**Endurecimiento posterior (commit `ff7d38c4c48`)**: una revision del diff
+encontro tres fallos de robustez en lo anterior, ya corregidos. (a) El error de
+la espera se pisaba con `GetLastError()` **despues** de `CancelIo()`, asi que
+una espera fallida podia devolver `ERROR_SUCCESS`; ahora el error de la espera
+se captura antes de cancelar, se devuelve ese y se comprueba el retorno de
+`CancelIo()`. (b) El flag `bServiceKeyCreated` no decia lo que decia:
+`ScmCreateServiceKey` usa `RegCreateKeyExW`, que **abre** la clave cuando ya
+existe (la comprobacion de `REG_OPENED_EXISTING_KEY` estaba desactivada con
+`#if 0`), asi que el camino de error podia borrar una clave del registro que
+no era de este servicio; ahora `ScmCreateServiceKey` informa de la disposicion
+y la clave solo se borra cuando la creo esa llamada. (c) El borrado del
+servicio a medio crear usaba `ScmDeleteService()`, que puede fallar
+(servicios dependientes en marcha, error al borrar la clave) y dejaba el
+registro vivo en la base de datos sin avisar; ahora la clave se borra con
+`ScmDeleteServiceKey()` y el registro se suelta con `ScmDeleteServiceRecord()`,
+que ademas suelta la referencia del grupo y el descriptor de seguridad.
+
+Verificado con la build 0x600 (78 suites, 8126 checks, los 27 fallos estables
+mas los condicionales de siempre) y con la build 0x502 (70 suites, 7796 checks,
+lo mismo), sin missing ni crashed y con `ServiceArgs` en 817 checks y 0 fallos
+en las dos.
+
 **Lo que sigue ABIERTO**: el aviso "modified at" de la corrida `rt600i` es del
 **proceso del SCM** (el del `threaddata` del cliente, en `rt600fin`, es otro
 bloque: `cs.DebugInfo` esta en +8 del `threaddata`, porque `entry` ocupa 8 bytes y
@@ -1498,7 +1523,19 @@ Estas te van a hacer perder una hora si no las sabes. Todas estan verificadas.
    `ntoskrnl/include/sysfuncs.h` (297 NT5 + 24 NT6 = 321 entradas), y cuadra
    con `ntdll.S` (297) + `ntdll_nt6.S` (24) en las cuatro configuraciones.
 
-8. **Un `.cmd` suelto en la imagen no llega al sistema instalado salvo que
+8. **Un build sin `NT6_REGTEST=ON` no lleva el script del arnes.** El
+   `nt6regtest.cmd` solo se mete en la imagen si el build se configuro con
+   `-DNT6_REGTEST=ON` (`boot/bootdata/CMakeLists.txt:29-32`). Hay dos builds
+   0x502 en esta maquina: `/home/demox/build-nt6-502` (sin la opcion) y
+   `/home/demox/build-nt6-regtest` (con ella). Con el primero, la imagen de
+   regtest arranca el lanzador de Wine en vez del arnes: el resultado es una
+   mezcla de miles de fallos sin nombre de suite, `finished: False` y `suites:
+   0 de 0 lanzadas`, aunque el invitado arranque bien. El sintoma es que el log
+   de serie sale con el formato `Running Wine Test, Module: ...` en vez de los
+   marcadores `NT6REGTEST-START` y `NT6SUITE <suite>`. Para la regresion del
+   0x502 hay que usar `/home/demox/build-nt6-regtest/bootcdregtest.iso`.
+
+9. **Un `.cmd` suelto en la imagen no llega al sistema instalado salvo que
    este en `reactos.dff.in`.** El instalador copia lo que dice
    `txtsetup.sif` (`[SourceDisksFiles]`) y lo que dice el **cab**
    (`reactos.cab`, generado con `native-cabman` a partir de
@@ -1518,7 +1555,7 @@ Estas te van a hacer perder una hora si no las sabes. Todas estan verificadas.
     lo mete en el cab (directorio `3`) y el instalador lo copia a
     `%WINDIR%\system32\drivers`.
 
-9. **Una suite colgada ya no pierde la corrida.** Las 78 suites del lanzador
+10. **Una suite colgada ya no pierde la corrida.** Las 78 suites del lanzador
    (`boot/bootdata/livecd/nt6regtest.cmd`) se lanzan con
    `dbgprint --process --timeout 180`, asi que un test que se cuelga se
    mata (con todo su arbol de procesos) y el script sigue con la siguiente.
@@ -1527,7 +1564,7 @@ Estas te van a hacer perder una hora si no las sabes. Todas estan verificadas.
    tarda mas de 180 s, algo va mal: hay que mirar el **log de serie**. La
    suite legitita mas lenta es `EnumSystemCodePages`, con 78 s.
 
-10. **En ReactOS un apitest se registra con `START_TEST(nombre)`, no con un
+11. **En ReactOS un apitest se registra con `START_TEST(nombre)`, no con un
    array manual.** `sdk/include/wine/test.h:592-597` tiene dos modos segun
    `__REACTOS__` (que **si** esta definido): en ReactOS `winetest_testlist`
    es un **puntero** a `&winetest_testlist_start[1]`, y la lista real la
