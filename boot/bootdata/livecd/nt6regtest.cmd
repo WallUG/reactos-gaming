@@ -304,4 +304,11 @@ if exist "%WINDIR%\bin\KeProcessorNumber_drv.sys" (
     dbgprint --process --timeout 180 "%WINDIR%\bin\kmtest.exe KeProcessorNumber"
 )
 
+rem The processor group enumeration contract of the kernel: the number
+rem of groups, the processors of each group and the current one.
+if exist "%WINDIR%\bin\KeProcessorGroup_drv.sys" (
+    dbgprint NT6SUITE KeProcessorGroup
+    dbgprint --process --timeout 180 "%WINDIR%\bin\kmtest.exe KeProcessorGroup"
+)
+
 dbgprint NT6REGTEST-DONE

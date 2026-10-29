@@ -18,11 +18,14 @@ KAFFINITY KeActiveProcessors = 0;
 /* Number of processors */
 CCHAR KeNumberProcessors = 0;
 
-#ifdef CONFIG_SMP
-
 /* Theoretical maximum number of processors that can be handled.
- * Set once at run-time. Returned by KeQueryMaximumProcessorCount(). */
+ * Set once at run-time. Returned by KeQueryMaximumProcessorCount() and
+ * KeQueryMaximumProcessorCountEx(). It is defined in every build, not only
+ * in the multiprocessor one, because the queries that report it are part of
+ * the kernel interface of every configuration. */
 ULONG KeMaximumProcessors = MAXIMUM_PROCESSORS;
+
+#ifdef CONFIG_SMP
 
 /* Maximum number of logical processors that can be started
  * (including dynamically) at run-time. If 0: do not perform checks. */
@@ -109,6 +112,128 @@ KeGetProcessorIndexFromNumber(
     }
 
     return ProcNumber->Number;
+}
+
+/**
+ * Retrieves the number of processor groups that are currently active.
+ *
+ * \return The number of active groups. This kernel only knows about one group.
+ */
+USHORT
+NTAPI
+KeQueryActiveGroupCount(VOID)
+{
+    return 1;
+}
+
+/**
+ * Retrieves the maximum number of processor groups supported by the system.
+ *
+ * \return The maximum number of groups. This kernel only knows about one group.
+ */
+USHORT
+NTAPI
+KeQueryMaximumGroupCount(VOID)
+{
+    return 1;
+}
+
+/**
+ * Retrieves the number of active processors in a group.
+ *
+ * \param GroupNumber The group to query, or ALL_PROCESSOR_GROUPS for all of them.
+ *
+ * \return The number of active processors in the group, or 0 if the group does not exist.
+ */
+ULONG
+NTAPI
+KeQueryActiveProcessorCountEx(
+    _In_ USHORT GroupNumber)
+{
+    if ((GroupNumber != 0) && (GroupNumber != ALL_PROCESSOR_GROUPS))
+    {
+        return 0;
+    }
+
+    return KiCountActiveProcessors();
+}
+
+/**
+ * Retrieves the maximum number of processors supported by a group.
+ *
+ * \param GroupNumber The group to query, or ALL_PROCESSOR_GROUPS for all of them.
+ *
+ * \return The maximum number of processors in the group, or 0 if the group does not exist.
+ */
+ULONG
+NTAPI
+KeQueryMaximumProcessorCountEx(
+    _In_ USHORT GroupNumber)
+{
+    if ((GroupNumber != 0) && (GroupNumber != ALL_PROCESSOR_GROUPS))
+    {
+        return 0;
+    }
+
+    return KeMaximumProcessors;
+}
+
+/**
+ * Retrieves the affinity mask of the active processors of a group.
+ *
+ * \param GroupNumber The group to query.
+ *
+ * \return The affinity mask of the group, or 0 if the group does not exist.
+ *         ALL_PROCESSOR_GROUPS is not a valid group here.
+ */
+KAFFINITY
+NTAPI
+KeQueryGroupAffinity(
+    _In_ USHORT GroupNumber)
+{
+    if (GroupNumber != 0)
+    {
+        return 0;
+    }
+
+    return KeActiveProcessors;
+}
+
+/**
+ * Retrieves the number of the current processor.
+ *
+ * \param ProcNumber Optional pointer to a PROCESSOR_NUMBER structure that
+ *                   receives the processor number.
+ *
+ * \return The number of the current processor within its group.
+ */
+ULONG
+NTAPI
+KeGetCurrentProcessorNumberEx(
+    _Out_opt_ PPROCESSOR_NUMBER ProcNumber)
+{
+    ULONG ProcessorNumber = KeGetCurrentPrcb()->Number;
+
+    if (ProcNumber != NULL)
+    {
+        ProcNumber->Group = 0;
+        ProcNumber->Number = (UCHAR)ProcessorNumber;
+        ProcNumber->Reserved = 0;
+    }
+
+    return ProcessorNumber;
+}
+
+/**
+ * Retrieves the maximum number of processors supported by the system.
+ *
+ * \return The maximum number of processors.
+ */
+ULONG
+NTAPI
+KeQueryMaximumProcessorCount(VOID)
+{
+    return KeMaximumProcessors;
 }
 
 /**

@@ -105,8 +105,8 @@ extern USHORT KeProcessorRevision;
 extern ULONG64 KeFeatureBits;
 extern KAFFINITY KeActiveProcessors;
 extern PKPRCB KiProcessorBlock[];
-#ifdef CONFIG_SMP
 extern ULONG KeMaximumProcessors;
+#ifdef CONFIG_SMP
 extern ULONG KeNumprocSpecified;
 extern ULONG KeBootprocSpecified;
 #endif
