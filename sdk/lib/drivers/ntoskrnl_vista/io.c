@@ -67,6 +67,50 @@ IoQueueWorkItemEx(
 }
 
 
+#if (DLL_EXPORT_VERSION < _WIN32_WINNT_VISTA)
+/*
+ * The kernel only exports the properties of the devices from the Vista set,
+ * so the drivers that use them need this copy of the stub in the builds
+ * with the Windows 5.2 export set. In the builds with the Vista set the
+ * drivers use the implementation of the kernel.
+ */
+
+_IRQL_requires_max_(PASSIVE_LEVEL)
+_Must_inspect_result_
+NTKRNLVISTAAPI
+NTSTATUS
+NTAPI
+IoSetDevicePropertyData(
+    _In_ PDEVICE_OBJECT Pdo,
+    _In_ CONST DEVPROPKEY *PropertyKey,
+    _In_ LCID Lcid,
+    _Reserved_ ULONG Flags,
+    _In_ DEVPROPTYPE Type,
+    _In_ ULONG Size,
+    _In_opt_ PVOID Data)
+{
+    return STATUS_NOT_IMPLEMENTED;
+}
+
+_IRQL_requires_max_(PASSIVE_LEVEL)
+_Must_inspect_result_
+NTKRNLVISTAAPI
+NTSTATUS
+NTAPI
+IoGetDevicePropertyData(
+    _In_ PDEVICE_OBJECT Pdo,
+    _In_ CONST DEVPROPKEY *PropertyKey,
+    _In_ LCID Lcid,
+    _Reserved_ ULONG Flags,
+    _In_ ULONG Size,
+    _Out_ PVOID Data,
+    _Out_ PULONG RequiredSize,
+    _Out_ PDEVPROPTYPE Type)
+{
+    return STATUS_NOT_IMPLEMENTED;
+}
+#endif /* (DLL_EXPORT_VERSION < _WIN32_WINNT_VISTA) */
+
 
 _IRQL_requires_max_(PASSIVE_LEVEL)
 _Must_inspect_result_
