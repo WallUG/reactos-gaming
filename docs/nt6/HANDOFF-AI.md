@@ -149,7 +149,7 @@ Cuando un test falle y el error impreso no cuadre, **sospecha de esto primero**.
 | Config | Suites | Tests | Fallos | Condicionales | Perdidas | Crash |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | `0x502` (5.2) | 70 | 7796 | **27** | +10 (`SetConsoleWindowInfo`), +1 (`ServiceNetwork`, inestable) | 0 | 0 |
-| `0x600-nt6` (6.0) | 79 | 8148 | **27** | +10 (`SetConsoleWindowInfo`), +1 (`LockServiceDatabase`), +1 (`ServiceNetwork`, inestable) | 0 | 0 |
+| `0x600-nt6` (6.0) | 80 | 8162 | **27** | +10 (`SetConsoleWindowInfo`), +1 (`LockServiceDatabase`), +1 (`ServiceNetwork`, inestable) | 0 | 0 |
 
 Los 26 fallos estables de 5.2 (identicos en NT6): `FindActCtxSectionStringW` (10),
 `SystemFirmware` (10), `DefaultActCtx` (1), `JapaneseCalendar` (1),
@@ -204,6 +204,16 @@ fallos, `ServiceArgs` 817/0, `missing=[]`, `crashed=[]`); la de 0x502 da **70
 suites y 27 fallos**, los mismos, y `PnpDevProps` **no existe** en 5.2 (la
 suite solo se compila con el conjunto de exportaciones de Vista). Smoke de la
 0x600: `passed: true` (23.0 s, version 6.0).
+La corrida de la rebanada de numeracion de procesadores (E6.1) da **80 suites,
+8162 checks y 27 fallos** (`missing=[]`, `crashed=[]`): se sumo
+`KeProcessorNumber` (kmtest, **14 checks y 0 fallos**), que es la primera
+suite de la **Etapa 6** y la primera que se registra en la **lista manual de
+tests de modo usuario** de kmtest
+(`modules/rostests/kmtests/kmtest/testlist.c`), con la definicion
+`KMT_KE_PROCESSOR_NUMBER_TEST` que solo existe en la build con el conjunto de
+exportaciones de Vista. En 5.2 la suite **no existe** (ni en el binario ni
+en el arnes) y la corrida da **70 suites, 7796 checks y 27 fallos**. Smoke de
+la 0x600: `passed: true` (23.0 s). Detalle en `docs/nt6/ETAPA6.md`.
 La linea base de 0x502 **tambien** sube a **70 suites**
 (7780 + 16 checks): la suite nueva vive en `gdi32_apitest.exe`, que existe en
 las dos lineas, y resuelve las exports por nombre en `gdi32.dll` o, en 5.2, en
@@ -614,6 +624,7 @@ apitest propio).
 ### 3.4 Commits recientes (no reverterlos)
 
 ```
+c48178ae4b0 [NT6] Implementa la numeracion de procesadores en el kernel
 d53f0b806b8 [NT6] Documenta el cierre de la rebanada de propiedades de dispositivo
 48ee2ca398f [NT6] Anade la suite de pruebas de propiedades de dispositivo PnpDevProps
 a0c4d404c71 [NT6] Compila los drivers con el conjunto de exportaciones de Windows 5.2
@@ -1591,9 +1602,23 @@ Estas te van a hacer perder una hora si no las sabes. Todas estan verificadas.
    `winetest_testlist[]` manual **compila, enlaza y no se encuentra nunca**:
    el ejecutable responde `Fatal: test 'MiTest' does not exist.` y no produce
    linea de resumen, asi que el arnes lo cuenta como suite *perdida*. Se
-   comprueba en un momento con
-   `objdump -h <exe> | grep test`: la seccion `.test` debe medir
-   `8 * (numero de tests + 1)` bytes.
+    comprueba en un momento con
+    `objdump -h <exe> | grep test`: la seccion `.test` debe medir
+    `8 * (numero de tests + 1)` bytes.
+12. **Un test de modo usuario de kmtest se registra en un ARRAY MANUAL, no con
+    `START_TEST`.** La trampa 11 es de los *apitest*; los *kmtest* de modo
+    usuario (`modules/rostests/kmtests/kmtest/kmtest.c`) tienen **otra** lista:
+    el array `TestList[]` de `modules/rostests/kmtests/kmtest/testlist.c`, que
+    es manual y **ordenado**. `START_TEST(nombre)` en el `.c` del test solo
+    genera el simbolo `Test_<nombre>`; si el array no lo lista, el ejecutable
+    **no dice nada**: `FindTest()` no lo encuentra, cae en
+    `KmtRunKernelTest()`, el driver `kmtest_drv` no lo tiene, no sale linea de
+    resumen y el arnes cuenta la suite como *perdida* (`missing`). Ni
+    "Fatal: test does not exist" ni error: el fallo es **silencioso**. Para
+    una suite de kmtest hay que hacer las tres cosas: el `START_TEST` en el
+    `.c`, la entrada en `TestList[]` (en su sitio alfabetico, porque
+    `ListTests()` mezcla las dos listas con `CompareTestNames()`) y el alta en
+    el `.cmd` del arnes.
 
 ---
 
@@ -1814,6 +1839,20 @@ python3 tools/nt6/inventory.py --help
    criterio de salida de la etapa). Ojo con la numeracion: las "Fases 5.1 a
    5.4" de este documento son sub-fases de la Etapa 4 (graficos, R0 a R3) y
    estan cerradas; la Etapa 5 del plan es otra cosa.
+   **La Etapa 6 (migracion del kernel) ha empezado y su primera rebanada esta
+   CERRADA**: la numeracion de procesadores del kernel
+   (`KeGetProcessorNumberFromIndex` y `KeGetProcessorIndexFromNumber`, en
+   `ntoskrnl/ke/processor.c`, exportadas con `-version=0x600+`), con la suite
+   propia `KeProcessorNumber` (kmtest, 14 checks, 0 fallos). Las desviaciones
+   D23 a D25 de `docs/nt6/MATRIZ-SOPORTE.md` documentan que el arbol no tiene
+   grupos de procesadores, que el centinela de error es `MAXIMUM_PROCESSORS`
+   del arbol y que las dos APIs son de Windows 7 en el SDK pero se exportan
+   con 0x600 porque el proyecto solo tiene dos conjuntos de exportaciones.
+   La definicion de la etapa y el orden propuesto estan en
+   `docs/nt6/ETAPA6.md`; el siguiente bloque es la enumeracion con grupos
+   (`KeGetCurrentProcessorNumberEx`, `KeQueryActiveProcessorCountEx`,
+   `KeQueryMaximumProcessorCountEx`, `KeQueryActiveGroupCount` y
+   `KeQueryMaximumGroupCount`) y despues la afinidad por hilo.
 
 ### La fase del heap de RTL (CERRADA): lo que quedo abierto
 
@@ -2016,6 +2055,13 @@ sdk/lib/rtl/heap.c              heap de RTL (bug de la lista libre: seccion 4.6)
 boot/bootdata/hivesys-dxgkrnl.inf  servicios DXGKrnl y WddmDod, solo en 0x600
 modules/rostests/apitests/dxgkrnl/ test propio del PR: arrancar el servicio
 modules/rostests/kmtests/dxgkrnl/  kmtest del handshake RDDM <-> DxgKrnl
+modules/rostests/kmtests/ntos_ke/  kmtest de la numeracion de procesadores
+                               (etapa 6, E6.1): driver en modo kernel + test
+                               de modo usuario
+modules/rostests/kmtests/kmtest/testlist.c  lista MANUAL de los tests de modo
+                               usuario de kmtest (trampa 12)
+ntoskrnl/ke/processor.c         KeGetProcessorNumberFromIndex y
+                               KeGetProcessorIndexFromNumber (etapa 6, E6.1)
 modules/rostests/apitests/gdi32/D3dkmtContract.c  contrato de las exports
                                D3DKMT* desde user mode (fase 4.5)
 sdk/lib/rtl/actctx.c          contexto de activacion
