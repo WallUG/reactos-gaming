@@ -25,6 +25,9 @@ KMT_TESTFUNC Test_IoReadWrite;
 #ifdef KMT_KE_PROCESSOR_GROUP_TEST
 KMT_TESTFUNC Test_KeProcessorGroup;
 #endif
+#ifdef KMT_KE_PROCESSOR_NODE_TEST
+KMT_TESTFUNC Test_KeProcessorNode;
+#endif
 #ifdef KMT_KE_PROCESSOR_NUMBER_TEST
 KMT_TESTFUNC Test_KeProcessorNumber;
 #endif
@@ -70,6 +73,9 @@ const KMT_TEST TestList[] =
     { "IoReadWrite",                  Test_IoReadWrite },
 #ifdef KMT_KE_PROCESSOR_GROUP_TEST
     { "KeProcessorGroup",             Test_KeProcessorGroup },
+#endif
+#ifdef KMT_KE_PROCESSOR_NODE_TEST
+    { "KeProcessorNode",              Test_KeProcessorNode },
 #endif
 #ifdef KMT_KE_PROCESSOR_NUMBER_TEST
     { "KeProcessorNumber",            Test_KeProcessorNumber },

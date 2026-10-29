@@ -591,6 +591,7 @@
 @ stdcall -arch=arm KeFlushIoBuffers(ptr long long)
 @ stdcall KeFlushQueuedDpcs()
 @ stdcall KeGenericCallDpc(ptr ptr)
+@ stdcall -version=0x600+ KeGetCurrentNodeNumber()
 @ stdcall -version=0x600+ KeGetCurrentProcessorNumberEx(ptr)
 @ stdcall KeGetCurrentThread()
 @ stdcall KeGetPreviousMode()
@@ -647,11 +648,14 @@
 @ stdcall KeQueryActiveProcessors()
 @ stdcall -version=0x600+ KeQueryGroupAffinity(long)
 @ stdcall -arch=i386,arm KeQueryInterruptTime()
+@ stdcall -version=0x600+ KeQueryHighestNodeNumber()
 ;@ cdecl -arch=x86_64 KeQueryMultiThreadProcessorSet
 ;@ cdecl -arch=x86_64 KeQueryPrcbAddress
 @ stdcall -version=0x600+ KeQueryMaximumGroupCount()
 @ stdcall -version=0x600+ KeQueryMaximumProcessorCount()
 @ stdcall -version=0x600+ KeQueryMaximumProcessorCountEx(long)
+@ stdcall -version=0x600+ KeQueryNodeActiveAffinity(long ptr ptr)
+@ stdcall -version=0x600+ KeQueryNodeMaximumProcessorCount(long)
 @ stdcall KeQueryPriorityThread(ptr)
 @ stdcall KeQueryRuntimeThread(ptr ptr)
 @ stdcall -arch=i386,arm KeQuerySystemTime(ptr)

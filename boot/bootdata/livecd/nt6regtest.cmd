@@ -311,6 +311,14 @@ if exist "%WINDIR%\bin\KeProcessorGroup_drv.sys" (
     dbgprint --process --timeout 180 "%WINDIR%\bin\kmtest.exe KeProcessorGroup"
 )
 
+rem The processor node contract of the kernel: the highest node, the
+rem current one, the affinity of the active processors and the maximum
+rem number of processors of a node.
+if exist "%WINDIR%\bin\KeProcessorNode_drv.sys" (
+    dbgprint NT6SUITE KeProcessorNode
+    dbgprint --process --timeout 180 "%WINDIR%\bin\kmtest.exe KeProcessorNode"
+)
+
 rem The thread affinity contract of the kernel: the system affinity
 rem of the thread, its revert and the group variant of both.
 if exist "%WINDIR%\bin\KeThreadAffinity_drv.sys" (

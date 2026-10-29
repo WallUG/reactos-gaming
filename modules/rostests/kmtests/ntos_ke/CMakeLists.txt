@@ -40,6 +40,20 @@ target_compile_definitions(KeProcessorGroup_drv PRIVATE KMT_STANDALONE_DRIVER)
 add_rostests_file(TARGET KeProcessorGroup_drv)
 
 #
+# KeProcessorNode
+#
+list(APPEND KEPROCESSORNODE_DRV_SOURCE
+    ../kmtest_drv/kmtest_standalone.c
+    KeProcessorNode_drv.c)
+
+add_library(KeProcessorNode_drv MODULE ${KEPROCESSORNODE_DRV_SOURCE})
+set_module_type(KeProcessorNode_drv kernelmodedriver)
+target_link_libraries(KeProcessorNode_drv kmtest_printf ${PSEH_LIB})
+add_importlibs(KeProcessorNode_drv ntoskrnl hal)
+target_compile_definitions(KeProcessorNode_drv PRIVATE KMT_STANDALONE_DRIVER)
+add_rostests_file(TARGET KeProcessorNode_drv)
+
+#
 # KeThreadAffinity
 #
 list(APPEND KETHREADAFFINITY_DRV_SOURCE

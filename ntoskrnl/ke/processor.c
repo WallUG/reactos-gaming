@@ -237,6 +237,88 @@ KeQueryMaximumProcessorCount(VOID)
 }
 
 /**
+ * Retrieves the number of the highest processor node.
+ *
+ * \return The number of the highest node. This kernel only knows about one node.
+ */
+USHORT
+NTAPI
+KeQueryHighestNodeNumber(VOID)
+{
+    return 0;
+}
+
+/**
+ * Retrieves the number of the node the current processor belongs to.
+ *
+ * \return The number of the current node. This kernel only knows about one node.
+ */
+USHORT
+NTAPI
+KeGetCurrentNodeNumber(VOID)
+{
+    return 0;
+}
+
+/**
+ * Retrieves the maximum number of processors supported by a node.
+ *
+ * \param NodeNumber The node to query.
+ *
+ * \return The maximum number of processors in the node, or 0 if the node does not exist.
+ */
+USHORT
+NTAPI
+KeQueryNodeMaximumProcessorCount(
+    _In_ USHORT NodeNumber)
+{
+    if (NodeNumber != 0)
+    {
+        return 0;
+    }
+
+    return (USHORT)KeMaximumProcessors;
+}
+
+/**
+ * Retrieves the affinity mask of the active processors of a node.
+ *
+ * A node that does not exist is rejected without doing anything at all: the
+ * affinity and the count are left exactly as the caller left them.
+ *
+ * \param NodeNumber The node to query.
+ * \param Affinity Optional pointer to a GROUP_AFFINITY structure that receives
+ *                 the affinity of the active processors of the node.
+ * \param Count Optional pointer to the number of active processors of the node.
+ */
+VOID
+NTAPI
+KeQueryNodeActiveAffinity(
+    _In_ USHORT NodeNumber,
+    _Out_opt_ PGROUP_AFFINITY Affinity,
+    _Out_opt_ PUSHORT Count)
+{
+    if (NodeNumber != 0)
+    {
+        return;
+    }
+
+    if (Affinity != NULL)
+    {
+        Affinity->Mask = KeActiveProcessors;
+        Affinity->Group = 0;
+        Affinity->Reserved[0] = 0;
+        Affinity->Reserved[1] = 0;
+        Affinity->Reserved[2] = 0;
+    }
+
+    if (Count != NULL)
+    {
+        *Count = (USHORT)KiCountActiveProcessors();
+    }
+}
+
+/**
  * Retrieves the number of the current processor.
  *
  * \param ProcessorNumber Pointer to a PROCESSOR_NUMBER structure that receives the processor number.
