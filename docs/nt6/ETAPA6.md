@@ -1896,9 +1896,286 @@ Se escribieron antes del cambio, en `/home/demox/orch/ESTADO-e6.md`.
   trackear**): stagear ficheros explicitos, nunca `git add -A`.
 - Documentacion **sin tildes** ni caracteres exoticos.
 
-## 10. Que sigue despues de la rebanada del estado extendido
+## 10. Rebanada E6.10 (R4a): el path de presentacion display-only de dxgkrnl con modelo de buffers
 
-1. **La familia de procesadores que queda**, ya fuera de los grupos, los
+### 10.1 Por que esta rebanada
+
+El camino de presentacion que hay hoy en `drivers/wddm/dxgkrnl` es el de una
+**copia a pantalla**: el kernel rellena un buffer propio con un patron, se lo
+entrega al miniport con `DxgkDdiPresentDisplayOnly` y el miniport copia los
+pixeles a su framebuffer (`DxgIntVidPnPresent()`, en
+`drivers/wddm/dxgkrnl/dxgvidpn.c`). Ese camino **se queda**: es el de
+display-only sin compositor, y la suite `DxgkrnlVidPn` lo sigue usando.
+
+Lo que no es el camino de un DWM es **copiar los pixeles**: un compositor
+compone una superficie (la memoria con el resultado ya compuesto) y la entrega
+para que se presente **por referencia**. Copiar la superficie al framebuffer en
+el kernel seria tirar el trabajo del compositor y hacer una copia que nadie
+pidio.
+
+Esta es la rebanada **R4a** del plan de graficos (`docs/nt6/WDDM-ROADMAP.md`):
+el camino de presentacion display-only con modelo de buffers. **R4b** (E6.11)
+es la integracion con el compositor de `win32ss/dwm/milcore`, que es quien
+tiene la superficie de redireccion; **R5** (E6.12) es el ownership exclusivo
+real y el handover pantalla <-> DWM.
+
+Ademas, la cola de la Etapa 6 (`/home/demox/orch/COLA-E6.md`) nombra cinco
+stubs de presentacion (`DxgkDdiPresent`, `InvalidateActiveVidPn`,
+`PollDisplayChildren`, `FlipOverlay` y `GetPresentHistory`) que tienen que
+dejar de ser no-ops **o** quedar documentados como tales, con el motivo. En
+Windows, `DxgkDdiPresent` es el DDI de un miniport **con GPU**: el kernel le
+entrega un comando de presentacion con la superficie de origen y la de
+destino. Aqui no hay GPU, asi que el DDI de Windows no se puede usar tal cual:
+el `DXGKARG_PRESENT` **no esta definido** en el SDK de este arbol (solo
+declarado, en `sdk/include/ddk/d3dkmddi.h`), y su contrato es el de un
+miniport con GPU.
+
+### 10.2 Que se implementa
+
+**SDK**
+
+1. La estructura `DXGKARG_PRESENT_SURFACE` y el puntero de funcion
+   `DXGKDDI_PRESENTSURFACE` en `sdk/include/ddk/d3dkmddi.h`, dentro del bloque
+   de extension de ReactOS (`DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WIN8`).
+   La estructura lleva `VidPnSourceId`, `pSurface`, `Width`, `Height`,
+   `BytesPerPixel`, `Pitch`, `SourceRect` y `TargetRect`.
+2. El campo `DxgkDdiPresentSurface` en `DRIVER_INITIALIZATION_DATA` y en
+   `KMDDOD_INITIALIZATION_DATA` (`sdk/include/ddk/dispmprt.h`), y su mapeo
+   campo a campo en `sdk/lib/drivers/rddm/displib/Dxgk.c`.
+
+**Kernel (`drivers/wddm/dxgkrnl`)**
+
+3. El modulo nuevo `dxgpresent.c`, con `DxgIntPresentSurface()` (el camino con
+   modelo de buffers) y `DxgIntVidPnInvalidate()` (el re-commit del VidPn
+   activo). El kernel **no copia los pixeles**: no hay ni un `RtlCopyMemory` de
+   la superficie en el camino nuevo.
+4. `DxgIntPresent()` (en `wddminterface.c`) reparte: con `hSource != 0` va al
+   camino nuevo; con `hSource == 0` va al camino legacy (`DxgIntVidPnPresent`),
+   que es el que usa la suite `DxgkrnlVidPn`.
+5. Los cuatro stubs de presentacion dejan de ser no-ops:
+   `DxgIntInvalidateActiveVidPn()` (vuelve a commitear el VidPn activo),
+   `DxgIntPollDisplayChildren()` (contesta `STATUS_SUCCESS`: este adaptador
+   display-only no tiene display children que puedan cambiar),
+   `DxgIntFlipOverlay()` y `DxgIntGetPresentHistory()` (contestan
+   `STATUS_NOT_SUPPORTED`, con el motivo en el codigo y en la matriz).
+6. `DxgIntVidPnFindSource()`, `DxgIntVidPnLockAcquire()`,
+   `DxgIntVidPnLockRelease()` y `DxgIntAllocationFind()` dejan de ser
+   estaticos: los necesita el modulo nuevo. El typedef local
+   `DXGKRNL_VIDPN_LOCKSTATE` desaparece: es el mismo `DXGKRNL_LOCKSTATE` del
+   arbol.
+
+**Miniport (`win32ss/drivers/displays/wddm_dod`)**
+
+7. `DxgkDdiPresentSurface()`: valida la llamada (superficie no nula, bytes por
+   pixel que cuadran con el display, pitch suficiente) y **registra** la
+   superficie, su geometria, su pitch y los dos rectangulos en su contexto, que
+   salen por los datos privados. La superficie es memoria del usuario:
+   escanearla en modo kernel seria un fallo, asi que el miniport no la toca.
+
+**Pruebas**
+
+8. La suite propia `DxgkrnlPresentSurface` (apitest, 34 checks), en
+   `modules/rostests/apitests/dxgkrnl/DxgkrnlPresentSurface.c`, con su alta en
+   `CMakeLists.txt`, en `testlist.c` y en
+   `boot/bootdata/livecd/nt6regtest.cmd` (CRLF), guardada por `if exist
+   "%WINDIR%\system32\drivers\wddm_dod.sys"`.
+
+### 10.3 La semantica y sus desviaciones
+
+| Llamada | Que hace en esta rebanada |
+| --- | --- |
+| `D3DKMTPresent` con `hSource != 0` (hay una superficie) | **Camino nuevo**: el kernel valida la superficie (que sea una allocation de este device y de este proceso), que su tamano vale para el modo de la fuente y que los rectangulos estan dentro, y llama al DDI nuevo del miniport con la superficie **por referencia**. No se copia nada |
+| `D3DKMTPresent` con `hSource == 0` | **Camino legacy**: el de siempre (`DxgIntVidPnPresent`, la copia a pantalla del miniport). La suite `DxgkrnlVidPn` sigue usando ese camino |
+| `D3DKMTInvalidateActiveVidPn` | **Implementado**: vuelve a commitear el VidPn activo, asi que el miniport ve un commit nuevo |
+| `D3DKMTPollDisplayChildren` | **Implementado**: `STATUS_SUCCESS`. Este adaptador display-only no tiene display children que puedan cambiar, asi que el sondeo no encuentra nada |
+| `D3DKMTFlipOverlay` | `STATUS_NOT_SUPPORTED` explicito (no hay overlays: `D3DKMTCreateOverlay` sigue sin implementarse) |
+| `D3DKMTGetPresentHistory` | `STATUS_NOT_SUPPORTED` explicito (no hay modelo de flip ni compositor, asi que no hay tokens de historico que dar) |
+
+Los errores del camino nuevo tambien son honestos: `STATUS_INVALID_HANDLE`
+para una superficie que no es una allocation de este device,
+`STATUS_INVALID_PARAMETER` para un rectangulo fuera de la superficie o del
+target y para una allocation demasiado pequena, `STATUS_ACCESS_DENIED` si quien
+presenta no es el propietario de la fuente, `STATUS_DEVICE_NOT_READY` si no hay
+VidPn commiteado y `STATUS_NOT_SUPPORTED` si el miniport no tiene el DDI de las
+superficies.
+
+**D51: el DDI del miniport para la presentacion por superficies es una
+extension de ReactOS** (`DxgkDdiPresentSurface` con `DXGKARG_PRESENT_SURFACE`),
+no el `DxgkDdiPresent` de Windows. Motivo: `DXGKARG_PRESENT` no esta definida
+en el SDK de este arbol (solo declarada) y el `DxgkDdiPresent` de Windows es el
+DDI de un miniport con GPU, con un contrato que este miniport display-only no
+puede cumplir. La extension conserva el nombre y la idea de Windows sin
+inventar un contrato de GPU. **Donde**: `docs/nt6/MATRIZ-SOPORTE.md`, D51.
+
+**D52: el kernel no copia la superficie: se la entrega al miniport por
+referencia.** Por eso el miniport **no la escanea** (es memoria de usuario y
+tocarla en modo kernel seria un fallo); lo que hace es registrarla. El escaneo
+real es trabajo del compositor (E6.11). En Windows, el miniport con GPU recibe
+la superficie en un comando de presentacion y la copia a la memoria de video;
+la copia la hace el driver, no el kernel, que es justo lo que aqui se
+reproduce. **Donde**: `docs/nt6/MATRIZ-SOPORTE.md`, D52.
+
+**D53: `D3DKMTGetPresentHistory` y `D3DKMTFlipOverlay` contestan
+`STATUS_NOT_SUPPORTED` en vez de `STATUS_PROCEDURE_NOT_FOUND`.** El estado que
+ve el usuario **no cambia**: la emulacion de `gdi32` traduce
+`STATUS_PROCEDURE_NOT_FOUND` a `STATUS_NOT_SUPPORTED`, asi que las dos
+respuestas le llegan igual. Lo que cambia es que el kernel deja de fingir que
+no conoce la llamada: ahora sabe que no hay overlays y que no hay historico, y
+lo dice. **Donde**: `docs/nt6/MATRIZ-SOPORTE.md`, D53.
+
+### 10.4 La prueba
+
+La suite `DxgkrnlPresentSurface` (`modules/rostests/apitests/dxgkrnl/DxgkrnlPresentSurface.c`)
+comprueba el camino nuevo de punta a punta:
+
+1. Abre el adaptador (`D3DKMTOpenAdapterFromHdc`), crea un device
+   (`D3DKMTCreateDevice`) y lee los datos privados del miniport
+   (`D3DKMTQueryAdapterInfo`), que son los que dicen que el miniport esta
+   cargado de verdad.
+2. Crea **la superficie**: una allocation con la memoria del test
+   (`D3DKMT_STANDARDALLOCATIONTYPE_EXISTINGHEAP` con `pSystemMem` apuntando a
+   un buffer estatico de 640x480x4) y toma la propiedad de la fuente 0
+   (`D3DKMTSetVidPnSourceOwner` con `D3DKMT_VIDPNSOURCEOWNER_EXCLUSIVE`), que
+   es lo que commitea el VidPn.
+3. Presenta **con superficie** (`D3DKMTPresent` con `hSource` = la allocation y
+   `SrcRect` (10,20)-(110,120) y `DstRect` (0,0)-(100,100) explicitos) y
+   comprueba, en los datos privados del miniport, que:
+   - el **contador de superficies** subio en uno (esto es lo que **falla si el
+     DDI no se invoca**);
+   - la superficie que recibio el miniport es **la del test** (la misma
+     direccion);
+   - la **geometria** es la del modo (640x480, 4 bytes por pixel, pitch 2560);
+   - los **rectangulos** son los que pidio;
+   - el **contador de presents legacy no subio** (el camino nuevo no es el de la
+     copia a pantalla).
+4. Los casos **negativos**: un `hSource` que no es una allocation da
+   `STATUS_INVALID_HANDLE`; un `SrcRect` que se sale de la superficie da
+   `STATUS_INVALID_PARAMETER`; un `DstRect` que se sale del target da
+   `STATUS_INVALID_PARAMETER`.
+5. El **camino legacy**: un `D3DKMTPresent` sin `hSource` da
+   `STATUS_SUCCESS`, el contador de presents legacy sube en uno y el de
+   superficies **no**.
+6. Los **stubs**: `D3DKMTInvalidateActiveVidPn` da `STATUS_SUCCESS` **y** el
+   miniport ve un commit nuevo del VidPn (el contador de commits sube);
+   `D3DKMTPollDisplayChildren` da `STATUS_SUCCESS`; `D3DKMTFlipOverlay` y
+   `D3DKMTGetPresentHistory` dan `STATUS_NOT_SUPPORTED`.
+
+### 10.5 Criterios de aceptacion
+
+Se escribieron antes del cambio, en `/home/demox/orch/ESTADO-e6.md`.
+
+1. Criterio de aceptacion escrito antes de la primera linea de codigo.
+2. Build `0x600` limpio: `ninja` y `ninja bootcdregtest` en
+   `/home/demox/build-nt6-regtest-nt6`.
+3. Build `0x502` limpio: `ninja` y `ninja bootcdregtest` en
+   `/home/demox/build-nt6-regtest`.
+4. El SDK tiene `DXGKARG_PRESENT_SURFACE` y `DXGKDDI_PRESENTSURFACE` en
+   `sdk/include/ddk/d3dkmddi.h`, el campo `DxgkDdiPresentSurface` en
+   `DRIVER_INITIALIZATION_DATA` y en `KMDDOD_INITIALIZATION_DATA`
+   (`sdk/include/ddk/dispmprt.h`), y `sdk/lib/drivers/rddm/displib/Dxgk.c` lo
+   mapea.
+5. El kernel entrega la superficie al miniport con un modelo de buffers: el
+   modulo nuevo `drivers/wddm/dxgkrnl/dxgpresent.c` tiene `DxgIntPresentSurface()`,
+   que pasa el puntero de la superficie y su geometria **sin copiar los
+   pixeles**.
+6. Los cuatro stubs (`InvalidateActiveVidPn`, `PollDisplayChildren`,
+   `FlipOverlay`, `GetPresentHistory`) **no son** no-ops: los dos primeros estan
+   implementados de verdad y los dos ultimos contestan `STATUS_NOT_SUPPORTED`
+   con el motivo documentado en `docs/nt6/MATRIZ-SOPORTE.md`.
+7. El miniport `wddm_dod` implementa `DxgkDdiPresentSurface` y anota la
+   superficie, la geometria y los rectangulos que recibe, que salen por sus
+   datos privados.
+8. La suite propia `DxgkrnlPresentSurface` da **0 fallos**, y **falla si el
+   DDI no se invoca** (el contador de superficies tiene que subir).
+9. La suite esta registrada en `CMakeLists.txt`, en `testlist.c` y en
+   `boot/bootdata/livecd/nt6regtest.cmd` (CRLF), guardada por `if exist
+   "%WINDIR%\system32\drivers\wddm_dod.sys"`.
+10. Regresion `0x600`: **88 suites** (87 + la nueva), la nueva con 0 fallos,
+    `missing=[]`, `crashed=[]` y **27 fallos** (los de la linea base, ninguno
+    nuevo). La suite `DxgkrnlVidPn` (la del camino legacy) sigue con **0
+    fallos**.
+11. Regresion `0x502`: **70 suites**, la suite nueva **no existe** (la build de
+    5.2 no tiene ni `dxgkrnl` ni el miniport), **27 fallos**, `missing=[]`,
+    `crashed=[]`.
+12. Smoke `0x600`: `passed: true` (el escritorio se sigue viendo).
+13. Commits separados: el de codigo con `[NT6] <resumen en espanol>` y el de
+    documentacion en otro commit, con los hashes en `HANDOFF-AI.md` seccion
+    3.4 y las desviaciones nuevas (D51 en adelante) en
+    `docs/nt6/MATRIZ-SOPORTE.md`.
+
+### 10.6 Commit
+
+| Hash | Commit |
+| --- | --- |
+| `0847c863432` | `[NT6] Implementa el path de presentacion display-only de dxgkrnl con modelo de buffers` (E6.10, codigo) |
+
+### 10.7 Verificacion ejecutada
+
+| Comprobacion | Resultado |
+| --- | --- |
+| `ninja` + `ninja bootcdregtest` en `/home/demox/build-nt6-regtest-nt6` (0x600) | OK |
+| `ninja` + `ninja bootcdregtest` en `/home/demox/build-nt6-regtest` (0x502) | OK |
+| El SDK | `grep PresentSurface` en `sdk/include/ddk/d3dkmddi.h` (la estructura y el puntero de funcion), en `sdk/include/ddk/dispmprt.h` (los dos campos) y en `sdk/lib/drivers/rddm/displib/Dxgk.c` (el mapeo) |
+| Los stubs | `grep -n "STATUS_PROCEDURE_NOT_FOUND" drivers/wddm/dxgkrnl/wddminterface.c`: los que quedan son el `CloseAdapter` de un handle ajeno (para que la emulacion de `gdi32` tome el relevo) y la macro de los stubs que **no** son de presentacion |
+| Regresion 0x600 | **88 suites / 8487 checks / 27 fallos**, `finished: true`, `missing=[]`, `crashed=[]`, **0 asserts** del heap del SCM. La suite nueva `DxgkrnlPresentSurface` da **34 checks / 0 fallos** y `DxgkrnlVidPn` (la del camino legacy) sigue con **27 checks / 0 fallos** (`/tmp/opencode/e6run13/reg.json`). Los 27 fallos son **exactamente** los de la linea base |
+| Regresion 0x502 | **70 suites / 7796 checks / 27 fallos**, `finished: true`, `missing=[]`, `crashed=[]`, **0 asserts**, y la suite nueva **no existe** (como exige el criterio) (`/tmp/opencode/e6run502c/reg.json`). Los 27 fallos son los de la linea base |
+| Smoke (`tools/nt6/smoke.py --iso .../bootcdregtest.iso --profile session`) | **PASS** (`passed: true`, version `6.0`, 109.9 s) (`/tmp/opencode/e6smoke2/smoke.json`) |
+
+### 10.8 Las trampas de esta rebanada
+
+- **La primera corrida dio 29 fallos, no 27.** Los dos de mas eran de
+  `DxgkrnlVidPn`, y **no** del codigo nuevo: la estructura de datos privados
+  del miniport (`WDDM_DOD_PRIVATE_DATA`) **crecio** con los campos de la
+  presentacion por superficies, y la copia que hace el apitest
+  `DxgkrnlVidPn` seguia con el layout viejo. Con el layout desajustado, el
+  test leia los campos a offsets equivocados (`0xc0000023`). La solucion no
+  fue tocar el miniport, sino **actualizar la copia del test** (los campos
+  nuevos, al final, en el mismo orden). Regla: cuando el miniport crece sus
+  datos privados, **todas** las copias que haya en los tests se actualizan.
+- **`DXGKRNL_VIDPN_LOCKSTATE` era un typedef local de `dxgvidpn.c`** que
+  duplicaba `DXGKRNL_LOCKSTATE`. Al sacar las funciones de estaticas, el
+  modulo nuevo necesitaba el tipo, y copiar el typedef hacia el header
+  hubiera creado dos tipos distintos para el mismo lock. Se **elimino** el
+  typedef local y se usa el del arbol.
+- **`DxgIntVidPnLockRelease()` recibe el lockstate por puntero**: si se
+  declara como `DXGKRNL_LOCKSTATE` en vez de `PDXGKRNL_LOCKSTATE`, el
+  compilador no se queja (el puntero y la estructura tienen el mismo tamano en
+  i386), pero el kernel **escribe un `KIRQL` donde el llamante espera un
+  puntero**: un fallo que no sale en el build y sale en la ejecucion.
+- **El contexto del miniport no se puede comprobar con el lock tomado**: si
+  `Ext->MiniportDeviceContext` es `NULL` y se devuelve despues de tomar el
+  lock del adaptador, el adaptador se queda bloqueado. La comprobacion va
+  **antes** de tomar el lock.
+- **La superficie es memoria del usuario**: el kernel no la escanea y el
+  miniport tampoco. Copiarla o leerla en modo kernel seria un fallo
+  (D52).
+- **`D3DKMTPresent` con `hSource` llega a la emulacion de `gdi32` si no hay
+  `dxgkrnl`**: la suite se salta entera (`skip`) cuando el miniport no esta
+  cargado, en vez de fallar. Por eso la alta en `nt6regtest.cmd` va guarded
+  por `if exist "%WINDIR%\system32\drivers\wddm_dod.sys"`.
+- **El `STATUS_NOT_SUPPORTED` de `FlipOverlay` y `GetPresentHistory` no cambia
+  lo que ve el usuario**: la emulacion de `gdi32` traduce
+  `STATUS_PROCEDURE_NOT_FOUND` a `STATUS_NOT_SUPPORTED`. El apitest
+  `D3dkmtContract` sigue verde (D53).
+- `boot/bootdata/livecd/nt6regtest.cmd` tiene finales de linea **CRLF**: se
+  edita con un script que escriba `\r\n`.
+- Nunca stagear `ntoskrnl/io/iomgr/rwverify.c` (fichero debris **sin
+  trackear**): stagear ficheros explicitos, nunca `git add -A`.
+- Documentacion **sin tildes** ni caracteres exoticos.
+
+## 11. Que sigue despues de la rebanada E6.10 (R4a)
+
+1. **El compositor (R4b, E6.11)**: el camino con modelo de buffers ya existe y
+   el miniport ya recibe la superficie por referencia, pero **nadie escanea la
+   superficie todavia**: no hay quien componga los pixeles y los lleve a la
+   pantalla. El siguiente paso es el handover de la superficie de redireccion
+   de `win32ss/dwm/milcore`, que es el que tiene la superficie compuesta. La
+   desviacion D52 dice, con todas sus letras, que el escaneo es de E6.11.
+2. **El ownership exclusivo real (R5, E6.12)**: `CheckExclusiveOwnership`
+   sigue contestando `FALSE` fijo y `SetVidPnSourceOwner` solo toma la
+   propiedad en este camino. El handover pantalla <-> DWM necesita el
+   ownership de verdad.
+3. **La familia de procesadores que queda**, ya fuera de los grupos, los
    nodos, las relaciones, los avisos de hot-add, el DPC dirigido y el estado
    extendido: las de **contadores de hardware**
    (`KeQueryPerformanceCounter`, `KeQueryHardwareCounterConfiguration` y
@@ -1908,13 +2185,13 @@ Se escribieron antes del cambio, en `/home/demox/orch/ESTADO-e6.md`.
    kernel no exportaba) tiene **veintitres** cerradas por las rebanadas E6.1
    a E6.8. Lo que queda de la familia de procesadores son los **contadores de
    hardware**.
-2. **La maquina de estados de `IRP_MN_START_DEVICE`**, que quedo pendiente
+4. **La maquina de estados de `IRP_MN_START_DEVICE`**, que quedo pendiente
    al cerrar la Etapa 5 (hoy `PiIrpStartDevice()` tira el estado que
    devuelve el driver y el propio codigo admite que Vista lo hace
    asincrono).
-3. **El contrato de `IRP_MN_READ_CONFIG` / `IRP_MN_WRITE_CONFIG`** con el
+5. **El contrato de `IRP_MN_READ_CONFIG` / `IRP_MN_WRITE_CONFIG`** con el
    tamano de las listas CM de 32 y 64 bits (la macro `sizeofCmResourceList`
    de Vista no esta en el arbol).
-4. **El inventario por driver**, que es el criterio de salida de la Etapa 5
+6. **El inventario por driver**, que es el criterio de salida de la Etapa 5
    y que tambien necesita la Etapa 6: driver a driver, que IRPs maneja cada
    uno y que delta de Vista se le aplica.

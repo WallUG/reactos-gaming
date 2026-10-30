@@ -35,7 +35,7 @@ El plan original esta en `/home/demox/PLAN_INTEGRACION_NT5.2_TO_NT6.0.md`
 | `docs/nt6/REGTEST.md` | Como funciona el arnes, como ejecutar cada variante, historial |
 | `docs/nt6/regtest-baseline.json` | Baseline machine-readable de la regresion |
 | `docs/nt6/ETAPA2.md`, `ETAPA3.md` | Detalle de las APIs de usuario implementadas y sus huecos |
-| `docs/nt6/ETAPA6.md` | **Etapa 6 (migracion del kernel)**: la numeracion de procesadores (E6.1), la enumeracion con grupos (E6.2), la afinidad por hilo (E6.3), los nodos de procesador (E6.4), las relaciones entre procesadores (E6.5), los avisos de processor hot-add (E6.6), el DPC dirigido (E6.7) y el estado extendido de los registros (E6.8), con su semantica, sus desviaciones, sus suites y los resultados medidos de las dos lineas base |
+| `docs/nt6/ETAPA6.md` | **Etapa 6 (migracion del kernel)**: la numeracion de procesadores (E6.1), la enumeracion con grupos (E6.2), la afinidad por hilo (E6.3), los nodos de procesador (E6.4), las relaciones entre procesadores (E6.5), los avisos de processor hot-add (E6.6), el DPC dirigido (E6.7) y el estado extendido de los registros (E6.8), con su semantica, sus desviaciones, sus suites y los resultados medidos de las dos lineas base. La seccion 10 documenta la rebanada **E6.10 (R4a)**: el path de presentacion display-only de `dxgkrnl` con modelo de buffers |
 | `docs/nt6/ETAPA4.md` | **Plan de ejecucion de la Etapa 4 (graficos)**: decision 0x600-only, las 6 fases con sus criterios de aceptacion, los tres prototipos del usuario y su estado real, el hallazgo de que las dos mitades del prototipo no encajan, y la estrategia de agentes |
 | `docs/nt6/WDDM-ROADMAP.md` | Camino de largo plazo a WDDM completo con GPU (R0 a R7), dependencias entre segmentos y metricas de avance |
 | `docs/nt6/CONTRATOS-NT6.md` | Contratos NT 6.0 del NDK (ETHREAD/EPROCESS) |
@@ -149,8 +149,8 @@ Cuando un test falle y el error impreso no cuadre, **sospecha de esto primero**.
 
 | Config | Suites | Tests | Fallos | Condicionales | Perdidas | Crash |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `0x502` (5.2) | 70 | 7803 | **27** | +10 (`SetConsoleWindowInfo`), +1 (`ServiceNetwork`, inestable) | 0 | 0 |
-| `0x600-nt6` (6.0) | 87 | 8453 | **27** | +10 (`SetConsoleWindowInfo`), +1 (`LockServiceDatabase`), +1 (`ServiceNetwork`, inestable) | 0 | 0 |
+| `0x502` (5.2) | 70 | 7796 | **27** | +10 (`SetConsoleWindowInfo`), +1 (`ServiceNetwork`, inestable) | 0 | 0 |
+| `0x600-nt6` (6.0) | 88 | 8487 | **27** | +10 (`SetConsoleWindowInfo`), +1 (`LockServiceDatabase`), +1 (`ServiceNetwork`, inestable) | 0 | 0 |
 
 Los 26 fallos estables de 5.2 (identicos en NT6): `FindActCtxSectionStringW` (10),
 `SystemFirmware` (10), `DefaultActCtx` (1), `JapaneseCalendar` (1),
@@ -200,7 +200,13 @@ puntero nulo. Desde la rebanada del estado extendido de los registros (E6.8)
 tiene **87**: se sumo `KeExtendedProcessorState` (kmtest, **47 checks y 0
 fallos**), el round trip real del estado legacy (x87 + SSE), el rechazo sin
 excepciones de una mascara fuera de la legacy y de un puntero nulo, y la
-liberacion del area que reservo el guardado.
+liberacion del area que reservo el guardado. Desde la rebanada del path de
+presentacion display-only con modelo de buffers (E6.10, R4a) tiene **88**:
+se sumo `DxgkrnlPresentSurface` (apitest, **34 checks y 0 fallos**), el camino
+en el que el kernel entrega al miniport la **superficie por referencia**, con
+su geometria y los rectangulos, **sin copiar los pixeles** a la pantalla, y los
+cuatro stubs de presentacion (`InvalidateActiveVidPn`, `PollDisplayChildren`,
+`FlipOverlay` y `GetPresentHistory`) dejan de ser no-ops.
 **La ultima corrida verificada** (con el arreglo del SCM `5eaaa437a2e`, la
 seccion 4.13) da **28 fallos**: los 27 de la linea base mas el **1 condicional**
 de `LockServiceDatabase` (`*lpLockStatus->lpLockOwner`), con `missing=[]`,
@@ -279,6 +285,18 @@ solo existe en la build con el conjunto de exportaciones de Vista. En 5.2 la
 suite **no existe** (ni en el binario ni en el arnes) y la corrida da **70
 suites, 7796 checks y 27 fallos**. Smoke de la 0x600: `passed: true` (105.9 s).
 Detalle en `docs/nt6/ETAPA6.md` seccion 8.
+La corrida de la rebanada del path de presentacion display-only con modelo de
+buffers (E6.10, R4a) da **88 suites, 8487 checks y 27 fallos**
+(`missing=[]`, `crashed=[]`, **0 asserts** del heap del SCM): se sumo
+`DxgkrnlPresentSurface` (apitest, **34 checks y 0 fallos**), que observa la
+llamada de presentacion con la **superficie** (la direccion), la **geometria**
+(640x480, 4 bytes por pixel, pitch 2560) y los **rectangulos** que pidio, y que
+**falla si el DDI del miniport no se invoca**; la suite del camino legacy
+(`DxgkrnlVidPn`) sigue con **27 checks y 0 fallos**. En 5.2 la suite **no
+existe** (ni en el binario ni en el arnes: la build de 5.2 no tiene ni
+`dxgkrnl` ni el miniport) y la corrida da **70 suites, 7796 checks y 27
+fallos**. Smoke de la 0x600: `passed: true` (109.9 s). Detalle en
+`docs/nt6/ETAPA6.md` seccion 10.
 **Ojo con el sintoma del heap del SCM**: se comio **dos de las tres** regresiones
 de 0x600 de la rebanada E6.5 (una en `ServiceArgs`, `heap.c:511`, y otra en
 `LockServiceDatabase`, `heap.c:519`), el fallo de entorno ya documentado en las
@@ -700,9 +718,58 @@ apitest propio).
   28 fallos** (los 27 mas el condicional del SCM), sin cambios (la suite va
   guardada por la existencia del driver). Smokes 0x600 y 0x502: `passed: true`.
 
+### 3.3 quinquies Etapa 4 (graficos): R4a (E6.10) verificada
+
+**Estado de la R4a (path de presentacion display-only con modelo de buffers)**:
+cerrada (codigo, con apitest propio).
+
+- **El kernel** (`drivers/wddm/dxgkrnl/dxgpresent.c`, nuevo):
+  `DxgIntPresentSurface()` entrega al miniport la **superficie por
+  referencia**, con su geometria (ancho, alto, bytes por pixel y pitch) y los
+  dos rectangulos (el de origen y el de destino), **sin copiar los pixeles**.
+  `DxgIntPresent()` reparte: con `hSource != 0` va al camino nuevo y con
+  `hSource == 0` al legacy (`DxgIntVidPnPresent`, la copia a pantalla), que es
+  el que usa la suite `DxgkrnlVidPn`.
+- **El SDK**: `DXGKARG_PRESENT_SURFACE` y `DXGKDDI_PRESENTSURFACE` en
+  `sdk/include/ddk/d3dkmddi.h`, el campo `DxgkDdiPresentSurface` en
+  `DRIVER_INITIALIZATION_DATA` y en `KMDDOD_INITIALIZATION_DATA`
+  (`sdk/include/ddk/dispmprt.h`) y su mapeo en `displib/Dxgk.c`. Es una
+  **extension de ReactOS** (D51): el `DXGKARG_PRESENT` de Windows **no esta
+  definido** en el SDK de este arbol (solo declarado) y su DDI es el de un
+  miniport con GPU.
+- **El miniport** (`win32ss/drivers/displays/wddm_dod/`):
+  `DxgkDdiPresentSurface()` valida la llamada y **registra** la superficie, su
+  geometria y sus rectangulos, que salen por los datos privados. **No la
+  escanea**: es memoria del usuario y tocarla en modo kernel seria un fallo
+  (D52); el escaneo real es del compositor (R4b).
+- **Los cinco stubs de presentacion de la cola dejan de ser no-ops**:
+  `InvalidateActiveVidPn` vuelve a commitear el VidPn activo,
+  `PollDisplayChildren` contesta `STATUS_SUCCESS` (este adaptador no tiene
+  display children), y `FlipOverlay` y `GetPresentHistory` contestan
+  `STATUS_NOT_SUPPORTED` (D53: el estado que ve el usuario **no cambia**,
+  porque la emulacion de `gdi32` traduce `STATUS_PROCEDURE_NOT_FOUND` a
+  `STATUS_NOT_SUPPORTED`).
+- **El apitest propio** `DxgkrnlPresentSurface`
+  (`modules/rostests/apitests/dxgkrnl/DxgkrnlPresentSurface.c`): **34 checks,
+  0 fallos**. Crea la superficie (una allocation con memoria de usuario de
+  640x480x4), toma la propiedad de la fuente 0, presenta con rectangulos
+  explicitos y comprueba en los datos privados del miniport que llego **la
+  superficie** (la direccion), **la geometria** (640x480, 4 bytes por pixel,
+  pitch 2560) y **los rectangulos**, que el **contador de superficies** subio
+  (esto es lo que **falla si el DDI no se invoca**) y que el contador de
+  presents legacy **no**. Ademas, los casos negativos, el camino legacy y los
+  cuatro stubs.
+- Regresion 0x600: **88 suites, 8487 checks, 27 fallos**, `missing=[]`,
+  `crashed=[]`, sin asserts del heap; `DxgkrnlVidPn` sigue con 27 checks y 0
+  fallos. Regresion 0x502: **70 suites, 7796 checks, 27 fallos**, sin cambios
+  (la suite va guardada por la existencia del driver, y la build de 5.2 no
+  tiene ni `dxgkrnl` ni el miniport). Smoke 0x600: `passed: true` (109.9 s).
+  Detalle en `docs/nt6/ETAPA6.md` seccion 10.
+
 ### 3.4 Commits recientes (no reverterlos)
 
 ```
+0847c863432 [NT6] Implementa el path de presentacion display-only de dxgkrnl con modelo de buffers
 107c7a36ca0 [NT6] Documenta la rebanada del estado extendido de los registros
 e0038115b4d [NT6] Implementa las primitivas de estado extendido de los registros del kernel
 e7fb15afa71 [NT6] Documenta la rebanada del DPC dirigido a un procesador concreto
@@ -2037,6 +2104,24 @@ python3 tools/nt6/inventory.py --help
    `STATUS_PROCEDURE_NOT_FOUND` del provider es la senal "no implementado" que
    la capa de user mode traduce a `STATUS_NOT_SUPPORTED` para el usuario; no
    se debe cambiar sin revisar las dos capas.
+   Con la **R4a** (rebanada **E6.10**) el path de presentacion tiene ya **los
+   dos caminos**: el legacy (copia a pantalla, el de la 5.1) y el **con modelo
+   de buffers** (`drivers/wddm/dxgkrnl/dxgpresent.c`, nuevo), en el que el
+   kernel entrega al miniport la **superficie por referencia**, con su
+   geometria y los rectangulos, **sin copiar los pixeles** a la pantalla; el
+   miniport la registra (es memoria del usuario: escanearla en modo kernel
+   seria un fallo, D52) y lo deja observable por sus datos privados. Los cinco
+   stubs de presentacion de la cola **dejan de ser no-ops**:
+   `InvalidateActiveVidPn` vuelve a commitear el VidPn activo,
+   `PollDisplayChildren` contesta que se hizo (este adaptador no tiene display
+   children), y `FlipOverlay` y `GetPresentHistory` contestan
+   `STATUS_NOT_SUPPORTED` (D53: el estado que ve el usuario **no cambia**,
+   porque la emulacion de `gdi32` ya traducia `STATUS_PROCEDURE_NOT_FOUND` a
+   `STATUS_NOT_SUPPORTED`). El apitest propio `DxgkrnlPresentSurface` (34
+   checks, 0 fallos) **observa** la llamada con la superficie y los rectangulos
+   correctos y **falla si el DDI no se invoca**. **Lo que sigue**: el escaneo
+   de la superficie (el compositor, R4b/E6.11) y el ownership exclusivo real
+   (R5/E6.12).
 6. **Siguiente paso, en este orden** (decidido el 27 de octubre de 2026):
     - **R2 (sincronizacion)**: **CERRADA** (Fase 5.3). Los cuatro callbacks de
       objetos de sincronizacion los implementa el kernel en
@@ -2388,13 +2473,19 @@ drivers/wddm/dxgkrnl/          driver DxgKrnl (0x600-only, creado en la fase 4.1
   dxgalloc.c                   las allocations y la residency (fase 5.2, R1)
   dxgsync.c                    los objetos de sincronizacion (fase 5.3, R2)
   dxgsched.c                   el planificador de la GPU (fase 5.4, R3)
+  dxgpresent.c                 el path de presentacion con modelo de buffers:
+                               la superficie al miniport por referencia, sin
+                               copiar los pixeles (rebanada E6.10, R4a)
 sdk/lib/drivers/rddm/displib/  interfaz RDDM <-> DxgKrnl (creado en la fase 4.1)
 sdk/include/ddk/d3dkmddi.h      cabecera WDDM RTM (2083 lineas, sustituye a las 241)
 sdk/include/ddk/dispmprt.h      cabecera RDDM/WDK (1828 lineas)
 sdk/include/reactos/rddm/rddm_private.h  define IOCTL_VIDEO_DDI_FUNC_REGISTER
 sdk/lib/rtl/heap.c              heap de RTL (bug de la lista libre: seccion 4.6)
 boot/bootdata/hivesys-dxgkrnl.inf  servicios DXGKrnl y WddmDod, solo en 0x600
-modules/rostests/apitests/dxgkrnl/ test propio del PR: arrancar el servicio
+modules/rostests/apitests/dxgkrnl/ test propio del PR: arrancar el servicio,
+                               el path de VidPn (DxgkrnlVidPn) y el path de
+                               presentacion con modelo de buffers
+                               (DxgkrnlPresentSurface, E6.10/R4a)
 modules/rostests/kmtests/dxgkrnl/  kmtest del handshake RDDM <-> DxgKrnl
 modules/rostests/kmtests/ntos_ke/  kmtest de la numeracion de procesadores
                                (etapa 6, E6.1), de la enumeracion con
