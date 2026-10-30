@@ -1071,17 +1071,299 @@ verificacion de una rebanada se pierde sola en ~1 de cada 5 corridas, asi que
 hay que **reintentar** la regresion cuando el sintoma es ese, y no confundirlo
 con un fallo del codigo de la rebanada.
 
-## 7. Que sigue despues de la rebanada de las relaciones entre procesadores
+## 7. Rebanada E6.6: los avisos de processor hot-add
+
+### 7.1 Por que esta rebanada
+
+Con E6.1 a E6.5 el kernel sabe **preguntar** por los procesadores: como se
+numeran, como se agrupan, como se cambia la afinidad de un hilo, a que nodo
+NUMA pertenece un procesador y como se relacionan entre si. Faltaba la otra
+mitad: **avisar** de que el conjunto de procesadores ha cambiado.
+
+Windows lo hace con dos primitivas, `KeRegisterProcessorChangeCallback` y
+`KeDeregisterProcessorChangeCallback`, con las que un driver se registra para
+que el kernel le avise cada vez que se anade o se quita un procesador. En el
+arbol las dos estaban **declaradas** (en el bloque `_WDMDDK_` de
+`sdk/include/xdk/kefuncs.h`, bajo `#if (NTDDI_VERSION >= NTDDI_WS08)`, o sea
+Windows Server 2008 = Windows 7), **sin atributo de exportacion** y **sin
+implementar en ninguna parte**: no estaban en el kernel, no estaban en la
+biblioteca estatica `sdk/lib/drivers/ntoskrnl_vista/` y **ningun** fichero del
+arbol las llamaba. Asi que, como en E6.5, es una API **nueva** del kernel.
+
+Lo que el arbol **no** tiene es **processor hot-add**: no hay forma de anadir
+ni de quitar procesadores en caliente, porque `KeNumberProcessors` y
+`KeActiveProcessors` se fijan en el arranque y no cambian nunca. Por eso la
+semantica de esta rebanada es la de **"se avisa de los procesadores que ya
+existen"**, y el aviso de un procesador **nuevo** **no llega nunca** (D41).
+
+### 7.2 Que se implementa
+
+**Kernel**
+
+1. `KeRegisterProcessorChangeCallback()` y `KeDeregisterProcessorChangeCallback()`
+   en `ntoskrnl/ke/processor.c`, al lado de las de E6.1, E6.2, E6.4 y E6.5, con
+   tres auxiliares: el que notifica a un callback de un procesador, el que
+   notifica el **fallo** de la adicion y el que recorre los procesadores que ya
+   existen en las **dos rondas**.
+2. La exportacion en `ntoskrnl/ntoskrnl.spec`, en su sitio alfabetico, con
+   `-version=0x600+`:
+   `KeRegisterProcessorChangeCallback(ptr ptr long)` y
+   `KeDeregisterProcessorChangeCallback(ptr)`.
+3. El atributo `NTKERNELAPI` en los dos prototipos de
+   `sdk/include/xdk/kefuncs.h`: sin el, el driver **no** los resuelve contra la
+   exportacion del kernel (el atributo es lo que hace que la llamada compile
+   como `__imp_`, como en E6.1). Las firmas **no** cambian.
+4. La etiqueta `TAG_KPCC` ('CCPK') en `ntoskrnl/include/internal/tag.h`.
+
+**Pruebas**
+
+5. Una suite propia `KeProcessorChangeCallback` con el patron de los drivers en
+   modo kernel de kmtest (`modules/rostests/kmtests/ntos_ke/`): el driver hace
+   las comprobaciones en modo kernel y la parte de modo usuario solo carga el
+   driver. El alta en el arnes esta en
+   `boot/bootdata/livecd/nt6regtest.cmd`.
+
+### 7.3 La semantica y sus desviaciones
+
+#### El registro de los callbacks
+
+- `KeRegisterProcessorChangeCallback(CallbackFunction, CallbackContext, Flags)`
+  **registra** el callback y devuelve un **handle** (no `NULL`). Si
+  `CallbackFunction` es `NULL`, o si no hay memoria para el registro, devuelve
+  `NULL` (fallo), como documenta Microsoft.
+- El **handle** es **la propia entrada del registro**: un puntero a un
+  `LIST_ENTRY` con el contexto y la funcion, reservado en el pool no paginado
+  con la etiqueta `TAG_KPCC` y liberado al deregistrar. El llamador no lo puede
+  interpretar, solo lo pasa de vuelta (**D43**).
+- Si `Flags` tiene el bit `KE_PROCESSOR_CHANGE_ADD_EXISTING`, el kernel
+  **notifica los procesadores que ya existen**, **de forma sincrona, dentro de
+  la llamada de registro**, como documenta Microsoft, y en **dos rondas
+  separadas**:
+  - **primera ronda**: una llamada al callback por cada procesador **activo**,
+    con `State == KeProcessorAddStartNotify`;
+  - **segunda ronda**: otra llamada por cada procesador **activo**, con
+    `State == KeProcessorAddCompleteNotify`.
+
+  Todas las notificaciones de "empieza" van **antes** que todas las de
+  "completo". El contexto lleva `NtNumber` = el numero del procesador,
+  `ProcNumber` = su `PROCESSOR_NUMBER` (grupo 0) y `Status` =
+  `STATUS_SUCCESS`.
+- Si el callback **informa de un error** en una notificacion de
+  `KeProcessorAddStartNotify` (escribiendo un estado de error en
+  `OperationStatus`), el kernel **para la primera ronda** y hace la **ronda de
+  fallo**: llama al callback con `State == KeProcessorAddFailureNotify` por
+  cada procesador **ya notificado**, **excluyendo** el que informo del error.
+  Es el camino que documenta Microsoft.
+- Si `Flags` **no** tiene ese bit, el callback se registra y **no se llama
+  nunca** en este kernel (no hay hot-add).
+- `KeDeregisterProcessorChangeCallback(CallbackHandle)` **quita** el callback
+  del registro y libera su entrada. Si el handle no es del kernel (o es
+  `NULL`), **no hace nada**: ni excepcion, ni estado, ni crash (**D42**), con el
+  mismo criterio que D29 y D31.
+- Los dos prototipos declaran **IRQL hasta `APC_LEVEL`**, asi que el registro
+  se protege con un **spin lock del kernel** (`KeAcquireSpinLock` /
+  `KeReleaseSpinLock`, que en x86 resuelven al `KfAcquireSpinLock` del HAL).
+  La **notificacion** se hace **fuera** del lock y en el **IRQL del llamante**,
+  porque el typedef del callback es `_IRQL_requires_same_`.
+
+#### El aviso de "anadido" que nunca llega
+
+En este kernel **no hay hot-add**, asi que los estados
+`KeProcessorAddStartNotify` y `KeProcessorAddCompleteNotify` solo se ven en el
+momento del registro, por el camino de `KE_PROCESSOR_CHANGE_ADD_EXISTING`.
+Documentado como desviacion (**D41**): **un consumidor que espere el aviso de
+un procesador nuevo no lo recibira nunca**.
+
+#### El layout del contexto de la notificacion
+
+La estructura `KE_PROCESSOR_CHANGE_NOTIFY_CONTEXT` **del kernel** (la de
+`sdk/include/xdk/ketypes.h:410`) **no** tiene el miembro `ProcNumber`, porque
+el kernel se compila con `_WIN32_WINNT=0x502` y ese miembro esta detras de
+`#if (NTDDI_VERSION >= NTDDI_WIN7)`. La estructura **del driver** (compilado
+con `_WIN32_WINNT=0x601`) **si** lo tiene: 16 bytes en vez de 12.
+
+El kernel rellena el contexto con **su propio layout**, el del nivel de SDK de
+la API (`NTDDI_WS08` = `NTDDI_WIN7`), o sea **con** `ProcNumber`: el puntero
+que se pasa al callback es el de una estructura de 16 bytes, que es lo que
+espera cualquier llamante que pueda ver el prototipo (el prototipo y el
+miembro van detras de la **misma** guarda de version). Documentado como
+**D40**.
+
+Las desviaciones respecto de Windows quedan anotadas en
+`MATRIZ-SOPORTE.md`:
+
+- **D40**: el kernel rellena el contexto de la notificacion con el layout del
+  **nivel de SDK de la API** (`NTDDI_WS08` = `NTDDI_WIN7`), que **incluye**
+  `ProcNumber`, aunque la estructura que ve el propio kernel (compilado con
+  `_WIN32_WINNT=0x502`) no lo tenga.
+- **D41**: este kernel **no tiene processor hot-add**: el aviso de un
+  procesador **nuevo** (la pareja `KeProcessorAddStartNotify` /
+  `KeProcessorAddCompleteNotify` fuera del camino del registro) **no llega
+  nunca**.
+- **D42**: `KeDeregisterProcessorChangeCallback` con un handle que no es del
+  kernel (o `NULL`) **no hace nada**: ni excepcion, ni estado, ni crash.
+- **D43**: el handle es **la propia entrada del registro** (el puntero a su
+  `LIST_ENTRY`), reservada en el pool no paginado y liberada al deregistrar.
+
+### 7.4 La prueba
+
+`modules/rostests/kmtests/ntos_ke/KeProcessorChangeCallback_drv.c` hace las
+comprobaciones en modo kernel (**42 checks, 0 fallos**), y la parte de modo
+usuario comprueba que el driver se carga:
+
+- registrar un callback **sin** `KE_PROCESSOR_CHANGE_ADD_EXISTING` devuelve un
+  handle **no nulo** y el callback **no** se llama;
+- registrar un callback **con** `KE_PROCESSOR_CHANGE_ADD_EXISTING` devuelve un
+  handle no nulo y el callback **se llama una vez por cada procesador activo**
+  en cada una de las dos rondas: una de `KeProcessorAddStartNotify` y otra de
+  `KeProcessorAddCompleteNotify`;
+- el contexto de cada notificacion es coherente: `ProcNumber.Group == 0`,
+  `ProcNumber.Number` dentro de rango, `NtNumber` coherente con
+  `ProcNumber.Number`, `Status` de exito y `State` de los de "procesador
+  anadido";
+- **el conjunto** de procesadores notificados es igual al de los procesadores
+  **activos** del kernel, y la primera notificacion de "completo" llega
+  **despues** de todas las de "empieza" (las dos rondas son separadas);
+- el **contexto** que devuelve el llamador es el mismo que recibe el callback
+  (el driver lo comprueba sin desreferenciar ningun puntero desconocido: el
+  contexto se identifica con una tabla de estados conocidos);
+- **deregistrar** el handle quita el callback: despues de deregistrar, un
+  nuevo registro con `KE_PROCESSOR_CHANGE_ADD_EXISTING` **no** invoca al
+  callback antiguo;
+- deregistrar un handle invalido (`NULL`, un puntero de pila, `0x12345678`) **no**
+  da fallo ni excepcion, y deregistrar dos veces el mismo handle **no** da
+  fallo;
+- registrar con `CallbackFunction == NULL` **falla** (devuelve `NULL`);
+- el camino de **fallo**: si el callback informa de un error en una
+  notificacion de "empieza", el kernel **para la primera ronda** y avisa con
+  `KeProcessorAddFailureNotify` a los procesadores **ya notificados**,
+  **excluyendo** el que informo del error (ni una sola notificacion de
+  "completo").
+
+La suite **solo se compila con el conjunto de exportaciones de Vista**
+(`DLL_EXPORT_VERSION GREATER_EQUAL 0x600`), porque es el unico conjunto de
+exports del kernel que tiene las dos funciones. El nombre de la suite ademas
+esta en la lista manual de tests de modo usuario de kmtest
+(`modules/rostests/kmtests/kmtest/testlist.c`), guarded con la definicion
+`KMT_KE_PROCESSOR_CHANGE_CALLBACK_TEST`, que solo se define en ese mismo caso:
+en la build de 5.2 el test no existe, ni en el binario ni en el arnes.
+
+**Nota sobre el orden de la lista manual**: el criterio de aceptacion de la
+rebanada decia que la entrada iba "despues de `KeProcessorGroup`" y en la
+misma frase que `"KeProcessorC" < "KeProcessorG"`, que dice lo contrario. El
+orden de la lista manual es por `strcmp` (`ListTests()` la mezcla con la lista
+del driver usando `CompareTestNames()`), asi que la entrada va **antes** de
+`KeProcessorGroup`, que es lo que impone el `strcmp`. La suite queda entre
+`KeLogicalProcessorRelationship` y `KeProcessorGroup`.
+
+### 7.5 Criterios de aceptacion
+
+Se escribieron antes del cambio, en `/home/demox/orch/ESTADO-e6.md`.
+
+1. Build `0x600` limpio: `ninja` y `ninja bootcdregtest` en
+   `/home/demox/build-nt6-regtest-nt6` sin errores.
+2. Build `0x502` limpio: `ninja` y `ninja bootcdregtest` en
+   `/home/demox/build-nt6-regtest` sin errores.
+3. Las dos funciones existen en `ntoskrnl/ke/processor.c` y se exportan con
+   `-version=0x600+`: **dos** entradas nuevas en el `.def` de la build de 0x600
+   y **cero** en el de 0x502 (el conjunto de exports de 5.2 no cambia). Los dos
+   prototipos llevan `NTKERNELAPI`.
+4. La suite propia `KeProcessorChangeCallback` da **0 fallos**.
+5. Regresion `0x600`: **85 suites** (84 + la nueva), la nueva con 0 fallos,
+   `missing=[]`, `crashed=[]` y **27 fallos** (los de la linea base, ninguno
+   nuevo).
+6. Regresion `0x502`: **70 suites**, la suite nueva no existe, **27 fallos**,
+   `missing=[]`, `crashed=[]`.
+7. Smoke de la `0x600`: `passed: true`.
+8. Commits separados: el de codigo con `[NT6] <resumen en espanol>` y el de
+   documentacion en otro commit, con los hashes en `HANDOFF-AI.md` seccion
+   3.4.
+
+### 7.6 Commit
+
+| Hash | Commit |
+| --- | --- |
+| (codigo) | `[NT6] Implementa los avisos de processor hot-add del kernel` |
+| (documentacion) | `[NT6] Documenta la rebanada de avisos de processor hot-add` |
+
+### 7.7 Verificacion ejecutada
+
+| Comprobacion | Resultado |
+| --- | --- |
+| `ninja` + `ninja bootcdregtest` en `/home/demox/build-nt6-regtest-nt6` (0x600) | OK |
+| `ninja` + `ninja bootcdregtest` en `/home/demox/build-nt6-regtest` (0x502) | OK |
+| Exports del kernel | `ntoskrnl.def` de 0x600: `KeDeregisterProcessorChangeCallback` (ord 564, `@4`) y `KeRegisterProcessorChangeCallback` (ord 652, `@12`). `ntoskrnl.def` de 0x502: **0** ocurrencias |
+| Regresion 0x600 | **85 suites / 8382 checks / 27 fallos**, `finished: true`, `missing=[]`, `crashed=[]`, **0 asserts** del heap del SCM. La suite nueva `KeProcessorChangeCallback` da **42 checks / 0 fallos**; `KeLogicalProcessorRelationship` 111/0, `KeProcessorNode` 23/0, `KeThreadAffinity` 22/0, `KeProcessorGroup` 22/0, `KeProcessorNumber` 14/0. Los 27 fallos son los de la linea base (`/tmp/opencode/e66run3/reg.json`) |
+| Regresion 0x502 | **70 suites / 7796 checks / 27 fallos**, `finished: true`, `missing=[]`, `crashed=[]`, **0 asserts**, y la suite nueva **no existe** (como exige el criterio). Los 27 fallos son los de la linea base (`/tmp/opencode/e66run502/reg.json`). Los 7796 checks son 7 menos que los 7803 de la linea base porque el flake de `SetConsoleWindowInfo` (0 a 10 fallos) dio 0 fallos en esta corrida |
+| Smoke (`tools/nt6/smoke.py --iso .../bootcdregtest.iso --profile session`) | **PASS** (`passed: true`, 126.0 s, version 6.0) |
+
+### 7.8 La trampa del contexto de 12 bytes
+
+El punto que mas dejo para pensar es el **layout del contexto de la
+notificacion**. `KE_PROCESSOR_CHANGE_NOTIFY_CONTEXT` esta en
+`sdk/include/xdk/ketypes.h:410`, y su miembro `ProcNumber` esta detras de
+`#if (NTDDI_VERSION >= NTDDI_WIN7)`. El kernel se compila con
+`_WIN32_WINNT=0x502`, asi que **el kernel ve una estructura de 12 bytes**; el
+driver de la suite se compila con `_WIN32_WINNT=0x601`, asi que **ve una de
+16**. Si el kernel rellenara la suya, el driver leeria `ProcNumber` de la
+memoria de mas y leeria basura.
+
+La solucion (D40) es que el kernel rellene **su propio layout de 16 bytes**
+(`KI_PROCESSOR_CHANGE_NOTIFY_CONTEXT`, en `ntoskrnl/ke/processor.c`), que
+incluye `ProcNumber`, y le pase ese puntero. Es lo que corresponde, porque el
+prototipo de la API y el miembro `ProcNumber` estan detras de la **misma**
+guarda de version (`NTDDI_VERSION >= NTDDI_WS08` y `>= NTDDI_WIN7`, las dos
+`0x06010000`): cualquier llamante que pueda llamar a la API espera la
+estructura de 16 bytes. El driver **comprueba** el layout con `C_ASSERT`
+(`sizeof == 16` y `ProcNumber` en el offset 12), de modo que un cambio en las
+cabeceras rompe la suite en vez de producir un fallo silencioso.
+
+El mismo bloqueo del E6.5 se repite aqui: **el kernel no ve el prototipo** de
+las dos funciones (estan en el bloque de `kefuncs.h` de Windows 7), asi que la
+definicion compila sin el y el compilador **no comprueba los tipos**. Las
+**estructuras**, en cambio, si se ven (`ketypes.h` lo incluyen
+`ntifs.template.h:1111` y `wdm.template.h:246`), y por eso el kernel si puede
+usar `KE_PROCESSOR_CHANGE_NOTIFY_STATE`,
+`PROCESSOR_CALLBACK_FUNCTION` y `KE_PROCESSOR_CHANGE_ADD_EXISTING`.
+
+### 7.9 El sintoma del heap del SCM se comio dos de las tres corridas
+
+Las dos primeras regresiones de 0x600 de esta rebanada **no llegaron a
+terminar**, por el sintoma del heap del SCM ya documentado en `HANDOFF-AI.md`
+(secciones 4.13, 4.14 y 4.16), que sale en ~1 de cada 5 corridas:
+
+- Corrida `/tmp/opencode/e66run`: se quedo parada en la suite
+  `LockServiceDatabase` con `*** Assertion failed:
+  RtlTestBit(&Heap->FreeHintBitmap, HintIndex)`
+  (`sdk/lib/rtl/heap.c:519`); 55 de 59 suites lanzadas.
+- Corrida `/tmp/opencode/e66run2`: el mismo asercion, pero mas tarde (en el
+  spooler, dentro de un *work item* de E/S). El invitado seguio vivo y las 88
+  suites se lanzaron, pero **todas las de kmtest se quedaron sin resumen**:
+  los drivers ya no se instalaban, porque el SCM era el que estaba roto. La
+  corrida dio 36 fallos (los 27 de la linea base mas los de las suites que
+  quedaron sin resumen).
+
+La tercera corrida (`/tmp/opencode/e66run3`) paso entera, con **0 asserts** y
+los numeros de la seccion 7.7.
+
+El detalle util de la segunda corrida: **el sintoma del SCM no se limita a la
+suite en la que sale**. El asercion del heap del spooler dejo al SCM
+inservible, asi que las suites de kmtest que van **despues** (los drivers se
+instalan como servicios del SCM) se quedaron **sin resumen** y el arnes las
+cuenta como perdidas. Un "missing" de las suites de `ke` **no** es
+obligatoriamente un fallo de la rebanada: hay que mirar el asercion del heap
+en el log de serie antes de culpar al codigo.
+
+## 8. Que sigue despues de la rebanada de los avisos de processor hot-add
 
 1. **La familia de procesadores que queda**, ya fuera de los grupos, los
-   nodos y las relaciones: `KeRegisterProcessorChangeCallback` y
-   `KeDeregisterProcessorChangeCallback` (los avisos de processor hot-add),
+   nodos, las relaciones y los avisos de hot-add:
    `KeSaveExtendedProcessorState` y `KeRestoreExtendedProcessorState` (el
    estado extendido de los registros, con `KeSetTargetProcessorDpcEx`), y las
    de contadores de hardware (`KeQueryPerformanceCounter`,
    `KeQueryHardwareCounterConfiguration` y `KeSetHardwareCounterConfiguration`).
-   Son las diecinueve primitivas `Ke*` que quedan del inventario deprimido de
-   la etapa.
+   Con E6.6 cerrada, el inventario deprimido de la etapa baja de las
+   diecinueve primitivas `Ke*` pendientes a **quince**.
 2. **La maquina de estados de `IRP_MN_START_DEVICE`**, que quedo pendiente
    al cerrar la Etapa 5 (hoy `PiIrpStartDevice()` tira el estado que
    devuelve el driver y el propio codigo admite que Vista lo hace
