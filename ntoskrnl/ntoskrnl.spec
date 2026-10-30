@@ -579,6 +579,7 @@
 @ stdcall KeDeregisterBugCheckCallback(ptr)
 @ stdcall KeDeregisterBugCheckReasonCallback(ptr)
 @ stdcall KeDeregisterNmiCallback(ptr)
+@ stdcall -version=0x600+ KeDeregisterProcessorChangeCallback(ptr)
 @ stdcall KeDetachProcess()
 @ stdcall KeDisconnectInterrupt(ptr)
 @ stdcall KeEnterCriticalRegion() _KeEnterCriticalRegion
@@ -673,6 +674,7 @@
 @ stdcall KeRegisterBugCheckCallback(ptr ptr ptr long ptr)
 @ stdcall KeRegisterBugCheckReasonCallback(ptr ptr ptr ptr)
 @ stdcall KeRegisterNmiCallback(ptr ptr)
+@ stdcall -version=0x600+ KeRegisterProcessorChangeCallback(ptr ptr long)
 @ fastcall KeReleaseGuardedMutex(ptr)
 @ fastcall KeReleaseGuardedMutexUnsafe(ptr)
 @ cdecl -arch=x86_64 KeReleaseInStackQueuedSpinLock(ptr)

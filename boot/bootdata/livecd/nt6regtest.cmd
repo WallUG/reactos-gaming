@@ -334,4 +334,12 @@ if exist "%WINDIR%\bin\KeLogicalProcessorRelationship_drv.sys" (
     dbgprint --process --timeout 180 "%WINDIR%\bin\kmtest.exe KeLogicalProcessorRelationship"
 )
 
+rem The processor change callback contract of the kernel: the
+rem registration of a callback, the notification of the
+rem processors that already exist and the removal of it.
+if exist "%WINDIR%\bin\KeProcessorChangeCallback_drv.sys" (
+    dbgprint NT6SUITE KeProcessorChangeCallback
+    dbgprint --process --timeout 180 "%WINDIR%\bin\kmtest.exe KeProcessorChangeCallback"
+)
+
 dbgprint NT6REGTEST-DONE

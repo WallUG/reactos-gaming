@@ -318,6 +318,285 @@ KeQueryNodeActiveAffinity(
     }
 }
 
+/* The entry of the registry of the processor change callbacks. The handle that
+ * the registration returns is the pointer to this entry: the caller cannot
+ * interpret it, it only passes it back to deregister it. */
+typedef struct _KI_PROCESSOR_CHANGE_CALLBACK
+{
+    LIST_ENTRY Entry;
+    PPROCESSOR_CALLBACK_FUNCTION CallbackFunction;
+    PVOID CallbackContext;
+} KI_PROCESSOR_CHANGE_CALLBACK, *PKI_PROCESSOR_CHANGE_CALLBACK;
+
+/* The context that the kernel hands to the callback.
+ *
+ * The structure that the kernel sees (KE_PROCESSOR_CHANGE_NOTIFY_CONTEXT) has
+ * no ProcessorNumber member, because the kernel is compiled with the SDK
+ * level of 5.2, but the structure that the caller sees has it: the member and
+ * the prototype of the API are behind the same version guard, so every caller
+ * that is able to call the API expects the layout of Windows 7. The kernel
+ * fills that layout (D40). */
+typedef struct _KI_PROCESSOR_CHANGE_NOTIFY_CONTEXT
+{
+    KE_PROCESSOR_CHANGE_NOTIFY_STATE State;
+    ULONG NtNumber;
+    NTSTATUS Status;
+    PROCESSOR_NUMBER ProcNumber;
+} KI_PROCESSOR_CHANGE_NOTIFY_CONTEXT, *PKI_PROCESSOR_CHANGE_NOTIFY_CONTEXT;
+
+/* The registry of the processor change callbacks. The list starts empty (the
+ * head points to itself) and a spin lock of zero is an unlocked one, so the
+ * registry is usable as soon as the kernel starts. */
+static LIST_ENTRY KiProcessorChangeCallbackList =
+    { &KiProcessorChangeCallbackList, &KiProcessorChangeCallbackList };
+static KSPIN_LOCK KiProcessorChangeCallbackLock;
+
+/**
+ * Notifies a callback about one processor.
+ *
+ * The callback runs at the IRQL of the caller, because the type of the
+ * callback is _IRQL_requires_same_.
+ *
+ * \param Callback The entry of the registry to notify.
+ * \param State The state of the notification.
+ * \param ProcessorNumber The number of the processor.
+ * \param Status The status of the operation.
+ *
+ * \return The status that the callback reported, if any.
+ */
+static
+NTSTATUS
+KiNotifyProcessorChange(
+    _In_ PKI_PROCESSOR_CHANGE_CALLBACK Callback,
+    _In_ KE_PROCESSOR_CHANGE_NOTIFY_STATE State,
+    _In_ ULONG ProcessorNumber,
+    _In_ NTSTATUS Status)
+{
+    KI_PROCESSOR_CHANGE_NOTIFY_CONTEXT Context;
+    NTSTATUS OperationStatus = STATUS_SUCCESS;
+
+    Context.State = State;
+    Context.NtNumber = ProcessorNumber;
+    Context.Status = Status;
+    Context.ProcNumber.Group = 0;
+    Context.ProcNumber.Number = (UCHAR)ProcessorNumber;
+    Context.ProcNumber.Reserved = 0;
+
+    Callback->CallbackFunction(Callback->CallbackContext,
+                                (PKE_PROCESSOR_CHANGE_NOTIFY_CONTEXT)&Context,
+                                &OperationStatus);
+
+    return OperationStatus;
+}
+
+/**
+ * Tells a callback that the processors that it was already notified about did
+ * not make it into the system.
+ *
+ * \param Callback The entry of the registry to notify.
+ * \param ProcessorCount The number of processors that were notified before the
+ *                       failure.
+ * \param Status The status that the callback reported.
+ */
+static
+VOID
+KiNotifyProcessorChangeFailure(
+    _In_ PKI_PROCESSOR_CHANGE_CALLBACK Callback,
+    _In_ ULONG ProcessorCount,
+    _In_ NTSTATUS Status)
+{
+    KAFFINITY Affinity = KeActiveProcessors;
+    ULONG ProcessorNumber = 0;
+    ULONG NotifiedCount = 0;
+
+    while ((Affinity != 0) && (NotifiedCount < ProcessorCount))
+    {
+        if (Affinity & 1)
+        {
+            KiNotifyProcessorChange(Callback,
+                                    KeProcessorAddFailureNotify,
+                                    ProcessorNumber,
+                                    Status);
+            NotifiedCount++;
+        }
+
+        Affinity >>= 1;
+        ProcessorNumber++;
+    }
+}
+
+/**
+ * Notifies a callback about the processors that already exist.
+ *
+ * The notification happens in two rounds, as Windows does: first every active
+ * processor is announced as "being added", so that the callback can prepare
+ * its per-processor resources, and then every active processor is announced
+ * as "already there".
+ *
+ * \param Callback The entry of the registry to notify.
+ */
+static
+VOID
+KiNotifyExistingProcessors(
+    _In_ PKI_PROCESSOR_CHANGE_CALLBACK Callback)
+{
+    KAFFINITY Affinity;
+    ULONG ProcessorNumber;
+    ULONG NotifiedCount;
+    NTSTATUS OperationStatus;
+
+    /* First round: every active processor is announced as being added. */
+    Affinity = KeActiveProcessors;
+    ProcessorNumber = 0;
+    NotifiedCount = 0;
+    OperationStatus = STATUS_SUCCESS;
+
+    while (Affinity != 0)
+    {
+        if (Affinity & 1)
+        {
+            OperationStatus = KiNotifyProcessorChange(Callback,
+                                                      KeProcessorAddStartNotify,
+                                                      ProcessorNumber,
+                                                      STATUS_SUCCESS);
+            if (!NT_SUCCESS(OperationStatus))
+            {
+                /* The callback could not prepare the resources of this
+                 * processor: the processors that were already notified are
+                 * told that the addition failed, and the ones that come after
+                 * are not notified at all. */
+                KiNotifyProcessorChangeFailure(Callback, NotifiedCount, OperationStatus);
+                return;
+            }
+
+            NotifiedCount++;
+        }
+
+        Affinity >>= 1;
+        ProcessorNumber++;
+    }
+
+    /* Second round: every active processor is announced as already there. */
+    Affinity = KeActiveProcessors;
+    ProcessorNumber = 0;
+
+    while (Affinity != 0)
+    {
+        if (Affinity & 1)
+        {
+            KiNotifyProcessorChange(Callback,
+                                    KeProcessorAddCompleteNotify,
+                                    ProcessorNumber,
+                                    STATUS_SUCCESS);
+        }
+
+        Affinity >>= 1;
+        ProcessorNumber++;
+    }
+}
+
+/**
+ * Registers a callback function to be notified when the processors of the
+ * system change.
+ *
+ * The handle that the registration returns is the entry of the registry
+ * itself: the caller cannot interpret it, it only passes it back to
+ * deregister it (D43).
+ *
+ * \param CallbackFunction The callback to notify.
+ * \param CallbackContext The context to hand to the callback.
+ * \param Flags The flags of the registration. The only flag that this kernel
+ *              knows is KE_PROCESSOR_CHANGE_ADD_EXISTING, which asks for the
+ *              processors that already exist to be notified right away.
+ *
+ * \return The handle of the registration, or NULL if the registration failed.
+ */
+PVOID
+NTAPI
+KeRegisterProcessorChangeCallback(
+    _In_ PPROCESSOR_CALLBACK_FUNCTION CallbackFunction,
+    _In_opt_ PVOID CallbackContext,
+    _In_ ULONG Flags)
+{
+    PKI_PROCESSOR_CHANGE_CALLBACK Callback;
+    KIRQL OldIrql;
+
+    /* A callback without a function is not a callback. */
+    if (CallbackFunction == NULL)
+    {
+        return NULL;
+    }
+
+    Callback = ExAllocatePoolWithTag(NonPagedPool, sizeof(*Callback), TAG_KPCC);
+    if (Callback == NULL)
+    {
+        return NULL;
+    }
+
+    Callback->CallbackFunction = CallbackFunction;
+    Callback->CallbackContext = CallbackContext;
+
+    /* The registry is protected with a spin lock: the call can come from any
+     * processor and the callback can be running at the same time. */
+    KeAcquireSpinLock(&KiProcessorChangeCallbackLock, &OldIrql);
+    InsertTailList(&KiProcessorChangeCallbackList, &Callback->Entry);
+    KeReleaseSpinLock(&KiProcessorChangeCallbackLock, OldIrql);
+
+    /* The processors that already exist are notified here, synchronously and
+     * before the call returns, as Windows does. */
+    if (Flags & KE_PROCESSOR_CHANGE_ADD_EXISTING)
+    {
+        KiNotifyExistingProcessors(Callback);
+    }
+
+    return Callback;
+}
+
+/**
+ * Removes a callback function from the registry of the processor change
+ * callbacks.
+ *
+ * A handle that is not ours is ignored: the function cannot report the error
+ * and an exception would bugcheck the guest (D42).
+ *
+ * \param CallbackHandle The handle of the registration to remove.
+ */
+VOID
+NTAPI
+KeDeregisterProcessorChangeCallback(
+    _In_ PVOID CallbackHandle)
+{
+    PKI_PROCESSOR_CHANGE_CALLBACK Callback;
+    PLIST_ENTRY Entry;
+    KIRQL OldIrql;
+
+    if (CallbackHandle == NULL)
+    {
+        return;
+    }
+
+    KeAcquireSpinLock(&KiProcessorChangeCallbackLock, &OldIrql);
+
+    for (Entry = KiProcessorChangeCallbackList.Flink;
+         Entry != &KiProcessorChangeCallbackList;
+         Entry = Entry->Flink)
+    {
+        Callback = CONTAINING_RECORD(Entry, KI_PROCESSOR_CHANGE_CALLBACK, Entry);
+
+        /* The handle is the entry itself, so the comparison never touches the
+         * memory of a handle that is not ours. */
+        if ((PVOID)Callback == CallbackHandle)
+        {
+            RemoveEntryList(&Callback->Entry);
+            KeReleaseSpinLock(&KiProcessorChangeCallbackLock, OldIrql);
+            ExFreePoolWithTag(Callback, TAG_KPCC);
+            return;
+        }
+    }
+
+    KeReleaseSpinLock(&KiProcessorChangeCallbackLock, OldIrql);
+}
+
 /* The size of the fixed part of a SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX
  * entry: the type of the relationship and the size of the entry. The variable
  * part of the entry, if it has one, follows it. */

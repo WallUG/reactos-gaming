@@ -25,6 +25,9 @@ KMT_TESTFUNC Test_IoReadWrite;
 #ifdef KMT_KE_LOGICAL_PROCESSOR_RELATIONSHIP_TEST
 KMT_TESTFUNC Test_KeLogicalProcessorRelationship;
 #endif
+#ifdef KMT_KE_PROCESSOR_CHANGE_CALLBACK_TEST
+KMT_TESTFUNC Test_KeProcessorChangeCallback;
+#endif
 #ifdef KMT_KE_PROCESSOR_GROUP_TEST
 KMT_TESTFUNC Test_KeProcessorGroup;
 #endif
@@ -76,6 +79,9 @@ const KMT_TEST TestList[] =
     { "IoReadWrite",                  Test_IoReadWrite },
 #ifdef KMT_KE_LOGICAL_PROCESSOR_RELATIONSHIP_TEST
     { "KeLogicalProcessorRelationship", Test_KeLogicalProcessorRelationship },
+#endif
+#ifdef KMT_KE_PROCESSOR_CHANGE_CALLBACK_TEST
+    { "KeProcessorChangeCallback",    Test_KeProcessorChangeCallback },
 #endif
 #ifdef KMT_KE_PROCESSOR_GROUP_TEST
     { "KeProcessorGroup",             Test_KeProcessorGroup },

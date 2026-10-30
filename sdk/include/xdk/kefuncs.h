@@ -1171,6 +1171,7 @@ $if (_WDMDDK_)
 #if (NTDDI_VERSION >= NTDDI_WS08)
 
 _IRQL_requires_max_(APC_LEVEL)
+NTKERNELAPI
 PVOID
 NTAPI
 KeRegisterProcessorChangeCallback(
@@ -1179,6 +1180,7 @@ KeRegisterProcessorChangeCallback(
   _In_ ULONG Flags);
 
 _IRQL_requires_max_(APC_LEVEL)
+NTKERNELAPI
 VOID
 NTAPI
 KeDeregisterProcessorChangeCallback(

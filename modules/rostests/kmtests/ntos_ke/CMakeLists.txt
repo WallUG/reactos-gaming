@@ -81,4 +81,18 @@ add_importlibs(KeLogicalProcessorRelationship_drv ntoskrnl hal)
 target_compile_definitions(KeLogicalProcessorRelationship_drv PRIVATE KMT_STANDALONE_DRIVER)
 add_rostests_file(TARGET KeLogicalProcessorRelationship_drv)
 
+#
+# KeProcessorChangeCallback
+#
+list(APPEND KEPROCESSORCHANGECALLBACK_DRV_SOURCE
+    ../kmtest_drv/kmtest_standalone.c
+    KeProcessorChangeCallback_drv.c)
+
+add_library(KeProcessorChangeCallback_drv MODULE ${KEPROCESSORCHANGECALLBACK_DRV_SOURCE})
+set_module_type(KeProcessorChangeCallback_drv kernelmodedriver)
+target_link_libraries(KeProcessorChangeCallback_drv kmtest_printf ${PSEH_LIB})
+add_importlibs(KeProcessorChangeCallback_drv ntoskrnl hal)
+target_compile_definitions(KeProcessorChangeCallback_drv PRIVATE KMT_STANDALONE_DRIVER)
+add_rostests_file(TARGET KeProcessorChangeCallback_drv)
+
 endif()
