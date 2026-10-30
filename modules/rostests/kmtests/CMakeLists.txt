@@ -190,8 +190,8 @@ list(APPEND KMTEST_SOURCE
     kmtest/kmtest.rc)
 
 # The processor numbering, processor group, processor node, thread affinity,
-# processor relationship, processor change callback and target processor DPC
-# tests need the kernel exports of the Vista set.
+# processor relationship, processor change callback, target processor DPC and
+# extended processor state tests need the kernel exports of the Vista set.
 if (DLL_EXPORT_VERSION GREATER_EQUAL 0x600)
     list(APPEND KMTEST_SOURCE
         ntos_ke/KeProcessorNumber_user.c
@@ -200,7 +200,8 @@ if (DLL_EXPORT_VERSION GREATER_EQUAL 0x600)
         ntos_ke/KeThreadAffinity_user.c
         ntos_ke/KeLogicalProcessorRelationship_user.c
         ntos_ke/KeProcessorChangeCallback_user.c
-        ntos_ke/KeTargetProcessorDpc_user.c)
+        ntos_ke/KeTargetProcessorDpc_user.c
+        ntos_ke/KeExtendedProcessorState_user.c)
 endif()
 
 add_executable(kmtest ${KMTEST_SOURCE})
@@ -209,10 +210,10 @@ target_link_libraries(kmtest ${PSEH_LIB})
 add_importlibs(kmtest fltlib advapi32 ws2_32 msvcrt kernel32 ntdll)
 target_compile_definitions(kmtest PRIVATE KMT_USER_MODE NTDDI_VERSION=NTDDI_WS03SP1)
 # The processor numbering, processor group, processor node, thread affinity,
-# processor relationship, processor change callback and target processor DPC
-# tests need the kernel exports of the Vista set.
+# processor relationship, processor change callback, target processor DPC and
+# extended processor state tests need the kernel exports of the Vista set.
 if (DLL_EXPORT_VERSION GREATER_EQUAL 0x600)
-    target_compile_definitions(kmtest PRIVATE KMT_KE_PROCESSOR_NUMBER_TEST KMT_KE_PROCESSOR_GROUP_TEST KMT_KE_PROCESSOR_NODE_TEST KMT_KE_THREAD_AFFINITY_TEST KMT_KE_LOGICAL_PROCESSOR_RELATIONSHIP_TEST KMT_KE_PROCESSOR_CHANGE_CALLBACK_TEST KMT_KE_TARGET_PROCESSOR_DPC_TEST)
+    target_compile_definitions(kmtest PRIVATE KMT_KE_PROCESSOR_NUMBER_TEST KMT_KE_PROCESSOR_GROUP_TEST KMT_KE_PROCESSOR_NODE_TEST KMT_KE_THREAD_AFFINITY_TEST KMT_KE_LOGICAL_PROCESSOR_RELATIONSHIP_TEST KMT_KE_PROCESSOR_CHANGE_CALLBACK_TEST KMT_KE_TARGET_PROCESSOR_DPC_TEST KMT_KE_EXTENDED_PROCESSOR_STATE_TEST)
 endif()
 #add_pch(kmtest include/kmt_test.h)
 add_rostests_file(TARGET kmtest)

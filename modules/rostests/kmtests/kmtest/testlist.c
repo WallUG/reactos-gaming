@@ -22,6 +22,9 @@ KMT_TESTFUNC Test_HidPDescription;
 KMT_TESTFUNC Test_IoCreateFile;
 KMT_TESTFUNC Test_IoDeviceObject;
 KMT_TESTFUNC Test_IoReadWrite;
+#ifdef KMT_KE_EXTENDED_PROCESSOR_STATE_TEST
+KMT_TESTFUNC Test_KeExtendedProcessorState;
+#endif
 #ifdef KMT_KE_LOGICAL_PROCESSOR_RELATIONSHIP_TEST
 KMT_TESTFUNC Test_KeLogicalProcessorRelationship;
 #endif
@@ -80,6 +83,9 @@ const KMT_TEST TestList[] =
     { "IoCreateFile",                 Test_IoCreateFile },
     { "IoDeviceObject",               Test_IoDeviceObject },
     { "IoReadWrite",                  Test_IoReadWrite },
+#ifdef KMT_KE_EXTENDED_PROCESSOR_STATE_TEST
+    { "KeExtendedProcessorState",      Test_KeExtendedProcessorState },
+#endif
 #ifdef KMT_KE_LOGICAL_PROCESSOR_RELATIONSHIP_TEST
     { "KeLogicalProcessorRelationship", Test_KeLogicalProcessorRelationship },
 #endif

@@ -109,4 +109,18 @@ add_importlibs(KeTargetProcessorDpc_drv ntoskrnl hal)
 target_compile_definitions(KeTargetProcessorDpc_drv PRIVATE KMT_STANDALONE_DRIVER)
 add_rostests_file(TARGET KeTargetProcessorDpc_drv)
 
+#
+# KeExtendedProcessorState
+#
+list(APPEND KEEXTENDEDPROCESSORSTATE_DRV_SOURCE
+    ../kmtest_drv/kmtest_standalone.c
+    KeExtendedProcessorState_drv.c)
+
+add_library(KeExtendedProcessorState_drv MODULE ${KEEXTENDEDPROCESSORSTATE_DRV_SOURCE})
+set_module_type(KeExtendedProcessorState_drv kernelmodedriver)
+target_link_libraries(KeExtendedProcessorState_drv kmtest_printf ${PSEH_LIB})
+add_importlibs(KeExtendedProcessorState_drv ntoskrnl hal)
+target_compile_definitions(KeExtendedProcessorState_drv PRIVATE KMT_STANDALONE_DRIVER)
+add_rostests_file(TARGET KeExtendedProcessorState_drv)
+
 endif()

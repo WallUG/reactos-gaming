@@ -696,12 +696,14 @@
 @ stdcall KeRemoveQueueDpc(ptr)
 @ stdcall KeRemoveSystemServiceTable(long)
 @ stdcall KeResetEvent(ptr)
+@ stdcall -version=0x600+ KeRestoreExtendedProcessorState(ptr)
 @ stdcall -arch=i386 KeRestoreFloatingPointState(ptr)
 @ stdcall -arch=x86_64 KeRestoreFloatingPointState(ptr) KxRestoreFloatingPointState
 @ stdcall KeRevertToUserAffinityThread()
 @ stdcall -version=0x600+ KeRevertToUserAffinityThreadEx(long)
 @ stdcall -version=0x600+ KeRevertToUserGroupAffinityThread(ptr)
 @ stdcall KeRundownQueue(ptr)
+@ stdcall -version=0x600+ KeSaveExtendedProcessorState(long long ptr)
 @ stdcall -arch=i386 KeSaveFloatingPointState(ptr)
 @ stdcall -arch=x86_64 KeSaveFloatingPointState(ptr) KxSaveFloatingPointState
 @ cdecl KeSaveStateForHibernate(ptr)

@@ -866,6 +866,260 @@ KeQueryLogicalProcessorRelationship(
     return STATUS_SUCCESS;
 }
 
+/* The alignment that the FXSAVE and FXRSTOR instructions need for the area
+ * where the state of the processor is saved. The pool only guarantees an
+ * alignment of 8 bytes. */
+#define KI_XSTATE_AREA_ALIGNMENT 16
+
+/* The magic value that the kernel writes at the beginning of the reservation
+ * of an area of state. The restore checks it before it touches the area, so
+ * that a context that the kernel did not save is left alone. */
+#define KI_XSTATE_AREA_MAGIC 0x584C5354UL
+
+#if defined(_X86_) || defined(_AMD64_)
+
+/**
+ * Saves the legacy state of the processor, that is, the state of the x87
+ * registers and of the SSE registers, into the given area.
+ *
+ * The area has to be aligned to 16 bytes and big enough to hold the state.
+ *
+ * \param Area The area that receives the state of the processor.
+ */
+static __inline__ VOID
+KiSaveLegacyProcessorState(
+    _Out_ PXSAVE_AREA Area)
+{
+#if defined(_X86_)
+    Ke386SaveFpuState((PFX_SAVE_AREA)Area);
+#else
+    _fxsave64(Area);
+#endif
+}
+
+/**
+ * Restores the legacy state of the processor from the given area.
+ *
+ * \param Area The area that holds the state of the processor.
+ */
+static __inline__ VOID
+KiRestoreLegacyProcessorState(
+    _In_ PXSAVE_AREA Area)
+{
+#if defined(_X86_)
+    Ke386RestoreFpuState((PFX_SAVE_AREA)Area);
+#else
+    _fxrstor64(Area);
+#endif
+}
+
+#endif /* defined(_X86_) || defined(_AMD64_) */
+
+/**
+ * Saves the extended state of the processor, that is, the state of the
+ * registers that a context switch does not save, so that a driver can use it
+ * outside of a context switch routine.
+ *
+ * This kernel does not implement XSAVE, so only the legacy state (the x87
+ * registers and the SSE registers) can be saved. A mask that asks for any
+ * other feature is rejected with STATUS_NOT_SUPPORTED (D48).
+ *
+ * The context that is filled in belongs to the caller: it must not be copied,
+ * and the state has to be restored with the same context, on the same thread
+ * that saved it.
+ *
+ * \param Mask The mask of the features that have to be saved.
+ * \param XStateSave Pointer to the XSTATE_SAVE structure that receives the
+ *                   state of the processor.
+ *
+ * \return NTSTATUS STATUS_SUCCESS, STATUS_INVALID_PARAMETER if there is no
+ *         place to save the state, STATUS_NOT_SUPPORTED if the mask asks for
+ *         a feature that this kernel cannot save and
+ *         STATUS_INSUFFICIENT_RESOURCES if the memory for the state could
+ *         not be reserved.
+ */
+NTSTATUS
+NTAPI
+KeSaveExtendedProcessorState(
+    _In_ ULONG64 Mask,
+    _Out_ PXSTATE_SAVE XStateSave)
+{
+#if defined(_X86_) || defined(_AMD64_)
+    PXSAVE_AREA Area;
+    PVOID Buffer;
+    KIRQL OldIrql;
+
+    /* A save without a place to save it to is not a save. */
+    if (XStateSave == NULL)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    /* The context is left in a state that the restore recognizes as "there
+     * is nothing to restore", so that a restore of a context whose save
+     * failed does not touch anything. */
+    RtlZeroMemory(&XStateSave->XStateContext, sizeof(XStateSave->XStateContext));
+
+    /* There is no state to save. */
+    if (Mask == 0)
+    {
+        return STATUS_SUCCESS;
+    }
+
+    /* This kernel does not implement XSAVE, so the features that are not
+     * legacy cannot be saved. */
+    if (Mask & ~((ULONG64)XSTATE_MASK_LEGACY))
+    {
+        return STATUS_NOT_SUPPORTED;
+    }
+
+    /* Without an FPU there is no state to save. */
+    if (!KeI386NpxPresent)
+    {
+        return STATUS_NOT_SUPPORTED;
+    }
+
+    /* The reservation holds the magic value, the area of the state and the
+     * room that the alignment of the area needs. The base of the reservation
+     * is the pointer that has to be released later, so it is kept in the
+     * context. */
+    Buffer = ExAllocatePoolWithTag(NonPagedPool,
+                                   sizeof(ULONG) + KI_XSTATE_AREA_ALIGNMENT - 1 + sizeof(XSAVE_AREA),
+                                   TAG_XSTATE_SAVE);
+    if (Buffer == NULL)
+    {
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    /* The magic value is the first thing in the reservation: the restore
+     * checks it before it touches the area. */
+    *((PULONG)Buffer) = KI_XSTATE_AREA_MAGIC;
+
+    /* The area of the state has to be aligned to 16 bytes and the pool only
+     * guarantees an alignment of 8, so the area starts after the magic value
+     * and its pointer is aligned by hand. */
+    Area = ALIGN_UP_POINTER_BY((PVOID)((PUCHAR)Buffer + sizeof(ULONG)),
+                               KI_XSTATE_AREA_ALIGNMENT);
+
+    /* The area is cleared, so that the parts of it that the save does not
+     * write (the header of the area) do not show the content of the pool. */
+    RtlZeroMemory(Area, sizeof(XSAVE_AREA));
+
+    /* The copy of the state is not atomic: an interrupt in the middle of it
+     * would leave a state that is a mixture of two. The interrupts are
+     * disabled while the copy is made. */
+    OldIrql = KfRaiseIrql(DISPATCH_LEVEL);
+    KiSaveLegacyProcessorState(Area);
+    KfLowerIrql(OldIrql);
+
+    /* Tell the caller which state was saved, how big it is and where it is. */
+    XStateSave->XStateContext.Mask = Mask;
+    XStateSave->XStateContext.Length = sizeof(XSAVE_AREA);
+    XStateSave->XStateContext.Area = Area;
+    XStateSave->XStateContext.Buffer = Buffer;
+
+    return STATUS_SUCCESS;
+#else
+    /* The architectures that this kernel does not implement yet have no
+     * extended state at all. */
+    UNREFERENCED_PARAMETER(Mask);
+    UNREFERENCED_PARAMETER(XStateSave);
+
+    return STATUS_NOT_SUPPORTED;
+#endif
+}
+
+/**
+ * Restores the extended state of the processor that was saved with
+ * KeSaveExtendedProcessorState and releases the memory that the save reserved.
+ *
+ * A context that this kernel did not save, that is, one that is not legacy or
+ * one whose area is not the one that was reserved with it, is left alone
+ * (D49).
+ *
+ * \param XStateSave Pointer to the XSTATE_SAVE structure that holds the state
+ *                   of the processor.
+ */
+VOID
+NTAPI
+KeRestoreExtendedProcessorState(
+    _In_ PXSTATE_SAVE XStateSave)
+{
+#if defined(_X86_) || defined(_AMD64_)
+    PXSTATE_CONTEXT Context;
+    KIRQL OldIrql;
+
+    /* There is nothing to restore. */
+    if (XStateSave == NULL)
+    {
+        return;
+    }
+
+    Context = &XStateSave->XStateContext;
+
+    /* Only the legacy state can be restored by this kernel. A context that is
+     * not legacy was not saved by this kernel, so it is left alone. */
+    if (Context->Mask & ~((ULONG64)XSTATE_MASK_LEGACY))
+    {
+        return;
+    }
+
+    /* Nothing was saved. */
+    if (Context->Mask == 0)
+    {
+        return;
+    }
+
+    /* The context does not have a usable area. */
+    if ((Context->Area == NULL) || (Context->Buffer == NULL))
+    {
+        return;
+    }
+
+    /* The area has to be as big as the one that the kernel reserved. */
+    if (Context->Length < sizeof(XSAVE_AREA))
+    {
+        return;
+    }
+
+    /* The area has to be the one that was reserved with the context: the
+     * reservation starts with the magic value and the area is the one that
+     * follows it, aligned. */
+    if (Context->Area != ALIGN_UP_POINTER_BY((PVOID)((PUCHAR)Context->Buffer + sizeof(ULONG)),
+                                             KI_XSTATE_AREA_ALIGNMENT))
+    {
+        return;
+    }
+
+    /* The magic value has to be there: it is the proof that the area is one
+     * that the kernel reserved. */
+    if (*((PULONG)Context->Buffer) != KI_XSTATE_AREA_MAGIC)
+    {
+        return;
+    }
+
+    /* Restore the state of the processor and release the area. The restore
+     * is not atomic either, so the interrupts are disabled while it is
+     * made. */
+    OldIrql = KfRaiseIrql(DISPATCH_LEVEL);
+    KiRestoreLegacyProcessorState(Context->Area);
+    KfLowerIrql(OldIrql);
+
+    ExFreePoolWithTag(Context->Buffer, TAG_XSTATE_SAVE);
+
+    /* The context is cleared, so that a second restore does not release the
+     * area twice. */
+    Context->Mask = 0;
+    Context->Length = 0;
+    Context->Area = NULL;
+    Context->Buffer = NULL;
+#else
+    /* The architectures that this kernel does not implement yet have no
+     * extended state at all. */
+    UNREFERENCED_PARAMETER(XStateSave);
+#endif
+}
+
 /**
  * Retrieves the number of the current processor.
  *

@@ -350,4 +350,13 @@ if exist "%WINDIR%\bin\KeTargetProcessorDpc_drv.sys" (
     dbgprint --process --timeout 180 "%WINDIR%\bin\kmtest.exe KeTargetProcessorDpc"
 )
 
+rem The extended processor state contract of the kernel: the state of
+rem the floating point and SIMD registers, the round trip of that
+rem state and the rejection of the requests that cannot be
+rem satisfied.
+if exist "%WINDIR%\bin\KeExtendedProcessorState_drv.sys" (
+    dbgprint NT6SUITE KeExtendedProcessorState
+    dbgprint --process --timeout 180 "%WINDIR%\bin\kmtest.exe KeExtendedProcessorState"
+)
+
 dbgprint NT6REGTEST-DONE
