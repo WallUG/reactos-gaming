@@ -299,6 +299,48 @@ DxgIntVidPnPresent(
     _In_ D3DDDI_VIDEO_PRESENT_SOURCE_ID SourceId);
 
 /*
+ * El recurso del adaptador serializa el estado del VidPn: lo necesitan el
+ * gestor de VidPn y el camino de presentacion.
+ */
+VOID
+DxgIntVidPnLockAcquire(
+    _Inout_ PDXGKRNL_ADAPTER_ENTRY Adapter,
+    _Inout_ PDXGKRNL_LOCKSTATE LockState);
+
+VOID
+DxgIntVidPnLockRelease(
+    _Inout_ PDXGKRNL_ADAPTER_ENTRY Adapter,
+    _In_ PDXGKRNL_LOCKSTATE LockState);
+
+/*
+ * La fuente del adaptador con ese identificador (NULL si no hay ninguna o si
+ * no tiene propietario).
+ */
+PDXGKRNL_VIDPN_SOURCE
+DxgIntVidPnFindSource(
+    _In_ PDXGKRNL_ADAPTER_ENTRY Adapter,
+    _In_ D3DDDI_VIDEO_PRESENT_SOURCE_ID SourceId);
+
+/*
+ * El path de presentacion con modelo de buffers (R4a): el kernel entrega al
+ * miniport la superficie por referencia, con su geometria y los rectangulos
+ * de la presentacion, sin copiar los pixeles a la pantalla.
+ */
+NTSTATUS
+DxgIntPresentSurface(
+    _Inout_ PDXGKRNL_ADAPTER_ENTRY Adapter,
+    _In_ D3DKMT_HANDLE hDevice,
+    _In_ const D3DKMT_PRESENT *pPresent);
+
+/*
+ * El VidPn activo se invalida: el kernel vuelve a commitearlo para que el
+ * miniport vea la configuracion nueva.
+ */
+NTSTATUS
+DxgIntVidPnInvalidate(
+    _Inout_ PDXGKRNL_ADAPTER_ENTRY Adapter);
+
+/*
  * Los objetos de sincronizacion (R2). El miniport de display-only no tiene
  * los callbacks de la WDDM 1.0 para esto, asi que los objetos son del kernel:
  * el mutex y el semaforo viven en la tabla de objetos y las esperas se
@@ -337,6 +379,15 @@ DxgIntDestroyDeviceSyncObjects(
 NTSTATUS
 DxgIntCreateAllocation(
     _Inout_ D3DKMT_CREATEALLOCATION *pCreateAllocation);
+
+/*
+ * La entrada de la tabla de allocations de un handle (NULL si el handle no es
+ * uno nuestro). La necesita el camino de presentacion, que busca la
+ * superficie que se presenta.
+ */
+PDXGKRNL_ALLOCATION_ENTRY
+DxgIntAllocationFind(
+    _In_ D3DKMT_HANDLE hAllocation);
 
 NTSTATUS
 DxgIntDestroyAllocation(

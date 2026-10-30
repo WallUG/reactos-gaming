@@ -83,6 +83,45 @@ DXGKDDI_PRESENTDISPLAYONLY(
 
 typedef DXGKDDI_PRESENTDISPLAYONLY *PDXGKDDI_PRESENTDISPLAYONLY;
 
+/*
+ * Extension de ReactOS: la presentacion con modelo de buffers. El kernel no
+ * copia los pixeles a la pantalla: le entrega al miniport la superficie (la
+ * memoria con el contenido ya compuesto) por referencia, con su geometria y
+ * los rectangulos de la presentacion. Quien escanea la superficie es el
+ * compositor, no el kernel.
+ *
+ * El DXGKARG_PRESENT de Windows no se puede usar aqui: en el SDK de este
+ * arbol esta solo declarado (nunca definido) y su DDI (DxgkDdiPresent) es el
+ * de un miniport con GPU, con un contrato que un miniport display-only no
+ * puede cumplir.
+ */
+typedef struct _DXGKARG_PRESENT_SURFACE
+{
+    D3DDDI_VIDEO_PRESENT_SOURCE_ID VidPnSourceId;
+    /* La superficie: el buffer con el contenido que se presenta. */
+    VOID*                          pSurface;
+    ULONG                          Width;
+    ULONG                          Height;
+    ULONG                          BytesPerPixel;
+    /* La distancia entre lineas de la superficie. */
+    LONG                           Pitch;
+    /* El rectangulo de la superficie que se presenta. */
+    RECT                           SourceRect;
+    /* El rectangulo del target donde va. */
+    RECT                           TargetRect;
+} DXGKARG_PRESENT_SURFACE;
+
+typedef
+_Check_return_
+NTSTATUS
+APIENTRY
+DXGKDDI_PRESENTSURFACE(
+    _In_ const HANDLE                        hAdapter,
+    _In_ const DXGKARG_PRESENT_SURFACE*      pPresentSurface
+    );
+
+typedef DXGKDDI_PRESENTSURFACE *PDXGKDDI_PRESENTSURFACE;
+
 #endif // (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WIN8)
 
 typedef struct _DXGKARG_ESCAPE

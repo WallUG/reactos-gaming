@@ -457,19 +457,18 @@ DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntCreateOverlay, const D3DKMT_CREATEOVERLAY*
 /* La implementacion de DxgIntDestroyContext esta en dxgsched.c. */
 DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntDestroyOverlay, const D3DKMT_DESTROYOVERLAY*)
 DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntEscape, const D3DKMT_ESCAPE*)
-DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntFlipOverlay, const D3DKMT_FLIPOVERLAY*)
 /* La implementacion de DxgIntGetContextSchedulingPriority esta en dxgsched.c. */
 DXG_INTERFACE_UNSUPPORTED(DxgIntGetDeviceState, D3DKMT_GETDEVICESTATE*)
 DXG_INTERFACE_UNSUPPORTED(DxgIntGetDisplayModeList, D3DKMT_GETDISPLAYMODELIST*)
 DXG_INTERFACE_UNSUPPORTED(DxgIntGetMultisampleMethodList, D3DKMT_GETMULTISAMPLEMETHODLIST*)
-DXG_INTERFACE_UNSUPPORTED(DxgIntGetPresentHistory, D3DKMT_GETPRESENTHISTORY*)
+/* La implementacion de DxgIntGetPresentHistory esta mas abajo. */
 DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntGetRuntimeData, const D3DKMT_GETRUNTIMEDATA*)
 DXG_INTERFACE_UNSUPPORTED(DxgIntGetScanLine, D3DKMT_GETSCANLINE*)
 DXG_INTERFACE_UNSUPPORTED(DxgIntGetSharedPrimaryHandle, D3DKMT_GETSHAREDPRIMARYHANDLE*)
-DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntInvalidateActiveVidPn, const D3DKMT_INVALIDATEACTIVEVIDPN*)
+/* La implementacion de DxgIntInvalidateActiveVidPn esta mas abajo. */
 DXG_INTERFACE_UNSUPPORTED(DxgIntLock, D3DKMT_LOCK*)
 DXG_INTERFACE_UNSUPPORTED(DxgIntOpenResource, D3DKMT_OPENRESOURCE*)
-DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntPollDisplayChildren, const D3DKMT_POLLDISPLAYCHILDREN*)
+/* La implementacion de DxgIntPollDisplayChildren esta mas abajo. */
 /* La implementacion de DxgIntQueryAllocationResidency esta en dxgalloc.c. */
 DXG_INTERFACE_UNSUPPORTED(DxgIntQueryResourceInfo, D3DKMT_QUERYRESOURCEINFO*)
 DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntQueryStatistics, const D3DKMT_QUERYSTATISTICS*)
@@ -484,6 +483,83 @@ DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntUnlock, const D3DKMT_UNLOCK*)
 DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntUpdateOverlay, const D3DKMT_UPDATEOVERLAY*)
 /* La implementacion de DxgIntWaitForIdle esta en dxgsched.c. */
 DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntWaitForVerticalBlankEvent, const D3DKMT_WAITFORVERTICALBLANKEVENT*)
+
+/*
+ * DxgIntInvalidateActiveVidPn: el VidPn activo se invalida. El kernel vuelve
+ * a commitearlo para que el miniport vea la configuracion que hay ahora.
+ *
+ * Los datos privados del llamante se ignoran: ningun DDI de este arbol los
+ * usa, asi que no hay a quien entregarlos.
+ */
+static NTSTATUS
+DxgIntInvalidateActiveVidPn(
+    const D3DKMT_INVALIDATEACTIVEVIDPN *pParam)
+{
+    DXGKRNL_ADAPTER_ENTRY *Adapter;
+
+    if (!pParam)
+        return STATUS_INVALID_PARAMETER;
+
+    Adapter = DxgIntFindAdapter(pParam->hAdapter);
+    if (!Adapter)
+        return STATUS_INVALID_HANDLE;
+
+    if (Adapter->OwnerProcessId != PsGetCurrentProcessId())
+        return STATUS_INVALID_HANDLE;
+
+    return DxgIntVidPnInvalidate(Adapter);
+}
+
+/*
+ * DxgIntPollDisplayChildren: este adaptador display-only no tiene display
+ * children que puedan cambiar, asi que el sondeo no encuentra nada y contesta
+ * que se hizo. No es un "no se que": es la respuesta de un sondeo que no
+ * tiene nada que preguntar.
+ */
+static NTSTATUS
+DxgIntPollDisplayChildren(
+    const D3DKMT_POLLDISPLAYCHILDREN *pParam)
+{
+    DXGKRNL_ADAPTER_ENTRY *Adapter;
+
+    if (!pParam)
+        return STATUS_INVALID_PARAMETER;
+
+    Adapter = DxgIntFindAdapter(pParam->hAdapter);
+    if (!Adapter)
+        return STATUS_INVALID_HANDLE;
+
+    if (Adapter->OwnerProcessId != PsGetCurrentProcessId())
+        return STATUS_INVALID_HANDLE;
+
+    return STATUS_SUCCESS;
+}
+
+/*
+ * DxgIntFlipOverlay: no hay overlays en este camino. La creacion de overlays
+ * (D3DKMTCreateOverlay) no esta implementada, asi que no hay ningun overlay
+ * que voltear: la respuesta honesta es que este sistema no lo soporta.
+ */
+static NTSTATUS
+DxgIntFlipOverlay(
+    const D3DKMT_FLIPOVERLAY *pParam)
+{
+    UNREFERENCED_PARAMETER(pParam);
+    return STATUS_NOT_SUPPORTED;
+}
+
+/*
+ * DxgIntGetPresentHistory: no hay modelo de flip ni compositor en este
+ * camino, asi que no hay tokens de historico que dar. La respuesta es que no
+ * se soporta, no un fallo de parametros.
+ */
+static NTSTATUS
+DxgIntGetPresentHistory(
+    D3DKMT_GETPRESENTHISTORY *pParam)
+{
+    UNREFERENCED_PARAMETER(pParam);
+    return STATUS_NOT_SUPPORTED;
+}
 
 /*
  * DxgIntReleaseProcessVidPnSourceOwners: un proceso suelta las fuentes que
@@ -511,6 +587,11 @@ DxgIntReleaseProcessVidPnSourceOwners(
  * compositor, asi que el kernel presenta el contenido de la fuente que el
  * proceso posee. El path es el mismo que usara un DWM: win32k -> dxgkrnl ->
  * miniport.
+ *
+ * Con hSource hay una superficie (la que compone el compositor): ese es el
+ * camino con modelo de buffers, en el que el kernel no copia los pixeles.
+ * Sin hSource se presenta el contenido de la fuente, que es el camino legacy
+ * de la copia a pantalla.
  */
 static
 NTSTATUS
@@ -533,6 +614,9 @@ DxgIntPresent(
     Adapter = DxgIntFindAdapter(Entry->hAdapter);
     if (!Adapter)
         return STATUS_INVALID_HANDLE;
+
+    if (pPresent->hSource != 0)
+        return DxgIntPresentSurface(Adapter, pPresent->hDevice, pPresent);
 
     return DxgIntVidPnPresent(Adapter, pPresent->VidPnSourceId);
 }

@@ -38,7 +38,6 @@ DXGKRNL_RESOURCE_ENTRY DxgResources[DXGKRNL_MAX_RESOURCES];
  * DxgIntAllocationFind: la entrada de la tabla de un handle, o NULL cuando
  * el handle no es uno nuestro.
  */
-static
 PDXGKRNL_ALLOCATION_ENTRY
 DxgIntAllocationFind(
     _In_ D3DKMT_HANDLE hAllocation)

@@ -1741,6 +1741,11 @@ typedef struct _DRIVER_INITIALIZATION_DATA {
 #if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WIN8)
     PDXGKDDI_PRESENTDISPLAYONLY             DxgkDdiPresentDisplayOnly;
     PDXGKDDI_QUERYDISPLAYCONFIG             DxgkDdiQueryDisplayConfig;
+    /*
+     * Extension de ReactOS: la presentacion con modelo de buffers (la
+     * superficie se entrega por referencia, sin copia a pantalla).
+     */
+    PDXGKDDI_PRESENTSURFACE                 DxgkDdiPresentSurface;
 #endif // (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WIN8)
 } DRIVER_INITIALIZATION_DATA, *PDRIVER_INITIALIZATION_DATA;
 
@@ -1799,6 +1804,11 @@ typedef struct _KMDDOD_INITIALIZATION_DATA {
      * VidPn. No existe en el layout de Windows.
      */
     PDXGKDDI_QUERYDISPLAYCONFIG            DxgkDdiQueryDisplayConfig;
+    /*
+     * Extension de ReactOS: la presentacion con modelo de buffers (la
+     * superficie se entrega por referencia, sin copia a pantalla).
+     */
+    PDXGKDDI_PRESENTSURFACE                DxgkDdiPresentSurface;
 } KMDDOD_INITIALIZATION_DATA, *PKMDDOD_INITIALIZATION_DATA;
 #endif // DXGKDDI_INTERFACE_VERSION_WIN8
 

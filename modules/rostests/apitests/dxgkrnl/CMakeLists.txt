@@ -1,6 +1,7 @@
 list(APPEND SOURCE
     D3dkmtOpenAdapter.c
     DxgkrnlAlloc.c
+    DxgkrnlPresentSurface.c
     DxgkrnlSched.c
     DxgkrnlSync.c
     DxgkrnlVidPn.c

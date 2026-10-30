@@ -37,20 +37,22 @@
  * solo copia memoria y pide memoria del pool no paginado, que se puede pedir
  * a APC_LEVEL).
  */
-typedef DXGKRNL_LOCKSTATE DXGKRNL_VIDPN_LOCKSTATE, *PDXGKRNL_VIDPN_LOCKSTATE;
-
-static VOID
+/*
+ * La toma del recurso del adaptador: el estado del VidPn lo comparten varios
+ * procesos, asi que las operaciones que lo tocan se serializan aqui.
+ */
+VOID
 DxgIntVidPnLockAcquire(
     _Inout_ PDXGKRNL_ADAPTER_ENTRY Adapter,
-    _Inout_ PDXGKRNL_VIDPN_LOCKSTATE LockState)
+    _Inout_ PDXGKRNL_LOCKSTATE LockState)
 {
     DxgIntLockAcquire(&Adapter->Lock, LockState);
 }
 
-static VOID
+VOID
 DxgIntVidPnLockRelease(
     _Inout_ PDXGKRNL_ADAPTER_ENTRY Adapter,
-    _In_ PDXGKRNL_VIDPN_LOCKSTATE LockState)
+    _In_ PDXGKRNL_LOCKSTATE LockState)
 {
     DxgIntLockRelease(&Adapter->Lock, LockState);
 }
@@ -75,7 +77,7 @@ DxgIntPresentProgress(
 /*
  * DxgIntVidPnFindSource: la fuente del adaptador con ese identificador.
  */
-static PDXGKRNL_VIDPN_SOURCE
+PDXGKRNL_VIDPN_SOURCE
 DxgIntVidPnFindSource(
     _In_ PDXGKRNL_ADAPTER_ENTRY Adapter,
     _In_ D3DDDI_VIDEO_PRESENT_SOURCE_ID SourceId)
@@ -134,7 +136,7 @@ VOID
 DxgIntVidPnFreeSourceBuffers(
     _Inout_ PDXGKRNL_ADAPTER_ENTRY Adapter)
 {
-    DXGKRNL_VIDPN_LOCKSTATE LockState;
+    DXGKRNL_LOCKSTATE LockState;
 
     if (!Adapter)
         return;
@@ -152,7 +154,7 @@ VOID
 DxgIntVidPnReset(
     _Inout_ PDXGKRNL_ADAPTER_ENTRY Adapter)
 {
-    DXGKRNL_VIDPN_LOCKSTATE LockState;
+    DXGKRNL_LOCKSTATE LockState;
 
     if (!Adapter)
         return;
@@ -174,7 +176,7 @@ NTSTATUS
 DxgIntVidPnInitialize(
     _Inout_ PDXGKRNL_ADAPTER_ENTRY Adapter)
 {
-    DXGKRNL_VIDPN_LOCKSTATE LockState;
+    DXGKRNL_LOCKSTATE LockState;
     DXGKRNL_LOCKSTATE MiniportLockState;
     PDXGKRNL_FDO_EXTENSION Ext;
     DXGKARG_QUERYDISPLAYCONFIG QueryConfig;
@@ -269,7 +271,7 @@ NTSTATUS
 DxgIntVidPnCommit(
     _Inout_ PDXGKRNL_ADAPTER_ENTRY Adapter)
 {
-    DXGKRNL_VIDPN_LOCKSTATE LockState;
+    DXGKRNL_LOCKSTATE LockState;
     DXGKRNL_LOCKSTATE MiniportLockState;
     PDXGKRNL_FDO_EXTENSION Ext;
     DXGK_VIDPN_CONFIG Config;
@@ -463,7 +465,7 @@ DxgIntVidPnPresent(
     _Inout_ PDXGKRNL_ADAPTER_ENTRY Adapter,
     _In_ D3DDDI_VIDEO_PRESENT_SOURCE_ID SourceId)
 {
-    DXGKRNL_VIDPN_LOCKSTATE LockState;
+    DXGKRNL_LOCKSTATE LockState;
     DXGKRNL_LOCKSTATE MiniportLockState;
     PDXGKRNL_FDO_EXTENSION Ext;
     PDXGKRNL_VIDPN_SOURCE Source;
@@ -584,7 +586,7 @@ DxgIntVidPnSetSourceOwner(
     _In_ const D3DDDI_VIDEO_PRESENT_SOURCE_ID *SourceIds,
     _In_ ULONG SourceCount)
 {
-    DXGKRNL_VIDPN_LOCKSTATE LockState;
+    DXGKRNL_LOCKSTATE LockState;
     NTSTATUS Status;
     ULONG Index;
 
@@ -712,7 +714,7 @@ DxgIntVidPnReleaseProcessSourceOwners(
     _Inout_ PDXGKRNL_ADAPTER_ENTRY Adapter,
     _In_ HANDLE Process)
 {
-    DXGKRNL_VIDPN_LOCKSTATE LockState;
+    DXGKRNL_LOCKSTATE LockState;
     NTSTATUS Status = STATUS_SUCCESS;
     ULONG Index;
     BOOLEAN Released = FALSE;

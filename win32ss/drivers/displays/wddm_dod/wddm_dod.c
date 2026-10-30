@@ -68,6 +68,12 @@ DxgkDdiPresentDisplayOnly(
 
 static NTSTATUS
 APIENTRY
+DxgkDdiPresentSurface(
+    _In_ const HANDLE hAdapter,
+    _In_ const DXGKARG_PRESENT_SURFACE *pPresentSurface);
+
+static NTSTATUS
+APIENTRY
 DxgkDdiQueryDisplayConfig(
     _In_ const HANDLE hAdapter,
     _Out_ DXGKARG_QUERYDISPLAYCONFIG *pQueryDisplayConfig);
@@ -255,6 +261,15 @@ DxgkDdiQueryAdapterInfo(
         Private->FrameBufferBpp = Context->FrameBufferBpp;
         Private->SourceOwnerCount = Context->SourceOwnerCount;
         Private->LastSourceId = Context->LastSourceId;
+        Private->PresentSurfaceCount = Context->PresentSurfaceCount;
+        Private->LastSurface = Context->LastSurface;
+        Private->LastSurfaceWidth = Context->LastSurfaceWidth;
+        Private->LastSurfaceHeight = Context->LastSurfaceHeight;
+        Private->LastSurfaceBytesPerPixel = Context->LastSurfaceBytesPerPixel;
+        Private->LastSurfacePitch = Context->LastSurfacePitch;
+        Private->LastSourceRect = Context->LastSourceRect;
+        Private->LastTargetRect = Context->LastTargetRect;
+        Private->LastPresentSourceId = Context->LastPresentSourceId;
 
         return STATUS_SUCCESS;
     }
@@ -630,6 +645,79 @@ DxgkDdiPresentDisplayOnly(
 }
 
 /*
+ * DxgkDdiPresentSurface: la presentacion con modelo de buffers (R4a).
+ *
+ * El kernel no copia los pixeles: entrega la superficie por referencia, con
+ * su geometria y los rectangulos de la presentacion. El miniport la registra
+ * y nada mas: la superficie es memoria del usuario y escanearla en modo
+ * kernel seria un fallo. Quien escanea la superficie es el compositor (E6.11).
+ *
+ * Lo que se registra es lo que permite observar la llamada de presentacion
+ * desde user mode: la direccion de la superficie, su geometria y los
+ * rectangulos que se presentan.
+ */
+static NTSTATUS
+APIENTRY
+DxgkDdiPresentSurface(
+    _In_ const HANDLE hAdapter,
+    _In_ const DXGKARG_PRESENT_SURFACE *pPresentSurface)
+{
+    PWDDM_DOD_CONTEXT Context = (PWDDM_DOD_CONTEXT)hAdapter;
+
+    DPRINT1("WddmDod: DxgkDdiPresentSurface surface=%p source=%u\n",
+            pPresentSurface ? pPresentSurface->pSurface : NULL,
+            pPresentSurface ? (UINT)pPresentSurface->VidPnSourceId : 0);
+
+    if (!Context || !pPresentSurface)
+        return STATUS_INVALID_PARAMETER;
+
+    if (!pPresentSurface->pSurface)
+    {
+        DPRINT1("WddmDod: presentacion de una superficie sin contenido\n");
+        Context->PresentFailures++;
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    if (!pPresentSurface->BytesPerPixel ||
+        pPresentSurface->BytesPerPixel != Context->FrameBufferBpp / 8)
+    {
+        DPRINT1("WddmDod: superficie con %u bytes por pixel, el display usa %u\n",
+                pPresentSurface->BytesPerPixel, Context->FrameBufferBpp / 8);
+        Context->PresentFailures++;
+        return STATUS_UNSUCCESSFUL;
+    }
+
+    if (pPresentSurface->Pitch <= 0 ||
+        pPresentSurface->Pitch <
+            (LONG)(pPresentSurface->Width * pPresentSurface->BytesPerPixel))
+    {
+        DPRINT1("WddmDod: superficie con un pitch de %ld para %u pixeles\n",
+                pPresentSurface->Pitch, pPresentSurface->Width);
+        Context->PresentFailures++;
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    Context->PresentSurfaceCount++;
+    Context->LastSurface = (ULONG_PTR)pPresentSurface->pSurface;
+    Context->LastSurfaceWidth = pPresentSurface->Width;
+    Context->LastSurfaceHeight = pPresentSurface->Height;
+    Context->LastSurfaceBytesPerPixel = pPresentSurface->BytesPerPixel;
+    Context->LastSurfacePitch = pPresentSurface->Pitch;
+    Context->LastSourceRect = pPresentSurface->SourceRect;
+    Context->LastTargetRect = pPresentSurface->TargetRect;
+    Context->LastPresentSourceId = pPresentSurface->VidPnSourceId;
+
+    DPRINT1("WddmDod: superficie %u: %ux%u, pitch %ld, origen (%ld,%ld)-(%ld,%ld)\n",
+            Context->PresentSurfaceCount,
+            Context->LastSurfaceWidth, Context->LastSurfaceHeight,
+            Context->LastSurfacePitch,
+            Context->LastSourceRect.left, Context->LastSourceRect.top,
+            Context->LastSourceRect.right, Context->LastSourceRect.bottom);
+
+    return STATUS_SUCCESS;
+}
+
+/*
  * DriverEntry: registra el miniport con dxgkrnl por la ruta KMDOD
  * (display-only) de displib.
  */
@@ -654,6 +742,7 @@ DriverEntry(
     InitData.DxgkDdiCommitVidPn = DxgkDdiCommitVidPn;
     InitData.DxgkDdiPresentDisplayOnly = DxgkDdiPresentDisplayOnly;
     InitData.DxgkDdiQueryDisplayConfig = DxgkDdiQueryDisplayConfig;
+    InitData.DxgkDdiPresentSurface = DxgkDdiPresentSurface;
 
     Status = DxgkInitializeDisplayOnlyDriver(DriverObject, RegistryPath, &InitData);
     if (!NT_SUCCESS(Status))

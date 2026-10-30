@@ -41,6 +41,23 @@ typedef struct _WDDM_DOD_CONTEXT
     /* El propietario de la fuente, que dxgkrnl entrega con el commit. */
     ULONG SourceOwnerCount;
     ULONG LastSourceId;
+
+    /*
+     * Fase 5.2 (R4a): la presentacion con modelo de buffers. La superficie
+     * se entrega por referencia y el miniport la registra: no se copia a la
+     * pantalla, porque la superficie es memoria del usuario y escanearla en
+     * modo kernel seria un fallo. Lo que se registra es lo que permite
+     * observar la llamada de presentacion desde user mode.
+     */
+    ULONG PresentSurfaceCount;
+    ULONG_PTR LastSurface;
+    ULONG LastSurfaceWidth;
+    ULONG LastSurfaceHeight;
+    ULONG LastSurfaceBytesPerPixel;
+    LONG LastSurfacePitch;
+    RECT LastSourceRect;
+    RECT LastTargetRect;
+    D3DDDI_VIDEO_PRESENT_SOURCE_ID LastPresentSourceId;
 } WDDM_DOD_CONTEXT, *PWDDM_DOD_CONTEXT;
 
 /*
@@ -64,4 +81,14 @@ typedef struct _WDDM_DOD_PRIVATE_DATA
     ULONG FrameBufferBpp;
     ULONG SourceOwnerCount;
     ULONG LastSourceId;
+    /* La presentacion con modelo de buffers (R4a). */
+    ULONG PresentSurfaceCount;
+    ULONG_PTR LastSurface;
+    ULONG LastSurfaceWidth;
+    ULONG LastSurfaceHeight;
+    ULONG LastSurfaceBytesPerPixel;
+    LONG LastSurfacePitch;
+    RECT LastSourceRect;
+    RECT LastTargetRect;
+    D3DDDI_VIDEO_PRESENT_SOURCE_ID LastPresentSourceId;
 } WDDM_DOD_PRIVATE_DATA, *PWDDM_DOD_PRIVATE_DATA;

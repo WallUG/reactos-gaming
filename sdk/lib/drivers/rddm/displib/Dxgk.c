@@ -240,6 +240,7 @@ DxgkInitializeDisplayOnlyDriver(
 #endif
     InitData.DxgkDdiPresentDisplayOnly = KmdDodInitializationData->DxgkDdiPresentDisplayOnly;
     InitData.DxgkDdiQueryDisplayConfig = KmdDodInitializationData->DxgkDdiQueryDisplayConfig;
+    InitData.DxgkDdiPresentSurface = KmdDodInitializationData->DxgkDdiPresentSurface;
 
     return DxgkInitialize(DriverObject, RegistryPath, &InitData);
 }

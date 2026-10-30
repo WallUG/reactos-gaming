@@ -37,6 +37,16 @@ typedef struct _WDDM_DOD_PRIVATE_DATA_TEST
     ULONG FrameBufferBpp;
     ULONG SourceOwnerCount;
     ULONG LastSourceId;
+    /* La presentacion con modelo de buffers (R4a). */
+    ULONG PresentSurfaceCount;
+    ULONG_PTR LastSurface;
+    ULONG LastSurfaceWidth;
+    ULONG LastSurfaceHeight;
+    ULONG LastSurfaceBytesPerPixel;
+    LONG LastSurfacePitch;
+    RECT LastSourceRect;
+    RECT LastTargetRect;
+    D3DDDI_VIDEO_PRESENT_SOURCE_ID LastPresentSourceId;
 } WDDM_DOD_PRIVATE_DATA_TEST;
 
 typedef NTSTATUS (WINAPI *PD3DKMTOpenAdapterFromHdc)(D3DKMT_OPENADAPTERFROMHDC *);
