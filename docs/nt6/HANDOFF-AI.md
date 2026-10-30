@@ -35,7 +35,7 @@ El plan original esta en `/home/demox/PLAN_INTEGRACION_NT5.2_TO_NT6.0.md`
 | `docs/nt6/REGTEST.md` | Como funciona el arnes, como ejecutar cada variante, historial |
 | `docs/nt6/regtest-baseline.json` | Baseline machine-readable de la regresion |
 | `docs/nt6/ETAPA2.md`, `ETAPA3.md` | Detalle de las APIs de usuario implementadas y sus huecos |
-| `docs/nt6/ETAPA6.md` | **Etapa 6 (migracion del kernel)**: la numeracion de procesadores (E6.1), la enumeracion con grupos (E6.2), la afinidad por hilo (E6.3), los nodos de procesador (E6.4), las relaciones entre procesadores (E6.5), los avisos de processor hot-add (E6.6) y el DPC dirigido (E6.7), con su semantica, sus desviaciones, sus suites y los resultados medidos de las dos lineas base |
+| `docs/nt6/ETAPA6.md` | **Etapa 6 (migracion del kernel)**: la numeracion de procesadores (E6.1), la enumeracion con grupos (E6.2), la afinidad por hilo (E6.3), los nodos de procesador (E6.4), las relaciones entre procesadores (E6.5), los avisos de processor hot-add (E6.6), el DPC dirigido (E6.7) y el estado extendido de los registros (E6.8), con su semantica, sus desviaciones, sus suites y los resultados medidos de las dos lineas base |
 | `docs/nt6/ETAPA4.md` | **Plan de ejecucion de la Etapa 4 (graficos)**: decision 0x600-only, las 6 fases con sus criterios de aceptacion, los tres prototipos del usuario y su estado real, el hallazgo de que las dos mitades del prototipo no encajan, y la estrategia de agentes |
 | `docs/nt6/WDDM-ROADMAP.md` | Camino de largo plazo a WDDM completo con GPU (R0 a R7), dependencias entre segmentos y metricas de avance |
 | `docs/nt6/CONTRATOS-NT6.md` | Contratos NT 6.0 del NDK (ETHREAD/EPROCESS) |
@@ -150,7 +150,7 @@ Cuando un test falle y el error impreso no cuadre, **sospecha de esto primero**.
 | Config | Suites | Tests | Fallos | Condicionales | Perdidas | Crash |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | `0x502` (5.2) | 70 | 7803 | **27** | +10 (`SetConsoleWindowInfo`), +1 (`ServiceNetwork`, inestable) | 0 | 0 |
-| `0x600-nt6` (6.0) | 86 | 8406 | **27** | +10 (`SetConsoleWindowInfo`), +1 (`LockServiceDatabase`), +1 (`ServiceNetwork`, inestable) | 0 | 0 |
+| `0x600-nt6` (6.0) | 87 | 8453 | **27** | +10 (`SetConsoleWindowInfo`), +1 (`LockServiceDatabase`), +1 (`ServiceNetwork`, inestable) | 0 | 0 |
 
 Los 26 fallos estables de 5.2 (identicos en NT6): `FindActCtxSectionStringW` (10),
 `SystemFirmware` (10), `DefaultActCtx` (1), `JapaneseCalendar` (1),
@@ -196,7 +196,11 @@ rondas de los que ya existen. Desde la rebanada del DPC dirigido (E6.7) tiene
 **86**: se sumo `KeTargetProcessorDpc` (kmtest, **24 checks y 0 fallos**), el
 DPC dirigido a un procesador concreto y el rechazo sin excepciones de un grupo
 inexistente, de un numero fuera de rango, de un procesador apagado y de un
-puntero nulo.
+puntero nulo. Desde la rebanada del estado extendido de los registros (E6.8)
+tiene **87**: se sumo `KeExtendedProcessorState` (kmtest, **47 checks y 0
+fallos**), el round trip real del estado legacy (x87 + SSE), el rechazo sin
+excepciones de una mascara fuera de la legacy y de un puntero nulo, y la
+liberacion del area que reservo el guardado.
 **La ultima corrida verificada** (con el arreglo del SCM `5eaaa437a2e`, la
 seccion 4.13) da **28 fallos**: los 27 de la linea base mas el **1 condicional**
 de `LockServiceDatabase` (`*lpLockStatus->lpLockOwner`), con `missing=[]`,
@@ -699,6 +703,7 @@ apitest propio).
 ### 3.4 Commits recientes (no reverterlos)
 
 ```
+e0038115b4d [NT6] Implementa las primitivas de estado extendido de los registros del kernel
 e7fb15afa71 [NT6] Documenta la rebanada del DPC dirigido a un procesador concreto
 33b704cf66e [NT6] Implementa el DPC dirigido a un procesador concreto del kernel
 b5fd4387e98 [NT6] Anade la corrida final de la rebanada de avisos de processor hot-add
@@ -1839,6 +1844,41 @@ Estas te van a hacer perder una hora si no las sabes. Todas estan verificadas.
     prueba de multiprocesamiento futuro: el arnes no puede verificar el
     enrutado entre CPUs.
 
+20. **El prototipo de una API de Windows 7 NO es visible dentro del kernel,
+    pero sus estructuras SI.** El kernel se compila con `_WIN32_WINNT=0x502`,
+    asi que `NTDDI_VERSION` es `NTDDI_WS03SP1` y el bloque
+    `#if (NTDDI_VERSION >= NTDDI_WIN7)` de `sdk/include/xdk/kefuncs.h`
+    desaparece: la definicion en `ntoskrnl/` compila **sin prototipo**, asi
+    que el compilador **no comprueba los tipos**. Las estructuras, en cambio,
+    **si** llegan (`ketypes.h` lo incluyen `ntifs.template.h` y
+    `wdm.template.h`, y no estan detras de una guarda de version), asi que
+    `sizeof(XSTATE_CONTEXT) == 32` y `sizeof(XSAVE_AREA) == 576` son los
+    **mismos** en el kernel y en un driver compilado con `_WIN32_WINNT=0x601`.
+    Regla: si la firma de una API es nueva, **escribirla a mano** en el
+    `.c` del kernel con los mismos tipos que el prototipo, y comprobar con
+    `C_ASSERT` el `sizeof` de las estructuras en los dos lados.
+
+21. **`FXSAVE` no es una instruccion atomica y el area de FXSAVE tiene un
+    layout que NO es el de XSAVE.** En E6.8 (estado extendido) las dos cosas
+    importan:
+    - `FXSAVE` escribe 512 bytes (x87 + SSE) **de una vez, no atomicamente**:
+      si se interrumpe la copia, el area queda a medias. Por eso la copia se
+      hace con el IRQL subido a `DISPATCH_LEVEL` (`KfRaiseIrql` y
+      `KfLowerIrql`, **no** `KeRaiseIrql`, que en el kernel es la macro de
+      dos argumentos de los drivers), el mismo criterio que usa
+      `KeSaveFloatingPointState`.
+    - El area del `FXSAVE` tiene los registros x87 en huecos de **10** bytes y
+      el `XSAVE` los pone en huecos de **16** bytes con una cabecera de 64:
+      un driver que lea el area con el layout del `XSAVE` leeria **mal** los
+      registros x87 (D50). Ademas el pool solo garantiza alineacion de 8, y
+      `FXSAVE` exige 16: la reserva es `sizeof(ULONG) + 15 + sizeof(XSAVE_AREA)`
+      y el puntero del area es `ALIGN_UP_POINTER_BY(Buffer + 4, 16)`, guardando
+      aparte el **puntero base** (el miembro `Buffer` del contexto), porque
+      liberar el puntero alineado seria liberar memoria que no es la reserva.
+    - El contexto **no se puede copiar** (una copia liberaria la misma area
+      dos veces) y el estado tiene que restaurarse **en el mismo hilo** que lo
+      guardo (D50).
+
 ---
 
 ## 6. Comandos exactos (copiar y pegar)
@@ -2099,8 +2139,18 @@ python3 tools/nt6/inventory.py --help
    (`Dpc->Number` = numero del procesador + `MAXIMUM_PROCESSORS`) y con el
    rechazo sin excepciones de un grupo que no existe, de un numero fuera de
    rango, de un procesador apagado y de un puntero nulo, con la suite propia
-   `KeTargetProcessorDpc` (kmtest, **24 checks, 0 fallos**). Las
-   desviaciones D23 a D46 de `docs/nt6/MATRIZ-SOPORTE.md` documentan que el
+   `KeTargetProcessorDpc` (kmtest, **24 checks, 0 fallos**), y el
+   **estado extendido de los registros** (`KeSaveExtendedProcessorState` y
+   `KeRestoreExtendedProcessorState`, en `ntoskrnl/ke/processor.c`,
+   exportadas con `-version=0x600+`), con el round trip **real** del estado
+   legacy (el `ST0` de la pila x87 se cambia entre el guardado y la
+   restauracion y el valor original vuelve), el rechazo sin excepciones de una
+   mascara fuera de la legacy (AVX, MPX, AVX-512), el rechazo de un puntero
+   nulo en el guardado, la liberacion del area reservada (comprobada con el
+   contador de asignaciones del pool) y el area alineada a 16 bytes con un
+   valor magico que permite ignorar un contexto ajeno, con la suite propia
+   `KeExtendedProcessorState` (kmtest, **0 fallos**). Las
+   desviaciones D23 a D50 de `docs/nt6/MATRIZ-SOPORTE.md` documentan que el
    arbol no tiene grupos de procesadores, que el centinela de error es
    `MAXIMUM_PROCESSORS` del arbol, que las APIs son de Windows 7 en el SDK
    pero se exportan con 0x600 porque el proyecto solo tiene dos conjuntos de
@@ -2127,16 +2177,22 @@ python3 tools/nt6/inventory.py --help
    excepciones y sin hacer nada (D42) y que el handle es la propia entrada del
    registro (D43), que el grupo del DPC dirigido tiene que ser el cero (D44),
    que un DPC nulo se rechaza con `STATUS_INVALID_PARAMETER` (D45) y que el
-   procesador destino del DPC tiene que estar activo (D46). La
+   procesador destino del DPC tiene que estar activo (D46), que un puntero
+   nulo en el guardado del estado extendido se rechaza con
+   `STATUS_INVALID_PARAMETER` y **antes** de mirar la mascara (D47), que las
+   caracteristicas fuera de la legacy se rechazan con
+   `STATUS_NOT_SUPPORTED` porque este kernel **no implementa XSAVE** (D48),
+   que el contexto se limpia despues de restaurar y un contexto ajeno se
+   ignora (D49) y que el area del estado extendido lleva el layout del
+   **FXSAVE** y no el del XSAVE (D50). La
    definicion de la etapa esta en `docs/nt6/ETAPA6.md`; el
    siguiente bloque es el de la **familia de procesadores que queda**, ya
    fuera de los grupos, los nodos, las relaciones, los callbacks de
-   processor y el DPC dirigido:
-   `KeSaveExtendedProcessorState` y `KeRestoreExtendedProcessorState` (el
-   estado extendido de los registros, que necesita `XSAVE`) y los
+   processor, el DPC dirigido y el estado extendido: los
    contadores de hardware (`KeQueryPerformanceCounter`,
    `KeQueryHardwareCounterConfiguration` y
-   `KeSetHardwareCounterConfiguration`).
+   `KeSetHardwareCounterConfiguration`) y las primitivas de **timers** y
+   **caches** del inventario completo.
 
 ### La fase del heap de RTL (CERRADA): lo que quedo abierto
 
@@ -2346,8 +2402,9 @@ modules/rostests/kmtests/ntos_ke/  kmtest de la numeracion de procesadores
                                procesador (etapa 6, E6.4), de las
                                relaciones entre procesadores (etapa 6,
                                E6.5), de los avisos de processor hot-add
-                               (etapa 6, E6.6) y del DPC dirigido (etapa 6,
-                               E6.7): driver en modo kernel +
+                               (etapa 6, E6.6), del DPC dirigido (etapa 6,
+                               E6.7) y del estado extendido de los registros
+                               (etapa 6, E6.8): driver en modo kernel +
                                test de modo usuario
 modules/rostests/kmtests/kmtest/testlist.c  lista MANUAL de los tests de modo
                                usuario de kmtest (trampa 12)
@@ -2359,6 +2416,11 @@ ntoskrnl/ke/processor.c         KeGetProcessorNumberFromIndex,
                                KeQueryLogicalProcessorRelationship (E6.5) y
                                KeRegisterProcessorChangeCallback mas
                                KeDeregisterProcessorChangeCallback (E6.6),
+                               KeSaveExtendedProcessorState y
+                               KeRestoreExtendedProcessorState (E6.8, con sus
+                               dos auxiliares privados
+                               KiSaveLegacyProcessorState y
+                               KiRestoreLegacyProcessorState),
                                con sus tres auxiliares privados de relleno
                                (KiFillProcessorRelationship,
                                KiFillGroupRelationship y
@@ -2451,11 +2513,13 @@ sustituido) que que haya una regresion real.
 ReactOS con migracion a NT 6.0; cuatro configuraciones que compilan y
 arrancan; regresion real con 70 suites sobre el sistema instalado en 5.2
 (7796 tests y 27 fallos estables) y 86 suites en 6.0 (8406 tests y 27 fallos),
-con la **Etapa 6 (migracion del kernel) empezada y sus siete primeras rebanadas
+con la **Etapa 6 (migracion del kernel) empezada y sus ocho primeras rebanadas
 cerradas** (la numeracion de procesadores, la enumeracion con grupos, la
 afinidad por hilo, los nodos de procesador, las relaciones entre procesadores,
-los avisos de processor hot-add y el DPC dirigido, las siete con suite propia
-de kmtest y con sus APIs exportadas solo en 0x600), el driver
+los avisos de processor hot-add, el DPC dirigido y el estado extendido de los
+registros, las ocho con suite propia de kmtest y con sus APIs exportadas solo
+en 0x600; el estado extendido es el **legacy** (x87 + SSE), porque este kernel
+no implementa `XSAVE`), el driver
 `dxgkrnl` **instalado y cargando** en el invitado, el handshake
 `dxgkrnl` <-> miniport (`\Device\DxgKrnl` + `IOCTL_VIDEO_DDI_FUNC_REGISTER` +
 `DpiInitialize`) **verificado con un kmtest de kernel**, el **miniport RDDM

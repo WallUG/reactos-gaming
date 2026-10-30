@@ -17,9 +17,9 @@ propia y su verificacion en las dos lineas base (`0x502` y `0x600`).
 
 | Punto del plan | Estado | Evidencia |
 | --- | --- | --- |
-| Portar las diferencias pendientes de `ke`, `mm`, `ob`, `ps`, `io`, `ex`, `se` y `cm`, segun el inventario real | empezada | La primera rebanada (E6.1) implementa la numeracion de procesadores del kernel (`ke`): `KeGetProcessorNumberFromIndex` y `KeGetProcessorIndexFromNumber` (seccion 2). La segunda (E6.2) implementa la enumeracion con grupos: `KeQueryActiveGroupCount`, `KeQueryMaximumGroupCount`, `KeQueryActiveProcessorCountEx`, `KeQueryMaximumProcessorCountEx`, `KeQueryGroupAffinity`, `KeGetCurrentProcessorNumberEx` y `KeQueryMaximumProcessorCount` (seccion 3). La tercera (E6.3) implementa la afinidad por hilo (seccion 4), la cuarta (E6.4) los nodos de procesador (seccion 5), la quinta (E6.5) las relaciones entre procesadores (seccion 6), la sexta (E6.6) los avisos de processor hot-add (seccion 7) y la septima (E6.7) el DPC dirigido a un procesador concreto (seccion 8) |
+| Portar las diferencias pendientes de `ke`, `mm`, `ob`, `ps`, `io`, `ex`, `se` y `cm`, segun el inventario real | empezada | La primera rebanada (E6.1) implementa la numeracion de procesadores del kernel (`ke`): `KeGetProcessorNumberFromIndex` y `KeGetProcessorIndexFromNumber` (seccion 2). La segunda (E6.2) implementa la enumeracion con grupos: `KeQueryActiveGroupCount`, `KeQueryMaximumGroupCount`, `KeQueryActiveProcessorCountEx`, `KeQueryMaximumProcessorCountEx`, `KeQueryGroupAffinity`, `KeGetCurrentProcessorNumberEx` y `KeQueryMaximumProcessorCount` (seccion 3). La tercera (E6.3) implementa la afinidad por hilo (seccion 4), la cuarta (E6.4) los nodos de procesador (seccion 5), la quinta (E6.5) las relaciones entre procesadores (seccion 6), la sexta (E6.6) los avisos de processor hot-add (seccion 7), la septima (E6.7) el DPC dirigido a un procesador concreto (seccion 8) y la octava (E6.8) el estado extendido de los registros (seccion 9) |
 | Revisar llamadas de sistema, estructuras de procesos e hilos, gestion de memoria, sincronizacion y ABI de controladores | parcial | La ABI de controladores ya tiene su propio camino (`docs/nt6/CONTRATOS-NT6.md` y la Etapa 5). Las estructuras de procesos e hilos y la gestion de memoria del kernel siguen sin tocar |
-| Integrar HAL, inicializacion, interrupciones y **gestion de procesadores** | parcial | E6.1 da la numeracion de procesadores, E6.2 la enumeracion con grupos, E6.3 la afinidad por hilo, E6.4 los nodos de procesador, E6.5 las relaciones entre procesadores, E6.6 los avisos de hot-add y E6.7 el DPC dirigido. El HAL, la inicializacion y el camino de interrupciones siguen sin tocar |
+| Integrar HAL, inicializacion, interrupciones y **gestion de procesadores** | parcial | E6.1 da la numeracion de procesadores, E6.2 la enumeracion con grupos, E6.3 la afinidad por hilo, E6.4 los nodos de procesador, E6.5 las relaciones entre procesadores, E6.6 los avisos de hot-add, E6.7 el DPC dirigido y E6.8 el estado extendido de los registros. El HAL, la inicializacion y el camino de interrupciones siguen sin tocar |
 | Arrancar primero en maquinas virtuales y configuraciones minimas | hecha | Toda la verificacion de esta etapa se hace con `qemu-system-i386` (`tools/nt6/regtest.py` y `tools/nt6/smoke.py`), sobre el LiveCD y sobre el sistema instalado |
 | Activar progresivamente las funcionalidades nuevas, manteniendo una ruta de inversion mientras sea viable | parcial | Cada API nueva del kernel se exporta con `-version=0x600+`, asi que el conjunto de exportaciones de 5.2 no cambia y la variante de 5.2 sigue siendo la ruta de inversion |
 
@@ -28,12 +28,12 @@ del XDK del arbol (`sdk/include/xdk/kefuncs.h`) y el `.spec` del kernel
 (`ntoskrnl/ntoskrnl.spec`): hay 37 primitivas `Ke*` declaradas para modo
 kernel que el kernel **no exporta**, y la mayoria son de la familia de
 procesadores y de afinidad que Windows 7 introdujo con los grupos de
-procesadores. **E6.1 a E6.7 han cerrado veintiuna de ellas** (las dos de
+procesadores. **E6.1 a E6.8 han cerrado veintitres de ellas** (las dos de
 numeracion, las siete de enumeracion, las cuatro de afinidad por hilo, las
 cuatro de nodos de procesador, la de relaciones entre procesadores, las dos de
-avisos de processor hot-add y la del DPC dirigido); lo que queda ya no es de
-esta familia: son primitivas de timers, de caches, de estado extendido y de
-contadores de hardware.
+avisos de processor hot-add, la del DPC dirigido y las dos del estado
+extendido de los registros); lo que queda ya no es de
+esta familia: son primitivas de timers, de caches y de contadores de hardware.
 
 ## 2. Rebanada E6.1: la numeracion de procesadores del kernel
 
@@ -1578,19 +1578,336 @@ Se escribieron antes del cambio, en `/home/demox/orch/ESTADO-e6.md`.
 - `boot/bootdata/livecd/nt6regtest.cmd` tiene finales de linea **CRLF**: se
   edita con un script que escriba `\r\n`.
 
-## 9. Que sigue despues de la rebanada del DPC dirigido
+## 9. Rebanada E6.8: el estado extendido de los registros
+
+### 9.1 Por que esta rebanada
+
+Con E6.1 a E6.7 el kernel sabe **preguntar** por los procesadores (numeracion,
+grupos, afinidad por hilo, nodos y relaciones), **avisar** de que el conjunto
+de procesadores ha cambiado (los callbacks de hot-add) y **dirigir** trabajo a
+un procesador concreto (el DPC dirigido). Faltaba la ultima pareja de la
+familia: la que **guarda y devuelve el estado de los registros** del
+procesador (el estado de coma flotante y de SIMD) para que un driver pueda
+usarlo **fuera** de una rutina de conmutacion de contexto.
+
+Windows lo hace con `KeSaveExtendedProcessorState` y
+`KeRestoreExtendedProcessorState`, dos APIs de **Windows 7** (estan en el
+bloque `#if (NTDDI_VERSION >= NTDDI_WIN7)` de `sdk/include/xdk/kefuncs.h`, con
+`NTKERNELAPI` **puesto**). En el arbol estaban **declaradas y sin implementar
+en ninguna parte**: no estaban en el kernel, no estaban en la biblioteca
+estatica `sdk/lib/drivers/ntoskrnl_vista/ke.c` y **ningun** fichero del arbol
+las llamaba. Asi que son APIs **nuevas** del kernel.
+
+La dificultad de esta rebanada es que la API de Windows usa **XSAVE**, la
+instruccion que guarda el estado extendido de todos los registros (YMM,
+ZMM, MPX...) en un area con una cabecera. **Este kernel no implementa XSAVE**:
+en amd64 solo lo *detecta* y lo *configura* (`ntoskrnl/ke/amd64/xstate.c`, y
+`ntoskrnl/ke/amd64/kiinit.c:213-217` que activa `CR4.OSXSAVE`), y en i386 no
+hay ni siquiera eso (`ntoskrnl/ke/i386/cpu.c:271` solo mira el bit de CPUID).
+La rebanada, pues, implementa el **estado legacy** (el x87 y el SSE, que es lo
+que `FXSAVE` y `FXRSTOR` guardan) y **rechaza con honestidad** lo demas.
+
+### 9.2 Que se implementa
+
+**Kernel**
+
+1. `KeSaveExtendedProcessorState()` y `KeRestoreExtendedProcessorState()` en
+   `ntoskrnl/ke/processor.c`, con dos auxiliares privados
+   (`KiSaveLegacyProcessorState()` y `KiRestoreLegacyProcessorState()`) que
+   dan la instruccion que toca a cada arquitectura: `Ke386SaveFpuState()` /
+   `Ke386RestoreFpuState()` en x86 (que eligen entre `FXSAVE` y `FNSAVE`
+   segun `KeI386FxsrPresent`) y `_fxsave64()` / `_fxrstor64()` en x64.
+2. La etiqueta del pool `TAG_XSTATE_SAVE` (`'sXtS'`) en
+   `ntoskrnl/include/internal/tag.h`.
+3. Las dos exportaciones en `ntoskrnl/ntoskrnl.spec`, en su sitio
+   alfabetico, con `-version=0x600+`: `KeSaveExtendedProcessorState(long long
+   ptr)` y `KeRestoreExtendedProcessorState(ptr)`.
+
+**Pruebas**
+
+4. Una suite propia `KeExtendedProcessorState` con el patron de los drivers
+   en modo kernel de kmtest (`modules/rostests/kmtests/ntos_ke/`): el driver
+   hace las comprobaciones en modo kernel y la parte de modo usuario solo
+   carga el driver. El alta en el arnes esta en
+   `boot/bootdata/livecd/nt6regtest.cmd`.
+
+**Lo que NO se toca**
+
+5. `sdk/include/xdk/kefuncs.h`: los dos prototipos **ya** tienen `NTKERNELAPI`
+   y sus firmas **no** cambian.
+6. `ntoskrnl/ke/amd64/xstate.c`: la **configuracion** del XSTATE (la
+   deteccion de caracteristicas) no se toca. Lo que se implementa aqui es el
+   guardado del estado de un hilo, que es otra cosa.
+7. La maquinaria de `KeSaveFloatingPointState()` / `KeRestoreFloatingPointState()`
+   y la contabilidad NPX del hilo (`NpxThread`, `NpxState`, `NpxIrql`): las
+   dos APIs nuevas **no** tocan la propiedad del FPU, solo hacen una copia del
+   estado (ver 9.3).
+
+### 9.3 La semantica y sus desviaciones
+
+#### Guardar el estado extendido
+
+- `KeSaveExtendedProcessorState(Mask, XStateSave)` **guarda** el estado de los
+  registros que pide la mascara `Mask` y devuelve `STATUS_SUCCESS`.
+- `XStateSave == NULL` se rechaza con `STATUS_INVALID_PARAMETER`, **sin
+  excepciones y sin `ASSERT`** (un `if` normal; mismo criterio que D29, D31,
+  D42 y D45: la funcion devuelve `NTSTATUS`, asi que puede informar del error,
+  y una excepcion en el kernel acabaria en un bugcheck del invitado). Esta
+  comprobacion va **antes** que la de la mascara (**D47**), asi que una
+  llamada con mascara 0 y puntero nulo tambien se rechaza.
+- El contexto que se rellena **se limpia antes de nada**: si el guardado
+  falla, el contexto queda en el estado "no hay nada que restaurar", de modo
+  que un `KeRestoreExtendedProcessorState()` posterior del mismo contexto no
+  toque memoria sin initializing.
+- `Mask == 0` devuelve `STATUS_SUCCESS` **sin hacer nada**: no hay estado que
+  guardar.
+- `Mask` con alguna caracteristica **fuera de la legacy** (cualquier bit
+  distinto del 0 -x87- y del 1 -SSE-) devuelve **`STATUS_NOT_SUPPORTED`**
+  (**D48**): este kernel **no implementa XSAVE** para AVX, MPX o AVX-512. Es
+  una desviacion **honesta**: la funcion informa de lo que no puede hacer, en
+  vez de fingir que ha guardado el estado.
+- `Mask` legacy (`XSTATE_MASK_LEGACY`, los bits 0 y 1) devuelve
+  `STATUS_SUCCESS`: se guarda el estado x87 + SSE con `FXSAVE` en un area
+  alineada a 16 bytes (el pool solo garantiza 8) y se rellena el
+  `XSTATE_CONTEXT` del `XSTATE_SAVE` (la mascara, la longitud y el puntero al
+  area). El area sale de memoria **no paginada**.
+- Si la maquina **no tiene FPU** (`KeI386NpxPresent == 0`), no hay estado que
+  guardar: se devuelve `STATUS_NOT_SUPPORTED` y la prueba se salta el round
+  trip.
+- IRQL: hasta `DISPATCH_LEVEL`, como `KeSaveFloatingPointState`. La copia del
+  estado **deshabilita las interrupciones** (`KfRaiseIrql(DISPATCH_LEVEL)`
+  alrededor de la instruccion): `FXSAVE` **no es atomica**, asi que una
+  interrupcion en mitad de la copia dejaria un estado que es una mezcla de dos.
+  Es el mismo criterio que el del arbol en `ntoskrnl/ke/i386/thrdini.c:452`
+  ("ISRs can change FPU state, so disable interrupts while checking") y el de
+  `KeSaveFloatingPointState()`, que tambien deshabilita las interrupciones
+  mientras copia el estado.
+
+#### Devolver el estado extendido
+
+- `KeRestoreExtendedProcessorState(XStateSave)` **restaura** el estado guardado
+  con `FXRSTOR` y **libera** el area que el kernel reservo.
+- `XStateSave == NULL` **no hace nada**: la funcion devuelve `VOID`, asi que
+  no puede informar del error (mismo criterio que D29 y D31: rechazo
+  silencioso, sin excepciones y sin `ASSERT`).
+- Si el contexto guardado **no** es legacy (porque el estado guardado no es de
+  este kernel), **no hace nada**: no hay nada que restaurar con `FXRSTOR`, y no
+  se libera nada que no sea nuestro (**D49**).
+- Un contexto **ajeno** (uno que el kernel no guardo) tambien se ignora: el
+  area tiene que ser **exactamente** la que el kernel reservo (se comprueba
+  que el puntero es el que sale de alinear la reserva) y la reserva tiene que
+  llevar el **valor magico** que el kernel escribe en su primer `ULONG`. Sin
+  esas dos comprobaciones, un `XSTATE_CONTEXT` fabricated por el llamante
+  haria que el kernel liberase un puntero arbitrario.
+- Despues de restaurar, el contexto se **limpia** (mascara 0, longitud 0, area
+  y buffer nulos), para que un segundo `KeRestoreExtendedProcessorState` del
+  mismo contexto no libere dos veces la misma area (**D49**).
+
+#### El round trip tiene que ser real
+
+La prueba no puede conformarse con "devuelve `STATUS_SUCCESS`": tiene que
+comprobar que el estado vuelve. El camino: guardar el estado, **cambiar** un
+registro de coma flotante, restaurar y comprobar que el **valor original**
+vuelve. Ojo con los registros que use el compilador: se usa la **pila x87**
+(`ST0`) con codigo en linea, que es el registro que el codigo generado del
+test no toca (el test no declara ningun `double` en C), y se comprueba
+**ademas** que el valor cambiado se ve antes de restaurar, para que la prueba
+no sea vacua.
+
+El `FXSAVE` guarda el x87 y el SSE **juntos** y en el **formato del FXSAVE**
+(los registros x87 en huecos de 10 bytes), no en el formato del XSAVE (huecos
+de 16 bytes y una cabecera de 64 bytes). La cabecera del area se deja a cero,
+porque este kernel no implementa XSAVE (**D50**).
+
+Las desviaciones respecto de Windows quedan anotadas en
+`MATRIZ-SOPORTE.md`:
+
+- **D47**: `XStateSave == NULL` se rechaza con `STATUS_INVALID_PARAMETER` en
+  `KeSaveExtendedProcessorState`, **antes** de mirar la mascara, asi que una
+  llamada con mascara 0 y puntero nulo tambien se rechaza. En
+  `KeRestoreExtendedProcessorState` el puntero nulo **no hace nada**: la
+  funcion devuelve `VOID`, asi que no puede informar del error, y una
+  excepcion en el kernel acabaria en un bugcheck del invitado (mismo criterio
+  que D29, D31 y D42).
+- **D48**: las caracteristicas **fuera de la legacy** (AVX, MPX, AVX-512,
+  AMX...) se rechazan con `STATUS_NOT_SUPPORTED`: este kernel **no implementa
+  XSAVE**, solo detecta y configura las caracteristicas en amd64
+  (`ntoskrnl/ke/amd64/xstate.c`), y en i386 no hay soporte siquiera. Es una
+  desviacion **honesta**: la funcion dice lo que no puede hacer en vez de
+  fingir que ha guardado el estado.
+- **D49**: el estado legacy se guarda con `FXSAVE`, que guarda **siempre** el
+  x87 y el SSE juntos, asi que una mascara con solo uno de los dos bits
+  legacy guarda los dos; y el contexto se limpia **despues** de restaurar,
+  para que un segundo `KeRestoreExtendedProcessorState` del mismo contexto no
+  libere dos veces la misma area. Un contexto que no sea legacy, o cuya area
+  no sea la que reservo el kernel, se ignora: no se restaura nada y no se
+  libera nada.
+- **D50**: el area que recibe el llamador contiene el estado legacy en el
+  **formato del FXSAVE** y no en el del XSAVE, porque este kernel no
+  implementa la instruccion `XSAVE`; la cabecera del area se deja a cero. El
+  contexto **no se puede copiar** (una copia liberaria la misma area dos
+  veces) y el estado tiene que restaurarse **en el mismo hilo** que lo
+  guardo.
+
+### 9.4 La prueba
+
+`modules/rostests/kmtests/ntos_ke/KeExtendedProcessorState_drv.c` hace las
+comprobaciones en modo kernel, y la parte de modo usuario comprueba que el
+driver se carga:
+
+- un `XStateSave == NULL` devuelve `STATUS_INVALID_PARAMETER` **sin
+  excepciones** (la llamada va dentro de un `_SEH2_TRY`) y **sin `ASSERT`**;
+- una mascara fuera de la legacy (`XSTATE_MASK_AVX`, `XSTATE_MASK_AVX512` y la
+  union de la legacy con la de AVX) devuelve `STATUS_NOT_SUPPORTED`, tambien
+  sin excepciones, y deja el contexto **limpio** (mascara 0, area y buffer
+  nulos): un guardado rechazado no deja nada a medias;
+- `Mask == 0` devuelve `STATUS_SUCCESS` y deja el contexto **vacio** (mascara
+  0, longitud 0, area y buffer nulos), y restaurar ese contexto **no hace
+  nada**;
+- restaurar con `NULL` **no hace nada y no rompe**;
+- un contexto **ajeno** (con la mascara de AVX y un area inventada) se deja
+  **intacto**: no se restaura y no se libera;
+- la mascara legacy devuelve `STATUS_SUCCESS`, el contexto trae la mascara, la
+  longitud y los punteros, el area esta **alineada a 16 bytes** y la reserva
+  es del pool del kernel con la etiqueta `TAG_XSTATE_SAVE`;
+- el **round trip**: se pone un valor conocido (1.5) en el `ST0` de la pila
+  x87 con codigo en linea, se guarda el estado, se **cambia** el valor a 1.0
+  (y se **comprueba** que el cambio se ve, para que la prueba no sea vacua),
+  se restaura y se comprueba que el **valor original** vuelve;
+- el area que reservo el guardado se **libera**: el test lo comprueba con el
+  contador de asignaciones del pool que la etiqueta del kernel tiene
+  (`ZwQuerySystemInformation(SystemPoolTagInformation)`), que baja a cero
+  despues de la restauracion y se queda en cero tras una segunda
+  restauracion del mismo contexto.
+
+La suite **solo se compila con el conjunto de exportaciones de Vista**
+(`DLL_EXPORT_VERSION GREATER_EQUAL 0x600`), porque es el unico conjunto de
+exports del kernel que tiene las dos funciones. El nombre de la suite ademas
+esta en la lista manual de tests de modo usuario de kmtest
+(`modules/rostests/kmtests/kmtest/testlist.c`), guarded con la definicion
+`KMT_KE_EXTENDED_PROCESSOR_STATE_TEST`, que solo se define en ese mismo caso:
+en la build de 5.2 el test no existe, ni en el binario ni en el arnes. La
+entrada va **despues** de `IoReadWrite` y **antes** de
+`KeLogicalProcessorRelationship`, que es lo que impone el `strcmp` del array
+manual ("KeE" < "KeL").
+
+**Lo que el entorno no deja ver**: el round trip solo se puede hacer en una
+maquina con FPU (`KeI386NpxPresent`), y el test se salta esa parte si no la
+hay. El stack del FPU tambien tiene que estar vacio (el test lo comprueba con
+`FNSTSW` antes de apilar el valor), para que el valor que se apila no
+desborde la pila del FPU.
+
+### 9.5 Criterios de aceptacion
+
+Se escribieron antes del cambio, en `/home/demox/orch/ESTADO-e6.md`.
+
+1. Build `0x600` limpio: `ninja` y `ninja bootcdregtest` en
+   `/home/demox/build-nt6-regtest-nt6` sin errores.
+2. Build `0x502` limpio: `ninja` y `ninja bootcdregtest` en
+   `/home/demox/build-nt6-regtest` sin errores.
+3. Las dos funciones existen en `ntoskrnl/ke/processor.c` y se exportan con
+   `-version=0x600+`: **dos** entradas nuevas en el `.def` de la build de 0x600
+   y **cero** en el de 0x502 (el conjunto de exports de 5.2 no cambia). Los
+   prototipos **ya** llevan `NTKERNELAPI` y no se tocan.
+4. La suite propia `KeExtendedProcessorState` da **0 fallos**.
+5. Regresion `0x600`: **87 suites** (86 + la nueva), la nueva con 0 fallos,
+   `missing=[]`, `crashed=[]` y **27 fallos** (los de la linea base, ninguno
+   nuevo).
+6. Regresion `0x502`: **70 suites**, la suite nueva no existe, **27 fallos**,
+   `missing=[]`, `crashed=[]`.
+7. Smoke de la `0x600`: `passed: true`.
+8. Commits separados: el de codigo con `[NT6] <resumen en espanol>` y el de
+   documentacion en otro commit, con los hashes en `HANDOFF-AI.md` seccion
+   3.4.
+
+### 9.6 Commit
+
+| Hash | Commit |
+| --- | --- |
+| `e0038115b4d` | `[NT6] Implementa las primitivas de estado extendido de los registros del kernel` (E6.8, codigo) |
+
+### 9.7 Verificacion ejecutada
+
+| Comprobacion | Resultado |
+| --- | --- |
+| `ninja` + `ninja bootcdregtest` en `/home/demox/build-nt6-regtest-nt6` (0x600) | OK |
+| `ninja` + `ninja bootcdregtest` en `/home/demox/build-nt6-regtest` (0x502) | OK |
+| Exports del kernel | `ntoskrnl.def` de 0x600: `KeRestoreExtendedProcessorState` (@671, `@4`) y `KeSaveExtendedProcessorState` (@677, `@12`), **dos** entradas nuevas. `ntoskrnl.def` de 0x502: **0** ocurrencias |
+| Regresion 0x600 | **87 suites / 8453 checks / 27 fallos**, `finished: true`, `missing=[]`, `crashed=[]`, **0 asserts** del heap del SCM. La suite nueva `KeExtendedProcessorState` da **47 checks / 0 fallos** (`/tmp/opencode/e6run11/reg.json`). Los 27 fallos son **exactamente** los de la linea base |
+| Regresion 0x502 | **70 suites / 7796 checks / 27 fallos**, `finished: true`, `missing=[]`, `crashed=[]`, **0 asserts**, y la suite nueva **no existe** (como exige el criterio) (`/tmp/opencode/e6run502b/reg.json`). Los 27 fallos son los de la linea base |
+| Smoke (`tools/nt6/smoke.py --iso .../bootcdregtest.iso --profile session`) | **PASS** (`passed: true`, version `6.0`, 22.0 s) (`/tmp/opencode/e6smoke/smoke.json`) |
+
+### 9.8 Las trampas de esta rebanada
+
+- **El prototipo no se ve desde el kernel, pero las estructuras si.** Las dos
+  funciones estan en el bloque `#if (NTDDI_VERSION >= NTDDI_WIN7)` de
+  `kefuncs.h` y el kernel se compila con `_WIN32_WINNT=0x502`, asi que **el
+  kernel no ve el prototipo**: la definicion compila sin el y el compilador
+  **no comprueba los tipos**. Las **estructuras** (`XSTATE_CONTEXT`,
+  `XSTATE_SAVE`, `XSAVE_AREA` y las mascaras) si se ven, porque `ketypes.h` lo
+  incluyen `ntifs.template.h:1111` y `wdm.template.h:246` y no estan detras de
+  ninguna guarda de version. El driver de la suite, en cambio, se compila con
+  `_WIN32_WINNT=0x601` y **si** ve el prototipo (la referencia sale como
+  `__imp__KeSaveExtendedProcessorState@12`).
+- **`XSTATE_SAVE` es una union en x86**: el miembro util es `XStateContext`
+  (el otro es una estructura "dummy" de relleno). No se puede asumir el layout
+  de la union: hay que usar el miembro correcto. Comprobado **compilando** con
+  las banderas exactas del kernel y del driver: `sizeof(XSTATE_CONTEXT) == 32`,
+  `sizeof(XSTATE_SAVE) == 32` y `sizeof(XSAVE_AREA) == 576` en los dos.
+- **La mascara `ULONG64` en el `.spec`**: `spec2def` **no soporta `short`**, y
+  un `ULONG64` va como `long long` (convencion ya usada por
+  `ExAllocatePoolWithTag(long long long long long)`).
+- **Un mismo ayudante de la prueba no puede servir para las dos
+  validaciones**: el kernel comprueba el puntero **antes** que la mascara
+  (D47), asi que un ayudante que pase siempre un puntero nulo solo ve el
+  primer rechazo. La primera corrida dio **3 fallos** de la suite
+  (`STATUS_INVALID_PARAMETER` en vez de `STATUS_NOT_SUPPORTED`) y el problema
+  era **del test**, no del kernel: los dos rechazos (el puntero nulo y la
+  mascara no legacy) se comprueban con dos ayudantes separados.
+- **El area de FXSAVE tiene que estar alineada a 16 bytes**: el patron del
+  arbol (`ntoskrnl/ke/i386/cpu.c:1298-1320`) reserva `sizeof(FX_SAVE_AREA) +
+  15` y alinea el puntero, porque el pool solo garantiza alineacion de 8.
+  Ademas el puntero **base** de la reserva se guarda aparte (el miembro
+  `Buffer` del contexto), porque alinear el puntero y liberar el puntero
+  alineado seria liberar memoria que no es la reserva.
+- **El pool no garantiza la alineacion de 16 bytes**, y ademas el area que
+  se entrega al llamador tiene que ser **exactamente** la que reservo el
+  kernel (para que un contexto fabricado no haga que el kernel libere un
+  puntero arbitrario): por eso la reserva lleva un **valor magico** en su
+  primer `ULONG` y el area se calcula a partir de el.
+- **`KeSaveFloatingPointState` deshabilita las interrupciones** (`_disable()`)
+  mientras copia el estado, y `ntoskrnl/ke/i386/thrdini.c:452` avisa de que
+  "ISRs can change FPU state, so disable interrupts while checking". La copia
+  del estado extendido tambien las deshabilita: `FXSAVE` no es atomica.
+- **i386 sin FPU**: `KeI386NpxPresent` decide si hay FPU. Si la maquina no lo
+  tiene, el guardado devuelve `STATUS_NOT_SUPPORTED` y el test se **salta**
+  el round trip y lo dice.
+- **El estado flotante del hilo que llama**: si el driver usa registros de
+  coma flotante, el compilador puede suponer que estan intactos; se usa el
+  patron seguro (el registro `ST0` de la pila x87, tocado solo con codigo en
+  linea, y ningun `double` en C) y no se confia en un `double` en una variable
+  local. El valor que se apila y el que se lee son **patrones de bits**
+  (`ULONG64`), no numeros en C.
+- **El driver se compila sin SSE** (`-march=pentium`), asi que el valor se
+  mueve con la pila x87 y no con los registros `XMM`.
+- `boot/bootdata/livecd/nt6regtest.cmd` tiene finales de linea **CRLF**: se
+  edita con un script que escriba `\r\n`.
+- Nunca stagear `ntoskrnl/io/iomgr/rwverify.c` (fichero debris **sin
+  trackear**): stagear ficheros explicitos, nunca `git add -A`.
+- Documentacion **sin tildes** ni caracteres exoticos.
+
+## 10. Que sigue despues de la rebanada del estado extendido
 
 1. **La familia de procesadores que queda**, ya fuera de los grupos, los
-   nodos, las relaciones, los avisos de hot-add y el DPC dirigido:
-   `KeSaveExtendedProcessorState` y `KeRestoreExtendedProcessorState` (el
-   estado extendido de los registros, que necesita `XSAVE`, que el arbol no
-   implementa), y las de contadores de hardware (`KeQueryPerformanceCounter`,
-   `KeQueryHardwareCounterConfiguration` y `KeSetHardwareCounterConfiguration`).
-   Con E6.7 cerrada, el inventario deprimido de la etapa (37 primitivas `Ke*`
-   declaradas en `sdk/include/xdk/kefuncs.h` que el kernel no exportaba) tiene
-   **veintiuna** cerradas por las rebanadas E6.1 a E6.7. Lo que queda de la
-   familia de procesadores son las del **estado extendido** (que necesitan
-   `XSAVE`) y las de los **contadores de hardware**.
+   nodos, las relaciones, los avisos de hot-add, el DPC dirigido y el estado
+   extendido: las de **contadores de hardware**
+   (`KeQueryPerformanceCounter`, `KeQueryHardwareCounterConfiguration` y
+   `KeSetHardwareCounterConfiguration`), y las de **timers** y **caches** del
+   inventario completo. Con E6.8 cerrada, el inventario deprimido de la etapa
+   (37 primitivas `Ke*` declaradas en `sdk/include/xdk/kefuncs.h` que el
+   kernel no exportaba) tiene **veintitres** cerradas por las rebanadas E6.1
+   a E6.8. Lo que queda de la familia de procesadores son los **contadores de
+   hardware**.
 2. **La maquina de estados de `IRP_MN_START_DEVICE`**, que quedo pendiente
    al cerrar la Etapa 5 (hoy `PiIrpStartDevice()` tira el estado que
    devuelve el driver y el propio codigo admite que Vista lo hace
