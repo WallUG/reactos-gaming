@@ -1010,7 +1010,7 @@ Se escribieron antes del cambio, en `/home/demox/orch/ESTADO-e6.md`.
 | Hash | Commit |
 | --- | --- |
 | `40605592cd8` | `[NT6] Implementa las relaciones entre procesadores del kernel` (E6.5, codigo) |
-| `PENDIENTE-DOCS` | `[NT6] Documenta la rebanada de relaciones entre procesadores` (E6.5, documentacion) |
+| `f81147b1833` | `[NT6] Documenta la rebanada de relaciones entre procesadores` (E6.5, documentacion) |
 
 ### 6.7 Verificacion ejecutada
 
