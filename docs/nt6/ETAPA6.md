@@ -1362,8 +1362,14 @@ en el log de serie antes de culpar al codigo.
    estado extendido de los registros, con `KeSetTargetProcessorDpcEx`), y las
    de contadores de hardware (`KeQueryPerformanceCounter`,
    `KeQueryHardwareCounterConfiguration` y `KeSetHardwareCounterConfiguration`).
-   Con E6.6 cerrada, el inventario deprimido de la etapa baja de las
-   diecinueve primitivas `Ke*` pendientes a **quince**.
+   Con E6.6 cerrada, el inventario deprimido de la etapa (37 primitivas `Ke*`
+   declaradas en `sdk/include/xdk/kefuncs.h` que el kernel no exportaba) tiene
+   **veinte** cerradas por las rebanadas E6.1 a E6.6. Lo que queda de la
+   familia de procesadores son las del **estado extendido** (que necesitan
+   `XSAVE`, que el arbol no implementa) y las del **DPC dirigido**
+   (`KeSetTargetProcessorDpcEx`), que si son un objetivo razonable: la
+   legacy `KeSetTargetProcessorDpc` ya esta en el kernel
+   (`ntoskrnl/ke/dpc.c:989`).
 2. **La maquina de estados de `IRP_MN_START_DEVICE`**, que quedo pendiente
    al cerrar la Etapa 5 (hoy `PiIrpStartDevice()` tira el estado que
    devuelve el driver y el propio codigo admite que Vista lo hace
