@@ -703,6 +703,7 @@ apitest propio).
 ### 3.4 Commits recientes (no reverterlos)
 
 ```
+107c7a36ca0 [NT6] Documenta la rebanada del estado extendido de los registros
 e0038115b4d [NT6] Implementa las primitivas de estado extendido de los registros del kernel
 e7fb15afa71 [NT6] Documenta la rebanada del DPC dirigido a un procesador concreto
 33b704cf66e [NT6] Implementa el DPC dirigido a un procesador concreto del kernel
