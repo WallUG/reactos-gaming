@@ -651,6 +651,7 @@
 @ stdcall -version=0x600+ KeQueryHighestNodeNumber()
 ;@ cdecl -arch=x86_64 KeQueryMultiThreadProcessorSet
 ;@ cdecl -arch=x86_64 KeQueryPrcbAddress
+@ stdcall -version=0x600+ KeQueryLogicalProcessorRelationship(ptr long ptr ptr)
 @ stdcall -version=0x600+ KeQueryMaximumGroupCount()
 @ stdcall -version=0x600+ KeQueryMaximumProcessorCount()
 @ stdcall -version=0x600+ KeQueryMaximumProcessorCountEx(long)

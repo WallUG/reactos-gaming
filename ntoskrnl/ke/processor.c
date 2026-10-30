@@ -318,6 +318,275 @@ KeQueryNodeActiveAffinity(
     }
 }
 
+/* The size of the fixed part of a SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX
+ * entry: the type of the relationship and the size of the entry. The variable
+ * part of the entry, if it has one, follows it. */
+#define KI_LPR_HEADER_SIZE \
+    FIELD_OFFSET(SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX, Processor)
+
+/* The size of each kind of entry: the header plus the payload it carries.
+ * The sizes are always measured with sizeof, never calculated by hand. */
+#define KI_LPR_PROCESSOR_SIZE (KI_LPR_HEADER_SIZE + sizeof(PROCESSOR_RELATIONSHIP))
+#define KI_LPR_NUMA_SIZE      (KI_LPR_HEADER_SIZE + sizeof(NUMA_NODE_RELATIONSHIP))
+#define KI_LPR_GROUP_SIZE     (KI_LPR_HEADER_SIZE + sizeof(GROUP_RELATIONSHIP))
+
+/**
+ * Fills a processor relationship entry, the one of a core or the one of a
+ * package.
+ *
+ * \param Information The entry to fill.
+ * \param Relationship The type of the relationship.
+ * \param Mask The mask of the processors of the core or of the package.
+ */
+static
+VOID
+KiFillProcessorRelationship(
+    _Out_ PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX Information,
+    _In_ LOGICAL_PROCESSOR_RELATIONSHIP Relationship,
+    _In_ KAFFINITY Mask)
+{
+    PPROCESSOR_RELATIONSHIP Processor = &Information->Processor;
+
+    Information->Relationship = Relationship;
+    Information->Size = KI_LPR_PROCESSOR_SIZE;
+
+    Processor->Flags = 0;
+    Processor->EfficiencyClass = 0;
+    RtlZeroMemory(Processor->Reserved, sizeof(Processor->Reserved));
+    Processor->GroupCount = 1;
+    Processor->GroupMask[0].Mask = Mask;
+    Processor->GroupMask[0].Group = 0;
+    RtlZeroMemory(Processor->GroupMask[0].Reserved, sizeof(Processor->GroupMask[0].Reserved));
+}
+
+/**
+ * Fills the relationship entry of the only group of the system.
+ *
+ * \param Information The entry to fill.
+ */
+static
+VOID
+KiFillGroupRelationship(
+    _Out_ PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX Information)
+{
+    PGROUP_RELATIONSHIP Group = &Information->Group;
+
+    Information->Relationship = RelationGroup;
+    Information->Size = KI_LPR_GROUP_SIZE;
+
+    Group->MaximumGroupCount = 1;
+    Group->ActiveGroupCount = 1;
+    RtlZeroMemory(Group->Reserved, sizeof(Group->Reserved));
+    /* The counts of a group are UCHAR, so the truncation is explicit. */
+    Group->GroupInfo[0].MaximumProcessorCount = (UCHAR)KeMaximumProcessors;
+    Group->GroupInfo[0].ActiveProcessorCount = (UCHAR)KiCountActiveProcessors();
+    RtlZeroMemory(Group->GroupInfo[0].Reserved, sizeof(Group->GroupInfo[0].Reserved));
+    Group->GroupInfo[0].ActiveProcessorMask = KeActiveProcessors;
+}
+
+/**
+ * Fills the relationship entry of the only node of the system.
+ *
+ * \param Information The entry to fill.
+ */
+static
+VOID
+KiFillNumaNodeRelationship(
+    _Out_ PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX Information)
+{
+    PNUMA_NODE_RELATIONSHIP Node = &Information->NumaNode;
+
+    Information->Relationship = RelationNumaNode;
+    Information->Size = KI_LPR_NUMA_SIZE;
+
+    Node->NodeNumber = 0;
+    RtlZeroMemory(Node->Reserved, sizeof(Node->Reserved));
+    Node->GroupMask.Mask = KeActiveProcessors;
+    Node->GroupMask.Group = 0;
+    RtlZeroMemory(Node->GroupMask.Reserved, sizeof(Node->GroupMask.Reserved));
+}
+
+/**
+ * Retrieves the relationships of a logical processor.
+ *
+ * The buffer is a packed sequence of SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX
+ * entries, and every entry carries its own size, because the end of the entry
+ * is variable. This kernel has no CPU topology: every processor is its own
+ * core, and there is one package, one group and one node.
+ *
+ * \param ProcessorNumber Optional pointer to the processor to query. If it is
+ *                        NULL, the current processor is the one queried.
+ * \param RelationshipType The type of the relationship to retrieve.
+ * \param Information Optional pointer to the buffer that receives the entries.
+ *                    If it is NULL, only the size is reported.
+ * \param Length Pointer to the size of the buffer, in bytes. It receives the
+ *               size that is needed, or the size that was used.
+ *
+ * \return NTSTATUS STATUS_SUCCESS, STATUS_INFO_LENGTH_MISMATCH if the size was
+ *         only probed, STATUS_BUFFER_TOO_SMALL if the buffer is too small,
+ *         STATUS_NOT_SUPPORTED for a relationship this kernel does not know
+ *         and STATUS_INVALID_PARAMETER for an invalid parameter.
+ */
+NTSTATUS
+NTAPI
+KeQueryLogicalProcessorRelationship(
+    _In_opt_ PPROCESSOR_NUMBER ProcessorNumber,
+    _In_ LOGICAL_PROCESSOR_RELATIONSHIP RelationshipType,
+    _Out_writes_bytes_opt_(*Length) PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX Information,
+    _Inout_ PULONG Length)
+{
+    PROCESSOR_NUMBER CurrentProcessor;
+    ULONG ActiveCount;
+    ULONG ProcessorIndex;
+    ULONG RequiredSize;
+    PUCHAR Cursor;
+
+    if (Length == NULL)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    switch (RelationshipType)
+    {
+        case RelationProcessorCore:
+        case RelationNumaNode:
+        case RelationProcessorPackage:
+        case RelationGroup:
+        case RelationAll:
+            break;
+
+        case RelationCache:
+            /* This kernel does not expose the cache topology. */
+            return STATUS_NOT_SUPPORTED;
+
+        default:
+            return STATUS_INVALID_PARAMETER;
+    }
+
+    ActiveCount = KiCountActiveProcessors();
+
+    if (ProcessorNumber != NULL)
+    {
+        if (ProcessorNumber->Group != 0)
+        {
+            return STATUS_INVALID_PARAMETER;
+        }
+
+        if (ProcessorNumber->Number >= ActiveCount)
+        {
+            return STATUS_INVALID_PARAMETER;
+        }
+
+        ProcessorIndex = ProcessorNumber->Number;
+    }
+    else
+    {
+        KeGetCurrentProcessorNumberEx(&CurrentProcessor);
+        ProcessorIndex = CurrentProcessor.Number;
+    }
+
+    switch (RelationshipType)
+    {
+        case RelationProcessorCore:
+        case RelationProcessorPackage:
+            RequiredSize = KI_LPR_PROCESSOR_SIZE;
+            break;
+
+        case RelationNumaNode:
+            RequiredSize = KI_LPR_NUMA_SIZE;
+            break;
+
+        case RelationGroup:
+            RequiredSize = KI_LPR_GROUP_SIZE;
+            break;
+
+        default: /* RelationAll */
+            if (ProcessorNumber != NULL)
+            {
+                RequiredSize = KI_LPR_PROCESSOR_SIZE;
+            }
+            else
+            {
+                RequiredSize = ActiveCount * KI_LPR_PROCESSOR_SIZE;
+            }
+            RequiredSize += KI_LPR_GROUP_SIZE + KI_LPR_NUMA_SIZE + KI_LPR_PROCESSOR_SIZE;
+            break;
+    }
+
+    if (Information == NULL)
+    {
+        /* Probing call: only the needed size is reported. */
+        *Length = RequiredSize;
+        return STATUS_INFO_LENGTH_MISMATCH;
+    }
+
+    if (*Length < RequiredSize)
+    {
+        /* The buffer does not fit, so it is left exactly as the caller left it. */
+        *Length = RequiredSize;
+        return STATUS_BUFFER_TOO_SMALL;
+    }
+
+    Cursor = (PUCHAR)Information;
+
+    switch (RelationshipType)
+    {
+        case RelationProcessorCore:
+            KiFillProcessorRelationship((PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX)Cursor,
+                                        RelationProcessorCore,
+                                        (KAFFINITY)1 << ProcessorIndex);
+            break;
+
+        case RelationProcessorPackage:
+            KiFillProcessorRelationship((PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX)Cursor,
+                                        RelationProcessorPackage,
+                                        KeActiveProcessors);
+            break;
+
+        case RelationNumaNode:
+            KiFillNumaNodeRelationship((PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX)Cursor);
+            break;
+
+        case RelationGroup:
+            KiFillGroupRelationship((PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX)Cursor);
+            break;
+
+        default: /* RelationAll */
+            if (ProcessorNumber != NULL)
+            {
+                KiFillProcessorRelationship((PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX)Cursor,
+                                            RelationProcessorCore,
+                                            (KAFFINITY)1 << ProcessorIndex);
+                Cursor += KI_LPR_PROCESSOR_SIZE;
+            }
+            else
+            {
+                for (ProcessorIndex = 0; ProcessorIndex < ActiveCount; ProcessorIndex++)
+                {
+                    KiFillProcessorRelationship((PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX)Cursor,
+                                                RelationProcessorCore,
+                                                (KAFFINITY)1 << ProcessorIndex);
+                    Cursor += KI_LPR_PROCESSOR_SIZE;
+                }
+            }
+
+            KiFillGroupRelationship((PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX)Cursor);
+            Cursor += KI_LPR_GROUP_SIZE;
+
+            KiFillNumaNodeRelationship((PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX)Cursor);
+            Cursor += KI_LPR_NUMA_SIZE;
+
+            KiFillProcessorRelationship((PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX)Cursor,
+                                        RelationProcessorPackage,
+                                        KeActiveProcessors);
+            break;
+    }
+
+    *Length = RequiredSize;
+
+    return STATUS_SUCCESS;
+}
+
 /**
  * Retrieves the number of the current processor.
  *

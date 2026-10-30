@@ -326,4 +326,12 @@ if exist "%WINDIR%\bin\KeThreadAffinity_drv.sys" (
     dbgprint --process --timeout 180 "%WINDIR%\bin\kmtest.exe KeThreadAffinity"
 )
 
+rem The processor relationship contract of the kernel: the core, the
+rem group, the node and the package of a processor, and the size of
+rem the buffer that the kernel needs to answer the query.
+if exist "%WINDIR%\bin\KeLogicalProcessorRelationship_drv.sys" (
+    dbgprint NT6SUITE KeLogicalProcessorRelationship
+    dbgprint --process --timeout 180 "%WINDIR%\bin\kmtest.exe KeLogicalProcessorRelationship"
+)
+
 dbgprint NT6REGTEST-DONE

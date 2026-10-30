@@ -67,4 +67,18 @@ add_importlibs(KeThreadAffinity_drv ntoskrnl hal)
 target_compile_definitions(KeThreadAffinity_drv PRIVATE KMT_STANDALONE_DRIVER)
 add_rostests_file(TARGET KeThreadAffinity_drv)
 
+#
+# KeLogicalProcessorRelationship
+#
+list(APPEND KELOGICALPROCESSORRELATIONSHIP_DRV_SOURCE
+    ../kmtest_drv/kmtest_standalone.c
+    KeLogicalProcessorRelationship_drv.c)
+
+add_library(KeLogicalProcessorRelationship_drv MODULE ${KELOGICALPROCESSORRELATIONSHIP_DRV_SOURCE})
+set_module_type(KeLogicalProcessorRelationship_drv kernelmodedriver)
+target_link_libraries(KeLogicalProcessorRelationship_drv kmtest_printf ${PSEH_LIB})
+add_importlibs(KeLogicalProcessorRelationship_drv ntoskrnl hal)
+target_compile_definitions(KeLogicalProcessorRelationship_drv PRIVATE KMT_STANDALONE_DRIVER)
+add_rostests_file(TARGET KeLogicalProcessorRelationship_drv)
+
 endif()
