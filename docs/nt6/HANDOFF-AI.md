@@ -687,6 +687,8 @@ apitest propio).
 ### 3.4 Commits recientes (no reverterlos)
 
 ```
+b5fd4387e98 [NT6] Anade la corrida final de la rebanada de avisos de processor hot-add
+53ad26c05d7 [NT6] Ajusta la cuenta del inventario de primitivas de la etapa
 a29bc6b4b18 [NT6] Documenta la rebanada de avisos de processor hot-add
 957f4b110a9 [NT6] Implementa los avisos de processor hot-add del kernel
 f81147b1833 [NT6] Documenta la rebanada de relaciones entre procesadores
