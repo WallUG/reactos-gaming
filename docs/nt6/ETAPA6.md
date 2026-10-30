@@ -1283,8 +1283,8 @@ Se escribieron antes del cambio, en `/home/demox/orch/ESTADO-e6.md`.
 
 | Hash | Commit |
 | --- | --- |
-| (codigo) | `[NT6] Implementa los avisos de processor hot-add del kernel` |
-| (documentacion) | `[NT6] Documenta la rebanada de avisos de processor hot-add` |
+| `957f4b110a9` | `[NT6] Implementa los avisos de processor hot-add del kernel` (E6.6, codigo) |
+| `a29bc6b4b18` | `[NT6] Documenta la rebanada de avisos de processor hot-add` (E6.6, documentacion) |
 
 ### 7.7 Verificacion ejecutada
 

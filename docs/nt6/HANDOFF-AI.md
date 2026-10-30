@@ -687,6 +687,8 @@ apitest propio).
 ### 3.4 Commits recientes (no reverterlos)
 
 ```
+a29bc6b4b18 [NT6] Documenta la rebanada de avisos de processor hot-add
+957f4b110a9 [NT6] Implementa los avisos de processor hot-add del kernel
 f81147b1833 [NT6] Documenta la rebanada de relaciones entre procesadores
 40605592cd8 [NT6] Implementa las relaciones entre procesadores del kernel
 2847ee8defb [NT6] Documenta la rebanada de nodos de procesador
