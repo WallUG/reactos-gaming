@@ -769,6 +769,7 @@ cerrada (codigo, con apitest propio).
 ### 3.4 Commits recientes (no reverterlos)
 
 ```
+1f83c2a3352 [NT6] Documenta la rebanada del path de presentacion display-only de dxgkrnl
 0847c863432 [NT6] Implementa el path de presentacion display-only de dxgkrnl con modelo de buffers
 107c7a36ca0 [NT6] Documenta la rebanada del estado extendido de los registros
 e0038115b4d [NT6] Implementa las primitivas de estado extendido de los registros del kernel
