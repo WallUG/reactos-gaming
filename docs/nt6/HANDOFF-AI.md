@@ -699,6 +699,7 @@ apitest propio).
 ### 3.4 Commits recientes (no reverterlos)
 
 ```
+e7fb15afa71 [NT6] Documenta la rebanada del DPC dirigido a un procesador concreto
 33b704cf66e [NT6] Implementa el DPC dirigido a un procesador concreto del kernel
 b5fd4387e98 [NT6] Anade la corrida final de la rebanada de avisos de processor hot-add
 53ad26c05d7 [NT6] Ajusta la cuenta del inventario de primitivas de la etapa
