@@ -17,9 +17,9 @@ propia y su verificacion en las dos lineas base (`0x502` y `0x600`).
 
 | Punto del plan | Estado | Evidencia |
 | --- | --- | --- |
-| Portar las diferencias pendientes de `ke`, `mm`, `ob`, `ps`, `io`, `ex`, `se` y `cm`, segun el inventario real | empezada | La primera rebanada (E6.1) implementa la numeracion de procesadores del kernel (`ke`): `KeGetProcessorNumberFromIndex` y `KeGetProcessorIndexFromNumber` (seccion 2). La segunda (E6.2) implementa la enumeracion con grupos: `KeQueryActiveGroupCount`, `KeQueryMaximumGroupCount`, `KeQueryActiveProcessorCountEx`, `KeQueryMaximumProcessorCountEx`, `KeQueryGroupAffinity`, `KeGetCurrentProcessorNumberEx` y `KeQueryMaximumProcessorCount` (seccion 3). La tercera (E6.3) implementa la afinidad por hilo (seccion 4), la cuarta (E6.4) los nodos de procesador (seccion 5) y la quinta (E6.5) las relaciones entre procesadores (seccion 6) |
+| Portar las diferencias pendientes de `ke`, `mm`, `ob`, `ps`, `io`, `ex`, `se` y `cm`, segun el inventario real | empezada | La primera rebanada (E6.1) implementa la numeracion de procesadores del kernel (`ke`): `KeGetProcessorNumberFromIndex` y `KeGetProcessorIndexFromNumber` (seccion 2). La segunda (E6.2) implementa la enumeracion con grupos: `KeQueryActiveGroupCount`, `KeQueryMaximumGroupCount`, `KeQueryActiveProcessorCountEx`, `KeQueryMaximumProcessorCountEx`, `KeQueryGroupAffinity`, `KeGetCurrentProcessorNumberEx` y `KeQueryMaximumProcessorCount` (seccion 3). La tercera (E6.3) implementa la afinidad por hilo (seccion 4), la cuarta (E6.4) los nodos de procesador (seccion 5), la quinta (E6.5) las relaciones entre procesadores (seccion 6), la sexta (E6.6) los avisos de processor hot-add (seccion 7) y la septima (E6.7) el DPC dirigido a un procesador concreto (seccion 8) |
 | Revisar llamadas de sistema, estructuras de procesos e hilos, gestion de memoria, sincronizacion y ABI de controladores | parcial | La ABI de controladores ya tiene su propio camino (`docs/nt6/CONTRATOS-NT6.md` y la Etapa 5). Las estructuras de procesos e hilos y la gestion de memoria del kernel siguen sin tocar |
-| Integrar HAL, inicializacion, interrupciones y **gestion de procesadores** | parcial | E6.1 da la numeracion de procesadores, E6.2 la enumeracion con grupos, E6.3 la afinidad por hilo, E6.4 los nodos de procesador y E6.5 las relaciones entre procesadores. El HAL, la inicializacion y el camino de interrupciones siguen sin tocar |
+| Integrar HAL, inicializacion, interrupciones y **gestion de procesadores** | parcial | E6.1 da la numeracion de procesadores, E6.2 la enumeracion con grupos, E6.3 la afinidad por hilo, E6.4 los nodos de procesador, E6.5 las relaciones entre procesadores, E6.6 los avisos de hot-add y E6.7 el DPC dirigido. El HAL, la inicializacion y el camino de interrupciones siguen sin tocar |
 | Arrancar primero en maquinas virtuales y configuraciones minimas | hecha | Toda la verificacion de esta etapa se hace con `qemu-system-i386` (`tools/nt6/regtest.py` y `tools/nt6/smoke.py`), sobre el LiveCD y sobre el sistema instalado |
 | Activar progresivamente las funcionalidades nuevas, manteniendo una ruta de inversion mientras sea viable | parcial | Cada API nueva del kernel se exporta con `-version=0x600+`, asi que el conjunto de exportaciones de 5.2 no cambia y la variante de 5.2 sigue siendo la ruta de inversion |
 
@@ -28,11 +28,12 @@ del XDK del arbol (`sdk/include/xdk/kefuncs.h`) y el `.spec` del kernel
 (`ntoskrnl/ntoskrnl.spec`): hay 37 primitivas `Ke*` declaradas para modo
 kernel que el kernel **no exporta**, y la mayoria son de la familia de
 procesadores y de afinidad que Windows 7 introdujo con los grupos de
-procesadores. **E6.1, E6.2, E6.3, E6.4 y E6.5 han cerrado dieciocho de ellas**
-(las dos de numeracion, las siete de enumeracion, las cuatro de afinidad por
-hilo, las cuatro de nodos de procesador y la de relaciones entre procesadores);
-lo que queda ya no es de esta familia: son primitivas de timers, de caches, de
-callbacks de processor, de estado extendido y de contadores de hardware.
+procesadores. **E6.1 a E6.7 han cerrado veintiuna de ellas** (las dos de
+numeracion, las siete de enumeracion, las cuatro de afinidad por hilo, las
+cuatro de nodos de procesador, la de relaciones entre procesadores, las dos de
+avisos de processor hot-add y la del DPC dirigido); lo que queda ya no es de
+esta familia: son primitivas de timers, de caches, de estado extendido y de
+contadores de hardware.
 
 ## 2. Rebanada E6.1: la numeracion de procesadores del kernel
 
@@ -1354,22 +1355,242 @@ cuenta como perdidas. Un "missing" de las suites de `ke` **no** es
 obligatoriamente un fallo de la rebanada: hay que mirar el asercion del heap
 en el log de serie antes de culpar al codigo.
 
-## 8. Que sigue despues de la rebanada de los avisos de processor hot-add
+## 8. Rebanada E6.7: el DPC dirigido a un procesador concreto
+
+### 8.1 Por que esta rebanada
+
+Con E6.1 a E6.6 el kernel sabe **preguntar** por los procesadores (numeracion,
+grupos, afinidad por hilo, nodos y relaciones) y **avisar** de que el conjunto
+de procesadores ha cambiado (los callbacks de hot-add). Faltaba la otra forma
+que tiene un driver de decir "esto corre en el procesador N": el **DPC
+dirigido**.
+
+Windows lo hace con `KeSetTargetProcessorDpcEx`, la variante de Windows 7 de
+la API que fija **a que procesador** se encola un DPC. A diferencia de la
+legacy (`KeSetTargetProcessorDpc`, que ya esta en el kernel desde hace
+tiempo), la variante `Ex` acepta un `PROCESSOR_NUMBER` (grupo y numero) en vez
+de un numero suelto y **devuelve un estado**, asi que puede informar de que la
+peticion no se puede satisfacer.
+
+En el arbol estaba **declarada** (`sdk/include/xdk/kefuncs.h:1278`, en el
+bloque `_WDMDDK_` bajo `#if (NTDDI_VERSION >= NTDDI_WIN7)`), con `NTKERNELAPI`
+**puesto**, y **sin implementar en ninguna parte**: no estaba en el kernel, no
+estaba en la biblioteca estatica `sdk/lib/drivers/ntoskrnl_vista/` y **ningun**
+fichero del arbol la llamaba. Asi que es una API **nueva** del kernel.
+
+### 8.2 Que se implementa
+
+**Kernel**
+
+1. `KeSetTargetProcessorDpcEx()` en `ntoskrnl/ke/dpc.c`, al lado de la legacy
+   `KeSetTargetProcessorDpc()`, con la que comparte el mecanismo.
+2. La exportacion en `ntoskrnl/ntoskrnl.spec`, en su sitio alfabetico, con
+   `-version=0x600+`: `KeSetTargetProcessorDpcEx(ptr ptr)`.
+
+**Pruebas**
+
+3. Una suite propia `KeTargetProcessorDpc` con el patron de los drivers en
+   modo kernel de kmtest (`modules/rostests/kmtests/ntos_ke/`): el driver hace
+   las comprobaciones en modo kernel y la parte de modo usuario solo carga el
+   driver. El alta en el arnes esta en
+   `boot/bootdata/livecd/nt6regtest.cmd`.
+
+**Lo que NO se toca**
+
+4. `sdk/include/xdk/kefuncs.h`: el prototipo **ya** tiene `NTKERNELAPI` y su
+   firma **no** cambia.
+5. La estructura `KDPC` ni el despacho de los DPC: el mecanismo de ReactOS (el
+   campo `Number`) ya es el que hace falta.
+6. La legacy `KeSetTargetProcessorDpc()`: ni su firma ni su comportamiento.
+
+### 8.3 La semantica y sus desviaciones
+
+#### El DPC dirigido
+
+- `KeSetTargetProcessorDpcEx(Dpc, ProcNumber)` **fija el procesador destino**
+  del DPC y devuelve `STATUS_SUCCESS`.
+- El **grupo** tiene que ser el **0**: este kernel **no tiene grupos de
+  procesadores** (D23), asi que un `Group != 0` se **rechaza sin
+  excepciones** con `STATUS_INVALID_PARAMETER` (**D44**), con el mismo criterio
+  que D29 y D31: la funcion devuelve `NTSTATUS`, asi que puede informar del
+  error, y una excepcion en el kernel acabaria en un bugcheck del invitado.
+- El **numero** tiene que ser el de un **procesador activo**: su bit tiene que
+  estar puesto en `KeActiveProcessors`. Un procesador apagado no puede
+  ejecutar un DPC, asi que se rechaza con `STATUS_INVALID_PARAMETER`
+  (**D46**). La comprobacion se hace con la mascara de los activos, no con
+  `MAXIMUM_PROCESSORS`.
+- `ProcNumber == NULL` se rechaza con `STATUS_INVALID_PARAMETER`, y `Dpc ==
+  NULL` tambien (**D45**).
+- El efecto es **exactamente** el de la legacy: `Dpc->Number =
+  ProcNumber->Number + MAXIMUM_PROCESSORS`. Un rechazo **no toca** el DPC: su
+  numero se queda como el llamante lo dejo.
+- La legacy `KeSetTargetProcessorDpc()` **no cambia**: sigue fijando el
+  procesador por su numero y sin comprobar nada (es la API anterior).
+
+#### El mecanismo: el campo `Number`
+
+El mecanismo del DPC dirigido de ReactOS es el campo `Number` de la `KDPC`: un
+DPC dirigido lleva `Dpc->Number >= MAXIMUM_PROCESSORS`, y el numero real del
+procesador es `Dpc->Number - MAXIMUM_PROCESSORS` (el indice en
+`KiProcessorBlock`, que en este kernel con un solo grupo coincide con el numero
+de procesador). Lo comprueba la cola de DPC (`ntoskrnl/ke/dpc.c:741`) y las
+colas de temporizador (`:198` y `:410`): si el DPC no llega a su procesador, no
+se ejecuta. Por eso **no** hay que tocar ni la estructura `KDPC` ni el
+despacho.
+
+El despacho tiene un `ASSERT(Prcb == CurrentPrcb)` de sanity
+(`ntoskrnl/ke/dpc.c:752`), pero **esta desactivado** en `dpc.c` (`#define
+NDEBUG` antes de `#include <debug.h>`), asi que encolar un DPC dirigido a otro
+procesador desde el actual **no** bugchequea: la cola inserta en la cola del
+PRCB destino y, si hace falta, manda el IPI (`ntoskrnl/ke/dpc.c:859`).
+
+Las desviaciones respecto de Windows quedan anotadas en
+`MATRIZ-SOPORTE.md`:
+
+- **D44**: el **grupo** del `PROCESSOR_NUMBER` tiene que ser el **0**: este
+  kernel no tiene grupos de procesadores (D23), asi que un `Group != 0` se
+  rechaza con `STATUS_INVALID_PARAMETER` sin excepciones y sin `ASSERT` (un
+  `if` normal).
+- **D45**: un `Dpc == NULL` se rechaza con `STATUS_INVALID_PARAMETER` en vez
+  de tocar memoria nula: la funcion devuelve `NTSTATUS`, asi que puede
+  informar del error, y una excepcion en el kernel acabaria en un bugcheck del
+  invitado (mismo criterio que D29, D31 y D42).
+- **D46**: el **numero** del procesador tiene que ser el de un procesador
+  **activo** (su bit tiene que estar puesto en `KeActiveProcessors`): un
+  procesador apagado no puede ejecutar un DPC, asi que en ese caso el rechazo
+  es con `STATUS_INVALID_PARAMETER`.
+
+### 8.4 La prueba
+
+`modules/rostests/kmtests/ntos_ke/KeTargetProcessorDpc_drv.c` hace las
+comprobaciones en modo kernel (**24 checks, 0 fallos**), y la parte de modo
+usuario comprueba que el driver se carga:
+
+- un `PROCESSOR_NUMBER` valido (grupo 0 y el numero de un procesador activo)
+  devuelve `STATUS_SUCCESS`, y el numero del DPC es el del mecanismo de
+  ReactOS (`el numero + MAXIMUM_PROCESSORS`);
+- el DPC **se ejecuta en el procesador pedido**: el callback del DPC
+  comprueba con `KeGetCurrentProcessorNumberEx()` que corre en el numero que
+  se le pidio;
+- un `Group != 0` devuelve `STATUS_INVALID_PARAMETER` **sin excepciones** (la
+  llamada va dentro de un `_SEH2_TRY`) y **sin `ASSERT`**, y el DPC se queda
+  exactamente como estaba;
+- un numero de procesador **fuera de rango** (`MAXIMUM_PROCESSORS` y `0xFF`) y
+  un numero de un procesador **apagado** devuelven `STATUS_INVALID_PARAMETER`, y
+  tampoco tocan el DPC;
+- `ProcNumber == NULL` y `Dpc == NULL` devuelven `STATUS_INVALID_PARAMETER`;
+- la legacy `KeSetTargetProcessorDpc()` **sigue funcionando** igual que antes:
+  el DPC se ejecuta en el procesador pedido.
+
+La suite **solo se compila con el conjunto de exportaciones de Vista**
+(`DLL_EXPORT_VERSION GREATER_EQUAL 0x600`), porque es el unico conjunto de
+exports del kernel que tiene la funcion. El nombre de la suite ademas esta en
+la lista manual de tests de modo usuario de kmtest
+(`modules/rostests/kmtests/kmtest/testlist.c`), guarded con la definicion
+`KMT_KE_TARGET_PROCESSOR_DPC_TEST`, que solo se define en ese mismo caso: en la
+build de 5.2 el test no existe, ni en el binario ni en el arnes. La entrada
+va **entre** `KeProcessorNumber` y `KeThreadAffinity`, que es lo que impone el
+`strcmp` del array manual ("KeP" < "KeT" y "KeTa" < "KeTh").
+
+**Lo que el entorno no deja ver**: el invitado de la regresion arranca con **un
+solo procesador** ("1 System Processor" en el log de serie y
+`NUMBER_OF_PROCESSORS=1`), asi que **no hay ningun otro procesador activo** al
+que enviar un DPC. La parte de la prueba que manda el DPC a **otro**
+procesador se **salta** (`skip`), y la corrida da 24 checks, 0 fallos y 2
+saltados. Lo que si se verifica es el contrato completo sobre el procesador
+que existe: el DPC se ejecuta en el procesador pedido, el numero del DPC es el
+del mecanismo de ReactOS, y los cuatro rechazos.
+
+### 8.5 Criterios de aceptacion
+
+Se escribieron antes del cambio, en `/home/demox/orch/ESTADO-e6.md`.
+
+1. Build `0x600` limpio: `ninja` y `ninja bootcdregtest` en
+   `/home/demox/build-nt6-regtest-nt6` sin errores.
+2. Build `0x502` limpio: `ninja` y `ninja bootcdregtest` en
+   `/home/demox/build-nt6-regtest` sin errores.
+3. La funcion existe en `ntoskrnl/ke/dpc.c` y se exporta con
+   `-version=0x600+`: **una** entrada nueva en el `.def` de la build de 0x600 y
+   **cero** en el de 0x502 (el conjunto de exports de 5.2 no cambia). El
+   prototipo **ya** lleva `NTKERNELAPI` y no se toca.
+4. La suite propia `KeTargetProcessorDpc` da **0 fallos**.
+5. Regresion `0x600`: **86 suites** (85 + la nueva), la nueva con 0 fallos,
+   `missing=[]`, `crashed=[]` y **27 fallos** (los de la linea base, ninguno
+   nuevo).
+6. Regresion `0x502`: **70 suites**, la suite nueva no existe, **27 fallos**,
+   `missing=[]`, `crashed=[]`.
+7. Smoke de la `0x600`: `passed: true`.
+8. Commits separados: el de codigo con `[NT6] <resumen en espanol>` y el de
+   documentacion en otro commit, con los hashes en `HANDOFF-AI.md` seccion
+   3.4.
+
+### 8.6 Commit
+
+| Hash | Commit |
+| --- | --- |
+| `33b704cf66e` | `[NT6] Implementa el DPC dirigido a un procesador concreto del kernel` (E6.7, codigo) |
+
+### 8.7 Verificacion ejecutada
+
+| Comprobacion | Resultado |
+| --- | --- |
+| `ninja` + `ninja bootcdregtest` en `/home/demox/build-nt6-regtest-nt6` (0x600) | OK |
+| `ninja` + `ninja bootcdregtest` en `/home/demox/build-nt6-regtest` (0x502) | OK |
+| Exports del kernel | `ntoskrnl.def` de 0x600: `KeSetTargetProcessorDpcEx` (ord 693, `@8`), **una** entrada nueva. `ntoskrnl.def` de 0x502: **0** ocurrencias de la variante `Ex` |
+| Regresion 0x600 | **86 suites / 8406 checks / 27 fallos**, `finished: true`, `missing=[]`, `crashed=[]`, **0 asserts** del heap del SCM (`/tmp/opencode/e67run/reg.json`). La suite nueva `KeTargetProcessorDpc` da **24 checks / 0 fallos** (2 saltados, el envio a otro procesador); `KeProcessorChangeCallback` 42/0, `KeLogicalProcessorRelationship` 111/0, `KeProcessorNode` 23/0, `KeThreadAffinity` 22/0, `KeProcessorGroup` 22/0, `KeProcessorNumber` 14/0. Los 27 fallos son **exactamente** los de la linea base: las mismas 9 suites con los mismos recuentos que en `/tmp/opencode/e66run3/reg.json` |
+| Regresion 0x502 | **70 suites / 7796 checks / 27 fallos**, `finished: true`, `missing=[]`, `crashed=[]`, **0 asserts**, y la suite nueva **no existe** (como exige el criterio) (`/tmp/opencode/e67run502/reg.json`) |
+| Smoke (`tools/nt6/smoke.py --iso .../bootcdregtest.iso --profile session`) | **PASS** (`passed: true`, 105.9 s, version 6.0) |
+
+### 8.8 Las trampas de esta rebanada
+
+- **El prototipo no se ve desde el kernel, pero las estructuras si.** La
+  funcion esta en el bloque `#if (NTDDI_VERSION >= NTDDI_WIN7)` de
+  `kefuncs.h` y el kernel se compila con `_WIN32_WINNT=0x502`, asi que **el
+  kernel no ve el prototipo**: la definicion compila sin el y el compilador
+  **no comprueba los tipos**. Las **estructuras** (`KDPC` y
+  `PROCESSOR_NUMBER`) si se ven, porque `ketypes.h` lo incluyen
+  `ntifs.template.h:1111` y `wdm.template.h:246` y no estan detras de ninguna
+  guarda de version. El driver de la suite, en cambio, se compila con
+  `_WIN32_WINNT=0x601` y **si** ve el prototipo.
+- **El prototipo ya tenia `NTKERNELAPI`**, a diferencia de los de E6.6: no hay
+  que tocar `sdk/include/xdk/kefuncs.h`.
+- **El `ASSERT(Prcb == CurrentPrcb)` del despacho esta desactivado** en
+  `dpc.c` (`#define NDEBUG` antes de `#include <debug.h>`), de modo que
+  encolar un DPC dirigido a otro procesador no bugchequea. Si alguna vez se
+  activase, ese `ASSERT` habria que cambiarlo: el enrutado de la cola es lo
+  que garantiza que el DPC llegue a su procesador, no la funcion.
+- **El unico mecanismo de DPC dirigido del arbol es el campo `Number`**: no
+  hay que tocar la estructura `KDPC` ni el despacho.
+- **El invitado de la regresion es monoprocessor**: el log de serie dice "1
+  System Processor" y `NUMBER_OF_PROCESSORS=1`, asi que el caso del DPC
+  enviado a **otro** procesador no se puede ver en el arnes. La suite lo
+  salta en vez de fingir que lo ha comprobado.
+- `spec2def` **no soporta `short`**: aqui los dos argumentos son punteros, asi
+  que no hay problema (`ptr ptr`).
+- `PROCESSOR_NUMBER.Number` es un `UCHAR` y `MAXIMUM_PROCESSORS` es 32 en
+  x86, asi que el numero del DPC (el numero del procesador mas
+  `MAXIMUM_PROCESSORS`) cabe en el `USHORT` del campo `Number`.
+- `KeGetCurrentProcessorNumber()` esta obsoleto a partir de `NTDDI_WIN7`: para
+  el numero del procesador actual usa `KeGetCurrentPrcb()->Number` o
+  `KeGetCurrentProcessorNumberEx()`.
+- `UINT` no existe en modo kernel: en el driver se usa `ok_eq_int` con casts a
+  `INT`.
+- `boot/bootdata/livecd/nt6regtest.cmd` tiene finales de linea **CRLF**: se
+  edita con un script que escriba `\r\n`.
+
+## 9. Que sigue despues de la rebanada del DPC dirigido
 
 1. **La familia de procesadores que queda**, ya fuera de los grupos, los
-   nodos, las relaciones y los avisos de hot-add:
+   nodos, las relaciones, los avisos de hot-add y el DPC dirigido:
    `KeSaveExtendedProcessorState` y `KeRestoreExtendedProcessorState` (el
-   estado extendido de los registros, con `KeSetTargetProcessorDpcEx`), y las
-   de contadores de hardware (`KeQueryPerformanceCounter`,
+   estado extendido de los registros, que necesita `XSAVE`, que el arbol no
+   implementa), y las de contadores de hardware (`KeQueryPerformanceCounter`,
    `KeQueryHardwareCounterConfiguration` y `KeSetHardwareCounterConfiguration`).
-   Con E6.6 cerrada, el inventario deprimido de la etapa (37 primitivas `Ke*`
+   Con E6.7 cerrada, el inventario deprimido de la etapa (37 primitivas `Ke*`
    declaradas en `sdk/include/xdk/kefuncs.h` que el kernel no exportaba) tiene
-   **veinte** cerradas por las rebanadas E6.1 a E6.6. Lo que queda de la
+   **veintiuna** cerradas por las rebanadas E6.1 a E6.7. Lo que queda de la
    familia de procesadores son las del **estado extendido** (que necesitan
-   `XSAVE`, que el arbol no implementa) y las del **DPC dirigido**
-   (`KeSetTargetProcessorDpcEx`), que si son un objetivo razonable: la
-   legacy `KeSetTargetProcessorDpc` ya esta en el kernel
-   (`ntoskrnl/ke/dpc.c:989`).
+   `XSAVE`) y las de los **contadores de hardware**.
 2. **La maquina de estados de `IRP_MN_START_DEVICE`**, que quedo pendiente
    al cerrar la Etapa 5 (hoy `PiIrpStartDevice()` tira el estado que
    devuelve el driver y el propio codigo admite que Vista lo hace

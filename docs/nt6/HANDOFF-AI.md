@@ -35,7 +35,7 @@ El plan original esta en `/home/demox/PLAN_INTEGRACION_NT5.2_TO_NT6.0.md`
 | `docs/nt6/REGTEST.md` | Como funciona el arnes, como ejecutar cada variante, historial |
 | `docs/nt6/regtest-baseline.json` | Baseline machine-readable de la regresion |
 | `docs/nt6/ETAPA2.md`, `ETAPA3.md` | Detalle de las APIs de usuario implementadas y sus huecos |
-| `docs/nt6/ETAPA6.md` | **Etapa 6 (migracion del kernel)**: la numeracion de procesadores (E6.1), la enumeracion con grupos (E6.2), la afinidad por hilo (E6.3), los nodos de procesador (E6.4), las relaciones entre procesadores (E6.5) y los avisos de processor hot-add (E6.6), con su semantica, sus desviaciones, sus suites y los resultados medidos de las dos lineas base |
+| `docs/nt6/ETAPA6.md` | **Etapa 6 (migracion del kernel)**: la numeracion de procesadores (E6.1), la enumeracion con grupos (E6.2), la afinidad por hilo (E6.3), los nodos de procesador (E6.4), las relaciones entre procesadores (E6.5), los avisos de processor hot-add (E6.6) y el DPC dirigido (E6.7), con su semantica, sus desviaciones, sus suites y los resultados medidos de las dos lineas base |
 | `docs/nt6/ETAPA4.md` | **Plan de ejecucion de la Etapa 4 (graficos)**: decision 0x600-only, las 6 fases con sus criterios de aceptacion, los tres prototipos del usuario y su estado real, el hallazgo de que las dos mitades del prototipo no encajan, y la estrategia de agentes |
 | `docs/nt6/WDDM-ROADMAP.md` | Camino de largo plazo a WDDM completo con GPU (R0 a R7), dependencias entre segmentos y metricas de avance |
 | `docs/nt6/CONTRATOS-NT6.md` | Contratos NT 6.0 del NDK (ETHREAD/EPROCESS) |
@@ -150,7 +150,7 @@ Cuando un test falle y el error impreso no cuadre, **sospecha de esto primero**.
 | Config | Suites | Tests | Fallos | Condicionales | Perdidas | Crash |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | `0x502` (5.2) | 70 | 7803 | **27** | +10 (`SetConsoleWindowInfo`), +1 (`ServiceNetwork`, inestable) | 0 | 0 |
-| `0x600-nt6` (6.0) | 85 | 8382 | **27** | +10 (`SetConsoleWindowInfo`), +1 (`LockServiceDatabase`), +1 (`ServiceNetwork`, inestable) | 0 | 0 |
+| `0x600-nt6` (6.0) | 86 | 8406 | **27** | +10 (`SetConsoleWindowInfo`), +1 (`LockServiceDatabase`), +1 (`ServiceNetwork`, inestable) | 0 | 0 |
 
 Los 26 fallos estables de 5.2 (identicos en NT6): `FindActCtxSectionStringW` (10),
 `SystemFirmware` (10), `DefaultActCtx` (1), `JapaneseCalendar` (1),
@@ -192,7 +192,11 @@ las relaciones de nucleo, grupo, nodo y paquete. Desde la rebanada de los
 avisos de processor hot-add (E6.6) tiene **85**: se sumo
 `KeProcessorChangeCallback` (kmtest, **42 checks y 0 fallos**), el registro y
 el deregistro de los callbacks de cambio de procesadores y el aviso en dos
-rondas de los que ya existen.
+rondas de los que ya existen. Desde la rebanada del DPC dirigido (E6.7) tiene
+**86**: se sumo `KeTargetProcessorDpc` (kmtest, **24 checks y 0 fallos**), el
+DPC dirigido a un procesador concreto y el rechazo sin excepciones de un grupo
+inexistente, de un numero fuera de rango, de un procesador apagado y de un
+puntero nulo.
 **La ultima corrida verificada** (con el arreglo del SCM `5eaaa437a2e`, la
 seccion 4.13) da **28 fallos**: los 27 de la linea base mas el **1 condicional**
 de `LockServiceDatabase` (`*lpLockStatus->lpLockOwner`), con `missing=[]`,
@@ -263,6 +267,14 @@ corrida da **70 suites, 7796 checks y 27 fallos** (los 7796 son 7 menos que los
 7803 de la linea base porque el flake de `SetConsoleWindowInfo` dio 0 fallos
 esa vez). Smoke de la 0x600: `passed: true` (126.0 s). Detalle en
 `docs/nt6/ETAPA6.md` seccion 7.
+La corrida de la rebanada del DPC dirigido (E6.7) da **86 suites, 8406 checks y
+27 fallos** (`missing=[]`, `crashed=[]`, **0 asserts** del heap del SCM): se sumo
+`KeTargetProcessorDpc` (kmtest, **24 checks y 0 fallos**, con 2 saltados), con
+la definicion `KMT_KE_TARGET_PROCESSOR_DPC_TEST` que, como las anteriores,
+solo existe en la build con el conjunto de exportaciones de Vista. En 5.2 la
+suite **no existe** (ni en el binario ni en el arnes) y la corrida da **70
+suites, 7796 checks y 27 fallos**. Smoke de la 0x600: `passed: true` (105.9 s).
+Detalle en `docs/nt6/ETAPA6.md` seccion 8.
 **Ojo con el sintoma del heap del SCM**: se comio **dos de las tres** regresiones
 de 0x600 de la rebanada E6.5 (una en `ServiceArgs`, `heap.c:511`, y otra en
 `LockServiceDatabase`, `heap.c:519`), el fallo de entorno ya documentado en las
@@ -687,6 +699,7 @@ apitest propio).
 ### 3.4 Commits recientes (no reverterlos)
 
 ```
+33b704cf66e [NT6] Implementa el DPC dirigido a un procesador concreto del kernel
 b5fd4387e98 [NT6] Anade la corrida final de la rebanada de avisos de processor hot-add
 53ad26c05d7 [NT6] Ajusta la cuenta del inventario de primitivas de la etapa
 a29bc6b4b18 [NT6] Documenta la rebanada de avisos de processor hot-add
@@ -1810,6 +1823,21 @@ Estas te van a hacer perder una hora si no las sabes. Todas estan verificadas.
     `C_ASSERT`, de modo que un cambio de cabeceras rompe el build en vez de
     producir un fallo silencioso.
 
+19. **El invitado de la regresion arranca con UN SOLO procesador, aunque QEMU
+    se lance con `-smp 2`.** El log de serie dice "1 System Processor" y el
+    servicio de instalacion informa "NUMBER_OF_PROCESSORS=1". Consecuencia
+    para la suite del DPC dirigido (E6.7): **no hay ningun otro procesador
+    activo** al que
+    enviar un DPC, asi que el caso del DPC dirigido a **otro** procesador se
+    **salta** (`skip`) y la corrida da 24 checks, 0 fallos y 2 saltados. El
+    contrato que si se verifica es el del procesador que existe (el DPC se
+    ejecuta en el procesador pedido, el numero del DPC es el del mecanismo de
+    ReactOS y los cuatro rechazos). **No leas los 2 saltados como un
+    fallo**: son la consecuencia de que el invitado es monoprocessor, y la
+    suite lo dice en el mensaje del `skip`. Lo mismo aplica a cualquier
+    prueba de multiprocesamiento futuro: el arnes no puede verificar el
+    enrutado entre CPUs.
+
 ---
 
 ## 6. Comandos exactos (copiar y pegar)
@@ -2029,7 +2057,7 @@ python3 tools/nt6/inventory.py --help
    criterio de salida de la etapa). Ojo con la numeracion: las "Fases 5.1 a
    5.4" de este documento son sub-fases de la Etapa 4 (graficos, R0 a R3) y
    estan cerradas; la Etapa 5 del plan es otra cosa.
-   **La Etapa 6 (migracion del kernel) ha empezado y sus seis primeras
+   **La Etapa 6 (migracion del kernel) ha empezado y sus siete primeras
    rebanadas estan CERRADAS**: la numeracion de procesadores del kernel
    (`KeGetProcessorNumberFromIndex` y `KeGetProcessorIndexFromNumber`, en
    `ntoskrnl/ke/processor.c`, exportadas con `-version=0x600+`), con la suite
@@ -2064,8 +2092,14 @@ python3 tools/nt6/inventory.py --help
    **ronda de fallo** cuando el callback informa de un error, el handle como
    la propia entrada del registro y el rechazo sin excepciones de un handle
    invalido, con la suite propia `KeProcessorChangeCallback` (kmtest, **42
-   checks, 0 fallos**). Las
-   desviaciones D23 a D43 de `docs/nt6/MATRIZ-SOPORTE.md` documentan que el
+   checks, 0 fallos**), y el
+   **DPC dirigido** (`KeSetTargetProcessorDpcEx`, en `ntoskrnl/ke/dpc.c`,
+   exportada con `-version=0x600+`), con el efecto exacto de la legacy
+   (`Dpc->Number` = numero del procesador + `MAXIMUM_PROCESSORS`) y con el
+   rechazo sin excepciones de un grupo que no existe, de un numero fuera de
+   rango, de un procesador apagado y de un puntero nulo, con la suite propia
+   `KeTargetProcessorDpc` (kmtest, **24 checks, 0 fallos**). Las
+   desviaciones D23 a D46 de `docs/nt6/MATRIZ-SOPORTE.md` documentan que el
    arbol no tiene grupos de procesadores, que el centinela de error es
    `MAXIMUM_PROCESSORS` del arbol, que las APIs son de Windows 7 en el SDK
    pero se exportan con 0x600 porque el proyecto solo tiene dos conjuntos de
@@ -2090,13 +2124,15 @@ python3 tools/nt6/inventory.py --help
    **no tiene processor hot-add**, asi que el aviso de un procesador nuevo
    nunca llega (D41), que un handle que no es del kernel se rechaza sin
    excepciones y sin hacer nada (D42) y que el handle es la propia entrada del
-   registro (D43). La
+   registro (D43), que el grupo del DPC dirigido tiene que ser el cero (D44),
+   que un DPC nulo se rechaza con `STATUS_INVALID_PARAMETER` (D45) y que el
+   procesador destino del DPC tiene que estar activo (D46). La
    definicion de la etapa esta en `docs/nt6/ETAPA6.md`; el
    siguiente bloque es el de la **familia de procesadores que queda**, ya
-   fuera de los grupos, los nodos, las relaciones y los callbacks de
-   processor:
+   fuera de los grupos, los nodos, las relaciones, los callbacks de
+   processor y el DPC dirigido:
    `KeSaveExtendedProcessorState` y `KeRestoreExtendedProcessorState` (el
-   estado extendido de los registros, con `KeSetTargetProcessorDpcEx`) y los
+   estado extendido de los registros, que necesita `XSAVE`) y los
    contadores de hardware (`KeQueryPerformanceCounter`,
    `KeQueryHardwareCounterConfiguration` y
    `KeSetHardwareCounterConfiguration`).
@@ -2308,8 +2344,9 @@ modules/rostests/kmtests/ntos_ke/  kmtest de la numeracion de procesadores
                                hilo (etapa 6, E6.3), de los nodos de
                                procesador (etapa 6, E6.4), de las
                                relaciones entre procesadores (etapa 6,
-                               E6.5) y de los avisos de processor hot-add
-                               (etapa 6, E6.6): driver en modo kernel +
+                               E6.5), de los avisos de processor hot-add
+                               (etapa 6, E6.6) y del DPC dirigido (etapa 6,
+                               E6.7): driver en modo kernel +
                                test de modo usuario
 modules/rostests/kmtests/kmtest/testlist.c  lista MANUAL de los tests de modo
                                usuario de kmtest (trampa 12)
@@ -2333,6 +2370,8 @@ sdk/lib/drivers/ntoskrnl_vista/ke.c  las APIs de Vista+ para los drivers:
                                sus copias estaticas de las dos primitivas de
                                nodos se compilan solo en la linea de 5.2
                                (D33, trampa 14)
+ntoskrnl/ke/dpc.c               KeSetTargetProcessorDpcEx (etapa 6, E6.7),
+                               al lado de la legacy KeSetTargetProcessorDpc
 ntoskrnl/ke/thrdobj.c           KeSetSystemAffinityThreadEx,
                                KeRevertToUserAffinityThreadEx,
                                KeSetSystemGroupAffinityThread y
@@ -2410,12 +2449,12 @@ sustituido) que que haya una regresion real.
 
 ReactOS con migracion a NT 6.0; cuatro configuraciones que compilan y
 arrancan; regresion real con 70 suites sobre el sistema instalado en 5.2
-(7803 tests y 27 fallos estables) y 85 suites en 6.0 (8382 tests y 27 fallos),
-con la **Etapa 6 (migracion del kernel) empezada y sus seis primeras rebanadas
+(7796 tests y 27 fallos estables) y 86 suites en 6.0 (8406 tests y 27 fallos),
+con la **Etapa 6 (migracion del kernel) empezada y sus siete primeras rebanadas
 cerradas** (la numeracion de procesadores, la enumeracion con grupos, la
-afinidad por hilo, los nodos de procesador, las relaciones entre procesadores
-y los avisos de processor hot-add, las seis con suite propia de kmtest y con
-sus APIs exportadas solo en 0x600), el driver
+afinidad por hilo, los nodos de procesador, las relaciones entre procesadores,
+los avisos de processor hot-add y el DPC dirigido, las siete con suite propia
+de kmtest y con sus APIs exportadas solo en 0x600), el driver
 `dxgkrnl` **instalado y cargando** en el invitado, el handshake
 `dxgkrnl` <-> miniport (`\Device\DxgKrnl` + `IOCTL_VIDEO_DDI_FUNC_REGISTER` +
 `DpiInitialize`) **verificado con un kmtest de kernel**, el **miniport RDDM
