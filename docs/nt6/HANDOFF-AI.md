@@ -149,8 +149,8 @@ Cuando un test falle y el error impreso no cuadre, **sospecha de esto primero**.
 
 | Config | Suites | Tests | Fallos | Condicionales | Perdidas | Crash |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `0x502` (5.2) | 70 | 7796 | **27** | +10 (`SetConsoleWindowInfo`), +1 (`ServiceNetwork`, inestable) | 0 | 0 |
-| `0x600-nt6` (6.0) | 83 | 8229 | **27** | +10 (`SetConsoleWindowInfo`), +1 (`LockServiceDatabase`), +1 (`ServiceNetwork`, inestable) | 0 | 0 |
+| `0x502` (5.2) | 70 | 7803 | **27** | +10 (`SetConsoleWindowInfo`), +1 (`ServiceNetwork`, inestable) | 0 | 0 |
+| `0x600-nt6` (6.0) | 84 | 8340 | **27** | +10 (`SetConsoleWindowInfo`), +1 (`LockServiceDatabase`), +1 (`ServiceNetwork`, inestable) | 0 | 0 |
 
 Los 26 fallos estables de 5.2 (identicos en NT6): `FindActCtxSectionStringW` (10),
 `SystemFirmware` (10), `DefaultActCtx` (1), `JapaneseCalendar` (1),
@@ -185,7 +185,10 @@ fallos), el planificador de la GPU de `dxgkrnl` (contextos, prioridades y
 arbitraje por preempcion). Desde la rebanada de propiedades de dispositivo
 (DEVPKEY) tiene **79**: se sumo `PnpDevProps` (22 checks, 0 fallos), el
 contrato de las propiedades de dispositivo de punta a punta (kernel, servicio
-PnP, `setupapi` y `cfgmgr32`).
+PnP, `setupapi` y `cfgmgr32`). Desde la rebanada de relaciones entre
+procesadores (E6.5) tiene **84**: se sumo `KeLogicalProcessorRelationship`
+(kmtest, **111 checks y 0 fallos**), el contrato de buffer de dos llamadas y
+las relaciones de nucleo, grupo, nodo y paquete.
 **La ultima corrida verificada** (con el arreglo del SCM `5eaaa437a2e`, la
 seccion 4.13) da **28 fallos**: los 27 de la linea base mas el **1 condicional**
 de `LockServiceDatabase` (`*lpLockStatus->lpLockOwner`), con `missing=[]`,
@@ -238,6 +241,20 @@ build con el conjunto de exportaciones de Vista. En 5.2 la suite **no
 existe** y la corrida sigue en **70 suites, 7796 checks y 27 fallos**. Smoke
 de la 0x600: `passed: true` (107.9 s). Detalle en `docs/nt6/ETAPA6.md`
 seccion 5.
+La corrida de la rebanada de relaciones entre procesadores (E6.5) da **84
+suites, 8340 checks y 27 fallos** (`missing=[]`, `crashed=[]`): se sumo
+`KeLogicalProcessorRelationship` (kmtest, **111 checks y 0 fallos**), con la
+definicion `KMT_KE_LOGICAL_PROCESSOR_RELATIONSHIP_TEST` que, como las
+anteriores, solo existe en la build con el conjunto de exportaciones de Vista.
+En 5.2 la suite **no existe** y la corrida da **70 suites, 7803 checks y 27
+fallos**. Smoke de la 0x600: `passed: true` (113.0 s). Detalle en
+`docs/nt6/ETAPA6.md` seccion 6.
+**Ojo con el sintoma del heap del SCM**: se comio **dos de las tres** regresiones
+de 0x600 de la rebanada E6.5 (una en `ServiceArgs`, `heap.c:511`, y otra en
+`LockServiceDatabase`, `heap.c:519`), el fallo de entorno ya documentado en las
+secciones 4.13, 4.14 y 4.16. La tercera corrida paso entera. Cuando el
+sintoma sea ese, hay que **reintentar** la regresion y no leerlo como un fallo
+del codigo de la rebanada.
 La linea base de 0x502 **tambien** sube a **70 suites**
 (7780 + 16 checks): la suite nueva vive en `gdi32_apitest.exe`, que existe en
 las dos lineas, y resuelve las exports por nombre en `gdi32.dll` o, en 5.2, en
@@ -648,6 +665,7 @@ apitest propio).
 ### 3.4 Commits recientes (no reverterlos)
 
 ```
+40605592cd8 [NT6] Implementa las relaciones entre procesadores del kernel
 2847ee8defb [NT6] Documenta la rebanada de nodos de procesador
 1d2b1aed1c4 [NT6] Implementa las primitivas de nodos de procesador del kernel
 00b077002a8 [NT6] Documenta la rebanada de afinidad por hilo
@@ -1955,7 +1973,7 @@ python3 tools/nt6/inventory.py --help
    criterio de salida de la etapa). Ojo con la numeracion: las "Fases 5.1 a
    5.4" de este documento son sub-fases de la Etapa 4 (graficos, R0 a R3) y
    estan cerradas; la Etapa 5 del plan es otra cosa.
-   **La Etapa 6 (migracion del kernel) ha empezado y sus cuatro primeras
+   **La Etapa 6 (migracion del kernel) ha empezado y sus cinco primeras
    rebanadas estan CERRADAS**: la numeracion de procesadores del kernel
    (`KeGetProcessorNumberFromIndex` y `KeGetProcessorIndexFromNumber`, en
    `ntoskrnl/ke/processor.c`, exportadas con `-version=0x600+`), con la suite
@@ -1975,8 +1993,15 @@ python3 tools/nt6/inventory.py --help
    `KeQueryHighestNodeNumber`, en `ntoskrnl/ke/processor.c`, exportadas con
    `-version=0x600+`), con la suite propia `KeProcessorNode` (kmtest, 23
    checks, 0 fallos) y con la **migracion** de las dos que estaban en la
-   biblioteca estatica `ntoskrnl_vista` (D33, ver la trampa 16). Las
-   desviaciones D23 a D33 de `docs/nt6/MATRIZ-SOPORTE.md` documentan que el
+   biblioteca estatica `ntoskrnl_vista` (D33, ver la trampa 16), y las
+   **relaciones entre procesadores** (`KeQueryLogicalProcessorRelationship`,
+   en `ntoskrnl/ke/processor.c`, exportada con `-version=0x600+`), con el
+   contrato de buffer de dos llamadas (el sondeo con `Information == NULL`
+   devuelve `STATUS_INFO_LENGTH_MISMATCH`, como documenta Microsoft), una
+   entrada por relacion con su propio `Size` y el rechazo de la cache y de las
+   relaciones que este arbol no tiene, con la suite propia
+   `KeLogicalProcessorRelationship` (kmtest, **111 checks, 0 fallos**). Las
+   desviaciones D23 a D39 de `docs/nt6/MATRIZ-SOPORTE.md` documentan que el
    arbol no tiene grupos de procesadores, que el centinela de error es
    `MAXIMUM_PROCESSORS` del arbol, que las APIs son de Windows 7 en el SDK
    pero se exportan con 0x600 porque el proyecto solo tiene dos conjuntos de
@@ -1987,13 +2012,18 @@ python3 tools/nt6/inventory.py --help
    excepciones y sin hacer nada (D29), que las variantes `Ex` y de grupo
    aceptan hasta `DISPATCH_LEVEL` (D30), que un nodo de procesador
    inexistente se rechaza igual que un grupo (D31), que el maximo de un nodo
-   es su **capacidad** y no el numero de activos (D32) y que las dos APIs de
+   es su **capacidad** y no el numero de activos (D32), que las dos APIs de
    nodos que estaban en la biblioteca estatica se han movido al kernel, con
-   las copias estaticas solo en la linea de 5.2 (D33). La definicion de la
-   etapa esta en `docs/nt6/ETAPA6.md`; el
+   las copias estaticas solo en la linea de 5.2 (D33), que el sondeo de las
+   relaciones devuelve `STATUS_INFO_LENGTH_MISMATCH` y no
+   `STATUS_BUFFER_TOO_SMALL` (D34), que el buffer pequeno si devuelve
+   `STATUS_BUFFER_TOO_SMALL` (D35), que el arbol no tiene topologia de CPU
+   (D36), que los dies, los modulos y los nodos extendidos se rechazan (D37),
+   que el truncado a `UCHAR` de los contadores de grupo es explicito (D38) y
+   que el `Size` de cada entrada es la cabecera mas la carga util (D39). La
+   definicion de la etapa esta en `docs/nt6/ETAPA6.md`; el
    siguiente bloque es el de la **familia de procesadores que queda**, ya
-   fuera de los grupos y los nodos: `KeQueryLogicalProcessorRelationship`
-   (las relaciones entre procesadores: SMT, nucleos, cachos y NUMA),
+   fuera de los grupos, los nodos y las relaciones:
    `KeRegisterProcessorChangeCallback` y
    `KeDeregisterProcessorChangeCallback` (processor hot-add),
    `KeSaveExtendedProcessorState` y `KeRestoreExtendedProcessorState` (el
@@ -2206,16 +2236,23 @@ modules/rostests/kmtests/dxgkrnl/  kmtest del handshake RDDM <-> DxgKrnl
 modules/rostests/kmtests/ntos_ke/  kmtest de la numeracion de procesadores
                                (etapa 6, E6.1), de la enumeracion con
                                grupos (etapa 6, E6.2), de la afinidad por
-                               hilo (etapa 6, E6.3) y de los nodos de
-                               procesador (etapa 6, E6.4): driver en modo
-                               kernel + test de modo usuario
+                               hilo (etapa 6, E6.3), de los nodos de
+                               procesador (etapa 6, E6.4) y de las
+                               relaciones entre procesadores (etapa 6,
+                               E6.5): driver en modo kernel + test de modo
+                               usuario
 modules/rostests/kmtests/kmtest/testlist.c  lista MANUAL de los tests de modo
                                usuario de kmtest (trampa 12)
 ntoskrnl/ke/processor.c         KeGetProcessorNumberFromIndex,
                                KeGetProcessorIndexFromNumber (etapa 6, E6.1), las
                                seis primitivas de enumeracion con grupos mas
-                               KeQueryMaximumProcessorCount (E6.2) y las cuatro
-                               de nodos de procesador (E6.4)
+                               KeQueryMaximumProcessorCount (E6.2), las cuatro
+                               de nodos de procesador (E6.4) y
+                               KeQueryLogicalProcessorRelationship (E6.5),
+                               con sus tres auxiliares privados de relleno
+                               (KiFillProcessorRelationship,
+                               KiFillGroupRelationship y
+                               KiFillNumaNodeRelationship)
 sdk/lib/drivers/ntoskrnl_vista/ke.c  las APIs de Vista+ para los drivers:
                                sus copias estaticas de las dos primitivas de
                                nodos se compilan solo en la linea de 5.2
@@ -2297,11 +2334,11 @@ sustituido) que que haya una regresion real.
 
 ReactOS con migracion a NT 6.0; cuatro configuraciones que compilan y
 arrancan; regresion real con 70 suites sobre el sistema instalado en 5.2
-(7796 tests y 27 fallos estables) y 83 suites en 6.0 (8229 tests y 27 fallos),
-con la **Etapa 6 (migracion del kernel) empezada y sus cuatro primeras rebanadas
+(7803 tests y 27 fallos estables) y 84 suites en 6.0 (8340 tests y 27 fallos),
+con la **Etapa 6 (migracion del kernel) empezada y sus cinco primeras rebanadas
 cerradas** (la numeracion de procesadores, la enumeracion con grupos, la
-afinidad por hilo y los nodos de procesador, las cuatro con suite propia de
-kmtest y con sus APIs exportadas solo en 0x600), el driver
+afinidad por hilo, los nodos de procesador y las relaciones entre procesadores,
+las cinco con suite propia de kmtest y con sus APIs exportadas solo en 0x600), el driver
 `dxgkrnl` **instalado y cargando** en el invitado, el handshake
 `dxgkrnl` <-> miniport (`\Device\DxgKrnl` + `IOCTL_VIDEO_DDI_FUNC_REGISTER` +
 `DpiInitialize`) **verificado con un kmtest de kernel**, el **miniport RDDM

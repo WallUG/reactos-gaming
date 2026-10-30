@@ -17,9 +17,9 @@ propia y su verificacion en las dos lineas base (`0x502` y `0x600`).
 
 | Punto del plan | Estado | Evidencia |
 | --- | --- | --- |
-| Portar las diferencias pendientes de `ke`, `mm`, `ob`, `ps`, `io`, `ex`, `se` y `cm`, segun el inventario real | empezada | La primera rebanada (E6.1) implementa la numeracion de procesadores del kernel (`ke`): `KeGetProcessorNumberFromIndex` y `KeGetProcessorIndexFromNumber` (seccion 2). La segunda (E6.2) implementa la enumeracion con grupos: `KeQueryActiveGroupCount`, `KeQueryMaximumGroupCount`, `KeQueryActiveProcessorCountEx`, `KeQueryMaximumProcessorCountEx`, `KeQueryGroupAffinity`, `KeGetCurrentProcessorNumberEx` y `KeQueryMaximumProcessorCount` (seccion 3). La tercera (E6.3) implementa la afinidad por hilo (seccion 4) y la cuarta (E6.4) los nodos de procesador (seccion 5) |
+| Portar las diferencias pendientes de `ke`, `mm`, `ob`, `ps`, `io`, `ex`, `se` y `cm`, segun el inventario real | empezada | La primera rebanada (E6.1) implementa la numeracion de procesadores del kernel (`ke`): `KeGetProcessorNumberFromIndex` y `KeGetProcessorIndexFromNumber` (seccion 2). La segunda (E6.2) implementa la enumeracion con grupos: `KeQueryActiveGroupCount`, `KeQueryMaximumGroupCount`, `KeQueryActiveProcessorCountEx`, `KeQueryMaximumProcessorCountEx`, `KeQueryGroupAffinity`, `KeGetCurrentProcessorNumberEx` y `KeQueryMaximumProcessorCount` (seccion 3). La tercera (E6.3) implementa la afinidad por hilo (seccion 4), la cuarta (E6.4) los nodos de procesador (seccion 5) y la quinta (E6.5) las relaciones entre procesadores (seccion 6) |
 | Revisar llamadas de sistema, estructuras de procesos e hilos, gestion de memoria, sincronizacion y ABI de controladores | parcial | La ABI de controladores ya tiene su propio camino (`docs/nt6/CONTRATOS-NT6.md` y la Etapa 5). Las estructuras de procesos e hilos y la gestion de memoria del kernel siguen sin tocar |
-| Integrar HAL, inicializacion, interrupciones y **gestion de procesadores** | parcial | E6.1 da la numeracion de procesadores, E6.2 la enumeracion con grupos, E6.3 la afinidad por hilo y E6.4 los nodos de procesador. El HAL, la inicializacion y el camino de interrupciones siguen sin tocar |
+| Integrar HAL, inicializacion, interrupciones y **gestion de procesadores** | parcial | E6.1 da la numeracion de procesadores, E6.2 la enumeracion con grupos, E6.3 la afinidad por hilo, E6.4 los nodos de procesador y E6.5 las relaciones entre procesadores. El HAL, la inicializacion y el camino de interrupciones siguen sin tocar |
 | Arrancar primero en maquinas virtuales y configuraciones minimas | hecha | Toda la verificacion de esta etapa se hace con `qemu-system-i386` (`tools/nt6/regtest.py` y `tools/nt6/smoke.py`), sobre el LiveCD y sobre el sistema instalado |
 | Activar progresivamente las funcionalidades nuevas, manteniendo una ruta de inversion mientras sea viable | parcial | Cada API nueva del kernel se exporta con `-version=0x600+`, asi que el conjunto de exportaciones de 5.2 no cambia y la variante de 5.2 sigue siendo la ruta de inversion |
 
@@ -28,11 +28,11 @@ del XDK del arbol (`sdk/include/xdk/kefuncs.h`) y el `.spec` del kernel
 (`ntoskrnl/ntoskrnl.spec`): hay 37 primitivas `Ke*` declaradas para modo
 kernel que el kernel **no exporta**, y la mayoria son de la familia de
 procesadores y de afinidad que Windows 7 introdujo con los grupos de
-procesadores. **E6.1, E6.2, E6.3 y E6.4 han cerrado diecisiete de ellas** (las
-dos de numeracion, las siete de enumeracion, las cuatro de afinidad por hilo
-y las cuatro de nodos de procesador); lo que queda ya no es de esta familia:
-son primitivas de timers, de caches, de callbacks de processor y de
-relaciones entre procesadores.
+procesadores. **E6.1, E6.2, E6.3, E6.4 y E6.5 han cerrado dieciocho de ellas**
+(las dos de numeracion, las siete de enumeracion, las cuatro de afinidad por
+hilo, las cuatro de nodos de procesador y la de relaciones entre procesadores);
+lo que queda ya no es de esta familia: son primitivas de timers, de caches, de
+callbacks de processor, de estado extendido y de contadores de hardware.
 
 ## 2. Rebanada E6.1: la numeracion de procesadores del kernel
 
@@ -811,18 +811,277 @@ Las dos copias del kernel y las de la biblioteca **coinciden** en el
 comportamiento (devuelven 0), asi que el cambio no altera el comportamiento
 del driver de almacenamiento en ninguna de las dos lineas.
 
-## 6. Que sigue despues de la rebanada de los nodos de procesador
+## 6. Rebanada E6.5: las relaciones entre procesadores
 
-1. **La familia de procesadores que queda**, ya fuera de los grupos y los
-   nodos: `KeQueryLogicalProcessorRelationship` (las relaciones entre
-   procesadores: SMT, nucleos, cachos y NUMA), `KeRegisterProcessorChangeCallback`
-   y `KeDeregisterProcessorChangeCallback` (los avisos de processor hot-add),
+### 6.1 Por que esta rebanada
+
+Windows Vista anadio `KeQueryLogicalProcessorRelationship`, la API que
+responde "a que nucleo, grupo, paquete o nodo NUMA pertenece este
+procesador". Es la pieza que faltaba para cerrar la gestion de procesadores:
+E6.1 dio la numeracion, E6.2 los grupos, E6.3 la afinidad por hilo y E6.4 los
+nodos; esta da las **relaciones** entre ellos.
+
+En el arbol estaba declarada (`NTKERNELAPI`, en el bloque de Windows 7 de
+`sdk/include/xdk/kefuncs.h`) y **no existia en ninguna parte**: no estaba en el
+kernel, no estaba en la biblioteca estatica `sdk/lib/drivers/ntoskrnl_vista/`
+y **ningun** fichero del arbol la llamaba. Asi que, al contrario que en E6.4,
+esta rebanada **no tiene migracion**: es una API **nueva** del kernel.
+
+Lo que el arbol **no** tiene es **topologia de CPU**: no hay deteccion de SMT,
+ni de nucleos, ni de paquetes, ni de caches por procesador. Lo unico que lee
+CPUID es `ntoskrnl/ke/x86x64/cpuinfo.c`, que da el comando del depurador
+`cpuinfo` y no es reutilizable como API del kernel. Por eso la semantica de
+esta rebanada es la de **"un nucleo por procesador, un paquete, un grupo y un
+nodo"** (D36).
+
+### 6.2 Que se implementa
+
+**Kernel**
+
+1. `KeQueryLogicalProcessorRelationship()` en `ntoskrnl/ke/processor.c`, al
+   lado de las de E6.1, E6.2 y E6.4, con tres auxiliares que rellenan los
+   tres tipos de entrada (la de procesador, la de grupo y la de nodo).
+2. La exportacion en `ntoskrnl/ntoskrnl.spec`, en su sitio alfabetico, con
+   `-version=0x600+`. El argumento de tipo enumerado va como `long`, porque
+   `spec2def` no soporta `short`:
+   `KeQueryLogicalProcessorRelationship(ptr long ptr ptr)`.
+
+**Pruebas**
+
+3. Una suite propia `KeLogicalProcessorRelationship` con el patron de los
+   drivers en modo kernel de kmtest (`modules/rostests/kmtests/ntos_ke/`): el
+   driver hace las comprobaciones en modo kernel y la parte de modo usuario
+   solo carga el driver. El alta en el arnes esta en
+   `boot/bootdata/livecd/nt6regtest.cmd`.
+
+### 6.3 La semantica y sus desviaciones
+
+#### El contrato de buffers
+
+`Length` es **obligatorio** (`_Inout_ PULONG`, no opcional) y va **en bytes**.
+El buffer es una **secuencia empaquetada** de entradas
+`SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX`, y **cada entrada lleva su propio
+tamanio en el campo `Size`**, porque el final de la entrada tiene una parte
+variable (`GroupMask[GroupCount]`, `GroupInfo[ActiveGroupCount]`, ...).
+
+| Llamada | Resultado |
+| --- | --- |
+| `Length == NULL` | `STATUS_INVALID_PARAMETER` (no se puede ni saber el tamanio) |
+| `Information == NULL` (sondeo) | Se escribe el tamanio necesario en `*Length` y se devuelve `STATUS_INFO_LENGTH_MISMATCH` (**D34**) |
+| `Information != NULL` y `*Length` menor que el necesario | Se escribe el tamanio necesario en `*Length`, **no se toca el buffer** y se devuelve `STATUS_BUFFER_TOO_SMALL` (**D35**) |
+| `Information != NULL` y `*Length` suficiente | Se rellena el buffer, se escribe en `*Length` el tamanio **usado** y se devuelve `STATUS_SUCCESS` |
+
+**El estado del sondeo se comprobo contra la documentacion de Microsoft**, que
+es lo que pedia el criterio de aceptacion de la rebanada. La pagina de
+`KeQueryLogicalProcessorRelationship` de Microsoft Learn dice, en "Remarks":
+*"To determine the buffer size to allocate, initially call
+KeQueryLogicalProcessorRelationship with Information = NULL and Length = 0.
+In response, the routine writes the required buffer size to *Length and
+returns STATUS_INFO_LENGTH_MISMATCH"*. El borrador de la rebanada proponia
+`STATUS_BUFFER_TOO_SMALL` para el sondeo, asi que **no coincide** con Windows:
+se usa el codigo de Windows y queda escrito como **D34**. El caso del buffer
+demasiado pequeno si devuelve `STATUS_BUFFER_TOO_SMALL` (lo que pedia el
+criterio de aceptacion), que tambien es una desviacion respecto de Windows,
+porque Windows usa `STATUS_INFO_LENGTH_MISMATCH` para los dos casos (**D35**).
+
+#### Las relaciones
+
+`ProcessorNumber == NULL` significa **el procesador actual** (con
+`KeGetCurrentProcessorNumberEx`, de E6.2).
+
+| `RelationshipType` | Entradas y contenido |
+| --- | --- |
+| `RelationProcessorCore` | **Una** entrada: el nucleo al que pertenece el procesador. Como el arbol no detecta SMT, **cada procesador es su propio nucleo**: `Flags = 0`, `EfficiencyClass = 0`, `GroupCount = 1`, `GroupMask[0].Mask` = el bit de ese procesador, `GroupMask[0].Group = 0` |
+| `RelationGroup` | **Una** entrada: el grupo al que pertenece. `MaximumGroupCount = 1`, `ActiveGroupCount = 1`, `GroupInfo[0].ActiveProcessorMask = KeActiveProcessors`, y los dos contadores con los valores de E6.2 |
+| `RelationNumaNode` | **Una** entrada: el nodo, coherente con E6.4 (un solo nodo, el 0). `NodeNumber = 0`, `GroupMask` = todos los procesadores activos |
+| `RelationProcessorPackage` | **Una** entrada: el paquete. El arbol no tiene multi-paquete, asi que **un solo paquete** con todos los procesadores activos, con la misma forma de `PROCESSOR_RELATIONSHIP` que el nucleo pero con la mascara de todos |
+| `RelationAll` | **Todas** las anteriores, concatenadas: una entrada de nucleo por cada procesador **activo** (o solo la del procesador pedido, si `ProcessorNumber` no es `NULL`), mas la de grupo, mas la de nodo, mas la de paquete. Es la unica relacion cuyo tamanio depende del numero de procesadores |
+| `RelationCache` | **Rechazada** con `STATUS_NOT_SUPPORTED`: el arbol no expone topologia de cache al kernel (**D36**) |
+| `RelationProcessorDie`, `RelationNumaNodeEx`, `RelationProcessorModule` y cualquier valor desconocido | **Rechazada** con `STATUS_INVALID_PARAMETER` (**D37**) |
+
+Los errores del **procesador** son los de D29 (rechazo limpio, sin
+excepciones y sin `ASSERT`): un `Group != 0` y un `Number` por encima del
+numero de procesadores activos devuelven `STATUS_INVALID_PARAMETER`.
+
+El orden de comprobacion es: `Length == NULL` primero, luego el tipo de
+relacion, luego el numero de procesador y por ultimo el tamanio del buffer.
+
+El campo `Size` de cada entrada es la **cabecera** (`Relationship` + `Size`)
+mas la **carga util** de esa entrada, que es lo que hace Windows: una entrada
+de nucleo mide la cabecera mas `sizeof(PROCESSOR_RELATIONSHIP)` y la de grupo
+la cabecera mas `sizeof(GROUP_RELATIONSHIP)` (**D39**). Los tamanos se miden
+con `sizeof` en el codigo, nunca a mano.
+
+Las desviaciones respecto de Windows quedan anotadas en
+`MATRIZ-SOPORTE.md`:
+
+- **D34**: el sondeo devuelve `STATUS_INFO_LENGTH_MISMATCH`, como documenta
+  Microsoft, y no `STATUS_BUFFER_TOO_SMALL` como proponia el borrador de la
+  rebanada.
+- **D35**: el buffer demasiado pequeno devuelve `STATUS_BUFFER_TOO_SMALL`, y no
+  el `STATUS_INFO_LENGTH_MISMATCH` de Windows, que usa para los dos casos.
+- **D36**: el arbol no tiene topologia de CPU: un nucleo por procesador, un
+  paquete, un grupo y un nodo, y `RelationCache` rechazada con
+  `STATUS_NOT_SUPPORTED`.
+- **D37**: los dies, los modulos, los nodos extendidos y los valores
+  desconocidos se rechazan con `STATUS_INVALID_PARAMETER`.
+- **D38**: los contadores de `PROCESSOR_GROUP_INFO` son `UCHAR`, asi que el
+  truncado es explicito en el codigo y lo comprueba la prueba.
+- **D39**: el `Size` de cada entrada es la cabecera mas la carga util, no el
+  `sizeof` de la union.
+
+### 6.4 La prueba
+
+`modules/rostests/kmtests/ntos_ke/KeLogicalProcessorRelationship_drv.c` hace
+las comprobaciones en modo kernel, y la parte de modo usuario comprueba que el
+driver se carga:
+
+- el kernel informa de al menos un procesador activo;
+- la **llamada de sondeo** (`Information == NULL`) devuelve el tamanio
+  necesario de cada relacion, no escribe nada mas y devuelve
+  `STATUS_INFO_LENGTH_MISMATCH`;
+- con un buffer **demasiado pequeno** se devuelve `STATUS_BUFFER_TOO_SMALL`, se
+  escribe el tamanio necesario en `*Length` y **el buffer no se toca** (se
+  comprueba con un patron de `0xCC` byte a byte), tanto para una relacion
+  simple como para todas;
+- con un buffer **suficiente** se devuelve `STATUS_SUCCESS`, `*Length` es el
+  tamanio usado y **cada entrada lleva su `Size` correcto**, medido con
+  `sizeof` en el propio driver;
+- `RelationProcessorCore` da **una** entrada con la mascara de **ese**
+  procesador, con un solo bit, y **dos procesadores nunca comparten nucleo**;
+  sin `ProcessorNumber`, el nucleo es el del procesador actual;
+- `RelationGroup` da **una** entrada con `MaximumGroupCount = 1`,
+  `ActiveGroupCount = 1` y la mascara de **todos** los activos, y los dos
+  contadores coinciden con `KeQueryMaximumProcessorCountEx(0)` y con
+  `KeQueryActiveProcessorCountEx(0)`, con el truncado a `UCHAR` comprobado
+  (D38);
+- `RelationNumaNode` da **una** entrada con `NodeNumber = 0`, coherente con
+  `KeQueryHighestNodeNumber()` de E6.4, y con la mascara de todos los activos;
+- `RelationProcessorPackage` da **una** entrada con todos los procesadores
+  activos;
+- `RelationAll` da **varias** entradas (una por nucleo, mas la de grupo, la de
+  nodo y la de paquete), su tamanio es **mayor** que el de una relacion
+  simple, **cada entrada lleva su `Size`**, las entradas son las del grupo, la
+  del nodo y la del paquete en ese orden, y **el total es la suma de las
+  partes** (se comprueba sumando los tamanos que informa el sondeo de cada
+  parte);
+- `RelationCache` se rechaza con `STATUS_NOT_SUPPORTED`, y los dies, los
+  modulos, los nodos extendidos y un valor desconocido con
+  `STATUS_INVALID_PARAMETER`, **sin excepciones y sin `ASSERT`**;
+- un `ProcessorNumber` invalido (un grupo distinto de 0, o un numero por
+  encima del numero de procesadores activos) se rechaza con
+  `STATUS_INVALID_PARAMETER`;
+- `Length == NULL` se rechaza con `STATUS_INVALID_PARAMETER`.
+
+La suite **solo se compila con el conjunto de exportaciones de Vista**
+(`DLL_EXPORT_VERSION GREATER_EQUAL 0x600`), porque es el unico conjunto de
+exports del kernel que tiene la funcion. El nombre de la suite ademas esta en
+la lista manual de tests de modo usuario de kmtest
+(`modules/rostests/kmtests/kmtest/testlist.c`), guarded con la definicion
+`KMT_KE_LOGICAL_PROCESSOR_RELATIONSHIP_TEST`, que solo se define en ese mismo
+caso: en la build de 5.2 el test no existe, ni en el binario ni en el arnes.
+En la lista manual va **antes** de `KeProcessorGroup`, porque el orden es por
+`strcmp` ("KeL" < "KeP").
+
+### 6.5 Criterios de aceptacion
+
+Se escribieron antes del cambio, en `/home/demox/orch/ESTADO-e6.md`.
+
+1. Build `0x600` limpio: `ninja` y `ninja bootcdregtest` en
+   `/home/demox/build-nt6-regtest-nt6` sin errores.
+2. Build `0x502` limpio: `ninja` y `ninja bootcdregtest` en
+   `/home/demox/build-nt6-regtest` sin errores.
+3. La funcion existe en `ntoskrnl/ke/processor.c` y se exporta con
+   `-version=0x600+`: **una** entrada nueva en el `.def` de la build de 0x600
+   y **cero** en el de 0x502 (el conjunto de exports de 5.2 no cambia).
+4. La suite propia `KeLogicalProcessorRelationship` da **0 fallos**.
+5. Regresion `0x600`: **84 suites** (83 + la nueva), la nueva con 0 fallos,
+   `missing=[]`, `crashed=[]` y **27 fallos** (los de la linea base, ninguno
+   nuevo).
+6. Regresion `0x502`: **70 suites**, la suite nueva no existe, **27 fallos**,
+   `missing=[]`, `crashed=[]`.
+7. Smoke de la `0x600`: `passed: true`.
+8. Commits separados: el de codigo con `[NT6] <resumen en espanol>` y el de
+   documentacion en otro commit, con los hashes en `HANDOFF-AI.md` seccion
+   3.4.
+
+### 6.6 Commit
+
+| Hash | Commit |
+| --- | --- |
+| `40605592cd8` | `[NT6] Implementa las relaciones entre procesadores del kernel` (E6.5, codigo) |
+| `PENDIENTE-DOCS` | `[NT6] Documenta la rebanada de relaciones entre procesadores` (E6.5, documentacion) |
+
+### 6.7 Verificacion ejecutada
+
+| Comprobacion | Resultado |
+| --- | --- |
+| `ninja` + `ninja bootcdregtest` en `/home/demox/build-nt6-regtest-nt6` (0x600) | OK |
+| `ninja` + `ninja bootcdregtest` en `/home/demox/build-nt6-regtest` (0x502) | OK |
+| Exports del kernel | `ntoskrnl.def` de 0x600: `KeQueryLogicalProcessorRelationship` (ord 630, `@16`). `ntoskrnl.def` de 0x502: **0** ocurrencias |
+| Regresion 0x600 | **84 suites / 8340 checks / 27 fallos**, `finished: true`, `missing=[]`, `crashed=[]`. La suite nueva `KeLogicalProcessorRelationship` da **111 checks / 0 fallos**; `KeProcessorNode` 23/0, `KeThreadAffinity` 22/0, `KeProcessorGroup` 22/0, `KeProcessorNumber` 14/0. Los 27 fallos son los de la linea base (`/tmp/opencode/e65run3/reg.json`) |
+| Regresion 0x502 | **70 suites / 7803 checks / 27 fallos**, `finished: true`, `missing=[]`, `crashed=[]`, y la suite nueva **no existe** (como exige el criterio). Los 27 fallos son los de la linea base (`/tmp/opencode/e65run502/reg.json`) |
+| Smoke (`tools/nt6/smoke.py --iso .../bootcdregtest.iso --profile session`) | **PASS** (`passed: true`, 113.0 s, version 6.0) |
+
+### 6.8 La trampa del prototipo invisible
+
+El prototipo de `KeQueryLogicalProcessorRelationship` esta en el bloque de
+Windows 7 de `sdk/include/xdk/kefuncs.h` (el `#if (NTDDI_VERSION >=
+NTDDI_WIN7)` de la linea 1190 cierra en la 1260), y el kernel se compila con
+`_WIN32_WINNT=0x502`, asi que `NTDDI_VERSION` es `NTDDI_WS03SP1` y **el kernel
+no ve el prototipo**: la definicion compila sin el, y el compilador **no
+comprueba los tipos** de la llamada.
+
+Las **estructuras**, en cambio, si se ven: `ketypes.h` lo incluyen
+`ntifs.template.h:1111` y `wdm.template.h:246`, y sus estructuras **no** estan
+detras de una guarda de `NTDDI_VERSION`. Solo el bloque de `kefuncs.h` de
+Windows 7 es invisible dentro del kernel.
+
+El `Size` de cada entrada se mide con `sizeof`, pero **no** con el `sizeof` de
+la union: la union de `SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX` es tan grande
+como su miembro mayor (`GROUP_RELATIONSHIP`), asi que ese `sizeof` seria el
+tamanio de la entrada de grupo y no el de la entrada de nucleo. El codigo usa
+`FIELD_OFFSET(SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX, Processor)` para la
+cabecera, y le suma el `sizeof` del miembro que lleva la entrada (**D39**).
+
+### 6.9 El sintoma del heap del SCM se comio dos de las tres corridas
+
+Las dos primeras regresiones de 0x600 de esta rebanada **no llegaron a
+terminar**: las corto el sintoma del heap del SCM que ya esta documentado en
+`HANDOFF-AI.md` (secciones 4.13, 4.14 y 4.16), que sale en ~1 de cada 5
+corridas y **ensucia la puerta de verificacion de todas las fases**.
+
+- Corrida `/tmp/opencode/e65run`: se quedo parada en la suite `ServiceArgs`
+  con `*** Assertion failed: FreeEntry->Size != 0`
+  (`sdk/lib/rtl/heap.c:511`); 65 de 69 suites, `missing=['ServiceArgs']`.
+- Corrida `/tmp/opencode/e65run2`: se quedo parada en la suite
+  `LockServiceDatabase` con `*** Assertion failed:
+  RtlTestBit(&Heap->FreeHintBitmap, HintIndex)`
+  (`sdk/lib/rtl/heap.c:519`); 55 de 69 suites, `missing=['LockServiceDatabase']`.
+
+Los dos son el **mismo** sintoma (la lista libre del heap y su bitmap de
+clases desincronizados) y las dos son del **SCM**, no de esta rebanada: las
+suites nuevas de `ke` van **despues** de las del SCM en el orden del arnes, asi
+que ni siquiera llegaron a ejecutarse en esas dos corridas. La tercera
+corrida (`/tmp/opencode/e65run3`) paso entera y con los numeros de la seccion
+6.7.
+
+La conclusion operativa es la que ya esta escrita en el handoff: la
+verificacion de una rebanada se pierde sola en ~1 de cada 5 corridas, asi que
+hay que **reintentar** la regresion cuando el sintoma es ese, y no confundirlo
+con un fallo del codigo de la rebanada.
+
+## 7. Que sigue despues de la rebanada de las relaciones entre procesadores
+
+1. **La familia de procesadores que queda**, ya fuera de los grupos, los
+   nodos y las relaciones: `KeRegisterProcessorChangeCallback` y
+   `KeDeregisterProcessorChangeCallback` (los avisos de processor hot-add),
    `KeSaveExtendedProcessorState` y `KeRestoreExtendedProcessorState` (el
    estado extendido de los registros, con `KeSetTargetProcessorDpcEx`), y las
    de contadores de hardware (`KeQueryPerformanceCounter`,
    `KeQueryHardwareCounterConfiguration` y `KeSetHardwareCounterConfiguration`).
-   Son las veinte primitivas `Ke*` que quedan del inventario deprimido de la
-   etapa.
+   Son las diecinueve primitivas `Ke*` que quedan del inventario deprimido de
+   la etapa.
 2. **La maquina de estados de `IRP_MN_START_DEVICE`**, que quedo pendiente
    al cerrar la Etapa 5 (hoy `PiIrpStartDevice()` tira el estado que
    devuelve el driver y el propio codigo admite que Vista lo hace
