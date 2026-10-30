@@ -994,6 +994,53 @@ KeSetTargetProcessorDpc(IN PKDPC Dpc,
     Dpc->Number = Number + MAXIMUM_PROCESSORS;
 }
 
+/**
+ * Sets the processor on which a DPC has to be executed.
+ *
+ * This kernel only knows one group of processors, so the group of the given
+ * processor number has to be the zero one. The processor itself has to be one
+ * of the active ones, because an inactive processor cannot run a DPC.
+ *
+ * The target is stored the same way the legacy function stores it: the number
+ * of the processor is added to the maximum number of processors, and the DPC
+ * queue takes the difference as the index of the processor.
+ *
+ * \param Dpc The DPC to target.
+ * \param ProcNumber The processor that will run the DPC.
+ *
+ * \return NTSTATUS STATUS_SUCCESS or STATUS_INVALID_PARAMETER.
+ */
+NTSTATUS
+NTAPI
+KeSetTargetProcessorDpcEx(
+    _Inout_ PKDPC Dpc,
+    _In_ PPROCESSOR_NUMBER ProcNumber)
+{
+    /* Both the DPC and the processor number are needed. */
+    if ((Dpc == NULL) || (ProcNumber == NULL))
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    /* This kernel only knows one group of processors. */
+    if (ProcNumber->Group != 0)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    /* The processor has to be one of the active ones. */
+    if ((ProcNumber->Number >= MAXIMUM_PROCESSORS) ||
+        ((KeActiveProcessors & ((KAFFINITY)1 << ProcNumber->Number)) == 0))
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    /* Set the target CPU */
+    Dpc->Number = ProcNumber->Number + MAXIMUM_PROCESSORS;
+
+    return STATUS_SUCCESS;
+}
+
 /*
  * @implemented
  */

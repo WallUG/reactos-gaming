@@ -342,4 +342,12 @@ if exist "%WINDIR%\bin\KeProcessorChangeCallback_drv.sys" (
     dbgprint --process --timeout 180 "%WINDIR%\bin\kmtest.exe KeProcessorChangeCallback"
 )
 
+rem The target processor DPC contract of the kernel: the processor
+rem that a DPC is directed to, and the rejection of the requests
+rem that cannot be satisfied.
+if exist "%WINDIR%\bin\KeTargetProcessorDpc_drv.sys" (
+    dbgprint NT6SUITE KeTargetProcessorDpc
+    dbgprint --process --timeout 180 "%WINDIR%\bin\kmtest.exe KeTargetProcessorDpc"
+)
+
 dbgprint NT6REGTEST-DONE

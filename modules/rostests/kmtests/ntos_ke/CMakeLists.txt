@@ -95,4 +95,18 @@ add_importlibs(KeProcessorChangeCallback_drv ntoskrnl hal)
 target_compile_definitions(KeProcessorChangeCallback_drv PRIVATE KMT_STANDALONE_DRIVER)
 add_rostests_file(TARGET KeProcessorChangeCallback_drv)
 
+#
+# KeTargetProcessorDpc
+#
+list(APPEND KETARGETPROCESSORDPC_DRV_SOURCE
+    ../kmtest_drv/kmtest_standalone.c
+    KeTargetProcessorDpc_drv.c)
+
+add_library(KeTargetProcessorDpc_drv MODULE ${KETARGETPROCESSORDPC_DRV_SOURCE})
+set_module_type(KeTargetProcessorDpc_drv kernelmodedriver)
+target_link_libraries(KeTargetProcessorDpc_drv kmtest_printf ${PSEH_LIB})
+add_importlibs(KeTargetProcessorDpc_drv ntoskrnl hal)
+target_compile_definitions(KeTargetProcessorDpc_drv PRIVATE KMT_STANDALONE_DRIVER)
+add_rostests_file(TARGET KeTargetProcessorDpc_drv)
+
 endif()

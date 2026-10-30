@@ -37,6 +37,9 @@ KMT_TESTFUNC Test_KeProcessorNode;
 #ifdef KMT_KE_PROCESSOR_NUMBER_TEST
 KMT_TESTFUNC Test_KeProcessorNumber;
 #endif
+#ifdef KMT_KE_TARGET_PROCESSOR_DPC_TEST
+KMT_TESTFUNC Test_KeTargetProcessorDpc;
+#endif
 #ifdef KMT_KE_THREAD_AFFINITY_TEST
 KMT_TESTFUNC Test_KeThreadAffinity;
 #endif
@@ -91,6 +94,9 @@ const KMT_TEST TestList[] =
 #endif
 #ifdef KMT_KE_PROCESSOR_NUMBER_TEST
     { "KeProcessorNumber",            Test_KeProcessorNumber },
+#endif
+#ifdef KMT_KE_TARGET_PROCESSOR_DPC_TEST
+    { "KeTargetProcessorDpc",         Test_KeTargetProcessorDpc },
 #endif
 #ifdef KMT_KE_THREAD_AFFINITY_TEST
     { "KeThreadAffinity",             Test_KeThreadAffinity },

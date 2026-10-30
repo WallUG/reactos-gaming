@@ -720,6 +720,7 @@
 @ stdcall -version=0x600+ KeSetSystemAffinityThreadEx(long)
 @ stdcall -version=0x600+ KeSetSystemGroupAffinityThread(ptr ptr)
 @ stdcall KeSetTargetProcessorDpc(ptr long)
+@ stdcall -version=0x600+ KeSetTargetProcessorDpcEx(ptr ptr)
 @ stdcall KeSetTimeIncrement(long long)
 @ stdcall KeSetTimer(ptr long long ptr)
 @ stdcall KeSetTimerEx(ptr long long long ptr)
