@@ -930,6 +930,8 @@ con kmtest propio).
 ### 3.4 Commits recientes (no reverterlos)
 
 ```
+1c54fe690fa [NT6] Documenta la rebanada del layout NT 6.0 de ETHREAD y EPROCESS
+c8ff40abef9 [NT6] Alinea el layout NT 6.0 de ETHREAD y EPROCESS moviendo el tiempo de ciclo al KTHREAD
 733f5af71ef [NT6] Documenta la rebanada del ownership exclusivo real de dxgkrnl
 f08277b8d77 [NT6] Implementa el ownership exclusivo real de dxgkrnl y el handover de la pantalla
 8691b57bb97 [NT6] Actualiza el que sigue de la rebanada del handover con el compositor
