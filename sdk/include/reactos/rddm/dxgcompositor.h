@@ -51,12 +51,21 @@
 /*
  * The registration: the handles of the two events. They are PVOID and not
  * HANDLE because this header is shared between user mode and kernel mode.
+ *
+ * The two events of the screen (R5) came later: the compositor is the owner
+ * of the screen of the desktop, and the kernel tells it when the screen is
+ * lost (a client took it) and when it is gained back (the client released
+ * it). The Size field is the version of the contract: the kernel rejects a
+ * registration whose size it does not know.
  */
 typedef struct _DXGKRNL_COMPOSITOR_REGISTRATION
 {
     ULONG Size;
     PVOID FrameReadyEvent;
     PVOID FrameComposedEvent;
+    /* The screen of the desktop: lost and gained (R5). */
+    PVOID ScreenLostEvent;
+    PVOID ScreenGainedEvent;
 } DXGKRNL_COMPOSITOR_REGISTRATION, *PDXGKRNL_COMPOSITOR_REGISTRATION;
 
 /*
@@ -100,6 +109,15 @@ typedef struct _DXGKRNL_REDIRECTION_HEADER
      */
     ULONG ComposedSequence;
     ULONG ComposedCount;
+    /*
+     * The handover of the screen (R5): how many times the compositor has
+     * lost the screen (a client took it in exclusive) and how many times it
+     * has got it back (the client released it). The compositor counts them
+     * when the kernel tells it, and the client reads them to know that the
+     * handover of the ownership happened.
+     */
+    ULONG ScreenLostCount;
+    ULONG ScreenGainedCount;
 } DXGKRNL_REDIRECTION_HEADER, *PDXGKRNL_REDIRECTION_HEADER;
 
 /*

@@ -41,7 +41,16 @@ typedef struct _DXGKRNL_COMPOSITOR
     ERESOURCE Lock;
     PKEVENT FrameReady;
     PKEVENT FrameComposed;
+    /* La pantalla (R5): el compositor es su propietario y el kernel le avisa
+     * de cuando la pierde (un cliente la toma) y de cuando la recupera (el
+     * cliente la suelta). */
+    PKEVENT ScreenLost;
+    PKEVENT ScreenGained;
     BOOLEAN Registered;
+    /* El proceso del compositor: lo sabe el kernel por el proceso del IOCTL
+     * de registro. Es el que dice si una fuente la tiene el compositor (y
+     * se puede ceder) o cualquier otro proceso (y no se puede). */
+    HANDLE ProcessId;
     /* Los frames que han pasado por el handover (solo para depurar). */
     ULONG Sequence;
 } DXGKRNL_COMPOSITOR, *PDXGKRNL_COMPOSITOR;
@@ -49,7 +58,7 @@ typedef struct _DXGKRNL_COMPOSITOR
 static DXGKRNL_COMPOSITOR g_Compositor;
 
 /* El registro tiene que medir lo mismo en user mode y en kernel mode. */
-C_ASSERT(sizeof(DXGKRNL_COMPOSITOR_REGISTRATION) == 12);
+C_ASSERT(sizeof(DXGKRNL_COMPOSITOR_REGISTRATION) == 20);
 
 /*
  * DxgIntCompositorInitialize: el estado del compositor. Lo llama el
@@ -62,7 +71,10 @@ DxgIntCompositorInitialize(
     ExInitializeResourceLite(&g_Compositor.Lock);
     g_Compositor.FrameReady = NULL;
     g_Compositor.FrameComposed = NULL;
+    g_Compositor.ScreenLost = NULL;
+    g_Compositor.ScreenGained = NULL;
     g_Compositor.Registered = FALSE;
+    g_Compositor.ProcessId = NULL;
     g_Compositor.Sequence = 0;
 }
 
@@ -79,14 +91,20 @@ DxgIntCompositorRegister(
     DXGKRNL_LOCKSTATE LockState;
     PVOID Ready = NULL;
     PVOID Composed = NULL;
+    PVOID ScreenLost = NULL;
+    PVOID ScreenGained = NULL;
     PKEVENT OldReady;
     PKEVENT OldComposed;
+    PKEVENT OldScreenLost;
+    PKEVENT OldScreenGained;
     NTSTATUS Status;
 
     if (!pRegistration ||
         pRegistration->Size != sizeof(DXGKRNL_COMPOSITOR_REGISTRATION) ||
         !pRegistration->FrameReadyEvent ||
-        !pRegistration->FrameComposedEvent)
+        !pRegistration->FrameComposedEvent ||
+        !pRegistration->ScreenLostEvent ||
+        !pRegistration->ScreenGainedEvent)
     {
         return STATUS_INVALID_PARAMETER;
     }
@@ -121,14 +139,52 @@ DxgIntCompositorRegister(
         return Status;
     }
 
+    /* Los dos eventos de la pantalla (R5). */
+    Status = ObReferenceObjectByHandle((HANDLE)pRegistration->ScreenLostEvent,
+                                       EVENT_ALL_ACCESS,
+                                       NULL,
+                                       UserMode,
+                                       &ScreenLost,
+                                       NULL);
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("DxgKrnl: el evento de pantalla perdida no se pudo referenciar (0x%lx)\n",
+                Status);
+        ObDereferenceObject(Ready);
+        ObDereferenceObject(Composed);
+        return Status;
+    }
+
+    Status = ObReferenceObjectByHandle((HANDLE)pRegistration->ScreenGainedEvent,
+                                       EVENT_ALL_ACCESS,
+                                       NULL,
+                                       UserMode,
+                                       &ScreenGained,
+                                       NULL);
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("DxgKrnl: el evento de pantalla recuperada no se pudo referenciar (0x%lx)\n",
+                Status);
+        ObDereferenceObject(Ready);
+        ObDereferenceObject(Composed);
+        ObDereferenceObject(ScreenLost);
+        return Status;
+    }
+
     DxgIntLockAcquire(&g_Compositor.Lock, &LockState);
 
     OldReady = g_Compositor.FrameReady;
     OldComposed = g_Compositor.FrameComposed;
+    OldScreenLost = g_Compositor.ScreenLost;
+    OldScreenGained = g_Compositor.ScreenGained;
 
     g_Compositor.FrameReady = (PKEVENT)Ready;
     g_Compositor.FrameComposed = (PKEVENT)Composed;
+    g_Compositor.ScreenLost = (PKEVENT)ScreenLost;
+    g_Compositor.ScreenGained = (PKEVENT)ScreenGained;
     g_Compositor.Registered = TRUE;
+    /* El proceso del compositor: el dueno de la pantalla del escritorio. */
+    g_Compositor.ProcessId = PsGetCurrentProcessId();
 
     DxgIntLockRelease(&g_Compositor.Lock, &LockState);
 
@@ -137,10 +193,12 @@ DxgIntCompositorRegister(
     {
         ObDereferenceObject(OldReady);
         ObDereferenceObject(OldComposed);
+        ObDereferenceObject(OldScreenLost);
+        ObDereferenceObject(OldScreenGained);
     }
 
-    DPRINT1("DxgKrnl: compositor registrado (listo %p, compuesto %p)\n",
-            Ready, Composed);
+    DPRINT1("DxgKrnl: compositor registrado (listo %p, compuesto %p, pantalla %p/%p, proceso %p)\n",
+            Ready, Composed, ScreenLost, ScreenGained, g_Compositor.ProcessId);
 
     return STATUS_SUCCESS;
 }
@@ -156,6 +214,8 @@ DxgIntCompositorUnregister(
     DXGKRNL_LOCKSTATE LockState;
     PKEVENT Ready;
     PKEVENT Composed;
+    PKEVENT ScreenLost;
+    PKEVENT ScreenGained;
 
     DxgIntLockAcquire(&g_Compositor.Lock, &LockState);
 
@@ -167,10 +227,15 @@ DxgIntCompositorUnregister(
 
     Ready = g_Compositor.FrameReady;
     Composed = g_Compositor.FrameComposed;
+    ScreenLost = g_Compositor.ScreenLost;
+    ScreenGained = g_Compositor.ScreenGained;
 
     g_Compositor.FrameReady = NULL;
     g_Compositor.FrameComposed = NULL;
+    g_Compositor.ScreenLost = NULL;
+    g_Compositor.ScreenGained = NULL;
     g_Compositor.Registered = FALSE;
+    g_Compositor.ProcessId = NULL;
 
     DxgIntLockRelease(&g_Compositor.Lock, &LockState);
 
@@ -178,11 +243,96 @@ DxgIntCompositorUnregister(
     {
         ObDereferenceObject(Ready);
         ObDereferenceObject(Composed);
+        ObDereferenceObject(ScreenLost);
+        ObDereferenceObject(ScreenGained);
     }
 
     DPRINT1("DxgKrnl: compositor desregistrado\n");
 
     return STATUS_SUCCESS;
+}
+
+/*
+ * DxgIntCompositorGetProcessId: el proceso del compositor (0 si no hay
+ * compositor). Lo sabe el kernel por el proceso del IOCTL de registro.
+ */
+HANDLE
+DxgIntCompositorGetProcessId(
+    VOID)
+{
+    DXGKRNL_LOCKSTATE LockState;
+    HANDLE ProcessId;
+
+    DxgIntLockAcquire(&g_Compositor.Lock, &LockState);
+    ProcessId = g_Compositor.ProcessId;
+    DxgIntLockRelease(&g_Compositor.Lock, &LockState);
+
+    return ProcessId;
+}
+
+/*
+ * DxgIntCompositorIsOwner: ese proceso es el compositor, o sea el dueno de
+ * la pantalla del escritorio. Es el caso en el que el handover de la
+ * pantalla (R5) se puede hacer: el compositor cede la fuente.
+ */
+BOOLEAN
+DxgIntCompositorIsOwner(
+    _In_ HANDLE ProcessId)
+{
+    DXGKRNL_LOCKSTATE LockState;
+    BOOLEAN IsOwner;
+
+    if (!ProcessId)
+        return FALSE;
+
+    DxgIntLockAcquire(&g_Compositor.Lock, &LockState);
+    IsOwner = g_Compositor.Registered && g_Compositor.ProcessId == ProcessId;
+    DxgIntLockRelease(&g_Compositor.Lock, &LockState);
+
+    return IsOwner;
+}
+
+/*
+ * DxgIntCompositorNotifyScreenLost: un cliente ha tomado la pantalla y el
+ * compositor la ha perdido. El aviso es informativo (D60): el compositor
+ * sigue componiendo los frames del cliente.
+ */
+VOID
+DxgIntCompositorNotifyScreenLost(
+    VOID)
+{
+    DXGKRNL_LOCKSTATE LockState;
+
+    DxgIntLockAcquire(&g_Compositor.Lock, &LockState);
+
+    if (g_Compositor.Registered && g_Compositor.ScreenLost)
+    {
+        KeSetEvent(g_Compositor.ScreenLost, IO_NO_INCREMENT, FALSE);
+        DPRINT1("DxgKrnl: el compositor pierde la pantalla\n");
+    }
+
+    DxgIntLockRelease(&g_Compositor.Lock, &LockState);
+}
+
+/*
+ * DxgIntCompositorNotifyScreenGained: la pantalla vuelve al compositor (el
+ * cliente la ha soltado).
+ */
+VOID
+DxgIntCompositorNotifyScreenGained(
+    VOID)
+{
+    DXGKRNL_LOCKSTATE LockState;
+
+    DxgIntLockAcquire(&g_Compositor.Lock, &LockState);
+
+    if (g_Compositor.Registered && g_Compositor.ScreenGained)
+    {
+        KeSetEvent(g_Compositor.ScreenGained, IO_NO_INCREMENT, FALSE);
+        DPRINT1("DxgKrnl: el compositor recupera la pantalla\n");
+    }
+
+    DxgIntLockRelease(&g_Compositor.Lock, &LockState);
 }
 
 /*

@@ -78,6 +78,11 @@ typedef struct _MILCORE_COMPOSITOR
     HANDLE Section;
     HANDLE FrameReady;
     HANDLE FrameComposed;
+    /* La pantalla (R5): el compositor es su dueno y el kernel le avisa de
+     * cuando la pierde (un cliente la toma) y de cuando la recupera (el
+     * cliente la suelta). */
+    HANDLE ScreenLost;
+    HANDLE ScreenGained;
     HANDLE StopEvent;
     HANDLE Thread;
     PVOID Surface;
@@ -241,24 +246,63 @@ MilCoreCompositorComposeFrame(
 }
 
 /*
+ * MilCoreCompositorScreenEvent: el kernel ha avisado de un cambio en la
+ * pantalla (R5).
+ *
+ * El compositor cuenta el cambio en la cabecera de la redireccion, que es la
+ * seccion compartida con el cliente: es la unica forma que el cliente tiene
+ * de saber que el handover de la pantalla ha pasado (el compositor es otro
+ * proceso).
+ *
+ * El aviso es **informativo** (D60): el compositor sigue componiendo los
+ * frames del cliente, porque en este arbol es quien compone la superficie de
+ * redireccion (D57).
+ */
+static
+VOID
+MilCoreCompositorScreenEvent(
+    _In_ BOOLEAN Lost)
+{
+    PDXGKRNL_REDIRECTION_HEADER Header =
+        (PDXGKRNL_REDIRECTION_HEADER)g_Compositor.Surface;
+    ULONG Count = 0;
+
+    if (Header)
+    {
+        if (Lost)
+            Header->ScreenLostCount++;
+        else
+            Header->ScreenGainedCount++;
+
+        Count = Lost ? Header->ScreenLostCount : Header->ScreenGainedCount;
+    }
+
+    MilCoreCompositorTrace("compositor: %s la pantalla (contador %lu)\n",
+                           Lost ? "ha perdido" : "ha recuperado",
+                           (unsigned long)Count);
+}
+
+/*
  * MilCoreCompositorThread: el hilo del compositor. Espera a que el kernel
- * senale que hay frame y compone.
+ * senale que hay frame y compone, y atiende los avisos de la pantalla.
  */
 static
 DWORD WINAPI
 MilCoreCompositorThread(
     _In_opt_ LPVOID Parameter)
 {
-    HANDLE Handles[2];
+    HANDLE Handles[4];
 
     UNREFERENCED_PARAMETER(Parameter);
 
     Handles[0] = g_Compositor.StopEvent;
     Handles[1] = g_Compositor.FrameReady;
+    Handles[2] = g_Compositor.ScreenLost;
+    Handles[3] = g_Compositor.ScreenGained;
 
     for (;;)
     {
-        DWORD Wait = WaitForMultipleObjects(2, Handles, FALSE, INFINITE);
+        DWORD Wait = WaitForMultipleObjects(4, Handles, FALSE, INFINITE);
 
         if (Wait == WAIT_OBJECT_0)
         {
@@ -266,13 +310,30 @@ MilCoreCompositorThread(
             break;
         }
 
-        if (Wait != WAIT_OBJECT_0 + 1)
+        if (Wait == WAIT_OBJECT_0 + 1)
         {
-            /* Un error en la espera: el compositor no puede seguir. */
-            break;
+            MilCoreCompositorComposeFrame();
+            continue;
         }
 
-        MilCoreCompositorComposeFrame();
+        if (Wait == WAIT_OBJECT_0 + 2)
+        {
+            /* Un cliente ha tomado la pantalla. */
+            MilCoreCompositorScreenEvent(TRUE);
+            ResetEvent(g_Compositor.ScreenLost);
+            continue;
+        }
+
+        if (Wait == WAIT_OBJECT_0 + 3)
+        {
+            /* La pantalla vuelve al escritorio. */
+            MilCoreCompositorScreenEvent(FALSE);
+            ResetEvent(g_Compositor.ScreenGained);
+            continue;
+        }
+
+        /* Un error en la espera: el compositor no puede seguir. */
+        break;
     }
 
     return 0;
@@ -308,6 +369,8 @@ MilCoreCompositorRegister(
     Registration.Size = sizeof(Registration);
     Registration.FrameReadyEvent = g_Compositor.FrameReady;
     Registration.FrameComposedEvent = g_Compositor.FrameComposed;
+    Registration.ScreenLostEvent = g_Compositor.ScreenLost;
+    Registration.ScreenGainedEvent = g_Compositor.ScreenGained;
 
     if (!DeviceIoControl(g_Compositor.Device,
                          IOCTL_DXGKRNL_COMPOSITOR_REGISTER,
@@ -395,8 +458,16 @@ MilCoreCompositor_Start(
     g_Compositor.FrameComposed = CreateEventW(NULL, FALSE, FALSE, NULL);
     g_Compositor.StopEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
 
+    /*
+     * Los dos eventos de la pantalla (R5): son de reinicio manual, para que
+     * dos avisos seguidos no se pierdan (el compositor los va vaciando).
+     */
+    g_Compositor.ScreenLost = CreateEventW(NULL, TRUE, FALSE, NULL);
+    g_Compositor.ScreenGained = CreateEventW(NULL, TRUE, FALSE, NULL);
+
     if (!g_Compositor.FrameReady || !g_Compositor.FrameComposed ||
-        !g_Compositor.StopEvent)
+        !g_Compositor.StopEvent || !g_Compositor.ScreenLost ||
+        !g_Compositor.ScreenGained)
     {
         MilCoreCompositorFail("crear los eventos del handover");
         MilCoreCompositor_Stop();
@@ -481,6 +552,18 @@ MilCoreCompositor_Stop(
     {
         CloseHandle(g_Compositor.FrameComposed);
         g_Compositor.FrameComposed = NULL;
+    }
+
+    if (g_Compositor.ScreenLost)
+    {
+        CloseHandle(g_Compositor.ScreenLost);
+        g_Compositor.ScreenLost = NULL;
+    }
+
+    if (g_Compositor.ScreenGained)
+    {
+        CloseHandle(g_Compositor.ScreenGained);
+        g_Compositor.ScreenGained = NULL;
     }
 
     if (g_Compositor.StopEvent)

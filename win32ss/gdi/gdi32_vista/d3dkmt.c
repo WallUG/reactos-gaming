@@ -381,8 +381,14 @@ D3DKMTEmuDestroyDevice(
 }
 
 /*
- * D3DKMTEmuSetVidPnSourceOwner: releasing the ownership of a source always
- * works, taking it needs a compositor that owns the desktop.
+ * D3DKMTEmuSetVidPnSourceOwner: la propiedad de las fuentes.
+ *
+ * Tomar la propiedad ya no contesta "no soportado" (D62): el adaptador
+ * emulado no tiene un VidPn que commitear, pero tampoco tiene nada que se
+ * lo impida (ni una fuente que otro proceso pueda tener en exclusiva). La
+ * propiedad emulada no se recuerda: no hay estado que guardar.
+ *
+ * Soltar la propiedad siempre ha funcionado.
  */
 NTSTATUS WINAPI
 D3DKMTEmuSetVidPnSourceOwner(
@@ -394,11 +400,7 @@ D3DKMTEmuSetVidPnSourceOwner(
     if (!D3DKMTEmuGetDevice(Description->hDevice))
         return STATUS_INVALID_HANDLE;
 
-    /* A zero VidPnSourceCount releases ownership, which always succeeds. */
-    if (Description->VidPnSourceCount == 0)
-        return STATUS_SUCCESS;
-
-    return STATUS_NOT_SUPPORTED;
+    return STATUS_SUCCESS;
 }
 
 /*
@@ -419,8 +421,17 @@ D3DKMTEmuQueryVideoMemoryInfo(
 }
 
 /*
- * D3DKMTEmuCheckVidPnExclusiveOwnership: there is no compositor that could
- * own the display exclusively.
+ * D3DKMTEmuCheckVidPnExclusiveOwnership: la comprobacion de la oclusion
+ * **entre procesos**.
+ *
+ * No se puede hacer desde user mode: no hay syscall con parametros para
+ * ella en este arbol (D63). Lo que si se puede consultar es si el proceso
+ * que llama tiene la propiedad exclusiva, y eso lo dice el kernel
+ * (`D3DKMTCheckExclusiveOwnership`, que va al syscall
+ * `NtGdiDdDDICheckExclusiveOwnership`).
+ *
+ * El adaptador emulado no tiene VidPn, asi que no hay nada que ocluya la
+ * pantalla.
  */
 NTSTATUS WINAPI
 D3DKMTEmuCheckVidPnExclusiveOwnership(

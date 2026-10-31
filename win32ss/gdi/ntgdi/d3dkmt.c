@@ -335,8 +335,18 @@ BOOLEAN
 APIENTRY
 NtGdiDdDDICheckExclusiveOwnership(VOID)
 {
-    // We don't support DWM at this time, excusive ownership is always false.
-    return FALSE;
+    /*
+     * La consulta del ownership exclusivo (R5). No tiene parametros porque la
+     * pregunta es sobre el proceso que llama ("tengo yo alguna fuente de
+     * presentacion en exclusiva?"), asi que la responde el provider: el
+     * driver de video es quien sabe quien tiene cada fuente.
+     *
+     * Sin provider (sin dxgkrnl) no hay ownership que consultar.
+     */
+    if (!DxgEnsureInterface() || !DxgAdapterCallbacks.RxgkIntPfnCheckExclusiveOwnership)
+        return FALSE;
+
+    return DxgAdapterCallbacks.RxgkIntPfnCheckExclusiveOwnership();
 }
 
 /* The Win32 priority classes, as ReactOS keeps them. */

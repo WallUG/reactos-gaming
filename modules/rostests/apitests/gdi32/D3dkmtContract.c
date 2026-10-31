@@ -293,8 +293,10 @@ D3dkmtTestDisplayOnlyRoundTrip(
        "D3DKMTCreateDevice returned an empty device handle\n");
 
     /*
-     * Releasing the ownership of a source always works, but taking it needs
-     * a compositor that owns the desktop, which ReactOS does not have.
+     * The ownership of a source: taking it and releasing it both work in the
+     * emulated adapter. Taking it used to answer "not supported" because it
+     * needed a compositor that owns the desktop, but the emulated adapter has
+     * nothing that can stop it (D62).
      */
     ZeroMemory(&SetVidPnSourceOwner, sizeof(SetVidPnSourceOwner));
     SetVidPnSourceOwner.hDevice = CreateDevice.hDevice;
@@ -311,9 +313,9 @@ D3dkmtTestDisplayOnlyRoundTrip(
     SetVidPnSourceOwner.pVidPnSourceId = (D3DDDI_VIDEO_PRESENT_SOURCE_ID*)&FromLuid;
 
     Status = pSetVidPnSourceOwner(&SetVidPnSourceOwner);
-    ok(Status == STATUS_NOT_SUPPORTED,
-       "D3DKMTSetVidPnSourceOwner returned 0x%lx, expected 0x%lx\n",
-       (ULONG)Status, (ULONG)STATUS_NOT_SUPPORTED);
+    ok(Status == STATUS_SUCCESS,
+       "D3DKMTSetVidPnSourceOwner returned 0x%lx, expected 0\n",
+       (ULONG)Status);
 
     ZeroMemory(&DestroyDevice, sizeof(DestroyDevice));
     DestroyDevice.hDevice = CreateDevice.hDevice;

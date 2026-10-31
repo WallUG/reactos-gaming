@@ -587,8 +587,11 @@ DxgIntVidPnSetSourceOwner(
     _In_ ULONG SourceCount)
 {
     DXGKRNL_LOCKSTATE LockState;
+    HANDLE CompositorProcessId;
     NTSTATUS Status;
     ULONG Index;
+    BOOLEAN ScreenLost = FALSE;
+    BOOLEAN ScreenGained = FALSE;
 
     if (!Adapter)
         return STATUS_INVALID_PARAMETER;
@@ -600,6 +603,12 @@ DxgIntVidPnSetSourceOwner(
         return STATUS_INVALID_PARAMETER;
 
     DxgIntVidPnLockAcquire(Adapter, &LockState);
+
+    /*
+     * El compositor (el DWM) es el dueno de la pantalla del escritorio: el
+     * proceso que lo es, para saber si una fuente se puede ceder (R5).
+     */
+    CompositorProcessId = DxgIntCompositorGetProcessId();
 
     /* Los identificadores tienen que ser de este adaptador. */
     for (Index = 0; Index < SourceCount; Index++)
@@ -656,15 +665,28 @@ DxgIntVidPnSetSourceOwner(
                 /*
                  * Una fuente en exclusiva de otro proceso no se puede tomar:
                  * ese es el sentido de "exclusiva".
+                 *
+                 * La excepcion es el compositor (el DWM): el kernel hace el
+                 * handover de la pantalla (D59), le cede la fuente y le avisa
+                 * de que la ha perdido (el aviso es informativo, D60).
                  */
                 if (Source->OwnerType == D3DKMT_VIDPNSOURCEOWNER_EXCLUSIVE &&
                     Source->OwnerProcessId &&
                     Source->OwnerProcessId != PsGetCurrentProcessId())
                 {
-                    DPRINT1("DxgKrnl: el source %u es exclusivo de otro proceso\n",
-                            SourceIds[Other]);
-                    DxgIntVidPnLockRelease(Adapter, &LockState);
-                    return STATUS_ACCESS_DENIED;
+                    if (DxgIntCompositorIsOwner(Source->OwnerProcessId))
+                    {
+                        DPRINT1("DxgKrnl: el compositor cede el source %u al proceso %p\n",
+                                SourceIds[Other], PsGetCurrentProcessId());
+                        ScreenLost = TRUE;
+                    }
+                    else
+                    {
+                        DPRINT1("DxgKrnl: el source %u es exclusivo de otro proceso\n",
+                                SourceIds[Other]);
+                        DxgIntVidPnLockRelease(Adapter, &LockState);
+                        return STATUS_ACCESS_DENIED;
+                    }
                 }
 
                 Source->OwnerProcessId = PsGetCurrentProcessId();
@@ -678,6 +700,17 @@ DxgIntVidPnSetSourceOwner(
             Source->OwnerProcessId = NULL;
             Source->hDevice = 0;
             Source->OwnerType = D3DKMT_VIDPNSOURCEOWNER_UNOWNED;
+
+            /*
+             * La pantalla vuelve al escritorio (R5): la fuente la recupera el
+             * compositor, que es su dueno, y se le avisa de ello.
+             */
+            if (CompositorProcessId)
+            {
+                Source->OwnerProcessId = CompositorProcessId;
+                Source->OwnerType = D3DKMT_VIDPNSOURCEOWNER_EXCLUSIVE;
+                ScreenGained = TRUE;
+            }
         }
     }
 
@@ -687,6 +720,13 @@ DxgIntVidPnSetSourceOwner(
         DxgIntVidPnLockRelease(Adapter, &LockState);
         return Status;
     }
+
+    /* Los avisos del handover de la pantalla (R5). */
+    if (ScreenLost)
+        DxgIntCompositorNotifyScreenLost();
+
+    if (ScreenGained)
+        DxgIntCompositorNotifyScreenGained();
 
     /* Con el VidPn commiteado, la fuente se presenta. */
     if (SourceCount)

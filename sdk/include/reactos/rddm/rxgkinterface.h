@@ -377,6 +377,24 @@ DXGADAPTER_OPENADAPTERFROMGDIDISPLAYNAME(_Inout_ D3DKMT_OPENADAPTERFROMGDIDISPLA
 typedef DXGADAPTER_OPENADAPTERFROMGDIDISPLAYNAME *PDXGADAPTER_OPENADAPTERFROMGDIDISPLAYNAME;
 
 /*
+ * La consulta del ownership exclusivo (R5).
+ *
+ * Es la **unica** de la tabla que no recibe una peticion: la llamada de
+ * win32k (`NtGdiDdDDICheckExclusiveOwnership`) no tiene parametros, porque
+ * la pregunta es sobre el **proceso que llama** ("tengo yo la propiedad
+ * exclusiva de alguna fuente de presentacion?"), no sobre un adaptador
+ * concreto.
+ *
+ * El provider responde por el proceso entero: TRUE si alguna de sus fuentes
+ * esta en exclusiva a su nombre.
+ */
+typedef
+BOOLEAN
+DXGADAPTER_CHECKEXCLUSIVEOWNERSHIP(VOID);
+
+typedef DXGADAPTER_CHECKEXCLUSIVEOWNERSHIP *PDXGADAPTER_CHECKEXCLUSIVEOWNERSHIP;
+
+/*
  * This structure is the callbacks list that exist between DXGKNRL and Win32k.
  * This private interface is undocumented and changes with every Windows update
  * that remotely touches WDDM.
@@ -448,6 +466,12 @@ typedef struct _REACTOS_WIN32K_DXGKRNL_INTERFACE
     PDXGADAPTER_OPENADAPTERFROMHDC RxgkIntPfnOpenAdapterFromHdc;
     PDXGADAPTER_OPENADAPTERFROMDEVICENAME RxgkIntPfnOpenAdapterFromDeviceName;
     PDXGADAPTER_OPENADAPTERFROMGDIDISPLAYNAME RxgkIntPfnOpenAdapterFromGdiDisplayName;
+    /*
+     * El ownership exclusivo (R5). Va al final de la tabla: anadir un
+     * miembro al final no cambia el sitio de los que ya estaban, asi que
+     * las dos partes (el kernel y win32k) siguen hablando el mismo idioma.
+     */
+    PDXGADAPTER_CHECKEXCLUSIVEOWNERSHIP RxgkIntPfnCheckExclusiveOwnership;
 } REACTOS_WIN32K_DXGKRNL_INTERFACE, *PREACTOS_WIN32K_DXGKRNL_INTERFACE;
 
 /*

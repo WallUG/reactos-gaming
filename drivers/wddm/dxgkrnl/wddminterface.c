@@ -351,6 +351,58 @@ DxgIntSetVidPnSourceOwner(
 }
 
 /*
+ * DxgIntCheckExclusiveOwnership: el proceso que llama tiene alguna fuente de
+ * presentacion en exclusiva?
+ *
+ * Es la consulta del ownership real (R5). No recibe peticion porque la
+ * pregunta es sobre el proceso que llama (la llamada de win32k no tiene
+ * parametros), asi que se mira en todos los adaptadores.
+ */
+static
+BOOLEAN
+DxgIntCheckExclusiveOwnership(
+    VOID)
+{
+    HANDLE ProcessId = PsGetCurrentProcessId();
+    ULONG Index;
+    ULONG Other;
+    BOOLEAN Exclusive = FALSE;
+
+    for (Index = 0; Index < DXGKRNL_MAX_ADAPTERS; Index++)
+    {
+        PDXGKRNL_ADAPTER_ENTRY Adapter = &DxgAdapters[Index];
+        DXGKRNL_LOCKSTATE LockState;
+
+        if (!Adapter->InUse)
+            continue;
+
+        DxgIntVidPnLockAcquire(Adapter, &LockState);
+
+        for (Other = 0; Other < DXGK_MAX_VIDPN_SOURCES; Other++)
+        {
+            PDXGKRNL_VIDPN_SOURCE Source = &Adapter->VidPn.Sources[Other];
+
+            if (!Source->InUse ||
+                Source->OwnerType != D3DKMT_VIDPNSOURCEOWNER_EXCLUSIVE ||
+                Source->OwnerProcessId != ProcessId)
+            {
+                continue;
+            }
+
+            Exclusive = TRUE;
+            break;
+        }
+
+        DxgIntVidPnLockRelease(Adapter, &LockState);
+
+        if (Exclusive)
+            break;
+    }
+
+    return Exclusive;
+}
+
+/*
  * DxgIntQueryAdapterInfo: the only queries that a display-only miniport can
  * answer are the ones the miniport itself implements. The driver name is
  * answered by dxgkrnl itself, with the name of the service that registered
@@ -684,4 +736,6 @@ DxgkrnlFillWin32kInterface(
     Interface->RxgkIntPfnOpenAdapterFromHdc = DxgIntOpenAdapterFromHdc;
     Interface->RxgkIntPfnOpenAdapterFromDeviceName = DxgIntOpenAdapterFromDeviceName;
     Interface->RxgkIntPfnOpenAdapterFromGdiDisplayName = DxgIntOpenAdapterFromGdiDisplayName;
+    /* El ownership exclusivo (R5). */
+    Interface->RxgkIntPfnCheckExclusiveOwnership = DxgIntCheckExclusiveOwnership;
 }

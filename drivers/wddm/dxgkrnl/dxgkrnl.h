@@ -372,6 +372,35 @@ DxgIntCompositorHandover(
     _In_ ULONG TimeoutMs);
 
 /*
+ * El handover de la pantalla (R5).
+ *
+ * El compositor (el DWM) es el propietario de la pantalla del escritorio: el
+ * kernel le cede la fuente de presentacion cuando el cliente la suelta, y se
+ * la quita cuando el cliente la pide en exclusiva. El compositor se enterar
+ * con los dos eventos de la pantalla (perdida y recuperada).
+ *
+ * El pid del compositor lo sabe el kernel por el proceso del IOCTL de
+ * registro: es el que dice si una fuente la tiene el compositor (y se puede
+ * ceder) o cualquier otro proceso (y no se puede).
+ */
+
+HANDLE
+DxgIntCompositorGetProcessId(
+    VOID);
+
+BOOLEAN
+DxgIntCompositorIsOwner(
+    _In_ HANDLE ProcessId);
+
+VOID
+DxgIntCompositorNotifyScreenLost(
+    VOID);
+
+VOID
+DxgIntCompositorNotifyScreenGained(
+    VOID);
+
+/*
  * Los objetos de sincronizacion (R2). El miniport de display-only no tiene
  * los callbacks de la WDDM 1.0 para esto, asi que los objetos son del kernel:
  * el mutex y el semaforo viven en la tabla de objetos y las esperas se
