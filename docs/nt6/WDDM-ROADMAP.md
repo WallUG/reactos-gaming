@@ -43,8 +43,11 @@ comandos sobre el arbol; las referencias `fichero:linea` son la prueba.
   esta declarado en el miniport (`wddm_dod.c`) y en la cabecera
   (`sdk/include/ddk/dispmprt.h:1776`), pero **nadie lo invoca**: no hay
   scheduler, ni gestor de sources/targets, ni `DxgkDdiCreateVidPnSourceOwner`.
-- **El ownership exclusivo esta simulado**: `NtGdiDdDDICheckExclusiveOwnership`
-  devuelve `FALSE` fijo (`win32ss/gdi/ntgdi/d3dkmt.c:327-333`).
+- **El ownership exclusivo es real pero solo del proceso que llama**:
+  `NtGdiDdDDICheckExclusiveOwnership` consulta al provider de `dxgkrnl`
+  (`win32ss/gdi/ntgdi/d3dkmt.c`), que sabe quien tiene cada fuente en
+  exclusiva (E6.12). La comprobacion **entre procesos**
+  (`D3DKMTCheckVidPnExclusiveOwnership`) no existe (D63).
 - **No hay D3D12 sobre WDDM.** El `vkd3d` del arbol (`sdk/lib/vkd3d/`,
   version 1.x con `libs/vkd3d`, `libs/vkd3d-common`, `libs/vkd3d-shader`) es
   una libreria **estatica** enlazada dentro de `d3d12.dll` y `wined3d.dll`
@@ -278,18 +281,29 @@ Salida verificable: DWM compone frames que provienen de un path de flip real.
 
 ### R5. Ownership exclusivo y DWM
 
-Estado verificado: `NtGdiDdDDICheckExclusiveOwnership` devuelve `FALSE` fijo
-(`win32ss/gdi/ntgdi/d3dkmt.c:327-333`); `SetVidPnSourceOwner` con ownership
-exclusivo responde `STATUS_NOT_SUPPORTED`.
+Estado verificado (E6.12, cerrada): `NtGdiDdDDICheckExclusiveOwnership`
+consulta al provider de `dxgkrnl`, que sabe quien tiene cada fuente en
+exclusiva; `SetVidPnSourceOwner` toma la propiedad en exclusiva en el camino
+real y tambien en el emulado de user mode; el compositor (el DWM) cede la
+fuente en exclusiva cuando un cliente la pide y la recupera cuando el cliente
+la suelta, con los dos avisos (`ScreenLost` y `ScreenGained`). La suite
+`DxgkrnlOwnership` (27 checks, 0 fallos) lo comprueba con dos procesos.
 
 Trabajo:
 
 - Ownership exclusivo de verdad: `CheckExclusiveOwnership` consultando el
-  estado real, y `SetVidPnSourceOwner`PUEDE tomar la propiedad.
+  estado real, y `SetVidPnSourceOwner` PUEDE tomar la propiedad. **Hecho**
+  (E6.12).
 - El handover de la pantalla al compositor y de vuelta al escritorio.
+  **Hecho** (E6.12): el kernel media la cesion (D59).
+- Queda la comprobacion **entre procesos** (`D3DKMTCheckVidPnExclusiveOwnership`),
+  que necesita un syscall con parametros que este arbol no tiene (D63).
 
 Salida verificable: un juego a pantalla completa y DWM alternando ownership sin
-artefactos.
+artefactos. La alternancia se puede ver ya con la suite `DxgkrnlOwnership` (el
+cliente toma, suelta y vuelve a tomar, y el compositor cuenta los dos
+avisos), pero sin el escritorio de verdad (D56) todavia no hay un juego que
+alterne con el DWM.
 
 ### R6. TDR (timeout, detection and recovery)
 
@@ -383,8 +397,8 @@ T1. **El path display-only en dxgkrnl**: un gestor de sources y targets por
    adaptador (la tabla que ya existe para los dispositivos en
    `wddminterface.c:52-59` sirve de patron), con los callbacks del miniport
    `DxgkDdiCreateVidPnSourceOwner`, `DxgkDdiSetVidPnSourceOwner` (tomar la
-   propiedad deja de responder `STATUS_NOT_SUPPORTED`) y
-   `DxgkDdiDestroyVidPnSourceOwner`.
+   propiedad ya no responde `STATUS_NOT_SUPPORTED`: E6.12 lo hace en el kernel
+   y en la emulacion de user mode) y `DxgkDdiDestroyVidPnSourceOwner`.
 
 T2. **`CommitVidPn` de verdad**: el provider pasa al miniport la
    configuracion del VidPn (targets, modos, paths) y el miniport la acepta si

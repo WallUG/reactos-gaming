@@ -2501,7 +2501,279 @@ La vista `00B80100` es la del cliente mas `DXGKRNL_REDIRECTION_PIXEL_OFFSET`
   trackear**): stagear ficheros explicitos, nunca `git add -A`.
 - Documentacion **sin tildes** ni caracteres exoticos.
 
-## 12. Que sigue despues de la rebanada E6.11 (R4b)
+## 12. Rebanada E6.12 (R5): el ownership exclusivo real y el handover de la pantalla
+
+### 12.1 Por que esta rebanada
+
+Las rebanadas E6.10 (R4a) y E6.11 (R4b) dejaron el path de presentacion
+display-only con handover: el miniport recibe la superficie ya compuesta. Lo
+que **no** existia era el **ownership exclusivo de verdad**, que es la
+rebanada **R5** del plan de graficos (`docs/nt6/WDDM-ROADMAP.md`).
+
+El estado antes de esta rebanada, medido en el arbol:
+
+- `NtGdiDdDDICheckExclusiveOwnership` (el syscall de win32k que responde a
+  `D3DKMTCheckExclusiveOwnership`) **devolvia `FALSE` fijo**, con el
+  comentario *"We don't support DWM at this time"*: la pregunta *"tengo yo la
+  propiedad exclusiva de alguna fuente?"* no se podia responder porque nadie
+  la respondia.
+- El camino **emulado** de user mode (`D3DKMTEmuSetVidPnSourceOwner`) contestaba
+  `STATUS_NOT_SUPPORTED` al **tomar** la propiedad (solo se podia soltar).
+- El camino **real** de `dxgkrnl` (`DxgIntVidPnSetSourceOwner`) ya tomaba la
+  propiedad en exclusiva y rechazaba con `STATUS_ACCESS_DENIED` si la fuente
+  era de otro proceso, pero **no habia ningun camino** para que el compositor
+  (el DWM, **otro proceso**) cediera la pantalla: sin el, el handover
+  pantalla <-> DWM es imposible.
+
+La razon de fondo es la misma que en R4b: el compositor y el cliente son
+**procesos distintos** y el kernel es el unico que puede hablar con los dos.
+
+### 12.2 Que se implementa
+
+**SDK**
+
+- `sdk/include/reactos/rddm/rxgkinterface.h`: el callback nuevo del provider,
+  `RxgkIntPfnCheckExclusiveOwnership` (con su tipo
+  `DXGADAPTER_CHECKEXCLUSIVEOWNERSHIP`), va **al final** de la tabla
+  `REACTOS_WIN32K_DXGKRNL_INTERFACE`: anadir un miembro al final no cambia el
+  sitio de los que ya estaban, asi que las dos partes siguen hablando el
+  mismo idioma. Es el **primer callback que no recibe una peticion**: la
+  pregunta es sobre el **proceso que llama**, no sobre un adaptador.
+- `sdk/include/reactos/rddm/dxgcompositor.h`: el registro del compositor
+  (`DXGKRNL_COMPOSITOR_REGISTRATION`) crece con los dos eventos de la pantalla
+  (`ScreenLostEvent` y `ScreenGainedEvent`) y la cabecera de la redireccion
+  (`DXGKRNL_REDIRECTION_HEADER`) crece con los dos contadores
+  (`ScreenLostCount` y `ScreenGainedCount`). El `Size` del registro es la
+  version del contrato: el kernel rechaza un registro cuyo tamano no conoce
+  (`C_ASSERT(sizeof(DXGKRNL_COMPOSITOR_REGISTRATION) == 20)`).
+
+**Kernel** (`drivers/wddm/dxgkrnl/`)
+
+- `dxgcompositor.c`: el estado del compositor gana los dos eventos de la
+  pantalla y **el pid del compositor**, que el kernel sabe por el proceso del
+  IOCTL de registro. Cuatro funciones nuevas:
+  `DxgIntCompositorGetProcessId()`, `DxgIntCompositorIsOwner()` (ese proceso
+  es el compositor, o sea el dueno de la pantalla del escritorio),
+  `DxgIntCompositorNotifyScreenLost()` y `DxgIntCompositorNotifyScreenGained()`
+  (los avisos, con `KeSetEvent(..., IO_NO_INCREMENT, FALSE)`).
+- `dxgvidpn.c`: `DxgIntVidPnSetSourceOwner()` hace el **handover**: si la
+  fuente la tiene **en exclusiva el compositor**, se la cede al cliente (y le
+  avisa de que ha perdido la pantalla); si la tiene **otro proceso**, sigue
+  rejecting con `STATUS_ACCESS_DENIED` (el sentido de "exclusiva" no cambia).
+  Al **soltar** la propiedad, la fuente **vuelve al compositor**, que es su
+  dueno (y le avisa de que la ha recuperado).
+- `wddminterface.c`: `DxgIntCheckExclusiveOwnership()` recorre los
+  adaptadores y responde `TRUE` si alguna fuente **en exclusiva** pertenece
+  al proceso que llama.
+
+**win32k** (`win32ss/gdi/ntgdi/d3dkmt.c`)
+
+- `NtGdiDdDDICheckExclusiveOwnership` consulta al provider (ya no `FALSE`
+  fijo); sin provider contesta `FALSE`.
+
+**gdi32 (user mode)** (`win32ss/gdi/gdi32_vista/d3dkmt.c`)
+
+- `D3DKMTEmuSetVidPnSourceOwner` **puede tomar** la propiedad (ya no
+  `STATUS_NOT_SUPPORTED`): el adaptador emulado no tiene un VidPn que
+  commitear, pero tampoco tiene nada que se lo impida.
+
+**El compositor** (`win32ss/dwm/milcore/core/compositor/dwmcompositor.c`)
+
+- Crea los dos eventos nuevos (**de reinicio manual**, para que dos avisos
+  seguidos no se pierdan), los da en el registro, los espera en su hilo (que
+  ahora espera **cuatro** handles) y publica los dos contadores en la cabecera
+  de la redireccion, que es la unica forma que el cliente tiene de saber que
+  el handover ha pasado (el compositor es otro proceso).
+
+**La prueba**
+
+- `modules/rostests/apitests/dxgkrnl/DxgkrnlOwnership.c` (nuevo): la suite
+  `DxgkrnlOwnership`.
+
+### 12.3 La semantica y sus desviaciones
+
+El camino, de punta a punta:
+
+```
+cliente: D3DKMTSetVidPnSourceOwner(EXCLUSIVE, fuente 0)
+kernel:  la fuente no tiene dueno -> el cliente es el dueno, commit y present
+cliente: D3DKMTSetVidPnSourceOwner(0 fuentes)   (suelta)
+kernel:  la fuente vuelve al compositor (su dueno) -> KeSetEvent(ScreenGained)
+compositor: cuenta el cambio (ScreenGainedCount) en la cabecera compartida
+cliente: D3DKMTSetVidPnSourceOwner(EXCLUSIVE, fuente 0)   (vuelve a tomar)
+kernel:  la fuente la tiene el compositor -> se la cede -> KeSetEvent(ScreenLost)
+compositor: cuenta el cambio (ScreenLostCount) en la cabecera compartida
+cliente: D3DKMTPresent(...)  (el cliente sobrevive al cambio de ownership)
+```
+
+**D59: el handover del ownership lo media el kernel.** El compositor no cede
+la propiedad: no hay un camino de user mode para que lo haga sin bloquearse
+(el compositor esta esperando frames, no dueno). El kernel transfiere la
+propiedad y le avisa al compositor con un evento. El motivo: el compositor es
+**otro proceso** y el kernel es el unico que puede hablar con los dos.
+
+**D60: la notificacion de la pantalla perdida/recuperada es informativa.** El
+compositor **sigue componiendo** los frames del cliente, porque en este arbol
+el compositor es quien compone la superficie de redireccion (D57). En Windows
+la exclusividad aparta al DWM del frame, pero aqui no hay todavia el desktop
+que componer (D56).
+
+**D61: `NtGdiDdDDICheckExclusiveOwnership` no tiene parametros**, asi que el
+callback nuevo del provider es el primero que no recibe una peticion: el
+provider responde por el **proceso entero** (`TRUE` si tiene alguna fuente en
+exclusiva). La consecuencia es que la comprobacion es **del proceso que
+llama**, no "entre procesos".
+
+**D62: el camino emulado de user mode puede tomar la propiedad.** Ya no
+contesta `STATUS_NOT_SUPPORTED`: el adaptador emulado no tiene un VidPn que
+commitear, pero tampoco tiene nada que se lo impida (ni una fuente que otro
+proceso pueda tener en exclusiva). La propiedad emulada **no se recuerda**:
+no hay estado que guardar.
+
+**D63: la comprobacion entre procesos sigue sin implementarse.** La API de
+Windows `D3DKMTCheckVidPnExclusiveOwnership` necesita el **adaptador** y el
+**source**, y no hay syscall con parametros para ella en este arbol
+(`D3DKMTCheckVidPnExclusiveOwnership` se responde en user mode y devuelve
+`STATUS_NOT_SUPPORTED`); anadir un syscall tocaria la tabla de syscalls de
+win32k (la de Wine). Lo que si se puede consultar es si el **proceso que
+llama** tiene la propiedad exclusiva, y eso lo dice el kernel
+(`D3DKMTCheckExclusiveOwnership`). Se documenta, no se finge.
+
+**El miniport no participa en el ownership.** El `DxgkDdiSetVidPnSourceOwner`
+no lo implementa el miniport display-only, y `WDDM_DOD_PRIVATE_DATA`'s
+`SourceOwnerCount` es solo el numero de fuentes commiteadas: el kernel es el
+que sabe quien tiene cada fuente, y no hay informacion entre procesos desde
+el miniport.
+
+### 12.4 La prueba
+
+La suite `DxgkrnlOwnership`
+(`modules/rostests/apitests/dxgkrnl/DxgkrnlOwnership.c`) comprueba el
+ownership y el handover **de punta a punta**, y lo hace con **dos procesos**,
+porque el compositor y el cliente lo son (el patron de E6.11):
+
+1. El **cliente** (el proceso de la prueba) crea los dos eventos de
+   sincronizacion ("listo" y "para"), **lanza el compositor como proceso
+   hijo** (el mismo ejecutable, con un marcador en la linea de ordenes) y
+   espera a que el hijo registre el compositor en el kernel.
+2. El **compositor** (el proceso hijo) abre los eventos por su nombre, arranca
+   (`MilCoreCompositor_Start()`) y avisa de que esta listo. El compositor
+   crea la **seccion compartida** con nombre.
+3. El cliente **abre la seccion por su cuenta** (la vista del cliente) y la
+   mapea: las dos vistas son las mismas paginas.
+4. El cliente abre el adaptador, crea el device, y entonces:
+
+   | # | Paso | Lo que tiene que pasar |
+   | --- | --- | --- |
+   | 1 | `D3DKMTCheckExclusiveOwnership()` | `FALSE`: nadie tiene la propiedad |
+   | 2 | `D3DKMTSetVidPnSourceOwner(EXCLUSIVE, 0)` | `STATUS_SUCCESS` y el check pasa a `TRUE` |
+   | 3 | `D3DKMTSetVidPnSourceOwner(0 fuentes)` | `STATUS_SUCCESS`, el check pasa a `FALSE` y el `ScreenGainedCount` del compositor **sube** (la pantalla vuelve al compositor) |
+   | 4 | `D3DKMTSetVidPnSourceOwner(EXCLUSIVE, 0)` | `STATUS_SUCCESS`, el check pasa a `TRUE` y el `ScreenLostCount` **sube** (el handover desde el compositor) |
+   | 5 | `D3DKMTPresent(...)` | el cliente **sobrevive** al cambio de ownership: el miniport recibe la superficie y el compositor compone el frame |
+
+5. Lo que se comprueba ademas:
+   - el **miniport recibio la presentacion** (el contador de superficies subio
+     en uno);
+   - el **compositor compuso** el frame (el `ComposedSequence` es el de este
+     frame y el **patron** del rectangulo de origen esta en el de destino);
+   - los **dos contadores del handover** siguen vivos: el cliente escribe el
+     descriptor **sin vaciar la cabecera entera** (los contadores viven ahi),
+     asi que el vacio del descriptor no los toca.
+6. El **fallo que tiene que detectar**: sin el handover, los contadores del
+   compositor no suben y el check no cambia de verdad; sin la propiedad real,
+   el check se queda en `FALSE` con la fuente tomada.
+
+### 12.5 Criterios de aceptacion
+
+1. Criterio de aceptacion **escrito antes** de la primera linea de codigo (en
+   `/home/demox/orch/ESTADO-e6.md` y `/home/demox/orch/SIGUIENTE-e6.md`).
+2. **Build 0x600 limpio** (`ninja` y `ninja bootcdregtest`).
+3. **Build 0x502 limpio** (`ninja` y `ninja bootcdregtest`).
+4. **SDK**: el tipo y el miembro del callback nuevo del provider, y el
+   registro del compositor con los dos eventos de la pantalla y la cabecera de
+   la redireccion con los dos contadores. Las tres partes (kernel, compositor
+   y prueba) siguen incluyendo **el mismo** header.
+5. **Kernel**: `DxgIntCheckExclusiveOwnership()`, el handover en
+   `DxgIntVidPnSetSourceOwner()`, el pid del compositor y los dos avisos en
+   `dxgcompositor.c`, y el callback nuevo en la tabla de la interfaz.
+6. **win32k**: `NtGdiDdDDICheckExclusiveOwnership` consulta al provider; sin
+   provider contesta `FALSE`.
+7. **gdi32**: `D3DKMTEmuSetVidPnSourceOwner` puede tomar la propiedad.
+8. **El compositor**: crea los dos eventos, los da en el registro, los espera
+   en su hilo y publica los dos contadores.
+9. **Suite propia `DxgkrnlOwnership`** con **0 fallos**, con los cinco pasos
+   de la tabla de arriba.
+10. **Registro de la suite** en `CMakeLists.txt`, en `testlist.c` y en
+    `boot/bootdata/livecd/nt6regtest.cmd` (**CRLF**), guardada por `if exist
+    "%WINDIR%\system32\drivers\wddm_dod.sys"`.
+11. **Regresion 0x600**: **90 suites**, la nueva con 0 fallos, `missing=[]`,
+    `crashed=[]` y **27 fallos** (los de la linea base, ninguno nuevo).
+    `DxgkrnlCompositor`, `DxgkrnlPresentSurface` y `DxgkrnlVidPn` siguen con
+    **0 fallos**.
+12. **Regresion 0x502**: **70 suites**, la suite nueva **no existe** (la build
+    de 5.2 no tiene ni `dxgkrnl` ni el miniport), **27 fallos**,
+    `missing=[]`, `crashed=[]`.
+13. **Smoke 0x600**: `passed: true`.
+14. **Commits separados**: codigo con `[NT6] <resumen en espanol>` y
+    documentacion en otro commit, con los hashes en
+    `docs/nt6/HANDOFF-AI.md` seccion 3.4 y las desviaciones nuevas (D59 a
+    D63) en `docs/nt6/MATRIZ-SOPORTE.md`.
+
+### 12.6 Commit
+
+- Codigo: `f08277b8d77` `[NT6] Implementa el ownership exclusivo real de dxgkrnl y el handover de la pantalla`.
+- Documentacion: `[NT6] Documenta la rebanada del ownership exclusivo real de dxgkrnl`
+  (hash en `docs/nt6/HANDOFF-AI.md` seccion 3.4).
+
+### 12.7 Verificacion ejecutada
+
+| Que | Como | Resultado |
+| --- | --- | --- |
+| Build 0x600 | `ninja` en `/home/demox/build-nt6-regtest-nt6` | **limpio** (13250 objetivos, sin errores) |
+| ISO 0x600 | `ninja bootcdregtest` | `bootcdregtest.iso` generado (sha256 `6c21ac2bc4c8388390be3308f035d9aa69406b7315c398763532039cf3e646de`) |
+| Build 0x502 | `ninja` en `/home/demox/build-nt6-regtest` | **limpio** (la suite nueva no se compila: el directorio `dxgkrnl` de los apitests es solo de la linea `0x600+`) |
+| ISO 0x502 | `ninja bootcdregtest` | `bootcdregtest.iso` generado |
+| Smoke 0x600 | `python3 tools/nt6/smoke.py --iso .../bootcdregtest.iso --profile session --timeout 300 --json-out /tmp/opencode/e612smoke/smoke.json` | **PASS** (`passed: true`, version `6.0`, 105.9 s, `failures: []`) |
+| Regresion 0x600 | `python3 tools/nt6/regtest.py --iso .../bootcdregtest.iso --two-stages --timeout 1200 --suite-timeout 240 --kdb-stack --json /tmp/opencode/e612reg600b/reg.json` | **90 suites**, 8539 checks, **27 fallos**, `missing: []`, `crashed: []` (los mismos 9 suites y 27 fallos que la linea base: `DefaultActCtx` 1, `FindActCtxSectionStringW` 10, `JapaneseCalendar` 1, `MultiByteToWideChar` 1, `SaferIdentifyLevel` 1, `ServiceNetwork` 1, `SystemFirmware` 10, `TunnelCache` 1, `eventlog_supp` 1) |
+| La suite nueva | el JSON de la regresion 0x600 | `DxgkrnlOwnership`: **27 checks, 0 fallos** |
+| Las suites de graficos | el JSON de la regresion 0x600 | `DxgkrnlAlloc` 17/0, `DxgkrnlCompositor` 25/0, `DxgkrnlPresentSurface` 34/0, `DxgkrnlSched` 33/0, `DxgkrnlSync` 19/0, `DxgkrnlVidPn` 27/0 |
+| El contrato de `gdi32` | el JSON de la regresion 0x600 | `D3dkmtContract`: **28 checks, 0 fallos** (antes fallaba con el `STATUS_NOT_SUPPORTED` de D62) |
+| Regresion 0x502 | `python3 tools/nt6/regtest.py --iso .../bootcdregtest.iso --two-stages --timeout 1200 --suite-timeout 240 --kdb-stack --json /tmp/opencode/e612reg502/reg.json` | **70 suites**, 7796 checks, **27 fallos**, `missing: []`, `crashed: []` |
+
+### 12.8 Las trampas de esta rebanada
+
+- **El syscall ya existia**: `SVC_(GdiDdDDICheckExclusiveOwnership, 0)` esta
+  en `win32ss/w32ksvc32.h:698`, asi que el camino de user mode ya era
+  alcanzable (`gdi32.spec:616` reenvia `D3DKMTCheckExclusiveOwnership()` al
+  syscall). Lo que faltaba era el **provider** que respondiera.
+- **El contrato de `gdi32` hay que actualizarlo con el cambio de
+  comportamiento**: la suite `D3dkmtContract` comprueba que tomar la propiedad
+  de una fuente conteste `STATUS_NOT_SUPPORTED`, que era el comportamiento de
+  D62 antes de esta rebanada. Con D62 el contrato nuevo es `STATUS_SUCCESS`, y
+  el test se actualizo (si no, la regresion falla con **un fallo nuevo**).
+- **Los eventos de la pantalla son de reinicio manual**: los dos avisos del
+  handover pueden llegar seguidos (el compositor pierde la pantalla y la
+  recupera en poco tiempo), asi que los eventos tienen que ser de reinicio
+  manual, como el de "para", y no de reinicio automatico como el de "frame
+  compuesto".
+- **Los contadores del handover viven en la cabecera compartida**: el cliente
+  escribe el descriptor del frame **sin vaciar la cabecera entera**, porque
+  los contadores (`ScreenLostCount` y `ScreenGainedCount`) estan ahi. Un
+  `ZeroMemory` del descriptor los borraria y la prueba no veria el handover.
+- **El compositor cuenta los cambios, no el kernel**: el kernel solo avisa con
+  `KeSetEvent`; el **contador** lo pone el compositor, porque el compositor es
+  quien sabe cuando ha atendido el aviso. Por eso la prueba **sondea** los
+  contadores con un timeout en vez de leerlos una vez.
+- **El orden de los locks ya estaba establecido**: el lock del VidPn y el del
+  compositor se toman en ese orden (lo hace el path de presentacion), asi que
+  notificar al compositor con el lock del VidPn tomado no invierte nada.
+- `boot/bootdata/livecd/nt6regtest.cmd` tiene finales de linea **CRLF**: se
+  edita con un script que escriba `\r\n`.
+- Nunca stagear `ntoskrnl/io/iomgr/rwverify.c` (fichero debris **sin
+  trackear**): stagear ficheros explicitos, nunca `git add -A`.
+- Documentacion **sin tildes** ni caracteres exoticos.
+
+## 13. Que sigue despues de la rebanada E6.12 (R5)
 
 1. **El handover con el compositor (R4b, E6.11)**: **cerrado**. El
    compositor de `win32ss/dwm/milcore` recibe el frame, lo compone y devuelve
@@ -2510,10 +2782,13 @@ La vista `00B80100` es la del cliente mas `DXGKRNL_REDIRECTION_PIXEL_OFFSET`
    **superficie de redireccion de win32k**, que no existe (D56): GDI escribe
    directo al framebuffer del driver de display, asi que no hay todavia quien
    llene la seccion compartida con el escritorio.
-2. **El ownership exclusivo real (R5, E6.12)**: `CheckExclusiveOwnership`
-   sigue contestando `FALSE` fijo y `SetVidPnSourceOwner` solo toma la
-   propiedad en este camino. El handover pantalla <-> DWM necesita el
-   ownership de verdad.
+2. **El ownership exclusivo real (R5, E6.12)**: **cerrado**. El kernel sabe
+   quien tiene cada fuente en exclusiva, `CheckExclusiveOwnership` lo
+   consulta (por el proceso que llama) y el handover de la pantalla con el
+   compositor funciona: el compositor cede la fuente en exclusiva y la
+   recupera cuando el cliente la suelta. Lo que queda es la comprobacion
+   **entre procesos** (`D3DKMTCheckVidPnExclusiveOwnership`, D63), que
+   necesita un syscall con parametros que este arbol no tiene.
 3. **La familia de procesadores que queda**, ya fuera de los grupos, los
    nodos, las relaciones, los avisos de hot-add, el DPC dirigido y el estado
    extendido: las de **contadores de hardware**
