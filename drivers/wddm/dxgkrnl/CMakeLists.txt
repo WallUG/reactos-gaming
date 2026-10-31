@@ -18,6 +18,7 @@ list(APPEND SOURCE
     dxgsched.c
     dxgvidpn.c
     dxgpresent.c
+    dxgcompositor.c
     wddminterface.c)
 
 add_library(dxgkrnl MODULE

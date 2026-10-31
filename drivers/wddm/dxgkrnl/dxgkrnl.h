@@ -6,6 +6,7 @@
 #include <dispmprt.h>
 #include <d3dkmddi.h>
 #include <reactos/rddm/rxgkinterface.h>
+#include <reactos/rddm/dxgcompositor.h>
 
 /* Fase 1 operativa: estado global DxgKrnl + extension por FDO.
  * Sin miniport (QEMU std VGA es XDDM) todo es fallback 1x1, pero los paths
@@ -339,6 +340,36 @@ DxgIntPresentSurface(
 NTSTATUS
 DxgIntVidPnInvalidate(
     _Inout_ PDXGKRNL_ADAPTER_ENTRY Adapter);
+
+/*
+ * El compositor (R4b): el handover entre el path de presentacion y el
+ * compositor (el DWM), que es otro proceso. El compositor se registra con un
+ * IOCTL y da los dos eventos del handover; el kernel los referencia (no copia
+ * los pixeles) y los usa para senalar el frame y esperar a que este compuesto.
+ */
+
+/* Cuanto espera el kernel a que el compositor componga el frame. */
+#define DXGKRNL_COMPOSITOR_TIMEOUT 5000
+
+VOID
+DxgIntCompositorInitialize(
+    VOID);
+
+NTSTATUS
+DxgIntCompositorRegister(
+    _In_ PDXGKRNL_COMPOSITOR_REGISTRATION pRegistration);
+
+NTSTATUS
+DxgIntCompositorUnregister(
+    VOID);
+
+BOOLEAN
+DxgIntCompositorIsRegistered(
+    VOID);
+
+NTSTATUS
+DxgIntCompositorHandover(
+    _In_ ULONG TimeoutMs);
 
 /*
  * Los objetos de sincronizacion (R2). El miniport de display-only no tiene

@@ -185,6 +185,54 @@ DxgkDispatchDeviceControl(
         return STATUS_SUCCESS;
     }
 
+    /*
+     * El compositor (R4b): se registra con los dos eventos del handover y
+     * se desregistra cuando se va. El buffer es METHOD_BUFFERED, asi que el
+     * I/O manager lo deja en memoria de kernel.
+     */
+    if (DeviceObject == g_DxgkrnlDeviceObject &&
+        (Stack->Parameters.DeviceIoControl.IoControlCode == IOCTL_DXGKRNL_COMPOSITOR_REGISTER ||
+         Stack->Parameters.DeviceIoControl.IoControlCode == IOCTL_DXGKRNL_COMPOSITOR_UNREGISTER))
+    {
+        NTSTATUS Status;
+
+        DPRINT1("DxgKrnl: IOCTL del compositor 0x%lx\n",
+                Stack->Parameters.DeviceIoControl.IoControlCode);
+
+        if (Stack->Parameters.DeviceIoControl.IoControlCode == IOCTL_DXGKRNL_COMPOSITOR_REGISTER)
+        {
+            /*
+             * El IOCTL es METHOD_BUFFERED: el payload esta en el buffer del
+             * sistema, no en UserBuffer (que es el buffer de salida del
+             * llamante, y aqui no hay ninguno).
+             */
+            PDXGKRNL_COMPOSITOR_REGISTRATION Registration =
+                (PDXGKRNL_COMPOSITOR_REGISTRATION)Irp->AssociatedIrp.SystemBuffer;
+            ULONG Length = Stack->Parameters.DeviceIoControl.InputBufferLength;
+
+            if (!Registration || Length < sizeof(DXGKRNL_COMPOSITOR_REGISTRATION))
+            {
+                DPRINT1("DxgKrnl: registro del compositor con un buffer de %lu bytes\n",
+                        Length);
+                Irp->IoStatus.Status = STATUS_BUFFER_TOO_SMALL;
+                Irp->IoStatus.Information = 0;
+                IoCompleteRequest(Irp, IO_NO_INCREMENT);
+                return STATUS_BUFFER_TOO_SMALL;
+            }
+
+            Status = DxgIntCompositorRegister(Registration);
+        }
+        else
+        {
+            Status = DxgIntCompositorUnregister();
+        }
+
+        Irp->IoStatus.Status = Status;
+        Irp->IoStatus.Information = 0;
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+        return Status;
+    }
+
     /* Sin lower ni miniport no hay nada que atender: no fingir SUCCESS */
     if (Ext && Ext->LowerDevice)
         return DxgkForwardIrp(DeviceObject, Irp);
@@ -724,6 +772,9 @@ DriverEntry(
     ExInitializeResourceLite(&g_DxgkrnlMiniportLock);
     for (Index = 0; Index < DXGKRNL_MAX_ADAPTERS; Index++)
         ExInitializeResourceLite(&DxgAdapters[Index].Lock);
+
+    /* El compositor (R4b): su estado y su recurso. */
+    DxgIntCompositorInitialize();
 
     /* Sin miniport aun: solo registra dispatches base para carga manual `sc start` */
     DriverObject->DriverExtension->AddDevice = DxgkAddDevice;

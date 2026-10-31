@@ -245,6 +245,29 @@ DxgIntPresentSurface(
     PresentArgs.SourceRect = SourceRect;
     PresentArgs.TargetRect = TargetRect;
 
+    /*
+     * El handover con el compositor (R4b): si hay un compositor registrado, el
+     * frame le llega y la presentacion vuelve ya compuesta. El kernel no
+     * copia ningun pixel: la superficie que el miniport recibe es la misma
+     * que el compositor ha compuesto. Sin compositor, el camino es el de
+     * siempre (el de R4a).
+     */
+    if (DxgIntCompositorIsRegistered())
+    {
+        Status = DxgIntCompositorHandover(DXGKRNL_COMPOSITOR_TIMEOUT);
+        if (Status == STATUS_NOT_FOUND)
+        {
+            /* El compositor se fue entre medias: se sigue sin el. */
+            DPRINT1("DxgKrnl: el compositor se desregistro durante la presentacion\n");
+        }
+        else if (!NT_SUCCESS(Status))
+        {
+            DPRINT1("DxgKrnl: el handover con el compositor fallo (0x%lx)\n", Status);
+            DxgIntVidPnLockRelease(Adapter, &LockState);
+            return Status;
+        }
+    }
+
     DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &MiniportLockState);
     Status = g_MiniportInitData.DxgkDdiPresentSurface(Ext->MiniportDeviceContext,
                                                        &PresentArgs);

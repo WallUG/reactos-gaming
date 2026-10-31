@@ -42,7 +42,7 @@ endif()
 set_target_cpp_properties(milcore WITH_EXCEPTIONS WITH_RTTI)
 set_module_type(milcore win32dll UNICODE)
 
-list(APPEND milcoreLibs dxguid uce milcoreApi swlib hw milcoreCommon commonShared targets gcutil glyph milcoreMeta effects scanop milcoreResources PixelShader geometry Collector Platform Compiler libgdi32 UtilLib DebugLib)
+list(APPEND milcoreLibs dxguid uce milcoreApi swlib hw milcoreCommon commonShared targets gcutil glyph milcoreMeta effects scanop milcoreResources PixelShader geometry Collector Platform Compiler libgdi32 UtilLib DebugLib milcoreCompositor)
 
 # TODO: Once CMake is upgraded to 3.24+, use LINK_GROUP
 if(MSVC)

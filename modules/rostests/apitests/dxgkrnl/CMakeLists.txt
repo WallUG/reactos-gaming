@@ -1,6 +1,7 @@
 list(APPEND SOURCE
     D3dkmtOpenAdapter.c
     DxgkrnlAlloc.c
+    DxgkrnlCompositor.c
     DxgkrnlPresentSurface.c
     DxgkrnlSched.c
     DxgkrnlSync.c
@@ -12,7 +13,14 @@ list(APPEND SOURCE
 add_executable(dxgkrnl_apitest
     ${SOURCE})
 
-target_link_libraries(dxgkrnl_apitest wine ${PSEH_LIB})
+# The compositor of milcore: the test runs it in a child process (the role
+# that the DWM has in the real world: another process). The module is built
+# here because the apitests are configured before the DWM tree.
+add_library(dxgkrnlCompositor STATIC
+    ${REACTOS_SOURCE_DIR}/win32ss/dwm/milcore/core/compositor/dwmcompositor.c)
+include_directories(${REACTOS_SOURCE_DIR}/win32ss/dwm/milcore/core/compositor)
+
+target_link_libraries(dxgkrnl_apitest wine ${PSEH_LIB} dxgkrnlCompositor)
 set_module_type(dxgkrnl_apitest win32cui)
 add_importlibs(dxgkrnl_apitest advapi32 msvcrt kernel32 ntdll user32)
 add_rostests_file(TARGET dxgkrnl_apitest)
