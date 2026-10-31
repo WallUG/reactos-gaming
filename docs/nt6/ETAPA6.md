@@ -2503,12 +2503,13 @@ La vista `00B80100` es la del cliente mas `DXGKRNL_REDIRECTION_PIXEL_OFFSET`
 
 ## 12. Que sigue despues de la rebanada E6.11 (R4b)
 
-1. **El compositor (R4b, E6.11)**: el camino con modelo de buffers ya existe y
-   el miniport ya recibe la superficie por referencia, pero **nadie escanea la
-   superficie todavia**: no hay quien componga los pixeles y los lleve a la
-   pantalla. El siguiente paso es el handover de la superficie de redireccion
-   de `win32ss/dwm/milcore`, que es el que tiene la superficie compuesta. La
-   desviacion D52 dice, con todas sus letras, que el escaneo es de E6.11.
+1. **El handover con el compositor (R4b, E6.11)**: **cerrado**. El
+   compositor de `win32ss/dwm/milcore` recibe el frame, lo compone y devuelve
+   la presentacion, y el miniport recibe la superficie ya compuesta. Lo que
+   queda para que **el escritorio se dibuje por `dxgkrnl`** es la
+   **superficie de redireccion de win32k**, que no existe (D56): GDI escribe
+   directo al framebuffer del driver de display, asi que no hay todavia quien
+   llene la seccion compartida con el escritorio.
 2. **El ownership exclusivo real (R5, E6.12)**: `CheckExclusiveOwnership`
    sigue contestando `FALSE` fijo y `SetVidPnSourceOwner` solo toma la
    propiedad en este camino. El handover pantalla <-> DWM necesita el
