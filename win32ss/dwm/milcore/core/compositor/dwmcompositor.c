@@ -124,6 +124,8 @@ MilCoreCompositorCompose(
     _In_ PDXGKRNL_REDIRECTION_HEADER Header)
 {
     BYTE *Base;
+    DXGKRNL_REDIRECTION_RECT SourceRect;
+    DXGKRNL_REDIRECTION_RECT TargetRect;
     LONG Width;
     LONG Height;
     LONG BytesPerPixel;
@@ -132,6 +134,12 @@ MilCoreCompositorCompose(
     LONG CopyHeight;
     LONG y;
 
+    /*
+     * El descriptor se lee **una vez**, a locales. Los pixeles no viven con
+     * el descriptor (DXGKRNL_REDIRECTION_PIXEL_OFFSET), asi que la copia no
+     * lo puede tocar; pero si lo tocara, los rectangulos del bucle serian los
+     * de un descriptor corrupto, y la copia se iria a una direccion cualquiera.
+     */
     if (Header->Magic != DXGKRNL_REDIRECTION_MAGIC ||
         Header->Size != sizeof(DXGKRNL_REDIRECTION_HEADER))
     {
@@ -145,36 +153,43 @@ MilCoreCompositorCompose(
     if (BytesPerPixel != (LONG)g_Compositor.Config.BytesPerPixel)
         return FALSE;
 
-    if (!MilCoreCompositorRectIsInside(&Header->SourceRect, Width, Height) ||
-        !MilCoreCompositorRectIsInside(&Header->TargetRect, Width, Height))
+    /* La geometria del descriptor tiene que ser la de la superficie. */
+    if ((LONG)Header->Width != Width || (LONG)Header->Height != Height)
+        return FALSE;
+
+    SourceRect = Header->SourceRect;
+    TargetRect = Header->TargetRect;
+
+    if (!MilCoreCompositorRectIsInside(&SourceRect, Width, Height) ||
+        !MilCoreCompositorRectIsInside(&TargetRect, Width, Height))
     {
         return FALSE;
     }
 
     Pitch = Width * BytesPerPixel;
-    Base = (BYTE *)g_Compositor.Surface;
+    Base = (BYTE *)g_Compositor.Surface + DXGKRNL_REDIRECTION_PIXEL_OFFSET;
 
     /* Lo que no cabe en el rectangulo de destino no se copia. */
-    CopyWidth = Header->SourceRect.Right - Header->SourceRect.Left;
-    if (Header->TargetRect.Right - Header->TargetRect.Left < CopyWidth)
-        CopyWidth = Header->TargetRect.Right - Header->TargetRect.Left;
+    CopyWidth = SourceRect.Right - SourceRect.Left;
+    if (TargetRect.Right - TargetRect.Left < CopyWidth)
+        CopyWidth = TargetRect.Right - TargetRect.Left;
 
-    CopyHeight = Header->SourceRect.Bottom - Header->SourceRect.Top;
-    if (Header->TargetRect.Bottom - Header->TargetRect.Top < CopyHeight)
-        CopyHeight = Header->TargetRect.Bottom - Header->TargetRect.Top;
+    CopyHeight = SourceRect.Bottom - SourceRect.Top;
+    if (TargetRect.Bottom - TargetRect.Top < CopyHeight)
+        CopyHeight = TargetRect.Bottom - TargetRect.Top;
 
     MilCoreCompositorTrace("compositor: copiando %ldx%ld desde (%ld,%ld) a (%ld,%ld) de la vista %p\n",
                            CopyWidth, CopyHeight,
-                           Header->SourceRect.Left, Header->SourceRect.Top,
-                           Header->TargetRect.Left, Header->TargetRect.Top,
+                           SourceRect.Left, SourceRect.Top,
+                           TargetRect.Left, TargetRect.Top,
                            (void *)Base);
 
     for (y = 0; y < CopyHeight; y++)
     {
-        BYTE *Source = Base + (Header->SourceRect.Top + y) * Pitch +
-                       Header->SourceRect.Left * BytesPerPixel;
-        BYTE *Target = Base + (Header->TargetRect.Top + y) * Pitch +
-                       Header->TargetRect.Left * BytesPerPixel;
+        BYTE *Source = Base + (SourceRect.Top + y) * Pitch +
+                       SourceRect.Left * BytesPerPixel;
+        BYTE *Target = Base + (TargetRect.Top + y) * Pitch +
+                       TargetRect.Left * BytesPerPixel;
 
         memmove(Target, Source, (SIZE_T)CopyWidth * (SIZE_T)BytesPerPixel);
     }
@@ -333,7 +348,14 @@ MilCoreCompositor_Start(
     ZeroMemory(&g_Compositor, sizeof(g_Compositor));
     g_Compositor.Config = *Config;
 
-    SurfaceSize = (SIZE_T)Config->Width * Config->Height * Config->BytesPerPixel;
+    /*
+     * La seccion compartida: primero el descriptor del handover y despues
+     * los pixeles (DXGKRNL_REDIRECTION_PIXEL_OFFSET). Los pixeles no pueden
+     * empezar en el offset 0, porque ahi esta el descriptor y la copia del
+     * rectangulo de destino lo pisaria.
+     */
+    SurfaceSize = DXGKRNL_REDIRECTION_PIXEL_OFFSET +
+                  (SIZE_T)Config->Width * Config->Height * Config->BytesPerPixel;
 
     /* La superficie de redireccion: la seccion que comparten el compositor
      * y el cliente. */

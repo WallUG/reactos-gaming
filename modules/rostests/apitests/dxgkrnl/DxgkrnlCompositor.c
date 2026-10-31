@@ -436,6 +436,7 @@ START_TEST(DxgkrnlCompositor)
     WDDM_DOD_PRIVATE_DATA_TEST After;
     PDXGKRNL_REDIRECTION_HEADER Header;
     PVOID View;
+    BYTE *Pixels;
     HDC hDc;
     NTSTATUS Status;
 
@@ -632,8 +633,17 @@ START_TEST(DxgkrnlCompositor)
     CompositorTrace("compositor: vista del cliente %p\n", View);
 
     /*
+     * Los pixeles no empiezan en el principio de la vista: ahi esta el
+     * descriptor del handover (DXGKRNL_REDIRECTION_PIXEL_OFFSET). El cliente
+     * escribe el descriptor en el offset 0 y los pixeles en el offset del
+     * contrato, que es donde el compositor compone.
+     */
+    Pixels = (BYTE *)View + DXGKRNL_REDIRECTION_PIXEL_OFFSET;
+
+    /*
      * La surface: an allocation con la memoria de la vista del cliente, que
      * es la misma que ve el compositor (por eso es una seccion compartida).
+     * La memoria que se presenta son los pixeles, no el descriptor.
      */
     ZeroMemory(&StandardAllocation, sizeof(StandardAllocation));
     StandardAllocation.Type = D3DKMT_STANDARDALLOCATIONTYPE_EXISTINGHEAP;
@@ -641,7 +651,7 @@ START_TEST(DxgkrnlCompositor)
         WDDM_DOD_TEST_WIDTH * WDDM_DOD_TEST_HEIGHT * (WDDM_DOD_TEST_BPP / 8);
 
     ZeroMemory(&AllocationInfo, sizeof(AllocationInfo));
-    AllocationInfo.pSystemMem = View;
+    AllocationInfo.pSystemMem = Pixels;
     AllocationInfo.VidPnSourceId = 0;
 
     ZeroMemory(&CreateAllocation, sizeof(CreateAllocation));
@@ -688,7 +698,7 @@ START_TEST(DxgkrnlCompositor)
     QueryMiniportData(pQueryAdapterInfo, FromHdc.hAdapter, &Before);
 
     /* El frame: el patron en el rectangulo de origen y el descriptor. */
-    FillSourceRect((BYTE *)View);
+    FillSourceRect(Pixels);
 
     Header = (PDXGKRNL_REDIRECTION_HEADER)View;
     ZeroMemory(Header, sizeof(*Header));
@@ -737,9 +747,9 @@ START_TEST(DxgkrnlCompositor)
        "The miniport received %lu surfaces, expected %lu\n",
        After.PresentSurfaceCount, Before.PresentSurfaceCount + 1);
 
-    ok(After.LastSurface == (ULONG_PTR)View,
+    ok(After.LastSurface == (ULONG_PTR)Pixels,
        "The miniport received the surface 0x%lx, expected 0x%lx\n",
-       (ULONG)After.LastSurface, (ULONG)(ULONG_PTR)View);
+       (ULONG)After.LastSurface, (ULONG)(ULONG_PTR)Pixels);
 
     ok(RectIsEqual(&After.LastSourceRect, COMPOSITOR_SOURCE_LEFT,
                    COMPOSITOR_SOURCE_TOP, COMPOSITOR_SOURCE_RIGHT,
@@ -768,10 +778,10 @@ START_TEST(DxgkrnlCompositor)
        "The compositor composed %lu frames, expected at least 1\n",
        Header->ComposedCount);
 
-    ok(TargetHasPattern((BYTE *)View),
+    ok(TargetHasPattern(Pixels),
        "The compositor did not compose the frame: the target rect is not the pattern\n");
 
-    ok(!OutsideHasPattern((BYTE *)View),
+    ok(!OutsideHasPattern(Pixels),
        "The compositor wrote the pattern outside of the target rect\n");
 
     /* El compositor se va: a partir de aqui el camino es el de siempre. */

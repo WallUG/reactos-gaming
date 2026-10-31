@@ -101,3 +101,28 @@ typedef struct _DXGKRNL_REDIRECTION_HEADER
     ULONG ComposedSequence;
     ULONG ComposedCount;
 } DXGKRNL_REDIRECTION_HEADER, *PDXGKRNL_REDIRECTION_HEADER;
+
+/*
+ * The pixels of the surface do **not** start at the beginning of the section:
+ * the descriptor of the handover is there.
+ *
+ * They can not share the bytes: the compositor copies the source rectangle to
+ * the destination rectangle **inside** the same surface, so a destination
+ * rectangle that starts at (0,0) would write over the descriptor, and the
+ * descriptor would be read again in the next iteration of the copy (with the
+ * rectangles of a corrupted descriptor, and a crash).
+ *
+ * So the section is laid out like this:
+ *
+ *   offset 0                             the descriptor (DXGKRNL_REDIRECTION_HEADER)
+ *   offset DXGKRNL_REDIRECTION_PIXEL_OFFSET   the pixels (Width * Height * BytesPerPixel)
+ *
+ * The offset is a constant of the contract (not the size of the descriptor)
+ * so that the three parts of the handover agree on it without having to
+ * calculate anything, and so that the pixels start in a cache line boundary.
+ */
+#define DXGKRNL_REDIRECTION_PIXEL_OFFSET 256
+
+/* The offset has to leave room for the whole descriptor. */
+typedef char DXGKRNL_REDIRECTION_PIXEL_OFFSET_IS_ENOUGH[
+    (DXGKRNL_REDIRECTION_PIXEL_OFFSET >= (int)sizeof(DXGKRNL_REDIRECTION_HEADER)) ? 1 : -1];
