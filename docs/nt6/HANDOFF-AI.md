@@ -150,7 +150,7 @@ Cuando un test falle y el error impreso no cuadre, **sospecha de esto primero**.
 | Config | Suites | Tests | Fallos | Condicionales | Perdidas | Crash |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | `0x502` (5.2) | 70 | 7796 | **27** | +10 (`SetConsoleWindowInfo`), +1 (`ServiceNetwork`, inestable) | 0 | 0 |
-| `0x600-nt6` (6.0) | 90 | 8539 | **27** | +10 (`SetConsoleWindowInfo`), +1 (`LockServiceDatabase`), +1 (`ServiceNetwork`, inestable) | 0 | 0 |
+| `0x600-nt6` (6.0) | 91 | 8558 | **27** | +10 (`SetConsoleWindowInfo`), +1 (`LockServiceDatabase`), +1 (`ServiceNetwork`, inestable) | 0 | 0 |
 
 Los 26 fallos estables de 5.2 (identicos en NT6): `FindActCtxSectionStringW` (10),
 `SystemFirmware` (10), `DefaultActCtx` (1), `JapaneseCalendar` (1),
@@ -214,11 +214,16 @@ cliente que presenta), con el kernel como intermediario (D54, D55, D57 y D58).
 Desde la rebanada del ownership exclusivo real (E6.12, R5) tiene **90**: se
 sumo `DxgkrnlOwnership` (apitest, **27 checks y 0 fallos**), el ownership
 exclusivo de verdad y el **handover de la pantalla** con el compositor (D59 a
-D63).
-La linea base de 0x600 pasa a **90 suites / 8539 checks / 27 fallos**
+D63). Desde la rebanada del layout NT 6.0 de `ETHREAD` y `EPROCESS` (E6.13,
+D2) tiene **91**: se sumo `PsProcessLayout` (kmtest, **19 checks y 0 fallos**),
+el **contrato de NT 6.0** de los dos objetos del ejecutivo: `ETHREAD` 0x2A0 y
+`EPROCESS` 0x270, con el tiempo de ciclo en el `KTHREAD` y en el `KPROCESS`
+como en Windows (D64 y D65).
+La linea base de 0x600 pasa a **91 suites / 8558 checks / 27 fallos**
 (`missing=[]`, `crashed=[]`, sin "Unhandled exception"); la de 0x502 sigue en
-**70 suites / 7796 checks / 27 fallos**, y la suite nueva **no existe** en 5.2.
-Smoke de la 0x600: `passed: true` (105.9 s, version 6.0).
+**70 suites / 7796 checks / 27 fallos**, y la suite nueva **no existe** en 5.2
+(el driver de la suite se compila con el nivel de Vista del SDK).
+Smoke de la 0x600: `passed: true` (115.0 s, version 6.0).
 **La ultima corrida verificada** (con el arreglo del SCM `5eaaa437a2e`, la
 seccion 4.13) da **28 fallos**: los 27 de la linea base mas el **1 condicional**
 de `LockServiceDatabase` (`*lpLockStatus->lpLockOwner`), con `missing=[]`,
@@ -887,6 +892,40 @@ cerrada (codigo, con apitest propio).
   `dxgkrnl` y `D3dkmtContract` siguen con 0 fallos. Regresion 0x502: **70
   suites, 7796 checks, 27 fallos** (la suite nueva **no existe**). Smoke
   0x600: `passed: true` (105.9 s). Detalle en `docs/nt6/ETAPA6.md` seccion 12.
+
+### 3.3 octies Etapa 6 (D2): el layout NT 6.0 de `ETHREAD` y `EPROCESS` verificado
+
+**Estado de D2 (el layout de los dos objetos del ejecutivo)**: cerrada (codigo,
+con kmtest propio).
+
+- **El SDK** (`sdk/include/ndk/`): el **tiempo de ciclo** se movio al
+  `KTHREAD` y al `KPROCESS`, como en Windows NT 6.0, y el hack que ReactOS
+  tenia en el `ETHREAD` y en el `EPROCESS` (`__REACTOS__`) desaparece. En la
+  rama de 5.2 del NDK el `KTHREAD` gana `CycleTime` y `HighCycleTime` **al
+  final** (0x1B8 y 0x1C0, porque en 5.2 el 0x10 es `MutantListHead`: D65) y el
+  `KPROCESS.CycleTime` pasa a ser incondicional (0x78, el mismo offset que en
+  Vista).
+- **El kernel** (`ntoskrnl/`): los cinco puntos de uso del tiempo de ciclo
+  (`ke_x.h`, `ke/i386/thrdini.c`, `ke/amd64/thrdini.c`, `ke/thrdobj.c` y
+  `ps/process.c`) leen y escriben el `KTHREAD` y el `KPROCESS`. Los
+  `C_ASSERT` de `ntoskrnl.h` fijan el contrato del kernel: `KTHREAD` 0x1C8,
+  `KPROCESS` 0x80, `ETHREAD` 0x290 y `EPROCESS` 0x280 (D64: el kernel sigue
+  con el juego de miembros de 5.2, porque se compila con
+  `-DNTDDI_VERSION=0x05020400`).
+- **El probe de contrato** (`sdk/include/ndk/tests/nt6/nt6_contracts_x86.c`)
+  pasa a `sizeof(ETHREAD) == 0x2A0` y `sizeof(EPROCESS) == 0x270` y anade los
+  offsets del tiempo de ciclo.
+- **El kmtest propio** `PsProcessLayout`
+  (`modules/rostests/kmtests/ntos_ps/`): **19 checks, 0 fallos**. El driver
+  comprueba **en tiempo de ejecucion** los cuatro tamanos y los quince offsets
+  del contrato NT 6.0. El driver se compila con `-D_WIN32_WINNT=0x600` (el
+  nivel de Vista), asi que la suite **solo existe en la linea 0x600**.
+- Regresion 0x600: **91 suites, 8558 checks, 28 fallos** (los 27 de la linea
+  base mas el **1 condicional** de `LockServiceDatabase`, el sintoma flaco del
+  SCM), `missing=[]`, `crashed=[]`, sin "Unhandled exception". Regresion
+  0x502: **70 suites, 7796 checks, 27 fallos** (la suite nueva **no existe**).
+  Smoke 0x600: `passed: true` (115.0 s). Detalle en `docs/nt6/ETAPA6.md`
+  seccion 13.
 
 ### 3.4 Commits recientes (no reverterlos)
 

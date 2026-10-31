@@ -15,7 +15,7 @@ NT 6.0. Los contratos no se activan globalmente: `NT6_CONTRACTS=ON` y
 | C6 | `KUSER_SHARED_DATA` Vista | `TraceLogging` | `SharedDataFlags`, version en 0x26C/0x270 | `sdk/include/ndk/ketypes.h:648` | `winvista_x86.c` |
 | C7 | `KPROCESS` base de paginas | `DirectoryTableBase[2]` | `DirectoryTableBase` + `Unused0` | `sdk/include/ndk/ketypes.h:2243` | union en el NDK, probe |
 | C8 | `KDPC_DATA` lista | `LIST_ENTRY DpcListHead` | `KDPC_LIST DpcList` | `sdk/include/ndk/ketypes.h:1000` | probe |
-| C9 | `ETHREAD`/`EPROCESS` Vista | layout NT 5.2 | `KeyedWaitSemaphore`, `RateControlApc`, `SpareUlong0`, `AlpcWaitSemaphore` | `sdk/include/ndk/pstypes.h:1240` | union en el NDK, desviacion de tamano fijada |
+| C9 | `ETHREAD`/`EPROCESS` Vista | layout NT 5.2 | `KeyedWaitSemaphore`, `RateControlApc`, `SpareUlong0`, `AlpcWaitSemaphore`; el tiempo de ciclo en `KTHREAD`/`KPROCESS` | `sdk/include/ndk/pstypes.h:1211` | union en el NDK, kmtest `PsProcessLayout` |
 | C10 | `OBJECT_TYPE_INITIALIZER` | 0x4C, callbacks 0x2C-0x48 (x86) | mismos offsets, +`ObjectTypeFlags`/`ObjectTypeCode`; SP1 anade `RetainAccess` (0x50) | `sdk/include/ndk/obtypes.h:374` | probe ABI |
 | C11 | Syscalls NT 6.0 | 297 syscalls | 22 adiciones (ALPC, keyed events, etc.) | `ntoskrnl/include/sysfuncs.h:301` | `tools/nt6/inventory.py` |
 | C12 | `NtDrawText` | presente en `sysfuncs.h` | - | `ntoskrnl/include/sysfuncs.h:73` | `tools/nt6/inventory.py` |
@@ -139,19 +139,39 @@ Uniones en el NDK (mismo tamano que antes, los dos nombres disponibles):
 - `EPROCESS`: `ExceptionPort` junto a `ExceptionPortData`/`Value`/`State`, y
   `RotateInProgress` (ReactOS) junto a `HyperSpaceLock`.
 
-Desviaciones que **no** se pueden unificar sin tocar el kernel, y que quedan
-fijadas con aserciones en el probe:
+El layout NT 6.0 de los dos objetos **ya es exacto** (E6.13): el tiempo de
+ciclo vive en el `KTHREAD` y en el `KPROCESS`, como en Windows, y el hack que
+ReactOS tenia en el `ETHREAD` y en el `EPROCESS` desaparece.
 
-| Estructura | ReactOS | Windows NT 6.0 | Motivo |
+| Estructura | ReactOS (path NT 6.0) | Windows NT 6.0 | Motivo |
 | --- | --- | --- | --- |
-| `ETHREAD` | 0x2B0 | 0x2A0 | `ETHREAD.CycleTime` (0x2A0) y `CycleTimeHigh`, campos solo-ReactOS: en Windows el tiempo de ciclo vive en `KTHREAD` |
-| `EPROCESS` | 0x278 | 0x270 | `EPROCESS.CycleTime` (0x270), mismo origen |
+| `ETHREAD` | 0x2A0 | 0x2A0 | sin desviacion: el tiempo de ciclo esta en el `KTHREAD` (0x10 y 0x18) |
+| `EPROCESS` | 0x270 | 0x270 | sin desviacion: el tiempo de ciclo esta en el `KPROCESS` (0x78) |
 
-Eliminar esas dos desviaciones exige mover el tiempo de ciclo a
-`KTHREAD`/`KPROCESS`, que es un cambio del kernel (Etapa 5/6). Hasta entonces
-el probe fija los tamamos de ReactOS y esta tabla deja constancia de los de
-Windows, para que la migracion del kernel no pueda cambiar el layout sin
-avisar.
+Los offsets que el contrato fija (los comprueba la suite propia
+`PsProcessLayout`, kmtest, en la regresion 0x600):
+
+| Miembro | Offset |
+| --- | --- |
+| `KTHREAD.CycleTime` | 0x10 |
+| `KTHREAD.HighCycleTime` | 0x18 |
+| `KPROCESS.CycleTime` | 0x78 |
+| `ETHREAD.KeyedWaitSemaphore` | 0x214 |
+| `ETHREAD.ImpersonationInfo` | 0x228 |
+| `ETHREAD.RateControlApc` | 0x23C |
+| `ETHREAD.SpareUlong0` y `ETHREAD.GrantedAccess` | 0x25C |
+| `ETHREAD.AlpcWaitSemaphore` | 0x280 |
+| `ETHREAD.ThreadName` | 0x298 |
+| `EPROCESS.ExceptionPort` | 0xE8 |
+| `EPROCESS.RotateInProgress` y `EPROCESS.HyperSpaceLock` | 0xFC |
+| `EPROCESS.Cookie` | 0x268 |
+
+Lo que queda fuera del contrato NT 6.0 es el **kernel**, que se compila con el
+nivel de NDK de 5.2 (`-DNTDDI_VERSION=0x05020400`) y por tanto sigue con el
+juego de miembros de 5.2 en el `ETHREAD` (0x290) y el `EPROCESS` (0x280), con
+el tiempo de ciclo al final del `KTHREAD` (D64 y D65 de
+`docs/nt6/MATRIZ-SOPORTE.md`). Migrar el kernel al juego de miembros de Vista
+es otra rebanada.
 
 ### C11/C12 — Syscalls
 

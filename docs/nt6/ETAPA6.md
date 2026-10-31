@@ -2773,7 +2773,212 @@ porque el compositor y el cliente lo son (el patron de E6.11):
   trackear**): stagear ficheros explicitos, nunca `git add -A`.
 - Documentacion **sin tildes** ni caracteres exoticos.
 
-## 13. Que sigue despues de la rebanada E6.12 (R5)
+## 13. Rebanada E6.13 (D2): el layout NT 6.0 de `ETHREAD` y `EPROCESS`
+
+### 13.1 Por que esta rebanada
+
+El contrato de NT 6.0 (`docs/nt6/CONTRATOS-NT6.md`, C9) fija
+`sizeof(ETHREAD) == 0x2A0` y `sizeof(EPROCESS) == 0x270`, que son los tamanos
+de Windows NT 6.0. En este arbol los dos objetos eran **mas grandes**, y la
+causa estaba medida: ReactOS guardaba el **tiempo de ciclo** del hilo en
+`ETHREAD.CycleTime` (con `ETHREAD.CycleTimeHigh` en 32 bits) y el del proceso
+en `EPROCESS.CycleTime`, mientras que Windows NT 6.0 lo guarda en
+`KTHREAD.CycleTime` (con `KTHREAD.HighCycleTime`) y en `KPROCESS.CycleTime`.
+
+Los tamanos medidos con sondas de compilacion del propio SDK (RosBE gcc, con
+el `.rdata` del objeto leido con `objdump`):
+
+| Objeto | Path NT 5.2 (el del kernel) | Path NT 6.0 | Windows NT 6.0 |
+| --- | --- | --- | --- |
+| `sizeof(KTHREAD)` | 0x1B8 | 0x1E0 | 0x1E0 |
+| `sizeof(KPROCESS)` | 0x78 | 0x80 | 0x80 |
+| `sizeof(ETHREAD)` | 0x290 | 0x2B0 | 0x2A0 |
+| `sizeof(EPROCESS)` | 0x280 | 0x278 | 0x270 |
+
+La diferencia del `ETHREAD` son 0x10 bytes (el par `CycleTime`/`CycleTimeHigh`)
+y la del `EPROCESS` son 0x08 bytes (`CycleTime`): quitar el hack del path NT
+6.0 deja los dos objetos **exactos**. Era la desviacion **D2** de
+`docs/nt6/MATRIZ-SOPORTE.md`, y su receta estaba escrita en
+`docs/nt6/CONTRATOS-NT6.md`: *"Eliminar esas dos desviaciones exige mover el
+tiempo de ciclo a `KTHREAD`/`KPROCESS`, que es un cambio del kernel"*.
+
+### 13.2 Que se implementa
+
+**SDK**
+
+- `sdk/include/ndk/ketypes.h`:
+  - `KTHREAD` (la rama de `NTDDI_VERSION < NTDDI_LONGHORN`) gana `CycleTime` y
+    `HighCycleTime` **al final** de la estructura (0x1B8 y 0x1C0). En la rama de
+    Longhorn y superiores ya existian, con los offsets de Windows (0x10 y 0x18).
+  - `KPROCESS.CycleTime` deja de depender del nivel de NDK: en las dos ramas
+    queda en 0x78.
+- `sdk/include/ndk/pstypes.h`: el bloque `__REACTOS__` con `CycleTime` y
+  `CycleTimeHigh` desaparece del `ETHREAD`, y el de `EPROCESS.CycleTime`
+  tambien. Los dos objetos quedan con el juego de miembros de NT 6.0.
+- `sdk/include/ndk/tests/nt6/nt6_contracts_x86.c`: el probe de contrato pasa a
+  `sizeof(ETHREAD) == 0x2A0` y `sizeof(EPROCESS) == 0x270`, y anade los
+  offsets del tiempo de ciclo y los de los miembros clave de los dos objetos.
+
+**Kernel** (`ntoskrnl/`)
+
+- `include/internal/ke_x.h`: `KiReadThreadCycleTime()` y
+  `KiWriteThreadCycleTime()` leen y escriben `KTHREAD.CycleTime` y
+  `KTHREAD.HighCycleTime` (ya no hace falta el cast a `PETHREAD`).
+- `ke/i386/thrdini.c` y `ke/amd64/thrdini.c`: el guardado del tiempo de ciclo
+  al cambiar de contexto usa `OldThread->CycleTime` y `OldProcess->CycleTime`.
+- `ke/thrdobj.c`: `KeQueryTotalCycleTimeThread()` lee `Thread->CycleTime`.
+- `ps/process.c`: `PsQueryTotalCycleTimeProcess()` lee `Process->Pcb.CycleTime`.
+- `include/internal/ntoskrnl.h`: los `C_ASSERT` fijan los tamanos del
+  **contrato del kernel** (`KTHREAD` 0x1C8, `KPROCESS` 0x80, `ETHREAD` 0x290,
+  `EPROCESS` 0x280) y los offsets del tiempo de ciclo.
+
+**Prueba**
+
+- `modules/rostests/kmtests/ntos_ps/` (nuevo): la suite propia
+  `PsProcessLayout`, con el driver `PsProcessLayout_drv` y la parte de user
+  mode `PsProcessLayout_user.c`.
+
+### 13.3 La semantica y sus desviaciones
+
+1. El tiempo de ciclo **vive en el `KTHREAD` y en el `KPROCESS`**, como en
+   Windows NT 6.0, y el hack de ReactOS desaparece.
+2. En el **path NT 6.0** (`NTDDI_VERSION >= NTDDI_LONGHORN`) los campos ya
+   estaban en `KTHREAD`/`KPROCESS` con los offsets de Windows: ahi solo se
+   borra el hack, y `ETHREAD` queda en **0x2A0** y `EPROCESS` en **0x270**,
+   exactos.
+3. En el **path NT 5.2** (con el que se compila el kernel, que usa
+   `-DNTDDI_VERSION=0x05020400`) `KPROCESS.CycleTime` pasa a ser incondicional
+   (offset 0x78, el mismo que en NT 6.0) y `KTHREAD` recibe `CycleTime` y
+   `HighCycleTime` **al final** de la estructura: el layout de 5.2 tiene
+   `MutantListHead` en 0x10, donde Windows NT 6.0 tiene el tiempo de ciclo, asi
+   que en 5.2 no cabe en su sitio sin romper el resto de la estructura.
+4. Los tamanos del **contrato NT 5.2** (el que ve el kernel) **no cambian**:
+   `ETHREAD` sigue en 0x290 y `EPROCESS` en 0x280, porque el almacenamiento se
+   mueve del `ETHREAD`/`EPROCESS` al `KTHREAD`/`KPROCESS` que van embebidos.
+   Lo que cambia es `KTHREAD` (0x1B8 -> 0x1C8) y `KPROCESS` (0x78 -> 0x80).
+5. El kernel **sigue guardando el tiempo de ciclo** con la misma semantica: el
+   hilo suma sus ciclos al cambiar de contexto y el proceso los suma con
+   `InterlockedAdd64`.
+
+Desviaciones:
+
+- **D64**: el **kernel** sigue usando el juego de miembros de NT 5.2 en
+  `ETHREAD` y `EPROCESS` (0x290 y 0x280), porque se compila con el nivel de NDK
+  de 5.2. El **contrato NT 6.0** (el NDK en el nivel de Vista) es exacto
+  (0x2A0 y 0x270) y es el que comprueba la suite propia. Migrar el kernel al
+  juego de miembros de Vista es otra rebanada.
+- **D65**: en el path NT 5.2 el tiempo de ciclo esta **al final** del `KTHREAD`
+  (0x1B8 y 0x1C0) y no en 0x10 y 0x18 como en NT 6.0, porque el layout de 5.2
+  tiene `MutantListHead` en 0x10. El kernel usa el campo por nombre, asi que
+  la semantica no depende del offset.
+
+### 13.4 La prueba
+
+La suite propia `PsProcessLayout` (kmtest, **0x600**):
+
+- `modules/rostests/kmtests/ntos_ps/PsProcessLayout_drv.c`: el driver, en modo
+  kernel, comprueba con `ok_eq_int` (**en tiempo de ejecucion**, para que el
+  fallo sea un fallo de test y no un fallo de compilacion):
+  - `sizeof(ETHREAD) == 0x2A0`, `sizeof(EPROCESS) == 0x270`,
+    `sizeof(KTHREAD) == 0x1E0` y `sizeof(KPROCESS) == 0x80`;
+  - `KTHREAD.CycleTime` 0x10, `KTHREAD.HighCycleTime` 0x18 y
+    `KPROCESS.CycleTime` 0x78;
+  - `ETHREAD.KeyedWaitSemaphore` 0x214, `ETHREAD.ImpersonationInfo` 0x228,
+    `ETHREAD.RateControlApc` 0x23C, `ETHREAD.SpareUlong0` 0x25C,
+    `ETHREAD.GrantedAccess` 0x25C, `ETHREAD.AlpcWaitSemaphore` 0x280 y
+    `ETHREAD.ThreadName` 0x298;
+  - `EPROCESS.ExceptionPort` 0xE8, `EPROCESS.RotateInProgress` 0xFC,
+    `EPROCESS.HyperSpaceLock` 0xFC y `EPROCESS.Cookie` 0x268.
+- `modules/rostests/kmtests/ntos_ps/PsProcessLayout_user.c`: la parte de user
+  mode carga el driver, lo ejecuta y lo descarga.
+
+El driver se compila con `-D_WIN32_WINNT=0x600`, o sea con el **nivel de
+Vista** del SDK, que es el que define el contrato NT 6.0. Por eso la suite es
+**solo de la linea 0x600**: en la build de 5.2 no existe.
+
+Registro de la suite:
+
+- `modules/rostests/kmtests/CMakeLists.txt`: `add_subdirectory(ntos_ps)`, el
+  fuente de user mode y la definicion `KMT_PS_PROCESS_LAYOUT_TEST`.
+- `modules/rostests/kmtests/kmtest/testlist.c`: la entrada
+  `PsProcessLayout`.
+- `boot/bootdata/livecd/nt6regtest.cmd` (**CRLF**): el bloque con el `if exist`
+  del driver.
+
+### 13.5 Criterios de aceptacion
+
+1. Criterio de aceptacion **escrito antes** de la primera linea de codigo (en
+   `/home/demox/orch/ESTADO-e6.md`).
+2. **Build 0x600 limpio** (`ninja` y `ninja bootcdregtest`).
+3. **Build 0x502 limpio** (`ninja` y `ninja bootcdregtest`).
+4. **SDK**: el tiempo de ciclo en `KTHREAD`/`KPROCESS`, el hack fuera de
+   `ETHREAD`/`EPROCESS` y el probe de contrato con los tamanos y los offsets
+   nuevos.
+5. **Kernel**: los cinco puntos de uso del tiempo de ciclo y los `C_ASSERT` de
+   los tamanos del contrato del kernel.
+6. **Suite propia `PsProcessLayout`** con **0 fallos** en la regresion 0x600.
+7. **Registro de la suite** en `CMakeLists.txt`, en `testlist.c` y en
+   `boot/bootdata/livecd/nt6regtest.cmd` (**CRLF**).
+8. **Smoke 0x600**: `passed: true` (el kernel arranca con el layout nuevo).
+9. **Regresion 0x600**: **91 suites**, la nueva con 0 fallos, `missing=[]`,
+   `crashed=[]` y **27 fallos** de la linea base (mas el condicional
+   conocido de `LockServiceDatabase`, que a veces aparece).
+10. **Regresion 0x502**: **70 suites**, la suite nueva **no existe**,
+    **27 fallos**, `missing=[]`, `crashed=[]`.
+11. **Commits separados**: codigo con `[NT6] <resumen en espanol>` y
+    documentacion en otro commit, con los hashes en
+    `docs/nt6/HANDOFF-AI.md` seccion 3.4 y las desviaciones nuevas (D64 y D65)
+    en `docs/nt6/MATRIZ-SOPORTE.md`.
+
+### 13.6 Commit
+
+- Codigo: `c8ff40abef9` `[NT6] Alinea el layout NT 6.0 de ETHREAD y EPROCESS moviendo el tiempo de ciclo al KTHREAD`.
+- Documentacion: `[NT6] Documenta la rebanada del layout NT 6.0 de ETHREAD y EPROCESS`
+  (hash en `docs/nt6/HANDOFF-AI.md` seccion 3.4).
+
+### 13.7 Verificacion ejecutada
+
+| Que | Como | Resultado |
+| --- | --- | --- |
+| Sondas del layout | `i686-w64-mingw32-gcc` con el SDK del arbol y `objdump -s` sobre el `.rdata` del objeto | path NT 6.0: `KTHREAD` 0x1E0, `KPROCESS` 0x80, `ETHREAD` **0x2A0**, `EPROCESS` **0x270**; path NT 5.2: `KTHREAD` 0x1C8, `KPROCESS` 0x80, `ETHREAD` 0x290, `EPROCESS` 0x280 |
+| Build 0x600 | `ninja` en `/home/demox/build-nt6-regtest-nt6` | **limpio** |
+| ISO 0x600 | `ninja bootcdregtest` | `bootcdregtest.iso` generado (sha256 `1c7b262f7be6ec18d2e2f6dd1d2321483bcfe8ca439eb6da4314cf0cb21af8b7`) |
+| Build 0x502 | `ninja` en `/home/demox/build-nt6-regtest` | **limpio** (la suite nueva no se compila en 5.2) |
+| ISO 0x502 | `ninja bootcdregtest` | `bootcdregtest.iso` generado |
+| Smoke 0x600 | `python3 tools/nt6/smoke.py --iso .../bootcdregtest.iso --profile session --timeout 300 --json-out /tmp/opencode/e613/smoke600/smoke.json` | **PASS** (`passed: true`, version `6.0`, 115.0 s, `failures: []`) |
+| Regresion 0x600 | `python3 tools/nt6/regtest.py --iso .../bootcdregtest.iso --two-stages --timeout 1200 --suite-timeout 240 --kdb-stack --json /tmp/opencode/e613/reg600b/reg.json` | **91 suites**, 8558 checks, **28 fallos**, `missing: []`, `crashed: []`: los 27 de la linea base mas el **1 condicional** de `LockServiceDatabase` (`*lpLockStatus->lpLockOwner`, el sintoma flaco del SCM, ~1 de 5 regresiones) |
+| La suite nueva | el JSON de la regresion 0x600 | `PsProcessLayout`: **19 checks, 0 fallos** |
+| Regresion 0x502 | `python3 tools/nt6/regtest.py --iso .../bootcdregtest.iso --two-stages --timeout 1200 --suite-timeout 240 --kdb-stack --json /tmp/opencode/e613/reg502/reg.json` | **70 suites**, 7796 checks, **27 fallos**, `missing: []`, `crashed: []` |
+
+### 13.8 Las trampas de esta rebanada
+
+- **El kernel y el contrato NT 6.0 usan ramas distintas del NDK**: el kernel se
+  compila con `-DNTDDI_VERSION=0x05020400` (la rama de 5.2) y el contrato de
+  NT 6.0 es el de la rama de Vista. Un cambio en el NDK tiene que tener en
+  cuenta las dos: si solo se tocara la rama de Vista, el kernel se quedaria sin
+  almacenamiento para el tiempo de ciclo.
+- **`_WIN32_WINNT=0x600` es Vista y `0x601` es Windows 7**: el NDK tiene
+  miembros distintos en los dos niveles (`KTHREAD` 0x1E0 en Vista y 0x200 en
+  Windows 7, por ejemplo), asi que el driver de la suite tiene que compilarse
+  con `0x600` para comprobar el contrato de NT 6.0.
+- **Los `C_ASSERT` del kernel son del contrato de 5.2**: `sizeof(KTHREAD)` pasa
+  de 0x1B8 a 0x1C8 y `sizeof(KPROCESS)` de 0x78 a 0x80, porque el tiempo de
+  ciclo se mueve ahi. Los de `ETHREAD` y `EPROCESS` **no** cambian (0x290 y
+  0x280), porque el almacenamiento se mueve dentro de los objetos.
+- **La suite solo existe en la linea 0x600**: el driver se compila con el nivel
+  de Vista del SDK, asi que en la build de 5.2 no se compila y la regresion de
+  5.2 sigue con 70 suites.
+- **Los asserts del probe de contrato no son el test**: el probe
+  (`sdk/include/ndk/tests/nt6/nt6_contracts_x86.c`) solo se compila con
+  `NT6_CONTRACTS=ON` (esta apagada en las dos lineas base), asi que la prueba
+  que corre en la regresion es la suite de kmtest.
+- `boot/bootdata/livecd/nt6regtest.cmd` tiene finales de linea **CRLF**: se
+  edita con un script que escriba `\r\n`.
+- Nunca stagear `ntoskrnl/io/iomgr/rwverify.c` (fichero debris **sin
+  trackear**): stagear ficheros explicitos, nunca `git add -A`.
+- Documentacion **sin tildes** ni caracteres exoticos.
+
+## 14. Que sigue despues de la rebanada E6.13 (D2)
 
 1. **El handover con el compositor (R4b, E6.11)**: **cerrado**. El
    compositor de `win32ss/dwm/milcore` recibe el frame, lo compone y devuelve
@@ -2789,7 +2994,14 @@ porque el compositor y el cliente lo son (el patron de E6.11):
    recupera cuando el cliente la suelta. Lo que queda es la comprobacion
    **entre procesos** (`D3DKMTCheckVidPnExclusiveOwnership`, D63), que
    necesita un syscall con parametros que este arbol no tiene.
-3. **La familia de procesadores que queda**, ya fuera de los grupos, los
+3. **El layout NT 6.0 de `ETHREAD` y `EPROCESS` (D2, E6.13)**: **cerrado**.
+   El contrato de NT 6.0 es exacto (0x2A0 y 0x270) y lo comprueba la suite
+   propia `PsProcessLayout`. Lo que queda es la **migracion del kernel al
+   juego de miembros de Vista** (D64): el kernel se compila con el nivel de
+   NDK de 5.2, asi que su `ETHREAD` (0x290) y su `EPROCESS` (0x280) siguen
+   siendo los de 5.2, y su `KTHREAD` (0x1C8) tiene el tiempo de ciclo al
+   final (D65).
+4. **La familia de procesadores que queda**, ya fuera de los grupos, los
    nodos, las relaciones, los avisos de hot-add, el DPC dirigido y el estado
    extendido: las de **contadores de hardware**
    (`KeQueryPerformanceCounter`, `KeQueryHardwareCounterConfiguration` y
@@ -2799,13 +3011,15 @@ porque el compositor y el cliente lo son (el patron de E6.11):
    kernel no exportaba) tiene **veintitres** cerradas por las rebanadas E6.1
    a E6.8. Lo que queda de la familia de procesadores son los **contadores de
    hardware**.
-4. **La maquina de estados de `IRP_MN_START_DEVICE`**, que quedo pendiente
+5. **La maquina de estados de `IRP_MN_START_DEVICE`**, que quedo pendiente
    al cerrar la Etapa 5 (hoy `PiIrpStartDevice()` tira el estado que
    devuelve el driver y el propio codigo admite que Vista lo hace
    asincrono).
-5. **El contrato de `IRP_MN_READ_CONFIG` / `IRP_MN_WRITE_CONFIG`** con el
+6. **El contrato de `IRP_MN_READ_CONFIG` / `IRP_MN_WRITE_CONFIG`** con el
    tamano de las listas CM de 32 y 64 bits (la macro `sizeofCmResourceList`
    de Vista no esta en el arbol).
-6. **El inventario por driver**, que es el criterio de salida de la Etapa 5
+7. **El inventario por driver**, que es el criterio de salida de la Etapa 5
    y que tambien necesita la Etapa 6: driver a driver, que IRPs maneja cada
    uno y que delta de Vista se le aplica.
+8. **La siguiente rebanada de la cola** es **E6.14 (D4 + D13)**: los API sets
+   sin destino y la activacion por defecto del manifiesto de `comctl32` v6.
