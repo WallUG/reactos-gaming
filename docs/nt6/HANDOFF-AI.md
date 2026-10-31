@@ -150,7 +150,7 @@ Cuando un test falle y el error impreso no cuadre, **sospecha de esto primero**.
 | Config | Suites | Tests | Fallos | Condicionales | Perdidas | Crash |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | `0x502` (5.2) | 70 | 7796 | **27** | +10 (`SetConsoleWindowInfo`), +1 (`ServiceNetwork`, inestable) | 0 | 0 |
-| `0x600-nt6` (6.0) | 88 | 8487 | **27** | +10 (`SetConsoleWindowInfo`), +1 (`LockServiceDatabase`), +1 (`ServiceNetwork`, inestable) | 0 | 0 |
+| `0x600-nt6` (6.0) | 89 | 8512 | **27** | +10 (`SetConsoleWindowInfo`), +1 (`LockServiceDatabase`), +1 (`ServiceNetwork`, inestable) | 0 | 0 |
 
 Los 26 fallos estables de 5.2 (identicos en NT6): `FindActCtxSectionStringW` (10),
 `SystemFirmware` (10), `DefaultActCtx` (1), `JapaneseCalendar` (1),
@@ -206,7 +206,15 @@ se sumo `DxgkrnlPresentSurface` (apitest, **34 checks y 0 fallos**), el camino
 en el que el kernel entrega al miniport la **superficie por referencia**, con
 su geometria y los rectangulos, **sin copiar los pixeles** a la pantalla, y los
 cuatro stubs de presentacion (`InvalidateActiveVidPn`, `PollDisplayChildren`,
-`FlipOverlay` y `GetPresentHistory`) dejan de ser no-ops.
+`FlipOverlay` y `GetPresentHistory`) dejan de ser no-ops. Desde la rebanada
+del handover con el compositor (E6.11, R4b) tiene **89**: se sumo
+`DxgkrnlCompositor` (apitest, **25 checks y 0 fallos**), el **handover** de la
+superficie de redireccion entre dos procesos (el compositor de `milcore` y el
+cliente que presenta), con el kernel como intermediario (D54, D55, D57 y D58).
+La linea base de 0x600 pasa a **89 suites / 8512 checks / 27 fallos**
+(`missing=[]`, `crashed=[]`, sin "Unhandled exception"); la de 0x502 sigue en
+**70 suites / 7796 checks / 27 fallos**, y la suite nueva **no existe** en 5.2.
+Smoke de la 0x600: `passed: true` (107.0 s, version 6.0).
 **La ultima corrida verificada** (con el arreglo del SCM `5eaaa437a2e`, la
 seccion 4.13) da **28 fallos**: los 27 de la linea base mas el **1 condicional**
 de `LockServiceDatabase` (`*lpLockStatus->lpLockOwner`), con `missing=[]`,
@@ -766,9 +774,63 @@ cerrada (codigo, con apitest propio).
   tiene ni `dxgkrnl` ni el miniport). Smoke 0x600: `passed: true` (109.9 s).
   Detalle en `docs/nt6/ETAPA6.md` seccion 10.
 
+### 3.3 sexies Etapa 4 (graficos): R4b (E6.11) verificada
+
+**Estado de la R4b (handover de la superficie de redireccion con el
+compositor)**: cerrada (codigo, con apitest propio).
+
+- **El SDK**: `sdk/include/reactos/rddm/dxgcompositor.h` (nuevo) es el
+  **contrato** del handover, en un solo sitio, y lo incluyen **las tres**
+  partes (el kernel, el compositor y la prueba): los dos codigos de IOCTL del
+  registro (`IOCTL_DXGKRNL_COMPOSITOR_REGISTER` y
+  `IOCTL_DXGKRNL_COMPOSITOR_UNREGISTER`), `DXGKRNL_COMPOSITOR_REGISTRATION`
+  (los handles de los dos eventos) y `DXGKRNL_REDIRECTION_HEADER` (el
+  descriptor de 68 bytes: geometria, rectangulos y los dos contadores que el
+  compositor escribe). El descriptor y los pixeles **no comparten bytes**: los
+  pixeles empiezan en `DXGKRNL_REDIRECTION_PIXEL_OFFSET` (256, D58).
+- **El kernel** (`drivers/wddm/dxgkrnl/dxgcompositor.c`, nuevo):
+  `DxgIntCompositorRegister()` **referencia** los dos eventos con
+  `ObReferenceObjectByHandle` (no copia ni los pixeles ni el descriptor),
+  `DxgIntCompositorUnregister()` los suelta y `DxgIntCompositorHandover()` es
+  el `KeSetEvent` + `KeWaitForSingleObject` (5 s) que hace de intermediario
+  entre los dos procesos. Los dos IOCTLs se atienden en
+  `DxgkDispatchDeviceControl()`. El kernel **no copia ningun pixel**: la
+  superficie que recibe el miniport es la misma que compuso el compositor.
+- **El path de presentacion** (`DxgIntPresentSurface()`, en `dxgpresent.c`):
+  hace el handover **despues** de validar la superficie y **antes** de llamar
+  al miniport, y **solo** si hay un compositor registrado. Sin compositor, el
+  camino es **exactamente** el de E6.10.
+- **El compositor** (`win32ss/dwm/milcore/core/compositor/`, nuevo, en C):
+  crea la seccion compartida con nombre, la mapea, crea los dos eventos, se
+  registra en el kernel con el IOCTL y levanta su hilo, que **escanea** la
+  seccion y **compone en el sitio** (D57): copia el rectangulo de origen al
+  de destino dentro de la misma seccion y avisa con el evento de "frame
+  compuesto". El descriptor se lee **una vez**, a locales, antes del bucle.
+- **El apitest propio** `DxgkrnlCompositor`
+  (`modules/rostests/apitests/dxgkrnl/DxgkrnlCompositor.c`): **25 checks,
+  0 fallos**. Lanza el compositor como **proceso hijo** (el DWM de verdad es
+  otro proceso), que se registra en el kernel; el cliente abre la seccion
+  compartida por su cuenta, la pinta de un patron, escribe el descriptor,
+  presenta con rectangulos explicitos ((10,20)-(110,120) -> (0,0)-(100,100))
+  y comprueba que el compositor **compuso** (los contadores del descriptor y
+  el patron en el rectangulo de destino, y **no** fuera de el), que el
+  miniport recibio la superficie **compuesta** por referencia, y que el
+  camino **sin** compositor sigue siendo el de E6.10.
+- Regresion 0x600: **89 suites, 8512 checks, 27 fallos**, `missing=[]`,
+  `crashed=[]`, sin "Unhandled exception"; las otras siete suites de
+  `dxgkrnl` siguen con 0 fallos. Regresion 0x502: **70 suites, 7796 checks,
+  27 fallos** (la suite nueva **no existe**). Smoke 0x600: `passed: true`
+  (107.0 s). Detalle en `docs/nt6/ETAPA6.md` seccion 11.
+- **D18 queda cerrada a medias** (D56): el handover existe y esta verificado,
+  pero **el escritorio sigue sin dibujarse por `dxgkrnl`**, porque **win32k no
+  tiene superficie de redireccion**: lo que falta es la redireccion de win32k
+  (una rebanada posterior), no el mecanismo de handover.
+
 ### 3.4 Commits recientes (no reverterlos)
 
 ```
+3e0202c3fb4 [NT6] Separa el descriptor del handover de los pixeles de la superficie de redireccion
+d82eb00f103 [NT6] Implementa la integracion del compositor de Milcore con el path de presentacion de dxgkrnl
 1f83c2a3352 [NT6] Documenta la rebanada del path de presentacion display-only de dxgkrnl
 0847c863432 [NT6] Implementa el path de presentacion display-only de dxgkrnl con modelo de buffers
 107c7a36ca0 [NT6] Documenta la rebanada del estado extendido de los registros
@@ -2120,9 +2182,21 @@ python3 tools/nt6/inventory.py --help
    porque la emulacion de `gdi32` ya traducia `STATUS_PROCEDURE_NOT_FOUND` a
    `STATUS_NOT_SUPPORTED`). El apitest propio `DxgkrnlPresentSurface` (34
    checks, 0 fallos) **observa** la llamada con la superficie y los rectangulos
-   correctos y **falla si el DDI no se invoca**. **Lo que sigue**: el escaneo
-   de la superficie (el compositor, R4b/E6.11) y el ownership exclusivo real
-   (R5/E6.12).
+   correctos y **falla si el DDI no se invoca**. Con la **R4b** (rebanada
+   **E6.11**) el escaneo de la superficie **existe**: el compositor de
+   `win32ss/dwm/milcore` (nuevo, en C, en
+   `win32ss/dwm/milcore/core/compositor/`) es **otro proceso** y recibe el
+   frame por un **handover** en el que el kernel hace de intermediario
+   (`KeSetEvent` + `KeWaitForSingleObject` sobre los dos eventos que el
+   compositor registra con un IOCTL propio de `dxgkrnl`): el cliente escribe
+   el descriptor en la seccion compartida, el compositor **escanea** la
+   superficie y **compone en el sitio** (copia el rectangulo de origen al de
+   destino dentro de la misma seccion), y el kernel entrega al miniport la
+   superficie **ya compuesta**, **sin copiar ni un pixel**. El apitest propio
+   `DxgkrnlCompositor` (25 checks, 0 fallos) lo comprueba de punta a punta con
+   **dos procesos**. **Lo que sigue**: el ownership exclusivo real (R5/E6.12) y
+   la **superficie de redireccion de win32k**, que es lo que haria que el
+   escritorio se dibujara por este camino (D56: D18 queda cerrada a medias).
 6. **Siguiente paso, en este orden** (decidido el 27 de octubre de 2026):
     - **R2 (sincronizacion)**: **CERRADA** (Fase 5.3). Los cuatro callbacks de
       objetos de sincronizacion los implementa el kernel en
@@ -2477,6 +2551,14 @@ drivers/wddm/dxgkrnl/          driver DxgKrnl (0x600-only, creado en la fase 4.1
   dxgpresent.c                 el path de presentacion con modelo de buffers:
                                la superficie al miniport por referencia, sin
                                copiar los pixeles (rebanada E6.10, R4a)
+  dxgcompositor.c              el handover con el compositor: el registro por
+                               IOCTL, los dos eventos y el KeSetEvent +
+                               KeWaitForSingleObject (rebanada E6.11, R4b)
+sdk/include/reactos/rddm/dxgcompositor.h  contrato del handover: los IOCTLs,
+                               el descriptor y el offset de los pixeles
+win32ss/dwm/milcore/core/compositor/  el compositor de milcore: la seccion
+                               compartida, los eventos y la composicion en el
+                               sitio (rebanada E6.11, R4b)
 sdk/lib/drivers/rddm/displib/  interfaz RDDM <-> DxgKrnl (creado en la fase 4.1)
 sdk/include/ddk/d3dkmddi.h      cabecera WDDM RTM (2083 lineas, sustituye a las 241)
 sdk/include/ddk/dispmprt.h      cabecera RDDM/WDK (1828 lineas)
@@ -2484,9 +2566,11 @@ sdk/include/reactos/rddm/rddm_private.h  define IOCTL_VIDEO_DDI_FUNC_REGISTER
 sdk/lib/rtl/heap.c              heap de RTL (bug de la lista libre: seccion 4.6)
 boot/bootdata/hivesys-dxgkrnl.inf  servicios DXGKrnl y WddmDod, solo en 0x600
 modules/rostests/apitests/dxgkrnl/ test propio del PR: arrancar el servicio,
-                               el path de VidPn (DxgkrnlVidPn) y el path de
+                               el path de VidPn (DxgkrnlVidPn), el path de
                                presentacion con modelo de buffers
-                               (DxgkrnlPresentSurface, E6.10/R4a)
+                               (DxgkrnlPresentSurface, E6.10/R4a) y el
+                               handover con el compositor, con dos procesos
+                               (DxgkrnlCompositor, E6.11/R4b)
 modules/rostests/kmtests/dxgkrnl/  kmtest del handshake RDDM <-> DxgKrnl
 modules/rostests/kmtests/ntos_ke/  kmtest de la numeracion de procesadores
                                (etapa 6, E6.1), de la enumeracion con

@@ -2163,7 +2163,345 @@ Se escribieron antes del cambio, en `/home/demox/orch/ESTADO-e6.md`.
   trackear**): stagear ficheros explicitos, nunca `git add -A`.
 - Documentacion **sin tildes** ni caracteres exoticos.
 
-## 11. Que sigue despues de la rebanada E6.10 (R4a)
+## 11. Rebanada E6.11 (R4b): el handover de la superficie de redireccion con el compositor
+
+### 11.1 Por que esta rebanada
+
+La rebanada E6.10 (R4a) dejo el path de presentacion **con modelo de buffers**:
+el kernel entrega al miniport la **superficie por referencia** (D52), sin
+copiar los pixeles. Pero **nadie escanea esa superficie**: el miniport no puede
+(es memoria del usuario) y el kernel no copia. La composicion de los pixeles,
+que es lo que haria un DWM, no existe.
+
+Esta es la rebanada **R4b** del plan de graficos
+(`docs/nt6/WDDM-ROADMAP.md`): el **handover**, el mecanismo por el que el
+compositor de `win32ss/dwm/milcore` **recibe** el frame del path nuevo y
+**devuelve** la presentacion (la superficie ya compuesta) al path, que la
+entrega al miniport.
+
+El problema de fondo es que **el compositor y el cliente son procesos
+distintos**, asi que el frame tiene que pasar de uno a otro, y ReactOS **no
+tiene** superficie de redireccion en win32k (D18). El mecanismo tiene que
+existir de cero.
+
+### 11.2 Que se implementa
+
+**SDK**
+
+- `sdk/include/reactos/rddm/dxgcompositor.h` (nuevo): el **contrato** del
+  handover, en un solo sitio. Lo incluyen **las tres** partes (el kernel, el
+  modulo del compositor y la prueba), asi que no hay copias del layout:
+  - los dos codigos de IOCTL (`IOCTL_DXGKRNL_COMPOSITOR_REGISTER` y
+    `IOCTL_DXGKRNL_COMPOSITOR_UNREGISTER`), escritos con la aritmetica de
+    `CTL_CODE` para que el header no dependa del orden de los includes;
+  - `DXGKRNL_COMPOSITOR_REGISTRATION`: los **handles** de los dos eventos del
+    handover (son `PVOID` y no `HANDLE` porque el header se comparte entre
+    user mode y kernel mode);
+  - `DXGKRNL_REDIRECTION_HEADER`: el **descriptor** del handover (la cabecera
+    de la seccion compartida), con la geometria, los rectangulos de origen y
+    de destino, y los dos contadores que el compositor escribe para que el
+    cliente sepa que el handover ha ocurrido.
+
+**Kernel** (`drivers/wddm/dxgkrnl/`)
+
+- `dxgcompositor.c` (nuevo): el estado del compositor (los dos eventos y un
+  `ERESOURCE` que los serializa), `DxgIntCompositorRegister()` (que
+  **referencia** los dos eventos con `ObReferenceObjectByHandle` y **no**
+  copia ningun pixel), `DxgIntCompositorUnregister()`,
+  `DxgIntCompositorIsRegistered()` y `DxgIntCompositorHandover()`, que es el
+  `KeSetEvent` + `KeWaitForSingleObject` (con un timeout de 5 s).
+- `dxgkrnl.c`: los dos IOCTL se atienden en `DxgkDispatchDeviceControl()`, y
+  `DriverEntry` inicializa el estado del compositor.
+- `dxgpresent.c`: `DxgIntPresentSurface()` llama al handover **despues** de
+  validar la superficie y **antes** de llamar al miniport, y **solo** si hay
+  un compositor registrado. Sin compositor, el path es **exactamente** el de
+  E6.10.
+
+**El compositor** (`win32ss/dwm/milcore/core/compositor/`, nuevo)
+
+- `dwmcompositor.c`: `MilCoreCompositor_Start()` crea la **seccion
+  compartida** con nombre, la mapea, crea los dos eventos del handover, se
+  registra en el kernel con el IOCTL y levanta su hilo;
+  `MilCoreCompositor_Stop()` se da de baja en el kernel y suelta todo. El
+  hilo **escanea** la superficie (lee el descriptor, valida el magico, el
+  tamano, la geometria y los rectangulos) y **compone**: copia el rectangulo
+  de origen al de destino **dentro de la misma seccion** (D57) y avisa con el
+  evento de "frame compuesto".
+- Es un modulo en **C**, para que la prueba lo pueda enlazar sin el resto del
+  motor de milcore (que necesita `d3dx9_36`), y `milcore.spec` exporta
+  `MilCoreCompositor_Start` y `MilCoreCompositor_Stop`.
+
+**La prueba**
+
+- `modules/rostests/apitests/dxgkrnl/DxgkrnlCompositor.c` (nuevo): la suite
+  `DxgkrnlCompositor`.
+
+### 11.3 La semantica y sus desviaciones
+
+El camino, de punta a punta:
+
+```
+cliente: compone los pixeles en la seccion compartida, escribe el descriptor
+        -> D3DKMTPresent(hSource = la allocation sobre la seccion)
+kernel:  valida la superficie y los rectangulos (path de R4a)
+        -> KeSetEvent(HayFrame)         (el handover)
+        -> KeWaitForSingleObject(Compuesto, 5 s)
+compositor: despierta, escanea la seccion, compone (copia el rectangulo de
+        origen al de destino), KeSetEvent(Compuesto) desde user mode
+kernel:  sigue con el path de R4a: entrega la superficie (ya compuesta) al
+        miniport por referencia
+```
+
+**No hay ni una copia de los pixeles en el kernel**: la superficie que el
+miniport recibe es la misma que el compositor compuso, porque los dos ven las
+mismas paginas de la seccion compartida. El miniport sigue sin tocar la
+superficie (D52).
+
+**D54: el compositor se registra en el kernel con un IOCTL propio** de
+`dxgkrnl`, no con una API de D3DKMT. Motivo: el registro es del
+**compositor**, no de un device de cliente, y en Windows el compositor se
+registra en el kernel por un camino que no es `D3DKMT*`. El IOCTL lleva los
+**handles de los dos eventos**, que el kernel referencia (no copia ni los
+pixeles ni el descriptor). El registro va por el device `\\.\DxgKrnl`, que es
+el mismo que usa el resto del path de presentacion.
+
+**D55: el descriptor del handover lo escribe el cliente**, no el kernel.
+Motivo: el kernel conoce los rectangulos, pero no puede escribirlos en la
+seccion compartida sin mapearla, y el `MmMapViewOfSection` de ReactOS solo
+mapea en el contexto de un proceso, no en el del kernel. El cliente los
+conoce porque son los que ha pedido, y escribe en la seccion con su propia
+vista, sin residinguir nada en modo kernel.
+
+**D56: D18 queda cerrada a medias**: el **handover** existe y esta verificado
+(el compositor recibe el frame del path nuevo, compone y devuelve la
+presentacion, y el miniport recibe la superficie ya compuesta), pero **el
+escritorio sigue sin dibujarse por `dxgkrnl`**: GDI escribe directo al
+framebuffer del driver de display y **win32k no tiene superficie de
+redireccion**, asi que no hay todavia quien llene la seccion compartida con el
+escritorio. Lo que falta es la redireccion de win32k (una rebanada posterior),
+no el mecanismo de handover.
+
+**D57: el compositor compone en el sitio**: el rectangulo de origen se copia
+al rectangulo de destino **dentro de la misma seccion compartida** (con
+`memmove`, porque pueden solaparse). No hay un frame de salida aparte,
+porque el path de R4a entrega al miniport la superficie que el cliente
+presento (por referencia, D52), y esa superficie tiene que ser la que queda
+compuesta.
+
+**D58: el descriptor y los pixeles no comparten bytes**. El descriptor (la
+cabecera de la seccion) sigue en el offset 0, pero los pixeles empiezan en
+`DXGKRNL_REDIRECTION_PIXEL_OFFSET` (256), asi que la seccion compartida es:
+
+```
+offset 0                                el descriptor (68 bytes)
+offset DXGKRNL_REDIRECTION_PIXEL_OFFSET  los pixeles (Width * Height * BytesPerPixel)
+```
+
+El motivo es que la composicion es **en el sitio** (D57): con el descriptor en
+el offset 0, un rectangulo de destino que empieza en (0,0) **pisa el
+descriptor** con los pixeles. El bucle de copia relee los rectangulos del
+descriptor en cada iteracion, asi que desde la segunda fila copiaba con los
+rectangulos de un descriptor corrupto (la copia se iba a una direccion de
+memoria cualquiera y el hilo del compositor se caia con un
+`STATUS_ACCESS_VIOLATION`). Ademas, los dos contadores que el compositor
+escribe al final (`ComposedSequence` y `ComposedCount`) caian **dentro** del
+rectangulo de destino, asi que los pixeles compuestos no eran el patron que
+la prueba pedia. Con el offset, el descriptor y los pixeles son zonas
+disjuntas y la composicion no lo puede tocar. Como segunda barrera, el
+compositor **lee el descriptor una vez**, a locales, antes del bucle de copia:
+asi, aunque un descriptor corrupto llegara a la seccion, los rectangulos del
+bucle serian los de la copia local y no los que la copia acaba de escribir.
+
+El miniport sigue recibiendo la superficie **por referencia** (D52): lo que
+recibe es la direccion de los pixeles (`pSystemMem` del cliente), y su
+geometria y su pitch no cambian.
+
+### 11.4 La prueba
+
+La suite `DxgkrnlCompositor`
+(`modules/rostests/apitests/dxgkrnl/DxgkrnlCompositor.c`) comprueba el
+handover **de punta a punta**, y lo hace con **dos procesos**, porque el
+compositor y el cliente lo son:
+
+1. El **cliente** (el proceso de la prueba) crea los dos eventos de
+   sincronizacion ("listo" y "para"), **lanza el compositor como proceso
+   hijo** (el mismo ejecutable, con un marcador en la linea de ordenes) y
+   espera a que el hijo registre el compositor en el kernel.
+2. El **compositor** (el proceso hijo) abre los eventos por su nombre, arranca
+   (`MilCoreCompositor_Start()`) y avisa de que esta listo. El compositor
+   crea la **seccion compartida** con nombre.
+3. El cliente **abre la seccion por su cuenta** (la vista del cliente) y la
+   mapea: las dos vistas son las mismas paginas.
+4. El cliente crea la **allocation** de `dxgkrnl` **sobre esa vista**
+   (`D3DKMT_STANDARDALLOCATIONTYPE_EXISTINGHEAP` con `pSystemMem` apuntando a
+   los **pixeles**, que estan en `DXGKRNL_REDIRECTION_PIXEL_OFFSET`, no al
+   descriptor), toma la propiedad de la fuente 0 y **presenta** con los
+   rectangulos explicitos ((10,20)-(110,120) -> (0,0)-(100,100)).
+5. Lo que se comprueba:
+   - el **miniport recibio la presentacion**: el contador de superficies subio
+     en uno, la superficie que recibio es la del cliente (la misma direccion)
+     y los rectangulos son los que se pidieron (esto es lo que **falla si el
+     DDI no se invoca**);
+   - el **compositor compuso**: el `ComposedSequence` de la cabecera es el de
+     este frame, el `ComposedCount` subio, y el **patron** del rectangulo de
+     origen esta ahora en el rectangulo de destino (y **no** fuera de el);
+   - el camino **sin** compositor sigue siendo el de E6.10: se para el
+     compositor, se vuelve a presentar y el miniport recibe la superficie
+     **sin** esperar a nadie.
+6. El **fallo que tiene que detectar**: sin el handover, el patron no llega al
+   rectangulo de destino (el compositor no compuso) y los contadores de la
+   cabecera se quedan a cero.
+
+### 11.5 Criterios de aceptacion
+
+Se escribieron antes del cambio, en `/home/demox/orch/ESTADO-e6.md`.
+
+1. Criterio de aceptacion escrito antes de la primera linea de codigo.
+2. Build `0x600` limpio: `ninja` y `ninja bootcdregtest` en
+   `/home/demox/build-nt6-regtest-nt6`.
+3. Build `0x502` limpio: `ninja` y `ninja bootcdregtest` en
+   `/home/demox/build-nt6-regtest`.
+4. El SDK tiene la cabecera compartida `sdk/include/reactos/rddm/dxgcompositor.h`
+   con los dos codigos de IOCTL, `DXGKRNL_COMPOSITOR_REGISTRATION` y
+   `DXGKRNL_REDIRECTION_HEADER`, y la incluyen **las tres** partes (el kernel,
+   el modulo del compositor y la prueba) para que no haya copias del layout.
+5. Kernel: `drivers/wddm/dxgkrnl/dxgcompositor.c` (nuevo) tiene
+   `DxgIntCompositorRegister()` (que referencia los dos eventos con
+   `ObReferenceObjectByHandle` y **no** copia ningun pixel),
+   `DxgIntCompositorUnregister()` y `DxgIntCompositorHandover()`, que es la
+   llamada al `KeSetEvent` + `KeWaitForSingleObject`. Los dos IOCTLs se
+   atienden en `DxgkDispatchDeviceControl()` de `dxgkrnl.c`.
+6. El path de presentacion (`DxgIntPresentSurface()`, en `dxgpresent.c`)
+   llama al handover **despues** de validar la superficie y **antes** de
+   llamar al miniport, y **solo** si hay un compositor registrado. Sin
+   compositor, el path es **exactamente** el de E6.10 (mismo codigo, mismos
+   errores, mismos contadores).
+7. El compositor esta en `win32ss/dwm/milcore/core/compositor/` (nuevo): crea
+   la seccion compartida con nombre, la mapea, crea los dos eventos, se
+   registra en el kernel con el IOCTL, levanta su hilo, y en el hilo
+   **escanea** la seccion y **compone** (copia el rectangulo de origen al de
+   destino).
+8. Suite propia `DxgkrnlCompositor` (apitest) con **0 fallos**, que ademas
+   **falla si el handover no ocurre**.
+9. La suite esta registrada en `CMakeLists.txt`, en `testlist.c` y en
+   `boot/bootdata/livecd/nt6regtest.cmd` (CRLF), guardada por `if exist
+   "%WINDIR%\system32\drivers\wddm_dod.sys"`.
+10. Regresion `0x600`: **89 suites** (88 + la nueva), la nueva con 0 fallos,
+    `missing=[]`, `crashed=[]` y **27 fallos** (los de la linea base, ninguno
+    nuevo). Las suites `DxgkrnlPresentSurface` y `DxgkrnlVidPn` siguen con
+    **0 fallos**.
+11. Regresion `0x502`: **70 suites**, la suite nueva **no existe** (la build
+    de 5.2 no tiene ni `dxgkrnl` ni el miniport), **27 fallos**, `missing=[]`,
+    `crashed=[]`.
+12. Smoke `0x600`: `passed: true` (el escritorio se sigue viendo).
+13. Commits separados: el de codigo con `[NT6] <resumen en espanol>` y el de
+    documentacion en otro commit, con los hashes en `HANDOFF-AI.md` seccion
+    3.4 y las desviaciones nuevas (D54 en adelante) en
+    `docs/nt6/MATRIZ-SOPORTE.md`.
+
+### 11.6 Commit
+
+| Hash | Commit |
+| --- | --- |
+| `d82eb00f103` | `[NT6] Implementa la integracion del compositor de Milcore con el path de presentacion de dxgkrnl` (E6.11, codigo) |
+| `3e0202c3fb4` | `[NT6] Separa el descriptor del handover de los pixeles de la superficie de redireccion` (E6.11, arreglo del layout de la seccion compartida, D58) |
+
+### 11.7 Verificacion ejecutada
+
+| Comprobacion | Comando | Resultado |
+| --- | --- | --- |
+| Build 0x600 | `ninja -C /home/demox/build-nt6-regtest-nt6` y `... bootcdregtest` | OK, sin errores |
+| Build 0x502 | `ninja -C /home/demox/build-nt6-regtest` y `... bootcdregtest` | OK, sin errores |
+| Regresion 0x600 | `tools/nt6/regtest.py --two-stages --kdb-stack` (`/tmp/opencode/e611fix3/reg.json`) | **89 suites**, 8512 checks, **27 fallos**, `missing=[]`, `crashed=[]`, sin "Unhandled exception"; `DxgkrnlCompositor` **25 checks / 0 fallos** |
+| Regresion 0x502 | `tools/nt6/regtest.py --two-stages --kdb-stack` (`/tmp/opencode/e611fix502/reg.json`) | **70 suites**, 7796 checks, **27 fallos**, `missing=[]`, `crashed=[]`; la suite nueva **no existe** (la build de 5.2 no tiene ni `dxgkrnl` ni el miniport) |
+| Smoke 0x600 | `tools/nt6/smoke.py --iso .../bootcdregtest.iso --profile session` (`/tmp/opencode/e611smoke/smoke.json`) | **PASS** (`passed: true`, 107.0 s, version 6.0) |
+
+Las otras siete suites de `dxgkrnl` siguen con 0 fallos: `DxgKrnlHandshake`
+(19), `DxgkrnlAlloc` (17), `DxgkrnlPresentSurface` (34), `DxgkrnlSched` (33),
+`DxgkrnlSync` (19), `DxgkrnlVidPn` (27) y `StartDxgKrnl` (5).
+
+La traza del handover en el log de serie de la corrida de 0x600
+(`/tmp/opencode/e611fix3/work/serial.log`):
+
+```
+(drivers/wddm/dxgkrnl/dxgkrnl.c:200) DxgKrnl: IOCTL del compositor 0x230044
+(drivers/wddm/dxgkrnl/dxgcompositor.c:143) DxgKrnl: compositor registrado (listo B408FD70, compuesto B40A6CE0)
+(win32ss/drivers/displays/wddm_dod/wddm_dod.c:669) WddmDod: DxgkDdiPresentSurface surface=00B80100 source=0
+(win32ss/drivers/displays/wddm_dod/wddm_dod.c:715) WddmDod: superficie 2: 640x480, pitch 2560, origen (10,20)-(110,120)
+compositor: copiando 100x100 desde (10,20) a (0,0) de la vista 00B80100
+DxgkrnlCompositor: 25 tests executed (0 marked as todo, 0 failures), 0 skipped.
+```
+
+La vista `00B80100` es la del cliente mas `DXGKRNL_REDIRECTION_PIXEL_OFFSET`
+(256): el compositor compone en los pixeles, no en el descriptor.
+
+### 11.8 Las trampas de esta rebanada
+
+- **El descriptor del handover y los pixeles no pueden compartir bytes**
+  (D58). Con el descriptor en el offset 0 de la seccion compartida, el
+  rectangulo de destino de la prueba ((0,0)-(100,100)) **empezaba en el
+  principio de la superficie**, asi que la primera fila de la copia **piso
+  el descriptor**. El bucle de copia relee `Header->SourceRect` y
+  `Header->TargetRect` en cada iteracion, de modo que desde la segunda fila
+  ya copiaba con los rectangulos de un descriptor corrupto: el `memmove` iba a
+  una direccion de memoria cualquiera y el **hilo del compositor se caia con
+  un `STATUS_ACCESS_VIOLATION`** (fallo en `ntdll.dll`, en la copia). Dos
+  sintomas mas, del mismo origen: los contadores `ComposedSequence` y
+  `ComposedCount` (offsets 60 y 64 del descriptor) caian **dentro** del
+  rectangulo de destino, asi que los pixeles compuestos no eran el patron; y
+  las dos comprobaciones de los contadores **pasaban en falso**, porque los
+  bytes del patron (`0x11223344`) hacen que `Sequence` y `ComposedSequence`
+  sean iguales y que `ComposedCount` sea "al menos 1". La regla: **el
+  descriptor y los pixeles son zonas disjuntas de la seccion**, y el
+  compositor **lee el descriptor una vez**, a locales, antes del bucle.
+- **El payload de un IOCTL `METHOD_BUFFERED` esta en
+  `Irp->AssociatedIrp.SystemBuffer`, no en `Irp->UserBuffer`.** Para
+  `METHOD_BUFFERED`, el I/O manager copia el buffer de entrada en un buffer
+  del sistema y **pone en `UserBuffer` el buffer de salida del llamante**
+  (`ntoskrnl/io/iomgr/irp.c:987`). Como el registro del compositor no tiene
+  buffer de salida, `UserBuffer` es `NULL` y el driver se rechazaba **a si
+  mismo** el registro con `STATUS_BUFFER_TOO_SMALL` (el error 122 que veia el
+  compositor). La regla: en un IOCTL `METHOD_BUFFERED` se lee y se escribe
+  `AssociatedIrp.SystemBuffer`, y el tamano del payload es
+  `Parameters.DeviceIoControl.InputBufferLength`.
+- **Los argumentos de la linea de ordenes no estan terminados en cero.** Un
+  puntero al principio de un argumento de la linea de ordenes de Windows
+  apunta al **resto** de la linea, porque los argumentos van separados por
+  espacios y no hay ningun terminador: el compositor recibia como nombre de
+  evento `"DxgKrnlCompositorReady DxgKrnlCompositorStop
+  DxgKrnlCompositorSurface"` y no encontraba ningun evento con ese nombre. El
+  arreglo es **copiar** el argumento a un buffer terminado en cero.
+- **`CreateProcessW` con la linea de ordenes como `lpApplicationName` no
+  funciona**: `lpApplicationName` es el **nombre del ejecutable**, no la linea
+  de ordenes. Con la linea de ordenes en `lpApplicationName` la llamada
+  falla y el compositor no arranca nunca.
+- **El proceso hijo no puede imprimir el resumen del marco de pruebas**: el
+  marco de pruebas (`sdk/include/wine/test.h`) imprime una linea de resumen
+  por cada ejecucion, y el arnes la lee para contar la suite. El proceso del
+  compositor termina con `ExitProcess(0)` **antes** de que el marco imprima
+  nada, para que la unica linea de resumen sea la del cliente.
+- **Los eventos de user mode tienen el cuerpo de un `KEVENT`**
+  (`ntoskrnl/ex/event.c`), asi que `ObReferenceObjectByHandle` devuelve
+  justo lo que quieren `KeSetEvent` y `KeWaitForSingleObject`. Es lo que
+  hace posible el handover entre dos procesos.
+- **El device `\\.\DxgKrnl` se abre desde user mode**: el driver lo crea con
+  `IoCreateDevice(..., FILE_DEVICE_VIDEO, FILE_DEVICE_SECURE_OPEN, ...)` y
+  sin descriptor de seguridad, asi que el I/O manager le pone el descriptor
+  por defecto (`SePublicDefaultUnrestrictedDacl` con los administradores en
+  RWX, `ntoskrnl/io/iomgr/device.c:829`). El usuario del LiveCD es
+  administrador.
+- **El `ERESOURCE` del compositor no se puede tomar en el handover si el
+  waiting puede tomar tambien el lock del adaptador**: el handover espera
+  (`KeWaitForSingleObject`) **con el recurso del compositor tomado**, y el
+  hilo del compositor **no** necesita ese lock (solo toca su seccion), asi
+  que no hay interbloqueo.
+- `boot/bootdata/livecd/nt6regtest.cmd` tiene finales de linea **CRLF**: se
+  edita con un script que escriba `\r\n`.
+- Nunca stagear `ntoskrnl/io/iomgr/rwverify.c` (fichero debris **sin
+  trackear**): stagear ficheros explicitos, nunca `git add -A`.
+- Documentacion **sin tildes** ni caracteres exoticos.
+
+## 12. Que sigue despues de la rebanada E6.11 (R4b)
 
 1. **El compositor (R4b, E6.11)**: el camino con modelo de buffers ya existe y
    el miniport ya recibe la superficie por referencia, pero **nadie escanea la
