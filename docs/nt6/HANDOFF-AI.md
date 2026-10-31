@@ -829,6 +829,7 @@ compositor)**: cerrada (codigo, con apitest propio).
 ### 3.4 Commits recientes (no reverterlos)
 
 ```
+8ac6c6e8967 [NT6] Documenta la rebanada del handover con el compositor
 3e0202c3fb4 [NT6] Separa el descriptor del handover de los pixeles de la superficie de redireccion
 d82eb00f103 [NT6] Implementa la integracion del compositor de Milcore con el path de presentacion de dxgkrnl
 1f83c2a3352 [NT6] Documenta la rebanada del path de presentacion display-only de dxgkrnl
