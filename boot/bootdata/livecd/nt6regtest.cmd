@@ -385,4 +385,12 @@ if exist "%WINDIR%\bin\KeExtendedProcessorState_drv.sys" (
     dbgprint --process --timeout 180 "%WINDIR%\bin\kmtest.exe KeExtendedProcessorState"
 )
 
+rem The NT 6.0 layout contract of the executive thread and process
+rem objects: the sizes and the offsets of the members that the
+rem contract pins down.
+if exist "%WINDIR%\bin\PsProcessLayout_drv.sys" (
+    dbgprint NT6SUITE PsProcessLayout
+    dbgprint --process --timeout 180 "%WINDIR%\bin\kmtest.exe PsProcessLayout"
+)
+
 dbgprint NT6REGTEST-DONE

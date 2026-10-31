@@ -1799,6 +1799,12 @@ typedef struct _KTHREAD
 #if defined(__REACTOS__) && defined(_M_AMD64) // HACK!
     XSAVE_FORMAT* StateSaveArea;
 #endif
+#if (NTDDI_VERSION < NTDDI_LONGHORN) // [
+    ULONGLONG CycleTime;
+#ifndef _WIN64 // [
+    ULONG HighCycleTime;
+#endif // ]
+#endif // ]
 } KTHREAD;
 
 #else // not (NTDDI_VERSION < NTDDI_WIN8)
@@ -2293,9 +2299,7 @@ typedef struct _KPROCESS
     };
     ULONG StackCount;
     LIST_ENTRY ProcessListEntry;
-#if (NTDDI_VERSION >= NTDDI_LONGHORN) // [
     ULONGLONG CycleTime;
-#endif // ]
 } KPROCESS;
 
 #define ASSERT_PROCESS(object) \

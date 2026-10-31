@@ -1666,7 +1666,7 @@ PsQueryTotalCycleTimeProcess(
     CurrentCycleTime = KxQueryProcessorCycleTime();
 
     /* Get the process' cycle time */
-    TotalCycleTime = Process->CycleTime;
+    TotalCycleTime = Process->Pcb.CycleTime;
 
     /* Check if this is the current process */
     if (Process == PsGetCurrentProcess())

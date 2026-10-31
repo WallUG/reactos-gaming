@@ -14,6 +14,7 @@ add_subdirectory(ntos_io)
 add_subdirectory(ntos_ke)
 add_subdirectory(ntos_mm)
 add_subdirectory(ntos_po)
+add_subdirectory(ntos_ps)
 add_subdirectory(tcpip)
 
 list(APPEND COMMON_SOURCE
@@ -201,7 +202,8 @@ if (DLL_EXPORT_VERSION GREATER_EQUAL 0x600)
         ntos_ke/KeLogicalProcessorRelationship_user.c
         ntos_ke/KeProcessorChangeCallback_user.c
         ntos_ke/KeTargetProcessorDpc_user.c
-        ntos_ke/KeExtendedProcessorState_user.c)
+        ntos_ke/KeExtendedProcessorState_user.c
+        ntos_ps/PsProcessLayout_user.c)
 endif()
 
 add_executable(kmtest ${KMTEST_SOURCE})
@@ -213,7 +215,7 @@ target_compile_definitions(kmtest PRIVATE KMT_USER_MODE NTDDI_VERSION=NTDDI_WS03
 # processor relationship, processor change callback, target processor DPC and
 # extended processor state tests need the kernel exports of the Vista set.
 if (DLL_EXPORT_VERSION GREATER_EQUAL 0x600)
-    target_compile_definitions(kmtest PRIVATE KMT_KE_PROCESSOR_NUMBER_TEST KMT_KE_PROCESSOR_GROUP_TEST KMT_KE_PROCESSOR_NODE_TEST KMT_KE_THREAD_AFFINITY_TEST KMT_KE_LOGICAL_PROCESSOR_RELATIONSHIP_TEST KMT_KE_PROCESSOR_CHANGE_CALLBACK_TEST KMT_KE_TARGET_PROCESSOR_DPC_TEST KMT_KE_EXTENDED_PROCESSOR_STATE_TEST)
+    target_compile_definitions(kmtest PRIVATE KMT_KE_PROCESSOR_NUMBER_TEST KMT_KE_PROCESSOR_GROUP_TEST KMT_KE_PROCESSOR_NODE_TEST KMT_KE_THREAD_AFFINITY_TEST KMT_KE_LOGICAL_PROCESSOR_RELATIONSHIP_TEST KMT_KE_PROCESSOR_CHANGE_CALLBACK_TEST KMT_KE_TARGET_PROCESSOR_DPC_TEST KMT_KE_EXTENDED_PROCESSOR_STATE_TEST KMT_PS_PROCESS_LAYOUT_TEST)
 endif()
 #add_pch(kmtest include/kmt_test.h)
 add_rostests_file(TARGET kmtest)

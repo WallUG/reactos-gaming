@@ -210,23 +210,36 @@ C_ASSERT(FIELD_OFFSET(KTHREAD, OtherPlatformFill) == 0x16F);
 C_ASSERT(FIELD_OFFSET(KTHREAD, Iopl) == 0x16F);
 
 /*
- * ETHREAD is 0x10 bytes bigger than in Windows NT 6.0 (0x2A0): ReactOS keeps
- * the cycle time fields that Windows moved to KTHREAD. The deviation goes
- * away when the kernel moves them, in Etapa 5/6.
+ * The cycle time lives in the KTHREAD and in the KPROCESS, with the Windows
+ * NT 6.0 offsets.
  */
-C_ASSERT(sizeof(ETHREAD) == 0x2B0);
-C_ASSERT(FIELD_OFFSET(ETHREAD, SpareUlong0) == 0x25C);
-C_ASSERT(FIELD_OFFSET(ETHREAD, GrantedAccess) == 0x25C);
+C_ASSERT(FIELD_OFFSET(KTHREAD, CycleTime) == 0x10);
+C_ASSERT(FIELD_OFFSET(KTHREAD, HighCycleTime) == 0x18);
+C_ASSERT(FIELD_OFFSET(KPROCESS, CycleTime) == 0x78);
 
 /*
- * EPROCESS is 0x8 bytes bigger than in Windows NT 6.0 (0x270), for the same
- * reason.
+ * ETHREAD has the Windows NT 6.0 layout: the cycle time fields that ReactOS
+ * used to keep here moved to the KTHREAD.
  */
-C_ASSERT(sizeof(EPROCESS) == 0x278);
+C_ASSERT(sizeof(ETHREAD) == 0x2A0);
+C_ASSERT(FIELD_OFFSET(ETHREAD, KeyedWaitSemaphore) == 0x214);
+C_ASSERT(FIELD_OFFSET(ETHREAD, ImpersonationInfo) == 0x228);
+C_ASSERT(FIELD_OFFSET(ETHREAD, RateControlApc) == 0x23C);
+C_ASSERT(FIELD_OFFSET(ETHREAD, SpareUlong0) == 0x25C);
+C_ASSERT(FIELD_OFFSET(ETHREAD, GrantedAccess) == 0x25C);
+C_ASSERT(FIELD_OFFSET(ETHREAD, AlpcWaitSemaphore) == 0x280);
+C_ASSERT(FIELD_OFFSET(ETHREAD, ThreadName) == 0x298);
+
+/*
+ * EPROCESS has the Windows NT 6.0 layout too: the cycle time moved to the
+ * KPROCESS.
+ */
+C_ASSERT(sizeof(EPROCESS) == 0x270);
 C_ASSERT(FIELD_OFFSET(EPROCESS, ExceptionPortData) == 0xE8);
 C_ASSERT(FIELD_OFFSET(EPROCESS, ExceptionPort) == 0xE8);
 C_ASSERT(FIELD_OFFSET(EPROCESS, RotateInProgress) == 0xFC);
 C_ASSERT(FIELD_OFFSET(EPROCESS, HyperSpaceLock) == 0xFC);
+C_ASSERT(FIELD_OFFSET(EPROCESS, Cookie) == 0x268);
 
 /*
  * KPROCESS: Windows NT 6.0 uses a scalar DirectoryTableBase plus Unused0,
