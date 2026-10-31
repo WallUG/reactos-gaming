@@ -891,6 +891,7 @@ cerrada (codigo, con apitest propio).
 ### 3.4 Commits recientes (no reverterlos)
 
 ```
+733f5af71ef [NT6] Documenta la rebanada del ownership exclusivo real de dxgkrnl
 f08277b8d77 [NT6] Implementa el ownership exclusivo real de dxgkrnl y el handover de la pantalla
 8691b57bb97 [NT6] Actualiza el que sigue de la rebanada del handover con el compositor
 8ac6c6e8967 [NT6] Documenta la rebanada del handover con el compositor
