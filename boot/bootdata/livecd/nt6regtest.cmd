@@ -407,4 +407,12 @@ if exist "%WINDIR%\bin\wddmvulkan_apitest.exe" (
     dbgprint --process --timeout 180 "%WINDIR%\bin\wddmvulkan_apitest.exe WddmVulkan"
 )
 
+rem The ICD of Vulkan over WDDM: the interface with the loader (the three
+rem functions of the version 5) and the commands translated that the
+rem extension of debug exposes.
+if exist "%WINDIR%\bin\wddmicd_apitest.exe" (
+    dbgprint NT6SUITE WddmIcd
+    dbgprint --process --timeout 180 "%WINDIR%\bin\wddmicd_apitest.exe WddmIcd"
+)
+
 dbgprint NT6REGTEST-DONE
