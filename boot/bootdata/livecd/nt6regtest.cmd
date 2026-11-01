@@ -393,4 +393,12 @@ if exist "%WINDIR%\bin\PsProcessLayout_drv.sys" (
     dbgprint --process --timeout 180 "%WINDIR%\bin\kmtest.exe PsProcessLayout"
 )
 
+rem The NT 6.0 implicit activation context has to redirect the window
+rem classes to their versioned name, and an API set with an in-tree
+rem equivalent has to load and its function has to work.
+if exist "%WINDIR%\bin\nt6actctx_apitest.exe" (
+    dbgprint NT6SUITE Nt6ActCtx
+    dbgprint --process --timeout 180 "%WINDIR%\bin\nt6actctx_apitest.exe Nt6ActCtx"
+)
+
 dbgprint NT6REGTEST-DONE
