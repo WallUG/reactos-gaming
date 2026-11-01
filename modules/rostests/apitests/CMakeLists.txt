@@ -31,6 +31,7 @@ add_subdirectory(dnsapi)
 # The DXGKrnl driver only exists in the builds with the Vista export set.
 if (DLL_EXPORT_VERSION GREATER_EQUAL 0x600)
     add_subdirectory(dxgkrnl)
+    add_subdirectory(wddmvulkan)
 endif()
 add_subdirectory(fontext)
 add_subdirectory(gdi32)
