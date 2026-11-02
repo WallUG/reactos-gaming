@@ -363,6 +363,146 @@ static void test_SetupInstallServicesFromInfSectionExW(void)
 }
 
 
+
+/*
+ * Un INF de driver de la era Windows Vista/7 (WDDM 1.1/1.2) declara el
+ * servicio en la subseccion ".Services" de la seccion de instalacion y usa la
+ * forma moderna: la imagen del servicio llega por AddReg (ImagePath), el
+ * arranque es por demanda (StartType=3) y el grupo de orden de carga es
+ * "Dxgkrnl". El INF real de esa generacion (nvidia 340.xx para Win7 de 32
+ * bits o 296.xx para Vista de 32 bits) no se puede usar todavia en las
+ * pruebas, asi que aqui se usa un INF sintetico con esa misma forma publica.
+ */
+static void test_vista7_display_inf(void)
+{
+    char inf[4096];
+    char path[MAX_PATH];
+    char buf[512];
+    DWORD value, dwType, dwSize;
+    HINF infhandle;
+    HKEY hKey;
+    BOOL ret;
+    SC_HANDLE scm_handle, svc_handle;
+
+    strcpy(inf,
+        "[Version]\n"
+        "Signature=\"$Windows NT$\"\n"
+        "Class=Display\n"
+        "ClassGuid={4d36e968-e325-11ce-bfc1-08002be10318}\n"
+        "Provider=%NVIDIA%\n"
+        "DriverVer=07/22/2015,6.14.13.5362\n"
+        "\n"
+        "[Manufacturer]\n"
+        "%NVIDIA%=NVIDIA_Devices,NTamd.6.0\n"
+        "\n"
+        "[NVIDIA_Devices.NTamd.6.0]\n"
+        "%NVIDIA_DEV.0100%=Section001,NVIDIA_DEV.0100\n"
+        "\n"
+        "[Section001]\n"
+        "CopyFiles=CopyFiles_NV\n"
+        "\n"
+        "[CopyFiles_NV]\n"
+        "nvlddmkm.sys\n"
+        "\n"
+        "[DestinationDirs]\n"
+        "nvlddmkm.sys=12\n"
+        "\n"
+        "[Section001.Services]\n"
+        "AddService=nvlddmkm,0x00000001,Service_Install\n"
+        "\n"
+        "[Service_Install]\n"
+        "AddReg=Service_Install_AddReg\n"
+        "ServiceType=1\n"
+        "StartType=3\n"
+        "ErrorControl=1\n"
+        "Group=\"Dxgkrnl\"\n"
+        "\n"
+        "[Service_Install_AddReg]\n"
+        "HKLM,System\\CurrentControlSet\\Services\\nvlddmkm,0x00000000,\"ImagePath\",0x00010001,\"%12%\\nvlddmkm.sys\"\n"
+        "\n"
+        "[NVIDIA_DEV.0100]\n"
+        "ServiceDll=%12%\\nvlddmkm.sys\n");
+
+    create_inf_file(inffile, inf);
+    StringCbPrintfA(path, sizeof(path), "%s\\%s", CURR_DIR, inffile);
+    infhandle = SetupOpenInfFileA(path, NULL, INF_STYLE_WIN4, NULL);
+    ok(infhandle != NULL, "SetupOpenInfFileA failed on a Vista/7 era INF\n");
+    if (infhandle == NULL)
+    {
+        DeleteFileA(inffile);
+        return;
+    }
+
+    SetLastError(0xdeadbeef);
+    ret = SetupInstallServicesFromInfSectionExA(infhandle, "Section001.Services", 0, NULL, NULL, NULL, NULL);
+    if (!ret && GetLastError() == ERROR_ACCESS_DENIED)
+    {
+        skip("Not enough rights to install the service\n");
+        SetupCloseInfFile(infhandle);
+        DeleteFileA(inffile);
+        return;
+    }
+    ok(ret, "The service of a Vista/7 era INF was not installed (%08d)\n", (int)GetLastError());
+    SetupCloseInfFile(infhandle);
+    DeleteFileA(inffile);
+
+    if (!ret)
+        return;
+
+    /* El servicio tiene que existir con los valores de la era */
+    scm_handle = OpenSCManagerA(NULL, NULL, GENERIC_ALL);
+    svc_handle = OpenServiceA(scm_handle, "nvlddmkm", DELETE);
+    ok(svc_handle != NULL, "The service nvlddmkm was not created\n");
+    if (svc_handle != NULL)
+    {
+        DeleteService(svc_handle);
+        CloseServiceHandle(svc_handle);
+    }
+    CloseServiceHandle(scm_handle);
+
+    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE,
+                      "System\\CurrentControlSet\\Services\\nvlddmkm",
+                      0, KEY_READ, &hKey) != ERROR_SUCCESS)
+    {
+        ok(FALSE, "The service key of nvlddmkm does not exist\n");
+        return;
+    }
+
+    value = 0;
+    dwSize = sizeof(value);
+    if (RegQueryValueExA(hKey, "Type", NULL, &dwType, (LPBYTE)&value, &dwSize) == ERROR_SUCCESS)
+        ok(value == SERVICE_KERNEL_DRIVER,
+           "Type is %lu, expected %lu\n", (unsigned long)value, (unsigned long)SERVICE_KERNEL_DRIVER);
+
+    value = 0;
+    dwSize = sizeof(value);
+    if (RegQueryValueExA(hKey, "Start", NULL, &dwType, (LPBYTE)&value, &dwSize) == ERROR_SUCCESS)
+        ok(value == SERVICE_DEMAND_START,
+           "Start is %lu, expected %lu\n", (unsigned long)value, (unsigned long)SERVICE_DEMAND_START);
+
+    value = 0;
+    dwSize = sizeof(value);
+    if (RegQueryValueExA(hKey, "ErrorControl", NULL, &dwType, (LPBYTE)&value, &dwSize) == ERROR_SUCCESS)
+        ok(value == SERVICE_ERROR_NORMAL,
+           "ErrorControl is %lu, expected %lu\n", (unsigned long)value, (unsigned long)SERVICE_ERROR_NORMAL);
+
+    buf[0] = 0;
+    dwSize = sizeof(buf) - 1;
+    if (RegQueryValueExA(hKey, "Group", NULL, &dwType, (LPBYTE)buf, &dwSize) == ERROR_SUCCESS)
+        ok(strcmp(buf, "Dxgkrnl") == 0, "Group is '%s', expected 'Dxgkrnl'\n", buf);
+    else
+        ok(FALSE, "The service key has no Group value\n");
+
+    buf[0] = 0;
+    dwSize = sizeof(buf) - 1;
+    if (RegQueryValueExA(hKey, "ImagePath", NULL, &dwType, (LPBYTE)buf, &dwSize) == ERROR_SUCCESS)
+        ok(strstr(buf, "nvlddmkm.sys") != NULL, "ImagePath is '%s'\n", buf);
+    else
+        ok(FALSE, "The service key has no ImagePath value\n");
+
+    RegCloseKey(hKey);
+}
+
 START_TEST(SetupInstallServicesFromInfSectionEx)
 {
     char temp_path[MAX_PATH], prev_path[MAX_PATH];
@@ -379,6 +519,7 @@ START_TEST(SetupInstallServicesFromInfSectionEx)
 
     test_SetupInstallServicesFromInfSectionExA();
     test_SetupInstallServicesFromInfSectionExW();
+    test_vista7_display_inf();
 
     UnhookWindowsHookEx(hhook);
     SetCurrentDirectoryA(prev_path);
