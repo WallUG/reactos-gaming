@@ -449,12 +449,18 @@ DpiInitialize(
         return STATUS_INVALID_PARAMETER;
     }
 
+    /* La version negociada se publica ANTES de copiar los punteros: asi un
+       lector concurrente (el teardown y los consumidores del DDI, que van en
+       DISPATCH_LEVEL) nunca ve los punteros nuevos con la version antigua.
+       Al reves, ver la version nueva con los datos viejos solo significa que
+       la negociacion ya se hizo y los datos llegan a continuacion. */
+    g_MiniportDdiVersion = DriverInitializationData->Version;
+
     RtlCopyMemory(&PreviousInitData, &g_MiniportInitData,
                   sizeof(DRIVER_INITIALIZATION_DATA));
     RtlCopyMemory(&g_MiniportInitData, DriverInitializationData,
                   sizeof(DRIVER_INITIALIZATION_DATA));
     g_DxgkrnlInitialized = TRUE;
-    g_MiniportDdiVersion = DriverInitializationData->Version;
 
     DPRINT1("DxgKrnl: version DDI negociada 0x%lx\n", g_MiniportDdiVersion);
 

@@ -56,8 +56,15 @@
 #define DXGKDDI_INTERFACE_VERSION_WDDM3_0    0xF003
 
 
+/* Lista de versiones de DDI "oficiales" (las que Microsoft ha publicado).
+   La politica de dxgkrnl no es esta lista cerrada: admite cualquier version
+   mayor o igual que DXGKDDI_INTERFACE_VERSION_WDDM1_0 (0x1000), por lo que
+   WDDM 1.0/1.1/1.2 tambien son aceptadas aunque no sean versiones Vista+. */
 #define IS_OFFICIAL_DDI_INTERFACE_VERSION(version)                 \
-            (((version) == DXGKDDI_INTERFACE_VERSION_VISTA) ||     \
+            (((version) == DXGKDDI_INTERFACE_VERSION_WDDM1_0) ||   \
+             ((version) == DXGKDDI_INTERFACE_VERSION_WDDM1_1) ||   \
+             ((version) == DXGKDDI_INTERFACE_VERSION_WDDM1_2) ||   \
+             ((version) == DXGKDDI_INTERFACE_VERSION_VISTA) ||     \
              ((version) == DXGKDDI_INTERFACE_VERSION_VISTA_SP1) || \
              ((version) == DXGKDDI_INTERFACE_VERSION_WIN7) ||      \
              ((version) == DXGKDDI_INTERFACE_VERSION_WIN8) ||      \
