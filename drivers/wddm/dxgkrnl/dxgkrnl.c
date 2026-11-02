@@ -449,11 +449,16 @@ DpiInitialize(
         return STATUS_INVALID_PARAMETER;
     }
 
-    /* La version negociada se publica ANTES de copiar los punteros: asi un
-       lector concurrente (el teardown y los consumidores del DDI, que van en
-       DISPATCH_LEVEL) nunca ve los punteros nuevos con la version antigua.
-       Al reves, ver la version nueva con los datos viejos solo significa que
-       la negociacion ya se hizo y los datos llegan a continuacion. */
+    /* La version negociada se publica ANTES de copiar los punteros: es un
+       ULONG alineado, asi que la escritura es atomica y un lector concurrente
+       (el teardown, que la pone a 0) no ve nunca una version anterior a la
+       ultima negociacion. El par (version, tabla) NO es atomico: el
+       RtlCopyMemory de abajo no lo es y DpiInitialize no toma
+       g_DxgkrnlMiniportLock (que si toman los consumidores del DDI para
+       llamar al miniport), asi que un lector puede ver la version nueva con
+       la tabla todavia a medio copiar. Hoy no es alcanzable porque aun no hay
+       consumidores de la version; E6.26, que fija con ella el layout del ABI,
+       tiene que leer version y tabla bajo el lock antes de elegirlo. */
     g_MiniportDdiVersion = DriverInitializationData->Version;
 
     RtlCopyMemory(&PreviousInitData, &g_MiniportInitData,
