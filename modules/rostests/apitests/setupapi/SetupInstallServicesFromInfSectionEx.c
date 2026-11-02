@@ -453,18 +453,22 @@ static void test_vista7_display_inf(void)
     scm_handle = OpenSCManagerA(NULL, NULL, GENERIC_ALL);
     svc_handle = OpenServiceA(scm_handle, "nvlddmkm", DELETE);
     ok(svc_handle != NULL, "The service nvlddmkm was not created\n");
-    if (svc_handle != NULL)
-    {
-        DeleteService(svc_handle);
-        CloseServiceHandle(svc_handle);
-    }
-    CloseServiceHandle(scm_handle);
 
+    /* Los valores del registro se comprueban antes de borrar el servicio:
+       cuando se cierra el ultimo handle del servicio, el SCM borra su clave
+       del registro (en Windows el borrado es asincrono y la comprobacion
+       seria una carrera). */
     if (RegOpenKeyExA(HKEY_LOCAL_MACHINE,
                       "System\\CurrentControlSet\\Services\\nvlddmkm",
                       0, KEY_READ, &hKey) != ERROR_SUCCESS)
     {
         ok(FALSE, "The service key of nvlddmkm does not exist\n");
+        if (svc_handle != NULL)
+        {
+            DeleteService(svc_handle);
+            CloseServiceHandle(svc_handle);
+        }
+        CloseServiceHandle(scm_handle);
         return;
     }
 
@@ -501,6 +505,14 @@ static void test_vista7_display_inf(void)
         ok(FALSE, "The service key has no ImagePath value\n");
 
     RegCloseKey(hKey);
+
+    /* Limpieza: el servicio ya se ha comprobado */
+    if (svc_handle != NULL)
+    {
+        DeleteService(svc_handle);
+        CloseServiceHandle(svc_handle);
+    }
+    CloseServiceHandle(scm_handle);
 }
 
 START_TEST(SetupInstallServicesFromInfSectionEx)
