@@ -8,6 +8,14 @@ DRIVER_INITIALIZATION_DATA g_MiniportInitData;
 BOOLEAN g_DxgkrnlInitialized = FALSE;
 
 /*
+ * Version del DDI que el miniport anuncio y que dxgkrnl acepto (la
+ * negociacion: 0 si no hay miniport registrado o el driver se descargo).
+ * Las siguientes rebanadas la consultan para adaptar el ABI al miniport
+ * (que reciba las estructuras de su generacion).
+ */
+ULONG g_MiniportDdiVersion = 0;
+
+/*
  * El contexto del miniport lo destruye el teardown mientras un present puede
  * estar copiando pixeles: este recurso serializa ambas cosas (ver
  * DXGKRNL_LOCKSTATE en dxgkrnl.h).
@@ -396,6 +404,7 @@ DxgkDriverUnload(
 
     g_DxgkrnlDriverObject = NULL;
     g_DxgkrnlInitialized = FALSE;
+    g_MiniportDdiVersion = 0;
     RtlZeroMemory(&g_MiniportInitData, sizeof(g_MiniportInitData));
 }
 
@@ -423,11 +432,13 @@ DpiInitialize(
     if (!DriverObject || !DriverInitializationData)
         return STATUS_INVALID_PARAMETER;
 
-    /* Acepta Vista (0x1052+) y Win7+; rechaza resto */
-    if (DriverInitializationData->Version < DXGKDDI_INTERFACE_VERSION_VISTA)
+    /* Negociacion de DDI: se aceptan WDDM 1.0 (0x1000) y todas las
+       generaciones posteriores; por debajo del minimo se rechaza. */
+    if (DriverInitializationData->Version < DXGKDDI_INTERFACE_VERSION_WDDM1_0)
     {
-        DPRINT1("DxgKrnl: miniport version 0x%lx no soportada\n",
-                DriverInitializationData->Version);
+        DPRINT1("DxgKrnl: miniport version 0x%lx no soportada (minimo admitido 0x%lx)\n",
+                DriverInitializationData->Version,
+                (ULONG)DXGKDDI_INTERFACE_VERSION_WDDM1_0);
         return STATUS_NOT_SUPPORTED;
     }
 
@@ -443,6 +454,9 @@ DpiInitialize(
     RtlCopyMemory(&g_MiniportInitData, DriverInitializationData,
                   sizeof(DRIVER_INITIALIZATION_DATA));
     g_DxgkrnlInitialized = TRUE;
+    g_MiniportDdiVersion = DriverInitializationData->Version;
+
+    DPRINT1("DxgKrnl: version DDI negociada 0x%lx\n", g_MiniportDdiVersion);
 
     /* El nombre del servicio que registro el miniport ("WddmDod") es lo que
      * se devuelve cuando win32k pregunta por el nombre del driver. */
@@ -502,6 +516,18 @@ DxgkInitialize(
     _In_ PDRIVER_INITIALIZATION_DATA DriverInitializationData)
 {
     return DpiInitialize(DriverObject, RegistryPath, DriverInitializationData);
+}
+
+/*
+ * DxgkrnlGetMiniportDdiVersion: la version del DDI que quedo negociada con
+ * el miniport registrado (0 si no hay ninguno). Sirve para que el resto del
+ * driver adapte el comportamiento a la generacion del miniport.
+ */
+ULONG
+DxgkrnlGetMiniportDdiVersion(
+    VOID)
+{
+    return g_MiniportDdiVersion;
 }
 
 /*

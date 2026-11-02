@@ -163,23 +163,61 @@ TestEntry(
         goto cleanup;
 
     RtlZeroMemory(&InitData, sizeof(InitData));
-    InitData.Version = 0x1000;
     InitData.DxgkDdiAddDevice = TestMiniportAddDevice;
     InitData.DxgkDdiStartDevice = TestMiniportStartDevice;
+
+    /* Por debajo del minimo admitido (WDDM 1.0 = 0x1000) se rechaza. */
+    MiniportAddDeviceCalls = 0;
+    MiniportStartDeviceCalls = 0;
+    InitData.Version = 0x0FFF;
     Status = DpiInitialize(DriverObject, (PUNICODE_STRING)RegistryPath, &InitData);
     ok_eq_hex(Status, STATUS_NOT_SUPPORTED);
     ok_eq_ulong(MiniportAddDeviceCalls, 0);
+    ok_eq_ulong(MiniportStartDeviceCalls, 0);
+
+    /* Las generaciones negociadas (WDDM 1.0/1.1/1.2 y Vista) pasan el
+       registro. Los contadores se reinician entre casos porque
+       DpiInitialize vuelve a instalar los dispatches y a recrear el
+       adaptador sintetico en cada llamada. */
+    InitData.Version = DXGKDDI_INTERFACE_VERSION_WDDM1_0;
+    MiniportAddDeviceCalls = 0;
+    MiniportStartDeviceCalls = 0;
+    Status = DpiInitialize(DriverObject, (PUNICODE_STRING)RegistryPath, &InitData);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    ok_eq_ulong(MiniportAddDeviceCalls, 1);
+    ok_eq_ulong(MiniportStartDeviceCalls, 1);
+
+    InitData.Version = DXGKDDI_INTERFACE_VERSION_WDDM1_1;
+    MiniportAddDeviceCalls = 0;
+    MiniportStartDeviceCalls = 0;
+    Status = DpiInitialize(DriverObject, (PUNICODE_STRING)RegistryPath, &InitData);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    ok_eq_ulong(MiniportAddDeviceCalls, 1);
+    ok_eq_ulong(MiniportStartDeviceCalls, 1);
+
+    InitData.Version = DXGKDDI_INTERFACE_VERSION_WDDM1_2;
+    MiniportAddDeviceCalls = 0;
+    MiniportStartDeviceCalls = 0;
+    Status = DpiInitialize(DriverObject, (PUNICODE_STRING)RegistryPath, &InitData);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    ok_eq_ulong(MiniportAddDeviceCalls, 1);
+    ok_eq_ulong(MiniportStartDeviceCalls, 1);
 
     InitData.Version = DXGKDDI_INTERFACE_VERSION_VISTA;
     InitData.DxgkDdiAddDevice = NULL;
+    MiniportAddDeviceCalls = 0;
+    MiniportStartDeviceCalls = 0;
     Status = DpiInitialize(DriverObject, (PUNICODE_STRING)RegistryPath, &InitData);
     ok_eq_hex(Status, STATUS_INVALID_PARAMETER);
     ok_eq_ulong(MiniportAddDeviceCalls, 0);
+    ok_eq_ulong(MiniportStartDeviceCalls, 0);
 
     SavedAddDevice = DriverObject->DriverExtension->AddDevice;
     SavedUnload = DriverObject->DriverUnload;
 
     InitData.DxgkDdiAddDevice = TestMiniportAddDevice;
+    MiniportAddDeviceCalls = 0;
+    MiniportStartDeviceCalls = 0;
     Status = DpiInitialize(DriverObject, (PUNICODE_STRING)RegistryPath, &InitData);
     ok_eq_hex(Status, STATUS_SUCCESS);
 

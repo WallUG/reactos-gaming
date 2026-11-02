@@ -157,6 +157,8 @@ typedef struct _DXGKRNL_SYNC_OBJECT
 extern PDRIVER_OBJECT g_DxgkrnlDriverObject;
 extern DRIVER_INITIALIZATION_DATA g_MiniportInitData;
 extern BOOLEAN g_DxgkrnlInitialized;
+/* Version del DDI negociada con el miniport registrado (0 si no hay). */
+extern ULONG g_MiniportDdiVersion;
 extern PDEVICE_OBJECT g_DxgkrnlAdapterFdo;
 
 /*
@@ -259,6 +261,15 @@ DxgkAddDevice(
 VOID
 DxgkrnlFillWin32kInterface(
     _Out_ PREACTOS_WIN32K_DXGKRNL_INTERFACE Interface);
+
+/*
+ * La version del DDI que quedo negociada con el miniport (0 si no hay
+ * ninguno registrado): el resto del driver la usa para adaptar el ABI a
+ * la generacion del miniport.
+ */
+ULONG
+DxgkrnlGetMiniportDdiVersion(
+    VOID);
 
 /*
  * El gestor de VidPn (Fase 5.1, R0): las fuentes de un adaptador, quien es su
