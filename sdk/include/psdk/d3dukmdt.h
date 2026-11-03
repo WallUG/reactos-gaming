@@ -93,7 +93,14 @@
 // driver shares with it changes (ETHREAD, EPROCESS, IRP, DRIVER_OBJECT...).
 // A driver built against one NDDI can only run on a kernel with the same one.
 //
-#define NDDI_VERSION_5_2                    0x05020000
+// The values are the real NTDDI_VERSION of our kernels: the one of this tree
+// (NT 5.2 SP4, NTDDI_WS03SP4, which is what ntoskrnl is compiled with) and
+// the one of the NT 6.0 variant (Vista, NTDDI_VISTA, which is what the kernel
+// migration leaves behind). A driver asks the running kernel for it at
+// runtime (RtlGetNtDdiVersion): the level of the SDK it was compiled with is
+// NOT the level of the kernel that loads it.
+//
+#define NDDI_VERSION_5_2                    0x05020400
 #define NDDI_VERSION_6_0                    0x06000000
 
 /* The NDDI versions that our kernels publish. A driver linked against

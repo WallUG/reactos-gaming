@@ -1198,6 +1198,7 @@
 @ stdcall RtlGetGroupSecurityDescriptor(ptr ptr ptr)
 @ stdcall RtlGetLastRange(ptr ptr ptr)
 @ stdcall RtlGetNextRange(ptr ptr long)
+@ stdcall RtlGetNtDdiVersion(ptr)
 @ stdcall RtlGetNtGlobalFlags()
 @ stdcall RtlGetOwnerSecurityDescriptor(ptr ptr ptr)
 @ stdcall RtlGetSaclSecurityDescriptor(ptr ptr ptr ptr)

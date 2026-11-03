@@ -35,6 +35,29 @@ RtlGetNtGlobalFlags(VOID)
 
 /*
  * @implemented
+ *
+ * Devuelve la version de NDDI (la version de ABI) con la que se compilo este
+ * kernel: el valor de NTDDI_VERSION que lleva el propio build (ntoskrnl lo
+ * compila con -DNTDDI_VERSION=0x05020400, sea cual sea la variante del arbol).
+ *
+ * Un driver NO puede usar su propia macro de compilacion para esto: el nivel
+ * del SDK con el que se compila el driver no es el del kernel que lo carga
+ * (en la variante 0x600 el driver ve 0x06000000 y el kernel es un NT 5.2), y
+ * esa diferencia es justo el desajuste de ABI que la negociacion de NDDI
+ * tiene que poder detectar. Por eso el valor sale de aqui, en tiempo de
+ * ejecucion.
+ */
+VOID
+NTAPI
+RtlGetNtDdiVersion(
+    _Out_ PULONG Version)
+{
+    if (Version)
+        *Version = NTDDI_VERSION;
+}
+
+/*
+ * @implemented
  */
 NTSTATUS
 NTAPI

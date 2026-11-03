@@ -49,6 +49,13 @@ TestRequestOsNddiVersion(
 
     Status = IofCallDriver(DeviceObject, Irp);
     ok_eq_hex(Status, STATUS_SUCCESS);
+
+    /* El IOCTL se completa de forma asincrona: el IO_STATUS_BLOCK se
+       escribe y el evento se senala al completarse el IRP, no al devolver la
+       llamada, asi que hay que esperar antes de leerlos. */
+    Status = KeWaitForSingleObject(&Event, Executive, KernelMode, FALSE, NULL);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+
     ok_eq_hex(IoStatusBlock.Status, STATUS_SUCCESS);
     ok_eq_ulong(IoStatusBlock.Information, sizeof(OsNddiVersion));
 
@@ -130,6 +137,12 @@ TestRequestDpiInitialize(
 
     Status = IofCallDriver(DeviceObject, Irp);
     ok_eq_hex(Status, STATUS_SUCCESS);
+
+    /* El IOCTL se completa de forma asincrona: hay que esperar al evento
+       antes de leer el IO_STATUS_BLOCK. */
+    Status = KeWaitForSingleObject(&Event, Executive, KernelMode, FALSE, NULL);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+
     ok_eq_hex(IoStatusBlock.Status, STATUS_SUCCESS);
     ok_eq_ulong(IoStatusBlock.Information, sizeof(DpiInitialize));
 
@@ -271,13 +284,20 @@ TestEntry(
 
     /* La version de NDDI que publica el kernel: la del ABI del kernel, no la
        del DDI del miniport que se acaba de negociar arriba. Tiene que ser una
-       de las oficiales (0x05020000 o 0x06000000, ver d3dukmdt.h). */
+       de las oficiales (ver d3dukmdt.h) y, sobre todo, tiene que ser la que
+       el kernel dice en runtime (RtlGetNtDdiVersion): si dxgkrnl devolviera
+       la de su propia compilacion (0x06000000 en la variante 0x600), el valor
+       no seria el del kernel que esta corriendo (0x05020400). */
     {
         ULONG OsNddiVersion = TestRequestOsNddiVersion(DeviceObject);
+        ULONG KernelNddiVersion = 0;
+
+        RtlGetNtDdiVersion(&KernelNddiVersion);
 
         ok(IS_OFFICIAL_NDDI_VERSION(OsNddiVersion),
            "OsNddiVersion = 0x%lx, expected one of the official NDDI versions\n",
            OsNddiVersion);
+        ok_eq_ulong(OsNddiVersion, KernelNddiVersion);
     }
 
 cleanup:

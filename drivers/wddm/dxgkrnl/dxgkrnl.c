@@ -17,13 +17,18 @@ ULONG g_MiniportDdiVersion = 0;
 
 /*
  * Version de NDDI (el ABI del kernel) del kernel en el que este driver corre.
- * No se negocia con nadie: es la version de ABI con la que se compilo
- * NTDDI_VERSION, y por tanto la version de las estructuras (ETHREAD, EPROCESS,
- * IRP) que un driver que corre aqui espera encontrar. Es 0x06000000 en el
- * build 0x600 y 0x05020000 en el 0x502: el valor sale del compilador, no de
- * una negociacion, asi que es constante para toda la vida del driver.
+ * No se negocia con nadie: es la version de ABI con la que se compilo el
+ * kernel, y por tanto la version de las estructuras (ETHREAD, EPROCESS,
+ * IRP) que un driver que corre aqui espera encontrar.
+ *
+ * El valor NO es el de la compilacion de este driver: dxgkrnl se compila con
+ * el nivel del SDK (0x06000000 en la variante 0x600) y el kernel de este arbol
+ * es un NT 5.2 SP4 (0x05020400). La diferencia es exactamente el desajuste de
+ * ABI que la negociacion de NDDI tiene que poder detectar, asi que el kernel
+ * se lo dice en tiempo de ejecucion (RtlGetNtDdiVersion, en DriverEntry) y no
+ * la macro de compilacion del driver.
  */
-ULONG g_OsNddiVersion = NTDDI_VERSION;
+ULONG g_OsNddiVersion = 0;
 
 /*
  * El contexto del miniport lo destruye el teardown mientras un present puede
@@ -876,6 +881,12 @@ DriverEntry(
     DPRINT1("DxgKrnl: DriverEntry (operativo display-only, Start=3 manual, invoca miniport si hay)\n");
 
     g_DxgkrnlDriverObject = DriverObject;
+
+    /* La version de NDDI (el ABI del kernel) la publica el kernel que esta
+       corriendo, no la compilacion de este driver: RtlGetNtDdiVersion devuelve
+       el NTDDI_VERSION con el que se compilo ntoskrnl. */
+    RtlGetNtDdiVersion(&g_OsNddiVersion);
+    DPRINT1("DxgKrnl: version de NDDI del kernel 0x%lx\n", g_OsNddiVersion);
 
     /* El recurso de cada adaptador serializa su estado de VidPn, y el
      * global serializa el contexto del miniport con su teardown. */

@@ -3962,6 +3962,12 @@ ULONG
 NTAPI
 RtlGetNtGlobalFlags(VOID);
 
+NTSYSAPI
+VOID
+NTAPI
+RtlGetNtDdiVersion(
+    _Out_ PULONG Version);
+
 _Success_(return!=NULL)
 NTSYSAPI
 PVOID
