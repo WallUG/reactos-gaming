@@ -46,14 +46,19 @@ RtlGetNtGlobalFlags(VOID)
  * esa diferencia es justo el desajuste de ABI que la negociacion de NDDI
  * tiene que poder detectar. Por eso el valor sale de aqui, en tiempo de
  * ejecucion.
+ *
+ * El puntero es obligatorio: es una API exportada, no una funcion interna, y
+ * no devuelve NTSTATUS con el que el llamante pueda saber si se escribio.
+ * NT_ASSERT es la macro del arbol para los parametros obligatorios y, a
+ * diferencia de ASSERT, no la desactiva el NDEBUG de este fichero.
  */
 VOID
 NTAPI
 RtlGetNtDdiVersion(
     _Out_ PULONG Version)
 {
-    if (Version)
-        *Version = NTDDI_VERSION;
+    NT_ASSERT(Version != NULL);
+    *Version = NTDDI_VERSION;
 }
 
 /*

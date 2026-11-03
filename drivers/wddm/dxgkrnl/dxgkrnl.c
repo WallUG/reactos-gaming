@@ -521,8 +521,10 @@ DpiInitialize(
        g_DxgkrnlMiniportLock (que si toman los consumidores del DDI para
        llamar al miniport), asi que un lector puede ver la version nueva con
        la tabla todavia a medio copiar. Hoy no es alcanzable porque aun no hay
-       consumidores de la version; E6.26, que fija con ella el layout del ABI,
-       tiene que leer version y tabla bajo el lock antes de elegirlo. */
+       consumidores de la version; quien adapte el ABI del DDI al miniport por
+       version (la parte 2 de la negociacion, no E6.26, que publica el NDDI
+       del kernel y ese no depende del DDI del miniport) tiene que leer
+       version y tabla bajo el lock antes de elegirlo. */
     g_MiniportDdiVersion = DriverInitializationData->Version;
 
     RtlCopyMemory(&PreviousInitData, &g_MiniportInitData,

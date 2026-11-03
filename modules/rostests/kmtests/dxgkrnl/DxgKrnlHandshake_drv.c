@@ -19,6 +19,64 @@ typedef NTSTATUS (*PDPI_INITIALIZE)(
     _In_ PUNICODE_STRING RegistryPath,
     _In_ PDRIVER_INITIALIZATION_DATA DriverInitializationData);
 
+/*
+ * Envia el IRP ya construido al device de control de dxgkrnl y espera a que
+ * ReactOS escriba el IO_STATUS_BLOCK y senale el evento. Devuelve el estado
+ * con el que termina la operacion, y el llamante solo debe leer el
+ * IO_STATUS_BLOCK si sale STATUS_SUCCESS.
+ *
+ * Hace falta esperar siempre (no solo con STATUS_PENDING): dxgkrnl completa el
+ * IRP en linea, pero ReactOS no escribe el IO_STATUS_BLOCK ni senala el evento
+ * en la vuelta de la llamada: encola una APC de finalizacion al hilo
+ * solicitante y es esa APC la que lo hace, asi que IofCallDriver puede haber
+ * devuelto ya cuando el IOSB todavia no esta escrito.
+ *
+ * El plazo es finito a proposito: una senal ausente tiene que ser un check
+ * fallido, no un cuelgue de la regresion entera (el cuerpo del test no tiene
+ * watchdog propio).
+ */
+static
+NTSTATUS
+TestIoctlSync(
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _In_ PIRP Irp,
+    _In_ PKEVENT Event,
+    _Out_ PIO_STATUS_BLOCK IoStatusBlock)
+{
+    LARGE_INTEGER Timeout;
+    NTSTATUS CallStatus;
+    NTSTATUS WaitStatus;
+
+    Timeout.QuadPart = -10 * 10000000; /* 10 segundos, en unidades de 100 ns */
+
+    CallStatus = IofCallDriver(DeviceObject, Irp);
+
+    /* Con error el driver ya completo el IRP y ReactOS ya lo libero, y la
+       rama de error de IopCompleteRequest no senala el evento: esperar aqui
+       seria colgarse para siempre y no habria IO_STATUS_BLOCK que leer. */
+    if (!NT_SUCCESS(CallStatus))
+        return CallStatus;
+
+    WaitStatus = KeWaitForSingleObject(Event,
+                                       Executive,
+                                       KernelMode,
+                                       FALSE,
+                                       &Timeout);
+
+    /* Si el driver no habia completado el IRP (devolvio STATUS_PENDING) y la
+       senal no llego, se completa aqui para que el IRP no se filtre: aun no
+       lo tocaba nadie. Si lo completo en linea, completarlo otra vez seria un
+       error, asi que no se toca. */
+    if (!NT_SUCCESS(WaitStatus) && (CallStatus == STATUS_PENDING))
+    {
+        Irp->IoStatus.Status = WaitStatus;
+        Irp->IoStatus.Information = 0;
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+    }
+
+    return WaitStatus;
+}
+
 static
 ULONG
 TestRequestOsNddiVersion(
@@ -47,17 +105,15 @@ TestRequestOsNddiVersion(
         return 0;
     }
 
-    Status = IofCallDriver(DeviceObject, Irp);
+    Status = TestIoctlSync(DeviceObject, Irp, &Event, &IoStatusBlock);
     ok_eq_hex(Status, STATUS_SUCCESS);
 
-    /* El IOCTL se completa de forma asincrona: el IO_STATUS_BLOCK se
-       escribe y el evento se senala al completarse el IRP, no al devolver la
-       llamada, asi que hay que esperar antes de leerlos. */
-    Status = KeWaitForSingleObject(&Event, Executive, KernelMode, FALSE, NULL);
-    ok_eq_hex(Status, STATUS_SUCCESS);
-
-    ok_eq_hex(IoStatusBlock.Status, STATUS_SUCCESS);
-    ok_eq_ulong(IoStatusBlock.Information, sizeof(OsNddiVersion));
+    /* Solo si la espera fue bien: si no, el IO_STATUS_BLOCK no se escribio. */
+    if (NT_SUCCESS(Status))
+    {
+        ok_eq_hex(IoStatusBlock.Status, STATUS_SUCCESS);
+        ok_eq_ulong(IoStatusBlock.Information, sizeof(OsNddiVersion));
+    }
 
     return OsNddiVersion;
 }
@@ -135,16 +191,16 @@ TestRequestDpiInitialize(
         return NULL;
     }
 
-    Status = IofCallDriver(DeviceObject, Irp);
+    Status = TestIoctlSync(DeviceObject, Irp, &Event, &IoStatusBlock);
     ok_eq_hex(Status, STATUS_SUCCESS);
 
-    /* El IOCTL se completa de forma asincrona: hay que esperar al evento
-       antes de leer el IO_STATUS_BLOCK. */
-    Status = KeWaitForSingleObject(&Event, Executive, KernelMode, FALSE, NULL);
-    ok_eq_hex(Status, STATUS_SUCCESS);
-
-    ok_eq_hex(IoStatusBlock.Status, STATUS_SUCCESS);
-    ok_eq_ulong(IoStatusBlock.Information, sizeof(DpiInitialize));
+    /* Lo que devuelve el driver es el puntero, que ya esta escrito; el
+       IO_STATUS_BLOCK solo se lee si la espera de la APC fue bien. */
+    if (NT_SUCCESS(Status))
+    {
+        ok_eq_hex(IoStatusBlock.Status, STATUS_SUCCESS);
+        ok_eq_ulong(IoStatusBlock.Information, sizeof(DpiInitialize));
+    }
 
     if (!DpiInitialize)
     {
