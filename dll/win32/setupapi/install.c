@@ -302,6 +302,48 @@ static void delete_multi_sz_value( HKEY hkey, const WCHAR *value, const WCHAR *s
 
 
 /***********************************************************************
+ *            warn_unsupported_addreg_layout
+ *
+ * Warn about a line of an add-registry section with six fields or more
+ * that could be the documented layout with the type of the value in its
+ * own field:
+ *
+ *   reg-root,[subkey],[value-name],[flags],[type],[data]
+ *
+ * That layout is not supported, because it cannot be told apart from the
+ * classic one with the data spread over the rest of the line (there is
+ * not a single line of it in the INFs of Windows, and the ones with
+ * binary data would be read wrong). The line is read as a classic one,
+ * but the user has to know that the type and the data of the value are
+ * not where they should be.
+ */
+static void warn_unsupported_addreg_layout(
+    IN INFCONTEXT *context)
+{
+    INT flags, type;
+
+    /* The name of the value is the third field and it is not a number. */
+    if (SetupGetIntField(context, 3, &type)) return;
+
+    /* The flags are the fourth one and they do not declare binary data:
+       a line with binary data is a classic one for sure. */
+    if (!SetupGetIntField(context, 4, &flags)) return;
+    if (flags & FLG_ADDREG_BINVALUETYPE) return;
+
+    /* The type of the value is the fifth one and it is one of the types
+       of the registry. */
+    if (!SetupGetIntField(context, 5, &type)) return;
+    if (type != REG_SZ && type != REG_EXPAND_SZ && type != REG_BINARY &&
+        type != REG_DWORD && type != REG_MULTI_SZ) return;
+
+    WARN("An add-registry line of six fields has the type of the value in "
+         "its own field, which is not supported: it is read as a classic "
+         "line, so the type and the data of the value are not where they "
+         "should be\n");
+}
+
+
+/***********************************************************************
  *            get_addreg_layout
  *
  * Read the layout of the current line of an add-registry section.
@@ -356,18 +398,28 @@ static BOOL get_addreg_layout(
 
     /* In the layout of the era the flags are the number of the third
        field and the name of the value is the fourth one, which is not a
-       number. */
-    if (!SetupGetIntField(context, 3, &value)) return FALSE;
-    if (SetupGetIntField(context, 4, &value)) return FALSE;
+       number, and the type of the value has its own field, the sixth
+       one. */
+    if (SetupGetIntField(context, 3, &value) &&
+        !SetupGetIntField(context, 4, &value) &&
+        SetupGetIntField(context, 5, &value))
+    {
+        *FlagsField = 3;
+        *NameField = 4;
+        *DataField = 6;
+        *RegType = value;
+        return TRUE;
+    }
 
-    /* The type of the value has its own field, the sixth one. */
-    if (!SetupGetIntField(context, 5, &value)) return FALSE;
+    /* The line has six fields or more but it is not the layout of the
+       era: it is a classic one, with the data spread over the rest of
+       the line. It is announced when it could be the other documented
+       layout, the one with the type in its own field, which is not
+       supported: reading it as a classic line without saying so would
+       write the type of the value as its data. */
+    warn_unsupported_addreg_layout(context);
 
-    *FlagsField = 3;
-    *NameField = 4;
-    *DataField = 6;
-    *RegType = value;
-    return TRUE;
+    return FALSE;
 }
 
 
