@@ -418,7 +418,8 @@ static void test_vista7_display_inf(void)
         "Group=\"Dxgkrnl\"\n"
         "\n"
         "[Service_Install_AddReg]\n"
-        "HKLM,System\\CurrentControlSet\\Services\\nvlddmkm,0x00000000,\"ImagePath\",0x00010001,\"%12%\\nvlddmkm.sys\"\n"
+        "HKLM,System\\CurrentControlSet\\Services\\nvlddmkm,ImagePath,0x00020000,\"%12%\\nvlddmkm.sys\"\n"
+        "HKLM,System\\CurrentControlSet\\Services\\nvlddmkm,0x00000000,ImagePath,0x00000002,\"%12%\\nvlddmkm.sys\"\n"
         "\n"
         "[NVIDIA_DEV.0100]\n"
         "ServiceDll=%12%\\nvlddmkm.sys\n");
