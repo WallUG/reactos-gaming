@@ -19,6 +19,42 @@ typedef NTSTATUS (*PDPI_INITIALIZE)(
     _In_ PUNICODE_STRING RegistryPath,
     _In_ PDRIVER_INITIALIZATION_DATA DriverInitializationData);
 
+static
+ULONG
+TestRequestOsNddiVersion(
+    _In_ PDEVICE_OBJECT DeviceObject)
+{
+    ULONG OsNddiVersion = 0;
+    IO_STATUS_BLOCK IoStatusBlock;
+    KEVENT Event;
+    PIRP Irp;
+    NTSTATUS Status;
+
+    KeInitializeEvent(&Event, NotificationEvent, FALSE);
+
+    Irp = IoBuildDeviceIoControlRequest(IOCTL_VIDEO_DDI_GET_OS_NDDI_VERSION,
+                                        DeviceObject,
+                                        NULL,
+                                        0,
+                                        &OsNddiVersion,
+                                        sizeof(OsNddiVersion),
+                                        FALSE,
+                                        &Event,
+                                        &IoStatusBlock);
+    if (!Irp)
+    {
+        ok(FALSE, "IoBuildDeviceIoControlRequest(IOCTL_VIDEO_DDI_GET_OS_NDDI_VERSION) failed\n");
+        return 0;
+    }
+
+    Status = IofCallDriver(DeviceObject, Irp);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    ok_eq_hex(IoStatusBlock.Status, STATUS_SUCCESS);
+    ok_eq_ulong(IoStatusBlock.Information, sizeof(OsNddiVersion));
+
+    return OsNddiVersion;
+}
+
 static ULONG MiniportAddDeviceCalls;
 static ULONG MiniportStartDeviceCalls;
 
@@ -232,6 +268,17 @@ TestEntry(
        pasa por AddDevice y StartDevice. */
     ok_eq_ulong(MiniportAddDeviceCalls, 1);
     ok_eq_ulong(MiniportStartDeviceCalls, 1);
+
+    /* La version de NDDI que publica el kernel: la del ABI del kernel, no la
+       del DDI del miniport que se acaba de negociar arriba. Tiene que ser una
+       de las oficiales (0x05020000 o 0x06000000, ver d3dukmdt.h). */
+    {
+        ULONG OsNddiVersion = TestRequestOsNddiVersion(DeviceObject);
+
+        ok(IS_OFFICIAL_NDDI_VERSION(OsNddiVersion),
+           "OsNddiVersion = 0x%lx, expected one of the official NDDI versions\n",
+           OsNddiVersion);
+    }
 
 cleanup:
     if (FileObject)

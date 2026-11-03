@@ -85,6 +85,24 @@
              ((version) == DXGKDDI_INTERFACE_VERSION_WDDM3_0)      \
             )
 
+//
+// NDDI (NT Device Driver Interface) Version: the ABI version of the kernel
+// that a driver targets. It is not the WDDM DDI version above (that one is
+// negotiated with the display miniport, driver to driver): this one comes
+// from the KERNEL and changes whenever the layout of the structures that a
+// driver shares with it changes (ETHREAD, EPROCESS, IRP, DRIVER_OBJECT...).
+// A driver built against one NDDI can only run on a kernel with the same one.
+//
+#define NDDI_VERSION_5_2                    0x05020000
+#define NDDI_VERSION_6_0                    0x06000000
+
+/* The NDDI versions that our kernels publish. A driver linked against
+   anything else is not one of ours and must be refused by the loader. */
+#define IS_OFFICIAL_NDDI_VERSION(version)           \
+            (((version) == NDDI_VERSION_5_2) ||     \
+             ((version) == NDDI_VERSION_6_0)        \
+            )
+
 #if !defined(DXGKDDI_INTERFACE_VERSION)
 #define DXGKDDI_INTERFACE_VERSION           DXGKDDI_INTERFACE_VERSION_WDDM3_0
 #endif // !defined(DXGKDDI_INTERFACE_VERSION)

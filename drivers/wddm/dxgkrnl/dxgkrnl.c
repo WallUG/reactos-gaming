@@ -16,6 +16,16 @@ BOOLEAN g_DxgkrnlInitialized = FALSE;
 ULONG g_MiniportDdiVersion = 0;
 
 /*
+ * Version de NDDI (el ABI del kernel) del kernel en el que este driver corre.
+ * No se negocia con nadie: es la version de ABI con la que se compilo
+ * NTDDI_VERSION, y por tanto la version de las estructuras (ETHREAD, EPROCESS,
+ * IRP) que un driver que corre aqui espera encontrar. Es 0x06000000 en el
+ * build 0x600 y 0x05020000 en el 0x502: el valor sale del compilador, no de
+ * una negociacion, asi que es constante para toda la vida del driver.
+ */
+ULONG g_OsNddiVersion = NTDDI_VERSION;
+
+/*
  * El contexto del miniport lo destruye el teardown mientras un present puede
  * estar copiando pixeles: este recurso serializa ambas cosas (ver
  * DXGKRNL_LOCKSTATE en dxgkrnl.h).
@@ -143,6 +153,39 @@ DxgkDispatchDeviceControl(
 
         Irp->IoStatus.Status = STATUS_SUCCESS;
         Irp->IoStatus.Information = sizeof(PVOID);
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+        return STATUS_SUCCESS;
+    }
+
+    if (DeviceObject == g_DxgkrnlDeviceObject &&
+        Stack->Parameters.DeviceIoControl.IoControlCode == IOCTL_VIDEO_DDI_GET_OS_NDDI_VERSION)
+    {
+        PULONG Version = Irp->UserBuffer;
+        ULONG Length = Stack->Parameters.DeviceIoControl.OutputBufferLength;
+
+        if (!Version || Length < sizeof(ULONG))
+        {
+            Irp->IoStatus.Status = STATUS_BUFFER_TOO_SMALL;
+            Irp->IoStatus.Information = 0;
+            IoCompleteRequest(Irp, IO_NO_INCREMENT);
+            return STATUS_BUFFER_TOO_SMALL;
+        }
+
+        /* El mismo contrato que el resto de los IOCTL privados: memoria de
+           kernel y llamante en modo kernel. */
+        if (Irp->RequestorMode != KernelMode ||
+            (ULONG_PTR)Version < (ULONG_PTR)MmHighestUserAddress)
+        {
+            Irp->IoStatus.Status = STATUS_INVALID_DEVICE_REQUEST;
+            Irp->IoStatus.Information = 0;
+            IoCompleteRequest(Irp, IO_NO_INCREMENT);
+            return STATUS_INVALID_DEVICE_REQUEST;
+        }
+
+        *Version = DxgkrnlGetOsNddiVersion();
+
+        Irp->IoStatus.Status = STATUS_SUCCESS;
+        Irp->IoStatus.Information = sizeof(ULONG);
         IoCompleteRequest(Irp, IO_NO_INCREMENT);
         return STATUS_SUCCESS;
     }
@@ -442,6 +485,22 @@ DpiInitialize(
         return STATUS_NOT_SUPPORTED;
     }
 
+    /* La otra mitad del handshake: la version de NDDI (el ABI del kernel)
+       que ve este miniport. No se negocia ni se puede adaptar aqui: es la del
+       kernel que esta corriendo, y el miniport solo puede leerla. dxgkrnl ya
+       la tiene publicada (g_OsNddiVersion), pero el handshake no tiene sitio
+       para entregarsela: DRIVER_INITIALIZATION_DATA es de entrada (lo rellena
+       el miniport) y DXGKRNL_INTERFACE, la tabla que si va de dxgkrnl al
+       miniport, solo llega a StartDevice y su campo Version es el del DDI, no
+       el del NDDI. El hueco queda documentado en docs/nt6/NDDI-NEGOCIACION.md:
+       Windows lo resuelve con DRIVER_OBJECT.TargetDdiVersion, que ReactOS no
+       tiene. Mientras tanto el miniport (u otro driver) la obtiene por
+       IOCTL_VIDEO_DDI_GET_OS_NDDI_VERSION, y aqui se registra en el log la
+       pareja completa de la negociacion. */
+    DPRINT1("DxgKrnl: handshake: miniport DDI 0x%lx sobre kernel NDDI 0x%lx\n",
+            DriverInitializationData->Version,
+            DxgkrnlGetOsNddiVersion());
+
     if (!DriverInitializationData->DxgkDdiAddDevice ||
         !DriverInitializationData->DxgkDdiStartDevice)
     {
@@ -539,6 +598,20 @@ DxgkrnlGetMiniportDdiVersion(
     VOID)
 {
     return g_MiniportDdiVersion;
+}
+
+/*
+ * DxgkrnlGetOsNddiVersion: la version de NDDI (la version de ABI) del kernel
+ * en el que dxgkrnl corre. A diferencia de la del DDI del miniport, esta no se
+ * negocia: es la de NTDDI_VERSION con la que se construyo el arbol, y es lo que
+ * un driver debe comprobar para saber si el kernel que lo carga tiene los
+ * layouts que el espera.
+ */
+ULONG
+DxgkrnlGetOsNddiVersion(
+    VOID)
+{
+    return g_OsNddiVersion;
 }
 
 /*

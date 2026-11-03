@@ -18,3 +18,12 @@
 #define IOCTL_VIDEO_DDI_FUNC_GET_INTERFACE \
 	CTL_CODE( FILE_DEVICE_VIDEO, 0x10, METHOD_NEITHER, FILE_ANY_ACCESS  )
 
+/* Obtain the NDDI (NT Device Driver Interface) version of the running kernel:
+ * the ABI version the kernel targets, as opposed to the WDDM DDI version the
+ * miniport negotiates. The payload is a single output ULONG. The handshake
+ * itself (DRIVER_INITIALIZATION_DATA / DXGKRNL_INTERFACE) has no place to
+ * carry it, and Windows answers it with DRIVER_OBJECT.TargetDdiVersion, which
+ * ReactOS does not have; until we have it, this is the channel. */
+#define IOCTL_VIDEO_DDI_GET_OS_NDDI_VERSION \
+	CTL_CODE( FILE_DEVICE_VIDEO, 0x11, METHOD_NEITHER, FILE_ANY_ACCESS  )
+

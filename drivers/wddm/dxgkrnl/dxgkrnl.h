@@ -159,6 +159,8 @@ extern DRIVER_INITIALIZATION_DATA g_MiniportInitData;
 extern BOOLEAN g_DxgkrnlInitialized;
 /* Version del DDI negociada con el miniport registrado (0 si no hay). */
 extern ULONG g_MiniportDdiVersion;
+/* Version de NDDI (el ABI del kernel) del kernel sobre el que corre dxgkrnl. */
+extern ULONG g_OsNddiVersion;
 extern PDEVICE_OBJECT g_DxgkrnlAdapterFdo;
 
 /*
@@ -269,6 +271,14 @@ DxgkrnlFillWin32kInterface(
  */
 ULONG
 DxgkrnlGetMiniportDdiVersion(
+    VOID);
+
+/*
+ * La version de NDDI (el ABI del kernel) del kernel sobre el que corre
+ * dxgkrnl: la de NTDDI_VERSION, no la que se negocia con el miniport.
+ */
+ULONG
+DxgkrnlGetOsNddiVersion(
     VOID);
 
 /*
