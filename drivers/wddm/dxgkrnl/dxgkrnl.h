@@ -79,6 +79,26 @@ typedef struct _DXGKRNL_VIDPN_STATE
     ULONG CommitCount;
 } DXGKRNL_VIDPN_STATE, *PDXGKRNL_VIDPN_STATE;
 
+/*
+ * Los overlays (E6.27): el kernel es quien los crea y quien los destruye, y
+ * el handle que reparte es un token de esta tabla, como el del adaptador y
+ * el del device. El estado que se guarda es el que permite observar el
+ * volteo sin plano de hardware (que superficie esta a la vista en cada
+ * overlay y cuantos volteos lleva).
+ */
+#define DXGKRNL_OVERLAY_HANDLE_TAG 0x0d0a0000
+#define DXGKRNL_MAX_OVERLAYS       8
+
+typedef struct _DXGKRNL_OVERLAY
+{
+    BOOLEAN InUse;
+    /* El device por el que se creo: el overlay se destruye con el. */
+    D3DKMT_HANDLE hDevice;
+    /* La ultima superficie volteada y cuantos volteos lleva. */
+    D3DKMT_HANDLE LastSource;
+    ULONG FlipCount;
+} DXGKRNL_OVERLAY, *PDXGKRNL_OVERLAY;
+
 typedef struct _DXGKRNL_ADAPTER_ENTRY
 {
     LONG InUse;
@@ -100,6 +120,8 @@ typedef struct _DXGKRNL_ADAPTER_ENTRY
     /* El contexto que tiene la GPU (R3): solo uno puede tenerla a la vez, y
      * el planificador decide quien lo expulsa (ver dxgsched.c). */
     D3DKMT_HANDLE GpuOwnerContext;
+    /* Los overlays del adaptador (E6.27). */
+    DXGKRNL_OVERLAY Overlays[DXGKRNL_MAX_OVERLAYS];
 } DXGKRNL_ADAPTER_ENTRY, *PDXGKRNL_ADAPTER_ENTRY;
 
 typedef struct _DXGKRNL_DEVICE_ENTRY

@@ -444,6 +444,42 @@ DxgIntQueryAdapterInfo(
         return STATUS_SUCCESS;
     }
 
+    /*
+     * La identidad del adaptador (E6.27): vendor, device, revision y los BAR
+     * con su base y su tamano. Se responde siempre que haya adaptador abierto,
+     * como los datos privados: es la foto del adaptador que `D3DKMTOpenAdapter`
+     * da a conocer al que lo abre.
+     */
+    if (pQueryAdapterInfo->Type == KMTQAITYPE_ADAPTERIDENTITY)
+    {
+        if (!DxgIntFindAdapter(pQueryAdapterInfo->hAdapter))
+            return STATUS_INVALID_HANDLE;
+
+        if (!g_DxgkrnlInitialized ||
+            !g_MiniportInitData.DxgkDdiQueryAdapterInfo ||
+            !Ext || !Ext->MiniportDeviceContext)
+        {
+            return STATUS_NOT_SUPPORTED;
+        }
+
+        if (!pQueryAdapterInfo->pPrivateDriverData)
+            return STATUS_INVALID_PARAMETER;
+
+        RtlZeroMemory(&QueryInfo, sizeof(QueryInfo));
+        QueryInfo.Type = DXGKQAITYPE_ADAPTERIDENTITY;
+        QueryInfo.pOutputData = pQueryAdapterInfo->pPrivateDriverData;
+        QueryInfo.OutputDataSize = pQueryAdapterInfo->PrivateDriverDataSize;
+
+        /* Con el recurso del miniport: el teardown no puede soltar el
+           contexto mientras se le pregunta. */
+        DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
+        Status = g_MiniportInitData.DxgkDdiQueryAdapterInfo(Ext->MiniportDeviceContext,
+                                                            &QueryInfo);
+        DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
+
+        return Status;
+    }
+
     if (pQueryAdapterInfo->Type != KMTQAITYPE_UMDRIVERPRIVATE)
         return STATUS_NOT_SUPPORTED;
 
@@ -477,6 +513,232 @@ DxgIntQueryAdapterInfo(
 }
 
 /*
+ * Los overlays del adaptador (E6.27): `D3DKMTCreateOverlay` y compania
+ * estaban sin implementar (`STATUS_PROCEDURE_NOT_FOUND`), que es lo que
+ * hacia que gdi32 se llevara la llamada a su emulacion de user mode.
+ *
+ * Ahora el kernel responde: da de alta el overlay con un token de su tabla,
+ * lo voltea pidiendoselo al miniport (`DxgkDdiFlipOverlay`, que registra el
+ * volteo: este camino no tiene planos de hardware) y lo destruye.
+ *
+ * La tabla vive en la entrada del adaptador y los tokens son como los del
+ * adaptador y el device: asi el llamante no puede cerrar nada que no sea un
+ * overlay de esta tabla.
+ */
+PDXGKRNL_OVERLAY
+DxgIntFindOverlay(
+    _In_ DXGKRNL_ADAPTER_ENTRY *Adapter,
+    _In_ D3DKMT_HANDLE hDevice,
+    _In_ D3DKMT_HANDLE hOverlay)
+{
+    ULONG Index;
+
+    if (!Adapter || (hOverlay & 0xffff0000) != DXGKRNL_OVERLAY_HANDLE_TAG)
+        return NULL;
+
+    Index = (hOverlay & 0x0000ffff) - 1;
+    if (Index >= DXGKRNL_MAX_OVERLAYS)
+        return NULL;
+
+    if (!Adapter->Overlays[Index].InUse ||
+        Adapter->Overlays[Index].hDevice != hDevice)
+        return NULL;
+
+    return &Adapter->Overlays[Index];
+}
+
+/*
+ * La marca de "en uso" es un LONG para poder tomarla con un compare-and-swap:
+ * la misma tabla la tocan dos procesos cuando crean overlays del mismo
+ * adaptador al mismo tiempo.
+ */
+static BOOLEAN
+DxgIntOverlayTryTake(
+    _Inout_ PDXGKRNL_OVERLAY Overlay)
+{
+    LONG Previous;
+
+    Previous = InterlockedCompareExchange((PLONG)&Overlay->InUse, TRUE, FALSE);
+
+    return (Previous != FALSE);
+}
+
+static VOID
+DxgIntDestroyOverlayEntry(
+    _Inout_ PDXGKRNL_OVERLAY Overlay)
+{
+    Overlay->InUse = FALSE;
+    Overlay->hDevice = 0;
+    Overlay->LastSource = 0;
+    Overlay->FlipCount = 0;
+}
+
+static NTSTATUS
+DxgIntCreateOverlay(
+    _Inout_ const D3DKMT_CREATEOVERLAY *pCreateOverlay)
+{
+    DXGKRNL_DEVICE_ENTRY *Device;
+    DXGKRNL_ADAPTER_ENTRY *Adapter;
+    /* La interfaz declara la peticion const aunque tenga un campo de salida
+       (hOverlay, que el kernel entrega): el puntero sin const es para
+       escribirla, y es el que usa el API de user mode. */
+    D3DKMT_CREATEOVERLAY *pRequest = (D3DKMT_CREATEOVERLAY *)pCreateOverlay;
+    ULONG Index;
+
+    if (!pCreateOverlay)
+        return STATUS_INVALID_PARAMETER;
+
+    Device = DxgIntFindDevice(pCreateOverlay->hDevice);
+    if (!Device)
+        return STATUS_INVALID_HANDLE;
+
+    if (Device->OwnerProcessId != PsGetCurrentProcessId())
+        return STATUS_INVALID_HANDLE;
+
+    Adapter = DxgIntFindAdapter(Device->hAdapter);
+    if (!Adapter)
+        return STATUS_INVALID_HANDLE;
+
+    for (Index = 0; Index < DXGKRNL_MAX_OVERLAYS; Index++)
+    {
+        if (DxgIntOverlayTryTake(&Adapter->Overlays[Index]))
+            continue;
+
+        Adapter->Overlays[Index].hDevice = pCreateOverlay->hDevice;
+        Adapter->Overlays[Index].LastSource = 0;
+        Adapter->Overlays[Index].FlipCount = 0;
+        pRequest->hOverlay = DXGKRNL_OVERLAY_HANDLE_TAG | (Index + 1);
+
+        return STATUS_SUCCESS;
+    }
+
+    DPRINT1("DxgKrnl: no hay overlays libres\n");
+
+    return STATUS_INSUFFICIENT_RESOURCES;
+}
+
+static NTSTATUS
+DxgIntUpdateOverlay(
+    _In_ const D3DKMT_UPDATEOVERLAY *pUpdateOverlay)
+{
+    DXGKRNL_DEVICE_ENTRY *Device;
+    DXGKRNL_ADAPTER_ENTRY *Adapter;
+    PDXGKRNL_OVERLAY Overlay;
+
+    if (!pUpdateOverlay)
+        return STATUS_INVALID_PARAMETER;
+
+    Device = DxgIntFindDevice(pUpdateOverlay->hDevice);
+    if (!Device)
+        return STATUS_INVALID_HANDLE;
+
+    if (Device->OwnerProcessId != PsGetCurrentProcessId())
+        return STATUS_INVALID_HANDLE;
+
+    Adapter = DxgIntFindAdapter(Device->hAdapter);
+    if (!Adapter)
+        return STATUS_INVALID_HANDLE;
+
+    Overlay = DxgIntFindOverlay(Adapter, pUpdateOverlay->hDevice,
+                                pUpdateOverlay->hOverlay);
+    if (!Overlay)
+        return STATUS_INVALID_HANDLE;
+
+    /* La superficie que el overlay muestra ahora: se queda anotada como la
+       ultima volteada hasta que haya un volteo de verdad. */
+    Overlay->LastSource = pUpdateOverlay->OverlayInfo.hAllocation;
+
+    return STATUS_SUCCESS;
+}
+
+/*
+ * DxgIntFlipOverlay: el volteo de un overlay. Antes contestaba
+ * STATUS_NOT_SUPPORTED sin mirar nada; ahora el kernel busca el overlay y le
+ * pide el volteo al miniport, que es quien registra que superficie se queda
+ * a la vista (este camino es display-only: no hay plano que voltear).
+ */
+static NTSTATUS
+DxgIntFlipOverlay(
+    _In_ const D3DKMT_FLIPOVERLAY *pFlipOverlay)
+{
+    DXGKRNL_DEVICE_ENTRY *Device;
+    DXGKRNL_ADAPTER_ENTRY *Adapter;
+    PDXGKRNL_OVERLAY Overlay;
+    NTSTATUS Status;
+    DXGKRNL_LOCKSTATE LockState;
+
+    if (!pFlipOverlay)
+        return STATUS_INVALID_PARAMETER;
+
+    Device = DxgIntFindDevice(pFlipOverlay->hDevice);
+    if (!Device)
+        return STATUS_INVALID_HANDLE;
+
+    if (Device->OwnerProcessId != PsGetCurrentProcessId())
+        return STATUS_INVALID_HANDLE;
+
+    Adapter = DxgIntFindAdapter(Device->hAdapter);
+    if (!Adapter)
+        return STATUS_INVALID_HANDLE;
+
+    Overlay = DxgIntFindOverlay(Adapter, pFlipOverlay->hDevice,
+                                pFlipOverlay->hOverlay);
+    if (!Overlay)
+        return STATUS_INVALID_HANDLE;
+
+    if (!g_DxgkrnlInitialized || !g_MiniportInitData.DxgkDdiFlipOverlay)
+        return STATUS_NOT_SUPPORTED;
+
+    /* El recurso del adaptador: el volteo cambia la superficie del overlay. */
+    DxgIntVidPnLockAcquire(Adapter, &LockState);
+    Status = g_MiniportInitData.DxgkDdiFlipOverlay((HANDLE)pFlipOverlay->hOverlay,
+                                                   pFlipOverlay->hSource,
+                                                   pFlipOverlay->pPrivateDriverData,
+                                                   pFlipOverlay->PrivateDriverDataSize);
+    DxgIntVidPnLockRelease(Adapter, &LockState);
+
+    if (NT_SUCCESS(Status))
+    {
+        Overlay->LastSource = pFlipOverlay->hSource;
+        Overlay->FlipCount++;
+    }
+
+    return Status;
+}
+
+static NTSTATUS
+DxgIntDestroyOverlay(
+    _In_ const D3DKMT_DESTROYOVERLAY *pDestroyOverlay)
+{
+    DXGKRNL_DEVICE_ENTRY *Device;
+    DXGKRNL_ADAPTER_ENTRY *Adapter;
+    PDXGKRNL_OVERLAY Overlay;
+
+    if (!pDestroyOverlay)
+        return STATUS_INVALID_PARAMETER;
+
+    Device = DxgIntFindDevice(pDestroyOverlay->hDevice);
+    if (!Device)
+        return STATUS_INVALID_HANDLE;
+
+    if (Device->OwnerProcessId != PsGetCurrentProcessId())
+        return STATUS_INVALID_HANDLE;
+
+    Adapter = DxgIntFindAdapter(Device->hAdapter);
+    if (!Adapter)
+        return STATUS_INVALID_HANDLE;
+
+    Overlay = DxgIntFindOverlay(Adapter, pDestroyOverlay->hDevice,
+                               pDestroyOverlay->hOverlay);
+    if (!Overlay)
+        return STATUS_INVALID_HANDLE;
+
+    DxgIntDestroyOverlayEntry(Overlay);
+
+    return STATUS_SUCCESS;
+}
+
+/*
  * The rest of the table: the display-only miniport has nothing to do for
  * them, but the answer has to be coherent (and not "no hay puntero").
  *
@@ -504,10 +766,8 @@ DxgIntQueryAdapterInfo(
 DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntCheckMonitorPowerState, const D3DKMT_CHECKMONITORPOWERSTATE*)
 DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntCheckOcclusion, const D3DKMT_CHECKOCCLUSION*)
 /* La implementacion de DxgIntCreateContext esta en dxgsched.c. */
-DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntCreateOverlay, const D3DKMT_CREATEOVERLAY*)
 /* La implementacion de DxgIntDestroyAllocation esta en dxgalloc.c. */
 /* La implementacion de DxgIntDestroyContext esta en dxgsched.c. */
-DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntDestroyOverlay, const D3DKMT_DESTROYOVERLAY*)
 DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntEscape, const D3DKMT_ESCAPE*)
 /* La implementacion de DxgIntGetContextSchedulingPriority esta en dxgsched.c. */
 DXG_INTERFACE_UNSUPPORTED(DxgIntGetDeviceState, D3DKMT_GETDEVICESTATE*)
@@ -532,7 +792,6 @@ DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntSetDisplayPrivateDriverFormat, const D3DKM
 DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntSetGammaRamp, const D3DKMT_SETGAMMARAMP*)
 DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntSetQueuedLimit, const D3DKMT_SETQUEUEDLIMIT*)
 DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntUnlock, const D3DKMT_UNLOCK*)
-DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntUpdateOverlay, const D3DKMT_UPDATEOVERLAY*)
 /* La implementacion de DxgIntWaitForIdle esta en dxgsched.c. */
 DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntWaitForVerticalBlankEvent, const D3DKMT_WAITFORVERTICALBLANKEVENT*)
 
@@ -585,19 +844,6 @@ DxgIntPollDisplayChildren(
         return STATUS_INVALID_HANDLE;
 
     return STATUS_SUCCESS;
-}
-
-/*
- * DxgIntFlipOverlay: no hay overlays en este camino. La creacion de overlays
- * (D3DKMTCreateOverlay) no esta implementada, asi que no hay ningun overlay
- * que voltear: la respuesta honesta es que este sistema no lo soporta.
- */
-static NTSTATUS
-DxgIntFlipOverlay(
-    const D3DKMT_FLIPOVERLAY *pParam)
-{
-    UNREFERENCED_PARAMETER(pParam);
-    return STATUS_NOT_SUPPORTED;
 }
 
 /*

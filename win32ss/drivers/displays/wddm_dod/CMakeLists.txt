@@ -15,6 +15,7 @@ add_library(wddm_dod MODULE
     wddm_dod.rc)
 
 set_module_type(wddm_dod kernelmodedriver)
-add_importlibs(wddm_dod ntoskrnl)
+# hal: el bus PCI se lee con HalGetBusDataByOffset/HalSetBusDataByOffset (E6.27).
+add_importlibs(wddm_dod ntoskrnl hal)
 target_link_libraries(wddm_dod displib)
 add_cd_file(TARGET wddm_dod DESTINATION reactos/system32/drivers FOR all)

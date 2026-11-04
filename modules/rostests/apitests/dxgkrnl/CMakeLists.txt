@@ -9,6 +9,7 @@ list(APPEND SOURCE
     DxgkrnlVidPn.c
     StartDxgKrnl.c
     StartWddmDod.c
+    WddmNvAdapter.c
     testlist.c)
 
 add_executable(dxgkrnl_apitest

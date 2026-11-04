@@ -295,6 +295,13 @@ typedef enum _DXGK_QUERYADAPTERINFOTYPE
     DXGKQAITYPE_NATIVE_FENCE_CAPS       = 37,
     DXGKQAITYPE_USERMODESUBMISSION_CAPS = 38,
 #endif // DXGKDDI_INTERFACE_VERSION_WDDM3_1
+/*
+ * Extension de ReactOS (E6.27): la identidad del adaptador, que el miniport
+ * responde cuando dxgkrnl le pasa el tipo privado de KMTQUERYADAPTERINFOTYPE
+ * (KMTQAITYPE_ADAPTERIDENTITY = 0x1000). El valor esta fuera del rango de
+ * Windows a proposito.
+ */
+    DXGKQAITYPE_ADAPTERIDENTITY        = 0x1000,
 
 } DXGK_QUERYADAPTERINFOTYPE;
 
@@ -2078,9 +2085,33 @@ typedef UINT32 *PDXGKDDI_CREATEOVERLAY;
 typedef UINT32 *PDXGKDDI_DESTROYDEVICE;
 typedef UINT32 *PDXGKDDI_CLOSEALLOCATION;
 typedef UINT32 *PDXGKDDI_UPDATEOVERLAY;
-typedef UINT32 *PDXGKDDI_FLIPOVERLAY;
 typedef UINT32 *PDXGKDDI_DESTROYOVERLAY;
 typedef UINT32 *PDXGKDDI_SETDISPLAYPRIVATEDRIVERFORMAT;
+
+/*
+ * DxgkDdiFlipOverlay es la unica de la familia de overlays que no necesita
+ * una estructura de argumentos: recibe el handle del overlay, la superficie
+ * que se muestra y los datos privados del llamante (que el miniport no usa
+ * si no quiere). Ese es justo el DDI que el camino de display de este arbol
+ * necesita (win32k -> dxgkrnl -> miniport por D3DKMTFlipOverlay), asi que
+ * lleva prototipo real en vez del marcador `UINT32*`: con el marcador, el
+ * campo de DRIVER_INITIALIZATION_DATA es un puntero a datos y la llamada
+ * desde dxgkrnl no compila.
+ *
+ * Los otros tres (CreateOverlay, UpdateOverlay, DestroyOverlay) siguen con
+ * marcador porque sus DXGKARG_* no estan declarados en el SDK todavia.
+ */
+typedef
+    _Check_return_
+NTSTATUS
+APIENTRY
+DXGKDDI_FLIPOVERLAY(
+    _In_ CONST HANDLE hOverlay,
+    _In_ CONST D3DKMT_HANDLE hSource,
+    _In_opt_ CONST PVOID pPrivateDriverData,
+    _In_ CONST UINT PrivateDriverDataSize);
+
+typedef DXGKDDI_FLIPOVERLAY *PDXGKDDI_FLIPOVERLAY;
 
 /*
  * Real prototypes required by dispmprt.h's DRIVER_INITIALIZATION_DATA:

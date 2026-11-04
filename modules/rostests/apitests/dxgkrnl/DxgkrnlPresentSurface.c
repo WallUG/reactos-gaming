@@ -489,14 +489,23 @@ START_TEST(DxgkrnlPresentSurface)
        "D3DKMTPollDisplayChildren returned 0x%lx, expected 0\n",
        (ULONG)Status);
 
-    /* No hay overlays: la llamada lo dice. */
+    /*
+     * No hay overlays: la llamada lo dice.
+     *
+     * E6.27 cambio la respuesta: antes el kernel contestaba STATUS_NOT_SUPPORTED
+     * sin mirar nada (que hacia que gdi32 se llevara la llamada a su emulacion
+     * de user mode), ahora el camino de overlays existe y el kernel responde
+     * por el handle: uno que no esta en la tabla da STATUS_INVALID_HANDLE. El
+     * volteo de verdad (crear, voltear y destruir) lo comprueba la suite
+     * WddmNvAdapter, que ve como el miniport cuenta el volteo.
+     */
     ZeroMemory(&FlipOverlay, sizeof(FlipOverlay));
     FlipOverlay.hDevice = CreateDevice.hDevice;
 
     Status = pFlipOverlay(&FlipOverlay);
-    ok(Status == STATUS_NOT_SUPPORTED,
-       "D3DKMTFlipOverlay returned 0x%lx, expected 0x%lx\n",
-       (ULONG)Status, (ULONG)STATUS_NOT_SUPPORTED);
+    ok(Status == STATUS_INVALID_HANDLE,
+       "D3DKMTFlipOverlay of an unknown overlay returned 0x%lx, expected 0x%lx\n",
+       (ULONG)Status, (ULONG)STATUS_INVALID_HANDLE);
 
     /* No hay modelo de flip: no hay historico que dar. */
     ZeroMemory(&GetPresentHistory, sizeof(GetPresentHistory));

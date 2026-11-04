@@ -2258,6 +2258,15 @@ typedef enum _KMTQUERYADAPTERINFOTYPE
 #if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WDDM3_0)
      KMTQAITYPE_WDDM_3_0_CAPS                = 77,
 #endif // DXGKDDI_INTERFACE_VERSION_WDDM3_0
+/*
+ * Extension de ReactOS (E6.27): la identidad del adaptador que
+ * D3DKMTOpenAdapter entrega al que lo abre (vendor, device, revision y los
+ * BAR con su base y su tamano). El valor esta fuera del rango de Windows a
+ * proposito: ningun programa de Windows lo envia, y un miniport de Windows
+ * lo rechaza con STATUS_NOT_SUPPORTED. El miniport la responde con la
+ * estructura WDDM_DOD_ADAPTER_IDENTITY (win32ss/drivers/displays/wddm_dod).
+ */
+     KMTQAITYPE_ADAPTERIDENTITY              = 0x1000,
 // If a new enum will be used by DXGI or D3D11 software driver code, update the test content in the area.
 // Search for KMTQAITYPE_PARAVIRTUALIZATION_RENDER in directx\dxg\dxgi\unittests for references.
 } KMTQUERYADAPTERINFOTYPE;

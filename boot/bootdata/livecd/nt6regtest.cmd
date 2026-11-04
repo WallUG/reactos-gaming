@@ -249,6 +249,17 @@ if exist "%WINDIR%\system32\drivers\wddm_dod.sys" (
     dbgprint --process --timeout 180 "%WINDIR%\bin\dxgkrnl_apitest.exe StartWddmDod"
 )
 
+rem The real adapter of the miniport (E6.27): the adapter is opened
+rem with D3DKMTOpenAdapterFromHdc, its identity is read with
+rem D3DKMTQueryAdapterInfo (vendor 0x10DE, the device of the GT 710 and
+rem its BAR0/BAR1/BAR2), and the overlay chain (create, flip, destroy)
+rem is exercised end to end, which reaches DxgkDdiFlipOverlay in the
+rem miniport.
+if exist "%WINDIR%\system32\drivers\wddm_dod.sys" (
+    dbgprint NT6SUITE dxgkrnl WddmNvAdapter
+    dbgprint --process --timeout 180 "%WINDIR%\bin\dxgkrnl_apitest.exe WddmNvAdapter"
+)
+
 rem win32k asks dxgkrnl for the win32k<->dxgkrnl interface and opens the
 rem adapter of display-only through it.
 if exist "%WINDIR%\system32\drivers\wddm_dod.sys" (

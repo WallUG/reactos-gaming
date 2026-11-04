@@ -11,6 +11,7 @@ extern void func_DxgkrnlSync(void);
 extern void func_DxgkrnlVidPn(void);
 extern void func_StartDxgKrnl(void);
 extern void func_StartWddmDod(void);
+extern void func_WddmNvAdapter(void);
 
 const struct test winetest_testlist[] =
 {
@@ -24,5 +25,6 @@ const struct test winetest_testlist[] =
     { "DxgkrnlVidPn", func_DxgkrnlVidPn },
     { "StartDxgKrnl", func_StartDxgKrnl },
     { "StartWddmDod", func_StartWddmDod },
+    { "WddmNvAdapter", func_WddmNvAdapter },
     { 0, 0 }
 };

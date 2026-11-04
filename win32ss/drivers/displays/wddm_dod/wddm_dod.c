@@ -9,6 +9,13 @@
  * Es display-only: no hay GPU ni DMA, pero si un display propio con su
  * framebuffer en memoria de kernel. El VidPn es de un source y un target, y
  * la presentacion copia los pixeles a ese framebuffer.
+ *
+ * Desde la E6.27 es ademas un **miniport WDDM 1.1 de la era Vista/7 con
+ * adaptador real**: anuncia el DDI 0x1010 y publica la identidad del
+ * adaptador de la GT 710 (vendor 0x10DE, device 0x128B, sus BAR), que es lo
+ * que `D3DKMTOpenAdapter` entrega al que lo abre. Los valores se leen del
+ * PCI config cuando la GPU esta en la maquina; si no esta (el arnes de
+ * QEMU), se publica el modelo declarado (desviacion D79).
  */
 
 #include "wddm_dod.h"
@@ -22,6 +29,246 @@
 #define WDDM_DOD_SOURCE_ID    0
 #define WDDM_DOD_TARGET_ID    0
 #define WDDM_DOD_MAX_DIRTY_RECTS 64
+
+/*
+ * El adaptador real (E6.27): la GT 710.
+ *
+ * Los identificadores salen del INF del propio paquete de NVIDIA
+ * (`nv_dispi.inf`: "PCI\VEN_10DE&DEV_128B" = "NVIDIA GeForce GT 710", seccion
+ * 10151 del INF, que esta en
+ * el paquete oficial del driver 365.19).
+ * El GK208B es GeForce GT 710 con revision A1.
+ *
+ * Los BAR del modelo son los tres huecos que el driver de NVIDIA usa: el
+ * propio `nvlddmkm.sys` tiene los nombres `RMVGPUGpInBAR0`,
+ * `RMBar1ApertureSizeMB` y `RMBar2ApertureSizeMB` (verificado con `strings`
+ * sobre el binario descomprimido). BAR0 son los registros del motor grafico,
+ * BAR1 y BAR2 son aperturas (BAR1 la de video). Los tamanos son los de la
+ * convencion de la familia, no una medida: **sin GPU en la maquina de
+ * desarrollo no estan medidos**. Con la GPU delante, `WddmDodMeasureBar`
+ * los lee del PCI config (base y tamano medidos), que es el camino bueno.
+ */
+#define WDDM_DOD_NVIDIA_VENDOR_ID 0x10DE
+#define WDDM_DOD_GT710_DEVICE_ID  0x128B
+#define WDDM_DOD_GT710_REVISION   0xA1
+#define WDDM_DOD_DISPLAY_CLASS    0x03
+
+/* Modelo (desviacion D79): sin GPU NVIDIA en el bus se publican estos. */
+#define WDDM_DOD_MODEL_BAR0_SIZE 0x01000000 /*  16 MB: registros */
+#define WDDM_DOD_MODEL_BAR1_SIZE 0x10000000 /* 256 MB: apertura de video */
+#define WDDM_DOD_MODEL_BAR2_SIZE 0x02000000 /*  32 MB: apertura */
+
+/*
+ * El bus PCI se recorre buscando un adaptador de display de NVIDIA. Se para
+ * en bus 8 para no depender de la topologia: una grafica de escritorio esta
+ * en el bus 0 o detras de los primeros puentes.
+ */
+#define WDDM_DOD_PCI_MAX_BUS 8
+
+/*
+ * El desplazamiento de un BAR dentro de la cabecera PCI comun. Los seis BAR
+ * son los campos de type0 (una grafica es siempre type0).
+ */
+#define WDDM_DOD_BAR_OFFSET(Index) \
+    FIELD_OFFSET(PCI_COMMON_HEADER, u.type0.BaseAddresses[Index])
+
+/*
+ * Un hueco es de memoria si el bit 0 vale 0 (si no, es de I/O). Los BAR de 64
+ * bits se miden por la mitad baja, que es la que decide el tamano para las
+ * aperturas de esta familia.
+ */
+#define WDDM_DOD_BAR_IS_MEMORY(Value) (((Value) & 0x1) == 0)
+
+/*
+ * El contexto del adaptador del miniport (E6.27).
+ *
+ * El camino display-only tiene un solo adaptador (un source, un target, un
+ * LUID; dxgkrnl declara el suyo como `static const`), pero
+ * `DxgkDdiFlipOverlay` solo recibe el handle del overlay: la firma de Windows
+ * no pasa el contexto del miniport, asi que se guarda aqui. Se rellena en
+ * AddDevice y se limpia en RemoveDevice.
+ */
+static PWDDM_DOD_CONTEXT WddmDodAdapterContext = NULL;
+
+/*
+ * WddmDodMeasureBar: mide un BAR del hueco PCI. El truco es el estandar de
+ * PCI: se guarda el valor original, se escribe todo 1, se lee lo que vuelve
+ * (es la mascara de tamano) y se restaura el original. Con un hueco vacio la
+ * lectura devuelve 0, y un hueco de I/O se mide en puertos, no en bytes.
+ */
+static ULONG
+WddmDodMeasureBar(
+    _In_ ULONG BusNumber,
+    _In_ ULONG SlotNumber,
+    _In_ ULONG BarIndex,
+    _Out_ PULONG_PTR BaseAddress,
+    _Out_ PULONG Size)
+{
+    ULONG Offset;
+    ULONG Original;
+    ULONG Masked;
+    ULONG SizeBits;
+
+    *BaseAddress = 0;
+    *Size = 0;
+
+    Offset = WDDM_DOD_BAR_OFFSET(BarIndex);
+
+    if (HalGetBusDataByOffset(PCIConfiguration, BusNumber, SlotNumber,
+                              &Original, Offset, sizeof(ULONG)) != sizeof(ULONG))
+        return 0;
+
+    if (!WDDM_DOD_BAR_IS_MEMORY(Original))
+    {
+        /* Hueco de I/O: la base es la que hay, el tamano es de puertos. */
+        if (Original == 0 || Original == 0xFFFFFFFF)
+            return 0;
+        *BaseAddress = Original & ~0x3UL;
+        return 1;
+    }
+
+    /*
+     * Escribir todo 1 y restaurar: la ventana es de unas pocas instrucciones
+     * y se deja el BAR exactamente como estaba. Se hace solo sobre el hueco
+     * que se mide, y solo cuando el dispositivo es el de NVIDIA: sin GPU
+     * NVIDIA en la maquina (el arnes de QEMU) esta funcion no se llama.
+     */
+    Masked = 0xFFFFFFFF;
+    HalSetBusDataByOffset(PCIConfiguration, BusNumber, SlotNumber,
+                          &Masked, Offset, sizeof(ULONG));
+    if (HalGetBusDataByOffset(PCIConfiguration, BusNumber, SlotNumber,
+                              &Masked, Offset, sizeof(ULONG)) != sizeof(ULONG))
+        return 0;
+    HalSetBusDataByOffset(PCIConfiguration, BusNumber, SlotNumber,
+                          &Original, Offset, sizeof(ULONG));
+
+    /* La mascara de tamano son los bits que se pueden poner a 1. */
+    SizeBits = Masked & ~0xFUL;
+    if (!SizeBits)
+        return 0;
+
+    *BaseAddress = Original & ~0xFUL;
+    *Size = (~SizeBits) + 1;
+    return 1;
+}
+
+/*
+ * WddmDodScanPciAdapter: busca el adaptador de NVIDIA en el bus PCI y rellena
+ * la identidad con lo que lee del dispositivo (vendor, device, revision y los
+ * BAR con su base y su tamano medidos). Devuelve FALSE si no hay ninguno, que
+ * es el caso del arnes de QEMU: ahi se usa el modelo.
+ */
+static BOOLEAN
+WddmDodScanPciAdapter(
+    _Out_ PWDDM_DOD_ADAPTER_IDENTITY Identity)
+{
+    ULONG BusNumber;
+
+    for (BusNumber = 0; BusNumber < WDDM_DOD_PCI_MAX_BUS; BusNumber++)
+    {
+        PCI_SLOT_NUMBER Slot;
+        ULONG DeviceNumber;
+
+        for (DeviceNumber = 0; DeviceNumber < PCI_MAX_DEVICES; DeviceNumber++)
+        {
+            UCHAR Header[RTL_SIZEOF_THROUGH_FIELD(PCI_COMMON_HEADER, BIST)];
+            PPCI_COMMON_HEADER Config = (PPCI_COMMON_HEADER)Header;
+            ULONG BytesRead;
+
+            Slot.u.AsULONG = 0;
+            Slot.u.bits.DeviceNumber = DeviceNumber;
+
+            BytesRead = HalGetBusDataByOffset(PCIConfiguration,
+                                              BusNumber,
+                                              Slot.u.AsULONG,
+                                              Header,
+                                              0,
+                                              sizeof(Header));
+            if (BytesRead != sizeof(Header))
+                continue;
+
+            if (Config->VendorID == PCI_INVALID_VENDORID ||
+                Config->VendorID != WDDM_DOD_NVIDIA_VENDOR_ID ||
+                Config->BaseClass != WDDM_DOD_DISPLAY_CLASS)
+                continue;
+
+            RtlZeroMemory(Identity, sizeof(*Identity));
+            Identity->VendorId = Config->VendorID;
+            Identity->DeviceId = Config->DeviceID;
+            Identity->RevisionId = Config->RevisionID;
+
+            {
+                PCI_COMMON_CONFIG Full;
+
+                if (HalGetBusDataByOffset(PCIConfiguration,
+                                          BusNumber,
+                                          Slot.u.AsULONG,
+                                          &Full,
+                                          0,
+                                          sizeof(Full)) == sizeof(Full))
+                {
+                    Identity->SubVendorId = Full.u.type0.SubVendorID;
+                    Identity->SubSystemId = Full.u.type0.SubSystemID;
+                }
+            }
+
+            /* Los huecos: BAR0 los registros, BAR1 la video, BAR2 la otra
+               apertura, BAR3 el resto. Los tres primeros son los que el
+               driver de NVIDIA nombra. */
+            WddmDodMeasureBar(BusNumber, Slot.u.AsULONG, 0,
+                              &Identity->Bar0.BaseAddress, &Identity->Bar0.Size);
+            WddmDodMeasureBar(BusNumber, Slot.u.AsULONG, 1,
+                              &Identity->Bar1.BaseAddress, &Identity->Bar1.Size);
+            WddmDodMeasureBar(BusNumber, Slot.u.AsULONG, 2,
+                              &Identity->Bar2.BaseAddress, &Identity->Bar2.Size);
+            WddmDodMeasureBar(BusNumber, Slot.u.AsULONG, 3,
+                              &Identity->Bar3.BaseAddress, &Identity->Bar3.Size);
+
+            return TRUE;
+        }
+    }
+
+    return FALSE;
+}
+
+/*
+ * WddmDodFillIdentity: la identidad del adaptador. Si el bus PCI tiene la
+ * GT 710, se publica lo que el dispositivo dice (medido); si no, el modelo.
+ * El origen queda anotado en la propia identidad, para que un programa de
+ * usuario sepa si los numeros son medidos o declarados.
+ */
+static VOID
+WddmDodFillIdentity(
+    _Inout_ PWDDM_DOD_ADAPTER_IDENTITY Identity)
+{
+    RtlZeroMemory(Identity, sizeof(*Identity));
+    Identity->Signature = WDDM_DOD_ADAPTER_SIGNATURE;
+    Identity->Size = sizeof(*Identity);
+    Identity->VendorId = WDDM_DOD_NVIDIA_VENDOR_ID;
+    Identity->DeviceId = WDDM_DOD_GT710_DEVICE_ID;
+    Identity->RevisionId = WDDM_DOD_GT710_REVISION;
+    Identity->BaseClass = WDDM_DOD_DISPLAY_CLASS;
+    Identity->DdiVersion = DXGKDDI_INTERFACE_VERSION_WDDM1_1;
+    Identity->Bar0.Size = WDDM_DOD_MODEL_BAR0_SIZE;
+    Identity->Bar1.Size = WDDM_DOD_MODEL_BAR1_SIZE;
+    Identity->Bar2.Size = WDDM_DOD_MODEL_BAR2_SIZE;
+    Identity->Source = WDDM_DOD_ADAPTER_SOURCE_MODEL;
+
+    if (WddmDodScanPciAdapter(Identity))
+    {
+        /* Los identificadores medidos mandan sobre los del modelo. */
+        Identity->Signature = WDDM_DOD_ADAPTER_SIGNATURE;
+        Identity->Size = sizeof(*Identity);
+        Identity->DdiVersion = DXGKDDI_INTERFACE_VERSION_WDDM1_1;
+        Identity->Source = WDDM_DOD_ADAPTER_SOURCE_PCI;
+        Identity->Bar0.Size = Identity->Bar0.Size ? Identity->Bar0.Size
+                                                  : WDDM_DOD_MODEL_BAR0_SIZE;
+        Identity->Bar1.Size = Identity->Bar1.Size ? Identity->Bar1.Size
+                                                  : WDDM_DOD_MODEL_BAR1_SIZE;
+        Identity->Bar2.Size = Identity->Bar2.Size ? Identity->Bar2.Size
+                                                  : WDDM_DOD_MODEL_BAR2_SIZE;
+    }
+}
 
 static NTSTATUS
 APIENTRY
@@ -104,6 +351,9 @@ DxgkDdiAddDevice(
 
     RtlZeroMemory(Context, sizeof(*Context));
     Context->PhysicalDeviceObject = (PDEVICE_OBJECT)PhysicalDeviceObject;
+    /* El unico adaptador del camino display-only: DxgkDdiFlipOverlay no
+       recibe el contexto en su firma (ver WddmDodAdapterContext). */
+    WddmDodAdapterContext = Context;
     *MiniportDeviceContext = Context;
 
     DPRINT1("WddmDod: contexto %p creado\n", Context);
@@ -160,6 +410,15 @@ DxgkDdiStartDevice(
             WDDM_DOD_MODE_WIDTH, WDDM_DOD_MODE_HEIGHT, WDDM_DOD_BPP,
             DxgkInterface, DxgkInterface ? DxgkInterface->Size : 0);
 
+    /* La identidad del adaptador (E6.27): la GT 710, leida del bus PCI si
+       esta, o el modelo si no hay GPU NVIDIA en la maquina. */
+    WddmDodFillIdentity(&Context->AdapterIdentity);
+    DPRINT1("WddmDod: adaptador 0x%04x:0x%04x rev 0x%02x, origen %s\n",
+            Context->AdapterIdentity.VendorId, Context->AdapterIdentity.DeviceId,
+            Context->AdapterIdentity.RevisionId,
+            Context->AdapterIdentity.Source == WDDM_DOD_ADAPTER_SOURCE_PCI
+                ? "PCI (medido)" : "modelo");
+
     return STATUS_SUCCESS;
 }
 
@@ -193,6 +452,8 @@ DxgkDdiRemoveDevice(
         }
         ExFreePool(Context);
     }
+    if (WddmDodAdapterContext == Context)
+        WddmDodAdapterContext = NULL;
     return STATUS_SUCCESS;
 }
 
@@ -222,11 +483,48 @@ DxgkDdiQueryAdapterInfo(
 
         Caps = (DXGK_DRIVERCAPS *)pQueryAdapterInfo->pOutputData;
         RtlZeroMemory(Caps, sizeof(*Caps));
-        Caps->WDDMVersion = DXGKDDI_WDDMv1_2;
+        /* El miniport es de la generacion WDDM 1.1 (Vista/7), que es la que
+           anuncia al registrarse. */
+        Caps->WDDMVersion = DXGKDDI_WDDMv1_1;
         Caps->SupportNonVGA = FALSE;
         Caps->HighestAcceptableAddress.QuadPart = 0xFFFFFFFFFFFFFFFFLL;
 
         DPRINT1("WddmDod: capacidades WDDM %u entregadas\n", Caps->WDDMVersion);
+        return STATUS_SUCCESS;
+    }
+
+    /*
+     * La identidad del adaptador (E6.27): vendor 0x10DE, device, revision y
+     * los BAR con su base y su tamano. Es lo que `D3DKMTOpenAdapter` da a
+     * conocer al que abre el adaptador, y lo que permite distinguir el
+     * adaptador de la GT 710 de uno generico.
+     */
+    if (pQueryAdapterInfo->Type == DXGKQAITYPE_ADAPTERIDENTITY)
+    {
+        PWDDM_DOD_ADAPTER_IDENTITY Identity;
+        PWDDM_DOD_CONTEXT Context = (PWDDM_DOD_CONTEXT)hAdapter;
+
+        if (!pQueryAdapterInfo->pOutputData ||
+            pQueryAdapterInfo->OutputDataSize < sizeof(WDDM_DOD_ADAPTER_IDENTITY))
+            return STATUS_BUFFER_TOO_SMALL;
+
+        if (!Context)
+            return STATUS_INVALID_PARAMETER;
+
+        Identity = (PWDDM_DOD_ADAPTER_IDENTITY)pQueryAdapterInfo->pOutputData;
+        *Identity = Context->AdapterIdentity;
+
+        /*
+         * El estado que cambia con el tiempo (los volteos) se refresca en
+         * cada consulta: la identidad es la foto del adaptador ahora mismo.
+         */
+        Identity->OverlayFlipCount = Context->OverlayFlipCount;
+        Identity->LastFlippedOverlay = (ULONG_PTR)Context->LastFlippedOverlay;
+        Identity->LastFlippedSource = Context->LastFlippedSource;
+
+        DPRINT1("WddmDod: identidad 0x%04x:0x%04x rev %u, BAR0 base 0x%p size 0x%lx\n",
+                Identity->VendorId, Identity->DeviceId, Identity->RevisionId,
+                (PVOID)Identity->Bar0.BaseAddress, Identity->Bar0.Size);
         return STATUS_SUCCESS;
     }
 
@@ -718,39 +1016,178 @@ DxgkDdiPresentSurface(
 }
 
 /*
- * DriverEntry: registra el miniport con dxgkrnl por la ruta KMDOD
- * (display-only) de displib.
+ * El hijo del adaptador (E6.27, `QueryDeviceInfo`): un adaptador con un
+ * target de presentacion tiene un hijo de tipo video output, que es el
+ * conector. La identidad (vendor/device) la da el adaptador, no el hijo.
  */
+static NTSTATUS
+APIENTRY
+DxgkDdiQueryChildRelations(
+    _In_ CONST PVOID MiniportDeviceContext,
+    _Inout_updates_bytes_(ChildRelationsSize) PDXGK_CHILD_DESCRIPTOR ChildRelations,
+    _In_ ULONG ChildRelationsSize)
+{
+    PWDDM_DOD_CONTEXT Context = (PWDDM_DOD_CONTEXT)MiniportDeviceContext;
+
+    DPRINT1("WddmDod: DxgkDdiQueryChildRelations ctx=%p\n", Context);
+
+    if (!Context || !ChildRelations)
+        return STATUS_INVALID_PARAMETER;
+
+    /* Un solo hijo: el conector del display que publica el miniport. */
+    if (ChildRelationsSize < sizeof(DXGK_CHILD_DESCRIPTOR))
+        return STATUS_BUFFER_TOO_SMALL;
+
+    RtlZeroMemory(&Context->Child, sizeof(Context->Child));
+    Context->Child.ChildDeviceType = TypeVideoOutput;
+    Context->Child.ChildUid = WDDM_DOD_TARGET_ID;
+    Context->Child.AcpiUid = WDDM_DOD_TARGET_ID;
+    /* El display del miniport esta siempre ahi: es memoria de kernel, no un
+       conector con hotplug. */
+    Context->Child.ChildCapabilities.Type.VideoOutput.InterfaceTechnology =
+        D3DKMDT_VOT_OTHER;
+    Context->Child.ChildCapabilities.HpdAwareness = HpdAwarenessAlwaysConnected;
+
+    ChildRelations[0] = Context->Child;
+
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS
+APIENTRY
+DxgkDdiQueryChildStatus(
+    _In_ CONST PVOID MiniportDeviceContext,
+    _Inout_ PDXGK_CHILD_STATUS ChildStatus,
+    _In_ BOOLEAN NonDestructiveOnly)
+{
+    PWDDM_DOD_CONTEXT Context = (PWDDM_DOD_CONTEXT)MiniportDeviceContext;
+
+    UNREFERENCED_PARAMETER(NonDestructiveOnly);
+
+    DPRINT1("WddmDod: DxgkDdiQueryChildStatus ctx=%p\n", Context);
+
+    if (!Context || !ChildStatus)
+        return STATUS_INVALID_PARAMETER;
+
+    if (ChildStatus->ChildUid != Context->Child.ChildUid)
+        return STATUS_INVALID_PARAMETER;
+
+    ChildStatus->Type = StatusConnection;
+    ChildStatus->HotPlug.Connected = TRUE;
+
+    return STATUS_SUCCESS;
+}
+
+/*
+ * DxgkDdiQueryDeviceDescriptor (el `QueryDeviceInfo` de la rebanada): el
+ * descriptor del hijo. El display del miniport no tiene EDID, porque no hay
+ * monitor detras: la longitud es 0 y el llamante se queda sin descriptor, que
+ * es la respuesta honesta. Lo que si se puede pedir es la identidad del
+ * adaptador, y para eso esta DxgkDdiQueryAdapterInfo.
+ */
+static NTSTATUS
+APIENTRY
+DxgkDdiQueryDeviceDescriptor(
+    _In_ CONST PVOID MiniportDeviceContext,
+    _In_ ULONG ChildUid,
+    _Inout_ PDXGK_DEVICE_DESCRIPTOR DeviceDescriptor)
+{
+    PWDDM_DOD_CONTEXT Context = (PWDDM_DOD_CONTEXT)MiniportDeviceContext;
+
+    DPRINT1("WddmDod: DxgkDdiQueryDeviceDescriptor child=%u ctx=%p\n",
+            ChildUid, Context);
+
+    if (!Context || !DeviceDescriptor)
+        return STATUS_INVALID_PARAMETER;
+
+    if (ChildUid != Context->Child.ChildUid)
+        return STATUS_INVALID_PARAMETER;
+
+    if (!DeviceDescriptor->DescriptorBuffer)
+        return STATUS_INVALID_PARAMETER;
+
+    DeviceDescriptor->DescriptorOffset = 0;
+    DeviceDescriptor->DescriptorLength = 0;
+
+    return STATUS_SUCCESS;
+}
+
+/*
+ * DxgkDdiFlipOverlay: voltea un overlay del adaptador (E6.27).
+ *
+ * El SDK de este arbol no declaraba el prototipo (era el marcador `UINT32*`
+ * de `PDXGKDDI_FLIPOVERLAY`, que convertia el campo de
+ * `DRIVER_INITIALIZATION_DATA` en un puntero a datos): ahora lo declara
+ * `sdk/include/ddk/d3dkmddi.h` con la firma de Windows, que es la que se usa
+ * aqui (handle del overlay, superficie que se muestra, datos privados del
+ * llamante).
+ *
+ * Este adaptador es display-only: no tiene planos de hardware que voltear.
+ * Lo que si puede hacer es **registrar el volteo**, que es lo que hace: el
+ * handle del overlay y la superficie que se queda a la vista. Los overlays
+ * los crea y los destruye el kernel (`DxgIntCreateOverlay`), que es quien
+ * sabe cuantos tiene este adaptador.
+ */
+static NTSTATUS
+APIENTRY
+DxgkDdiFlipOverlay(
+    _In_ CONST HANDLE hOverlay,
+    _In_ CONST D3DKMT_HANDLE hSource,
+    _In_opt_ CONST PVOID pPrivateDriverData,
+    _In_ CONST UINT PrivateDriverDataSize)
+{
+    PWDDM_DOD_CONTEXT Context = WddmDodAdapterContext;
+
+    UNREFERENCED_PARAMETER(pPrivateDriverData);
+    UNREFERENCED_PARAMETER(PrivateDriverDataSize);
+
+    if (!Context)
+        return STATUS_DEVICE_NOT_READY;
+
+    Context->OverlayFlipCount++;
+    Context->LastFlippedOverlay = (ULONG_PTR)hOverlay;
+    Context->LastFlippedSource = (ULONG)hSource;
+
+    DPRINT1("WddmDod: overlay %p volteado a la superficie %p (%u)\n",
+            hOverlay, (PVOID)hSource, Context->OverlayFlipCount);
+
+    return STATUS_SUCCESS;
+}
+
 NTSTATUS
 NTAPI
 DriverEntry(
     IN PDRIVER_OBJECT DriverObject,
     IN PUNICODE_STRING RegistryPath)
 {
-    KMDDOD_INITIALIZATION_DATA InitData;
+    DRIVER_INITIALIZATION_DATA InitData;
     NTSTATUS Status;
 
     DPRINT1("WddmDod: DriverEntry\n");
 
     RtlZeroMemory(&InitData, sizeof(InitData));
-    InitData.Version = DXGKDDI_INTERFACE_VERSION_WIN8;
+    InitData.Version = DXGKDDI_INTERFACE_VERSION_WDDM1_1;
     InitData.DxgkDdiAddDevice = DxgkDdiAddDevice;
     InitData.DxgkDdiStartDevice = DxgkDdiStartDevice;
     InitData.DxgkDdiStopDevice = DxgkDdiStopDevice;
     InitData.DxgkDdiRemoveDevice = DxgkDdiRemoveDevice;
+    InitData.DxgkDdiQueryChildRelations = DxgkDdiQueryChildRelations;
+    InitData.DxgkDdiQueryChildStatus = DxgkDdiQueryChildStatus;
+    InitData.DxgkDdiQueryDeviceDescriptor = DxgkDdiQueryDeviceDescriptor;
     InitData.DxgkDdiQueryAdapterInfo = DxgkDdiQueryAdapterInfo;
     InitData.DxgkDdiCommitVidPn = DxgkDdiCommitVidPn;
+    InitData.DxgkDdiFlipOverlay = DxgkDdiFlipOverlay;
     InitData.DxgkDdiPresentDisplayOnly = DxgkDdiPresentDisplayOnly;
     InitData.DxgkDdiQueryDisplayConfig = DxgkDdiQueryDisplayConfig;
     InitData.DxgkDdiPresentSurface = DxgkDdiPresentSurface;
 
-    Status = DxgkInitializeDisplayOnlyDriver(DriverObject, RegistryPath, &InitData);
+    Status = DxgkInitialize(DriverObject, RegistryPath, &InitData);
     if (!NT_SUCCESS(Status))
     {
-        DPRINT1("WddmDod: DxgkInitializeDisplayOnlyDriver fallo 0x%lx\n", Status);
+        DPRINT1("WddmDod: DxgkInitialize fallo 0x%lx\n", Status);
         return Status;
     }
 
-    DPRINT1("WddmDod: registrado con dxgkrnl\n");
+    DPRINT1("WddmDod: registrado con dxgkrnl (DDI 0x%lx)\n", InitData.Version);
     return STATUS_SUCCESS;
 }
