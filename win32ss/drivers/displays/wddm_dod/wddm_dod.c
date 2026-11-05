@@ -196,13 +196,27 @@ WddmDodMeasureBar(
  * la identidad con lo que lee del dispositivo (vendor, device, revision y los
  * BAR con su base y su tamano medidos). Devuelve FALSE si no hay ninguno, que
  * es el caso del arnes de QEMU: ahi se usa el modelo.
+ *
+ * **Contrato**: devuelve FALSE -> la identidad queda EXACTAMENTE como estaba al
+ * entrar (no se escribe nada). Devuelve TRUE -> todos los campos medidos estan
+ * escritos de una vez. Eso es lo que permite que `WddmDodFillIdentity` declare
+ * el modelo primero y se quede con el cuando el scan no puede completarse.
  */
 static BOOLEAN
 WddmDodScanPciAdapter(
-    _Out_ PWDDM_DOD_ADAPTER_IDENTITY Identity)
+    _Inout_ PWDDM_DOD_ADAPTER_IDENTITY Identity)
 {
     ULONG BusNumber;
 
+    /*
+     * La identidad que se lee se mide sobre copias locales y se escribe en
+     * `Identity` **solo cuando todo ha salido bien**: asi un FALSE deja la
+     * identidad exactamente como estaba al entrar, que es lo que necesita
+     * `WddmDodFillIdentity` para poder quedarse con el modelo cuando no hay
+     * GPU o cuando la medida no se puede completar. Escribir los campos a
+     * medida que se leen dejariaelser un rastro a medias (los BAR a cero, o los
+     * identificadores del dispositivo sin sus huecos).
+     */
     for (BusNumber = 0; BusNumber < WDDM_DOD_PCI_MAX_BUS; BusNumber++)
     {
         PCI_SLOT_NUMBER Slot;
@@ -212,7 +226,27 @@ WddmDodScanPciAdapter(
         {
             UCHAR Header[RTL_SIZEOF_THROUGH_FIELD(PCI_COMMON_HEADER, BIST)];
             PPCI_COMMON_HEADER Config = (PPCI_COMMON_HEADER)Header;
+            PCI_COMMON_CONFIG Full;
             ULONG BytesRead;
+
+            /* Lo que se mediria, antes de tocar la identidad. */
+            USHORT VendorId;
+            USHORT DeviceId;
+            UCHAR RevisionId;
+            UCHAR BaseClass;
+            UCHAR SubClass;
+            USHORT SubVendorId = 0;
+            USHORT SubSystemId = 0;
+            WDDM_DOD_ADAPTER_BAR Bar[4];
+
+            Bar[0].BaseAddress = 0;
+            Bar[0].Size = 0;
+            Bar[1].BaseAddress = 0;
+            Bar[1].Size = 0;
+            Bar[2].BaseAddress = 0;
+            Bar[2].Size = 0;
+            Bar[3].BaseAddress = 0;
+            Bar[3].Size = 0;
 
             Slot.u.AsULONG = 0;
             Slot.u.bits.DeviceNumber = DeviceNumber;
@@ -231,42 +265,22 @@ WddmDodScanPciAdapter(
                 Config->BaseClass != WDDM_DOD_DISPLAY_CLASS)
                 continue;
 
-            /*
-             * La identidad NO se pone a cero aqui: se rellenan solo los campos
-             * que mide el dispositivo. Asi, si la medida de algun BAR falla y
-             * la funcion devuelve FALSE, el modelo que declaro
-             * `WddmDodFillIdentity` sigue intacto en lugar de quedar en ceros.
-             */
-            Identity->VendorId = Config->VendorID;
-            Identity->DeviceId = Config->DeviceID;
-            Identity->RevisionId = Config->RevisionID;
-            Identity->BaseClass = Config->BaseClass;
-            Identity->SubClass = Config->SubClass;
+            VendorId = Config->VendorID;
+            DeviceId = Config->DeviceID;
+            RevisionId = Config->RevisionID;
+            BaseClass = Config->BaseClass;
+            SubClass = Config->SubClass;
 
+            if (HalGetBusDataByOffset(PCIConfiguration,
+                                      BusNumber,
+                                      Slot.u.AsULONG,
+                                      &Full,
+                                      0,
+                                      sizeof(Full)) == sizeof(Full))
             {
-                PCI_COMMON_CONFIG Full;
-
-                if (HalGetBusDataByOffset(PCIConfiguration,
-                                          BusNumber,
-                                          Slot.u.AsULONG,
-                                          &Full,
-                                          0,
-                                          sizeof(Full)) == sizeof(Full))
-                {
-                    Identity->SubVendorId = Full.u.type0.SubVendorID;
-                    Identity->SubSystemId = Full.u.type0.SubSystemID;
-                }
+                SubVendorId = Full.u.type0.SubVendorID;
+                SubSystemId = Full.u.type0.SubSystemID;
             }
-
-            /* Los huecos empiezan vacios: la medida los rellena. */
-            Identity->Bar0.BaseAddress = 0;
-            Identity->Bar0.Size = 0;
-            Identity->Bar1.BaseAddress = 0;
-            Identity->Bar1.Size = 0;
-            Identity->Bar2.BaseAddress = 0;
-            Identity->Bar2.Size = 0;
-            Identity->Bar3.BaseAddress = 0;
-            Identity->Bar3.Size = 0;
 
             /*
              * BAR0 los registros, BAR1 la video, BAR2 la otra apertura, BAR3 el
@@ -277,14 +291,11 @@ WddmDodScanPciAdapter(
              * como si fuera del dispositivo.
              */
             if (!WddmDodMeasureBar(BusNumber, Slot.u.AsULONG, 0,
-                                   &Identity->Bar0.BaseAddress,
-                                   &Identity->Bar0.Size) ||
+                                   &Bar[0].BaseAddress, &Bar[0].Size) ||
                 !WddmDodMeasureBar(BusNumber, Slot.u.AsULONG, 1,
-                                   &Identity->Bar1.BaseAddress,
-                                   &Identity->Bar1.Size) ||
+                                   &Bar[1].BaseAddress, &Bar[1].Size) ||
                 !WddmDodMeasureBar(BusNumber, Slot.u.AsULONG, 2,
-                                   &Identity->Bar2.BaseAddress,
-                                   &Identity->Bar2.Size))
+                                   &Bar[2].BaseAddress, &Bar[2].Size))
             {
                 DPRINT1("WddmDod: un BAR no se pudo medir, se usa el modelo\n");
                 return FALSE;
@@ -292,7 +303,22 @@ WddmDodScanPciAdapter(
 
             /* BAR3 es opcional: el GK208 no siempre lo tiene. */
             WddmDodMeasureBar(BusNumber, Slot.u.AsULONG, 3,
-                              &Identity->Bar3.BaseAddress, &Identity->Bar3.Size);
+                              &Bar[3].BaseAddress, &Bar[3].Size);
+
+            /*
+             * Todo medido: ahora si, se escribe la identidad de una vez.
+             */
+            Identity->VendorId = VendorId;
+            Identity->DeviceId = DeviceId;
+            Identity->RevisionId = RevisionId;
+            Identity->BaseClass = BaseClass;
+            Identity->SubClass = SubClass;
+            Identity->SubVendorId = SubVendorId;
+            Identity->SubSystemId = SubSystemId;
+            Identity->Bar0 = Bar[0];
+            Identity->Bar1 = Bar[1];
+            Identity->Bar2 = Bar[2];
+            Identity->Bar3 = Bar[3];
 
             return TRUE;
         }
