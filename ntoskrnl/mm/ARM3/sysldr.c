@@ -852,7 +852,7 @@ MiSnapThunk(IN PVOID DllBase,
                                     OrdinalTable);
 
             /* Check if we couldn't find it */
-            if (Ordinal == -1)
+            if ((LONG)Ordinal == -1)
             {
                 DPRINT1("Warning: Driver failed to load, %s not found\n", NameImport->Name);
                 return STATUS_DRIVER_ENTRYPOINT_NOT_FOUND;

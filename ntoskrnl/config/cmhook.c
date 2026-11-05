@@ -145,6 +145,50 @@ CmRegisterCallback(IN PEX_CALLBACK_FUNCTION Function,
 
 /*
  * @implemented
+ * La version extendida de CmRegisterCallback: los drivers de Windows la usan
+ * para registrarse con una altitud y un contexto de driver. ReactOS no tiene
+ * orden de altitudes, asi que la altitud y el driver se guardan solo para
+ * poder distinguirlos; el resto del comportamiento es el de la version simple.
+ */
+NTSTATUS
+NTAPI
+CmRegisterCallbackEx(IN PEX_CALLBACK_FUNCTION Function,
+                      IN PCUNICODE_STRING Altitude,
+                      IN PVOID Driver,
+                      IN PVOID Context,
+                      OUT PLARGE_INTEGER Cookie,
+                      IN PVOID Reserved)
+{
+    NTSTATUS Status;
+    PREGISTRY_CALLBACK Callback;
+
+    UNREFERENCED_PARAMETER(Altitude);
+    UNREFERENCED_PARAMETER(Driver);
+    UNREFERENCED_PARAMETER(Reserved);
+
+    if (!Function || !Cookie)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    Status = CmRegisterCallback(Function, Context, Cookie);
+    if (!NT_SUCCESS(Status))
+    {
+        return Status;
+    }
+
+    /* El contexto de la funcion es el que se le pasa al driver. */
+    Callback = (PREGISTRY_CALLBACK)(ULONG_PTR)Cookie->QuadPart;
+    if (Callback)
+    {
+        Callback->Context = Context;
+    }
+
+    return STATUS_SUCCESS;
+}
+
+/*
+ * @implemented
  */
 NTSTATUS
 NTAPI

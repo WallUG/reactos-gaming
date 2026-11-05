@@ -2336,20 +2336,30 @@ IoSetShareAccessEx(
   _Out_ PSHARE_ACCESS ShareAccess,
   _In_ PBOOLEAN WritePermission);
 
+/*
+ * La familia "Ex" de los work items es la de Windows 7 y posteriores: el
+ * driver reserva el buffer con IoSizeofWorkItem(), lo inicializa con
+ * IoInitializeWorkItem() y lo encola con IoQueueWorkItemEx(). Las firmas son
+ * las de Windows, porque los drivers de Windows las compilan contra ellas.
+ */
+NTKRNLVISTAAPI
 ULONG
 NTAPI
 IoSizeofWorkItem(VOID);
 
+NTKRNLVISTAAPI
 VOID
 NTAPI
 IoInitializeWorkItem(
-  _In_ PVOID IoObject,
-  _Out_ PIO_WORKITEM IoWorkItem);
+  _In_ PVOID IoWorkItem,
+  _In_ PIO_WORKITEM_ROUTINE WorkerRoutine,
+  _In_opt_ PVOID Context);
 
+NTKRNLVISTAAPI
 VOID
 NTAPI
 IoUninitializeWorkItem(
-  _Inout_ PIO_WORKITEM IoWorkItem);
+  _In_ PVOID IoWorkItem);
 
 _IRQL_requires_max_(DISPATCH_LEVEL)
 NTKRNLVISTAAPI
@@ -2357,8 +2367,8 @@ VOID
 NTAPI
 IoQueueWorkItemEx(
   _Inout_ PIO_WORKITEM IoWorkItem,
+  _In_ PDEVICE_OBJECT DeviceObject,
   _In_ PIO_WORKITEM_ROUTINE_EX WorkerRoutine,
-  _In_ WORK_QUEUE_TYPE QueueType,
   _In_opt_ __drv_aliasesMem PVOID Context);
 
 NTKRNLVISTAAPI

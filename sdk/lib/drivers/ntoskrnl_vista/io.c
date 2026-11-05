@@ -9,12 +9,24 @@
 #include <ntdef.h>
 #include <ntifs.h>
 
-typedef struct _EX_WORKITEM_CONTEXT
+/*
+ * El work item que reserva el propio driver con IoSizeofWorkItem(): el
+ * nucleo no le puede imponer su estructura interna, asi que la que se
+ * reserva es la de aqui. El driver la trata como opaca (en Windows tambien
+ * lo es), de modo que lo unico que importa es que el tamano que dice
+ * IoSizeofWorkItem() sea el de esta estructura.
+ */
+typedef struct _IO_WORKITEM_EX
 {
-    PIO_WORKITEM WorkItem;
-    PIO_WORKITEM_ROUTINE_EX WorkItemRoutineEx;
+    WORK_QUEUE_ITEM Item;
+    PIO_WORKITEM_ROUTINE_EX WorkerRoutineEx;
+    PIO_WORKITEM_ROUTINE WorkerRoutine;
     PVOID Context;
-} EX_WORKITEM_CONTEXT, *PEX_WORKITEM_CONTEXT;
+    PDEVICE_OBJECT DeviceObject;
+    ULONG Signature;
+} IO_WORKITEM_EX, *PIO_WORKITEM_EX;
+
+#define IO_WORKITEM_EX_SIGNATURE 0x58494f57 /* 'WIOX' */
 
 #define TAG_IOWI 'IWOI'
 
@@ -35,35 +47,136 @@ IoGetIrpExtraCreateParameter(IN PIRP Irp,
     return STATUS_SUCCESS;
 }
 
-_Function_class_(IO_WORKITEM_ROUTINE)
+/*
+ * La rutina que encola el work item que reserva el driver: se guarda el
+ * objeto de dispositivo para que no se pueda quitar mientras el trabajo
+ * esta pendiente, que es lo que hace Windows.
+ */
 static
 VOID
 NTAPI
-IopWorkItemExCallback(
-    PDEVICE_OBJECT DeviceObject,
-    PVOID Ctx)
+IopWorkItemExDispatch(
+    PVOID Parameter)
 {
-    PEX_WORKITEM_CONTEXT context = Ctx;
+    PIO_WORKITEM_EX WorkItem = (PIO_WORKITEM_EX)Parameter;
 
-    context->WorkItemRoutineEx(DeviceObject, context->Context, context->WorkItem);
-    ExFreePoolWithTag(context, TAG_IOWI);
+    if (WorkItem->WorkerRoutineEx)
+    {
+        WorkItem->WorkerRoutineEx(WorkItem->DeviceObject,
+                                  WorkItem->Context,
+                                  (PIO_WORKITEM)WorkItem);
+    }
+
+    if (WorkItem->DeviceObject)
+    {
+        ObDereferenceObject(WorkItem->DeviceObject);
+        WorkItem->DeviceObject = NULL;
+    }
 }
 
+/*
+ * @implemented
+ * El tamano del work item que el driver tiene que reservar.
+ */
+NTKRNLVISTAAPI
+ULONG
+NTAPI
+IoSizeofWorkItem(
+    VOID)
+{
+    return sizeof(IO_WORKITEM_EX);
+}
+
+/*
+ * @implemented
+ * Inicializa un work item reservado por el driver.
+ */
+NTKRNLVISTAAPI
+VOID
+NTAPI
+IoInitializeWorkItem(
+    _In_ PVOID IoWorkItem,
+    _In_ PIO_WORKITEM_ROUTINE WorkerRoutine,
+    _In_opt_ PVOID Context)
+{
+    PIO_WORKITEM_EX WorkItem = (PIO_WORKITEM_EX)IoWorkItem;
+
+    if (!WorkItem)
+    {
+        return;
+    }
+
+    RtlZeroMemory(WorkItem, sizeof(*WorkItem));
+    WorkItem->WorkerRoutine = WorkerRoutine;
+    WorkItem->Context = Context;
+    WorkItem->Signature = IO_WORKITEM_EX_SIGNATURE;
+}
+
+/*
+ * @implemented
+ * Libera un work item inicializado con IoInitializeWorkItem().
+ */
+NTKRNLVISTAAPI
+VOID
+NTAPI
+IoUninitializeWorkItem(
+    _In_ PVOID IoWorkItem)
+{
+    PIO_WORKITEM_EX WorkItem = (PIO_WORKITEM_EX)IoWorkItem;
+
+    if (!WorkItem)
+    {
+        return;
+    }
+
+    WorkItem->Signature = 0;
+    WorkItem->WorkerRoutine = NULL;
+    WorkItem->WorkerRoutineEx = NULL;
+    WorkItem->Context = NULL;
+    WorkItem->DeviceObject = NULL;
+}
+
+/*
+ * @implemented
+ * Encola un work item reservado por el driver. La firma es la de Windows:
+ * el objeto de dispositivo va en segundo lugar, y la routine es la variante
+ * "Ex", que recibe tambien el propio work item.
+ */
 NTKRNLVISTAAPI
 VOID
 NTAPI
 IoQueueWorkItemEx(
     _Inout_ PIO_WORKITEM IoWorkItem,
+    _In_ PDEVICE_OBJECT DeviceObject,
     _In_ PIO_WORKITEM_ROUTINE_EX WorkerRoutine,
-    _In_ WORK_QUEUE_TYPE QueueType,
     _In_opt_ __drv_aliasesMem PVOID Context)
 {
-    PEX_WORKITEM_CONTEXT newContext = ExAllocatePoolWithTag(NonPagedPoolMustSucceed, sizeof(*newContext), TAG_IOWI);
-    newContext->WorkItem = IoWorkItem;
-    newContext->WorkItemRoutineEx = WorkerRoutine;
-    newContext->Context = Context;
+    PIO_WORKITEM_EX WorkItem = (PIO_WORKITEM_EX)IoWorkItem;
 
-    IoQueueWorkItem(IoWorkItem, IopWorkItemExCallback, QueueType, newContext);
+    if (!WorkItem || !DeviceObject || !WorkerRoutine)
+    {
+        return;
+    }
+
+    if (WorkItem->Signature != IO_WORKITEM_EX_SIGNATURE)
+    {
+        /* El work item no se inicializo con IoInitializeWorkItem(): encolar
+           esto seria escribir fuera del buffer del driver. */
+        return;
+    }
+
+    /* El objeto de dispositivo no se puede quitar mientras el trabajo este
+       pendiente. */
+    ObReferenceObject(DeviceObject);
+
+    WorkItem->DeviceObject = DeviceObject;
+    WorkItem->WorkerRoutineEx = WorkerRoutine;
+    WorkItem->Context = Context;
+
+    ExInitializeWorkItem(&WorkItem->Item, IopWorkItemExDispatch, WorkItem);
+    /* La cola de trabajo retrasada corre en un hilo a PASSIVE_LEVEL: la
+       routine del driver puede tocar memoria paginada. */
+    ExQueueWorkItem(&WorkItem->Item, DelayedWorkQueue);
 }
 
 

@@ -562,7 +562,15 @@ VOID EnqueueFreeTransferPacket(PDEVICE_OBJECT Fdo, __drv_aliasesMem PTRANSFER_PA
             ULONG isRemoved;
             PIO_WORKITEM workItem = NULL;
 
-            workItem = IoAllocateWorkItem(Fdo);
+            //
+            // The work item is allocated by us (and not with IoAllocateWorkItem) so
+            // that it can be queued with the Windows "Ex" API: the size is the one
+            // the kernel says, and it is initialized before being queued.
+            //
+            workItem = ExAllocatePoolWithTag(NonPagedPool, IoSizeofWorkItem(), 'cWkI');
+            if (workItem) {
+                IoInitializeWorkItem(workItem, NULL, NULL);
+            }
 
             //
             // Acquire a remove lock in order to make sure the device object and its
@@ -582,12 +590,13 @@ VOID EnqueueFreeTransferPacket(PDEVICE_OBJECT Fdo, __drv_aliasesMem PTRANSFER_PA
                 // Queue a work item to trim down the total number of transfer packets to with the
                 // working size.
                 //
-                IoQueueWorkItemEx(workItem, CleanupTransferPacketToWorkingSetSizeWorker, DelayedWorkQueue, (PVOID)(ULONG_PTR)allocateNode);
+                IoQueueWorkItemEx(workItem, Fdo, CleanupTransferPacketToWorkingSetSizeWorker, (PVOID)(ULONG_PTR)allocateNode);
 
             } else {
 
                 if (workItem) {
-                    IoFreeWorkItem(workItem);
+                    IoUninitializeWorkItem(workItem);
+                    ExFreePoolWithTag(workItem, 'cWkI');
                 }
 
                 if (isRemoved != REMOVE_COMPLETE) {
@@ -1606,7 +1615,8 @@ CleanupTransferPacketToWorkingSetSizeWorker(
     ClassReleaseRemoveLock((PDEVICE_OBJECT)Fdo, (PIRP)IoWorkItem);
 
     if (IoWorkItem != NULL) {
-        IoFreeWorkItem(IoWorkItem);
+        IoUninitializeWorkItem(IoWorkItem);
+        ExFreePoolWithTag(IoWorkItem, 'cWkI');
     }
 }
 
