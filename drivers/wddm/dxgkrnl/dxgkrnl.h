@@ -85,13 +85,20 @@ typedef struct _DXGKRNL_VIDPN_STATE
  * el del device. El estado que se guarda es el que permite observar el
  * volteo sin plano de hardware (que superficie esta a la vista en cada
  * overlay y cuantos volteos lleva).
+ *
+ * El lock que manda sobre la tabla es el recurso del adaptador
+ * (`Adapter->Lock`, el mismo que serializa el estado del VidPn): el alta, el
+ * volteo, la actualizacion y la destruccion lo toman, y el cierre del
+ * adaptador y del device suelta con el las entradas que les pertenecen. La
+ * marca `InUse` es un LONG, igual que en el adaptador y el device, para
+ * poder tomarla con un compare-and-swap mientras se busca una entrada libre.
  */
 #define DXGKRNL_OVERLAY_HANDLE_TAG 0x0d0a0000
 #define DXGKRNL_MAX_OVERLAYS       8
 
 typedef struct _DXGKRNL_OVERLAY
 {
-    BOOLEAN InUse;
+    LONG InUse;
     /* El device por el que se creo: el overlay se destruye con el. */
     D3DKMT_HANDLE hDevice;
     /* La ultima superficie volteada y cuantos volteos lleva. */

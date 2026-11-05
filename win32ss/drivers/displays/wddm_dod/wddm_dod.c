@@ -91,12 +91,22 @@
 static PWDDM_DOD_CONTEXT WddmDodAdapterContext = NULL;
 
 /*
- * WddmDodMeasureBar: mide un BAR del hueco PCI. El truco es el estandar de
- * PCI: se guarda el valor original, se escribe todo 1, se lee lo que vuelve
- * (es la mascara de tamano) y se restaura el original. Con un hueco vacio la
- * lectura devuelve 0, y un hueco de I/O se mide en puertos, no en bytes.
+ * WddmDodMeasureBar: mide un BAR del hueco PCI.
+ *
+ * El truco es el estandar de PCI: se guarda el valor original, se escribe
+ * todo 1, se lee lo que vuelve (es la mascara de tamano) y se restaura el
+ * original. **El BAR se restaura en todos los caminos de salida**: si la
+ * releccion o la restauracion fallan, la funcion devuelve FALSE y no publica
+ * nada, porque un BAR que no se ha podido dejar como estaba no se puede dar
+ * por medido (se quedaria con todo 1 escrito, que es base invalida).
+ *
+ * Solo se publican huecos de memoria con base y tamano. Un hueco de I/O no
+ * se publica: esta identidad lleva los BAR de memoria, y la regla es "size 0
+ * = no existe", asi que una base sin tamano se publicaria como inexistente.
+ *
+ * Devuelve TRUE si el hueco quedo medido y restaurado.
  */
-static ULONG
+static BOOLEAN
 WddmDodMeasureBar(
     _In_ ULONG BusNumber,
     _In_ ULONG SlotNumber,
@@ -116,40 +126,65 @@ WddmDodMeasureBar(
 
     if (HalGetBusDataByOffset(PCIConfiguration, BusNumber, SlotNumber,
                               &Original, Offset, sizeof(ULONG)) != sizeof(ULONG))
-        return 0;
+        return FALSE;
 
     if (!WDDM_DOD_BAR_IS_MEMORY(Original))
     {
-        /* Hueco de I/O: la base es la que hay, el tamano es de puertos. */
-        if (Original == 0 || Original == 0xFFFFFFFF)
-            return 0;
-        *BaseAddress = Original & ~0x3UL;
-        return 1;
+        /* Hueco de I/O, o vacio: no es un BAR de memoria (ver arriba). */
+        return FALSE;
     }
 
     /*
-     * Escribir todo 1 y restaurar: la ventana es de unas pocas instrucciones
-     * y se deja el BAR exactamente como estaba. Se hace solo sobre el hueco
-     * que se mide, y solo cuando el dispositivo es el de NVIDIA: sin GPU
-     * NVIDIA en la maquina (el arnes de QEMU) esta funcion no se llama.
+     * Escribir todo 1 y restaurar. Se hace solo sobre el hueco que se mide,
+     * y solo cuando el dispositivo es el de NVIDIA: sin GPU NVIDIA en la
+     * maquina (el arnes de QEMU) esta funcion no se llama.
+     *
+     * La medicion NO es atomica frente a otro que toque el mismo espacio de
+     * configuracion (pci.sys respondiendo al mismo dispositivo): son tres
+     * viajes HAL distintos y un lector concurrente podria ver el BAR a medio
+     * medir. Es una desviacion de bring-up documentada (D79): en esta etapa
+     * el bus es exclusivo, y la forma correcta es medir por el recurso del
+     * dispositivo.
      */
     Masked = 0xFFFFFFFF;
-    HalSetBusDataByOffset(PCIConfiguration, BusNumber, SlotNumber,
-                          &Masked, Offset, sizeof(ULONG));
+    if (HalSetBusDataByOffset(PCIConfiguration, BusNumber, SlotNumber,
+                              &Masked, Offset, sizeof(ULONG)) != sizeof(ULONG))
+    {
+        /* No se ha llegado a modificar el BAR: no hay nada que restaurar. */
+        return FALSE;
+    }
+
     if (HalGetBusDataByOffset(PCIConfiguration, BusNumber, SlotNumber,
                               &Masked, Offset, sizeof(ULONG)) != sizeof(ULONG))
-        return 0;
-    HalSetBusDataByOffset(PCIConfiguration, BusNumber, SlotNumber,
-                          &Original, Offset, sizeof(ULONG));
+    {
+        /* La releccion fallo: se restaura antes de salir, como sea. */
+        HalSetBusDataByOffset(PCIConfiguration, BusNumber, SlotNumber,
+                              &Original, Offset, sizeof(ULONG));
+        *BaseAddress = 0;
+        *Size = 0;
+        return FALSE;
+    }
+
+    /*
+     * La restauracion se comprueba: si falla, el BAR se queda modificado y
+     * el hueco no se publica como medido.
+     */
+    if (HalSetBusDataByOffset(PCIConfiguration, BusNumber, SlotNumber,
+                              &Original, Offset, sizeof(ULONG)) != sizeof(ULONG))
+    {
+        *BaseAddress = 0;
+        *Size = 0;
+        return FALSE;
+    }
 
     /* La mascara de tamano son los bits que se pueden poner a 1. */
     SizeBits = Masked & ~0xFUL;
     if (!SizeBits)
-        return 0;
+        return FALSE;
 
     *BaseAddress = Original & ~0xFUL;
     *Size = (~SizeBits) + 1;
-    return 1;
+    return TRUE;
 }
 
 /*
@@ -1144,9 +1179,18 @@ DxgkDdiFlipOverlay(
     if (!Context)
         return STATUS_DEVICE_NOT_READY;
 
-    Context->OverlayFlipCount++;
-    Context->LastFlippedOverlay = (ULONG_PTR)hOverlay;
-    Context->LastFlippedSource = (ULONG)hSource;
+    /*
+     * Los contadores se escriben con operaciones atomicas: quien los lee
+     * (`DxgkDdiQueryAdapterInfo`) lo hace con el recurso del miniport, y
+     * quien los escribe (aqui) con el del adaptador, que son dos locks
+     * distintos sobre el mismo estado. Con atomicas, un lector nunca ve un
+     * contador a medio escribir ni una pareja handle/superficie de volteos
+     * distintos.
+     */
+    InterlockedIncrement((PLONG)&Context->OverlayFlipCount);
+    InterlockedExchangePointer((PVOID *)&Context->LastFlippedOverlay,
+                               (PVOID)hOverlay);
+    InterlockedExchange((PLONG)&Context->LastFlippedSource, (LONG)hSource);
 
     DPRINT1("WddmDod: overlay %p volteado a la superficie %p (%u)\n",
             hOverlay, (PVOID)hSource, Context->OverlayFlipCount);

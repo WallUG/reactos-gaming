@@ -58,6 +58,12 @@ typedef struct _WDDM_DOD_ADAPTER_IDENTITY
      * Los volteos de overlay que el miniport ha registrado (el volteo no
      * tiene plano de hardware en este camino, ver wddm_dod.c): con los dos
      * ultimos valores se puede comprobar cual se volteo y a que superficie.
+     *
+     * Los escribe `DxgkDdiFlipOverlay` con operaciones atomicas y los lee
+     * `DxgkDdiQueryAdapterInfo` con el recurso del miniport: quien escribe
+     * llega con el recurso del adaptador, que es otro lock, asi que las
+     * escrituras tienen que ser atomicas para que un lector no vea un
+     * contador a medio escribir.
      */
     ULONG OverlayFlipCount;
     ULONG_PTR LastFlippedOverlay;

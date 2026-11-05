@@ -163,11 +163,18 @@ DxgIntFindAdapter(
 }
 
 static
+VOID
+DxgIntDestroyDeviceOverlays(
+    _In_ DXGKRNL_ADAPTER_ENTRY *Adapter,
+    _In_ D3DKMT_HANDLE hDevice);
+
+static
 NTSTATUS
 DxgIntCloseAdapter(
     _In_ const D3DKMT_CLOSEADAPTER *pCloseAdapter)
 {
     DXGKRNL_ADAPTER_ENTRY *Entry;
+    DXGKRNL_LOCKSTATE LockState;
     ULONG Index;
 
     if (!pCloseAdapter)
@@ -199,9 +206,25 @@ DxgIntCloseAdapter(
         {
             DxgIntDestroyDeviceSyncObjects(DXGKRNL_DEVICE_HANDLE_TAG | (Index + 1));
             DxgIntDestroyDeviceContexts(DXGKRNL_DEVICE_HANDLE_TAG | (Index + 1));
+            /*
+             * Los overlays de cada device se van con el: si no, el slot se
+             * queda ocupado y el handle rancio volveria a valer cuando el
+             * siguiente proceso reciba el mismo token de device.
+             */
+            DxgIntDestroyDeviceOverlays(Entry,
+                                        DXGKRNL_DEVICE_HANDLE_TAG | (Index + 1));
             InterlockedExchange(&DxgDevices[Index].InUse, FALSE);
         }
     }
+
+    /*
+     * Los overlays que quedaran sin device (por ejemplo de un device ya
+     * destruido) se sueltan aqui, con el adaptador: es el mismo criterio que
+     * `DxgIntVidPnReset` con el estado del VidPn.
+     */
+    DxgIntVidPnLockAcquire(Entry, &LockState);
+    DxgIntDestroyDeviceOverlays(Entry, 0);
+    DxgIntVidPnLockRelease(Entry, &LockState);
 
     /* Las fuentes del adaptador se van con el. */
     DxgIntVidPnReset(Entry);
@@ -310,6 +333,25 @@ DxgIntDestroyDevice(
 
     /* Los contextos del device se van con el. */
     DxgIntDestroyDeviceContexts(pDestroyDevice->hDevice);
+
+    /*
+     * Los overlays del device se van con el (E6.27). Si no, el slot se queda
+     * ocupado para siempre: el adaptador no recupera la capacidad, y al
+     * reabrirse el device `DxgIntCreateDevice` reparte el mismo token
+     * numerico, asi que el overlay viejo pasaria a pertenecer al device
+     * nuevo de otro proceso.
+     */
+    {
+        DXGKRNL_ADAPTER_ENTRY *Adapter = DxgIntFindAdapter(Entry->hAdapter);
+        DXGKRNL_LOCKSTATE LockState;
+
+        if (Adapter)
+        {
+            DxgIntVidPnLockAcquire(Adapter, &LockState);
+            DxgIntDestroyDeviceOverlays(Adapter, pDestroyDevice->hDevice);
+            DxgIntVidPnLockRelease(Adapter, &LockState);
+        }
+    }
 
     InterlockedExchange(&Entry->InUse, FALSE);
 
@@ -523,9 +565,10 @@ DxgIntQueryAdapterInfo(
  *
  * La tabla vive en la entrada del adaptador y los tokens son como los del
  * adaptador y el device: asi el llamante no puede cerrar nada que no sea un
- * overlay de esta tabla.
+ * overlay de esta tabla. Todo el estado de la tabla se toca con el recurso
+ * del adaptador (`Adapter->Lock`, ver `DXGKRNL_OVERLAY` en dxgkrnl.h).
  */
-PDXGKRNL_OVERLAY
+static PDXGKRNL_OVERLAY
 DxgIntFindOverlay(
     _In_ DXGKRNL_ADAPTER_ENTRY *Adapter,
     _In_ D3DKMT_HANDLE hDevice,
@@ -567,10 +610,38 @@ static VOID
 DxgIntDestroyOverlayEntry(
     _Inout_ PDXGKRNL_OVERLAY Overlay)
 {
-    Overlay->InUse = FALSE;
+    InterlockedExchange(&Overlay->InUse, FALSE);
     Overlay->hDevice = 0;
     Overlay->LastSource = 0;
     Overlay->FlipCount = 0;
+}
+
+/*
+ * DxgIntDestroyDeviceOverlays: suelta los overlays de un device. Se llama
+ * cuando el device se destruye y cuando el adaptador se cierra, y es lo que
+ * evita que el slot se quede ocupado y que un handle rancio vuelva a valer
+ * con el token que reparte `DxgIntCreateDevice` al device siguiente.
+ *
+ * Con `hDevice == 0` suelta **todas** las entradas del adaptador: es el
+ * barrido del cierre, despues de haber soltado las de cada device.
+ *
+ * El llamante tiene el recurso del adaptador.
+ */
+static VOID
+DxgIntDestroyDeviceOverlays(
+    _In_ DXGKRNL_ADAPTER_ENTRY *Adapter,
+    _In_ D3DKMT_HANDLE hDevice)
+{
+    ULONG Index;
+
+    for (Index = 0; Index < DXGKRNL_MAX_OVERLAYS; Index++)
+    {
+        if (!Adapter->Overlays[Index].InUse)
+            continue;
+
+        if (hDevice == 0 || Adapter->Overlays[Index].hDevice == hDevice)
+            DxgIntDestroyOverlayEntry(&Adapter->Overlays[Index]);
+    }
 }
 
 static NTSTATUS
@@ -579,6 +650,7 @@ DxgIntCreateOverlay(
 {
     DXGKRNL_DEVICE_ENTRY *Device;
     DXGKRNL_ADAPTER_ENTRY *Adapter;
+    DXGKRNL_LOCKSTATE LockState;
     /* La interfaz declara la peticion const aunque tenga un campo de salida
        (hOverlay, que el kernel entrega): el puntero sin const es para
        escribirla, y es el que usa el API de user mode. */
@@ -599,6 +671,9 @@ DxgIntCreateOverlay(
     if (!Adapter)
         return STATUS_INVALID_HANDLE;
 
+    /* El estado de la tabla se escribe con el recurso del adaptador. */
+    DxgIntVidPnLockAcquire(Adapter, &LockState);
+
     for (Index = 0; Index < DXGKRNL_MAX_OVERLAYS; Index++)
     {
         if (DxgIntOverlayTryTake(&Adapter->Overlays[Index]))
@@ -609,8 +684,11 @@ DxgIntCreateOverlay(
         Adapter->Overlays[Index].FlipCount = 0;
         pRequest->hOverlay = DXGKRNL_OVERLAY_HANDLE_TAG | (Index + 1);
 
+        DxgIntVidPnLockRelease(Adapter, &LockState);
         return STATUS_SUCCESS;
     }
+
+    DxgIntVidPnLockRelease(Adapter, &LockState);
 
     DPRINT1("DxgKrnl: no hay overlays libres\n");
 
@@ -624,6 +702,7 @@ DxgIntUpdateOverlay(
     DXGKRNL_DEVICE_ENTRY *Device;
     DXGKRNL_ADAPTER_ENTRY *Adapter;
     PDXGKRNL_OVERLAY Overlay;
+    DXGKRNL_LOCKSTATE LockState;
 
     if (!pUpdateOverlay)
         return STATUS_INVALID_PARAMETER;
@@ -644,9 +723,13 @@ DxgIntUpdateOverlay(
     if (!Overlay)
         return STATUS_INVALID_HANDLE;
 
+    DxgIntVidPnLockAcquire(Adapter, &LockState);
+
     /* La superficie que el overlay muestra ahora: se queda anotada como la
        ultima volteada hasta que haya un volteo de verdad. */
     Overlay->LastSource = pUpdateOverlay->OverlayInfo.hAllocation;
+
+    DxgIntVidPnLockRelease(Adapter, &LockState);
 
     return STATUS_SUCCESS;
 }
@@ -689,19 +772,25 @@ DxgIntFlipOverlay(
     if (!g_DxgkrnlInitialized || !g_MiniportInitData.DxgkDdiFlipOverlay)
         return STATUS_NOT_SUPPORTED;
 
-    /* El recurso del adaptador: el volteo cambia la superficie del overlay. */
+    /*
+     * El recurso del adaptador cubre el volteo ENTERO, no solo la llamada al
+     * miniport: el estado del overlay (que superficie esta a la vista y
+     * cuantos volteos lleva) se escribe dentro, porque es el mismo estado que
+     * leen `DxgIntUpdateOverlay` y quien consulta la identidad del
+     * adaptador. Escribirlo fuera dejaria dos volteos concurrentes del mismo
+     * overlay pisandose.
+     */
     DxgIntVidPnLockAcquire(Adapter, &LockState);
     Status = g_MiniportInitData.DxgkDdiFlipOverlay((HANDLE)pFlipOverlay->hOverlay,
                                                    pFlipOverlay->hSource,
                                                    pFlipOverlay->pPrivateDriverData,
                                                    pFlipOverlay->PrivateDriverDataSize);
-    DxgIntVidPnLockRelease(Adapter, &LockState);
-
     if (NT_SUCCESS(Status))
     {
         Overlay->LastSource = pFlipOverlay->hSource;
         Overlay->FlipCount++;
     }
+    DxgIntVidPnLockRelease(Adapter, &LockState);
 
     return Status;
 }
@@ -713,6 +802,7 @@ DxgIntDestroyOverlay(
     DXGKRNL_DEVICE_ENTRY *Device;
     DXGKRNL_ADAPTER_ENTRY *Adapter;
     PDXGKRNL_OVERLAY Overlay;
+    DXGKRNL_LOCKSTATE LockState;
 
     if (!pDestroyOverlay)
         return STATUS_INVALID_PARAMETER;
@@ -733,7 +823,9 @@ DxgIntDestroyOverlay(
     if (!Overlay)
         return STATUS_INVALID_HANDLE;
 
+    DxgIntVidPnLockAcquire(Adapter, &LockState);
     DxgIntDestroyOverlayEntry(Overlay);
+    DxgIntVidPnLockRelease(Adapter, &LockState);
 
     return STATUS_SUCCESS;
 }
