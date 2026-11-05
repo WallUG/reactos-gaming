@@ -197,8 +197,15 @@ DxgIntCloseAdapter(
     if (Entry->OwnerProcessId != PsGetCurrentProcessId())
         return STATUS_INVALID_HANDLE;
 
-    /* The devices of the adapter go with it, and so do the synchronization
-     * objects of those devices. */
+    /*
+     * Los devices del adaptador se van con el, y con ellos sus objetos de
+     * sincronizacion y sus contexts.
+     *
+     * Los overlays NO se sueltan dentro del bucle: el barrido de mas abajo
+     * (con el recurso tomado) cubre las entradas de todos los devices de este
+     * adaptador, y soltarlas por device aqui serializaria el cierre con el
+     * teardown de la tabla de devices sin necesidad.
+     */
     for (Index = 0; Index < DXGKRNL_MAX_DEVICES; Index++)
     {
         if (DxgDevices[Index].InUse &&
@@ -206,21 +213,16 @@ DxgIntCloseAdapter(
         {
             DxgIntDestroyDeviceSyncObjects(DXGKRNL_DEVICE_HANDLE_TAG | (Index + 1));
             DxgIntDestroyDeviceContexts(DXGKRNL_DEVICE_HANDLE_TAG | (Index + 1));
-            /*
-             * Los overlays de cada device se van con el: si no, el slot se
-             * queda ocupado y el handle rancio volveria a valer cuando el
-             * siguiente proceso reciba el mismo token de device.
-             */
-            DxgIntDestroyDeviceOverlays(Entry,
-                                        DXGKRNL_DEVICE_HANDLE_TAG | (Index + 1));
             InterlockedExchange(&DxgDevices[Index].InUse, FALSE);
         }
     }
 
     /*
-     * Los overlays que quedaran sin device (por ejemplo de un device ya
-     * destruido) se sueltan aqui, con el adaptador: es el mismo criterio que
-     * `DxgIntVidPnReset` con el estado del VidPn.
+     * El barrido de los overlays del adaptador, con el recurso: es lo que
+     * libera el slot de los que quedaran con device vivo (y de los que ya no
+     * lo tienen), y es el mismo criterio que `DxgIntVidPnReset` con el estado
+     * del VidPn. Sin esto el slot no se recupera nunca y un handle rancio
+     * volveria a valer cuando el siguiente proceso reciba el mismo token.
      */
     DxgIntVidPnLockAcquire(Entry, &LockState);
     DxgIntDestroyDeviceOverlays(Entry, 0);
@@ -591,6 +593,41 @@ DxgIntFindOverlay(
 }
 
 /*
+ * DxgIntOverlayIsValid: la revalidacion que se hace CON el recurso tomado.
+ *
+ * `DxgIntFindOverlay` busca la entrada antes de tomarlo, y entre la busqueda y
+ * la toma otro hilo puede cerrar el adaptador o destruir el device: el slot se
+ * recicla y el token numerico se reentrega (justo lo que el barrido del cierre
+ * existe para evitar), asi que escribir sobre lo que devolvio el finder
+ * podria caer en la entrada de otro proceso. El patron de una tabla de tokens
+ * se valida dentro del lock, no antes: aqui se comprueba que el adaptador
+ * sigue vivo y del proceso que llama, que la entrada sigue ocupada y que sigue
+ * siendo del device que la pidio.
+ *
+ * El llamante tiene el recurso del adaptador.
+ */
+static BOOLEAN
+DxgIntOverlayIsValid(
+    _In_ DXGKRNL_ADAPTER_ENTRY *Adapter,
+    _In_ D3DKMT_HANDLE hDevice,
+    _In_ D3DKMT_HANDLE hOverlay)
+{
+    PDXGKRNL_OVERLAY Overlay;
+
+    if (!Adapter->InUse)
+        return FALSE;
+
+    if (Adapter->OwnerProcessId != PsGetCurrentProcessId())
+        return FALSE;
+
+    Overlay = DxgIntFindOverlay(Adapter, hDevice, hOverlay);
+    if (!Overlay)
+        return FALSE;
+
+    return (Overlay->InUse && Overlay->hDevice == hDevice);
+}
+
+/*
  * La marca de "en uso" es un LONG para poder tomarla con un compare-and-swap:
  * la misma tabla la tocan dos procesos cuando crean overlays del mismo
  * adaptador al mismo tiempo.
@@ -610,10 +647,20 @@ static VOID
 DxgIntDestroyOverlayEntry(
     _Inout_ PDXGKRNL_OVERLAY Overlay)
 {
-    InterlockedExchange(&Overlay->InUse, FALSE);
+    /*
+     * Los campos se ponen a cero ANTES de soltar la marca: si no, un alta que
+     * este buscando entrada libre podria tomarla con el CAS justo entre el
+     * intercambio y los cerros, y se quedaria con `hDevice = 0` (una entrada
+     * que nadie puede volver a encontrar por su device).
+     *
+     * Con todas las rutas pasando por el recurso del adaptador esto no es
+     * alcanzable, pero el orden no cuesta nada y hace la entrada valida desde
+     * el momento en que se marca como libre.
+     */
     Overlay->hDevice = 0;
     Overlay->LastSource = 0;
     Overlay->FlipCount = 0;
+    InterlockedExchange(&Overlay->InUse, FALSE);
 }
 
 /*
@@ -671,8 +718,19 @@ DxgIntCreateOverlay(
     if (!Adapter)
         return STATUS_INVALID_HANDLE;
 
-    /* El estado de la tabla se escribe con el recurso del adaptador. */
+    /*
+     * El estado de la tabla se escribe con el recurso del adaptador, y la
+     * validez del adaptador se comprueba CON el tomado: si otro hilo lo cerro
+     * mientras tanto, el alta no procede (ver `DxgIntOverlayIsValid`).
+     */
     DxgIntVidPnLockAcquire(Adapter, &LockState);
+
+    if (!Adapter->InUse ||
+        Adapter->OwnerProcessId != PsGetCurrentProcessId())
+    {
+        DxgIntVidPnLockRelease(Adapter, &LockState);
+        return STATUS_INVALID_HANDLE;
+    }
 
     for (Index = 0; Index < DXGKRNL_MAX_OVERLAYS; Index++)
     {
@@ -718,12 +776,19 @@ DxgIntUpdateOverlay(
     if (!Adapter)
         return STATUS_INVALID_HANDLE;
 
+    /* El recurso se toma ANTES de buscar: la entrada tiene que revalidarse
+       dentro, no antes (ver `DxgIntOverlayIsValid`). */
+    DxgIntVidPnLockAcquire(Adapter, &LockState);
+
+    if (!DxgIntOverlayIsValid(Adapter, pUpdateOverlay->hDevice,
+                              pUpdateOverlay->hOverlay))
+    {
+        DxgIntVidPnLockRelease(Adapter, &LockState);
+        return STATUS_INVALID_HANDLE;
+    }
+
     Overlay = DxgIntFindOverlay(Adapter, pUpdateOverlay->hDevice,
                                 pUpdateOverlay->hOverlay);
-    if (!Overlay)
-        return STATUS_INVALID_HANDLE;
-
-    DxgIntVidPnLockAcquire(Adapter, &LockState);
 
     /* La superficie que el overlay muestra ahora: se queda anotada como la
        ultima volteada hasta que haya un volteo de verdad. */
@@ -764,23 +829,33 @@ DxgIntFlipOverlay(
     if (!Adapter)
         return STATUS_INVALID_HANDLE;
 
+    /* El recurso se toma ANTES de buscar: la entrada se revalida dentro. */
+    DxgIntVidPnLockAcquire(Adapter, &LockState);
+
     Overlay = DxgIntFindOverlay(Adapter, pFlipOverlay->hDevice,
                                 pFlipOverlay->hOverlay);
-    if (!Overlay)
+
+    if (!Overlay || !DxgIntOverlayIsValid(Adapter, pFlipOverlay->hDevice,
+                                          pFlipOverlay->hOverlay))
+    {
+        DxgIntVidPnLockRelease(Adapter, &LockState);
         return STATUS_INVALID_HANDLE;
+    }
 
     if (!g_DxgkrnlInitialized || !g_MiniportInitData.DxgkDdiFlipOverlay)
+    {
+        DxgIntVidPnLockRelease(Adapter, &LockState);
         return STATUS_NOT_SUPPORTED;
+    }
 
     /*
-     * El recurso del adaptador cubre el volteo ENTERO, no solo la llamada al
-     * miniport: el estado del overlay (que superficie esta a la vista y
-     * cuantos volteos lleva) se escribe dentro, porque es el mismo estado que
-     * leen `DxgIntUpdateOverlay` y quien consulta la identidad del
-     * adaptador. Escribirlo fuera dejaria dos volteos concurrentes del mismo
-     * overlay pisandose.
+     * Con el recurso tomado desde antes de buscar, el volteo ENTERO queda
+     * dentro: la llamada al miniport y la escritura del estado del overlay
+     * (que superficie esta a la vista y cuantos volteos lleva), que es el
+     * mismo estado que leen `DxgIntUpdateOverlay` y quien consulta la
+     * identidad del adaptador. Escribirlo fuera dejaria dos volteos
+     * concurrentes del mismo overlay pisandose.
      */
-    DxgIntVidPnLockAcquire(Adapter, &LockState);
     Status = g_MiniportInitData.DxgkDdiFlipOverlay((HANDLE)pFlipOverlay->hOverlay,
                                                    pFlipOverlay->hSource,
                                                    pFlipOverlay->pPrivateDriverData,
@@ -790,6 +865,7 @@ DxgIntFlipOverlay(
         Overlay->LastSource = pFlipOverlay->hSource;
         Overlay->FlipCount++;
     }
+
     DxgIntVidPnLockRelease(Adapter, &LockState);
 
     return Status;
@@ -818,12 +894,18 @@ DxgIntDestroyOverlay(
     if (!Adapter)
         return STATUS_INVALID_HANDLE;
 
+    DxgIntVidPnLockAcquire(Adapter, &LockState);
+
     Overlay = DxgIntFindOverlay(Adapter, pDestroyOverlay->hDevice,
                                pDestroyOverlay->hOverlay);
-    if (!Overlay)
-        return STATUS_INVALID_HANDLE;
 
-    DxgIntVidPnLockAcquire(Adapter, &LockState);
+    if (!Overlay || !DxgIntOverlayIsValid(Adapter, pDestroyOverlay->hDevice,
+                                          pDestroyOverlay->hOverlay))
+    {
+        DxgIntVidPnLockRelease(Adapter, &LockState);
+        return STATUS_INVALID_HANDLE;
+    }
+
     DxgIntDestroyOverlayEntry(Overlay);
     DxgIntVidPnLockRelease(Adapter, &LockState);
 

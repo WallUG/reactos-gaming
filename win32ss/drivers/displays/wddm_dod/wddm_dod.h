@@ -62,8 +62,10 @@ typedef struct _WDDM_DOD_ADAPTER_IDENTITY
      * Los escribe `DxgkDdiFlipOverlay` con operaciones atomicas y los lee
      * `DxgkDdiQueryAdapterInfo` con el recurso del miniport: quien escribe
      * llega con el recurso del adaptador, que es otro lock, asi que las
-     * escrituras tienen que ser atomicas para que un lector no vea un
-     * contador a medio escribir.
+     * escrituras tienen que ser atomicas para que un lector no vea un campo a
+     * medio escribir. El triple entero (contador, handle y superficie) no es
+     * coherente entre si con dos volteos concurrentes: darselo necesitaria un
+     * lock comun, que este camino no tiene (ver wddm_dod.c).
      */
     ULONG OverlayFlipCount;
     ULONG_PTR LastFlippedOverlay;

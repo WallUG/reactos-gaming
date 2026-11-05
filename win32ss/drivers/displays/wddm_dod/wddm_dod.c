@@ -247,15 +247,29 @@ WddmDodScanPciAdapter(
                 }
             }
 
-            /* Los huecos: BAR0 los registros, BAR1 la video, BAR2 la otra
-               apertura, BAR3 el resto. Los tres primeros son los que el
-               driver de NVIDIA nombra. */
-            WddmDodMeasureBar(BusNumber, Slot.u.AsULONG, 0,
-                              &Identity->Bar0.BaseAddress, &Identity->Bar0.Size);
-            WddmDodMeasureBar(BusNumber, Slot.u.AsULONG, 1,
-                              &Identity->Bar1.BaseAddress, &Identity->Bar1.Size);
-            WddmDodMeasureBar(BusNumber, Slot.u.AsULONG, 2,
-                              &Identity->Bar2.BaseAddress, &Identity->Bar2.Size);
+            /*
+             * Los huecos: BAR0 los registros, BAR1 la video, BAR2 la otra
+             * apertura, BAR3 el resto. Los tres primeros son los que el driver
+             * de NVIDIA nombra, y tienen que medirse **los tres**: si uno
+             * falla, la identidad no se publica como leida del PCI (ver
+             * `WddmDodFillIdentity`), porque un BAR sin medida publicaria una
+             * base 0 con el tamano del modelo como si fuera del dispositivo.
+             */
+            if (!WddmDodMeasureBar(BusNumber, Slot.u.AsULONG, 0,
+                                   &Identity->Bar0.BaseAddress,
+                                   &Identity->Bar0.Size) ||
+                !WddmDodMeasureBar(BusNumber, Slot.u.AsULONG, 1,
+                                   &Identity->Bar1.BaseAddress,
+                                   &Identity->Bar1.Size) ||
+                !WddmDodMeasureBar(BusNumber, Slot.u.AsULONG, 2,
+                                   &Identity->Bar2.BaseAddress,
+                                   &Identity->Bar2.Size))
+            {
+                DPRINT1("WddmDod: un BAR no se pudo medir, se usa el modelo\n");
+                return FALSE;
+            }
+
+            /* BAR3 es opcional: el GK208 no siempre lo tiene. */
             WddmDodMeasureBar(BusNumber, Slot.u.AsULONG, 3,
                               &Identity->Bar3.BaseAddress, &Identity->Bar3.Size);
 
@@ -291,17 +305,17 @@ WddmDodFillIdentity(
 
     if (WddmDodScanPciAdapter(Identity))
     {
-        /* Los identificadores medidos mandan sobre los del modelo. */
+        /*
+         * Los identificadores medidos mandan sobre los del modelo, **sin
+         * relleno**: el scan solo devuelve TRUE cuando BAR0, BAR1 y BAR2 se
+         * midieron, asi que aqui no hay nada que completar. Un BAR que no se
+         * pudo medir no se publica con base 0 y el tamano del modelo: eso
+         * seria presentar una medida que no existe.
+         */
         Identity->Signature = WDDM_DOD_ADAPTER_SIGNATURE;
         Identity->Size = sizeof(*Identity);
         Identity->DdiVersion = DXGKDDI_INTERFACE_VERSION_WDDM1_1;
         Identity->Source = WDDM_DOD_ADAPTER_SOURCE_PCI;
-        Identity->Bar0.Size = Identity->Bar0.Size ? Identity->Bar0.Size
-                                                  : WDDM_DOD_MODEL_BAR0_SIZE;
-        Identity->Bar1.Size = Identity->Bar1.Size ? Identity->Bar1.Size
-                                                  : WDDM_DOD_MODEL_BAR1_SIZE;
-        Identity->Bar2.Size = Identity->Bar2.Size ? Identity->Bar2.Size
-                                                  : WDDM_DOD_MODEL_BAR2_SIZE;
     }
 }
 
@@ -1180,12 +1194,18 @@ DxgkDdiFlipOverlay(
         return STATUS_DEVICE_NOT_READY;
 
     /*
-     * Los contadores se escriben con operaciones atomicas: quien los lee
-     * (`DxgkDdiQueryAdapterInfo`) lo hace con el recurso del miniport, y
-     * quien los escribe (aqui) con el del adaptador, que son dos locks
-     * distintos sobre el mismo estado. Con atomicas, un lector nunca ve un
-     * contador a medio escribir ni una pareja handle/superficie de volteos
-     * distintos.
+     * Los contadores se escriben con operaciones atomicas porque quien los lee
+     * (`DxgkDdiQueryAdapterInfo`) lo hace con el recurso del miniport y quien
+     * los escribe (aqui) con el del adaptador: dos locks distintos sobre el
+     * mismo estado, y no hay uno comun que se pueda tomar desde los dos lados.
+     *
+     * Lo que garantiza cada atomica es que **ese campo** no se lee a medias
+     * (ni el contador se pierde). Lo que NO garantiza es que el triple
+     * `OverlayFlipCount`/`LastFlippedOverlay`/`LastFlippedSource` sea de un
+     * mismo volteo: el lector copia los tres campos uno a uno con lecturas
+     * simples, asi que con dos volteos concurrentes puede ver el contador de
+     * uno con el handle y la superficie del siguiente. Darle coherencia al
+     * triple necesitaria un lock comun, que este camino no tiene.
      */
     InterlockedIncrement((PLONG)&Context->OverlayFlipCount);
     InterlockedExchangePointer((PVOID *)&Context->LastFlippedOverlay,
