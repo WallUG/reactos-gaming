@@ -14,42 +14,148 @@
 
 #include <fast486.h>
 
-#define DUP_LIMIT 32
+/* GLOBALS *******************************************************************/
 
-typedef struct _IO_DUP_ENTRY {
+#if DBG
+
+/*
+ * The BIOS emulation can be hit with the very same port access over and over
+ * again (for example by a guest that talks to a device that does not exist).
+ * Reporting every single access floods the debug output, slows down the
+ * debugger and delays the boot.
+ *
+ * Keep a small table with the accesses that were already reported, so that
+ * every distinct access is printed exactly once. The table is shared between
+ * CPUs, therefore all of its accesses use interlocked operations and an entry
+ * is published only after it has been completely filled in.
+ */
+
+#define X86BIOS_DUP_LIMIT 32
+
+typedef enum _X86BIOS_DUP_KIND {
+    X86BIOS_DUP_UNKNOWN_PORT = 0,
+    X86BIOS_DUP_INVALID_READ = 1,
+    X86BIOS_DUP_INVALID_WRITE = 2
+} X86BIOS_DUP_KIND;
+
+typedef struct _X86BIOS_DUP_ENTRY {
+    LONG Valid;
     USHORT Port;
     UCHAR Size;
-    UCHAR IsWrite;
-    ULONG Address;
-} IO_DUP_ENTRY, *PIO_DUP_ENTRY;
+    UCHAR Write;
+    UCHAR Kind;
+} X86BIOS_DUP_ENTRY;
 
-static IO_DUP_ENTRY DupTable[32];
-static ULONG DupCount = 0;
+static X86BIOS_DUP_ENTRY X86BiosDupTable[X86BIOS_DUP_LIMIT];
+static volatile LONG X86BiosDupCount = 0;
+static volatile LONG X86BiosDupSaturated = 0;
 
-static BOOLEAN
-AlreadyLogged(UCHAR Type, USHORT Port, UCHAR Size, ULONG Addr)
+/*
+ * @implemented
+ * Reserves a free slot in the table of reported accesses.
+ * The counter never grows past X86BIOS_DUP_LIMIT.
+ */
+static
+ULONG
+X86BiosDupReserveSlot(VOID)
 {
-    ULONG i;
-    for (i = 0; i < DupCount; i++)
+    LONG Count;
+
+    Count = InterlockedCompareExchange(&X86BiosDupCount, 0, 0);
+    while (Count < X86BIOS_DUP_LIMIT)
     {
-        if (DupTable[i].Port == Port &&
-            DupTable[i].Size == Size &&
-            DupTable[i].IsWrite == Type &&
-            DupTable[i].Address == Addr)
+        if (InterlockedCompareExchange(&X86BiosDupCount, Count + 1, Count) == Count)
+        {
+            ASSERT(InterlockedCompareExchange(&X86BiosDupCount, 0, 0) <= X86BIOS_DUP_LIMIT);
+            return (ULONG)Count;
+        }
+
+        /* Somebody else took that slot, try again */
+        Count = InterlockedCompareExchange(&X86BiosDupCount, 0, 0);
+    }
+
+    /* No slot left */
+    return X86BIOS_DUP_LIMIT;
+}
+
+/*
+ * @implemented
+ * Checks whether an access was already reported and remembers it otherwise.
+ * Returns TRUE if the access must not be printed again.
+ */
+static
+BOOLEAN
+X86BiosAlreadyLogged(
+    _In_ X86BIOS_DUP_KIND Kind,
+    _In_ USHORT Port,
+    _In_ UCHAR Size,
+    _In_ BOOLEAN Write)
+{
+    ULONG Count;
+    ULONG Index;
+    ULONG Slot;
+
+    /* Look for an access that was already reported */
+    Count = (ULONG)InterlockedCompareExchange(&X86BiosDupCount, 0, 0);
+    if (Count > X86BIOS_DUP_LIMIT)
+    {
+        Count = X86BIOS_DUP_LIMIT;
+    }
+
+    for (Index = 0; Index < Count; Index++)
+    {
+        /* Skip entries that are reserved but not published yet */
+        if (InterlockedCompareExchange(&X86BiosDupTable[Index].Valid, 0, 0) == 0)
+        {
+            continue;
+        }
+
+        if ((X86BiosDupTable[Index].Kind == (UCHAR)Kind) &&
+            (X86BiosDupTable[Index].Port == Port) &&
+            (X86BiosDupTable[Index].Size == Size) &&
+            (X86BiosDupTable[Index].Write == (UCHAR)Write))
         {
             return TRUE;
         }
     }
-    if (DupCount < DUP_LIMIT)
+
+    /* Reserve a slot for this new access */
+    Slot = X86BiosDupReserveSlot();
+    if (Slot >= X86BIOS_DUP_LIMIT)
     {
-        DupTable[DupCount].Port = Port;
-        DupTable[DupCount].Size = Size;
-        DupTable[DupCount].IsWrite = Type;
-        DupTable[DupCount].Address = Addr;
-        DupCount++;
+        /* The table is full: say it once and stop reporting new accesses */
+        if (InterlockedExchange(&X86BiosDupSaturated, 1) == 0)
+        {
+            DPRINT1("x86Bios: too many distinct port accesses, further ones are not reported\n");
+        }
+        return TRUE;
     }
+
+    /* Fill in the entry and publish it */
+    X86BiosDupTable[Slot].Kind = (UCHAR)Kind;
+    X86BiosDupTable[Slot].Port = Port;
+    X86BiosDupTable[Slot].Size = Size;
+    X86BiosDupTable[Slot].Write = (UCHAR)Write;
+    InterlockedExchange(&X86BiosDupTable[Slot].Valid, 1);
+
     return FALSE;
 }
+
+#define X86BIOS_REPORT_ONCE(Kind, Port, Size, Write, ...) \
+    do \
+    { \
+        if (!X86BiosAlreadyLogged((Kind), (Port), (Size), (Write))) \
+        { \
+            DPRINT1(__VA_ARGS__); \
+        } \
+    } while (0)
+
+#else
+
+/* Nothing is printed in release builds, so there is nothing to deduplicate */
+#define X86BIOS_REPORT_ONCE(Kind, Port, Size, Write, ...) DPRINT1(__VA_ARGS__)
+
+#endif /* DBG */
 
 /* This page serves as fallback for pages used by Mm */
 PFN_NUMBER x86BiosFallbackPfn;
@@ -371,8 +477,8 @@ ValidatePort(
     }
 
     /* Allow but report unknown ports, we trust the BIOS for now */
-    if (!AlreadyLogged(0, Port, Size, IsWrite))
-        DPRINT1("Unknown port 0x%x, size %d, write %d\n", Port, Size, IsWrite);
+    X86BIOS_REPORT_ONCE(X86BIOS_DUP_UNKNOWN_PORT, Port, Size, IsWrite,
+                         "Unknown port 0x%x, size %d, write %d\n", Port, Size, IsWrite);
     return TRUE;
 }
 
@@ -389,8 +495,8 @@ x86IoRead(
     /* Validate the port */
     if (!ValidatePort(Port, DataSize, FALSE))
     {
-        if (!AlreadyLogged(1, Port, DataSize, 0))
-            DPRINT1("Invalid IO port read access (port: 0x%x, count: 0x%x)\n", Port, DataSize);
+        X86BIOS_REPORT_ONCE(X86BIOS_DUP_INVALID_READ, Port, DataSize, FALSE,
+                             "Invalid IO port read access (port: 0x%x, count: 0x%x)\n", Port, DataSize);
     }
 
     switch (DataSize)
@@ -414,8 +520,8 @@ x86IoWrite(
     /* Validate the port */
     if (!ValidatePort(Port, DataSize, TRUE))
     {
-        if (!AlreadyLogged(2, Port, DataSize, 0))
-            DPRINT1("Invalid IO port write access (port: 0x%x, count: 0x%x)\n", Port, DataSize);
+        X86BIOS_REPORT_ONCE(X86BIOS_DUP_INVALID_WRITE, Port, DataSize, TRUE,
+                             "Invalid IO port write access (port: 0x%x, count: 0x%x)\n", Port, DataSize);
     }
 
     switch (DataSize)
