@@ -14,7 +14,42 @@
 
 #include <fast486.h>
 
-/* GLOBALS *******************************************************************/
+#define DUP_LIMIT 32
+
+typedef struct _IO_DUP_ENTRY {
+    USHORT Port;
+    UCHAR Size;
+    UCHAR IsWrite;
+    ULONG Address;
+} IO_DUP_ENTRY, *PIO_DUP_ENTRY;
+
+static IO_DUP_ENTRY DupTable[32];
+static ULONG DupCount = 0;
+
+static BOOLEAN
+AlreadyLogged(UCHAR Type, USHORT Port, UCHAR Size, ULONG Addr)
+{
+    ULONG i;
+    for (i = 0; i < DupCount; i++)
+    {
+        if (DupTable[i].Port == Port &&
+            DupTable[i].Size == Size &&
+            DupTable[i].IsWrite == Type &&
+            DupTable[i].Address == Addr)
+        {
+            return TRUE;
+        }
+    }
+    if (DupCount < DUP_LIMIT)
+    {
+        DupTable[DupCount].Port = Port;
+        DupTable[DupCount].Size = Size;
+        DupTable[DupCount].IsWrite = Type;
+        DupTable[DupCount].Address = Addr;
+        DupCount++;
+    }
+    return FALSE;
+}
 
 /* This page serves as fallback for pages used by Mm */
 PFN_NUMBER x86BiosFallbackPfn;
@@ -336,7 +371,8 @@ ValidatePort(
     }
 
     /* Allow but report unknown ports, we trust the BIOS for now */
-    DPRINT1("Unknown port 0x%x, size %d, write %d\n", Port, Size, IsWrite);
+    if (!AlreadyLogged(0, Port, Size, IsWrite))
+        DPRINT1("Unknown port 0x%x, size %d, write %d\n", Port, Size, IsWrite);
     return TRUE;
 }
 
@@ -353,7 +389,8 @@ x86IoRead(
     /* Validate the port */
     if (!ValidatePort(Port, DataSize, FALSE))
     {
-        DPRINT1("Invalid IO port read access (port: 0x%x, count: 0x%x)\n", Port, DataSize);
+        if (!AlreadyLogged(1, Port, DataSize, 0))
+            DPRINT1("Invalid IO port read access (port: 0x%x, count: 0x%x)\n", Port, DataSize);
     }
 
     switch (DataSize)
@@ -377,7 +414,8 @@ x86IoWrite(
     /* Validate the port */
     if (!ValidatePort(Port, DataSize, TRUE))
     {
-        DPRINT1("Invalid IO port write access (port: 0x%x, count: 0x%x)\n", Port, DataSize);
+        if (!AlreadyLogged(2, Port, DataSize, 0))
+            DPRINT1("Invalid IO port write access (port: 0x%x, count: 0x%x)\n", Port, DataSize);
     }
 
     switch (DataSize)
