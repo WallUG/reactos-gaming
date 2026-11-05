@@ -306,40 +306,48 @@ START_TEST(WddmNvAdapter)
 
     /*
      * E6.27 correction: the overlays have to go with the device and with the
-     * adapter. The first overlay is destroyed here, so it is explicit, and
-     * then a SECOND one is created and deliberately left alive: that is the
-     * one that exercises the release, first when the device dies and then
-     * when the adapter is closed with it.
+     * adapter. The first overlay is destroyed on purpose above and a SECOND one
+     * is created and deliberately left alive: that is the one that exercises
+     * the release, first when the device dies and then when the adapter is
+     * closed with it.
+     *
+     * The tokens are kept apart (`StaleDevice` for the one that dies,
+     * `LiveDevice` for the one that comes after): flipping a stale overlay has
+     * to be done with the device it belonged to, otherwise the call would be
+     * about a live overlay of the current device and would not fail.
      */
     if (CreateDevice.hDevice != 0)
     {
-        D3DKMT_OPENADAPTERFROMHDC Again;
-        D3DKMT_HANDLE LiveOverlay = 0;
+        D3DKMT_OPENADAPTERFROMHDC Reopened;
+        D3DKMT_HANDLE StaleDevice = CreateDevice.hDevice;
+        D3DKMT_HANDLE LiveDevice = 0;
+        D3DKMT_HANDLE StaleOverlay = 0;
 
+        /* The overlay that stays alive across the death of its device. */
         ZeroMemory(&CreateOverlay, sizeof(CreateOverlay));
-        CreateOverlay.hDevice = CreateDevice.hDevice;
+        CreateOverlay.hDevice = StaleDevice;
         CreateOverlay.VidPnSourceId = 0;
         Status = pCreateOverlay(&CreateOverlay);
         ok(Status == STATUS_SUCCESS && CreateOverlay.hOverlay != 0,
            "D3DKMTCreateOverlay (the live one) returned 0x%lx, handle 0x%lx\n",
            (ULONG)Status, (ULONG)CreateOverlay.hOverlay);
-        LiveOverlay = CreateOverlay.hOverlay;
+        StaleOverlay = CreateOverlay.hOverlay;
 
         /*
          * The device dies with the live overlay on it: the slot goes back with
          * it, and the stale handle stops being valid.
          */
         ZeroMemory(&DestroyDevice, sizeof(DestroyDevice));
-        DestroyDevice.hDevice = CreateDevice.hDevice;
+        DestroyDevice.hDevice = StaleDevice;
         Status = pDestroyDevice(&DestroyDevice);
         ok(Status == STATUS_SUCCESS,
            "D3DKMTDestroyDevice returned 0x%lx, expected 0\n", (ULONG)Status);
 
-        if (LiveOverlay != 0)
+        if (StaleOverlay != 0)
         {
             ZeroMemory(&FlipOverlay, sizeof(FlipOverlay));
-            FlipOverlay.hDevice = CreateDevice.hDevice;
-            FlipOverlay.hOverlay = LiveOverlay;
+            FlipOverlay.hDevice = StaleDevice;
+            FlipOverlay.hOverlay = StaleOverlay;
             FlipOverlay.hSource = 0x1234;
             Status = pFlipOverlay(&FlipOverlay);
             ok(Status == STATUS_INVALID_HANDLE,
@@ -348,14 +356,20 @@ START_TEST(WddmNvAdapter)
                (ULONG)Status, (ULONG)STATUS_INVALID_HANDLE);
         }
 
-        /* The token that took the live overlay is available again. */
+        /*
+         * The token that took that overlay is available again: the device is
+         * created again and the overlay goes on the NEW token, which is the
+         * one that just came out of the call.
+         */
         ZeroMemory(&CreateDevice, sizeof(CreateDevice));
         CreateDevice.hAdapter = FromHdc.hAdapter;
         if (pCreateDevice(&CreateDevice) == STATUS_SUCCESS &&
             CreateDevice.hDevice != 0)
         {
+            LiveDevice = CreateDevice.hDevice;
+
             ZeroMemory(&CreateOverlay, sizeof(CreateOverlay));
-            CreateOverlay.hDevice = CreateDevice.hDevice;
+            CreateOverlay.hDevice = LiveDevice;
             CreateOverlay.VidPnSourceId = 0;
             Status = pCreateOverlay(&CreateOverlay);
             ok(Status == STATUS_SUCCESS && CreateOverlay.hOverlay != 0,
@@ -364,26 +378,52 @@ START_TEST(WddmNvAdapter)
                (ULONG)Status, (ULONG)CreateOverlay.hOverlay);
 
             ZeroMemory(&DestroyDevice, sizeof(DestroyDevice));
-            DestroyDevice.hDevice = CreateDevice.hDevice;
+            DestroyDevice.hDevice = LiveDevice;
             pDestroyDevice(&DestroyDevice);
         }
 
         /*
-         * And now the same with the adapter closed: a live overlay goes with
-         * it and its token comes back when the adapter is opened again.
+         * The same with the adapter closed: a live overlay goes with it and its
+         * token comes back when the adapter is opened again.
          */
         ZeroMemory(&CreateDevice, sizeof(CreateDevice));
         CreateDevice.hAdapter = FromHdc.hAdapter;
-        if (pCreateDevice(&CreateDevice) == STATUS_SUCCESS &&
-            CreateDevice.hDevice != 0)
+
+        if (pCreateDevice(&CreateDevice) != STATUS_SUCCESS ||
+            CreateDevice.hDevice == 0)
         {
+            /* The device could not be created: the adapter still has to be
+               closed, so that the check does not leak an adapter. */
+            ZeroMemory(&CloseAdapter, sizeof(CloseAdapter));
+            CloseAdapter.hAdapter = FromHdc.hAdapter;
+            pCloseAdapter(&CloseAdapter);
+        }
+        else
+        {
+            /* The token of the new device: only now that the call answered. */
+            LiveDevice = CreateDevice.hDevice;
+
             ZeroMemory(&CreateOverlay, sizeof(CreateOverlay));
-            CreateOverlay.hDevice = CreateDevice.hDevice;
+            CreateOverlay.hDevice = LiveDevice;
             CreateOverlay.VidPnSourceId = 0;
-            if (pCreateOverlay(&CreateOverlay) == STATUS_SUCCESS &&
-                CreateOverlay.hOverlay != 0)
+            if (pCreateOverlay(&CreateOverlay) != STATUS_SUCCESS ||
+                CreateOverlay.hOverlay == 0)
             {
-                LiveOverlay = CreateOverlay.hOverlay;
+                /*
+                 * The overlay could not be created: the device and the adapter
+                 * still have to go, so that the check does not leak them.
+                 */
+                ZeroMemory(&DestroyDevice, sizeof(DestroyDevice));
+                DestroyDevice.hDevice = LiveDevice;
+                pDestroyDevice(&DestroyDevice);
+
+                ZeroMemory(&CloseAdapter, sizeof(CloseAdapter));
+                CloseAdapter.hAdapter = FromHdc.hAdapter;
+                pCloseAdapter(&CloseAdapter);
+            }
+            else
+            {
+                StaleOverlay = CreateOverlay.hOverlay;
 
                 ZeroMemory(&CloseAdapter, sizeof(CloseAdapter));
                 CloseAdapter.hAdapter = FromHdc.hAdapter;
@@ -393,29 +433,32 @@ START_TEST(WddmNvAdapter)
                    (ULONG)Status);
 
                 /* The stale overlay of the closed adapter is not valid. */
-                ZeroMemory(&FlipOverlay, sizeof(FlipOverlay));
-                FlipOverlay.hDevice = CreateDevice.hDevice;
-                FlipOverlay.hOverlay = LiveOverlay;
-                FlipOverlay.hSource = 0x1234;
-                Status = pFlipOverlay(&FlipOverlay);
-                ok(Status == STATUS_INVALID_HANDLE,
-                   "D3DKMTFlipOverlay of an overlay of a closed adapter returned"
-                   " 0x%lx, expected 0x%lx\n",
-                   (ULONG)Status, (ULONG)STATUS_INVALID_HANDLE);
+                if (StaleOverlay != 0)
+                {
+                    ZeroMemory(&FlipOverlay, sizeof(FlipOverlay));
+                    FlipOverlay.hDevice = LiveDevice;
+                    FlipOverlay.hOverlay = StaleOverlay;
+                    FlipOverlay.hSource = 0x1234;
+                    Status = pFlipOverlay(&FlipOverlay);
+                    ok(Status == STATUS_INVALID_HANDLE,
+                       "D3DKMTFlipOverlay of an overlay of a closed adapter"
+                       " returned 0x%lx, expected 0x%lx\n",
+                       (ULONG)Status, (ULONG)STATUS_INVALID_HANDLE);
+                }
 
                 /* And its token is back with the reopened adapter. */
-                ZeroMemory(&Again, sizeof(Again));
-                Again.hDc = hDc;
-                Status = pOpenAdapterFromHdc(&Again);
+                ZeroMemory(&Reopened, sizeof(Reopened));
+                Reopened.hDc = hDc;
+                Status = pOpenAdapterFromHdc(&Reopened);
                 ok(Status == STATUS_SUCCESS,
                    "D3DKMTOpenAdapterFromHdc (after closing with a live overlay)"
                    " returned 0x%lx, expected 0\n",
                    (ULONG)Status);
 
-                if (Status == STATUS_SUCCESS && Again.hAdapter != 0)
+                if (Status == STATUS_SUCCESS && Reopened.hAdapter != 0)
                 {
                     ZeroMemory(&CreateDevice, sizeof(CreateDevice));
-                    CreateDevice.hAdapter = Again.hAdapter;
+                    CreateDevice.hAdapter = Reopened.hAdapter;
                     if (pCreateDevice(&CreateDevice) == STATUS_SUCCESS &&
                         CreateDevice.hDevice != 0)
                     {
@@ -435,21 +478,13 @@ START_TEST(WddmNvAdapter)
                     }
 
                     ZeroMemory(&CloseAdapter, sizeof(CloseAdapter));
-                    CloseAdapter.hAdapter = Again.hAdapter;
+                    CloseAdapter.hAdapter = Reopened.hAdapter;
                     Status = pCloseAdapter(&CloseAdapter);
                     ok(Status == STATUS_SUCCESS,
                        "D3DKMTCloseAdapter (second time) returned 0x%lx,"
                        " expected 0\n",
                        (ULONG)Status);
                 }
-            }
-            else
-            {
-                /* The overlay could not be created: the adapter still has to
-                   be closed so the test does not leak it. */
-                ZeroMemory(&CloseAdapter, sizeof(CloseAdapter));
-                CloseAdapter.hAdapter = FromHdc.hAdapter;
-                pCloseAdapter(&CloseAdapter);
             }
         }
     }

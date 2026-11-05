@@ -100,11 +100,15 @@ static PWDDM_DOD_CONTEXT WddmDodAdapterContext = NULL;
  * nada, porque un BAR que no se ha podido dejar como estaba no se puede dar
  * por medido (se quedaria con todo 1 escrito, que es base invalida).
  *
- * Solo se publican huecos de memoria con base y tamano. Un hueco de I/O no
- * se publica: esta identidad lleva los BAR de memoria, y la regla es "size 0
- * = no existe", asi que una base sin tamano se publicaria como inexistente.
- *
- * Devuelve TRUE si el hueco quedo medido y restaurado.
+ * Devuelve TRUE solo si el hueco se midio **y** se dejo como estaba. Las
+ * salidas son, en orden: la lectura inicial falla (no se toco nada) -> FALSE;
+ * el hueco no es de memoria o no tiene tamano -> FALSE (no se publica: esta
+ * identidad lleva los BAR de memoria y su regla es "size 0 = no existe", asi
+ * que una base sin tamano se publicaria como inexistente); la releccion o la
+ * restauracion fallan -> FALSE, con el BAR restaurado antes de salir. En
+ * todos los FALSE `*BaseAddress` y `*Size` quedan a 0: distinguir "no medido"
+ * de "medido y no publicado" no hace falta, porque ninguno de los dos se
+ * publica.
  */
 static BOOLEAN
 WddmDodMeasureBar(
@@ -227,10 +231,17 @@ WddmDodScanPciAdapter(
                 Config->BaseClass != WDDM_DOD_DISPLAY_CLASS)
                 continue;
 
-            RtlZeroMemory(Identity, sizeof(*Identity));
+            /*
+             * La identidad NO se pone a cero aqui: se rellenan solo los campos
+             * que mide el dispositivo. Asi, si la medida de algun BAR falla y
+             * la funcion devuelve FALSE, el modelo que declaro
+             * `WddmDodFillIdentity` sigue intacto en lugar de quedar en ceros.
+             */
             Identity->VendorId = Config->VendorID;
             Identity->DeviceId = Config->DeviceID;
             Identity->RevisionId = Config->RevisionID;
+            Identity->BaseClass = Config->BaseClass;
+            Identity->SubClass = Config->SubClass;
 
             {
                 PCI_COMMON_CONFIG Full;
@@ -247,13 +258,23 @@ WddmDodScanPciAdapter(
                 }
             }
 
+            /* Los huecos empiezan vacios: la medida los rellena. */
+            Identity->Bar0.BaseAddress = 0;
+            Identity->Bar0.Size = 0;
+            Identity->Bar1.BaseAddress = 0;
+            Identity->Bar1.Size = 0;
+            Identity->Bar2.BaseAddress = 0;
+            Identity->Bar2.Size = 0;
+            Identity->Bar3.BaseAddress = 0;
+            Identity->Bar3.Size = 0;
+
             /*
-             * Los huecos: BAR0 los registros, BAR1 la video, BAR2 la otra
-             * apertura, BAR3 el resto. Los tres primeros son los que el driver
-             * de NVIDIA nombra, y tienen que medirse **los tres**: si uno
-             * falla, la identidad no se publica como leida del PCI (ver
-             * `WddmDodFillIdentity`), porque un BAR sin medida publicaria una
-             * base 0 con el tamano del modelo como si fuera del dispositivo.
+             * BAR0 los registros, BAR1 la video, BAR2 la otra apertura, BAR3 el
+             * resto. Los tres primeros son los que el driver de NVIDIA nombra,
+             * y tienen que medirse **los tres**: si uno falla, la identidad no
+             * se publica como leida del PCI (ver `WddmDodFillIdentity`), porque
+             * un BAR sin medida publicaria una base 0 con el tamano del modelo
+             * como si fuera del dispositivo.
              */
             if (!WddmDodMeasureBar(BusNumber, Slot.u.AsULONG, 0,
                                    &Identity->Bar0.BaseAddress,
@@ -303,19 +324,26 @@ WddmDodFillIdentity(
     Identity->Bar2.Size = WDDM_DOD_MODEL_BAR2_SIZE;
     Identity->Source = WDDM_DOD_ADAPTER_SOURCE_MODEL;
 
+    /*
+     * El modelo se declara primero y se queda si el scan no encuentra la GPU
+     * (o si no puede medirla): el scan NO borra la identidad, solo rellena lo
+     * que mide, asi que un FALSE deja el modelo entero. Con TRUE, lo medido
+     * manda sobre lo declarado y **sin relleno**: un BAR que no se pudo medir
+     * no se publica con base 0 y el tamano del modelo, eso seria presentar una
+     * medida que no existe (ver `WddmDodScanPciAdapter`).
+     */
     if (WddmDodScanPciAdapter(Identity))
     {
-        /*
-         * Los identificadores medidos mandan sobre los del modelo, **sin
-         * relleno**: el scan solo devuelve TRUE cuando BAR0, BAR1 y BAR2 se
-         * midieron, asi que aqui no hay nada que completar. Un BAR que no se
-         * pudo medir no se publica con base 0 y el tamano del modelo: eso
-         * seria presentar una medida que no existe.
-         */
         Identity->Signature = WDDM_DOD_ADAPTER_SIGNATURE;
         Identity->Size = sizeof(*Identity);
         Identity->DdiVersion = DXGKDDI_INTERFACE_VERSION_WDDM1_1;
         Identity->Source = WDDM_DOD_ADAPTER_SOURCE_PCI;
+        /*
+         * La clase tambien es medida: el dispositivo la tiene en el PCI config
+         * y la identidad la publica. El modelo la declara igual, pero con la
+         * GPU delante el valor es el del dispositivo.
+         */
+        Identity->BaseClass = WDDM_DOD_DISPLAY_CLASS;
     }
 }
 

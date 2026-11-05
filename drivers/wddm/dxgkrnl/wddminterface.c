@@ -610,9 +610,12 @@ static BOOLEAN
 DxgIntOverlayIsValid(
     _In_ DXGKRNL_ADAPTER_ENTRY *Adapter,
     _In_ D3DKMT_HANDLE hDevice,
-    _In_ D3DKMT_HANDLE hOverlay)
+    _In_ D3DKMT_HANDLE hOverlay,
+    _Out_ PDXGKRNL_OVERLAY *ValidOverlay)
 {
     PDXGKRNL_OVERLAY Overlay;
+
+    *ValidOverlay = NULL;
 
     if (!Adapter->InUse)
         return FALSE;
@@ -624,7 +627,11 @@ DxgIntOverlayIsValid(
     if (!Overlay)
         return FALSE;
 
-    return (Overlay->InUse && Overlay->hDevice == hDevice);
+    if (!Overlay->InUse || Overlay->hDevice != hDevice)
+        return FALSE;
+
+    *ValidOverlay = Overlay;
+    return TRUE;
 }
 
 /*
@@ -776,19 +783,19 @@ DxgIntUpdateOverlay(
     if (!Adapter)
         return STATUS_INVALID_HANDLE;
 
-    /* El recurso se toma ANTES de buscar: la entrada tiene que revalidarse
-       dentro, no antes (ver `DxgIntOverlayIsValid`). */
+    /*
+     * El recurso se toma ANTES de buscar y la entrada se revalida dentro, no
+     * antes (ver `DxgIntOverlayIsValid`, que ademas devuelve la entrada ya
+     * encontrada: no se busca dos veces).
+     */
     DxgIntVidPnLockAcquire(Adapter, &LockState);
 
     if (!DxgIntOverlayIsValid(Adapter, pUpdateOverlay->hDevice,
-                              pUpdateOverlay->hOverlay))
+                              pUpdateOverlay->hOverlay, &Overlay))
     {
         DxgIntVidPnLockRelease(Adapter, &LockState);
         return STATUS_INVALID_HANDLE;
     }
-
-    Overlay = DxgIntFindOverlay(Adapter, pUpdateOverlay->hDevice,
-                                pUpdateOverlay->hOverlay);
 
     /* La superficie que el overlay muestra ahora: se queda anotada como la
        ultima volteada hasta que haya un volteo de verdad. */
@@ -829,14 +836,11 @@ DxgIntFlipOverlay(
     if (!Adapter)
         return STATUS_INVALID_HANDLE;
 
-    /* El recurso se toma ANTES de buscar: la entrada se revalida dentro. */
+    /* El recurso se toma ANTES de buscar y la entrada se revalida dentro. */
     DxgIntVidPnLockAcquire(Adapter, &LockState);
 
-    Overlay = DxgIntFindOverlay(Adapter, pFlipOverlay->hDevice,
-                                pFlipOverlay->hOverlay);
-
-    if (!Overlay || !DxgIntOverlayIsValid(Adapter, pFlipOverlay->hDevice,
-                                          pFlipOverlay->hOverlay))
+    if (!DxgIntOverlayIsValid(Adapter, pFlipOverlay->hDevice,
+                              pFlipOverlay->hOverlay, &Overlay))
     {
         DxgIntVidPnLockRelease(Adapter, &LockState);
         return STATUS_INVALID_HANDLE;
@@ -896,11 +900,8 @@ DxgIntDestroyOverlay(
 
     DxgIntVidPnLockAcquire(Adapter, &LockState);
 
-    Overlay = DxgIntFindOverlay(Adapter, pDestroyOverlay->hDevice,
-                               pDestroyOverlay->hOverlay);
-
-    if (!Overlay || !DxgIntOverlayIsValid(Adapter, pDestroyOverlay->hDevice,
-                                          pDestroyOverlay->hOverlay))
+    if (!DxgIntOverlayIsValid(Adapter, pDestroyOverlay->hDevice,
+                              pDestroyOverlay->hOverlay, &Overlay))
     {
         DxgIntVidPnLockRelease(Adapter, &LockState);
         return STATUS_INVALID_HANDLE;
