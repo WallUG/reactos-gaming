@@ -92,7 +92,7 @@ DxgIntPresentSurface(
     if (!g_MiniportInitData.DxgkDdiPresentSurface)
         return STATUS_NOT_SUPPORTED;
 
-    if (!g_DxgkrnlInitialized || !g_DxgkrnlAdapterFdo)
+    if (!DxgkMiniportIsRddm() || !g_DxgkrnlAdapterFdo)
         return STATUS_DEVICE_NOT_CONNECTED;
 
     /* El contexto del miniport no cambia: se comprueba antes de tomar el
@@ -302,7 +302,7 @@ DxgIntVidPnInvalidate(
     if (!Adapter)
         return STATUS_INVALID_PARAMETER;
 
-    if (!g_DxgkrnlInitialized ||
+    if (!DxgkMiniportIsRddm() ||
         !g_MiniportInitData.DxgkDdiCommitVidPn ||
         !g_DxgkrnlAdapterFdo)
     {

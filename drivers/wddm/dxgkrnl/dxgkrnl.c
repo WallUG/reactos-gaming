@@ -308,7 +308,7 @@ DxgkStartDevice(
     ULONG Sources = 1, Children = 1;
     NTSTATUS Status = STATUS_SUCCESS;
 
-    if (Ext && g_DxgkrnlInitialized && g_MiniportInitData.DxgkDdiStartDevice &&
+    if (Ext && DxgkMiniportIsRddm() && g_MiniportInitData.DxgkDdiStartDevice &&
         Ext->MiniportDeviceContext)
     {
         DXGK_START_INFO StartInfo;
@@ -378,12 +378,12 @@ DxgkDispatchPnp(
             DPRINT1("DxgKrnl: PnP REMOVE_DEVICE\n");
             if (Ext)
             {
-                if (Ext->Started && g_DxgkrnlInitialized &&
+                if (Ext->Started && DxgkMiniportIsRddm() &&
                     g_MiniportInitData.DxgkDdiStopDevice && Ext->MiniportDeviceContext)
                 {
                     g_MiniportInitData.DxgkDdiStopDevice(Ext->MiniportDeviceContext);
                 }
-                if (g_DxgkrnlInitialized &&
+                if (DxgkMiniportIsRddm() &&
                     g_MiniportInitData.DxgkDdiRemoveDevice && Ext->MiniportDeviceContext)
                 {
                     DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
@@ -572,6 +572,28 @@ DpiInitialize(
 
     DPRINT1("DxgKrnl: inicializado, esperando miniport (Start=3 manual)\n");
 
+    /*
+     * El adaptador sintetico solo tiene sentido para el miniport propio
+     * (RDDM, "WddmDod"), que espera ese camino: en ReactOS no hay un PDO de
+     * display al que dxgkrnl se anexe, asi que el propio driver crea un
+     * adaptador y se lo pasa por AddDevice/StartDevice.
+     *
+     * Un miniport de Windows de verdad (por ejemplo el de NVIDIA, que se
+     * registra con el contrato WDDM 1.2) espera otra cosa: el PDO real del
+     * dispositivo PCI con sus recursos, y el contrato DDI completo. Darle un
+     * PDO sintetico lo deja sin recursos y se cae dentro de su AddDevice
+     * (access violation por privilegio). Asi que a un miniport de terceros no
+     * se le da el adaptador sintetico: se queda registrado y cargado, pero sin
+     * controlar el display, que es lo que falta por hacer (E6.30).
+     */
+    if (wcscmp(g_DxgkrnlMiniportName, L"WddmDod") != 0)
+    {
+        DPRINT1("DxgKrnl: miniport de terceros '%s': no se crea el adaptador sintetico\n",
+                g_DxgkrnlMiniportName);
+        DPRINT1("DxgKrnl: el contrato WDDM 1.2 y el PDO real del PCI son E6.30\n");
+        return STATUS_SUCCESS;
+    }
+
     /* En Windows el adaptador lo trae el PnP de display; en ReactOS no hay
        PDO de display al que dxgkrnl se anexe, asi que el propio driver crea
        un adaptador sintetico y le pasa por AddDevice/StartDevice al miniport
@@ -593,6 +615,24 @@ DxgkInitialize(
     _In_ PDRIVER_INITIALIZATION_DATA DriverInitializationData)
 {
     return DpiInitialize(DriverObject, RegistryPath, DriverInitializationData);
+}
+
+/*
+ * DxgkMiniportIsRddm: dice si el miniport registrado es el nuestro (el
+ * RDDM display-only, servicio "WddmDod"), el unico que conoce el contrato
+ * que dxgkrnl implementa aqui (adaptador sintetico y DDIs con el layout de
+ * DRIVER_INITIALIZATION_DATA de ReactOS).
+ *
+ * Un miniport de Windows de verdad (el de NVIDIA, por ejemplo) se registra
+ * con el mismo mecanismo pero espera el PDO real del dispositivo PCI y el
+ * contrato DDI completo de WDDM 1.2: no se le puede llamar con nuestro
+ * contrato, asi que no se le llama. Queda registrado y cargado, pero sin
+ * controlar el display (E6.30).
+ */
+BOOLEAN
+DxgkMiniportIsRddm(VOID)
+{
+    return g_DxgkrnlInitialized && (wcscmp(g_DxgkrnlMiniportName, L"WddmDod") == 0);
 }
 
 /*
@@ -666,7 +706,7 @@ DxgkCreateAdapterFdo(
     Ext->LowerDevice = Lower;
 
     /* Invoca al miniport si DpiInitialize lo registro */
-    if (g_DxgkrnlInitialized && g_MiniportInitData.DxgkDdiAddDevice)
+    if (DxgkMiniportIsRddm() && g_MiniportInitData.DxgkDdiAddDevice)
     {
         PVOID MiniportContext = NULL;
         DPRINT1("DxgKrnl: invocando miniport DxgkDdiAddDevice=%p\n",

@@ -186,6 +186,12 @@ typedef struct _DXGKRNL_SYNC_OBJECT
 extern PDRIVER_OBJECT g_DxgkrnlDriverObject;
 extern DRIVER_INITIALIZATION_DATA g_MiniportInitData;
 extern BOOLEAN g_DxgkrnlInitialized;
+
+/* Si el miniport registrado es el RDDM propio (el unico que entiende este
+   contrato) o un miniport de Windows de verdad (que todavia no se puede
+   llamar, E6.30). */
+BOOLEAN
+DxgkMiniportIsRddm(VOID);
 /* Version del DDI negociada con el miniport registrado (0 si no hay). */
 extern ULONG g_MiniportDdiVersion;
 /* Version de NDDI (el ABI del kernel) del kernel sobre el que corre dxgkrnl. */

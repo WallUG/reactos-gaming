@@ -186,7 +186,7 @@ DxgIntVidPnInitialize(
     if (!Adapter)
         return STATUS_INVALID_PARAMETER;
 
-    if (!g_DxgkrnlInitialized ||
+    if (!DxgkMiniportIsRddm() ||
         !g_MiniportInitData.DxgkDdiQueryDisplayConfig ||
         !g_DxgkrnlAdapterFdo)
     {
@@ -283,7 +283,7 @@ DxgIntVidPnCommit(
     if (!Adapter)
         return STATUS_INVALID_PARAMETER;
 
-    if (!g_DxgkrnlInitialized ||
+    if (!DxgkMiniportIsRddm() ||
         !g_MiniportInitData.DxgkDdiCommitVidPn ||
         !g_DxgkrnlAdapterFdo)
     {
@@ -478,7 +478,7 @@ DxgIntVidPnPresent(
     if (!Adapter)
         return STATUS_INVALID_PARAMETER;
 
-    if (!g_DxgkrnlInitialized ||
+    if (!DxgkMiniportIsRddm() ||
         !g_MiniportInitData.DxgkDdiPresentDisplayOnly ||
         !g_DxgkrnlAdapterFdo)
     {

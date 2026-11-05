@@ -499,7 +499,7 @@ DxgIntQueryAdapterInfo(
         if (!DxgIntFindAdapter(pQueryAdapterInfo->hAdapter))
             return STATUS_INVALID_HANDLE;
 
-        if (!g_DxgkrnlInitialized ||
+        if (!DxgkMiniportIsRddm() ||
             !g_MiniportInitData.DxgkDdiQueryAdapterInfo ||
             !Ext || !Ext->MiniportDeviceContext)
         {
@@ -534,7 +534,7 @@ DxgIntQueryAdapterInfo(
     if (!DxgIntFindAdapter(pQueryAdapterInfo->hAdapter))
         return STATUS_INVALID_HANDLE;
 
-    if (!g_DxgkrnlInitialized ||
+    if (!DxgkMiniportIsRddm() ||
         !g_MiniportInitData.DxgkDdiQueryAdapterInfo ||
         !Ext || !Ext->MiniportDeviceContext)
     {
@@ -846,7 +846,7 @@ DxgIntFlipOverlay(
         return STATUS_INVALID_HANDLE;
     }
 
-    if (!g_DxgkrnlInitialized || !g_MiniportInitData.DxgkDdiFlipOverlay)
+    if (!DxgkMiniportIsRddm() || !g_MiniportInitData.DxgkDdiFlipOverlay)
     {
         DxgIntVidPnLockRelease(Adapter, &LockState);
         return STATUS_NOT_SUPPORTED;
