@@ -7,6 +7,8 @@
 PDRIVER_OBJECT g_DxgkrnlDriverObject = NULL;
 DRIVER_INITIALIZATION_DATA g_MiniportInitData;
 BOOLEAN g_DxgkrnlInitialized = FALSE;
+/* El miniport registrado habla el contrato RDDM (el nuestro) y no el de WDDM. */
+static BOOLEAN g_MiniportIsRddm = TRUE;
 
 /*
  * Miniport de Windows de verdad (E6.30). El RDDM propio no usa nada de
@@ -686,13 +688,13 @@ DxgkAttachThirdPartyMiniport(
  */
 static
 NTSTATUS
-DpiInitialize(
+DxgkInitializeCore(
     _In_ PDRIVER_OBJECT DriverObject,
     _In_ PUNICODE_STRING RegistryPath,
-    _In_ PDRIVER_INITIALIZATION_DATA DriverInitializationData)
+    _In_ PDRIVER_INITIALIZATION_DATA DriverInitializationData,
+    _In_ BOOLEAN IsRddmMiniport)
 {
     DRIVER_INITIALIZATION_DATA PreviousInitData;
-    UNREFERENCED_PARAMETER(RegistryPath);
 
     DPRINT1("DxgKrnl: DpiInitialize Version=0x%lx AddDevice=%p StartDevice=%p\n",
            DriverInitializationData ? DriverInitializationData->Version : 0,
@@ -748,6 +750,7 @@ DpiInitialize(
        del kernel y ese no depende del DDI del miniport) tiene que leer
        version y tabla bajo el lock antes de elegirlo. */
     g_MiniportDdiVersion = DriverInitializationData->Version;
+    g_MiniportIsRddm = IsRddmMiniport;
 
     RtlCopyMemory(&PreviousInitData, &g_MiniportInitData,
                   sizeof(DRIVER_INITIALIZATION_DATA));
@@ -792,7 +795,7 @@ DpiInitialize(
      * AddDevice de WDM: el PnP se lo llama con el PDO real del adaptador y
      * ahi es donde hay que darle su DxgkDdiAddDevice.
      */
-    if (wcscmp(g_DxgkrnlMiniportName, L"WddmDod") != 0)
+    if (!IsRddmMiniport)
     {
         g_MiniportDriverObject = DriverObject;
 
@@ -855,11 +858,10 @@ DpiInitialize(
      * se le da el adaptador sintetico: se queda registrado y cargado, pero sin
      * controlar el display, que es lo que falta por hacer (E6.30).
      */
-    if (wcscmp(g_DxgkrnlMiniportName, L"WddmDod") != 0)
+    if (!IsRddmMiniport)
     {
-        DPRINT1("DxgKrnl: miniport de terceros '%s': no se crea el adaptador sintetico\n",
-                g_DxgkrnlMiniportName);
-        DPRINT1("DxgKrnl: el contrato WDDM 1.2 y el PDO real del PCI son E6.30\n");
+        DPRINT1("DxgKrnl: miniport de Windows: no se crea el adaptador sintetico\n");
+        DPRINT1("DxgKrnl: el PDO real del PCI se lo da el PnP (E6.30)\n");
         return STATUS_SUCCESS;
     }
 
@@ -883,7 +885,14 @@ DxgkInitialize(
     _In_ PUNICODE_STRING RegistryPath,
     _In_ PDRIVER_INITIALIZATION_DATA DriverInitializationData)
 {
-    return DpiInitialize(DriverObject, RegistryPath, DriverInitializationData);
+    /*
+     * Este es el punto de entrada del contrato WDDM: lo usan los miniport de
+     * Windows de verdad (el de NVIDIA, por ejemplo, lo resuelve con
+     * MmGetSystemRoutineAddress). Un miniport WDDM espera el PDO real del
+     * dispositivo PCI, asi que no vale el adaptador sintetico del camino
+     * RDDM: el enganche se hace cuando el PnP cree su dispositivo.
+     */
+    return DxgkInitializeCore(DriverObject, RegistryPath, DriverInitializationData, FALSE);
 }
 
 /*
@@ -901,7 +910,23 @@ DxgkInitialize(
 BOOLEAN
 DxgkMiniportIsRddm(VOID)
 {
-    return g_DxgkrnlInitialized && (wcscmp(g_DxgkrnlMiniportName, L"WddmDod") == 0);
+    return g_DxgkrnlInitialized && g_MiniportIsRddm;
+}
+
+/*
+ * DpiInitialize: el puntero que el miniport recibe por el IOCTL
+ * IOCTL_VIDEO_DDI_FUNC_REGISTER. Es el camino RDDM: el miniport que lo usa
+ * (el display-only propio y las pruebas del handshake) conoce el contrato
+ * del adaptador sintetico.
+ */
+static
+NTSTATUS
+DpiInitialize(
+    _In_ PDRIVER_OBJECT DriverObject,
+    _In_ PUNICODE_STRING RegistryPath,
+    _In_ PDRIVER_INITIALIZATION_DATA DriverInitializationData)
+{
+    return DxgkInitializeCore(DriverObject, RegistryPath, DriverInitializationData, TRUE);
 }
 
 /*
