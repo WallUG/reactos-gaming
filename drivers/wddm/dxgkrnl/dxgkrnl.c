@@ -18,6 +18,7 @@ UNICODE_STRING g_MiniportRegistryPath;
 static WCHAR g_MiniportRegistryPathBuffer[512];
 static PDRIVER_ADD_DEVICE g_MiniportOriginalAddDevice = NULL;
 static BOOLEAN g_MiniportAttachStarted = FALSE;
+static BOOLEAN g_MiniportAddDeviceActive = FALSE;
 
 
 /*
@@ -490,10 +491,28 @@ DxgkThirdPartyAddDevice(
 {
     NTSTATUS Status;
 
+    /*
+     * El miniport se llama a si mismo a traves de
+     * DriverExtension->AddDevice (su AddDevice encadena hacia abajo por ese
+     * puntero). Como ese puntero es el nuestro, la reentrada es infinita y
+     * la pila se desborda (doble fallo 0x7F). Asi que la segunda entrada
+     * devuelve el mismo estado y no vuelve a llamar al original: el trabajo
+     * real del miniport lo hace la llamada exterior.
+     */
+    if (g_MiniportAddDeviceActive)
+    {
+        DPRINT1("DxgKrnl: reentrada del AddDevice del miniport, no se sigue\n");
+        return STATUS_SUCCESS;
+    }
+
+    g_MiniportAddDeviceActive = TRUE;
+
     if (g_MiniportOriginalAddDevice)
         Status = g_MiniportOriginalAddDevice(DriverObject, PhysicalDeviceObject);
     else
         Status = STATUS_SUCCESS;
+
+    g_MiniportAddDeviceActive = FALSE;
 
     if (NT_SUCCESS(Status))
         DxgkAttachThirdPartyMiniport(PhysicalDeviceObject);
@@ -644,20 +663,28 @@ DpiInitialize(
     if (RegistryPath && RegistryPath->Length)
     {
         USHORT NameChars = RegistryPath->Length / sizeof(WCHAR);
+        USHORT Start = NameChars;
         const WCHAR *Name = RegistryPath->Buffer;
 
-        while (NameChars > 0 && Name[NameChars - 1] != L'\\')
+        /* El nombre del servicio es el ULTIMO componente de la ruta
+           ("...\\SERVICES\\NVLDDMKM" -> "NVLDDMKM"). */
+        while (Start > 0 && Name[Start - 1] != L'\\')
+            Start--;
+
+        if (Start < NameChars && Name[NameChars - 1] == L'\\')
             NameChars--;
 
-        if (NameChars > 0)
+        if (NameChars > Start &&
+            (NameChars - Start) < RTL_NUMBER_OF(g_DxgkrnlMiniportName))
         {
-            NameChars--;
-            if (NameChars < sizeof(g_DxgkrnlMiniportName) / sizeof(WCHAR))
-            {
-                RtlCopyMemory(g_DxgkrnlMiniportName, Name, NameChars * sizeof(WCHAR));
-                g_DxgkrnlMiniportName[NameChars] = L'\0';
-            }
+            RtlCopyMemory(g_DxgkrnlMiniportName,
+                          &Name[Start],
+                          (NameChars - Start) * sizeof(WCHAR));
+            g_DxgkrnlMiniportName[NameChars - Start] = L'\0';
         }
+
+        DPRINT1("DxgKrnl: miniport, ruta de registro %wZ, servicio '%s'\n",
+                RegistryPath, g_DxgkrnlMiniportName);
     }
 
     /*
