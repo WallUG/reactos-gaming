@@ -90,6 +90,11 @@ DpiInitialize(
     _In_ PDRIVER_INITIALIZATION_DATA DriverInitializationData);
 
 static
+BOOLEAN
+DxgkIsRddmDdiVersion(
+    _In_ ULONG Version);
+
+static
 VOID
 DxgkCreateSyntheticAdapter(
     _In_ PDRIVER_INITIALIZATION_DATA PreviousInitData);
@@ -750,7 +755,8 @@ DxgkInitializeCore(
        del kernel y ese no depende del DDI del miniport) tiene que leer
        version y tabla bajo el lock antes de elegirlo. */
     g_MiniportDdiVersion = DriverInitializationData->Version;
-    g_MiniportIsRddm = IsRddmMiniport;
+    g_MiniportIsRddm = IsRddmMiniport &&
+                      DxgkIsRddmDdiVersion(DriverInitializationData->Version);
 
     RtlCopyMemory(&PreviousInitData, &g_MiniportInitData,
                   sizeof(DRIVER_INITIALIZATION_DATA));
@@ -762,11 +768,20 @@ DxgkInitializeCore(
 
     /* El nombre del servicio que registro el miniport ("WddmDod") es lo que
      * se devuelve cuando win32k pregunta por el nombre del driver. */
-    if (RegistryPath && RegistryPath->Length)
+    if (RegistryPath && RegistryPath->Length && RegistryPath->Buffer)
     {
-        USHORT NameChars = RegistryPath->Length / sizeof(WCHAR);
-        USHORT Start = NameChars;
         const WCHAR *Name = RegistryPath->Buffer;
+        USHORT MaxChars = RegistryPath->MaximumLength / sizeof(WCHAR);
+        USHORT NameChars = 0;
+        USHORT Start;
+
+        /* El miniport de Windows recorta la Length de la ruta, asi que el
+           final de la cadena se busca hasta elterminador (con el tope de
+           MaximumLength). */
+        while (NameChars < MaxChars && Name[NameChars] != L'\0')
+            NameChars++;
+
+        Start = NameChars;
 
         /* El nombre del servicio es el ULTIMO componente de la ruta
            ("...\\SERVICES\\NVLDDMKM" -> "NVLDDMKM"). */
@@ -799,18 +814,26 @@ DxgkInitializeCore(
     {
         g_MiniportDriverObject = DriverObject;
 
-        if (RegistryPath && RegistryPath->Length &&
-            RegistryPath->Length / sizeof(WCHAR) < RTL_NUMBER_OF(g_MiniportRegistryPathBuffer))
+        if (RegistryPath && RegistryPath->Buffer && RegistryPath->MaximumLength)
         {
-            ULONG Chars = RegistryPath->Length / sizeof(WCHAR);
+            /* La Length del miniport de Windows no es fiable (la recorta),
+               asi que la ruta se toma hasta el terminador. */
+            USHORT MaxChars = RegistryPath->MaximumLength / sizeof(WCHAR);
+            USHORT Chars = 0;
 
-            RtlCopyMemory(g_MiniportRegistryPathBuffer,
-                          RegistryPath->Buffer,
-                          Chars * sizeof(WCHAR));
-            g_MiniportRegistryPathBuffer[Chars] = L'\0';
-            g_MiniportRegistryPath.Buffer = g_MiniportRegistryPathBuffer;
-            g_MiniportRegistryPath.Length = (USHORT)(Chars * sizeof(WCHAR));
-            g_MiniportRegistryPath.MaximumLength = (USHORT)(sizeof(g_MiniportRegistryPathBuffer));
+            while (Chars < MaxChars && RegistryPath->Buffer[Chars] != L'\0')
+                Chars++;
+
+            if (Chars < RTL_NUMBER_OF(g_MiniportRegistryPathBuffer))
+            {
+                RtlCopyMemory(g_MiniportRegistryPathBuffer,
+                              RegistryPath->Buffer,
+                              Chars * sizeof(WCHAR));
+                g_MiniportRegistryPathBuffer[Chars] = L'\0';
+                g_MiniportRegistryPath.Buffer = g_MiniportRegistryPathBuffer;
+                g_MiniportRegistryPath.Length = (USHORT)(Chars * sizeof(WCHAR));
+                g_MiniportRegistryPath.MaximumLength = (USHORT)(sizeof(g_MiniportRegistryPathBuffer));
+            }
         }
 
         /*
@@ -911,6 +934,27 @@ BOOLEAN
 DxgkMiniportIsRddm(VOID)
 {
     return g_DxgkrnlInitialized && g_MiniportIsRddm;
+}
+
+/*
+ * DxgkIsRddmDdiVersion: la version de DDI dice si el miniport habla el
+ * contrato RDDM (el nuestro: el display-only propio y las pruebas) o el de
+ * Windows.
+ *
+ * El miniport de Windows de verdad pide el puntero de DpiInitialize con el
+ * IOCTL estandar IOCTL_VIDEO_DDI_FUNC_REGISTER (igual que el nuestro), asi
+ * que el punto de entrada no las distingue. Lo que las distingue es la
+ * version que anuncian: el RDDM habla las generaciones previas a Windows 7
+ * (0x1000 WDDM 1.0 .. 0x1053 Vista SP1) y un miniport WDDM de Windows
+ * anuncia WIN7 (0x2005) o posterior. El de NVIDIA 365.19 anuncia WDDM 1.3
+ * (0x4002).
+ */
+static
+BOOLEAN
+DxgkIsRddmDdiVersion(
+    _In_ ULONG Version)
+{
+    return Version < DXGKDDI_INTERFACE_VERSION_WIN7;
 }
 
 /*
