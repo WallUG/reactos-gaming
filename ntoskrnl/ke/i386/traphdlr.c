@@ -1342,6 +1342,14 @@ KiCheckForSListFault(PKTRAP_FRAME TrapFrame)
            S-List-header has changed. If any of these has changed, we restart
            the operation. Otherwise we only have a bogus pointer and let the
            page fault handler deal with it. */
+        /* Traza del fallo original: sin esto, cuando la cabecera de la
+           lista esta corrupta el doble fallo se come la traza y solo queda
+           la direccion del manejador. */
+        DPRINT1("S-List fault: EIP=%p EBP=%p EAX=%p EDX=%p cabecera=%p\n",
+                (PVOID)TrapFrame->Eip, (PVOID)TrapFrame->Ebp,
+                (PVOID)TrapFrame->Eax, (PVOID)TrapFrame->Edx,
+                (PVOID)TrapFrame->Ebp);
+
         if ((SListHeader.LowPart != TrapFrame->Eax) ||
             (SListHeader.HighPart != TrapFrame->Edx))
         {
