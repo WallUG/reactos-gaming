@@ -328,16 +328,19 @@ DxgkStartDevice(
     ULONG Sources = 1, Children = 1;
     NTSTATUS Status = STATUS_SUCCESS;
 
-    if (Ext && DxgkMiniportIsRddm() && g_MiniportInitData.DxgkDdiStartDevice &&
+    if (Ext && g_MiniportInitData.DxgkDdiStartDevice &&
         Ext->MiniportDeviceContext)
     {
         DXGK_START_INFO StartInfo;
         DXGKRNL_INTERFACE DxgkInterface;
         RtlZeroMemory(&StartInfo, sizeof(StartInfo));
         RtlZeroMemory(&DxgkInterface, sizeof(DxgkInterface));
-        DxgkInterface.Size = sizeof(DXGKRNL_INTERFACE);
-        /* TODO Fase 2+: rellenar DxgkCb* reales (paginado, DMA, fences).
-         * Sin miniport en QEMU este path no se ejecuta. */
+        /* La tabla de callbacks (DxgkCb*): el miniport la necesita para
+           pedir el PDO, leer el espacio de configuracion del PCI y mapear sus
+           BAR. Es la misma tabla para los dos contratos. */
+        DxgkIntBuildMiniportInterface(&DxgkInterface,
+                                      (HANDLE)DeviceObject,
+                                      g_MiniportDdiVersion);
         Status = g_MiniportInitData.DxgkDdiStartDevice(Ext->MiniportDeviceContext,
                                                        &StartInfo,
                                                        &DxgkInterface,
@@ -477,162 +480,6 @@ DxgkDriverUnload(
 }
 
 /*
- * DxgkFindMiniportPhysicalDevice: busca el PDO fisico del adaptador.
- *
- * El miniport es un driver de PnP: cuando el PnP le llama su AddDevice, el
- * miniport crea su FDO sobre el PDO del dispositivo. Ese FDO es el unico
- * objeto del arbol que pertenece al DriverObject del miniport, y el PDO es
- * el final de la pila de dispositivos (el unico sin LowerDeviceObject).
- */
-static
-NTSTATUS
-DxgkFindMiniportPhysicalDevice(
-    _Out_ PDEVICE_OBJECT *PhysicalDeviceObject,
-    _Out_ PDEVICE_OBJECT *MiniportDevice)
-{
-    PDEVICE_OBJECT Objects[32];
-    PDEVICE_OBJECT Bottom = NULL;
-    ULONG Count = 0;
-    ULONG i;
-    NTSTATUS Status;
-
-    *PhysicalDeviceObject = NULL;
-    *MiniportDevice = NULL;
-
-    if (!g_MiniportDriverObject)
-        return STATUS_INVALID_DEVICE_STATE;
-
-    Status = IoEnumerateDeviceObjectList(g_MiniportDriverObject,
-                                          Objects,
-                                          sizeof(Objects) / sizeof(Objects[0]),
-                                          &Count);
-    if (!NT_SUCCESS(Status) || Count == 0)
-        return STATUS_DEVICE_NOT_READY;
-
-    for (i = 0; i < Count; i++)
-    {
-        PDEVICE_OBJECT Device = Objects[i];
-        PDEVICE_OBJECT Lower;
-
-        UNREFERENCED_PARAMETER(Device);
-
-        /* El fondo de la pila: el PDO del bus. ReactOS no tiene el campo
-           LowerDeviceObject en el DEVICE_OBJECT, asi que se baja con
-           IoGetLowerDeviceObject. */
-        while ((Lower = IoGetLowerDeviceObject(Device)) != NULL)
-        {
-            ObDereferenceObject(Device);
-            Device = Lower;
-        }
-
-        if (!Bottom)
-        {
-            Bottom = Device;
-            *MiniportDevice = Objects[i];
-        }
-        else
-        {
-            ObDereferenceObject(Device);
-        }
-    }
-
-    for (i = 0; i < Count; i++)
-        ObDereferenceObject(Objects[i]);
-
-    if (!Bottom)
-        return STATUS_DEVICE_NOT_READY;
-
-    *PhysicalDeviceObject = Bottom;
-    return STATUS_SUCCESS;
-}
-
-/*
- * DxgkMiniportAttachThread: el hilo que engancha el miniport real.
- *
- * Espera a que el PnP cree el dispositivo del miniport (y a que termine de
- * iniciarlo), le da su DxgkDdiAddDevice con el PDO real y su
- * DxgkDdiStartDevice con la DXGKRNL_INTERFACE.
- */
-static
-VOID
-NTAPI
-DxgkMiniportAttachThread(
-    _In_ PVOID Context)
-{
-    PDEVICE_OBJECT Pdo = NULL;
-    LARGE_INTEGER Timeout;
-    ULONG Attempt;
-
-    UNREFERENCED_PARAMETER(Context);
-
-    DPRINT1("DxgKrnl: hilo de enganche esperando el dispositivo del miniport\n");
-
-    for (Attempt = 0; Attempt < 200; Attempt++)
-    {
-        NTSTATUS Status;
-        PDEVICE_OBJECT MiniportDevice = NULL;
-
-        Status = DxgkFindMiniportPhysicalDevice(&Pdo, &MiniportDevice);
-
-        if (NT_SUCCESS(Status) && Pdo)
-        {
-            /* Se espera a que el dispositivo este iniciado: el miniport
-               necesita su FDO listo antes de su DxgkDdiAddDevice. */
-            if (!(MiniportDevice->Flags & DO_DEVICE_INITIALIZING))
-                break;
-
-            if (Attempt == 0)
-                DPRINT1("DxgKrnl: dispositivo del miniport aun inicializandose\n");
-        }
-
-        Pdo = NULL;
-
-        Timeout.QuadPart = -500000; /* 50 ms */
-        KeDelayExecutionThread(KernelMode, FALSE, &Timeout);
-    }
-
-    if (!Pdo)
-    {
-        DPRINT1("DxgKrnl: no se encontro el PDO del miniport real\n");
-        return;
-    }
-
-    DPRINT1("DxgKrnl: miniport real: PDO %p\n", Pdo);
-
-    DxgkAttachThirdPartyMiniport(Pdo);
-}
-
-/*
- * DxgkStartMiniportAttachThread: arranca el hilo que engancha el miniport
- * real cuando este se registre.
- */
-static
-VOID
-DxgkStartMiniportAttachThread(VOID)
-{
-    HANDLE Thread;
-
-    if (g_MiniportAttachStarted)
-        return;
-
-    g_MiniportAttachStarted = TRUE;
-
-    if (!NT_SUCCESS(PsCreateSystemThread(&Thread,
-                                          THREAD_ALL_ACCESS,
-                                          NULL,
-                                          NULL,
-                                          NULL,
-                                          DxgkMiniportAttachThread,
-                                          NULL)))
-    {
-        DPRINT1("DxgKrnl: no se pudo crear el hilo de enganche del miniport\n");
-        return;
-    }
-
-    ZwClose(Thread);
-}
-
-/*
  * DxgkAttachThirdPartyMiniport: le da al miniport real el PDO del
  * adaptador y le llama AddDevice y StartDevice.
  */
@@ -649,6 +496,7 @@ DxgkAttachThirdPartyMiniport(
         return STATUS_SUCCESS;
 
     g_MiniportAttachStarted = TRUE;
+
     g_MiniportPdo = PhysicalDeviceObject;
 
     DPRINT1("DxgKrnl: miniport real: AddDevice con el PDO real %p\n",
@@ -848,18 +696,22 @@ DxgkInitializeCore(
         }
 
         /*
-         * El AddDevice del miniport NO se sustituye: su propio driver
-         * encadena hacia abajo por DriverExtension->AddDevice, asi que
-         * tocar ese puntero hace que el miniport se llame a si mismo (la
-         * recursion que desbordaba la pila) y, si se corta la reentrada, la
-         * cadena del driver se queda a medias y el dispositivo no arranca.
+         * En Windows, dxgkrnl **sustituye el AddDevice del miniport por el
+         * suyo**: el PnP llama al de dxgkrnl, que crea el FDO del adaptador y
+         * le pasa al miniport su DxgkDdiAddDevice con el PDO real.
          *
-         * El PDO real se busca de otra forma: el miniport es un driver de
-         * PnP, asi que su dispositivo aparece en el arbol cuando el PnP le
-         * llama su AddDevice. Un hilo de trabajo lo busca y le da su
-         * DxgkDdiAddDevice con el PDO de verdad.
+         * Sin esa sustitucion, el PnP llama al AddDevice del propio miniport,
+         * que encadena hacia abajo por DriverExtension->AddDevice: como ese
+         * puntero es el suyo, se llama a si mismo hasta desbordar la pila (el
+         * fallo acababa en un S-List con la cabecera corrupta y un doble
+         * fallo 0x7E).
          */
-        DxgkStartMiniportAttachThread();
+        if (DriverObject->DriverExtension)
+        {
+            DPRINT1("DxgKrnl: sustituyo el AddDevice del miniport por el de dxgkrnl\n");
+            DriverObject->DriverExtension->AddDevice = DxgkAddDevice;
+        }
+
     }
 
     /* El DriverObject que llega aqui es el del miniport: los dispatches y el
@@ -1054,8 +906,11 @@ DxgkCreateAdapterFdo(
     }
     Ext->LowerDevice = Lower;
 
-    /* Invoca al miniport si DpiInitialize lo registro */
-    if (DxgkMiniportIsRddm() && g_MiniportInitData.DxgkDdiAddDevice)
+    /* Invoca al miniport si DpiInitialize lo registro. Con el miniport
+       RDDM el PDO es el sintetico; con uno de Windows es el PDO real del
+       dispositivo PCI (el PnP llama al AddDevice de dxgkrnl, que es el que
+       esta en el DriverObject del miniport). */
+    if (g_MiniportInitData.DxgkDdiAddDevice)
     {
         PVOID MiniportContext = NULL;
         DPRINT1("DxgKrnl: invocando miniport DxgkDdiAddDevice=%p\n",
