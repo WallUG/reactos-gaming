@@ -1320,7 +1320,21 @@ KiCheckForSListFault(PKTRAP_FRAME TrapFrame)
         }
         else
         {
-            SListHeader = *(PULARGE_INTEGER)TrapFrame->Ebp;
+            /* EBP apunta a la cabecera de la lista: si el fallo ha
+               corrompido la pila (o la propia lista), leerla aqui
+               provocaria un doble fallo y se perderia la traza del fallo
+               original. Se protege igual que la rama de usuario. */
+            _SEH2_TRY
+            {
+                SListHeader = *(PULARGE_INTEGER)TrapFrame->Ebp;
+            }
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            {
+                /* La cabecera de la lista no es valida: no es un fallo de
+                   S-List, que lo atienda el manejador de acceso. */
+                return FALSE;
+            }
+            _SEH2_END;
             ResumeAddress = ExpInterlockedPopEntrySListResume;
         }
 
