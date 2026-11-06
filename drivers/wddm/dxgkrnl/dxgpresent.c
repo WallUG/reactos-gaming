@@ -89,7 +89,7 @@ DxgIntPresentSurface(
      * este camino: la respuesta honesta es que no lo soporta, no fingir que
      * la presentacion se ha hecho.
      */
-    if (!g_MiniportInitData.DxgkDdiPresentSurface)
+    if (!DxgkMiniportIsRddm() || !g_MiniportInitData.DxgkDdiPresentSurface)
         return STATUS_NOT_SUPPORTED;
 
     if (!DxgkMiniportIsRddm() || !g_DxgkrnlAdapterFdo)

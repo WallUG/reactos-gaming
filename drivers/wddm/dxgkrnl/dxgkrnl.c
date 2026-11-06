@@ -565,6 +565,8 @@ DxgkMiniportAttachThread(
 
     UNREFERENCED_PARAMETER(Context);
 
+    DPRINT1("DxgKrnl: hilo de enganche esperando el dispositivo del miniport\n");
+
     for (Attempt = 0; Attempt < 200; Attempt++)
     {
         NTSTATUS Status;
@@ -578,6 +580,9 @@ DxgkMiniportAttachThread(
                necesita su FDO listo antes de su DxgkDdiAddDevice. */
             if (!(MiniportDevice->Flags & DO_DEVICE_INITIALIZING))
                 break;
+
+            if (Attempt == 0)
+                DPRINT1("DxgKrnl: dispositivo del miniport aun inicializandose\n");
         }
 
         Pdo = NULL;
