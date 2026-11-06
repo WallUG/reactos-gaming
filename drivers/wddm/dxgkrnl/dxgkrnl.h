@@ -196,6 +196,172 @@ DxgkMiniportIsRddm(VOID);
 extern ULONG g_MiniportDdiVersion;
 /* Version de NDDI (el ABI del kernel) del kernel sobre el que corre dxgkrnl. */
 extern ULONG g_OsNddiVersion;
+
+/*
+ * Miniport de Windows de verdad (no el RDDM propio): con el se habla el
+ * contrato de la era WDDM 1.x, el mismo que documenta el WDK.
+ *
+ *  - g_MiniportDriverObject: el DriverObject del miniport (lo pasa el
+ *    propio miniport en su DpiInitialize).
+ *  - g_MiniportOriginalAddDevice: su AddDevice de WDM, al que se engancha
+ *    dxgkrnl para saber el PDO real del adaptador.
+ *  - g_MiniportDeviceContext: el contexto que devuelve su
+ *    DxgkDdiAddDevice.
+ *  - g_MiniportPdo: el PDO real del dispositivo PCI del adaptador.
+ *  - g_MiniportRegistryPath: la clave de registro del servicio del
+ *    miniport (la que devuelve DxgkCbGetDeviceInformation).
+ */
+extern PDRIVER_OBJECT g_MiniportDriverObject;
+extern PVOID g_MiniportDeviceContext;
+extern PDEVICE_OBJECT g_MiniportPdo;
+extern UNICODE_STRING g_MiniportRegistryPath;
+
+/* DxgkIntBuildMiniportInterface: rellena la DXGKRNL_INTERFACE. */
+VOID
+DxgkIntBuildMiniportInterface(
+    _Out_ PDXGKRNL_INTERFACE Interface,
+    _In_ HANDLE DeviceHandle,
+    _In_ ULONG Version);
+
+/* DxgkAttachThirdPartyMiniport: engancha el miniport real al PDO que le
+   da el PnP y le llama AddDevice y StartDevice. */
+NTSTATUS
+DxgkAttachThirdPartyMiniport(
+    _In_ PDEVICE_OBJECT PhysicalDeviceObject);
+
+NTSTATUS
+NTAPI
+DxgkCbGetDeviceInformation(
+    _In_ HANDLE DeviceHandle,
+    _Out_ PDXGK_DEVICE_INFO DeviceInfo);
+
+NTSTATUS
+NTAPI
+DxgkCbReadDeviceSpace(
+    _In_ HANDLE DeviceHandle,
+    _In_ ULONG DataType,
+    _Out_writes_bytes_to_(Length, *BytesRead) PVOID Buffer,
+    _In_ ULONG Offset,
+    _In_ ULONG Length,
+    _Out_ PULONG BytesRead);
+
+NTSTATUS
+NTAPI
+DxgkCbWriteDeviceSpace(
+    _In_ HANDLE DeviceHandle,
+    _In_ ULONG DataType,
+    _In_reads_bytes_(Length) PVOID Buffer,
+    _In_ ULONG Offset,
+    _In_ ULONG Length,
+    _Out_ PULONG BytesWritten);
+
+NTSTATUS
+NTAPI
+DxgkCbMapMemory(
+    _In_ HANDLE DeviceHandle,
+    _In_ PHYSICAL_ADDRESS TranslatedAddress,
+    _In_ ULONG Length,
+    _In_ BOOLEAN InIoSpace,
+    _In_ BOOLEAN MapToUserMode,
+    _In_ MEMORY_CACHING_TYPE CacheType,
+    _Outptr_ PVOID *VirtualAddress);
+
+NTSTATUS
+NTAPI
+DxgkCbUnmapMemory(
+    _In_ HANDLE DeviceHandle,
+    _In_ PVOID VirtualAddress);
+
+NTSTATUS
+NTAPI
+DxgkCbQueryServices(
+    _In_ HANDLE DeviceHandle,
+    _In_ DXGK_SERVICES ServicesType,
+    _Inout_ PINTERFACE Interface);
+
+NTSTATUS
+NTAPI
+DxgkCbIsDevicePresent(
+    _In_ HANDLE DeviceHandle,
+    _In_ PPCI_DEVICE_PRESENCE_PARAMETERS DevicePresenceParameters,
+    _Out_ PBOOLEAN DevicePresent);
+
+NTSTATUS
+NTAPI
+DxgkCbSynchronizeExecution(
+    _In_ HANDLE DeviceHandle,
+    _In_ PKSYNCHRONIZE_ROUTINE SynchronizeRoutine,
+    _In_ PVOID Context,
+    _In_ ULONG MessageNumber,
+    _Out_ PBOOLEAN ReturnValue);
+
+VOID
+NTAPI
+DxgkCbNotifyInterrupt(
+    _In_ const HANDLE hAdapter,
+    _In_ IN_CONST_PDXGKARGCB_NOTIFY_INTERRUPT_DATA InterruptData);
+
+VOID
+NTAPI
+DxgkCbNotifyDpc(
+    _In_ HANDLE DeviceHandle);
+
+BOOLEAN
+NTAPI
+DxgkCbQueueDpc(
+    _In_ HANDLE DeviceHandle);
+
+VOID
+NTAPI
+DxgkCbLogEtwEvent(
+    _In_ CONST LPCGUID EventGuid,
+    _In_ UCHAR Type,
+    _In_ USHORT EventBufferSize,
+    _In_reads_bytes_(EventBufferSize) PVOID EventBuffer);
+
+PVOID
+NTAPI
+DxgkCbGetHandleData(
+    _In_ IN_CONST_PDXGKARGCB_GETHANDLEDATA Args);
+
+D3DKMT_HANDLE
+NTAPI
+DxgkCbGetHandleParent(
+    _In_ D3DKMT_HANDLE hAllocation);
+
+D3DKMT_HANDLE
+NTAPI
+DxgkCbEnumHandleChildren(
+    _In_ IN_CONST_PDXGKARGCB_ENUMHANDLECHILDREN Args);
+
+NTSTATUS
+NTAPI
+DxgkCbIndicateChildStatus(
+    _In_ HANDLE DeviceHandle,
+    _In_ PDXGK_CHILD_STATUS ChildStatus);
+
+NTSTATUS
+NTAPI
+DxgkCbEvalAcpiMethod(
+    _In_ HANDLE DeviceHandle,
+    _In_ ULONG DeviceUid,
+    _In_reads_bytes_(AcpiInputSize) PACPI_EVAL_INPUT_BUFFER_COMPLEX AcpiInputBuffer,
+    _In_range_(>=, sizeof(ACPI_EVAL_INPUT_BUFFER_COMPLEX)) ULONG AcpiInputSize,
+    _Out_writes_bytes_(AcpiOutputSize) PACPI_EVAL_OUTPUT_BUFFER AcpiOutputBuffer,
+    _In_range_(>=, sizeof(ACPI_EVAL_OUTPUT_BUFFER)) ULONG AcpiOutputSize);
+
+NTSTATUS
+NTAPI
+DxgkCbGetCaptureAddress(
+    _Inout_ PDXGKARGCB_GETCAPTUREADDRESS Args);
+
+NTSTATUS
+NTAPI
+DxgkCbExcludeAdapterAccess(
+    _In_ HANDLE DeviceHandle,
+    _In_ ULONG Attributes,
+    _In_ DXGKDDI_PROTECTED_CALLBACK DxgkProtectedCallback,
+    _In_ PVOID ProtectedCallbackContext);
 extern PDEVICE_OBJECT g_DxgkrnlAdapterFdo;
 
 /*

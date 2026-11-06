@@ -5,7 +5,9 @@ add_definitions(-D_WIN32_WINNT=0x600)
 # The KMDOD (display only) route needs the Win8 WDDM contract, and the
 # structures that cross the DDI boundary have to match the ones of dxgkrnl.
 remove_definitions(-DDXGKDDI_INTERFACE_VERSION=0x1052)
-add_definitions(-DDXGKDDI_INTERFACE_VERSION=0x300E)
+# La misma version que dxgkrnl (E6.30): las estructuras que cruzan la
+# frontera del DDI tienen que coincidir en las dos caras.
+add_definitions(-DDXGKDDI_INTERFACE_VERSION=0x4002)
 
 list(APPEND SOURCE
     wddm_dod.c)

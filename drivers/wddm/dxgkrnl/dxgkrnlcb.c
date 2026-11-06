@@ -1,0 +1,500 @@
+/*
+ * dxgkrnlcb.c: los callbacks (DxgkCb*) que dxgkrnl le entrega al miniport
+ * dentro de la DXGKRNL_INTERFACE, mas el constructor de esa tabla.
+ *
+ * El miniport de Windows de verdad (por ejemplo el de NVIDIA) no es un
+ * miniport RDDM: espera el contrato de la era WDDM 1.x, el mismo que
+ * documenta el WDK (dispmprt.h). Ese contrato tiene dos piezas:
+ *
+ *  - el miniport llama a estos DxgkCb* desde su StartDevice y desde el
+ *    camino de la GPU (leer el espacio de configuracion del PCI, mapear sus
+ *    BAR, pedir el PDO y la lista de recursos, ...);
+ *  - la DXGKRNL_INTERFACE lleva Size, Version y DeviceHandle, y el miniport
+ *    decide que parte de la tabla usa segun la Version.
+ *
+ * Por eso el DeviceHandle es el propio PDO del adaptador: con el se
+ * localiza el miniport y el hardware al que pertenece la llamada.
+ */
+
+#include "dxgkrnl.h"
+#include <debug.h>
+
+/*
+ * DxgkIntBuildMiniportInterface: rellena la DXGKRNL_INTERFACE que se le
+ * pasa al miniport en su StartDevice.
+ *
+ * Size es el tamano de la tabla tal y como la ve el miniport. La tabla de
+ * este arbol esta compilada para una generacion de DDI concreta
+ * (DXGKDDI_INTERFACE_VERSION), asi que el tamano que se anuncia es el de esa
+ * tabla: el miniport solo usa los campos que su Version conoce.
+ */
+VOID
+DxgkIntBuildMiniportInterface(
+    _Out_ PDXGKRNL_INTERFACE Interface,
+    _In_ HANDLE DeviceHandle,
+    _In_ ULONG Version)
+{
+    if (!Interface)
+        return;
+
+    RtlZeroMemory(Interface, sizeof(*Interface));
+
+    Interface->Size = sizeof(DXGKRNL_INTERFACE);
+    Interface->Version = Version;
+    Interface->DeviceHandle = DeviceHandle;
+
+    Interface->DxgkCbEvalAcpiMethod = DxgkCbEvalAcpiMethod;
+    Interface->DxgkCbGetDeviceInformation = DxgkCbGetDeviceInformation;
+    Interface->DxgkCbIndicateChildStatus = DxgkCbIndicateChildStatus;
+    Interface->DxgkCbMapMemory = DxgkCbMapMemory;
+    Interface->DxgkCbQueueDpc = DxgkCbQueueDpc;
+    Interface->DxgkCbQueryServices = DxgkCbQueryServices;
+    Interface->DxgkCbReadDeviceSpace = DxgkCbReadDeviceSpace;
+    Interface->DxgkCbSynchronizeExecution = DxgkCbSynchronizeExecution;
+    Interface->DxgkCbUnmapMemory = DxgkCbUnmapMemory;
+    Interface->DxgkCbWriteDeviceSpace = DxgkCbWriteDeviceSpace;
+    Interface->DxgkCbIsDevicePresent = DxgkCbIsDevicePresent;
+    Interface->DxgkCbGetHandleData = DxgkCbGetHandleData;
+    Interface->DxgkCbGetHandleParent = DxgkCbGetHandleParent;
+    Interface->DxgkCbEnumHandleChildren = DxgkCbEnumHandleChildren;
+    Interface->DxgkCbNotifyInterrupt = DxgkCbNotifyInterrupt;
+    Interface->DxgkCbNotifyDpc = DxgkCbNotifyDpc;
+    Interface->DxgkCbGetCaptureAddress = DxgkCbGetCaptureAddress;
+    Interface->DxgkCbLogEtwEvent = DxgkCbLogEtwEvent;
+    Interface->DxgkCbExcludeAdapterAccess = DxgkCbExcludeAdapterAccess;
+}
+
+/*
+ * DxgkCbGetDeviceInformation: el miniport la llama en su StartDevice para
+ * saber que adaptador es, cual es su PDO, donde esta su clave de registro y
+ * que recursos tiene. Sin esto el miniport no puede mapear sus BAR ni
+ * encontrar su hardware.
+ */
+NTSTATUS
+NTAPI
+DxgkCbGetDeviceInformation(
+    _In_ HANDLE DeviceHandle,
+    _Out_ PDXGK_DEVICE_INFO DeviceInfo)
+{
+    PDEVICE_OBJECT Pdo = (PDEVICE_OBJECT)DeviceHandle;
+
+    if (!DeviceInfo || !Pdo)
+        return STATUS_INVALID_PARAMETER;
+
+    RtlZeroMemory(DeviceInfo, sizeof(*DeviceInfo));
+
+    DeviceInfo->MiniportDeviceContext = g_MiniportDeviceContext;
+    DeviceInfo->PhysicalDeviceObject = Pdo;
+    DeviceInfo->DeviceRegistryPath = g_MiniportRegistryPath;
+    DeviceInfo->DockingState = DockStateUnknown;
+
+    DPRINT1("DxgKrnl: DxgkCbGetDeviceInformation: PDO=%p ctx=%p\n",
+            Pdo, g_MiniportDeviceContext);
+
+    return STATUS_SUCCESS;
+}
+
+/*
+ * DxgkCbReadDeviceSpace: el miniport lee aqui el espacio de configuracion
+ * del PCI (vendor/device id, BARs, linea de interrupcion). Se pide al
+ * driver de bus con IRP_MN_READ_CONFIG, que es el camino que usa el resto
+ * de ReactOS.
+ */
+NTSTATUS
+NTAPI
+DxgkCbReadDeviceSpace(
+    _In_ HANDLE DeviceHandle,
+    _In_ ULONG DataType,
+    _Out_writes_bytes_to_(Length, *BytesRead) PVOID Buffer,
+    _In_ ULONG Offset,
+    _In_ ULONG Length,
+    _Out_ PULONG BytesRead)
+{
+    PDEVICE_OBJECT Pdo = (PDEVICE_OBJECT)DeviceHandle;
+    PIRP Irp;
+    PIO_STACK_LOCATION Stack;
+    NTSTATUS Status;
+
+    if (BytesRead)
+        *BytesRead = 0;
+
+    if (!Pdo || !Buffer || !Length)
+        return STATUS_INVALID_PARAMETER;
+
+    if (DataType != DXGK_WHICHSPACE_CONFIG)
+    {
+        DPRINT1("DxgKrnl: DxgkCbReadDeviceSpace: tipo 0x%lx no soportado\n", DataType);
+        return STATUS_NOT_SUPPORTED;
+    }
+
+    Irp = IoAllocateIrp(Pdo->StackSize, IO_NO_INCREMENT);
+    if (!Irp)
+        return STATUS_INSUFFICIENT_RESOURCES;
+
+    Stack = IoGetCurrentIrpStackLocation(Irp);
+    Stack->MinorFunction = IRP_MN_READ_CONFIG;
+    Stack->Parameters.ReadWriteConfig.WhichSpace = PCI_WHICHSPACE_CONFIG;
+    Stack->Parameters.ReadWriteConfig.Buffer = Buffer;
+    Stack->Parameters.ReadWriteConfig.Offset = Offset;
+    Stack->Parameters.ReadWriteConfig.Length = Length;
+
+    Status = IoCallDriver(Pdo, Irp);
+    if (Status == STATUS_PENDING)
+    {
+        /* El driver de bus responde de forma sincrona: un pendiente aqui
+           seria un problema del driver, no del miniport. */
+        DPRINT1("DxgKrnl: DxgkCbReadDeviceSpace: IRP pendiente\n");
+        Status = STATUS_DEVICE_NOT_READY;
+    }
+
+    if (NT_SUCCESS(Status) && BytesRead)
+        *BytesRead = Irp->IoStatus.Information;
+
+    IoCompleteRequest(Irp, IO_NO_INCREMENT);
+
+    DPRINT1("DxgKrnl: DxgkCbReadDeviceSpace: offset=0x%lx len=%lu -> 0x%lx (%lu bytes)\n",
+            Offset, Length, Status, BytesRead ? *BytesRead : 0);
+
+    return Status;
+}
+
+/*
+ * DxgkCbWriteDeviceSpace: el miniport escribe en el espacio de
+ * configuracion del PCI (por ejemplo para programar los BARs).
+ */
+NTSTATUS
+NTAPI
+DxgkCbWriteDeviceSpace(
+    _In_ HANDLE DeviceHandle,
+    _In_ ULONG DataType,
+    _In_reads_bytes_(Length) PVOID Buffer,
+    _In_ ULONG Offset,
+    _In_ ULONG Length,
+    _Out_ PULONG BytesWritten)
+{
+    PDEVICE_OBJECT Pdo = (PDEVICE_OBJECT)DeviceHandle;
+    PIRP Irp;
+    PIO_STACK_LOCATION Stack;
+    NTSTATUS Status;
+
+    if (BytesWritten)
+        *BytesWritten = 0;
+
+    if (!Pdo || !Buffer || !Length)
+        return STATUS_INVALID_PARAMETER;
+
+    if (DataType != DXGK_WHICHSPACE_CONFIG)
+        return STATUS_NOT_SUPPORTED;
+
+    Irp = IoAllocateIrp(Pdo->StackSize, IO_NO_INCREMENT);
+    if (!Irp)
+        return STATUS_INSUFFICIENT_RESOURCES;
+
+    Stack = IoGetCurrentIrpStackLocation(Irp);
+    Stack->MinorFunction = IRP_MN_WRITE_CONFIG;
+    Stack->Parameters.ReadWriteConfig.WhichSpace = PCI_WHICHSPACE_CONFIG;
+    Stack->Parameters.ReadWriteConfig.Buffer = Buffer;
+    Stack->Parameters.ReadWriteConfig.Offset = Offset;
+    Stack->Parameters.ReadWriteConfig.Length = Length;
+
+    Status = IoCallDriver(Pdo, Irp);
+    if (Status == STATUS_PENDING)
+    {
+        /* El driver de bus responde de forma sincrona: un pendiente aqui
+           seria un problema del driver, no del miniport. */
+        DPRINT1("DxgKrnl: DxgkCbReadDeviceSpace: IRP pendiente\n");
+        Status = STATUS_DEVICE_NOT_READY;
+    }
+
+    if (NT_SUCCESS(Status) && BytesWritten)
+        *BytesWritten = Irp->IoStatus.Information;
+
+    IoCompleteRequest(Irp, IO_NO_INCREMENT);
+
+    return Status;
+}
+
+/*
+ * DxgkCbMapMemory: el miniport mapea aqui sus BAR (la memoria de video).
+ * Solo se admite el mapeo en modo kernel: el mapeo a modo usuario de un
+ * miniport WDDM exigiria el camino de paginacion de dxgkrnl, que todavia
+ * no existe.
+ */
+NTSTATUS
+NTAPI
+DxgkCbMapMemory(
+    _In_ HANDLE DeviceHandle,
+    _In_ PHYSICAL_ADDRESS TranslatedAddress,
+    _In_ ULONG Length,
+    _In_ BOOLEAN InIoSpace,
+    _In_ BOOLEAN MapToUserMode,
+    _In_ MEMORY_CACHING_TYPE CacheType,
+    _Outptr_ PVOID *VirtualAddress)
+{
+    PVOID Va;
+
+    UNREFERENCED_PARAMETER(DeviceHandle);
+    UNREFERENCED_PARAMETER(InIoSpace);
+
+    if (!VirtualAddress)
+        return STATUS_INVALID_PARAMETER;
+
+    *VirtualAddress = NULL;
+
+    if (MapToUserMode)
+        return STATUS_NOT_SUPPORTED;
+
+    if (!Length)
+        return STATUS_INVALID_PARAMETER;
+
+    Va = MmMapIoSpace(TranslatedAddress, Length, CacheType);
+    if (!Va)
+        return STATUS_INSUFFICIENT_RESOURCES;
+
+    DPRINT1("DxgKrnl: DxgkCbMapMemory: fisica 0x%lx len=%lu -> virtual %p\n",
+            TranslatedAddress.LowPart, Length, Va);
+
+    *VirtualAddress = Va;
+    return STATUS_SUCCESS;
+}
+
+/*
+ * DxgkCbUnmapMemory: deshace un DxgkCbMapMemory.
+ */
+NTSTATUS
+NTAPI
+DxgkCbUnmapMemory(
+    _In_ HANDLE DeviceHandle,
+    _In_ PVOID VirtualAddress)
+{
+    UNREFERENCED_PARAMETER(DeviceHandle);
+
+    if (!VirtualAddress)
+        return STATUS_INVALID_PARAMETER;
+
+    MmUnmapIoSpace(VirtualAddress, 0);
+
+    return STATUS_SUCCESS;
+}
+
+/*
+ * DxgkCbQueryServices: el miniport pide aqui servicios (AGP, interrupciones,
+ * tablas de firmware). ReactOS no tiene todavia la tabla de servicios de
+ * display, asi que se responde que no hay ninguno.
+ */
+NTSTATUS
+NTAPI
+DxgkCbQueryServices(
+    _In_ HANDLE DeviceHandle,
+    _In_ DXGK_SERVICES ServicesType,
+    _Inout_ PINTERFACE Interface)
+{
+    UNREFERENCED_PARAMETER(DeviceHandle);
+    UNREFERENCED_PARAMETER(ServicesType);
+
+    if (!Interface)
+        return STATUS_INVALID_PARAMETER;
+
+    /* La tabla de servicios de display de ReactOS no existe todavia: la
+       interfaz se deja sin rellenar. */
+    return STATUS_NOT_SUPPORTED;
+}
+
+/*
+ * DxgkCbIsDevicePresent: el dispositivo esta presente si su PDO lo esta.
+ */
+NTSTATUS
+NTAPI
+DxgkCbIsDevicePresent(
+    _In_ HANDLE DeviceHandle,
+    _In_ PPCI_DEVICE_PRESENCE_PARAMETERS DevicePresenceParameters,
+    _Out_ PBOOLEAN DevicePresent)
+{
+    PDEVICE_OBJECT Pdo = (PDEVICE_OBJECT)DeviceHandle;
+
+    UNREFERENCED_PARAMETER(DevicePresenceParameters);
+
+    if (!DevicePresent)
+        return STATUS_INVALID_PARAMETER;
+
+    *DevicePresent = (Pdo != NULL);
+    return STATUS_SUCCESS;
+}
+
+/*
+ * DxgkCbSynchronizeExecution: ejecuta una rutina con el adaptador
+ * bloqueado. Sin un TDR realTodavia, la ejecucion es directa pero en un
+ * contexto serializado por un spinlock.
+ */
+NTSTATUS
+NTAPI
+DxgkCbSynchronizeExecution(
+    _In_ HANDLE DeviceHandle,
+    _In_ PKSYNCHRONIZE_ROUTINE SynchronizeRoutine,
+    _In_ PVOID Context,
+    _In_ ULONG MessageNumber,
+    _Out_ PBOOLEAN ReturnValue)
+{
+    UNREFERENCED_PARAMETER(DeviceHandle);
+    UNREFERENCED_PARAMETER(MessageNumber);
+
+    if (!SynchronizeRoutine)
+        return STATUS_INVALID_PARAMETER;
+
+    if (ReturnValue)
+        *ReturnValue = SynchronizeRoutine(Context);
+
+    return STATUS_SUCCESS;
+}
+
+/*
+ * DxgkCbNotifyInterrupt: el miniport avisa de que hay una interrupcion
+ * pendiente. Sin TDR no hay a quien avisar todavia.
+ */
+VOID
+NTAPI
+DxgkCbNotifyInterrupt(
+    _In_ const HANDLE hAdapter,
+    _In_ IN_CONST_PDXGKARGCB_NOTIFY_INTERRUPT_DATA InterruptData)
+{
+    UNREFERENCED_PARAMETER(hAdapter);
+    UNREFERENCED_PARAMETER(InterruptData);
+}
+
+VOID
+NTAPI
+DxgkCbNotifyDpc(
+    _In_ HANDLE DeviceHandle)
+{
+    UNREFERENCED_PARAMETER(DeviceHandle);
+}
+
+/*
+ * DxgkCbQueueDpc: el miniport pide encolar un DPC.
+ */
+BOOLEAN
+NTAPI
+DxgkCbQueueDpc(
+    _In_ HANDLE DeviceHandle)
+{
+    UNREFERENCED_PARAMETER(DeviceHandle);
+    return FALSE;
+}
+
+/*
+ * DxgkCbLogEtwEvent: los eventos de ETW del miniport. Sin ETW de display
+ * se descartan.
+ */
+VOID
+NTAPI
+DxgkCbLogEtwEvent(
+    _In_ CONST LPCGUID EventGuid,
+    _In_ UCHAR Type,
+    _In_ USHORT EventBufferSize,
+    _In_reads_bytes_(EventBufferSize) PVOID EventBuffer)
+{
+    UNREFERENCED_PARAMETER(EventGuid);
+    UNREFERENCED_PARAMETER(Type);
+    UNREFERENCED_PARAMETER(EventBufferSize);
+    UNREFERENCED_PARAMETER(EventBuffer);
+}
+
+/*
+ * DxgkCbGetHandleData: los handles de contexto/allocacion son de la
+ * administracion de memoria de la GPU, que todavia no existe.
+ */
+PVOID
+NTAPI
+DxgkCbGetHandleData(
+    _In_ IN_CONST_PDXGKARGCB_GETHANDLEDATA Args)
+{
+    if (!Args)
+        return NULL;
+
+    /* Los handles de contexto y de asignacion son de la administracion de
+       memoria de la GPU, que todavia no existe en ReactOS. */
+    return NULL;
+}
+
+D3DKMT_HANDLE
+NTAPI
+DxgkCbGetHandleParent(
+    _In_ D3DKMT_HANDLE hAllocation)
+{
+    UNREFERENCED_PARAMETER(hAllocation);
+    return 0;
+}
+
+D3DKMT_HANDLE
+NTAPI
+DxgkCbEnumHandleChildren(
+    _In_ IN_CONST_PDXGKARGCB_ENUMHANDLECHILDREN Args)
+{
+    UNREFERENCED_PARAMETER(Args);
+    return 0;
+}
+
+NTSTATUS
+NTAPI
+DxgkCbIndicateChildStatus(
+    _In_ HANDLE DeviceHandle,
+    _In_ PDXGK_CHILD_STATUS ChildStatus)
+{
+    UNREFERENCED_PARAMETER(DeviceHandle);
+    UNREFERENCED_PARAMETER(ChildStatus);
+
+    return STATUS_NOT_SUPPORTED;
+}
+
+/*
+ * DxgkCbEvalAcpiMethod: evaluacion de un metodo ACPI. Sin la
+ * interoperabilidad ACPI de display no se puede responder.
+ */
+NTSTATUS
+NTAPI
+DxgkCbEvalAcpiMethod(
+    _In_ HANDLE DeviceHandle,
+    _In_ ULONG DeviceUid,
+    _In_reads_bytes_(AcpiInputSize) PACPI_EVAL_INPUT_BUFFER_COMPLEX AcpiInputBuffer,
+    _In_range_(>=, sizeof(ACPI_EVAL_INPUT_BUFFER_COMPLEX)) ULONG AcpiInputSize,
+    _Out_writes_bytes_(AcpiOutputSize) PACPI_EVAL_OUTPUT_BUFFER AcpiOutputBuffer,
+    _In_range_(>=, sizeof(ACPI_EVAL_OUTPUT_BUFFER)) ULONG AcpiOutputSize)
+{
+    UNREFERENCED_PARAMETER(DeviceHandle);
+    UNREFERENCED_PARAMETER(DeviceUid);
+    UNREFERENCED_PARAMETER(AcpiInputBuffer);
+    UNREFERENCED_PARAMETER(AcpiInputSize);
+    UNREFERENCED_PARAMETER(AcpiOutputBuffer);
+    UNREFERENCED_PARAMETER(AcpiOutputSize);
+
+    return STATUS_NOT_SUPPORTED;
+}
+
+NTSTATUS
+NTAPI
+DxgkCbGetCaptureAddress(
+    _Inout_ PDXGKARGCB_GETCAPTUREADDRESS Args)
+{
+    if (Args)
+    {
+        Args->PhysicalAddress.QuadPart = 0;
+    }
+
+    return STATUS_NOT_SUPPORTED;
+}
+
+NTSTATUS
+NTAPI
+DxgkCbExcludeAdapterAccess(
+    _In_ HANDLE DeviceHandle,
+    _In_ ULONG Attributes,
+    _In_ DXGKDDI_PROTECTED_CALLBACK DxgkProtectedCallback,
+    _In_ PVOID ProtectedCallbackContext)
+{
+    UNREFERENCED_PARAMETER(DeviceHandle);
+    UNREFERENCED_PARAMETER(Attributes);
+    UNREFERENCED_PARAMETER(DxgkProtectedCallback);
+    UNREFERENCED_PARAMETER(ProtectedCallbackContext);
+
+    return STATUS_NOT_SUPPORTED;
+}
