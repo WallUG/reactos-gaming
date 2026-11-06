@@ -770,20 +770,23 @@ DxgkInitializeCore(
     g_DxgkrnlInitialized = TRUE;
 
     DPRINT1("DxgKrnl: version DDI negociada 0x%lx\n", g_MiniportDdiVersion);
+    DPRINT1("DxgKrnl: contrato del miniport: %s\n",
+            g_MiniportIsRddm ? "RDDM (adaptador sintetico)" : "WDDM (PDO real del PCI)");
 
     /* El nombre del servicio que registro el miniport ("WddmDod") es lo que
      * se devuelve cuando win32k pregunta por el nombre del driver. */
     if (RegistryPath && RegistryPath->Length && RegistryPath->Buffer)
     {
         const WCHAR *Name = RegistryPath->Buffer;
-        USHORT MaxChars = RegistryPath->MaximumLength / sizeof(WCHAR);
         USHORT NameChars = 0;
         USHORT Start;
 
-        /* El miniport de Windows recorta la Length de la ruta, asi que el
-           final de la cadena se busca hasta elterminador (con el tope de
-           MaximumLength). */
-        while (NameChars < MaxChars && Name[NameChars] != L'\0')
+        /* El miniport de Windows recorta la Length Y la MaximumLength de la
+           ruta (dejan 4 bytes), pero el buffer sigue siendo la cadena
+           terminada en NUL, asi que el final se busca ahi (con un tope
+           razonable). */
+        while (NameChars < RTL_NUMBER_OF(g_DxgkrnlMiniportName) &&
+               Name[NameChars] != L'\0')
             NameChars++;
 
         Start = NameChars;
@@ -815,7 +818,7 @@ DxgkInitializeCore(
      * AddDevice de WDM: el PnP se lo llama con el PDO real del adaptador y
      * ahi es donde hay que darle su DxgkDdiAddDevice.
      */
-    if (!IsRddmMiniport)
+    if (!g_MiniportIsRddm)
     {
         g_MiniportDriverObject = DriverObject;
 
@@ -823,10 +826,12 @@ DxgkInitializeCore(
         {
             /* La Length del miniport de Windows no es fiable (la recorta),
                asi que la ruta se toma hasta el terminador. */
-            USHORT MaxChars = RegistryPath->MaximumLength / sizeof(WCHAR);
             USHORT Chars = 0;
 
-            while (Chars < MaxChars && RegistryPath->Buffer[Chars] != L'\0')
+            /* La Length y la MaximumLength del miniport de Windows estan
+               recortadas: el final de la ruta se busca en el buffer. */
+            while (Chars < RTL_NUMBER_OF(g_MiniportRegistryPathBuffer) &&
+                   RegistryPath->Buffer[Chars] != L'\0')
                 Chars++;
 
             if (Chars < RTL_NUMBER_OF(g_MiniportRegistryPathBuffer))
