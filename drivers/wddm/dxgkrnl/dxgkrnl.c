@@ -598,6 +598,7 @@ DxgkMiniportAttachThread(
     }
 
     DPRINT1("DxgKrnl: miniport real: PDO %p\n", Pdo);
+
     DxgkAttachThirdPartyMiniport(Pdo);
 }
 
@@ -891,7 +892,7 @@ DxgkInitializeCore(
      * se le da el adaptador sintetico: se queda registrado y cargado, pero sin
      * controlar el display, que es lo que falta por hacer (E6.30).
      */
-    if (!IsRddmMiniport)
+    if (!g_MiniportIsRddm)
     {
         DPRINT1("DxgKrnl: miniport de Windows: no se crea el adaptador sintetico\n");
         DPRINT1("DxgKrnl: el PDO real del PCI se lo da el PnP (E6.30)\n");
