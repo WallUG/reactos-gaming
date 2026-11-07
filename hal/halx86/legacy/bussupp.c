@@ -981,6 +981,31 @@ HalpDebugPciDumpBus(IN PBUS_HANDLER BusHandler,
                      RomRegister & 0xFFFFF800,
                      (RomRegister & 0x2) ? "habilitado" : "deshabilitado");
             DbgPrint("\n");
+
+            /*
+             * Habilitar el ROM de expansion (bit 1 del registro 0x30). La
+             * firmware deja la direccion puesta pero el bit apagado, y un
+             * driver de display (como el propietario de NVIDIA) necesita
+             * leer la VBIOS de ahi para poder inicializar la GPU: sin esto
+             * se lo lleva por delante y revienta la pila.
+             *
+             * Se hace aqui, en la deteccion, porque es antes de que se
+             * cargue ningun driver: el StartDevice del bus llega tarde
+             * (el DriverEntry del miniport ya se ha ejecutado).
+             */
+            if (!(RomRegister & 0x2) && (RomRegister & 0xFFFFF800))
+            {
+                ULONG Enabled = RomRegister | 0x2;
+
+                HalpWritePCIConfig(BusHandler,
+                                   PciSlot,
+                                   &Enabled,
+                                   0x30,
+                                   sizeof(ULONG));
+
+                DbgPrint("\tExpansion ROM habilitado (%08lx)\n",
+                         Enabled & 0xFFFFF800);
+            }
         }
     }
 
