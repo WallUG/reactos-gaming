@@ -1547,9 +1547,31 @@ IoGetDeviceProperty(IN PDEVICE_OBJECT DeviceObject,
             PIP_REGISTRY_DATA(REGSTR_VAL_CONFIGFLAGS, REG_DWORD);
             break;
         case DevicePropertyResourceRequirements:
-            PIP_UNIMPLEMENTED();
+        {
+            /* Los requisitos de recursos que el PnP calculo para el
+               dispositivo. Un driver de display los necesita para saber que
+               recursos espera. */
+            PCM_RESOURCE_LIST Requirements = DeviceNode->ResourceList;
+
+            if (!Requirements)
+                return STATUS_NOT_SUPPORTED;
+
+            PIP_RETURN_DATA(PnpDetermineResourceListSize(Requirements), Requirements);
+            break;
+        }
         case DevicePropertyAllocatedResources:
-            PIP_UNIMPLEMENTED();
+        {
+            /* Los recursos traducidos (los que el dispositivo tiene de
+               verdad: sus BAR, sus IRQ, sus puertos). Es lo que necesita un
+               miniport de display para trabajar con su hardware. */
+            PCM_RESOURCE_LIST Resources = DeviceNode->ResourceListTranslated;
+
+            if (!Resources)
+                return STATUS_NOT_SUPPORTED;
+
+            PIP_RETURN_DATA(PnpDetermineResourceListSize(Resources), Resources);
+            break;
+        }
         default:
             return STATUS_INVALID_PARAMETER_2;
     }

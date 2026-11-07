@@ -17,6 +17,7 @@ static BOOLEAN g_MiniportIsRddm = TRUE;
 PDRIVER_OBJECT g_MiniportDriverObject = NULL;
 PVOID g_MiniportDeviceContext = NULL;
 PDEVICE_OBJECT g_MiniportPdo = NULL;
+PCM_RESOURCE_LIST g_MiniportResourceList = NULL;
 UNICODE_STRING g_MiniportRegistryPath;
 static WCHAR g_MiniportRegistryPathBuffer[512];
 static BOOLEAN g_MiniportAttachStarted = FALSE;

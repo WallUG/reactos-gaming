@@ -88,6 +88,47 @@ DxgkCbGetDeviceInformation(
     DeviceInfo->DeviceRegistryPath = g_MiniportRegistryPath;
     DeviceInfo->DockingState = DockStateUnknown;
 
+    /*
+     * Los recursos traducidos del dispositivo (sus BAR, su IRQ, sus
+     * puertos): el miniport los necesita para saber donde esta su hardware.
+     * Los pide el PnP con DevicePropertyAllocatedResources.
+     */
+    if (!g_MiniportResourceList)
+    {
+        ULONG Length = 0;
+        NTSTATUS Status;
+
+        Status = IoGetDeviceProperty(Pdo,
+                                     DevicePropertyAllocatedResources,
+                                     0,
+                                     NULL,
+                                     &Length);
+        if (NT_SUCCESS(Status) && Length)
+        {
+            PCM_RESOURCE_LIST Resources = ExAllocatePool(NonPagedPool, Length);
+
+            if (Resources)
+            {
+                Status = IoGetDeviceProperty(Pdo,
+                                             DevicePropertyAllocatedResources,
+                                             Length,
+                                             Resources,
+                                             &Length);
+                if (NT_SUCCESS(Status))
+                {
+                    g_MiniportResourceList = Resources;
+                    DPRINT1("DxgKrnl: recursos del dispositivo: %lu bytes\n", Length);
+                }
+                else
+                {
+                    ExFreePool(Resources);
+                }
+            }
+        }
+    }
+
+    DeviceInfo->TranslatedResourceList = g_MiniportResourceList;
+
     DPRINT1("DxgKrnl: DxgkCbGetDeviceInformation: PDO=%p ctx=%p\n",
             Pdo, g_MiniportDeviceContext);
 
