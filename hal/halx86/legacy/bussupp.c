@@ -1561,6 +1561,23 @@ HalGetBusDataByOffset(IN BUS_DATA_TYPE BusDataType,
                                  Offset,
                                  Length);
 
+    /*
+     * Modo de prueba: el dispositivo de pruebas de QEMU (1b36:0002) se
+     * presenta como una NVIDIA GeForce GT 710 (10de:128b). Asi el driver
+     * propietario se carga y se puede depurar el camino del miniport sin
+     * la GPU de verdad; el resto del espacio de configuracion es el real.
+     */
+    if (BusDataType == PCIConfiguration && Status >= 4 && Offset == 0)
+    {
+        PUSHORT Config = (PUSHORT)Buffer;
+
+        if (Config[0] == 0x1B36)
+        {
+            Config[0] = 0x10DE;
+            Config[1] = 0x128B;
+        }
+    }
+
     /* Dereference the handler and return */
     HalDereferenceBusHandler(Handler);
     return Status;

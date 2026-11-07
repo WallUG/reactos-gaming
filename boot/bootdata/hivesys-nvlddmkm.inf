@@ -1,0 +1,23 @@
+[Version]
+Signature = "$Windows NT$"
+
+[AddReg]
+
+; Driver propietario de NVIDIA (365.19) para probar el camino WDDM sin la
+; GPU de verdad: en QEMU el dispositivo de pruebas (1b36:0002) se presenta
+; como una GeForce GT 710 (10de:128b) y este servicio lo carga.
+HKLM,"SYSTEM\CurrentControlSet\Services\NVLDDMKM","DisplayName",0x00000000,"NVIDIA GeForce GT 710"
+HKLM,"SYSTEM\CurrentControlSet\Services\NVLDDMKM","ErrorControl",0x00010001,0x00000000
+HKLM,"SYSTEM\CurrentControlSet\Services\NVLDDMKM","Group",0x00000000,"Video"
+HKLM,"SYSTEM\CurrentControlSet\Services\NVLDDMKM","ImagePath",0x00020000,"System32\drivers\nvlddmkm.sys"
+HKLM,"SYSTEM\CurrentControlSet\Services\NVLDDMKM","Start",0x00010001,0x00000003
+HKLM,"SYSTEM\CurrentControlSet\Services\NVLDDMKM","Type",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\NVLDDMKM","Tag",0x00010001,0x00000001
+
+; El PnP engancha el driver al dispositivo con estos IDs. En QEMU el
+; dispositivo de pruebas se presenta como 10de:128b (ver el HAL).
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#VEN_10DE&DEV_128B","Service",0x00000000,"NVLDDMKM"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#VEN_10DE&DEV_128B","ClassGUID",0x00000000,"{4D36E97D-E325-11CE-BFC1-08002BE10318}"
+
+; dxgkrnl tiene que estar cuando el miniport busca \Device\DxgKrnl.
+HKLM,"SYSTEM\CurrentControlSet\Services\DXGKrnl","Start",0x00010001,0x00000000

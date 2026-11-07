@@ -1406,6 +1406,32 @@ PdoStartDevice(
                                0x30,
                                sizeof(ULONG));
 
+        /*
+         * Los BARs del dispositivo: es lo que necesita saber un driver de
+         * display (la VBIOS vive en el ROM y los registros de la GPU en
+         * un BAR). Solo informativo: no se toca el hardware.
+         */
+        {
+            ULONG Bar;
+            ULONG BarValue[6];
+
+            HalGetBusDataByOffset(PCIConfiguration,
+                                   DeviceExtension->PciDevice->BusNumber,
+                                   DeviceExtension->PciDevice->SlotNumber.u.AsULONG,
+                                   BarValue,
+                                   0x10,
+                                   sizeof(BarValue));
+
+            DPRINT1("pci!PdoStartDevice: BARs del dispositivo %x:%x:",
+                    DeviceExtension->PciDevice->BusNumber,
+                    DeviceExtension->PciDevice->SlotNumber.u.AsULONG);
+            for (Bar = 0; Bar < 6; Bar++)
+            {
+                DPRINT1(" [%lu]=%08x", Bar, BarValue[Bar]);
+            }
+            DPRINT1("\n");
+        }
+
         if (RomRegister != 0)
         {
             /*

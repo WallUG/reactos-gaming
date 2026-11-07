@@ -506,20 +506,6 @@ FdoPnpControl(
             Status = STATUS_NOT_IMPLEMENTED;
             break;
 #endif
-        /*
-         * El espacio de configuracion del PCI. El PDO comparte DriverObject
-         * con el FDO, asi que los IRPs del PDO tambien llegan aqui: un
-         * miniport de display los usa para leer sus BARs a traves de
-         * DxgkCbReadDeviceSpace.
-         */
-        case IRP_MN_READ_CONFIG:
-            Status = PdoReadConfig(DeviceObject, Irp, IrpSp);
-            break;
-
-        case IRP_MN_WRITE_CONFIG:
-            Status = PdoWriteConfig(DeviceObject, Irp, IrpSp);
-            break;
-
         case IRP_MN_QUERY_DEVICE_RELATIONS:
             if (IrpSp->Parameters.QueryDeviceRelations.Type != BusRelations)
                 break;

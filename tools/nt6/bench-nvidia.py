@@ -1,0 +1,120 @@
+#!/usr/bin/env python3
+"""Banco de pruebas del miniport WDDM de NVIDIA sin la GPU de verdad.
+
+QEMU trae un dispositivo PCI de pruebas (1b36:0005) que el HAL de ReactOS
+presenta como una GeForce GT 710 (10de:128b), asi que el driver propietario
+se carga y se puede depurar el camino del miniport (DpiInitialize,
+DxgkDdiAddDevice, DxgkDdiStartDevice) sin la tarjeta de verdad.
+
+Uso:
+    bench-nvidia.py [--iso RUTA] [--commands "bt,regs,u @eip"] [--timeout N]
+
+Con --commands se mandan ordenes al depurador del kernel (kdb) cuando el
+invitado se para en el prompt y se imprime lo que conteste.
+"""
+
+import argparse
+import os
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+
+DEFAULT_ISO = "/home/demox/build-nt6nddi/bootcd.iso"
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--iso", default=DEFAULT_ISO)
+    parser.add_argument("--commands", default="bt")
+    parser.add_argument("--timeout", type=int, default=180)
+    parser.add_argument("--memory", default="512")
+    parser.add_argument("--membar", default="268435456")
+    parser.add_argument("--serial-log", default=None)
+    args = parser.parse_args()
+
+    work = tempfile.mkdtemp(prefix="bench-nv-")
+    sock_path = os.path.join(work, "serial.sock")
+    serial_log = args.serial_log or os.path.join(work, "serial.log")
+
+    command = [
+        "qemu-system-i386",
+        "-m", args.memory,
+        "-cdrom", args.iso,
+        "-device", "pci-testdev,membar=%s" % args.membar,
+        "-boot", "d",
+        "-display", "none",
+        "-no-reboot",
+        "-chardev", "socket,id=ser0,path=%s,server=on,wait=off" % sock_path,
+        "-serial", "chardev:ser0",
+    ]
+
+    process = subprocess.Popen(command, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL)
+
+    # El socket aparece cuando QEMU esta listo
+    for _ in range(100):
+        if os.path.exists(sock_path):
+            break
+        time.sleep(0.1)
+    else:
+        print("QEMU no arranco", file=sys.stderr)
+        process.kill()
+        return 1
+
+    client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    client.connect(sock_path)
+    client.settimeout(1.0)
+
+    log = open(serial_log, "w", encoding="utf-8", errors="ignore")
+    pending = b""
+    deadline = time.time() + args.timeout
+    sent = False
+    buffer = b""
+
+    while time.time() < deadline:
+        try:
+            data = client.recv(65536)
+        except socket.timeout:
+            data = b""
+        if data:
+            buffer += data
+            log.write(data.decode("utf-8", "ignore"))
+            log.flush()
+            pending += data
+            if not sent and (b"boipt" in pending or b"kdb:>" in pending):
+                # El primer prompt del kernel es el de "break/ignore"; se
+                # responde "i" (ignorar) y luego se mandan las ordenes.
+                client.sendall(b"i\n")
+                time.sleep(1.0)
+                for command_line in args.commands.split(","):
+                    client.sendall((command_line.strip() + "\n").encode())
+                    time.sleep(1.5)
+                sent = True
+                pending = b""
+        else:
+            if process.poll() is not None:
+                break
+
+    log.close()
+    try:
+        client.close()
+    except OSError:
+        pass
+    if process.poll() is None:
+        process.kill()
+
+    print("=== log serie: %s ===" % serial_log)
+    text = buffer.decode("utf-8", "ignore")
+    interesting = [line for line in text.splitlines()
+                   if any(key in line for key in ("nvLDDMkm", "DxgKrnl", "kdb:>",
+                                                 "Frames:", "Fatal", "Assertion",
+                                                 "Exception"))]
+    for line in interesting[-80:]:
+        print(line[:150])
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

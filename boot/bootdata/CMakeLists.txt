@@ -21,6 +21,14 @@ if(DLL_EXPORT_VERSION GREATER_EQUAL 0x600)
     add_registry_inf(hivesys-dxgkrnl.inf)
 endif()
 
+# Driver propietario de NVIDIA para el banco de pruebas WDDM (QEMU con el
+# dispositivo de pruebas presentado como una GT 710).
+if(DLL_EXPORT_VERSION GREATER_EQUAL 0x600 AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/livecd/nvlddmkm.sys)
+    add_registry_inf(hivesys-nvlddmkm.inf)
+    add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/livecd/nvlddmkm.sys
+               DESTINATION reactos/system32/drivers NO_CAB FOR all)
+endif()
+
 # Regtest
 add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/bootcdregtest/regtest.cmd DESTINATION reactos/bin FOR all)
 
