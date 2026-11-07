@@ -1317,6 +1317,17 @@ IofCallDriver(IN PDEVICE_OBJECT DeviceObject,
     /* Get the Device Object */
     StackPtr->DeviceObject = DeviceObject;
 
+    /*
+     * El IRP necesita saber que hilo lo envia: al completarlo, el gestor
+     * de E/S encola un APC en ese hilo. Los IRPs que asigna un driver con
+     * IoAllocateIrp no lo tienen, y sin esto el kernel peta al completarlos
+     * (el APC se inicializa sobre un TCB nulo).
+     */
+    if (!Irp->Tail.Overlay.Thread)
+    {
+        Irp->Tail.Overlay.Thread = PsGetCurrentThread();
+    }
+
     /* Call it */
     return DriverObject->MajorFunction[StackPtr->MajorFunction](DeviceObject,
                                                                 Irp);

@@ -179,6 +179,8 @@ DxgkCbReadDeviceSpace(
     Stack->Parameters.ReadWriteConfig.Offset = Offset;
     Stack->Parameters.ReadWriteConfig.Length = Length;
 
+    Irp->IoStatus.Status = STATUS_NOT_SUPPORTED;
+
     Status = IoCallDriver(Pdo, Irp);
     if (Status == STATUS_PENDING)
     {
@@ -187,11 +189,20 @@ DxgkCbReadDeviceSpace(
         DPRINT1("DxgKrnl: DxgkCbReadDeviceSpace: IRP pendiente\n");
         Status = STATUS_DEVICE_NOT_READY;
     }
+    else
+    {
+        Status = Irp->IoStatus.Status;
+    }
 
     if (NT_SUCCESS(Status) && BytesRead)
         *BytesRead = Irp->IoStatus.Information;
 
-    IoCompleteRequest(Irp, IO_NO_INCREMENT);
+    /*
+     * El IRP ya lo ha completado el driver de destino: aqui solo se
+     * libera. Completarlo otra vez es un bugcheck
+     * (MULTIPLE_IRP_COMPLETE_REQUESTS, 0x44).
+     */
+    IoFreeIrp(Irp);
 
     DPRINT1("DxgKrnl: DxgkCbReadDeviceSpace: offset=0x%lx len=%lu -> 0x%lx (%lu bytes)\n",
             Offset, Length, Status, BytesRead ? *BytesRead : 0);
@@ -238,19 +249,26 @@ DxgkCbWriteDeviceSpace(
     Stack->Parameters.ReadWriteConfig.Offset = Offset;
     Stack->Parameters.ReadWriteConfig.Length = Length;
 
+    Irp->IoStatus.Status = STATUS_NOT_SUPPORTED;
+
     Status = IoCallDriver(Pdo, Irp);
     if (Status == STATUS_PENDING)
     {
         /* El driver de bus responde de forma sincrona: un pendiente aqui
            seria un problema del driver, no del miniport. */
-        DPRINT1("DxgKrnl: DxgkCbReadDeviceSpace: IRP pendiente\n");
+        DPRINT1("DxgKrnl: DxgkCbWriteDeviceSpace: IRP pendiente\n");
         Status = STATUS_DEVICE_NOT_READY;
+    }
+    else
+    {
+        Status = Irp->IoStatus.Status;
     }
 
     if (NT_SUCCESS(Status) && BytesWritten)
         *BytesWritten = Irp->IoStatus.Information;
 
-    IoCompleteRequest(Irp, IO_NO_INCREMENT);
+    /* El IRP ya lo ha completado el driver de destino: solo se libera. */
+    IoFreeIrp(Irp);
 
     return Status;
 }

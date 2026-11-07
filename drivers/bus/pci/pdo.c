@@ -1447,7 +1447,7 @@ PdoStartDevice(
     return STATUS_SUCCESS;
 }
 
-static NTSTATUS
+NTSTATUS
 PdoReadConfig(
     IN PDEVICE_OBJECT DeviceObject,
     IN PIRP Irp,
@@ -1476,7 +1476,7 @@ PdoReadConfig(
 }
 
 
-static NTSTATUS
+NTSTATUS
 PdoWriteConfig(
     IN PDEVICE_OBJECT DeviceObject,
     IN PIRP Irp,
