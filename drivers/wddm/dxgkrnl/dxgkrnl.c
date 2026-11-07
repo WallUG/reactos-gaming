@@ -918,6 +918,41 @@ DxgkCreateAdapterFdo(
     DPRINT1("DxgKrnl: FDO del adaptador apilado sobre %p (lower %p)\n",
             TopOfStack, Lower);
 
+    /*
+     * Vuelca el espacio de configuracion del PCI: el miniport decide si
+     * tiene recursos suficientes solo con esto (el de NVIDIA devuelve
+     * STATUS_INSUFFICIENT_RESOURCES si no), asi que hay que ver lo que ve.
+     */
+    {
+        UCHAR Config[256];
+        ULONG BytesRead = 0;
+        NTSTATUS Status;
+        ULONG i;
+
+        Status = DxgkCbReadDeviceSpace((HANDLE)PhysicalDeviceObject,
+                                       DXGK_WHICHSPACE_CONFIG,
+                                       Config,
+                                       0,
+                                       sizeof(Config),
+                                       &BytesRead);
+        if (NT_SUCCESS(Status))
+        {
+            DPRINT1("DxgKrnl: PCI vendor=%04x device=%04x command=%04x status=%04x\n",
+                    *(USHORT *)&Config[0], *(USHORT *)&Config[2],
+                    *(USHORT *)&Config[4], *(USHORT *)&Config[6]);
+            for (i = 0; i < 6; i++)
+            {
+                DPRINT1("DxgKrnl:   BAR%lu = %08x\n", i, *(ULONG *)&Config[0x10 + i * 4]);
+            }
+            DPRINT1("DxgKrnl:   ROM(0x30) = %08x  IRQ(0x3c) = %02x\n",
+                    *(ULONG *)&Config[0x30], Config[0x3c]);
+        }
+        else
+        {
+            DPRINT1("DxgKrnl: no puedo leer la configuracion del PCI: 0x%08x\n", Status);
+        }
+    }
+
     /* Invoca al miniport si DpiInitialize lo registro. Con el miniport
        RDDM el PDO es el sintetico; con uno de Windows es el PDO real del
        dispositivo PCI (el PnP llama al AddDevice de dxgkrnl, que es el que

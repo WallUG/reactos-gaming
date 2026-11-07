@@ -1387,6 +1387,44 @@ PdoStartDevice(
         DBGPRINT("[I/O space enable] ");
     }
 
+    /*
+     * El ROM de expansion (el registro 0x30). Un driver de display lo
+     * necesita: la VBIOS de la tarjeta vive ahi, y sin el bit de
+     * habilitacion (bit 1 de ese registro) el driver no la puede leer
+     * (manda un STATUS_INSUFFICIENT_RESOURCES al arrancar).
+     *
+     * La direccion la deja puesta la firmware; aqui solo se habilita.
+     */
+    if (PCI_CONFIGURATION_TYPE(&DeviceExtension->PciDevice->PciConfig) == PCI_DEVICE_TYPE)
+    {
+        ULONG RomRegister = 0;
+
+        HalGetBusDataByOffset(PCIConfiguration,
+                               DeviceExtension->PciDevice->BusNumber,
+                               DeviceExtension->PciDevice->SlotNumber.u.AsULONG,
+                               &RomRegister,
+                               0x30,
+                               sizeof(ULONG));
+
+        if (RomRegister != 0 && !(RomRegister & 0x2))
+        {
+            RomRegister |= 0x2;
+
+            HalSetBusDataByOffset(PCIConfiguration,
+                                  DeviceExtension->PciDevice->BusNumber,
+                                  DeviceExtension->PciDevice->SlotNumber.u.AsULONG,
+                                  &RomRegister,
+                                  0x30,
+                                  sizeof(ULONG));
+
+            DPRINT1("pci!PdoStartDevice: ROM de expansion %08x habilitado\n", RomRegister);
+        }
+        else if (RomRegister != 0)
+        {
+            DPRINT1("pci!PdoStartDevice: ROM de expansion %08x ya habilitado\n", RomRegister);
+        }
+    }
+
     if (Command != 0)
     {
         DBGPRINT("\n");
