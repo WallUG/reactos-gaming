@@ -1406,22 +1406,18 @@ PdoStartDevice(
                                0x30,
                                sizeof(ULONG));
 
-        if (RomRegister != 0 && !(RomRegister & 0x2))
+        if (RomRegister != 0)
         {
-            RomRegister |= 0x2;
-
-            HalSetBusDataByOffset(PCIConfiguration,
-                                  DeviceExtension->PciDevice->BusNumber,
-                                  DeviceExtension->PciDevice->SlotNumber.u.AsULONG,
-                                  &RomRegister,
-                                  0x30,
-                                  sizeof(ULONG));
-
-            DPRINT1("pci!PdoStartDevice: ROM de expansion %08x habilitado\n", RomRegister);
-        }
-        else if (RomRegister != 0)
-        {
-            DPRINT1("pci!PdoStartDevice: ROM de expansion %08x ya habilitado\n", RomRegister);
+            /*
+             * Solo se informa: activar el ROM de expansion (el bit 1 del
+             * registro 0x30) cambia lo que ve el driver de la tarjeta y
+             * con el driver propietario de NVIDIA eso lo hace petar. Se
+             * deja el hardware como lo dejo la firmware hasta saber
+             * exactamente que necesita.
+             */
+            DPRINT1("pci!PdoStartDevice: ROM de expansion en %08x (habilitado: %s)\n",
+                    RomRegister,
+                    (RomRegister & 0x2) ? "si" : "no");
         }
     }
 

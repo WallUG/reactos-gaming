@@ -65,6 +65,45 @@ DxgkIntBuildMiniportInterface(
 }
 
 /*
+ * DxgkIntPciBusSlot: el bus y el slot (dispositivo/funcion) del PCI al que
+ * pertenece un PDO.
+ */
+static
+NTSTATUS
+DxgkIntPciBusSlot(
+    _In_ PDEVICE_OBJECT Pdo,
+    _Out_ PULONG BusNumber,
+    _Out_ PULONG SlotNumber)
+{
+    ULONG Address = 0;
+    ULONG Length = 0;
+
+    if (!IoGetDeviceProperty(Pdo,
+                             DevicePropertyBusNumber,
+                             sizeof(ULONG),
+                             BusNumber,
+                             &Length))
+    {
+        return STATUS_UNSUCCESSFUL;
+    }
+
+    Length = 0;
+    if (!IoGetDeviceProperty(Pdo,
+                             DevicePropertyAddress,
+                             sizeof(ULONG),
+                             &Address,
+                             &Length))
+    {
+        return STATUS_UNSUCCESSFUL;
+    }
+
+    /* El formato es el de PCI_SLOT_NUMBER: bus<<16 | dispositivo<<3 | funcion */
+    *SlotNumber = Address & 0xFFFF;
+
+    return STATUS_SUCCESS;
+}
+
+/*
  * DxgkCbGetDeviceInformation: el miniport la llama en su StartDevice para
  * saber que adaptador es, cual es su PDO, donde esta su clave de registro y
  * que recursos tiene. Sin esto el miniport no puede mapear sus BAR ni
@@ -152,8 +191,9 @@ DxgkCbReadDeviceSpace(
     _Out_ PULONG BytesRead)
 {
     PDEVICE_OBJECT Pdo = (PDEVICE_OBJECT)DeviceHandle;
-    PIRP Irp;
-    PIO_STACK_LOCATION Stack;
+    ULONG BusNumber = 0;
+    ULONG SlotNumber = 0;
+    ULONG Size = 0;
     NTSTATUS Status;
 
     if (BytesRead)
@@ -168,41 +208,31 @@ DxgkCbReadDeviceSpace(
         return STATUS_NOT_SUPPORTED;
     }
 
-    Irp = IoAllocateIrp(Pdo->StackSize, IO_NO_INCREMENT);
-    if (!Irp)
-        return STATUS_INSUFFICIENT_RESOURCES;
-
-    Stack = IoGetCurrentIrpStackLocation(Irp);
-    Stack->MinorFunction = IRP_MN_READ_CONFIG;
-    Stack->Parameters.ReadWriteConfig.WhichSpace = PCI_WHICHSPACE_CONFIG;
-    Stack->Parameters.ReadWriteConfig.Buffer = Buffer;
-    Stack->Parameters.ReadWriteConfig.Offset = Offset;
-    Stack->Parameters.ReadWriteConfig.Length = Length;
-
-    Irp->IoStatus.Status = STATUS_NOT_SUPPORTED;
-
-    Status = IoCallDriver(Pdo, Irp);
-    if (Status == STATUS_PENDING)
-    {
-        /* El driver de bus responde de forma sincrona: un pendiente aqui
-           seria un problema del driver, no del miniport. */
-        DPRINT1("DxgKrnl: DxgkCbReadDeviceSpace: IRP pendiente\n");
-        Status = STATUS_DEVICE_NOT_READY;
-    }
-    else
-    {
-        Status = Irp->IoStatus.Status;
-    }
-
-    if (NT_SUCCESS(Status) && BytesRead)
-        *BytesRead = Irp->IoStatus.Information;
-
     /*
-     * El IRP ya lo ha completado el driver de destino: aqui solo se
-     * libera. Completarlo otra vez es un bugcheck
-     * (MULTIPLE_IRP_COMPLETE_REQUESTS, 0x44).
+     * La lectura va por el HAL (HalGetBusDataByOffset), que es lo mismo
+     * que hace el propio driver de NVIDIA: el IRP_MN_READ_CONFIG del bus
+     * de ReactOS responde de forma sincrona pero su completado encola un
+     * APC sobre el IRP, y liberarlo antes de que corra ese APC rompe el
+     * IRP (ASSERT Irp->Type == IO_TYPE_IRP).
      */
-    IoFreeIrp(Irp);
+    Status = DxgkIntPciBusSlot(Pdo, &BusNumber, &SlotNumber);
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("DxgKrnl: DxgkCbReadDeviceSpace: no se puede saber el bus/slot\n");
+        return Status;
+    }
+
+    Size = HalGetBusDataByOffset(PCIConfiguration,
+                                 BusNumber,
+                                 SlotNumber,
+                                 Buffer,
+                                 Offset,
+                                 Length);
+
+    if (BytesRead)
+        *BytesRead = Size;
+
+    Status = (Size == Length) ? STATUS_SUCCESS : STATUS_UNSUCCESSFUL;
 
     DPRINT1("DxgKrnl: DxgkCbReadDeviceSpace: offset=0x%lx len=%lu -> 0x%lx (%lu bytes)\n",
             Offset, Length, Status, BytesRead ? *BytesRead : 0);
@@ -225,8 +255,9 @@ DxgkCbWriteDeviceSpace(
     _Out_ PULONG BytesWritten)
 {
     PDEVICE_OBJECT Pdo = (PDEVICE_OBJECT)DeviceHandle;
-    PIRP Irp;
-    PIO_STACK_LOCATION Stack;
+    ULONG BusNumber = 0;
+    ULONG SlotNumber = 0;
+    ULONG Size = 0;
     NTSTATUS Status;
 
     if (BytesWritten)
@@ -238,39 +269,24 @@ DxgkCbWriteDeviceSpace(
     if (DataType != DXGK_WHICHSPACE_CONFIG)
         return STATUS_NOT_SUPPORTED;
 
-    Irp = IoAllocateIrp(Pdo->StackSize, IO_NO_INCREMENT);
-    if (!Irp)
-        return STATUS_INSUFFICIENT_RESOURCES;
-
-    Stack = IoGetCurrentIrpStackLocation(Irp);
-    Stack->MinorFunction = IRP_MN_WRITE_CONFIG;
-    Stack->Parameters.ReadWriteConfig.WhichSpace = PCI_WHICHSPACE_CONFIG;
-    Stack->Parameters.ReadWriteConfig.Buffer = Buffer;
-    Stack->Parameters.ReadWriteConfig.Offset = Offset;
-    Stack->Parameters.ReadWriteConfig.Length = Length;
-
-    Irp->IoStatus.Status = STATUS_NOT_SUPPORTED;
-
-    Status = IoCallDriver(Pdo, Irp);
-    if (Status == STATUS_PENDING)
+    Status = DxgkIntPciBusSlot(Pdo, &BusNumber, &SlotNumber);
+    if (!NT_SUCCESS(Status))
     {
-        /* El driver de bus responde de forma sincrona: un pendiente aqui
-           seria un problema del driver, no del miniport. */
-        DPRINT1("DxgKrnl: DxgkCbWriteDeviceSpace: IRP pendiente\n");
-        Status = STATUS_DEVICE_NOT_READY;
-    }
-    else
-    {
-        Status = Irp->IoStatus.Status;
+        DPRINT1("DxgKrnl: DxgkCbWriteDeviceSpace: no se puede saber el bus/slot\n");
+        return Status;
     }
 
-    if (NT_SUCCESS(Status) && BytesWritten)
-        *BytesWritten = Irp->IoStatus.Information;
+    Size = HalSetBusDataByOffset(PCIConfiguration,
+                                 BusNumber,
+                                 SlotNumber,
+                                 Buffer,
+                                 Offset,
+                                 Length);
 
-    /* El IRP ya lo ha completado el driver de destino: solo se libera. */
-    IoFreeIrp(Irp);
+    if (BytesWritten)
+        *BytesWritten = Size;
 
-    return Status;
+    return (Size == Length) ? STATUS_SUCCESS : STATUS_UNSUCCESSFUL;
 }
 
 /*
