@@ -126,6 +126,28 @@ NTAPI
 IoIsWdmVersionAvailable(IN UCHAR MajorVersion,
                         IN UCHAR MinorVersion)
 {
+#ifdef NT6_PRODUCT_VERSION
+    /*
+     * Este kernel es un Windows Vista (NT 6.0 build 6002) y tiene que
+     * responder como tal. Las versiones de WDM que se pueden consultar son
+     * 1.x (Windows 2000/XP) y 6.0 (Vista), 6.5 (Windows 7), 6.16 (Windows 8),
+     * 6.32 y 6.48 (Windows 8.1 y Windows 10).
+     *
+     * Antes solo se reconocia WDM 1.30, asi que un driver de display de la
+     * era Vista (el de NVIDIA) recibia un FALSE, creia estar en Windows XP y
+     * tomaba el camino de codigo viejo: por eso petaba dentro de su
+     * DxgkDdiAddDevice sin llegar ni a hablar con dxgkrnl.
+     */
+    DPRINT1("IoIsWdmVersionAvailable(%u,%u)\n", MajorVersion, MinorVersion);
+
+    if (MajorVersion == 6)
+    {
+        /* Solo somos Vista: 6.0. Los 6.x posteriores (Win7 y siguientes) no
+           estan implementados, asi que se responden con FALSE. */
+        return (MinorVersion == 0) ? TRUE : FALSE;
+    }
+#endif
+
     /* Return support for WDM 1.30 (Windows Server 2003) */
     if (MajorVersion <= 1 && MinorVersion <= 0x30) return TRUE;
     return FALSE;

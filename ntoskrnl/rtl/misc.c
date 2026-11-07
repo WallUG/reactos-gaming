@@ -58,7 +58,22 @@ RtlGetNtDdiVersion(
     _Out_ PULONG Version)
 {
     NT_ASSERT(Version != NULL);
+#ifdef NT6_PRODUCT_VERSION
+    /*
+     * La variante NT 6.0 de este arbol ES un Windows Vista (NT 6.0 build
+     * 6002), asi que eso es lo que anuncia: NTDDI_VISTA (0x06000000).
+     *
+     * El ABI interno del kernel sigue siendo el de la variante
+     * (NTDDI_VERSION = 0x05020400): esto no cambia ni una estructura del
+     * kernel, solo lo que ve un driver. La migracion completa del ABI
+     * (E6.19/E6.20) seguira haciendo falta para que el nivel announced y el
+     * real coincidan; esto es el paso previo, el que desbloquea a los
+     * drivers de display que eligen su camino de codigo con este valor.
+     */
+    *Version = 0x06000000;
+#else
     *Version = NTDDI_VERSION;
+#endif
 }
 
 /*
