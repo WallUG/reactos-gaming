@@ -22,6 +22,8 @@ import tempfile
 import time
 
 DEFAULT_ISO = "/home/demox/build-nt6nddi/bootcd.iso"
+# RVA del punto de entrada del driver propietario de NVIDIA.
+DRIVER_ENTRY_RVA = 0xA3E5AE
 
 
 def main():
@@ -32,6 +34,8 @@ def main():
     parser.add_argument("--memory", default="512")
     parser.add_argument("--membar", default="268435456")
     parser.add_argument("--serial-log", default=None)
+    parser.add_argument("--break-driver", action="store_true",
+                        help="breakpoint en el DriverEntry del driver de NVIDIA")
     args = parser.parse_args()
 
     work = tempfile.mkdtemp(prefix="bench-nv-")
@@ -83,14 +87,36 @@ def main():
             log.write(data.decode("utf-8", "ignore"))
             log.flush()
             pending += data
+            # Si se pide, se pone un breakpoint en el punto de entrada del
+            # driver: la base de carga se lee del propio log (cambia en cada
+            # arranque).
+            if args.break_driver and b"nvlddmkm.sys at " in pending:
+                import re as _re
+                match = _re.search(rb"nvlddmkm\.sys at ([0-9A-Fa-f]+)", pending)
+                if match:
+                    base = int(match.group(1), 16)
+                    address = base + DRIVER_ENTRY_RVA
+                    client.sendall(("bpx 0x%X\n" % address).encode())
+                    time.sleep(1.5)
+                    client.sendall(b"cont\n")
+                    time.sleep(2.0)
+                    client.sendall(b"bt\n")
+                    time.sleep(2.0)
+                    sent = True
+                    pending = b""
+                    continue
+
             if not sent and (b"boipt" in pending or b"kdb:>" in pending):
                 # El primer prompt del kernel es el de "break/ignore"; se
                 # responde "i" (ignorar) y luego se mandan las ordenes.
                 client.sendall(b"i\n")
-                time.sleep(1.0)
+                time.sleep(1.5)
                 for command_line in args.commands.split(","):
-                    client.sendall((command_line.strip() + "\n").encode())
-                    time.sleep(1.5)
+                    # Cada orden se manda dos veces: el paginador del
+                    # depurador se come a veces el primer caracter.
+                    for _ in range(2):
+                        client.sendall((command_line.strip() + "\n").encode())
+                        time.sleep(2.0)
                 sent = True
                 pending = b""
         else:
