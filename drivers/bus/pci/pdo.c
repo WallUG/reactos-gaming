@@ -431,7 +431,9 @@ PdoQueryResourceRequirements(
                 ResCount += 2;
         }
 
-        /* FIXME: Check ROM address */
+        /* El ROM de expansion (la VBIOS de una tarjeta de display) lo
+           programa la firmware: el bus solo tiene que habilitarlo cuando
+           el dispositivo arranca. */
 
         if (PciConfig.u.type0.InterruptPin != 0)
             ResCount++;
@@ -579,8 +581,6 @@ PdoQueryResourceRequirements(
             }
             Descriptor++;
         }
-
-        /* FIXME: Check ROM address */
 
         if (PciConfig.u.type0.InterruptPin != 0)
         {
@@ -1434,16 +1434,30 @@ PdoStartDevice(
 
         if (RomRegister != 0)
         {
-            /*
-             * Solo se informa: activar el ROM de expansion (el bit 1 del
-             * registro 0x30) cambia lo que ve el driver de la tarjeta y
-             * con el driver propietario de NVIDIA eso lo hace petar. Se
-             * deja el hardware como lo dejo la firmware hasta saber
-             * exactamente que necesita.
-             */
-            DPRINT1("pci!PdoStartDevice: ROM de expansion en %08x (habilitado: %s)\n",
+            DPRINT1("pci!PdoStartDevice: ROM de expansion %08x (direccion %08x, habilitado: %s)\n",
                     RomRegister,
+                    RomRegister & 0xFFFFF800,
                     (RomRegister & 0x2) ? "si" : "no");
+
+            /*
+             * El bit 1 del registro 0x30 habilita el ROM. Un driver de
+             * display (como el propietario de NVIDIA) necesita leer la
+             * VBIOS de ahi para poder inicializar la GPU.
+             */
+            if (!(RomRegister & 0x2))
+            {
+                RomRegister |= 0x2;
+
+                HalSetBusDataByOffset(PCIConfiguration,
+                                      DeviceExtension->PciDevice->BusNumber,
+                                      DeviceExtension->PciDevice->SlotNumber.u.AsULONG,
+                                      &RomRegister,
+                                      0x30,
+                                      sizeof(ULONG));
+
+                DPRINT1("pci!PdoStartDevice: ROM de expansion habilitado (%08x)\n",
+                        RomRegister & 0xFFFFF800);
+            }
         }
     }
 

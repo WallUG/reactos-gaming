@@ -958,6 +958,32 @@ HalpDebugPciDumpBus(IN PBUS_HANDLER BusHandler,
         DbgPrint("\n");
     }
 
+    /*
+     * El registro del ROM de expansion (0x30). Para una tarjeta de display
+     * es donde vive la VBIOS: si el driver propietario no la puede leer,
+     * no inicializa la GPU. Se imprime su contenido (direccion y bit de
+     * habilitacion) para saber si la firmware la ha programado.
+     */
+    if (HeaderType == PCI_DEVICE_TYPE)
+    {
+        ULONG RomRegister = 0;
+
+        HalpReadPCIConfig(BusHandler,
+                          PciSlot,
+                          &RomRegister,
+                          0x30,
+                          sizeof(ULONG));
+
+        if (RomRegister)
+        {
+            DbgPrint("\tExpansion ROM register %08lx (direccion %08lx, %s)",
+                     RomRegister,
+                     RomRegister & 0xFFFFF800,
+                     (RomRegister & 0x2) ? "habilitado" : "deshabilitado");
+            DbgPrint("\n");
+        }
+    }
+
     /* Scan addresses */
     Size = 0;
     for (b = 0; b < (HeaderType == PCI_DEVICE_TYPE ? PCI_TYPE0_ADDRESSES : PCI_TYPE1_ADDRESSES); b++)
