@@ -71,6 +71,7 @@ def main():
     client.connect(sock_path)
     client.settimeout(1.0)
 
+    import re as _re
     log = open(serial_log, "w", encoding="utf-8", errors="ignore")
     pending = b""
     deadline = time.time() + args.timeout
@@ -115,8 +116,23 @@ def main():
                     # Cada orden se manda dos veces: el paginador del
                     # depurador se come a veces el primer caracter.
                     for _ in range(2):
-                        client.sendall((command_line.strip() + "\n").encode())
+                        # El kdb se come el primer caracter de la linea:
+                        # se manda un retorno previo para que se lo coma.
+                        client.sendall(("\n" + command_line.strip() + "\n").encode())
                         time.sleep(2.0)
+
+                # Con el ESP conocido se vuelca la pila por encima: al
+                # crecer hacia abajo, ahi estan los frames de la recursion.
+                if "stack" in args.commands:
+                    match = _re.search(rb"SS:ESP\s+0x[0-9a-f]+:0x([0-9a-f]+)", buffer)
+                    if match:
+                        esp = int(match.group(1), 16)
+                        client.sendall(("\nx 0x%X L 1200\n" % (esp + 0x100)).encode())
+                        time.sleep(2.0)
+                        # El paginador del depurador espera una tecla: sin
+                        # contestarla la salida se queda a medias.
+                        client.sendall(b"r\n")
+                        time.sleep(3.0)
                 sent = True
                 pending = b""
         else:

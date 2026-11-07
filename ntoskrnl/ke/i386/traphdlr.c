@@ -1350,6 +1350,23 @@ KiCheckForSListFault(PKTRAP_FRAME TrapFrame)
                 (PVOID)TrapFrame->Eax, (PVOID)TrapFrame->Edx,
                 (PVOID)TrapFrame->Ebp);
 
+        /*
+         * Volcado de la pila: si el fallo viene de un desbordamiento (una
+         * recursion infinita), la direccion de retorno que se repite es
+         * justo el punto donde se recurre.
+         */
+        {
+            ULONG_PTR *Stack = (ULONG_PTR *)KeGetTrapFrameStackRegister(TrapFrame);
+            ULONG i;
+
+            DPRINT1("S-List fault: pila en %p:", (PVOID)Stack);
+            for (i = 0; i < 48; i++)
+            {
+                DPRINT1(" %p", (PVOID)Stack[i]);
+            }
+            DPRINT1("\n");
+        }
+
         if ((SListHeader.LowPart != TrapFrame->Eax) ||
             (SListHeader.HighPart != TrapFrame->Edx))
         {
