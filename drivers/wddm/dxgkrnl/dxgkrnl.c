@@ -879,6 +879,7 @@ DxgkCreateAdapterFdo(
     PDEVICE_OBJECT Fdo = NULL;
     PDXGKRNL_FDO_EXTENSION Ext;
     PDEVICE_OBJECT Lower = NULL;
+    PDEVICE_OBJECT TopOfStack = NULL;
     NTSTATUS Status;
 
     DPRINT1("DxgKrnl: DxgkAddDevice PDO=%p\n", PhysicalDeviceObject);
@@ -900,12 +901,22 @@ DxgkCreateAdapterFdo(
     RtlZeroMemory(Ext, sizeof(*Ext));
     Ext->PhysicalDeviceObject = PhysicalDeviceObject;
 
-    Lower = IoAttachDeviceToDeviceStack(Fdo, PhysicalDeviceObject);
+    /*
+     * El FDO del adaptador se apila ENCIMA de la pila del dispositivo, no
+     * directamente sobre el PDO: en Windows el miniport queda debajo de
+     * dxgkrnl, asi que los IRPs del display los ve el miniport por debajo.
+     */
+    TopOfStack = IoGetAttachedDeviceReference(PhysicalDeviceObject);
+    Lower = IoAttachDeviceToDeviceStack(Fdo, TopOfStack);
+    ObDereferenceObject(TopOfStack);
     if (!Lower)
     {
         DPRINT1("DxgKrnl: attach fallo, FDO huerfano (sigue operativo)\n");
+        Lower = PhysicalDeviceObject;
     }
     Ext->LowerDevice = Lower;
+    DPRINT1("DxgKrnl: FDO del adaptador apilado sobre %p (lower %p)\n",
+            TopOfStack, Lower);
 
     /* Invoca al miniport si DpiInitialize lo registro. Con el miniport
        RDDM el PDO es el sintetico; con uno de Windows es el PDO real del
