@@ -23,7 +23,14 @@ endif()
 
 # Driver propietario de NVIDIA para el banco de pruebas WDDM (QEMU con el
 # dispositivo de pruebas presentado como una GT 710).
-if(DLL_EXPORT_VERSION GREATER_EQUAL 0x600 AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/livecd/nvlddmkm.sys)
+#
+# Con -DNT6_NVIDIA_DRIVER=OFF la imagen sale sin el driver: sirve para
+# reinstalar ReactOS limpio en una maquina con la GPU real y comprobar que
+# el problema no es del driver de la GPU sino de lo que hay debajo.
+option(NT6_NVIDIA_DRIVER "Incluir el driver propietario de NVIDIA en la imagen" ON)
+
+if(DLL_EXPORT_VERSION GREATER_EQUAL 0x600 AND NT6_NVIDIA_DRIVER AND
+   EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/livecd/nvlddmkm.sys)
     add_registry_inf(hivesys-nvlddmkm.inf)
     add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/livecd/nvlddmkm.sys
                DESTINATION reactos/system32/drivers NO_CAB FOR all)
@@ -34,6 +41,7 @@ add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/bootcdregtest/regtest.cmd DESTINATI
 
 # NT6 regression harness: only in the images built with -DNT6_REGTEST=ON
 if(NT6_REGTEST)
+    add_registry_inf(livecd/nt6regtest.inf)
     add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/livecd/nt6regtest.cmd DESTINATION reactos/bin NO_CAB FOR all)
 endif()
 
