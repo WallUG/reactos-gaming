@@ -1254,8 +1254,10 @@ IoCallDriver(IN PDEVICE_OBJECT DeviceObject,
              IN PIRP Irp)
 {
     /* Call fastcall */
-    return ExfIofCallDriver(DeviceObject, Irp);
+    return IofCallDriver(DeviceObject, Irp);
 }
+
+#define IoCallDriver IofCallDriver
 
 /*
  * @implemented
@@ -1267,8 +1269,10 @@ IoCompleteRequest(IN PIRP Irp,
                   IN CCHAR PriorityBoost)
 {
     /* Call the fastcall */
-    ExfIofCompleteRequest(Irp, PriorityBoost);
+    IofCompleteRequest(Irp, PriorityBoost);
 }
+
+#define IoCompleteRequest IofCompleteRequest
 
 /*
  * @implemented
@@ -1282,28 +1286,12 @@ IoEnqueueIrp(IN PIRP Irp)
 }
 
 /*
- * IofCallDriver: la exporta ntoskrnl con convencion stdcall (la que espera
- * un driver de Windows). La interna de ReactOS es fastcall
- * (ExfIofCallDriver), asi que esta es solo la envoltura que cambia la
- * convencion de llamada.
- *
- * @implemented
- */
-NTSTATUS
-NTAPI
-IofCallDriver(IN PDEVICE_OBJECT DeviceObject,
-              IN PIRP Irp)
-{
-    return ExfIofCallDriver(DeviceObject, Irp);
-}
-
-/*
  * @implemented
  */
 NTSTATUS
 FASTCALL
-ExfIofCallDriver(IN PDEVICE_OBJECT DeviceObject,
-                 IN PIRP Irp)
+IofCallDriver(IN PDEVICE_OBJECT DeviceObject,
+              IN PIRP Irp)
 {
     PDRIVER_OBJECT DriverObject;
     PIO_STACK_LOCATION StackPtr;
@@ -1348,28 +1336,12 @@ IopClearStackLocation(IN PIO_STACK_LOCATION IoStackLocation)
 }
 
 /*
- * IofCompleteRequest: la exporta ntoskrnl con convencion stdcall (la que
- * espera un driver de Windows). La interna de ReactOS es fastcall
- * (ExfIofCompleteRequest), asi que esta es solo la envoltura que cambia la
- * convencion de llamada.
- *
- * @implemented
- */
-VOID
-NTAPI
-IofCompleteRequest(IN PIRP Irp,
-                   IN CCHAR PriorityBoost)
-{
-    ExfIofCompleteRequest(Irp, PriorityBoost);
-}
-
-/*
  * @implemented
  */
 VOID
 FASTCALL
-ExfIofCompleteRequest(IN PIRP Irp,
-                      IN CCHAR PriorityBoost)
+IofCompleteRequest(IN PIRP Irp,
+                   IN CCHAR PriorityBoost)
 {
     PIO_STACK_LOCATION StackPtr, LastStackPtr;
     PDEVICE_OBJECT DeviceObject;
@@ -1506,7 +1478,7 @@ ExfIofCompleteRequest(IN PIRP Irp,
         IoFreeIrp(Irp);
 
         /* Complete the Master IRP */
-        if (!MasterCount) ExfIofCompleteRequest(MasterIrp, PriorityBoost);
+        if (!MasterCount) IofCompleteRequest(MasterIrp, PriorityBoost);
         return;
     }
 

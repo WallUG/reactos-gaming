@@ -750,7 +750,7 @@ _IRQL_requires_max_(DISPATCH_LEVEL)
 _Success_(TRUE)
 NTKERNELAPI
 NTSTATUS
-NTAPI
+FASTCALL
 IofCallDriver(
   _In_ PDEVICE_OBJECT DeviceObject,
   _Inout_ __drv_aliasesMem PIRP Irp);
@@ -759,25 +759,11 @@ IofCallDriver(
 _IRQL_requires_max_(DISPATCH_LEVEL)
 NTKERNELAPI
 VOID
-NTAPI
+FASTCALL
 IofCompleteRequest(
   _In_ PIRP Irp,
   _In_ CCHAR PriorityBoost);
 #define IoCompleteRequest IofCompleteRequest
-
-NTKERNELAPI
-NTSTATUS
-FASTCALL
-ExfIofCallDriver(
-  _In_ PDEVICE_OBJECT DeviceObject,
-  _Inout_ __drv_aliasesMem PIRP Irp);
-
-NTKERNELAPI
-VOID
-FASTCALL
-ExfIofCompleteRequest(
-  _In_ PIRP Irp,
-  _In_ CCHAR PriorityBoost);
 
 _IRQL_requires_max_(DISPATCH_LEVEL)
 NTKERNELAPI
@@ -800,7 +786,7 @@ IoCheckShareAccess(
 _IRQL_requires_max_(DISPATCH_LEVEL)
 NTKERNELAPI
 VOID
-NTAPI
+FASTCALL
 IofCompleteRequest(
   _In_ PIRP Irp,
   _In_ CCHAR PriorityBoost);
