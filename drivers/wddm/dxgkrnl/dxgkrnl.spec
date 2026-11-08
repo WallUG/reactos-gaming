@@ -1,4 +1,6 @@
 @ cdecl -version=0x600+ DxgkInitialize(ptr ptr ptr)
+@ stdcall -version=0x600+ TdrDelay(long)
+@ stdcall -version=0x600+ TdrDdiDelay(long)
 @ stub -version=0x600+ DpiGetDriverVersion ;9
 @ stub -version=0x600+ DpiGetDxgAdapter ;10
 @ stub -version=0x600+ DpiGetSchedulerCallbackState ;11

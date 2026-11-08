@@ -783,6 +783,42 @@ DxgkInitialize(
 }
 
 /*
+ * TdrDelay: exportada por dxgkrnl.sys. El miniport la busca por nombre en el
+ * modulo dxgkrnl (el de NVIDIA la resuelve al abrir \Device\DxgKrnl) y la
+ * usa para saber cuantos milisegundos puede tardar su DDI antes de que
+ * entre el TDR. Sin esta export el puntero que obtiene es NULL y el
+ * miniport acaba llamando a un puntero que no es una funcion.
+ *
+ * En ReactOS no hay TDR todavia, asi que se devuelve 0 (sin delay: el TDR
+ * no existe todavia, asi que no hay nada que posponer).
+ */
+__declspec(dllexport)
+ULONG
+NTAPI
+TdrDelay(
+    _In_ ULONG Context)
+{
+    UNREFERENCED_PARAMETER(Context);
+
+    return 0;
+}
+
+/*
+ * TdrDdiDelay: igual que TdrDelay pero para el delay que se aplica a una
+ * llamada DDI concreta. El miniport de NVIDIA la busca por nombre tambien.
+ */
+__declspec(dllexport)
+ULONG
+NTAPI
+TdrDdiDelay(
+    _In_ ULONG Context)
+{
+    UNREFERENCED_PARAMETER(Context);
+
+    return 0;
+}
+
+/*
  * DxgkMiniportIsRddm: dice si el miniport registrado es el nuestro (el
  * RDDM display-only, servicio "WddmDod"), el unico que conoce el contrato
  * que dxgkrnl implementa aqui (adaptador sintetico y DDIs con el layout de

@@ -364,6 +364,23 @@ DxgkCbExcludeAdapterAccess(
     _In_ ULONG Attributes,
     _In_ DXGKDDI_PROTECTED_CALLBACK DxgkProtectedCallback,
     _In_ PVOID ProtectedCallbackContext);
+
+NTSTATUS
+APIENTRY
+CALLBACK
+DxgkCbQueryVidPnInterface(
+    _In_ const D3DKMDT_HVIDPN hVidPn,
+    _In_ const DXGK_VIDPN_INTERFACE_VERSION VidPnInterfaceVersion,
+    _Outptr_ const DXGK_VIDPN_INTERFACE** ppVidPnInterface);
+
+NTSTATUS
+APIENTRY
+CALLBACK
+DxgkCbQueryMonitorInterface(
+    _In_ const HANDLE hAdapter,
+    _In_ const DXGK_MONITOR_INTERFACE_VERSION MonitorInterfaceVersion,
+    _Outptr_ const DXGK_MONITOR_INTERFACE** ppMonitorInterface);
+
 extern PDEVICE_OBJECT g_DxgkrnlAdapterFdo;
 
 /*

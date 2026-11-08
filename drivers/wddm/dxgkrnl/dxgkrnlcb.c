@@ -59,6 +59,8 @@ DxgkIntBuildMiniportInterface(
     Interface->DxgkCbEnumHandleChildren = DxgkCbEnumHandleChildren;
     Interface->DxgkCbNotifyInterrupt = DxgkCbNotifyInterrupt;
     Interface->DxgkCbNotifyDpc = DxgkCbNotifyDpc;
+    Interface->DxgkCbQueryVidPnInterface = DxgkCbQueryVidPnInterface;
+    Interface->DxgkCbQueryMonitorInterface = DxgkCbQueryMonitorInterface;
     Interface->DxgkCbGetCaptureAddress = DxgkCbGetCaptureAddress;
     Interface->DxgkCbLogEtwEvent = DxgkCbLogEtwEvent;
     Interface->DxgkCbExcludeAdapterAccess = DxgkCbExcludeAdapterAccess;
@@ -126,6 +128,38 @@ DxgkCbGetDeviceInformation(
     DeviceInfo->PhysicalDeviceObject = Pdo;
     DeviceInfo->DeviceRegistryPath = g_MiniportRegistryPath;
     DeviceInfo->DockingState = DockStateUnknown;
+
+    /*
+     * Tamano de la memoria del sistema y direccion fisica mas alta: el
+     * miniport los usa para calcular los limites de su memoria y para
+     * decidir donde puede mapear sus buffers. Dejarlos a cero hace que
+     * cualquier calculo con ellos produzca direcciones invalidas.
+     */
+    {
+        PPHYSICAL_MEMORY_RANGE Ranges = MmGetPhysicalMemoryRanges();
+
+        if (Ranges)
+        {
+            PHYSICAL_ADDRESS HighestAddress;
+            ULONGLONG TotalBytes = 0;
+            ULONG Index;
+
+            HighestAddress.QuadPart = 0;
+            for (Index = 0; Ranges[Index].BaseAddress.QuadPart != 0; Index++)
+            {
+                TotalBytes += (ULONGLONG)Ranges[Index].NumberOfBytes.QuadPart;
+                if (Ranges[Index].BaseAddress.QuadPart +
+                    Ranges[Index].NumberOfBytes.QuadPart > HighestAddress.QuadPart)
+                {
+                    HighestAddress.QuadPart = Ranges[Index].BaseAddress.QuadPart +
+                                              Ranges[Index].NumberOfBytes.QuadPart;
+                }
+            }
+
+            DeviceInfo->SystemMemorySize.QuadPart = (LONGLONG)TotalBytes;
+            DeviceInfo->HighestPhysicalAddress = HighestAddress;
+        }
+    }
 
     /*
      * Los recursos traducidos del dispositivo (sus BAR, su IRQ, sus
@@ -364,14 +398,19 @@ DxgkCbQueryServices(
     _In_ DXGK_SERVICES ServicesType,
     _Inout_ PINTERFACE Interface)
 {
-    UNREFERENCED_PARAMETER(DeviceHandle);
     UNREFERENCED_PARAMETER(ServicesType);
 
     if (!Interface)
         return STATUS_INVALID_PARAMETER;
 
-    /* La tabla de servicios de display de ReactOS no existe todavia: la
-       interfaz se deja sin rellenar. */
+    /*
+     * La tabla de servicios de display de ReactOS no existe todavia, pero
+     * hay que rellenar la interfaz con ceros: si se deja sin tocar, el
+     * miniport se encuentra con los bytes que hubiera en el buffer (en el
+     * caso del miniport de NVIDIA, texto) y los usa como punteros.
+     */
+    RtlZeroMemory(Interface, Interface->Size ? Interface->Size : sizeof(INTERFACE));
+
     return STATUS_NOT_SUPPORTED;
 }
 
@@ -570,6 +609,60 @@ DxgkCbExcludeAdapterAccess(
     UNREFERENCED_PARAMETER(Attributes);
     UNREFERENCED_PARAMETER(DxgkProtectedCallback);
     UNREFERENCED_PARAMETER(ProtectedCallbackContext);
+
+    return STATUS_NOT_SUPPORTED;
+}
+
+/*
+ * DxgkCbQueryVidPnInterface: el miniport pregunta por la interfaz de
+ * administracion de Video Presenter Network. ReactOS todavia no la tiene, pero
+ * la interfaz se deja a cero: el miniport la usa como tabla de punteros.
+ */
+NTSTATUS
+APIENTRY
+CALLBACK
+DxgkCbQueryVidPnInterface(
+    _In_ const D3DKMDT_HVIDPN hVidPn,
+    _In_ const DXGK_VIDPN_INTERFACE_VERSION VidPnInterfaceVersion,
+    _Outptr_ const DXGK_VIDPN_INTERFACE** ppVidPnInterface)
+{
+    UNREFERENCED_PARAMETER(hVidPn);
+    UNREFERENCED_PARAMETER(VidPnInterfaceVersion);
+
+    if (!ppVidPnInterface)
+        return STATUS_INVALID_PARAMETER;
+
+    /*
+     * No hay interfaz de VidPn todavia. Se devuelve un puntero nulo en
+     * lugar de dejar el puntero del miniport sin tocar: si se deja como
+     * estaba, el miniport puede usar como puntero a interfaz los bytes que
+     * hubiera en el buffer.
+     */
+    *ppVidPnInterface = NULL;
+
+    return STATUS_NOT_SUPPORTED;
+}
+
+/*
+ * DxgkCbQueryMonitorInterface: igual que el anterior, pero para la interfaz
+ * de administracion de monitores.
+ */
+NTSTATUS
+APIENTRY
+CALLBACK
+DxgkCbQueryMonitorInterface(
+    _In_ const HANDLE hAdapter,
+    _In_ const DXGK_MONITOR_INTERFACE_VERSION MonitorInterfaceVersion,
+    _Outptr_ const DXGK_MONITOR_INTERFACE** ppMonitorInterface)
+{
+    UNREFERENCED_PARAMETER(hAdapter);
+    UNREFERENCED_PARAMETER(MonitorInterfaceVersion);
+
+    if (!ppMonitorInterface)
+        return STATUS_INVALID_PARAMETER;
+
+    /* Igual que con la interfaz de VidPn: puntero nulo, no buffer sin tocar. */
+    *ppMonitorInterface = NULL;
 
     return STATUS_NOT_SUPPORTED;
 }

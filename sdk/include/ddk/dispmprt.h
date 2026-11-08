@@ -1830,6 +1830,22 @@ DxgkInitialize(
     _In_ PDRIVER_INITIALIZATION_DATA DriverInitializationData
     );
 
+/*
+ * TdrDelay y TdrDdiDelay: las exporta dxgkrnl.sys y el miniport las busca
+ * por nombre en el modulo (el de NVIDIA las resuelve al abrir
+ * \Device\DxgKrnl). Devuelven los milisegundos que el miniport puede
+ * tardar antes de que entre el TDR.
+ */
+ULONG
+NTAPI
+TdrDelay(
+    _In_ ULONG Context);
+
+ULONG
+NTAPI
+TdrDdiDelay(
+    _In_ ULONG Context);
+
 #if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WIN8)
 
 NTSTATUS

@@ -127,7 +127,7 @@ def main():
                     match = _re.search(rb"SS:ESP\s+0x[0-9a-f]+:0x([0-9a-f]+)", buffer)
                     if match:
                         esp = int(match.group(1), 16)
-                        client.sendall(("\nx 0x%X L 1200\n" % (esp + 0x100)).encode())
+                        client.sendall(("\nx %X L 1200\n" % (esp + 0x100)).encode())
                         time.sleep(2.0)
                         # El paginador del depurador espera una tecla: sin
                         # contestarla la salida se queda a medias.
