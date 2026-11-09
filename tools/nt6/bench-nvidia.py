@@ -11,6 +11,10 @@ Uso:
 
 Con --commands se mandan ordenes al depurador del kernel (kdb) cuando el
 invitado se para en el prompt y se imprime lo que conteste.
+
+Con --disco se arranca desde una imagen de disco en vez de desde la ISO.
+Es la via rapida para depurar el driver con el sistema ya instalado: la
+imagen se hace copiando el disco de la maquina real (ver --disk-make).
 """
 
 import argparse
@@ -29,6 +33,8 @@ DRIVER_ENTRY_RVA = 0xA3E5AE
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--iso", default=DEFAULT_ISO)
+    parser.add_argument("--disco", default=None,
+                        help="imagen de disco desde la que arrancar (en vez de la ISO)")
     parser.add_argument("--commands", default="bt")
     parser.add_argument("--timeout", type=int, default=180)
     parser.add_argument("--memory", default="512")
@@ -40,19 +46,31 @@ def main():
 
     work = tempfile.mkdtemp(prefix="bench-nv-")
     sock_path = os.path.join(work, "serial.sock")
+    mon_path = os.path.join(work, "monitor.sock")
     serial_log = args.serial_log or os.path.join(work, "serial.log")
 
     command = [
         "qemu-system-i386",
         "-m", args.memory,
-        "-cdrom", args.iso,
         "-device", "pci-testdev,membar=%s" % args.membar,
-        "-boot", "d",
         "-display", "none",
         "-no-reboot",
         "-chardev", "socket,id=ser0,path=%s,server=on,wait=off" % sock_path,
         "-serial", "chardev:ser0",
+        "-monitor", "unix:%s,server=on,wait=off" % mon_path,
     ]
+
+    if args.disco:
+        # Se adjunta la imagen del disco instalado y se arranca desde la ISO,
+        # que lleva la entrada "LiveImg_FromDisk" para cargar el sistema del
+        # disco con el kdb por el puerto serie.
+        command += [
+            "-drive", "file=%s,format=raw,if=ide,index=0,media=disk" % args.disco,
+            "-cdrom", args.iso,
+            "-boot", "d",
+        ]
+    else:
+        command += ["-cdrom", args.iso, "-boot", "d"]
 
     process = subprocess.Popen(command, stdout=subprocess.DEVNULL,
                                stderr=subprocess.DEVNULL)
@@ -70,6 +88,44 @@ def main():
     client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     client.connect(sock_path)
     client.settimeout(1.0)
+
+    # El arranque desde el CD (isoboot) da cinco segundos para elegir entre
+    # arrancar el disco duro o FREELDR del CD, y despues freeldr muestra su
+    # menu. Las teclas van por el monitor de QEMU:
+    #   - "spc" durante la ventana del isoboot para que arranque FREELDR del
+    #     CD en vez del disco duro;
+    #   - tres flechas abajo y ENTER para elegir "ReactOS del disco" en el
+    #     menu (que arranca resaltado en la entrada por defecto).
+    def press_keys(downs):
+        try:
+            mon = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            mon.connect(mon_path)
+            mon.settimeout(1.0)
+
+            def send(key):
+                try:
+                    mon.sendall(b"sendkey " + key + b"\n")
+                except OSError:
+                    return False
+                time.sleep(0.15)
+                return True
+
+            time.sleep(2.0)
+            send(b"spc")
+            time.sleep(2.0)
+            send(b"spc")
+            time.sleep(6.0)
+            send(b"shift")     # la primera pulsacion se pierde: se descarta
+            for _ in range(downs):
+                send(b"down")
+            send(b"ret")
+            mon.close()
+        except OSError:
+            pass
+
+    if args.disco:
+        import threading
+        threading.Thread(target=press_keys, args=(3,), daemon=True).start()
 
     import re as _re
     log = open(serial_log, "w", encoding="utf-8", errors="ignore")
