@@ -628,16 +628,16 @@ DxgkInitializeCore(
     if (RegistryPath && RegistryPath->Length && RegistryPath->Buffer)
     {
         const WCHAR *Name = RegistryPath->Buffer;
-        USHORT NameChars = 0;
+        USHORT NameChars;
         USHORT Start;
 
-        /* El miniport de Windows recorta la Length Y la MaximumLength de la
-           ruta (dejan 4 bytes), pero el buffer sigue siendo la cadena
-           terminada en NUL, asi que el final se busca ahi (con un tope
-           razonable). */
-        while (NameChars < RTL_NUMBER_OF(g_DxgkrnlMiniportName) &&
-               Name[NameChars] != L'\0')
-            NameChars++;
+        /* El miniport de Windows recorta la Length y la MaximumLength de la
+           ruta, asi que la cadena NO se puede leer hasta el NUL: hay que
+           fiarse de Length. (Escanear hasta el NUL salia con basura: el
+           nombre del servicio salia "N" en vez de "NVLDDMKM".) */
+        NameChars = RegistryPath->Length / sizeof(WCHAR);
+        if (NameChars > RTL_NUMBER_OF(g_DxgkrnlMiniportName) - 1)
+            NameChars = RTL_NUMBER_OF(g_DxgkrnlMiniportName) - 1;
 
         Start = NameChars;
 
@@ -674,17 +674,15 @@ DxgkInitializeCore(
 
         if (RegistryPath && RegistryPath->Buffer && RegistryPath->MaximumLength)
         {
-            /* La Length del miniport de Windows no es fiable (la recorta),
-               asi que la ruta se toma hasta el terminador. */
-            USHORT Chars = 0;
+            /* La Length y la MaximumLength de la ruta las recorta el
+               miniport de Windows, asi que la cadena no se puede leer hasta
+               el NUL: la longitud valida es la que da Length. */
+            USHORT Chars = RegistryPath->Length / sizeof(WCHAR);
 
-            /* La Length y la MaximumLength del miniport de Windows estan
-               recortadas: el final de la ruta se busca en el buffer. */
-            while (Chars < RTL_NUMBER_OF(g_MiniportRegistryPathBuffer) &&
-                   RegistryPath->Buffer[Chars] != L'\0')
-                Chars++;
+            if (Chars > RTL_NUMBER_OF(g_MiniportRegistryPathBuffer) - 1)
+                Chars = RTL_NUMBER_OF(g_MiniportRegistryPathBuffer) - 1;
 
-            if (Chars < RTL_NUMBER_OF(g_MiniportRegistryPathBuffer))
+            if (Chars > 0)
             {
                 RtlCopyMemory(g_MiniportRegistryPathBuffer,
                               RegistryPath->Buffer,
