@@ -918,46 +918,33 @@ DxgkCreateAdapterFdo(
     DPRINT1("DxgKrnl: DxgkAddDevice PDO=%p\n", PhysicalDeviceObject);
 
     /*
-     * WDDM clasico (miniport de Windows de verdad, por ejemplo el de
-     * NVIDIA): su DxgkDdiAddDevice es el AddDevice de WDM,
-     * DxgkDdiAddDevice(DriverObject, PDO), y el miniport crea SU PROPIO FDO
-     * con IoCreateDevice a partir del DriverObject que le pasan.
+     * El DxgkDdiAddDevice del miniport tiene la firma
+     * DxgkDdiAddDevice(PhysicalDeviceObject, &MiniportDeviceContext), la
+     * misma que el WDK declara (tambien en WDDM 1.3): el miniport recibe el
+     * PDO del adaptador y devuelve su contexto por puntero.
      *
-     * Asi que aqui no se crea ningun FDO (el del miniport es suyo y su
-     * DeviceExtension tambien) y el dispatch de los IRPs ya esta instalado
-     * en el DriverObject del miniport, que es quien los recibe.
-     *
-     * El DriverObject es el del miniport: el PnP llama al AddDevice que
-     * dxgkrnl puso en su DriverExtension, asi que el que llega aqui es el
-     * suyo.
+     * (Pasarle el DriverObject en el primer argumento hacia que el driver
+     * leyera basura y se cayera al desreferenciar un puntero que no era un
+     * DeviceObject.)
      */
     if (g_MiniportInitData.DxgkDdiAddDevice && !g_MiniportIsRddm)
     {
+        PVOID MiniportContext = NULL;
+
         g_MiniportPdo = PhysicalDeviceObject;
 
-        DPRINT1("DxgKrnl: WDDM clasico: AddDevice(DriverObject=%p, PDO=%p)\n",
-                DriverObject, PhysicalDeviceObject);
-        Status = ((NTSTATUS (NTAPI *)(PDRIVER_OBJECT, PDEVICE_OBJECT))
-                      g_MiniportInitData.DxgkDdiAddDevice)(DriverObject,
-                                                            PhysicalDeviceObject);
+        DPRINT1("DxgKrnl: WDDM clasico: AddDevice(PDO=%p)\n",
+                PhysicalDeviceObject);
+        Status = g_MiniportInitData.DxgkDdiAddDevice(PhysicalDeviceObject,
+                                                     &MiniportContext);
         if (!NT_SUCCESS(Status))
         {
             DPRINT1("DxgKrnl: miniport AddDevice fallo 0x%lx\n", Status);
             return Status;
         }
 
-        Fdo = DriverObject->DeviceObject;
-        if (!Fdo)
-        {
-            DPRINT1("DxgKrnl: el miniport no dejo FDO en su DriverObject\n");
-            return STATUS_UNSUCCESSFUL;
-        }
-
-        DPRINT1("DxgKrnl: FDO del miniport %p (dispatch en su DriverObject)\n",
-                Fdo);
-        if (CreatedFdo)
-            *CreatedFdo = Fdo;
-        return STATUS_SUCCESS;
+        DPRINT1("DxgKrnl: miniport AddDevice ok, contexto %p\n",
+                MiniportContext);
     }
 
 
