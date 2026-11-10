@@ -963,13 +963,26 @@ DxgkCreateAdapterFdo(
     }
 
 
-    Status = IoCreateDevice(DriverObject,
-                            sizeof(DXGKRNL_FDO_EXTENSION),
-                            DeviceName,
-                            FILE_DEVICE_VIDEO,
-                            FILE_DEVICE_SECURE_OPEN,
-                            FALSE,
-                            &Fdo);
+    /*
+     * El FDO del adaptador se crea con el DriverObject de dxgkrnl, no con
+     * el del miniport: un device object hereda los MajorFunction de su
+     * DriverObject, asi que si se crea con el del miniport los IRPs de PnP
+     * (IRP_MN_START_DEVICE, IRP_MN_FILTER_RESOURCE_REQUIREMENTS...) los
+     * receberia el dispatch del miniport en vez del de dxgkrnl, y el PnP no
+     * llegaria nunca al StartDevice del miniport.
+     */
+    {
+        PDRIVER_OBJECT FdoDriverObject = g_DxgkrnlDriverObject ?
+                                        g_DxgkrnlDriverObject : DriverObject;
+
+        Status = IoCreateDevice(FdoDriverObject,
+                                sizeof(DXGKRNL_FDO_EXTENSION),
+                                DeviceName,
+                                FILE_DEVICE_VIDEO,
+                                FILE_DEVICE_SECURE_OPEN,
+                                FALSE,
+                                &Fdo);
+    }
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("DxgKrnl: IoCreateDevice fallo 0x%lx\n", Status);
