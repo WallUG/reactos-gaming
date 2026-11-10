@@ -20,7 +20,6 @@ PDEVICE_OBJECT g_MiniportPdo = NULL;
 PCM_RESOURCE_LIST g_MiniportResourceList = NULL;
 UNICODE_STRING g_MiniportRegistryPath;
 static WCHAR g_MiniportRegistryPathBuffer[512];
-static BOOLEAN g_MiniportAttachStarted = FALSE;
 
 
 /*
@@ -319,6 +318,29 @@ DxgkDispatchDeviceControl(
     return STATUS_INVALID_DEVICE_REQUEST;
 }
 
+/*
+ * DxgkIntMiniportContext: el contexto que se le pasa al miniport en su
+ * StartDevice.
+ *
+ * En el contrato RDDM (display-only) el contexto lo devuelve el propio
+ * miniport en su AddDevice, asi que dxgkrnl lo tiene guardado.
+ *
+ * En el contrato WDDM clasico el AddDevice es el de WDM: el miniport crea
+ * su FDO y se guarda su contexto en su DriverExtension, sin devolverlo.
+ * Ahi lo que se le pasa al StartDevice es el contexto del propio miniport,
+ * que es NULL para dxgkrnl: el miniport usa el suyo.
+ */
+static
+PVOID
+DxgkIntMiniportContext(
+    _In_opt_ PDXGKRNL_FDO_EXTENSION Ext)
+{
+    if (g_MiniportIsRddm)
+        return Ext ? Ext->MiniportDeviceContext : NULL;
+
+    return NULL;
+}
+
 static
 NTSTATUS
 NTAPI
@@ -329,8 +351,8 @@ DxgkStartDevice(
     ULONG Sources = 1, Children = 1;
     NTSTATUS Status = STATUS_SUCCESS;
 
-    if (Ext && g_MiniportInitData.DxgkDdiStartDevice &&
-        Ext->MiniportDeviceContext)
+    if (g_MiniportInitData.DxgkDdiStartDevice &&
+        (g_MiniportIsRddm ? (Ext && Ext->MiniportDeviceContext) : TRUE))
     {
         DXGK_START_INFO StartInfo;
         DXGKRNL_INTERFACE DxgkInterface;
@@ -339,10 +361,13 @@ DxgkStartDevice(
         /* La tabla de callbacks (DxgkCb*): el miniport la necesita para
            pedir el PDO, leer el espacio de configuracion del PCI y mapear sus
            BAR. Es la misma tabla para los dos contratos. */
+        /* El DeviceHandle que recibe el miniport es su FDO. En el camino
+           RDDM es el que creo dxgkrnl; en el clasico es el suyo, que ya
+           tiene el PDO y la extension que el miniport necesita. */
         DxgkIntBuildMiniportInterface(&DxgkInterface,
                                       (HANDLE)DeviceObject,
                                       g_MiniportDdiVersion);
-        Status = g_MiniportInitData.DxgkDdiStartDevice(Ext->MiniportDeviceContext,
+        Status = g_MiniportInitData.DxgkDdiStartDevice(DxgkIntMiniportContext(Ext),
                                                        &StartInfo,
                                                        &DxgkInterface,
                                                        &Sources,
@@ -382,6 +407,15 @@ DxgkDispatchPnp(
     DXGKRNL_LOCKSTATE LockState;
     NTSTATUS Status;
 
+    /*
+     * En el camino WDDM clasico el FDO es del miniport (el miniport crea su
+     * propio FDO), asi que su DeviceExtension es suya y no nuestra: no se
+     * puede leer Ext ahi. En el camino RDDM el FDO lo creo dxgkrnl y la
+     * extension es nuestra.
+     */
+    if (!g_MiniportIsRddm)
+        Ext = NULL;
+
     switch (Stack->MinorFunction)
     {
         case IRP_MN_START_DEVICE:
@@ -389,11 +423,18 @@ DxgkDispatchPnp(
             Status = DxgkStartDevice(DeviceObject);
             Irp->IoStatus.Status = Status;
             Irp->IoStatus.Information = 0;
-            /* Propaga al lower para completar el arranque PnP */
+            /* Propaga al lower para completar el arranque PnP. En el
+               camino WDDM clasico no hay extension nuestra: el lower es el
+               PDO real del dispositivo. */
             if (Ext && Ext->LowerDevice)
             {
                 IoSkipCurrentIrpStackLocation(Irp);
                 return IoCallDriver(Ext->LowerDevice, Irp);
+            }
+            if (!Ext && g_MiniportPdo)
+            {
+                IoSkipCurrentIrpStackLocation(Irp);
+                return IoCallDriver(g_MiniportPdo, Irp);
             }
             IoCompleteRequest(Irp, IO_NO_INCREMENT);
             return Status;
@@ -478,66 +519,6 @@ DxgkDriverUnload(
     g_DxgkrnlInitialized = FALSE;
     g_MiniportDdiVersion = 0;
     RtlZeroMemory(&g_MiniportInitData, sizeof(g_MiniportInitData));
-}
-
-/*
- * DxgkAttachThirdPartyMiniport: le da al miniport real el PDO del
- * adaptador y le llama AddDevice y StartDevice.
- */
-NTSTATUS
-DxgkAttachThirdPartyMiniport(
-    _In_ PDEVICE_OBJECT PhysicalDeviceObject)
-{
-    NTSTATUS Status;
-    DXGK_START_INFO StartInfo;
-    DXGKRNL_INTERFACE Interface;
-    ULONG Sources = 0, Children = 0;
-
-    if (g_MiniportAttachStarted || !g_MiniportInitData.DxgkDdiAddDevice)
-        return STATUS_SUCCESS;
-
-    g_MiniportAttachStarted = TRUE;
-
-    g_MiniportPdo = PhysicalDeviceObject;
-
-    DPRINT1("DxgKrnl: miniport real: AddDevice con el PDO real %p\n",
-            PhysicalDeviceObject);
-
-    Status = g_MiniportInitData.DxgkDdiAddDevice(PhysicalDeviceObject,
-                                                 &g_MiniportDeviceContext);
-    if (!NT_SUCCESS(Status))
-    {
-        DPRINT1("DxgKrnl: miniport real AddDevice fallo 0x%lx\n", Status);
-        return Status;
-    }
-
-    DPRINT1("DxgKrnl: miniport real AddDevice ok, contexto %p\n",
-            g_MiniportDeviceContext);
-
-    if (!g_MiniportInitData.DxgkDdiStartDevice)
-        return STATUS_SUCCESS;
-
-    RtlZeroMemory(&StartInfo, sizeof(StartInfo));
-    RtlZeroMemory(&Interface, sizeof(Interface));
-    DxgkIntBuildMiniportInterface(&Interface,
-                                  (HANDLE)PhysicalDeviceObject,
-                                  g_MiniportDdiVersion);
-
-    Status = g_MiniportInitData.DxgkDdiStartDevice(g_MiniportDeviceContext,
-                                                   &StartInfo,
-                                                   &Interface,
-                                                   &Sources,
-                                                   &Children);
-    if (!NT_SUCCESS(Status))
-    {
-        DPRINT1("DxgKrnl: miniport real StartDevice fallo 0x%lx\n", Status);
-        return Status;
-    }
-
-    DPRINT1("DxgKrnl: miniport real StartDevice ok: %lu fuentes, %lu hijos\n",
-            Sources, Children);
-
-    return STATUS_SUCCESS;
 }
 
 /*
@@ -918,6 +899,50 @@ DxgkCreateAdapterFdo(
 
     DPRINT1("DxgKrnl: DxgkAddDevice PDO=%p\n", PhysicalDeviceObject);
 
+    /*
+     * WDDM clasico (miniport de Windows de verdad, por ejemplo el de
+     * NVIDIA): su DxgkDdiAddDevice es el AddDevice de WDM,
+     * DxgkDdiAddDevice(DriverObject, PDO), y el miniport crea SU PROPIO FDO
+     * con IoCreateDevice a partir del DriverObject que le pasan.
+     *
+     * Asi que aqui no se crea ningun FDO (el del miniport es suyo y su
+     * DeviceExtension tambien) y el dispatch de los IRPs ya esta instalado
+     * en el DriverObject del miniport, que es quien los recibe.
+     *
+     * El DriverObject es el del miniport: el PnP llama al AddDevice que
+     * dxgkrnl puso en su DriverExtension, asi que el que llega aqui es el
+     * suyo.
+     */
+    if (g_MiniportInitData.DxgkDdiAddDevice && !g_MiniportIsRddm)
+    {
+        g_MiniportPdo = PhysicalDeviceObject;
+
+        DPRINT1("DxgKrnl: WDDM clasico: AddDevice(DriverObject=%p, PDO=%p)\n",
+                DriverObject, PhysicalDeviceObject);
+        Status = ((NTSTATUS (NTAPI *)(PDRIVER_OBJECT, PDEVICE_OBJECT))
+                      g_MiniportInitData.DxgkDdiAddDevice)(DriverObject,
+                                                            PhysicalDeviceObject);
+        if (!NT_SUCCESS(Status))
+        {
+            DPRINT1("DxgKrnl: miniport AddDevice fallo 0x%lx\n", Status);
+            return Status;
+        }
+
+        Fdo = DriverObject->DeviceObject;
+        if (!Fdo)
+        {
+            DPRINT1("DxgKrnl: el miniport no dejo FDO en su DriverObject\n");
+            return STATUS_UNSUCCESSFUL;
+        }
+
+        DPRINT1("DxgKrnl: FDO del miniport %p (dispatch en su DriverObject)\n",
+                Fdo);
+        if (CreatedFdo)
+            *CreatedFdo = Fdo;
+        return STATUS_SUCCESS;
+    }
+
+
     Status = IoCreateDevice(DriverObject,
                             sizeof(DXGKRNL_FDO_EXTENSION),
                             DeviceName,
@@ -953,9 +978,7 @@ DxgkCreateAdapterFdo(
             TopOfStack, Lower);
 
     /* Invoca al miniport si DpiInitialize lo registro. Con el miniport
-       RDDM el PDO es el sintetico; con uno de Windows es el PDO real del
-       dispositivo PCI (el PnP llama al AddDevice de dxgkrnl, que es el que
-       esta en el DriverObject del miniport). */
+       RDDM el PDO es el sintetico y dxgkrnl crea el FDO del adaptador. */
     if (g_MiniportInitData.DxgkDdiAddDevice)
     {
         PVOID MiniportContext = NULL;

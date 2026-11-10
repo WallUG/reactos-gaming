@@ -225,12 +225,6 @@ DxgkIntBuildMiniportInterface(
     _In_ HANDLE DeviceHandle,
     _In_ ULONG Version);
 
-/* DxgkAttachThirdPartyMiniport: engancha el miniport real al PDO que le
-   da el PnP y le llama AddDevice y StartDevice. */
-NTSTATUS
-DxgkAttachThirdPartyMiniport(
-    _In_ PDEVICE_OBJECT PhysicalDeviceObject);
-
 NTSTATUS
 NTAPI
 DxgkCbGetDeviceInformation(

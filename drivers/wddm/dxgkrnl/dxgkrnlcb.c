@@ -117,9 +117,30 @@ DxgkCbGetDeviceInformation(
     _In_ HANDLE DeviceHandle,
     _Out_ PDXGK_DEVICE_INFO DeviceInfo)
 {
-    PDEVICE_OBJECT Pdo = (PDEVICE_OBJECT)DeviceHandle;
+    /*
+     * El DeviceHandle que recibe el miniport es su FDO. En el camino RDDM
+     * ese FDO lo creo dxgkrnl, asi que el PDO se saca de su extension; en
+     * el camino WDDM clasico el FDO es del miniport y su extension no es
+     * nuestra, asi que el PDO se tiene guardado aparte.
+     */
+    PDEVICE_OBJECT Pdo;
 
-    if (!DeviceInfo || !Pdo)
+    if (!DeviceInfo || !DeviceHandle)
+        return STATUS_INVALID_PARAMETER;
+
+    if (g_MiniportPdo)
+    {
+        Pdo = g_MiniportPdo;
+    }
+    else
+    {
+        PDXGKRNL_FDO_EXTENSION Ext =
+            (PDXGKRNL_FDO_EXTENSION)((PDEVICE_OBJECT)DeviceHandle)->DeviceExtension;
+
+        Pdo = Ext ? Ext->PhysicalDeviceObject : NULL;
+    }
+
+    if (!Pdo)
         return STATUS_INVALID_PARAMETER;
 
     RtlZeroMemory(DeviceInfo, sizeof(*DeviceInfo));
