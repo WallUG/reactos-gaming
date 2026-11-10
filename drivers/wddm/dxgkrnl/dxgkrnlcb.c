@@ -111,6 +111,46 @@ DxgkIntPciBusSlot(
  * que recursos tiene. Sin esto el miniport no puede mapear sus BAR ni
  * encontrar su hardware.
  */
+/*
+ * DxgkIntQueryDriverKeyPath: la ruta de registro del driver de un
+ * dispositivo, tal y como la tiene el PnP (la clave del servicio). Es la
+ * ruta que el miniport necesita para encontrar su configuracion.
+ */
+static
+VOID
+DxgkIntQueryDriverKeyPath(
+    _In_ PDEVICE_OBJECT Pdo,
+    _Out_ PUNICODE_STRING Path)
+{
+    WCHAR Buffer[512];
+    UNICODE_STRING KeyPath;
+    ULONG Length = 0;
+    NTSTATUS Status;
+
+    if (!Path)
+        return;
+
+    RtlInitUnicodeString(&KeyPath, Buffer);
+
+    Status = IoGetDeviceProperty(Pdo,
+                                 DevicePropertyDriverKeyName,
+                                 0,
+                                 Buffer,
+                                 &Length);
+    if (!NT_SUCCESS(Status) || Length == 0 ||
+        Length > sizeof(Buffer) / sizeof(WCHAR))
+    {
+        /* Sin ruta del PnP se usa la que nos dio el miniport. */
+        *Path = g_MiniportRegistryPath;
+        return;
+    }
+
+    /* Length viene en bytes, sin el terminador. */
+    KeyPath.Length = (USHORT)(Length - sizeof(WCHAR));
+    KeyPath.MaximumLength = (USHORT)sizeof(Buffer);
+    *Path = KeyPath;
+}
+
 NTSTATUS
 NTAPI
 DxgkCbGetDeviceInformation(
@@ -147,8 +187,15 @@ DxgkCbGetDeviceInformation(
 
     DeviceInfo->MiniportDeviceContext = g_MiniportDeviceContext;
     DeviceInfo->PhysicalDeviceObject = Pdo;
-    DeviceInfo->DeviceRegistryPath = g_MiniportRegistryPath;
     DeviceInfo->DockingState = DockStateUnknown;
+
+    /*
+     * La ruta del registro del miniport. La que nos da el miniport en su
+     * DxgkInitialize viene recortada (el driver de NVIDIA la recorta y no
+     * termina en NUL, asi que leerla da basura), asi que se le pide al PnP
+     * la clave real del driver, que es la del servicio del miniport.
+     */
+    DxgkIntQueryDriverKeyPath(Pdo, &DeviceInfo->DeviceRegistryPath);
 
     /*
      * Tamano de la memoria del sistema y direccion fisica mas alta: el
@@ -408,9 +455,184 @@ DxgkCbUnmapMemory(
 }
 
 /*
+ * Funciones de la tabla de servicios de display (DxgkCbQueryServices).
+ *
+ * ReactOS no implementa todavia los servicios de AGP, de informe de depuracion
+ * ni de operacion temporizada, pero los punteros tienen que ser validos: un
+ * miniport que los deja a NULL (o que encuentra texto en el buffer, como
+ * pasaba con el de NVIDIA) los acaba llamando y se cae. Con estas, el miniport
+ * recibe un error limpio y puede seguir por su camino.
+ */
+
+static
+VOID
+NTAPI
+DxgkIntInterfaceReference(
+    _In_ PVOID Context)
+{
+    UNREFERENCED_PARAMETER(Context);
+}
+
+static
+VOID
+NTAPI
+DxgkIntInterfaceDereference(
+    _In_ PVOID Context)
+{
+    UNREFERENCED_PARAMETER(Context);
+}
+
+static
+NTSTATUS
+APIENTRY
+DxgkIntAgpAllocatePool(
+    _In_ HANDLE Context,
+    _In_ ULONG AllocationSize,
+    _In_ MEMORY_CACHING_TYPE CacheType,
+    _Out_ PPHYSICAL_ADDRESS PhysicalAddress,
+    _Out_ PVOID *VirtualAddress)
+{
+    UNREFERENCED_PARAMETER(Context);
+    UNREFERENCED_PARAMETER(AllocationSize);
+    UNREFERENCED_PARAMETER(CacheType);
+
+    if (PhysicalAddress)
+        PhysicalAddress->QuadPart = 0;
+    if (VirtualAddress)
+        *VirtualAddress = NULL;
+
+    return STATUS_NOT_SUPPORTED;
+}
+
+static
+NTSTATUS
+APIENTRY
+DxgkIntAgpFreePool(
+    _In_ HANDLE Context,
+    _In_ PVOID VirtualAddress)
+{
+    UNREFERENCED_PARAMETER(Context);
+    UNREFERENCED_PARAMETER(VirtualAddress);
+
+    return STATUS_NOT_SUPPORTED;
+}
+
+static
+NTSTATUS
+APIENTRY
+DxgkIntAgpSetCommand(
+    _In_ HANDLE Context,
+    _In_ ULONG Command)
+{
+    UNREFERENCED_PARAMETER(Context);
+    UNREFERENCED_PARAMETER(Command);
+
+    return STATUS_NOT_SUPPORTED;
+}
+
+static
+DXGK_DEBUG_REPORT_HANDLE
+DxgkIntDbgReportCreate(
+    _In_ HANDLE DeviceHandle,
+    _In_ ULONG Code,
+    _In_ ULONG_PTR Arg1,
+    _In_ ULONG_PTR Arg2,
+    _In_ ULONG_PTR Arg3,
+    _In_ ULONG_PTR Arg4)
+{
+    UNREFERENCED_PARAMETER(DeviceHandle);
+    UNREFERENCED_PARAMETER(Code);
+    UNREFERENCED_PARAMETER(Arg1);
+    UNREFERENCED_PARAMETER(Arg2);
+    UNREFERENCED_PARAMETER(Arg3);
+    UNREFERENCED_PARAMETER(Arg4);
+
+    return NULL;
+}
+
+static
+BOOLEAN
+DxgkIntDbgReportSecondaryData(
+    _Inout_ DXGK_DEBUG_REPORT_HANDLE Report,
+    _In_reads_bytes_(DataSize) PVOID Data,
+    _In_ ULONG DataSize)
+{
+    UNREFERENCED_PARAMETER(Report);
+    UNREFERENCED_PARAMETER(Data);
+    UNREFERENCED_PARAMETER(DataSize);
+
+    return FALSE;
+}
+
+static
+VOID
+DxgkIntDbgReportComplete(
+    _Inout_ DXGK_DEBUG_REPORT_HANDLE Report)
+{
+    UNREFERENCED_PARAMETER(Report);
+}
+
+static
+NTSTATUS
+DxgkIntTimedOperationStart(
+    _Out_ DXGK_TIMED_OPERATION *Op,
+    _In_ const LARGE_INTEGER *Timeout,
+    _In_ BOOLEAN OsHandled)
+{
+    UNREFERENCED_PARAMETER(Timeout);
+    UNREFERENCED_PARAMETER(OsHandled);
+
+    if (Op)
+        RtlZeroMemory(Op, sizeof(*Op));
+
+    return STATUS_NOT_SUPPORTED;
+}
+
+static
+NTSTATUS
+DxgkIntTimedOperationDelay(
+    _Inout_ DXGK_TIMED_OPERATION *Op,
+    _In_ KPROCESSOR_MODE WaitMode,
+    _In_ BOOLEAN Alertable,
+    _In_opt_ const LARGE_INTEGER *Interval)
+{
+    UNREFERENCED_PARAMETER(Op);
+    UNREFERENCED_PARAMETER(WaitMode);
+    UNREFERENCED_PARAMETER(Alertable);
+    UNREFERENCED_PARAMETER(Interval);
+
+    return STATUS_NOT_SUPPORTED;
+}
+
+static
+NTSTATUS
+DxgkIntTimedOperationWaitForSingleObject(
+    _Inout_ DXGK_TIMED_OPERATION *Op,
+    _In_ PVOID Object,
+    _In_ KWAIT_REASON WaitReason,
+    _In_ KPROCESSOR_MODE WaitMode,
+    _In_ BOOLEAN Alertable,
+    _In_opt_ const LARGE_INTEGER *Timeout)
+{
+    UNREFERENCED_PARAMETER(Op);
+    UNREFERENCED_PARAMETER(Object);
+    UNREFERENCED_PARAMETER(WaitReason);
+    UNREFERENCED_PARAMETER(WaitMode);
+    UNREFERENCED_PARAMETER(Alertable);
+    UNREFERENCED_PARAMETER(Timeout);
+
+    return STATUS_NOT_SUPPORTED;
+}
+
+/*
  * DxgkCbQueryServices: el miniport pide aqui servicios (AGP, interrupciones,
- * tablas de firmware). ReactOS no tiene todavia la tabla de servicios de
- * display, asi que se responde que no hay ninguno.
+ * tablas de firmware).
+ *
+ * Es importante que la interfaz quede con punteros VALIDOS, no a cero: un
+ * miniport que no encuentra el servicio (por ejemplo el de NVIDIA) deja
+ * punteros a NULL en sus tablas internas y luego los llama, con lo que se
+ * cae. Con punteros a funciones que devuelven error, el miniport puede
+ * seguir y CleanUp lo que ha hecho.
  */
 NTSTATUS
 NTAPI
@@ -419,18 +641,71 @@ DxgkCbQueryServices(
     _In_ DXGK_SERVICES ServicesType,
     _Inout_ PINTERFACE Interface)
 {
-    UNREFERENCED_PARAMETER(ServicesType);
-
     if (!Interface)
         return STATUS_INVALID_PARAMETER;
 
     /*
-     * La tabla de servicios de display de ReactOS no existe todavia, pero
-     * hay que rellenar la interfaz con ceros: si se deja sin tocar, el
-     * miniport se encuentra con los bytes que hubiera en el buffer (en el
-     * caso del miniport de NVIDIA, texto) y los usa como punteros.
+     * La interfaz se limpia entera: si el miniport espera mas campos de los
+     * que sabemos, lo que sobra tiene que quedar a cero (no a texto).
      */
     RtlZeroMemory(Interface, Interface->Size ? Interface->Size : sizeof(INTERFACE));
+
+    switch (ServicesType)
+    {
+        case DxgkServicesAgp:
+        {
+            PDXGK_AGP_INTERFACE Agp = (PDXGK_AGP_INTERFACE)Interface;
+
+            if (Agp->Size < sizeof(DXGK_AGP_INTERFACE))
+                break;
+
+            Agp->Version = DXGK_AGP_INTERFACE_VERSION_1;
+            Agp->Context = NULL;
+            Agp->InterfaceReference = DxgkIntInterfaceReference;
+            Agp->InterfaceDereference = DxgkIntInterfaceDereference;
+            Agp->AgpAllocatePool = DxgkIntAgpAllocatePool;
+            Agp->AgpFreePool = DxgkIntAgpFreePool;
+            Agp->AgpSetCommand = DxgkIntAgpSetCommand;
+            return STATUS_SUCCESS;
+        }
+
+        case DxgkServicesDebugReport:
+        {
+            PDXGK_DEBUG_REPORT_INTERFACE Dbg = (PDXGK_DEBUG_REPORT_INTERFACE)Interface;
+
+            if (Dbg->Size < sizeof(DXGK_DEBUG_REPORT_INTERFACE))
+                break;
+
+            Dbg->Version = DXGK_DEBUG_REPORT_INTERFACE_VERSION_1;
+            Dbg->Context = NULL;
+            Dbg->InterfaceReference = DxgkIntInterfaceReference;
+            Dbg->InterfaceDereference = DxgkIntInterfaceDereference;
+            Dbg->DbgReportCreate = DxgkIntDbgReportCreate;
+            Dbg->DbgReportSecondaryData = DxgkIntDbgReportSecondaryData;
+            Dbg->DbgReportComplete = DxgkIntDbgReportComplete;
+            return STATUS_SUCCESS;
+        }
+
+        case DxgkServicesTimedOperation:
+        {
+            PDXGK_TIMED_OPERATION_INTERFACE Timed = (PDXGK_TIMED_OPERATION_INTERFACE)Interface;
+
+            if (Timed->Size < sizeof(DXGK_TIMED_OPERATION_INTERFACE))
+                break;
+
+            Timed->Version = DXGK_TIMED_OPERATION_INTERFACE_VERSION_1;
+            Timed->Context = NULL;
+            Timed->InterfaceReference = DxgkIntInterfaceReference;
+            Timed->InterfaceDereference = DxgkIntInterfaceDereference;
+            Timed->TimedOperationStart = DxgkIntTimedOperationStart;
+            Timed->TimedOperationDelay = DxgkIntTimedOperationDelay;
+            Timed->TimedOperationWaitForSingleObject = DxgkIntTimedOperationWaitForSingleObject;
+            return STATUS_SUCCESS;
+        }
+
+        default:
+            break;
+    }
 
     return STATUS_NOT_SUPPORTED;
 }

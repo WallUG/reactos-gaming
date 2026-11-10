@@ -639,8 +639,26 @@ DxgkInitializeCore(
             g_DxgkrnlMiniportName[NameChars - Start] = L'\0';
         }
 
-        DPRINT1("DxgKrnl: miniport, ruta de registro %wZ, servicio '%s'\n",
-                RegistryPath, g_DxgkrnlMiniportName);
+        /*
+         * Se imprime la ruta tal cual (con su Length y su MaximumLength) y
+         * ademas los primeros caracteres del buffer: el miniport recorta la
+         * Length y no termina la cadena en NUL, asi que hay que ver que
+         * llega de verdad.
+         */
+        DPRINT1("DxgKrnl: miniport, ruta de registro %wZ (Length=%u Max=%u) servicio '%s'\n",
+                RegistryPath,
+                (ULONG)RegistryPath->Length,
+                (ULONG)RegistryPath->MaximumLength,
+                g_DxgkrnlMiniportName);
+        {
+            ULONG i;
+            WCHAR Probe[64];
+
+            for (i = 0; i < 63 && (i * 2) < RegistryPath->MaximumLength; i++)
+                Probe[i] = RegistryPath->Buffer[i];
+            Probe[i] = L'\0';
+            DPRINT1("DxgKrnl:   buffer[0..%u] = '%wZ'\n", i, Probe);
+        }
     }
 
     /*
