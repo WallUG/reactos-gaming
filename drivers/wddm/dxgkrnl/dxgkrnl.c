@@ -125,11 +125,25 @@ DxgkForwardIrp(
     _In_ PIRP Irp)
 {
     PDXGKRNL_FDO_EXTENSION Ext = (PDXGKRNL_FDO_EXTENSION)DeviceObject->DeviceExtension;
+    PDEVICE_OBJECT Lower = NULL;
+
     if (Ext && Ext->LowerDevice)
     {
-        IoSkipCurrentIrpStackLocation(Irp);
-        return IoCallDriver(Ext->LowerDevice, Irp);
+        Lower = Ext->LowerDevice;
     }
+    else if (!g_MiniportIsRddm && g_MiniportPdo)
+    {
+        /* WDDM clasico: el FDO es del miniport, su DeviceExtension no es
+           nuestra y no hay Ext. El lower es el PDO real del dispositivo. */
+        Lower = g_MiniportPdo;
+    }
+
+    if (Lower)
+    {
+        IoSkipCurrentIrpStackLocation(Irp);
+        return IoCallDriver(Lower, Irp);
+    }
+
     Irp->IoStatus.Status = STATUS_SUCCESS;
     Irp->IoStatus.Information = 0;
     IoCompleteRequest(Irp, IO_NO_INCREMENT);
@@ -363,9 +377,9 @@ DxgkStartDevice(
            pedir el PDO, leer el espacio de configuracion del PCI y mapear sus
            BAR. Es la misma tabla para los dos contratos. */
         /*
-         * El DeviceHandle que recibe el miniport: en el camino RDDM es el
-         * FDO que creo dxgkrnl; en el clasico es el FDO del miniport, que
-         * tiene su propia extension (no la nuestra).
+         * El DeviceHandle que recibe el miniport es el FDO del adaptador
+         * (el que creo dxgkrnl): con el el miniport puede asking por el PDO
+         * y por los recursos a traves de los callbacks DxgkCb*.
          */
         DPRINT1("DxgKrnl: StartDevice: DeviceObject=%p pdo=%p\n",
                 DeviceObject, g_MiniportPdo);
@@ -413,13 +427,9 @@ DxgkDispatchPnp(
     NTSTATUS Status;
 
     /*
-     * En el camino WDDM clasico el FDO es del miniport (el miniport crea su
-     * propio FDO), asi que su DeviceExtension es suya y no nuestra: no se
-     * puede leer Ext ahi. En el camino RDDM el FDO lo creo dxgkrnl y la
-     * extension es nuestra.
+     * El FDO del adaptador lo crea dxgkrnl en los dos contratos, asi que
+     * su DeviceExtension es siempre la nuestra.
      */
-    if (!g_MiniportIsRddm)
-        Ext = NULL;
 
     switch (Stack->MinorFunction)
     {
