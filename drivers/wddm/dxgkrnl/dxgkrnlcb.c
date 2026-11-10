@@ -168,6 +168,18 @@ DxgkCbGetDeviceInformation(
     if (!DeviceInfo || !DeviceHandle)
         return STATUS_INVALID_PARAMETER;
 
+    /* Diagnostico: que objeto es el que nos pasa el miniport y si es el
+       suyo (el FDO que creo en su AddDevice) o el nuestro. */
+    {
+        PDEVICE_OBJECT Dev = (PDEVICE_OBJECT)DeviceHandle;
+
+        DPRINT1("DxgKrnl: GetDeviceInformation: handle=%p (tipo %x, flags %x) pdo=%p\n",
+                DeviceHandle,
+                Dev ? (ULONG)Dev->Type : 0,
+                Dev ? (ULONG)Dev->Flags : 0,
+                g_MiniportPdo);
+    }
+
     if (g_MiniportPdo)
     {
         Pdo = g_MiniportPdo;
@@ -182,6 +194,9 @@ DxgkCbGetDeviceInformation(
 
     if (!Pdo)
         return STATUS_INVALID_PARAMETER;
+
+    DPRINT1("DxgKrnl: GetDeviceInformation: handle=%p (nuestro DeviceInfo: %u bytes)\n",
+            DeviceHandle, (ULONG)sizeof(DXGK_DEVICE_INFO));
 
     RtlZeroMemory(DeviceInfo, sizeof(*DeviceInfo));
 

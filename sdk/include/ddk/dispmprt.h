@@ -242,7 +242,18 @@ typedef enum {
     DockStateUnknown     = 3,
 } DOCKING_STATE;
 
-typedef struct _DXGK_DEVICE_INFO {
+/*
+ * Windows (MSVC) alinea el LARGE_INTEGER a 8 bytes en x86, asi que
+ * SystemMemorySize esta en el offset 0x18 y la estructura mide 56. Con GCC
+ * en i386 el LARGE_INTEGER se alinea a 4 y todo lo demas se desplaza 4
+ * bytes: el miniport leeria campos en la posicion equivocada (y un puntero
+ * basura, que es lo que hacia que se cayera).
+ *
+ * La estructura entera se alinea a 8 para que el relleno caiga antes del
+ * LARGE_INTEGER, igual que en Windows. En x64 el relleno ya existe y no
+ * cambia nada.
+ */
+typedef struct __attribute__((aligned(8))) _DXGK_DEVICE_INFO {
     PVOID MiniportDeviceContext;
     PDEVICE_OBJECT PhysicalDeviceObject;
     UNICODE_STRING DeviceRegistryPath;

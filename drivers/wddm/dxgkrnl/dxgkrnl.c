@@ -361,9 +361,13 @@ DxgkStartDevice(
         /* La tabla de callbacks (DxgkCb*): el miniport la necesita para
            pedir el PDO, leer el espacio de configuracion del PCI y mapear sus
            BAR. Es la misma tabla para los dos contratos. */
-        /* El DeviceHandle que recibe el miniport es su FDO. En el camino
-           RDDM es el que creo dxgkrnl; en el clasico es el suyo, que ya
-           tiene el PDO y la extension que el miniport necesita. */
+        /*
+         * El DeviceHandle que recibe el miniport: en el camino RDDM es el
+         * FDO que creo dxgkrnl; en el clasico es el FDO del miniport, que
+         * tiene su propia extension (no la nuestra).
+         */
+        DPRINT1("DxgKrnl: StartDevice: DeviceObject=%p pdo=%p\n",
+                DeviceObject, g_MiniportPdo);
         DxgkIntBuildMiniportInterface(&DxgkInterface,
                                       (HANDLE)DeviceObject,
                                       g_MiniportDdiVersion);
@@ -612,13 +616,17 @@ DxgkInitializeCore(
         USHORT NameChars;
         USHORT Start;
 
-        /* El miniport de Windows recorta la Length y la MaximumLength de la
-           ruta, asi que la cadena NO se puede leer hasta el NUL: hay que
-           fiarse de Length. (Escanear hasta el NUL salia con basura: el
-           nombre del servicio salia "N" en vez de "NVLDDMKM".) */
-        NameChars = RegistryPath->Length / sizeof(WCHAR);
-        if (NameChars > RTL_NUMBER_OF(g_DxgkrnlMiniportName) - 1)
-            NameChars = RTL_NUMBER_OF(g_DxgkrnlMiniportName) - 1;
+        /*
+         * La Length que pasa el miniport no es la de la cadena (el driver
+         * de NVIDIA la recorta: 112 bytes para una ruta de 120), pero el
+         * buffer si esta terminado en NUL y la ruta se lee bien desde ahi.
+         * Asi que se lee hasta el NUL, con un tope por si el buffer no
+         * estuviera terminado.
+         */
+        NameChars = 0;
+        while (NameChars < RTL_NUMBER_OF(g_DxgkrnlMiniportName) &&
+               Name[NameChars] != L'\0')
+            NameChars++;
 
         Start = NameChars;
 
@@ -640,25 +648,14 @@ DxgkInitializeCore(
         }
 
         /*
-         * Se imprime la ruta tal cual (con su Length y su MaximumLength) y
-         * ademas los primeros caracteres del buffer: el miniport recorta la
-         * Length y no termina la cadena en NUL, asi que hay que ver que
-         * llega de verdad.
+         * Se imprime la ruta con su Length y su MaximumLength: el miniport
+         * recorta la Length, asi que el log deja ver lo que pasa de verdad.
          */
         DPRINT1("DxgKrnl: miniport, ruta de registro %wZ (Length=%u Max=%u) servicio '%s'\n",
                 RegistryPath,
                 (ULONG)RegistryPath->Length,
                 (ULONG)RegistryPath->MaximumLength,
                 g_DxgkrnlMiniportName);
-        {
-            ULONG i;
-            WCHAR Probe[64];
-
-            for (i = 0; i < 63 && (i * 2) < RegistryPath->MaximumLength; i++)
-                Probe[i] = RegistryPath->Buffer[i];
-            Probe[i] = L'\0';
-            DPRINT1("DxgKrnl:   buffer[0..%u] = '%wZ'\n", i, Probe);
-        }
     }
 
     /*
@@ -673,13 +670,16 @@ DxgkInitializeCore(
 
         if (RegistryPath && RegistryPath->Buffer && RegistryPath->MaximumLength)
         {
-            /* La Length y la MaximumLength de la ruta las recorta el
-               miniport de Windows, asi que la cadena no se puede leer hasta
-               el NUL: la longitud valida es la que da Length. */
-            USHORT Chars = RegistryPath->Length / sizeof(WCHAR);
+            /*
+             * La Length que pasa el miniport esta recortada (el driver de
+             * NVIDIA recorta 8 bytes), pero el buffer esta terminado en
+             * NUL, asi que la ruta se lee hasta ahi.
+             */
+            USHORT Chars = 0;
 
-            if (Chars > RTL_NUMBER_OF(g_MiniportRegistryPathBuffer) - 1)
-                Chars = RTL_NUMBER_OF(g_MiniportRegistryPathBuffer) - 1;
+            while (Chars < RTL_NUMBER_OF(g_MiniportRegistryPathBuffer) &&
+                   RegistryPath->Buffer[Chars] != L'\0')
+                Chars++;
 
             if (Chars > 0)
             {
