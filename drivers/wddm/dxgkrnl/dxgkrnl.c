@@ -338,7 +338,8 @@ DxgkIntMiniportContext(
     if (g_MiniportIsRddm)
         return Ext ? Ext->MiniportDeviceContext : NULL;
 
-    return NULL;
+    /* WDDM clasico: el contexto lo devolvio el miniport en su AddDevice. */
+    return g_MiniportDeviceContext;
 }
 
 static
@@ -924,17 +925,20 @@ DxgkCreateAdapterFdo(
      * PDO del adaptador y devuelve su contexto por puntero.
      *
      * (Pasarle el DriverObject en el primer argumento hacia que el driver
-     * leyera basura y se cayera al desreferenciar un puntero que no era un
-     * DeviceObject.)
+     * leyera basura y se cayera al desreferenciarlo.)
+     *
+     * Se llama UNA SOLA VEZ y ANTES de anexar el FDO de dxgkrnl: si el
+     * miniport ve un FDO encima del PDO se confunde (en Windows el miniport
+     * es el unico que anexa su FDO, y dxgkrnl se engancha por debajo).
      */
-    if (g_MiniportInitData.DxgkDdiAddDevice && !g_MiniportIsRddm)
+    if (g_MiniportInitData.DxgkDdiAddDevice)
     {
         PVOID MiniportContext = NULL;
 
         g_MiniportPdo = PhysicalDeviceObject;
 
-        DPRINT1("DxgKrnl: WDDM clasico: AddDevice(PDO=%p)\n",
-                PhysicalDeviceObject);
+        DPRINT1("DxgKrnl: invocando miniport DxgkDdiAddDevice=%p (PDO=%p)\n",
+               g_MiniportInitData.DxgkDdiAddDevice, PhysicalDeviceObject);
         Status = g_MiniportInitData.DxgkDdiAddDevice(PhysicalDeviceObject,
                                                      &MiniportContext);
         if (!NT_SUCCESS(Status))
@@ -943,6 +947,7 @@ DxgkCreateAdapterFdo(
             return Status;
         }
 
+        g_MiniportDeviceContext = MiniportContext;
         DPRINT1("DxgKrnl: miniport AddDevice ok, contexto %p\n",
                 MiniportContext);
     }
@@ -964,6 +969,7 @@ DxgkCreateAdapterFdo(
     Ext = (PDXGKRNL_FDO_EXTENSION)Fdo->DeviceExtension;
     RtlZeroMemory(Ext, sizeof(*Ext));
     Ext->PhysicalDeviceObject = PhysicalDeviceObject;
+    Ext->MiniportDeviceContext = g_MiniportDeviceContext;
 
     /*
      * El FDO del adaptador se apila ENCIMA de la pila del dispositivo, no
@@ -982,36 +988,22 @@ DxgkCreateAdapterFdo(
     DPRINT1("DxgKrnl: FDO del adaptador apilado sobre %p (lower %p)\n",
             TopOfStack, Lower);
 
-    /* Invoca al miniport si DpiInitialize lo registro. Con el miniport
-       RDDM el PDO es el sintetico y dxgkrnl crea el FDO del adaptador. */
-    if (g_MiniportInitData.DxgkDdiAddDevice)
-    {
-        PVOID MiniportContext = NULL;
-        DPRINT1("DxgKrnl: invocando miniport DxgkDdiAddDevice=%p\n",
-               g_MiniportInitData.DxgkDdiAddDevice);
-        Status = g_MiniportInitData.DxgkDdiAddDevice(PhysicalDeviceObject,
-                                                     &MiniportContext);
-        if (!NT_SUCCESS(Status))
-        {
-            DPRINT1("DxgKrnl: miniport AddDevice fallo 0x%lx\n", Status);
-            if (Lower) IoDetachDevice(Lower);
-            IoDeleteDevice(Fdo);
-            return Status;
-        }
-        Ext->MiniportDeviceContext = MiniportContext;
-    }
-    else
+    /* El miniport ya recibio su AddDevice antes de anexar este FDO (mas
+       arriba): llamarlo otra vez hacia que se inicializara dos veces y se
+       cayera con un puntero a medias. */
+    if (!g_MiniportInitData.DxgkDdiAddDevice)
     {
         DPRINT1("DxgKrnl: sin miniport, FDO display-only (fallback 1x1 en START)\n");
     }
 
     Fdo->Flags &= ~DO_DEVICE_INITIALIZING;
     DPRINT1("DxgKrnl: FDO %p creado (lower=%p ctx=%p)\n",
-           Fdo, Lower, Ext->MiniportDeviceContext);
+            Fdo, Lower, Ext->MiniportDeviceContext);
     if (CreatedFdo)
         *CreatedFdo = Fdo;
     return STATUS_SUCCESS;
 }
+
 
 /*
  * DxgkAddDevice: AddDevice de dxgkrnl.
