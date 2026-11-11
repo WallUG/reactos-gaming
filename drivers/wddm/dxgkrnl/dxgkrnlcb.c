@@ -157,6 +157,7 @@ DxgkCbGetDeviceInformation(
     _In_ HANDLE DeviceHandle,
     _Out_ PDXGK_DEVICE_INFO DeviceInfo)
 {
+    DPRINT1("DxgKrnl: CALL DxgkCbGetDeviceInformation\n");
     /*
      * El DeviceHandle que recibe el miniport es su FDO. En el camino RDDM
      * ese FDO lo creo dxgkrnl, asi que el PDO se saca de su extension; en
@@ -307,6 +308,7 @@ DxgkCbReadDeviceSpace(
     _In_ ULONG Length,
     _Out_ PULONG BytesRead)
 {
+    DPRINT1("DxgKrnl: CALL DxgkCbReadDeviceSpace\n");
     PDEVICE_OBJECT Pdo = (PDEVICE_OBJECT)DeviceHandle;
     ULONG BusNumber = 0;
     ULONG SlotNumber = 0;
@@ -371,6 +373,7 @@ DxgkCbWriteDeviceSpace(
     _In_ ULONG Length,
     _Out_ PULONG BytesWritten)
 {
+    DPRINT1("DxgKrnl: CALL DxgkCbWriteDeviceSpace\n");
     PDEVICE_OBJECT Pdo = (PDEVICE_OBJECT)DeviceHandle;
     ULONG BusNumber = 0;
     ULONG SlotNumber = 0;
@@ -423,6 +426,7 @@ DxgkCbMapMemory(
     _In_ MEMORY_CACHING_TYPE CacheType,
     _Outptr_ PVOID *VirtualAddress)
 {
+    DPRINT1("DxgKrnl: CALL DxgkCbMapMemory\n");
     PVOID Va;
 
     UNREFERENCED_PARAMETER(DeviceHandle);
@@ -459,6 +463,7 @@ DxgkCbUnmapMemory(
     _In_ HANDLE DeviceHandle,
     _In_ PVOID VirtualAddress)
 {
+    DPRINT1("DxgKrnl: CALL DxgkCbUnmapMemory\n");
     UNREFERENCED_PARAMETER(DeviceHandle);
 
     if (!VirtualAddress)
@@ -656,6 +661,7 @@ DxgkCbQueryServices(
     _In_ DXGK_SERVICES ServicesType,
     _Inout_ PINTERFACE Interface)
 {
+    DPRINT1("DxgKrnl: CALL DxgkCbQueryServices\n");
     if (!Interface)
         return STATUS_INVALID_PARAMETER;
 
@@ -735,6 +741,7 @@ DxgkCbIsDevicePresent(
     _In_ PPCI_DEVICE_PRESENCE_PARAMETERS DevicePresenceParameters,
     _Out_ PBOOLEAN DevicePresent)
 {
+    DPRINT1("DxgKrnl: CALL DxgkCbIsDevicePresent\n");
     PDEVICE_OBJECT Pdo = (PDEVICE_OBJECT)DeviceHandle;
 
     UNREFERENCED_PARAMETER(DevicePresenceParameters);
@@ -760,6 +767,7 @@ DxgkCbSynchronizeExecution(
     _In_ ULONG MessageNumber,
     _Out_ PBOOLEAN ReturnValue)
 {
+    DPRINT1("DxgKrnl: CALL DxgkCbSynchronizeExecution\n");
     UNREFERENCED_PARAMETER(DeviceHandle);
     UNREFERENCED_PARAMETER(MessageNumber);
 
@@ -782,6 +790,7 @@ DxgkCbNotifyInterrupt(
     _In_ const HANDLE hAdapter,
     _In_ IN_CONST_PDXGKARGCB_NOTIFY_INTERRUPT_DATA InterruptData)
 {
+    DPRINT1("DxgKrnl: CALL DxgkCbNotifyInterrupt\n");
     UNREFERENCED_PARAMETER(hAdapter);
     UNREFERENCED_PARAMETER(InterruptData);
 }
@@ -791,6 +800,7 @@ NTAPI
 DxgkCbNotifyDpc(
     _In_ HANDLE DeviceHandle)
 {
+    DPRINT1("DxgKrnl: CALL DxgkCbNotifyDpc\n");
     UNREFERENCED_PARAMETER(DeviceHandle);
 }
 
@@ -802,6 +812,7 @@ NTAPI
 DxgkCbQueueDpc(
     _In_ HANDLE DeviceHandle)
 {
+    DPRINT1("DxgKrnl: CALL DxgkCbQueueDpc\n");
     UNREFERENCED_PARAMETER(DeviceHandle);
     return FALSE;
 }
@@ -818,6 +829,7 @@ DxgkCbLogEtwEvent(
     _In_ USHORT EventBufferSize,
     _In_reads_bytes_(EventBufferSize) PVOID EventBuffer)
 {
+    DPRINT1("DxgKrnl: CALL DxgkCbLogEtwEvent\n");
     UNREFERENCED_PARAMETER(EventGuid);
     UNREFERENCED_PARAMETER(Type);
     UNREFERENCED_PARAMETER(EventBufferSize);
@@ -833,6 +845,7 @@ NTAPI
 DxgkCbGetHandleData(
     _In_ IN_CONST_PDXGKARGCB_GETHANDLEDATA Args)
 {
+    DPRINT1("DxgKrnl: CALL DxgkCbGetHandleData\n");
     if (!Args)
         return NULL;
 
@@ -846,6 +859,7 @@ NTAPI
 DxgkCbGetHandleParent(
     _In_ D3DKMT_HANDLE hAllocation)
 {
+    DPRINT1("DxgKrnl: CALL DxgkCbGetHandleParent\n");
     UNREFERENCED_PARAMETER(hAllocation);
     return 0;
 }
@@ -855,6 +869,7 @@ NTAPI
 DxgkCbEnumHandleChildren(
     _In_ IN_CONST_PDXGKARGCB_ENUMHANDLECHILDREN Args)
 {
+    DPRINT1("DxgKrnl: CALL DxgkCbEnumHandleChildren\n");
     UNREFERENCED_PARAMETER(Args);
     return 0;
 }
@@ -865,6 +880,7 @@ DxgkCbIndicateChildStatus(
     _In_ HANDLE DeviceHandle,
     _In_ PDXGK_CHILD_STATUS ChildStatus)
 {
+    DPRINT1("DxgKrnl: CALL DxgkCbIndicateChildStatus\n");
     UNREFERENCED_PARAMETER(DeviceHandle);
     UNREFERENCED_PARAMETER(ChildStatus);
 
@@ -885,6 +901,7 @@ DxgkCbEvalAcpiMethod(
     _Out_writes_bytes_(AcpiOutputSize) PACPI_EVAL_OUTPUT_BUFFER AcpiOutputBuffer,
     _In_range_(>=, sizeof(ACPI_EVAL_OUTPUT_BUFFER)) ULONG AcpiOutputSize)
 {
+    DPRINT1("DxgKrnl: CALL DxgkCbEvalAcpiMethod\n");
     UNREFERENCED_PARAMETER(DeviceHandle);
     UNREFERENCED_PARAMETER(DeviceUid);
     UNREFERENCED_PARAMETER(AcpiInputBuffer);
@@ -900,6 +917,7 @@ NTAPI
 DxgkCbGetCaptureAddress(
     _Inout_ PDXGKARGCB_GETCAPTUREADDRESS Args)
 {
+    DPRINT1("DxgKrnl: CALL DxgkCbGetCaptureAddress\n");
     if (Args)
     {
         Args->PhysicalAddress.QuadPart = 0;
@@ -916,6 +934,7 @@ DxgkCbExcludeAdapterAccess(
     _In_ DXGKDDI_PROTECTED_CALLBACK DxgkProtectedCallback,
     _In_ PVOID ProtectedCallbackContext)
 {
+    DPRINT1("DxgKrnl: CALL DxgkCbExcludeAdapterAccess\n");
     UNREFERENCED_PARAMETER(DeviceHandle);
     UNREFERENCED_PARAMETER(Attributes);
     UNREFERENCED_PARAMETER(DxgkProtectedCallback);
@@ -937,6 +956,7 @@ DxgkCbQueryVidPnInterface(
     _In_ const DXGK_VIDPN_INTERFACE_VERSION VidPnInterfaceVersion,
     _Outptr_ const DXGK_VIDPN_INTERFACE** ppVidPnInterface)
 {
+    DPRINT1("DxgKrnl: CALL DxgkCbQueryVidPnInterface\n");
     UNREFERENCED_PARAMETER(hVidPn);
     UNREFERENCED_PARAMETER(VidPnInterfaceVersion);
 
@@ -966,6 +986,7 @@ DxgkCbQueryMonitorInterface(
     _In_ const DXGK_MONITOR_INTERFACE_VERSION MonitorInterfaceVersion,
     _Outptr_ const DXGK_MONITOR_INTERFACE** ppMonitorInterface)
 {
+    DPRINT1("DxgKrnl: CALL DxgkCbQueryMonitorInterface\n");
     UNREFERENCED_PARAMETER(hAdapter);
     UNREFERENCED_PARAMETER(MonitorInterfaceVersion);
 

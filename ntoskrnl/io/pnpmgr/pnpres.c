@@ -578,6 +578,16 @@ IopCheckResourceDescriptor(
                but only one is allowed and it must be the last one in the list! */
             PCM_PARTIAL_RESOURCE_DESCRIPTOR ResDesc2 = &ResList->PartialDescriptors[ii];
 
+            /* El mismo descriptor no puede estar en conflicto consigo mismo.
+               Cuando se comparan dos listas y una es la misma que la otra
+               (por ejemplo al traducir los recursos de un dispositivo), el
+               descriptor que se esta comprobando aparece tambien en la
+               lista contra la que se compara, y se detectaba como un
+               conflicto falso: el dispositivo se quedaba sin recursos
+               asignados. */
+            if (ResDesc2 == ResDesc)
+                continue;
+
             /* We don't care about shared resources */
             if (ResDesc->ShareDisposition == CmResourceShareShared &&
                 ResDesc2->ShareDisposition == CmResourceShareShared)
