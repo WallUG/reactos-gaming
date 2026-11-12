@@ -1318,6 +1318,34 @@ KiCheckForSListFault(PKTRAP_FRAME TrapFrame)
             }
         }
         DPRINT1("\n");
+
+        /*
+         * La pila del hilo que ha fallado. Con ella se ve que funcion del
+         * driver hizo la llamada y desde donde.
+         */
+        {
+            PULONG Stack = (PULONG)TrapFrame->HardwareEsp;
+            ULONG Slot;
+
+            DPRINT1("DxgKrnl-dbg: pila del hilo:\n");
+            for (Slot = 0; Slot < 24; Slot++)
+            {
+                ULONG Value;
+
+                _SEH2_TRY
+                {
+                    Value = Stack[Slot];
+                }
+                _SEH2_EXCEPT (EXCEPTION_EXECUTE_HANDLER)
+                {
+                    break;
+                }
+                _SEH2_END;
+
+                DPRINT1("DxgKrnl-dbg:   esp+%02u: 0x%lx\n",
+                        Slot * sizeof(ULONG), Value);
+            }
+        }
     }
 
     if ((TrapFrame->Eip == (ULONG_PTR)ExpInterlockedPopEntrySListFault) ||
