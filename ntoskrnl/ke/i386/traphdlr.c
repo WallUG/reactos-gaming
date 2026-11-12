@@ -1294,80 +1294,30 @@ KiCheckForSListFault(PKTRAP_FRAME TrapFrame)
      * descifrado, por ejemplo). Los demas son fallos de paginacion
      * normales y solo llenarian el log de ruido.
      */
-    if (TRUE)
+    if ((TrapFrame->Eip < (ULONG_PTR)MmSystemRangeStart) ||
+        (TrapFrame->Eip >= 0xC0000000))
     {
         PUCHAR Code = (PUCHAR)TrapFrame->Eip;
-
-        /* Solo si el EIP está en un modulo (los drivers se cargan por
-           encima de 0xA0000000); si lo está, es un fallo de paginación
-           normal y no interesa. */
-        if ((TrapFrame->Eip < 0xA0000000) || (TrapFrame->Eip > 0xC0000000))
-        {
-            goto SkipDump;
-        }
+        ULONG Index;
 
         DPRINT1("DxgKrnl-dbg: fallo fuera del kernel: EIP 0x%lx EAX 0x%lx EBX 0x%lx ECX 0x%lx ESP 0x%lx CR2 0x%lx\n",
                 (ULONG)TrapFrame->Eip, (ULONG)TrapFrame->Eax, (ULONG)TrapFrame->Ebx,
                 (ULONG)TrapFrame->Ecx, (ULONG)TrapFrame->HardwareEsp, (ULONG)TrapFrame->ErrCode);
 
-        /* El volcado va con SEH: la pagina puede no estar mapeada y el
-           fallo se produce dentro del volcado. */
+        DPRINT1("DxgKrnl-dbg: volcando 32 bytes en 0x%lx\n", (ULONG)TrapFrame->Eip);
+        for (Index = 0; Index < 32; Index++)
         {
-            ULONG Line;
-
-            DPRINT1("DxgKrnl-dbg: volcando 16 bytes en 0x%lx\n", (ULONG)TrapFrame->Eip);
-            for (Line = 0; Line < 1; Line++)
+            if ((Index % 16) == 0)
             {
-                ULONG Byte;
-
-                DPRINT1("DxgKrnl-dbg:   0x%lx:", (ULONG)(ULONG_PTR)(Code + Line * 16));
-                for (Byte = 0; Byte < 16; Byte++)
-                {
-                    _SEH2_TRY
-                    {
-                        DPRINT1(" %02x", Code[Line * 16 + Byte]);
-                    }
-                    _SEH2_EXCEPT (EXCEPTION_EXECUTE_HANDLER)
-                    {
-                        DPRINT1(" ??");
-                    }
-                    _SEH2_END;
-                }
+                DPRINT1("DxgKrnl-dbg:   0x%lx:", (ULONG)(ULONG_PTR)(Code + Index));
+            }
+            DPRINT1(" %02x", Code[Index]);
+            if ((Index % 16) == 15)
+            {
                 DPRINT1("\n");
             }
         }
-
-            /*
-             * Los 32 bytes alrededor de la direccion que no se pudo leer.
-             * A un lado suele estar el puntero del que el driver estaba
-             * copiando, que es lo que dice de donde vienen los datos.
-             */
-            {
-                PHYSICAL_ADDRESS FaultAddress;
-                ULONG Pointer;
-
-                FaultAddress.QuadPart = (LONGLONG)TrapFrame->ErrCode;
-
-                for (Pointer = 0; Pointer < 8; Pointer++)
-                {
-                    ULONG Value;
-
-                    _SEH2_TRY
-                    {
-                        Value = *(PULONG)(ULONG_PTR)(FaultAddress.QuadPart -
-                                                    0x10 + Pointer * 4);
-                    }
-                    _SEH2_EXCEPT (EXCEPTION_EXECUTE_HANDLER)
-                    {
-                        Value = 0xDEADDEAD;
-                    }
-                    _SEH2_END;
-
-                    DPRINT1("DxgKrnl-dbg:   0x%lx: 0x%lx\n",
-                            (ULONG)(FaultAddress.QuadPart - 0x10 + Pointer * 4),
-                            Value);
-                }
-            }
+        DPRINT1("\n");
 
         /*
          * La pila del hilo que ha fallado. Con ella se ve que funcion del
@@ -1376,28 +1326,35 @@ KiCheckForSListFault(PKTRAP_FRAME TrapFrame)
         {
             PULONG Stack = (PULONG)TrapFrame->HardwareEsp;
             ULONG Slot;
+            BOOLEAN Readable = TRUE;
 
             DPRINT1("DxgKrnl-dbg: pila del hilo:\n");
-            for (Slot = 0; Slot < 24; Slot++)
+
+            /*
+             * La lectura va con SEH porque la pila puede estar en un
+             * espacio invalido. El manejador no puede hacer break: esta
+             * funcion se llama desde el manejador de excepciones del
+             * kernel y un salto fuera de ahi rompe el contexto.
+             */
+            _SEH2_TRY
             {
-                ULONG Value;
-
-                _SEH2_TRY
+                for (Slot = 0; Slot < 24; Slot++)
                 {
-                    Value = Stack[Slot];
+                    DPRINT1("DxgKrnl-dbg:   esp+%02u: 0x%lx\n",
+                            Slot * sizeof(ULONG), Stack[Slot]);
                 }
-                _SEH2_EXCEPT (EXCEPTION_EXECUTE_HANDLER)
-                {
-                    break;
-                }
-                _SEH2_END;
+            }
+            _SEH2_EXCEPT (EXCEPTION_EXECUTE_HANDLER)
+            {
+                Readable = FALSE;
+            }
+            _SEH2_END;
 
-                DPRINT1("DxgKrnl-dbg:   esp+%02u: 0x%lx\n",
-                        Slot * sizeof(ULONG), Value);
+            if (!Readable)
+            {
+                DPRINT1("DxgKrnl-dbg: la pila no es legible\n");
             }
         }
-SkipDump:
-        ;
     }
 
     if ((TrapFrame->Eip == (ULONG_PTR)ExpInterlockedPopEntrySListFault) ||
