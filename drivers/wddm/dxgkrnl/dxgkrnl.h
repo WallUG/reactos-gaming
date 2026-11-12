@@ -216,6 +216,7 @@ extern PVOID g_MiniportDeviceContext;
 extern PDEVICE_OBJECT g_MiniportPdo;
 /* Los recursos traducidos del dispositivo (los pide el PnP). */
 extern PCM_RESOURCE_LIST g_MiniportResourceList;
+extern ULONG g_MiniportResourceListLength;
 extern UNICODE_STRING g_MiniportRegistryPath;
 
 /* DxgkIntBuildMiniportInterface: rellena la DXGKRNL_INTERFACE. */

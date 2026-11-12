@@ -18,6 +18,7 @@ PDRIVER_OBJECT g_MiniportDriverObject = NULL;
 PVOID g_MiniportDeviceContext = NULL;
 PDEVICE_OBJECT g_MiniportPdo = NULL;
 PCM_RESOURCE_LIST g_MiniportResourceList = NULL;
+ULONG g_MiniportResourceListLength = 0;
 UNICODE_STRING g_MiniportRegistryPath;
 static WCHAR g_MiniportRegistryPathBuffer[512];
 

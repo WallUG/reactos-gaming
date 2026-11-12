@@ -112,6 +112,275 @@ DxgkIntPciBusSlot(
 }
 
 /*
+ * La lista de recursos que se le da al miniport tiene que estar en el
+ * layout de Windows, no en el de ReactOS.
+ *
+ * El kernel de ReactOS construye la lista con el CM_PARTIAL_RESOURCE_DESCRIPTOR
+ * que tiene en xdk/cmtypes.h: empaquetado con pshpack4, el descriptor mide
+ * 16 bytes y la union empieza en el offset 4, con la forma {Start, Length}.
+ * En Windows (MSVC, x86) el descriptor mide 24 bytes y la union empieza en
+ * el offset 8. Una lista de ReactOS leida con el layout de Windows da
+ * direcciones y longitudes equivocadas: el miniport no encuentra sus BAR
+ * y falla.
+ *
+ * Aqui se convierte la lista de ReactOS a la de Windows. Solo se usa dentro
+ * de dxgkrnl: el kernel sigue usando su propio layout.
+ */
+
+/* Offsets de la lista que entrega el kernel de ReactOS, con la cuenta de
+   la lista en el offset 0:
+     0  ResourceList.Count
+     4  Full.InterfaceType
+     8  Full.BusNumber
+    12  PartialList.Version
+    14  PartialList.Revision
+    16  PartialList.Count
+    20  PartialList.PartialDescriptors
+   Cada descriptor parcial mide 16 bytes. */
+#define DXGK_ROS_DESC_SIZE        16
+#define DXGK_ROS_FULL_OFFSET       4
+#define DXGK_ROS_PARTIAL_COUNT    12
+#define DXGK_ROS_PARTIAL_DESC     16
+#define DXGK_ROS_DESC_UNION        4
+#define DXGK_ROS_MEMORY_START      4
+#define DXGK_ROS_MEMORY_LENGTH    12
+#define DXGK_ROS_INT_LEVEL         4
+#define DXGK_ROS_INT_VECTOR        8
+#define DXGK_ROS_INT_AFFINITY     12
+#define DXGK_ROS_DMA_CHANNEL       4
+#define DXGK_ROS_DMA_PORT          8
+#define DXGK_ROS_DMA_RESERVED     12
+
+/* Layout de Windows (x86, MSVC) */
+typedef struct _DXGK_WDK_PARTIAL_DESCRIPTOR {
+    UCHAR Type;
+    UCHAR ShareDisposition;
+    USHORT Flags;
+    ULONG Reserved;
+    union {
+        struct {
+            PHYSICAL_ADDRESS Start;
+            ULONG Length;
+        } Generic;
+        struct {
+            PHYSICAL_ADDRESS Start;
+            ULONG Length;
+        } Port;
+        struct {
+            PHYSICAL_ADDRESS Start;
+            ULONG Length;
+        } Memory;
+        struct {
+            ULONG Level;
+            ULONG Vector;
+            KAFFINITY Affinity;
+        } Interrupt;
+        struct {
+            ULONG Channel;
+            ULONG Port;
+            ULONG Reserved1;
+        } Dma;
+        struct {
+            ULONG Data[3];
+        } DevicePrivate;
+        struct {
+            ULONG DataSize;
+            ULONG Reserved1;
+            ULONG Reserved2;
+        } DeviceSpecificData;
+        struct {
+            ULONG Start;
+            ULONG Length;
+            ULONG Reserved;
+        } BusNumber;
+    } u;
+} DXGK_WDK_PARTIAL_DESCRIPTOR, *PDXGK_WDK_PARTIAL_DESCRIPTOR;
+
+typedef struct _DXGK_WDK_PARTIAL_LIST {
+    USHORT Version;
+    USHORT Revision;
+    ULONG Count;
+    DXGK_WDK_PARTIAL_DESCRIPTOR PartialDescriptors[1];
+} DXGK_WDK_PARTIAL_LIST, *PDXGK_WDK_PARTIAL_LIST;
+
+typedef struct _DXGK_WDK_FULL_DESCRIPTOR {
+    ULONG InterfaceType;
+    ULONG BusNumber;
+    DXGK_WDK_PARTIAL_LIST PartialResourceList;
+} DXGK_WDK_FULL_DESCRIPTOR, *PDXGK_WDK_FULL_DESCRIPTOR;
+
+typedef struct _DXGK_WDK_RESOURCE_LIST {
+    ULONG Count;
+    DXGK_WDK_FULL_DESCRIPTOR List[1];
+} DXGK_WDK_RESOURCE_LIST, *PDXGK_WDK_RESOURCE_LIST;
+
+/* Lectura de un ULONG de un buffer que puede no estar alineado */
+static
+ULONG
+DxgkIntReadUlong(
+    _In_ PUCHAR Buffer)
+{
+    ULONG Value;
+
+    RtlCopyMemory(&Value, Buffer, sizeof(Value));
+    return Value;
+}
+
+/* Lectura de un USHORT de un buffer que puede no estar alineado */
+static
+USHORT
+DxgkIntReadUshort(
+    _In_ PUCHAR Buffer)
+{
+    USHORT Value;
+
+    RtlCopyMemory(&Value, Buffer, sizeof(Value));
+    return Value;
+}
+
+/*
+ * DxgkIntConvertResourceList: convierte una lista de recursos de ReactOS
+ * (16 bytes por descriptor) a la de Windows (24 bytes por descriptor).
+ * Devuelve NULL si no se puede convertir.
+ */
+static
+PDXGK_WDK_RESOURCE_LIST
+DxgkIntConvertResourceList(
+    _In_ PUCHAR SourceBuffer,
+    _In_ ULONG SourceLength)
+{
+    PDXGK_WDK_RESOURCE_LIST Target;
+    ULONG SourceCount;
+    ULONG TotalSize;
+    ULONG FullIndex;
+    PUCHAR Source;
+
+    if (!SourceBuffer || SourceLength < sizeof(ULONG))
+        return NULL;
+
+    SourceCount = DxgkIntReadUlong(SourceBuffer);
+    if (!SourceCount)
+        return NULL;
+
+    /* El tamano de la lista destino: en Windows la cuenta de la lista
+       ocupa 4 bytes, hay 4 de relleno y cada descriptor completo son 40
+       bytes (16 de cabecera y 24 por descriptor parcial). */
+    TotalSize = sizeof(DXGK_WDK_RESOURCE_LIST) - sizeof(DXGK_WDK_FULL_DESCRIPTOR);
+
+    /* Recorrido real: se advancede descriptor en descriptor. */
+    {
+        PUCHAR Cursor = SourceBuffer + DXGK_ROS_FULL_OFFSET;
+
+        for (FullIndex = 0; FullIndex < SourceCount; FullIndex++)
+        {
+            ULONG PartialCount;
+            ULONG Needed;
+            ULONG Remaining;
+
+            Remaining = SourceLength - (ULONG)(Cursor - SourceBuffer);
+            if (Remaining < DXGK_ROS_PARTIAL_DESC)
+                return NULL;
+
+            PartialCount = DxgkIntReadUlong(Cursor + DXGK_ROS_PARTIAL_COUNT);
+            Needed = DXGK_ROS_PARTIAL_DESC + PartialCount * DXGK_ROS_DESC_SIZE;
+            DPRINT1("DxgKrnl: lista: descriptor %lu en %lu, %lu parciales, quedan %lu\n",
+                    FullIndex, (ULONG)(Cursor - SourceBuffer), PartialCount, Remaining);
+            if (Remaining < Needed)
+                return NULL;
+
+            TotalSize += sizeof(DXGK_WDK_FULL_DESCRIPTOR) -
+                         sizeof(DXGK_WDK_PARTIAL_DESCRIPTOR);
+            TotalSize += PartialCount * sizeof(DXGK_WDK_PARTIAL_DESCRIPTOR);
+
+            Cursor += Needed;
+        }
+    }
+
+    Target = ExAllocatePool(NonPagedPool, TotalSize);
+    if (!Target)
+        return NULL;
+
+    RtlZeroMemory(Target, TotalSize);
+    Target->Count = SourceCount;
+
+    Source = SourceBuffer + DXGK_ROS_FULL_OFFSET;
+
+    for (FullIndex = 0; FullIndex < SourceCount; FullIndex++)
+    {
+        PDXGK_WDK_FULL_DESCRIPTOR TargetFull = &Target->List[FullIndex];
+        ULONG PartialCount;
+        ULONG PartialIndex;
+        PUCHAR SourceDescriptors;
+
+        TargetFull->InterfaceType = DxgkIntReadUlong(Source);
+        TargetFull->BusNumber = DxgkIntReadUlong(Source + 4);
+        TargetFull->PartialResourceList.Version = DxgkIntReadUshort(Source + 8);
+        TargetFull->PartialResourceList.Revision = DxgkIntReadUshort(Source + 10);
+        PartialCount = DxgkIntReadUlong(Source + DXGK_ROS_PARTIAL_COUNT);
+        TargetFull->PartialResourceList.Count = PartialCount;
+
+        SourceDescriptors = Source + DXGK_ROS_PARTIAL_DESC;
+
+        for (PartialIndex = 0; PartialIndex < PartialCount; PartialIndex++)
+        {
+            PUCHAR SourcePartial = SourceDescriptors + PartialIndex * DXGK_ROS_DESC_SIZE;
+            PDXGK_WDK_PARTIAL_DESCRIPTOR TargetPartial =
+                &TargetFull->PartialResourceList.PartialDescriptors[PartialIndex];
+            UCHAR Type = SourcePartial[0];
+
+            TargetPartial->Type = Type;
+            TargetPartial->ShareDisposition = SourcePartial[1];
+            TargetPartial->Flags = DxgkIntReadUshort(SourcePartial + 2);
+
+            switch (Type)
+            {
+                case CmResourceTypeMemory:
+                case CmResourceTypePort:
+                    TargetPartial->u.Memory.Start.QuadPart = 0;
+                    RtlCopyMemory(&TargetPartial->u.Memory.Start,
+                                  SourcePartial + DXGK_ROS_MEMORY_START,
+                                  sizeof(PHYSICAL_ADDRESS));
+                    TargetPartial->u.Memory.Length =
+                        DxgkIntReadUlong(SourcePartial + DXGK_ROS_MEMORY_LENGTH);
+                    break;
+
+                case CmResourceTypeInterrupt:
+                    TargetPartial->u.Interrupt.Level =
+                        DxgkIntReadUlong(SourcePartial + DXGK_ROS_INT_LEVEL);
+                    TargetPartial->u.Interrupt.Vector =
+                        DxgkIntReadUlong(SourcePartial + DXGK_ROS_INT_VECTOR);
+                    TargetPartial->u.Interrupt.Affinity = 0;
+                    RtlCopyMemory(&TargetPartial->u.Interrupt.Affinity,
+                                  SourcePartial + DXGK_ROS_INT_AFFINITY,
+                                  sizeof(KAFFINITY));
+                    break;
+
+                case CmResourceTypeDma:
+                    TargetPartial->u.Dma.Channel =
+                        DxgkIntReadUlong(SourcePartial + DXGK_ROS_DMA_CHANNEL);
+                    TargetPartial->u.Dma.Port =
+                        DxgkIntReadUlong(SourcePartial + DXGK_ROS_DMA_PORT);
+                    TargetPartial->u.Dma.Reserved1 =
+                        DxgkIntReadUlong(SourcePartial + DXGK_ROS_DMA_RESERVED);
+                    break;
+
+                case CmResourceTypeDeviceSpecific:
+                    TargetPartial->u.DeviceSpecificData.DataSize =
+                        DxgkIntReadUlong(SourcePartial + DXGK_ROS_MEMORY_LENGTH);
+                    break;
+
+                default:
+                    break;
+            }
+        }
+
+        Source += DXGK_ROS_PARTIAL_DESC + PartialCount * DXGK_ROS_DESC_SIZE;
+    }
+
+    return Target;
+}
+
+/*
  * DxgkCbGetDeviceInformation: el miniport la llama en su StartDevice para
  * saber que adaptador es, cual es su PDO, donde esta su clave de registro y
  * que recursos tiene. Sin esto el miniport no puede mapear sus BAR ni
@@ -279,6 +548,18 @@ DxgkCbGetDeviceInformation(
                                      &Length);
         DPRINT1("DxgKrnl: query de recursos: estado 0x%lx longitud %lu\n",
                 (ULONG)Status, Length);
+
+        /*
+         * La consulta de tamano se responde con STATUS_BUFFER_TOO_SMALL (o
+         * con STATUS_BUFFER_OVERFLOW), no con STATUS_SUCCESS: lo que se
+         * pide es saber cuanto ocupa la lista. Si se exige el exito, la
+         * lista no llega a leerse y el miniport se queda sin recursos.
+         */
+        if ((Status == STATUS_BUFFER_TOO_SMALL) || (Status == STATUS_BUFFER_OVERFLOW))
+        {
+            Status = STATUS_SUCCESS;
+        }
+
         if (NT_SUCCESS(Status) && Length)
         {
             PCM_RESOURCE_LIST Resources = ExAllocatePool(NonPagedPool, Length);
@@ -295,6 +576,7 @@ DxgkCbGetDeviceInformation(
                 if (NT_SUCCESS(Status))
                 {
                     g_MiniportResourceList = Resources;
+                    g_MiniportResourceListLength = Length;
                     DPRINT1("DxgKrnl: recursos del dispositivo: %lu bytes\n", Length);
                 }
                 else
@@ -305,10 +587,57 @@ DxgkCbGetDeviceInformation(
         }
     }
 
-    DeviceInfo->TranslatedResourceList = g_MiniportResourceList;
+    /*
+     * La lista se convierte al layout de Windows antes de darsela al
+     * miniport: el kernel usa su propio formato (28 bytes por descriptor)
+     * y el miniport lee con el de Windows (24 bytes por descriptor).
+     */
+    if (g_MiniportResourceList)
+    {
+        PDXGK_WDK_RESOURCE_LIST Converted =
+            DxgkIntConvertResourceList((PUCHAR)g_MiniportResourceList,
+                                       g_MiniportResourceListLength);
+
+        if (Converted)
+        {
+            ULONG Idx;
+
+            DeviceInfo->TranslatedResourceList =
+                (PCM_RESOURCE_LIST)Converted;
+
+            DPRINT1("DxgKrnl: lista convertida: %lu descriptores\n",
+                    (ULONG)Converted->Count);
+            for (Idx = 0; Idx < Converted->List[0].PartialResourceList.Count; Idx++)
+            {
+                PDXGK_WDK_PARTIAL_DESCRIPTOR Desc =
+                    &Converted->List[0].PartialResourceList.PartialDescriptors[Idx];
+
+                if (Desc->Type == CmResourceTypeMemory || Desc->Type == CmResourceTypePort)
+                {
+                    DPRINT1("DxgKrnl:   recurso %lu: tipo %u inicio %lu longitud %lu\n",
+                            Idx, (ULONG)Desc->Type,
+                            (ULONG)Desc->u.Memory.Start.QuadPart,
+                            (ULONG)Desc->u.Memory.Length);
+                }
+                else
+                {
+                    DPRINT1("DxgKrnl:   recurso %lu: tipo %u\n",
+                            Idx, (ULONG)Desc->Type);
+                }
+            }
+        }
+        else
+        {
+            DeviceInfo->TranslatedResourceList = g_MiniportResourceList;
+        }
+    }
+    else
+    {
+        DeviceInfo->TranslatedResourceList = NULL;
+    }
 
     DPRINT1("DxgKrnl: DxgkCbGetDeviceInformation: PDO=%p ctx=%p lista=%p\n",
-            Pdo, g_MiniportDeviceContext, g_MiniportResourceList);
+            Pdo, g_MiniportDeviceContext, DeviceInfo->TranslatedResourceList);
 
     return STATUS_SUCCESS;
 }
