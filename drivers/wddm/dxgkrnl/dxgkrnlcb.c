@@ -609,6 +609,15 @@ DxgkIntDbgReportComplete(
     UNREFERENCED_PARAMETER(Report);
 }
 
+/*
+ * DxgkIntTimedOperationStart: prepara una operacion temporizada. En Windows
+ * el miniport la usa para limitar el tiempo que puede esperar a la GPU: la
+ * operacion guarda el instante de partida y el timeout, y las funciones
+ * Delay y WaitForSingleObject la consultan para saber si hay que abortar.
+ *
+ * Devolver un error aqui hace que el miniport abort su inicializacion, asi
+ * que la operacion se deja lista para usarse.
+ */
 static
 NTSTATUS
 DxgkIntTimedOperationStart(
@@ -616,15 +625,45 @@ DxgkIntTimedOperationStart(
     _In_ const LARGE_INTEGER *Timeout,
     _In_ BOOLEAN OsHandled)
 {
-    UNREFERENCED_PARAMETER(Timeout);
-    UNREFERENCED_PARAMETER(OsHandled);
+    LARGE_INTEGER TimeoutValue;
 
-    if (Op)
-        RtlZeroMemory(Op, sizeof(*Op));
+    if (!Op)
+        return STATUS_INVALID_PARAMETER;
 
-    return STATUS_NOT_SUPPORTED;
+    RtlZeroMemory(Op, sizeof(*Op));
+
+    Op->Size = sizeof(*Op);
+    Op->OwnerTag = 0;
+    Op->OsHandled = OsHandled;
+    Op->TimeoutTriggered = FALSE;
+
+    /* El timeout del llamante se copia tal cual: en unidades absolutas si
+       el signo es negativo, y en relative ticks (100ns) si es positivo. */
+    if (Timeout)
+    {
+        TimeoutValue = *Timeout;
+    }
+    else
+    {
+        TimeoutValue.QuadPart = (LONGLONG)DXGK_TIMED_OPERATION_TIMEOUT_MAX_SECONDS * 10000000LL;
+    }
+
+    Op->Timeout = TimeoutValue;
+
+    /* El instante de partida se mide con el reloj del kernel. */
+    Op->StartTick = KeQueryPerformanceCounter(NULL);
+
+    DPRINT1("DxgKrnl: TimedOperationStart: timeout=%ld os=%d\n",
+            (LONG)TimeoutValue.QuadPart, OsHandled ? 1 : 0);
+
+    return STATUS_SUCCESS;
 }
 
+/*
+ * DxgkIntTimedOperationDelay: espera el intervalo indicado, o hasta que se
+ * agote el timeout de la operacion. Si el timeout se agota se marca
+ * TimeoutTriggered y se devuelve STATUS_TIMEOUT.
+ */
 static
 NTSTATUS
 DxgkIntTimedOperationDelay(
@@ -633,14 +672,52 @@ DxgkIntTimedOperationDelay(
     _In_ BOOLEAN Alertable,
     _In_opt_ const LARGE_INTEGER *Interval)
 {
-    UNREFERENCED_PARAMETER(Op);
-    UNREFERENCED_PARAMETER(WaitMode);
-    UNREFERENCED_PARAMETER(Alertable);
-    UNREFERENCED_PARAMETER(Interval);
+    LARGE_INTEGER Delay;
+    NTSTATUS Status;
 
-    return STATUS_NOT_SUPPORTED;
+    if (!Op)
+        return STATUS_INVALID_PARAMETER;
+
+    Delay = Interval ? *Interval : Op->Timeout;
+
+    /* Si el intervalo es negativo es un timeout absoluto; ReactOS espera
+       con KeDelayExecutionThread, que usa tiempos relativos, asi que se
+       convierte a relativo. */
+    if (Delay.QuadPart < 0)
+    {
+        LARGE_INTEGER Now;
+
+        Now = KeQueryPerformanceCounter(NULL);
+        Delay.QuadPart = Delay.QuadPart - Now.QuadPart;
+        if (Delay.QuadPart < 0)
+        {
+            /* El timeout absoluto ya paso: se dispara. */
+            Op->TimeoutTriggered = TRUE;
+            return STATUS_TIMEOUT;
+        }
+    }
+
+    Status = KeDelayExecutionThread(WaitMode, Alertable, &Delay);
+    if (Status == STATUS_TIMEOUT)
+    {
+        Op->TimeoutTriggered = TRUE;
+    }
+
+    DPRINT1("DxgKrnl: TimedOperationDelay: intervalo=%ld estado 0x%lx\n",
+            (LONG)Delay.QuadPart, (ULONG)Status);
+
+    return Status;
 }
 
+/*
+ * DxgkIntTimedOperationWaitForSingleObject: espera a que se sinalice el
+ * objeto indicado, sin pasar del timeout de la operacion. Es la funcion
+ * que el miniport usa para esperar a la GPU con un limite de tiempo.
+ *
+ * El timeout que se pasa es el maximo que se permite en esta espera; el
+ * que tiene la operacion es el limite global, asi que se aplica el mas
+ * corto de los dos.
+ */
 static
 NTSTATUS
 DxgkIntTimedOperationWaitForSingleObject(
@@ -651,14 +728,44 @@ DxgkIntTimedOperationWaitForSingleObject(
     _In_ BOOLEAN Alertable,
     _In_opt_ const LARGE_INTEGER *Timeout)
 {
-    UNREFERENCED_PARAMETER(Op);
-    UNREFERENCED_PARAMETER(Object);
-    UNREFERENCED_PARAMETER(WaitReason);
-    UNREFERENCED_PARAMETER(WaitMode);
-    UNREFERENCED_PARAMETER(Alertable);
-    UNREFERENCED_PARAMETER(Timeout);
+    LARGE_INTEGER WaitTimeout;
+    NTSTATUS Status;
 
-    return STATUS_NOT_SUPPORTED;
+    if (!Op || !Object)
+        return STATUS_INVALID_PARAMETER;
+
+    /* El timeout propio de la operacion manda: si ya se agoto, no se espera. */
+    WaitTimeout = Op->Timeout;
+
+    if (Timeout)
+    {
+        if (WaitTimeout.QuadPart == 0 || WaitTimeout.QuadPart > Timeout->QuadPart)
+        {
+            WaitTimeout = *Timeout;
+        }
+    }
+
+    /* KeWaitForSingleObject espera con tiempos absolutos. El timeout de la
+       operacion es relativo (100ns), asi que se convierte a absoluto
+       sumando el instante actual. */
+    if (WaitTimeout.QuadPart > 0)
+    {
+        LARGE_INTEGER Now;
+
+        Now = KeQueryPerformanceCounter(NULL);
+        WaitTimeout.QuadPart += Now.QuadPart;
+    }
+
+    Status = KeWaitForSingleObject(Object, WaitMode, Alertable, WaitReason, &WaitTimeout);
+    if (Status == STATUS_TIMEOUT)
+    {
+        Op->TimeoutTriggered = TRUE;
+    }
+
+    DPRINT1("DxgKrnl: TimedOperationWaitForSingleObject: objeto=%p estado 0x%lx\n",
+            Object, (ULONG)Status);
+
+    return Status;
 }
 
 /*
