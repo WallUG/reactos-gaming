@@ -19,6 +19,12 @@
 #include "dxgkrnl.h"
 #include <debug.h>
 
+extern NTSYSAPI USHORT NTAPI RtlCaptureStackBackTrace(
+    _In_ ULONG FramesToSkip,
+    _In_ ULONG FramesToCapture,
+    _Out_writes_to_(FramesToCapture, return) PVOID *BackTrace,
+    _Out_opt_ PULONG BackTraceHash);
+
 /*
  * DxgkIntBuildMiniportInterface: rellena la DXGKRNL_INTERFACE que se le
  * pasa al miniport en su StartDevice.
@@ -157,6 +163,17 @@ DxgkCbGetDeviceInformation(
     _In_ HANDLE DeviceHandle,
     _Out_ PDXGK_DEVICE_INFO DeviceInfo)
 {
+    {
+        /* Direccion de este callback y del llamante: sirve para poner un
+           breakpoint en el kdb (la base del driver se lee del log). */
+        PVOID Frames[4];
+        USHORT Captured;
+
+        Captured = RtlCaptureStackBackTrace(0, RTL_NUMBER_OF(Frames), Frames, NULL);
+        DPRINT1("DxgKrnl: GetDeviceInformation en %p, llamante %p\n",
+                (PVOID)(ULONG_PTR)DxgkCbGetDeviceInformation,
+                Captured > 1 ? Frames[1] : NULL);
+    }
     DPRINT1("DxgKrnl: CALL DxgkCbGetDeviceInformation\n");
     /*
      * El DeviceHandle que recibe el miniport es su FDO. En el camino RDDM
@@ -662,6 +679,16 @@ DxgkCbQueryServices(
     _Inout_ PINTERFACE Interface)
 {
     DPRINT1("DxgKrnl: CALL DxgkCbQueryServices\n");
+    {
+        /* Diagnostico: quien llama a este callback y con que tipo/size. */
+        PVOID Frames[4];
+        USHORT Captured;
+
+        Captured = RtlCaptureStackBackTrace(0, RTL_NUMBER_OF(Frames), Frames, NULL);
+        DPRINT1("DxgKrnl: QueryServices: tipo=%d size=%u, llamante %p\n",
+                (int)ServicesType, Interface ? (ULONG)Interface->Size : 0,
+                Captured > 1 ? Frames[1] : NULL);
+    }
     if (!Interface)
         return STATUS_INVALID_PARAMETER;
 
