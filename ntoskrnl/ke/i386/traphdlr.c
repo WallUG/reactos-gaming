@@ -1282,6 +1282,46 @@ KiCheckForSListFault(PKTRAP_FRAME TrapFrame)
         both fields to make sure we catch any concurrent modification of the
         S-List-header.
     */
+    /*
+     * Diagnostico: el EIP y los registros del fallo. Un fallo aqui con un
+     * EIP que no es de las funciones de lista enlazada viene de codigo que
+     * ha corrupto una lista (un driver que ejecuta codigo descifrado, por
+     * ejemplo), y hace falta saber donde.
+     */
+    DPRINT1("DxgKrnl-dbg: fallo de pagina: EIP 0x%lx EAX 0x%lx EBX 0x%lx ECX 0x%lx ESP 0x%lx CR2 0x%lx\n",
+            (ULONG)TrapFrame->Eip, (ULONG)TrapFrame->Eax, (ULONG)TrapFrame->Ebx,
+            (ULONG)TrapFrame->Ecx, (ULONG)TrapFrame->HardwareEsp, (ULONG)TrapFrame->ErrCode);
+
+    /*
+     * Si el fallo viene de codigo que no es del kernel (un driver con
+     * codigo descifrado, por ejemplo), el EIP no corresponde a ninguna
+     * funcion conocida. Se vuelcan los bytes que hay alrededor del EIP
+     * para poder desensamblarlos, y la direccion a la que se intentaba
+     * acceder.
+     */
+    if ((TrapFrame->Eip < (ULONG_PTR)MmSystemRangeStart) ||
+        (TrapFrame->Eip >= 0xC0000000))
+    {
+        PUCHAR Code = (PUCHAR)TrapFrame->Eip;
+        ULONG Index;
+
+        DPRINT1("DxgKrnl-dbg: codigo fuera del kernel, volcando 32 bytes en 0x%lx\n",
+                (ULONG)TrapFrame->Eip);
+        for (Index = 0; Index < 32; Index++)
+        {
+            if ((Index % 16) == 0)
+            {
+                DPRINT1("DxgKrnl-dbg:   0x%lx:", (ULONG)(ULONG_PTR)(Code + Index));
+            }
+            DPRINT1(" %02x", Code[Index]);
+            if ((Index % 16) == 15)
+            {
+                DPRINT1("\n");
+            }
+        }
+        DPRINT1("\n");
+    }
+
     if ((TrapFrame->Eip == (ULONG_PTR)ExpInterlockedPopEntrySListFault) ||
         (TrapFrame->Eip == (ULONG_PTR)KeUserPopEntrySListFault))
     {
