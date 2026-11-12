@@ -429,6 +429,33 @@ DxgkIntReadUshort(
 }
 
 /*
+ * DxgkIntResourceListSize: tamano en bytes de una lista ya convertida.
+ */
+static
+ULONG
+DxgkIntResourceListSize(
+    _In_ PDXGK_WDK_RESOURCE_LIST List)
+{
+    ULONG Size;
+    ULONG FullIndex;
+
+    if (!List)
+        return 0;
+
+    Size = sizeof(DXGK_WDK_RESOURCE_LIST) - sizeof(DXGK_WDK_FULL_DESCRIPTOR);
+
+    for (FullIndex = 0; FullIndex < List->Count; FullIndex++)
+    {
+        Size += sizeof(DXGK_WDK_FULL_DESCRIPTOR) -
+                sizeof(DXGK_WDK_PARTIAL_DESCRIPTOR);
+        Size += List->List[FullIndex].PartialResourceList.Count *
+                sizeof(DXGK_WDK_PARTIAL_DESCRIPTOR);
+    }
+
+    return Size;
+}
+
+/*
  * DxgkIntConvertResourceList: convierte una lista de recursos de ReactOS
  * (16 bytes por descriptor) a la de Windows (24 bytes por descriptor).
  * Devuelve NULL si no se puede convertir.
@@ -765,9 +792,29 @@ DxgkCbGetDeviceInformation(
                         (ULONG)Status, Length);
                 if (NT_SUCCESS(Status))
                 {
-                    g_MiniportResourceList = Resources;
-                    g_MiniportResourceListLength = Length;
-                    DPRINT1("DxgKrnl: recursos del dispositivo: %lu bytes\n", Length);
+                    /*
+                     * La lista se convierte aqui y no despues. El miniport
+                     * la copia a su propia memoria en cuanto se la damos y
+                     * usa la copia. Si se le entrega la de ReactOS (16 bytes
+                     * por descriptor) la recorre con los offsets de Windows
+                     * (24 por descriptor) y lee basura.
+                     */
+                    PDXGK_WDK_RESOURCE_LIST Converted =
+                        DxgkIntConvertResourceList((PUCHAR)Resources, Length);
+
+                    if (Converted)
+                    {
+                        g_MiniportResourceList = (PCM_RESOURCE_LIST)Converted;
+                        g_MiniportResourceListLength =
+                            DxgkIntResourceListSize(Converted);
+                        DPRINT1("DxgKrnl: recursos del dispositivo: %lu bytes, convertidos a %lu\n",
+                                Length, g_MiniportResourceListLength);
+                    }
+                    else
+                    {
+                        g_MiniportResourceList = Resources;
+                        g_MiniportResourceListLength = Length;
+                    }
                 }
                 else
                 {
@@ -782,48 +829,35 @@ DxgkCbGetDeviceInformation(
      * miniport: el kernel usa su propio formato (28 bytes por descriptor)
      * y el miniport lee con el de Windows (24 bytes por descriptor).
      */
+    /* La lista ya esta en el formato de Windows: se le entrega tal cual. */
+    DeviceInfo->TranslatedResourceList = g_MiniportResourceList;
+
     if (g_MiniportResourceList)
     {
         PDXGK_WDK_RESOURCE_LIST Converted =
-            DxgkIntConvertResourceList((PUCHAR)g_MiniportResourceList,
-                                       g_MiniportResourceListLength);
+            (PDXGK_WDK_RESOURCE_LIST)g_MiniportResourceList;
+        ULONG Idx;
 
-        if (Converted)
+        DPRINT1("DxgKrnl: lista entregada: %lu descriptores\n",
+                (ULONG)Converted->Count);
+        for (Idx = 0; Idx < Converted->List[0].PartialResourceList.Count; Idx++)
         {
-            ULONG Idx;
+            PDXGK_WDK_PARTIAL_DESCRIPTOR Desc =
+                &Converted->List[0].PartialResourceList.PartialDescriptors[Idx];
 
-            DeviceInfo->TranslatedResourceList =
-                (PCM_RESOURCE_LIST)Converted;
-
-            DPRINT1("DxgKrnl: lista convertida: %lu descriptores\n",
-                    (ULONG)Converted->Count);
-            for (Idx = 0; Idx < Converted->List[0].PartialResourceList.Count; Idx++)
+            if (Desc->Type == CmResourceTypeMemory || Desc->Type == CmResourceTypePort)
             {
-                PDXGK_WDK_PARTIAL_DESCRIPTOR Desc =
-                    &Converted->List[0].PartialResourceList.PartialDescriptors[Idx];
-
-                if (Desc->Type == CmResourceTypeMemory || Desc->Type == CmResourceTypePort)
-                {
-                    DPRINT1("DxgKrnl:   recurso %lu: tipo %u inicio %lu longitud %lu\n",
-                            Idx, (ULONG)Desc->Type,
-                            (ULONG)Desc->u.Memory.Start.QuadPart,
-                            (ULONG)Desc->u.Memory.Length);
-                }
-                else
-                {
-                    DPRINT1("DxgKrnl:   recurso %lu: tipo %u\n",
-                            Idx, (ULONG)Desc->Type);
-                }
+                DPRINT1("DxgKrnl:   recurso %lu: tipo %u inicio %lu longitud %lu\n",
+                        Idx, (ULONG)Desc->Type,
+                        (ULONG)Desc->u.Memory.Start.QuadPart,
+                        (ULONG)Desc->u.Memory.Length);
+            }
+            else
+            {
+                DPRINT1("DxgKrnl:   recurso %lu: tipo %u\n",
+                        Idx, (ULONG)Desc->Type);
             }
         }
-        else
-        {
-            DeviceInfo->TranslatedResourceList = g_MiniportResourceList;
-        }
-    }
-    else
-    {
-        DeviceInfo->TranslatedResourceList = NULL;
     }
 
     DPRINT1("DxgKrnl: DxgkCbGetDeviceInformation: PDO=%p ctx=%p lista=%p\n",

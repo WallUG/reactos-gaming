@@ -1294,10 +1294,17 @@ KiCheckForSListFault(PKTRAP_FRAME TrapFrame)
      * descifrado, por ejemplo). Los demas son fallos de paginacion
      * normales y solo llenarian el log de ruido.
      */
-    if ((TrapFrame->Eip < (ULONG_PTR)MmSystemRangeStart) ||
-        (TrapFrame->Eip >= 0xC0000000))
+    if (TRUE)
     {
         PUCHAR Code = (PUCHAR)TrapFrame->Eip;
+
+        /* Solo si el EIP no está en el propio kernel (0x80400000-0xC0000000
+           es el rango de ntoskrnl y los modulos de usuario); si lo está, es
+           un fallo de paginación normal y no interesa. */
+        if ((TrapFrame->Eip >= 0x80400000) && (TrapFrame->Eip < 0x90000000))
+        {
+            goto SkipDump;
+        }
 
         DPRINT1("DxgKrnl-dbg: fallo fuera del kernel: EIP 0x%lx EAX 0x%lx EBX 0x%lx ECX 0x%lx ESP 0x%lx CR2 0x%lx\n",
                 (ULONG)TrapFrame->Eip, (ULONG)TrapFrame->Eax, (ULONG)TrapFrame->Ebx,
@@ -1357,6 +1364,8 @@ KiCheckForSListFault(PKTRAP_FRAME TrapFrame)
                         Slot * sizeof(ULONG), Value);
             }
         }
+SkipDump:
+        ;
     }
 
     if ((TrapFrame->Eip == (ULONG_PTR)ExpInterlockedPopEntrySListFault) ||
