@@ -277,6 +277,8 @@ DxgkCbGetDeviceInformation(
                                      0,
                                      NULL,
                                      &Length);
+        DPRINT1("DxgKrnl: query de recursos: estado 0x%lx longitud %lu\n",
+                (ULONG)Status, Length);
         if (NT_SUCCESS(Status) && Length)
         {
             PCM_RESOURCE_LIST Resources = ExAllocatePool(NonPagedPool, Length);
@@ -288,6 +290,8 @@ DxgkCbGetDeviceInformation(
                                              Length,
                                              Resources,
                                              &Length);
+                DPRINT1("DxgKrnl: lectura de recursos: estado 0x%lx longitud %lu\n",
+                        (ULONG)Status, Length);
                 if (NT_SUCCESS(Status))
                 {
                     g_MiniportResourceList = Resources;
@@ -303,8 +307,8 @@ DxgkCbGetDeviceInformation(
 
     DeviceInfo->TranslatedResourceList = g_MiniportResourceList;
 
-    DPRINT1("DxgKrnl: DxgkCbGetDeviceInformation: PDO=%p ctx=%p\n",
-            Pdo, g_MiniportDeviceContext);
+    DPRINT1("DxgKrnl: DxgkCbGetDeviceInformation: PDO=%p ctx=%p lista=%p\n",
+            Pdo, g_MiniportDeviceContext, g_MiniportResourceList);
 
     return STATUS_SUCCESS;
 }
