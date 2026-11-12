@@ -1119,7 +1119,6 @@ DxgkCbQueryServices(
     _Inout_ PINTERFACE Interface)
 {
     USHORT InterfaceSize;
-    USHORT InterfaceVersion;
 
     DPRINT1("DxgKrnl: CALL DxgkCbQueryServices\n");
     {
@@ -1144,21 +1143,16 @@ DxgkCbQueryServices(
      * peticion.
      */
     InterfaceSize = Interface->Size;
-    InterfaceVersion = Interface->Version;
 
     /*
-     * La interfaz se limpia entera: si el miniport espera mas campos de los
-     * que sabemos, lo que sobra tiene que quedar a cero (no a texto).
+     * La interfaz NO se limpia. El miniport la tiene en su propia memoria
+     * (suele ser su pila) y puede haberla copiado antes de la llamada,
+     * cuando aun no tenia punteros. Si se limpia, esa copia se queda con
+     * basura en los punteros y el miniport acaba llamando a uno de ellos.
+     *
+     * Lo que hay que hacer es rellenar solo los campos que faltan, y
+     * respetar el Size y el Version que puso el miniport.
      */
-    RtlZeroMemory(Interface, InterfaceSize ? InterfaceSize : sizeof(INTERFACE));
-
-    /*
-     * El Size y el Version los pone el miniport y forman parte de la
-     * interfaz que recibe: hay que devolverlos tal cual, o el miniport ve
-     * una interfaz que dice medir cero bytes y la da por invalida.
-     */
-    Interface->Size = InterfaceSize;
-    Interface->Version = InterfaceVersion;
 
     switch (ServicesType)
     {
