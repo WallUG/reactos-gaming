@@ -785,6 +785,8 @@ DxgkCbQueryServices(
     _In_ DXGK_SERVICES ServicesType,
     _Inout_ PINTERFACE Interface)
 {
+    USHORT InterfaceSize;
+
     DPRINT1("DxgKrnl: CALL DxgkCbQueryServices\n");
     {
         /* Diagnostico: quien llama a este callback y con que tipo/size. */
@@ -800,10 +802,20 @@ DxgkCbQueryServices(
         return STATUS_INVALID_PARAMETER;
 
     /*
+     * El miniport pone el Size de la interfaz que pide y espera que se
+     * rellene el resto. El Size dice de que tipo de interfaz se trata, asi
+     * que se guarda antes de limpiar el buffer: el Size esta en el primer
+     * byte de la interfaz, asi que al borrarlo se perderia y la
+     * comprobacion de cada caso veria un Size de cero y rechazaria la
+     * peticion.
+     */
+    InterfaceSize = Interface->Size;
+
+    /*
      * La interfaz se limpia entera: si el miniport espera mas campos de los
      * que sabemos, lo que sobra tiene que quedar a cero (no a texto).
      */
-    RtlZeroMemory(Interface, Interface->Size ? Interface->Size : sizeof(INTERFACE));
+    RtlZeroMemory(Interface, InterfaceSize ? InterfaceSize : sizeof(INTERFACE));
 
     switch (ServicesType)
     {
@@ -811,7 +823,7 @@ DxgkCbQueryServices(
         {
             PDXGK_AGP_INTERFACE Agp = (PDXGK_AGP_INTERFACE)Interface;
 
-            if (Agp->Size < sizeof(DXGK_AGP_INTERFACE))
+            if (InterfaceSize < sizeof(DXGK_AGP_INTERFACE))
                 break;
 
             Agp->Version = DXGK_AGP_INTERFACE_VERSION_1;
@@ -830,7 +842,7 @@ DxgkCbQueryServices(
         {
             PDXGK_DEBUG_REPORT_INTERFACE Dbg = (PDXGK_DEBUG_REPORT_INTERFACE)Interface;
 
-            if (Dbg->Size < sizeof(DXGK_DEBUG_REPORT_INTERFACE))
+            if (InterfaceSize < sizeof(DXGK_DEBUG_REPORT_INTERFACE))
                 break;
 
             Dbg->Version = DXGK_DEBUG_REPORT_INTERFACE_VERSION_1;
@@ -849,7 +861,7 @@ DxgkCbQueryServices(
         {
             PDXGK_TIMED_OPERATION_INTERFACE Timed = (PDXGK_TIMED_OPERATION_INTERFACE)Interface;
 
-            if (Timed->Size < sizeof(DXGK_TIMED_OPERATION_INTERFACE))
+            if (InterfaceSize < sizeof(DXGK_TIMED_OPERATION_INTERFACE))
                 break;
 
             Timed->Version = DXGK_TIMED_OPERATION_INTERFACE_VERSION_1;
