@@ -25,6 +25,160 @@ extern NTSYSAPI USHORT NTAPI RtlCaptureStackBackTrace(
     _Out_writes_to_(FramesToCapture, return) PVOID *BackTrace,
     _Out_opt_ PULONG BackTraceHash);
 
+
+/*
+ * Callbacks de WIN8 y WDDM 1.3.
+ *
+ * La tabla DXGKRNL_INTERFACE se compila con la version de DDI mas nueva
+ * que soporta este arbol, con lo que tiene entradas de WIN8, WDDM 1.3 y
+ * posteriores. Al miniport se le anuncia la version 0x4002 (WDDM 1.3), con
+ * lo que puede llamar a los callbacks de WIN8 y WDDM 1.3. Si esos
+ * punteros se quedan a NULL, el miniport salta a la direccion cero y el
+ * sistema se cae.
+ *
+ * Por eso se rellenan todos. Los que ReactOS no puede hacer de verdad
+ * devuelven un error, que es lo que espera el miniport cuando la
+ * operacion no esta soportada.
+ */
+
+static
+NTSTATUS
+NTAPI
+DxgkCbCreateContextAllocation(
+    _Inout_ PDXGKARGCB_CREATECONTEXTALLOCATION Args)
+{
+    UNREFERENCED_PARAMETER(Args);
+    DPRINT1("DxgKrnl: CALL DxgkCbCreateContextAllocation\n");
+    return STATUS_NOT_SUPPORTED;
+}
+
+static
+NTSTATUS
+NTAPI
+DxgkCbDestroyContextAllocation(
+    _In_ HANDLE Adapter,
+    _In_ HANDLE Allocation)
+{
+    UNREFERENCED_PARAMETER(Adapter);
+    UNREFERENCED_PARAMETER(Allocation);
+    DPRINT1("DxgKrnl: CALL DxgkCbDestroyContextAllocation\n");
+    return STATUS_NOT_SUPPORTED;
+}
+
+static
+VOID
+NTAPI
+DxgkCbSetPowerComponentActive(
+    _In_ HANDLE Adapter,
+    _In_ UINT ComponentIndex)
+{
+    UNREFERENCED_PARAMETER(Adapter);
+    UNREFERENCED_PARAMETER(ComponentIndex);
+    DPRINT1("DxgKrnl: CALL DxgkCbSetPowerComponentActive\n");
+}
+
+static
+VOID
+NTAPI
+DxgkCbSetPowerComponentIdle(
+    _In_ HANDLE Adapter,
+    _In_ UINT ComponentIndex)
+{
+    UNREFERENCED_PARAMETER(Adapter);
+    UNREFERENCED_PARAMETER(ComponentIndex);
+    DPRINT1("DxgKrnl: CALL DxgkCbSetPowerComponentIdle\n");
+}
+
+static
+NTSTATUS
+NTAPI
+DxgkCbAcquirePostDisplayOwnership(
+    _In_ HANDLE Adapter,
+    _Out_ PDXGK_DISPLAY_INFORMATION DisplayInfo)
+{
+    UNREFERENCED_PARAMETER(Adapter);
+    UNREFERENCED_PARAMETER(DisplayInfo);
+    DPRINT1("DxgKrnl: CALL DxgkCbAcquirePostDisplayOwnership\n");
+    return STATUS_NOT_SUPPORTED;
+}
+
+static
+NTSTATUS
+NTAPI
+DxgkCbPowerRuntimeControlRequest(
+    _In_ HANDLE Adapter,
+    _In_ LPCGUID PowerControlCode,
+    _In_opt_ PVOID InBuffer,
+    _In_ SIZE_T InBufferSize,
+    _Out_opt_ PVOID OutBuffer,
+    _In_ SIZE_T OutBufferSize,
+    _Out_opt_ PSIZE_T BytesReturned)
+{
+    UNREFERENCED_PARAMETER(Adapter);
+    UNREFERENCED_PARAMETER(PowerControlCode);
+    UNREFERENCED_PARAMETER(InBuffer);
+    UNREFERENCED_PARAMETER(InBufferSize);
+    UNREFERENCED_PARAMETER(OutBuffer);
+    UNREFERENCED_PARAMETER(OutBufferSize);
+    UNREFERENCED_PARAMETER(BytesReturned);
+    DPRINT1("DxgKrnl: CALL DxgkCbPowerRuntimeControlRequest\n");
+    return STATUS_NOT_SUPPORTED;
+}
+
+static
+VOID
+NTAPI
+DxgkCbSetPowerComponentLatency(
+    _In_ HANDLE Adapter,
+    _In_ UINT ComponentIndex,
+    _In_ ULONGLONG Latency)
+{
+    UNREFERENCED_PARAMETER(Adapter);
+    UNREFERENCED_PARAMETER(ComponentIndex);
+    UNREFERENCED_PARAMETER(Latency);
+    DPRINT1("DxgKrnl: CALL DxgkCbSetPowerComponentLatency\n");
+}
+
+static
+VOID
+NTAPI
+DxgkCbSetPowerComponentResidency(
+    _In_ HANDLE Adapter,
+    _In_ UINT ComponentIndex,
+    _In_ ULONGLONG Residency)
+{
+    UNREFERENCED_PARAMETER(Adapter);
+    UNREFERENCED_PARAMETER(ComponentIndex);
+    UNREFERENCED_PARAMETER(Residency);
+    DPRINT1("DxgKrnl: CALL DxgkCbSetPowerComponentResidency\n");
+}
+
+static
+VOID
+NTAPI
+DxgkCbCompleteFStateTransition(
+    _In_ HANDLE Adapter,
+    _In_ UINT ComponentIndex)
+{
+    UNREFERENCED_PARAMETER(Adapter);
+    UNREFERENCED_PARAMETER(ComponentIndex);
+    DPRINT1("DxgKrnl: CALL DxgkCbCompleteFStateTransition\n");
+}
+
+static
+VOID
+NTAPI
+DxgkCbCompletePStateTransition(
+    _In_ HANDLE Adapter,
+    _In_ UINT ComponentIndex,
+    _In_ UINT CompletedPState)
+{
+    UNREFERENCED_PARAMETER(Adapter);
+    UNREFERENCED_PARAMETER(ComponentIndex);
+    UNREFERENCED_PARAMETER(CompletedPState);
+    DPRINT1("DxgKrnl: CALL DxgkCbCompletePStateTransition\n");
+}
+
 /*
  * DxgkIntBuildMiniportInterface: rellena la DXGKRNL_INTERFACE que se le
  * pasa al miniport en su StartDevice.
@@ -70,6 +224,19 @@ DxgkIntBuildMiniportInterface(
     Interface->DxgkCbGetCaptureAddress = DxgkCbGetCaptureAddress;
     Interface->DxgkCbLogEtwEvent = DxgkCbLogEtwEvent;
     Interface->DxgkCbExcludeAdapterAccess = DxgkCbExcludeAdapterAccess;
+
+    /* Los de WIN8 y WDDM 1.3: el miniport negocia la 0x4002, asi que los
+       puede llamar. Si se dejan a NULL, salta a la direccion cero. */
+    Interface->DxgkCbCreateContextAllocation = DxgkCbCreateContextAllocation;
+    Interface->DxgkCbDestroyContextAllocation = DxgkCbDestroyContextAllocation;
+    Interface->DxgkCbSetPowerComponentActive = DxgkCbSetPowerComponentActive;
+    Interface->DxgkCbSetPowerComponentIdle = DxgkCbSetPowerComponentIdle;
+    Interface->DxgkCbAcquirePostDisplayOwnership = DxgkCbAcquirePostDisplayOwnership;
+    Interface->DxgkCbPowerRuntimeControlRequest = DxgkCbPowerRuntimeControlRequest;
+    Interface->DxgkCbSetPowerComponentLatency = DxgkCbSetPowerComponentLatency;
+    Interface->DxgkCbSetPowerComponentResidency = DxgkCbSetPowerComponentResidency;
+    Interface->DxgkCbCompleteFStateTransition = DxgkCbCompleteFStateTransition;
+    Interface->DxgkCbCompletePStateTransition = DxgkCbCompletePStateTransition;
 }
 
 /*
