@@ -497,9 +497,15 @@ KdpPrint(
     /* Check for a debugger */
     if (KdDebuggerNotPresent)
     {
-        /* Fail */
+        /*
+         * El mensaje ya se ha registrado arriba con KdLogDbgPrint, asi que
+         * la impresion se considera correcta. En Windows, DbgPrint devuelve
+         * STATUS_SUCCESS aunque no haya un depurador adjunto; devolver un
+         * error aqui hace que un driver que compruebe el resultado de
+         * DbgPrint lo interprete como un fallo de su propia inicializacion.
+         */
         *Handled = TRUE;
-        return STATUS_DEVICE_NOT_CONNECTED;
+        return STATUS_SUCCESS;
     }
 
     /* Enter the debugger */
