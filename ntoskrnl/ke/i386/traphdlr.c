@@ -1298,10 +1298,10 @@ KiCheckForSListFault(PKTRAP_FRAME TrapFrame)
     {
         PUCHAR Code = (PUCHAR)TrapFrame->Eip;
 
-        /* Solo si el EIP no está en el propio kernel (0x80400000-0xC0000000
-           es el rango de ntoskrnl y los modulos de usuario); si lo está, es
-           un fallo de paginación normal y no interesa. */
-        if ((TrapFrame->Eip >= 0x80400000) && (TrapFrame->Eip < 0x90000000))
+        /* Solo si el EIP está en un modulo (los drivers se cargan por
+           encima de 0xA0000000); si lo está, es un fallo de paginación
+           normal y no interesa. */
+        if ((TrapFrame->Eip < 0xA0000000) || (TrapFrame->Eip > 0xC0000000))
         {
             goto SkipDump;
         }
@@ -1315,8 +1315,8 @@ KiCheckForSListFault(PKTRAP_FRAME TrapFrame)
         {
             ULONG Line;
 
-            DPRINT1("DxgKrnl-dbg: volcando 64 bytes en 0x%lx\n", (ULONG)TrapFrame->Eip);
-            for (Line = 0; Line < 4; Line++)
+            DPRINT1("DxgKrnl-dbg: volcando 16 bytes en 0x%lx\n", (ULONG)TrapFrame->Eip);
+            for (Line = 0; Line < 1; Line++)
             {
                 ULONG Byte;
 
@@ -1336,6 +1336,38 @@ KiCheckForSListFault(PKTRAP_FRAME TrapFrame)
                 DPRINT1("\n");
             }
         }
+
+            /*
+             * Los 32 bytes alrededor de la direccion que no se pudo leer.
+             * A un lado suele estar el puntero del que el driver estaba
+             * copiando, que es lo que dice de donde vienen los datos.
+             */
+            {
+                PHYSICAL_ADDRESS FaultAddress;
+                ULONG Pointer;
+
+                FaultAddress.QuadPart = (LONGLONG)TrapFrame->ErrCode;
+
+                for (Pointer = 0; Pointer < 8; Pointer++)
+                {
+                    ULONG Value;
+
+                    _SEH2_TRY
+                    {
+                        Value = *(PULONG)(ULONG_PTR)(FaultAddress.QuadPart -
+                                                    0x10 + Pointer * 4);
+                    }
+                    _SEH2_EXCEPT (EXCEPTION_EXECUTE_HANDLER)
+                    {
+                        Value = 0xDEADDEAD;
+                    }
+                    _SEH2_END;
+
+                    DPRINT1("DxgKrnl-dbg:   0x%lx: 0x%lx\n",
+                            (ULONG)(FaultAddress.QuadPart - 0x10 + Pointer * 4),
+                            Value);
+                }
+            }
 
         /*
          * La pila del hilo que ha fallado. Con ella se ve que funcion del
