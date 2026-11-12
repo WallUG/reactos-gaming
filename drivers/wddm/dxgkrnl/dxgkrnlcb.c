@@ -821,6 +821,8 @@ DxgkCbQueryServices(
             Agp->AgpAllocatePool = DxgkIntAgpAllocatePool;
             Agp->AgpFreePool = DxgkIntAgpFreePool;
             Agp->AgpSetCommand = DxgkIntAgpSetCommand;
+            DPRINT1("DxgKrnl: QueryServices: AGP entregada (size %u)\n",
+                    (ULONG)Agp->Size);
             return STATUS_SUCCESS;
         }
 
@@ -838,6 +840,8 @@ DxgkCbQueryServices(
             Dbg->DbgReportCreate = DxgkIntDbgReportCreate;
             Dbg->DbgReportSecondaryData = DxgkIntDbgReportSecondaryData;
             Dbg->DbgReportComplete = DxgkIntDbgReportComplete;
+            DPRINT1("DxgKrnl: QueryServices: DebugReport entregada (size %u)\n",
+                    (ULONG)Dbg->Size);
             return STATUS_SUCCESS;
         }
 
@@ -855,6 +859,8 @@ DxgkCbQueryServices(
             Timed->TimedOperationStart = DxgkIntTimedOperationStart;
             Timed->TimedOperationDelay = DxgkIntTimedOperationDelay;
             Timed->TimedOperationWaitForSingleObject = DxgkIntTimedOperationWaitForSingleObject;
+            DPRINT1("DxgKrnl: QueryServices: TimedOperation entregada (size %u)\n",
+                    (ULONG)Timed->Size);
             return STATUS_SUCCESS;
         }
 
