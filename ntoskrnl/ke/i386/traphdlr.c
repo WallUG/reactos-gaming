@@ -1298,26 +1298,37 @@ KiCheckForSListFault(PKTRAP_FRAME TrapFrame)
         (TrapFrame->Eip >= 0xC0000000))
     {
         PUCHAR Code = (PUCHAR)TrapFrame->Eip;
-        ULONG Index;
 
         DPRINT1("DxgKrnl-dbg: fallo fuera del kernel: EIP 0x%lx EAX 0x%lx EBX 0x%lx ECX 0x%lx ESP 0x%lx CR2 0x%lx\n",
                 (ULONG)TrapFrame->Eip, (ULONG)TrapFrame->Eax, (ULONG)TrapFrame->Ebx,
                 (ULONG)TrapFrame->Ecx, (ULONG)TrapFrame->HardwareEsp, (ULONG)TrapFrame->ErrCode);
 
-        DPRINT1("DxgKrnl-dbg: volcando 32 bytes en 0x%lx\n", (ULONG)TrapFrame->Eip);
-        for (Index = 0; Index < 32; Index++)
+        /* El volcado va con SEH: la pagina puede no estar mapeada y el
+           fallo se produce dentro del volcado. */
         {
-            if ((Index % 16) == 0)
+            ULONG Line;
+
+            DPRINT1("DxgKrnl-dbg: volcando 64 bytes en 0x%lx\n", (ULONG)TrapFrame->Eip);
+            for (Line = 0; Line < 4; Line++)
             {
-                DPRINT1("DxgKrnl-dbg:   0x%lx:", (ULONG)(ULONG_PTR)(Code + Index));
-            }
-            DPRINT1(" %02x", Code[Index]);
-            if ((Index % 16) == 15)
-            {
+                ULONG Byte;
+
+                DPRINT1("DxgKrnl-dbg:   0x%lx:", (ULONG)(ULONG_PTR)(Code + Line * 16));
+                for (Byte = 0; Byte < 16; Byte++)
+                {
+                    _SEH2_TRY
+                    {
+                        DPRINT1(" %02x", Code[Line * 16 + Byte]);
+                    }
+                    _SEH2_EXCEPT (EXCEPTION_EXECUTE_HANDLER)
+                    {
+                        DPRINT1(" ??");
+                    }
+                    _SEH2_END;
+                }
                 DPRINT1("\n");
             }
         }
-        DPRINT1("\n");
 
         /*
          * La pila del hilo que ha fallado. Con ella se ve que funcion del

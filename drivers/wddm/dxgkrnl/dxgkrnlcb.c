@@ -89,6 +89,15 @@ DxgkCbSetPowerComponentIdle(
     DPRINT1("DxgKrnl: CALL DxgkCbSetPowerComponentIdle\n");
 }
 
+/*
+ * DxgkCbAcquirePostDisplayOwnership: el miniport pide la propiedad del
+ * display para poder escribir en el hardware. Si se le deniega, su
+ * Resource Manager se queda a medias y luego el driver llama a metodos de
+ * un objeto que no se ha inicializado, con lo que el sistema se cae.
+ *
+ * En ReactOS el modo de display lo lleva el driver VGA, no dxgkrnl, asi que
+ * se informa del modo por defecto que se esta usando.
+ */
 static
 NTSTATUS
 NTAPI
@@ -97,9 +106,23 @@ DxgkCbAcquirePostDisplayOwnership(
     _Out_ PDXGK_DISPLAY_INFORMATION DisplayInfo)
 {
     UNREFERENCED_PARAMETER(Adapter);
-    UNREFERENCED_PARAMETER(DisplayInfo);
-    DPRINT1("DxgKrnl: CALL DxgkCbAcquirePostDisplayOwnership\n");
-    return STATUS_NOT_SUPPORTED;
+
+    if (!DisplayInfo)
+        return STATUS_INVALID_PARAMETER;
+
+    RtlZeroMemory(DisplayInfo, sizeof(*DisplayInfo));
+
+    DisplayInfo->Width = 640;
+    DisplayInfo->Height = 480;
+    DisplayInfo->Pitch = 640 * 4;
+    DisplayInfo->ColorFormat = D3DDDIFMT_X8R8G8B8;
+    DisplayInfo->PhysicAddress.QuadPart = 0;
+    DisplayInfo->TargetId = 0;
+    DisplayInfo->AcpiId = 0;
+
+    DPRINT1("DxgKrnl: CALL DxgkCbAcquirePostDisplayOwnership: 640x480\n");
+
+    return STATUS_SUCCESS;
 }
 
 static
