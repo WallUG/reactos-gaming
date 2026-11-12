@@ -1288,16 +1288,11 @@ KiCheckForSListFault(PKTRAP_FRAME TrapFrame)
      * ha corrupto una lista (un driver que ejecuta codigo descifrado, por
      * ejemplo), y hace falta saber donde.
      */
-    DPRINT1("DxgKrnl-dbg: fallo de pagina: EIP 0x%lx EAX 0x%lx EBX 0x%lx ECX 0x%lx ESP 0x%lx CR2 0x%lx\n",
-            (ULONG)TrapFrame->Eip, (ULONG)TrapFrame->Eax, (ULONG)TrapFrame->Ebx,
-            (ULONG)TrapFrame->Ecx, (ULONG)TrapFrame->HardwareEsp, (ULONG)TrapFrame->ErrCode);
-
     /*
-     * Si el fallo viene de codigo que no es del kernel (un driver con
-     * codigo descifrado, por ejemplo), el EIP no corresponde a ninguna
-     * funcion conocida. Se vuelcan los bytes que hay alrededor del EIP
-     * para poder desensamblarlos, y la direccion a la que se intentaba
-     * acceder.
+     * Solo interesan los fallos cuyo EIP no esta en el kernel: son los de
+     * un driver que ejecuta codigo que el kernel no reconoce (codigo
+     * descifrado, por ejemplo). Los demas son fallos de paginacion
+     * normales y solo llenarian el log de ruido.
      */
     if ((TrapFrame->Eip < (ULONG_PTR)MmSystemRangeStart) ||
         (TrapFrame->Eip >= 0xC0000000))
@@ -1305,8 +1300,11 @@ KiCheckForSListFault(PKTRAP_FRAME TrapFrame)
         PUCHAR Code = (PUCHAR)TrapFrame->Eip;
         ULONG Index;
 
-        DPRINT1("DxgKrnl-dbg: codigo fuera del kernel, volcando 32 bytes en 0x%lx\n",
-                (ULONG)TrapFrame->Eip);
+        DPRINT1("DxgKrnl-dbg: fallo fuera del kernel: EIP 0x%lx EAX 0x%lx EBX 0x%lx ECX 0x%lx ESP 0x%lx CR2 0x%lx\n",
+                (ULONG)TrapFrame->Eip, (ULONG)TrapFrame->Eax, (ULONG)TrapFrame->Ebx,
+                (ULONG)TrapFrame->Ecx, (ULONG)TrapFrame->HardwareEsp, (ULONG)TrapFrame->ErrCode);
+
+        DPRINT1("DxgKrnl-dbg: volcando 32 bytes en 0x%lx\n", (ULONG)TrapFrame->Eip);
         for (Index = 0; Index < 32; Index++)
         {
             if ((Index % 16) == 0)
