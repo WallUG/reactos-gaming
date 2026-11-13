@@ -1289,35 +1289,61 @@ KiCheckForSListFault(PKTRAP_FRAME TrapFrame)
      * ejemplo), y hace falta saber donde.
      */
     /*
-     * Solo interesan los fallos cuyo EIP no esta en el kernel: son los de
-     * un driver que ejecuta codigo que el kernel no reconoce (codigo
-     * descifrado, por ejemplo). Los demas son fallos de paginacion
-     * normales y solo llenarian el log de ruido.
+     * Solo interesan los fallos cuyo EIP esta en un modulo (los drivers se
+     * cargan por encima de 0xA0000000 en este arranque). Los que estan en el
+     * kernel son fallos de paginacion normales y solo llenarian el log de
+     * miles de lineas en cada arranque.
      */
-    if ((TrapFrame->Eip < (ULONG_PTR)MmSystemRangeStart) ||
-        (TrapFrame->Eip >= 0xC0000000))
+    if ((TrapFrame->Eip >= 0xA0000000) && (TrapFrame->Eip < 0xC0000000))
     {
         PUCHAR Code = (PUCHAR)TrapFrame->Eip;
         ULONG Index;
 
-        DPRINT1("DxgKrnl-dbg: fallo fuera del kernel: EIP 0x%lx EAX 0x%lx EBX 0x%lx ECX 0x%lx ESP 0x%lx CR2 0x%lx\n",
+        DPRINT1("DxgKrnl-dbg: fallo en un modulo: EIP 0x%lx EAX 0x%lx EBX 0x%lx ECX 0x%lx ESP 0x%lx CR2 0x%lx\n",
                 (ULONG)TrapFrame->Eip, (ULONG)TrapFrame->Eax, (ULONG)TrapFrame->Ebx,
                 (ULONG)TrapFrame->Ecx, (ULONG)TrapFrame->HardwareEsp, (ULONG)TrapFrame->ErrCode);
 
-        DPRINT1("DxgKrnl-dbg: volcando 32 bytes en 0x%lx\n", (ULONG)TrapFrame->Eip);
-        for (Index = 0; Index < 32; Index++)
+        /* El codigo que se esta ejecutando, por si esta descifrado en
+           memoria y en el fichero no. */
+        DPRINT1("DxgKrnl-dbg: volcando 16 bytes en 0x%lx\n", (ULONG)TrapFrame->Eip);
+        for (Index = 0; Index < 16; Index++)
         {
             if ((Index % 16) == 0)
             {
                 DPRINT1("DxgKrnl-dbg:   0x%lx:", (ULONG)(ULONG_PTR)(Code + Index));
             }
             DPRINT1(" %02x", Code[Index]);
-            if ((Index % 16) == 15)
-            {
-                DPRINT1("\n");
-            }
         }
         DPRINT1("\n");
+
+        /* Los 32 bytes alrededor de la direccion que no se pudo leer: a un
+           lado suele estar el puntero del que el driver estaba copiando. */
+        {
+            PHYSICAL_ADDRESS FaultAddress;
+            ULONG Pointer;
+
+            FaultAddress.QuadPart = (LONGLONG)TrapFrame->ErrCode;
+
+            for (Pointer = 0; Pointer < 8; Pointer++)
+            {
+                ULONG Value;
+
+                _SEH2_TRY
+                {
+                    Value = *(PULONG)(ULONG_PTR)(FaultAddress.QuadPart -
+                                                0x10 + Pointer * 4);
+                }
+                _SEH2_EXCEPT (EXCEPTION_EXECUTE_HANDLER)
+                {
+                    Value = 0xDEADDEAD;
+                }
+                _SEH2_END;
+
+                DPRINT1("DxgKrnl-dbg:   0x%lx: 0x%lx\n",
+                        (ULONG)(FaultAddress.QuadPart - 0x10 + Pointer * 4),
+                        Value);
+            }
+        }
 
         /*
          * La pila del hilo que ha fallado. Con ella se ve que funcion del
