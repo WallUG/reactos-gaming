@@ -1308,6 +1308,7 @@
 @ stdcall RtlQueryTimeZoneInformation(ptr)
 @ stdcall RtlRaiseException(ptr)
 @ stdcall RtlRandom(ptr)
+@ stdcall RtlQueryModuleInformation(ptr long ptr)
 @ stdcall RtlRandomEx(ptr)
 @ stdcall RtlRealPredecessor(ptr)
 @ stdcall RtlRealSuccessor(ptr)

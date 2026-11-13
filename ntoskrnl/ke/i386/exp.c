@@ -1095,6 +1095,66 @@ FASTCALL
 KiSystemFatalException(IN ULONG ExceptionCode,
                        IN PKTRAP_FRAME TrapFrame)
 {
+    /*
+     * Diagnostico del fallo. Se imprime aqui y no en el manejador de
+     * excepciones: desde el manejador, la salida por el puerto serie
+     * rompe el contexto de excepciones y el sistema se queda sin
+     * arrancar.
+     */
+    if (TrapFrame)
+    {
+        DPRINT1("DxgKrnl-dbg: fallo fatal: EIP 0x%lx EAX 0x%lx EBX 0x%lx ECX 0x%lx ESP 0x%lx CR2 0x%lx\n",
+                (ULONG)TrapFrame->Eip, (ULONG)TrapFrame->Eax, (ULONG)TrapFrame->Ebx,
+                (ULONG)TrapFrame->Ecx, (ULONG)TrapFrame->HardwareEsp,
+                (ULONG)TrapFrame->ErrCode);
+
+        /* El codigo que se estaba ejecutando, por si esta descifrado en
+           memoria y en el fichero no. */
+        {
+            PUCHAR Code = (PUCHAR)TrapFrame->Eip;
+            ULONG Index;
+
+            DPRINT1("DxgKrnl-dbg: volcando 16 bytes en 0x%lx\n", (ULONG)TrapFrame->Eip);
+            for (Index = 0; Index < 16; Index++)
+            {
+                if ((Index % 16) == 0)
+                {
+                    DPRINT1("DxgKrnl-dbg:   0x%lx:", (ULONG)(ULONG_PTR)(Code + Index));
+                }
+                DPRINT1(" %02x", Code[Index]);
+            }
+            DPRINT1("\n");
+        }
+
+        /* Los 32 bytes alrededor de la direccion que no se pudo leer: a un
+           lado suele estar el puntero del que el driver estaba copiando. */
+        {
+            ULONG FaultAddress = (ULONG)TrapFrame->ErrCode;
+            ULONG Source = FaultAddress - 0x10;
+            ULONG Buffer[8];
+            ULONG Pointer;
+
+            if (MmIsAddressValid((PVOID)Source))
+            {
+                for (Pointer = 0; Pointer < 8; Pointer++)
+                {
+                    Buffer[Pointer] = *(PULONG)(ULONG_PTR)(Source + Pointer * 4);
+                }
+
+                for (Pointer = 0; Pointer < 8; Pointer++)
+                {
+                    DPRINT1("DxgKrnl-dbg:   0x%lx: 0x%lx\n",
+                            (ULONG)(FaultAddress - 0x10 + Pointer * 4),
+                            Buffer[Pointer]);
+                }
+            }
+            else
+            {
+                DPRINT1("DxgKrnl-dbg: no se pudo leer 0x%lx\n", FaultAddress);
+            }
+        }
+    }
+
     /* Bugcheck the system */
     KeBugCheckWithTf(UNEXPECTED_KERNEL_MODE_TRAP,
                      ExceptionCode,

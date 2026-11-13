@@ -13,6 +13,9 @@
 #include <ntoskrnl.h>
 #include <wmidata.h>
 #include <wmistr.h>
+#include <aux_klib.h>
+
+#define TAG_AUXK 'AuxK'
 #define NDEBUG
 #include <debug.h>
 
@@ -3224,4 +3227,130 @@ ExGetPreviousMode(VOID)
 {
     /* Just use Ke */
     return KeGetPreviousMode();
+}
+
+/*
+ * RtlQueryModuleInformation: devuelve la lista de modulos cargados con el
+ * formato de Windows (AUX_MODULE_EXTENDED_INFO), que es el que espera el
+ * cargador de WDF para localizar la imagen de un modulo.
+ *
+ * En Windows esta funcion la exporta ntoskrnl y la usa el controlador de
+ * WDF a traves de MmGetSystemRoutineAddress. Sin ella, el cargador no
+ * encuentra la imagen del modulo y trabaja con un puntero nulo.
+ */
+NTSTATUS
+NTAPI
+RtlQueryModuleInformation(
+    _Out_ PULONG InformationLength,
+    _In_ ULONG SizePerModule,
+    _Inout_ PAUX_MODULE_EXTENDED_INFO ModuleInfo)
+{
+    RTL_PROCESS_MODULES ModulesOnStack;
+    PRTL_PROCESS_MODULES ProcessModules = &ModulesOnStack;
+    ULONG SysInfoLength = sizeof(ModulesOnStack);
+    ULONG ResultLength;
+    ULONG ModuleCount;
+    ULONG Index;
+    NTSTATUS Status;
+
+    if (!InformationLength || !SizePerModule)
+        return STATUS_INVALID_PARAMETER;
+
+    /* Solo se aceptan los dos formatos que define el WDK. */
+    if ((SizePerModule != sizeof(AUX_MODULE_BASIC_INFO)) &&
+        (SizePerModule != sizeof(AUX_MODULE_EXTENDED_INFO)))
+    {
+        return STATUS_INVALID_PARAMETER_2;
+    }
+
+    if ((ULONG_PTR)ModuleInfo & (TYPE_ALIGNMENT(AUX_MODULE_EXTENDED_INFO) - 1))
+    {
+        return STATUS_INVALID_PARAMETER_3;
+    }
+
+    /* La lista de modulos se pide al PnP, que es quien la tiene. */
+    for (;;)
+    {
+        Status = ZwQuerySystemInformation(SystemModuleInformation,
+                                          ProcessModules,
+                                          SysInfoLength,
+                                          &ResultLength);
+
+        if (Status != STATUS_INFO_LENGTH_MISMATCH)
+            break;
+
+        if (ProcessModules != &ModulesOnStack)
+        {
+            ExFreePoolWithTag(ProcessModules, TAG_AUXK);
+            ProcessModules = NULL;
+        }
+
+        ProcessModules = ExAllocatePoolWithQuotaTag(PagedPool,
+                                                     ResultLength,
+                                                     TAG_AUXK);
+        if (!ProcessModules)
+        {
+            return STATUS_INSUFFICIENT_RESOURCES;
+        }
+
+        SysInfoLength = ResultLength;
+    }
+
+    if (!NT_SUCCESS(Status))
+    {
+        goto Cleanup;
+    }
+
+    ModuleCount = ProcessModules->NumberOfModules;
+
+    if (!ModuleInfo)
+    {
+        /* El llamante solo quiere saber cuanto ocupa. */
+        *InformationLength = ModuleCount * SizePerModule;
+        Status = STATUS_SUCCESS;
+        goto Cleanup;
+    }
+
+    for (Index = 0; Index < ModuleCount; Index++)
+    {
+        PRTL_PROCESS_MODULE_INFORMATION Source = &ProcessModules->Modules[Index];
+
+        if (SizePerModule == sizeof(AUX_MODULE_BASIC_INFO))
+        {
+            PAUX_MODULE_BASIC_INFO Basic =
+                (PAUX_MODULE_BASIC_INFO)(ModuleInfo + Index);
+
+            Basic->ImageBase = Source->ImageBase;
+        }
+        else
+        {
+            PAUX_MODULE_EXTENDED_INFO Extended =
+                (PAUX_MODULE_EXTENDED_INFO)(ModuleInfo + Index);
+
+            Extended->BasicInfo.ImageBase = Source->ImageBase;
+            Extended->ImageSize = Source->ImageSize;
+
+            /*
+             * FileNameOffset es el desplazamiento del nombre del fichero
+             * dentro de FullPathName. Con el valor correcto, el que busca
+             * el modulo (el cargador de WDF) puede comparar la ruta.
+             */
+            Extended->FileNameOffset =
+                (USHORT)Source->OffsetToFileName;
+            RtlCopyMemory(Extended->FullPathName,
+                           Source->FullPathName,
+                           sizeof(Extended->FullPathName));
+        }
+    }
+
+    *InformationLength = ModuleCount * SizePerModule;
+    Status = STATUS_SUCCESS;
+
+Cleanup:
+    if (ProcessModules && (ProcessModules != &ModulesOnStack))
+    {
+        ExFreePoolWithTag(ProcessModules, TAG_AUXK);
+    }
+
+    return Status;
 }
