@@ -46,7 +46,7 @@ def main():
                         help="breakpoint en un RVA del driver de NVIDIA (se usa la base del log)")
     parser.add_argument("--break-rvas", default=None,
                         help="varios RVA separados por comas: se pone un breakpoint en cada uno")
-    parser.add_argument("--menu-downs", type=int, default=3,
+    parser.add_argument("--menu-downs", type=int, default=8,
                         help="cuantas entradas hacia abajo en el menu de freeldr (0=ReactOS, 1=Debug, 2=KdSerial)")
     parser.add_argument("--no-spc", action="store_true",
                         help="no pulsar espacio al arrancar: el freeldr del disco toma el control y usa su freeldr.ini")
