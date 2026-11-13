@@ -1108,24 +1108,6 @@ KiSystemFatalException(IN ULONG ExceptionCode,
                 (ULONG)TrapFrame->Ecx, (ULONG)TrapFrame->HardwareEsp,
                 (ULONG)TrapFrame->ErrCode);
 
-        /* El codigo que se estaba ejecutando, por si esta descifrado en
-           memoria y en el fichero no. */
-        {
-            PUCHAR Code = (PUCHAR)TrapFrame->Eip;
-            ULONG Index;
-
-            DPRINT1("DxgKrnl-dbg: volcando 16 bytes en 0x%lx\n", (ULONG)TrapFrame->Eip);
-            for (Index = 0; Index < 16; Index++)
-            {
-                if ((Index % 16) == 0)
-                {
-                    DPRINT1("DxgKrnl-dbg:   0x%lx:", (ULONG)(ULONG_PTR)(Code + Index));
-                }
-                DPRINT1(" %02x", Code[Index]);
-            }
-            DPRINT1("\n");
-        }
-
         /* Los 32 bytes alrededor de la direccion que no se pudo leer: a un
            lado suele estar el puntero del que el driver estaba copiando. */
         {
