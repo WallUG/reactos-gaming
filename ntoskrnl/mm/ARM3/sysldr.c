@@ -3720,6 +3720,8 @@ MmGetSystemRoutineAddress(IN PUNICODE_STRING SystemRoutineName)
             /* Find the procedure name */
             ProcAddress = RtlFindExportedRoutineByName(LdrEntry->DllBase,
                                                        AnsiRoutineName.Buffer);
+            DPRINT1("DxgKrnl-dbg: MmGetSystemRoutineAddress('%s') en %wZ -> %p\n",
+                    AnsiRoutineName.Buffer, &LdrEntry->BaseDllName, ProcAddress);
 
             /* Break out if we found it or if we already tried both modules */
             if (ProcAddress) break;
