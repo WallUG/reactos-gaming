@@ -960,6 +960,8 @@ KiTrap0CHandler(IN PKTRAP_FRAME TrapFrame)
 }
 
 /* DECLSPEC_NORETURN VOID FASTCALL KiTrap0DHandler(IN PKTRAP_FRAME); */
+KDBG_FAULT_INFO KdbgLastFaultInfo;
+
 DECLSPEC_NORETURN VOID FASTCALL KiTrap0EHandler(IN PKTRAP_FRAME);
 
 DECLSPEC_NORETURN
@@ -1391,6 +1393,18 @@ KiTrap0EHandler(IN PKTRAP_FRAME TrapFrame)
     PKTHREAD Thread;
     ULONG_PTR Cr2;
     NTSTATUS Status;
+
+    /* Se guardan los registros del fallo. No se imprime nada aqui: este es
+       el manejador de excepciones del kernel, y la salida por el puerto
+       serie rompe el contexto de excepciones, con lo que el sistema no
+       arranca. El volcado se hace despues, en KiDispatchException. */
+    KdbgLastFaultInfo.Valid = TRUE;
+    KdbgLastFaultInfo.Eip = (ULONG)TrapFrame->Eip;
+    KdbgLastFaultInfo.Eax = (ULONG)TrapFrame->Eax;
+    KdbgLastFaultInfo.Ebx = (ULONG)TrapFrame->Ebx;
+    KdbgLastFaultInfo.Ecx = (ULONG)TrapFrame->Ecx;
+    KdbgLastFaultInfo.Esp = (ULONG)TrapFrame->HardwareEsp;
+    KdbgLastFaultInfo.ErrCode = (ULONG)TrapFrame->ErrCode;
 
     /* Save trap frame */
     KiEnterTrap(TrapFrame);

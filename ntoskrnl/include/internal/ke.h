@@ -11,6 +11,24 @@ extern "C"
 
 /* INTERNAL KERNEL TYPES ****************************************************/
 
+/*
+ * Datos del ultimo fallo de pagina, rellenados por KiTrap0EHandler.
+ * Se usan para el volcado de diagnostico que se hace en
+ * KiDispatchException: en el manejador de excepciones no se puede
+ * escribir nada por el puerto serie porque se rompe el contexto.
+ */
+typedef struct _KDBG_FAULT_INFO {
+    ULONG Valid;
+    ULONG Eip;
+    ULONG Eax;
+    ULONG Ebx;
+    ULONG Ecx;
+    ULONG Esp;
+    ULONG ErrCode;
+} KDBG_FAULT_INFO, *PKDBG_FAULT_INFO;
+
+extern KDBG_FAULT_INFO KdbgLastFaultInfo;
+
 typedef struct _WOW64_PROCESS
 {
   PVOID Wow64;
