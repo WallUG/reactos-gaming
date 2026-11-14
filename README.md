@@ -1,19 +1,159 @@
-# ReactOS Gaming — rama `gaming`
+# ReactOS Gaming / NT6 — rama `feat/nt6-integration`
 
-> Base ReactOS capaz de correr juegos 3D con driver NVIDIA real. Hito actual: **Halo Combat Evolved jugable en 3D en GT 710 (353.62), sale limpio a 1366x768 y ~60 fps en escenas ligeras**.
+> Base ReactOS preparada para correr drivers WDDM de Windows Vista/7 sobre hardware real.
+> **Hito actual**: el driver propietario WDDM de NVIDIA 365.19 (`nvlddmkm.sys`) carga en ReactOS,
+> llega a `DxgkDdiStartDevice` y **el crash de su Resource Manager esta localizado**:
+> `nvlddmkm+0xAF384`, un fallo de **datos** (lista interna de estructuras de 16 bytes corrupta),
+> no de codigo.
 
 - Upstream: `ReactOS-Longhorn-Initiative/reactos` (`Longhorn-ReactOS-Stable`, `328deb67`).
-- Registro de cambios gaming: [`GAMING-CHANGES.md`](GAMING-CHANGES.md) (#1–#31).
-- Hardware validado: BIOSTAR H81MHV3, i3-4170 monoprocesador, GT 710, Realtek `10EC:8136`. Escritorio 1366x768, juego 800x600.
-- Defaults gaming: `HKCU\Software\Wine\Direct3D` DWORD `csmt=0`.
-- Build: RosBE-Unix 2.2.1, `configure.sh -DENABLE_ROSTESTS=1 -DENABLE_ROSAPPS=1`, `ninja -j12 bootcd` (ver `build-LH-Stable/bootcd.iso` ~504 MB).
+- Rama de trabajo: `feat/nt6-integration` — **380 commits** por delante del upstream.
+- HEAD: `fac967faf5d` (`[NT6] Arregla el indice del codigo de excepcion en el volcado`).
+- Hardware validado: BIOSTAR H81MHV3, i3-4170 monoprocesador, **GT 710** (`10de:128b`),
+  Realtek `10EC:8136`.
+
+---
+
+## Documentacion (empieza por aqui)
+
+| Documento | Para que sirve |
+|---|---|
+| **[`docs/nt6/ESTADO-ACTUAL.md`](docs/nt6/ESTADO-ACTUAL.md)** | **La fuente unica de verdad.** Estado vigente, reglas duras, diagnostico del crash, comandos, fixtures. Si cualquier otro documento lo contradice, este gana. |
+| [`docs/nt6/CONTEXTO-DRIVER-NVIDIA.md`](docs/nt6/CONTEXTO-DRIVER-NVIDIA.md) | Traspaso tecnico del driver propietario NVIDIA: que se ha probado, que se ha descartado, donde mirar. |
+| [`docs/nt6/MENSAJE-PARA-CLAUDE.txt`](docs/nt6/MENSAJE-PARA-CLAUDE.txt) | Prompt listo para entregar a otro agente con el estado actual. |
+| [`docs/nt6/PLAN-INTEGRACION-NT5.2-TO-NT6.0.md`](docs/nt6/PLAN-INTEGRACION-NT5.2-TO-NT6.0.md) | Plan teorico de migracion NT 5.2 -> NT 6.0 por etapas. |
+| [`GAMING-CHANGES.md`](GAMING-CHANGES.md) | Registro del trabajo gaming previo: driver 353.62 via ICD OpenGL, fixes de frontera en GDI/win32k. |
+
+### Bitacoras de etapas (historicas, leidas como "lo que se hizo en su momento")
+
+| Documento | Etapa |
+|---|---|
+| [`docs/nt6/ETAPA2.md`](docs/nt6/ETAPA2.md) | APIs Win32/Vista de usuario |
+| [`docs/nt6/ETAPA3.md`](docs/nt6/ETAPA3.md) | Servicios y subsistemas de usuario |
+| [`docs/nt6/ETAPA4.md`](docs/nt6/ETAPA4.md) | Grafica (fases 4.1-4.6) |
+| [`docs/nt6/ETAPA5.md`](docs/nt6/ETAPA5.md) | Propiedades de dispositivo (DEVPKEY) |
+| [`docs/nt6/ETAPA6.md`](docs/nt6/ETAPA6.md) | E6.1-E6.27: API sets, ICD Vulkan, NDDI, INF, miniport WDDM 1.1 |
+| [`docs/nt6/E6-18-MEDICION-NTDDI.md`](docs/nt6/E6-18-MEDICION-NTDDI.md) | Medicion del salto de layout del kernel NT5.2 -> NT6.0 |
+| [`docs/nt6/ABI-DELTA-0601.md`](docs/nt6/ABI-DELTA-0601.md) | Informe del delta ABI |
+| [`docs/nt6/E6-28-DUPLICATION.md`](docs/nt6/E6-28-DUPLICATION.md) | Deduplicacion de avisos BIOS del HAL |
+| [`docs/nt6/E6-29-DRIVER-NVIDIA-CARGA.md`](docs/nt6/E6-29-DRIVER-NVIDIA-CARGA.md) | Resolucion de los imports del driver 365.19 que faltaban |
+| [`docs/nt6/E6-30-MINIPORT-REAL-WDDM.md`](docs/nt6/E6-30-MINIPORT-REAL-WDDM.md) | Cronologia del enganche del miniport propietario al PDO real |
+
+### Contratos, matriz e inventario
+
+| Documento | Para que sirve |
+|---|---|
+| [`docs/nt6/CONTRATOS-NT6.md`](docs/nt6/CONTRATOS-NT6.md) | Catalogo C1-C14 de contratos entre NT5.2 y NT6.0 |
+| [`docs/nt6/MATRIZ-SOPORTE.md`](docs/nt6/MATRIZ-SOPORTE.md) | Desviaciones D1-D79 y fases del plan |
+| [`docs/nt6/INVENTARIO.md`](docs/nt6/INVENTARIO.md) | Inventario generado: targets, exports, syscalls, hotspots |
+| [`docs/nt6/APISETS.md`](docs/nt6/APISETS.md) | Auditoria de API sets y redireccion a modulos |
+| [`docs/nt6/NDDI-NEGOCIACION.md`](docs/nt6/NDDI-NEGOCIACION.md) | NDDI: DDI del miniport frente a ABI del kernel |
+| [`docs/nt6/KSE-VERSIONLIE.md`](docs/nt6/KSE-VERSIONLIE.md) | Shim KSE que miente al llamante exento |
+| [`docs/nt6/COMPORTAMIENTO-VERSION.md`](docs/nt6/COMPORTAMIENTO-VERSION.md) | Ramificaciones de user mode dependientes de `GetVersion()` |
+| [`docs/nt6/WDDM-ROADMAP.md`](docs/nt6/WDDM-ROADMAP.md) | Roadmap R0-R7 hacia WDDM completo con GPU |
+| [`docs/nt6/PLAN-NT60-REAL.md`](docs/nt6/PLAN-NT60-REAL.md) | Plan estrategico de NT6 real |
+| [`docs/nt6/HANDOFF-AI.md`](docs/nt6/HANDOFF-AI.md) | Traspaso largo de las etapas anteriores (historico) |
+| [`docs/nt6/ARQ-ORQUESTADOR.md`](docs/nt6/ARQ-ORQUESTADOR.md) | Orquestador multirol para el trabajo |
+
+### Pruebas, banco y hardware
+
+| Documento | Para que sirve |
+|---|---|
+| [`docs/nt6/BASELINE.md`](docs/nt6/BASELINE.md) | Baseline reproducible y procedimiento de smoke |
+| [`docs/nt6/BASELINE-TESTS.md`](docs/nt6/BASELINE-TESTS.md) | Resultados acumulados de la regresion por suite |
+| [`docs/nt6/REGTEST.md`](docs/nt6/REGTEST.md) | Manual del arnes de regresion instalado |
+| [`docs/nt6/SESION-HW-GT710.md`](docs/nt6/SESION-HW-GT710.md) | Sesion fisica en la PC real: captura serie, checklist |
+| [`docs/nt6/ARRANQUE-ETAPA4.md`](docs/nt6/ARRANQUE-ETAPA4.md) | Prompt de arranque de la fase de grafica |
+
+---
+
+## Reglas duras del terreno
+
+Se aprendieron rompiendo cosas. No se saltan.
+
+1. **Prohibido tocar el kernel para adaptar un driver de Windows.** Todo lo resoluble va en
+   `drivers/wddm/dxgkrnl/` (la frontera DDI). Los headers compartidos
+   (`sdk/include/ddk/dispmprt.h`, `xdk/cmtypes.h`, `ndk/cmtypes.h`) son terreno de minas.
+2. **Prohibido poner trazas ni bloques SEH en los manejadores de excepciones del kernel**
+   (`KiCheckForSListFault`, `KiTrap0EHandler`): rompen el contexto de excepciones y el sistema
+   no arranca.
+3. **La consola del kernel se silencia cuando el depurador toma el control.** El volcado del
+   crash esta en `ntoskrnl/ke/bug.c`, en la rama que imprime `"*** Fatal System Error"`, porque
+   ese `DbgPrint` si llega al puerto serie.
+4. **Las ISOs se generan con `ninja <build> bootcd`**, nunca a mano con `xorriso`.
+5. **Validacion obligatoria antes de la PC real**:
+   `python3 tools/nt6/smoke.py --iso <iso> --timeout 180`.
+6. **Nunca hacer `git add` de `ntoskrnl/io/iomgr/rwverify.c`** (fichero no versionado del usuario).
+
+---
+
+## Construccion
+
+```bash
+export PATH=/home/demox/RosBE/i386/bin:/home/demox/RosBE/bin:$PATH
+
+/home/demox/RosBE-CI/bin/cmake -G Ninja \
+  -S /home/demox/reactos-gaming -B /home/demox/build-gaming-debug \
+  -DCMAKE_TOOLCHAIN_FILE=toolchain-gcc.cmake -DARCH=i386 \
+  -DCMAKE_BUILD_TYPE=Debug -DENABLE_CCACHE=0 -DDLL_EXPORT_VERSION=0x600 \
+  -DNT6_PRODUCT_VERSION=ON -DNT6_NVIDIA_DRIVER=ON \
+  -DENABLE_ROSTESTS=1 -DENABLE_ROSAPPS=1
+
+ninja -C /home/demox/build-gaming-debug bootcd -j8
+```
+
+El cmake correcto es `/home/demox/RosBE-CI/bin/cmake` (3.17); el `cmake` generico del sistema
+falla con `winnt.h` ausente. `-DNT6_NVIDIA_DRIVER=ON` mete el driver NVIDIA en la ISO y registra
+su `.inf`; `OFF` lo quita.
+
+### ISOs entregadas
+
+| Fichero | Contenido | md5 |
+|---|---|---|
+| `/home/demox/bootcd-con-nvidia.iso` | Con el driver NVIDIA 365.19 | `eeb234f89525313f2add7be1f5186b28` |
+| `/home/demox/bootcd-sin-nvidia.iso` | Sin el driver | `49db82e8ed32b6372fc15eeee154ab0c` |
+
+---
+
+## Pruebas, banco y fixtures
+
+### Scripts (`tools/nt6/`)
+
+| Script | Para que sirve |
+|---|---|
+| `smoke.py` | **La validacion obligatoria.** Arranca una ISO en QEMU y clasifica el log serie. `--iso` `--timeout 180` `--memory 2048` `--smp 2` `--disk-size 1G` `--json-out` `--serial-log` `--keep` `--expect-nt-version` `--profile {boot,session}` |
+| `regtest.py` | Regresion de suites en invitado headless. `--iso` `--timeout 300` `--json` `--two-stages` `--kdb-stack` `--suite-timeout 240` |
+| `bench-nvidia.py` | Banco QEMU con `pci-testdev` presentado como GT 710 y control del prompt KDB. `--iso` `--disco` `--commands` `--break-rva` `--break-rvas` `--menu-downs 9` `--no-spc` `--follow-crash` |
+| `bench-disk-sync.sh` | Copia el disco instalado de la maquina real a una imagen raw para el banco. `sudo bench-disk-sync.sh [DISPOSITIVO] [IMAGEN]` |
+| `baseline.py` | Registra configuracion, artefactos, hashes y smoke de un build en un JSON. `--build-dir` `--version 0x600` `--smoke` |
+| `inventory.py` | Inventaria targets, `.spec`, syscalls, dependencias y hotspots; regenera `INVENTARIO.md`. `--check` |
+| `compare_sessions.py` | Compara dos logs de sesion por marcadores y clases de error. |
+| `hwlog.py` | Analiza un log serie de la maquina real: suites, fallos, crashes, avisos kernel. |
+
+### Fixtures
+
+**No hay directorio `fixtures/`**: los datos de entrada del arnés estan repartidos.
+
+| Fixture | Ruta |
+|---|---|
+| INF del arnes | `boot/bootdata/livecd/nt6regtest.inf` |
+| CMD del arnes | `boot/bootdata/livecd/nt6regtest.cmd` (marca `NT6SUITE`, `NT6REGTEST-START`, `NT6REGTEST-DONE`) |
+| INI de arranque | `boot/bootdata/bootcd_regtest_nt6.ini` |
+| Baselines JSON | `docs/nt6/baseline-0x502.json`, `baseline-0x502-nt6.json`, `baseline-0x600.json`, `regtest-baseline.json`, `inventory.json` |
+| Fixtures generales | `modules/rostests/testdata/`, `modules/rostests/tests/spec2def/testdata/`, `modules/rostests/apitests/dbghelp/testdata/` |
+
+### El banco QEMU
+
+`pci-testdev` de QEMU, presentado como GT 710, **reproduce el crash del driver** (el mismo
+`nvlddmkm+0xAF384`). Con `--menu-downs 9` arranca desde el disco (con 8 no). El hardware falso
+no tiene VBIOS.
+
+---
 
 ## Media — juegos verificados
 
-Deja tus capturas y clips aquí y se verán en esta tabla. Rutas sugeridas:
-
-- `docs/gaming/screenshots/`
-- `docs/gaming/videos/`
+Deja tus capturas y clips en `docs/gaming/screenshots/` y `docs/gaming/videos/` y se veran en
+esta tabla.
 
 | Juego | Estado | Screenshot | Video |
 |---|---|---|---|
@@ -22,7 +162,10 @@ Deja tus capturas y clips aquí y se verán en esta tabla. Rutas sugeridas:
 | GTA San Andreas (vanilla, sin mods) | En validación — salida/teardown en prueba | ![GTA SA](docs/gaming/screenshots/gta-sa.png) | [GTA SA](docs/gaming/videos/gta-sa.mp4) |
 | OpenGL teardown (`glteardown.exe`) | Repro crash `wglMakeCurrent` en estudio | ![glteardown](docs/gaming/screenshots/glteardown.png) | [glteardown](docs/gaming/videos/glteardown.mp4) |
 
-> Si una imagen/video aún no existe verás un enlace roto — súbelo con ese mismo nombre y listo.
+> Si una imagen/video aun no existe veras un enlace roto — subelo con ese mismo nombre y listo.
+>
+> Estas capturas son del camino **353.62 via ICD OpenGL** (ver `GAMING-CHANGES.md`), no del
+> camino WDDM propietario actual.
 
 ---
 
@@ -40,13 +183,11 @@ Deja tus capturas y clips aquí y se verán en esta tabla. Rutas sugeridas:
   <a href="https://reactos.org/download/">
     <img alt="Download ReactOS" src="https://img.shields.io/badge/download-latest-0688CB.svg"></a>
   <a href="https://sourceforge.net/projects/reactos/">
-    <img alt="SourceForge Download" src="https://img.shields.io/sourceforge/dm/reactos.svg?colorB=0688CB"></a>
+    <img alt="SourceForge Download" src="https://img.shields.io/sourceforge/dm/reactos.svg?color=0688CB"></a>
   <a href="https://github.com/reactos/reactos/blob/master/COPYING">
     <img alt="License" src="https://img.shields.io/badge/license-GNU_GPL_2.0-0688CB.svg"></a>
   <a href="https://reactos.org/donate/">
     <img alt="Donate" src="https://img.shields.io/badge/%24-donate-E44E4A.svg"></a>
-  <a href="https://twitter.com/reactos">
-    <img alt="Follow on Twitter" src="https://img.shields.io/twitter/follow/reactos.svg?style=social&label=Follow%20%40reactos"></a>
 </p>
 
 ## Quick Links
@@ -54,105 +195,77 @@ Deja tus capturas y clips aquí y se verán en esta tabla. Rutas sugeridas:
 [Official chat](https://chat.reactos.org/) &bull;
 [Wiki](https://reactos.org/wiki/) &bull;
 [Forum](https://reactos.org/forum/) &bull;
-[Community Discord](https://discord.gg/7knjvhT) &bull;
 [JIRA Bug Tracker](https://jira.reactos.org/issues/) &bull;
 [ReactOS Git mirror](https://git.reactos.org/) &bull;
 [Testman](https://reactos.org/testman/)
 
 ## What is ReactOS?
 
-ReactOS™ is an Open Source effort to develop a quality operating system that is compatible with applications and drivers written for the Microsoft® Windows™ NT family of operating systems (NT4, 2000, XP, 2003, Vista, 7).
+ReactOS is an Open Source effort to develop a quality operating system that is compatible with
+applications and drivers written for the Microsoft Windows NT family of operating systems.
 
-The ReactOS project, although currently focused on Windows Server 2003 compatibility, is always keeping an eye toward compatibility with Windows Vista and future Windows NT releases.
+The ReactOS project, although currently focused on Windows Server 2003 compatibility, is always
+keeping an eye toward compatibility with Windows Vista and future Windows NT releases.
 
 The code of ReactOS is licensed under [GNU GPL 2.0](https://github.com/reactos/reactos/blob/master/COPYING).
 
 ### Product quality warning
 
-**ReactOS is currently an Alpha quality operating system.** This means that ReactOS is under heavy development and you have to be ready to encounter some problems. Different things may not work well and it can corrupt the data present on your hard disk. It is HIGHLY recommended to test ReactOS on a virtual machine or on a computer with no sensitive or critical data!
+**ReactOS is currently an Alpha quality operating system.** This means that ReactOS is under
+heavy development and you have to be ready to encounter some problems. Different things may not
+work well and it can corrupt the data present on your hard disk. It is HIGHLY recommended to test
+ReactOS on a virtual machine or on a computer with no sensitive or critical data!
 
 ## Building
 
-![Build](https://github.com/reactos/reactos/workflows/Build/badge.svg) [![rosbewin.badge]][rosbewin.link] [![rosbeunix.badge]][rosbeunix.link] [![coverity.badge]][coverity.link]
-
 To build the system it is strongly advised to use the _ReactOS Build Environment (RosBE)._
-Up-to-date versions for Windows and for Unix/GNU-Linux are available from our download page at: ["Build Environment"](https://reactos.org/wiki/Build_Environment).
-
-Alternatively one can use Microsoft Visual C++ (MSVC) version 2019+. Building with MSVC is covered here: ["Visual Studio or Microsoft Visual C++"](https://reactos.org/wiki/CMake#Visual_Studio_or_Microsoft_Visual_C.2B.2B).
+Up-to-date versions for Windows and for Unix/GNU-Linux are available from our download page at:
+["Build Environment"](https://reactos.org/wiki/Build_Environment).
 
 See ["Building ReactOS"](https://reactos.org/wiki/Building_ReactOS) article for more details.
 
-### Binaries
-
-To build ReactOS you must run the `configure` script in the directory you want to have your build files. Choose `configure.cmd` or `configure.sh` depending on your system. Then run `ninja <modulename>` to build a module you want or just `ninja` to build all modules.
-
-### Bootable images
-
-To build a bootable CD image run `ninja bootcd` from the build directory. This will create a CD image with a filename `bootcd.iso`.
-
-You can always download fresh binary builds of bootable images from the ["Daily builds"](https://reactos.org/getbuilds/) page.
+To build a bootable CD image run `ninja bootcd` from the build directory. This will create a CD
+image with a filename `bootcd.iso`.
 
 ## Installing
 
-By default, ReactOS currently can only be installed on a machine that has a FAT16 or FAT32 partition as the active (bootable) partition.
-The partition on which ReactOS is to be installed (which may or may not be the bootable partition) must also be formatted as FAT16 or FAT32.
-ReactOS Setup can format the partitions if needed.
+By default, ReactOS currently can only be installed on a machine that has a FAT16 or FAT32
+partition as the active (bootable) partition. ReactOS Setup can format the partitions if needed.
 
-Starting with 0.4.10, ReactOS can be installed using the BtrFS file system. But consider this as an experimental feature and thus regressions not triggered on FAT setup may be observed.
+Starting with 0.4.10, ReactOS can be installed using the BtrFS file system. But consider this as
+an experimental feature and thus regressions not triggered on FAT setup may be observed.
 
-To install ReactOS from the bootable CD distribution, extract the archive contents. Then burn the CD image, boot from it, and follow the instructions.
-
-See ["Installing ReactOS"](https://reactos.org/wiki/Installing_ReactOS) Wiki page or [INSTALL](INSTALL) for more details.
+See ["Installing ReactOS"](https://reactos.org/wiki/Installing_ReactOS) Wiki page or [INSTALL](INSTALL)
+for more details.
 
 ## Testing
 
-If you discover a bug in ReactOS search on JIRA first - it might be reported already. If not report the bug providing logs and as much information as possible.
+If you discover a bug in ReactOS search on JIRA first - it might be reported already. If not
+report the bug providing logs and as much information as possible.
 
 See ["File Bugs"](https://reactos.org/wiki/File_Bugs) for a guide.
 
-__NOTE:__ The bug tracker is _not_ for discussions. Please use our [official chat](https://chat.reactos.org/) or our [forum](https://reactos.org/forum/).
+## Contributing
 
-## Contributing  [![prwelcome.badge]](https://reactos.org/wiki/Commiting_Changes)
+We are always looking for developers! Check [how to contribute](CONTRIBUTING.md) if you are
+willing to participate.
 
-We are always looking for developers! Check [how to contribute](CONTRIBUTING.md) if you are willing to participate.
-
-__Legal notice__: If you have seen proprietary Microsoft Windows source code (including but not limited to the leaked Windows NT 3.5, NT 4, 2000 source code and the Windows Research Kernel), your contribution won't be accepted because of potential copyright violation.
-
-Try out cloud-based ReactOS development using Gitpod and Docker:
-
-[![Open in Gitpod](https://gitpod.io/button/open-in-gitpod.svg)](https://gitpod.io/#https://github.com/reactos/reactos)
-
-You can also support ReactOS by [donating](https://reactos.org/donate/)! We rely on our backers to maintain our servers and accelerate development by [hiring full-time devs](https://reactos.org/contributing/#paid-jobs).
-
-## More information
-
-ReactOS is a Free and Open Source operating system based on the Windows architecture,
-providing support for existing applications and drivers, and an alternative to the current dominant consumer operating system.
-
-It is not another wrapper built on Linux, like WINE. It does not attempt or plan to compete with WINE; in fact, the user-mode part of ReactOS is almost entirely WINE-based and our two teams have cooperated closely in the past.
-
-ReactOS is also not "yet another OS". It does not attempt to be a third player like any other alternative OS out there. People are not meant to uninstall Linux and use ReactOS instead; ReactOS is a replacement for Windows users who want a Windows replacement that behaves just like Windows.
-
-More information is available at: [reactos.org](https://reactos.org/).
+__Legal notice__: If you have seen proprietary Microsoft Windows source code (including but not
+limited to the leaked Windows NT 3.5, NT 4, 2000 source code and the Windows Research Kernel),
+your contribution will not be accepted because of potential copyright violation.
 
 Also see the [media/doc](/media/doc/) subdirectory for some sparse notes.
 
-## Who is responsible
-
-Active devs are listed as members of [GitHub organization](https://github.com/orgs/reactos/people).
-See also the [CREDITS](CREDITS) file for others.
-
 ## Code mirrors
 
-The main development is done on [GitHub](https://github.com/reactos/reactos). We have an [alternative mirror](https://git.reactos.org/?p=reactos.git) in case GitHub is down.
-
-There is also an obsolete [SVN archive repository](https://svn.reactos.org/reactos/) that is kept for historical purposes.
+The main development is done on [GitHub](https://github.com/reactos/reactos). We have an
+[alternative mirror](https://git.reactos.org/?p=reactos.git) in case GitHub is down.
 
 [coverity.badge]:   https://scan.coverity.com/projects/205/badge.svg?flat=1
-[rosbewin.badge]:   https://img.shields.io/badge/RosBE_Windows-2.2.1-0688CB.svg
-[rosbeunix.badge]:  https://img.shields.io/badge/RosBE_Unix-2.2.1-0688CB.svg
+[rosbewin.badge]:  https://img.shields.io/badge/RosBE_Windows-2.2.1-0688CB.svg
+[rosbeunix.badge]: https://img.shields.io/badge/RosBE_Unix-2.2.1-0688CB.svg
 [prwelcome.badge]:  https://img.shields.io/badge/PR-welcome-0688CB.svg
 
 [coverity.link]:    https://scan.coverity.com/projects/205
 [rosbewin.link]:    https://sourceforge.net/projects/reactos/files/RosBE-Windows/i386/2.2.1/
-[rosbeunix.link]:   https://sourceforge.net/projects/reactos/files/RosBE-Unix/2.2.1/
+[rosbeunix.link]:   https://sourceforge.net/projects/reactos/files/RosBE-Unix/i386/2.2.1/
