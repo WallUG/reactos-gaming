@@ -54,6 +54,8 @@ C_ASSERT(sizeof(DXGK_EXP_CHILD_DESCRIPTOR) == 28);
 
 #define DXGK_EXP_MAX_CHILDREN   16
 
+ULONG g_DxgkConnectedTarget = 0;
+
 /* Un DDI solo se llama si apunta dentro de la imagen del miniport */
 static
 BOOLEAN
@@ -150,6 +152,8 @@ DxgkIntSystemDisplayExperiment(
                 Children[Index].ChildUid, (ULONG)Status, (ULONG)ChildStatus.Connected);
 
         Connected[Index] = NT_SUCCESS(Status) && ChildStatus.Connected;
+        if (Connected[Index] && !g_DxgkConnectedTarget)
+            g_DxgkConnectedTarget = Children[Index].ChildUid;
     }
 
     /*

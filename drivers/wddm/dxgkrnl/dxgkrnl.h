@@ -248,6 +248,24 @@ DxgkIntProbeHardware(
 VOID
 DxgkIntProbeSchedule(VOID);
 
+/* VidPn con el contrato de Windows para el miniport clasico (dxgwvidpn.c). */
+NTSTATUS
+DxgkIntWvQueryVidPnInterface(
+    _In_ const D3DKMDT_HVIDPN hVidPn,
+    _In_ const DXGK_VIDPN_INTERFACE_VERSION Version,
+    _Outptr_ const DXGK_VIDPN_INTERFACE** ppInterface);
+NTSTATUS
+DxgkIntWvQueryMonitorInterface(
+    _Outptr_ const DXGK_MONITOR_INTERFACE** ppInterface);
+VOID
+DxgkIntWvModeset(
+    _In_ PVOID Context,
+    _In_ ULONG TargetId,
+    _In_ ULONG Width,
+    _In_ ULONG Height);
+/* La primera salida con monitor que encontro la enumeracion (0 si ninguna) */
+extern ULONG g_DxgkConnectedTarget;
+
 /* DxgkIntBuildMiniportInterface: rellena la DXGKRNL_INTERFACE. */
 VOID
 DxgkIntBuildMiniportInterface(

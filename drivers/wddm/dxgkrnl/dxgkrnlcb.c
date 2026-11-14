@@ -1902,12 +1902,18 @@ DxgkCbQueryVidPnInterface(
     _In_ const DXGK_VIDPN_INTERFACE_VERSION VidPnInterfaceVersion,
     _Outptr_ const DXGK_VIDPN_INTERFACE** ppVidPnInterface)
 {
-    DPRINT1("DxgKrnl: CALL DxgkCbQueryVidPnInterface\n");
     UNREFERENCED_PARAMETER(hVidPn);
     UNREFERENCED_PARAMETER(VidPnInterfaceVersion);
 
     if (!ppVidPnInterface)
         return STATUS_INVALID_PARAMETER;
+
+    /* El miniport de Windows consulta el VidPn con el contrato del WDK */
+    if (!DxgkMiniportIsRddm())
+    {
+        return DxgkIntWvQueryVidPnInterface(hVidPn, VidPnInterfaceVersion,
+                                            ppVidPnInterface);
+    }
 
     /*
      * No hay interfaz de VidPn todavia. Se devuelve un puntero nulo en
@@ -1932,12 +1938,14 @@ DxgkCbQueryMonitorInterface(
     _In_ const DXGK_MONITOR_INTERFACE_VERSION MonitorInterfaceVersion,
     _Outptr_ const DXGK_MONITOR_INTERFACE** ppMonitorInterface)
 {
-    DPRINT1("DxgKrnl: CALL DxgkCbQueryMonitorInterface\n");
     UNREFERENCED_PARAMETER(hAdapter);
     UNREFERENCED_PARAMETER(MonitorInterfaceVersion);
 
     if (!ppMonitorInterface)
         return STATUS_INVALID_PARAMETER;
+
+    if (!DxgkMiniportIsRddm())
+        return DxgkIntWvQueryMonitorInterface(ppMonitorInterface);
 
     /* Igual que con la interfaz de VidPn: puntero nulo, no buffer sin tocar. */
     *ppMonitorInterface = NULL;

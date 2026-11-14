@@ -428,6 +428,24 @@ DxgkStartDevice(
              * se puede manejar. Para repetirlos: DxgkIntProbeSchedule().
              */
             DxgkIntProbeHardware("tras StartDevice");
+
+            /*
+             * Camino B, primer paso: un VidPn de un camino hacia la salida
+             * con monitor y el commit, todavia sin superficie primaria
+             * (dxgwvidpn.c). El registro del miniport dice despues que
+             * hizo con ello.
+             */
+            if (g_DxgkConnectedTarget)
+            {
+                DxgkIntWvModeset(DxgkIntMiniportContext(Ext),
+                                 g_DxgkConnectedTarget, 1024, 768);
+                DxgkIntProbeHardware("tras el commit");
+                DxgkIntNvLogDump();
+            }
+            else
+            {
+                DPRINT1("DxgKrnl: ninguna salida tiene monitor: no se fija modo\n");
+            }
         }
     }
     else
