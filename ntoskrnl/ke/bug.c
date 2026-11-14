@@ -1064,11 +1064,22 @@ KeBugCheckWithTf(IN ULONG BugCheckCode,
          * manejador de excepciones no se puede escribir nada (se rompe el
          * contexto) y en el prompt del depurador ya no sale nada.
          */
-        if (KiBugCheckData[0] == KMODE_EXCEPTION_NOT_HANDLED)
+        if (KiBugCheckData[0] == 0xC0000005)
         {
-            DbgPrint("DxgKrnl-dbg: EIP 0x%p  direccion no leida 0x%p\n",
-                     KiBugCheckData[1],
-                     KiBugCheckData[3]);
+            /*
+             * Los parametros del bugcheck 0x7E son:
+             *   [1] codigo de la excepcion, [2] direccion de la instruccion
+             *   que fallo, [3] puntero al trap frame.
+             */
+            PKTRAP_FRAME TrapFrame = (PKTRAP_FRAME)KiBugCheckData[3];
+
+            DbgPrint("DxgKrnl-dbg: EIP 0x%p  CR2 0x%p  EAX 0x%p  EBX 0x%p  ECX 0x%p  EDX 0x%p\n",
+                     KiBugCheckData[2],
+                     (ULONG_PTR)TrapFrame->ErrCode,
+                     (ULONG_PTR)TrapFrame->Eax,
+                     (ULONG_PTR)TrapFrame->Ebx,
+                     (ULONG_PTR)TrapFrame->Ecx,
+                     (ULONG_PTR)TrapFrame->Edx);
         }
 
         /* Check if the debugger isn't currently connected */
