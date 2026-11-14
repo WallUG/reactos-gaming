@@ -1057,6 +1057,20 @@ KeBugCheckWithTf(IN ULONG BugCheckCode,
                  KiBugCheckData[3],
                  KiBugCheckData[4]);
 
+        /*
+         * Volcado del fallo, para el diagnostico. Se imprime aqui, con el
+         * mismo DbgPrint que imprime el bugcheck, porque es el punto en el
+         * que la consola del kernel sigue llegando al puerto serie: en el
+         * manejador de excepciones no se puede escribir nada (se rompe el
+         * contexto) y en el prompt del depurador ya no sale nada.
+         */
+        if (KiBugCheckData[0] == KMODE_EXCEPTION_NOT_HANDLED)
+        {
+            DbgPrint("DxgKrnl-dbg: EIP 0x%p  direccion no leida 0x%p\n",
+                     KiBugCheckData[1],
+                     KiBugCheckData[3]);
+        }
+
         /* Check if the debugger isn't currently connected */
         if (!KdDebuggerNotPresent)
         {

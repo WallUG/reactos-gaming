@@ -884,6 +884,52 @@ KiDispatchException(IN PEXCEPTION_RECORD ExceptionRecord,
             goto Handled;
         }
 
+        /*
+         * Volcado del fallo. Aqui si se puede escribir por el puerto
+         * serie: la excepcion ya es de segunda chance y va camino del
+         * bugcheck, no estamos en el manejador de excepciones.
+         *
+         * Los datos vienen de KiTrap0EHandler, que los guarda al
+         * dispararse el trap: en el manejador no se puede escribir nada
+         * por el puerto serie porque se rompe el contexto de excepciones.
+         */
+        if (KdbgLastFaultInfo.Valid)
+        {
+            DPRINT1("DxgKrnl-dbg: fallo fatal: EIP 0x%lx EAX 0x%lx EBX 0x%lx ECX 0x%lx ESP 0x%lx CR2 0x%lx\n",
+                    KdbgLastFaultInfo.Eip, KdbgLastFaultInfo.Eax,
+                    KdbgLastFaultInfo.Ebx, KdbgLastFaultInfo.Ecx,
+                    KdbgLastFaultInfo.Esp, KdbgLastFaultInfo.ErrCode);
+
+            /* Los 32 bytes alrededor de la direccion que no se pudo leer:
+               a un lado suele estar el puntero del que el driver estaba
+               copiando. */
+            {
+                ULONG FaultAddress = KdbgLastFaultInfo.ErrCode;
+                ULONG Source = FaultAddress - 0x10;
+                ULONG Buffer[8];
+                ULONG Pointer;
+
+                if (MmIsAddressValid((PVOID)Source))
+                {
+                    for (Pointer = 0; Pointer < 8; Pointer++)
+                    {
+                        Buffer[Pointer] = *(PULONG)(ULONG_PTR)(Source + Pointer * 4);
+                    }
+
+                    for (Pointer = 0; Pointer < 8; Pointer++)
+                    {
+                        DPRINT1("DxgKrnl-dbg:   0x%lx: 0x%lx\n",
+                                (ULONG)(FaultAddress - 0x10 + Pointer * 4),
+                                Buffer[Pointer]);
+                    }
+                }
+                else
+                {
+                    DPRINT1("DxgKrnl-dbg: no se pudo leer 0x%lx\n", FaultAddress);
+                }
+            }
+        }
+
         /* Third strike; you're out */
         KeBugCheckEx(KMODE_EXCEPTION_NOT_HANDLED,
                      ExceptionRecord->ExceptionCode,

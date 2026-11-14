@@ -121,70 +121,11 @@ KdbPromptStringWorker(
     return FALSE;
 }
 
-/*
- * Volcado del ultimo fallo de pagina, si lo hubo. Se imprime aqui, con el
- * prompt del depurador, porque la salida por la consola del kernel se
- * silencia en cuanto el depurador toma el control.
- */
-extern KDBG_FAULT_INFO KdbgLastFaultInfo;
-
-static
-VOID
-KdbPrintLastFault(VOID)
-{
-    ULONG FaultAddress;
-    ULONG Source;
-    ULONG Buffer[8];
-    ULONG Pointer;
-
-    if (!KdbgLastFaultInfo.Valid)
-        return;
-
-    /* Solo una vez: se limpia para no repetirlo en cada prompt. */
-    KdbgLastFaultInfo.Valid = FALSE;
-
-    KdbPrintf("DxgKrnl-dbg: fallo fatal: EIP 0x%lx EAX 0x%lx EBX 0x%lx ECX 0x%lx ESP 0x%lx CR2 0x%lx\n",
-              KdbgLastFaultInfo.Eip, KdbgLastFaultInfo.Eax,
-              KdbgLastFaultInfo.Ebx, KdbgLastFaultInfo.Ecx,
-              KdbgLastFaultInfo.Esp, KdbgLastFaultInfo.ErrCode);
-
-    /* Los 32 bytes alrededor de la direccion que no se pudo leer: a un lado
-       suele estar el puntero del que el driver estaba copiando. */
-    FaultAddress = KdbgLastFaultInfo.ErrCode;
-    Source = FaultAddress - 0x10;
-
-    KdbPrintf("DxgKrnl-dbg:   EIP real en [esp] = 0x%lx\n", KdbgLastFaultInfo.Eip);
-
-    if (MmIsAddressValid((PVOID)Source))
-    {
-        for (Pointer = 0; Pointer < 8; Pointer++)
-        {
-            Buffer[Pointer] = *(PULONG)(ULONG_PTR)(Source + Pointer * 4);
-        }
-
-        for (Pointer = 0; Pointer < 8; Pointer++)
-        {
-            KdbPrintf("DxgKrnl-dbg:   0x%lx: 0x%lx\n",
-                      (ULONG)(FaultAddress - 0x10 + Pointer * 4),
-                      Buffer[Pointer]);
-        }
-    }
-    else
-    {
-        KdbPrintf("DxgKrnl-dbg: no se pudo leer 0x%lx\n", FaultAddress);
-    }
-}
-
 USHORT
 KdbPromptString(
     _In_ const CSTRING* PromptString,
     _Inout_ PSTRING ResponseString)
 {
-    /* Si hubo un fallo de pagina pendiente, se vuelca ahora: la consola del
-       kernel ya no envia nada al puerto serie desde que el depurador tomo
-       el control. */
-    KdbPrintLastFault();
-
     /* Enter prompt loop: send the prompt and receive the response */
     ResponseString->Length = 0;
     while (KdbPromptStringWorker(PromptString, ResponseString))
