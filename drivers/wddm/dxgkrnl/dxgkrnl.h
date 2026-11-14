@@ -219,6 +219,16 @@ extern PCM_RESOURCE_LIST g_MiniportResourceList;
 extern ULONG g_MiniportResourceListLength;
 extern UNICODE_STRING g_MiniportRegistryPath;
 
+/* La interrupcion del adaptador del miniport de Windows (dxgkrnlcb.c). */
+NTSTATUS
+DxgkIntConnectInterrupt(
+    _In_opt_ PCM_RESOURCE_LIST TranslatedResources);
+VOID
+DxgkIntArmInterrupt(
+    _In_ BOOLEAN Armed);
+VOID
+DxgkIntDisconnectInterrupt(VOID);
+
 /* DxgkIntBuildMiniportInterface: rellena la DXGKRNL_INTERFACE. */
 VOID
 DxgkIntBuildMiniportInterface(

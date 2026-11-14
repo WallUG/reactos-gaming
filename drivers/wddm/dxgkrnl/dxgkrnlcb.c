@@ -1519,9 +1519,179 @@ DxgkCbIsDevicePresent(
 }
 
 /*
- * DxgkCbSynchronizeExecution: ejecuta una rutina con el adaptador
- * bloqueado. Sin un TDR realTodavia, la ejecucion es directa pero en un
- * contexto serializado por un spinlock.
+ * La interrupcion del adaptador.
+ *
+ * En WDDM el miniport no conecta su interrupcion: lo hace dxgkrnl, que
+ * llama a su DxgkDdiInterruptRoutine desde el ISR y a su DxgkDdiDpcRoutine
+ * desde un DPC cuando el miniport lo pide con DxgkCbQueueDpc. Se conecta
+ * antes del DxgkDdiStartDevice porque el miniport habilita las
+ * interrupciones de la GPU dentro de su arranque: si la linea no tiene
+ * quien la atienda y esta compartida, el ISR del otro dispositivo la
+ * rechaza, sigue activa y la interrupcion se repite sin fin (la maquina se
+ * congela entera, puerto serie incluido).
+ *
+ * Nada de lo que corre en el ISR o por debajo traza: va a DIRQL.
+ */
+static PKINTERRUPT g_MiniportInterrupt = NULL;
+static KDPC g_MiniportDpc;
+static BOOLEAN g_MiniportDpcReady = FALSE;
+/* El miniport solo recibe interrupciones mientras su arranque esta en curso
+   o ha terminado bien: antes y despues su contexto no es de fiar. */
+static volatile BOOLEAN g_MiniportInterruptArmed = FALSE;
+
+static
+BOOLEAN
+NTAPI
+DxgkIntInterruptService(
+    _In_ PKINTERRUPT Interrupt,
+    _In_opt_ PVOID ServiceContext)
+{
+    UNREFERENCED_PARAMETER(Interrupt);
+    UNREFERENCED_PARAMETER(ServiceContext);
+
+    if (!g_MiniportInterruptArmed || !g_MiniportInitData.DxgkDdiInterruptRoutine)
+        return FALSE;
+
+    return g_MiniportInitData.DxgkDdiInterruptRoutine(g_MiniportDeviceContext, 0);
+}
+
+static
+VOID
+NTAPI
+DxgkIntDpcRoutine(
+    _In_ PKDPC Dpc,
+    _In_opt_ PVOID DeferredContext,
+    _In_opt_ PVOID SystemArgument1,
+    _In_opt_ PVOID SystemArgument2)
+{
+    UNREFERENCED_PARAMETER(Dpc);
+    UNREFERENCED_PARAMETER(DeferredContext);
+    UNREFERENCED_PARAMETER(SystemArgument1);
+    UNREFERENCED_PARAMETER(SystemArgument2);
+
+    if (g_MiniportInterruptArmed && g_MiniportInitData.DxgkDdiDpcRoutine)
+        g_MiniportInitData.DxgkDdiDpcRoutine(g_MiniportDeviceContext);
+}
+
+/*
+ * DxgkIntConnectInterrupt: conecta la interrupcion del adaptador con los
+ * recursos TRADUCIDOS que trae el IRP_MN_START_DEVICE (el vector y el IRQL
+ * del sistema, no la IRQ del bus). Un adaptador sin interrupcion no es un
+ * error: se queda sin conectar.
+ */
+NTSTATUS
+DxgkIntConnectInterrupt(
+    _In_opt_ PCM_RESOURCE_LIST TranslatedResources)
+{
+    PCM_PARTIAL_RESOURCE_LIST Partials;
+    PCM_PARTIAL_RESOURCE_DESCRIPTOR Descriptor = NULL;
+    NTSTATUS Status;
+    ULONG Index;
+
+    if (!g_MiniportDpcReady)
+    {
+        KeInitializeDpc(&g_MiniportDpc, DxgkIntDpcRoutine, NULL);
+        g_MiniportDpcReady = TRUE;
+    }
+
+    if (g_MiniportInterrupt)
+        return STATUS_SUCCESS;
+
+    if (!g_MiniportInitData.DxgkDdiInterruptRoutine)
+    {
+        DPRINT1("DxgKrnl: el miniport no tiene rutina de interrupcion\n");
+        return STATUS_SUCCESS;
+    }
+
+    if (!TranslatedResources || TranslatedResources->Count == 0)
+    {
+        DPRINT1("DxgKrnl: el START no trae recursos traducidos: sin interrupcion\n");
+        return STATUS_SUCCESS;
+    }
+
+    Partials = &TranslatedResources->List[0].PartialResourceList;
+    for (Index = 0; Index < Partials->Count; Index++)
+    {
+        if (Partials->PartialDescriptors[Index].Type == CmResourceTypeInterrupt)
+        {
+            Descriptor = &Partials->PartialDescriptors[Index];
+            break;
+        }
+    }
+
+    if (!Descriptor)
+    {
+        DPRINT1("DxgKrnl: el adaptador no tiene interrupcion\n");
+        return STATUS_SUCCESS;
+    }
+
+    DPRINT1("DxgKrnl: interrupcion: vector 0x%lx irql %lu afinidad 0x%lx flags 0x%x compartida %d\n",
+            Descriptor->u.Interrupt.Vector,
+            Descriptor->u.Interrupt.Level,
+            (ULONG)Descriptor->u.Interrupt.Affinity,
+            (ULONG)Descriptor->Flags,
+            Descriptor->ShareDisposition == CmResourceShareShared);
+
+    Status = IoConnectInterrupt(&g_MiniportInterrupt,
+                                DxgkIntInterruptService,
+                                NULL,
+                                NULL,
+                                Descriptor->u.Interrupt.Vector,
+                                (KIRQL)Descriptor->u.Interrupt.Level,
+                                (KIRQL)Descriptor->u.Interrupt.Level,
+                                (Descriptor->Flags & CM_RESOURCE_INTERRUPT_LATCHED) ?
+                                    Latched : LevelSensitive,
+                                Descriptor->ShareDisposition == CmResourceShareShared,
+                                Descriptor->u.Interrupt.Affinity,
+                                FALSE);
+    if (!NT_SUCCESS(Status))
+    {
+        g_MiniportInterrupt = NULL;
+        DPRINT1("DxgKrnl: IoConnectInterrupt fallo 0x%lx\n", (ULONG)Status);
+        return Status;
+    }
+
+    DPRINT1("DxgKrnl: interrupcion del adaptador conectada\n");
+    return STATUS_SUCCESS;
+}
+
+/* A partir de aqui el ISR y el DPC llaman al miniport */
+VOID
+DxgkIntArmInterrupt(
+    _In_ BOOLEAN Armed)
+{
+    g_MiniportInterruptArmed = Armed;
+}
+
+/*
+ * DxgkIntDisconnectInterrupt: deja de entregar interrupciones al miniport
+ * y desconecta. Se llama cuando su arranque falla y al quitar el adaptador.
+ */
+VOID
+DxgkIntDisconnectInterrupt(VOID)
+{
+    PKINTERRUPT Interrupt = g_MiniportInterrupt;
+
+    g_MiniportInterruptArmed = FALSE;
+
+    if (Interrupt)
+    {
+        g_MiniportInterrupt = NULL;
+        IoDisconnectInterrupt(Interrupt);
+        DPRINT1("DxgKrnl: interrupcion del adaptador desconectada\n");
+    }
+
+    if (g_MiniportDpcReady)
+    {
+        KeRemoveQueueDpc(&g_MiniportDpc);
+        KeFlushQueuedDpcs();
+    }
+}
+
+/*
+ * DxgkCbSynchronizeExecution: ejecuta una rutina del miniport sincronizada
+ * con su ISR (a DIRQL y con el spinlock de la interrupcion). Sin
+ * interrupcion conectada no hay ISR con el que competir y se llama directa.
  */
 NTSTATUS
 NTAPI
@@ -1532,22 +1702,29 @@ DxgkCbSynchronizeExecution(
     _In_ ULONG MessageNumber,
     _Out_ PBOOLEAN ReturnValue)
 {
-    DPRINT1("DxgKrnl: CALL DxgkCbSynchronizeExecution\n");
+    BOOLEAN Result;
+
     UNREFERENCED_PARAMETER(DeviceHandle);
     UNREFERENCED_PARAMETER(MessageNumber);
 
     if (!SynchronizeRoutine)
         return STATUS_INVALID_PARAMETER;
 
+    if (g_MiniportInterrupt)
+        Result = KeSynchronizeExecution(g_MiniportInterrupt, SynchronizeRoutine, Context);
+    else
+        Result = SynchronizeRoutine(Context);
+
     if (ReturnValue)
-        *ReturnValue = SynchronizeRoutine(Context);
+        *ReturnValue = Result;
 
     return STATUS_SUCCESS;
 }
 
 /*
- * DxgkCbNotifyInterrupt: el miniport avisa de que hay una interrupcion
- * pendiente. Sin TDR no hay a quien avisar todavia.
+ * DxgkCbNotifyInterrupt: el miniport avisa desde su ISR de lo que acaba de
+ * pasar (vsync, fin de un buffer de DMA). Sin planificador de GPU no hay a
+ * quien avisar todavia. Corre a DIRQL: no se traza.
  */
 VOID
 NTAPI
@@ -1555,31 +1732,35 @@ DxgkCbNotifyInterrupt(
     _In_ const HANDLE hAdapter,
     _In_ IN_CONST_PDXGKARGCB_NOTIFY_INTERRUPT_DATA InterruptData)
 {
-    DPRINT1("DxgKrnl: CALL DxgkCbNotifyInterrupt\n");
     UNREFERENCED_PARAMETER(hAdapter);
     UNREFERENCED_PARAMETER(InterruptData);
 }
 
+/* Corre en el DPC del miniport: no se traza */
 VOID
 NTAPI
 DxgkCbNotifyDpc(
     _In_ HANDLE DeviceHandle)
 {
-    DPRINT1("DxgKrnl: CALL DxgkCbNotifyDpc\n");
     UNREFERENCED_PARAMETER(DeviceHandle);
 }
 
 /*
- * DxgkCbQueueDpc: el miniport pide encolar un DPC.
+ * DxgkCbQueueDpc: el miniport pide, desde su ISR, que se llame a su
+ * DxgkDdiDpcRoutine. Devuelve FALSE si el DPC ya estaba encolado. Corre a
+ * DIRQL: no se traza.
  */
 BOOLEAN
 NTAPI
 DxgkCbQueueDpc(
     _In_ HANDLE DeviceHandle)
 {
-    DPRINT1("DxgKrnl: CALL DxgkCbQueueDpc\n");
     UNREFERENCED_PARAMETER(DeviceHandle);
-    return FALSE;
+
+    if (!g_MiniportDpcReady || !g_MiniportInitData.DxgkDdiDpcRoutine)
+        return FALSE;
+
+    return KeInsertQueueDpc(&g_MiniportDpc, NULL, NULL);
 }
 
 /*

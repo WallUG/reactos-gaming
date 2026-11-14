@@ -387,6 +387,10 @@ DxgkStartDevice(
         DxgkIntBuildMiniportInterface(&DxgkInterface,
                                       (HANDLE)DeviceObject,
                                       g_MiniportDdiVersion);
+        /* El miniport habilita las interrupciones de la GPU dentro de su
+           arranque: desde aqui el ISR ya se las entrega. */
+        if (!g_MiniportIsRddm)
+            DxgkIntArmInterrupt(TRUE);
         Status = g_MiniportInitData.DxgkDdiStartDevice(DxgkIntMiniportContext(Ext),
                                                        &StartInfo,
                                                        &DxgkInterface,
@@ -395,6 +399,9 @@ DxgkStartDevice(
         if (!NT_SUCCESS(Status))
         {
             DPRINT1("DxgKrnl: miniport StartDevice fallo 0x%lx, fallback 1x1\n", Status);
+            /* Un miniport que no arranco no puede atender interrupciones. */
+            if (!g_MiniportIsRddm)
+                DxgkIntDisconnectInterrupt();
             Sources = 1; Children = 1;
             Status = STATUS_SUCCESS;
         }
@@ -489,6 +496,14 @@ DxgkDispatchPnp(
                     }
                 }
             }
+            /* La interrupcion se conecta antes de arrancar el miniport, con
+               los recursos traducidos de este IRP. Si no se puede conectar
+               el miniport arranca igual: el log dice por que. */
+            if (!DxgkMiniportIsRddm())
+            {
+                DxgkIntConnectInterrupt(
+                    Stack->Parameters.StartDevice.AllocatedResourcesTranslated);
+            }
             Status = DxgkStartDevice(DeviceObject);
             Irp->IoStatus.Status = Status;
             Irp->IoStatus.Information = 0;
@@ -497,6 +512,7 @@ DxgkDispatchPnp(
 
         case IRP_MN_REMOVE_DEVICE:
             DPRINT1("DxgKrnl: PnP REMOVE_DEVICE\n");
+            DxgkIntDisconnectInterrupt();
             if (Ext)
             {
                 if (Ext->Started && DxgkMiniportIsRddm() &&
