@@ -132,7 +132,7 @@ VOID
 DxgkIntNvLogDump(VOID)
 {
     /* Cuantos se vuelcan por categoria: la 2 es la de errores */
-    static const ULONG Limit[NVLOG_CATEGORIES] = { 48, 16, 40, 16 };
+    static const ULONG Limit[NVLOG_CATEGORIES] = { 140, 40, 40, 16 };
     ULONG Category;
 
     if (!g_NvLogObject)
