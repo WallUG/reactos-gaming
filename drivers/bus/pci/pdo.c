@@ -1549,6 +1549,9 @@ PdoQueryDeviceRelations(
 {
     PDEVICE_RELATIONS DeviceRelations;
 
+    DPRINT1("DxgKrnl-dbg: PdoQueryDeviceRelations tipo %d en %p\n",
+            (int)IrpSp->Parameters.QueryDeviceRelations.Type, DeviceObject);
+
     /* We only support TargetDeviceRelation for child PDOs */
     if (IrpSp->Parameters.QueryDeviceRelations.Type != TargetDeviceRelation)
         return Irp->IoStatus.Status;

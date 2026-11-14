@@ -575,8 +575,14 @@ EngpPnPTargetRelationRequest(
     IrpSp->MinorFunction = IRP_MN_QUERY_DEVICE_RELATIONS;
     IrpSp->Parameters.QueryDeviceRelations.Type = TargetDeviceRelation;
 
+    ERR("DxgKrnl-dbg: TargetDeviceRelation al device %p (driver %p)\n",
+        pDeviceObject, pDeviceObject->DriverObject);
+
     /* Call the driver */
     Status = IoCallDriver(pDeviceObject, pIrp);
+
+    ERR("DxgKrnl-dbg: TargetDeviceRelation -> status 0x%08lx info %p\n",
+        Status, (PVOID)Iosb.Information);
 
     /* Wait if neccessary */
     if (Status == STATUS_PENDING)
