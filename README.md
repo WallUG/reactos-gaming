@@ -83,7 +83,7 @@ Se aprendieron rompiendo cosas. No se saltan.
 4. **Las ISOs se generan con `ninja <build> bootcd`**, nunca a mano con `xorriso`.
 5. **Validacion obligatoria antes de la PC real**:
    `python3 tools/nt6/smoke.py --iso <iso> --timeout 180`.
-6. **Nunca hacer `git add` de `ntoskrnl/io/iomgr/rwverify.c`** (fichero no versionado del usuario).
+6. **Nunca hacer `git add -A` a ciegas**: stagear solo lo que se ha revisado.
 
 ---
 
@@ -129,6 +129,12 @@ su `.inf`; `OFF` lo quita.
 | `inventory.py` | Inventaria targets, `.spec`, syscalls, dependencias y hotspots; regenera `INVENTARIO.md`. `--check` |
 | `compare_sessions.py` | Compara dos logs de sesion por marcadores y clases de error. |
 | `hwlog.py` | Analiza un log serie de la maquina real: suites, fallos, crashes, avisos kernel. |
+
+### Herramientas forenses (fuera del kernel)
+
+| Herramienta | Para que sirve |
+|---|---|
+| [`tools/nt6/forense/rwverify.c`](tools/nt6/forense/rwverify.c) | Diagnostico de coherencia de cache del MM: compara la lectura cacheada y la no cacheada de DLL del sistema, y verifica que los exports requeridos estan expuestos en el mapeo `SEC_IMAGE`. **No se compila ni se ejecuta**: esta documentado en [`tools/nt6/forense/README.md`](tools/nt6/forense/README.md), que explica como activarlo si el problema reaparece. |
 
 ### Fixtures
 
