@@ -2,30 +2,27 @@
  * PROJECT:     ReactOS WDDM - dxgkrnl
  * PURPOSE:     Experimentos sobre la salida de video con nvlddmkm arrancado
  *
- * Con el driver arrancado la pantalla queda en negro. Aqui hay dos
+ * Con el driver arrancado el monitor pierde la senal. Aqui hay dos
  * experimentos, separados en el tiempo para que uno no tape al otro:
  *
- * A) QUIEN ES EL DUENO DE LA SALIDA (a los 60 segundos del arranque del
- *    miniport, cuando VgaSave ya ha programado su modo). En las GPU de
- *    esta generacion (motor de display tipo GF119, la GK208 lo es) lo que
- *    se escanea no lo decide el CRTC de la VGA sino el motor de display,
- *    que tiene un bit de propiedad: el registro 0x6194E8 de BAR0, bit 0
- *    (1 = la salida es de la VGA), con 0x6100AC como indicador. El dato
- *    sale del driver libre nouveau y NO esta confirmado para esta tarjeta:
- *    por eso primero se lee y se anota, y solo despues se escribe.
+ * C) QUE LA BIOS DE VIDEO VUELVA A ENCENDER LA SALIDA (a los 60 y a los
+ *    75 segundos del arranque del miniport). El monitor no se queda en
+ *    negro, pierde la senal: ver ProbeBiosSetMode.
  *
- *    El experimento devuelve la propiedad a la VGA. Si el monitor muestra
- *    entonces el escritorio de 640x480, el scanout de la tarjeta funciona
- *    y GDI esta dibujando donde se cree.
+ *    Hubo antes un experimento A (commit 6a4c75eb50c) que ponia el bit 0
+ *    del registro 0x6194E8 de BAR0 creyendo que devolvia la salida a la
+ *    VGA. NO es asi en esta tarjeta: el bit no se queda puesto y la
+ *    escritura borra los bits 0x1F0F0000 del registro. Se retiro. Las
+ *    lecturas de ese registro se dejan en la traza.
  *
- * B) QUE PIDE EL MINIPORT PARA UNA SUPERFICIE PRIMARIA (15 segundos mas
- *    tarde). Son consultas: DxgkDdiQueryAdapterInfo (capacidades y
+ * B) QUE PIDE EL MINIPORT PARA UNA SUPERFICIE PRIMARIA (a los 90
+ *    segundos). Son consultas: DxgkDdiQueryAdapterInfo (capacidades y
  *    segmentos de memoria de video) y
  *    DxgkDdiGetStandardAllocationDriverData (los datos privados de una
  *    primaria compartida). Las estructuras se declaran aqui con el layout
  *    de Windows x86 y las respuestas se vuelcan en crudo.
  *
- * ES DIAGNOSTICO. El experimento A escribe en el hardware a espaldas del
+ * ES DIAGNOSTICO. El experimento C reprograma la tarjeta a espaldas del
  * miniport: el estado en que queda no es de fiar.
  */
 
@@ -54,15 +51,6 @@ ProbeDispRead(
     _In_ ULONG Register)
 {
     return READ_REGISTER_ULONG((PULONG)(g_ProbeDisp + (Register - PROBE_DISP_BASE)));
-}
-
-static
-VOID
-ProbeDispWrite(
-    _In_ ULONG Register,
-    _In_ ULONG Value)
-{
-    WRITE_REGISTER_ULONG((PULONG)(g_ProbeDisp + (Register - PROBE_DISP_BASE)), Value);
 }
 
 static
@@ -133,40 +121,123 @@ DxgkIntProbeHardware(
             Misc, Sr1, Cr17, Attr);
 }
 
-/* Experimento A: devolver la salida a la VGA */
+/*
+ * Experimento C: que la BIOS de la tarjeta vuelva a encender la salida.
+ *
+ * El monitor no se queda en negro: pierde la senal al arrancar el miniport
+ * (LED en naranja, "sin senal"). Los registros VGA estan bien programados,
+ * lo que falta es la salida. VgaSave fija su modo escribiendo los
+ * registros a mano; la BIOS de video (INT 10h) hace ademas lo que es
+ * propio de la tarjeta: encender el conversor y las sincronias.
+ *
+ * Se llama a la BIOS con el emulador x86 de la HAL (x86BiosCall, el mismo
+ * que usa videoprt). Primero el modo 12h (640x480, 16 colores) y, en un
+ * segundo intento, un modo VBE. Despues de cada uno se escribe un texto
+ * con el teletipo de la BIOS, para que haya algo que ver.
+ */
+typedef struct _PROBE_BIOS_REGISTERS
+{
+    ULONG Eax;
+    ULONG Ecx;
+    ULONG Edx;
+    ULONG Ebx;
+    ULONG Ebp;
+    ULONG Esi;
+    ULONG Edi;
+    USHORT SegDs;
+    USHORT SegEs;
+} PROBE_BIOS_REGISTERS;
+
+typedef BOOLEAN (NTAPI *PROBE_BIOS_CALL)(ULONG Interrupt, PROBE_BIOS_REGISTERS *Registers);
+
+static PROBE_BIOS_CALL g_ProbeBiosCall = NULL;
+
+static
+BOOLEAN
+ProbeInt10(
+    _In_ ULONG Eax,
+    _In_ ULONG Ebx,
+    _Out_opt_ PULONG EaxOut,
+    _Out_opt_ PULONG EbxOut)
+{
+    PROBE_BIOS_REGISTERS Registers;
+    BOOLEAN Success;
+
+    if (!g_ProbeBiosCall)
+    {
+        UNICODE_STRING Name = RTL_CONSTANT_STRING(L"x86BiosCall");
+
+        g_ProbeBiosCall = (PROBE_BIOS_CALL)MmGetSystemRoutineAddress(&Name);
+        if (!g_ProbeBiosCall)
+        {
+            DPRINT1("DxgKrnl: probe C: la HAL no exporta x86BiosCall\n");
+            return FALSE;
+        }
+    }
+
+    RtlZeroMemory(&Registers, sizeof(Registers));
+    Registers.Eax = Eax;
+    Registers.Ebx = Ebx;
+
+    Success = g_ProbeBiosCall(0x10, &Registers);
+
+    if (EaxOut)
+        *EaxOut = Registers.Eax;
+    if (EbxOut)
+        *EbxOut = Registers.Ebx;
+
+    return Success;
+}
+
+/* Texto por el teletipo de la BIOS (AH = 0Eh), en blanco */
 static
 VOID
-ProbeGiveOutputToVga(VOID)
+ProbeBiosPrint(
+    _In_ PCSTR Text)
 {
-    LARGE_INTEGER Delay;
-    ULONG Before, Step;
+    while (*Text)
+    {
+        ProbeInt10(0x0E00 | (UCHAR)*Text, 0x000F, NULL, NULL);
+        Text++;
+    }
+}
 
-    if (!ProbeMapBar0())
+static
+VOID
+ProbeBiosSetMode(
+    _In_ ULONG Attempt)
+{
+    ULONG Eax = 0, Ebx = 0;
+    BOOLEAN Success;
+
+    DxgkIntProbeHardware(Attempt == 0 ? "C1 antes" : "C2 antes");
+
+    /* El modo actual segun la BIOS: sirve para saber que la llamada funciona */
+    Success = ProbeInt10(0x0F00, 0, &Eax, &Ebx);
+    DPRINT1("DxgKrnl: probe C: INT 10h AH=0Fh -> %d, eax %08lx ebx %08lx (modo actual %02lx)\n",
+            Success, Eax, Ebx, Eax & 0xFF);
+    if (!Success)
         return;
 
-    DxgkIntProbeHardware("A antes");
-
-    Before = ProbeDispRead(0x6194E8);
-    if (Before & 1)
+    if (Attempt == 0)
     {
-        DPRINT1("DxgKrnl: probe A: la salida YA es de la VGA (6194e8 = %08lx): no se escribe\n",
-                Before);
-        return;
+        DPRINT1("DxgKrnl: probe C1: INT 10h AX=0012h (640x480, 16 colores)...\n");
+        Success = ProbeInt10(0x0012, 0, &Eax, &Ebx);
+        DPRINT1("DxgKrnl: probe C1: -> %d, eax %08lx\n", Success, Eax);
+    }
+    else
+    {
+        DPRINT1("DxgKrnl: probe C2: INT 10h AX=4F02h BX=0101h (VBE 640x480, 256 colores)...\n");
+        Success = ProbeInt10(0x4F02, 0x0101, &Eax, &Ebx);
+        DPRINT1("DxgKrnl: probe C2: -> %d, eax %08lx (004f = aceptado)\n", Success, Eax);
     }
 
-    DPRINT1("DxgKrnl: probe A: 6194e8 = %08lx, se pone el bit 0 (salida a la VGA)\n", Before);
-    ProbeDispWrite(0x6194E8, Before | 1);
+    ProbeBiosPrint("\r\n\r\n  ReactOS + nvlddmkm: la BIOS de video ha fijado este modo.\r\n");
+    ProbeBiosPrint(Attempt == 0 ? "  Experimento C1 (modo 12h).\r\n"
+                                : "  Experimento C2 (VBE 101h).\r\n");
 
-    Delay.QuadPart = -500000;   /* 50 ms */
-    for (Step = 0; Step < 4; Step++)
-    {
-        KeDelayExecutionThread(KernelMode, FALSE, &Delay);
-        DPRINT1("DxgKrnl: probe A: +%lu ms: 6194e8 = %08lx\n",
-                (Step + 1) * 50, ProbeDispRead(0x6194E8));
-    }
-
-    DxgkIntProbeHardware("A despues");
-    DPRINT1("DxgKrnl: probe A: MIRA EL MONITOR AHORA\n");
+    DxgkIntProbeHardware(Attempt == 0 ? "C1 despues" : "C2 despues");
+    DPRINT1("DxgKrnl: probe C%lu: MIRA EL MONITOR AHORA\n", Attempt + 1);
 }
 
 /*
@@ -391,18 +462,18 @@ ProbeWorker(
 
     UNREFERENCED_PARAMETER(Parameter);
 
-    if (g_ProbeStage == 0)
+    if (g_ProbeStage < 2)
     {
-        g_ProbeStage = 1;
-        ProbeGiveOutputToVga();
+        ProbeBiosSetMode(g_ProbeStage);
+        g_ProbeStage++;
 
-        /* El experimento B, 15 segundos despues */
+        /* El siguiente paso, 15 segundos despues */
         Due.QuadPart = -15LL * 10000000LL;
         KeSetTimer(&g_ProbeTimer, Due, &g_ProbeDpc);
     }
-    else if (g_ProbeStage == 1)
+    else if (g_ProbeStage == 2)
     {
-        g_ProbeStage = 2;
+        g_ProbeStage = 3;
         DxgkIntProbeHardware("B");
         ProbeQueries();
         DxgkIntNvLogDump();
@@ -444,9 +515,9 @@ DxgkIntProbeSchedule(VOID)
     KeInitializeTimer(&g_ProbeTimer);
     KeInitializeDpc(&g_ProbeDpc, ProbeDpcRoutine, NULL);
 
-    /* El experimento A, cuando VgaSave ya ha programado su modo */
+    /* El primer experimento, cuando VgaSave ya ha programado su modo */
     Due.QuadPart = -60LL * 10000000LL;
     KeSetTimer(&g_ProbeTimer, Due, &g_ProbeDpc);
 
-    DPRINT1("DxgKrnl: probe: experimento A en 60 segundos, B en 75\n");
+    DPRINT1("DxgKrnl: probe: experimento C1 en 60 segundos, C2 en 75, B en 90\n");
 }
