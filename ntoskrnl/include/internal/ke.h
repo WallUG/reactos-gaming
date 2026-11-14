@@ -23,8 +23,10 @@ typedef struct _KDBG_FAULT_INFO {
     ULONG Eax;
     ULONG Ebx;
     ULONG Ecx;
+    ULONG Edx;
     ULONG Esp;
     ULONG ErrCode;
+    ULONG Cr2;
 } KDBG_FAULT_INFO, *PKDBG_FAULT_INFO;
 
 extern KDBG_FAULT_INFO KdbgLastFaultInfo;

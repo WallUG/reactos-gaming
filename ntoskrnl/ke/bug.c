@@ -17,6 +17,8 @@
 #define NDEBUG
 #include <debug.h>
 
+extern KDBG_FAULT_INFO KdbgLastFaultInfo;
+
 /* GLOBALS *******************************************************************/
 
 LIST_ENTRY KeBugcheckCallbackListHead;
@@ -1063,86 +1065,26 @@ KeBugCheckWithTf(IN ULONG BugCheckCode,
          * que la consola del kernel sigue llegando al puerto serie: en el
          * manejador de excepciones no se puede escribir nada (se rompe el
          * contexto) y en el prompt del depurador ya no sale nada.
+         *
+         * Los datos vienen de KiTrap0EHandler, que los guarda al dispararse
+         * el fallo de pagina. Se capturan ahi porque es el unico sitio
+         * donde el trap frame esta intacto: hay fallos que el gestor de
+         * memoria bugchequea por su cuenta (PAGE_FAULT_IN_NONPAGED_AREA,
+         * 0x50) sin pasar por la excepcion, y ahi ya no queda ningun
+         * volcado que hacer.
          */
-        if (KiBugCheckData[1] == 0xC0000005)
+        if (KdbgLastFaultInfo.Valid)
         {
-            /*
-             * El bugcheck puede venir de dos caminos distintos y cada uno
-             * pasa los parametros de forma diferente:
-             *
-             *  - PspUnhandledExceptionInSystemThread (thread.c):
-             *      [1] codigo de la excepcion, [2] ExceptionAddress,
-             *      [3] ExceptionRecord, [4] ContextRecord.
-             *  - KiDispatchException (exp.c):
-             *      [1] codigo de la excepcion, [2] ExceptionAddress,
-             *      [3] TrapFrame.
-             *
-             * Por eso no se puede asumir nada sobre [3] y [4]: se leen
-             * las dos fuentes y se imprime lo que cuadre.
-             */
-            ULONG FaultAddress = 0;
-            ULONG IsWrite = 0;
-
-            if (KiBugCheckData[0] == SYSTEM_THREAD_EXCEPTION_NOT_HANDLED)
-            {
-                /*
-                 * PspUnhandledExceptionInSystemThread (thread.c) pasa:
-                 *   [1] codigo de la excepcion, [2] ExceptionAddress,
-                 *   [3] ExceptionRecord, [4] ContextRecord.
-                 *
-                 * El CONTEXT lo construye KeTrapFrameToContext, que copia
-                 * los registros generales del trap frame. Y el parametro 2
-                 * de la excepcion es la direccion que no se pudo leer.
-                 */
-                PEXCEPTION_RECORD ExceptionRecord =
-                    (PEXCEPTION_RECORD)KiBugCheckData[3];
-                PCONTEXT ContextRecord = (PCONTEXT)KiBugCheckData[4];
-
-                if (ExceptionRecord &&
-                    (ExceptionRecord->NumberParameters >= 2) &&
-                    (ExceptionRecord->ExceptionAddress == (PVOID)KiBugCheckData[2]))
-                {
-                    FaultAddress = (ULONG)ExceptionRecord->ExceptionInformation[1];
-                    IsWrite = (ULONG)ExceptionRecord->ExceptionInformation[0];
-                }
-
-                DbgPrint("DxgKrnl-dbg: EIP 0x%p  FaultAddress 0x%08lx  %s\n",
-                         KiBugCheckData[2], FaultAddress,
-                         IsWrite ? "escritura" : "lectura");
-
-                if (ContextRecord &&
-                    (ContextRecord->ContextFlags & CONTEXT_CONTROL))
-                {
-                    DbgPrint("DxgKrnl-dbg: EAX 0x%08lx  EBX 0x%08lx  ECX 0x%08lx  EDX 0x%08lx  ESP 0x%08lx\n",
-                             ContextRecord->Eax, ContextRecord->Ebx,
-                             ContextRecord->Ecx, ContextRecord->Edx,
-                             ContextRecord->Esp);
-                }
-                else
-                {
-                    DbgPrint("DxgKrnl-dbg: sin CONTEXT utilizable (flags 0x%08lx)\n",
-                             ContextRecord ? ContextRecord->ContextFlags : 0);
-                }
-            }
-            else
-            {
-                /*
-                 * KiDispatchException (exp.c) pasa:
-                 *   [1] codigo de la excepcion, [2] ExceptionAddress,
-                 *   [3] TrapFrame.
-                 */
-                PKTRAP_FRAME TrapFrame = (PKTRAP_FRAME)KiBugCheckData[3];
-
-                DbgPrint("DxgKrnl-dbg: EIP 0x%p\n", KiBugCheckData[2]);
-
-                if (TrapFrame)
-                {
-                    DbgPrint("DxgKrnl-dbg: EAX 0x%08lx  EBX 0x%08lx  ECX 0x%08lx  EDX 0x%08lx  ESP 0x%08lx  ErrCode 0x%08lx\n",
-                             TrapFrame->Eax, TrapFrame->Ebx,
-                             TrapFrame->Ecx, TrapFrame->Edx,
-                             TrapFrame->HardwareEsp, TrapFrame->ErrCode);
-                }
-            }
+            DbgPrint("DxgKrnl-dbg: EIP 0x%08lx  CR2 0x%08lx  ErrCode 0x%08lx\n",
+                     KdbgLastFaultInfo.Eip,
+                     KdbgLastFaultInfo.Cr2,
+                     KdbgLastFaultInfo.ErrCode);
+            DbgPrint("DxgKrnl-dbg: EAX 0x%08lx  EBX 0x%08lx  ECX 0x%08lx  EDX 0x%08lx  ESP 0x%08lx\n",
+                     KdbgLastFaultInfo.Eax,
+                     KdbgLastFaultInfo.Ebx,
+                     KdbgLastFaultInfo.Ecx,
+                     KdbgLastFaultInfo.Edx,
+                     KdbgLastFaultInfo.Esp);
         }
 
         /* Check if the debugger isn't currently connected */

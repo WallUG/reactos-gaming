@@ -1397,14 +1397,21 @@ KiTrap0EHandler(IN PKTRAP_FRAME TrapFrame)
     /* Se guardan los registros del fallo. No se imprime nada aqui: este es
        el manejador de excepciones del kernel, y la salida por el puerto
        serie rompe el contexto de excepciones, con lo que el sistema no
-       arranca. El volcado se hace despues, en KiDispatchException. */
+       arranca. El volcado se hace despues, en el bugcheck.
+
+       Se capturan aqui, en el trap, porque es el unico sitio donde el
+       trap frame esta intacto: despues, el gestor de memoria puede
+       bugchequear por su cuenta (PAGE_FAULT_IN_NONPAGED_AREA) sin pasar
+       por la excepcion, y ahi ya no hay ningun volcado que hacer. */
     KdbgLastFaultInfo.Valid = TRUE;
     KdbgLastFaultInfo.Eip = (ULONG)TrapFrame->Eip;
     KdbgLastFaultInfo.Eax = (ULONG)TrapFrame->Eax;
     KdbgLastFaultInfo.Ebx = (ULONG)TrapFrame->Ebx;
     KdbgLastFaultInfo.Ecx = (ULONG)TrapFrame->Ecx;
+    KdbgLastFaultInfo.Edx = (ULONG)TrapFrame->Edx;
     KdbgLastFaultInfo.Esp = (ULONG)TrapFrame->HardwareEsp;
     KdbgLastFaultInfo.ErrCode = (ULONG)TrapFrame->ErrCode;
+    KdbgLastFaultInfo.Cr2 = (ULONG)__readcr2();
 
     /* Save trap frame */
     KiEnterTrap(TrapFrame);
