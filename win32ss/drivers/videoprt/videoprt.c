@@ -222,9 +222,14 @@ IntVideoPortCreateAdapterDeviceObject(
      * Se instalan aqui los dispatch de videoprt, que es quien sabe
      * atenderlos. Solo si el miniport no ha puesto los suyos.
      */
+    ERR_(VIDEOPRT, "DxgKrnl-dbg: CreateAdapterDeviceObject driver '%wZ' PNP previo %p\n",
+        &DriverObject->DriverName, DriverObject->MajorFunction[IRP_MJ_PNP]);
+
     if (!DriverObject->MajorFunction[IRP_MJ_PNP])
     {
         DriverObject->MajorFunction[IRP_MJ_PNP] = IntVideoPortDispatchPnp;
+        ERR_(VIDEOPRT, "DxgKrnl-dbg: instalado IRP_MJ_PNP en '%wZ'\n",
+            &DriverObject->DriverName);
     }
 
     if (!DriverObject->MajorFunction[IRP_MJ_POWER])

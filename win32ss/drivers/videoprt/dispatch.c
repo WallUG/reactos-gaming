@@ -1084,6 +1084,9 @@ IntVideoPortDispatchFdoPnp(
 
     IrpSp = IoGetCurrentIrpStackLocation(Irp);
 
+    ERR_(VIDEOPRT, "DxgKrnl-dbg: FdoPnp minor %u en %p\n",
+        IrpSp->MinorFunction, DeviceObject);
+
     switch (IrpSp->MinorFunction)
     {
         case IRP_MN_START_DEVICE:
