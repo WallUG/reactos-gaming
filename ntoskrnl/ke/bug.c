@@ -1064,12 +1064,13 @@ KeBugCheckWithTf(IN ULONG BugCheckCode,
          * manejador de excepciones no se puede escribir nada (se rompe el
          * contexto) y en el prompt del depurador ya no sale nada.
          */
-        if (KiBugCheckData[0] == 0xC0000005)
+        if (KiBugCheckData[1] == 0xC0000005)
         {
             /*
              * Los parametros del bugcheck 0x7E son:
-             *   [1] codigo de la excepcion, [2] direccion de la instruccion
-             *   que fallo, [3] puntero al trap frame.
+             *   [0] codigo de la bugcheck (0x7E), [1] codigo de la excepcion,
+             *   [2] direccion de la instruccion que fallo, [3] puntero al
+             *   trap frame.
              */
             PKTRAP_FRAME TrapFrame = (PKTRAP_FRAME)KiBugCheckData[3];
 
