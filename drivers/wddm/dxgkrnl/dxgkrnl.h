@@ -235,6 +235,12 @@ DxgkIntNvLogPrepare(VOID);
 VOID
 DxgkIntNvLogDump(VOID);
 
+/* Experimento: imagen por el miniport sin VidPn (dxgsysdisp.c). */
+VOID
+DxgkIntSystemDisplayExperiment(
+    _In_ PVOID Context,
+    _In_ ULONG NumberOfChildren);
+
 /* DxgkIntBuildMiniportInterface: rellena la DXGKRNL_INTERFACE. */
 VOID
 DxgkIntBuildMiniportInterface(

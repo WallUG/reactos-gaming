@@ -411,6 +411,15 @@ DxgkStartDevice(
             Sources = 1; Children = 1;
             Status = STATUS_SUCCESS;
         }
+        else if (!g_MiniportIsRddm)
+        {
+            DPRINT1("DxgKrnl: miniport StartDevice ok: %lu fuentes, %lu hijos\n",
+                    Sources, Children);
+            /* Experimento: imagen por el miniport sin VidPn. El registro
+               del miniport dice despues que hizo con ello. */
+            DxgkIntSystemDisplayExperiment(DxgkIntMiniportContext(Ext), Children);
+            DxgkIntNvLogDump();
+        }
     }
     else
     {
