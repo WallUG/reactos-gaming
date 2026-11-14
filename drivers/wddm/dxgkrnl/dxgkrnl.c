@@ -415,6 +415,23 @@ DxgkStartDevice(
     return Status;
 }
 
+/* El START vuelve del bus: se despierta al que lo bajo, que lo completa. */
+static
+NTSTATUS
+NTAPI
+DxgkStartCompletion(
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _In_ PIRP Irp,
+    _In_opt_ PVOID Context)
+{
+    UNREFERENCED_PARAMETER(DeviceObject);
+
+    if (Irp->PendingReturned)
+        KeSetEvent((PKEVENT)Context, IO_NO_INCREMENT, FALSE);
+
+    return STATUS_MORE_PROCESSING_REQUIRED;
+}
+
 static
 NTSTATUS
 NTAPI
@@ -436,22 +453,45 @@ DxgkDispatchPnp(
     {
         case IRP_MN_START_DEVICE:
             DPRINT1("DxgKrnl: PnP START_DEVICE\n");
+            /*
+             * El START se baja primero y el miniport arranca a la vuelta,
+             * como manda WDM: es el bus el que habilita el espacio de
+             * memoria y de E/S del dispositivo y su ROM de expansion (la
+             * VBIOS). Si el miniport arranca antes, toca un hardware que
+             * todavia no decodifica sus BAR. En el camino WDDM clasico no
+             * hay extension nuestra: el lower es el PDO real.
+             */
+            {
+                PDEVICE_OBJECT Lower = (Ext && Ext->LowerDevice) ? Ext->LowerDevice :
+                                       (!Ext ? g_MiniportPdo : NULL);
+
+                if (Lower)
+                {
+                    KEVENT Event;
+
+                    KeInitializeEvent(&Event, NotificationEvent, FALSE);
+                    IoCopyCurrentIrpStackLocationToNext(Irp);
+                    IoSetCompletionRoutine(Irp, DxgkStartCompletion, &Event,
+                                           TRUE, TRUE, TRUE);
+                    Status = IoCallDriver(Lower, Irp);
+                    if (Status == STATUS_PENDING)
+                    {
+                        KeWaitForSingleObject(&Event, Executive, KernelMode,
+                                              FALSE, NULL);
+                        Status = Irp->IoStatus.Status;
+                    }
+                    DPRINT1("DxgKrnl: el bus arranco el dispositivo: 0x%lx\n",
+                            (ULONG)Status);
+                    if (!NT_SUCCESS(Status))
+                    {
+                        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+                        return Status;
+                    }
+                }
+            }
             Status = DxgkStartDevice(DeviceObject);
             Irp->IoStatus.Status = Status;
             Irp->IoStatus.Information = 0;
-            /* Propaga al lower para completar el arranque PnP. En el
-               camino WDDM clasico no hay extension nuestra: el lower es el
-               PDO real del dispositivo. */
-            if (Ext && Ext->LowerDevice)
-            {
-                IoSkipCurrentIrpStackLocation(Irp);
-                return IoCallDriver(Ext->LowerDevice, Irp);
-            }
-            if (!Ext && g_MiniportPdo)
-            {
-                IoSkipCurrentIrpStackLocation(Irp);
-                return IoCallDriver(g_MiniportPdo, Irp);
-            }
             IoCompleteRequest(Irp, IO_NO_INCREMENT);
             return Status;
 
