@@ -1399,7 +1399,13 @@ KiTrap0EHandler(IN PKTRAP_FRAME TrapFrame)
        serie rompe el contexto de excepciones, con lo que el sistema no
        arranca. El volcado se hace despues, en KiDispatchException. */
     KdbgLastFaultInfo.Valid = TRUE;
-    KdbgLastFaultInfo.Eip = (ULONG)TrapFrame->Eip;
+    /*
+     * El EIP del trap frame es la direccion de la instruccion que ha
+     * fallado, pero el manejador de excepciones lo ajusta al momento de
+     * preparar la excepcion. El EIP real de la instruccion que ha petado
+     * esta en la cima de la pila, que es lo que devuelve el procesador.
+     */
+    KdbgLastFaultInfo.Eip = *(PULONG)TrapFrame->HardwareEsp;
     KdbgLastFaultInfo.Eax = (ULONG)TrapFrame->Eax;
     KdbgLastFaultInfo.Ebx = (ULONG)TrapFrame->Ebx;
     KdbgLastFaultInfo.Ecx = (ULONG)TrapFrame->Ecx;

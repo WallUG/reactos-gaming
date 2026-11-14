@@ -153,6 +153,8 @@ KdbPrintLastFault(VOID)
     FaultAddress = KdbgLastFaultInfo.ErrCode;
     Source = FaultAddress - 0x10;
 
+    KdbPrintf("DxgKrnl-dbg:   EIP real en [esp] = 0x%lx\n", KdbgLastFaultInfo.Eip);
+
     if (MmIsAddressValid((PVOID)Source))
     {
         for (Pointer = 0; Pointer < 8; Pointer++)
