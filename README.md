@@ -1,11 +1,13 @@
 # ReactOS Gaming / NT6 — rama `feat/nt6-integration`
 
 > Base ReactOS preparada para correr drivers WDDM de Windows Vista/7 sobre hardware real.
-> **Hito actual**: el driver propietario WDDM de NVIDIA 365.19 (`nvlddmkm.sys`) carga en ReactOS,
-> llega a `DxgkDdiStartDevice` y **el crash de su Resource Manager esta diagnosticado**:
-> `nvlddmkm+0xAF384`, un fallo de **datos** al recorrer la lista de recursos. La causa esta en
-> nuestro `dxgkrnl`: la lista se la entrega al miniport en 20 bytes por descriptor cuando
-> Windows usa 16, asi que el driver lee los campos 4 bytes atrasados y se sale del buffer.
+> **Hito actual (14 de noviembre, 12:00)**: el driver propietario WDDM de NVIDIA 365.19
+> (`nvlddmkm.sys`) **carga, pasa `DxgkDdiStartDevice`, win32k recibe la tabla de callbacks
+> DDI, DirectX se activa y el sistema arranca hasta el escritorio** (`winlogon.exe` y el shell
+> de Explorer), de forma reproducible en cuatro arranques seguidos sin crash ni cuelgue.
+> **Queda un paso: el escritorio no se dibuja (pantalla negra)**, porque el motor de GDI no
+> encuentra el target de display (`EngpPnPTargetRelationRequest` devuelve
+> `STATUS_INVALID_DEVICE_REQUEST`) y sin esa relacion no hay superficie de redireccion.
 
 - Upstream: `ReactOS-Longhorn-Initiative/reactos` (`Longhorn-ReactOS-Stable`, `328deb67`).
 - Rama de trabajo: `feat/nt6-integration` — **380 commits** por delante del upstream.
@@ -111,8 +113,8 @@ su `.inf`; `OFF` lo quita.
 
 | Fichero | Contenido | md5 |
 |---|---|---|
-| `/home/demox/bootcd-con-nvidia.iso` | Con el driver NVIDIA 365.19 | `10734a300f46df7c3e58ed103a5f84ad` |
-| `/home/demox/bootcd-sin-nvidia.iso` | Sin el driver | `48f3593690fb88a1d3a373d174f399e6` |
+| `/home/demox/bootcd-con-nvidia.iso` | Con el driver NVIDIA 365.19 | `1cb49000c1c9a8ec009b9462026878f1` |
+| `/home/demox/bootcd-sin-nvidia.iso` | Sin el driver | `53924f5c1bda139a12f211c86cc648b3` |
 
 ---
 
