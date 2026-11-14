@@ -452,6 +452,19 @@ ProbeQueries(VOID)
     ExFreePoolWithTag(Buffer, PROBE_TAG);
 }
 
+/*
+ * El experimento C (programar la BIOS de video con INT 10h) choca con el
+ * miniport en la maquina real: con el modo a medio fijar, un temporizador de
+ * nvlddmkm se queda mas de un segundo sondeando un registro y el kernel de
+ * depuracion entra en el depurador ("DPC routine > 1 sec"). El sistema se
+ * quedaba parado en cada arranque, asi que se desactivo (commit
+ * bc5dfdce00e).
+ *
+ * El experimento B (las consultas al miniport) no programa nada: solo
+ * pregunta. Por eso se puede reactivar sin el C.
+ */
+static BOOLEAN g_ProbeDoBios = FALSE;
+
 static
 VOID
 NTAPI
@@ -462,7 +475,7 @@ ProbeWorker(
 
     UNREFERENCED_PARAMETER(Parameter);
 
-    if (g_ProbeStage < 2)
+    if (g_ProbeDoBios && (g_ProbeStage < 2))
     {
         ProbeBiosSetMode(g_ProbeStage);
         g_ProbeStage++;
@@ -470,8 +483,10 @@ ProbeWorker(
         /* El siguiente paso, 15 segundos despues */
         Due.QuadPart = -15LL * 10000000LL;
         KeSetTimer(&g_ProbeTimer, Due, &g_ProbeDpc);
+        return;
     }
-    else if (g_ProbeStage == 2)
+
+    if (g_ProbeStage < 3)
     {
         g_ProbeStage = 3;
         DxgkIntProbeHardware("B");
@@ -515,9 +530,11 @@ DxgkIntProbeSchedule(VOID)
     KeInitializeTimer(&g_ProbeTimer);
     KeInitializeDpc(&g_ProbeDpc, ProbeDpcRoutine, NULL);
 
-    /* El primer experimento, cuando VgaSave ya ha programado su modo */
-    Due.QuadPart = -60LL * 10000000LL;
+    /* Solo el experimento B: son consultas de solo lectura, asi que no
+       tocan el estado del miniport y no pueden colgarlo. Va pronto
+       porque es el dato que falta para crear la superficie primaria. */
+    Due.QuadPart = -20LL * 10000000LL;
     KeSetTimer(&g_ProbeTimer, Due, &g_ProbeDpc);
 
-    DPRINT1("DxgKrnl: probe: experimento C1 en 60 segundos, C2 en 75, B en 90\n");
+    DPRINT1("DxgKrnl: probe: experimento B (consultas) en 20 segundos\n");
 }
