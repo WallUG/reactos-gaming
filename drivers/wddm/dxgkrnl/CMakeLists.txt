@@ -18,6 +18,7 @@ spec2def(dxgkrnl.sys dxgkrnl.spec ADD_IMPORTLIB)
 list(APPEND SOURCE
     dxgkrnl.c
     dxgkrnlcb.c
+    dxgnvlog.c
     dxgsync.c
     dxgalloc.c
     dxgsched.c

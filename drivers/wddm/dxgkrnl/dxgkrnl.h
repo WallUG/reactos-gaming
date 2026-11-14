@@ -229,6 +229,12 @@ DxgkIntArmInterrupt(
 VOID
 DxgkIntDisconnectInterrupt(VOID);
 
+/* Diagnostico: el registro interno de eventos de nvlddmkm (dxgnvlog.c). */
+VOID
+DxgkIntNvLogPrepare(VOID);
+VOID
+DxgkIntNvLogDump(VOID);
+
 /* DxgkIntBuildMiniportInterface: rellena la DXGKRNL_INTERFACE. */
 VOID
 DxgkIntBuildMiniportInterface(
