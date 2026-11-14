@@ -1138,8 +1138,18 @@ DxgkIntAgpSetCommand(
     return STATUS_NOT_SUPPORTED;
 }
 
+/*
+ * Las funciones de las interfaces de servicio (DebugReport, TimedOperation)
+ * son stdcall: el miniport esta compilado con MSVC /Gz, donde un puntero a
+ * funcion sin convencion explicita es stdcall, y espera que la funcion
+ * limpie sus argumentos. dispmprt.h declara los punteros sin convencion
+ * (cdecl para GCC), asi que aqui se marcan NTAPI y se asignan con un cast.
+ * Con cdecl la pila del miniport queda desplazada al volver y restaura sus
+ * registros con los argumentos que el no limpio.
+ */
 static
 DXGK_DEBUG_REPORT_HANDLE
+NTAPI
 DxgkIntDbgReportCreate(
     _In_ HANDLE DeviceHandle,
     _In_ ULONG Code,
@@ -1160,6 +1170,7 @@ DxgkIntDbgReportCreate(
 
 static
 BOOLEAN
+NTAPI
 DxgkIntDbgReportSecondaryData(
     _Inout_ DXGK_DEBUG_REPORT_HANDLE Report,
     _In_reads_bytes_(DataSize) PVOID Data,
@@ -1174,6 +1185,7 @@ DxgkIntDbgReportSecondaryData(
 
 static
 VOID
+NTAPI
 DxgkIntDbgReportComplete(
     _Inout_ DXGK_DEBUG_REPORT_HANDLE Report)
 {
@@ -1191,6 +1203,7 @@ DxgkIntDbgReportComplete(
  */
 static
 NTSTATUS
+NTAPI
 DxgkIntTimedOperationStart(
     _Out_ DXGK_TIMED_OPERATION *Op,
     _In_ const LARGE_INTEGER *Timeout,
@@ -1237,6 +1250,7 @@ DxgkIntTimedOperationStart(
  */
 static
 NTSTATUS
+NTAPI
 DxgkIntTimedOperationDelay(
     _Inout_ DXGK_TIMED_OPERATION *Op,
     _In_ KPROCESSOR_MODE WaitMode,
@@ -1291,6 +1305,7 @@ DxgkIntTimedOperationDelay(
  */
 static
 NTSTATUS
+NTAPI
 DxgkIntTimedOperationWaitForSingleObject(
     _Inout_ DXGK_TIMED_OPERATION *Op,
     _In_ PVOID Object,
@@ -1424,9 +1439,9 @@ DxgkCbQueryServices(
             Dbg->Context = NULL;
             Dbg->InterfaceReference = DxgkIntInterfaceReference;
             Dbg->InterfaceDereference = DxgkIntInterfaceDereference;
-            Dbg->DbgReportCreate = DxgkIntDbgReportCreate;
-            Dbg->DbgReportSecondaryData = DxgkIntDbgReportSecondaryData;
-            Dbg->DbgReportComplete = DxgkIntDbgReportComplete;
+            Dbg->DbgReportCreate = (PVOID)DxgkIntDbgReportCreate;
+            Dbg->DbgReportSecondaryData = (PVOID)DxgkIntDbgReportSecondaryData;
+            Dbg->DbgReportComplete = (PVOID)DxgkIntDbgReportComplete;
             DPRINT1("DxgKrnl: QueryServices: DebugReport entregada (size %u)\n",
                     (ULONG)Dbg->Size);
             return STATUS_SUCCESS;
@@ -1443,9 +1458,9 @@ DxgkCbQueryServices(
             Timed->Context = NULL;
             Timed->InterfaceReference = DxgkIntInterfaceReference;
             Timed->InterfaceDereference = DxgkIntInterfaceDereference;
-            Timed->TimedOperationStart = DxgkIntTimedOperationStart;
-            Timed->TimedOperationDelay = DxgkIntTimedOperationDelay;
-            Timed->TimedOperationWaitForSingleObject = DxgkIntTimedOperationWaitForSingleObject;
+            Timed->TimedOperationStart = (PVOID)DxgkIntTimedOperationStart;
+            Timed->TimedOperationDelay = (PVOID)DxgkIntTimedOperationDelay;
+            Timed->TimedOperationWaitForSingleObject = (PVOID)DxgkIntTimedOperationWaitForSingleObject;
             DPRINT1("DxgKrnl: QueryServices: TimedOperation entregada (size %u)\n",
                     (ULONG)Timed->Size);
             return STATUS_SUCCESS;
