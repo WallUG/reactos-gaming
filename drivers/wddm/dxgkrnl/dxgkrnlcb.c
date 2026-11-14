@@ -1197,15 +1197,29 @@ DxgkIntDbgReportComplete(
  * espera a la GPU: Start guarda el instante de partida y el plazo, y Delay
  * y WaitForSingleObject esperan sin pasarse de ese plazo.
  *
- * Todos los tiempos son intervalos en unidades de 100 ns. Se acepta
- * cualquiera de los dos signos (el negativo es la forma "relativa" de NT) y
- * se trabaja con el valor absoluto. El reloj es el de interrupciones, que
- * ya va en 100 ns; las esperas del kernel se piden siempre en relativo
- * (negativo), porque un valor positivo seria una hora absoluta.
+ * El contrato de DXGK_TIMED_OPERATION no es opaco: nvlddmkm lleva su propia
+ * copia de estas funciones (seccion _WSVC, RVA 0x4DE49E y 0x4DE638), la usa
+ * a IRQL alto y lee los campos que rellena la nuestra. Los campos son:
  *
- * No se traza nada aqui: el miniport llama a estas funciones en bucles de
- * sondeo y la salida por el puerto serie los haria eternos.
+ *   - Size: lo pone el llamante (0x20) y Start lo exige.
+ *   - OwnerTag: la direccion de retorno del que llamo a Start.
+ *   - Timeout: el plazo en TICKS del reloj (valor absoluto del intervalo
+ *     en 100 ns, con tope de 5 segundos, dividido por el incremento).
+ *   - StartTick: KeTickCount al empezar.
+ *
+ * Lo que queda es Timeout - (KeTickCount - StartTick) ticks. Si aqui se
+ * guardan otras unidades, la cuenta del miniport no vence nunca y sus
+ * bucles de sondeo se quedan esperando al hardware para siempre.
+ *
+ * Los intervalos de Delay y WaitForSingleObject van en 100 ns y se aceptan
+ * con cualquiera de los dos signos; al kernel se le piden en relativo.
+ *
+ * Solo se traza cuando vence un plazo: el miniport llama a estas funciones
+ * en bucles de sondeo.
  */
+#define DXGK_TIMED_OPERATION_TIMEOUT_MAX_100NS \
+    ((LONGLONG)DXGK_TIMED_OPERATION_TIMEOUT_MAX_SECONDS * 10000000LL)
+
 static
 LONGLONG
 DxgkIntAbsInterval(
@@ -1220,10 +1234,39 @@ LONGLONG
 DxgkIntTimedOperationRemaining(
     _In_ const DXGK_TIMED_OPERATION *Op)
 {
-    LONGLONG Elapsed = (LONGLONG)KeQueryInterruptTime() - Op->StartTick.QuadPart;
-    LONGLONG Total = DxgkIntAbsInterval(Op->Timeout.QuadPart);
+    LARGE_INTEGER Now;
+    LONGLONG Remaining;
 
-    return (Elapsed >= Total) ? 0 : (Total - Elapsed);
+    KeQueryTickCount(&Now);
+    Remaining = Op->Timeout.QuadPart - (Now.QuadPart - Op->StartTick.QuadPart);
+
+    return (Remaining <= 0) ? 0 : (Remaining * KeQueryTimeIncrement());
+}
+
+/*
+ * Marca el plazo como vencido y deja en el log quien estaba esperando: el
+ * OwnerTag no sirve para eso (es siempre el envoltorio del miniport), asi
+ * que se vuelcan las direcciones de retorno. Solo las primeras veces, para
+ * no inundar el puerto serie si el miniport reintenta.
+ */
+static
+VOID
+DxgkIntTimedOperationExpired(
+    _Inout_ DXGK_TIMED_OPERATION *Op)
+{
+    static LONG Reported = 0;
+
+    if (!Op->TimeoutTriggered && InterlockedIncrement(&Reported) <= 16)
+    {
+        PVOID Frames[6] = { NULL };
+
+        RtlCaptureStackBackTrace(2, RTL_NUMBER_OF(Frames), Frames, NULL);
+        DPRINT1("DxgKrnl: TimedOperation vencida (plazo %lu ticks), esperaba: %p %p %p %p %p %p\n",
+                (ULONG)Op->Timeout.QuadPart,
+                Frames[0], Frames[1], Frames[2], Frames[3], Frames[4], Frames[5]);
+    }
+
+    Op->TimeoutTriggered = TRUE;
 }
 
 /*
@@ -1238,22 +1281,21 @@ DxgkIntTimedOperationStart(
     _In_ const LARGE_INTEGER *Timeout,
     _In_ BOOLEAN OsHandled)
 {
-    if (!Op)
+    LONGLONG Interval;
+
+    if (!Op || Op->Size != sizeof(*Op) || !Timeout)
         return STATUS_INVALID_PARAMETER;
 
-    RtlZeroMemory(Op, sizeof(*Op));
-
-    Op->Size = sizeof(*Op);
-    Op->OwnerTag = 0;
+    Op->OwnerTag = (ULONG_PTR)_ReturnAddress();
     Op->OsHandled = OsHandled;
     Op->TimeoutTriggered = FALSE;
 
-    if (Timeout)
-        Op->Timeout = *Timeout;
-    else
-        Op->Timeout.QuadPart = (LONGLONG)DXGK_TIMED_OPERATION_TIMEOUT_MAX_SECONDS * 10000000LL;
+    Interval = DxgkIntAbsInterval(Timeout->QuadPart);
+    if (Interval > DXGK_TIMED_OPERATION_TIMEOUT_MAX_100NS)
+        Interval = DXGK_TIMED_OPERATION_TIMEOUT_MAX_100NS;
 
-    Op->StartTick.QuadPart = (LONGLONG)KeQueryInterruptTime();
+    Op->Timeout.QuadPart = Interval / KeQueryTimeIncrement();
+    KeQueryTickCount(&Op->StartTick);
 
     return STATUS_SUCCESS;
 }
@@ -1275,7 +1317,6 @@ DxgkIntTimedOperationDelay(
     LARGE_INTEGER Delay;
     LONGLONG Remaining;
     LONGLONG Wanted;
-    NTSTATUS Status;
 
     if (!Op)
         return STATUS_INVALID_PARAMETER;
@@ -1283,18 +1324,19 @@ DxgkIntTimedOperationDelay(
     Remaining = DxgkIntTimedOperationRemaining(Op);
     if (Remaining == 0)
     {
-        Op->TimeoutTriggered = TRUE;
+        DxgkIntTimedOperationExpired(Op);
         return STATUS_TIMEOUT;
     }
 
-    Wanted = Interval ? DxgkIntAbsInterval(Interval->QuadPart) : Remaining;
+    Wanted = Interval ? DxgkIntAbsInterval(Interval->QuadPart) : 0;
+    if (Wanted == 0)
+        return STATUS_SUCCESS;
     if (Wanted > Remaining)
         Wanted = Remaining;
 
     Delay.QuadPart = -Wanted;
-    Status = KeDelayExecutionThread(WaitMode, Alertable, &Delay);
 
-    return Status;
+    return KeDelayExecutionThread(WaitMode, Alertable, &Delay);
 }
 
 /*
@@ -1330,7 +1372,7 @@ DxgkIntTimedOperationWaitForSingleObject(
     WaitTimeout.QuadPart = -Wanted;
     Status = KeWaitForSingleObject(Object, WaitReason, WaitMode, Alertable, &WaitTimeout);
     if (Status == STATUS_TIMEOUT && DxgkIntTimedOperationRemaining(Op) == 0)
-        Op->TimeoutTriggered = TRUE;
+        DxgkIntTimedOperationExpired(Op);
 
     return Status;
 }
