@@ -341,12 +341,19 @@ DxgkIntPciBusSlot(
 #define DXGK_ROS_DMA_PORT          8
 #define DXGK_ROS_DMA_RESERVED     12
 
-/* Layout de Windows (x86, MSVC) */
+/*
+ * Layout de Windows (x86). El wdm.h de Windows declara estas cuatro
+ * estructuras dentro de pshpack4: sin el, el compilador alinea el
+ * PHYSICAL_ADDRESS a 8, la union se va al offset 8, el descriptor mide 24
+ * en vez de 16 y la lista del descriptor completo empieza en el 8 en vez
+ * del 4. El miniport recorre la lista con el layout empaquetado: 16 bytes
+ * por descriptor, la cuenta de parciales en +0x10 y el primero en +0x14.
+ */
+#include <pshpack4.h>
 typedef struct _DXGK_WDK_PARTIAL_DESCRIPTOR {
     UCHAR Type;
     UCHAR ShareDisposition;
     USHORT Flags;
-    ULONG Reserved;
     union {
         struct {
             PHYSICAL_ADDRESS Start;
@@ -403,6 +410,17 @@ typedef struct _DXGK_WDK_RESOURCE_LIST {
     ULONG Count;
     DXGK_WDK_FULL_DESCRIPTOR List[1];
 } DXGK_WDK_RESOURCE_LIST, *PDXGK_WDK_RESOURCE_LIST;
+#include <poppack.h>
+
+/* El layout que espera el miniport (comprobado contra el WDK de Windows) */
+C_ASSERT(sizeof(DXGK_WDK_PARTIAL_DESCRIPTOR) == 16);
+C_ASSERT(FIELD_OFFSET(DXGK_WDK_PARTIAL_DESCRIPTOR, u.Memory.Start) == 4);
+C_ASSERT(FIELD_OFFSET(DXGK_WDK_PARTIAL_DESCRIPTOR, u.Memory.Length) == 12);
+C_ASSERT(FIELD_OFFSET(DXGK_WDK_PARTIAL_DESCRIPTOR, u.Interrupt.Affinity) == 12);
+C_ASSERT(FIELD_OFFSET(DXGK_WDK_RESOURCE_LIST, List) == 4);
+C_ASSERT(FIELD_OFFSET(DXGK_WDK_RESOURCE_LIST, List[0].PartialResourceList.Count) == 0x10);
+C_ASSERT(FIELD_OFFSET(DXGK_WDK_RESOURCE_LIST,
+                      List[0].PartialResourceList.PartialDescriptors) == 0x14);
 
 /* Lectura de un ULONG de un buffer que puede no estar alineado */
 static
@@ -457,7 +475,9 @@ DxgkIntResourceListSize(
 
 /*
  * DxgkIntConvertResourceList: convierte una lista de recursos de ReactOS
- * (16 bytes por descriptor) a la de Windows (24 bytes por descriptor).
+ * a la de Windows (16 bytes por descriptor, empaquetada a 4). Los dos
+ * layouts coinciden en x86, pero la conversion campo a campo deja la lista
+ * de Windows independiente de los headers del kernel.
  * Devuelve NULL si no se puede convertir.
  */
 static
@@ -480,8 +500,8 @@ DxgkIntConvertResourceList(
         return NULL;
 
     /* El tamano de la lista destino: en Windows la cuenta de la lista
-       ocupa 4 bytes, hay 4 de relleno y cada descriptor completo son 40
-       bytes (16 de cabecera y 24 por descriptor parcial). */
+       ocupa 4 bytes, sin relleno, y cada descriptor completo son 16 bytes
+       de cabecera mas 16 por descriptor parcial. */
     TotalSize = sizeof(DXGK_WDK_RESOURCE_LIST) - sizeof(DXGK_WDK_FULL_DESCRIPTOR);
 
     /* Recorrido real: se advancede descriptor en descriptor. */
@@ -795,9 +815,8 @@ DxgkCbGetDeviceInformation(
                     /*
                      * La lista se convierte aqui y no despues. El miniport
                      * la copia a su propia memoria en cuanto se la damos y
-                     * usa la copia. Si se le entrega la de ReactOS (16 bytes
-                     * por descriptor) la recorre con los offsets de Windows
-                     * (24 por descriptor) y lee basura.
+                     * usa la copia, recorriendola con los offsets de
+                     * Windows (16 bytes por descriptor, empaquetada a 4).
                      */
                     PDXGK_WDK_RESOURCE_LIST Converted =
                         DxgkIntConvertResourceList((PUCHAR)Resources, Length);
@@ -824,11 +843,6 @@ DxgkCbGetDeviceInformation(
         }
     }
 
-    /*
-     * La lista se convierte al layout de Windows antes de darsela al
-     * miniport: el kernel usa su propio formato (28 bytes por descriptor)
-     * y el miniport lee con el de Windows (24 bytes por descriptor).
-     */
     /* La lista ya esta en el formato de Windows: se le entrega tal cual. */
     DeviceInfo->TranslatedResourceList = g_MiniportResourceList;
 
