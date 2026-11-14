@@ -391,6 +391,7 @@ DxgkStartDevice(
            arranque: desde aqui el ISR ya se las entrega. */
         if (!g_MiniportIsRddm)
         {
+            DxgkIntProbeHardware("antes de StartDevice");
             DxgkIntNvLogPrepare();
             DxgkIntArmInterrupt(TRUE);
         }
@@ -415,10 +416,11 @@ DxgkStartDevice(
         {
             DPRINT1("DxgKrnl: miniport StartDevice ok: %lu fuentes, %lu hijos\n",
                     Sources, Children);
-            /* Experimento: imagen por el miniport sin VidPn. El registro
-               del miniport dice despues que hizo con ello. */
+            /* Las salidas del miniport y cual tiene monitor */
             DxgkIntSystemDisplayExperiment(DxgkIntMiniportContext(Ext), Children);
-            DxgkIntNvLogDump();
+            /* Experimentos sobre la salida de video (dxgprobe.c) */
+            DxgkIntProbeHardware("tras StartDevice");
+            DxgkIntProbeSchedule();
         }
     }
     else

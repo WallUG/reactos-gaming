@@ -53,8 +53,6 @@ typedef struct _DXGK_EXP_CHILD_STATUS
 C_ASSERT(sizeof(DXGK_EXP_CHILD_DESCRIPTOR) == 28);
 
 #define DXGK_EXP_MAX_CHILDREN   16
-#define DXGK_EXP_STRIPE_ROWS    32
-#define DXGK_EXP_TARGET_ANY     0xFFFFFFFF   /* D3DDDI_ID_UNINITIALIZED */
 
 /* Un DDI solo se llama si apunta dentro de la imagen del miniport */
 static
@@ -71,99 +69,6 @@ DxgkExpInMiniport(
 
     return ((PUCHAR)Routine >= Start &&
             (PUCHAR)Routine < Start + g_MiniportDriverObject->DriverSize);
-}
-
-/* Barras verticales de colores, con una franja blanca cada cuatro */
-static
-VOID
-DxgkExpPaint(
-    _In_ PVOID Context,
-    _In_ UINT Width,
-    _In_ UINT Height)
-{
-    static const ULONG Bars[8] =
-    {
-        0x00FFFFFF, 0x00FFFF00, 0x0000FFFF, 0x0000FF00,
-        0x00FF00FF, 0x00FF0000, 0x000000FF, 0x00404040
-    };
-    PULONG Stripe;
-    UINT Stride = Width * sizeof(ULONG);
-    UINT X, Y, Row;
-
-    Stripe = ExAllocatePoolWithTag(NonPagedPool,
-                                   Stride * DXGK_EXP_STRIPE_ROWS,
-                                   'pxED');
-    if (!Stripe)
-    {
-        DPRINT1("DxgKrnl: sysdisp: sin memoria para la franja\n");
-        return;
-    }
-
-    for (Y = 0; Y < Height; Y += DXGK_EXP_STRIPE_ROWS)
-    {
-        UINT Rows = min(DXGK_EXP_STRIPE_ROWS, Height - Y);
-        BOOLEAN White = ((Y / DXGK_EXP_STRIPE_ROWS) % 4) == 3;
-
-        for (Row = 0; Row < Rows; Row++)
-        {
-            for (X = 0; X < Width; X++)
-            {
-                Stripe[Row * Width + X] =
-                    White ? 0x00FFFFFF : Bars[(X * 8) / Width];
-            }
-        }
-
-        g_MiniportInitData.DxgkDdiSystemDisplayWrite(Context,
-                                                     Stripe,
-                                                     Width,
-                                                     Rows,
-                                                     Stride,
-                                                     0,
-                                                     Y);
-    }
-
-    ExFreePoolWithTag(Stripe, 'pxED');
-    DPRINT1("DxgKrnl: sysdisp: barras pintadas (%ux%u)\n", Width, Height);
-}
-
-static
-BOOLEAN
-DxgkExpEnable(
-    _In_ PVOID Context,
-    _In_ ULONG TargetId)
-{
-    DXGKARG_SYSTEM_DISPLAY_ENABLE_FLAGS Flags;
-    UINT Width = 0, Height = 0;
-    D3DDDIFORMAT Format = 0;
-    NTSTATUS Status;
-
-    RtlZeroMemory(&Flags, sizeof(Flags));
-
-    DPRINT1("DxgKrnl: sysdisp: SystemDisplayEnable target 0x%lx...\n", TargetId);
-    Status = g_MiniportInitData.DxgkDdiSystemDisplayEnable(Context,
-                                                           TargetId,
-                                                           &Flags,
-                                                           &Width,
-                                                           &Height,
-                                                           &Format);
-    DPRINT1("DxgKrnl: sysdisp: SystemDisplayEnable target 0x%lx -> 0x%lx, %ux%u formato %lu\n",
-            TargetId, (ULONG)Status, Width, Height, (ULONG)Format);
-
-    if (!NT_SUCCESS(Status))
-        return FALSE;
-
-    if (Width < 320 || Width > 8192 || Height < 200 || Height > 8192)
-    {
-        DPRINT1("DxgKrnl: sysdisp: resolucion no creible, no se pinta\n");
-        return TRUE;
-    }
-
-    /* 21 = A8R8G8B8, 22 = X8R8G8B8: las barras estan en ese formato */
-    if (Format != 21 && Format != 22)
-        DPRINT1("DxgKrnl: sysdisp: formato inesperado, los colores saldran mal\n");
-
-    DxgkExpPaint(Context, Width, Height);
-    return TRUE;
 }
 
 /*
@@ -247,15 +152,12 @@ DxgkIntSystemDisplayExperiment(
         Connected[Index] = NT_SUCCESS(Status) && ChildStatus.Connected;
     }
 
-    /* Primero las salidas con monitor; despues, que elija el miniport */
-    for (Index = 0; Index < Count; Index++)
-    {
-        if (Connected[Index] && DxgkExpEnable(Context, Children[Index].ChildUid))
-            return;
-    }
-
-    if (DxgkExpEnable(Context, DXGK_EXP_TARGET_ANY))
-        return;
-
-    DPRINT1("DxgKrnl: sysdisp: ninguna salida acepto SystemDisplayEnable\n");
+    /*
+     * Hasta aqui llega lo que se reutiliza. DxgkDdiSystemDisplayEnable se
+     * probo (14 de noviembre) en la salida con monitor y dejando elegir al
+     * miniport: devuelve STATUS_NOT_SUPPORTED en los dos casos. No fija un
+     * modo, busca la superficie que ya se esta mostrando (RVA 0x60288). El
+     * codigo que lo llamaba y pintaba barras esta en el commit dd68c330328.
+     */
+    UNREFERENCED_PARAMETER(Connected);
 }

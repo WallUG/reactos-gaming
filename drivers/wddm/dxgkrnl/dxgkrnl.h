@@ -241,6 +241,13 @@ DxgkIntSystemDisplayExperiment(
     _In_ PVOID Context,
     _In_ ULONG NumberOfChildren);
 
+/* Experimentos sobre la salida de video (dxgprobe.c). */
+VOID
+DxgkIntProbeHardware(
+    _In_ PCSTR When);
+VOID
+DxgkIntProbeSchedule(VOID);
+
 /* DxgkIntBuildMiniportInterface: rellena la DXGKRNL_INTERFACE. */
 VOID
 DxgkIntBuildMiniportInterface(
