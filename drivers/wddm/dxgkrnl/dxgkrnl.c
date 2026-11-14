@@ -552,7 +552,11 @@ DxgkDispatchPnp(
             return STATUS_SUCCESS;
 
         default:
-            DPRINT1("DxgKrnl: PnP Minor=%u forward\n", Stack->MinorFunction);
+            DPRINT1("DxgKrnl: PnP Minor=%u forward (tipo %d) en device %p\n",
+                    Stack->MinorFunction,
+                    (Stack->MinorFunction == IRP_MN_QUERY_DEVICE_RELATIONS) ?
+                        (int)Stack->Parameters.QueryDeviceRelations.Type : -1,
+                    DeviceObject);
             return DxgkForwardIrp(DeviceObject, Irp);
     }
 }
