@@ -2,9 +2,10 @@
 
 > Base ReactOS preparada para correr drivers WDDM de Windows Vista/7 sobre hardware real.
 > **Hito actual**: el driver propietario WDDM de NVIDIA 365.19 (`nvlddmkm.sys`) carga en ReactOS,
-> llega a `DxgkDdiStartDevice` y **el crash de su Resource Manager esta localizado**:
-> `nvlddmkm+0xAF384`, un fallo de **datos** (lista interna de estructuras de 16 bytes corrupta),
-> no de codigo.
+> llega a `DxgkDdiStartDevice` y **el crash de su Resource Manager esta diagnosticado**:
+> `nvlddmkm+0xAF384`, un fallo de **datos** al recorrer la lista de recursos. La causa esta en
+> nuestro `dxgkrnl`: la lista se la entrega al miniport en 20 bytes por descriptor cuando
+> Windows usa 16, asi que el driver lee los campos 4 bytes atrasados y se sale del buffer.
 
 - Upstream: `ReactOS-Longhorn-Initiative/reactos` (`Longhorn-ReactOS-Stable`, `328deb67`).
 - Rama de trabajo: `feat/nt6-integration` — **380 commits** por delante del upstream.
