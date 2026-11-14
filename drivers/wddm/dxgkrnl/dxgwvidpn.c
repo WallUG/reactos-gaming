@@ -17,6 +17,8 @@
  *   4. DxgkDdiIsSupportedVidPn        ¿acepta el VidPn ya fijado?
  *   5. DxgkDdiCommitVidPn             que programe el modo
  *
+ *   6. DxgkDdiSetVidPnSourceVisibility la fuente, visible
+ *
  * Todavia NO hay superficie primaria: el commit va sin ella y no se llama
  * a DxgkDdiSetVidPnSourceAddress. Lo que se busca en este paso es que el
  * monitor recupere la senal y saber que mas pide el miniport.
@@ -1119,6 +1121,12 @@ typedef struct _WV_ARG_ENUMVIDPNCOFUNCMODALITY
     ULONG PivotTargetId;
 } WV_ARG_ENUMVIDPNCOFUNCMODALITY;
 
+typedef struct _WV_ARG_SETVIDPNSOURCEVISIBILITY
+{
+    ULONG VidPnSourceId;
+    BOOLEAN Visible;
+} WV_ARG_SETVIDPNSOURCEVISIBILITY;
+
 typedef struct _WV_ARG_COMMITVIDPN
 {
     PVOID hFunctionalVidPn;
@@ -1323,6 +1331,91 @@ DxgkIntWvModeset(
 
     DPRINT1("DxgKrnl: wvidpn: CommitVidPn...\n");
     Status = Commit(Context, &CommitArg);
-    DPRINT1("DxgKrnl: wvidpn: CommitVidPn -> 0x%lx. MIRA EL MONITOR: ¿hay senal?\n",
+    DPRINT1("DxgKrnl: wvidpn: CommitVidPn -> 0x%lx\n", (ULONG)Status);
+    if (!NT_SUCCESS(Status))
+        return;
+
+    DxgkIntProbeHardware("tras el commit");
+
+    /*
+     * 6. La fuente, visible. En Windows va despues de darle la direccion
+     * de la primaria (DxgkDdiSetVidPnSourceAddress); aqui todavia no hay
+     * primaria, asi que lo que se vea no esta definido. Es el paso que
+     * enciende la salida.
+     */
+    if (WvInMiniport(g_MiniportInitData.DxgkDdiSetVidPnSourceVisibility))
+    {
+        WV_DDI SetVisibility = (WV_DDI)g_MiniportInitData.DxgkDdiSetVidPnSourceVisibility;
+        WV_ARG_SETVIDPNSOURCEVISIBILITY VisibilityArg;
+
+        VisibilityArg.VidPnSourceId = 0;
+        VisibilityArg.Visible = TRUE;
+
+        DPRINT1("DxgKrnl: wvidpn: SetVidPnSourceVisibility(0, visible)...\n");
+        Status = SetVisibility(Context, &VisibilityArg);
+        DPRINT1("DxgKrnl: wvidpn: SetVidPnSourceVisibility -> 0x%lx. MIRA EL MONITOR: hay senal?\n",
+                (ULONG)Status);
+    }
+}
+
+/*
+ * El modo se pide desde un hilo propio y no desde el START de PnP: ese
+ * corre en un hilo de trabajo del sistema, y si el miniport encola trabajo
+ * y lo espera dentro del commit se bloquea a si mismo (el kernel avisa con
+ * "EX: Work Queue Deadlock" y la espera del miniport vence).
+ */
+typedef struct _WV_MODESET_REQUEST
+{
+    PVOID Context;
+    ULONG TargetId;
+    ULONG Width;
+    ULONG Height;
+} WV_MODESET_REQUEST;
+
+static WV_MODESET_REQUEST g_WvRequest;
+
+static
+VOID
+NTAPI
+WvModesetThread(
+    _In_ PVOID Parameter)
+{
+    LARGE_INTEGER Delay;
+
+    UNREFERENCED_PARAMETER(Parameter);
+
+    /* Que termine el START del adaptador y se asiente el PnP */
+    Delay.QuadPart = -5LL * 10000000LL;
+    KeDelayExecutionThread(KernelMode, FALSE, &Delay);
+
+    DxgkIntWvModeset(g_WvRequest.Context, g_WvRequest.TargetId,
+                     g_WvRequest.Width, g_WvRequest.Height);
+    DxgkIntProbeHardware("al terminar");
+    DxgkIntNvLogDump();
+    DPRINT1("DxgKrnl: wvidpn: secuencia terminada\n");
+
+    PsTerminateSystemThread(STATUS_SUCCESS);
+}
+
+VOID
+DxgkIntWvScheduleModeset(
+    _In_ PVOID Context,
+    _In_ ULONG TargetId,
+    _In_ ULONG Width,
+    _In_ ULONG Height)
+{
+    HANDLE Thread;
+    NTSTATUS Status;
+
+    g_WvRequest.Context = Context;
+    g_WvRequest.TargetId = TargetId;
+    g_WvRequest.Width = Width;
+    g_WvRequest.Height = Height;
+
+    Status = PsCreateSystemThread(&Thread, THREAD_ALL_ACCESS, NULL, NULL, NULL,
+                                  WvModesetThread, NULL);
+    DPRINT1("DxgKrnl: wvidpn: el modo se pedira en 5 segundos desde un hilo propio (0x%lx)\n",
             (ULONG)Status);
+    if (NT_SUCCESS(Status))
+        ZwClose(Thread);
 }

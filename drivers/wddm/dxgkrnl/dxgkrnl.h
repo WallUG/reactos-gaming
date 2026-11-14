@@ -263,6 +263,12 @@ DxgkIntWvModeset(
     _In_ ULONG TargetId,
     _In_ ULONG Width,
     _In_ ULONG Height);
+VOID
+DxgkIntWvScheduleModeset(
+    _In_ PVOID Context,
+    _In_ ULONG TargetId,
+    _In_ ULONG Width,
+    _In_ ULONG Height);
 /* La primera salida con monitor que encontro la enumeracion (0 si ninguna) */
 extern ULONG g_DxgkConnectedTarget;
 

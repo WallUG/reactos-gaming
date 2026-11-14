@@ -437,10 +437,8 @@ DxgkStartDevice(
              */
             if (g_DxgkConnectedTarget)
             {
-                DxgkIntWvModeset(DxgkIntMiniportContext(Ext),
-                                 g_DxgkConnectedTarget, 1024, 768);
-                DxgkIntProbeHardware("tras el commit");
-                DxgkIntNvLogDump();
+                DxgkIntWvScheduleModeset(DxgkIntMiniportContext(Ext),
+                                         g_DxgkConnectedTarget, 1024, 768);
             }
             else
             {
