@@ -418,9 +418,16 @@ DxgkStartDevice(
                     Sources, Children);
             /* Las salidas del miniport y cual tiene monitor */
             DxgkIntSystemDisplayExperiment(DxgkIntMiniportContext(Ext), Children);
-            /* Experimentos sobre la salida de video (dxgprobe.c) */
+            /*
+             * El estado de la salida (dxgprobe.c). Los experimentos
+             * temporizados NO se programan: el de la BIOS de video (INT
+             * 10h) choca con el miniport. Con la BIOS a medio fijar el
+             * modo, un temporizador de nvlddmkm se queda mas de un segundo
+             * sondeando un registro y el kernel de depuracion entra en el
+             * depurador ("DPC routine > 1 sec"), que en la maquina real no
+             * se puede manejar. Para repetirlos: DxgkIntProbeSchedule().
+             */
             DxgkIntProbeHardware("tras StartDevice");
-            DxgkIntProbeSchedule();
         }
     }
     else
