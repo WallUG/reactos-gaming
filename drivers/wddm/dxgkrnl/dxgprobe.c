@@ -319,6 +319,124 @@ ProbeDump(
     }
 }
 
+/*
+ * ProbeCreateAllocation: crea la asignacion de la superficie primaria y le
+ * dice al driver donde esta, que es el paso que enciende la salida.
+ *
+ * El miniport ya ha dicho como se crea: GetStandardAllocationDriverData
+ * devuelve los datos privados (508 bytes con la firma "NVDA"/"NVKM" de
+ * NVIDIA) y el kernel tiene que crear la asignacion con ellos. El driver
+ * responde con un handle y con la direccion fisica, que es la que va en
+ * SetVidPnSourceAddress.
+ *
+ * Esto cambia el estado del driver, a diferencia de las consultas. Por eso
+ * va en su propio work item (DelayedWorkQueue), no en un DPC: si el miniport
+ * encola trabajo y lo espera, el watchdog del kernel ("DPC routine > 1 sec")
+ * no salta porque no estamos en un DPC.
+ */
+static
+VOID
+ProbeCreateAllocation(VOID)
+{
+    PROBE_DDI GetStandard = (PROBE_DDI)g_MiniportInitData.DxgkDdiGetStandardAllocationDriverData;
+    PROBE_DDI CreateAllocation = (PROBE_DDI)g_MiniportInitData.DxgkDdiCreateAllocation;
+    PROBE_DDI SetSourceAddress = (PROBE_DDI)g_MiniportInitData.DxgkDdiSetVidPnSourceAddress;
+    PVOID Context = g_MiniportDeviceContext;
+    PUCHAR PrivateData = NULL;
+    ULONG PrivateSize = 0;
+    ULONG ResourceSize = 0;
+    NTSTATUS Status;
+    BOOLEAN GotData = FALSE;
+
+    DPRINT1("DxgKrnl: probe: creando la superficie primaria\n");
+
+    if (!ProbeInMiniport(GetStandard) || !ProbeInMiniport(CreateAllocation))
+    {
+        DPRINT1("DxgKrnl: probe: el miniport no tiene GetStandardAllocationDriverData o CreateAllocation\n");
+        return;
+    }
+
+    /* 1. Los datos privados de la primaria */
+    {
+        PROBE_GETSTANDARDALLOCATION Arg;
+
+        RtlZeroMemory(&Arg, sizeof(Arg));
+        Arg.StandardAllocationType = 1;
+
+        Status = GetStandard(Context, &Arg);
+        DPRINT1("DxgKrnl: probe: GetStandardAllocationDriverData -> 0x%lx\n", (ULONG)Status);
+        if (!NT_SUCCESS(Status))
+            return;
+
+        PrivateSize = Arg.AllocationPrivateDriverDataSize;
+        ResourceSize = Arg.ResourcePrivateDriverDataSize;
+        PrivateData = Arg.pAllocationPrivateDriverData;
+        DPRINT1("DxgKrnl: probe: datos privados %lu bytes (recurso %lu)\n",
+                PrivateSize, ResourceSize);
+        GotData = TRUE;
+    }
+
+    if (!GotData || !PrivateData || (PrivateSize == 0) || (PrivateSize > 0x1000))
+    {
+        DPRINT1("DxgKrnl: probe: no hay datos privados utilizables\n");
+        return;
+    }
+
+    /* 2. La asignacion */
+    {
+        DXGKARG_CREATEALLOCATION Arg;
+        DXGK_ALLOCATIONINFO Info;
+        ULONG SurfaceSize = 1024 * 768 * 4;
+
+        RtlZeroMemory(&Arg, sizeof(Arg));
+        RtlZeroMemory(&Info, sizeof(Info));
+
+        Arg.pPrivateDriverData = PrivateData;
+        Arg.PrivateDriverDataSize = PrivateSize;
+        Arg.NumAllocations = 1;
+        Arg.pAllocationInfo = &Info;
+        Arg.hResource = NULL;
+        Arg.Flags.Value = 0;
+
+        Info.pPrivateDriverData = PrivateData;
+        Info.PrivateDriverDataSize = PrivateSize;
+        Info.Alignment = 0;
+        Info.Size = SurfaceSize;
+        Info.PreferredSegment.SegmentId0 = 0;
+        Info.PreferredSegment.Direction0 = 0;
+        Info.SupportedReadSegmentSet = 1;
+        Info.SupportedWriteSegmentSet = 1;
+        Info.EvictionSegmentSet = 1;
+        Info.Flags.CpuVisible = 1;
+        Info.Flags.PermanentSysMem = 1;
+
+        Status = CreateAllocation(Context, &Arg);
+        DPRINT1("DxgKrnl: probe: CreateAllocation -> 0x%lx, handle %p\n",
+                (ULONG)Status, Info.hAllocation);
+        if (!NT_SUCCESS(Status))
+            return;
+
+        /* 3. El source address: esto es lo que enciende la salida */
+        if (ProbeInMiniport(SetSourceAddress))
+        {
+            DXGKARG_SETVIDPNSOURCEADDRESS SourceArg;
+
+            RtlZeroMemory(&SourceArg, sizeof(SourceArg));
+            SourceArg.VidPnSourceId = 0;
+            SourceArg.PrimarySegment = 0;
+            SourceArg.hAllocation = Info.hAllocation;
+            SourceArg.ContextCount = 0;
+
+            Status = SetSourceAddress(Context, &SourceArg);
+            DPRINT1("DxgKrnl: probe: SetVidPnSourceAddress -> 0x%lx\n", (ULONG)Status);
+        }
+        else
+        {
+            DPRINT1("DxgKrnl: probe: el miniport no tiene SetVidPnSourceAddress\n");
+        }
+    }
+}
+
 static
 VOID
 ProbeQueries(VOID)
@@ -364,7 +482,10 @@ ProbeQueries(VOID)
         {
             PROBE_QUERYSEGMENTOUT Out;
             UCHAR In[24];
-            ULONG Stride = (SegmentTypes[Index] == 5) ? 48 : 40;
+            /* DXGK_SEGMENTDESCRIPTOR en x86: BaseAddress (8),
+               CpuTranslatedAddress (8), Size (8), NbOfBanks (4),
+               pBankRangeTable (4), CommitLimit (4), Flags (4) = 40. */
+            ULONG Stride = 40;
             ULONG Segment;
 
             RtlZeroMemory(In, sizeof(In));
@@ -394,7 +515,10 @@ ProbeQueries(VOID)
             if (NT_SUCCESS(Status))
             {
                 for (Segment = 0; Segment < Out.NbSegment; Segment++)
-                    ProbeDump("segmento", Buffer + Segment * Stride, 16);
+                {
+                    ProbeDump("segmento", Buffer + Segment * Stride, 48);
+                    ProbeDump("segmento+30", Buffer + Segment * Stride + 30, 16);
+                }
                 break;
             }
         }
@@ -491,6 +615,8 @@ ProbeWorker(
         g_ProbeStage = 3;
         DxgkIntProbeHardware("B");
         ProbeQueries();
+        ProbeCreateAllocation();
+        DxgkIntProbeHardware("tras crear la primaria");
         DxgkIntNvLogDump();
         DPRINT1("DxgKrnl: probe: experimentos terminados\n");
     }
