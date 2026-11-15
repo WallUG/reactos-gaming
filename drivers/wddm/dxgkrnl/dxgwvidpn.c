@@ -1471,12 +1471,15 @@ DxgkIntWvModeset(
             /*
              * hFunctionalVidPn es un puntero directo, no un handle: el
              * driver no llama a DxgkCbGetHandleData para resolverlo (se
-             * comprobo en el log), lo lee tal cual. Y lo que lee es el
-             * path con la union Source/Target de WDDM 1.x: por eso el
-             * crash del 14 de noviembre 19:27 era [path.Source.Primary+4]
+             * comprobo en el log), lo lee tal cual.
+             *
+             * Y lo que lee es el VidPn COMPLETO, no solo el path: la
+             * rutina del driver que falla (RVA 0xCFCA) lee el offset
+             * 0x48, que en DXGK_VIDPN es Path.Target. Y el crash del 14
+             * de noviembre 19:27 era [ecx+4] con ecx = &VidPn.Source,
              * seguido de [pSourceAddress+0x14].
              */
-            CommitArg.hFunctionalVidPn = (PVOID)&RealVidPn.Path;
+            CommitArg.hFunctionalVidPn = (PVOID)&RealVidPn;
             CommitArg.AffectedVidPnSourceId = 0;
             CommitArg.pPath = &RealVidPn.Path;
 
