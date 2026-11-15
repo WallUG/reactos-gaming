@@ -452,57 +452,82 @@ ProbeCreateAllocation(VOID)
         return;
     }
 
-    /* 2. La asignacion */
+    /*
+     * 2. La asignacion. El driver contestaba INVALID_PARAMETER, asi que
+     * se prueban varias combinaciones en el mismo arranque en vez de uno
+     * por arranque. Las diferencias son los flags (CpuVisible solo vale
+     * con ExistingSysMem), la alineacion (0 no es una alineacion) y los
+     * conjuntos de segmentos (el driver dio 2 segmentos, el bit 0 es el
+     * primero).
+     */
     {
-        DXGKARG_CREATEALLOCATION Arg;
-        DXGK_ALLOCATIONINFO Info;
-        ULONG SurfaceSize = 1024 * 768 * 4;
-
-        RtlZeroMemory(&Arg, sizeof(Arg));
-        RtlZeroMemory(&Info, sizeof(Info));
-
-        Arg.pPrivateDriverData = PrivateData;
-        Arg.PrivateDriverDataSize = PrivateSize;
-        Arg.NumAllocations = 1;
-        Arg.pAllocationInfo = &Info;
-        Arg.hResource = NULL;
-        Arg.Flags.Value = 0;
-
-        Info.pPrivateDriverData = NULL;
-        Info.PrivateDriverDataSize = 0;
-        Info.Alignment = 0;
-        Info.Size = SurfaceSize;
-        Info.PreferredSegment.SegmentId0 = 0;
-        Info.PreferredSegment.Direction0 = 0;
-        Info.SupportedReadSegmentSet = 1;
-        Info.SupportedWriteSegmentSet = 1;
-        Info.EvictionSegmentSet = 1;
-        Info.Flags.CpuVisible = 1;
-        Info.Flags.PermanentSysMem = 1;
-
-        Status = CreateAllocation(Context, &Arg);
-        DPRINT1("DxgKrnl: probe: CreateAllocation -> 0x%lx, handle %p\n",
-                (ULONG)Status, Info.hAllocation);
-        if (!NT_SUCCESS(Status))
-            return;
-
-        /* 3. El source address: esto es lo que enciende la salida */
-        if (ProbeInMiniport(SetSourceAddress))
+        static const struct { ULONG Flags; ULONG Alignment; ULONG SegSet; ULONG Size; } Variants[] =
         {
-            DXGKARG_SETVIDPNSOURCEADDRESS SourceArg;
+            { 0x00000000,    0, 0x1, 1024 * 768 * 4 },
+            { 0x00000000,  512, 0x1, 1024 * 768 * 4 },
+            { 0x00000000, 4096, 0x1, 1024 * 768 * 4 },
+            { 0x00000000,  512, 0x3, 1024 * 768 * 4 },
+            { 0x00000001,  512, 0x1, 1024 * 768 * 4 },
+            { 0x00000000,  512, 0x1, 1024 * 768 },
+        };
+        ULONG Variant;
 
-            RtlZeroMemory(&SourceArg, sizeof(SourceArg));
-            SourceArg.VidPnSourceId = 0;
-            SourceArg.PrimarySegment = 0;
-            SourceArg.hAllocation = Info.hAllocation;
-            SourceArg.ContextCount = 0;
-
-            Status = SetSourceAddress(Context, &SourceArg);
-            DPRINT1("DxgKrnl: probe: SetVidPnSourceAddress -> 0x%lx\n", (ULONG)Status);
-        }
-        else
+        for (Variant = 0; Variant < RTL_NUMBER_OF(Variants); Variant++)
         {
-            DPRINT1("DxgKrnl: probe: el miniport no tiene SetVidPnSourceAddress\n");
+            DXGKARG_CREATEALLOCATION Arg;
+            DXGK_ALLOCATIONINFO Info;
+
+            RtlZeroMemory(&Arg, sizeof(Arg));
+            RtlZeroMemory(&Info, sizeof(Info));
+
+            Arg.pPrivateDriverData = PrivateData;
+            Arg.PrivateDriverDataSize = PrivateSize;
+            Arg.NumAllocations = 1;
+            Arg.pAllocationInfo = &Info;
+            Arg.hResource = NULL;
+            Arg.Flags.Value = 0;
+
+            Info.pPrivateDriverData = NULL;
+            Info.PrivateDriverDataSize = 0;
+            Info.Alignment = Variants[Variant].Alignment;
+            Info.Size = Variants[Variant].Size;
+            Info.PreferredSegment.SegmentId0 = 0;
+            Info.PreferredSegment.Direction0 = 0;
+            Info.SupportedReadSegmentSet = Variants[Variant].SegSet;
+            Info.SupportedWriteSegmentSet = Variants[Variant].SegSet;
+            Info.EvictionSegmentSet = Variants[Variant].SegSet;
+            Info.Flags.Value = Variants[Variant].Flags;
+
+            Status = CreateAllocation(Context, &Arg);
+            DPRINT1("DxgKrnl: probe: CreateAllocation[%lu] flags 0x%lx align %lu seg 0x%lx size %lu -> 0x%lx, handle %p, size %lu\n",
+                    Variant, Variants[Variant].Flags, Variants[Variant].Alignment,
+                    Variants[Variant].SegSet, Variants[Variant].Size,
+                    (ULONG)Status, Info.hAllocation, (ULONG)Info.Size);
+            if (!NT_SUCCESS(Status))
+                continue;
+
+            /* 3. El source address: esto es lo que enciende la salida */
+            if (ProbeInMiniport(SetSourceAddress))
+            {
+                DXGKARG_SETVIDPNSOURCEADDRESS SourceArg;
+
+                RtlZeroMemory(&SourceArg, sizeof(SourceArg));
+                SourceArg.VidPnSourceId = 0;
+                SourceArg.PrimarySegment = 0;
+                SourceArg.hAllocation = Info.hAllocation;
+                SourceArg.ContextCount = 0;
+
+                Status = SetSourceAddress(Context, &SourceArg);
+                DPRINT1("DxgKrnl: probe: SetVidPnSourceAddress[%lu] -> 0x%lx\n",
+                        Variant, (ULONG)Status);
+                if (NT_SUCCESS(Status))
+                    break;
+            }
+            else
+            {
+                DPRINT1("DxgKrnl: probe: el miniport no tiene SetVidPnSourceAddress\n");
+                break;
+            }
         }
     }
 }
