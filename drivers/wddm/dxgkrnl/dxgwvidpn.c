@@ -74,7 +74,6 @@ typedef struct _WV_VIDPN
 static WV_VIDPN g_WvVidPn;
 
 /* Puntero al VidPn real que se le pasa en el commit. */
-static PVOID g_WvRealVidPn = NULL;
 static ULONG g_WvNextModeId = 1;
 static ULONG g_WvTraceBudget = 400;
 
@@ -1124,6 +1123,27 @@ typedef struct _WV_ARG_ENUMVIDPNCOFUNCMODALITY
     ULONG PivotTargetId;
 } WV_ARG_ENUMVIDPNCOFUNCMODALITY;
 
+/*
+ * DXGKARG_SETVIDPNSOURCEADDRESS de WDDM 1.3 x86 (WDK 8.1). El
+ * PHYSICAL_ADDRESS de Windows es un LARGE_INTEGER con alineacion 8, igual
+ * que con el GCC de RosBE: PrimaryAddress va en 0x08.
+ */
+#define WV_MAX_BROADCAST_CONTEXT              64
+#define WV_PRIMARY_SEGMENT                    2
+#define WV_SETVIDPNSOURCEADDRESS_MODECHANGE   0x1
+
+typedef struct _WV_ARG_SETVIDPNSOURCEADDRESS
+{
+    ULONG VidPnSourceId;                                /* 0x00 */
+    ULONG PrimarySegment;                               /* 0x04 */
+    ULONGLONG PrimaryAddress;                           /* 0x08 */
+    PVOID hAllocation;                                  /* 0x10 */
+    ULONG ContextCount;                                 /* 0x14 */
+    PVOID Context[1 + WV_MAX_BROADCAST_CONTEXT];        /* 0x18 */
+    ULONG Flags;                                        /* 0x11C */
+    ULONG Duration;                                     /* 0x120 */
+} WV_ARG_SETVIDPNSOURCEADDRESS;
+
 typedef struct _WV_ARG_SETVIDPNSOURCEVISIBILITY
 {
     ULONG VidPnSourceId;
@@ -1158,6 +1178,11 @@ typedef struct _WV_ARG_COMMITVIDPN
     ULONG Flags;                   /* 0x10 */
 } WV_ARG_COMMITVIDPN;
 #include <poppack.h>
+
+C_ASSERT(FIELD_OFFSET(WV_ARG_SETVIDPNSOURCEADDRESS, PrimaryAddress) == 0x08);
+C_ASSERT(FIELD_OFFSET(WV_ARG_SETVIDPNSOURCEADDRESS, hAllocation) == 0x10);
+C_ASSERT(FIELD_OFFSET(WV_ARG_SETVIDPNSOURCEADDRESS, Flags) == 0x11C);
+C_ASSERT(FIELD_OFFSET(WV_ARG_COMMITVIDPN, hPrimaryAllocation) == 0x0C);
 
 static
 BOOLEAN
@@ -1348,218 +1373,73 @@ DxgkIntWvModeset(
     }
 
     /*
-     * 5. La superficie, antes del commit.
-     *
-     * El orden es el de Windows: primero la asignacion (que crea el
-     * driver), luego SetVidPnSourceAddress (que le dice donde esta) y
-     * despues el commit (que aplica la topologia). Al reves, el driver
-     * encuentra que no hay superficie y el commit devuelve
-     * STATUS_NO_MEMORY.
+     * 5. La superficie primaria. La crea el miniport (CreateAllocation con
+     * los datos privados de GetStandardAllocationDriverData).
      */
+    RtlZeroMemory(&Allocation, sizeof(Allocation));
+    DxgkIntProbeCreatePrimarySurface(Context, &Allocation);
+    if (!Allocation.hAllocation)
     {
-        RtlZeroMemory(&Allocation, sizeof(Allocation));
-        DxgkIntProbeCreatePrimarySurface(Context, &Allocation);
-
-        if (!Allocation.hAllocation)
-        {
-            DPRINT1("DxgKrnl: wvidpn: no hay superficie primaria: no se hace commit\n");
-            return;
-        }
-
-        /*
-         * 6. El source address: esto es lo que enciende la salida. La
-         * direccion es la del segmento de video que dio el driver en
-         * DxgkDdiQueryAdapterInfo. Como no se sabe cual de las del
-         * volcado es la buena, se prueban varias.
-         */
-        {
-            static const ULONGLONG Bases[] =
-            {
-                0xF0048000ULL,   /* lo que devolvio QUERYSEGMENT */
-                0xF0006A7CULL,   /* la otra direccion del volcado */
-                0xF006A700ULL,
-                0x78000000ULL,
-            };
-            ULONG Attempt;
-
-            for (Attempt = 0; Attempt < RTL_NUMBER_OF(Bases); Attempt++)
-            {
-                DXGK_VIDEO_SOURCE_ADDRESS SourceAddress;
-                DXGKARG_SETVIDPNSOURCEADDRESS SourceArg;
-
-                RtlZeroMemory(&SourceAddress, sizeof(SourceAddress));
-                SourceAddress.AddressType = DXGK_VIDEO_SOURCE_ADDRESS_TYPE_SEGMENT;
-                SourceAddress.ContextID = 0;
-                SourceAddress.CompensationOffset = 0;
-                SourceAddress.PhysicalAddress.LowPart = (ULONG)Bases[Attempt];
-                SourceAddress.PhysicalAddress.HighPart = (ULONG)(Bases[Attempt] >> 32);
-                SourceAddress.SegmentId = 0;
-                SourceAddress.SizePitchInformation = Width * 4;
-
-                RtlZeroMemory(&SourceArg, sizeof(SourceArg));
-                SourceArg.VidPnSourceId = 0;
-                SourceArg.PrimarySegment = 0;
-                SourceArg.PrimaryAddress.LowPart = (ULONG)Bases[Attempt];
-                SourceArg.PrimaryAddress.HighPart = (ULONG)(Bases[Attempt] >> 32);
-                SourceArg.hAllocation = Allocation.hAllocation;
-                SourceArg.ContextCount = 0;
-
-                DPRINT1("DxgKrnl: wvidpn: SetVidPnSourceAddress %lu: direccion 0x%llx, handle %p\n",
-                        Attempt, (ULONGLONG)Bases[Attempt], Allocation.hAllocation);
-
-                if (WvInMiniport(SetSourceAddress))
-                    Status = SetSourceAddress(Context, &SourceArg);
-                else
-                    Status = STATUS_NOT_SUPPORTED;
-
-                DPRINT1("DxgKrnl: wvidpn: SetVidPnSourceAddress %lu -> 0x%lx\n",
-                        Attempt, (ULONG)Status);
-            }
-        }
+        DPRINT1("DxgKrnl: wvidpn: no hay superficie primaria: no se hace commit\n");
+        return;
     }
 
     /*
-     * 7. El commit, con el VidPn en el layout real de WDDM.
+     * 6. El commit, en el orden de Windows: primero CommitVidPn (con la
+     * primaria en hPrimaryAllocation) y despues SetVidPnSourceAddress.
      *
-     * El miniport resuelve el hFunctionalVidPn con DxgkCbGetHandleData y
-     * de ahi lee la fuente: DXGK_VIDPN_SOURCE_PRIMARY.pSourceAddress, que
-     * es un puntero a DXGK_VIDEO_SOURCE_ADDRESS. Sin eso el driver no
-     * tiene direccion que escanear, no reprograma el CRTC y no hay senal.
-     *
-     * La direccion es la base del segmento 0, que es lo que devolvio el
-     * driver en DxgkDdiQueryAdapterInfo (QUERYSEGMENT).
+     * hFunctionalVidPn es un handle opaco: el miniport no lo lee, se lo
+     * pasa a DxgkCbQueryVidPnInterface y consulta el VidPn con las
+     * interfaces. Tiene que ser el mismo VidPn que acaba de aceptar en
+     * IsSupportedVidPn; cualquier otro puntero hace que la consulta falle
+     * y el commit devuelva STATUS_NO_MEMORY (log del 15 de noviembre
+     * 07:49: "QueryVidPnInterface con un VidPn desconocido").
      */
-    {
-        D3DKMDT_VIDEO_SIGNAL_INFO *Signal =
-            &VidPn->Target->Modes[VidPn->Target->Pinned].VideoSignalInfo;
+    CommitArg.hFunctionalVidPn = VidPn;
+    CommitArg.AffectedVidPnSourceId = 0;
+    CommitArg.MonitorConnectivityChecks = D3DKMDT_MCC_ENFORCE;
+    CommitArg.hPrimaryAllocation = Allocation.hAllocation;
+    CommitArg.Flags = 0;
 
-        /*
-         * El miniport resuelve el hFunctionalVidPn con
-         * DxgkCbGetHandleData y de ahi lee la fuente:
-         * DXGK_VIDPN_SOURCE_PRIMARY.pSourceAddress, un puntero a
-         * DXGK_VIDEO_SOURCE_ADDRESS. Sin eso el driver no tiene direccion
-         * que escanear, no reprograma el CRTC y no hay senal.
-         *
-         * La direccion exacta del segmento no se sabe: el descriptor que
-         * devuelve el driver no coincide con el layout de Windows, asi que
-         * en vez de adivinar se prueban varias, cada una en su propio
-         * commit, y el probe del CRTC dice cual ha servido. Los commits
-         * son baratos: el driver los acepta.
-         */
-        static const ULONGLONG Bases[] =
-        {
-            0xF0048000ULL,   /* lo que devolvio QUERYSEGMENT */
-            0xF0006A7CULL,   /* la otra direccion del volcado */
-            0xF006A700ULL,
-            0x78000000ULL,
-        };
-        ULONG Attempt;
-
-        for (Attempt = 0; Attempt < RTL_NUMBER_OF(Bases); Attempt++)
-        {
-            static DXGK_VIDEO_SOURCE_ADDRESS SourceAddress;
-            static DXGK_VIDPN_WDDM RealVidPn;
-
-            RtlZeroMemory(&SourceAddress, sizeof(SourceAddress));
-            SourceAddress.AddressType = DXGK_VIDEO_SOURCE_ADDRESS_TYPE_SEGMENT;
-            SourceAddress.ContextID = 0;
-            SourceAddress.CompensationOffset = 0;
-            SourceAddress.PhysicalAddress.LowPart = (ULONG)Bases[Attempt];
-                    SourceAddress.PhysicalAddress.HighPart = (ULONG)(Bases[Attempt] >> 32);
-            SourceAddress.SegmentId = 0;
-            SourceAddress.SizePitchInformation = Width * 4;
-
-            RtlZeroMemory(&RealVidPn, sizeof(RealVidPn));
-            RealVidPn.Source.Primary.VidPnSourceId = 0;
-            RealVidPn.Source.Primary.pSourceAddress = &SourceAddress;
-            RealVidPn.Target.VidPnTargetId = TargetId;
-            RealVidPn.Target.DesktopTargetID.DetailedTiming = *Signal;
-            RealVidPn.Path.VidPnSourceId = 0;
-            RealVidPn.Path.VidPnTargetId = TargetId;
-            RealVidPn.Path.Source.Primary.VidPnSourceId = 0;
-            RealVidPn.Path.Source.Primary.pSourceAddress = &SourceAddress;
-            RealVidPn.Path.Target.VidPnTargetId = TargetId;
-            RealVidPn.Path.Target.DesktopTargetID.DetailedTiming = *Signal;
-
-            g_WvRealVidPn = &RealVidPn;
-
-            /*
-             * hFunctionalVidPn es un puntero directo, no un handle: el
-             * driver no llama a DxgkCbGetHandleData para resolverlo (se
-             * comprobo en el log), lo lee tal cual.
-             *
-             * Y lo que lee es el VidPn COMPLETO, no solo el path: la
-             * rutina del driver que falla (RVA 0xCFCA) lee el offset
-             * 0x48, que en DXGK_VIDPN es Path.Target. Y el crash del 14
-             * de noviembre 19:27 era [ecx+4] con ecx = &VidPn.Source,
-             * seguido de [pSourceAddress+0x14].
-             */
-            CommitArg.hFunctionalVidPn = (PVOID)&RealVidPn;
-            CommitArg.AffectedVidPnSourceId = 0;
-            CommitArg.MonitorConnectivityChecks = 2;
-            CommitArg.hPrimaryAllocation = Allocation.hAllocation;
-            CommitArg.Flags = 0;
-
-            DPRINT1("DxgKrnl: TAMANO source address = %lu, offset phys %lu, offset seg %lu\n",
-        (ULONG)sizeof(DXGK_VIDEO_SOURCE_ADDRESS),
-        (ULONG)offsetof(DXGK_VIDEO_SOURCE_ADDRESS, PhysicalAddress),
-        (ULONG)offsetof(DXGK_VIDEO_SOURCE_ADDRESS, SegmentId));
-    DPRINT1("DxgKrnl: wvidpn: commit %lu: handle %p, direccion 0x%llx, segmento %lu, pitch %lu\n",
-                    Attempt, CommitArg.hFunctionalVidPn,
-                    (ULONGLONG)(((ULONGLONG)SourceAddress.PhysicalAddress.HighPart << 32) | SourceAddress.PhysicalAddress.LowPart),
-                    SourceAddress.SegmentId,
-                    SourceAddress.SizePitchInformation);
-
-            DPRINT1("DxgKrnl: wvidpn: CommitVidPn (real) %lu...\n", Attempt);
-            Status = Commit(Context, &CommitArg);
-            DPRINT1("DxgKrnl: wvidpn: CommitVidPn (real) %lu -> 0x%lx\n", Attempt, (ULONG)Status);
-
-            DxgkIntProbeHardware("despues del commit real");
-
-            /*
-             * Y despues, la direccion de la superficie. En Windows el
-             * orden es commit -> SetVidPnSourceAddress: el commit
-             * establece la topologia y despues se le dice al driver
-             * donde esta la fuente de esa topologia.
-             */
-            if (NT_SUCCESS(Status) && WvInMiniport(SetSourceAddress))
-            {
-                DXGKARG_SETVIDPNSOURCEADDRESS SourceArg;
-
-                RtlZeroMemory(&SourceArg, sizeof(SourceArg));
-                SourceArg.VidPnSourceId = 0;
-                SourceArg.PrimarySegment = 0;
-                SourceArg.PrimaryAddress.LowPart = (ULONG)Bases[Attempt];
-                SourceArg.PrimaryAddress.HighPart = (ULONG)(Bases[Attempt] >> 32);
-                SourceArg.hAllocation = Allocation.hAllocation;
-                SourceArg.ContextCount = 0;
-
-                DPRINT1("DxgKrnl: wvidpn: SetVidPnSourceAddress (tras commit) %lu: direccion 0x%llx\n",
-                        Attempt, (ULONGLONG)Bases[Attempt]);
-
-                Status = SetSourceAddress(Context, &SourceArg);
-                DPRINT1("DxgKrnl: wvidpn: SetVidPnSourceAddress (tras commit) %lu -> 0x%lx\n",
-                        Attempt, (ULONG)Status);
-
-                DxgkIntProbeHardware("despues del source address");
-            }
-        }
-    }
-
-    DPRINT1("DxgKrnl: wvidpn: CommitVidPn...\n");
+    DPRINT1("DxgKrnl: wvidpn: CommitVidPn (primaria %p)...\n", Allocation.hAllocation);
     Status = Commit(Context, &CommitArg);
     DPRINT1("DxgKrnl: wvidpn: CommitVidPn -> 0x%lx\n", (ULONG)Status);
+    DxgkIntProbeHardware("tras el commit");
     if (!NT_SUCCESS(Status))
         return;
 
-    DxgkIntProbeHardware("tras el commit");
-
     /*
-     * 6. La fuente, visible. En Windows va despues de darle la direccion
-     * de la primaria (DxgkDdiSetVidPnSourceAddress); aqui todavia no hay
-     * primaria, asi que lo que se vea no esta definido. Es el paso que
-     * enciende la salida.
+     * 7. Donde esta la primaria. Los segmentos, segun QUERYSEGMENT3
+     * (descriptores de 48 bytes, WDK 8.1) y numerados desde 1:
+     *
+     *   1: apertura, 0x8004F000 bytes, flags 0x191. Lleva el paging buffer.
+     *   2: memoria de video, 0x7C6AF000 bytes, base 0, flags 0x400
+     *      (DirectFlip), sin acceso desde la CPU.
+     *
+     * Sin gestor de memoria de video la primaria se coloca a mano al
+     * principio del segmento 2: la direccion es el offset dentro del
+     * segmento. Es un cambio de modo (Flags.ModeChange).
      */
+    if (WvInMiniport(SetSourceAddress))
+    {
+        WV_ARG_SETVIDPNSOURCEADDRESS SourceArg;
+
+        RtlZeroMemory(&SourceArg, sizeof(SourceArg));
+        SourceArg.VidPnSourceId = 0;
+        SourceArg.PrimarySegment = WV_PRIMARY_SEGMENT;
+        SourceArg.PrimaryAddress = 0;
+        SourceArg.hAllocation = Allocation.hAllocation;
+        SourceArg.ContextCount = 0;
+        SourceArg.Flags = WV_SETVIDPNSOURCEADDRESS_MODECHANGE;
+
+        DPRINT1("DxgKrnl: wvidpn: SetVidPnSourceAddress(0, segmento %lu, direccion 0, primaria %p)...\n",
+                (ULONG)WV_PRIMARY_SEGMENT, Allocation.hAllocation);
+        Status = SetSourceAddress(Context, &SourceArg);
+        DPRINT1("DxgKrnl: wvidpn: SetVidPnSourceAddress -> 0x%lx\n", (ULONG)Status);
+        DxgkIntProbeHardware("tras el source address");
+    }
+
+    /* 8. La fuente, visible */
     if (WvInMiniport(g_MiniportInitData.DxgkDdiSetVidPnSourceVisibility))
     {
         WV_DDI SetVisibility = (WV_DDI)g_MiniportInitData.DxgkDdiSetVidPnSourceVisibility;
