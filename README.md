@@ -1,13 +1,12 @@
 # ReactOS Gaming / NT6 — rama `feat/nt6-integration`
 
 > Base ReactOS preparada para correr drivers WDDM de Windows Vista/7 sobre hardware real.
-> **Hito actual (14 de noviembre, 12:00)**: el driver propietario WDDM de NVIDIA 365.19
+> **Hito actual (15 de noviembre)**: el driver propietario WDDM de NVIDIA 365.19
 > (`nvlddmkm.sys`) **carga, pasa `DxgkDdiStartDevice`, win32k recibe la tabla de callbacks
-> DDI, DirectX se activa y el sistema arranca hasta el escritorio** (`winlogon.exe` y el shell
-> de Explorer), de forma reproducible en cuatro arranques seguidos sin crash ni cuelgue.
-> **Queda un paso: el escritorio no se dibuja (pantalla negra)**, porque el motor de GDI no
-> encuentra el target de display (`EngpPnPTargetRelationRequest` devuelve
-> `STATUS_INVALID_DEVICE_REQUEST`) y sin esa relacion no hay superficie de redireccion.
+> DDI, DirectX se activa, el sistema arranca hasta el escritorio** y **el driver ya enciende
+> la salida de video**: el monitor tiene senal. Lo que falta es que lo que se escanea sea
+> nuestra superficie primaria (hoy se ve un bloque y memoria sin inicializar).
+> Detalle en [`docs/nt6/INFORME-SCANOUT-NVIDIA.md`](docs/nt6/INFORME-SCANOUT-NVIDIA.md).
 
 - Upstream: `ReactOS-Longhorn-Initiative/reactos` (`Longhorn-ReactOS-Stable`, `328deb67`).
 - Rama de trabajo: `feat/nt6-integration` — **380 commits** por delante del upstream.
@@ -24,6 +23,7 @@
 | **[`docs/nt6/ESTADO-ACTUAL.md`](docs/nt6/ESTADO-ACTUAL.md)** | **La fuente unica de verdad.** Estado vigente, reglas duras, diagnostico del crash, comandos, fixtures. Si cualquier otro documento lo contradice, este gana. |
 | [`docs/nt6/CONTEXTO-DRIVER-NVIDIA.md`](docs/nt6/CONTEXTO-DRIVER-NVIDIA.md) | Traspaso tecnico del driver propietario NVIDIA: que se ha probado, que se ha descartado, donde mirar. |
 | [`docs/nt6/CAMINO-PRESENTACION-WDDM.md`](docs/nt6/CAMINO-PRESENTACION-WDDM.md) | **Mapa del camino de presentacion GDI -> WDDM**, con referencias a fichero y linea. Es el mapa del bloqueo actual (la pantalla negra). |
+| [`docs/nt6/INFORME-SCANOUT-NVIDIA.md`](docs/nt6/INFORME-SCANOUT-NVIDIA.md) | **El driver ya enciende la salida de video.** Informe de por que lo que escanea el motor de display no es la superficie que rellenamos. |
 | [`docs/nt6/MENSAJE-PARA-CLAUDE.txt`](docs/nt6/MENSAJE-PARA-CLAUDE.txt) | Prompt listo para entregar a otro agente con el estado actual. |
 | [`docs/nt6/PLAN-INTEGRACION-NT5.2-TO-NT6.0.md`](docs/nt6/PLAN-INTEGRACION-NT5.2-TO-NT6.0.md) | Plan teorico de migracion NT 5.2 -> NT 6.0 por etapas. |
 | [`GAMING-CHANGES.md`](GAMING-CHANGES.md) | Registro del trabajo gaming previo: driver 353.62 via ICD OpenGL, fixes de frontera en GDI/win32k. |
