@@ -1586,6 +1586,9 @@ typedef struct _WV_PAGING
     PUCHAR Private;
     PMDL Mdl;
     ULONG NextFence;
+    ULONG SubmitSegment;
+    ULONGLONG SubmitAddress;
+    PUCHAR ApertureBuffer;
 } WV_PAGING;
 
 static WV_PAGING g_WvPaging;
@@ -1608,8 +1611,8 @@ WvSubmitPaging(
 
     RtlZeroMemory(&Arg, sizeof(Arg));
     Arg.hContext = g_WvPaging.hContext;
-    Arg.DmaBufferSegmentId = WV_APERTURE_SEGMENT;
-    Arg.DmaBufferPhysicalAddress = 0;
+    Arg.DmaBufferSegmentId = g_WvPaging.SubmitSegment;
+    Arg.DmaBufferPhysicalAddress = g_WvPaging.SubmitAddress;
     Arg.DmaBufferSize = WV_PAGING_BUFFER_SIZE;
     Arg.DmaBufferSubmissionStartOffset = Start;
     Arg.DmaBufferSubmissionEndOffset = End;
@@ -1626,12 +1629,14 @@ WvSubmitPaging(
     Status = Submit(Context, &Arg);
     KeLowerIrql(OldIrql);
 
-    DPRINT1("DxgKrnl: wvidpn: SubmitCommand %s [0x%lx, 0x%lx) cerca %lu -> 0x%lx\n",
-            What, Start, End, Arg.SubmissionFenceId, (ULONG)Status);
+    DPRINT1("DxgKrnl: wvidpn: SubmitCommand %s [0x%lx, 0x%lx) segmento %lu direccion 0x%llx cerca %lu -> 0x%lx\n",
+            What, Start, End, Arg.DmaBufferSegmentId, Arg.DmaBufferPhysicalAddress,
+            Arg.SubmissionFenceId, (ULONG)Status);
 
     /* Sin planificador no se espera la cerca: se da tiempo a la GPU */
-    Delay.QuadPart = -1000000;   /* 100 ms */
+    Delay.QuadPart = -5000000;   /* 500 ms */
     KeDelayExecutionThread(KernelMode, FALSE, &Delay);
+    DxgkIntNotifyDump(What);
     return Status;
 }
 
@@ -1715,6 +1720,8 @@ WvFillPrimary(
         return;
     }
 
+    DxgkIntNotifyDump("antes del relleno");
+
     /* 1. El dispositivo y el contexto del sistema */
     if (!g_WvPaging.hContext)
     {
@@ -1745,11 +1752,59 @@ WvFillPrimary(
         g_WvPaging.hContext = ContextArg.hContext;
     }
 
-    /* 2. El buffer de paginacion, mapeado al principio de la apertura */
+    /*
+     * 2a. Variante B: el buffer en memoria fisica contigua, mandado con
+     * segmento 0 y su direccion fisica. Algunos drivers aceptan asi el
+     * buffer de paginacion cuando no esta en un segmento. Se rellena de
+     * AZUL para distinguirla de la variante A.
+     */
+    {
+        PHYSICAL_ADDRESS Highest;
+        PUCHAR Contiguous;
+
+        Highest.QuadPart = 0xFFFFFFFF;
+        Contiguous = MmAllocateContiguousMemory(WV_PAGING_BUFFER_SIZE, Highest);
+        if (!g_WvPaging.Private)
+        {
+            g_WvPaging.Private = ExAllocatePoolWithTag(NonPagedPool, WV_PAGING_PRIVATE_SIZE, WV_TAG);
+            if (g_WvPaging.Private)
+                RtlZeroMemory(g_WvPaging.Private, WV_PAGING_PRIVATE_SIZE);
+        }
+
+        if (Contiguous && g_WvPaging.Private)
+        {
+            RtlZeroMemory(Contiguous, WV_PAGING_BUFFER_SIZE);
+            g_WvPaging.Buffer = Contiguous;
+            g_WvPaging.SubmitSegment = 0;
+            g_WvPaging.SubmitAddress = (ULONGLONG)MmGetPhysicalAddress(Contiguous).QuadPart;
+
+            DPRINT1("DxgKrnl: wvidpn: variante B: buffer contiguo en 0x%llx\n",
+                    g_WvPaging.SubmitAddress);
+
+            RtlZeroMemory(&Arg, sizeof(Arg));
+            Arg.Operation = WV_OP_FILL;
+            Arg.Fill.hAllocation = hPrimary;
+            Arg.Fill.FillSize = Width * Height * 4;
+            Arg.Fill.FillPattern = 0x000000FF;
+            Arg.Fill.Destination.SegmentId = WV_PRIMARY_SEGMENT;
+            Arg.Fill.Destination.SegmentAddress = 0;
+
+            Status = WvBuildAndSubmit(Context, &Arg, "B relleno azul");
+            DPRINT1("DxgKrnl: wvidpn: variante B -> 0x%lx. MIRA EL MONITOR: azul?\n",
+                    (ULONG)Status);
+        }
+
+        g_WvPaging.Buffer = NULL;
+    }
+
+    /* 2b. Variante A: el buffer mapeado al principio de la apertura */
+    g_WvPaging.SubmitSegment = WV_APERTURE_SEGMENT;
+    g_WvPaging.SubmitAddress = 0;
     if (!g_WvPaging.Mdl)
     {
         g_WvPaging.Buffer = ExAllocatePoolWithTag(NonPagedPool, WV_PAGING_BUFFER_SIZE, WV_TAG);
-        g_WvPaging.Private = ExAllocatePoolWithTag(NonPagedPool, WV_PAGING_PRIVATE_SIZE, WV_TAG);
+        if (!g_WvPaging.Private)
+            g_WvPaging.Private = ExAllocatePoolWithTag(NonPagedPool, WV_PAGING_PRIVATE_SIZE, WV_TAG);
         if (!g_WvPaging.Buffer || !g_WvPaging.Private)
             return;
         RtlZeroMemory(g_WvPaging.Buffer, WV_PAGING_BUFFER_SIZE);
@@ -1772,7 +1827,7 @@ WvFillPrimary(
         Arg.MapApertureSegment.Flags = 0;
         Arg.MapApertureSegment.MdlOffset = 0;
 
-        Status = WvBuildAndSubmit(Context, &Arg, "mapeo de la apertura");
+        Status = WvBuildAndSubmit(Context, &Arg, "A mapeo de la apertura");
         if (!NT_SUCCESS(Status))
             return;
     }
@@ -1786,10 +1841,10 @@ WvFillPrimary(
     Arg.Fill.Destination.SegmentId = WV_PRIMARY_SEGMENT;
     Arg.Fill.Destination.SegmentAddress = 0;
 
-    DPRINT1("DxgKrnl: wvidpn: relleno de la primaria con 0x%08lx (%lu bytes)\n",
+    DPRINT1("DxgKrnl: wvidpn: variante A: relleno de la primaria con 0x%08lx (%lu bytes)\n",
             Color, Width * Height * 4);
-    Status = WvBuildAndSubmit(Context, &Arg, "relleno");
-    DPRINT1("DxgKrnl: wvidpn: relleno -> 0x%lx. MIRA EL MONITOR: deberia estar de un color\n",
+    Status = WvBuildAndSubmit(Context, &Arg, "A relleno rojo");
+    DPRINT1("DxgKrnl: wvidpn: variante A (apertura) -> 0x%lx. MIRA EL MONITOR: rojo?\n",
             (ULONG)Status);
 }
 

@@ -1726,14 +1726,53 @@ DxgkCbSynchronizeExecution(
  * pasar (vsync, fin de un buffer de DMA). Sin planificador de GPU no hay a
  * quien avisar todavia. Corre a DIRQL: no se traza.
  */
+/*
+ * Lo que notifica el miniport desde su ISR, por tipo (1 DMA terminado,
+ * 2 DMA expulsado, 3 vsync, 4 DMA con fallo...). Corre a DIRQL: solo se
+ * apunta, DxgkIntNotifyDump lo imprime despues.
+ */
+#define DXGK_NOTIFY_TYPES 16
+static volatile LONG g_NotifyCount[DXGK_NOTIFY_TYPES];
+static ULONG g_NotifyLast[DXGK_NOTIFY_TYPES][3];
+
 VOID
 NTAPI
 DxgkCbNotifyInterrupt(
     _In_ const HANDLE hAdapter,
     _In_ IN_CONST_PDXGKARGCB_NOTIFY_INTERRUPT_DATA InterruptData)
 {
+    ULONG Type;
+
     UNREFERENCED_PARAMETER(hAdapter);
-    UNREFERENCED_PARAMETER(InterruptData);
+
+    if (!InterruptData)
+        return;
+
+    Type = (ULONG)InterruptData->InterruptType;
+    if (Type >= DXGK_NOTIFY_TYPES)
+        Type = 0;
+
+    InterlockedIncrement(&g_NotifyCount[Type]);
+    g_NotifyLast[Type][0] = ((const ULONG *)InterruptData)[1];
+    g_NotifyLast[Type][1] = ((const ULONG *)InterruptData)[2];
+    g_NotifyLast[Type][2] = ((const ULONG *)InterruptData)[3];
+}
+
+VOID
+DxgkIntNotifyDump(
+    _In_ PCSTR When)
+{
+    ULONG Type;
+
+    for (Type = 0; Type < DXGK_NOTIFY_TYPES; Type++)
+    {
+        if (g_NotifyCount[Type])
+        {
+            DPRINT1("DxgKrnl: notify [%s]: tipo %lu x%ld, ultimo %08lx %08lx %08lx\n",
+                    When, Type, g_NotifyCount[Type],
+                    g_NotifyLast[Type][0], g_NotifyLast[Type][1], g_NotifyLast[Type][2]);
+        }
+    }
 }
 
 /* Corre en el DPC del miniport: no se traza */

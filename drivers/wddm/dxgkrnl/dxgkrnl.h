@@ -272,6 +272,11 @@ DxgkIntWvScheduleModeset(
 /* La primera salida con monitor que encontro la enumeracion (0 si ninguna) */
 extern ULONG g_DxgkConnectedTarget;
 
+/* Lo que el miniport notifico desde su ISR (dxgkrnlcb.c). */
+VOID
+DxgkIntNotifyDump(
+    _In_ PCSTR When);
+
 /* DxgkIntBuildMiniportInterface: rellena la DXGKRNL_INTERFACE. */
 VOID
 DxgkIntBuildMiniportInterface(
