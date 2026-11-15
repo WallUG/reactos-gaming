@@ -1804,11 +1804,22 @@ WvFillPrimary(
                  * franja que cambia crece con el segundo, el relleno es
                  * lineal desde la direccion 0 y el scanout lee mas alla.
                  */
-                static const struct { ULONG Color; ULONG Size; PCSTR Name; } Sequence[] =
+                /*
+                 * Zonas de 64 KB en direcciones crecientes del segmento,
+                 * cada una de un color. Las que aparezcan en pantalla tienen
+                 * mapeo en la GPU; las que no, no. Dicen hasta donde llega
+                 * el mapeo de la primaria (hipotesis: el relleno de 3 MB
+                 * falla a medio camino por falta de mapeo).
+                 */
+                static const struct { ULONG Color; ULONG Size; ULONG Offset; PCSTR Name; } Sequence[] =
                 {
-                    { 0x00FFFFFF, 3 * 1024 * 1024, "BLANCO, 3 MB" },
-                    { 0x00FF0000, 12 * 1024 * 1024, "ROJO, 12 MB" },
-                    { 0x0000FF00, 3 * 1024 * 1024, "VERDE, 3 MB" },
+                    { 0x00FF0000, 0x10000, 0x000000, "ROJO en 0" },
+                    { 0x0000FF00, 0x10000, 0x010000, "VERDE en 64 KB" },
+                    { 0x000000FF, 0x10000, 0x040000, "AZUL en 256 KB" },
+                    { 0x00FFFFFF, 0x10000, 0x080000, "BLANCO en 512 KB" },
+                    { 0x00FF00FF, 0x10000, 0x100000, "MAGENTA en 1 MB" },
+                    { 0x0000FFFF, 0x10000, 0x200000, "CIAN en 2 MB" },
+                    { 0x00FF8000, 0x10000, 0x2C0000, "NARANJA en 2,75 MB" },
                 };
                 ULONG Step;
 
@@ -1823,7 +1834,7 @@ WvFillPrimary(
                     Arg.Fill.FillSize = Sequence[Step].Size;
                     Arg.Fill.FillPattern = Sequence[Step].Color;
                     Arg.Fill.Destination.SegmentId = WV_PRIMARY_SEGMENT;
-                    Arg.Fill.Destination.SegmentAddress = 0;
+                    Arg.Fill.Destination.SegmentAddress = Sequence[Step].Offset;
 
                     DPRINT1("DxgKrnl: wvidpn: ===== AHORA: %s (paso %lu de %lu) =====\n",
                             Sequence[Step].Name, Step + 1, (ULONG)RTL_NUMBER_OF(Sequence));
