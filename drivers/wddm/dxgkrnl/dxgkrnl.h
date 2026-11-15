@@ -224,6 +224,9 @@ NTSTATUS
 DxgkIntConnectInterrupt(
     _In_opt_ PCM_RESOURCE_LIST TranslatedResources);
 VOID
+DxgkIntFencePollStart(VOID);
+
+VOID
 DxgkIntArmInterrupt(
     _In_ BOOLEAN Armed);
 VOID

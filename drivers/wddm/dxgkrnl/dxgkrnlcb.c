@@ -1589,6 +1589,113 @@ DxgkIntDpcRoutine(
 }
 
 /*
+ * Planificador minimo de GPU, al estilo de WDDM 1.3.
+ *
+ * En WDDM 1.2 y posteriores el miniport NO pide su DPC con
+ * DxgkCbQueueDpc en cada envio: el kernel sondea la cerca del miniport
+ * (DxgkDdiQueryCurrentFence) y, cuando avanza, le encola el DPC para
+ * que el miniport de por terminado lo que habia enviado.
+ *
+ * Sin esto el miniport nunca ve terminar sus envios: su cerca se queda
+ * en el valor inicial y el motor de display no actualiza el scanout.
+ *
+ * Este planificador es un DPC periodico que hace exactamente eso:
+ */
+#define DXGK_FENCE_POLL_MS 20
+
+typedef NTSTATUS (NTAPI *DXGK_FENCE_DDI)(PVOID Context, PVOID Argument);
+
+static volatile LONG g_FenceLast = -1;
+static volatile LONG g_FencePolls;
+static volatile LONG g_FenceAdvanced;
+static volatile LONG g_FenceDpcEnqueued;
+
+static
+VOID
+NTAPI
+DxgkIntFencePollDpc(
+    _In_ PKDPC Dpc,
+    _In_opt_ PVOID DeferredContext,
+    _In_opt_ PVOID SystemArgument1,
+    _In_opt_ PVOID SystemArgument2)
+{
+    ULONG Fence[3] = { 0xFFFFFFFF, 0, 0 };
+    NTSTATUS Status;
+
+    UNREFERENCED_PARAMETER(Dpc);
+    UNREFERENCED_PARAMETER(DeferredContext);
+    UNREFERENCED_PARAMETER(SystemArgument1);
+    UNREFERENCED_PARAMETER(SystemArgument2);
+
+    if (!g_MiniportInterruptArmed)
+        return;
+
+    if (!g_MiniportInitData.DxgkDdiQueryCurrentFence)
+        return;
+
+    InterlockedIncrement(&g_FencePolls);
+
+    {
+        DXGK_FENCE_DDI QueryFence =
+            (DXGK_FENCE_DDI)g_MiniportInitData.DxgkDdiQueryCurrentFence;
+
+        Status = QueryFence(g_MiniportDeviceContext, Fence);
+    }
+    if (!NT_SUCCESS(Status))
+        return;
+
+    if (g_FenceLast < 0)
+    {
+        g_FenceLast = (LONG)Fence[0];
+        return;
+    }
+
+    if ((LONG)Fence[0] == g_FenceLast)
+        return;
+
+    /* La cerca avanzo: el miniport ya dio por terminado lo anterior.
+       Se le encola su DPC para que lo recoja. */
+    DPRINT1("DxgKrnl: cerca avanza %ld -> %ld\n", g_FenceLast, (LONG)Fence[0]);
+
+    g_FenceLast = (LONG)Fence[0];
+    InterlockedIncrement(&g_FenceAdvanced);
+
+    if (g_MiniportDpcReady && g_MiniportInitData.DxgkDdiDpcRoutine)
+    {
+        if (KeInsertQueueDpc(&g_MiniportDpc, NULL, NULL))
+        {
+            InterlockedIncrement(&g_FenceDpcEnqueued);
+        }
+    }
+
+    /* Y sigue sondeando: el DPC se reencola a si mismo. */
+    {
+        static KDPC PollDpc;
+
+        KeInitializeDpc(&PollDpc, DxgkIntFencePollDpc, NULL);
+        KeInsertQueueDpc(&PollDpc, NULL, NULL);
+    }
+}
+
+/*
+ * DxgkIntFencePollStart: arranca el planificador de la cerca.
+ */
+VOID
+DxgkIntFencePollStart(VOID)
+{
+    static KDPC PollDpc;
+
+    if (!g_MiniportInitData.DxgkDdiQueryCurrentFence)
+        return;
+
+    KeInitializeDpc(&PollDpc, DxgkIntFencePollDpc, NULL);
+
+    /* El DPC se reencola solo desde el propio DPC: asi sondea la cerca
+       cada DXGK_FENCE_POLL_MS milisegundos. */
+    KeInsertQueueDpc(&PollDpc, NULL, NULL);
+}
+
+/*
  * DxgkIntConnectInterrupt: conecta la interrupcion del adaptador con los
  * recursos TRADUCIDOS que trae el IRP_MN_START_DEVICE (el vector y el IRQL
  * del sistema, no la IRQ del bus). Un adaptador sin interrupcion no es un
@@ -1667,6 +1774,11 @@ DxgkIntConnectInterrupt(
     }
 
     DPRINT1("DxgKrnl: interrupcion del adaptador conectada\n");
+
+    /* El planificador de la cerca necesita la interrupcion conectada: es
+       lo que hace que el miniport avise de los envios terminados. */
+    DxgkIntFencePollStart();
+
     return STATUS_SUCCESS;
 }
 
@@ -1738,8 +1850,8 @@ DxgkCbSynchronizeExecution(
 
 /*
  * DxgkCbNotifyInterrupt: el miniport avisa desde su ISR de lo que acaba de
- * pasar (vsync, fin de un buffer de DMA). Sin planificador de GPU no hay a
- * quien avisar todavia. Corre a DIRQL: no se traza.
+ * pasar (vsync, fin de un buffer de DMA). Corre a DIRQL: solo se apunta,
+ * DxgkIntNotifyDump lo imprime despues.
  */
 /*
  * Lo que notifica el miniport desde su ISR, por tipo (1 DMA terminado,
@@ -1779,8 +1891,9 @@ DxgkIntNotifyDump(
 {
     ULONG Type;
 
-    DPRINT1("DxgKrnl: notify [%s]: ISR %ld (reclamadas %ld), DPC %ld\n",
-            When, g_IsrCalls, g_IsrClaimed, g_DpcCalls);
+    DPRINT1("DxgKrnl: notify [%s]: ISR %ld (reclamadas %ld), DPC %ld, cerca: sondeos %ld avances %ld dpc %ld\n",
+            When, g_IsrCalls, g_IsrClaimed, g_DpcCalls,
+            g_FencePolls, g_FenceAdvanced, g_FenceDpcEnqueued);
 
     for (Type = 0; Type < DXGK_NOTIFY_TYPES; Type++)
     {
