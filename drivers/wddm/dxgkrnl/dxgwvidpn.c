@@ -1137,21 +1137,25 @@ typedef struct _WV_ARG_SETVIDPNSOURCEVISIBILITY
  * (era de WDDM 1.0), asi que no se manda.
  */
 /*
- * Layout real de WDDM 1.3. El driver lee los offsets 0x08, 0x10 y 0x14
- * de este argumento (comprobado desensamblando su rutina de commit,
- * RVA 0x69D8E7), asi que si el argumento se queda corto lee basura y el
- * commit falla con STATUS_NO_MEMORY.
+ * Layout real de WDDM 1.x, taken del WDK 8.1 (tools/nt6/wdk81/d3dkmddi.h):
+ *
+ *   hFunctionalVidPn          0x00
+ *   AffectedVidPnSourceId     0x04
+ *   MonitorConnectivityChecks 0x08
+ *   hPrimaryAllocation        0x0C   <- el handle que devuelve CreateAllocation
+ *   Flags                     0x10
+ *
+ * Antes se mandaba un pPath en el sitio de MonitorConnectivityChecks y
+ * hPrimaryAllocation a NULL, y el driver leia basura: por eso el commit
+ * devolvia STATUS_NO_MEMORY.
  */
 typedef struct _WV_ARG_COMMITVIDPN
 {
     PVOID hFunctionalVidPn;       /* 0x00 */
     ULONG AffectedVidPnSourceId;   /* 0x04 */
-    PVOID pPath;                   /* 0x08 */
-    PVOID Field08;                 /* 0x0C */
-    PVOID Field10;                 /* 0x10 */
-    PVOID Field14;                 /* 0x14 */
-    ULONG Field18;                 /* 0x18 */
-    ULONG Field1C;                 /* 0x1C */
+    ULONG MonitorConnectivityChecks;/* 0x08 */
+    PVOID hPrimaryAllocation;      /* 0x0C */
+    ULONG Flags;                   /* 0x10 */
 } WV_ARG_COMMITVIDPN;
 #include <poppack.h>
 
@@ -1492,12 +1496,9 @@ DxgkIntWvModeset(
              */
             CommitArg.hFunctionalVidPn = (PVOID)&RealVidPn;
             CommitArg.AffectedVidPnSourceId = 0;
-            CommitArg.pPath = &RealVidPn.Path;
-            CommitArg.Field08 = &RealVidPn.Path;
-            CommitArg.Field10 = &RealVidPn.Path;
-            CommitArg.Field14 = &SourceAddress;
-            CommitArg.Field18 = 0;
-            CommitArg.Field1C = 0;
+            CommitArg.MonitorConnectivityChecks = 2;
+            CommitArg.hPrimaryAllocation = Allocation.hAllocation;
+            CommitArg.Flags = 0;
 
             DPRINT1("DxgKrnl: TAMANO source address = %lu, offset phys %lu, offset seg %lu\n",
         (ULONG)sizeof(DXGK_VIDEO_SOURCE_ADDRESS),
