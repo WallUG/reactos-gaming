@@ -378,20 +378,75 @@ ProbeCreateAllocation(VOID)
         Arg.StandardAllocationType = 1;
         Arg.pData = &Primary;
 
+        /*
+         * El protocolo es de dos fases. En la primera el driver solo dice
+         * de quantos bytes necesita cada cosa (los llama "tamanos"); en la
+         * segunda el kernel le da los buffers y el driver escribe dentro.
+         * Con solo la primera fase no hay datos: el puntero sigue a NULL.
+         */
         Status = GetStandard(Context, &Arg);
-        DPRINT1("DxgKrnl: probe: GetStandardAllocationDriverData -> 0x%lx\n", (ULONG)Status);
+        DPRINT1("DxgKrnl: probe: GetStandardAllocationDriverData (tamanos) -> 0x%lx\n", (ULONG)Status);
         if (!NT_SUCCESS(Status))
             return;
 
         PrivateSize = Arg.AllocationPrivateDriverDataSize;
         ResourceSize = Arg.ResourcePrivateDriverDataSize;
-        PrivateData = Arg.pAllocationPrivateDriverData;
         DPRINT1("DxgKrnl: probe: datos privados %lu bytes (recurso %lu)\n",
                 PrivateSize, ResourceSize);
         GotData = TRUE;
+
+        if ((PrivateSize == 0) || (PrivateSize > 0x800) ||
+            (ResourceSize > 0x800))
+        {
+            DPRINT1("DxgKrnl: probe: tamanos no utilizables\n");
+            GotData = FALSE;
+        }
     }
 
-    if (!GotData || !PrivateData || (PrivateSize == 0) || (PrivateSize > 0x1000))
+    if (GotData)
+    {
+        /* Segunda fase: los buffers. El de la asignacion en el principio
+           del buffer, el del recurso detras. */
+        PUCHAR Buffer = ExAllocatePoolWithTag(NonPagedPool, 0x2000, PROBE_TAG);
+        PROBE_GETSTANDARDALLOCATION Arg;
+        PROBE_SHAREDPRIMARY Primary;
+
+        if (!Buffer)
+        {
+            DPRINT1("DxgKrnl: probe: sin memoria para los buffers\n");
+            return;
+        }
+
+        RtlZeroMemory(Buffer, 0x2000);
+
+        Primary.Width = 1024;
+        Primary.Height = 768;
+        Primary.Format = 22;            /* X8R8G8B8 */
+        Primary.RefreshNumerator = 60;
+        Primary.RefreshDenominator = 1;
+        Primary.VidPnSourceId = 0;
+
+        RtlZeroMemory(&Arg, sizeof(Arg));
+        Arg.StandardAllocationType = 1;
+        Arg.pData = &Primary;
+        Arg.pAllocationPrivateDriverData = Buffer;
+        Arg.AllocationPrivateDriverDataSize = PrivateSize;
+        Arg.pResourcePrivateDriverData = ResourceSize ? (Buffer + 0x1000) : NULL;
+        Arg.ResourcePrivateDriverDataSize = ResourceSize;
+
+        Status = GetStandard(Context, &Arg);
+        DPRINT1("DxgKrnl: probe: GetStandardAllocationDriverData (datos) -> 0x%lx\n", (ULONG)Status);
+        if (!NT_SUCCESS(Status))
+        {
+            ExFreePoolWithTag(Buffer, PROBE_TAG);
+            return;
+        }
+
+        PrivateData = Buffer;
+        ProbeDump("primaria", Buffer, min(64, (PrivateSize + 31) / 32 * 8));
+    }
+
+    if (!GotData || !PrivateData)
     {
         DPRINT1("DxgKrnl: probe: no hay datos privados utilizables\n");
         return;
