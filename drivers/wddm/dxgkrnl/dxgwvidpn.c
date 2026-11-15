@@ -1792,21 +1792,57 @@ WvFillPrimary(
             DPRINT1("DxgKrnl: wvidpn: variante B: buffer contiguo en 0x%llx\n",
                     g_WvPaging.SubmitAddress);
 
-            RtlZeroMemory(&Arg, sizeof(Arg));
-            Arg.Operation = WV_OP_FILL;
-            Arg.Fill.hAllocation = hPrimary;
-            Arg.Fill.FillSize = Width * Height * 4;
-            Arg.Fill.FillPattern = 0x000000FF;
-            Arg.Fill.Destination.SegmentId = WV_PRIMARY_SEGMENT;
-            Arg.Fill.Destination.SegmentAddress = 0;
+            /*
+             * Una secuencia de colores separados por 8 segundos, cada uno
+             * anunciado en el log en el momento del envio. Si una zona del
+             * monitor sigue exactamente esta secuencia, es la que escribe
+             * el relleno, y su tamano dice cuanto de la primaria cubre.
+             */
+            {
+                static const struct { ULONG Color; PCSTR Name; } Sequence[] =
+                {
+                    { 0x00FF0000, "ROJO" },
+                    { 0x0000FF00, "VERDE" },
+                    { 0x000000FF, "AZUL" },
+                    { 0x00FFFFFF, "BLANCO" },
+                    { 0x00000000, "NEGRO" },
+                };
+                ULONG Step;
 
-            Status = WvBuildAndSubmit(Context, &Arg, "B relleno azul");
-            DPRINT1("DxgKrnl: wvidpn: variante B -> 0x%lx. MIRA EL MONITOR: azul?\n",
-                    (ULONG)Status);
+                for (Step = 0; Step < RTL_NUMBER_OF(Sequence); Step++)
+                {
+                    LARGE_INTEGER Pause;
+
+                    RtlZeroMemory(g_WvPaging.Buffer, WV_PAGING_BUFFER_SIZE);
+                    RtlZeroMemory(&Arg, sizeof(Arg));
+                    Arg.Operation = WV_OP_FILL;
+                    Arg.Fill.hAllocation = hPrimary;
+                    Arg.Fill.FillSize = Width * Height * 4;
+                    Arg.Fill.FillPattern = Sequence[Step].Color;
+                    Arg.Fill.Destination.SegmentId = WV_PRIMARY_SEGMENT;
+                    Arg.Fill.Destination.SegmentAddress = 0;
+
+                    DPRINT1("DxgKrnl: wvidpn: ===== AHORA: %s (paso %lu de %lu) =====\n",
+                            Sequence[Step].Name, Step + 1, (ULONG)RTL_NUMBER_OF(Sequence));
+                    Status = WvBuildAndSubmit(Context, &Arg, Sequence[Step].Name);
+
+                    Pause.QuadPart = -8LL * 10000000LL;
+                    KeDelayExecutionThread(KernelMode, FALSE, &Pause);
+                }
+
+                DPRINT1("DxgKrnl: wvidpn: ===== FIN DE LA SECUENCIA =====\n");
+            }
         }
 
         g_WvPaging.Buffer = NULL;
     }
+
+    /*
+     * La variante A (buffer en la apertura) no se ejecuta: su mapeo lo
+     * tiene que hacer la GPU desde un buffer que todavia no ve, y mezclaba
+     * cambios en el monitor con los de la variante B.
+     */
+    return;
 
     /* 2b. Variante A: el buffer mapeado al principio de la apertura */
     g_WvPaging.SubmitSegment = WV_APERTURE_SEGMENT;
