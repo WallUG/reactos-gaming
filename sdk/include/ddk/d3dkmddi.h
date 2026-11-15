@@ -1009,15 +1009,43 @@ typedef enum _DXGK_VIDEO_SOURCE_ADDRESS_TYPE
     DXGK_VIDEO_SOURCE_ADDRESS_TYPE_SEGMENT
 } DXGK_VIDEO_SOURCE_ADDRESS_TYPE;
 
+/*
+ * En Windows PHYSICAL_ADDRESS es una union de dos ULONG (LowPart,
+ * HighPart), con alineacion 4. En ReactOS es un LARGE_INTEGER, con
+ * alineacion 8, y eso desplaza todos los campos que van despues: la
+ * direccion fisica caeria en el offset 0x10 en vez del 0xC, que es donde
+ * la lee el miniport, y el tamano de la estructura no seria el de Windows.
+ *
+ * Por eso aqui se usa el layout de Windows, que es el que espera el
+ * driver: el miniport copia 0x44 bytes de esta estructura.
+ */
+typedef union _DXGK_PHYSICAL_ADDRESS
+{
+    struct
+    {
+        ULONG LowPart;
+        ULONG HighPart;
+    };
+    LONGLONG QuadPart;
+} DXGK_PHYSICAL_ADDRESS;
+
 typedef struct _DXGK_VIDEO_SOURCE_ADDRESS
 {
     DXGK_VIDEO_SOURCE_ADDRESS_TYPE AddressType;
     UINT ContextID;
     UINT CompensationOffset;
-    PHYSICAL_ADDRESS PhysicalAddress;
+    DXGK_PHYSICAL_ADDRESS PhysicalAddress;
     UINT SegmentId;
     UINT SizePitchInformation;
+    /* El resto de la estructura de WDDM 1.3 (DXGK_VIDEO_SOURCE_PLANAR_INFO).
+       El miniport copia 0x44 bytes de aqui, asi que el tamano importa. */
+    UINT PlanarInfo[10];
 } DXGK_VIDEO_SOURCE_ADDRESS, *PDXGK_VIDEO_SOURCE_ADDRESS;
+
+
+
+
+
 
 typedef struct _DXGK_VIDPN_SOURCE_PRIMARY
 {

@@ -1399,7 +1399,11 @@ DxgkIntWvModeset(
             CommitArg.AffectedVidPnSourceId = 0;
             CommitArg.pPath = &RealVidPn.Path;
 
-            DPRINT1("DxgKrnl: wvidpn: commit %lu: handle %p, direccion 0x%llx, segmento %lu, pitch %lu\n",
+            DPRINT1("DxgKrnl: TAMANO source address = %lu, offset phys %lu, offset seg %lu\n",
+        (ULONG)sizeof(DXGK_VIDEO_SOURCE_ADDRESS),
+        (ULONG)offsetof(DXGK_VIDEO_SOURCE_ADDRESS, PhysicalAddress),
+        (ULONG)offsetof(DXGK_VIDEO_SOURCE_ADDRESS, SegmentId));
+    DPRINT1("DxgKrnl: wvidpn: commit %lu: handle %p, direccion 0x%llx, segmento %lu, pitch %lu\n",
                     Attempt, CommitArg.hFunctionalVidPn,
                     (ULONGLONG)SourceAddress.PhysicalAddress.QuadPart,
                     SourceAddress.SegmentId,

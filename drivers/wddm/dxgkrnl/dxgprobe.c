@@ -461,14 +461,25 @@ ProbeCreateAllocation(VOID)
      * primero).
      */
     {
-        static const struct { ULONG Flags; ULONG Alignment; ULONG SegSet; ULONG Size; } Variants[] =
+        /*
+         * Variantes. Lo que mas se ha probado ya (flags, alineacion y
+         * conjuntos de segmentos) no era: el driver devolvia
+         * INVALID_PARAMETER en todos los casos. Lo que queda, y es lo que
+         * hace Windows, es pasarle los 508 bytes de datos privados (la
+         * firma "NVDA") como pPrivateDriverData de la asignacion: en
+         * Windows la superficie primaria lleva esos datos.
+         *
+         * Ademas se prueba con hResource no nulo (un handle de nuestra
+         * tabla), que en Windows es un handle real y no NULL.
+         */
+        static const struct { ULONG Flags; ULONG Alignment; ULONG SegSet; ULONG Size; BOOLEAN WithPrivate; BOOLEAN WithResource; } Variants[] =
         {
-            { 0x00000000,    0, 0x1, 1024 * 768 * 4 },
-            { 0x00000000,  512, 0x1, 1024 * 768 * 4 },
-            { 0x00000000, 4096, 0x1, 1024 * 768 * 4 },
-            { 0x00000000,  512, 0x3, 1024 * 768 * 4 },
-            { 0x00000001,  512, 0x1, 1024 * 768 * 4 },
-            { 0x00000000,  512, 0x1, 1024 * 768 },
+            { 0x00000000,  512, 0x1, 1024 * 768 * 4, TRUE,  FALSE },
+            { 0x00000000,  512, 0x1, 1024 * 768 * 4, FALSE, TRUE  },
+            { 0x00000000,  512, 0x1, 1024 * 768 * 4, TRUE,  TRUE  },
+            { 0x00000001,  512, 0x1, 1024 * 768 * 4, TRUE,  TRUE  },
+            { 0x00000011,  512, 0x1, 1024 * 768 * 4, TRUE,  TRUE  },
+            { 0x00000000,    0, 0x1, 1024 * 768 * 4, TRUE,  FALSE },
         };
         ULONG Variant;
 
@@ -484,11 +495,13 @@ ProbeCreateAllocation(VOID)
             Arg.PrivateDriverDataSize = PrivateSize;
             Arg.NumAllocations = 1;
             Arg.pAllocationInfo = &Info;
-            Arg.hResource = NULL;
+            Arg.hResource = Variants[Variant].WithResource ?
+                (PVOID)DxgkIntCreateHandle(0x52455300 /* 'RES\0' */, PrivateData, PrivateSize) :
+                NULL;
             Arg.Flags.Value = 0;
 
-            Info.pPrivateDriverData = NULL;
-            Info.PrivateDriverDataSize = 0;
+            Info.pPrivateDriverData = Variants[Variant].WithPrivate ? PrivateData : NULL;
+            Info.PrivateDriverDataSize = Variants[Variant].WithPrivate ? PrivateSize : 0;
             Info.Alignment = Variants[Variant].Alignment;
             Info.Size = Variants[Variant].Size;
             Info.PreferredSegment.SegmentId0 = 0;
@@ -499,9 +512,11 @@ ProbeCreateAllocation(VOID)
             Info.Flags.Value = Variants[Variant].Flags;
 
             Status = CreateAllocation(Context, &Arg);
-            DPRINT1("DxgKrnl: probe: CreateAllocation[%lu] flags 0x%lx align %lu seg 0x%lx size %lu -> 0x%lx, handle %p, size %lu\n",
+            DPRINT1("DxgKrnl: probe: CreateAllocation[%lu] flags 0x%lx align %lu seg 0x%lx size %lu privado %lu recurso %p -> 0x%lx, handle %p, size %lu\n",
                     Variant, Variants[Variant].Flags, Variants[Variant].Alignment,
                     Variants[Variant].SegSet, Variants[Variant].Size,
+                    Variants[Variant].WithPrivate ? PrivateSize : 0,
+                    Arg.hResource,
                     (ULONG)Status, Info.hAllocation, (ULONG)Info.Size);
             if (!NT_SUCCESS(Status))
                 continue;
