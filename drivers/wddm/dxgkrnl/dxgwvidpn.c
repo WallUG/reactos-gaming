@@ -1692,7 +1692,7 @@ WvBuildAndSubmit(
         {
             ULONG Dump;
 
-            for (Dump = 0; Dump < min(Used, 32) / 4; Dump += 4)
+            for (Dump = 0; Dump < min(Used, 512) / 4; Dump += 4)
             {
                 PULONG W = (PULONG)g_WvPaging.Buffer + Dump;
                 DPRINT1("DxgKrnl: wvidpn:   cmd +%02lx: %08lx %08lx %08lx %08lx\n",
@@ -1799,13 +1799,16 @@ WvFillPrimary(
              * el relleno, y su tamano dice cuanto de la primaria cubre.
              */
             {
-                static const struct { ULONG Color; PCSTR Name; } Sequence[] =
+                /*
+                 * Dos tamanos: la primaria (3 MB) y cuatro veces mas. Si la
+                 * franja que cambia crece con el segundo, el relleno es
+                 * lineal desde la direccion 0 y el scanout lee mas alla.
+                 */
+                static const struct { ULONG Color; ULONG Size; PCSTR Name; } Sequence[] =
                 {
-                    { 0x00FF0000, "ROJO" },
-                    { 0x0000FF00, "VERDE" },
-                    { 0x000000FF, "AZUL" },
-                    { 0x00FFFFFF, "BLANCO" },
-                    { 0x00000000, "NEGRO" },
+                    { 0x00FFFFFF, 3 * 1024 * 1024, "BLANCO, 3 MB" },
+                    { 0x00FF0000, 12 * 1024 * 1024, "ROJO, 12 MB" },
+                    { 0x0000FF00, 3 * 1024 * 1024, "VERDE, 3 MB" },
                 };
                 ULONG Step;
 
@@ -1817,7 +1820,7 @@ WvFillPrimary(
                     RtlZeroMemory(&Arg, sizeof(Arg));
                     Arg.Operation = WV_OP_FILL;
                     Arg.Fill.hAllocation = hPrimary;
-                    Arg.Fill.FillSize = Width * Height * 4;
+                    Arg.Fill.FillSize = Sequence[Step].Size;
                     Arg.Fill.FillPattern = Sequence[Step].Color;
                     Arg.Fill.Destination.SegmentId = WV_PRIMARY_SEGMENT;
                     Arg.Fill.Destination.SegmentAddress = 0;
