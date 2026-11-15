@@ -334,21 +334,21 @@ ProbeDump(
  * encola trabajo y lo espera, el watchdog del kernel ("DPC routine > 1 sec")
  * no salta porque no estamos en un DPC.
  */
-static
 VOID
-ProbeCreateAllocation(VOID)
+DxgkIntProbeCreatePrimarySurface(
+    _In_ PVOID Context,
+    _Out_ DXGK_ALLOCATIONINFO *Info)
 {
     PROBE_DDI GetStandard = (PROBE_DDI)g_MiniportInitData.DxgkDdiGetStandardAllocationDriverData;
     PROBE_DDI CreateAllocation = (PROBE_DDI)g_MiniportInitData.DxgkDdiCreateAllocation;
-    PROBE_DDI SetSourceAddress = (PROBE_DDI)g_MiniportInitData.DxgkDdiSetVidPnSourceAddress;
-    PVOID Context = g_MiniportDeviceContext;
+    PROBE_GETSTANDARDALLOCATION Arg;
+    PROBE_SHAREDPRIMARY Primary;
     PUCHAR PrivateData = NULL;
     ULONG PrivateSize = 0;
     ULONG ResourceSize = 0;
     NTSTATUS Status;
-    BOOLEAN GotData = FALSE;
 
-    DPRINT1("DxgKrnl: probe: creando la superficie primaria\n");
+    RtlZeroMemory(Info, sizeof(*Info));
 
     if (!ProbeInMiniport(GetStandard) || !ProbeInMiniport(CreateAllocation))
     {
@@ -356,194 +356,90 @@ ProbeCreateAllocation(VOID)
         return;
     }
 
-    /* 1. Los datos privados de la primaria */
+    /* Los datos de la primaria van en pData. Sin ellos el driver busca una
+       superficie que no existe y desreferencia un puntero nulo. */
+    Primary.Width = 1024;
+    Primary.Height = 768;
+    Primary.Format = 22;            /* X8R8G8B8 */
+    Primary.RefreshNumerator = 60;
+    Primary.RefreshDenominator = 1;
+    Primary.VidPnSourceId = 0;
+
+    /* Fase 1: el driver dice de quantos bytes necesita cada cosa. */
+    RtlZeroMemory(&Arg, sizeof(Arg));
+    Arg.StandardAllocationType = 1;
+    Arg.pData = &Primary;
+
+    Status = GetStandard(Context, &Arg);
+    DPRINT1("DxgKrnl: probe: GetStandardAllocationDriverData (tamanos) -> 0x%lx\n", (ULONG)Status);
+    if (!NT_SUCCESS(Status))
+        return;
+
+    PrivateSize = Arg.AllocationPrivateDriverDataSize;
+    ResourceSize = Arg.ResourcePrivateDriverDataSize;
+    DPRINT1("DxgKrnl: probe: datos privados %lu bytes (recurso %lu)\n",
+            PrivateSize, ResourceSize);
+
+    if ((PrivateSize == 0) || (PrivateSize > 0x800) || (ResourceSize > 0x800))
     {
-        PROBE_GETSTANDARDALLOCATION Arg;
-        PROBE_SHAREDPRIMARY Primary;
-
-        /*
-         * Los datos de la primaria van en pData. Sin ellos el driver
-         * busca una superficie que no existe y desreferencia un puntero
-         * nulo: con pData = NULL, GetStandardAllocationDriverData lee en
-         * [NULL+0x14] y peta (nvlddmkm+0xB39B4, CR2 = 0x14).
-         */
-        Primary.Width = 1024;
-        Primary.Height = 768;
-        Primary.Format = 22;            /* X8R8G8B8 */
-        Primary.RefreshNumerator = 60;
-        Primary.RefreshDenominator = 1;
-        Primary.VidPnSourceId = 0;
-
-        RtlZeroMemory(&Arg, sizeof(Arg));
-        Arg.StandardAllocationType = 1;
-        Arg.pData = &Primary;
-
-        /*
-         * El protocolo es de dos fases. En la primera el driver solo dice
-         * de quantos bytes necesita cada cosa (los llama "tamanos"); en la
-         * segunda el kernel le da los buffers y el driver escribe dentro.
-         * Con solo la primera fase no hay datos: el puntero sigue a NULL.
-         */
-        Status = GetStandard(Context, &Arg);
-        DPRINT1("DxgKrnl: probe: GetStandardAllocationDriverData (tamanos) -> 0x%lx\n", (ULONG)Status);
-        if (!NT_SUCCESS(Status))
-            return;
-
-        PrivateSize = Arg.AllocationPrivateDriverDataSize;
-        ResourceSize = Arg.ResourcePrivateDriverDataSize;
-        DPRINT1("DxgKrnl: probe: datos privados %lu bytes (recurso %lu)\n",
-                PrivateSize, ResourceSize);
-        GotData = TRUE;
-
-        if ((PrivateSize == 0) || (PrivateSize > 0x800) ||
-            (ResourceSize > 0x800))
-        {
-            DPRINT1("DxgKrnl: probe: tamanos no utilizables\n");
-            GotData = FALSE;
-        }
-    }
-
-    if (GotData)
-    {
-        /* Segunda fase: los buffers. El de la asignacion en el principio
-           del buffer, el del recurso detras. */
-        PUCHAR Buffer = ExAllocatePoolWithTag(NonPagedPool, 0x2000, PROBE_TAG);
-        PROBE_GETSTANDARDALLOCATION Arg;
-        PROBE_SHAREDPRIMARY Primary;
-
-        if (!Buffer)
-        {
-            DPRINT1("DxgKrnl: probe: sin memoria para los buffers\n");
-            return;
-        }
-
-        RtlZeroMemory(Buffer, 0x2000);
-
-        Primary.Width = 1024;
-        Primary.Height = 768;
-        Primary.Format = 22;            /* X8R8G8B8 */
-        Primary.RefreshNumerator = 60;
-        Primary.RefreshDenominator = 1;
-        Primary.VidPnSourceId = 0;
-
-        RtlZeroMemory(&Arg, sizeof(Arg));
-        Arg.StandardAllocationType = 1;
-        Arg.pData = &Primary;
-        Arg.pAllocationPrivateDriverData = Buffer;
-        Arg.AllocationPrivateDriverDataSize = PrivateSize;
-        Arg.pResourcePrivateDriverData = ResourceSize ? (Buffer + 0x1000) : NULL;
-        Arg.ResourcePrivateDriverDataSize = ResourceSize;
-
-        Status = GetStandard(Context, &Arg);
-        DPRINT1("DxgKrnl: probe: GetStandardAllocationDriverData (datos) -> 0x%lx\n", (ULONG)Status);
-        if (!NT_SUCCESS(Status))
-        {
-            ExFreePoolWithTag(Buffer, PROBE_TAG);
-            return;
-        }
-
-        PrivateData = Buffer;
-        ProbeDump("primaria", Buffer, min(64, (PrivateSize + 31) / 32 * 8));
-    }
-
-    if (!GotData || !PrivateData)
-    {
-        DPRINT1("DxgKrnl: probe: no hay datos privados utilizables\n");
+        DPRINT1("DxgKrnl: probe: tamanos no utilizables\n");
         return;
     }
 
-    /*
-     * 2. La asignacion. El driver contestaba INVALID_PARAMETER, asi que
-     * se prueban varias combinaciones en el mismo arranque en vez de uno
-     * por arranque. Las diferencias son los flags (CpuVisible solo vale
-     * con ExistingSysMem), la alineacion (0 no es una alineacion) y los
-     * conjuntos de segmentos (el driver dio 2 segmentos, el bit 0 es el
-     * primero).
-     */
+    /* Fase 2: el kernel da los buffers y el driver escribe dentro. */
+    PrivateData = ExAllocatePoolWithTag(NonPagedPool, 0x2000, PROBE_TAG);
+    if (!PrivateData)
+        return;
+    RtlZeroMemory(PrivateData, 0x2000);
+
+    RtlZeroMemory(&Arg, sizeof(Arg));
+    Arg.StandardAllocationType = 1;
+    Arg.pData = &Primary;
+    Arg.pAllocationPrivateDriverData = PrivateData;
+    Arg.AllocationPrivateDriverDataSize = PrivateSize;
+    Arg.pResourcePrivateDriverData = ResourceSize ? (PrivateData + 0x1000) : NULL;
+    Arg.ResourcePrivateDriverDataSize = ResourceSize;
+
+    Status = GetStandard(Context, &Arg);
+    DPRINT1("DxgKrnl: probe: GetStandardAllocationDriverData (datos) -> 0x%lx\n", (ULONG)Status);
+    if (!NT_SUCCESS(Status))
     {
-        /*
-         * Variantes. Lo que mas se ha probado ya (flags, alineacion y
-         * conjuntos de segmentos) no era: el driver devolvia
-         * INVALID_PARAMETER en todos los casos. Lo que queda, y es lo que
-         * hace Windows, es pasarle los 508 bytes de datos privados (la
-         * firma "NVDA") como pPrivateDriverData de la asignacion: en
-         * Windows la superficie primaria lleva esos datos.
-         *
-         * Ademas se prueba con hResource no nulo (un handle de nuestra
-         * tabla), que en Windows es un handle real y no NULL.
-         */
-        static const struct { ULONG Flags; ULONG Alignment; ULONG SegSet; ULONG Size; BOOLEAN WithPrivate; BOOLEAN WithResource; } Variants[] =
-        {
-            { 0x00000000,  512, 0x1, 1024 * 768 * 4, TRUE,  FALSE },
-            { 0x00000000,  512, 0x1, 1024 * 768 * 4, FALSE, TRUE  },
-            { 0x00000000,  512, 0x1, 1024 * 768 * 4, TRUE,  TRUE  },
-            { 0x00000001,  512, 0x1, 1024 * 768 * 4, TRUE,  TRUE  },
-            { 0x00000011,  512, 0x1, 1024 * 768 * 4, TRUE,  TRUE  },
-            { 0x00000000,    0, 0x1, 1024 * 768 * 4, TRUE,  FALSE },
-        };
-        ULONG Variant;
+        ExFreePoolWithTag(PrivateData, PROBE_TAG);
+        return;
+    }
 
-        for (Variant = 0; Variant < RTL_NUMBER_OF(Variants); Variant++)
-        {
-            DXGKARG_CREATEALLOCATION Arg;
-            DXGK_ALLOCATIONINFO Info;
+    ProbeDump("primaria", PrivateData, min(64, (PrivateSize + 31) / 32 * 8));
 
-            RtlZeroMemory(&Arg, sizeof(Arg));
-            RtlZeroMemory(&Info, sizeof(Info));
+    /* La asignacion. Los 508 bytes de datos privados (la firma "NVDA") van
+       en pPrivateDriverData: es lo que hace Windows para la superficie
+       primaria, y es lo que hacia que el driver lo aceptara. */
+    {
+        DXGKARG_CREATEALLOCATION CreateArg;
 
-            Arg.pPrivateDriverData = PrivateData;
-            Arg.PrivateDriverDataSize = PrivateSize;
-            Arg.NumAllocations = 1;
-            Arg.pAllocationInfo = &Info;
-            Arg.hResource = Variants[Variant].WithResource ?
-                (PVOID)DxgkIntCreateHandle(0x52455300 /* 'RES\0' */, PrivateData, PrivateSize) :
-                NULL;
-            Arg.Flags.Value = 0;
+        RtlZeroMemory(&CreateArg, sizeof(CreateArg));
+        RtlZeroMemory(Info, sizeof(*Info));
 
-            Info.pPrivateDriverData = Variants[Variant].WithPrivate ? PrivateData : NULL;
-            Info.PrivateDriverDataSize = Variants[Variant].WithPrivate ? PrivateSize : 0;
-            Info.Alignment = Variants[Variant].Alignment;
-            Info.Size = Variants[Variant].Size;
-            Info.PreferredSegment.SegmentId0 = 0;
-            Info.PreferredSegment.Direction0 = 0;
-            Info.SupportedReadSegmentSet = Variants[Variant].SegSet;
-            Info.SupportedWriteSegmentSet = Variants[Variant].SegSet;
-            Info.EvictionSegmentSet = Variants[Variant].SegSet;
-            Info.Flags.Value = Variants[Variant].Flags;
+        CreateArg.pPrivateDriverData = PrivateData;
+        CreateArg.PrivateDriverDataSize = PrivateSize;
+        CreateArg.NumAllocations = 1;
+        CreateArg.pAllocationInfo = Info;
+        CreateArg.hResource = NULL;
+        CreateArg.Flags.Value = 0;
 
-            Status = CreateAllocation(Context, &Arg);
-            DPRINT1("DxgKrnl: probe: CreateAllocation[%lu] flags 0x%lx align %lu seg 0x%lx size %lu privado %lu recurso %p -> 0x%lx, handle %p, size %lu\n",
-                    Variant, Variants[Variant].Flags, Variants[Variant].Alignment,
-                    Variants[Variant].SegSet, Variants[Variant].Size,
-                    Variants[Variant].WithPrivate ? PrivateSize : 0,
-                    Arg.hResource,
-                    (ULONG)Status, Info.hAllocation, (ULONG)Info.Size);
-            if (!NT_SUCCESS(Status))
-                continue;
+        Info->pPrivateDriverData = PrivateData;
+        Info->PrivateDriverDataSize = PrivateSize;
+        Info->Alignment = 512;
+        Info->Size = 1024 * 768 * 4;
+        Info->PreferredSegment.SegmentId0 = 0;
+        Info->PreferredSegment.Direction0 = 0;
+        Info->SupportedReadSegmentSet = 1;
+        Info->SupportedWriteSegmentSet = 1;
+        Info->EvictionSegmentSet = 1;
+        Info->Flags.Value = 0;
 
-            /* 3. El source address: esto es lo que enciende la salida */
-            if (ProbeInMiniport(SetSourceAddress))
-            {
-                DXGKARG_SETVIDPNSOURCEADDRESS SourceArg;
-
-                RtlZeroMemory(&SourceArg, sizeof(SourceArg));
-                SourceArg.VidPnSourceId = 0;
-                SourceArg.PrimarySegment = 0;
-                SourceArg.hAllocation = Info.hAllocation;
-                SourceArg.ContextCount = 0;
-
-                Status = SetSourceAddress(Context, &SourceArg);
-                DPRINT1("DxgKrnl: probe: SetVidPnSourceAddress[%lu] -> 0x%lx\n",
-                        Variant, (ULONG)Status);
-                if (NT_SUCCESS(Status))
-                    break;
-            }
-            else
-            {
-                DPRINT1("DxgKrnl: probe: el miniport no tiene SetVidPnSourceAddress\n");
-                break;
-            }
-        }
+        Status = CreateAllocation(Context, &CreateArg);
+        DPRINT1("DxgKrnl: probe: CreateAllocation -> 0x%lx, handle %p, size %lu\n",
+                (ULONG)Status, Info->hAllocation, (ULONG)Info->Size);
     }
 }
 
@@ -725,7 +621,6 @@ ProbeWorker(
         g_ProbeStage = 3;
         DxgkIntProbeHardware("B");
         ProbeQueries();
-        ProbeCreateAllocation();
         DxgkIntProbeHardware("tras crear la primaria");
         DxgkIntNvLogDump();
         DPRINT1("DxgKrnl: probe: experimentos terminados\n");

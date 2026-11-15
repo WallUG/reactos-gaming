@@ -1026,7 +1026,9 @@ typedef union _DXGK_PHYSICAL_ADDRESS
         ULONG LowPart;
         ULONG HighPart;
     };
-    LONGLONG QuadPart;
+    /* Sin un LONGLONG aqui: en GCC alinearia la union a 8 y dejaria
+       4 bytes de relleno antes de PhysicalAddress, que es justo el
+       problema. El driver la lee en el offset 0xC. */
 } DXGK_PHYSICAL_ADDRESS;
 
 typedef struct _DXGK_VIDEO_SOURCE_ADDRESS

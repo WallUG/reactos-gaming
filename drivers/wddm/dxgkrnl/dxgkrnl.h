@@ -451,6 +451,11 @@ typedef struct _DXGK_HANDLE_ENTRY
 
 #define DXGK_HANDLE_MAGIC 0x484B4744  /* 'DGKH' */
 
+VOID
+DxgkIntProbeCreatePrimarySurface(
+    _In_ PVOID Context,
+    _Out_ DXGK_ALLOCATIONINFO *Info);
+
 D3DKMT_HANDLE
 DxgkIntCreateHandle(
     _In_ ULONG Tag,
