@@ -1191,6 +1191,9 @@ DxgkIntWvModeset(
 {
     WV_DDI EnumCofunc = (WV_DDI)g_MiniportInitData.DxgkDdiEnumVidPnCofuncModality;
     WV_DDI Commit = (WV_DDI)g_MiniportInitData.DxgkDdiCommitVidPn;
+    WV_DDI SetSourceAddress =
+        (WV_DDI)g_MiniportInitData.DxgkDdiSetVidPnSourceAddress;
+    DXGK_ALLOCATIONINFO Allocation;
     WV_ARG_ENUMVIDPNCOFUNCMODALITY EnumArg;
     WV_ARG_COMMITVIDPN CommitArg;
     D3DKMDT_VIDPN_SOURCE_MODE *SourceMode;
@@ -1339,10 +1342,6 @@ DxgkIntWvModeset(
      * STATUS_NO_MEMORY.
      */
     {
-        DXGK_ALLOCATIONINFO Allocation;
-        WV_DDI SetSourceAddress =
-            (WV_DDI)g_MiniportInitData.DxgkDdiSetVidPnSourceAddress;
-
         RtlZeroMemory(&Allocation, sizeof(Allocation));
         DxgkIntProbeCreatePrimarySurface(Context, &Allocation);
 
@@ -1469,9 +1468,15 @@ DxgkIntWvModeset(
 
             g_WvRealVidPn = &RealVidPn;
 
-            CommitArg.hFunctionalVidPn = (PVOID)DxgkIntCreateHandle(0x564E5031 /* 'VNP1' */,
-                                                            &RealVidPn,
-                                                            sizeof(RealVidPn));
+            /*
+             * hFunctionalVidPn es un puntero directo, no un handle: el
+             * driver no llama a DxgkCbGetHandleData para resolverlo (se
+             * comprobo en el log), lo lee tal cual. Y lo que lee es el
+             * path con la union Source/Target de WDDM 1.x: por eso el
+             * crash del 14 de noviembre 19:27 era [path.Source.Primary+4]
+             * seguido de [pSourceAddress+0x14].
+             */
+            CommitArg.hFunctionalVidPn = (PVOID)&RealVidPn.Path;
             CommitArg.AffectedVidPnSourceId = 0;
             CommitArg.pPath = &RealVidPn.Path;
 
@@ -1490,6 +1495,34 @@ DxgkIntWvModeset(
             DPRINT1("DxgKrnl: wvidpn: CommitVidPn (real) %lu -> 0x%lx\n", Attempt, (ULONG)Status);
 
             DxgkIntProbeHardware("despues del commit real");
+
+            /*
+             * Y despues, la direccion de la superficie. En Windows el
+             * orden es commit -> SetVidPnSourceAddress: el commit
+             * establece la topologia y despues se le dice al driver
+             * donde esta la fuente de esa topologia.
+             */
+            if (NT_SUCCESS(Status) && WvInMiniport(SetSourceAddress))
+            {
+                DXGKARG_SETVIDPNSOURCEADDRESS SourceArg;
+
+                RtlZeroMemory(&SourceArg, sizeof(SourceArg));
+                SourceArg.VidPnSourceId = 0;
+                SourceArg.PrimarySegment = 0;
+                SourceArg.PrimaryAddress.LowPart = (ULONG)Bases[Attempt];
+                SourceArg.PrimaryAddress.HighPart = (ULONG)(Bases[Attempt] >> 32);
+                SourceArg.hAllocation = Allocation.hAllocation;
+                SourceArg.ContextCount = 0;
+
+                DPRINT1("DxgKrnl: wvidpn: SetVidPnSourceAddress (tras commit) %lu: direccion 0x%llx\n",
+                        Attempt, (ULONGLONG)Bases[Attempt]);
+
+                Status = SetSourceAddress(Context, &SourceArg);
+                DPRINT1("DxgKrnl: wvidpn: SetVidPnSourceAddress (tras commit) %lu -> 0x%lx\n",
+                        Attempt, (ULONG)Status);
+
+                DxgkIntProbeHardware("despues del source address");
+            }
         }
     }
 
