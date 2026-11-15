@@ -72,6 +72,9 @@ typedef struct _WV_VIDPN
 } WV_VIDPN, *PWV_VIDPN;
 
 static WV_VIDPN g_WvVidPn;
+
+/* Puntero al VidPn real que se le pasa en el commit. */
+static PVOID g_WvRealVidPn = NULL;
 static ULONG g_WvNextModeId = 1;
 static ULONG g_WvTraceBudget = 400;
 
@@ -1127,13 +1130,17 @@ typedef struct _WV_ARG_SETVIDPNSOURCEVISIBILITY
     BOOLEAN Visible;
 } WV_ARG_SETVIDPNSOURCEVISIBILITY;
 
+/*
+ * Layout real de WDDM 1.x (DXGKARG_COMMITVIDPN). El miniport recibe el
+ * VidPn por el handle hFunctionalVidPn y lo resuelve con
+ * DxgkCbGetHandleData; MonitorConnectivityChecks no existe en ese layout
+ * (era de WDDM 1.0), asi que no se manda.
+ */
 typedef struct _WV_ARG_COMMITVIDPN
 {
     PVOID hFunctionalVidPn;
     ULONG AffectedVidPnSourceId;
-    ULONG MonitorConnectivityChecks;    /* 2 = se exigen */
-    PVOID hPrimaryAllocation;
-    ULONG Flags;
+    PVOID pPath;
 } WV_ARG_COMMITVIDPN;
 #include <poppack.h>
 
@@ -1322,12 +1329,89 @@ DxgkIntWvModeset(
         return;
     }
 
-    /* 5. El commit, todavia sin superficie primaria */
-    CommitArg.hFunctionalVidPn = VidPn;
-    CommitArg.AffectedVidPnSourceId = 0;
-    CommitArg.MonitorConnectivityChecks = 2;
-    CommitArg.hPrimaryAllocation = NULL;
-    CommitArg.Flags = 0;
+    /*
+     * 5. El commit, con el VidPn en el layout real de WDDM.
+     *
+     * El miniport resuelve el hFunctionalVidPn con DxgkCbGetHandleData y
+     * de ahi lee la fuente: DXGK_VIDPN_SOURCE_PRIMARY.pSourceAddress, que
+     * es un puntero a DXGK_VIDEO_SOURCE_ADDRESS. Sin eso el driver no
+     * tiene direccion que escanear, no reprograma el CRTC y no hay senal.
+     *
+     * La direccion es la base del segmento 0, que es lo que devolvio el
+     * driver en DxgkDdiQueryAdapterInfo (QUERYSEGMENT).
+     */
+    {
+        D3DKMDT_VIDEO_SIGNAL_INFO *Signal =
+            &VidPn->Target->Modes[VidPn->Target->Pinned].VideoSignalInfo;
+
+        /*
+         * El miniport resuelve el hFunctionalVidPn con
+         * DxgkCbGetHandleData y de ahi lee la fuente:
+         * DXGK_VIDPN_SOURCE_PRIMARY.pSourceAddress, un puntero a
+         * DXGK_VIDEO_SOURCE_ADDRESS. Sin eso el driver no tiene direccion
+         * que escanear, no reprograma el CRTC y no hay senal.
+         *
+         * La direccion exacta del segmento no se sabe: el descriptor que
+         * devuelve el driver no coincide con el layout de Windows, asi que
+         * en vez de adivinar se prueban varias, cada una en su propio
+         * commit, y el probe del CRTC dice cual ha servido. Los commits
+         * son baratos: el driver los acepta.
+         */
+        static const ULONGLONG Bases[] =
+        {
+            0xF0048000ULL,   /* lo que devolvio QUERYSEGMENT */
+            0xF0006A7CULL,   /* la otra direccion del volcado */
+            0xF006A700ULL,
+            0x78000000ULL,
+        };
+        ULONG Attempt;
+
+        for (Attempt = 0; Attempt < RTL_NUMBER_OF(Bases); Attempt++)
+        {
+            static DXGK_VIDEO_SOURCE_ADDRESS SourceAddress;
+            static DXGK_VIDPN_WDDM RealVidPn;
+
+            RtlZeroMemory(&SourceAddress, sizeof(SourceAddress));
+            SourceAddress.AddressType = DXGK_VIDEO_SOURCE_ADDRESS_TYPE_SEGMENT;
+            SourceAddress.ContextID = 0;
+            SourceAddress.CompensationOffset = 0;
+            SourceAddress.PhysicalAddress.QuadPart = Bases[Attempt];
+            SourceAddress.SegmentId = 0;
+            SourceAddress.SizePitchInformation = Width * 4;
+
+            RtlZeroMemory(&RealVidPn, sizeof(RealVidPn));
+            RealVidPn.Source.Primary.VidPnSourceId = 0;
+            RealVidPn.Source.Primary.pSourceAddress = &SourceAddress;
+            RealVidPn.Target.VidPnTargetId = TargetId;
+            RealVidPn.Target.DesktopTargetID.DetailedTiming = *Signal;
+            RealVidPn.Path.VidPnSourceId = 0;
+            RealVidPn.Path.VidPnTargetId = TargetId;
+            RealVidPn.Path.Source.Primary.VidPnSourceId = 0;
+            RealVidPn.Path.Source.Primary.pSourceAddress = &SourceAddress;
+            RealVidPn.Path.Target.VidPnTargetId = TargetId;
+            RealVidPn.Path.Target.DesktopTargetID.DetailedTiming = *Signal;
+
+            g_WvRealVidPn = &RealVidPn;
+
+            CommitArg.hFunctionalVidPn = (PVOID)DxgkIntCreateHandle(0x564E5031 /* 'VNP1' */,
+                                                            &RealVidPn,
+                                                            sizeof(RealVidPn));
+            CommitArg.AffectedVidPnSourceId = 0;
+            CommitArg.pPath = &RealVidPn.Path;
+
+            DPRINT1("DxgKrnl: wvidpn: commit %lu: handle %p, direccion 0x%llx, segmento %lu, pitch %lu\n",
+                    Attempt, CommitArg.hFunctionalVidPn,
+                    (ULONGLONG)SourceAddress.PhysicalAddress.QuadPart,
+                    SourceAddress.SegmentId,
+                    SourceAddress.SizePitchInformation);
+
+            DPRINT1("DxgKrnl: wvidpn: CommitVidPn (real) %lu...\n", Attempt);
+            Status = Commit(Context, &CommitArg);
+            DPRINT1("DxgKrnl: wvidpn: CommitVidPn (real) %lu -> 0x%lx\n", Attempt, (ULONG)Status);
+
+            DxgkIntProbeHardware("despues del commit real");
+        }
+    }
 
     DPRINT1("DxgKrnl: wvidpn: CommitVidPn...\n");
     Status = Commit(Context, &CommitArg);

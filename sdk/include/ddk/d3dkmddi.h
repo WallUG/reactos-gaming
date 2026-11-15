@@ -986,6 +986,88 @@ typedef struct _DXGK_VIDPN_PATH
     D3DDDI_VIDEO_PRESENT_TARGET_ID VidPnTargetId;
 } DXGK_VIDPN_PATH, *PDXGK_VIDPN_PATH;
 
+/*
+ * Layout real de WDDM 1.x, como espera un miniport propietario de
+ * Windows. El de mas arriba (DXGK_VIDPN_SOURCE, DXGK_VIDPN_TARGET y
+ * DXGK_VIDPN_PATH) es un modelo simplificado de ReactOS, sin direccion
+ * fisica, y un miniport de Windows no lo entiende: lee la direccion de
+ * la superficie en unos offsets que aqui no existen.
+ *
+ * Estos son los offsets que lee nvlddmkm 365.19 (RVA 0xB3979):
+ *   +0x00 AddressType, +0x04 ContextID, +0x08 CompensationOffset,
+ *   +0x0C PhysicalAddress.LowPart, +0x10 PhysicalAddress.HighPart,
+ *   +0x14 SegmentId, +0x18 SizePitchInformation.
+ *
+ * Los nombres llevan el sufijo _WDDM para no romper el miniport RDDM
+ * propio, que usa las estructuras simplificadas de arriba.
+ */
+
+typedef enum _DXGK_VIDEO_SOURCE_ADDRESS_TYPE
+{
+    DXGK_VIDEO_SOURCE_ADDRESS_TYPE_TILED,
+    DXGK_VIDEO_SOURCE_ADDRESS_TYPE_LINEAR,
+    DXGK_VIDEO_SOURCE_ADDRESS_TYPE_SEGMENT
+} DXGK_VIDEO_SOURCE_ADDRESS_TYPE;
+
+typedef struct _DXGK_VIDEO_SOURCE_ADDRESS
+{
+    DXGK_VIDEO_SOURCE_ADDRESS_TYPE AddressType;
+    UINT ContextID;
+    UINT CompensationOffset;
+    PHYSICAL_ADDRESS PhysicalAddress;
+    UINT SegmentId;
+    UINT SizePitchInformation;
+} DXGK_VIDEO_SOURCE_ADDRESS, *PDXGK_VIDEO_SOURCE_ADDRESS;
+
+typedef struct _DXGK_VIDPN_SOURCE_PRIMARY
+{
+    D3DDDI_VIDEO_PRESENT_SOURCE_ID VidPnSourceId;
+    DXGK_VIDEO_SOURCE_ADDRESS *pSourceAddress;
+} DXGK_VIDPN_SOURCE_PRIMARY, *PDXGK_VIDPN_SOURCE_PRIMARY;
+
+typedef struct _DXGK_VIDPNSOURCE_FROM_PATH
+{
+    D3DDDI_VIDEO_PRESENT_SOURCE_ID VidPnSourceId;
+    D3DDDI_VIDEO_PRESENT_TARGET_ID VidPnTargetId;
+    D3DKMDT_VIDPN_SOURCE_MODE SourceMode;
+} DXGK_VIDPNSOURCE_FROM_PATH, *PDXGK_VIDPNSOURCE_FROM_PATH;
+
+typedef struct _DXGK_VIDPN_SOURCE_WDDM
+{
+    union
+    {
+        DXGK_VIDPN_SOURCE_PRIMARY Primary;
+        DXGK_VIDPNSOURCE_FROM_PATH FromPath;
+    };
+} DXGK_VIDPN_SOURCE_WDDM, *PDXGK_VIDPN_SOURCE_WDDM;
+
+typedef struct _DXGK_VIDPNTARGET_MODE
+{
+    D3DKMDT_VIDEO_SIGNAL_INFO DetailedTiming;
+} DXGK_VIDPNTARGET_MODE, *PDXGK_VIDPNTARGET_MODE;
+
+typedef struct _DXGK_VIDPN_TARGET_WDDM
+{
+    D3DDDI_VIDEO_PRESENT_TARGET_ID VidPnTargetId;
+    DXGK_VIDPNTARGET_MODE DesktopTargetID;
+    UINT Offset;
+} DXGK_VIDPN_TARGET_WDDM, *PDXGK_VIDPN_TARGET_WDDM;
+
+typedef struct _DXGK_VIDPN_PATH_WDDM
+{
+    D3DDDI_VIDEO_PRESENT_SOURCE_ID VidPnSourceId;
+    D3DDDI_VIDEO_PRESENT_TARGET_ID VidPnTargetId;
+    DXGK_VIDPN_SOURCE_WDDM Source;
+    DXGK_VIDPN_TARGET_WDDM Target;
+} DXGK_VIDPN_PATH_WDDM, *PDXGK_VIDPN_PATH_WDDM;
+
+typedef struct _DXGK_VIDPN_WDDM
+{
+    DXGK_VIDPN_SOURCE_WDDM Source;
+    DXGK_VIDPN_TARGET_WDDM Target;
+    DXGK_VIDPN_PATH_WDDM Path;
+} DXGK_VIDPN_WDDM, *PDXGK_VIDPN_WDDM;
+
 typedef struct _DXGK_VIDPN_CONFIG
 {
     ULONG SourceCount;

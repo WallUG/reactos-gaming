@@ -1783,8 +1783,86 @@ DxgkCbLogEtwEvent(
 }
 
 /*
- * DxgkCbGetHandleData: los handles de contexto/allocacion son de la
- * administracion de memoria de la GPU, que todavia no existe.
+ * Tabla de handles del miniport. En Windows el miniport crea sus handles
+ * con DxgkCbCreateHandle y el kernel guarda el tag y el buffer; luego el
+ * miniport los resuelve con DxgkCbGetHandleData. Sin esto el miniport no
+ * puede resolver el hFunctionalVidPn que le pasa en el CommitVidPn, y el
+ * commit no hace nada.
+ *
+ * Los handles de contexto y de asignacion de la administracion de memoria
+ * de la GPU siguen sin existir: para esos se devuelve NULL como antes.
+ */
+static LIST_ENTRY g_DxgkrnlHandles = { &g_DxgkrnlHandles, &g_DxgkrnlHandles };
+static KSPIN_LOCK g_DxgkrnlHandleLock;
+
+D3DKMT_HANDLE
+DxgkIntCreateHandle(
+    _In_ ULONG Tag,
+    _In_ PVOID Data,
+    _In_ ULONG Length)
+{
+    PDXGK_HANDLE_ENTRY Entry;
+    KIRQL OldIrql;
+
+    Entry = ExAllocatePoolWithTag(NonPagedPool, sizeof(*Entry), 'vHgK');
+    if (!Entry)
+        return 0;
+
+    Entry->Magic = DXGK_HANDLE_MAGIC;
+    Entry->Tag = Tag;
+    Entry->Data = Data;
+    Entry->Length = Length;
+
+    KeAcquireSpinLock(&g_DxgkrnlHandleLock, &OldIrql);
+    if (!g_DxgkrnlHandles.Flink)
+        InitializeListHead(&g_DxgkrnlHandles);
+    InsertTailList(&g_DxgkrnlHandles, &Entry->ListEntry);
+    KeReleaseSpinLock(&g_DxgkrnlHandleLock, OldIrql);
+
+    DPRINT1("DxgKrnl: handle creado %p (tag 0x%lx, %lu bytes)\n", Entry, Tag, Length);
+    return (D3DKMT_HANDLE)Entry;
+}
+
+PVOID
+DxgkIntGetHandleData(
+    _In_ D3DKMT_HANDLE Handle,
+    _Out_ PULONG Tag,
+    _Out_ PULONG Length)
+{
+    PLIST_ENTRY List;
+    PDXGK_HANDLE_ENTRY Entry;
+    PVOID Data = NULL;
+    KIRQL OldIrql;
+
+    if (!Handle)
+        return NULL;
+
+    KeAcquireSpinLock(&g_DxgkrnlHandleLock, &OldIrql);
+    for (List = g_DxgkrnlHandles.Flink;
+         List && (List != &g_DxgkrnlHandles);
+         List = List->Flink)
+    {
+        Entry = CONTAINING_RECORD(List, DXGK_HANDLE_ENTRY, ListEntry);
+        if ((D3DKMT_HANDLE)Entry == Handle)
+        {
+            if (Tag)
+                *Tag = Entry->Tag;
+            if (Length)
+                *Length = Entry->Length;
+            Data = Entry->Data;
+            break;
+        }
+    }
+    KeReleaseSpinLock(&g_DxgkrnlHandleLock, OldIrql);
+
+    return Data;
+}
+
+/*
+ * DxgkCbGetHandleData: el miniport pide los datos privados de un handle
+ * suyo. Los que crea la tabla de arriba (por ahora, el VidPn del commit)
+ * se resuelven; los de contexto y asignacion de la GPU, que no existen
+ * todavia, se quedan como estaban.
  */
 PVOID
 NTAPI
@@ -1795,9 +1873,7 @@ DxgkCbGetHandleData(
     if (!Args)
         return NULL;
 
-    /* Los handles de contexto y de asignacion son de la administracion de
-       memoria de la GPU, que todavia no existe en ReactOS. */
-    return NULL;
+    return DxgkIntGetHandleData(Args->hObject, NULL, NULL);
 }
 
 D3DKMT_HANDLE

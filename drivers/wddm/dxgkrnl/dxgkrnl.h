@@ -432,6 +432,38 @@ DxgkCbQueryMonitorInterface(
 extern PDEVICE_OBJECT g_DxgkrnlAdapterFdo;
 
 /*
+ * Tabla de handles del miniport. En Windows el miniport crea sus handles
+ * con DxgkCbCreateHandle y el kernel guarda el tag y el buffer; luego el
+ * miniport los resuelve con DxgkCbGetHandleData. Sin esto, el miniport no
+ * puede resolver el hFunctionalVidPn del CommitVidPn y no hace nada.
+ *
+ * El handle es el puntero a la entrada, como en Windows. Se valida con un
+ * numero magico para no confundirlo con cualquier otro puntero.
+ */
+typedef struct _DXGK_HANDLE_ENTRY
+{
+    LIST_ENTRY ListEntry;
+    ULONG Magic;
+    ULONG Tag;
+    PVOID Data;
+    ULONG Length;
+} DXGK_HANDLE_ENTRY, *PDXGK_HANDLE_ENTRY;
+
+#define DXGK_HANDLE_MAGIC 0x484B4744  /* 'DGKH' */
+
+D3DKMT_HANDLE
+DxgkIntCreateHandle(
+    _In_ ULONG Tag,
+    _In_ PVOID Data,
+    _In_ ULONG Length);
+
+PVOID
+DxgkIntGetHandleData(
+    _In_ D3DKMT_HANDLE Handle,
+    _Out_ PULONG Tag,
+    _Out_ PULONG Length);
+
+/*
  * El contexto del miniport es global (hay un solo adaptador sintetico) y lo
  * destruye el teardown (StopDevice/RemoveDevice) mientras un present puede
  * estar copiando pixeles: sin serializar ambas cosas, el teardown libera el
