@@ -114,8 +114,8 @@ su `.inf`; `OFF` lo quita.
 
 | Fichero | Contenido | md5 |
 |---|---|---|
-| `/home/demox/bootcd-con-nvidia.iso` | Con el driver NVIDIA 365.19 | `89d70435eca0d751db5410f74a67ce4c` |
-| `/home/demox/bootcd-sin-nvidia.iso` | Sin el driver | `9a868cb88d1918a018b3a16c9513e68d` |
+| `/home/demox/bootcd-con-nvidia.iso` | Con el driver NVIDIA 365.19 | `ec2b11c548d9ae8bbcc8d4d3aa3cebb2` |
+| `/home/demox/bootcd-sin-nvidia.iso` | Sin el driver | `b96c654be03e048bec1c1faae2c997be` |
 
 ---
 
