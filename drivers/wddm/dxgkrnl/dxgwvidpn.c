@@ -1200,6 +1200,15 @@ WvInMiniport(
 }
 
 static
+VOID
+WvFillPrimary(
+    _In_ PVOID Context,
+    _In_ PVOID hPrimary,
+    _In_ ULONG Width,
+    _In_ ULONG Height,
+    _In_ ULONG Color);
+
+static
 BOOLEAN
 WvIsSupported(
     _In_ PVOID Context,
@@ -1453,6 +1462,335 @@ DxgkIntWvModeset(
         DPRINT1("DxgKrnl: wvidpn: SetVidPnSourceVisibility -> 0x%lx. MIRA EL MONITOR: hay senal?\n",
                 (ULONG)Status);
     }
+
+    /* 9. Contenido: la primaria de un color (rojo) a traves de la GPU */
+    WvFillPrimary(Context, Allocation.hAllocation, Width, Height, 0x00FF0000);
+}
+
+/*
+ * Rellenar la primaria a traves del miniport, como hace VidMm en Windows.
+ *
+ * La primaria esta en el segmento 2 (memoria de video), sin acceso desde
+ * la CPU. El contenido se lo pone la GPU: el miniport escribe los comandos
+ * en un buffer de paginacion (DxgkDdiBuildPagingBuffer) y se lo manda a
+ * la GPU (DxgkDdiSubmitCommand, con Flags.Paging, en el contexto del
+ * sistema). El driver pide que el buffer de paginacion este en el
+ * segmento 1 (la apertura), asi que primero se mapea ahi.
+ *
+ * Layouts de WDDM 1.3 x86, del WDK 8.1, con alineacion natural (la de
+ * MSVC: LARGE_INTEGER a 8).
+ */
+#define WV_OP_FILL                   1
+#define WV_OP_MAP_APERTURE_SEGMENT   5
+#define WV_STATUS_INSUFFICIENT_DMA   ((NTSTATUS)0xC01E0001L)
+#define WV_APERTURE_SEGMENT          1
+#define WV_PAGING_BUFFER_SIZE        (128 * 1024)
+#define WV_PAGING_PRIVATE_SIZE       4112
+
+typedef struct _WV_ARG_CREATEDEVICE
+{
+    PVOID hDevice;
+    union
+    {
+        ULONG Flags;            /* bit 0: SystemDevice */
+        PVOID pInfo;
+    };
+} WV_ARG_CREATEDEVICE;
+
+typedef struct _WV_ARG_CREATECONTEXT
+{
+    PVOID hContext;
+    ULONG NodeOrdinal;
+    ULONG EngineAffinity;
+    ULONG Flags;                /* bit 0: SystemContext */
+    PVOID pPrivateDriverData;
+    ULONG PrivateDriverDataSize;
+    ULONG DmaBufferSize;        /* DXGK_CONTEXTINFO */
+    ULONG DmaBufferSegmentSet;
+    ULONG DmaBufferPrivateDataSize;
+    ULONG AllocationListSize;
+    ULONG PatchLocationListSize;
+    ULONG DmaBufferAllocationGroup;
+} WV_ARG_CREATECONTEXT;
+
+typedef struct _WV_ARG_BUILDPAGINGBUFFER
+{
+    PVOID pDmaBuffer;                   /* 0x00 */
+    ULONG DmaSize;                      /* 0x04 */
+    PVOID pDmaBufferPrivateData;        /* 0x08 */
+    ULONG DmaBufferPrivateDataSize;     /* 0x0C */
+    ULONG Operation;                    /* 0x10 */
+    ULONG MultipassOffset;              /* 0x14 */
+    union                               /* 0x18 */
+    {
+        struct
+        {
+            PVOID hAllocation;
+            SIZE_T FillSize;
+            ULONG FillPattern;
+            struct
+            {
+                ULONG SegmentId;
+                ULONGLONG SegmentAddress;
+            } Destination;
+        } Fill;
+        struct
+        {
+            PVOID hDevice;
+            PVOID hAllocation;
+            ULONG SegmentId;
+            SIZE_T OffsetInPages;
+            SIZE_T NumberOfPages;
+            PMDL pMdl;
+            ULONG Flags;
+            ULONG MdlOffset;
+        } MapApertureSegment;
+        ULONG Reserved[64];
+    };
+    PVOID hSystemContext;               /* 0x118 */
+} WV_ARG_BUILDPAGINGBUFFER;
+
+typedef struct _WV_ARG_SUBMITCOMMAND
+{
+    PVOID hContext;                             /* 0x00 */
+    ULONG DmaBufferSegmentId;                   /* 0x04 */
+    ULONGLONG DmaBufferPhysicalAddress;         /* 0x08 */
+    ULONG DmaBufferSize;                        /* 0x10 */
+    ULONG DmaBufferSubmissionStartOffset;       /* 0x14 */
+    ULONG DmaBufferSubmissionEndOffset;         /* 0x18 */
+    PVOID pDmaBufferPrivateData;                /* 0x1C */
+    ULONG DmaBufferPrivateDataSize;             /* 0x20 */
+    ULONG DmaBufferPrivateDataSubmissionStartOffset;
+    ULONG DmaBufferPrivateDataSubmissionEndOffset;
+    ULONG SubmissionFenceId;                    /* 0x2C */
+    ULONG VidPnSourceId;
+    ULONG FlipInterval;
+    ULONG Flags;                                /* 0x38, bit 0: Paging */
+    ULONG EngineOrdinal;
+    ULONGLONG DmaBufferVirtualAddress;          /* 0x40 */
+    ULONG NodeOrdinal;                          /* 0x48 */
+} WV_ARG_SUBMITCOMMAND;
+
+C_ASSERT(FIELD_OFFSET(WV_ARG_BUILDPAGINGBUFFER, Fill.Destination.SegmentAddress) == 0x30);
+C_ASSERT(FIELD_OFFSET(WV_ARG_BUILDPAGINGBUFFER, MapApertureSegment.MdlOffset) == 0x34);
+C_ASSERT(FIELD_OFFSET(WV_ARG_BUILDPAGINGBUFFER, hSystemContext) == 0x118);
+C_ASSERT(FIELD_OFFSET(WV_ARG_SUBMITCOMMAND, SubmissionFenceId) == 0x2C);
+C_ASSERT(FIELD_OFFSET(WV_ARG_SUBMITCOMMAND, Flags) == 0x38);
+C_ASSERT(FIELD_OFFSET(WV_ARG_SUBMITCOMMAND, NodeOrdinal) == 0x48);
+
+typedef struct _WV_PAGING
+{
+    PVOID hDevice;
+    PVOID hContext;
+    PUCHAR Buffer;
+    PUCHAR Private;
+    PMDL Mdl;
+    ULONG NextFence;
+} WV_PAGING;
+
+static WV_PAGING g_WvPaging;
+
+/* Manda a la GPU lo que el miniport escribio en [Start, End) del buffer */
+static
+NTSTATUS
+WvSubmitPaging(
+    _In_ PVOID Context,
+    _In_ ULONG Start,
+    _In_ ULONG End,
+    _In_ ULONG PrivateEnd,
+    _In_ PCSTR What)
+{
+    WV_DDI Submit = (WV_DDI)g_MiniportInitData.DxgkDdiSubmitCommand;
+    WV_ARG_SUBMITCOMMAND Arg;
+    LARGE_INTEGER Delay;
+    NTSTATUS Status;
+    KIRQL OldIrql;
+
+    RtlZeroMemory(&Arg, sizeof(Arg));
+    Arg.hContext = g_WvPaging.hContext;
+    Arg.DmaBufferSegmentId = WV_APERTURE_SEGMENT;
+    Arg.DmaBufferPhysicalAddress = 0;
+    Arg.DmaBufferSize = WV_PAGING_BUFFER_SIZE;
+    Arg.DmaBufferSubmissionStartOffset = Start;
+    Arg.DmaBufferSubmissionEndOffset = End;
+    Arg.pDmaBufferPrivateData = g_WvPaging.Private;
+    Arg.DmaBufferPrivateDataSize = WV_PAGING_PRIVATE_SIZE;
+    Arg.DmaBufferPrivateDataSubmissionStartOffset = 0;
+    Arg.DmaBufferPrivateDataSubmissionEndOffset = PrivateEnd;
+    Arg.SubmissionFenceId = ++g_WvPaging.NextFence;
+    Arg.Flags = 1;
+    Arg.NodeOrdinal = 0;
+    Arg.EngineOrdinal = 0;
+
+    KeRaiseIrql(DISPATCH_LEVEL, &OldIrql);
+    Status = Submit(Context, &Arg);
+    KeLowerIrql(OldIrql);
+
+    DPRINT1("DxgKrnl: wvidpn: SubmitCommand %s [0x%lx, 0x%lx) cerca %lu -> 0x%lx\n",
+            What, Start, End, Arg.SubmissionFenceId, (ULONG)Status);
+
+    /* Sin planificador no se espera la cerca: se da tiempo a la GPU */
+    Delay.QuadPart = -1000000;   /* 100 ms */
+    KeDelayExecutionThread(KernelMode, FALSE, &Delay);
+    return Status;
+}
+
+/*
+ * Llama a BuildPagingBuffer desde el principio del buffer y manda lo que
+ * escriba el miniport, repitiendo mientras pida mas pasadas.
+ */
+static
+NTSTATUS
+WvBuildAndSubmit(
+    _In_ PVOID Context,
+    _Inout_ WV_ARG_BUILDPAGINGBUFFER *Arg,
+    _In_ PCSTR What)
+{
+    WV_DDI Build = (WV_DDI)g_MiniportInitData.DxgkDdiBuildPagingBuffer;
+    NTSTATUS Status;
+    ULONG Pass;
+
+    Arg->MultipassOffset = 0;
+
+    for (Pass = 0; Pass < 64; Pass++)
+    {
+        ULONG Used, PrivateUsed;
+
+        Arg->pDmaBuffer = g_WvPaging.Buffer;
+        Arg->DmaSize = WV_PAGING_BUFFER_SIZE;
+        Arg->pDmaBufferPrivateData = g_WvPaging.Private;
+        Arg->DmaBufferPrivateDataSize = WV_PAGING_PRIVATE_SIZE;
+        Arg->hSystemContext = g_WvPaging.hContext;
+
+        Status = Build(Context, Arg);
+        Used = (ULONG)((PUCHAR)Arg->pDmaBuffer - g_WvPaging.Buffer);
+        PrivateUsed = (ULONG)((PUCHAR)Arg->pDmaBufferPrivateData - g_WvPaging.Private);
+
+        DPRINT1("DxgKrnl: wvidpn: BuildPagingBuffer %s pasada %lu -> 0x%lx: %lu bytes de comandos, %lu privados, multipass 0x%lx\n",
+                What, Pass, (ULONG)Status, Used, PrivateUsed, Arg->MultipassOffset);
+
+        if (Status != STATUS_SUCCESS && Status != WV_STATUS_INSUFFICIENT_DMA)
+            return Status;
+
+        if (Used && Used <= WV_PAGING_BUFFER_SIZE)
+        {
+            ULONG Dump;
+
+            for (Dump = 0; Dump < min(Used, 32) / 4; Dump += 4)
+            {
+                PULONG W = (PULONG)g_WvPaging.Buffer + Dump;
+                DPRINT1("DxgKrnl: wvidpn:   cmd +%02lx: %08lx %08lx %08lx %08lx\n",
+                        Dump * 4, W[0], W[1], W[2], W[3]);
+            }
+
+            WvSubmitPaging(Context, 0, Used, PrivateUsed, What);
+        }
+
+        if (Status == STATUS_SUCCESS)
+            return STATUS_SUCCESS;
+    }
+
+    return WV_STATUS_INSUFFICIENT_DMA;
+}
+
+static
+VOID
+WvFillPrimary(
+    _In_ PVOID Context,
+    _In_ PVOID hPrimary,
+    _In_ ULONG Width,
+    _In_ ULONG Height,
+    _In_ ULONG Color)
+{
+    WV_DDI CreateDevice = (WV_DDI)g_MiniportInitData.DxgkDdiCreateDevice;
+    WV_DDI CreateContext = (WV_DDI)g_MiniportInitData.DxgkDdiCreateContext;
+    WV_ARG_BUILDPAGINGBUFFER Arg;
+    NTSTATUS Status;
+
+    if (!WvInMiniport(CreateDevice) || !WvInMiniport(CreateContext) ||
+        !WvInMiniport(g_MiniportInitData.DxgkDdiBuildPagingBuffer) ||
+        !WvInMiniport(g_MiniportInitData.DxgkDdiSubmitCommand))
+    {
+        DPRINT1("DxgKrnl: wvidpn: el miniport no tiene los DDI de paginacion\n");
+        return;
+    }
+
+    /* 1. El dispositivo y el contexto del sistema */
+    if (!g_WvPaging.hContext)
+    {
+        WV_ARG_CREATEDEVICE DeviceArg;
+        WV_ARG_CREATECONTEXT ContextArg;
+
+        RtlZeroMemory(&DeviceArg, sizeof(DeviceArg));
+        DeviceArg.hDevice = &g_WvPaging;
+        DeviceArg.Flags = 1;
+        Status = CreateDevice(Context, &DeviceArg);
+        DPRINT1("DxgKrnl: wvidpn: CreateDevice(sistema) -> 0x%lx, dispositivo %p\n",
+                (ULONG)Status, DeviceArg.hDevice);
+        if (!NT_SUCCESS(Status))
+            return;
+        g_WvPaging.hDevice = DeviceArg.hDevice;
+
+        RtlZeroMemory(&ContextArg, sizeof(ContextArg));
+        ContextArg.hContext = &g_WvPaging.hContext;
+        ContextArg.NodeOrdinal = 0;
+        ContextArg.EngineAffinity = 1;
+        ContextArg.Flags = 1;
+        Status = CreateContext(g_WvPaging.hDevice, &ContextArg);
+        DPRINT1("DxgKrnl: wvidpn: CreateContext(sistema) -> 0x%lx, contexto %p, DMA %lu bytes segmentos 0x%lx privados %lu\n",
+                (ULONG)Status, ContextArg.hContext, ContextArg.DmaBufferSize,
+                ContextArg.DmaBufferSegmentSet, ContextArg.DmaBufferPrivateDataSize);
+        if (!NT_SUCCESS(Status))
+            return;
+        g_WvPaging.hContext = ContextArg.hContext;
+    }
+
+    /* 2. El buffer de paginacion, mapeado al principio de la apertura */
+    if (!g_WvPaging.Mdl)
+    {
+        g_WvPaging.Buffer = ExAllocatePoolWithTag(NonPagedPool, WV_PAGING_BUFFER_SIZE, WV_TAG);
+        g_WvPaging.Private = ExAllocatePoolWithTag(NonPagedPool, WV_PAGING_PRIVATE_SIZE, WV_TAG);
+        if (!g_WvPaging.Buffer || !g_WvPaging.Private)
+            return;
+        RtlZeroMemory(g_WvPaging.Buffer, WV_PAGING_BUFFER_SIZE);
+        RtlZeroMemory(g_WvPaging.Private, WV_PAGING_PRIVATE_SIZE);
+
+        g_WvPaging.Mdl = IoAllocateMdl(g_WvPaging.Buffer, WV_PAGING_BUFFER_SIZE,
+                                       FALSE, FALSE, NULL);
+        if (!g_WvPaging.Mdl)
+            return;
+        MmBuildMdlForNonPagedPool(g_WvPaging.Mdl);
+
+        RtlZeroMemory(&Arg, sizeof(Arg));
+        Arg.Operation = WV_OP_MAP_APERTURE_SEGMENT;
+        Arg.MapApertureSegment.hDevice = NULL;
+        Arg.MapApertureSegment.hAllocation = NULL;
+        Arg.MapApertureSegment.SegmentId = WV_APERTURE_SEGMENT;
+        Arg.MapApertureSegment.OffsetInPages = 0;
+        Arg.MapApertureSegment.NumberOfPages = WV_PAGING_BUFFER_SIZE / PAGE_SIZE;
+        Arg.MapApertureSegment.pMdl = g_WvPaging.Mdl;
+        Arg.MapApertureSegment.Flags = 0;
+        Arg.MapApertureSegment.MdlOffset = 0;
+
+        Status = WvBuildAndSubmit(Context, &Arg, "mapeo de la apertura");
+        if (!NT_SUCCESS(Status))
+            return;
+    }
+
+    /* 3. El relleno de la primaria */
+    RtlZeroMemory(&Arg, sizeof(Arg));
+    Arg.Operation = WV_OP_FILL;
+    Arg.Fill.hAllocation = hPrimary;
+    Arg.Fill.FillSize = Width * Height * 4;
+    Arg.Fill.FillPattern = Color;
+    Arg.Fill.Destination.SegmentId = WV_PRIMARY_SEGMENT;
+    Arg.Fill.Destination.SegmentAddress = 0;
+
+    DPRINT1("DxgKrnl: wvidpn: relleno de la primaria con 0x%08lx (%lu bytes)\n",
+            Color, Width * Height * 4);
+    Status = WvBuildAndSubmit(Context, &Arg, "relleno");
+    DPRINT1("DxgKrnl: wvidpn: relleno -> 0x%lx. MIRA EL MONITOR: deberia estar de un color\n",
+            (ULONG)Status);
 }
 
 /*
