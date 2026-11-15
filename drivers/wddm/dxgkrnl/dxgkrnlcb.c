@@ -1539,6 +1539,12 @@ static BOOLEAN g_MiniportDpcReady = FALSE;
    o ha terminado bien: antes y despues su contexto no es de fiar. */
 static volatile BOOLEAN g_MiniportInterruptArmed = FALSE;
 
+/* Contadores de la interrupcion: llamadas al ISR, las que reclamo el
+   miniport y DPCs. Los vuelca DxgkIntNotifyDump. */
+static volatile LONG g_IsrCalls = 0;
+static volatile LONG g_IsrClaimed = 0;
+static volatile LONG g_DpcCalls = 0;
+
 static
 BOOLEAN
 NTAPI
@@ -1549,10 +1555,17 @@ DxgkIntInterruptService(
     UNREFERENCED_PARAMETER(Interrupt);
     UNREFERENCED_PARAMETER(ServiceContext);
 
+    BOOLEAN Mine;
+
+    InterlockedIncrement(&g_IsrCalls);
+
     if (!g_MiniportInterruptArmed || !g_MiniportInitData.DxgkDdiInterruptRoutine)
         return FALSE;
 
-    return g_MiniportInitData.DxgkDdiInterruptRoutine(g_MiniportDeviceContext, 0);
+    Mine = g_MiniportInitData.DxgkDdiInterruptRoutine(g_MiniportDeviceContext, 0);
+    if (Mine)
+        InterlockedIncrement(&g_IsrClaimed);
+    return Mine;
 }
 
 static
@@ -1568,6 +1581,8 @@ DxgkIntDpcRoutine(
     UNREFERENCED_PARAMETER(DeferredContext);
     UNREFERENCED_PARAMETER(SystemArgument1);
     UNREFERENCED_PARAMETER(SystemArgument2);
+
+    InterlockedIncrement(&g_DpcCalls);
 
     if (g_MiniportInterruptArmed && g_MiniportInitData.DxgkDdiDpcRoutine)
         g_MiniportInitData.DxgkDdiDpcRoutine(g_MiniportDeviceContext);
@@ -1763,6 +1778,9 @@ DxgkIntNotifyDump(
     _In_ PCSTR When)
 {
     ULONG Type;
+
+    DPRINT1("DxgKrnl: notify [%s]: ISR %ld (reclamadas %ld), DPC %ld\n",
+            When, g_IsrCalls, g_IsrClaimed, g_DpcCalls);
 
     for (Type = 0; Type < DXGK_NOTIFY_TYPES; Type++)
     {

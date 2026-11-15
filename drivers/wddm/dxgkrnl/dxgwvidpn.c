@@ -1637,6 +1637,17 @@ WvSubmitPaging(
     Delay.QuadPart = -5000000;   /* 500 ms */
     KeDelayExecutionThread(KernelMode, FALSE, &Delay);
     DxgkIntNotifyDump(What);
+
+    /* La ultima cerca que la GPU dio por terminada en el nodo 0 */
+    if (WvInMiniport(g_MiniportInitData.DxgkDdiQueryCurrentFence))
+    {
+        WV_DDI QueryFence = (WV_DDI)g_MiniportInitData.DxgkDdiQueryCurrentFence;
+        ULONG Fence[3] = { 0xFFFFFFFF, 0, 0 };   /* CurrentFence, NodeOrdinal, EngineOrdinal */
+        NTSTATUS FenceStatus = QueryFence(Context, Fence);
+
+        DPRINT1("DxgKrnl: wvidpn: QueryCurrentFence -> 0x%lx: cerca actual %lu (enviada %lu)\n",
+                (ULONG)FenceStatus, Fence[0], Arg.SubmissionFenceId);
+    }
     return Status;
 }
 
