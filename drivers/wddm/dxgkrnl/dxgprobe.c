@@ -359,9 +359,24 @@ ProbeCreateAllocation(VOID)
     /* 1. Los datos privados de la primaria */
     {
         PROBE_GETSTANDARDALLOCATION Arg;
+        PROBE_SHAREDPRIMARY Primary;
+
+        /*
+         * Los datos de la primaria van en pData. Sin ellos el driver
+         * busca una superficie que no existe y desreferencia un puntero
+         * nulo: con pData = NULL, GetStandardAllocationDriverData lee en
+         * [NULL+0x14] y peta (nvlddmkm+0xB39B4, CR2 = 0x14).
+         */
+        Primary.Width = 1024;
+        Primary.Height = 768;
+        Primary.Format = 22;            /* X8R8G8B8 */
+        Primary.RefreshNumerator = 60;
+        Primary.RefreshDenominator = 1;
+        Primary.VidPnSourceId = 0;
 
         RtlZeroMemory(&Arg, sizeof(Arg));
         Arg.StandardAllocationType = 1;
+        Arg.pData = &Primary;
 
         Status = GetStandard(Context, &Arg);
         DPRINT1("DxgKrnl: probe: GetStandardAllocationDriverData -> 0x%lx\n", (ULONG)Status);
@@ -398,8 +413,8 @@ ProbeCreateAllocation(VOID)
         Arg.hResource = NULL;
         Arg.Flags.Value = 0;
 
-        Info.pPrivateDriverData = PrivateData;
-        Info.PrivateDriverDataSize = PrivateSize;
+        Info.pPrivateDriverData = NULL;
+        Info.PrivateDriverDataSize = 0;
         Info.Alignment = 0;
         Info.Size = SurfaceSize;
         Info.PreferredSegment.SegmentId0 = 0;
