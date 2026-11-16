@@ -1610,6 +1610,12 @@ static volatile LONG g_FencePolls;
 static volatile LONG g_FenceAdvanced;
 static volatile LONG g_FenceDpcEnqueued;
 
+/* Un solo DPC, de fichero: si el Start y el propio DPC usaran KDPC
+   distintos, el primero no se reencolaria nunca y el sondeo no pasaria
+   de la primera vez. */
+static KDPC g_FencePollDpc;
+static BOOLEAN g_FencePollReady = FALSE;
+
 static
 VOID
 NTAPI
@@ -1626,9 +1632,6 @@ DxgkIntFencePollDpc(
     UNREFERENCED_PARAMETER(DeferredContext);
     UNREFERENCED_PARAMETER(SystemArgument1);
     UNREFERENCED_PARAMETER(SystemArgument2);
-
-    if (!g_MiniportInterruptArmed)
-        return;
 
     if (!g_MiniportInitData.DxgkDdiQueryCurrentFence)
         return;
@@ -1669,12 +1672,7 @@ DxgkIntFencePollDpc(
     }
 
     /* Y sigue sondeando: el DPC se reencola a si mismo. */
-    {
-        static KDPC PollDpc;
-
-        KeInitializeDpc(&PollDpc, DxgkIntFencePollDpc, NULL);
-        KeInsertQueueDpc(&PollDpc, NULL, NULL);
-    }
+    KeInsertQueueDpc(&g_FencePollDpc, NULL, NULL);
 }
 
 /*
@@ -1683,16 +1681,20 @@ DxgkIntFencePollDpc(
 VOID
 DxgkIntFencePollStart(VOID)
 {
-    static KDPC PollDpc;
-
     if (!g_MiniportInitData.DxgkDdiQueryCurrentFence)
         return;
 
-    KeInitializeDpc(&PollDpc, DxgkIntFencePollDpc, NULL);
+    if (!g_FencePollReady)
+    {
+        KeInitializeDpc(&g_FencePollDpc, DxgkIntFencePollDpc, NULL);
+        g_FencePollReady = TRUE;
+    }
 
     /* El DPC se reencola solo desde el propio DPC: asi sondea la cerca
        cada DXGK_FENCE_POLL_MS milisegundos. */
-    KeInsertQueueDpc(&PollDpc, NULL, NULL);
+    KeInsertQueueDpc(&g_FencePollDpc, NULL, NULL);
+
+    DPRINT1("DxgKrnl: planificador de la cerca arrancado\n");
 }
 
 /*

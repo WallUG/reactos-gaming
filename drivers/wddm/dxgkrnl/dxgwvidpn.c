@@ -1633,6 +1633,11 @@ WvSubmitPaging(
             What, Start, End, Arg.DmaBufferSegmentId, Arg.DmaBufferPhysicalAddress,
             Arg.SubmissionFenceId, (ULONG)Status);
 
+    /* Si la GPU tiene que leer este buffer, tiene que estar en la VRAM.
+       Con DmaBufferSegmentId = 0 es memoria del sistema y la GPU no la ve. */
+    DPRINT1("DxgKrnl: wvidpn: el paging buffer esta en el segmento %lu (0 = memoria del sistema, la GPU no lo ve)\n",
+            Arg.DmaBufferSegmentId);
+
     /* Sin planificador no se espera la cerca: se da tiempo a la GPU */
     Delay.QuadPart = -5000000;   /* 500 ms */
     KeDelayExecutionThread(KernelMode, FALSE, &Delay);

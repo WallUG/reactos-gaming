@@ -488,10 +488,22 @@ ProbeQueries(VOID)
         {
             PROBE_QUERYSEGMENTOUT Out;
             UCHAR In[24];
-            /* DXGK_SEGMENTDESCRIPTOR en x86: BaseAddress (8),
-               CpuTranslatedAddress (8), Size (8), NbOfBanks (4),
-               pBankRangeTable (4), CommitLimit (4), Flags (4) = 40. */
-            ULONG Stride = 40;
+            /*
+             * DXGK_SEGMENTDESCRIPTOR3 (WDK 8.1), 48 bytes:
+             *   +0x00 DXGK_SEGMENTFLAGS Flags
+             *   +0x04 PHYSICAL_ADDRESS BaseAddress        (base logica de la GPU)
+             *   +0x0C PHYSICAL_ADDRESS CpuTranslatedAddress (si es visible por la CPU)
+             *   +0x14 SIZE_T Size
+             *   +0x18 UINT NbOfBanks
+             *   +0x1C SIZE_T *pBankRangeTable   (rangos de las bandas)
+             *   +0x20 SIZE_T CommitLimit
+             *   +0x24 SIZE_T SystemMemoryEndAddress
+             *
+             * Antes se usaba el stride de 40 del layout antiguo, con lo que
+             * los descriptores salian desalineados y las direcciones no
+             * quadraban con nada.
+             */
+            ULONG Stride = 48;
             ULONG Segment;
 
             RtlZeroMemory(In, sizeof(In));
@@ -522,8 +534,27 @@ ProbeQueries(VOID)
             {
                 for (Segment = 0; Segment < Out.NbSegment; Segment++)
                 {
-                    ProbeDump("segmento", Buffer + Segment * Stride, 48);
-                    ProbeDump("segmento+30", Buffer + Segment * Stride + 30, 16);
+                    PUCHAR Desc = Buffer + Segment * Stride;
+
+                    ProbeDump("segmento", Desc, 48);
+
+                    /* Los campos que importan, con el layout real. */
+                    {
+                        ULONG Flags = *(PULONG)(Desc + 0x00);
+                        ULONG BaseLow = *(PULONG)(Desc + 0x04);
+                        ULONG BaseHigh = *(PULONG)(Desc + 0x08);
+                        ULONG CpuLow = *(PULONG)(Desc + 0x0C);
+                        ULONG CpuHigh = *(PULONG)(Desc + 0x10);
+                        ULONG Size = *(PULONG)(Desc + 0x14);
+                        ULONG Banks = *(PULONG)(Desc + 0x18);
+                        ULONG RangeLow = *(PULONG)(Desc + 0x1C);
+                        ULONG RangeHigh = *(PULONG)(Desc + 0x20);
+                        ULONG CommitLimit = *(PULONG)(Desc + 0x24);
+
+                        DPRINT1("DxgKrnl: probe B: segmento %lu: flags 0x%lx, base GPU %08lx:%08lx, translated CPU %08lx:%08lx, size 0x%lx, bancos %lu, rango %08lx:%08lx, commit %lu\n",
+                                Segment, Flags, BaseHigh, BaseLow, CpuHigh, CpuLow,
+                                Size, Banks, RangeHigh, RangeLow, CommitLimit);
+                    }
                 }
                 break;
             }
