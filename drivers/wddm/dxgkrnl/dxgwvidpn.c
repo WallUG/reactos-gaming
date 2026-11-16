@@ -1723,30 +1723,45 @@ WvBuildAndSubmit(
 
             {
                 PULONG W = (PULONG)g_WvPaging.Buffer;
+                ULONG Words = Used / 4;
                 ULONG Start = 0;
+                ULONG Index;
 
                 /*
-                 * El buffer empieza por una entrada de tabla de paginas
-                 * (8 bytes) y una copia de esos 8 bytes a una direccion
-                 * FISICA de la VRAM (LAUNCH_DMA 0x2186, destino fisico).
-                 * El origen de esa copia es la GPU VA del propio buffer,
-                 * que aqui no existe: la entrada la escribe la CPU por
-                 * PRAMIN y a la GPU se le manda solo lo que sigue.
+                 * El miniport pone en el buffer entradas de tabla de paginas
+                 * y una copia de esas entradas a una direccion FISICA de la
+                 * VRAM (LAUNCH_DMA 0x2186), con origen en la GPU VA del
+                 * propio buffer. La GPU no puede leer un buffer que todavia
+                 * no esta mapeado: esas copias las hace la CPU por PRAMIN y
+                 * a la GPU se le manda lo que sigue.
                  */
-                if (Used >= 0x58 && W[2] == 0x20028098 && W[5] == 0x20068102 &&
-                    W[16] == 0x200180C0 && W[17] == 0x00002186)
+                for (Index = 0; Index + 16 <= Words; Index++)
                 {
-                    ULONGLONG Table = ((ULONGLONG)W[6] << 32) | W[7];
+                    if (W[Index] == 0x20028098 && W[Index + 3] == 0x20068102 &&
+                        W[Index + 10] == 0x20018101 && W[Index + 12] == 0x20018100 &&
+                        W[Index + 14] == 0x200180C0 && W[Index + 15] == 0x00002186)
+                    {
+                        ULONGLONG Table = ((ULONGLONG)W[Index + 4] << 32) | W[Index + 5];
+                        ULONG Bytes = W[Index + 8] * W[Index + 9];
+                        ULONG Source = W[Index + 11] - (ULONG)g_WvPaging.SubmitAddress;
 
-                    DxgkIntProbeVramDump("entrada antes", Table, 4);
-                    DxgkIntProbeVramWrite(Table, W, 2);
-                    DxgkIntProbeVramDump("entrada escrita", Table, 4);
-                    Start = 18 * 4;
+                        DPRINT1("DxgKrnl: wvidpn:   copia de tabla en +0x%lx: %lu bytes desde la VA 0x%08lx:%08lx (buffer +0x%lx) a la fisica 0x%llx\n",
+                                Index * 4, Bytes, W[Index + 13], W[Index + 11], Source, Table);
+
+                        if (g_WvPaging.SubmitSegment == WV_APERTURE_SEGMENT &&
+                            W[Index + 13] == 0 && Bytes && Bytes <= Used && Source <= Used - Bytes)
+                        {
+                            DxgkIntProbeVramWrite(Table, (PULONG)(g_WvPaging.Buffer + Source), Bytes / 4);
+                            DxgkIntProbeVramDump("tabla escrita", Table, 4);
+                            Start = (Index + 16) * 4;
+                        }
+                    }
                 }
 
-                WvSubmitPaging(Context, Start, Used, PrivateUsed, What);
-                DPRINT1("DxgKrnl: wvidpn: tras el envio: origen de la copia %08lx:%08lx, primeras palabras %08lx %08lx\n",
-                        W[15], W[13], W[0], W[1]);
+                if (Start < Used)
+                    WvSubmitPaging(Context, Start, Used, PrivateUsed, What);
+                else
+                    DPRINT1("DxgKrnl: wvidpn:   nada que mandar a la GPU tras las copias\n");
             }
         }
 
@@ -1784,6 +1799,95 @@ WvFillPrimary(
     DxgkIntProbeDisplayDump("antes del relleno");
     DxgkIntProbeVramDump("primaria antes", 0, 16);
 
+    /* 1. El dispositivo y el contexto del sistema */
+    if (!g_WvPaging.hContext)
+    {
+        WV_ARG_CREATEDEVICE DeviceArg;
+        WV_ARG_CREATECONTEXT ContextArg;
+
+        RtlZeroMemory(&DeviceArg, sizeof(DeviceArg));
+        DeviceArg.hDevice = &g_WvPaging;
+        DeviceArg.Flags = 1;
+        Status = CreateDevice(Context, &DeviceArg);
+        DPRINT1("DxgKrnl: wvidpn: CreateDevice(sistema) -> 0x%lx, dispositivo %p\n",
+                (ULONG)Status, DeviceArg.hDevice);
+        if (!NT_SUCCESS(Status))
+            return;
+        g_WvPaging.hDevice = DeviceArg.hDevice;
+
+        RtlZeroMemory(&ContextArg, sizeof(ContextArg));
+        ContextArg.hContext = &g_WvPaging.hContext;
+        ContextArg.NodeOrdinal = 0;
+        ContextArg.EngineAffinity = 1;
+        ContextArg.Flags = 1;
+        Status = CreateContext(g_WvPaging.hDevice, &ContextArg);
+        DPRINT1("DxgKrnl: wvidpn: CreateContext(sistema) -> 0x%lx, contexto %p, DMA %lu bytes segmentos 0x%lx privados %lu\n",
+                (ULONG)Status, ContextArg.hContext, ContextArg.DmaBufferSize,
+                ContextArg.DmaBufferSegmentSet, ContextArg.DmaBufferPrivateDataSize);
+        if (!NT_SUCCESS(Status))
+            return;
+        g_WvPaging.hContext = ContextArg.hContext;
+    }
+
+    /*
+     * 2. Experimento: el buffer de paginacion en la apertura (segmento 1,
+     * direccion 0). Su mapeo y el de cada destino los escribe la CPU en la
+     * tabla de paginas de la GPU; a la GPU se le manda el resto. Si la cerca
+     * avanza o el destino cambia, la GPU ejecuta nuestros envios.
+     */
+    if (!g_WvPaging.Mdl)
+    {
+        g_WvPaging.Buffer = ExAllocatePoolWithTag(NonPagedPool, WV_PAGING_BUFFER_SIZE, WV_TAG);
+        g_WvPaging.Private = ExAllocatePoolWithTag(NonPagedPool, WV_PAGING_PRIVATE_SIZE, WV_TAG);
+
+        if (g_WvPaging.Buffer && g_WvPaging.Private)
+        {
+            RtlZeroMemory(g_WvPaging.Buffer, WV_PAGING_BUFFER_SIZE);
+            RtlZeroMemory(g_WvPaging.Private, WV_PAGING_PRIVATE_SIZE);
+            g_WvPaging.Mdl = IoAllocateMdl(g_WvPaging.Buffer, WV_PAGING_BUFFER_SIZE,
+                                           FALSE, FALSE, NULL);
+        }
+
+        if (g_WvPaging.Mdl)
+        {
+            MmBuildMdlForNonPagedPool(g_WvPaging.Mdl);
+            g_WvPaging.SubmitSegment = WV_APERTURE_SEGMENT;
+            g_WvPaging.SubmitAddress = 0;
+
+            RtlZeroMemory(&Arg, sizeof(Arg));
+            Arg.Operation = WV_OP_MAP_APERTURE_SEGMENT;
+            Arg.MapApertureSegment.hDevice = NULL;
+            Arg.MapApertureSegment.hAllocation = NULL;
+            Arg.MapApertureSegment.SegmentId = WV_APERTURE_SEGMENT;
+            Arg.MapApertureSegment.OffsetInPages = 0;
+            Arg.MapApertureSegment.NumberOfPages = WV_PAGING_BUFFER_SIZE / PAGE_SIZE;
+            Arg.MapApertureSegment.pMdl = g_WvPaging.Mdl;
+            Arg.MapApertureSegment.Flags = 0;
+            Arg.MapApertureSegment.MdlOffset = 0;
+
+            DPRINT1("DxgKrnl: wvidpn: ===== GPU: mapeo del buffer de paginacion en la apertura =====\n");
+            Status = WvBuildAndSubmit(Context, &Arg, "mapeo de la apertura");
+
+            if (NT_SUCCESS(Status))
+            {
+                RtlZeroMemory(g_WvPaging.Buffer, WV_PAGING_BUFFER_SIZE);
+                RtlZeroMemory(&Arg, sizeof(Arg));
+                Arg.Operation = WV_OP_FILL;
+                Arg.Fill.hAllocation = hPrimary;
+                Arg.Fill.FillSize = 0x10000;
+                Arg.Fill.FillPattern = 0x00ABCDEF;
+                Arg.Fill.Destination.SegmentId = WV_PRIMARY_SEGMENT;
+                Arg.Fill.Destination.SegmentAddress = 0x300000;
+
+                DPRINT1("DxgKrnl: wvidpn: ===== GPU: relleno de 64 KB con 0x00ABCDEF en la VRAM fisica 0x300000 =====\n");
+                DxgkIntProbeVramDump("destino antes", 0x300000, 4);
+                Status = WvBuildAndSubmit(Context, &Arg, "relleno por la GPU");
+                DxgkIntProbeVramDump("destino despues", 0x300000, 4);
+                DxgkIntProbeVramDump("destino despues", 0x30FFF0, 4);
+            }
+        }
+    }
+
     /*
      * La GPU no ejecuta lo que se le envia (la cerca no avanza), pero la
      * CPU si escribe en la primaria por PRAMIN. GDI dibuja en la sombra
@@ -1820,201 +1924,6 @@ WvFillPrimary(
 
     return;
 
-    /* 1. El dispositivo y el contexto del sistema */
-    if (!g_WvPaging.hContext)
-    {
-        WV_ARG_CREATEDEVICE DeviceArg;
-        WV_ARG_CREATECONTEXT ContextArg;
-
-        RtlZeroMemory(&DeviceArg, sizeof(DeviceArg));
-        DeviceArg.hDevice = &g_WvPaging;
-        DeviceArg.Flags = 1;
-        Status = CreateDevice(Context, &DeviceArg);
-        DPRINT1("DxgKrnl: wvidpn: CreateDevice(sistema) -> 0x%lx, dispositivo %p\n",
-                (ULONG)Status, DeviceArg.hDevice);
-        if (!NT_SUCCESS(Status))
-            return;
-        g_WvPaging.hDevice = DeviceArg.hDevice;
-
-        RtlZeroMemory(&ContextArg, sizeof(ContextArg));
-        ContextArg.hContext = &g_WvPaging.hContext;
-        ContextArg.NodeOrdinal = 0;
-        ContextArg.EngineAffinity = 1;
-        ContextArg.Flags = 1;
-        Status = CreateContext(g_WvPaging.hDevice, &ContextArg);
-        DPRINT1("DxgKrnl: wvidpn: CreateContext(sistema) -> 0x%lx, contexto %p, DMA %lu bytes segmentos 0x%lx privados %lu\n",
-                (ULONG)Status, ContextArg.hContext, ContextArg.DmaBufferSize,
-                ContextArg.DmaBufferSegmentSet, ContextArg.DmaBufferPrivateDataSize);
-        if (!NT_SUCCESS(Status))
-            return;
-        g_WvPaging.hContext = ContextArg.hContext;
-    }
-
-    /*
-     * 2a. Variante B: el buffer en memoria fisica contigua, mandado con
-     * segmento 0 y su direccion fisica. Algunos drivers aceptan asi el
-     * buffer de paginacion cuando no esta en un segmento. Se rellena de
-     * AZUL para distinguirla de la variante A.
-     */
-    {
-        PHYSICAL_ADDRESS Highest;
-        PUCHAR Contiguous;
-
-        Highest.QuadPart = 0xFFFFFFFF;
-        Contiguous = MmAllocateContiguousMemory(WV_PAGING_BUFFER_SIZE, Highest);
-        if (!g_WvPaging.Private)
-        {
-            g_WvPaging.Private = ExAllocatePoolWithTag(NonPagedPool, WV_PAGING_PRIVATE_SIZE, WV_TAG);
-            if (g_WvPaging.Private)
-                RtlZeroMemory(g_WvPaging.Private, WV_PAGING_PRIVATE_SIZE);
-        }
-
-        if (Contiguous && g_WvPaging.Private)
-        {
-            RtlZeroMemory(Contiguous, WV_PAGING_BUFFER_SIZE);
-            g_WvPaging.Buffer = Contiguous;
-            g_WvPaging.SubmitSegment = 0;
-            g_WvPaging.SubmitAddress = (ULONGLONG)MmGetPhysicalAddress(Contiguous).QuadPart;
-
-            DPRINT1("DxgKrnl: wvidpn: variante B: buffer contiguo en 0x%llx\n",
-                    g_WvPaging.SubmitAddress);
-
-            /*
-             * Una secuencia de colores separados por 8 segundos, cada uno
-             * anunciado en el log en el momento del envio. Si una zona del
-             * monitor sigue exactamente esta secuencia, es la que escribe
-             * el relleno, y su tamano dice cuanto de la primaria cubre.
-             */
-            {
-                /*
-                 * Dos tamanos: la primaria (3 MB) y cuatro veces mas. Si la
-                 * franja que cambia crece con el segundo, el relleno es
-                 * lineal desde la direccion 0 y el scanout lee mas alla.
-                 */
-                /*
-                 * Zonas de 64 KB en direcciones crecientes del segmento,
-                 * cada una de un color. Las que aparezcan en pantalla tienen
-                 * mapeo en la GPU; las que no, no. Dicen hasta donde llega
-                 * el mapeo de la primaria (hipotesis: el relleno de 3 MB
-                 * falla a medio camino por falta de mapeo).
-                 */
-                static const struct { ULONG Color; ULONG Size; ULONG Offset; PCSTR Name; } Sequence[] =
-                {
-                    { 0x00FF0000, 0x10000, 0x000000, "ROJO en 0" },
-                    { 0x0000FF00, 0x10000, 0x010000, "VERDE en 64 KB" },
-                    { 0x000000FF, 0x10000, 0x040000, "AZUL en 256 KB" },
-                    { 0x00FFFFFF, 0x10000, 0x080000, "BLANCO en 512 KB" },
-                    { 0x00FF00FF, 0x10000, 0x100000, "MAGENTA en 1 MB" },
-                    { 0x0000FFFF, 0x10000, 0x200000, "CIAN en 2 MB" },
-                    { 0x00FF8000, 0x10000, 0x2C0000, "NARANJA en 2,75 MB" },
-                };
-                ULONG Step;
-
-                for (Step = 0; Step < RTL_NUMBER_OF(Sequence); Step++)
-                {
-                    LARGE_INTEGER Pause;
-
-                    RtlZeroMemory(g_WvPaging.Buffer, WV_PAGING_BUFFER_SIZE);
-                    RtlZeroMemory(&Arg, sizeof(Arg));
-                    Arg.Operation = WV_OP_FILL;
-                    Arg.Fill.hAllocation = hPrimary;
-                    Arg.Fill.FillSize = Sequence[Step].Size;
-                    Arg.Fill.FillPattern = Sequence[Step].Color;
-                    Arg.Fill.Destination.SegmentId = WV_PRIMARY_SEGMENT;
-                    Arg.Fill.Destination.SegmentAddress = Sequence[Step].Offset;
-
-                    DPRINT1("DxgKrnl: wvidpn: ===== AHORA: %s (paso %lu de %lu) =====\n",
-                            Sequence[Step].Name, Step + 1, (ULONG)RTL_NUMBER_OF(Sequence));
-                    DxgkIntProbeVramDump("destino antes", Sequence[Step].Offset, 4);
-                    Status = WvBuildAndSubmit(Context, &Arg, Sequence[Step].Name);
-                    DxgkIntProbeVramDump("destino despues", Sequence[Step].Offset, 4);
-
-                    Pause.QuadPart = -8LL * 10000000LL;
-                    KeDelayExecutionThread(KernelMode, FALSE, &Pause);
-                }
-
-                DPRINT1("DxgKrnl: wvidpn: ===== FIN DE LA SECUENCIA =====\n");
-
-                /*
-                 * Y sin la GPU: la CPU escribe bandas de colores en los
-                 * 3 MB de la primaria (VRAM fisica 0) por PRAMIN. Si se
-                 * ven, el scanout lee de ahi.
-                 */
-                {
-                    LARGE_INTEGER Pause;
-
-                    DPRINT1("DxgKrnl: wvidpn: ===== AHORA: BANDAS DE COLORES ESCRITAS POR LA CPU (PRAMIN) =====\n");
-                    DxgkIntProbeVramPattern(0, 0x300000);
-                    DxgkIntProbeVramDump("bandas", 0, 4);
-                    DxgkIntProbeVramDump("bandas", 0x10000, 4);
-                    DxgkIntProbeDisplayDump("con las bandas");
-
-                    Pause.QuadPart = -20LL * 10000000LL;
-                    KeDelayExecutionThread(KernelMode, FALSE, &Pause);
-                    DPRINT1("DxgKrnl: wvidpn: ===== FIN DE LAS BANDAS =====\n");
-                }
-            }
-        }
-
-        g_WvPaging.Buffer = NULL;
-    }
-
-    /*
-     * La variante A (buffer en la apertura) no se ejecuta: su mapeo lo
-     * tiene que hacer la GPU desde un buffer que todavia no ve, y mezclaba
-     * cambios en el monitor con los de la variante B.
-     */
-    return;
-
-    /* 2b. Variante A: el buffer mapeado al principio de la apertura */
-    g_WvPaging.SubmitSegment = WV_APERTURE_SEGMENT;
-    g_WvPaging.SubmitAddress = 0;
-    if (!g_WvPaging.Mdl)
-    {
-        g_WvPaging.Buffer = ExAllocatePoolWithTag(NonPagedPool, WV_PAGING_BUFFER_SIZE, WV_TAG);
-        if (!g_WvPaging.Private)
-            g_WvPaging.Private = ExAllocatePoolWithTag(NonPagedPool, WV_PAGING_PRIVATE_SIZE, WV_TAG);
-        if (!g_WvPaging.Buffer || !g_WvPaging.Private)
-            return;
-        RtlZeroMemory(g_WvPaging.Buffer, WV_PAGING_BUFFER_SIZE);
-        RtlZeroMemory(g_WvPaging.Private, WV_PAGING_PRIVATE_SIZE);
-
-        g_WvPaging.Mdl = IoAllocateMdl(g_WvPaging.Buffer, WV_PAGING_BUFFER_SIZE,
-                                       FALSE, FALSE, NULL);
-        if (!g_WvPaging.Mdl)
-            return;
-        MmBuildMdlForNonPagedPool(g_WvPaging.Mdl);
-
-        RtlZeroMemory(&Arg, sizeof(Arg));
-        Arg.Operation = WV_OP_MAP_APERTURE_SEGMENT;
-        Arg.MapApertureSegment.hDevice = NULL;
-        Arg.MapApertureSegment.hAllocation = NULL;
-        Arg.MapApertureSegment.SegmentId = WV_APERTURE_SEGMENT;
-        Arg.MapApertureSegment.OffsetInPages = 0;
-        Arg.MapApertureSegment.NumberOfPages = WV_PAGING_BUFFER_SIZE / PAGE_SIZE;
-        Arg.MapApertureSegment.pMdl = g_WvPaging.Mdl;
-        Arg.MapApertureSegment.Flags = 0;
-        Arg.MapApertureSegment.MdlOffset = 0;
-
-        Status = WvBuildAndSubmit(Context, &Arg, "A mapeo de la apertura");
-        if (!NT_SUCCESS(Status))
-            return;
-    }
-
-    /* 3. El relleno de la primaria */
-    RtlZeroMemory(&Arg, sizeof(Arg));
-    Arg.Operation = WV_OP_FILL;
-    Arg.Fill.hAllocation = hPrimary;
-    Arg.Fill.FillSize = Width * Height * 4;
-    Arg.Fill.FillPattern = Color;
-    Arg.Fill.Destination.SegmentId = WV_PRIMARY_SEGMENT;
-    Arg.Fill.Destination.SegmentAddress = 0;
-
-    DPRINT1("DxgKrnl: wvidpn: variante A: relleno de la primaria con 0x%08lx (%lu bytes)\n",
-            Color, Width * Height * 4);
-    Status = WvBuildAndSubmit(Context, &Arg, "A relleno rojo");
-    DPRINT1("DxgKrnl: wvidpn: variante A (apertura) -> 0x%lx. MIRA EL MONITOR: rojo?\n",
-            (ULONG)Status);
 }
 
 /*
