@@ -1854,39 +1854,34 @@ WvFillPrimary(
     }
 
     /*
-     * El contexto del sistema, con varios motores: la bandera que bloquea
-     * el envio del driver es por nodo/motor, y no se sabe cual tiene vivo
-     * (ver INFORME-SUBMITCOMMAND-NVIDIA.md). Se crea un contexto por motor y
-     * se prueba con cada uno.
+     * El contexto del sistema, con UN solo motor.
+     *
+     * Se probaron cinco mascaras (1, 2, 4, 3, 0xF) y el resultado fue: la
+     * mascara 1 (un solo motor) va bien, la 3 y la 0xF tambien, y la 2 y la
+     * 4 devuelven STATUS_NO_MEMORY (esos motores no existen en la tarjeta).
+     * O sea que **EngineAffinity = 1 no era el problema** del envio que no
+     * llega: el driver tiene el motor vivo.
+     *
+     * Y probing varios motores **rompia el escritorio**: con cinco contextos
+     * el driver se queda en un estado en el que win32k no pide la sombra, y
+     * el escritorio no llega. Por eso esto va con un solo contexto.
      */
     if (!g_WvPaging.hContext)
     {
-        static const ULONG Affinities[] = { 1, 2, 4, 3, 0xF };
-        ULONG Index;
+        WV_ARG_CREATECONTEXT ContextArg;
 
-        for (Index = 0; Index < RTL_NUMBER_OF(Affinities); Index++)
-        {
-            WV_ARG_CREATECONTEXT ContextArg;
-
-            RtlZeroMemory(&ContextArg, sizeof(ContextArg));
-            ContextArg.hContext = &g_WvPaging.hContext;
-            ContextArg.NodeOrdinal = 0;
-            ContextArg.EngineAffinity = Affinities[Index];
-            ContextArg.Flags = 1;
-
-            Status = CreateContext(g_WvPaging.hDevice, &ContextArg);
-            DPRINT1("DxgKrnl: wvidpn: CreateContext(sistema) motor %lu -> 0x%lx, contexto %p, DMA %lu bytes segmentos 0x%lx privados %lu\n",
-                    Affinities[Index], (ULONG)Status, ContextArg.hContext,
-                    ContextArg.DmaBufferSize, ContextArg.DmaBufferSegmentSet,
-                    ContextArg.DmaBufferPrivateDataSize);
-            if (!NT_SUCCESS(Status))
-                continue;
-
-            g_WvPaging.hContext = ContextArg.hContext;
-        }
-
-        if (!g_WvPaging.hContext)
+        RtlZeroMemory(&ContextArg, sizeof(ContextArg));
+        ContextArg.hContext = &g_WvPaging.hContext;
+        ContextArg.NodeOrdinal = 0;
+        ContextArg.EngineAffinity = 1;
+        ContextArg.Flags = 1;
+        Status = CreateContext(g_WvPaging.hDevice, &ContextArg);
+        DPRINT1("DxgKrnl: wvidpn: CreateContext(sistema) -> 0x%lx, contexto %p, DMA %lu bytes segmentos 0x%lx privados %lu\n",
+                (ULONG)Status, ContextArg.hContext, ContextArg.DmaBufferSize,
+                ContextArg.DmaBufferSegmentSet, ContextArg.DmaBufferPrivateDataSize);
+        if (!NT_SUCCESS(Status))
             return;
+        g_WvPaging.hContext = ContextArg.hContext;
     }
 
     /*
