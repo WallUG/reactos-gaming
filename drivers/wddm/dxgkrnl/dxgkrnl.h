@@ -227,6 +227,9 @@ VOID
 DxgkIntFencePollStart(VOID);
 
 VOID
+DxgkIntFencePollStop(VOID);
+
+VOID
 DxgkIntArmInterrupt(
     _In_ BOOLEAN Armed);
 VOID
