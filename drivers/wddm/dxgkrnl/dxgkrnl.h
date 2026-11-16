@@ -223,11 +223,12 @@ extern UNICODE_STRING g_MiniportRegistryPath;
 NTSTATUS
 DxgkIntConnectInterrupt(
     _In_opt_ PCM_RESOURCE_LIST TranslatedResources);
-VOID
-DxgkIntFencePollStart(VOID);
+BOOLEAN
+DxgkIntFenceMoved(
+    _In_ ULONG CurrentFence);
 
 VOID
-DxgkIntFencePollStop(VOID);
+DxgkIntFenceAdvanced(VOID);
 
 VOID
 DxgkIntArmInterrupt(

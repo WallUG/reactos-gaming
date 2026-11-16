@@ -1589,161 +1589,57 @@ DxgkIntDpcRoutine(
 }
 
 /*
- * Planificador minimo de GPU, al estilo de WDDM 1.3.
+ * Encolado del DPC del miniport cuando la cerca avanza.
  *
  * En WDDM 1.2 y posteriores el miniport NO pide su DPC con
  * DxgkCbQueueDpc en cada envio: el kernel sondea la cerca del miniport
  * (DxgkDdiQueryCurrentFence) y, cuando avanza, le encola el DPC para
- * que el miniport de por terminado lo que habia enviado.
+ * que el miniport de por terminado lo que habia enviado. Sin esto el
+ * miniport nunca ve terminar sus envios: su cerca se queda en el valor
+ * inicial y el motor de display no actualiza el scanout.
  *
- * Sin esto el miniport nunca ve terminar sus envios: su cerca se queda
- * en el valor inicial y el motor de display no actualiza el scanout.
- *
- * EL SONDEO NO PUEDE SER UN DPC: DxgkDdiQueryCurrentFence llama al
- * miniport, que toca memoria, y en ReactOS eso exige APC_LEVEL (el
- * gestor de memoria puede tener que paginar). Con un DPC salta el
- * assert "KeGetCurrentIrql() <= APC_LEVEL" y a continuacion un fallo
- * de pagina en IRQL alta. Por eso el sondeo va en un hilo del sistema,
- * que corre en PASSIVE_LEVEL.
+ * EL SONDEO NO SE HACE AQUI: lo hace el hilo del modo, en
+ * drivers/wddm/dxgkrnl/dxgwvidpn.c, que ya consulta la cerca después de
+ * cada envio y lo hace sin problema. Hacerlo desde un DPC mataba el
+ * arranque (el DDI del miniport toca memoria y en ReactOS eso exige
+ * APC_LEVEL), y con un hilo propio el miniport tocaba memoria que no
+ * esta mapeada.
  */
-#define DXGK_FENCE_POLL_MS 20
-
-typedef NTSTATUS (NTAPI *DXGK_FENCE_DDI)(PVOID Context, PVOID Argument);
-
 static volatile LONG g_FenceLast = -1;
-static volatile LONG g_FencePolls;
 static volatile LONG g_FenceAdvanced;
 static volatile LONG g_FenceDpcEnqueued;
-static volatile BOOLEAN g_FencePollStop = TRUE;
-static HANDLE g_FencePollThread = NULL;
-static volatile LONG g_FencePollRunning = 0;
 
-static
 VOID
-NTAPI
-DxgkIntFencePollThread(
-    _In_ PVOID Parameter)
+DxgkIntFenceAdvanced(VOID)
 {
-    ULONG Fence[3] = { 0xFFFFFFFF, 0, 0 };
-    NTSTATUS Status;
+    InterlockedIncrement(&g_FenceAdvanced);
 
-    UNREFERENCED_PARAMETER(Parameter);
-
-    while (!g_FencePollStop)
+    if (g_MiniportDpcReady && g_MiniportInitData.DxgkDdiDpcRoutine)
     {
-        LARGE_INTEGER Due;
-
-        if (!g_MiniportInitData.DxgkDdiQueryCurrentFence)
-            break;
-
-        InterlockedIncrement(&g_FencePolls);
-
+        if (KeInsertQueueDpc(&g_MiniportDpc, NULL, NULL))
         {
-            DXGK_FENCE_DDI QueryFence =
-                (DXGK_FENCE_DDI)g_MiniportInitData.DxgkDdiQueryCurrentFence;
-
-            Status = QueryFence(g_MiniportDeviceContext, Fence);
+            InterlockedIncrement(&g_FenceDpcEnqueued);
         }
-
-        if (NT_SUCCESS(Status))
-        {
-            if (g_FenceLast < 0)
-            {
-                g_FenceLast = (LONG)Fence[0];
-            }
-            else if ((LONG)Fence[0] != g_FenceLast)
-            {
-                DPRINT1("DxgKrnl: cerca avanza %ld -> %ld\n", g_FenceLast, (LONG)Fence[0]);
-
-                g_FenceLast = (LONG)Fence[0];
-                InterlockedIncrement(&g_FenceAdvanced);
-
-                /* La cerca avanzo: el miniport ya dio por terminado lo
-                   anterior. Se le encola su DPC para que lo recoja. */
-                if (g_MiniportDpcReady && g_MiniportInitData.DxgkDdiDpcRoutine)
-                {
-                    if (KeInsertQueueDpc(&g_MiniportDpc, NULL, NULL))
-                    {
-                        InterlockedIncrement(&g_FenceDpcEnqueued);
-                    }
-                }
-            }
-        }
-
-        Due.QuadPart = -DXGK_FENCE_POLL_MS * 10000LL;
-        KeDelayExecutionThread(KernelMode, FALSE, &Due);
     }
-
-    g_FencePollRunning = 0;
-
-    PsTerminateSystemThread(STATUS_SUCCESS);
 }
 
-/*
- * DxgkIntFencePollStart: arranca el planificador de la cerca.
- */
-VOID
-DxgkIntFencePollStart(VOID)
+BOOLEAN
+DxgkIntFenceMoved(
+    _In_ ULONG CurrentFence)
 {
-    if (!g_MiniportInitData.DxgkDdiQueryCurrentFence)
-        return;
-
-    if (g_FencePollThread)
-        return;
-
-    g_FencePollStop = FALSE;
-    g_FenceLast = -1;
-    g_FencePollRunning = 1;
-
-    if (PsCreateSystemThread(&g_FencePollThread,
-                            THREAD_ALL_ACCESS,
-                            NULL,
-                            NULL,
-                            NULL,
-                            DxgkIntFencePollThread,
-                            NULL) != STATUS_SUCCESS)
+    if (g_FenceLast < 0)
     {
-        g_FencePollThread = NULL;
-        g_FencePollStop = TRUE;
-        DPRINT1("DxgKrnl: no se pudo arrancar el planificador de la cerca\n");
-        return;
+        g_FenceLast = (LONG)CurrentFence;
+        return FALSE;
     }
 
-    DPRINT1("DxgKrnl: planificador de la cerca arrancado\n");
-}
+    if ((LONG)CurrentFence == g_FenceLast)
+        return FALSE;
 
-/*
- * DxgkIntFencePollStop: para el planificador.
- */
-VOID
-DxgkIntFencePollStop(VOID)
-{
-    ULONG Waited;
+    DPRINT1("DxgKrnl: cerca avanza %ld -> %ld\n", g_FenceLast, (LONG)CurrentFence);
+    g_FenceLast = (LONG)CurrentFence;
 
-    if (!g_FencePollThread)
-        return;
-
-    /* El hilo comprueba la bandera entre sondeos: se sale solo en menos de
-       DXGK_FENCE_POLL_MS. Se espera a que termine para no dejar un hilo
-       usando el adaptador que se va. */
-    g_FencePollStop = TRUE;
-
-    for (Waited = 0; Waited < 100; Waited++)
-    {
-        LARGE_INTEGER Due;
-
-        if (!g_FencePollRunning)
-            break;
-
-        Due.QuadPart = -10000LL;   /* 1 ms */
-        KeDelayExecutionThread(KernelMode, FALSE, &Due);
-    }
-
-    if (g_FencePollThread)
-    {
-        ZwClose(g_FencePollThread);
-        g_FencePollThread = NULL;
-    }
+    return TRUE;
 }
 
 /*
@@ -1826,10 +1722,6 @@ DxgkIntConnectInterrupt(
 
     DPRINT1("DxgKrnl: interrupcion del adaptador conectada\n");
 
-    /* El planificador de la cerca necesita la interrupcion conectada: es
-       lo que hace que el miniport avise de los envios terminados. */
-    DxgkIntFencePollStart();
-
     return STATUS_SUCCESS;
 }
 
@@ -1851,10 +1743,6 @@ DxgkIntDisconnectInterrupt(VOID)
     PKINTERRUPT Interrupt = g_MiniportInterrupt;
 
     g_MiniportInterruptArmed = FALSE;
-
-    /* El planificador de la cerca es un hilo: hay que pararlo antes de
-       soltar el adaptador. */
-    DxgkIntFencePollStop();
 
     if (Interrupt)
     {
@@ -1946,9 +1834,9 @@ DxgkIntNotifyDump(
 {
     ULONG Type;
 
-    DPRINT1("DxgKrnl: notify [%s]: ISR %ld (reclamadas %ld), DPC %ld, cerca: sondeos %ld avances %ld dpc %ld\n",
+    DPRINT1("DxgKrnl: notify [%s]: ISR %ld (reclamadas %ld), DPC %ld, cerca: avances %ld dpc %ld\n",
             When, g_IsrCalls, g_IsrClaimed, g_DpcCalls,
-            g_FencePolls, g_FenceAdvanced, g_FenceDpcEnqueued);
+            g_FenceAdvanced, g_FenceDpcEnqueued);
 
     for (Type = 0; Type < DXGK_NOTIFY_TYPES; Type++)
     {

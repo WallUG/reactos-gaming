@@ -1639,7 +1639,7 @@ WvSubmitPaging(
             Arg.DmaBufferSegmentId);
 
     /* Sin planificador no se espera la cerca: se da tiempo a la GPU */
-    Delay.QuadPart = -5000000;   /* 500 ms */
+    Delay.QuadPart = -200000;   /* 200 ms */
     KeDelayExecutionThread(KernelMode, FALSE, &Delay);
     DxgkIntNotifyDump(What);
 
@@ -1652,6 +1652,16 @@ WvSubmitPaging(
 
         DPRINT1("DxgKrnl: wvidpn: QueryCurrentFence -> 0x%lx: cerca actual %lu (enviada %lu)\n",
                 (ULONG)FenceStatus, Fence[0], Arg.SubmissionFenceId);
+
+        /*
+         * Si la cerca avanzo, el miniport ya dio por terminado lo anterior:
+         * se le encola su DPC para que lo recoja. Es el planificador de GPU
+         * de WDDM 1.3, aqui sobre la consulta que ya se hacia.
+         */
+        if (NT_SUCCESS(FenceStatus) && DxgkIntFenceMoved(Fence[0]))
+        {
+            DxgkIntFenceAdvanced();
+        }
     }
     return Status;
 }
