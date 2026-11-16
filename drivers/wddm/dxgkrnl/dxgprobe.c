@@ -104,6 +104,7 @@ ProbeMapBar0(VOID)
  */
 #define PROBE_BAR0_WINDOW    0x00001700
 #define PROBE_PRAMIN_BASE    0x00700000
+#define PROBE_PRAMIN_CHUNK   32
 
 static PUCHAR g_ProbeBar0 = NULL;
 
@@ -147,24 +148,38 @@ ProbeVramAccess(
 {
     PULONG Window = (PULONG)(g_ProbeBar0 + PROBE_BAR0_WINDOW);
     PUCHAR Pramin = g_ProbeBar0 + PROBE_PRAMIN_BASE + (ULONG)(Physical & 0xFFFF);
-    KIRQL OldIrql;
-    ULONG Saved;
-    ULONG Index;
+    ULONG Done = 0;
 
-    KeRaiseIrql(HIGH_LEVEL, &OldIrql);
-    Saved = READ_REGISTER_ULONG(Window);
-    WRITE_REGISTER_ULONG(Window, (ULONG)(Physical >> 16));
-
-    for (Index = 0; Index < Words; Index++)
+    /*
+     * Las interrupciones se cortan solo PROBE_PRAMIN_CHUNK palabras cada
+     * vez: con un bloque entero de 8 KB seguido (milisegundos, y 384
+     * bloques en un volcado completo) el controlador USB del disco de
+     * arranque pierde transacciones.
+     */
+    while (Done < Words)
     {
-        if (Write)
-            WRITE_REGISTER_ULONG((PULONG)(Pramin + Index * 4), Repeat ? Data[0] : Data[Index]);
-        else
-            Data[Index] = READ_REGISTER_ULONG((PULONG)(Pramin + Index * 4));
-    }
+        ULONG Count = min(Words - Done, PROBE_PRAMIN_CHUNK);
+        KIRQL OldIrql;
+        ULONG Saved;
+        ULONG Index;
 
-    WRITE_REGISTER_ULONG(Window, Saved);
-    KeLowerIrql(OldIrql);
+        KeRaiseIrql(HIGH_LEVEL, &OldIrql);
+        Saved = READ_REGISTER_ULONG(Window);
+        WRITE_REGISTER_ULONG(Window, (ULONG)(Physical >> 16));
+
+        for (Index = Done; Index < Done + Count; Index++)
+        {
+            if (Write)
+                WRITE_REGISTER_ULONG((PULONG)(Pramin + Index * 4), Repeat ? Data[0] : Data[Index]);
+            else
+                Data[Index] = READ_REGISTER_ULONG((PULONG)(Pramin + Index * 4));
+        }
+
+        WRITE_REGISTER_ULONG(Window, Saved);
+        KeLowerIrql(OldIrql);
+
+        Done += Count;
+    }
 }
 
 VOID
