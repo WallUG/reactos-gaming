@@ -1644,6 +1644,14 @@ WvSubmitPaging(
             What, Start, End, Arg.DmaBufferSegmentId, Arg.DmaBufferPhysicalAddress,
             Arg.SubmissionFenceId, (ULONG)Status);
 
+    /*
+     * El registro interno del driver justo despues del envio: el evento de
+     * id 0x11 dice que camino tomo. El tipo 0x10000202 es el de la bandera
+     * (el driver devuelve exito SIN enviar nada) y el 0x80000102 es el de
+     * verdad (enviado). Ver INFORME-SUBMITCOMMAND-NVIDIA.md.
+     */
+    DxgkIntNvLogDump();
+
     /* Si la GPU tiene que leer este buffer, tiene que estar en la VRAM.
        Con DmaBufferSegmentId = 0 es memoria del sistema y la GPU no la ve. */
     DPRINT1("DxgKrnl: wvidpn: el paging buffer esta en el segmento %lu (0 = memoria del sistema, la GPU no lo ve)\n",
@@ -1829,11 +1837,10 @@ WvFillPrimary(
     DxgkIntProbeDisplayDump("antes del relleno");
     DxgkIntProbeVramDump("primaria antes", 0, 16);
 
-    /* 1. El dispositivo y el contexto del sistema */
-    if (!g_WvPaging.hContext)
+    /* 1. El dispositivo del sistema */
+    if (!g_WvPaging.hDevice)
     {
         WV_ARG_CREATEDEVICE DeviceArg;
-        WV_ARG_CREATECONTEXT ContextArg;
 
         RtlZeroMemory(&DeviceArg, sizeof(DeviceArg));
         DeviceArg.hDevice = &g_WvPaging;
@@ -1844,19 +1851,42 @@ WvFillPrimary(
         if (!NT_SUCCESS(Status))
             return;
         g_WvPaging.hDevice = DeviceArg.hDevice;
+    }
 
-        RtlZeroMemory(&ContextArg, sizeof(ContextArg));
-        ContextArg.hContext = &g_WvPaging.hContext;
-        ContextArg.NodeOrdinal = 0;
-        ContextArg.EngineAffinity = 1;
-        ContextArg.Flags = 1;
-        Status = CreateContext(g_WvPaging.hDevice, &ContextArg);
-        DPRINT1("DxgKrnl: wvidpn: CreateContext(sistema) -> 0x%lx, contexto %p, DMA %lu bytes segmentos 0x%lx privados %lu\n",
-                (ULONG)Status, ContextArg.hContext, ContextArg.DmaBufferSize,
-                ContextArg.DmaBufferSegmentSet, ContextArg.DmaBufferPrivateDataSize);
-        if (!NT_SUCCESS(Status))
+    /*
+     * El contexto del sistema, con varios motores: la bandera que bloquea
+     * el envio del driver es por nodo/motor, y no se sabe cual tiene vivo
+     * (ver INFORME-SUBMITCOMMAND-NVIDIA.md). Se crea un contexto por motor y
+     * se prueba con cada uno.
+     */
+    if (!g_WvPaging.hContext)
+    {
+        static const ULONG Affinities[] = { 1, 2, 4, 3, 0xF };
+        ULONG Index;
+
+        for (Index = 0; Index < RTL_NUMBER_OF(Affinities); Index++)
+        {
+            WV_ARG_CREATECONTEXT ContextArg;
+
+            RtlZeroMemory(&ContextArg, sizeof(ContextArg));
+            ContextArg.hContext = &g_WvPaging.hContext;
+            ContextArg.NodeOrdinal = 0;
+            ContextArg.EngineAffinity = Affinities[Index];
+            ContextArg.Flags = 1;
+
+            Status = CreateContext(g_WvPaging.hDevice, &ContextArg);
+            DPRINT1("DxgKrnl: wvidpn: CreateContext(sistema) motor %lu -> 0x%lx, contexto %p, DMA %lu bytes segmentos 0x%lx privados %lu\n",
+                    Affinities[Index], (ULONG)Status, ContextArg.hContext,
+                    ContextArg.DmaBufferSize, ContextArg.DmaBufferSegmentSet,
+                    ContextArg.DmaBufferPrivateDataSize);
+            if (!NT_SUCCESS(Status))
+                continue;
+
+            g_WvPaging.hContext = ContextArg.hContext;
+        }
+
+        if (!g_WvPaging.hContext)
             return;
-        g_WvPaging.hContext = ContextArg.hContext;
     }
 
     /*
