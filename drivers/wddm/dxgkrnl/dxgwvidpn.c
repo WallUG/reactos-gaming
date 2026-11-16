@@ -37,6 +37,10 @@ static ULONG g_WvShadowWidth;
 static ULONG g_WvShadowHeight;
 static BOOLEAN g_WvShadowTaken;
 
+/* El experimento de envios a la GPU escribe en la tabla de paginas del
+   miniport y no consigue que la GPU ejecute: apagado salvo para depurar */
+static BOOLEAN g_WvGpuExperiment = FALSE;
+
 #define WV_TAG 'vwED'
 
 /* Estados "informativos" de Windows que el miniport espera */
@@ -1861,7 +1865,7 @@ WvFillPrimary(
      * tabla de paginas de la GPU; a la GPU se le manda el resto. Si la cerca
      * avanza o el destino cambia, la GPU ejecuta nuestros envios.
      */
-    if (!g_WvPaging.Mdl)
+    if (g_WvGpuExperiment && !g_WvPaging.Mdl)
     {
         g_WvPaging.Buffer = ExAllocatePoolWithTag(NonPagedPool, WV_PAGING_BUFFER_SIZE, WV_TAG);
         g_WvPaging.Private = ExAllocatePoolWithTag(NonPagedPool, WV_PAGING_PRIVATE_SIZE, WV_TAG);
