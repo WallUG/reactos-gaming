@@ -538,22 +538,21 @@ ProbeQueries(VOID)
 
                     ProbeDump("segmento", Desc, 48);
 
-                    /* Los campos que importan, con el layout real. */
+                    /*
+                     * El layout del descriptor que usa este driver no es
+                     * ni el de WDDM 1.x ni el de WDDM 2.0: el "size" no
+                     * cae donde el WDK 8.1 lo pone. Por eso se vuelca en
+                     * crudo, con el offset de cada palabra, y lo
+                     * interpreta quien sepa del tema.
+                     */
                     {
-                        ULONG Flags = *(PULONG)(Desc + 0x00);
-                        ULONG BaseLow = *(PULONG)(Desc + 0x04);
-                        ULONG BaseHigh = *(PULONG)(Desc + 0x08);
-                        ULONG CpuLow = *(PULONG)(Desc + 0x0C);
-                        ULONG CpuHigh = *(PULONG)(Desc + 0x10);
-                        ULONG Size = *(PULONG)(Desc + 0x14);
-                        ULONG Banks = *(PULONG)(Desc + 0x18);
-                        ULONG RangeLow = *(PULONG)(Desc + 0x1C);
-                        ULONG RangeHigh = *(PULONG)(Desc + 0x20);
-                        ULONG CommitLimit = *(PULONG)(Desc + 0x24);
+                        ULONG Word;
 
-                        DPRINT1("DxgKrnl: probe B: segmento %lu: flags 0x%lx, base GPU %08lx:%08lx, translated CPU %08lx:%08lx, size 0x%lx, bancos %lu, rango %08lx:%08lx, commit %lu\n",
-                                Segment, Flags, BaseHigh, BaseLow, CpuHigh, CpuLow,
-                                Size, Banks, RangeHigh, RangeLow, CommitLimit);
+                        for (Word = 0; Word < 56; Word += 4)
+                        {
+                            DPRINT1("DxgKrnl: probe B: seg %lu +0x%02lx: %08lx\n",
+                                    Segment, Word, *(PULONG)(Desc + Word));
+                        }
                     }
                 }
                 break;
