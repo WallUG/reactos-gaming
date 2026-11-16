@@ -1751,9 +1751,35 @@ WvBuildAndSubmit(
                         if (g_WvPaging.SubmitSegment == WV_APERTURE_SEGMENT &&
                             W[Index + 13] == 0 && Bytes && Bytes <= Used && Source <= Used - Bytes)
                         {
-                            DxgkIntProbeVramWrite(Table, (PULONG)(g_WvPaging.Buffer + Source), Bytes / 4);
-                            DxgkIntProbeVramDump("tabla escrita", Table, 4);
-                            Start = (Index + 16) * 4;
+                            /*
+                             * SET_DST_PHYS_MODE dice donde esta la tabla:
+                             * 0 en la VRAM (se escribe por PRAMIN), 1 o 2
+                             * en memoria del sistema (se mapea y se escribe).
+                             */
+                            if (W[Index + 2] == 0)
+                            {
+                                DxgkIntProbeVramWrite(Table, (PULONG)(g_WvPaging.Buffer + Source), Bytes / 4);
+                                DxgkIntProbeVramDump("tabla escrita", Table, 4);
+                                Start = (Index + 16) * 4;
+                            }
+                            else
+                            {
+                                PHYSICAL_ADDRESS Address;
+                                PULONG Mapped;
+
+                                Address.QuadPart = (LONGLONG)Table;
+                                Mapped = MmMapIoSpace(Address, Bytes, MmNonCached);
+                                if (Mapped)
+                                {
+                                    DPRINT1("DxgKrnl: wvidpn:   tabla en memoria del sistema 0x%llx (modo %lu), antes: %08lx %08lx %08lx %08lx\n",
+                                            Table, W[Index + 2], Mapped[0], Mapped[1], Mapped[2], Mapped[3]);
+                                    RtlCopyMemory(Mapped, g_WvPaging.Buffer + Source, Bytes);
+                                    DPRINT1("DxgKrnl: wvidpn:   tabla en memoria del sistema, escrita: %08lx %08lx %08lx %08lx\n",
+                                            Mapped[0], Mapped[1], Mapped[2], Mapped[3]);
+                                    MmUnmapIoSpace(Mapped, Bytes);
+                                    Start = (Index + 16) * 4;
+                                }
+                            }
                         }
                     }
                 }
