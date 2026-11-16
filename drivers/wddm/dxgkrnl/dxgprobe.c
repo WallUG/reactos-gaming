@@ -93,6 +93,84 @@ ProbeMapBar0(VOID)
     return FALSE;
 }
 
+
+/*
+ * ProbeScanVram: busca en la VRAM la pagina de la apertura.
+ *
+ * El driver copia los 192 bytes del comando de copia (LAUNCH_DMA) a la GPU
+ * VA 0x7FC27000, que segun el informe esta en el segmento 1 (la apertura,
+ * 0x8004F000 bytes). La GPU VA no es una direccion fisica: la administra el
+ * driver con su tabla de paginas. Pero las BARs del PCI si son fisicas, asi
+ * que se mapean y se buscan las paginas de la apertura.
+ *
+ * La firma que se busca es la del comando: un metodo de copia de Fermi/Kepler
+ * con el subcanal 4 (motor de copia) y la clase 0xA0B5, que segun el
+ * informe aparece en el buffer de paginacion.
+ */
+static
+VOID
+ProbeScanVram(VOID)
+{
+    PCM_PARTIAL_RESOURCE_LIST Partials;
+    PCM_PARTIAL_RESOURCE_DESCRIPTOR Desc;
+    ULONG Index;
+    ULONG BarIndex;
+
+    if (!g_MiniportResourceList || g_MiniportResourceList->Count == 0)
+        return;
+
+    Partials = &g_MiniportResourceList->List[0].PartialResourceList;
+
+    for (Index = 0; Index < Partials->Count; Index++)
+    {
+        Desc = &Partials->PartialDescriptors[Index];
+
+        if (Desc->Type != CmResourceTypeMemory)
+            continue;
+
+        /* Solo las BAR grandes: la de 16 MB es la de registros. */
+        if (Desc->u.Memory.Length < 0x1000000)
+            continue;
+
+        BarIndex = Index;
+
+        {
+            PHYSICAL_ADDRESS Address = Desc->u.Memory.Start;
+            PUCHAR Va;
+            ULONG Offset;
+
+            Va = MmMapIoSpace(Address, Desc->u.Memory.Length, MmNonCached);
+            if (!Va)
+            {
+                DPRINT1("DxgKrnl: probe: no se pudo mapear la BAR %lu (0x%lx)\n",
+                        BarIndex, Address.LowPart);
+                continue;
+            }
+
+            DPRINT1("DxgKrnl: probe: BAR %lu en 0x%lx (%lu bytes) mapeada en %p\n",
+                    BarIndex, Address.LowPart, Desc->u.Memory.Length, Va);
+
+            /* Se buscan paginas con el patron del comando de copia: un
+               metodo con el subcanal 4 (motor de copia) y la clase 0xA0B5. */
+            for (Offset = 0; Offset + 4 <= Desc->u.Memory.Length; Offset += 0x1000)
+            {
+                ULONG Word = *(PULONG)(Va + Offset);
+
+                /* Metodo con el subcanal 4 (motor de copia) y la clase
+                   0xA0B5, segun el informe de scanout. */
+                if ((Word & 0xFFFFF000) == 0x20048000)
+                {
+                    DPRINT1("DxgKrnl: probe: patron de copia en BAR %lu + 0x%lx (fisico 0x%llx)\n",
+                            BarIndex, Offset,
+                            (ULONGLONG)(Address.QuadPart + Offset));
+                }
+            }
+
+            MmUnmapIoSpace(Va, Desc->u.Memory.Length);
+        }
+    }
+}
+
 /*
  * DxgkIntProbeHardware: anota el estado de la salida. Solo lee.
  */
@@ -101,6 +179,8 @@ DxgkIntProbeHardware(
     _In_ PCSTR When)
 {
     UCHAR Misc, Sr1, Cr17, Attr;
+
+    ProbeScanVram();
 
     if (!ProbeMapBar0())
         return;
