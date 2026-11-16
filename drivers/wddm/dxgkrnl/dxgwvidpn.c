@@ -1750,6 +1750,8 @@ WvBuildAndSubmit(
     return WV_STATUS_INSUFFICIENT_DMA;
 }
 
+static PULONG g_WvShadow;
+
 static
 VOID
 WvFillPrimary(
@@ -1775,7 +1777,53 @@ WvFillPrimary(
     DxgkIntNotifyDump("antes del relleno");
     DxgkIntProbeDisplayDump("antes del relleno");
     DxgkIntProbeVramDump("primaria antes", 0, 16);
-    DxgkIntProbeVramDump("tabla antes", 0x7FC27000ULL, 16);
+
+    /*
+     * La GPU no ejecuta lo que se le envia (la cerca no avanza), pero la
+     * CPU si escribe en la primaria por PRAMIN. Imagen de prueba: degradado,
+     * marco, diagonales, rectangulo y damero, para comprobar pixel a pixel
+     * la disposicion block-linear.
+     */
+    if (!g_WvShadow)
+        g_WvShadow = ExAllocatePoolWithTag(NonPagedPool, Width * Height * 4, WV_TAG);
+
+    if (g_WvShadow)
+    {
+        ULONG X, Y;
+
+        for (Y = 0; Y < Height; Y++)
+        {
+            for (X = 0; X < Width; X++)
+            {
+                ULONG Pixel = ((Y * 255 / Height) << 8) | (X * 255 / Width);
+
+                if (X == 0 || Y == 0 || X == Width - 1 || Y == Height - 1)
+                    Pixel = 0x00FFFFFF;
+                else if (X == Y || X == Y + 1)
+                    Pixel = 0x00FF0000;
+                else if (X + Y == Height - 1 || X + Y == Height)
+                    Pixel = 0x00FFFF00;
+                else if (X < 64 && Y < 64 && X > 0 && Y > 0)
+                    Pixel = (((X / 8) + (Y / 8)) & 1) ? 0x00FFFFFF : 0x00000000;
+                else if (X >= Width / 2 - 100 && X < Width / 2 + 100 &&
+                         Y >= Height / 2 - 50 && Y < Height / 2 + 50)
+                {
+                    BOOLEAN Edge = (X < Width / 2 - 98 || X >= Width / 2 + 98 ||
+                                    Y < Height / 2 - 48 || Y >= Height / 2 + 48);
+                    Pixel = Edge ? 0x00FFFFFF : 0x00800080;
+                }
+
+                g_WvShadow[Y * Width + X] = Pixel;
+            }
+        }
+
+        DPRINT1("DxgKrnl: wvidpn: ===== AHORA: IMAGEN DE PRUEBA POR PRAMIN (%lux%lu) =====\n",
+                Width, Height);
+        DxgkIntProbeVramBlit(0, g_WvShadow, Width, Height, Width, 0, Height);
+        DPRINT1("DxgKrnl: wvidpn: ===== IMAGEN ESCRITA, SE QUEDA EN PANTALLA =====\n");
+    }
+
+    return;
 
     /* 1. El dispositivo y el contexto del sistema */
     if (!g_WvPaging.hContext)

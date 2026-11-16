@@ -273,6 +273,16 @@ DxgkIntProbeVramPattern(
     _In_ ULONG Size);
 
 VOID
+DxgkIntProbeVramBlit(
+    _In_ ULONGLONG Physical,
+    _In_reads_(Stride * Height) const ULONG *Pixels,
+    _In_ ULONG Width,
+    _In_ ULONG Height,
+    _In_ ULONG Stride,
+    _In_ ULONG Top,
+    _In_ ULONG Bottom);
+
+VOID
 DxgkIntProbeDisplayDump(
     _In_ PCSTR When);
 

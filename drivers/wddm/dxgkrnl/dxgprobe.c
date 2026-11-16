@@ -228,6 +228,68 @@ DxgkIntProbeVramPattern(
     }
 }
 
+/*
+ * Vuelca una imagen lineal de 32 bpp en la primaria por PRAMIN.
+ *
+ * La primaria es block-linear (registro 0x66046C = 0x4004): GOB de 64 bytes
+ * por 8 filas, bloques de un GOB de ancho y 16 de alto (16 pixeles por 128
+ * filas, 8 KB contiguos en la VRAM). Se compone cada bloque en memoria y se
+ * escribe de una vez.
+ */
+#define PROBE_GOB_BYTES      512
+#define PROBE_BLOCK_GOBS     16
+#define PROBE_BLOCK_BYTES    (PROBE_GOB_BYTES * PROBE_BLOCK_GOBS)
+#define PROBE_BLOCK_ROWS     (8 * PROBE_BLOCK_GOBS)
+
+VOID
+DxgkIntProbeVramBlit(
+    _In_ ULONGLONG Physical,
+    _In_reads_(Stride * Height) const ULONG *Pixels,
+    _In_ ULONG Width,
+    _In_ ULONG Height,
+    _In_ ULONG Stride,
+    _In_ ULONG Top,
+    _In_ ULONG Bottom)
+{
+    static ULONG Block[PROBE_BLOCK_BYTES / 4];
+    ULONG BlocksPerRow = (Width + 15) / 16;
+    ULONG BlockX, BlockY;
+
+    if (!ProbeMapWholeBar0())
+        return;
+
+    Bottom = min(Bottom, Height);
+
+    for (BlockY = Top / PROBE_BLOCK_ROWS; BlockY * PROBE_BLOCK_ROWS < Bottom; BlockY++)
+    {
+        for (BlockX = 0; BlockX < BlocksPerRow; BlockX++)
+        {
+            ULONG Row, Column;
+
+            for (Row = 0; Row < PROBE_BLOCK_ROWS; Row++)
+            {
+                ULONG Y = BlockY * PROBE_BLOCK_ROWS + Row;
+                ULONG RowOffset = (Row / 8) * PROBE_GOB_BYTES +
+                                  ((Row % 8) / 2) * 64 + (Row % 2) * 16;
+
+                for (Column = 0; Column < 16; Column++)
+                {
+                    ULONG X = BlockX * 16 + Column;
+                    ULONG ByteX = Column * 4;
+                    ULONG Offset = RowOffset + (ByteX / 32) * 256 +
+                                   ((ByteX % 32) / 16) * 32 + (ByteX % 16);
+
+                    Block[Offset / 4] = (X < Width && Y < Height) ? Pixels[Y * Stride + X] : 0;
+                }
+            }
+
+            ProbeVramAccess(Physical +
+                            (ULONGLONG)(BlockY * BlocksPerRow + BlockX) * PROBE_BLOCK_BYTES,
+                            Block, PROBE_BLOCK_BYTES / 4, TRUE, FALSE);
+        }
+    }
+}
+
 /* El estado armado del motor de display: nucleo (cabezas) y canales base */
 VOID
 DxgkIntProbeDisplayDump(
