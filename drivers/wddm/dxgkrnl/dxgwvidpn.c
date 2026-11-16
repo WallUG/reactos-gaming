@@ -1817,20 +1817,27 @@ WvFillPrimary(
             }
         }
 
-        DPRINT1("DxgKrnl: wvidpn: ===== AHORA: IMAGEN DE PRUEBA POR PRAMIN (%lux%lu) =====\n",
-                Width, Height);
-        DxgkIntProbeVramBlit(0, g_WvShadow, Width, Height, Width, 0, Height);
-        DPRINT1("DxgKrnl: wvidpn: ===== IMAGEN ESCRITA, SE QUEDA EN PANTALLA =====\n");
-
         {
-            LARGE_INTEGER Pause;
+            ULONG Pass;
 
-            Pause.QuadPart = -10LL * 10000000LL;
-            KeDelayExecutionThread(KernelMode, FALSE, &Pause);
-            DxgkIntProbeVramDump("10 s despues", 0, 4);
-            DxgkIntProbeVramDump("10 s despues", 0x10000, 4);
-            DxgkIntProbeVramDump("10 s despues", 0x20000, 4);
-            DxgkIntProbeVramDump("10 s despues", 0x28000, 4);
+            for (Pass = 0; Pass < 8; Pass++)
+            {
+                LARGE_INTEGER Pause;
+
+                DxgkIntProbeVramDump("antes de volcar", 0, 4);
+                DxgkIntProbeVramDump("antes de volcar", 0x10000, 4);
+                DPRINT1("DxgKrnl: wvidpn: ===== AHORA: IMAGEN DE PRUEBA POR PRAMIN (%lux%lu), pasada %lu de 8 =====\n",
+                        Width, Height, Pass + 1);
+                DxgkIntProbeVramBlit(0, g_WvShadow, Width, Height, Width, 0, Height);
+                DxgkIntProbeVramDump("recien volcada", 0, 4);
+                DxgkIntProbeVramDump("recien volcada", 0x10000, 4);
+                DxgkIntProbeDisplayDump("recien volcada");
+
+                Pause.QuadPart = -4LL * 10000000LL;
+                KeDelayExecutionThread(KernelMode, FALSE, &Pause);
+            }
+
+            DPRINT1("DxgKrnl: wvidpn: ===== IMAGEN ESCRITA, SE QUEDA EN PANTALLA =====\n");
         }
     }
 
