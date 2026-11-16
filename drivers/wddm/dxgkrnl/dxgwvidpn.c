@@ -39,7 +39,7 @@ static BOOLEAN g_WvShadowTaken;
 
 /* El experimento de envios a la GPU escribe en la tabla de paginas del
    miniport y no consigue que la GPU ejecute: apagado salvo para depurar */
-static BOOLEAN g_WvGpuExperiment = FALSE;
+static BOOLEAN g_WvGpuExperiment = TRUE;
 
 #define WV_TAG 'vwED'
 
@@ -1939,6 +1939,10 @@ WvFillPrimary(
                 Status = WvBuildAndSubmit(Context, &Arg, "relleno por la GPU");
                 DxgkIntProbeVramDump("destino despues", 0x300000, 4);
                 DxgkIntProbeVramDump("destino despues", 0x30FFF0, 4);
+
+                DPRINT1("DxgKrnl: wvidpn: ===== GPU: registro interno del miniport tras los envios =====\n");
+                DxgkIntNvLogDump();
+                DPRINT1("DxgKrnl: wvidpn: ===== GPU: fin del registro interno =====\n");
             }
         }
     }
