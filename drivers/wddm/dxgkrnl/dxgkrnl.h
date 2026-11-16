@@ -283,6 +283,12 @@ DxgkIntProbeVramBlit(
     _In_ ULONG Bottom);
 
 VOID
+DxgkIntProbeVramBitPlane(
+    _In_ ULONGLONG Physical,
+    _In_ ULONG Blocks,
+    _In_ ULONG Bit);
+
+VOID
 DxgkIntProbeDisplayDump(
     _In_ PCSTR When);
 

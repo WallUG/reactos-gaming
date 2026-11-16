@@ -290,6 +290,38 @@ DxgkIntProbeVramBlit(
     }
 }
 
+/*
+ * Calibracion: en todos los bloques de 8 KB, la palabra de indice I se pone
+ * en blanco si tiene puesto el bit Bit de I (o toda blanca / toda negra con
+ * Bit = 32 / 33). Con las 11 imagenes se lee en la capturadora que indice
+ * de palabra muestra cada pixel del bloque.
+ */
+VOID
+DxgkIntProbeVramBitPlane(
+    _In_ ULONGLONG Physical,
+    _In_ ULONG Blocks,
+    _In_ ULONG Bit)
+{
+    static ULONG Block[PROBE_BLOCK_BYTES / 4];
+    ULONG Index;
+
+    if (!ProbeMapWholeBar0())
+        return;
+
+    for (Index = 0; Index < PROBE_BLOCK_BYTES / 4; Index++)
+    {
+        BOOLEAN White = (Bit == 32) ? TRUE : (Bit == 33) ? FALSE : ((Index >> Bit) & 1);
+
+        Block[Index] = White ? 0x00FFFFFF : 0x00000000;
+    }
+
+    for (Index = 0; Index < Blocks; Index++)
+    {
+        ProbeVramAccess(Physical + (ULONGLONG)Index * PROBE_BLOCK_BYTES,
+                        Block, PROBE_BLOCK_BYTES / 4, TRUE, FALSE);
+    }
+}
+
 /* El estado armado del motor de display: nucleo (cabezas) y canales base */
 VOID
 DxgkIntProbeDisplayDump(

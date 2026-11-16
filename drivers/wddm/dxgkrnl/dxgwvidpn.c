@@ -1784,6 +1784,26 @@ WvFillPrimary(
      * marco, diagonales, rectangulo y damero, para comprobar pixel a pixel
      * la disposicion block-linear.
      */
+    {
+        static const ULONG Planes[] = { 32, 33, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 32, 33 };
+        ULONG Plane;
+
+        for (Plane = 0; Plane < RTL_NUMBER_OF(Planes); Plane++)
+        {
+            LARGE_INTEGER Pause;
+
+            DPRINT1("DxgKrnl: wvidpn: ===== CALIBRACION: plano %lu (paso %lu de %lu) =====\n",
+                    Planes[Plane], Plane + 1, (ULONG)RTL_NUMBER_OF(Planes));
+            DxgkIntProbeVramBitPlane(0, (Width / 16) * ((Height + 127) / 128), Planes[Plane]);
+
+            Pause.QuadPart = -3LL * 10000000LL;
+            KeDelayExecutionThread(KernelMode, FALSE, &Pause);
+        }
+
+        DxgkIntProbeVramDump("tras la calibracion", 0, 4);
+        DxgkIntProbeVramDump("tras la calibracion", 0x20000, 4);
+    }
+
     if (!g_WvShadow)
         g_WvShadow = ExAllocatePoolWithTag(NonPagedPool, Width * Height * 4, WV_TAG);
 
@@ -1821,6 +1841,17 @@ WvFillPrimary(
                 Width, Height);
         DxgkIntProbeVramBlit(0, g_WvShadow, Width, Height, Width, 0, Height);
         DPRINT1("DxgKrnl: wvidpn: ===== IMAGEN ESCRITA, SE QUEDA EN PANTALLA =====\n");
+
+        {
+            LARGE_INTEGER Pause;
+
+            Pause.QuadPart = -10LL * 10000000LL;
+            KeDelayExecutionThread(KernelMode, FALSE, &Pause);
+            DxgkIntProbeVramDump("10 s despues", 0, 4);
+            DxgkIntProbeVramDump("10 s despues", 0x10000, 4);
+            DxgkIntProbeVramDump("10 s despues", 0x20000, 4);
+            DxgkIntProbeVramDump("10 s despues", 0x28000, 4);
+        }
     }
 
     return;
