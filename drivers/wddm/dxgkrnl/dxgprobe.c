@@ -296,30 +296,51 @@ DxgkIntProbeVramBlit(
  * Bit = 32 / 33). Con las 11 imagenes se lee en la capturadora que indice
  * de palabra muestra cada pixel del bloque.
  */
-VOID
+ULONG
 DxgkIntProbeVramBitPlane(
     _In_ ULONGLONG Physical,
     _In_ ULONG Blocks,
     _In_ ULONG Bit)
 {
     static ULONG Block[PROBE_BLOCK_BYTES / 4];
+    static ULONG Check[PROBE_BLOCK_BYTES / 4];
+    ULONG Mismatches = 0;
     ULONG Index;
+    ULONG Word;
 
     if (!ProbeMapWholeBar0())
-        return;
+        return 0xFFFFFFFF;
 
-    for (Index = 0; Index < PROBE_BLOCK_BYTES / 4; Index++)
+    for (Index = 0; Index < Blocks; Index++)
     {
-        BOOLEAN White = (Bit == 32) ? TRUE : (Bit == 33) ? FALSE : ((Index >> Bit) & 1);
+        for (Word = 0; Word < PROBE_BLOCK_BYTES / 4; Word++)
+        {
+            ULONG Global = Index * (PROBE_BLOCK_BYTES / 4) + Word;
+            BOOLEAN White = (Bit == 32) ? TRUE : (Bit == 33) ? FALSE : ((Global >> Bit) & 1);
 
-        Block[Index] = White ? 0x00FFFFFF : 0x00000000;
+            Block[Word] = White ? 0x00FFFFFF : 0x00000000;
+        }
+
+        ProbeVramAccess(Physical + (ULONGLONG)Index * PROBE_BLOCK_BYTES,
+                        Block, PROBE_BLOCK_BYTES / 4, TRUE, FALSE);
     }
 
     for (Index = 0; Index < Blocks; Index++)
     {
         ProbeVramAccess(Physical + (ULONGLONG)Index * PROBE_BLOCK_BYTES,
-                        Block, PROBE_BLOCK_BYTES / 4, TRUE, FALSE);
+                        Check, PROBE_BLOCK_BYTES / 4, FALSE, FALSE);
+
+        for (Word = 0; Word < PROBE_BLOCK_BYTES / 4; Word++)
+        {
+            ULONG Global = Index * (PROBE_BLOCK_BYTES / 4) + Word;
+            BOOLEAN White = (Bit == 32) ? TRUE : (Bit == 33) ? FALSE : ((Global >> Bit) & 1);
+
+            if (Check[Word] != (White ? 0x00FFFFFFUL : 0x00000000UL))
+                Mismatches++;
+        }
     }
+
+    return Mismatches;
 }
 
 /* El estado armado del motor de display: nucleo (cabezas) y canales base */

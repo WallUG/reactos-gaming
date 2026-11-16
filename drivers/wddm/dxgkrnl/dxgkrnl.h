@@ -282,7 +282,7 @@ DxgkIntProbeVramBlit(
     _In_ ULONG Top,
     _In_ ULONG Bottom);
 
-VOID
+ULONG
 DxgkIntProbeVramBitPlane(
     _In_ ULONGLONG Physical,
     _In_ ULONG Blocks,
