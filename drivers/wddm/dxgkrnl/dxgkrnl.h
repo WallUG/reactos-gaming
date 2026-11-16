@@ -255,6 +255,27 @@ DxgkIntProbeHardware(
 VOID
 DxgkIntProbeSchedule(VOID);
 
+VOID
+DxgkIntProbeVramDump(
+    _In_ PCSTR When,
+    _In_ ULONGLONG Physical,
+    _In_ ULONG Words);
+
+VOID
+DxgkIntProbeVramWrite(
+    _In_ ULONGLONG Physical,
+    _In_reads_(Words) const ULONG *Data,
+    _In_ ULONG Words);
+
+VOID
+DxgkIntProbeVramPattern(
+    _In_ ULONGLONG Physical,
+    _In_ ULONG Size);
+
+VOID
+DxgkIntProbeDisplayDump(
+    _In_ PCSTR When);
+
 /* VidPn con el contrato de Windows para el miniport clasico (dxgwvidpn.c). */
 NTSTATUS
 DxgkIntWvQueryVidPnInterface(

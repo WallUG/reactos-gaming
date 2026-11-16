@@ -95,108 +95,169 @@ ProbeMapBar0(VOID)
 
 
 /*
- * ProbeScanVram: busca en la VRAM la pagina de la apertura.
+ * Acceso a la VRAM por direccion fisica con la ventana PRAMIN de BAR0.
  *
- * El driver copia los 192 bytes del comando de copia (LAUNCH_DMA) a la GPU
- * VA 0x7FC27000, que segun el informe esta en el segmento 1 (la apertura,
- * 0x8004F000 bytes). La GPU VA no es una direccion fisica: la administra el
- * driver con su tabla de paginas. Pero las BARs del PCI si son fisicas, asi
- * que se mapean y se buscan las paginas de la apertura.
- *
- * La firma que se busca es la del comando: un metodo de copia de Fermi/Kepler
- * con el subcanal 4 (motor de copia) y la clase 0xA0B5, que segun el
- * informe aparece en el buffer de paginacion.
+ * BAR0 + 0x700000 es una ventana de 1 MB sobre la VRAM fisica; el registro
+ * 0x1700 de BAR0 dice donde empieza (direccion >> 16). El miniport tambien
+ * la usa, asi que se guarda y se repone el registro con las interrupciones
+ * cortadas.
  */
+#define PROBE_BAR0_WINDOW    0x00001700
+#define PROBE_PRAMIN_BASE    0x00700000
+
+static PUCHAR g_ProbeBar0 = NULL;
+
 static
-VOID
-ProbeScanVram(VOID)
+BOOLEAN
+ProbeMapWholeBar0(VOID)
 {
     PCM_PARTIAL_RESOURCE_LIST Partials;
-    PCM_PARTIAL_RESOURCE_DESCRIPTOR Desc;
     ULONG Index;
-    ULONG BarIndex;
+
+    if (g_ProbeBar0)
+        return TRUE;
 
     if (!g_MiniportResourceList || g_MiniportResourceList->Count == 0)
-        return;
+        return FALSE;
 
     Partials = &g_MiniportResourceList->List[0].PartialResourceList;
-
     for (Index = 0; Index < Partials->Count; Index++)
     {
-        Desc = &Partials->PartialDescriptors[Index];
+        PCM_PARTIAL_RESOURCE_DESCRIPTOR Desc = &Partials->PartialDescriptors[Index];
 
-        if (Desc->Type != CmResourceTypeMemory)
-            continue;
-
-        /* Solo las BAR grandes: la de 16 MB es la de registros. */
-        if (Desc->u.Memory.Length < 0x1000000)
-            continue;
-
-        BarIndex = Index;
-
+        if (Desc->Type == CmResourceTypeMemory &&
+            Desc->u.Memory.Length == PROBE_BAR0_SIZE)
         {
-            PHYSICAL_ADDRESS Address = Desc->u.Memory.Start;
-            PUCHAR Va;
-            ULONG Offset;
+            g_ProbeBar0 = MmMapIoSpace(Desc->u.Memory.Start, PROBE_BAR0_SIZE, MmNonCached);
+            return (g_ProbeBar0 != NULL);
+        }
+    }
 
-            Va = MmMapIoSpace(Address, Desc->u.Memory.Length, MmNonCached);
-            if (!Va)
-            {
-                DPRINT1("DxgKrnl: probe: no se pudo mapear la BAR %lu (0x%lx)\n",
-                        BarIndex, Address.LowPart);
-                continue;
-            }
+    return FALSE;
+}
 
-            DPRINT1("DxgKrnl: probe: BAR %lu en 0x%lx (%lu bytes) mapeada en %p\n",
-                    BarIndex, Address.LowPart, Desc->u.Memory.Length, Va);
+static
+VOID
+ProbeVramAccess(
+    _In_ ULONGLONG Physical,
+    _Inout_updates_(Words) PULONG Data,
+    _In_ ULONG Words,
+    _In_ BOOLEAN Write,
+    _In_ BOOLEAN Repeat)
+{
+    PULONG Window = (PULONG)(g_ProbeBar0 + PROBE_BAR0_WINDOW);
+    PUCHAR Pramin = g_ProbeBar0 + PROBE_PRAMIN_BASE + (ULONG)(Physical & 0xFFFF);
+    KIRQL OldIrql;
+    ULONG Saved;
+    ULONG Index;
 
-            /* Se buscan paginas con el patron del comando de copia: un
-               metodo con el subcanal 4 (motor de copia) y la clase 0xA0B5. */
-            for (Offset = 0; Offset + 4 <= Desc->u.Memory.Length; Offset += 0x1000)
-            {
-                ULONG Word = *(PULONG)(Va + Offset);
+    KeRaiseIrql(HIGH_LEVEL, &OldIrql);
+    Saved = READ_REGISTER_ULONG(Window);
+    WRITE_REGISTER_ULONG(Window, (ULONG)(Physical >> 16));
 
-                /* Metodo con el subcanal 4 (motor de copia) y la clase
-                   0xA0B5, segun el informe de scanout. */
-                if ((Word & 0xFFFFF000) == 0x20048000)
-                {
-                    DPRINT1("DxgKrnl: probe: patron de copia en BAR %lu + 0x%lx (fisico 0x%llx)\n",
-                            BarIndex, Offset,
-                            (ULONGLONG)(Address.QuadPart + Offset));
-                }
-            }
+    for (Index = 0; Index < Words; Index++)
+    {
+        if (Write)
+            WRITE_REGISTER_ULONG((PULONG)(Pramin + Index * 4), Repeat ? Data[0] : Data[Index]);
+        else
+            Data[Index] = READ_REGISTER_ULONG((PULONG)(Pramin + Index * 4));
+    }
 
-            /* Y las paginas que no estan a cero, que son las que ha
-               escrito alguien (el driver, al copiar la apertura). Se
-               vuelcan las cuatro primeras palabras de cada una. */
-            {
-                ULONG NonEmpty = 0;
+    WRITE_REGISTER_ULONG(Window, Saved);
+    KeLowerIrql(OldIrql);
+}
 
-                for (Offset = 0; Offset + 16 <= Desc->u.Memory.Length; Offset += 0x1000)
-                {
-                    ULONG W0 = *(PULONG)(Va + Offset);
-                    ULONG W1 = *(PULONG)(Va + Offset + 4);
-                    ULONG W2 = *(PULONG)(Va + Offset + 8);
-                    ULONG W3 = *(PULONG)(Va + Offset + 12);
+VOID
+DxgkIntProbeVramDump(
+    _In_ PCSTR When,
+    _In_ ULONGLONG Physical,
+    _In_ ULONG Words)
+{
+    ULONG Data[16];
+    ULONG Index;
 
-                    if ((W0 | W1 | W2 | W3) == 0)
-                        continue;
+    if (!ProbeMapWholeBar0())
+        return;
 
-                    NonEmpty++;
-                    if (NonEmpty > 16)
-                        break;
+    Words = min(Words, 16);
+    RtlZeroMemory(Data, sizeof(Data));
+    ProbeVramAccess(Physical, Data, Words, FALSE, FALSE);
 
-                    DPRINT1("DxgKrnl: probe: BAR %lu + 0x%lx (fisico 0x%llx): %08lx %08lx %08lx %08lx\n",
-                            BarIndex, Offset,
-                            (ULONGLONG)(Address.QuadPart + Offset),
-                            W0, W1, W2, W3);
-                }
+    for (Index = 0; Index < Words; Index += 4)
+    {
+        DPRINT1("DxgKrnl: vram [%s] fisica 0x%llx: %08lx %08lx %08lx %08lx (ventana 0x%lx)\n",
+                When, Physical + Index * 4,
+                Data[Index], Data[Index + 1], Data[Index + 2], Data[Index + 3],
+                READ_REGISTER_ULONG((PULONG)(g_ProbeBar0 + PROBE_BAR0_WINDOW)));
+    }
+}
 
-                DPRINT1("DxgKrnl: probe: BAR %lu: %lu paginas no vacias (como mucho 16)\n",
-                        BarIndex, NonEmpty);
-            }
+VOID
+DxgkIntProbeVramWrite(
+    _In_ ULONGLONG Physical,
+    _In_reads_(Words) const ULONG *Data,
+    _In_ ULONG Words)
+{
+    if (!ProbeMapWholeBar0())
+        return;
 
-            MmUnmapIoSpace(Va, Desc->u.Memory.Length);
+    ProbeVramAccess(Physical, (PULONG)Data, Words, TRUE, FALSE);
+}
+
+/* Bandas de 64 KB de colores, escritas por la CPU en la VRAM fisica */
+VOID
+DxgkIntProbeVramPattern(
+    _In_ ULONGLONG Physical,
+    _In_ ULONG Size)
+{
+    static const ULONG Palette[8] =
+    {
+        0x00FF0000, 0x0000FF00, 0x000000FF, 0x00FFFFFF,
+        0x00FF00FF, 0x0000FFFF, 0x00FFFF00, 0x00808080
+    };
+    ULONG Offset;
+
+    if (!ProbeMapWholeBar0())
+        return;
+
+    for (Offset = 0; Offset < Size; Offset += 0x10000)
+    {
+        ULONG Color = Palette[(Offset >> 16) & 7];
+
+        ProbeVramAccess(Physical + Offset, &Color, 0x10000 / 4, TRUE, TRUE);
+    }
+}
+
+/* El estado armado del motor de display: nucleo (cabezas) y canales base */
+VOID
+DxgkIntProbeDisplayDump(
+    _In_ PCSTR When)
+{
+    static const struct { ULONG Start; ULONG End; } Ranges[] =
+    {
+        { 0x660400, 0x660480 },
+        { 0x660700, 0x660780 },
+        { 0x661080, 0x6610D0 },
+        { 0x661400, 0x661420 },
+        { 0x662080, 0x6620D0 },
+        { 0x662400, 0x662420 },
+    };
+    ULONG Range;
+    ULONG Register;
+
+    if (!ProbeMapWholeBar0())
+        return;
+
+    for (Range = 0; Range < RTL_NUMBER_OF(Ranges); Range++)
+    {
+        for (Register = Ranges[Range].Start; Register < Ranges[Range].End; Register += 16)
+        {
+            DPRINT1("DxgKrnl: disp [%s] %06lx: %08lx %08lx %08lx %08lx\n",
+                    When, Register,
+                    READ_REGISTER_ULONG((PULONG)(g_ProbeBar0 + Register)),
+                    READ_REGISTER_ULONG((PULONG)(g_ProbeBar0 + Register + 4)),
+                    READ_REGISTER_ULONG((PULONG)(g_ProbeBar0 + Register + 8)),
+                    READ_REGISTER_ULONG((PULONG)(g_ProbeBar0 + Register + 12)));
         }
     }
 }
@@ -209,8 +270,6 @@ DxgkIntProbeHardware(
     _In_ PCSTR When)
 {
     UCHAR Misc, Sr1, Cr17, Attr;
-
-    ProbeScanVram();
 
     if (!ProbeMapBar0())
         return;

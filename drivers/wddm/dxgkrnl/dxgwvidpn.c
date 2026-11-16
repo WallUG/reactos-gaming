@@ -1714,7 +1714,33 @@ WvBuildAndSubmit(
                         Dump * 4, W[0], W[1], W[2], W[3]);
             }
 
-            WvSubmitPaging(Context, 0, Used, PrivateUsed, What);
+            {
+                PULONG W = (PULONG)g_WvPaging.Buffer;
+                ULONG Start = 0;
+
+                /*
+                 * El buffer empieza por una entrada de tabla de paginas
+                 * (8 bytes) y una copia de esos 8 bytes a una direccion
+                 * FISICA de la VRAM (LAUNCH_DMA 0x2186, destino fisico).
+                 * El origen de esa copia es la GPU VA del propio buffer,
+                 * que aqui no existe: la entrada la escribe la CPU por
+                 * PRAMIN y a la GPU se le manda solo lo que sigue.
+                 */
+                if (Used >= 0x58 && W[2] == 0x20028098 && W[5] == 0x20068102 &&
+                    W[16] == 0x200180C0 && W[17] == 0x00002186)
+                {
+                    ULONGLONG Table = ((ULONGLONG)W[6] << 32) | W[7];
+
+                    DxgkIntProbeVramDump("entrada antes", Table, 4);
+                    DxgkIntProbeVramWrite(Table, W, 2);
+                    DxgkIntProbeVramDump("entrada escrita", Table, 4);
+                    Start = 18 * 4;
+                }
+
+                WvSubmitPaging(Context, Start, Used, PrivateUsed, What);
+                DPRINT1("DxgKrnl: wvidpn: tras el envio: origen de la copia %08lx:%08lx, primeras palabras %08lx %08lx\n",
+                        W[15], W[13], W[0], W[1]);
+            }
         }
 
         if (Status == STATUS_SUCCESS)
@@ -1747,6 +1773,9 @@ WvFillPrimary(
     }
 
     DxgkIntNotifyDump("antes del relleno");
+    DxgkIntProbeDisplayDump("antes del relleno");
+    DxgkIntProbeVramDump("primaria antes", 0, 16);
+    DxgkIntProbeVramDump("tabla antes", 0x7FC27000ULL, 16);
 
     /* 1. El dispositivo y el contexto del sistema */
     if (!g_WvPaging.hContext)
@@ -1853,13 +1882,34 @@ WvFillPrimary(
 
                     DPRINT1("DxgKrnl: wvidpn: ===== AHORA: %s (paso %lu de %lu) =====\n",
                             Sequence[Step].Name, Step + 1, (ULONG)RTL_NUMBER_OF(Sequence));
+                    DxgkIntProbeVramDump("destino antes", Sequence[Step].Offset, 4);
                     Status = WvBuildAndSubmit(Context, &Arg, Sequence[Step].Name);
+                    DxgkIntProbeVramDump("destino despues", Sequence[Step].Offset, 4);
 
                     Pause.QuadPart = -8LL * 10000000LL;
                     KeDelayExecutionThread(KernelMode, FALSE, &Pause);
                 }
 
                 DPRINT1("DxgKrnl: wvidpn: ===== FIN DE LA SECUENCIA =====\n");
+
+                /*
+                 * Y sin la GPU: la CPU escribe bandas de colores en los
+                 * 3 MB de la primaria (VRAM fisica 0) por PRAMIN. Si se
+                 * ven, el scanout lee de ahi.
+                 */
+                {
+                    LARGE_INTEGER Pause;
+
+                    DPRINT1("DxgKrnl: wvidpn: ===== AHORA: BANDAS DE COLORES ESCRITAS POR LA CPU (PRAMIN) =====\n");
+                    DxgkIntProbeVramPattern(0, 0x300000);
+                    DxgkIntProbeVramDump("bandas", 0, 4);
+                    DxgkIntProbeVramDump("bandas", 0x10000, 4);
+                    DxgkIntProbeDisplayDump("con las bandas");
+
+                    Pause.QuadPart = -20LL * 10000000LL;
+                    KeDelayExecutionThread(KernelMode, FALSE, &Pause);
+                    DPRINT1("DxgKrnl: wvidpn: ===== FIN DE LAS BANDAS =====\n");
+                }
             }
         }
 
