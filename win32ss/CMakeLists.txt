@@ -81,6 +81,7 @@ list(APPEND SOURCE
     gdi/eng/mem.c
     gdi/eng/engmisc.c
     gdi/eng/mouse.c
+    gdi/eng/cdddisp.c
     gdi/eng/multidisp.c
     gdi/eng/pandisp.c
     gdi/eng/paint.c

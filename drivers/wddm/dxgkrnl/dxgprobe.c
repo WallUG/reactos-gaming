@@ -398,49 +398,77 @@ ProbeSwizzleLocal(
     return (Index ^ 8) | (Pair << 5);
 }
 
-VOID
+ULONG
 DxgkIntProbeVramBlit(
     _In_ ULONGLONG Physical,
     _In_reads_(Stride * Height) const ULONG *Pixels,
+    _Inout_updates_opt_(Stride * Height) PULONG Front,
     _In_ ULONG Width,
     _In_ ULONG Height,
-    _In_ ULONG Stride,
-    _In_ ULONG Top,
-    _In_ ULONG Bottom)
+    _In_ ULONG Stride)
 {
     static ULONG Block[PROBE_BLOCK_BYTES / 4];
     ULONG BlocksPerRow = (Width + 15) / 16;
     ULONG BlockX, BlockY;
+    ULONG Written = 0;
 
     if (!ProbeMapWholeBar0())
-        return;
+        return 0;
 
-    Bottom = min(Bottom, Height);
-
-    for (BlockY = Top / PROBE_BLOCK_ROWS; BlockY * PROBE_BLOCK_ROWS < Bottom; BlockY++)
+    for (BlockY = 0; BlockY * PROBE_BLOCK_ROWS < Height; BlockY++)
     {
         for (BlockX = 0; BlockX < BlocksPerRow; BlockX++)
         {
+            ULONG X0 = BlockX * 16;
+            ULONG Columns = min(16, Width - X0);
             ULONG Row, Column;
+
+            if (Front)
+            {
+                BOOLEAN Changed = FALSE;
+
+                for (Row = 0; Row < PROBE_BLOCK_ROWS; Row++)
+                {
+                    ULONG Y = BlockY * PROBE_BLOCK_ROWS + Row;
+
+                    if (Y >= Height)
+                        break;
+
+                    if (RtlCompareMemory(&Pixels[Y * Stride + X0], &Front[Y * Stride + X0],
+                                         Columns * 4) != Columns * 4)
+                    {
+                        Changed = TRUE;
+                        RtlCopyMemory(&Front[Y * Stride + X0], &Pixels[Y * Stride + X0],
+                                      Columns * 4);
+                    }
+                }
+
+                if (!Changed)
+                    continue;
+            }
 
             for (Row = 0; Row < PROBE_BLOCK_ROWS; Row++)
             {
                 ULONG Y = BlockY * PROBE_BLOCK_ROWS + Row;
+                const ULONG *Source = Front ? Front : Pixels;
 
                 for (Column = 0; Column < 16; Column++)
                 {
-                    ULONG X = BlockX * 16 + Column;
+                    ULONG X = X0 + Column;
 
                     Block[ProbeSwizzleLocal(X, Y)] =
-                        (X < Width && Y < Height) ? Pixels[Y * Stride + X] : 0;
+                        (X < Width && Y < Height) ? Source[Y * Stride + X] : 0;
                 }
             }
 
             ProbeVramAccess(Physical +
                             (ULONGLONG)(BlockY * BlocksPerRow + BlockX) * PROBE_BLOCK_BYTES,
                             Block, PROBE_BLOCK_BYTES / 4, TRUE, FALSE);
+            Written++;
         }
     }
+
+    return Written;
 }
 
 /*

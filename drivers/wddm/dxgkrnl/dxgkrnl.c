@@ -198,6 +198,30 @@ DxgkDispatchDeviceControl(
     }
 
     if (DeviceObject == g_DxgkrnlDeviceObject &&
+        Stack->Parameters.DeviceIoControl.IoControlCode == IOCTL_VIDEO_DDI_GET_SHADOW_PRIMARY)
+    {
+        PDXGKRNL_SHADOW_PRIMARY Shadow = Irp->UserBuffer;
+        ULONG Length = Stack->Parameters.DeviceIoControl.OutputBufferLength;
+        NTSTATUS ShadowStatus;
+
+        if (!Shadow || Length < sizeof(DXGKRNL_SHADOW_PRIMARY) ||
+            Irp->RequestorMode != KernelMode ||
+            (ULONG_PTR)Shadow < (ULONG_PTR)MmHighestUserAddress)
+        {
+            ShadowStatus = STATUS_INVALID_DEVICE_REQUEST;
+        }
+        else
+        {
+            ShadowStatus = DxgkIntWvGetShadow(Shadow);
+        }
+
+        Irp->IoStatus.Status = ShadowStatus;
+        Irp->IoStatus.Information = NT_SUCCESS(ShadowStatus) ? sizeof(DXGKRNL_SHADOW_PRIMARY) : 0;
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+        return ShadowStatus;
+    }
+
+    if (DeviceObject == g_DxgkrnlDeviceObject &&
         Stack->Parameters.DeviceIoControl.IoControlCode == IOCTL_VIDEO_DDI_GET_OS_NDDI_VERSION)
     {
         PULONG Version = Irp->UserBuffer;

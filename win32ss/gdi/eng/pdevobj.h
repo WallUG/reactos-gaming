@@ -220,6 +220,21 @@ BOOL
 PDEVOBJ_bDisableDisplay(
     _Inout_ PPDEVOBJ ppdev);
 
+BOOL
+NTAPI
+CddQueryShadow(
+    _Out_opt_ PULONG pulWidth,
+    _Out_opt_ PULONG pulHeight,
+    _Out_opt_ PULONG pulBitsPerPel,
+    _Out_opt_ PULONG pulFrequency);
+
+BOOL
+APIENTRY
+CddEnableDriver(
+    _In_ ULONG iEngineVersion,
+    _In_ ULONG cj,
+    _Inout_bytecount_(cj) PDRVENABLEDATA pded);
+
 PPDEVOBJ
 PDEVOBJ_Create(
     _In_opt_ PGRAPHICS_DEVICE pGraphicsDevice,

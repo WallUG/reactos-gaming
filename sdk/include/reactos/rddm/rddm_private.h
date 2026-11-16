@@ -27,3 +27,21 @@
 #define IOCTL_VIDEO_DDI_GET_OS_NDDI_VERSION \
 	CTL_CODE( FILE_DEVICE_VIDEO, 0x11, METHOD_NEITHER, FILE_ANY_ACCESS  )
 
+/* Ask dxgkrnl for the shadow of the primary surface of a classic WDDM
+ * miniport: system memory where GDI draws, which dxgkrnl copies to the
+ * scanout. Fails with STATUS_DEVICE_NOT_READY when no such miniport has
+ * started. Kernel mode callers only; the payload is a single output
+ * DXGKRNL_SHADOW_PRIMARY. */
+#define IOCTL_VIDEO_DDI_GET_SHADOW_PRIMARY \
+	CTL_CODE( FILE_DEVICE_VIDEO, 0x12, METHOD_NEITHER, FILE_ANY_ACCESS  )
+
+typedef struct _DXGKRNL_SHADOW_PRIMARY
+{
+    ULONG Size;
+    PVOID Bits;
+    ULONG Width;
+    ULONG Height;
+    ULONG Pitch;
+    ULONG BitsPerPixel;
+    ULONG Frequency;
+} DXGKRNL_SHADOW_PRIMARY, *PDXGKRNL_SHADOW_PRIMARY;

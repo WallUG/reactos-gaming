@@ -29,6 +29,13 @@
 
 #include "dxgkrnl.h"
 #include <debug.h>
+#include <reactos/rddm/rddm_private.h>
+
+static PULONG g_WvShadow;
+static PULONG g_WvFront;
+static ULONG g_WvShadowWidth;
+static ULONG g_WvShadowHeight;
+static BOOLEAN g_WvShadowTaken;
 
 #define WV_TAG 'vwED'
 
@@ -1750,7 +1757,6 @@ WvBuildAndSubmit(
     return WV_STATUS_INSUFFICIENT_DMA;
 }
 
-static PULONG g_WvShadow;
 
 static
 VOID
@@ -1780,64 +1786,35 @@ WvFillPrimary(
 
     /*
      * La GPU no ejecuta lo que se le envia (la cerca no avanza), pero la
-     * CPU si escribe en la primaria por PRAMIN. Imagen de prueba: degradado,
-     * marco, diagonales, rectangulo y damero, para comprobar pixel a pixel
-     * la disposicion block-linear.
+     * CPU si escribe en la primaria por PRAMIN. GDI dibuja en la sombra
+     * (win32k la pide con IOCTL_VIDEO_DDI_GET_SHADOW_PRIMARY) y este hilo
+     * vuelca a la primaria los bloques que cambian.
      */
-    if (!g_WvShadow)
-        g_WvShadow = ExAllocatePoolWithTag(NonPagedPool, Width * Height * 4, WV_TAG);
-
-    if (g_WvShadow)
+    if (g_WvShadow && g_WvFront)
     {
-        ULONG X, Y;
+        ULONG Tick = 0;
+        ULONG Total = 0;
 
-        for (Y = 0; Y < Height; Y++)
+        DPRINT1("DxgKrnl: wvidpn: ===== PRESENTACION: la sombra %p (%lux%lu) se vuelca a la primaria =====\n",
+                g_WvShadow, Width, Height);
+
+        for (;;)
         {
-            for (X = 0; X < Width; X++)
+            LARGE_INTEGER Pause;
+            ULONG Written;
+
+            Written = DxgkIntProbeVramBlit(0, g_WvShadow, g_WvFront, Width, Height, Width);
+            Total += Written;
+
+            if (Tick < 4 || (Tick % 512) == 0)
             {
-                ULONG Pixel = ((Y * 255 / Height) << 8) | (X * 255 / Width);
-
-                if (X == 0 || Y == 0 || X == Width - 1 || Y == Height - 1)
-                    Pixel = 0x00FFFFFF;
-                else if (X == Y || X == Y + 1)
-                    Pixel = 0x00FF0000;
-                else if (X + Y == Height - 1 || X + Y == Height)
-                    Pixel = 0x00FFFF00;
-                else if (X < 64 && Y < 64 && X > 0 && Y > 0)
-                    Pixel = (((X / 8) + (Y / 8)) & 1) ? 0x00FFFFFF : 0x00000000;
-                else if (X >= Width / 2 - 100 && X < Width / 2 + 100 &&
-                         Y >= Height / 2 - 50 && Y < Height / 2 + 50)
-                {
-                    BOOLEAN Edge = (X < Width / 2 - 98 || X >= Width / 2 + 98 ||
-                                    Y < Height / 2 - 48 || Y >= Height / 2 + 48);
-                    Pixel = Edge ? 0x00FFFFFF : 0x00800080;
-                }
-
-                g_WvShadow[Y * Width + X] = Pixel;
+                DPRINT1("DxgKrnl: wvidpn: presentacion: pasada %lu, %lu bloques ahora, %lu en total, win32k %s\n",
+                        Tick, Written, Total, g_WvShadowTaken ? "dibuja en la sombra" : "no ha pedido la sombra");
             }
-        }
+            Tick++;
 
-        {
-            ULONG Pass;
-
-            for (Pass = 0; Pass < 8; Pass++)
-            {
-                LARGE_INTEGER Pause;
-
-                DxgkIntProbeVramDump("antes de volcar", 0, 4);
-                DxgkIntProbeVramDump("antes de volcar", 0x10000, 4);
-                DPRINT1("DxgKrnl: wvidpn: ===== AHORA: IMAGEN DE PRUEBA POR PRAMIN (%lux%lu), pasada %lu de 8 =====\n",
-                        Width, Height, Pass + 1);
-                DxgkIntProbeVramBlit(0, g_WvShadow, Width, Height, Width, 0, Height);
-                DxgkIntProbeVramDump("recien volcada", 0, 4);
-                DxgkIntProbeVramDump("recien volcada", 0x10000, 4);
-                DxgkIntProbeDisplayDump("recien volcada");
-
-                Pause.QuadPart = -4LL * 10000000LL;
-                KeDelayExecutionThread(KernelMode, FALSE, &Pause);
-            }
-
-            DPRINT1("DxgKrnl: wvidpn: ===== IMAGEN ESCRITA, SE QUEDA EN PANTALLA =====\n");
+            Pause.QuadPart = -300000;   /* 30 ms */
+            KeDelayExecutionThread(KernelMode, FALSE, &Pause);
         }
     }
 
@@ -2089,6 +2066,29 @@ DxgkIntWvScheduleModeset(
     HANDLE Thread;
     NTSTATUS Status;
 
+    if (!g_WvShadow)
+    {
+        ULONG Pixels = Width * Height;
+        PULONG Shadow = ExAllocatePoolWithTag(NonPagedPool, Pixels * 4, WV_TAG);
+        PULONG Front = ExAllocatePoolWithTag(NonPagedPool, Pixels * 4, WV_TAG);
+
+        if (Shadow && Front)
+        {
+            ULONG Index;
+
+            for (Index = 0; Index < Pixels; Index++)
+            {
+                Shadow[Index] = 0x00203060;
+                Front[Index] = 0xFFFFFFFF;
+            }
+
+            g_WvShadowWidth = Width;
+            g_WvShadowHeight = Height;
+            g_WvFront = Front;
+            g_WvShadow = Shadow;
+        }
+    }
+
     g_WvRequest.Context = Context;
     g_WvRequest.TargetId = TargetId;
     g_WvRequest.Width = Width;
@@ -2100,4 +2100,25 @@ DxgkIntWvScheduleModeset(
             (ULONG)Status);
     if (NT_SUCCESS(Status))
         ZwClose(Thread);
+}
+
+NTSTATUS
+DxgkIntWvGetShadow(
+    _Out_ struct _DXGKRNL_SHADOW_PRIMARY *Shadow)
+{
+    if (!g_WvShadow)
+        return STATUS_DEVICE_NOT_READY;
+
+    Shadow->Size = sizeof(*Shadow);
+    Shadow->Bits = g_WvShadow;
+    Shadow->Width = g_WvShadowWidth;
+    Shadow->Height = g_WvShadowHeight;
+    Shadow->Pitch = g_WvShadowWidth * 4;
+    Shadow->BitsPerPixel = 32;
+    Shadow->Frequency = 60;
+    g_WvShadowTaken = TRUE;
+
+    DPRINT1("DxgKrnl: wvidpn: win32k recibe la sombra %p (%lux%lu)\n",
+            g_WvShadow, g_WvShadowWidth, g_WvShadowHeight);
+    return STATUS_SUCCESS;
 }

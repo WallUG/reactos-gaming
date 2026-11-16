@@ -477,8 +477,31 @@ PDEVOBJ_Create(
     PPDEVOBJ ppdev, ppdevMatch = NULL;
     PLDEVOBJ pldev;
     PSURFACE pSurface;
+    BOOLEAN bCdd = FALSE;
+    static DEVMODEW dmCdd;
 
     TRACE("PDEVOBJ_Create(%p %p %d)\n", pGraphicsDevice, pdm, ldevtype);
+
+    /* With a WDDM adapter GDI draws on the shadow primary of dxgkrnl,
+     * whatever the display driver of the graphics device is */
+    if (ldevtype == LDEV_DEVICE_DISPLAY && pdm)
+    {
+        ULONG ulWidth, ulHeight, ulBitsPerPel, ulFrequency;
+
+        if (CddQueryShadow(&ulWidth, &ulHeight, &ulBitsPerPel, &ulFrequency))
+        {
+            RtlCopyMemory(&dmCdd, pdm, sizeof(DEVMODEW));
+            dmCdd.dmDriverExtra = 0;
+            dmCdd.dmFields |= DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL | DM_DISPLAYFREQUENCY;
+            dmCdd.dmFields &= ~(DM_PANNINGWIDTH | DM_PANNINGHEIGHT);
+            dmCdd.dmPelsWidth = ulWidth;
+            dmCdd.dmPelsHeight = ulHeight;
+            dmCdd.dmBitsPerPel = ulBitsPerPel;
+            dmCdd.dmDisplayFrequency = ulFrequency;
+            pdm = &dmCdd;
+            bCdd = TRUE;
+        }
+    }
 
     if (ldevtype != LDEV_DEVICE_META)
     {
@@ -519,6 +542,8 @@ PDEVOBJ_Create(
     /* Try to get a display driver */
     if (ldevtype == LDEV_DEVICE_META)
         pldev = LDEVOBJ_pLoadInternal(MultiEnableDriver, ldevtype);
+    else if (bCdd)
+        pldev = LDEVOBJ_pLoadInternal(CddEnableDriver, ldevtype);
     else
         pldev = LDEVOBJ_pLoadDriver(pdm->dmDeviceName, ldevtype);
     if (!pldev)
@@ -566,7 +591,7 @@ PDEVOBJ_Create(
     ppdev->dwAccelerationLevel = dwAccelerationLevel;
 
     /* Copy the function table */
-    if (ldevtype == LDEV_DEVICE_DISPLAY && (dwAccelerationLevel >= 5 ||
+    if (ldevtype == LDEV_DEVICE_DISPLAY && !bCdd && (dwAccelerationLevel >= 5 ||
         pdm->dmFields & (DM_PANNINGWIDTH | DM_PANNINGHEIGHT)))
     {
         ULONG i;
@@ -1183,7 +1208,11 @@ EngGetDriverName(_In_ HDEV hdev)
 
     ASSERT(ppdev);
     ASSERT(ppdev->pldev);
-    ASSERT(ppdev->pldev->pGdiDriverInfo);
+
+    /* An internal driver has no image */
+    if (!ppdev->pldev->pGdiDriverInfo)
+        return L"cdd";
+
     ASSERT(ppdev->pldev->pGdiDriverInfo->DriverName.Buffer);
 
     return ppdev->pldev->pGdiDriverInfo->DriverName.Buffer;

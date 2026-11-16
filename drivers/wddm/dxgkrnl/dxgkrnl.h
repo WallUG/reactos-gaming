@@ -272,15 +272,19 @@ DxgkIntProbeVramPattern(
     _In_ ULONGLONG Physical,
     _In_ ULONG Size);
 
-VOID
+ULONG
 DxgkIntProbeVramBlit(
     _In_ ULONGLONG Physical,
     _In_reads_(Stride * Height) const ULONG *Pixels,
+    _Inout_updates_opt_(Stride * Height) PULONG Front,
     _In_ ULONG Width,
     _In_ ULONG Height,
-    _In_ ULONG Stride,
-    _In_ ULONG Top,
-    _In_ ULONG Bottom);
+    _In_ ULONG Stride);
+
+struct _DXGKRNL_SHADOW_PRIMARY;
+NTSTATUS
+DxgkIntWvGetShadow(
+    _Out_ struct _DXGKRNL_SHADOW_PRIMARY *Shadow);
 
 ULONG
 DxgkIntProbeVramBitPlane(
