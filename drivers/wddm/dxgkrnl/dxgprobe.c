@@ -166,6 +166,36 @@ ProbeScanVram(VOID)
                 }
             }
 
+            /* Y las paginas que no estan a cero, que son las que ha
+               escrito alguien (el driver, al copiar la apertura). Se
+               vuelcan las cuatro primeras palabras de cada una. */
+            {
+                ULONG NonEmpty = 0;
+
+                for (Offset = 0; Offset + 16 <= Desc->u.Memory.Length; Offset += 0x1000)
+                {
+                    ULONG W0 = *(PULONG)(Va + Offset);
+                    ULONG W1 = *(PULONG)(Va + Offset + 4);
+                    ULONG W2 = *(PULONG)(Va + Offset + 8);
+                    ULONG W3 = *(PULONG)(Va + Offset + 12);
+
+                    if ((W0 | W1 | W2 | W3) == 0)
+                        continue;
+
+                    NonEmpty++;
+                    if (NonEmpty > 16)
+                        break;
+
+                    DPRINT1("DxgKrnl: probe: BAR %lu + 0x%lx (fisico 0x%llx): %08lx %08lx %08lx %08lx\n",
+                            BarIndex, Offset,
+                            (ULONGLONG)(Address.QuadPart + Offset),
+                            W0, W1, W2, W3);
+                }
+
+                DPRINT1("DxgKrnl: probe: BAR %lu: %lu paginas no vacias (como mucho 16)\n",
+                        BarIndex, NonEmpty);
+            }
+
             MmUnmapIoSpace(Va, Desc->u.Memory.Length);
         }
     }
