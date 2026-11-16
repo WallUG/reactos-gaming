@@ -1784,32 +1784,6 @@ WvFillPrimary(
      * marco, diagonales, rectangulo y damero, para comprobar pixel a pixel
      * la disposicion block-linear.
      */
-    {
-        static const ULONG Planes[] =
-        {
-            32, 33, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10,
-            11, 12, 13, 14, 15, 16, 17, 18, 19, 32, 33
-        };
-        ULONG Plane;
-
-        for (Plane = 0; Plane < RTL_NUMBER_OF(Planes); Plane++)
-        {
-            LARGE_INTEGER Pause;
-
-            ULONG Mismatches;
-
-            Mismatches = DxgkIntProbeVramBitPlane(0, (Width / 16) * ((Height + 127) / 128), Planes[Plane]);
-            DPRINT1("DxgKrnl: wvidpn: ===== CALIBRACION: plano %lu (paso %lu de %lu), %lu palabras mal al releer =====\n",
-                    Planes[Plane], Plane + 1, (ULONG)RTL_NUMBER_OF(Planes), Mismatches);
-
-            Pause.QuadPart = -3LL * 10000000LL;
-            KeDelayExecutionThread(KernelMode, FALSE, &Pause);
-        }
-
-        DxgkIntProbeVramDump("tras la calibracion", 0, 4);
-        DxgkIntProbeVramDump("tras la calibracion", 0x20000, 4);
-    }
-
     if (!g_WvShadow)
         g_WvShadow = ExAllocatePoolWithTag(NonPagedPool, Width * Height * 4, WV_TAG);
 
