@@ -1495,6 +1495,17 @@ DxgkIntWvModeset(
 #define WV_OP_MAP_APERTURE_SEGMENT   5
 #define WV_STATUS_INSUFFICIENT_DMA   ((NTSTATUS)0xC01E0001L)
 #define WV_APERTURE_SEGMENT          1
+
+/*
+ * La mascara de motores del contexto del sistema. 1 = el motor 0 (3D).
+ * El comando LAUNCH_DMA es del motor de COPIA (subcanal 4), asi que puede
+ * que el cierre con semantica 3D sea lo que impide que la cerca avance.
+ * Se prueba cambiando solo este valor, con un solo contexto, para no romper
+ * el escritorio (con varios contextos el escritorio no llega).
+ */
+#ifndef WV_ENGINE_AFFINITY
+#define WV_ENGINE_AFFINITY         1
+#endif
 #define WV_PAGING_BUFFER_SIZE        (128 * 1024)
 #define WV_PAGING_PRIVATE_SIZE       4112
 
@@ -2002,14 +2013,15 @@ WvFillPrimary(
              * deja listo), pero si su CreateContext falla se sigue con el
              * nodo 0, que es lo que hacia funcionar el escritorio.
              */
-            if (NT_SUCCESS(Status) &&
-                Caps[0x40 / 4] < Caps[0x44 / 4] &&
-                Caps[0x40 / 4] < 32)
-            {
-                g_WvPaging.Node = Caps[0x40 / 4];
-                DPRINT1("DxgKrnl: wvidpn: se usa el nodo de paginacion %lu\n",
-                        g_WvPaging.Node);
-            }
+            /*
+             * NO se usa el PagingNode: crear el contexto en el nodo 6
+             * (6 de 9) hace caer el sistema dentro del miniport (acceso a
+             * [0x68] en el RVA 0x1304, con EAX = 0x64). El nodo 0 funciona
+             * y con el el escritorio se ve. Queda documentado en
+             * INFORME-SUBMITCOMMAND-NVIDIA.md.
+             */
+            DPRINT1("DxgKrnl: wvidpn: el nodo de paginacion %lu NO se usa: con el crashea el miniport\n",
+                    Caps[0x40 / 4]);
 
             ExFreePoolWithTag(Caps, 'pvwD');
         }
@@ -2056,12 +2068,13 @@ WvFillPrimary(
             RtlZeroMemory(&ContextArg, sizeof(ContextArg));
             ContextArg.hContext = &g_WvPaging.hContext;
             ContextArg.NodeOrdinal = Node;
-            ContextArg.EngineAffinity = 1;
+            ContextArg.EngineAffinity = WV_ENGINE_AFFINITY;
             ContextArg.Flags = 1;
             Status = CreateContext(g_WvPaging.hDevice, &ContextArg);
-            DPRINT1("DxgKrnl: wvidpn: CreateContext(nodo %lu) -> 0x%lx, contexto %p, DMA %lu bytes segmentos 0x%lx privados %lu\n",
-                    Node, (ULONG)Status, ContextArg.hContext, ContextArg.DmaBufferSize,
-                    ContextArg.DmaBufferSegmentSet, ContextArg.DmaBufferPrivateDataSize);
+            DPRINT1("DxgKrnl: wvidpn: CreateContext(nodo %lu afinidad 0x%lx) -> 0x%lx, contexto %p, DMA %lu bytes segmentos 0x%lx privados %lu\n",
+                    Node, ContextArg.EngineAffinity, (ULONG)Status, ContextArg.hContext,
+                    ContextArg.DmaBufferSize, ContextArg.DmaBufferSegmentSet,
+                    ContextArg.DmaBufferPrivateDataSize);
 
             if (NT_SUCCESS(Status))
             {
