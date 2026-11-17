@@ -1645,6 +1645,42 @@ WvSubmitPaging(
             Arg.SubmissionFenceId, (ULONG)Status);
 
     /*
+     * Todos los argumentos del SubmitCommand. El driver lee arg[0x00] como
+     * el contexto (en el log del 16 de noviembre dos envios devolvieron
+     * STATUS_INVALID_PARAMETER, que es lo que el driver carga en RVA
+     * 0xDA1CC cuando arg[0x00] es NULL). Y arg[0x38] son los Flags, de los
+     * que el driver exige el bit 0 (Paging) y el bit 6 en ese mismo camino.
+     */
+    DPRINT1("DxgKrnl: wvidpn:   arg: hContext %p, segmento %lu, fisica 0x%llx, tamano %lu, rango [0x%lx, 0x%lx), privados %p %lu [0x%lx, 0x%lx), cerca %lu, flags 0x%lx, motor %lu, nodo %lu\n",
+            Arg.hContext, Arg.DmaBufferSegmentId, Arg.DmaBufferPhysicalAddress,
+            Arg.DmaBufferSize, Arg.DmaBufferSubmissionStartOffset,
+            Arg.DmaBufferSubmissionEndOffset, Arg.pDmaBufferPrivateData,
+            Arg.DmaBufferPrivateDataSize,
+            Arg.DmaBufferPrivateDataSubmissionStartOffset,
+            Arg.DmaBufferPrivateDataSubmissionEndOffset,
+            Arg.SubmissionFenceId, Arg.Flags, Arg.EngineOrdinal, Arg.NodeOrdinal);
+
+    /* Y lo que el driver ha escrito en el buffer de paginacion. */
+    if (g_WvPaging.Buffer && End > Start && End <= WV_PAGING_BUFFER_SIZE)
+    {
+        ULONG Word;
+        ULONG Words = (End - Start) / 4;
+
+        if (Words > 48)
+            Words = 48;
+
+        DPRINT1("DxgKrnl: wvidpn:   lo que el driver ha escrito en [0x%lx, 0x%lx):\n",
+                Start, End);
+
+        for (Word = 0; Word < Words; Word++)
+        {
+            DPRINT1("DxgKrnl: wvidpn:     +0x%03lx: %08lx\n",
+                    Start + Word * 4,
+                    *(PULONG)(g_WvPaging.Buffer + Start + Word * 4));
+        }
+    }
+
+    /*
      * El registro interno del driver justo despues del envio: el evento de
      * id 0x11 dice que camino tomo. El tipo 0x10000202 es el de la bandera
      * (el driver devuelve exito SIN enviar nada) y el 0x80000102 es el de
