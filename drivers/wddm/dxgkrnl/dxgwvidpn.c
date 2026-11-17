@@ -1636,9 +1636,27 @@ WvSubmitPaging(
     Arg.NodeOrdinal = 0;
     Arg.EngineOrdinal = 0;
 
+    /* El recurso, justo antes de mandarlo. */
+    if (g_WvPaging.Private)
+    {
+        PULONG Pr = (PULONG)g_WvPaging.Private;
+
+        DPRINT1("DxgKrnl: wvidpn:   el recurso antes del envio: %08lx %08lx %08lx %08lx %08lx %08lx %08lx %08lx\n",
+                Pr[0], Pr[1], Pr[2], Pr[3], Pr[4], Pr[5], Pr[6], Pr[7]);
+    }
+
     KeRaiseIrql(DISPATCH_LEVEL, &OldIrql);
     Status = Submit(Context, &Arg);
     KeLowerIrql(OldIrql);
+
+    /* Y despues, por si el driver lo cambia. */
+    if (g_WvPaging.Private)
+    {
+        PULONG Pr = (PULONG)g_WvPaging.Private;
+
+        DPRINT1("DxgKrnl: wvidpn:   el recurso despues del envio: %08lx %08lx %08lx %08lx %08lx %08lx %08lx %08lx\n",
+                Pr[0], Pr[1], Pr[2], Pr[3], Pr[4], Pr[5], Pr[6], Pr[7]);
+    }
 
     DPRINT1("DxgKrnl: wvidpn: SubmitCommand %s [0x%lx, 0x%lx) segmento %lu direccion 0x%llx cerca %lu -> 0x%lx\n",
             What, Start, End, Arg.DmaBufferSegmentId, Arg.DmaBufferPhysicalAddress,
@@ -1773,6 +1791,19 @@ WvBuildAndSubmit(
 
         DPRINT1("DxgKrnl: wvidpn: BuildPagingBuffer %s pasada %lu -> 0x%lx: %lu bytes de comandos, %lu privados, multipass 0x%lx\n",
                 What, Pass, (ULONG)Status, Used, PrivateUsed, Arg->MultipassOffset);
+
+        /*
+         * El contenido del buffer privado. Es el "recurso" del comando: el
+         * driver lo usa como arg[0x1C] del SubmitCommand y en RVA 0xDA225
+         * exige que su primer DWORD sea 2.
+         */
+        if (g_WvPaging.Private)
+        {
+            PULONG Pr = (PULONG)g_WvPaging.Private;
+
+            DPRINT1("DxgKrnl: wvidpn:   privado: %08lx %08lx %08lx %08lx %08lx %08lx %08lx %08lx\n",
+                    Pr[0], Pr[1], Pr[2], Pr[3], Pr[4], Pr[5], Pr[6], Pr[7]);
+        }
 
         if (Status != STATUS_SUCCESS && Status != WV_STATUS_INSUFFICIENT_DMA)
             return Status;
@@ -1979,6 +2010,7 @@ WvFillPrimary(
      */
     if (g_WvGpuExperiment && !g_WvPaging.Mdl)
     {
+        PHYSICAL_ADDRESS Physical;
         g_WvPaging.Buffer = ExAllocatePoolWithTag(NonPagedPool, WV_PAGING_BUFFER_SIZE, WV_TAG);
         g_WvPaging.Private = ExAllocatePoolWithTag(NonPagedPool, WV_PAGING_PRIVATE_SIZE, WV_TAG);
 
@@ -2088,8 +2120,6 @@ WvFillPrimary(
              * fisica de la memoria del sistema y el driver lo traduce.
              */
             {
-                PHYSICAL_ADDRESS Physical;
-
                 Physical = MmGetPhysicalAddress(g_WvPaging.Buffer);
 
                 DPRINT1("DxgKrnl: wvidpn: ===== GPU: relleno con el buffer en el segmento 0 (memoria del sistema) =====\n");
@@ -2126,6 +2156,54 @@ WvFillPrimary(
                 }
 
                 /* Se vuelve a la apertura para el resto del experimento. */
+                g_WvPaging.SubmitSegment = WV_APERTURE_SEGMENT;
+                g_WvPaging.SubmitAddress = 0;
+            }
+
+            /*
+             * EXPERIMENTO: probar varios DmaBufferSegmentId.
+             *
+             * El driver codifica el SegmentId: los bits 0-3 son el indice
+             * del segmento, los 8-11 el tipo de ubicacion (RVA 0x4E860:
+             * "cmp esi, 3" = memoria del sistema) y los 12-15 el tipo de
+             * fuente ("cmp ebx, 7" / "cmp ebx, 8" = VRAM).
+             *
+             * Ademas, en RVA 0xDA225 el driver exige que el recurso del
+             * adaptador tenga el tipo 2, y ese tipo sale de la traduccion
+             * que hizo el propio driver con el SegmentId que le pasamos.
+             */
+            {
+                static const ULONG Segments[] = { 2, 0x200, 0x202, 0x300, 0x302 };
+                ULONG Index;
+
+                for (Index = 0; Index < RTL_NUMBER_OF(Segments); Index++)
+                {
+                    ULONG Fence[3] = { 0xFFFFFFFF, 0, 0 };
+                    WV_DDI QueryFence = (WV_DDI)g_MiniportInitData.DxgkDdiQueryCurrentFence;
+
+                    g_WvPaging.SubmitSegment = Segments[Index];
+                    g_WvPaging.SubmitAddress = Physical.QuadPart;
+
+                    RtlZeroMemory(g_WvPaging.Buffer, WV_PAGING_BUFFER_SIZE);
+                    RtlZeroMemory(&Arg, sizeof(Arg));
+                    Arg.Operation = WV_OP_FILL;
+                    Arg.Fill.hAllocation = hPrimary;
+                    Arg.Fill.FillSize = 0x10000;
+                    Arg.Fill.FillPattern = 0x00ABCDEF;
+                    Arg.Fill.Destination.SegmentId = WV_PRIMARY_SEGMENT;
+                    Arg.Fill.Destination.SegmentAddress = 0x300000;
+
+                    DPRINT1("DxgKrnl: wvidpn: ===== GPU: probando el DmaBufferSegmentId 0x%lx =====\n",
+                            Segments[Index]);
+                    Status = WvBuildAndSubmit(Context, &Arg, "prueba de segmento");
+
+                    if (QueryFence)
+                        QueryFence(Context, Fence);
+
+                    DPRINT1("DxgKrnl: wvidpn: ===== GPU:   segmento 0x%lx -> cerca 0x%lx (enviada %lu) =====\n",
+                            Segments[Index], Fence[0], g_WvPaging.NextFence);
+                }
+
                 g_WvPaging.SubmitSegment = WV_APERTURE_SEGMENT;
                 g_WvPaging.SubmitAddress = 0;
             }
