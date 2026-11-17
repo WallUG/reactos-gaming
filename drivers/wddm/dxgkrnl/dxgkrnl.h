@@ -299,6 +299,10 @@ DxgkIntProbeVramBitPlane(
     _In_ ULONG Bit);
 
 VOID
+DxgkIntProbeGpuState(
+    _In_ PCSTR When);
+
+VOID
 DxgkIntProbeDisplayDump(
     _In_ PCSTR When);
 

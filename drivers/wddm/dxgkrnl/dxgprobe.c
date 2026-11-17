@@ -556,6 +556,71 @@ DxgkIntProbeVramBitPlane(
     return Mismatches;
 }
 
+/*
+ * Estado del planificador de la GPU (Kepler), solo lecturas de BAR0:
+ * interrupciones pendientes, PFIFO, fallos de MMU, estado de motores y de
+ * PBDMA, y la tabla de canales. Se imprimen solo los grupos no nulos.
+ */
+static
+VOID
+ProbeGpuRange(
+    _In_ PCSTR When,
+    _In_ PCSTR Name,
+    _In_ ULONG Start,
+    _In_ ULONG End)
+{
+    ULONG Register;
+
+    for (Register = Start; Register < End; Register += 16)
+    {
+        ULONG W0 = READ_REGISTER_ULONG((PULONG)(g_ProbeBar0 + Register));
+        ULONG W1 = READ_REGISTER_ULONG((PULONG)(g_ProbeBar0 + Register + 4));
+        ULONG W2 = READ_REGISTER_ULONG((PULONG)(g_ProbeBar0 + Register + 8));
+        ULONG W3 = READ_REGISTER_ULONG((PULONG)(g_ProbeBar0 + Register + 12));
+
+        if ((W0 | W1 | W2 | W3) == 0)
+            continue;
+
+        DPRINT1("DxgKrnl: gpu [%s] %s %06lx: %08lx %08lx %08lx %08lx\n",
+                When, Name, Register, W0, W1, W2, W3);
+    }
+}
+
+VOID
+DxgkIntProbeGpuState(
+    _In_ PCSTR When)
+{
+    ULONG Pbdma;
+
+    if (!ProbeMapWholeBar0())
+        return;
+
+    ProbeGpuRange(When, "pmc", 0x000100, 0x000110);
+    ProbeGpuRange(When, "pmc", 0x000140, 0x000150);
+    ProbeGpuRange(When, "pmc", 0x000200, 0x000210);
+    ProbeGpuRange(When, "fifo", 0x002100, 0x002110);
+    ProbeGpuRange(When, "fifo", 0x002140, 0x002150);
+    ProbeGpuRange(When, "fifo", 0x002250, 0x002290);
+    ProbeGpuRange(When, "fifo", 0x002390, 0x0023a0);
+    ProbeGpuRange(When, "fifo", 0x002520, 0x002530);
+    ProbeGpuRange(When, "fifo", 0x002590, 0x0025a0);
+    ProbeGpuRange(When, "fifo", 0x002630, 0x002680);
+    ProbeGpuRange(When, "fifo", 0x002a00, 0x002a40);
+    ProbeGpuRange(When, "mmu", 0x002800, 0x002900);
+    ProbeGpuRange(When, "pbst", 0x003080, 0x0030a0);
+
+    for (Pbdma = 0; Pbdma < 3; Pbdma++)
+    {
+        ULONG Base = 0x040000 + Pbdma * 0x2000;
+
+        ProbeGpuRange(When, "pbdma", Base + 0x000, Base + 0x060);
+        ProbeGpuRange(When, "pbdma", Base + 0x080, Base + 0x0a0);
+        ProbeGpuRange(When, "pbdma", Base + 0x100, Base + 0x150);
+    }
+
+    ProbeGpuRange(When, "chan", 0x800000, 0x800400);
+}
+
 /* El estado armado del motor de display: nucleo (cabezas) y canales base */
 VOID
 DxgkIntProbeDisplayDump(

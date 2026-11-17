@@ -2073,7 +2073,16 @@ WvFillPrimary(
 
                 DPRINT1("DxgKrnl: wvidpn: ===== GPU: relleno de 64 KB con 0x00ABCDEF en la VRAM fisica 0x300000 =====\n");
                 DxgkIntProbeVramDump("destino antes", 0x300000, 4);
+                DxgkIntProbeGpuState("antes del envio");
                 Status = WvBuildAndSubmit(Context, &Arg, "relleno por la GPU");
+                DxgkIntProbeGpuState("tras el envio");
+                {
+                    LARGE_INTEGER Pause;
+
+                    Pause.QuadPart = -2LL * 10000000LL;
+                    KeDelayExecutionThread(KernelMode, FALSE, &Pause);
+                    DxgkIntProbeGpuState("2 s despues");
+                }
                 DxgkIntProbeVramDump("destino despues", 0x300000, 4);
                 DxgkIntProbeVramDump("destino despues", 0x30FFF0, 4);
 
