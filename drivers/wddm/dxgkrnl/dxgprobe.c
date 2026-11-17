@@ -747,7 +747,7 @@ DxgkIntProbeGpuStall(
     _In_ PCSTR When)
 {
     const ULONG Base = 0x042000;
-    ULONG Chid, GpGet, GpBaseLo, GpBaseHi, Entry[2];
+    ULONG Chid, GpGet, GpPut, GpBaseLo, GpBaseHi, Entry[2], Mask, Index, Count = 0;
     ULONGLONG GpVa, PbVa, Physical;
     ULONG Target;
 
@@ -761,16 +761,45 @@ DxgkIntProbeGpuStall(
     GpBaseLo = READ_REGISTER_ULONG((PULONG)(g_ProbeBar0 + Base + 0x048));
     GpBaseHi = READ_REGISTER_ULONG((PULONG)(g_ProbeBar0 + Base + 0x04c));
 
-    GpVa = (((ULONGLONG)(GpBaseHi & 0xFF) << 32) | GpBaseLo) + (ULONGLONG)((GpGet - 1) & ((1u << ((GpBaseHi >> 16) & 0x1F)) - 1)) * 8;
-    if (!ProbeTranslateVa(When, Chid, GpVa, &Physical, &Target))
-        return;
+    GpPut = READ_REGISTER_ULONG((PULONG)(g_ProbeBar0 + Base + 0x000));
+    Mask = (1u << ((GpBaseHi >> 16) & 0x1F)) - 1;
 
-    ProbeReadPhysical(Physical, Target, Entry, 2);
-    DPRINT1("DxgKrnl: gpu [%s] gpfifo[%lu] va 0x%llx: %08lx %08lx\n",
-            When, GpGet - 1, GpVa, Entry[0], Entry[1]);
+    for (Index = GpGet - 1; Index != GpPut && Count < 40; Index = (Index + 1) & Mask, Count++)
+    {
+        GpVa = (((ULONGLONG)(GpBaseHi & 0xFF) << 32) | GpBaseLo) + (ULONGLONG)(Index & Mask) * 8;
+        if (!ProbeTranslateVa(When, Chid, GpVa, &Physical, &Target))
+            return;
 
-    PbVa = ((ULONGLONG)(Entry[1] & 0xFF) << 32) | (Entry[0] & 0xFFFFFFFC);
-    ProbeDumpGpuVa(When, "pushbuffer", Chid, PbVa, min((Entry[1] >> 10) & 0x1FFFFF, 32));
+        ProbeReadPhysical(Physical, Target, Entry, 2);
+        DPRINT1("DxgKrnl: gpu [%s] gpfifo[%lu] va 0x%llx: %08lx %08lx\n",
+                When, Index, GpVa, Entry[0], Entry[1]);
+
+        PbVa = ((ULONGLONG)(Entry[1] & 0xFF) << 32) | (Entry[0] & 0xFFFFFFFC);
+        ProbeDumpGpuVa(When, "pushbuffer", Chid, PbVa, min((Entry[1] >> 10) & 0x1FFFFF, 32));
+    }
+
+    for (Index = 0; Index < 0x2000; Index += PAGE_SIZE)
+    {
+        ULONG Page[16];
+        ULONG Offset;
+
+        if (!ProbeTranslateVa(When, Chid, 0x100000000ULL + Index, &Physical, &Target))
+            continue;
+
+        for (Offset = 0; Offset < PAGE_SIZE; Offset += sizeof(Page))
+        {
+            ULONG Word;
+
+            ProbeReadPhysical(Physical + Offset, Target, Page, 16);
+            for (Word = 0; Word < 16; Word += 4)
+            {
+                if ((Page[Word] | Page[Word + 1] | Page[Word + 2] | Page[Word + 3]) == 0)
+                    continue;
+                DPRINT1("DxgKrnl: gpu [%s] semaforos +%04lx: %08lx %08lx %08lx %08lx\n",
+                        When, Index + Offset + Word * 4, Page[Word], Page[Word + 1], Page[Word + 2], Page[Word + 3]);
+            }
+        }
+    }
 
     ProbeDumpGpuVa(When, "semaforo 038", Chid,
                    ((ULONGLONG)(READ_REGISTER_ULONG((PULONG)(g_ProbeBar0 + Base + 0x038)) & 0xFF) << 32) |
