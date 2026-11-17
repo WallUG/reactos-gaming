@@ -1983,8 +1983,6 @@ WvFillPrimary(
             Query.pOutputData = Caps;
             Query.OutputDataSize = 0x200;
             Status = QueryAdapterInfo(Context, &Query);
-            if (NT_SUCCESS(Status) && Caps[0x40 / 4] < Caps[0x44 / 4])
-                g_WvPaging.Node = Caps[0x40 / 4];
             DPRINT1("DxgKrnl: wvidpn: DRIVERCAPS -> 0x%lx: memoria 0x%lx, nodo de paginacion %lu de %lu nodos -> se usa el nodo %lu\n",
                     (ULONG)Status, Caps[0x3c / 4], Caps[0x40 / 4], Caps[0x44 / 4], g_WvPaging.Node);
             ExFreePoolWithTag(Caps, 'pvwD');
