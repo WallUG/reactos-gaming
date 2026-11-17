@@ -2010,11 +2010,25 @@ WvFillPrimary(
                 for (Index = 0; Index < 48; Index++)
                     Table[Index] = *(PULONG)(g_WvPaging.Buffer + Index * 4);
 
-                DPRINT1("DxgKrnl: wvidpn: ===== GPU: la tabla de la apertura va a la VRAM 0x7FC270C0 =====\n");
+                /*
+                 * La tabla que escribe el driver tiene las paginas de
+                 * NUESTRO buffer (RAM), que la GPU no puede leer. La
+                 * apertura esta en la GPU VA 0x7FC270C0 (que es fisica,
+                 * dentro de la BAR1), asi que sus paginas tienen que ser de
+                 * la VRAM: pfn 0x7FC27 (la pagina de 4 KB que contiene
+                 * 0x7FC270C0), con el mismo formato pfn << 4 | 1.
+                 */
+                for (Index = 0; Index < 24; Index++)
+                {
+                    Table[Index * 2] = 0x7FC271;   /* pfn 0x7FC27 << 4 | 1 */
+                    Table[Index * 2 + 1] = 7;
+                }
+
+                DPRINT1("DxgKrnl: wvidpn: ===== GPU: la tabla de la apertura va a la VRAM 0x7FC270C8 =====\n");
                 DPRINT1("DxgKrnl: wvidpn: ===== GPU:   %08lx %08lx %08lx %08lx =====\n",
                         Table[0], Table[1], Table[2], Table[3]);
-                DxgkIntProbeVramWrite(0x7FC270C0, Table, 48);
-                DxgkIntProbeVramDump("tabla de la apertura en la VRAM", 0x7FC270C0, 4);
+                DxgkIntProbeVramWrite(0x7FC270C8, Table, 48);
+                DxgkIntProbeVramDump("tabla de la apertura en la VRAM", 0x7FC270C8, 4);
             }
 
             if (NT_SUCCESS(Status))
