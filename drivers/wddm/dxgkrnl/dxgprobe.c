@@ -755,6 +755,15 @@ DxgkIntProbeGpuStall(
         return;
 
     ProbeGpuRange(When, "pbdma1", Base + 0x000, Base + 0x200);
+    ProbeGpuRange(When, "topo", 0x022700, 0x022780);
+    ProbeGpuRange(When, "gr", 0x400100, 0x400120);
+    ProbeGpuRange(When, "gr", 0x400700, 0x400720);
+    ProbeGpuRange(When, "ce0", 0x104900, 0x104920);
+    ProbeGpuRange(When, "ce0", 0x104f10, 0x104f20);
+    ProbeGpuRange(When, "ce1", 0x105900, 0x105920);
+    ProbeGpuRange(When, "ce1", 0x105f10, 0x105f20);
+    ProbeGpuRange(When, "ce2", 0x106900, 0x106920);
+    ProbeGpuRange(When, "ce2", 0x106f10, 0x106f20);
 
     Chid = READ_REGISTER_ULONG((PULONG)(g_ProbeBar0 + Base + 0x120)) & 0xFFF;
     GpGet = READ_REGISTER_ULONG((PULONG)(g_ProbeBar0 + Base + 0x014));
