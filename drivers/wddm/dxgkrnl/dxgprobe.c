@@ -640,6 +640,9 @@ ProbeReadPhysical(
         PHYSICAL_ADDRESS Address;
         PULONG Mapped;
 
+        if (Physical >> 32)
+            return;
+
         Address.QuadPart = (LONGLONG)Physical;
         Mapped = MmMapIoSpace(Address, Words * sizeof(ULONG), MmNonCached);
         if (Mapped)
@@ -674,7 +677,7 @@ ProbeTranslateVa(
     if (Pde[1] & 3)
     {
         Table = (ULONGLONG)(Pde[1] & 0xFFFFFFF0) << 8;
-        ProbeReadPhysical(Table + ((Va >> 12) & 0x7FFF) * 8, Pde[1] & 3, Pte, 2);
+        ProbeReadPhysical(Table + ((Va >> 12) & 0x7FFF) * 8, (Pde[1] & 3) == 1 ? 0 : 2, Pte, 2);
         if (Pte[0] & 1)
         {
             *Physical = ((ULONGLONG)(Pte[0] & 0xFFFFFFF0) << 8) | (Va & 0xFFF);
@@ -685,7 +688,7 @@ ProbeTranslateVa(
     if (Pde[0] & 3)
     {
         Table = (ULONGLONG)(Pde[0] & 0xFFFFFFF0) << 8;
-        ProbeReadPhysical(Table + ((Va >> 17) & 0x3FF) * 8, Pde[0] & 3, Pte, 2);
+        ProbeReadPhysical(Table + ((Va >> 17) & 0x3FF) * 8, (Pde[0] & 3) == 1 ? 0 : 2, Pte, 2);
         if (Pte[0] & 1)
         {
             *Physical = ((ULONGLONG)(Pte[0] & 0xFFFFFFF0) << 8) | (Va & 0x1FFFF);
