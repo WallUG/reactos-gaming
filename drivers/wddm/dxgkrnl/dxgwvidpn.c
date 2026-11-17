@@ -2026,6 +2026,9 @@ WvFillPrimary(
 
         for (Node = 0; Node < Nodes; Node++)
         {
+            DPRINT1("DxgKrnl: wvidpn: ===== GPU: CreateContext en el nodo %lu de %lu =====\n",
+                    Node, Nodes);
+
             RtlZeroMemory(&ContextArg, sizeof(ContextArg));
             ContextArg.hContext = &g_WvPaging.hContext;
             ContextArg.NodeOrdinal = Node;
