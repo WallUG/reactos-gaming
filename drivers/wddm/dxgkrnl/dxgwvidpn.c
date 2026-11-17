@@ -1504,7 +1504,7 @@ DxgkIntWvModeset(
  * el escritorio (con varios contextos el escritorio no llega).
  */
 #ifndef WV_ENGINE_AFFINITY
-#define WV_ENGINE_AFFINITY         1
+#define WV_ENGINE_AFFINITY         4
 #endif
 #define WV_PAGING_BUFFER_SIZE        (128 * 1024)
 #define WV_PAGING_PRIVATE_SIZE       4112
@@ -2016,8 +2016,7 @@ WvFillPrimary(
             /*
              * NO se usa el PagingNode: crear el contexto en el nodo 6
              * (6 de 9) hace caer el sistema dentro del miniport (acceso a
-             * [0x68] en el RVA 0x1304, con EAX = 0x64). El nodo 0 funciona
-             * y con el el escritorio se ve. Queda documentado en
+             * [0x68] en el RVA 0x1304, con EAX = 0x64). Queda documentado en
              * INFORME-SUBMITCOMMAND-NVIDIA.md.
              */
             DPRINT1("DxgKrnl: wvidpn: el nodo de paginacion %lu NO se usa: con el crashea el miniport\n",
@@ -2028,103 +2027,36 @@ WvFillPrimary(
     }
 
     /*
-     * Los contextos de sistema, uno por nodo y EN ORDEN (0, 1, ... N-1).
+     * UN solo contexto de sistema, en el nodo 0.
      *
-     * En el miniport, el nodo se inicializa en el bucle de RVA 0x6BAB58, que
-     * recorre los motores de la mascara del nodo ([nodo + 0x6F60]) y por cada
-     * uno llama al metodo +0x58 del nodo. Ese metodo es el que deja el nodo
-     * listo: sin el, el campo +0x90 del nodo se queda con basura y, al
-     * crear el contexto, el driver llama a [nodo+0x90] -> vtable y peta
-     * (RVA 0x12F8).
+     * Probar un contexto por nodo (0..N-1, como hace el dxgkrnl de Windows)
+     * hace que el miniport genere trabajo para todos esos nodos, y el
+     * driver lo RECHAZA: en el registro de eventos de Windows aparecen dos
+     * entradas "CMDre 00000001 00000080 00000000 00000005 00" (el evento
+     * se registra en el RVA 0x29BF38, cuando el tipo de comando no es 2).
+     * Ese evento sale SOLO con el bucle de contextos: en los ~70 logs
+     * anteriores, muchos con envios a la GPU, no aparece nunca.
      *
-     * Ademas, si el NodeOrdinal es >= el numero de nodos que el miniport
-     * tiene ([adaptador+0x38]+0x1ED8), el CreateContext devuelve
-     * STATUS_INVALID_PARAMETER (RVA 0x6BAC7C).
-     *
-     * En Windows el dxgkrnl crea un contexto de sistema por cada nodo, en
-     * orden, y eso es lo que deja listos los nodos. Se hace igual: primero
-     * todos los nodos con un contexto cada uno, y el del nodo de paginacion
-     * se queda como el bueno.
+     * El nodo 6 (el PagingNode que declara el miniport) queda descartado:
+     * con el, el CreateContext del nodo 0 ya cae dentro del miniport.
      */
     if (!g_WvPaging.hContext)
     {
         WV_ARG_CREATECONTEXT ContextArg;
-        ULONG Node;
-        ULONG Nodes = 9;
-        PVOID Good = NULL;
-        PVOID Fallback = NULL;
 
-        if (Caps)
-            Nodes = Caps[0x44 / 4];
-
-        if (Nodes == 0 || Nodes > 32)
-            Nodes = 9;
-
-        for (Node = 0; Node < Nodes; Node++)
-        {
-            DPRINT1("DxgKrnl: wvidpn: ===== GPU: CreateContext en el nodo %lu de %lu =====\n",
-                    Node, Nodes);
-
-            RtlZeroMemory(&ContextArg, sizeof(ContextArg));
-            ContextArg.hContext = &g_WvPaging.hContext;
-            ContextArg.NodeOrdinal = Node;
-            ContextArg.EngineAffinity = WV_ENGINE_AFFINITY;
-            ContextArg.Flags = 1;
-            Status = CreateContext(g_WvPaging.hDevice, &ContextArg);
-            DPRINT1("DxgKrnl: wvidpn: CreateContext(nodo %lu afinidad 0x%lx) -> 0x%lx, contexto %p, DMA %lu bytes segmentos 0x%lx privados %lu\n",
-                    Node, ContextArg.EngineAffinity, (ULONG)Status, ContextArg.hContext,
-                    ContextArg.DmaBufferSize, ContextArg.DmaBufferSegmentSet,
-                    ContextArg.DmaBufferPrivateDataSize);
-
-            if (NT_SUCCESS(Status))
-            {
-                if (Node == g_WvPaging.Node)
-                    Good = ContextArg.hContext;
-                else if (Node == 0)
-                    Fallback = ContextArg.hContext;
-            }
-
-            /*
-             * La mascara de motores del nodo. Si es <= 1, el miniport NO
-             * hace el bucle de RVA 0x6BAB58 y el nodo no se inicializa
-             * (su campo +0x90 se queda con basura).
-             */
-            if (NT_SUCCESS(Status))
-            {
-                PULONG Ctx = (PULONG)ContextArg.hContext;
-
-                if (Ctx)
-                {
-                    PVOID NodeObject = *(PVOID *)(Ctx + 0x8C / 4);
-
-                    DPRINT1("DxgKrnl: wvidpn:   nodo %lu: contexto %p, objeto del nodo %p\n",
-                            Node, ContextArg.hContext, NodeObject);
-
-                    if (NodeObject)
-                    {
-                        DPRINT1("DxgKrnl: wvidpn:   nodo %lu: mascara de motores %08lx, [nodo+0x90] %08lx\n",
-                                Node, *(PULONG)((PUCHAR)NodeObject + 0x6F60),
-                                *(PULONG)((PUCHAR)NodeObject + 0x90));
-                    }
-                }
-            }
-        }
-
-        if (!Good)
-        {
-            if (!Fallback)
-            {
-                DPRINT1("DxgKrnl: wvidpn: no se pudo crear ningun contexto de sistema\n");
-                return;
-            }
-
-            DPRINT1("DxgKrnl: wvidpn: el nodo %lu de paginacion no ha salido: se usa el del nodo 0\n",
-                    g_WvPaging.Node);
-            g_WvPaging.Node = 0;
-            Good = Fallback;
-        }
-
-        g_WvPaging.hContext = Good;
+        RtlZeroMemory(&ContextArg, sizeof(ContextArg));
+        ContextArg.hContext = &g_WvPaging.hContext;
+        ContextArg.NodeOrdinal = 0;
+        ContextArg.EngineAffinity = WV_ENGINE_AFFINITY;
+        ContextArg.Flags = 1;
+        Status = CreateContext(g_WvPaging.hDevice, &ContextArg);
+        DPRINT1("DxgKrnl: wvidpn: CreateContext(sistema) nodo 0 afinidad 0x%lx -> 0x%lx, contexto %p, DMA %lu bytes segmentos 0x%lx privados %lu\n",
+                ContextArg.EngineAffinity, (ULONG)Status, ContextArg.hContext,
+                ContextArg.DmaBufferSize, ContextArg.DmaBufferSegmentSet,
+                ContextArg.DmaBufferPrivateDataSize);
+        if (!NT_SUCCESS(Status))
+            return;
+        g_WvPaging.hContext = ContextArg.hContext;
     }
 
     /*
