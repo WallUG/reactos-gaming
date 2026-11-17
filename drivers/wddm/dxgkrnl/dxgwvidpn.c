@@ -1660,6 +1660,25 @@ WvSubmitPaging(
             Arg.DmaBufferPrivateDataSubmissionEndOffset,
             Arg.SubmissionFenceId, Arg.Flags, Arg.EngineOrdinal, Arg.NodeOrdinal);
 
+    /*
+     * El recurso del comando. En el driver, arg[0x1C] (el
+     * pDmaBufferPrivateData) es un puntero a una estructura cuyo primer
+     * DWORD debe ser 2 (RVA 0xDA225) y cuyo +0xC tiene un vtable que
+     * debe ser 0 o 0xBAD00BAD (RVA 0x4BF94). Si no, el comando se acepta
+     * pero no se escribe en la GPU.
+     */
+    if (Arg.pDmaBufferPrivateData)
+    {
+        PULONG Res = (PULONG)Arg.pDmaBufferPrivateData;
+
+        DPRINT1("DxgKrnl: wvidpn:   el recurso %p: +0x00 %08lx (debe ser 2), +0x04 %08lx, +0x08 %08lx, +0x0c %08lx (vtable), +0x10 %08lx\n",
+                Arg.pDmaBufferPrivateData, Res[0], Res[1], Res[2], Res[3], Res[4]);
+    }
+    else
+    {
+        DPRINT1("DxgKrnl: wvidpn:   el recurso es NULL\n");
+    }
+
     /* Y lo que el driver ha escrito en el buffer de paginacion. */
     if (g_WvPaging.Buffer && End > Start && End <= WV_PAGING_BUFFER_SIZE)
     {
@@ -2047,6 +2066,9 @@ WvFillPrimary(
                 Status = WvBuildAndSubmit(Context, &Arg, "relleno por la GPU");
                 DxgkIntProbeVramDump("destino despues", 0x300000, 4);
                 DxgkIntProbeVramDump("destino despues", 0x30FFF0, 4);
+
+                /* Como ha quedado la tabla de la apertura en la VRAM. */
+                DxgkIntProbeVramDump("tabla de la apertura", 0x7FC270C8, 8);
 
                 DPRINT1("DxgKrnl: wvidpn: ===== GPU: registro interno del miniport tras los envios =====\n");
                 DxgkIntNvLogDump();
