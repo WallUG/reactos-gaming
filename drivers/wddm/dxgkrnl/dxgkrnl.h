@@ -303,6 +303,10 @@ DxgkIntProbeGpuState(
     _In_ PCSTR When);
 
 VOID
+DxgkIntProbeGpuStall(
+    _In_ PCSTR When);
+
+VOID
 DxgkIntProbeDisplayDump(
     _In_ PCSTR When);
 

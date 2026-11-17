@@ -2082,6 +2082,7 @@ WvFillPrimary(
                     Pause.QuadPart = -2LL * 10000000LL;
                     KeDelayExecutionThread(KernelMode, FALSE, &Pause);
                     DxgkIntProbeGpuState("2 s despues");
+                    DxgkIntProbeGpuStall("2 s despues");
                 }
                 DxgkIntProbeVramDump("destino despues", 0x300000, 4);
                 DxgkIntProbeVramDump("destino despues", 0x30FFF0, 4);

@@ -621,6 +621,159 @@ DxgkIntProbeGpuState(
     ProbeGpuRange(When, "chan", 0x800000, 0x800400);
 }
 
+static
+VOID
+ProbeReadPhysical(
+    _In_ ULONGLONG Physical,
+    _In_ ULONG Target,
+    _Out_writes_(Words) PULONG Data,
+    _In_ ULONG Words)
+{
+    RtlZeroMemory(Data, Words * sizeof(ULONG));
+
+    if (Target == 0)
+    {
+        ProbeVramAccess(Physical, Data, Words, FALSE, FALSE);
+    }
+    else
+    {
+        PHYSICAL_ADDRESS Address;
+        PULONG Mapped;
+
+        Address.QuadPart = (LONGLONG)Physical;
+        Mapped = MmMapIoSpace(Address, Words * sizeof(ULONG), MmNonCached);
+        if (Mapped)
+        {
+            RtlCopyMemory(Data, Mapped, Words * sizeof(ULONG));
+            MmUnmapIoSpace(Mapped, Words * sizeof(ULONG));
+        }
+    }
+}
+
+static
+BOOLEAN
+ProbeTranslateVa(
+    _In_ PCSTR When,
+    _In_ ULONG Chid,
+    _In_ ULONGLONG Va,
+    _Out_ PULONGLONG Physical,
+    _Out_ PULONG Target)
+{
+    ULONG Channel = READ_REGISTER_ULONG((PULONG)(g_ProbeBar0 + 0x800000 + Chid * 8));
+    ULONGLONG Instance = (ULONGLONG)(Channel & 0x0FFFFFFF) << 12;
+    ULONG Pdb[2], Pde[2], Pte[2];
+    ULONGLONG PdbAddress, Table;
+    ULONG PdbTarget;
+
+    ProbeReadPhysical(Instance + 0x200, (Channel >> 28) & 3, Pdb, 2);
+    PdbAddress = ((ULONGLONG)(Pdb[1] & 0xFF) << 32) | (Pdb[0] & 0xFFFFF000);
+    PdbTarget = Pdb[0] & 3;
+
+    ProbeReadPhysical(PdbAddress + (Va >> 27) * 8, PdbTarget, Pde, 2);
+
+    if (Pde[1] & 3)
+    {
+        Table = (ULONGLONG)(Pde[1] & 0xFFFFFFF0) << 8;
+        ProbeReadPhysical(Table + ((Va >> 12) & 0x7FFF) * 8, Pde[1] & 3, Pte, 2);
+        if (Pte[0] & 1)
+        {
+            *Physical = ((ULONGLONG)(Pte[0] & 0xFFFFFFF0) << 8) | (Va & 0xFFF);
+            goto Found;
+        }
+    }
+
+    if (Pde[0] & 3)
+    {
+        Table = (ULONGLONG)(Pde[0] & 0xFFFFFFF0) << 8;
+        ProbeReadPhysical(Table + ((Va >> 17) & 0x3FF) * 8, Pde[0] & 3, Pte, 2);
+        if (Pte[0] & 1)
+        {
+            *Physical = ((ULONGLONG)(Pte[0] & 0xFFFFFFF0) << 8) | (Va & 0x1FFFF);
+            goto Found;
+        }
+    }
+
+    DPRINT1("DxgKrnl: gpu [%s] va 0x%llx canal %lu: sin traducir (canal %08lx pdb %08lx %08lx pde %08lx %08lx)\n",
+            When, Va, Chid, Channel, Pdb[0], Pdb[1], Pde[0], Pde[1]);
+    return FALSE;
+
+Found:
+    *Target = (Pte[1] >> 1) & 3;
+    DPRINT1("DxgKrnl: gpu [%s] va 0x%llx canal %lu -> fisica 0x%llx (pte %08lx %08lx, pde %08lx %08lx)\n",
+            When, Va, Chid, *Physical, Pte[0], Pte[1], Pde[0], Pde[1]);
+    return TRUE;
+}
+
+static
+VOID
+ProbeDumpGpuVa(
+    _In_ PCSTR When,
+    _In_ PCSTR Name,
+    _In_ ULONG Chid,
+    _In_ ULONGLONG Va,
+    _In_ ULONG Words)
+{
+    ULONG Data[32];
+    ULONGLONG Physical;
+    ULONG Target;
+    ULONG Index;
+
+    if (!ProbeTranslateVa(When, Chid, Va, &Physical, &Target))
+        return;
+
+    Words = min(Words, 32);
+    Words = min(Words, (ULONG)((PAGE_SIZE - (Physical & (PAGE_SIZE - 1))) / 4));
+    ProbeReadPhysical(Physical, Target, Data, Words);
+
+    for (Index = 0; Index < Words; Index += 4)
+    {
+        DPRINT1("DxgKrnl: gpu [%s] %s +%02lx: %08lx %08lx %08lx %08lx\n",
+                When, Name, Index * 4, Data[Index],
+                Index + 1 < Words ? Data[Index + 1] : 0,
+                Index + 2 < Words ? Data[Index + 2] : 0,
+                Index + 3 < Words ? Data[Index + 3] : 0);
+    }
+}
+
+/*
+ * Donde se ha parado el PBDMA 1: su entrada de GPFIFO actual, el
+ * pushbuffer que apunta y la memoria del semaforo que espera.
+ */
+VOID
+DxgkIntProbeGpuStall(
+    _In_ PCSTR When)
+{
+    const ULONG Base = 0x042000;
+    ULONG Chid, GpGet, GpBaseLo, GpBaseHi, Entry[2];
+    ULONGLONG GpVa, PbVa, Physical;
+    ULONG Target;
+
+    if (!ProbeMapWholeBar0())
+        return;
+
+    ProbeGpuRange(When, "pbdma1", Base + 0x000, Base + 0x200);
+
+    Chid = READ_REGISTER_ULONG((PULONG)(g_ProbeBar0 + Base + 0x120)) & 0xFFF;
+    GpGet = READ_REGISTER_ULONG((PULONG)(g_ProbeBar0 + Base + 0x014));
+    GpBaseLo = READ_REGISTER_ULONG((PULONG)(g_ProbeBar0 + Base + 0x048));
+    GpBaseHi = READ_REGISTER_ULONG((PULONG)(g_ProbeBar0 + Base + 0x04c));
+
+    GpVa = (((ULONGLONG)(GpBaseHi & 0xFF) << 32) | GpBaseLo) + (ULONGLONG)((GpGet - 1) & ((1u << ((GpBaseHi >> 16) & 0x1F)) - 1)) * 8;
+    if (!ProbeTranslateVa(When, Chid, GpVa, &Physical, &Target))
+        return;
+
+    ProbeReadPhysical(Physical, Target, Entry, 2);
+    DPRINT1("DxgKrnl: gpu [%s] gpfifo[%lu] va 0x%llx: %08lx %08lx\n",
+            When, GpGet - 1, GpVa, Entry[0], Entry[1]);
+
+    PbVa = ((ULONGLONG)(Entry[1] & 0xFF) << 32) | (Entry[0] & 0xFFFFFFFC);
+    ProbeDumpGpuVa(When, "pushbuffer", Chid, PbVa, min((Entry[1] >> 10) & 0x1FFFFF, 32));
+
+    ProbeDumpGpuVa(When, "semaforo 038", Chid,
+                   ((ULONGLONG)(READ_REGISTER_ULONG((PULONG)(g_ProbeBar0 + Base + 0x038)) & 0xFF) << 32) |
+                   READ_REGISTER_ULONG((PULONG)(g_ProbeBar0 + Base + 0x03c)), 4);
+}
+
 /* El estado armado del motor de display: nucleo (cabezas) y canales base */
 VOID
 DxgkIntProbeDisplayDump(
