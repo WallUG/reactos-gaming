@@ -1917,6 +1917,8 @@ WvFillPrimary(
     _In_ ULONG Height,
     _In_ ULONG Color)
 {
+    PULONG Caps = NULL;
+
     WV_DDI CreateDevice = (WV_DDI)g_MiniportInitData.DxgkDdiCreateDevice;
     WV_DDI CreateContext = (WV_DDI)g_MiniportInitData.DxgkDdiCreateContext;
     WV_ARG_BUILDPAGINGBUFFER Arg;
@@ -1973,7 +1975,8 @@ WvFillPrimary(
     {
         WV_DDI QueryAdapterInfo = (WV_DDI)g_MiniportInitData.DxgkDdiQueryAdapterInfo;
         struct { ULONG Type; PVOID pInputData; ULONG InputDataSize; PVOID pOutputData; ULONG OutputDataSize; } Query;
-        PULONG Caps = ExAllocatePoolWithTag(NonPagedPool, 0x200, 'pvwD');
+
+        Caps = ExAllocatePoolWithTag(NonPagedPool, 0x200, 'pvwD');
 
         if (Caps)
         {
@@ -1989,22 +1992,89 @@ WvFillPrimary(
         }
     }
 
+    /*
+     * Los contextos de sistema, uno por nodo y EN ORDEN (0, 1, ... N-1).
+     *
+     * En el miniport, el nodo se inicializa en el bucle de RVA 0x6BAB58, que
+     * recorre los motores de la mascara del nodo ([nodo + 0x6F60]) y por cada
+     * uno llama al metodo +0x58 del nodo. Ese metodo es el que deja el nodo
+     * listo: sin el, el campo +0x90 del nodo se queda con basura y, al
+     * crear el contexto, el driver llama a [nodo+0x90] -> vtable y peta
+     * (RVA 0x12F8).
+     *
+     * Ademas, si el NodeOrdinal es >= el numero de nodos que el miniport
+     * tiene ([adaptador+0x38]+0x1ED8), el CreateContext devuelve
+     * STATUS_INVALID_PARAMETER (RVA 0x6BAC7C).
+     *
+     * En Windows el dxgkrnl crea un contexto de sistema por cada nodo, en
+     * orden, y eso es lo que deja listos los nodos. Se hace igual: primero
+     * todos los nodos con un contexto cada uno, y el del nodo de paginacion
+     * se queda como el bueno.
+     */
     if (!g_WvPaging.hContext)
     {
         WV_ARG_CREATECONTEXT ContextArg;
+        ULONG Node;
+        ULONG Nodes = 9;
+        PVOID Good = NULL;
 
-        RtlZeroMemory(&ContextArg, sizeof(ContextArg));
-        ContextArg.hContext = &g_WvPaging.hContext;
-        ContextArg.NodeOrdinal = g_WvPaging.Node;
-        ContextArg.EngineAffinity = 1;
-        ContextArg.Flags = 1;
-        Status = CreateContext(g_WvPaging.hDevice, &ContextArg);
-        DPRINT1("DxgKrnl: wvidpn: CreateContext(sistema) -> 0x%lx, contexto %p, DMA %lu bytes segmentos 0x%lx privados %lu\n",
-                (ULONG)Status, ContextArg.hContext, ContextArg.DmaBufferSize,
-                ContextArg.DmaBufferSegmentSet, ContextArg.DmaBufferPrivateDataSize);
-        if (!NT_SUCCESS(Status))
+        if (Caps)
+            Nodes = Caps[0x44 / 4];
+
+        if (Nodes == 0 || Nodes > 32)
+            Nodes = 9;
+
+        for (Node = 0; Node < Nodes; Node++)
+        {
+            RtlZeroMemory(&ContextArg, sizeof(ContextArg));
+            ContextArg.hContext = &g_WvPaging.hContext;
+            ContextArg.NodeOrdinal = Node;
+            ContextArg.EngineAffinity = 1;
+            ContextArg.Flags = 1;
+            Status = CreateContext(g_WvPaging.hDevice, &ContextArg);
+            DPRINT1("DxgKrnl: wvidpn: CreateContext(nodo %lu) -> 0x%lx, contexto %p, DMA %lu bytes segmentos 0x%lx privados %lu\n",
+                    Node, (ULONG)Status, ContextArg.hContext, ContextArg.DmaBufferSize,
+                    ContextArg.DmaBufferSegmentSet, ContextArg.DmaBufferPrivateDataSize);
+
+            if (NT_SUCCESS(Status) && Node == g_WvPaging.Node)
+            {
+                Good = ContextArg.hContext;
+            }
+
+            /*
+             * La mascara de motores del nodo. Si es <= 1, el miniport NO
+             * hace el bucle de RVA 0x6BAB58 y el nodo no se inicializa
+             * (su campo +0x90 se queda con basura).
+             */
+            if (NT_SUCCESS(Status))
+            {
+                PULONG Ctx = (PULONG)ContextArg.hContext;
+
+                if (Ctx)
+                {
+                    PVOID NodeObject = *(PVOID *)(Ctx + 0x8C / 4);
+
+                    DPRINT1("DxgKrnl: wvidpn:   nodo %lu: contexto %p, objeto del nodo %p\n",
+                            Node, ContextArg.hContext, NodeObject);
+
+                    if (NodeObject)
+                    {
+                        DPRINT1("DxgKrnl: wvidpn:   nodo %lu: mascara de motores %08lx, [nodo+0x90] %08lx\n",
+                                Node, *(PULONG)((PUCHAR)NodeObject + 0x6F60),
+                                *(PULONG)((PUCHAR)NodeObject + 0x90));
+                    }
+                }
+            }
+        }
+
+        if (!Good)
+        {
+            DPRINT1("DxgKrnl: wvidpn: no se pudo crear el contexto del nodo %lu de paginacion\n",
+                    g_WvPaging.Node);
             return;
-        g_WvPaging.hContext = ContextArg.hContext;
+        }
+
+        g_WvPaging.hContext = Good;
     }
 
     /*
