@@ -1597,6 +1597,7 @@ typedef struct _WV_PAGING
     PUCHAR Private;
     PMDL Mdl;
     ULONG NextFence;
+    ULONG Node;
     ULONG SubmitSegment;
     ULONGLONG SubmitAddress;
     PUCHAR ApertureBuffer;
@@ -1633,7 +1634,7 @@ WvSubmitPaging(
     Arg.DmaBufferPrivateDataSubmissionEndOffset = PrivateEnd;
     Arg.SubmissionFenceId = ++g_WvPaging.NextFence;
     Arg.Flags = 1;
-    Arg.NodeOrdinal = 0;
+    Arg.NodeOrdinal = g_WvPaging.Node;
     Arg.EngineOrdinal = 0;
 
     /* El recurso, justo antes de mandarlo. */
@@ -1717,7 +1718,7 @@ WvSubmitPaging(
     if (WvInMiniport(g_MiniportInitData.DxgkDdiQueryCurrentFence))
     {
         WV_DDI QueryFence = (WV_DDI)g_MiniportInitData.DxgkDdiQueryCurrentFence;
-        ULONG Fence[3] = { 0xFFFFFFFF, 0, 0 };   /* CurrentFence, NodeOrdinal, EngineOrdinal */
+        ULONG Fence[3] = { 0xFFFFFFFF, g_WvPaging.Node, 0 };   /* CurrentFence, NodeOrdinal, EngineOrdinal */
         NTSTATUS FenceStatus = QueryFence(Context, Fence);
 
         DPRINT1("DxgKrnl: wvidpn: QueryCurrentFence -> 0x%lx: cerca actual %lu (enviada %lu)\n",
@@ -1962,13 +1963,41 @@ WvFillPrimary(
      * el driver se queda en un estado en el que win32k no pide la sombra, y
      * el escritorio no llega. Por eso esto va con un solo contexto.
      */
+    /*
+     * El nodo de paginacion lo declara el miniport en DXGK_DRIVERCAPS
+     * (MemoryManagementCaps.PagingNode, +0x40 en x86; +0x44 es el numero
+     * de nodos). Con el nodo 0 el envoltorio cierra con un release del
+     * motor 3D en un canal del copy engine y la cerca nunca se completa.
+     */
+    if (!g_WvPaging.hContext && WvInMiniport(g_MiniportInitData.DxgkDdiQueryAdapterInfo))
+    {
+        WV_DDI QueryAdapterInfo = (WV_DDI)g_MiniportInitData.DxgkDdiQueryAdapterInfo;
+        struct { ULONG Type; PVOID pInputData; ULONG InputDataSize; PVOID pOutputData; ULONG OutputDataSize; } Query;
+        PULONG Caps = ExAllocatePoolWithTag(NonPagedPool, 0x200, 'pvwD');
+
+        if (Caps)
+        {
+            RtlZeroMemory(Caps, 0x200);
+            RtlZeroMemory(&Query, sizeof(Query));
+            Query.Type = 1;
+            Query.pOutputData = Caps;
+            Query.OutputDataSize = 0x200;
+            Status = QueryAdapterInfo(Context, &Query);
+            if (NT_SUCCESS(Status) && Caps[0x40 / 4] < Caps[0x44 / 4])
+                g_WvPaging.Node = Caps[0x40 / 4];
+            DPRINT1("DxgKrnl: wvidpn: DRIVERCAPS -> 0x%lx: memoria 0x%lx, nodo de paginacion %lu de %lu nodos -> se usa el nodo %lu\n",
+                    (ULONG)Status, Caps[0x3c / 4], Caps[0x40 / 4], Caps[0x44 / 4], g_WvPaging.Node);
+            ExFreePoolWithTag(Caps, 'pvwD');
+        }
+    }
+
     if (!g_WvPaging.hContext)
     {
         WV_ARG_CREATECONTEXT ContextArg;
 
         RtlZeroMemory(&ContextArg, sizeof(ContextArg));
         ContextArg.hContext = &g_WvPaging.hContext;
-        ContextArg.NodeOrdinal = 0;
+        ContextArg.NodeOrdinal = g_WvPaging.Node;
         ContextArg.EngineAffinity = 1;
         ContextArg.Flags = 1;
         Status = CreateContext(g_WvPaging.hDevice, &ContextArg);
@@ -2134,7 +2163,7 @@ WvFillPrimary(
                 /* Y la cerca, a ver si el driver la ha movido. */
                 {
                     WV_DDI QueryFence = (WV_DDI)g_MiniportInitData.DxgkDdiQueryCurrentFence;
-                    ULONG Fence[3] = { 0xFFFFFFFF, 0, 0 };
+                    ULONG Fence[3] = { 0xFFFFFFFF, g_WvPaging.Node, 0 };
 
                     if (QueryFence)
                         Status = QueryFence(Context, Fence);
