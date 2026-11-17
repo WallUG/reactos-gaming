@@ -1988,6 +1988,29 @@ WvFillPrimary(
             Status = QueryAdapterInfo(Context, &Query);
             DPRINT1("DxgKrnl: wvidpn: DRIVERCAPS -> 0x%lx: memoria 0x%lx, nodo de paginacion %lu de %lu nodos -> se usa el nodo %lu\n",
                     (ULONG)Status, Caps[0x3c / 4], Caps[0x40 / 4], Caps[0x44 / 4], g_WvPaging.Node);
+
+            /*
+             * El nodo de paginacion lo declara el miniport en las
+             * capacidades (DXGK_DRIVERCAPS.MemoryManagementCaps.PagingNode,
+             * +0x40 en x86). Es el nodo donde tiene que ir el trabajo de
+             * paginacion: con el nodo 0, el miniport cierra cada envio con
+             * un metodo del motor 3D sobre un canal del copy engine, y esa
+             * ultima escritura nunca se ejecuta, de modo que la cerca no
+             * avanza y el envio siguiente se queda esperandola.
+             *
+             * El nodo 6 se puede crear (el bucle de contextos por nodo lo
+             * deja listo), pero si su CreateContext falla se sigue con el
+             * nodo 0, que es lo que hacia funcionar el escritorio.
+             */
+            if (NT_SUCCESS(Status) &&
+                Caps[0x40 / 4] < Caps[0x44 / 4] &&
+                Caps[0x40 / 4] < 32)
+            {
+                g_WvPaging.Node = Caps[0x40 / 4];
+                DPRINT1("DxgKrnl: wvidpn: se usa el nodo de paginacion %lu\n",
+                        g_WvPaging.Node);
+            }
+
             ExFreePoolWithTag(Caps, 'pvwD');
         }
     }
@@ -2017,6 +2040,7 @@ WvFillPrimary(
         ULONG Node;
         ULONG Nodes = 9;
         PVOID Good = NULL;
+        PVOID Fallback = NULL;
 
         if (Caps)
             Nodes = Caps[0x44 / 4];
@@ -2039,9 +2063,12 @@ WvFillPrimary(
                     Node, (ULONG)Status, ContextArg.hContext, ContextArg.DmaBufferSize,
                     ContextArg.DmaBufferSegmentSet, ContextArg.DmaBufferPrivateDataSize);
 
-            if (NT_SUCCESS(Status) && Node == g_WvPaging.Node)
+            if (NT_SUCCESS(Status))
             {
-                Good = ContextArg.hContext;
+                if (Node == g_WvPaging.Node)
+                    Good = ContextArg.hContext;
+                else if (Node == 0)
+                    Fallback = ContextArg.hContext;
             }
 
             /*
@@ -2072,9 +2099,16 @@ WvFillPrimary(
 
         if (!Good)
         {
-            DPRINT1("DxgKrnl: wvidpn: no se pudo crear el contexto del nodo %lu de paginacion\n",
+            if (!Fallback)
+            {
+                DPRINT1("DxgKrnl: wvidpn: no se pudo crear ningun contexto de sistema\n");
+                return;
+            }
+
+            DPRINT1("DxgKrnl: wvidpn: el nodo %lu de paginacion no ha salido: se usa el del nodo 0\n",
                     g_WvPaging.Node);
-            return;
+            g_WvPaging.Node = 0;
+            Good = Fallback;
         }
 
         g_WvPaging.hContext = Good;
