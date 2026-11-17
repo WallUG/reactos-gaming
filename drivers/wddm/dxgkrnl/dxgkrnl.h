@@ -262,6 +262,12 @@ DxgkIntProbeVramDump(
     _In_ ULONG Words);
 
 VOID
+DxgkIntProbeVramRead(
+    _In_ ULONGLONG Physical,
+    _Out_writes_(Words) ULONG *Data,
+    _In_ ULONG Words);
+
+VOID
 DxgkIntProbeVramWrite(
     _In_ ULONGLONG Physical,
     _In_reads_(Words) const ULONG *Data,

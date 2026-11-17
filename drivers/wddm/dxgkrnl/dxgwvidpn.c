@@ -1810,6 +1810,38 @@ WvBuildAndSubmit(
                                 DxgkIntProbeVramDump("tabla escrita", Table, 4);
                                 Start = (Index + 16) * 4;
                             }
+                            else if (W[Index + 2] == 2 && W[Index + 13] == 0x7FC270C0)
+                            {
+                                /*
+                                 * La tabla va DE la VRAM (la apertura, en la
+                                 * GPU VA 0x7FC27000) A la memoria del
+                                 * sistema. La fuente es la GPU VA, no un
+                                 * offset de nuestro buffer, asi que hay
+                                 * que leerla de la VRAM.
+                                 */
+                                PHYSICAL_ADDRESS Address;
+                                PULONG Mapped;
+                                ULONG Words = Bytes / 4;
+                                ULONG *Vram = ExAllocatePoolWithTag(NonPagedPool, Bytes, WV_TAG);
+
+                                Address.QuadPart = (LONGLONG)Table;
+                                Mapped = MmMapIoSpace(Address, Bytes, MmNonCached);
+
+                                if (Mapped && Vram)
+                                {
+                                    DxgkIntProbeVramRead(0x7FC270C0, Vram, Words);
+                                    RtlCopyMemory(Mapped, Vram, Bytes);
+                                    DPRINT1("DxgKrnl: wvidpn:   tabla de la apertura copiada de la VRAM a la RAM 0x%llx: %08lx %08lx %08lx %08lx\n",
+                                            Table, Vram[0], Vram[1], Vram[2], Vram[3]);
+                                }
+
+                                if (Mapped)
+                                    MmUnmapIoSpace(Mapped, Bytes);
+                                if (Vram)
+                                    ExFreePool(Vram);
+
+                                Start = (Index + 16) * 4;
+                            }
                             else
                             {
                                 PHYSICAL_ADDRESS Address;
@@ -1958,6 +1990,32 @@ WvFillPrimary(
 
             DPRINT1("DxgKrnl: wvidpn: ===== GPU: mapeo del buffer de paginacion en la apertura =====\n");
             Status = WvBuildAndSubmit(Context, &Arg, "mapeo de la apertura");
+
+            /*
+             * La tabla de paginas de la apertura la escribe el driver en
+             * nuestro buffer, con las paginas de ESE BUFFER (que esta en la
+             * memoria del sistema). La GPU no puede leer memoria del
+             * sistema: la tabla tiene que estar en la VRAM.
+             *
+             * El propio driver dice donde: en el comando de la copia de la
+             * tabla, el destino es la fisica 0x7FC270C0 (la GPU VA
+             * 0x7FC27000 de la apertura) y la tabla son 24 pares de 8
+             * bytes (192 bytes). Se escribe ahi por PRAMIN.
+             */
+            if (NT_SUCCESS(Status) && g_WvPaging.Buffer)
+            {
+                ULONG Table[48];
+                ULONG Index;
+
+                for (Index = 0; Index < 48; Index++)
+                    Table[Index] = *(PULONG)(g_WvPaging.Buffer + Index * 4);
+
+                DPRINT1("DxgKrnl: wvidpn: ===== GPU: la tabla de la apertura va a la VRAM 0x7FC270C0 =====\n");
+                DPRINT1("DxgKrnl: wvidpn: ===== GPU:   %08lx %08lx %08lx %08lx =====\n",
+                        Table[0], Table[1], Table[2], Table[3]);
+                DxgkIntProbeVramWrite(0x7FC270C0, Table, 48);
+                DxgkIntProbeVramDump("tabla de la apertura en la VRAM", 0x7FC270C0, 4);
+            }
 
             if (NT_SUCCESS(Status))
             {

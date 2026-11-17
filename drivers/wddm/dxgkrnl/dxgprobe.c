@@ -219,6 +219,23 @@ DxgkIntProbeVramWrite(
     ProbeVramAccess(Physical, (PULONG)Data, Words, TRUE, FALSE);
 }
 
+/*
+ * Lee de la VRAM por la ventana PRAMIN de BAR0. Es lo contrario de
+ * DxgkIntProbeVramWrite: sirve para leer lo que hay en la apertura, que
+ * es donde el driver pone la tabla de paginas.
+ */
+VOID
+DxgkIntProbeVramRead(
+    _In_ ULONGLONG Physical,
+    _Out_writes_(Words) ULONG *Data,
+    _In_ ULONG Words)
+{
+    if (!ProbeMapWholeBar0())
+        return;
+
+    ProbeVramAccess(Physical, Data, Words, FALSE, FALSE);
+}
+
 /* Bandas de 64 KB de colores, escritas por la CPU en la VRAM fisica */
 VOID
 DxgkIntProbeVramPattern(
