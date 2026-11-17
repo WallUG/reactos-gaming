@@ -1697,34 +1697,12 @@ WvSubmitPaging(
         DPRINT1("DxgKrnl: wvidpn:   el recurso es NULL\n");
     }
 
-    /* Y lo que el driver ha escrito en el buffer de paginacion. */
-    if (g_WvPaging.Buffer && End > Start && End <= WV_PAGING_BUFFER_SIZE)
-    {
-        ULONG Word;
-        ULONG Words = (End - Start) / 4;
-
-        if (Words > 48)
-            Words = 48;
-
-        DPRINT1("DxgKrnl: wvidpn:   lo que el driver ha escrito en [0x%lx, 0x%lx):\n",
-                Start, End);
-
-        for (Word = 0; Word < Words; Word++)
-        {
-            DPRINT1("DxgKrnl: wvidpn:     +0x%03lx: %08lx\n",
-                    Start + Word * 4,
-                    *(PULONG)(g_WvPaging.Buffer + Start + Word * 4));
-        }
-    }
-
     /*
-     * El registro interno del driver justo despues del envio: el evento de
-     * id 0x11 dice que camino tomo. El tipo 0x10000202 es el de la bandera
-     * (el driver devuelve exito SIN enviar nada) y el 0x80000102 es el de
-     * verdad (enviado). Ver INFORME-SUBMITCOMMAND-NVIDIA.md.
+     * Lo que el driver ha escrito en el buffer de paginacion, y el registro
+     * interno del driver, se vuelcan en WvBuildAndSubmit (una vez por
+     * pasada), no en cada envio: son decenas de lineas por envio y
+     * retrasaban el arranque del escritorio.
      */
-    DxgkIntNvLogDump();
-
     /* Si la GPU tiene que leer este buffer, tiene que estar en la VRAM.
        Con DmaBufferSegmentId = 0 es memoria del sistema y la GPU no la ve. */
     DPRINT1("DxgKrnl: wvidpn: el paging buffer esta en el segmento %lu (0 = memoria del sistema, la GPU no lo ve)\n",
@@ -2160,53 +2138,6 @@ WvFillPrimary(
                 g_WvPaging.SubmitAddress = 0;
             }
 
-            /*
-             * EXPERIMENTO: probar varios DmaBufferSegmentId.
-             *
-             * El driver codifica el SegmentId: los bits 0-3 son el indice
-             * del segmento, los 8-11 el tipo de ubicacion (RVA 0x4E860:
-             * "cmp esi, 3" = memoria del sistema) y los 12-15 el tipo de
-             * fuente ("cmp ebx, 7" / "cmp ebx, 8" = VRAM).
-             *
-             * Ademas, en RVA 0xDA225 el driver exige que el recurso del
-             * adaptador tenga el tipo 2, y ese tipo sale de la traduccion
-             * que hizo el propio driver con el SegmentId que le pasamos.
-             */
-            {
-                static const ULONG Segments[] = { 2, 0x200, 0x202, 0x300, 0x302 };
-                ULONG Index;
-
-                for (Index = 0; Index < RTL_NUMBER_OF(Segments); Index++)
-                {
-                    ULONG Fence[3] = { 0xFFFFFFFF, 0, 0 };
-                    WV_DDI QueryFence = (WV_DDI)g_MiniportInitData.DxgkDdiQueryCurrentFence;
-
-                    g_WvPaging.SubmitSegment = Segments[Index];
-                    g_WvPaging.SubmitAddress = Physical.QuadPart;
-
-                    RtlZeroMemory(g_WvPaging.Buffer, WV_PAGING_BUFFER_SIZE);
-                    RtlZeroMemory(&Arg, sizeof(Arg));
-                    Arg.Operation = WV_OP_FILL;
-                    Arg.Fill.hAllocation = hPrimary;
-                    Arg.Fill.FillSize = 0x10000;
-                    Arg.Fill.FillPattern = 0x00ABCDEF;
-                    Arg.Fill.Destination.SegmentId = WV_PRIMARY_SEGMENT;
-                    Arg.Fill.Destination.SegmentAddress = 0x300000;
-
-                    DPRINT1("DxgKrnl: wvidpn: ===== GPU: probando el DmaBufferSegmentId 0x%lx =====\n",
-                            Segments[Index]);
-                    Status = WvBuildAndSubmit(Context, &Arg, "prueba de segmento");
-
-                    if (QueryFence)
-                        QueryFence(Context, Fence);
-
-                    DPRINT1("DxgKrnl: wvidpn: ===== GPU:   segmento 0x%lx -> cerca 0x%lx (enviada %lu) =====\n",
-                            Segments[Index], Fence[0], g_WvPaging.NextFence);
-                }
-
-                g_WvPaging.SubmitSegment = WV_APERTURE_SEGMENT;
-                g_WvPaging.SubmitAddress = 0;
-            }
         }
     }
 
