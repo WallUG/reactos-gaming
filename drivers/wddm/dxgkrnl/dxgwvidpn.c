@@ -1495,6 +1495,12 @@ DxgkIntWvModeset(
 #define WV_OP_MAP_APERTURE_SEGMENT   5
 #define WV_STATUS_INSUFFICIENT_DMA   ((NTSTATUS)0xC01E0001L)
 #define WV_APERTURE_SEGMENT          1
+#ifndef WV_ENGINE_AFFINITY
+#define WV_ENGINE_AFFINITY         1
+#endif
+#ifndef WV_PAGING_NODE
+#define WV_PAGING_NODE             6
+#endif
 #define WV_PAGING_BUFFER_SIZE        (128 * 1024)
 #define WV_PAGING_PRIVATE_SIZE       4112
 
@@ -1597,6 +1603,7 @@ typedef struct _WV_PAGING
     PUCHAR Private;
     PMDL Mdl;
     ULONG NextFence;
+    ULONG Node;
     ULONG SubmitSegment;
     ULONGLONG SubmitAddress;
     PUCHAR ApertureBuffer;
@@ -1633,7 +1640,7 @@ WvSubmitPaging(
     Arg.DmaBufferPrivateDataSubmissionEndOffset = PrivateEnd;
     Arg.SubmissionFenceId = ++g_WvPaging.NextFence;
     Arg.Flags = 1;
-    Arg.NodeOrdinal = 0;
+    Arg.NodeOrdinal = g_WvPaging.Node;
     Arg.EngineOrdinal = 0;
 
     /* El recurso, justo antes de mandarlo. */
@@ -1730,7 +1737,7 @@ WvSubmitPaging(
         NTSTATUS FenceStatus;
 
         RtlZeroMemory(Fence, sizeof(Fence));
-        Fence[0x30 / 4] = 0;                 /* el NodeOrdinal */
+        Fence[0x30 / 4] = g_WvPaging.Node;   /* el NodeOrdinal */
         Fence[0x34 / 4] = 0;                 /* el EngineOrdinal */
 
         FenceStatus = QueryFence(Context, Fence);
@@ -1945,22 +1952,54 @@ WvFillPrimary(
      * el driver se queda en un estado en el que win32k no pide la sombra, y
      * el escritorio no llega. Por eso esto va con un solo contexto.
      */
+    /*
+     * Un contexto de sistema por nodo, en orden 0..WV_PAGING_NODE, como el
+     * dxgkrnl de Windows: el nodo de paginacion no puede ser el primero
+     * (cae en el miniport). Se queda el contexto del nodo de paginacion.
+     */
     if (!g_WvPaging.hContext)
     {
         WV_ARG_CREATECONTEXT ContextArg;
+        ULONG Node;
+        PVOID Good = NULL;
+        PVOID Fallback = NULL;
 
-        RtlZeroMemory(&ContextArg, sizeof(ContextArg));
-        ContextArg.hContext = &g_WvPaging.hContext;
-        ContextArg.NodeOrdinal = 0;
-        ContextArg.EngineAffinity = 1;
-        ContextArg.Flags = 1;
-        Status = CreateContext(g_WvPaging.hDevice, &ContextArg);
-        DPRINT1("DxgKrnl: wvidpn: CreateContext(sistema) -> 0x%lx, contexto %p, DMA %lu bytes segmentos 0x%lx privados %lu\n",
-                (ULONG)Status, ContextArg.hContext, ContextArg.DmaBufferSize,
-                ContextArg.DmaBufferSegmentSet, ContextArg.DmaBufferPrivateDataSize);
-        if (!NT_SUCCESS(Status))
+        for (Node = 0; Node <= WV_PAGING_NODE; Node++)
+        {
+            PVOID Created = NULL;
+
+            RtlZeroMemory(&ContextArg, sizeof(ContextArg));
+            ContextArg.hContext = &Created;
+            ContextArg.NodeOrdinal = Node;
+            ContextArg.EngineAffinity = WV_ENGINE_AFFINITY;
+            ContextArg.Flags = 1;
+            Status = CreateContext(g_WvPaging.hDevice, &ContextArg);
+            DPRINT1("DxgKrnl: wvidpn: CreateContext(nodo %lu afinidad 0x%lx) -> 0x%lx, contexto %p, DMA %lu bytes segmentos 0x%lx privados %lu\n",
+                    Node, ContextArg.EngineAffinity, (ULONG)Status, ContextArg.hContext,
+                    ContextArg.DmaBufferSize, ContextArg.DmaBufferSegmentSet,
+                    ContextArg.DmaBufferPrivateDataSize);
+
+            if (NT_SUCCESS(Status))
+            {
+                if (Node == WV_PAGING_NODE)
+                    Good = ContextArg.hContext;
+                else if (!Fallback)
+                    Fallback = ContextArg.hContext;
+            }
+        }
+
+        if (Good)
+        {
+            g_WvPaging.Node = WV_PAGING_NODE;
+            g_WvPaging.hContext = Good;
+        }
+        else if (Fallback)
+        {
+            DPRINT1("DxgKrnl: wvidpn: el nodo %lu no salio: se usa el de otro nodo\n", (ULONG)WV_PAGING_NODE);
+            g_WvPaging.hContext = Fallback;
+        }
+        else
             return;
-        g_WvPaging.hContext = ContextArg.hContext;
     }
 
     /*
