@@ -1492,6 +1492,7 @@ DxgkIntWvModeset(
  * MSVC: LARGE_INTEGER a 8).
  */
 #define WV_OP_FILL                   1
+#define WV_OP_TRANSFER               2
 #define WV_OP_MAP_APERTURE_SEGMENT   5
 #define WV_STATUS_INSUFFICIENT_DMA   ((NTSTATUS)0xC01E0001L)
 #define WV_APERTURE_SEGMENT          1
@@ -1551,6 +1552,25 @@ typedef struct _WV_ARG_BUILDPAGINGBUFFER
                 ULONGLONG SegmentAddress;
             } Destination;
         } Fill;
+        struct
+        {
+            PVOID hAllocation;
+            SIZE_T TransferOffset;
+            SIZE_T TransferSize;
+            struct
+            {
+                ULONG SegmentId;
+                ULONGLONG SegmentAddress;
+            } Source;
+            struct
+            {
+                ULONG SegmentId;
+                ULONGLONG SegmentAddress;
+            } Destination;
+            ULONG OffsetInPages;
+            ULONG Flags;
+            ULONG MdlOffset;
+        } Transfer;
         struct
         {
             PVOID hDevice;
@@ -1825,9 +1845,16 @@ WvBuildAndSubmit(
         {
             ULONG Dump;
 
-            for (Dump = 0; Dump < min(Used, 512) / 4; Dump += 4)
+            ULONG Shown = 0;
+
+            for (Dump = 0; Dump < Used / 4 && Shown < 96; Dump += 4)
             {
                 PULONG W = (PULONG)g_WvPaging.Buffer + Dump;
+
+                if (Dump >= 128 && !(W[0] | W[1] | W[2] | W[3]))
+                    continue;
+
+                Shown++;
                 DPRINT1("DxgKrnl: wvidpn:   cmd +%02lx: %08lx %08lx %08lx %08lx\n",
                         Dump * 4, W[0], W[1], W[2], W[3]);
             }
@@ -2075,6 +2102,72 @@ WvFillPrimary(
 
                 /* Como ha quedado la tabla de la apertura en la VRAM. */
                 DxgkIntProbeVramDump("tabla de la apertura", 0x7FC270C8, 8);
+
+                /*
+                 * Copia por la GPU: 64 KB de memoria del sistema (mapeados
+                 * en la apertura, desde 0x20000) a la primaria 0x310000.
+                 */
+                {
+                    PUCHAR Src = ExAllocatePoolWithTag(NonPagedPool, 0x10000, WV_TAG);
+                    PMDL SrcMdl = Src ? IoAllocateMdl(Src, 0x10000, FALSE, FALSE, NULL) : NULL;
+                    ULONG i;
+
+                    if (SrcMdl)
+                    {
+                        for (i = 0; i < 0x4000; i++)
+                            ((PULONG)Src)[i] = 0x00123456;
+                        MmBuildMdlForNonPagedPool(SrcMdl);
+
+                        RtlZeroMemory(&Arg, sizeof(Arg));
+                        Arg.Operation = WV_OP_MAP_APERTURE_SEGMENT;
+                        Arg.MapApertureSegment.SegmentId = WV_APERTURE_SEGMENT;
+                        Arg.MapApertureSegment.OffsetInPages = WV_PAGING_BUFFER_SIZE / PAGE_SIZE;
+                        Arg.MapApertureSegment.NumberOfPages = 0x10000 / PAGE_SIZE;
+                        Arg.MapApertureSegment.pMdl = SrcMdl;
+                        DPRINT1("DxgKrnl: wvidpn: ===== GPU: mapeo del origen de la copia en la apertura 0x%lx =====\n",
+                                (ULONG)WV_PAGING_BUFFER_SIZE);
+                        Status = WvBuildAndSubmit(Context, &Arg, "mapeo del origen");
+
+                        if (NT_SUCCESS(Status))
+                        {
+                            RtlZeroMemory(g_WvPaging.Buffer, WV_PAGING_BUFFER_SIZE);
+                            RtlZeroMemory(&Arg, sizeof(Arg));
+                            Arg.Operation = WV_OP_TRANSFER;
+                            Arg.Transfer.hAllocation = hPrimary;
+                            Arg.Transfer.TransferSize = 0x10000;
+                            Arg.Transfer.Source.SegmentId = WV_APERTURE_SEGMENT;
+                            Arg.Transfer.Source.SegmentAddress = WV_PAGING_BUFFER_SIZE;
+                            Arg.Transfer.Destination.SegmentId = WV_PRIMARY_SEGMENT;
+                            Arg.Transfer.Destination.SegmentAddress = 0x310000;
+
+                            DPRINT1("DxgKrnl: wvidpn: ===== GPU: copia de 64 KB del sistema a la VRAM 0x310000 =====\n");
+                            DxgkIntProbeVramDump("copia antes", 0x310000, 4);
+                            Status = WvBuildAndSubmit(Context, &Arg, "copia por la GPU");
+                            DxgkIntProbeVramDump("copia despues", 0x310000, 4);
+                            DxgkIntProbeVramDump("copia despues", 0x31FFF0, 4);
+
+                            /*
+                             * Variante: el origen en el segmento 0 (memoria
+                             * del sistema) con su MDL, destino 0x320000.
+                             */
+                            RtlZeroMemory(g_WvPaging.Buffer, WV_PAGING_BUFFER_SIZE);
+                            RtlZeroMemory(&Arg, sizeof(Arg));
+                            Arg.Operation = WV_OP_TRANSFER;
+                            Arg.Transfer.hAllocation = hPrimary;
+                            Arg.Transfer.TransferSize = 0x10000;
+                            Arg.Transfer.Source.SegmentId = 0;
+                            Arg.Transfer.Source.SegmentAddress = (ULONGLONG)(ULONG_PTR)SrcMdl;
+                            Arg.Transfer.Destination.SegmentId = WV_PRIMARY_SEGMENT;
+                            Arg.Transfer.Destination.SegmentAddress = 0x320000;
+
+                            DPRINT1("DxgKrnl: wvidpn: ===== GPU: copia de 64 KB con el origen en el segmento 0 (MDL) a 0x320000 =====\n");
+                            DxgkIntProbeVramDump("copia mdl antes", 0x320000, 4);
+                            Status = WvBuildAndSubmit(Context, &Arg, "copia con MDL");
+                            DxgkIntProbeVramDump("copia mdl despues", 0x320000, 4);
+                            DxgkIntProbeVramDump("copia mdl despues", 0x32FFF0, 4);
+                        }
+                    }
+                }
 
                 DPRINT1("DxgKrnl: wvidpn: ===== GPU: registro interno del miniport tras los envios =====\n");
                 DxgkIntNvLogDump();
