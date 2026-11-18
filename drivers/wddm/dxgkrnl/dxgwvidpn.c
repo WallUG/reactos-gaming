@@ -2030,13 +2030,23 @@ WvFillPrimary(
              * nodo 0, que es lo que hacia funcionar el escritorio.
              */
             /*
-             * NO se usa el PagingNode: crear el contexto en el nodo 6
-             * (6 de 9) hace caer el sistema dentro del miniport (acceso a
-             * [0x68] en el RVA 0x1304, con EAX = 0x64). Queda documentado en
-             * INFORME-SUBMITCOMMAND-NVIDIA.md.
+             * El nodo de paginacion lo declara el miniport en las
+             * capacidades (DXGK_DRIVERCAPS.MemoryManagementCaps.PagingNode,
+             * +0x40 en x86). El driver lo usa para elegir el nodo del
+             * contexto del sistema: con NodeOrdinal = 0 el driver elige el
+             * nodo 0, cuyo objeto no esta listo y el CreateContext cae
+             * dentro del miniport (lectura de [nodo+0x90], RVA 0x12FF).
+             * Con el PagingNode (6) el driver elige el nodo 6, que si lo
+             * esta, y todo va bien.
              */
-            DPRINT1("DxgKrnl: wvidpn: el nodo de paginacion %lu NO se usa: con el crashea el miniport\n",
-                    Caps[0x40 / 4]);
+            if (NT_SUCCESS(Status) &&
+                Caps[0x40 / 4] < Caps[0x44 / 4] &&
+                Caps[0x40 / 4] < 32)
+            {
+                g_WvPaging.Node = Caps[0x40 / 4];
+                DPRINT1("DxgKrnl: wvidpn: se usa el nodo de paginacion %lu\n",
+                        g_WvPaging.Node);
+            }
 
             ExFreePoolWithTag(Caps, 'pvwD');
         }
@@ -2089,7 +2099,7 @@ WvFillPrimary(
 
         RtlZeroMemory(&ContextArg, sizeof(ContextArg));
         ContextArg.hContext = &g_WvPaging.hContext;
-        ContextArg.NodeOrdinal = 0;
+        ContextArg.NodeOrdinal = g_WvPaging.Node;
         ContextArg.EngineAffinity = Affinity;
         ContextArg.Flags = 1;
         Status = CreateContext(g_WvPaging.hDevice, &ContextArg);
