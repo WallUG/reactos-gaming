@@ -1504,7 +1504,7 @@ DxgkIntWvModeset(
  * el escritorio (con varios contextos el escritorio no llega).
  */
 #ifndef WV_ENGINE_AFFINITY
-#define WV_ENGINE_AFFINITY         0
+#define WV_ENGINE_AFFINITY         1
 #endif
 #define WV_PAGING_BUFFER_SIZE        (128 * 1024)
 #define WV_PAGING_PRIVATE_SIZE       4112
@@ -1747,8 +1747,9 @@ WvSubmitPaging(
 
         FenceStatus = QueryFence(Context, Fence);
 
-        DPRINT1("DxgKrnl: wvidpn: QueryCurrentFence -> 0x%lx: cerca actual %08lx (enviada %lu)\n",
-                (ULONG)FenceStatus, Fence[0x2C / 4], Arg.SubmissionFenceId);
+        DPRINT1("DxgKrnl: wvidpn: QueryCurrentFence -> 0x%lx: cerca actual %08lx (enviada %lu) [nodo %lu, motor %lu]\n",
+                (ULONG)FenceStatus, Fence[0x2C / 4], Arg.SubmissionFenceId,
+                Fence[0x30 / 4], Fence[0x34 / 4]);
 
         /*
          * Si la cerca avanzo, el miniport ya dio por terminado lo anterior:
