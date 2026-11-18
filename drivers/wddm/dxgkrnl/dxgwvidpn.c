@@ -1504,7 +1504,7 @@ DxgkIntWvModeset(
  * el escritorio (con varios contextos el escritorio no llega).
  */
 #ifndef WV_ENGINE_AFFINITY
-#define WV_ENGINE_AFFINITY         1
+#define WV_ENGINE_AFFINITY         0
 #endif
 #define WV_PAGING_BUFFER_SIZE        (128 * 1024)
 #define WV_PAGING_PRIVATE_SIZE       4112
@@ -2058,11 +2058,38 @@ WvFillPrimary(
     if (!g_WvPaging.hContext)
     {
         WV_ARG_CREATECONTEXT ContextArg;
+        ULONG Affinity = WV_ENGINE_AFFINITY;
+
+        /*
+         * El miniport valida la afinidad en RVA 0x6BAC26:
+         *   mov ecx, [edi+0x6F60]    ; el SHIFT: cuantos motores tiene el nodo
+         *   mov edx, [ebx+8]          ; nuestra EngineAffinity
+         *   shl eax, cl ; not eax ; test eax, edx  -> la afinidad NO puede
+         *                                        tener el bit del shift
+         * y luego, en 0x6BAC6F:
+         *   cmp [edi+0x6F60], ecx      ; el motor tiene que ser < el shift
+         * El motor se recorre a partir del bit 0 de la afinidad, asi que
+         * con afinidad 1 el motor es el 1, y hace falta que el nodo tenga
+         * al menos 2 motores.
+         *
+         * El adaptador lo tenemos en g_WvPaging.hDevice, y de ahi se lee
+         * [adaptador+0x38]+0x6F60 (el shift) y +0x1ED8 (el numero de nodos).
+         */
+        /*
+         * El hDevice es opaco (el miniport lo traduce con su propia funcion,
+         * RVA 0x4BFCA), asi que no se puede leer de el. Lo que si tenemos
+         * es el CONTEXTO que nos devuelve el driver, que es su estructura:
+         * [ctx+0x7C] = el NodeOrdinal, [ctx+0x8C] = el objeto del nodo.
+         *
+         * Por ahora se prueban las afinidades que el driver acepta sin
+         * ambiguedad (RVA 0x6BAC3E: la afinidad tiene que ser 0 o 1, y no
+         * puede tener el bit del shift del nodo).
+         */
 
         RtlZeroMemory(&ContextArg, sizeof(ContextArg));
         ContextArg.hContext = &g_WvPaging.hContext;
         ContextArg.NodeOrdinal = 0;
-        ContextArg.EngineAffinity = WV_ENGINE_AFFINITY;
+        ContextArg.EngineAffinity = Affinity;
         ContextArg.Flags = 1;
         Status = CreateContext(g_WvPaging.hDevice, &ContextArg);
         DPRINT1("DxgKrnl: wvidpn: CreateContext(sistema) nodo 0 afinidad 0x%lx -> 0x%lx, contexto %p, DMA %lu bytes segmentos 0x%lx privados %lu\n",
