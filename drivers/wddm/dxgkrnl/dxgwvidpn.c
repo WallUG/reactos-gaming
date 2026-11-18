@@ -1495,17 +1495,6 @@ DxgkIntWvModeset(
 #define WV_OP_MAP_APERTURE_SEGMENT   5
 #define WV_STATUS_INSUFFICIENT_DMA   ((NTSTATUS)0xC01E0001L)
 #define WV_APERTURE_SEGMENT          1
-
-/*
- * La mascara de motores del contexto del sistema. 1 = el motor 0 (3D).
- * El comando LAUNCH_DMA es del motor de COPIA (subcanal 4), asi que puede
- * que el cierre con semantica 3D sea lo que impide que la cerca avance.
- * Se prueba cambiando solo este valor, con un solo contexto, para no romper
- * el escritorio (con varios contextos el escritorio no llega).
- */
-#ifndef WV_ENGINE_AFFINITY
-#define WV_ENGINE_AFFINITY         1
-#endif
 #define WV_PAGING_BUFFER_SIZE        (128 * 1024)
 #define WV_PAGING_PRIVATE_SIZE       4112
 
@@ -1608,7 +1597,6 @@ typedef struct _WV_PAGING
     PUCHAR Private;
     PMDL Mdl;
     ULONG NextFence;
-    ULONG Node;
     ULONG SubmitSegment;
     ULONGLONG SubmitAddress;
     PUCHAR ApertureBuffer;
@@ -1645,7 +1633,7 @@ WvSubmitPaging(
     Arg.DmaBufferPrivateDataSubmissionEndOffset = PrivateEnd;
     Arg.SubmissionFenceId = ++g_WvPaging.NextFence;
     Arg.Flags = 1;
-    Arg.NodeOrdinal = g_WvPaging.Node;
+    Arg.NodeOrdinal = 0;
     Arg.EngineOrdinal = 0;
 
     /* El recurso, justo antes de mandarlo. */
@@ -1732,7 +1720,7 @@ WvSubmitPaging(
         /*
          * El layout que usa el driver de NVIDIA, que NO es el del WDK 8.1
          * (CurrentFence, NodeOrdinal, EngineOrdinal en 0x00, 0x04, 0x08).
-         * El driver lee:
+         * El driver lee (desensamblado del DDI, objdump 0x4DABC):
          *   RVA 0x3DACE  push [arg + 0x30]   ; el NodeOrdinal
          *   RVA 0x3DAE0  mov [arg + 0x2C], 0xFFFFFFEE  ; la salida, si no hay cerca
          *   RVA 0x3DAFF  push [ecx + 4]      ; la cerca, en [resultado+4]
@@ -1742,14 +1730,13 @@ WvSubmitPaging(
         NTSTATUS FenceStatus;
 
         RtlZeroMemory(Fence, sizeof(Fence));
-        Fence[0x30 / 4] = g_WvPaging.Node;   /* el NodeOrdinal */
+        Fence[0x30 / 4] = 0;                 /* el NodeOrdinal */
         Fence[0x34 / 4] = 0;                 /* el EngineOrdinal */
 
         FenceStatus = QueryFence(Context, Fence);
 
-        DPRINT1("DxgKrnl: wvidpn: QueryCurrentFence -> 0x%lx: cerca actual %08lx (enviada %lu) [nodo %lu, motor %lu]\n",
-                (ULONG)FenceStatus, Fence[0x2C / 4], Arg.SubmissionFenceId,
-                Fence[0x30 / 4], Fence[0x34 / 4]);
+        DPRINT1("DxgKrnl: wvidpn: QueryCurrentFence -> 0x%lx: cerca actual %08lx (enviada %lu)\n",
+                (ULONG)FenceStatus, Fence[0x2C / 4], Arg.SubmissionFenceId);
 
         /*
          * Si la cerca avanzo, el miniport ya dio por terminado lo anterior:
@@ -1866,38 +1853,6 @@ WvBuildAndSubmit(
                                 DxgkIntProbeVramDump("tabla escrita", Table, 4);
                                 Start = (Index + 16) * 4;
                             }
-                            else if (W[Index + 2] == 2 && W[Index + 13] == 0x7FC270C0)
-                            {
-                                /*
-                                 * La tabla va DE la VRAM (la apertura, en la
-                                 * GPU VA 0x7FC27000) A la memoria del
-                                 * sistema. La fuente es la GPU VA, no un
-                                 * offset de nuestro buffer, asi que hay
-                                 * que leerla de la VRAM.
-                                 */
-                                PHYSICAL_ADDRESS Address;
-                                PULONG Mapped;
-                                ULONG Words = Bytes / 4;
-                                ULONG *Vram = ExAllocatePoolWithTag(NonPagedPool, Bytes, WV_TAG);
-
-                                Address.QuadPart = (LONGLONG)Table;
-                                Mapped = MmMapIoSpace(Address, Bytes, MmNonCached);
-
-                                if (Mapped && Vram)
-                                {
-                                    DxgkIntProbeVramRead(0x7FC270C0, Vram, Words);
-                                    RtlCopyMemory(Mapped, Vram, Bytes);
-                                    DPRINT1("DxgKrnl: wvidpn:   tabla de la apertura copiada de la VRAM a la RAM 0x%llx: %08lx %08lx %08lx %08lx\n",
-                                            Table, Vram[0], Vram[1], Vram[2], Vram[3]);
-                                }
-
-                                if (Mapped)
-                                    MmUnmapIoSpace(Mapped, Bytes);
-                                if (Vram)
-                                    ExFreePool(Vram);
-
-                                Start = (Index + 16) * 4;
-                            }
                             else
                             {
                                 PHYSICAL_ADDRESS Address;
@@ -1944,8 +1899,6 @@ WvFillPrimary(
     _In_ ULONG Height,
     _In_ ULONG Color)
 {
-    PULONG Caps = NULL;
-
     WV_DDI CreateDevice = (WV_DDI)g_MiniportInitData.DxgkDdiCreateDevice;
     WV_DDI CreateContext = (WV_DDI)g_MiniportInitData.DxgkDdiCreateContext;
     WV_ARG_BUILDPAGINGBUFFER Arg;
@@ -1992,121 +1945,19 @@ WvFillPrimary(
      * el driver se queda en un estado en el que win32k no pide la sombra, y
      * el escritorio no llega. Por eso esto va con un solo contexto.
      */
-    /*
-     * El nodo de paginacion lo declara el miniport en DXGK_DRIVERCAPS
-     * (MemoryManagementCaps.PagingNode, +0x40 en x86; +0x44 es el numero
-     * de nodos). Con el nodo 0 el envoltorio cierra con un release del
-     * motor 3D en un canal del copy engine y la cerca nunca se completa.
-     */
-    if (!g_WvPaging.hContext && WvInMiniport(g_MiniportInitData.DxgkDdiQueryAdapterInfo))
-    {
-        WV_DDI QueryAdapterInfo = (WV_DDI)g_MiniportInitData.DxgkDdiQueryAdapterInfo;
-        struct { ULONG Type; PVOID pInputData; ULONG InputDataSize; PVOID pOutputData; ULONG OutputDataSize; } Query;
-
-        Caps = ExAllocatePoolWithTag(NonPagedPool, 0x200, 'pvwD');
-
-        if (Caps)
-        {
-            RtlZeroMemory(Caps, 0x200);
-            RtlZeroMemory(&Query, sizeof(Query));
-            Query.Type = 1;
-            Query.pOutputData = Caps;
-            Query.OutputDataSize = 0x200;
-            Status = QueryAdapterInfo(Context, &Query);
-            DPRINT1("DxgKrnl: wvidpn: DRIVERCAPS -> 0x%lx: memoria 0x%lx, nodo de paginacion %lu de %lu nodos -> se usa el nodo %lu\n",
-                    (ULONG)Status, Caps[0x3c / 4], Caps[0x40 / 4], Caps[0x44 / 4], g_WvPaging.Node);
-
-            /*
-             * El nodo de paginacion lo declara el miniport en las
-             * capacidades (DXGK_DRIVERCAPS.MemoryManagementCaps.PagingNode,
-             * +0x40 en x86). Es el nodo donde tiene que ir el trabajo de
-             * paginacion: con el nodo 0, el miniport cierra cada envio con
-             * un metodo del motor 3D sobre un canal del copy engine, y esa
-             * ultima escritura nunca se ejecuta, de modo que la cerca no
-             * avanza y el envio siguiente se queda esperandola.
-             *
-             * El nodo 6 se puede crear (el bucle de contextos por nodo lo
-             * deja listo), pero si su CreateContext falla se sigue con el
-             * nodo 0, que es lo que hacia funcionar el escritorio.
-             */
-            /*
-             * El nodo de paginacion lo declara el miniport en las
-             * capacidades (DXGK_DRIVERCAPS.MemoryManagementCaps.PagingNode,
-             * +0x40 en x86). El driver lo usa para elegir el nodo del
-             * contexto del sistema: con NodeOrdinal = 0 el driver elige el
-             * nodo 0, cuyo objeto no esta listo y el CreateContext cae
-             * dentro del miniport (lectura de [nodo+0x90], RVA 0x12FF).
-             * Con el PagingNode (6) el driver elige el nodo 6, que si lo
-             * esta, y todo va bien.
-             */
-            if (NT_SUCCESS(Status) &&
-                Caps[0x40 / 4] < Caps[0x44 / 4] &&
-                Caps[0x40 / 4] < 32)
-            {
-                g_WvPaging.Node = Caps[0x40 / 4];
-                DPRINT1("DxgKrnl: wvidpn: se usa el nodo de paginacion %lu\n",
-                        g_WvPaging.Node);
-            }
-
-            ExFreePoolWithTag(Caps, 'pvwD');
-        }
-    }
-
-    /*
-     * UN solo contexto de sistema, en el nodo 0.
-     *
-     * Probar un contexto por nodo (0..N-1, como hace el dxgkrnl de Windows)
-     * hace que el miniport genere trabajo para todos esos nodos, y el
-     * driver lo RECHAZA: en el registro de eventos de Windows aparecen dos
-     * entradas "CMDre 00000001 00000080 00000000 00000005 00" (el evento
-     * se registra en el RVA 0x29BF38, cuando el tipo de comando no es 2).
-     * Ese evento sale SOLO con el bucle de contextos: en los ~70 logs
-     * anteriores, muchos con envios a la GPU, no aparece nunca.
-     *
-     * El nodo 6 (el PagingNode que declara el miniport) queda descartado:
-     * con el, el CreateContext del nodo 0 ya cae dentro del miniport.
-     */
     if (!g_WvPaging.hContext)
     {
         WV_ARG_CREATECONTEXT ContextArg;
-        ULONG Affinity = WV_ENGINE_AFFINITY;
-
-        /*
-         * El miniport valida la afinidad en RVA 0x6BAC26:
-         *   mov ecx, [edi+0x6F60]    ; el SHIFT: cuantos motores tiene el nodo
-         *   mov edx, [ebx+8]          ; nuestra EngineAffinity
-         *   shl eax, cl ; not eax ; test eax, edx  -> la afinidad NO puede
-         *                                        tener el bit del shift
-         * y luego, en 0x6BAC6F:
-         *   cmp [edi+0x6F60], ecx      ; el motor tiene que ser < el shift
-         * El motor se recorre a partir del bit 0 de la afinidad, asi que
-         * con afinidad 1 el motor es el 1, y hace falta que el nodo tenga
-         * al menos 2 motores.
-         *
-         * El adaptador lo tenemos en g_WvPaging.hDevice, y de ahi se lee
-         * [adaptador+0x38]+0x6F60 (el shift) y +0x1ED8 (el numero de nodos).
-         */
-        /*
-         * El hDevice es opaco (el miniport lo traduce con su propia funcion,
-         * RVA 0x4BFCA), asi que no se puede leer de el. Lo que si tenemos
-         * es el CONTEXTO que nos devuelve el driver, que es su estructura:
-         * [ctx+0x7C] = el NodeOrdinal, [ctx+0x8C] = el objeto del nodo.
-         *
-         * Por ahora se prueban las afinidades que el driver acepta sin
-         * ambiguedad (RVA 0x6BAC3E: la afinidad tiene que ser 0 o 1, y no
-         * puede tener el bit del shift del nodo).
-         */
 
         RtlZeroMemory(&ContextArg, sizeof(ContextArg));
         ContextArg.hContext = &g_WvPaging.hContext;
-        ContextArg.NodeOrdinal = g_WvPaging.Node;
-        ContextArg.EngineAffinity = Affinity;
+        ContextArg.NodeOrdinal = 0;
+        ContextArg.EngineAffinity = 1;
         ContextArg.Flags = 1;
         Status = CreateContext(g_WvPaging.hDevice, &ContextArg);
-        DPRINT1("DxgKrnl: wvidpn: CreateContext(sistema) nodo 0 afinidad 0x%lx -> 0x%lx, contexto %p, DMA %lu bytes segmentos 0x%lx privados %lu\n",
-                ContextArg.EngineAffinity, (ULONG)Status, ContextArg.hContext,
-                ContextArg.DmaBufferSize, ContextArg.DmaBufferSegmentSet,
-                ContextArg.DmaBufferPrivateDataSize);
+        DPRINT1("DxgKrnl: wvidpn: CreateContext(sistema) -> 0x%lx, contexto %p, DMA %lu bytes segmentos 0x%lx privados %lu\n",
+                (ULONG)Status, ContextArg.hContext, ContextArg.DmaBufferSize,
+                ContextArg.DmaBufferSegmentSet, ContextArg.DmaBufferPrivateDataSize);
         if (!NT_SUCCESS(Status))
             return;
         g_WvPaging.hContext = ContextArg.hContext;
@@ -2152,45 +2003,6 @@ WvFillPrimary(
             DPRINT1("DxgKrnl: wvidpn: ===== GPU: mapeo del buffer de paginacion en la apertura =====\n");
             Status = WvBuildAndSubmit(Context, &Arg, "mapeo de la apertura");
 
-            /*
-             * La tabla de paginas de la apertura la escribe el driver en
-             * nuestro buffer, con las paginas de ESE BUFFER (que esta en la
-             * memoria del sistema). La GPU no puede leer memoria del
-             * sistema: la tabla tiene que estar en la VRAM.
-             *
-             * El propio driver dice donde: en el comando de la copia de la
-             * tabla, el destino es la fisica 0x7FC270C0 (la GPU VA
-             * 0x7FC27000 de la apertura) y la tabla son 24 pares de 8
-             * bytes (192 bytes). Se escribe ahi por PRAMIN.
-             */
-            if (NT_SUCCESS(Status) && g_WvPaging.Buffer)
-            {
-                ULONG Table[48];
-                ULONG Index;
-
-                for (Index = 0; Index < 48; Index++)
-                    Table[Index] = *(PULONG)(g_WvPaging.Buffer + Index * 4);
-
-                /*
-                 * La tabla que escribe el driver tiene las paginas de
-                 * NUESTRO buffer (RAM), que la GPU no puede leer. La
-                 * apertura esta en la GPU VA 0x7FC270C0 (que es fisica,
-                 * dentro de la BAR1), asi que sus paginas tienen que ser de
-                 * la VRAM: pfn 0x7FC27 (la pagina de 4 KB que contiene
-                 * 0x7FC270C0), con el mismo formato pfn << 4 | 1.
-                 */
-                for (Index = 0; Index < 24; Index++)
-                {
-                    Table[Index * 2] = 0x7FC271;   /* pfn 0x7FC27 << 4 | 1 */
-                    Table[Index * 2 + 1] = 7;
-                }
-
-                DPRINT1("DxgKrnl: wvidpn: ===== GPU: la tabla de la apertura va a la VRAM 0x7FC270C8 =====\n");
-                DPRINT1("DxgKrnl: wvidpn: ===== GPU:   %08lx %08lx %08lx %08lx =====\n",
-                        Table[0], Table[1], Table[2], Table[3]);
-                DxgkIntProbeVramWrite(0x7FC270C8, Table, 48);
-                DxgkIntProbeVramDump("tabla de la apertura en la VRAM", 0x7FC270C8, 4);
-            }
 
             if (NT_SUCCESS(Status))
             {
@@ -2205,17 +2017,7 @@ WvFillPrimary(
 
                 DPRINT1("DxgKrnl: wvidpn: ===== GPU: relleno de 64 KB con 0x00ABCDEF en la VRAM fisica 0x300000 =====\n");
                 DxgkIntProbeVramDump("destino antes", 0x300000, 4);
-                DxgkIntProbeGpuState("antes del envio");
                 Status = WvBuildAndSubmit(Context, &Arg, "relleno por la GPU");
-                DxgkIntProbeGpuState("tras el envio");
-                {
-                    LARGE_INTEGER Pause;
-
-                    Pause.QuadPart = -2LL * 10000000LL;
-                    KeDelayExecutionThread(KernelMode, FALSE, &Pause);
-                    DxgkIntProbeGpuState("2 s despues");
-                    DxgkIntProbeGpuStall("2 s despues");
-                }
                 DxgkIntProbeVramDump("destino despues", 0x300000, 4);
                 DxgkIntProbeVramDump("destino despues", 0x30FFF0, 4);
 
@@ -2269,7 +2071,6 @@ WvFillPrimary(
                     ULONG Fence[16];
 
                     RtlZeroMemory(Fence, sizeof(Fence));
-                    Fence[0x30 / 4] = g_WvPaging.Node;
 
                     if (QueryFence)
                         Status = QueryFence(Context, Fence);

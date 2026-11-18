@@ -261,11 +261,6 @@ DxgkIntProbeVramDump(
     _In_ ULONGLONG Physical,
     _In_ ULONG Words);
 
-VOID
-DxgkIntProbeVramRead(
-    _In_ ULONGLONG Physical,
-    _Out_writes_(Words) ULONG *Data,
-    _In_ ULONG Words);
 
 VOID
 DxgkIntProbeVramWrite(
@@ -297,14 +292,6 @@ DxgkIntProbeVramBitPlane(
     _In_ ULONGLONG Physical,
     _In_ ULONG Blocks,
     _In_ ULONG Bit);
-
-VOID
-DxgkIntProbeGpuState(
-    _In_ PCSTR When);
-
-VOID
-DxgkIntProbeGpuStall(
-    _In_ PCSTR When);
 
 VOID
 DxgkIntProbeDisplayDump(
