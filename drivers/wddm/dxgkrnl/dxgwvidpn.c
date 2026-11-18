@@ -1504,7 +1504,7 @@ DxgkIntWvModeset(
  * el escritorio (con varios contextos el escritorio no llega).
  */
 #ifndef WV_ENGINE_AFFINITY
-#define WV_ENGINE_AFFINITY         4
+#define WV_ENGINE_AFFINITY         1
 #endif
 #define WV_PAGING_BUFFER_SIZE        (128 * 1024)
 #define WV_PAGING_PRIVATE_SIZE       4112
@@ -1729,18 +1729,33 @@ WvSubmitPaging(
     if (WvInMiniport(g_MiniportInitData.DxgkDdiQueryCurrentFence))
     {
         WV_DDI QueryFence = (WV_DDI)g_MiniportInitData.DxgkDdiQueryCurrentFence;
-        ULONG Fence[3] = { 0xFFFFFFFF, g_WvPaging.Node, 0 };   /* CurrentFence, NodeOrdinal, EngineOrdinal */
-        NTSTATUS FenceStatus = QueryFence(Context, Fence);
+        /*
+         * El layout que usa el driver de NVIDIA, que NO es el del WDK 8.1
+         * (CurrentFence, NodeOrdinal, EngineOrdinal en 0x00, 0x04, 0x08).
+         * El driver lee:
+         *   RVA 0x3DACE  push [arg + 0x30]   ; el NodeOrdinal
+         *   RVA 0x3DAE0  mov [arg + 0x2C], 0xFFFFFFEE  ; la salida, si no hay cerca
+         *   RVA 0x3DAFF  push [ecx + 4]      ; la cerca, en [resultado+4]
+         * Con el layout del WDK leeriamos basura y la cerca no se veria nunca.
+         */
+        ULONG Fence[16];
+        NTSTATUS FenceStatus;
 
-        DPRINT1("DxgKrnl: wvidpn: QueryCurrentFence -> 0x%lx: cerca actual %lu (enviada %lu)\n",
-                (ULONG)FenceStatus, Fence[0], Arg.SubmissionFenceId);
+        RtlZeroMemory(Fence, sizeof(Fence));
+        Fence[0x30 / 4] = g_WvPaging.Node;   /* el NodeOrdinal */
+        Fence[0x34 / 4] = 0;                 /* el EngineOrdinal */
+
+        FenceStatus = QueryFence(Context, Fence);
+
+        DPRINT1("DxgKrnl: wvidpn: QueryCurrentFence -> 0x%lx: cerca actual %08lx (enviada %lu)\n",
+                (ULONG)FenceStatus, Fence[0x2C / 4], Arg.SubmissionFenceId);
 
         /*
          * Si la cerca avanzo, el miniport ya dio por terminado lo anterior:
          * se le encola su DPC para que lo recoja. Es el planificador de GPU
          * de WDDM 1.3, aqui sobre la consulta que ya se hacia.
          */
-        if (NT_SUCCESS(FenceStatus) && DxgkIntFenceMoved(Fence[0]))
+        if (NT_SUCCESS(FenceStatus) && DxgkIntFenceMoved(Fence[0x2C / 4]))
         {
             DxgkIntFenceAdvanced();
         }
@@ -2213,13 +2228,16 @@ WvFillPrimary(
                 /* Y la cerca, a ver si el driver la ha movido. */
                 {
                     WV_DDI QueryFence = (WV_DDI)g_MiniportInitData.DxgkDdiQueryCurrentFence;
-                    ULONG Fence[3] = { 0xFFFFFFFF, g_WvPaging.Node, 0 };
+                    ULONG Fence[16];
+
+                    RtlZeroMemory(Fence, sizeof(Fence));
+                    Fence[0x30 / 4] = g_WvPaging.Node;
 
                     if (QueryFence)
                         Status = QueryFence(Context, Fence);
 
-                    DPRINT1("DxgKrnl: wvidpn: ===== GPU: la cerca tras el envio con el buffer en el sistema: 0x%lx (enviada %lu) =====\n",
-                            Fence[0], g_WvPaging.NextFence);
+                    DPRINT1("DxgKrnl: wvidpn: ===== GPU: la cerca tras el envio con el buffer en el sistema: 0x%08lx (enviada %lu) =====\n",
+                            Fence[0x2C / 4], g_WvPaging.NextFence);
                 }
 
                 /* Se vuelve a la apertura para el resto del experimento. */
