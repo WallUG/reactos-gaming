@@ -230,6 +230,9 @@ DxgkIntFenceMoved(
 VOID
 DxgkIntFenceAdvanced(VOID);
 
+ULONG
+DxgkIntDmaCompletedFence(VOID);
+
 VOID
 DxgkIntArmInterrupt(
     _In_ BOOLEAN Armed);

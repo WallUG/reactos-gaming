@@ -1804,6 +1804,13 @@ DxgkCbSynchronizeExecution(
 #define DXGK_NOTIFY_TYPES 16
 static volatile LONG g_NotifyCount[DXGK_NOTIFY_TYPES];
 static ULONG g_NotifyLast[DXGK_NOTIFY_TYPES][3];
+static volatile LONG g_DmaCompletedFence;
+
+ULONG
+DxgkIntDmaCompletedFence(VOID)
+{
+    return (ULONG)g_DmaCompletedFence;
+}
 
 VOID
 NTAPI
@@ -1826,6 +1833,14 @@ DxgkCbNotifyInterrupt(
     g_NotifyLast[Type][0] = ((const ULONG *)InterruptData)[1];
     g_NotifyLast[Type][1] = ((const ULONG *)InterruptData)[2];
     g_NotifyLast[Type][2] = ((const ULONG *)InterruptData)[3];
+
+    if (Type == 1)
+    {
+        LONG Fence = (LONG)((const ULONG *)InterruptData)[2];
+
+        if (Fence > g_DmaCompletedFence)
+            g_DmaCompletedFence = Fence;
+    }
 }
 
 VOID

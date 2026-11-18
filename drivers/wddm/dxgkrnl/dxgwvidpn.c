@@ -1750,6 +1750,19 @@ WvSubmitPaging(
          * se le encola su DPC para que lo recoja. Es el planificador de GPU
          * de WDDM 1.3, aqui sobre la consulta que ya se hacia.
          */
+        /*
+         * La consulta devuelve 0 aunque la GPU ejecuta. La interrupcion de
+         * DMA completado (tipo 1) trae la cerca terminada: se usa esa.
+         */
+        {
+            ULONG Done = DxgkIntDmaCompletedFence();
+
+            DPRINT1("DxgKrnl: wvidpn: cerca por interrupcion: %lu (consulta %08lx)\n",
+                    Done, Fence[0x2C / 4]);
+            if (Done > Fence[0x2C / 4])
+                Fence[0x2C / 4] = Done;
+        }
+
         if (NT_SUCCESS(FenceStatus) && DxgkIntFenceMoved(Fence[0x2C / 4]))
         {
             DxgkIntFenceAdvanced();
