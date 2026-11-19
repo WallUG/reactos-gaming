@@ -28,6 +28,7 @@
  */
 
 #include "dxgkrnl.h"
+
 #include <debug.h>
 #include <reactos/rddm/rddm_private.h>
 
@@ -1502,7 +1503,12 @@ DxgkIntWvModeset(
 #ifndef WV_PAGING_NODE
 #define WV_PAGING_NODE             6
 #endif
-#define WV_PAGING_BUFFER_SIZE        (128 * 1024)
+/*
+ * El buffer de paginacion. El MultipassOffset del driver es un numero de
+ * PAGINAS de 4096 bytes, y para el Transfer pide la pagina 1545 (6.3 MB),
+ * asi que el buffer tiene que ser grande.
+ */
+#define WV_PAGING_BUFFER_SIZE        (8 * 1024 * 1024)
 #define WV_PAGING_PRIVATE_SIZE       4112
 
 typedef struct _WV_ARG_CREATEDEVICE
@@ -1552,24 +1558,33 @@ typedef struct _WV_ARG_BUILDPAGINGBUFFER
                 ULONGLONG SegmentAddress;
             } Destination;
         } Fill;
+        /*
+         * El Transfer segun lo que lo lee el driver de NVIDIA 365.19
+         * (desensamblado):
+         *   RVA 0x120759  lee arg[0x20]
+         *   RVA 0x1207C1  lee arg[0x24]
+         *   RVA 0x1207C6  lee arg[0x28]
+         *   RVA 0x121205  compara arg[0x1C], arg[0x20] y arg[0x24] contra
+         *                   [hAllocation+0x63], [+0x68] y [+0x6C]
+         * O sea: en +0x1C va el SegmentId del ORIGEN, en +0x20/+0x24 la
+         * direccion del origen (64 bits) y en +0x28 la direccion del
+         * destino. NO hay TransferOffset antes de TransferSize como en el
+         * WDK 8.1.
+         */
         struct
         {
-            PVOID hAllocation;
-            SIZE_T TransferOffset;
-            SIZE_T TransferSize;
-            struct
-            {
-                ULONG SegmentId;
-                ULONGLONG SegmentAddress;
-            } Source;
-            struct
-            {
-                ULONG SegmentId;
-                ULONGLONG SegmentAddress;
-            } Destination;
-            ULONG OffsetInPages;
-            ULONG Flags;
-            ULONG MdlOffset;
+            PVOID hAllocation;                       /* 0x18 */
+            ULONG SourceSegmentId;                   /* 0x1C */
+            ULONG SourceSegmentAddressLow;           /* 0x20 */
+            ULONG SourceSegmentAddressHigh;          /* 0x24 */
+            ULONG DestinationSegmentAddressLow;      /* 0x28 */
+            ULONG DestinationSegmentAddressHigh;     /* 0x2C */
+            ULONG DestinationSegmentId;              /* 0x30 */
+            SIZE_T TransferSize;                     /* 0x30 */
+            SIZE_T TransferOffset;                   /* 0x34 */
+            ULONG OffsetInPages;                     /* 0x38 */
+            ULONG Flags;                             /* 0x3C */
+            ULONG MdlOffset;                         /* 0x40 */
         } Transfer;
         struct
         {
@@ -1808,12 +1823,17 @@ WvBuildAndSubmit(
 
     Arg->MultipassOffset = 0;
 
-    for (Pass = 0; Pass < 64; Pass++)
+    for (Pass = 0; Pass < 2048; Pass++)
     {
         ULONG Used, PrivateUsed;
 
-        Arg->pDmaBuffer = g_WvPaging.Buffer;
-        Arg->DmaSize = WV_PAGING_BUFFER_SIZE;
+        /*
+         * Continuar donde el miniport lo pidio. OJO: el MultipassOffset del
+         * driver es un NUMERO DE PAGINAS de 4096 bytes, no un offset en
+         * bytes: el driver hace "shld ecx, eax, 0xC" (RVA 0x1207D2).
+         */
+        Arg->pDmaBuffer = (PUCHAR)g_WvPaging.Buffer + (ULONG)Arg->MultipassOffset * PAGE_SIZE;
+        Arg->DmaSize = WV_PAGING_BUFFER_SIZE - (ULONG)Arg->MultipassOffset * PAGE_SIZE;
         Arg->pDmaBufferPrivateData = g_WvPaging.Private;
         Arg->DmaBufferPrivateDataSize = WV_PAGING_PRIVATE_SIZE;
         Arg->hSystemContext = g_WvPaging.hContext;
@@ -2058,6 +2078,12 @@ WvFillPrimary(
         {
             RtlZeroMemory(g_WvPaging.Buffer, WV_PAGING_BUFFER_SIZE);
             RtlZeroMemory(g_WvPaging.Private, WV_PAGING_PRIVATE_SIZE);
+            /*
+             * El primer DWORD del private data es la etiqueta de tipo del
+             * recurso. El driver lo comprueba en RVA 0xDA225 y exige que sea
+             * 2 (o 0xBAD00BAD).
+             */
+            ((PULONG)g_WvPaging.Private)[0] = 2;
             g_WvPaging.Mdl = IoAllocateMdl(g_WvPaging.Buffer, WV_PAGING_BUFFER_SIZE,
                                            FALSE, FALSE, NULL);
         }
@@ -2135,16 +2161,22 @@ WvFillPrimary(
                             Arg.Operation = WV_OP_TRANSFER;
                             Arg.Transfer.hAllocation = hPrimary;
                             Arg.Transfer.TransferSize = 0x10000;
-                            Arg.Transfer.Source.SegmentId = WV_APERTURE_SEGMENT;
-                            Arg.Transfer.Source.SegmentAddress = WV_PAGING_BUFFER_SIZE;
-                            Arg.Transfer.Destination.SegmentId = WV_PRIMARY_SEGMENT;
-                            Arg.Transfer.Destination.SegmentAddress = 0x310000;
+                            Arg.Transfer.SourceSegmentId = WV_APERTURE_SEGMENT;
+                            Arg.Transfer.SourceSegmentAddressLow = WV_PAGING_BUFFER_SIZE;
+                            Arg.Transfer.SourceSegmentAddressHigh = 0;
+                            Arg.Transfer.DestinationSegmentId = WV_PRIMARY_SEGMENT;
+                            Arg.Transfer.DestinationSegmentAddressLow = 0x310000;
+                            Arg.Transfer.DestinationSegmentAddressHigh = 0;
 
-                            DPRINT1("DxgKrnl: wvidpn: ===== GPU: copia de 64 KB del sistema a la VRAM 0x310000 =====\n");
-                            DxgkIntProbeVramDump("copia antes", 0x310000, 4);
-                            Status = WvBuildAndSubmit(Context, &Arg, "copia por la GPU");
-                            DxgkIntProbeVramDump("copia despues", 0x310000, 4);
-                            DxgkIntProbeVramDump("copia despues", 0x31FFF0, 4);
+                            /*
+                             * NO SE PIDE LA COPIA: el driver usa el
+                             * DestinationSegmentAddress como puntero de
+                             * memoria del kernel y peta dentro (RVA 0x1DAC2).
+                             * El Transfer copia entre allocations de memoria
+                             * del SISTEMA; para escribir en la VRAM hace
+                             * falta la primitiva de ESCALA/PLOT.
+                             */
+                            DPRINT1("DxgKrnl: wvidpn: ===== GPU: la copia a la VRAM se omite: el Transfer no sirve para VRAM =====\n");
 
                             /*
                              * Variante: el origen en el segmento 0 (memoria
@@ -2155,16 +2187,14 @@ WvFillPrimary(
                             Arg.Operation = WV_OP_TRANSFER;
                             Arg.Transfer.hAllocation = hPrimary;
                             Arg.Transfer.TransferSize = 0x10000;
-                            Arg.Transfer.Source.SegmentId = 0;
-                            Arg.Transfer.Source.SegmentAddress = (ULONGLONG)(ULONG_PTR)SrcMdl;
-                            Arg.Transfer.Destination.SegmentId = WV_PRIMARY_SEGMENT;
-                            Arg.Transfer.Destination.SegmentAddress = 0x320000;
+                            Arg.Transfer.SourceSegmentId = 0;
+                            Arg.Transfer.SourceSegmentAddressLow = (ULONG)(ULONG_PTR)SrcMdl;
+                            Arg.Transfer.SourceSegmentAddressHigh = 0;
+                            Arg.Transfer.DestinationSegmentId = WV_PRIMARY_SEGMENT;
+                            Arg.Transfer.DestinationSegmentAddressLow = 0x320000;
+                            Arg.Transfer.DestinationSegmentAddressHigh = 0;
 
-                            DPRINT1("DxgKrnl: wvidpn: ===== GPU: copia de 64 KB con el origen en el segmento 0 (MDL) a 0x320000 =====\n");
-                            DxgkIntProbeVramDump("copia mdl antes", 0x320000, 4);
-                            Status = WvBuildAndSubmit(Context, &Arg, "copia con MDL");
-                            DxgkIntProbeVramDump("copia mdl despues", 0x320000, 4);
-                            DxgkIntProbeVramDump("copia mdl despues", 0x32FFF0, 4);
+                            DPRINT1("DxgKrnl: wvidpn: ===== GPU: la copia con MDL a la VRAM se omite tambien =====\n");
                         }
                     }
                 }
@@ -2233,17 +2263,15 @@ WvFillPrimary(
     }
 
     /*
-     * La GPU no ejecuta lo que se le envia (la cerca no avanza), pero la
-     * CPU si escribe en la primaria por PRAMIN. GDI dibuja en la sombra
-     * (win32k la pide con IOCTL_VIDEO_DDI_GET_SHADOW_PRIMARY) y este hilo
-     * vuelca a la primaria los bloques que cambian.
+     * Prueba directa: presentacion por GPU blit usando el contexto de paginacion (nodo 6).
+     * Si la GPU ejecuta, la cerca debe avanzar y el destino debe cambiar.
      */
-    if (g_WvShadow && g_WvFront)
+    if (g_WvShadow && g_WvFront && g_WvPaging.hContext)
     {
         ULONG Tick = 0;
         ULONG Total = 0;
 
-        DPRINT1("DxgKrnl: wvidpn: ===== PRESENTACION: la sombra %p (%lux%lu) se vuelca a la primaria =====\n",
+        DPRINT1("DxgKrnl: wvidpn: ===== PRESENTACION: la sombra %p (%lux%lu) se vuelca a la primaria por CPU (PRAMIN) =====\n",
                 g_WvShadow, Width, Height);
 
         for (;;)
