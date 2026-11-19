@@ -207,6 +207,17 @@ DxgkIntProbeVramDump(
     }
 }
 
+ULONG
+DxgkIntProbeVramRead1(
+    _In_ ULONGLONG Physical)
+{
+    ULONG Data = 0;
+
+    if (ProbeMapWholeBar0())
+        ProbeVramAccess(Physical, &Data, 1, FALSE, FALSE);
+    return Data;
+}
+
 VOID
 DxgkIntProbeVramWrite(
     _In_ ULONGLONG Physical,

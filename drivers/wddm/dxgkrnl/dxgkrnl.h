@@ -265,6 +265,10 @@ DxgkIntProbeVramDump(
     _In_ ULONG Words);
 
 
+ULONG
+DxgkIntProbeVramRead1(
+    _In_ ULONGLONG Physical);
+
 VOID
 DxgkIntProbeVramWrite(
     _In_ ULONGLONG Physical,

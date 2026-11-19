@@ -68,7 +68,7 @@ static PVOID g_WvShadowAlloc;
 static ULONGLONG g_WvShadowAddress;
 static BOOLEAN g_WvGpuUsePresent = FALSE;   /* el Present inventado (WV_ARG_PRESENT) queda apagado */
 static PVOID g_WvPrimaryAlloc;
-static BOOLEAN g_WvRealPresent = TRUE;      /* experimento con DXGKARG_PRESENT real */
+static BOOLEAN g_WvRealPresent = FALSE;      /* experimento con DXGKARG_PRESENT real */
 /* Contexto de presentacion (no de sistema), aparte del de paginacion. */
 static PVOID g_WvPresentContext;
 static PULONG g_WvFront;
@@ -1860,6 +1860,67 @@ WvSubmitPaging(
     return Status;
 }
 
+
+/*
+ * REPETICION DEL FILL DEL DRIVER (log del 19-nov 15:36).
+ *
+ * El unico comando que la GPU ha ejecutado de verdad es el Fill del
+ * miniport: un blit 2D del rango [0x48, 0xEC) del buffer. Aqui se copia
+ * palabra a palabra, cambiando solo el origen/destino (VA de GPU), el
+ * patron y, para copiar en vez de rellenar, quitando el metodo del patron.
+ * El SET_OBJECT del principio ya esta enlazado del envio anterior.
+ */
+static
+NTSTATUS
+WvGpuReplayFill(
+    _In_ PVOID Context,
+    _In_ ULONG SrcVa,
+    _In_ ULONG DstVa,
+    _In_ ULONG Pattern,
+    _In_ BOOLEAN UsePattern,
+    _In_ ULONG Pitch,
+    _In_ ULONG Width,
+    _In_ ULONG Height,
+    _In_ PCSTR What)
+{
+    PULONG W;
+    ULONG N = 0;
+
+    if (!g_WvPaging.Buffer || !g_WvPaging.hContext)
+        return STATUS_UNSUCCESSFUL;
+
+    RtlZeroMemory(g_WvPaging.Buffer, 0x200);
+    W = (PULONG)(g_WvPaging.Buffer + 0x48);
+
+    W[N++] = 0x20018014; W[N++] = 0x00000000;
+    W[N++] = 0x2001800b; W[N++] = 0x48000001;
+    W[N++] = 0x20048100; W[N++] = 0; W[N++] = SrcVa; W[N++] = 0; W[N++] = DstVa;
+    if (UsePattern)
+    {
+        W[N++] = 0x200381c0; W[N++] = Pattern; W[N++] = 0; W[N++] = 0x00030004;
+    }
+    W[N++] = 0x200181c3; W[N++] = Pitch;
+    W[N++] = 0x200381c6; W[N++] = 1; W[N++] = 0; W[N++] = 0;
+    W[N++] = 0x200181ca; W[N++] = Pitch;
+    W[N++] = 0x200381cd; W[N++] = 1; W[N++] = 0; W[N++] = 0;
+    W[N++] = 0x200281c4; W[N++] = Width; W[N++] = Height;
+    W[N++] = 0x200281cb; W[N++] = Width; W[N++] = Height;
+    W[N++] = 0x20048100; W[N++] = 0; W[N++] = SrcVa; W[N++] = 0; W[N++] = DstVa;
+    W[N++] = 0x20028106; W[N++] = Width; W[N++] = Height;
+    W[N++] = 0x200180c0; W[N++] = 0x00000606;
+
+    if (g_WvPaging.Private)
+        ((PULONG)g_WvPaging.Private)[1] = 0x48 + N * 4;
+
+    DPRINT1("DxgKrnl: wvidpn: ===== GPU: Fill repetido %s: VA 0x%lx -> 0x%lx, patron 0x%08lx (%s), pitch 0x%lx, %lux%lu, %lu palabras =====\n",
+            What, SrcVa, DstVa, Pattern, UsePattern ? "si" : "no", Pitch, Width, Height, N);
+
+    return WvSubmitPaging(Context, 0x48, 0x48 + N * 4, 0, What);
+}
+
+static BOOLEAN g_WvGpuCopyReady;
+static BOOLEAN g_WvGpuFillPrimaryOk;
+
 /*
  * Llama a BuildPagingBuffer desde el principio del buffer y manda lo que
  * escriba el miniport, repitiendo mientras pida mas pasadas.
@@ -2300,6 +2361,24 @@ WvFillPrimary(
                             Arg.Transfer.DestinationSegmentAddressHigh = 0;
 
                             DPRINT1("DxgKrnl: wvidpn: ===== GPU: la copia con MDL a la VRAM se omite tambien =====\n");
+
+                            /* PASO 1: el Fill exacto hacia la primaria, patron rojo. */
+                            DxgkIntProbeVramDump("fill a primaria, antes", 0, 4);
+                            WvGpuReplayFill(Context, 0x50000000, 0x50000000, 0x00FF0000, TRUE,
+                                            0x1040, 0x80, 0x80, "fill a la primaria");
+                            DxgkIntProbeVramDump("fill a primaria, despues", 0, 4);
+                            DxgkIntProbeVramDump("fill a primaria, despues", 0x1040, 4);
+                            g_WvGpuFillPrimaryOk = (DxgkIntProbeVramRead1(0) == 0x00FF0000);
+                            DPRINT1("DxgKrnl: wvidpn: PASO 1: la GPU %s la primaria\n",
+                                    g_WvGpuFillPrimaryOk ? "ESCRIBE en" : "NO escribe en");
+                            /* PASO 1b: el mismo Fill hacia 0x50300000 (VRAM 0x300000), patron rojo. */
+                            DxgkIntProbeVramDump("PASO 1b antes", 0x300000, 4);
+                            WvGpuReplayFill(Context, 0x50300000, 0x50300000, 0x00FF0000, TRUE,
+                                            0x1040, 0x80, 0x80, "fill a 0x50300000");
+                            DxgkIntProbeVramDump("PASO 1b despues", 0x300000, 4);
+                            DPRINT1("DxgKrnl: wvidpn: PASO 1b: la GPU %s en 0x50300000\n",
+                                    (DxgkIntProbeVramRead1(0x300000) == 0x00FF0000) ? "ESCRIBE" : "NO escribe");
+                            g_WvGpuCopyReady = TRUE;
                         }
                     }
                 }
@@ -2860,6 +2939,18 @@ WvGpuPresent(
         IoFreeMdl(ShadowMdl);
         ExFreePoolWithTag(PrivateData, WV_TAG);
         return Status;
+    }
+
+    /* La GPU copia la sombra (apertura) a la primaria (VRAM fisica 0). */
+    if (g_WvGpuCopyReady && g_WvGpuFillPrimaryOk)
+    {
+        /* PASO 2: el Fill convertido en copia (sin patron), pitch 4096. */
+        DxgkIntProbeVramDump("primaria antes de la copia", 0x1000, 4);
+        Status = WvGpuReplayFill(Context, (ULONG)g_WvShadowAddress, 0x50000000, 0, FALSE,
+                                 Width * 4, Width, Height, "sombra a primaria");
+        DxgkIntProbeVramDump("primaria despues de la copia", 0x1000, 4);
+        DxgkIntProbeVramDump("primaria despues de la copia", 0, 4);
+        Status = STATUS_SUCCESS;
     }
 
     /* El Present queda fuera (g_WvGpuUsePresent): primero el source address. */
