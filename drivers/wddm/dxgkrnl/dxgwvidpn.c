@@ -29,10 +29,39 @@
 
 #include "dxgkrnl.h"
 
+/* La presentacion por GPU (VIA A): ver la funcion WvGpuPresent mas abajo. */
+typedef struct _WV_ARG_PRESENT
+{
+    ULONG ContextCount;
+    PVOID Context[16];
+    ULONG Flags;
+} WV_ARG_PRESENT;
+
+static
+NTSTATUS
+WvGpuPresent(
+    _In_ PVOID Context,
+    _In_ PVOID hPrimary,
+    _In_ ULONG Width,
+    _In_ ULONG Height);
+
+static
+NTSTATUS
+WvPresent(
+    _In_ PVOID Context,
+    _In_ WV_ARG_PRESENT *Arg);
+
 #include <debug.h>
 #include <reactos/rddm/rddm_private.h>
 
 static PULONG g_WvShadow;
+/*
+ * La presentacion por GPU (VIA A). Desactivada: el Present del driver tumba
+ * a win32k y la tabla de la apertura se queda a cero (log del 19 de julio).
+ */
+static BOOLEAN g_WvGpuPresent = FALSE;
+static BOOLEAN g_WvGpuPresentReady;
+static WV_ARG_PRESENT g_WvPresentArg;
 static PULONG g_WvFront;
 static ULONG g_WvShadowWidth;
 static ULONG g_WvShadowHeight;
@@ -1492,8 +1521,24 @@ DxgkIntWvModeset(
  * Layouts de WDDM 1.3 x86, del WDK 8.1, con alineacion natural (la de
  * MSVC: LARGE_INTEGER a 8).
  */
+/*
+ * Las operaciones de DXGK_BUILDPAGINGBUFFER (WDK 8.1, d3dkmddi.h) y las que
+ * acepta el driver de NVIDIA (dispatcher en RVA 0x1211AB):
+ *   0 = TRANSFER            <-- el Transfer es el 0, NO el 2
+ *   1 = FILL
+ *   2 = DISCARD_CONTENT
+ *   3 = READ_PHYSICAL
+ *   4 = WRITE_PHYSICAL
+ *   5 = MAP_APERTURE_SEGMENT
+ *   6 = UNMAP_APERTURE_SEGMENT
+ *   7 = SPECIAL_LOCK_TRANSFER
+ *
+ * Con el 2 estabamos pidiendo DISCARD_CONTENT, que por eso descartaba la
+ * copia (0 bytes) y por eso usaba el destino como puntero (el crash).
+ */
+#define WV_OP_TRANSFER               0
 #define WV_OP_FILL                   1
-#define WV_OP_TRANSFER               2
+#define WV_OP_DISCARD_CONTENT        2
 #define WV_OP_MAP_APERTURE_SEGMENT   5
 #define WV_STATUS_INSUFFICIENT_DMA   ((NTSTATUS)0xC01E0001L)
 #define WV_APERTURE_SEGMENT          1
@@ -1983,6 +2028,18 @@ WvFillPrimary(
     DxgkIntProbeDisplayDump("antes del relleno");
     DxgkIntProbeVramDump("primaria antes", 0, 16);
 
+    /*
+     * Que DDIs de presentacion tiene el miniport. El driver de NVIDIA los
+     * resuelve por la API de Windows (no hay nombres en el binario), asi que
+     * se mira la tabla que nos paso.
+     */
+    DPRINT1("DxgKrnl: wvidpn: DDIs de presentacion: SetVidPnSourceAddress %p, Present %p, PresentSurface %p, SetVidPnSourceVisibility %p, CommitVidPn %p\n",
+            g_MiniportInitData.DxgkDdiSetVidPnSourceAddress,
+            g_MiniportInitData.DxgkDdiPresent,
+            g_MiniportInitData.DxgkDdiPresentSurface,
+            g_MiniportInitData.DxgkDdiSetVidPnSourceVisibility,
+            g_MiniportInitData.DxgkDdiCommitVidPn);
+
     /* 1. El dispositivo del sistema */
     if (!g_WvPaging.hDevice)
     {
@@ -2279,7 +2336,36 @@ WvFillPrimary(
             LARGE_INTEGER Pause;
             ULONG Written;
 
-            Written = DxgkIntProbeVramBlit(0, g_WvShadow, g_WvFront, Width, Height, Width);
+            /*
+             * La presentacion por GPU (VIA A) queda desactivada: el
+             * Present del driver tumba a win32k (GDIDESTROY en el log del
+             * 19 de julio) y la tabla de la apertura se queda a cero, o sea
+             * que la GPU no puede leer el origen mapeado.
+             *
+             * El codigo de la VIA A (WvGpuPresent) se queda aqui, a
+             * proposito, para el siguiente intento: hay que llamar al
+             * SetVidPnSourceAddress DESPUES del CommitVidPn, con la
+             * allocation de la sombra, y hay que conseguir que la tabla de
+             * la apertura se rellene.
+             */
+            if (g_WvGpuPresent)
+            {
+                if (!g_WvGpuPresentReady)
+                {
+                    Status = WvGpuPresent(Context, hPrimary, Width, Height);
+                    g_WvGpuPresentReady = NT_SUCCESS(Status);
+                    DPRINT1("DxgKrnl: wvidpn: presentacion: la GPU presento -> 0x%lx\n", (ULONG)Status);
+                }
+                else
+                {
+                    Status = WvPresent(Context, &g_WvPresentArg);
+                    Written = NT_SUCCESS(Status) ? 1 : 0;
+                }
+            }
+            else
+            {
+                Written = DxgkIntProbeVramBlit(0, g_WvShadow, g_WvFront, Width, Height, Width);
+            }
             Total += Written;
 
             if (Tick < 4 || (Tick % 512) == 0)
@@ -2296,6 +2382,233 @@ WvFillPrimary(
 
     return;
 
+}
+
+
+static
+NTSTATUS
+WvPresent(
+    _In_ PVOID Context,
+    _In_ WV_ARG_PRESENT *Arg)
+{
+    WV_DDI Present = (WV_DDI)g_MiniportInitData.DxgkDdiPresent;
+    NTSTATUS Status;
+
+    if (!WvInMiniport(Present))
+        return STATUS_NOT_SUPPORTED;
+
+    Status = Present(Context, Arg);
+    return Status;
+}
+
+/*
+ * VIA A: PRESENTAR POR GPU.
+ *
+ * El driver de NVIDIA tiene una primitiva de escalado (la "PLOT", en la
+ * vtable de .rdata 0x4F8FE8, slot 0x7C = RVA 0x127BA2) que es la que
+ * copia una imagen de la source allocation a la primaria. Se llega a ella
+ * por el camino de WDDM:
+ *
+ *   1. CreateAllocation           -> la allocation de la sombra
+ *   2. MapApertureSegment         -> la sombra (que esta en RAM) se
+ *                                     mapea en la apertura, para que la
+ *                                     GPU la pueda leer
+ *   3. SetVidPnSourceAddress      -> el driver escala con su PLOT
+ *   4. Present                    -> el driver hace el flip
+ *
+ * La sombra la creamos nosotros (g_WvShadow), asi que su MDL es facil.
+ */
+/* Los datos de la superficie compartida (los que pide GetStandardAllocationDriverData). */
+typedef struct _WV_SHAREDPRIMARY
+{
+    ULONG Width;
+    ULONG Height;
+    ULONG Format;
+    ULONG RefreshNumerator;
+    ULONG RefreshDenominator;
+    ULONG VidPnSourceId;
+} WV_SHAREDPRIMARY;
+
+typedef struct _WV_ARG_GETSTANDARDALLOCATION
+{
+    ULONG StandardAllocationType;   /* 1 = primaria compartida */
+    PVOID pData;
+    PVOID pAllocationPrivateDriverData;
+    ULONG AllocationPrivateDriverDataSize;
+    PVOID pResourcePrivateDriverData;
+    ULONG ResourcePrivateDriverDataSize;
+} WV_ARG_GETSTANDARDALLOCATION;
+
+static
+NTSTATUS
+WvGpuPresent(
+    _In_ PVOID Context,
+    _In_ PVOID hPrimary,
+    _In_ ULONG Width,
+    _In_ ULONG Height)
+{
+    WV_DDI CreateAllocation = (WV_DDI)g_MiniportInitData.DxgkDdiCreateAllocation;
+    WV_DDI SetSourceAddress = (WV_DDI)g_MiniportInitData.DxgkDdiSetVidPnSourceAddress;
+    WV_DDI Present = (WV_DDI)g_MiniportInitData.DxgkDdiPresent;
+    WV_DDI GetStandard = (WV_DDI)g_MiniportInitData.DxgkDdiGetStandardAllocationDriverData;
+    WV_ARG_SETVIDPNSOURCEADDRESS SourceArg;
+    WV_ARG_PRESENT PresentArg;
+    WV_ARG_BUILDPAGINGBUFFER Arg;
+    DXGK_ALLOCATIONINFO Info;
+    NTSTATUS Status;
+    PMDL ShadowMdl = NULL;
+    PUCHAR PrivateData = NULL;
+    ULONG PrivateSize = 0;
+    ULONG ResourceSize = 0;
+    ULONG Bytes = Width * Height * 4;
+
+    if (!WvInMiniport(CreateAllocation) || !WvInMiniport(SetSourceAddress) ||
+        !WvInMiniport(Present) || !g_WvShadow)
+    {
+        DPRINT1("DxgKrnl: wvidpn: gpu present: faltan los DDIs\n");
+        return STATUS_NOT_SUPPORTED;
+    }
+
+    /* 1. Los datos privados de la allocation, como los pide el driver. */
+    {
+        WV_ARG_GETSTANDARDALLOCATION StdArg;
+        WV_SHAREDPRIMARY Primary;
+
+        RtlZeroMemory(&Primary, sizeof(Primary));
+        Primary.Width = Width;
+        Primary.Height = Height;
+        Primary.Format = 22;            /* X8R8G8B8 */
+        Primary.RefreshNumerator = 60;
+        Primary.RefreshDenominator = 1;
+        Primary.VidPnSourceId = 0;
+
+        RtlZeroMemory(&StdArg, sizeof(StdArg));
+        StdArg.StandardAllocationType = 1;
+        StdArg.pData = &Primary;
+
+        Status = GetStandard(Context, &StdArg);
+        if (!NT_SUCCESS(Status))
+        {
+            DPRINT1("DxgKrnl: wvidpn: gpu present: GetStandardAllocationDriverData -> 0x%lx\n",
+                    (ULONG)Status);
+            return Status;
+        }
+        PrivateSize = StdArg.AllocationPrivateDriverDataSize;
+        ResourceSize = StdArg.ResourcePrivateDriverDataSize;
+        DPRINT1("DxgKrnl: wvidpn: gpu present: datos privados %lu bytes (recurso %lu)\n",
+                PrivateSize, ResourceSize);
+
+        if (!PrivateSize || PrivateSize > 0x800)
+            return STATUS_INVALID_PARAMETER;
+
+        PrivateData = ExAllocatePoolWithTag(NonPagedPool, 0x2000, WV_TAG);
+        if (!PrivateData)
+            return STATUS_INSUFFICIENT_RESOURCES;
+        RtlZeroMemory(PrivateData, 0x2000);
+
+        StdArg.pAllocationPrivateDriverData = PrivateData;
+        StdArg.AllocationPrivateDriverDataSize = PrivateSize;
+        StdArg.pResourcePrivateDriverData = ResourceSize ? (PrivateData + 0x1000) : NULL;
+        StdArg.ResourcePrivateDriverDataSize = ResourceSize;
+
+        Status = GetStandard(Context, &StdArg);
+        if (!NT_SUCCESS(Status))
+        {
+            DPRINT1("DxgKrnl: wvidpn: gpu present: GetStandard (datos) -> 0x%lx\n",
+                    (ULONG)Status);
+            ExFreePoolWithTag(PrivateData, WV_TAG);
+            return Status;
+        }
+    }
+
+    /* 2. La allocation de la sombra, en el segmento de la apertura. */
+    {
+        DXGKARG_CREATEALLOCATION CreateArg;
+
+        RtlZeroMemory(&CreateArg, sizeof(CreateArg));
+        RtlZeroMemory(&Info, sizeof(Info));
+
+        CreateArg.pPrivateDriverData = PrivateData;
+        CreateArg.PrivateDriverDataSize = PrivateSize;
+        CreateArg.NumAllocations = 1;
+        CreateArg.pAllocationInfo = &Info;
+        CreateArg.hResource = NULL;
+        CreateArg.Flags.Value = 0;
+
+        Info.pPrivateDriverData = PrivateData;
+        Info.PrivateDriverDataSize = PrivateSize;
+        Info.Alignment = 512;
+        Info.Size = Bytes;
+        Info.PreferredSegment.SegmentId0 = WV_APERTURE_SEGMENT;
+        Info.PreferredSegment.Direction0 = 0;
+        Info.SupportedReadSegmentSet = 1;
+        Info.SupportedWriteSegmentSet = 1;
+        Info.EvictionSegmentSet = 1;
+        Info.Flags.Value = 0;
+
+        Status = CreateAllocation(Context, &CreateArg);
+        DPRINT1("DxgKrnl: wvidpn: gpu present: CreateAllocation -> 0x%lx, handle %p\n",
+                (ULONG)Status, Info.hAllocation);
+        if (!NT_SUCCESS(Status))
+        {
+            ExFreePoolWithTag(PrivateData, WV_TAG);
+            return Status;
+        }
+    }
+
+    /* 3. Mapear la sombra en la apertura para que la GPU la pueda leer. */
+    ShadowMdl = IoAllocateMdl(g_WvShadow, Bytes, FALSE, FALSE, NULL);
+    if (!ShadowMdl)
+    {
+        ExFreePoolWithTag(PrivateData, WV_TAG);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    MmBuildMdlForNonPagedPool(ShadowMdl);
+
+    RtlZeroMemory(&Arg, sizeof(Arg));
+    Arg.Operation = WV_OP_MAP_APERTURE_SEGMENT;
+    Arg.MapApertureSegment.SegmentId = WV_APERTURE_SEGMENT;
+    Arg.MapApertureSegment.OffsetInPages = 0;
+    Arg.MapApertureSegment.NumberOfPages = Bytes / PAGE_SIZE;
+    Arg.MapApertureSegment.pMdl = ShadowMdl;
+    Status = WvBuildAndSubmit(Context, &Arg, "gpu present: mapeo de la sombra");
+    DPRINT1("DxgKrnl: wvidpn: gpu present: mapeo de la sombra -> 0x%lx\n", (ULONG)Status);
+    if (!NT_SUCCESS(Status))
+    {
+        IoFreeMdl(ShadowMdl);
+        ExFreePoolWithTag(PrivateData, WV_TAG);
+        return Status;
+    }
+
+    /* 4. El driver escala la sombra a la primaria. */
+    RtlZeroMemory(&SourceArg, sizeof(SourceArg));
+    SourceArg.VidPnSourceId = 0;
+    SourceArg.PrimarySegment = WV_PRIMARY_SEGMENT;
+    SourceArg.PrimaryAddress = 0;
+    SourceArg.hAllocation = Info.hAllocation;
+    SourceArg.ContextCount = 1;
+    SourceArg.Context[0] = g_WvPaging.hContext;
+    SourceArg.Flags = 0;
+
+    Status = SetSourceAddress(Context, &SourceArg);
+    DPRINT1("DxgKrnl: wvidpn: gpu present: SetVidPnSourceAddress -> 0x%lx\n", (ULONG)Status);
+    if (!NT_SUCCESS(Status))
+    {
+        IoFreeMdl(ShadowMdl);
+        ExFreePoolWithTag(PrivateData, WV_TAG);
+        return Status;
+    }
+
+    /* 5. El flip. */
+    RtlZeroMemory(&PresentArg, sizeof(PresentArg));
+    PresentArg.ContextCount = 1;
+    PresentArg.Context[0] = g_WvPaging.hContext;
+    PresentArg.Flags = 0;
+
+    Status = Present(Context, &PresentArg);
+    DPRINT1("DxgKrnl: wvidpn: gpu present: Present -> 0x%lx\n", (ULONG)Status);
+
+    return Status;
 }
 
 /*
