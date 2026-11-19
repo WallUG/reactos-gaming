@@ -59,9 +59,12 @@ static PULONG g_WvShadow;
  * La presentacion por GPU (VIA A). Desactivada: el Present del driver tumba
  * a win32k y la tabla de la apertura se queda a cero (log del 19 de julio).
  */
-static BOOLEAN g_WvGpuPresent = FALSE;
+static BOOLEAN g_WvGpuPresent = TRUE;
 static BOOLEAN g_WvGpuPresentReady;
 static WV_ARG_PRESENT g_WvPresentArg;
+static PVOID g_WvShadowAlloc;
+static ULONGLONG g_WvShadowAddress;
+static BOOLEAN g_WvGpuUsePresent = FALSE;
 static PULONG g_WvFront;
 static ULONG g_WvShadowWidth;
 static ULONG g_WvShadowHeight;
@@ -2348,6 +2351,7 @@ WvFillPrimary(
              * allocation de la sombra, y hay que conseguir que la tabla de
              * la apertura se rellene.
              */
+            Written = 0;
             if (g_WvGpuPresent)
             {
                 if (!g_WvGpuPresentReady)
@@ -2358,7 +2362,18 @@ WvFillPrimary(
                 }
                 else
                 {
-                    Status = WvPresent(Context, &g_WvPresentArg);
+                    /* Cada pasada: SetVidPnSourceAddress sobre la sombra (el PLOT). */
+                    WV_ARG_SETVIDPNSOURCEADDRESS Again;
+
+                    RtlZeroMemory(&Again, sizeof(Again));
+                    Again.VidPnSourceId = 0;
+                    Again.PrimarySegment = WV_APERTURE_SEGMENT;
+                    Again.PrimaryAddress = g_WvShadowAddress;
+                    Again.hAllocation = g_WvShadowAlloc;
+                    Again.ContextCount = 0;
+                    Status = ((WV_DDI)g_MiniportInitData.DxgkDdiSetVidPnSourceAddress)(Context, &Again);
+                    if (g_WvGpuUsePresent)
+                        WvPresent(Context, &g_WvPresentArg);
                     Written = NT_SUCCESS(Status) ? 1 : 0;
                 }
             }
@@ -2568,7 +2583,14 @@ WvGpuPresent(
     RtlZeroMemory(&Arg, sizeof(Arg));
     Arg.Operation = WV_OP_MAP_APERTURE_SEGMENT;
     Arg.MapApertureSegment.SegmentId = WV_APERTURE_SEGMENT;
-    Arg.MapApertureSegment.OffsetInPages = 0;
+    /*
+     * NO en el offset 0: ahi esta mapeado el propio buffer de paginacion
+     * (2048 paginas) y el mapeo de la sombra pisaria sus entradas (el log
+     * del 19-nov muestra "antes: 0009ea81..." -> "escrita: 000b04e1...").
+     * A la GPU se le leerian los comandos de la sombra. Despues del buffer
+     * (2048 paginas) y del origen de prueba (16 paginas).
+     */
+    Arg.MapApertureSegment.OffsetInPages = WV_PAGING_BUFFER_SIZE / PAGE_SIZE + 16;
     Arg.MapApertureSegment.NumberOfPages = Bytes / PAGE_SIZE;
     Arg.MapApertureSegment.pMdl = ShadowMdl;
     Status = WvBuildAndSubmit(Context, &Arg, "gpu present: mapeo de la sombra");
@@ -2580,18 +2602,36 @@ WvGpuPresent(
         return Status;
     }
 
-    /* 4. El driver escala la sombra a la primaria. */
+    /*
+     * 4. El driver escala la sombra a la primaria.
+     *
+     * CreateAllocation NO devuelve ninguna direccion: la direccion de una
+     * allocation la asigna el gestor de memoria de video (nosotros). La
+     * unica direccion que le llega al miniport es la de este
+     * SetVidPnSourceAddress (PrimarySegment + PrimaryAddress). Antes se
+     * mandaba segmento 2 / direccion 0, es decir la propia primaria, y el
+     * driver "presentaba" la primaria sobre si misma. Ahora: el segmento de
+     * la apertura y la direccion donde se mapeo la sombra.
+     *
+     * Sin contexto (ContextCount = 0), como el paso 7 de DxgkIntWvModeset,
+     * que ya funciona; el contexto de paginacion tumbaba a win32k.
+     */
+    g_WvShadowAlloc = Info.hAllocation;
+    g_WvShadowAddress = (ULONGLONG)Arg.MapApertureSegment.OffsetInPages * PAGE_SIZE;
+    DPRINT1("DxgKrnl: wvidpn: gpu present: la sombra esta mapeada en el segmento %lu, direccion 0x%llx; allocation %p\n",
+            (ULONG)WV_APERTURE_SEGMENT, g_WvShadowAddress, g_WvShadowAlloc);
+
     RtlZeroMemory(&SourceArg, sizeof(SourceArg));
     SourceArg.VidPnSourceId = 0;
-    SourceArg.PrimarySegment = WV_PRIMARY_SEGMENT;
-    SourceArg.PrimaryAddress = 0;
+    SourceArg.PrimarySegment = WV_APERTURE_SEGMENT;
+    SourceArg.PrimaryAddress = g_WvShadowAddress;
     SourceArg.hAllocation = Info.hAllocation;
-    SourceArg.ContextCount = 1;
-    SourceArg.Context[0] = g_WvPaging.hContext;
+    SourceArg.ContextCount = 0;
     SourceArg.Flags = 0;
 
     Status = SetSourceAddress(Context, &SourceArg);
     DPRINT1("DxgKrnl: wvidpn: gpu present: SetVidPnSourceAddress -> 0x%lx\n", (ULONG)Status);
+    DxgkIntProbeVramDump("primaria tras el source address de la sombra", 0, 4);
     if (!NT_SUCCESS(Status))
     {
         IoFreeMdl(ShadowMdl);
@@ -2599,14 +2639,9 @@ WvGpuPresent(
         return Status;
     }
 
-    /* 5. El flip. */
-    RtlZeroMemory(&PresentArg, sizeof(PresentArg));
-    PresentArg.ContextCount = 1;
-    PresentArg.Context[0] = g_WvPaging.hContext;
-    PresentArg.Flags = 0;
-
-    Status = Present(Context, &PresentArg);
-    DPRINT1("DxgKrnl: wvidpn: gpu present: Present -> 0x%lx\n", (ULONG)Status);
+    /* El Present queda fuera (g_WvGpuUsePresent): primero el source address. */
+    (void)PresentArg;
+    (void)Present;
 
     return Status;
 }
