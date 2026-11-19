@@ -2416,10 +2416,21 @@ WvFillPrimary(
                         Again.ContextCount = 1;
                         Again.Context[0] = g_WvPresentContext;
                     }
+                    NTSTATUS PresentStatus = STATUS_NOT_SUPPORTED;
+
                     Status = ((WV_DDI)g_MiniportInitData.DxgkDdiSetVidPnSourceAddress)(Context, &Again);
                     if (g_WvGpuUsePresent)
-                        WvPresent(Context, &g_WvPresentArg);
+                        PresentStatus = WvPresent(Context, &g_WvPresentArg);
                     Written = NT_SUCCESS(Status) ? 1 : 0;
+
+                    /* Hallazgo 133703: la primaria se miraba solo una vez, justo tras
+                       el primer source address. Ahora tambien despues de varias pasadas. */
+                    if (Tick == 1 || Tick == 3 || Tick == 50 || (Tick % 512) == 0)
+                    {
+                        DPRINT1("DxgKrnl: wvidpn: presentacion: pasada %lu, SetVidPnSourceAddress -> 0x%lx, Present -> 0x%lx\n",
+                                Tick, (ULONG)Status, (ULONG)PresentStatus);
+                        DxgkIntProbeVramDump("primaria en la pasada de presentacion", 0, 4);
+                    }
                 }
             }
             else
