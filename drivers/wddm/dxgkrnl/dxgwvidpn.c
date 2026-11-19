@@ -51,6 +51,8 @@ WvPresent(
     _In_ PVOID Context,
     _In_ WV_ARG_PRESENT *Arg);
 
+static VOID WvRealPresentTry(_In_ PVOID Context, _In_ ULONG Variant, _In_ ULONG Width, _In_ ULONG Height);
+
 #include <debug.h>
 #include <reactos/rddm/rddm_private.h>
 
@@ -64,7 +66,9 @@ static BOOLEAN g_WvGpuPresentReady;
 static WV_ARG_PRESENT g_WvPresentArg;
 static PVOID g_WvShadowAlloc;
 static ULONGLONG g_WvShadowAddress;
-static BOOLEAN g_WvGpuUsePresent = TRUE;
+static BOOLEAN g_WvGpuUsePresent = FALSE;   /* el Present inventado (WV_ARG_PRESENT) queda apagado */
+static PVOID g_WvPrimaryAlloc;
+static BOOLEAN g_WvRealPresent = TRUE;      /* experimento con DXGKARG_PRESENT real */
 /* Contexto de presentacion (no de sistema), aparte del de paginacion. */
 static PVOID g_WvPresentContext;
 static PULONG g_WvFront;
@@ -2423,6 +2427,10 @@ WvFillPrimary(
                         PresentStatus = WvPresent(Context, &g_WvPresentArg);
                     Written = NT_SUCCESS(Status) ? 1 : 0;
 
+                    /* Present real: ColorFill, Blt y Flip, una vez cada uno. */
+                    if (g_WvRealPresent && (Tick == 2 || Tick == 8 || Tick == 14))
+                        WvRealPresentTry(Context, (Tick - 2) / 6, Width, Height);
+
                     /* Hallazgo 133703: la primaria se miraba solo una vez, justo tras
                        el primer source address. Ahora tambien despues de varias pasadas. */
                     if (Tick == 1 || Tick == 3 || Tick == 50 || (Tick % 512) == 0)
@@ -2470,6 +2478,157 @@ WvPresent(
 
     Status = Present(Context, Arg);
     return Status;
+}
+
+
+
+/* Layout del WDK 8.1 (tools/nt6/wdk81/d3dkmddi.h), x86, DXGKDDI >= WIN7. */
+typedef struct _WV_ALLOCLIST
+{
+    PVOID hDeviceSpecificAllocation;
+    ULONG Bits;                         /* bit 0 WriteOperation, bits 1-5 SegmentId */
+    ULONGLONG PhysicalAddress;
+} WV_ALLOCLIST;
+
+typedef struct _WV_DXGKARG_PRESENT
+{
+    PVOID pDmaBuffer;                   /* 0x00 */
+    ULONG DmaSize;                      /* 0x04 */
+    PVOID pDmaBufferPrivateData;        /* 0x08 */
+    ULONG DmaBufferPrivateDataSize;     /* 0x0C */
+    PVOID pAllocationList;              /* 0x10 */
+    PVOID pPatchLocationListOut;        /* 0x14 */
+    ULONG PatchLocationListOutSize;     /* 0x18 */
+    ULONG MultipassOffset;              /* 0x1C */
+    ULONG Color;                        /* 0x20 */
+    LONG DstRect[4];                    /* 0x24 */
+    LONG SrcRect[4];                    /* 0x34 */
+    ULONG SubRectCnt;                   /* 0x44 */
+    PVOID pDstSubRects;                 /* 0x48 */
+    ULONG FlipInterval;                 /* 0x4C */
+    ULONG Flags;                        /* 0x50: 1 Blt, 2 ColorFill, 4 Flip */
+    ULONG DmaBufferSegmentId;           /* 0x54 */
+    ULONGLONG DmaBufferPhysicalAddress; /* 0x58 */
+    ULONG Reserved;
+} WV_DXGKARG_PRESENT;
+C_ASSERT(FIELD_OFFSET(WV_DXGKARG_PRESENT, Flags) == 0x50);
+C_ASSERT(FIELD_OFFSET(WV_DXGKARG_PRESENT, DmaBufferSegmentId) == 0x54);
+
+/*
+ * Present REAL (DXGKARG_PRESENT del WDK 8.1). En WDDM el Present no hace nada
+ * por si solo: ESCRIBE comandos en pDmaBuffer, y luego hay que enviarlos con
+ * SubmitCommand. El primer argumento es el handle del CONTEXTO (no el del
+ * adaptador). Variantes: 0 = ColorFill, 1 = Blt sombra->primaria, 2 = Flip.
+ */
+#define WV_PRESENT_DMA_OFFSET   (4 * 1024 * 1024)   /* dentro del buffer de paginacion, ya mapeado en la apertura */
+
+static
+VOID
+WvRealPresentTry(
+    _In_ PVOID Context,
+    _In_ ULONG Variant,
+    _In_ ULONG Width,
+    _In_ ULONG Height)
+{
+    WV_DDI Present = (WV_DDI)g_MiniportInitData.DxgkDdiPresent;
+    static const PCSTR Names[] = { "ColorFill", "Blt", "Flip" };
+    WV_DXGKARG_PRESENT Arg;
+    WV_ALLOCLIST List[2];
+    PUCHAR Dma;
+    PUCHAR Private;
+    PUCHAR DmaStart;
+    NTSTATUS Status;
+    ULONG Used, i;
+
+    if (!WvInMiniport(Present) || !g_WvPresentContext || !g_WvPaging.Buffer ||
+        !g_WvShadowAlloc || !g_WvPrimaryAlloc)
+    {
+        DPRINT1("DxgKrnl: wvidpn: present real %s: faltan datos (ctx %p buf %p sombra %p primaria %p)\n",
+                Names[Variant], g_WvPresentContext, g_WvPaging.Buffer, g_WvShadowAlloc, g_WvPrimaryAlloc);
+        return;
+    }
+
+    Dma = g_WvPaging.Buffer + WV_PRESENT_DMA_OFFSET;
+    RtlZeroMemory(Dma, 0x1000);
+    Private = ExAllocatePoolWithTag(NonPagedPool, WV_PAGING_PRIVATE_SIZE, WV_TAG);
+    if (!Private)
+        return;
+    RtlZeroMemory(Private, WV_PAGING_PRIVATE_SIZE);
+
+    /* Lista de allocations: [0] origen (sombra, apertura), [1] destino (primaria, VRAM). */
+    RtlZeroMemory(List, sizeof(List));
+    List[0].hDeviceSpecificAllocation = g_WvShadowAlloc;
+    List[0].Bits = WV_APERTURE_SEGMENT << 1;
+    List[0].PhysicalAddress = g_WvShadowAddress;
+    List[1].hDeviceSpecificAllocation = g_WvPrimaryAlloc;
+    List[1].Bits = 1 | (2 << 1);
+    List[1].PhysicalAddress = 0;
+
+    RtlZeroMemory(&Arg, sizeof(Arg));
+    Arg.pDmaBuffer = Dma;
+    Arg.DmaSize = 0x1000;
+    Arg.pDmaBufferPrivateData = Private;
+    Arg.DmaBufferPrivateDataSize = WV_PAGING_PRIVATE_SIZE;
+    Arg.pAllocationList = List;
+    Arg.Color = 0x00ff0000;
+    Arg.DstRect[2] = Width; Arg.DstRect[3] = Height;
+    Arg.SrcRect[2] = Width; Arg.SrcRect[3] = Height;
+    Arg.DmaBufferSegmentId = WV_APERTURE_SEGMENT;
+    Arg.DmaBufferPhysicalAddress = WV_PRESENT_DMA_OFFSET;
+    Arg.Flags = (Variant == 0) ? 2 : (Variant == 1) ? 1 : 4;
+
+    DmaStart = Dma;
+    DPRINT1("DxgKrnl: wvidpn: ===== present real %s: hContext %p, dma %p, lista %p (sizeof ARG %lu, Flags 0x%lx) =====\n",
+            Names[Variant], g_WvPresentContext, Dma, List, (ULONG)sizeof(Arg), Arg.Flags);
+
+    Status = Present(g_WvPresentContext, &Arg);
+    Used = (ULONG)((PUCHAR)Arg.pDmaBuffer - DmaStart);
+    DPRINT1("DxgKrnl: wvidpn: present real %s -> 0x%lx, usado %lu bytes, DmaSize %lu, privados %lu\n",
+            Names[Variant], (ULONG)Status, Used, Arg.DmaSize,
+            (ULONG)((PUCHAR)Arg.pDmaBufferPrivateData - Private));
+
+    for (i = 0; i < 16 && (i * 16) < (Used ? Used + 16 : 64); i++)
+    {
+        PULONG W = (PULONG)(Dma + i * 16);
+
+        DPRINT1("DxgKrnl: wvidpn:   dma +%03lx: %08lx %08lx %08lx %08lx\n", i * 16, W[0], W[1], W[2], W[3]);
+    }
+
+    if (NT_SUCCESS(Status) && Used && Used <= 0x1000)
+    {
+        WV_DDI Submit = (WV_DDI)g_MiniportInitData.DxgkDdiSubmitCommand;
+        WV_ARG_SUBMITCOMMAND Sub;
+        KIRQL OldIrql;
+        LARGE_INTEGER Delay;
+
+        RtlZeroMemory(&Sub, sizeof(Sub));
+        Sub.hContext = g_WvPresentContext;
+        Sub.DmaBufferSegmentId = WV_APERTURE_SEGMENT;
+        Sub.DmaBufferPhysicalAddress = WV_PRESENT_DMA_OFFSET;
+        Sub.DmaBufferSize = 0x1000;
+        Sub.DmaBufferSubmissionStartOffset = 0;
+        Sub.DmaBufferSubmissionEndOffset = Used;
+        Sub.pDmaBufferPrivateData = Private;
+        Sub.DmaBufferPrivateDataSize = WV_PAGING_PRIVATE_SIZE;
+        Sub.DmaBufferPrivateDataSubmissionEndOffset = (ULONG)((PUCHAR)Arg.pDmaBufferPrivateData - Private);
+        Sub.SubmissionFenceId = ++g_WvPaging.NextFence;
+        Sub.Flags = 0;
+        Sub.NodeOrdinal = 0;
+
+        KeRaiseIrql(DISPATCH_LEVEL, &OldIrql);
+        Status = Submit(Context, &Sub);
+        KeLowerIrql(OldIrql);
+        DPRINT1("DxgKrnl: wvidpn: present real %s: SubmitCommand cerca %lu -> 0x%lx\n",
+                Names[Variant], Sub.SubmissionFenceId, (ULONG)Status);
+
+        Delay.QuadPart = -2000000;   /* 200 ms */
+        KeDelayExecutionThread(KernelMode, FALSE, &Delay);
+        DxgkIntNotifyDump("present real");
+    }
+
+    DxgkIntProbeVramDump("primaria tras el present real", 0, 4);
+    DxgkIntProbeVramDump("primaria tras el present real", 0x100000, 2);
+    ExFreePoolWithTag(Private, WV_TAG);
 }
 
 /*
@@ -2532,6 +2691,8 @@ WvGpuPresent(
     ULONG PrivateSize = 0;
     ULONG ResourceSize = 0;
     ULONG Bytes = Width * Height * 4;
+
+    g_WvPrimaryAlloc = hPrimary;
 
     if (!WvInMiniport(CreateAllocation) || !WvInMiniport(SetSourceAddress) ||
         !WvInMiniport(Present) || !g_WvShadow)
