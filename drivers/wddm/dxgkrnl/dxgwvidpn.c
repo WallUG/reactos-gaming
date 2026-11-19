@@ -64,7 +64,9 @@ static BOOLEAN g_WvGpuPresentReady;
 static WV_ARG_PRESENT g_WvPresentArg;
 static PVOID g_WvShadowAlloc;
 static ULONGLONG g_WvShadowAddress;
-static BOOLEAN g_WvGpuUsePresent = FALSE;
+static BOOLEAN g_WvGpuUsePresent = TRUE;
+/* Contexto de presentacion (no de sistema), aparte del de paginacion. */
+static PVOID g_WvPresentContext;
 static PULONG g_WvFront;
 static ULONG g_WvShadowWidth;
 static ULONG g_WvShadowHeight;
@@ -2130,6 +2132,38 @@ WvFillPrimary(
     }
 
     /*
+     * Contexto de PRESENTACION: CreateContext normal (Flags = 0, no de
+     * sistema), nodo 0, afinidad 1. Va aparte del de paginacion.
+     */
+    if (!g_WvPresentContext)
+    {
+        static const ULONG Tries[][2] = { {0, 1}, {0, 2}, {0, 0}, {1, 1}, {3, 1}, {3, 8} };
+        WV_ARG_CREATECONTEXT PArg;
+        ULONG i;
+
+        for (i = 0; i < RTL_NUMBER_OF(Tries); i++)
+        {
+            PVOID Created = NULL;
+
+            RtlZeroMemory(&PArg, sizeof(PArg));
+            PArg.hContext = &Created;
+            PArg.NodeOrdinal = Tries[i][0];
+            PArg.EngineAffinity = Tries[i][1];
+            PArg.Flags = 0;
+            Status = CreateContext(g_WvPaging.hDevice, &PArg);
+            DPRINT1("DxgKrnl: wvidpn: CreateContext PRESENTACION(nodo %lu afinidad 0x%lx, Flags 0) -> 0x%lx, contexto %p\n",
+                    PArg.NodeOrdinal, PArg.EngineAffinity, (ULONG)Status, PArg.hContext);
+            if (NT_SUCCESS(Status) && PArg.hContext)
+            {
+                g_WvPresentContext = PArg.hContext;
+                g_WvPresentArg.ContextCount = 1;
+                g_WvPresentArg.Context[0] = g_WvPresentContext;
+                break;
+            }
+        }
+    }
+
+    /*
      * 2. Experimento: el buffer de paginacion en la apertura (segmento 1,
      * direccion 0). Su mapeo y el de cada destino los escribe la CPU en la
      * tabla de paginas de la GPU; a la GPU se le manda el resto. Si la cerca
@@ -2377,7 +2411,11 @@ WvFillPrimary(
                     Again.PrimarySegment = WV_APERTURE_SEGMENT;
                     Again.PrimaryAddress = g_WvShadowAddress;
                     Again.hAllocation = g_WvShadowAlloc;
-                    Again.ContextCount = 0;
+                    if (g_WvPresentContext)
+                    {
+                        Again.ContextCount = 1;
+                        Again.Context[0] = g_WvPresentContext;
+                    }
                     Status = ((WV_DDI)g_MiniportInitData.DxgkDdiSetVidPnSourceAddress)(Context, &Again);
                     if (g_WvGpuUsePresent)
                         WvPresent(Context, &g_WvPresentArg);
@@ -2633,7 +2671,13 @@ WvGpuPresent(
     SourceArg.PrimarySegment = WV_APERTURE_SEGMENT;
     SourceArg.PrimaryAddress = g_WvShadowAddress;
     SourceArg.hAllocation = Info.hAllocation;
-    SourceArg.ContextCount = 0;
+    if (g_WvPresentContext)
+    {
+        SourceArg.ContextCount = 1;
+        SourceArg.Context[0] = g_WvPresentContext;
+    }
+    else
+        SourceArg.ContextCount = 0;
     SourceArg.Flags = 0;
 
     Status = SetSourceAddress(Context, &SourceArg);
