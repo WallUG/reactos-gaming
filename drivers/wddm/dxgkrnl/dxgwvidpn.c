@@ -2042,6 +2042,13 @@ WvFillPrimary(
             g_MiniportInitData.DxgkDdiPresentSurface,
             g_MiniportInitData.DxgkDdiSetVidPnSourceVisibility,
             g_MiniportInitData.DxgkDdiCommitVidPn);
+    DPRINT1("DxgKrnl: wvidpn: DDIs de memoria: CreateAllocation %p, CreateAllocation2 %p, DestroyAllocation %p, OpenAllocation %p, GetStandardAllocationDriverData %p, QueryAdapterInfo %p\n",
+            g_MiniportInitData.DxgkDdiCreateAllocation,
+            g_MiniportInitData.DxgkDdiCreateAllocation2,
+            g_MiniportInitData.DxgkDdiDestroyAllocation,
+            g_MiniportInitData.DxgkDdiOpenAllocation,
+            g_MiniportInitData.DxgkDdiGetStandardAllocationDriverData,
+            g_MiniportInitData.DxgkDdiQueryAdapterInfo);
 
     /* 1. El dispositivo del sistema */
     if (!g_WvPaging.hDevice)
