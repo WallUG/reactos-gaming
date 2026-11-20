@@ -305,7 +305,8 @@ DxgkIntProbeExpectedOffset(
     _In_ ULONG Physical,
     _In_ ULONG X,
     _In_ ULONG Y,
-    _In_ ULONG Width);
+    _In_ ULONG Width,
+    _In_ ULONG Height);
 
 ULONG
 DxgkIntProbeVramScan(
@@ -337,7 +338,7 @@ ULONG
  */
 /* 10.44: variante del orden de bloques de 8 KB (ver ProbeBlockSlot en dxgprobe.c): 0 filas, 1 teselas, 2 zigzag, 3 solo dir < 4 MB. */
 #ifndef WV_BLIT_VARIANT
-#define WV_BLIT_VARIANT 3
+#define WV_BLIT_VARIANT 0
 #endif
 #ifndef WV_BLIT_LINEAR
 #define WV_BLIT_LINEAR 0

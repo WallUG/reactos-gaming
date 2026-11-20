@@ -780,12 +780,29 @@ static const UCHAR g_ProbeSwizzleTable[2048] =
     0x1B, 0x06, 0x31, 0x2C, 0x06, 0x31, 0x2C, 0x1B, 0x31, 0x2C, 0x1B, 0x06, 0x2C, 0x1B, 0x06, 0x31,
 };
 
+/*
+ * 10.45: Modo del swizzle (la tabla Pair solo se calibro con Hi = 0..2: en base 0 y
+ * 768 filas, Y>>8 llega a 2; la entrada Hi = 3 vale 0 en las 2048 filas):
+ *   0 = original (Hi&3, la entrada Hi=3 de la tabla = 0)
+ *   1 = Hi=3 completado como el valor que falta de la fila (cuadrado latino); bit 22 ignorado
+ *   2 = como 1, y el bit 22 de la direccion se aplica con XOR al bit 0 de Hi
+ *   3 = como 1, y el bit 22 de la direccion se aplica con XOR al bit 1 de Hi
+ */
+#ifndef WV_SWZ_MODE
+#define WV_SWZ_MODE 1
+#endif
+/* 10.45: experimento de los 4 cuadrantes (fondo de color y modo distinto en cada uno). */
+#ifndef WV_BLIT_QUAD
+#define WV_BLIT_QUAD 1
+#endif
+
 static
 ULONG
 ProbeSwizzleLocal(
     _In_ ULONG X,
     _In_ ULONG Y,
-    _In_ ULONG Base)
+    _In_ ULONG Base,
+    _In_ ULONG Mode)
 {
     /*
      * X/Y son relativos a la superficie. Los bits 8/9 de Y hacen de bits 20/21
@@ -793,20 +810,62 @@ ProbeSwizzleLocal(
      * 20/21 de la direccion ABSOLUTA: (Base>>20) + (Y>>8). Con base 0 es
      * identico a la calibracion original.
      */
-    ULONG Hi = ((Base >> 20) + (Y >> 8)) & 3;
+    ULONG Sum = (Base >> 20) + (Y >> 8);
+    ULONG Hi = Sum & 3;
+
+    if (Mode == 2)
+        Hi ^= (Sum >> 2) & 1;
+    else if (Mode == 3)
+        Hi ^= ((Sum >> 2) & 1) << 1;
 
 #define B(v, k) (((v) >> (k)) & 1)
     ULONG Key = (B(X, 3) << 12) | (B(X, 4) << 11) | (B(X, 6) << 10) |
                 (B(X, 8) << 9) | (B(X, 9) << 8) |
                 (B(Y, 2) << 7) | (B(Y, 3) << 6) | (B(Y, 4) << 5) | (B(Y, 5) << 4) |
                 (B(Y, 6) << 3) | (B(Y, 7) << 2) | ((Hi & 1) << 1) | ((Hi >> 1) & 1);
-    ULONG Pair = (g_ProbeSwizzleTable[Key >> 2] >> ((Key & 3) * 2)) & 3;
+    ULONG Entry = g_ProbeSwizzleTable[Key >> 2];
+    ULONG Pair = (Entry >> ((Key & 3) * 2)) & 3;
     ULONG Index = B(X, 0) | (B(X, 1) << 1) | (B(Y, 0) << 2) |
                   ((B(X, 2) ^ B(Y, 1)) << 3) | ((B(X, 2) ^ B(Y, 2)) << 4) |
                   (B(Y, 5) << 7) | (B(Y, 2) << 8) | (B(X, 3) << 9) | (B(Y, 6) << 10);
 #undef B
 
+    if (Mode != 0 && (Key & 3) == 3)
+    {
+        /* Hi=3 sin calibrar: la fila es una permutacion de 0..3 (0+1+2+3 = 6). */
+        Pair = 6 - ((Entry & 3) + ((Entry >> 2) & 3) + ((Entry >> 4) & 3));
+    }
+
     return (Index ^ 8) | (Pair << 5);
+}
+
+/*
+ * 10.45: cuadrante de un bloque (0 arriba-izq, 1 arriba-der, 2 abajo-izq, 3 abajo-der)
+ * y sus parametros del experimento: modo del swizzle y color de fondo.
+ */
+static
+ULONG
+ProbeQuadrant(
+    _In_ ULONG X,
+    _In_ ULONG Y,
+    _In_ ULONG Width,
+    _In_ ULONG Height)
+{
+    return (X >= Width / 2 ? 1 : 0) | (Y >= Height / 2 ? 2 : 0);
+}
+
+static
+ULONG
+ProbeModeAt(
+    _In_ ULONG X,
+    _In_ ULONG Y,
+    _In_ ULONG Width,
+    _In_ ULONG Height)
+{
+    /* Q0 = original (control), Q1 = Hi=3 completado, Q2 = + bit22 en Hi0, Q3 = + bit22 en Hi1 */
+    if (WV_BLIT_QUAD)
+        return ProbeQuadrant(X, Y, Width, Height);
+    return WV_SWZ_MODE;
 }
 
 /*
@@ -846,11 +905,12 @@ DxgkIntProbeExpectedOffset(
     _In_ ULONG Physical,
     _In_ ULONG X,
     _In_ ULONG Y,
-    _In_ ULONG Width)
+    _In_ ULONG Width,
+    _In_ ULONG Height)
 {
     ULONG BlocksPerRow = (Width + 15) / 16;
     ULONG BlockX = X / 16, BlockY = Y / PROBE_BLOCK_ROWS;
-    ULONG Word = ProbeSwizzleLocal(BlockX * 16 + (X & 15), BlockY * PROBE_BLOCK_ROWS + (Y % PROBE_BLOCK_ROWS), Physical);
+    ULONG Word = ProbeSwizzleLocal(X, Y, Physical, ProbeModeAt(X, Y, Width, Height));
 
     return ProbeBlockSlot(BlockX, BlockY, BlocksPerRow) * PROBE_BLOCK_BYTES + Word * 4;
 }
@@ -964,9 +1024,18 @@ DxgkIntProbeVramBlit(
                 for (Column = 0; Column < 16; Column++)
                 {
                     ULONG X = X0 + Column;
+                    ULONG Value = (X < Width && Y < Height) ? Source[Y * Stride + X] : 0;
 
-                    Block[ProbeSwizzleLocal(X, Y, (ULONG)Physical)] =
-                        (X < Width && Y < Height) ? Source[Y * Stride + X] : 0;
+                    if (WV_BLIT_QUAD && X < Width && Y < Height)
+                    {
+                        /* El fondo (el color del pixel 0,0) se tine del color del cuadrante; el detalle se deja. */
+                        static const ULONG Tint[4] = { 0x00D02020, 0x0020C020, 0x002020D0, 0x00D0D020 };
+
+                        if (((Value ^ Source[0]) & 0xFFFFFF) == 0)
+                            Value = Tint[ProbeQuadrant(X, Y, Width, Height)];
+                    }
+
+                    Block[ProbeSwizzleLocal(X, Y, (ULONG)Physical, ProbeModeAt(X, Y, Width, Height))] = Value;
                 }
             }
 

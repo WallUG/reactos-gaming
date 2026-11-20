@@ -2613,9 +2613,9 @@ WvFillPrimary(
                 /* Centinela: primer y ultimo pixel de la sombra frente a lo que hay en la VRAM (layout esperado). */
                 {
                     ULONG OffFirst = WV_BLIT_LINEAR ? 0 :
-                        DxgkIntProbeExpectedOffset((ULONG)ScanBase, 0, 0, Width);
+                        DxgkIntProbeExpectedOffset((ULONG)ScanBase, 0, 0, Width, Height);
                     ULONG OffLast = WV_BLIT_LINEAR ? (Width * Height - 1) * 4 :
-                        DxgkIntProbeExpectedOffset((ULONG)ScanBase, Width - 1, Height - 1, Width);
+                        DxgkIntProbeExpectedOffset((ULONG)ScanBase, Width - 1, Height - 1, Width, Height);
                     ULONG VFirst = DxgkIntProbeVramRead1(ScanBase + OffFirst);
                     ULONG VLast = DxgkIntProbeVramRead1(ScanBase + OffLast);
                     ULONG SFirst = g_WvShadow[0];
