@@ -2351,11 +2351,30 @@ WvGpuNvLinearCopy(
     return WvSubmitPaging(Context, 0x48, 0x48 + N * 4, 0, What);
 }
 
+typedef struct _WV_DCOPY_VARIANT
+{
+    PCSTR Name;
+    ULONG Pattern;      /* SetRemapConstA */
+    ULONG LineLen;      /* LINE_LENGTH_IN (palabras) */
+    ULONG Width;        /* SetSrcWidth/SetDstWidth */
+    ULONG Launch;       /* LAUNCH_DMA */
+    BOOLEAN DstPhys;    /* OFFSET_OUT = fisica (sin +0x50000000) */
+    ULONG SrcBlk;       /* SetSrcBlockSize (0 = el del Fill) */
+    ULONG DstBlk;       /* SetDstBlockSize (0 = el del Fill) */
+} WV_DCOPY_VARIANT;
+
+/* Informe seccion 15: A = patron/longitudes, B = destino fisico, C/D = bloques GOB de NVIDIA. */
+static const WV_DCOPY_VARIANT g_WvDCopyVariants[] =
+{
+    { "A patron 00cc77cc, linea 256",       0x00CC77CC, 256, 256,  0x0606, FALSE, 0,      0      },
+    { "B destino FISICO, launch 0x2606",    0x00CC77CC, 256, 256,  0x2606, TRUE,  0,      0      },
+    { "C bloques GOB (0x1000)",             0x00CC77CC, 256, 256,  0x0606, FALSE, 0x1000, 0x1000 },
+    { "D GOB, ancho en bytes (1024)",       0x00CC77CC, 256, 1024, 0x0606, FALSE, 0x1000, 0x1000 },
+};
+
 /*
- * COPIA = EL COMANDO DEL FILL DEL DRIVER (41 palabras) con solo cambiados:
- * origen/destino (OffsetIn/OutUpper+Lower, aparecen dos veces), el patron
- * (SetRemapConstA, a 0) y SetRemapComponents (0x00030004 -> 0x03136610,
- * DST_X=SRC_X). Se manda DESPUES de un Fill del driver (canal preparado).
+ * COPIA = EL COMANDO DEL FILL DEL DRIVER (41 palabras) con cambiados: origen/destino,
+ * patron, componentes, longitudes, launch y tamanos de bloque segun la variante.
  * SrcVa/DstVa son VAs de GPU (VA == fisica + 0x50000000 en el rango mapeado).
  */
 static
@@ -2365,6 +2384,7 @@ WvGpuDriverCopy(
     _In_ ULONG SrcVa,
     _In_ ULONG DstVa,
     _In_ ULONG Components,
+    _In_ const WV_DCOPY_VARIANT *V,
     _In_ PCSTR What)
 {
     ULONG k, Words = sizeof(g_WvDriverFillCopy) / 4, Hits = 0;
@@ -2377,6 +2397,9 @@ WvGpuDriverCopy(
     RtlCopyMemory(g_WvPaging.Buffer + 0x48, g_WvDriverFillCopy, sizeof(g_WvDriverFillCopy));
     W = (PULONG)(g_WvPaging.Buffer + 0x48);
 
+    if (V->DstPhys)
+        DstVa &= 0x0FFFFFFF;
+
     for (k = 0; k + 4 < Words; k++)
     {
         if (W[k] == 0x20048100)          /* InUpper, InLower, OutUpper, OutLower */
@@ -2386,20 +2409,31 @@ WvGpuDriverCopy(
         }
         else if (W[k] == 0x20028106)     /* LineLengthIn, LineCount */
         {
-            /* Solo 64 B x 128 filas = un bloque de 8 KB: el destino 0x308000 no se sale de los 64 KB mapeados. */
-            W[k + 1] = 0x10;
+            W[k + 1] = V->LineLen;
+            W[k + 2] = 1;
         }
         else if (W[k] == 0x200381c0)     /* RemapConstA, ConstB, Components */
         {
-            W[k + 1] = 0;
+            W[k + 1] = V->Pattern;
             W[k + 3] = Components;
         }
+        else if (W[k] == 0x200281c4 || W[k] == 0x200281cb)   /* Dst/SrcWidth, Height */
+        {
+            W[k + 1] = V->Width;
+            W[k + 2] = 1;
+        }
+        else if (W[k] == 0x200181c3 && V->DstBlk)
+            W[k + 1] = V->DstBlk;
+        else if (W[k] == 0x200181ca && V->SrcBlk)
+            W[k + 1] = V->SrcBlk;
+        else if (W[k] == 0x200180c0)
+            W[k + 1] = V->Launch;
     }
 
     if (g_WvPaging.Private)
         ((PULONG)g_WvPaging.Private)[1] = 0xEC;
-    DPRINT1("DxgKrnl: wvidpn: ===== GPU: copia = Fill del driver con direcciones/remap cambiados (%s): VA 0x%lx -> 0x%lx, componentes %08lx, %lu sitios =====\n",
-            What, SrcVa, DstVa, Components, Hits);
+    DPRINT1("DxgKrnl: wvidpn: ===== GPU: copia = Fill del driver, variante %s (%s): VA 0x%lx -> 0x%lx, componentes %08lx, %lu sitios =====\n",
+            V->Name, What, SrcVa, DstVa, Components, Hits);
     WvDumpCmd(What, W, Words);
 
     return WvSubmitPaging(Context, 0x48, 0xEC, 0, What);
@@ -2475,23 +2509,31 @@ WvBlitExperiments(
          * 1 componente: 0x00030000 (el Fill es lo mismo con DST_X=CONST_A, 0x00030004).
          */
         static const ULONG Comps[] = { 0x00030000, 0x03136610 };
-        ULONG ci, Pre, Res, Can, Won = 0;
+        ULONG ci, vi, Pre, Res, Can, Won = 0;
+        const WV_DCOPY_VARIANT *WonV = NULL;
 
+        for (vi = 0; vi < sizeof(g_WvDCopyVariants) / sizeof(g_WvDCopyVariants[0]) && !Won; vi++)
         for (ci = 0; ci < sizeof(Comps) / sizeof(Comps[0]) && !Won; ci++)
         {
+            const WV_DCOPY_VARIANT *V = &g_WvDCopyVariants[vi];
+
+            /* Canario al principio de cada variante: si el canal murio, el Fill lo revive. */
             Pre = WvCanary(Context);
             if (Pre != 0x00CC77CC)
                 Pre = WvCanary(Context);
             WvVramSet(0x308000, 0x22222222, 16);
-            WvGpuDriverCopy(Context, 0x50300000, 0x50308000, Comps[ci], "copia del Fill del driver");
+            WvGpuDriverCopy(Context, 0x50300000, 0x50308000, Comps[ci], V, "copia del Fill del driver");
             Res = DxgkIntProbeVramRead1(0x308000);
             Can = WvCanary(Context);
-            DPRINT1("DxgKrnl: wvidpn: COPIA DEL FILL DEL DRIVER: componentes %08lx, canario previo %08lx, destino fisico 0x308000 = %08lx (copia = 00cc77cc, nada = 22222222), canario despues %08lx\n",
-                    Comps[ci], Pre, Res, Can);
+            DPRINT1("DxgKrnl: wvidpn: COPIA DEL FILL DEL DRIVER: variante %s, componentes %08lx, canario previo %08lx, destino fisico 0x308000 = %08lx (copia = 00cc77cc, nada = 22222222), canario despues %08lx\n",
+                    V->Name, Comps[ci], Pre, Res, Can);
             if (Res == 0x00CC77CC)
+            {
                 Won = Comps[ci];
+                WonV = V;
+            }
             else if (Can != 0x00CC77CC)
-                DPRINT1("DxgKrnl: wvidpn: los componentes %08lx matan el canal\n", Comps[ci]);
+                DPRINT1("DxgKrnl: wvidpn: la variante %s (componentes %08lx) mata el canal\n", V->Name, Comps[ci]);
         }
 
         if (Won)
@@ -2503,7 +2545,7 @@ WvBlitExperiments(
                 g_WvShadow[0] = 0x00123456;
             WvVramSet(0x308000, 0x22222222, 16);
             WvCanary(Context);
-            WvGpuDriverCopy(Context, 0x810000, 0x50308000, Won, "copia de la sombra (Fill del driver)");
+            WvGpuDriverCopy(Context, 0x810000, 0x50308000, Won, WonV, "copia de la sombra (Fill del driver)");
             DPRINT1("DxgKrnl: wvidpn: COPIA DE LA SOMBRA (VA 0x810000) con el comando del driver: destino %08lx (copia = 00123456, nada = 22222222)\n",
                     DxgkIntProbeVramRead1(0x308000));
             WvCanary(Context);
