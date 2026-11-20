@@ -2853,10 +2853,22 @@ WvWindowExperiment(
 
 #endif /* WV_WINDOW_EXP */
 
-/* Log 20-nov 06:55: la lectura de RAM artificial (5 variantes de PTE) da 11111111: apagada, se prueba la presentacion directa. */
+/*
+ * Log 20-nov 07:04: el volcado de la PDE[10] da la tabla grande en 0x7FC27000 (sin
+ * cabecera: PTE 0..23 a cero, las 24 PTE de VRAM del driver son la 24..47 =
+ * 0x7FC270C0..0x7FC2717F) y la PTE 48 esta en 0x7FC27180. El experimento viejo
+ * escribia en g_WvSavedPteAddr + 48*8 = 0x7FC27240 = PTE 72 (VA 0x50900000) y leia
+ * la VA 0x50600000 (PTE 48): nunca podia funcionar. Se vuelve a activar con la
+ * ranura correcta.
+ */
 #ifndef WV_RAM_READ_EXP
-#define WV_RAM_READ_EXP 0
+#define WV_RAM_READ_EXP 1
 #endif
+/* Base de la tabla grande de la PDE[10] (VA 0x50000000, PTE de 128 KB) = direccion guardada - 24 PTE. */
+#ifndef WV_PRIMARY_PROBE
+#define WV_PRIMARY_PROBE 0
+#endif
+#define WV_PTE_SLOT_ADDR(Slot) (g_WvSavedPteAddr - 24 * 8 + (ULONGLONG)(Slot) * 8)
 #if WV_RAM_READ_EXP
 static BOOLEAN WvGpuReadRamExperiment(_In_ PVOID Context);
 #endif
@@ -3080,6 +3092,7 @@ WvBlitExperiments(
     }
 
     /* Es la primaria (fisica 0x0) alcanzable por la GPU? Fill a la VA 0x50000000. */
+#if WV_PRIMARY_PROBE
     {
         ULONG P;
 
@@ -3089,6 +3102,10 @@ WvBlitExperiments(
         DPRINT1("DxgKrnl: wvidpn: PRIMARIA FISICA 0x0 via Fill VA 0x50000000: %08lx (00cc77cc = MAPEADA, 11111111 = NO mapeada: hay que mover el scanout al rango 0x300000)\n", P);
         WvCanary(Context);
     }
+#else
+    /* Log 20-nov 07:04: la PTE 0 de la PDE[10] (VA 0x50000000) esta a CERO: el Fill alli provoca un fallo de pagina y MATA el canal. Omitido. */
+    DPRINT1("DxgKrnl: wvidpn: PRIMARIA via Fill VA 0x50000000 omitida (PTE 0 sin mapear: mata el canal)\n");
+#endif
 
     if (g_WvGpuCopyReady)
     {
@@ -3215,9 +3232,9 @@ WvGpuReadRamExperiment(
     ULONG v, k;
     BOOLEAN Alive = TRUE;
 
-    if (!g_WvSavedPteBytes)
+    if (!g_WvSavedPteBytes || g_WvSavedPteAddr != 0x7FC270C0)
     {
-        DPRINT1("DxgKrnl: wvidpn: LECTURA DE RAM omitida: no se guardo la tabla del driver\n");
+        DPRINT1("DxgKrnl: wvidpn: LECTURA DE RAM omitida: no se guardo la tabla del driver (o no esta en 0x7FC270C0: %llx)\n", g_WvSavedPteAddr);
         return TRUE;
     }
     if (!WvReviveChannel(Context, "antes de la lectura de RAM"))
@@ -3246,19 +3263,48 @@ WvGpuReadRamExperiment(
         Ram[k] = 0x5A5A5A5A;
 
     DPRINT1("DxgKrnl: wvidpn: ===== EXPERIMENTO: LA GPU LEE LA RAM (bloque de 128 KB en la fisica 0x%llx) =====\n", Phys);
-    for (v = 0; v < RTL_NUMBER_OF(V) && !g_WvGpuReadsRam; v++)
+    /*
+     * CONTROL: una PTE de VRAM (kind 0xFE) en la MISMA ranura 48. Si la GPU copia
+     * 33333333 desde la VA 0x50600000, la ranura vale y lo que falla es el tipo de
+     * pagina de la RAM. Destino 0x308000 (VA 0x50308000): el canario 0x300000 no se toca.
+     */
+    {
+        ULONG Pte[2], Seen;
+
+        WvReapplyDriverTableQuiet();
+        Pte[0] = (0x340000 >> 12 << 4) | 1;
+        Pte[1] = 0x00000FE0;
+        WvVramSet(0x340000, 0x33333333, 16);
+        DxgkIntProbeVramWrite(WV_PTE_SLOT_ADDR(48), Pte, 2);
+        DxgkIntProbeVramDump("PTE 48 (control VRAM)", WV_PTE_SLOT_ADDR(48), 4);
+        WvVramSet(0x308000, 0x11111111, 16);
+        WvGpuReplayFillEx(Context, 0x50600000, 0x50308000, 0, FALSE, 0x1040, 0x80, 0x1, 0x606, "control VRAM ranura 48");
+        Seen = DxgkIntProbeVramRead1(0x308000);
+        DPRINT1("DxgKrnl: wvidpn: CONTROL RANURA 48 con VRAM (0x340000): PTE %08lx %08lx, destino 0x308000 = %08lx (33333333 = LA RANURA 48 FUNCIONA, 11111111 = nada)\n",
+                Pte[0], Pte[1], Seen);
+        if (Seen == 0x33333333)
+            DPRINT1("DxgKrnl: wvidpn: *** HITO: la PTE 48 (0x7FC27180) escrita por PRAMIN es leida por la GPU ***\n");
+        WvReapplyDriverTableQuiet();
+        if (!WvReviveChannel(Context, "tras el control de la ranura 48"))
+        {
+            DPRINT1("DxgKrnl: wvidpn: *** EL CONTROL DE LA RANURA 48 MATA EL CANAL y no revive ***\n");
+            Alive = FALSE;
+        }
+    }
+
+    for (v = 0; Alive && v < RTL_NUMBER_OF(V) && !g_WvGpuReadsRam; v++)
     {
         ULONG Pte[2], Seen;
 
         WvReapplyDriverTableQuiet();
         Pte[0] = (ULONG)((Phys >> 12) << 4) | 1;
         Pte[1] = V[v].Hi;
-        DxgkIntProbeVramWrite(g_WvSavedPteAddr + 48 * 8, Pte, 2);   /* PTE 48 = VA 0x50600000; la 24 es la del destino 0x50300000 */
+        DxgkIntProbeVramWrite(WV_PTE_SLOT_ADDR(48), Pte, 2);   /* PTE 48 = VA 0x50600000 = 0x7FC27180 */
 
-        WvVramSet(0x300000, 0x11111111, 16);
-        WvGpuReplayFillEx(Context, 0x50600000, 0x50300000, 0, FALSE, 0x1040, 0x80, 0x1, 0x606, "lectura de RAM");
-        Seen = DxgkIntProbeVramRead1(0x300000);
-        DPRINT1("DxgKrnl: wvidpn: LECTURA DE RAM [%s] PTE %08lx %08lx: destino 0x300000 = %08lx (5a5a5a5a = LA GPU LEE LA RAM, 11111111 = nada); RAM[0] = %08lx\n",
+        WvVramSet(0x308000, 0x11111111, 16);
+        WvGpuReplayFillEx(Context, 0x50600000, 0x50308000, 0, FALSE, 0x1040, 0x80, 0x1, 0x606, "lectura de RAM");
+        Seen = DxgkIntProbeVramRead1(0x308000);
+        DPRINT1("DxgKrnl: wvidpn: LECTURA DE RAM [%s] PTE %08lx %08lx: destino 0x308000 = %08lx (5a5a5a5a = LA GPU LEE LA RAM, 11111111 = nada); RAM[0] = %08lx\n",
                 V[v].Name, Pte[0], Pte[1], Seen, Ram[0]);
         if (Seen == 0x5A5A5A5A)
         {
@@ -3272,6 +3318,11 @@ WvGpuReadRamExperiment(
             Alive = FALSE;
             break;
         }
+    }
+    /* La ranura 48 se deja a cero otra vez. */
+    {
+        ULONG Zero[2] = { 0, 0 };
+        DxgkIntProbeVramWrite(WV_PTE_SLOT_ADDR(48), Zero, 2);
     }
     if (!g_WvGpuReadsRam)
         DPRINT1("DxgKrnl: wvidpn: LECTURA DE RAM: la GPU NO lee la RAM con estas variantes: PLAN B = la CPU copia la sombra a la VRAM (PRAMIN) y el scanout esta en 0x%lx\n",
@@ -3635,7 +3686,7 @@ WvFillPrimary(
                 DxgkIntProbeVramDump("destino despues (final de 3 MB)", 0x5FFFF0, 4);
 
                 /* Como ha quedado la tabla de la apertura en la VRAM. */
-                DxgkIntProbeVramDump("tabla de la apertura", 0x7FC270C8, 8);
+                DxgkIntProbeVramDump("PTE 24..27 de la PDE[10]", 0x7FC270C0, 8);
 
                 /*
                  * Variante 1 (tabla del driver interceptada y escrita por
@@ -3853,6 +3904,14 @@ WvFillPrimary(
             WvGpuReplayFill(Context, 0x50000000 + g_WvScanoutBase, 0x50000000 + g_WvScanoutBase,
                             0x00CC77CC, TRUE, 0x1040, 0x80, 0x1, "base del scanout");
             Seen = DxgkIntProbeVramRead1(g_WvScanoutBase);
+            if (Seen != 0x00CC77CC && WvReviveChannel(Context, "antes de mover el scanout"))
+            {
+                WvReapplyDriverTableQuiet();
+                WvVramSet(g_WvScanoutBase, 0x22222222, 16);
+                WvGpuReplayFill(Context, 0x50000000 + g_WvScanoutBase, 0x50000000 + g_WvScanoutBase,
+                                0x00CC77CC, TRUE, 0x1040, 0x80, 0x1, "base del scanout (tras revivir)");
+                Seen = DxgkIntProbeVramRead1(g_WvScanoutBase);
+            }
             g_WvScanoutMapped = (Seen == 0x00CC77CC);
             DPRINT1("DxgKrnl: wvidpn: BASE DEL SCANOUT 0x%lx via Fill VA 0x%lx: %08lx (00cc77cc = MAPEADA, 22222222 = no) -> %s\n",
                     g_WvScanoutBase, 0x50000000 + g_WvScanoutBase, Seen,

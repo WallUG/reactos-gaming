@@ -323,14 +323,18 @@ DxgkIntProbeChannelDump(VOID)
                         Ch, Idx, D0, D0, D1, D1,
                         D0 & 0xFFFFFFF0, (ULONGLONG)(D0 & 0xFFFFFFF0) << 8, (ULONGLONG)(D0 & 0xFFFFFFF0) << 12,
                         D1 & 0xFFFFFFF0, (ULONGLONG)(D1 & 0xFFFFFFF0) << 8, (ULONGLONG)(D1 & 0xFFFFFFF0) << 12);
-                /* La tabla grande de la PDE[10] (VA 0x50000000): las PTE 22..29 (la 24 = 0x50300000) y 46..53 (la 48 = 0x50600000). */
+                /*
+                 * La tabla grande de la PDE[10] (VA 0x50000000, PTE de 128 KB, 8 bytes): SIN cabecera.
+                 * Se vuelcan la 0..63 completas y la 72..79 (donde escribia por error el experimento viejo).
+                 * dword1 de la PDE = puntero a la tabla PEQUENA (>>4<<12), no un limite.
+                 */
                 if (Idx == 10 && Big && Big < 0x200000000ull)
                 {
                     ULONG P[16], q;
 
-                    for (q = 0; q < 2; q++)
+                    for (q = 0; q < 9; q++)
                     {
-                        ULONG First = q ? 46 : 22;
+                        ULONG First = (q < 8) ? q * 8 : 72;
 
                         RtlZeroMemory(P, sizeof(P));
                         ProbeVramAccess(Big + First * 8, P, 16, FALSE, FALSE);
