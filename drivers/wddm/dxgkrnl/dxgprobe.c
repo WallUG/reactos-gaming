@@ -290,21 +290,124 @@ ProbeReadTable(
  * por PDE) y de la VA 0x810000 (indice 0): dicen que tabla de PTE usa cada
  * una y en que direccion fisica esta. Se imprimen en crudo, sin decodificar.
  */
+/*
+ * 10.32 (B1): una PTE (8 bytes) de una tabla leida segun la apertura de la PDE.
+ * Imprime la PTE que cubre Va (tabla grande: 128 KB por PTE; pequena: 4 KB) y las 3 siguientes.
+ */
+static
+VOID
+ProbeShowPteForVa(
+    _In_ ULONG Ch,
+    _In_ ULONGLONG Va,
+    _In_ PCSTR Which,
+    _In_ ULONG Aperture,
+    _In_ ULONGLONG Table,
+    _In_ ULONG PageShift)
+{
+    ULONG Index = (ULONG)((Va & 0x07FFFFFF) >> PageShift);
+    ULONG Pte[8];
+
+    if (!Table || !Aperture)
+    {
+        DPRINT1("DxgKrnl: canales: canal %lu: VA 0x%llx: tabla %s no existe (apertura %lu)\n", Ch, Va, Which, Aperture);
+        return;
+    }
+    ProbeReadTable(Aperture, Table + (ULONGLONG)Index * 8, Pte, 8);
+    DPRINT1("DxgKrnl: canales: canal %lu: VA 0x%llx tabla %s (apertura %lu) 0x%llx PTE %lu en 0x%llx: %08lx:%08lx %08lx:%08lx %08lx:%08lx %08lx:%08lx -> PTE: valida %lu, fisica 0x%llx, apertura %lu, kind 0x%lx\n",
+            Ch, Va, Which, Aperture, Table, Index, Table + (ULONGLONG)Index * 8,
+            Pte[0], Pte[1], Pte[2], Pte[3], Pte[4], Pte[5], Pte[6], Pte[7],
+            Pte[0] & 1, (ULONGLONG)(Pte[0] & 0xFFFFFFF0) << 8, (Pte[1] >> 1) & 3, (Pte[1] >> 4) & 0xFF);
+}
+
+/* Resumen de la PDE que cubre Va: cual es, y las PTE de la VA en las dos tablas. */
+static
+VOID
+ProbeSummarizeVa(
+    _In_ ULONG Ch,
+    _In_ ULONGLONG Pd,
+    _In_ ULONG PdAperture,
+    _In_ ULONGLONG Va,
+    _In_ PCSTR Name)
+{
+    ULONG Idx = (ULONG)(Va >> 27);
+    ULONG Pde[2];
+    ULONG BigAp, SmallAp;
+    ULONGLONG Big, Small;
+
+    ProbeReadTable(PdAperture, Pd + (ULONGLONG)Idx * 8, Pde, 2);
+    /* En una PDE: dword0 = tabla grande, dword1 = tabla pequena; bits 2:1 = apertura (1 = VRAM en esta decodificacion). */
+    Big = (ULONGLONG)(Pde[0] & 0xFFFFFFF0) << 8;
+    Small = (ULONGLONG)(Pde[1] & 0xFFFFFFF0) << 8;
+    BigAp = Pde[0] & 3;
+    SmallAp = Pde[1] & 3;
+    DPRINT1("DxgKrnl: canales: canal %lu: [%s] VA 0x%llx -> PDE[%lu] en 0x%llx: %08lx %08lx: tabla grande 0x%llx (apertura %lu), tabla pequena 0x%llx (apertura %lu)%s\n",
+            Ch, Name, Va, Idx, Pd + (ULONGLONG)Idx * 8, Pde[0], Pde[1], Big, BigAp, Small, SmallAp,
+            (!Pde[0] && !Pde[1]) ? " *** LA PDE NO EXISTE: la VA NO esta paginada en este contexto ***" : "");
+    if (Pde[0] || Pde[1])
+    {
+        ProbeShowPteForVa(Ch, Va, "grande", BigAp, Big, 17);
+        ProbeShowPteForVa(Ch, Va, "pequena", SmallAp, Small, 12);
+    }
+}
+
+/*
+ * Vuelca un PDB (en VRAM o en RAM) con el mapa completo de las PDE y, aparte, el resumen
+ * de las VA que importan: 0x810000 (sombra), 0x800000 (apertura), 0x8000000 (indice 1),
+ * 0x50300000 (la VRAM mapeada, indice 10) y la zona de la PDE[34] (RAM del driver).
+ */
+static
+VOID
+ProbeDumpPdb(
+    _In_ ULONG Ch,
+    _In_ ULONGLONG Pd,
+    _In_ ULONG PdAperture)
+{
+    static ULONG Pdes[512];
+    ULONG Pdb[4], Idx, NonZero = 0;
+
+    RtlZeroMemory(Pdb, sizeof(Pdb));
+    ProbeReadTable(PdAperture, Pd, Pdb, 4);
+    DPRINT1("DxgKrnl: canales: canal %lu: PDB 0x%llx (apertura %lu): %08lx %08lx %08lx %08lx\n", Ch, Pd, PdAperture, Pdb[0], Pdb[1], Pdb[2], Pdb[3]);
+
+    RtlZeroMemory(Pdes, sizeof(Pdes));
+    ProbeReadTable(PdAperture, Pd, Pdes, 512);
+    for (Idx = 0; Idx < 256; Idx++)
+    {
+        ULONG D0 = Pdes[Idx * 2], D1 = Pdes[Idx * 2 + 1];
+
+        if (!D0 && !D1)
+            continue;
+        NonZero++;
+        DPRINT1("DxgKrnl: canales: canal %lu: PDE[%lu] VA 0x%llx..0x%llx en 0x%llx: %08lx %08lx -> tabla grande 0x%llx (apertura %lu), tabla pequena 0x%llx (apertura %lu)\n",
+                Ch, Idx, (ULONGLONG)Idx << 27, ((ULONGLONG)Idx << 27) + 0x07FFFFFF, Pd + Idx * 8, D0, D1,
+                (ULONGLONG)(D0 & 0xFFFFFFF0) << 8, D0 & 3, (ULONGLONG)(D1 & 0xFFFFFFF0) << 8, D1 & 3);
+    }
+    DPRINT1("DxgKrnl: canales: canal %lu: %lu PDE no vacias de 256\n", Ch, NonZero);
+
+    ProbeSummarizeVa(Ch, Pd, PdAperture, 0x810000, "sombra 0x810000");
+    ProbeSummarizeVa(Ch, Pd, PdAperture, 0x800000, "apertura 0x800000");
+    ProbeSummarizeVa(Ch, Pd, PdAperture, 0x8000000, "indice 1 (0x8000000)");
+    ProbeSummarizeVa(Ch, Pd, PdAperture, 0x50300000, "VRAM mapeada 0x50300000");
+    ProbeSummarizeVa(Ch, Pd, PdAperture, 2ull << 27, "indice 2 (0x10000000)");
+    ProbeSummarizeVa(Ch, Pd, PdAperture, 34ull << 27, "PDE[34] (RAM del driver)");
+}
+
 VOID
 DxgkIntProbeChannelDump(VOID)
 {
-    ULONG Ch, Shown = 0;
+    static ULONGLONG Seen[16];
+    ULONG Ch, Shown = 0, NSeen = 0, k;
 
     if (!ProbeMapWholeBar0())
         return;
 
-    DPRINT1("DxgKrnl: canales: ===== PCCSR -> bloque de instancia -> PDB -> PDE (solo lectura) =====\n");
-    for (Ch = 0; Ch < 512 && Shown < 12; Ch++)
+    DPRINT1("DxgKrnl: canales: ===== 10.32 B1: PCCSR -> bloque de instancia -> PDB -> PDE (todos los canales, solo lectura) =====\n");
+    for (Ch = 0; Ch < 512 && Shown < 64; Ch++)
     {
         ULONG Inst = READ_REGISTER_ULONG((PULONG)(g_ProbeBar0 + 0x800000 + Ch * 8));
         ULONG Ctl = READ_REGISTER_ULONG((PULONG)(g_ProbeBar0 + 0x800004 + Ch * 8));
-        ULONGLONG InstAddr;
-        ULONG Blk[4], Pdb[4], Target;
+        ULONGLONG InstAddr, Pd;
+        ULONG Blk[4], Target, PdAp;
 
         if (!Inst && !Ctl)
             continue;
@@ -313,91 +416,33 @@ DxgkIntProbeChannelDump(VOID)
         InstAddr = (ULONGLONG)(Inst & 0x0FFFFFFF) << 12;
         DPRINT1("DxgKrnl: canales: canal %lu: INST %08lx CTL %08lx -> bloque 0x%llx destino %lu\n",
                 Ch, Inst, Ctl, InstAddr, Target);
-        if (Target != 0 || !(Inst & 0x80000000))
+        if (!(Inst & 0x80000000))
             continue;
 
+        /* El bloque de instancia en VRAM (destino 0) o en RAM (2/3). */
         RtlZeroMemory(Blk, sizeof(Blk));
-        ProbeVramAccess(InstAddr + 0x200, Blk, 4, FALSE, FALSE);
+        ProbeReadTable(Target == 0 ? 1 : Target, InstAddr + 0x200, Blk, 4);
         DPRINT1("DxgKrnl: canales: canal %lu: instancia+0x200: %08lx %08lx %08lx %08lx (PDB lo/hi, limite lo/hi)\n",
                 Ch, Blk[0], Blk[1], Blk[2], Blk[3]);
+
+        /* PDB: bits 1:0 de dword0 = destino (0 VRAM, 2/3 sistema), bit 2 = volatil. */
+        PdAp = (Blk[0] & 3) ? (Blk[0] & 3) : 1;
+        Pd = ((ULONGLONG)Blk[1] << 32) | (Blk[0] & 0xFFFFF000);
+        if (Pd == 0 || (PdAp == 1 && Pd > 0x200000000ull) || (PdAp >= 2 && Pd >= 0x100000000ull))
+            continue;
+        for (k = 0; k < NSeen; k++)
+            if (Seen[k] == (Pd | PdAp))
+                break;
+        if (k < NSeen)
         {
-            ULONGLONG Pd = ((ULONGLONG)Blk[1] << 32) | (Blk[0] & 0xFFFFF000);
-            static ULONG Pdes[512];
-            ULONG Idx, NonZero = 0;
-
-            if (Pd == 0 || Pd > 0x200000000ull || (Blk[0] & 6))
-                continue;   /* PDB en memoria del sistema o vacio */
-            RtlZeroMemory(Pdb, sizeof(Pdb));
-            ProbeVramAccess(Pd, Pdb, 4, FALSE, FALSE);
-            DPRINT1("DxgKrnl: canales: canal %lu: PDB 0x%llx: %08lx %08lx %08lx %08lx\n", Ch, Pd, Pdb[0], Pdb[1], Pdb[2], Pdb[3]);
-
-            /* MAPA COMPLETO: las 256 PDE (2 KB), cada una cubre 128 MB (VA = indice << 27). */
-            RtlZeroMemory(Pdes, sizeof(Pdes));
-            ProbeVramAccess(Pd, Pdes, 512, FALSE, FALSE);
-            for (Idx = 0; Idx < 256; Idx++)
-            {
-                ULONG D0 = Pdes[Idx * 2], D1 = Pdes[Idx * 2 + 1];
-                ULONGLONG Big = (ULONGLONG)(D0 & 0xFFFFFFF0) << 8;
-                ULONGLONG Small = (ULONGLONG)(D1 & 0xFFFFFFF0) << 8;
-                ULONG t;
-
-                if (!D0 && !D1)
-                    continue;
-                NonZero++;
-                DPRINT1("DxgKrnl: canales: canal %lu: PDE[%lu] VA 0x%llx..0x%llx en 0x%llx: %08lx %08lx -> tabla grande 0x%llx (valida %lu), tabla pequena 0x%llx\n",
-                        Ch, Idx, (ULONGLONG)Idx << 27, ((ULONGLONG)Idx << 27) + 0x07FFFFFF, Pd + Idx * 8, D0, D1,
-                        Big, D0 & 1, Small);
-                /* Crudo en decimal y las 3 decodificaciones del puntero (sin desplazar, << 8, << 12). */
-                DPRINT1("DxgKrnl: canales: canal %lu: PDE[%lu] CRUDO dword0 %08lx (%lu) dword1 %08lx (%lu); puntero grande: sin desplazar 0x%lx, <<8 0x%llx, <<12 0x%llx; pequeno: sin desplazar 0x%lx, <<8 0x%llx, <<12 0x%llx\n",
-                        Ch, Idx, D0, D0, D1, D1,
-                        D0 & 0xFFFFFFF0, (ULONGLONG)(D0 & 0xFFFFFFF0) << 8, (ULONGLONG)(D0 & 0xFFFFFFF0) << 12,
-                        D1 & 0xFFFFFFF0, (ULONGLONG)(D1 & 0xFFFFFFF0) << 8, (ULONGLONG)(D1 & 0xFFFFFFF0) << 12);
-                /*
-                 * La tabla grande de la PDE[10] (VA 0x50000000, PTE de 128 KB, 8 bytes): SIN cabecera.
-                 * Se vuelcan la 0..63 completas y la 72..79 (donde escribia por error el experimento viejo).
-                 * dword1 de la PDE = puntero a la tabla PEQUENA (>>4<<12), no un limite.
-                 */
-                if (Idx == 10 && Big && Big < 0x200000000ull)
-                {
-                    ULONG P[16], q;
-
-                    for (q = 0; q < 9; q++)
-                    {
-                        ULONG First = (q < 8) ? q * 8 : 72;
-
-                        RtlZeroMemory(P, sizeof(P));
-                        ProbeVramAccess(Big + First * 8, P, 16, FALSE, FALSE);
-                        DPRINT1("DxgKrnl: canales: canal %lu: PDE[10] tabla grande PTE %lu..%lu (0x%llx): %08lx:%08lx %08lx:%08lx %08lx:%08lx %08lx:%08lx %08lx:%08lx %08lx:%08lx %08lx:%08lx %08lx:%08lx\n",
-                                Ch, First, First + 7, Big + First * 8,
-                                P[0], P[1], P[2], P[3], P[4], P[5], P[6], P[7], P[8], P[9], P[10], P[11], P[12], P[13], P[14], P[15]);
-                    }
-                }
-                /* Primeras PTEs de cada tabla, en crudo. Apertura de la PDE: 0 invalida, 1 VRAM, 2/3 sistema. */
-                for (t = 0; t < 2; t++)
-                {
-                    ULONGLONG Tab = t ? Small : Big;
-                    ULONG Ap = (t ? D1 : D0) & 3;
-                    ULONG Pte[64], n, Show = 8;
-
-                    if (!Tab || !Ap || (Ap == 1 && Tab > 0x200000000ull))
-                        continue;
-                    if (Ap >= 2 && Ch != 0)
-                        continue;   /* tablas en RAM: solo se mapean para el canal 0 */
-                    /* 10.28: PDE[10] pequena (0x7FAA0000) y PDE[34] (sombra, en RAM): 32 entradas */
-                    if (Ch == 0 && (Idx == 10 || Idx == 34 || Idx == 8) && t)
-                        Show = 32;
-                    ProbeReadTable(Ap, Tab, Pte, Show * 2);
-                    for (n = 0; n < Show; n += 8)
-                        DPRINT1("DxgKrnl: canales: canal %lu: PDE[%lu] tabla %s (apertura %lu) 0x%llx PTE %lu..%lu: %08lx:%08lx %08lx:%08lx %08lx:%08lx %08lx:%08lx %08lx:%08lx %08lx:%08lx %08lx:%08lx %08lx:%08lx\n",
-                                Ch, Idx, t ? "pequena" : "grande", Ap, Tab + n * 8, n, n + 7,
-                                Pte[n * 2], Pte[n * 2 + 1], Pte[n * 2 + 2], Pte[n * 2 + 3], Pte[n * 2 + 4], Pte[n * 2 + 5], Pte[n * 2 + 6], Pte[n * 2 + 7],
-                                Pte[n * 2 + 8], Pte[n * 2 + 9], Pte[n * 2 + 10], Pte[n * 2 + 11], Pte[n * 2 + 12], Pte[n * 2 + 13], Pte[n * 2 + 14], Pte[n * 2 + 15]);
-                }
-            }
-            DPRINT1("DxgKrnl: canales: canal %lu: %lu PDE no vacias de 256\n", Ch, NonZero);
+            DPRINT1("DxgKrnl: canales: canal %lu: PDB 0x%llx ya volcado (mismo PDB que otro canal)\n", Ch, Pd);
+            continue;
         }
+        if (NSeen < 16)
+            Seen[NSeen++] = Pd | PdAp;
+        ProbeDumpPdb(Ch, Pd, PdAp);
     }
-    DPRINT1("DxgKrnl: canales: ===== FIN =====\n");
+    DPRINT1("DxgKrnl: canales: ===== FIN (%lu canales, %lu PDB distintos) =====\n", Shown, NSeen);
 }
 
 /*
@@ -481,6 +526,63 @@ DxgkIntProbeVramWrite(
 
 
 /* Bandas de 64 KB de colores, escritas por la CPU en la VRAM fisica */
+/* 10.32: rellena Words dwords de VRAM (por PRAMIN) con Value. */
+VOID
+DxgkIntProbeVramFill(
+    _In_ ULONGLONG Physical,
+    _In_ ULONG Words,
+    _In_ ULONG Value)
+{
+    ULONG Done = 0;
+
+    if (!ProbeMapWholeBar0())
+        return;
+    while (Done < Words)
+    {
+        ULONG n = min(Words - Done, 0x1000);
+
+        ProbeVramAccess(Physical + (ULONGLONG)Done * 4, &Value, n, TRUE, TRUE);
+        Done += n;
+    }
+}
+
+/*
+ * 10.32 (B3): cuenta los dwords distintos de Fill en [Physical, +Words*4) y busca el centinela.
+ * Devuelve el numero de cambiados; *SentOff = desplazamiento en bytes de la primera aparicion
+ * del centinela (0xFFFFFFFF si no aparece).
+ */
+ULONG
+DxgkIntProbeVramScan(
+    _In_ ULONGLONG Physical,
+    _In_ ULONG Words,
+    _In_ ULONG Fill,
+    _In_ ULONG Sentinel,
+    _Out_ PULONG SentOff)
+{
+    static ULONG Buf[0x400];
+    ULONG Done = 0, Changed = 0, k;
+
+    *SentOff = 0xFFFFFFFF;
+    if (!ProbeMapWholeBar0())
+        return 0;
+    ProbeSettleDelay(150);
+    while (Done < Words)
+    {
+        ULONG n = min(Words - Done, 0x400);
+
+        ProbeVramAccess(Physical + (ULONGLONG)Done * 4, Buf, n, FALSE, FALSE);
+        for (k = 0; k < n; k++)
+        {
+            if (Buf[k] != Fill)
+                Changed++;
+            if (Buf[k] == Sentinel && *SentOff == 0xFFFFFFFF)
+                *SentOff = (Done + k) * 4;
+        }
+        Done += n;
+    }
+    return Changed;
+}
+
 VOID
 DxgkIntProbeVramPattern(
     _In_ ULONGLONG Physical,

@@ -54,6 +54,7 @@ WvPresent(
 static ULONG g_WvNvCopyVariant;
 static BOOLEAN g_WvDriverCopyOk;
 static VOID WvRealPresentTry(_In_ PVOID Context, _In_ ULONG Variant, _In_ ULONG Width, _In_ ULONG Height);
+static VOID WvB2DriverBlitToVram(_In_ PVOID Context, _In_ PVOID hPrimary, _In_ ULONG Width, _In_ ULONG Height);
 
 #include <debug.h>
 #include <reactos/rddm/rddm_private.h>
@@ -2935,6 +2936,114 @@ WvWindowExperiment(
 static BOOLEAN WvGpuReadRamExperiment(_In_ PVOID Context);
 #endif
 
+/*
+ * 10.32: COPIA DE VERDAD, VRAM -> VRAM, con el remap DST_X = SRC_X (el "no copying" real).
+ * Todo en VA ya mapeadas (0x50304000 -> 0x50308000). El comando va por canal sin tocar la tabla.
+ * Launch: 0x686 (PITCH en el origen) / 0x206 (REMAP_ENABLE = FALSE) / 0x606 (el del Fill).
+ * Components: 0x03136610 (SRC_X/SRC_Y, COMPONENT_SIZE=FOUR, NUM_SRC=TWO, NUM_DST=FOUR) o 0.
+ * Formato = pipelineLinearTransfer de NVIDIA: OffsetIn/Out (4 palabras), PitchIn/Out, LineLength, LineCount.
+ */
+static
+NTSTATUS
+WvGpuNvVirtCopy(
+    _In_ PVOID Context,
+    _In_ ULONG SrcVa,
+    _In_ ULONG DstVa,
+    _In_ ULONG LineLen,
+    _In_ ULONG Pitch,
+    _In_ ULONG Launch,
+    _In_ ULONG Components,
+    _In_ PCSTR What)
+{
+    PULONG W;
+    ULONG N = 0;
+
+    if (!g_WvPaging.Buffer || !g_WvPaging.hContext)
+        return STATUS_UNSUCCESSFUL;
+
+    RtlZeroMemory(g_WvPaging.Buffer, 0x200);
+    W = (PULONG)(g_WvPaging.Buffer + 0x48);
+
+    W[N++] = 0x20018014; W[N++] = 0x00000000;
+    W[N++] = 0x2001800b; W[N++] = 0x48000001;
+    if (Components)
+    {
+        W[N++] = 0x200181c2; W[N++] = Components;                /* SET_REMAP_COMPONENTS */
+    }
+    W[N++] = 0x20048100; W[N++] = 0; W[N++] = SrcVa; W[N++] = 0; W[N++] = DstVa;
+    W[N++] = 0x20028104; W[N++] = Pitch; W[N++] = Pitch;          /* PITCH_IN / PITCH_OUT */
+    W[N++] = 0x20028106; W[N++] = LineLen; W[N++] = 1;            /* LINE_LENGTH_IN / LINE_COUNT */
+    W[N++] = 0x200180c0; W[N++] = Launch;
+
+    if (g_WvPaging.Private)
+        ((PULONG)g_WvPaging.Private)[1] = 0x48 + N * 4;
+    DPRINT1("DxgKrnl: wvidpn: ===== GPU: copia NV virtual %s: VA 0x%lx -> 0x%lx, linea %lu, pitch 0x%lx, launch %04lx, remap %08lx =====\n",
+            What, SrcVa, DstVa, LineLen, Pitch, Launch, Components);
+    WvDumpCmd(What, W, N);
+    return WvSubmitPaging(Context, 0x48, 0x48 + N * 4, 0, What);
+}
+
+/*
+ * Se ejecuta el ULTIMO (tras todos los demas experimentos): si cuelga el motor, se dice y se para.
+ * Canario antes y despues de cada variante; centinela de origen 33333333 en 0x304000, destino 22222222 en 0x308000.
+ */
+static
+VOID
+WvRemapRetry(
+    _In_ PVOID Context)
+{
+    static const struct { PCSTR Name; BOOLEAN NvCmd; ULONG Launch; ULONG Comps; ULONG Len; ULONG Pitch; } V[] = {
+        { "Fill del driver + remap SRC_X 0x03136610, launch 0606", FALSE, 0x0606, 0x03136610, 16,  0x40 },
+        { "Fill del driver + remap SRC_X 0x00030000, launch 0606", FALSE, 0x0606, 0x00030000, 32,  0x40 },
+        { "NVIDIA lineal, remap 0x03136610, launch 0686 (pitch en origen)", TRUE, 0x0686, 0x03136610, 16, 0x40 },
+        { "NVIDIA lineal, sin remap, launch 0206 (REMAP_ENABLE=FALSE)",     TRUE, 0x0206, 0,          0x40, 0x40 },
+        { "NVIDIA lineal, sin remap, launch 0686",                          TRUE, 0x0686, 0,          0x40, 0x40 },
+    };
+    ULONG i;
+    BOOLEAN Won = FALSE;
+
+    DPRINT1("DxgKrnl: wvidpn: ===== 10.32 REMAP DST_X=SRC_X (copia de verdad, el ultimo experimento) =====\n");
+    for (i = 0; i < RTL_NUMBER_OF(V) && !Won; i++)
+    {
+        ULONG Pre, Res, Can;
+
+        Pre = WvCanary(Context);
+        if (Pre != 0x00CC77CC && !WvReviveChannel(Context, "antes del remap"))
+        {
+            DPRINT1("DxgKrnl: wvidpn: *** REMAP: el canal no vive antes de la variante %lu: se para ***\n", i);
+            return;
+        }
+        WvVramSet(0x304000, 0x33333333, 32);
+        WvVramSet(0x308000, 0x22222222, 32);
+        if (!V[i].NvCmd)
+        {
+            WV_DCOPY_VARIANT Dv;
+
+            Dv.Name = V[i].Name; Dv.Pattern = 0; Dv.LineLen = V[i].Len; Dv.Width = V[i].Len;
+            Dv.Launch = V[i].Launch; Dv.DstPhys = FALSE; Dv.SrcBlk = 0; Dv.DstBlk = 0;
+            WvGpuDriverCopy(Context, 0x50304000, 0x50308000, V[i].Comps, &Dv, "remap SRC_X con el Fill del driver");
+        }
+        else
+            WvGpuNvVirtCopy(Context, 0x50304000, 0x50308000, V[i].Len, V[i].Pitch, V[i].Launch, V[i].Comps, "remap NVIDIA");
+        Res = DxgkIntProbeVramRead1(0x308000);
+        Can = WvCanary(Context);
+        DPRINT1("DxgKrnl: wvidpn: REMAP [%s]: destino 0x308000 = %08lx (33333333 = COPIA REAL, 22222222 = nada), canario antes %08lx despues %08lx\n",
+                V[i].Name, Res, Pre, Can);
+        if (Res == 0x33333333)
+        {
+            Won = TRUE;
+            g_WvGpuCopyReady = TRUE;
+            DPRINT1("DxgKrnl: wvidpn: *** HITO: LA GPU COPIA DE VERDAD (lee el origen) con [%s] ***\n", V[i].Name);
+        }
+        if (Can != 0x00CC77CC && !WvReviveChannel(Context, "tras el remap"))
+        {
+            DPRINT1("DxgKrnl: wvidpn: *** REMAP [%s] CUELGA EL MOTOR y no revive: se para este experimento ***\n", V[i].Name);
+            return;
+        }
+    }
+    DPRINT1("DxgKrnl: wvidpn: ===== FIN REMAP: %s =====\n", Won ? "LA COPIA REAL FUNCIONA" : "ninguna variante copia (el destino no recibe el origen)");
+}
+
 static
 VOID
 WvBlitExperiments(
@@ -3250,6 +3359,9 @@ WvBlitExperiments(
     }
     else
         DPRINT1("DxgKrnl: wvidpn: la GPU NO copia de la apertura a la VRAM con estas variantes\n");
+
+    /* 10.32: el remap DST_X=SRC_X va el ULTIMO. */
+    WvRemapRetry(Context);
 }
 
 
@@ -4134,6 +4246,8 @@ SkipMove:;
         DPRINT1("DxgKrnl: wvidpn: PRESENTACION DIRECTA POR GPU %s (scanout 0x%llx)\n",
                 g_WvDirectActive ? "ACTIVA" : "no disponible: blit por CPU", ScanBase);
 #endif
+        if (ScanBase == g_WvScanoutBase && g_WvScanoutMapped)
+            WvB2DriverBlitToVram(Context, hPrimary, Width, Height);
         DPRINT1("DxgKrnl: wvidpn: ===== PRESENTACION: la sombra %p (%lux%lu) se vuelca a la primaria por CPU (PRAMIN) =====\n",
                 g_WvShadow, Width, Height);
 
@@ -4770,4 +4884,153 @@ DxgkIntWvGetShadow(
     DPRINT1("DxgKrnl: wvidpn: win32k recibe la sombra %p (%lux%lu)\n",
             g_WvShadow, g_WvShadowWidth, g_WvShadowHeight);
     return STATUS_SUCCESS;
+}
+
+
+/*
+ * 10.32 B2/B3: QUE EL DRIVER BLITEE A LA VRAM.
+ * El Present REAL del driver (Blt sombra -> primaria) escribe sus comandos en pDmaBuffer. Se manda por el
+ * contexto de PAGINACION (nodo 6; el nodo 0 mata nvlddmkm) y con el destino en la VRAM del scanout:
+ *   opcion 2: la lista de allocations da al destino la fisica g_WvScanoutBase (0x300000) en vez de 0;
+ *   opcion 1: lista con fisica 0 y se reescribe en los comandos el OffsetOut 0x50000000 -> 0x50000000+base.
+ * B3: la VRAM 0x300000.. se rellena con 22222222, la sombra lleva dos centinelas, y tras el envio se
+ * escanea la VRAM por PRAMIN: cuantos dwords cambian y donde aparece cada centinela. (La sombra se
+ * restaura; el escaneo mira solo los primeros 256 KB de la VRAM.)
+ */
+static
+VOID
+WvB2DriverBlitToVram(
+    _In_ PVOID Context,
+    _In_ PVOID hPrimary,
+    _In_ ULONG Width,
+    _In_ ULONG Height)
+{
+    WV_DDI Present = (WV_DDI)g_MiniportInitData.DxgkDdiPresent;
+    PVOID PresentCtx = g_WvPresentContext ? g_WvPresentContext : g_WvPaging.hContext;
+    static const PCSTR Names[2] = { "opcion 2: destino con fisica 0x300000 en la lista", "opcion 1: parche del OffsetOut del comando" };
+    ULONG OldFirst, OldLast, Variant;
+    ULONG Pixels = Width * Height;
+    NTSTATUS Status;
+
+    if (!g_WvShadow || !g_WvPaging.Buffer || !g_WvPaging.Private || !g_WvPaging.hContext || !WvInMiniport(Present))
+    {
+        DPRINT1("DxgKrnl: wvidpn: B2: faltan datos (sombra %p, buffer %p, contexto %p)\n", g_WvShadow, g_WvPaging.Buffer, g_WvPaging.hContext);
+        return;
+    }
+    if (!WvReviveChannel(Context, "antes de B2"))
+        return;
+
+    /* La allocation de la sombra en la apertura (la prepara WvGpuPresent: Create + MapApertureSegment). */
+    if (!g_WvShadowAlloc)
+    {
+        Status = WvGpuPresent(Context, hPrimary, Width, Height);
+        DPRINT1("DxgKrnl: wvidpn: B2: allocation de la sombra -> 0x%lx (sombra %p en la apertura 0x%llx)\n",
+                (ULONG)Status, g_WvShadowAlloc, g_WvShadowAddress);
+        /* WvGpuPresent apunta el scanout a la sombra de la apertura: se devuelve a la VRAM. */
+        if (WvInMiniport(g_MiniportInitData.DxgkDdiSetVidPnSourceAddress))
+        {
+            WV_ARG_SETVIDPNSOURCEADDRESS Back;
+
+            RtlZeroMemory(&Back, sizeof(Back));
+            Back.VidPnSourceId = 0;
+            Back.PrimarySegment = WV_PRIMARY_SEGMENT;
+            Back.PrimaryAddress = g_WvScanoutBase;
+            Back.hAllocation = hPrimary;
+            Back.Flags = WV_SETVIDPNSOURCEADDRESS_MODECHANGE;
+            Status = ((WV_DDI)g_MiniportInitData.DxgkDdiSetVidPnSourceAddress)(Context, &Back);
+            DPRINT1("DxgKrnl: wvidpn: B2: scanout devuelto a 0x%lx -> 0x%lx\n", g_WvScanoutBase, (ULONG)Status);
+        }
+    }
+    if (!g_WvShadowAlloc || !g_WvPrimaryAlloc)
+    {
+        DPRINT1("DxgKrnl: wvidpn: B2: sin allocation de la sombra: se pasa a C\n");
+        return;
+    }
+
+    OldFirst = g_WvShadow[0];
+    OldLast = g_WvShadow[Pixels - 1];
+
+    for (Variant = 0; Variant < 2; Variant++)
+    {
+        WV_DXGKARG_PRESENT Arg;
+        WV_ALLOCLIST List[2];
+        PUCHAR Dma = g_WvPaging.Buffer + 0x48;
+        PULONG Cmd;
+        ULONG Used, PrivUsed, Words, k, Patched = 0, Changed, OffFirst, OffLast, Can;
+
+        WvReapplyDriverTableQuiet();
+        g_WvShadow[0] = 0x00C0FFEE;
+        g_WvShadow[Pixels - 1] = 0x00BEEF01;
+        DxgkIntProbeVramFill(g_WvScanoutBase, 0x10000, 0x22222222);
+
+        RtlZeroMemory(g_WvPaging.Buffer, 0x1000);
+        RtlZeroMemory(g_WvPaging.Private, WV_PAGING_PRIVATE_SIZE);
+        RtlZeroMemory(List, sizeof(List));
+        List[0].hDeviceSpecificAllocation = g_WvShadowAlloc;
+        List[0].Bits = WV_APERTURE_SEGMENT << 1;
+        List[0].PhysicalAddress = g_WvShadowAddress;
+        List[1].hDeviceSpecificAllocation = g_WvPrimaryAlloc;
+        List[1].Bits = 1 | (WV_PRIMARY_SEGMENT << 1);
+        List[1].PhysicalAddress = (Variant == 0) ? g_WvScanoutBase : 0;
+
+        RtlZeroMemory(&Arg, sizeof(Arg));
+        Arg.pDmaBuffer = Dma;
+        Arg.DmaSize = 0x1000 - 0x48;
+        Arg.pDmaBufferPrivateData = g_WvPaging.Private;
+        Arg.DmaBufferPrivateDataSize = WV_PAGING_PRIVATE_SIZE;
+        Arg.pAllocationList = List;
+        Arg.DstRect[2] = Width; Arg.DstRect[3] = Height;
+        Arg.SrcRect[2] = Width; Arg.SrcRect[3] = Height;
+        Arg.DmaBufferSegmentId = g_WvPaging.SubmitSegment;
+        Arg.DmaBufferPhysicalAddress = g_WvPaging.SubmitAddress;
+        Arg.Flags = 1;   /* Blt */
+
+        Status = Present(PresentCtx, &Arg);
+        Used = (ULONG)((PUCHAR)Arg.pDmaBuffer - Dma);
+        PrivUsed = (ULONG)((PUCHAR)Arg.pDmaBufferPrivateData - g_WvPaging.Private);
+        DPRINT1("DxgKrnl: wvidpn: B2 [%s]: Present del driver -> 0x%lx, %lu bytes de comandos, %lu de privados\n",
+                Names[Variant], (ULONG)Status, Used, PrivUsed);
+        if (!NT_SUCCESS(Status) || !Used || Used > 0xB00)
+            continue;
+        Words = Used / 4;
+        Cmd = (PULONG)Dma;
+        WvDumpCmd("B2: comandos del Present del driver", Cmd, Words);
+
+        if (Variant == 1)
+        {
+            for (k = 0; k + 4 < Words; k++)
+                if (Cmd[k] == 0x20048100 && Cmd[k + 4] == 0x50000000)
+                {
+                    Cmd[k + 4] = 0x50000000 + g_WvScanoutBase;
+                    Patched++;
+                }
+            DPRINT1("DxgKrnl: wvidpn: B2: %lu OffsetOut parcheados a 0x%lx\n", Patched, 0x50000000 + g_WvScanoutBase);
+        }
+        WvSubmitPaging(Context, 0x48, 0x48 + Used, PrivUsed, "B2: Present del driver a la VRAM");
+
+        Changed = DxgkIntProbeVramScan(g_WvScanoutBase, 0x10000, 0x22222222, 0x00C0FFEE, &OffFirst);
+        DxgkIntProbeVramScan(g_WvScanoutBase, 0x10000, 0x22222222, 0x00BEEF01, &OffLast);
+        DPRINT1("DxgKrnl: wvidpn: B3 [%s]: %lu de 65536 dwords cambian en 0x%lx; centinela primero en +0x%lx, ultimo en +0x%lx (FFFFFFFF = no aparece)\n",
+                Names[Variant], Changed, g_WvScanoutBase, OffFirst, OffLast);
+        if (OffFirst != 0xFFFFFFFF)
+            DPRINT1("DxgKrnl: wvidpn: *** B2 FUNCIONA (%s): el blit del driver escribe la sombra en la VRAM; swizzle: el pixel 0 cae en +0x%lx ***\n",
+                    Names[Variant], OffFirst);
+        DxgkIntProbeVramDump("B2 VRAM tras el blit del driver", g_WvScanoutBase, 8);
+
+        Can = WvCanary(Context);
+        if (Can != 0x00CC77CC && !WvReviveChannel(Context, "tras B2"))
+        {
+            DPRINT1("DxgKrnl: wvidpn: *** B2 [%s] mata el canal: se para ***\n", Names[Variant]);
+            break;
+        }
+        if (OffFirst != 0xFFFFFFFF)
+            break;
+    }
+
+    g_WvShadow[0] = OldFirst;
+    g_WvShadow[Pixels - 1] = OldLast;
+    /* La VRAM del scanout quedo manchada (22222222 / blit del driver): se fuerza el repintado por CPU. */
+    RtlFillMemory(g_WvFront, (SIZE_T)Pixels * 4, 0xA5);
+    DPRINT1("DxgKrnl: wvidpn: B4: si B2 no escribio el centinela, se queda la via C (la CPU copia la sombra a la VRAM por PRAMIN; scanout en 0x%lx)\n",
+            g_WvScanoutBase);
 }

@@ -286,6 +286,20 @@ DxgkIntProbeVramWrite(
     _In_ ULONG Words);
 
 VOID
+DxgkIntProbeVramFill(
+    _In_ ULONGLONG Physical,
+    _In_ ULONG Words,
+    _In_ ULONG Value);
+
+ULONG
+DxgkIntProbeVramScan(
+    _In_ ULONGLONG Physical,
+    _In_ ULONG Words,
+    _In_ ULONG Fill,
+    _In_ ULONG Sentinel,
+    _Out_ PULONG SentOff);
+
+VOID
 DxgkIntProbeVramPattern(
     _In_ ULONGLONG Physical,
     _In_ ULONG Size);
