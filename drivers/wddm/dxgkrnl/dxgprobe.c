@@ -458,6 +458,15 @@ ProbeSwizzleLocal(
     return (Index ^ 8) | (Pair << 5);
 }
 
+/* Indice (en palabras de 4 B) dentro del bloque GOB del pixel (X, Y). */
+ULONG
+DxgkIntProbeSwizzleIndex(
+    _In_ ULONG X,
+    _In_ ULONG Y)
+{
+    return ProbeSwizzleLocal(X, Y);
+}
+
 ULONG
 DxgkIntProbeVramBlit(
     _In_ ULONGLONG Physical,

@@ -1985,7 +1985,7 @@ static BOOLEAN g_WvGpuFillPrimaryOk;
 /* Experimento 20-nov: no interceptar la copia de la tabla (la ejecuta la GPU). */
 static BOOLEAN g_WvGpuTableCopy = FALSE;
 /* 20-nov (tarea 2): copiar la tabla del driver (RAM) tal cual a la VRAM 0x7FC270C8 por PRAMIN. */
-static BOOLEAN g_WvTableToVram = FALSE;
+static BOOLEAN g_WvTableToVram = TRUE;
 
 /* Espera para que la GPU termine de escribir antes de leer la VRAM por PRAMIN. */
 static
@@ -2561,6 +2561,100 @@ WvBlitExperiments(
                 ApSrc, Pre, Res, Post);
         if (Res == 0x00123456)
             DPRINT1("DxgKrnl: wvidpn: *** H: LA GPU LEE LA RAM POR LA APERTURA ***\n");
+    }
+
+
+    /*
+     * 20-nov (log 03:04, tabla del driver ya en la VRAM): la GPU lee la apertura. Se prueba la
+     * copia con el remap de NVIDIA y combinaciones de bits. Cambia SOLO Components, patron,
+     * launch y origen respecto al comando del canario (que si funciona). Origen A = VA 0x800000
+     * (RAM por la apertura, 00123456); origen B = VA 0x50300000 (canario 00cc77cc en la VRAM).
+     * Con patron 0: si el motor lee SRC_X sale el valor del origen; si lee CONST_A, sale 0.
+     */
+    {
+        static const struct { ULONG Comps; PCSTR Name; } Cm[] = {
+            { 0x03136610, "NVIDIA 03136610" },
+            { 0x00030010, "00030010 (DST_X=SRC_X, DST_Y=SRC_Y)" },
+            { 0x00036610, "00036610 (+DST_Z/W=NO_WRITE)" },
+            { 0x01036610, "01036610 (NUM_SRC=0, NUM_DST=1)" },
+            { 0x00130010, "00130010 (NUM_SRC=1)" },
+        };
+        static const struct { ULONG Launch; BOOLEAN Phys; PCSTR Name; } Ln[] = {
+            { 0x0606, FALSE, "launch 0606, destino VA" },
+            { 0x2606, TRUE,  "launch 2606, destino fisico" },
+        };
+        ULONG ci, li, si, pi;
+
+        for (ci = 0; ci < 5; ci++)
+        for (li = 0; li < 2; li++)
+        for (si = 0; si < 2; si++)
+        for (pi = 0; pi < 2; pi++)
+        {
+            WV_DCOPY_VARIANT V = g_WvDCopyVariants[0];
+            ULONG Src = si ? 0x50300000 : ApSrc, Exp = si ? 0x00CC77CC : 0x00123456;
+            ULONG Pre, Res, Post;
+
+            if (si && !pi)
+                continue;       /* el origen B solo con patron 0: distingue SRC_X de CONST_A */
+            V.Pattern = pi ? 0 : 0x00CC77CC;
+            V.Launch = Ln[li].Launch;
+            V.DstPhys = Ln[li].Phys;
+            SrcRam[0] = 0x00123456;
+            Pre = WvCanary(Context);
+            if (Pre != 0x00CC77CC)
+                Pre = WvCanary(Context);
+            WvVramSet(0x308000, 0x22222222, 16);
+            WvGpuDriverCopy(Context, Src, 0x50308000, Cm[ci].Comps, &V, "copia remap NVIDIA");
+            WvSettle(200);
+            Res = DxgkIntProbeVramRead1(0x308000);
+            WvSettle(200);
+            Post = WvCanary(Context);
+            DPRINT1("DxgKrnl: wvidpn: REMAP %s, %s, origen %s, patron %08lx: canario previo %08lx, destino %08lx (origen %08lx, 22222222 = nada), canario posterior %08lx%s\n",
+                    Cm[ci].Name, Ln[li].Name, si ? "B VRAM" : "A apertura", V.Pattern, Pre, Res, Exp, Post,
+                    Post != 0x00CC77CC ? " [MATA EL CANAL]" : "");
+            if (Res == Exp)
+                DPRINT1("DxgKrnl: wvidpn: *** REMAP %s COPIA EL ORIGEN (%s) ***\n", Cm[ci].Name, Ln[li].Name);
+        }
+    }
+
+    /*
+     * Tarea 3: origen en formato GOB. La sombra de prueba (SrcRam, 0x800000) se reordena con
+     * el mismo swizzle que usa la presentacion: el pixel (X, 0) vale 0x00A00000 + X. Se lee con
+     * bloques 0x1000 (variante C); si el destino sale 00A00000, 00A00001... la GPU lee GOB.
+     */
+    {
+        ULONG X, Y, Pre, Res[4], Post, ci;
+        static const ULONG Cs[] = { 0x03136610, 0x00030010 };
+
+        for (X = 0; X < 0x4000; X++)
+            SrcRam[X] = 0x00DEAD00;
+        for (Y = 0; Y < 8; Y++)
+            for (X = 0; X < 16; X++)
+                SrcRam[DxgkIntProbeSwizzleIndex(X, Y)] = 0x00A00000 + (Y << 8) + X;
+
+        for (ci = 0; ci < 2; ci++)
+        {
+            WV_DCOPY_VARIANT V = g_WvDCopyVariants[2];
+
+            V.Pattern = 0;
+            V.LineLen = 16;
+            V.Width = 64;
+            Pre = WvCanary(Context);
+            if (Pre != 0x00CC77CC)
+                Pre = WvCanary(Context);
+            WvVramSet(0x308000, 0x22222222, 16);
+            WvGpuDriverCopy(Context, ApSrc, 0x50308000, Cs[ci], &V, "copia GOB");
+            WvSettle(200);
+            for (X = 0; X < 4; X++)
+                Res[X] = DxgkIntProbeVramRead1(0x308000 + X * 4);
+            Post = WvCanary(Context);
+            DPRINT1("DxgKrnl: wvidpn: COPIA GOB componentes %08lx: destino %08lx %08lx %08lx %08lx (esperado 00a00000 00a00001 00a00002 00a00003; 22222222 = nada), canario previo %08lx posterior %08lx\n",
+                    Cs[ci], Res[0], Res[1], Res[2], Res[3], Pre, Post);
+            if (Res[0] == 0x00A00000)
+                DPRINT1("DxgKrnl: wvidpn: *** LA COPIA LEE EL ORIGEN GOB ***\n");
+        }
+        for (X = 0; X < 0x4000; X++)
+            SrcRam[X] = 0x00123456;
     }
 
     /*

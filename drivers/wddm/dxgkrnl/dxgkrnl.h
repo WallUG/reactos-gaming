@@ -281,6 +281,11 @@ DxgkIntProbeVramPattern(
     _In_ ULONG Size);
 
 ULONG
+DxgkIntProbeSwizzleIndex(
+    _In_ ULONG X,
+    _In_ ULONG Y);
+
+ULONG
 DxgkIntProbeVramBlit(
     _In_ ULONGLONG Physical,
     _In_reads_(Stride * Height) const ULONG *Pixels,
