@@ -2256,8 +2256,8 @@ WvGpuRawCopy(
 
     if (Mode == 0)
     {
-        W[N++] = 0x20028104; W[N++] = 0x200; W[N++] = 0x200;
-        W[N++] = 0x20028106; W[N++] = 0x200; W[N++] = 0x80;
+        W[N++] = 0x20028104; W[N++] = 0x40; W[N++] = 0x40;
+        W[N++] = 0x20028106; W[N++] = 0x40; W[N++] = 0x10;
         W[N++] = 0x200180c0; W[N++] = 0x00000386;
     }
     else
@@ -2270,10 +2270,10 @@ WvGpuRawCopy(
         W[N++] = 0x200381c6; W[N++] = 1; W[N++] = 0; W[N++] = 0;
         W[N++] = 0x200181ca; W[N++] = 0x1040;
         W[N++] = 0x200381cd; W[N++] = 1; W[N++] = 0; W[N++] = 0;
-        W[N++] = 0x200281c4; W[N++] = (Mode == 1) ? 0x80 : 0x200; W[N++] = 0x80;
-        W[N++] = 0x200281cb; W[N++] = (Mode == 1) ? 0x80 : 0x200; W[N++] = 0x80;
+        W[N++] = 0x200281c4; W[N++] = (Mode == 1) ? 0x10 : 0x40; W[N++] = 0x10;
+        W[N++] = 0x200281cb; W[N++] = (Mode == 1) ? 0x10 : 0x40; W[N++] = 0x10;
         W[N++] = 0x20048100; W[N++] = 0; W[N++] = SrcVa; W[N++] = 0; W[N++] = DstVa;
-        W[N++] = 0x20028106; W[N++] = (Mode == 1) ? 0x80 : 0x200; W[N++] = 0x80;
+        W[N++] = 0x20028106; W[N++] = (Mode == 1) ? 0x10 : 0x40; W[N++] = 0x10;
         W[N++] = 0x200180c0; W[N++] = (Mode == 1) ? 0x00000606 : 0x00000206;
     }
 
@@ -2305,11 +2305,11 @@ WvBlitExperiments(
     _In_ PVOID Context,
     _In_ PULONG SrcRam)
 {
-    const ULONG VSrc = 0x310000, ApSrc = 0x800000;
+    const ULONG VSrc = 0x304000, ApSrc = 0x800000;
     ULONG R[8], C[8], Mode, k;
     static const PCSTR Names[3] = { "pitch sin remap (0x386)", "remap SRC_X blocklinear (0x606)", "blocklinear sin remap (0x206)" };
 
-    DPRINT1("DxgKrnl: wvidpn: ===== GPU: EXPERIMENTOS DE COPIA v2 (motor de copia Maxwell, nodo %lu) =====\n",
+    DPRINT1("DxgKrnl: wvidpn: ===== GPU: EXPERIMENTOS DE COPIA v3 (todo dentro de los 64 KB de la VA 0x50300000) (motor de copia Maxwell, nodo %lu) =====\n",
             g_WvPaging.Node);
 
     C[0] = WvCanary(Context);
@@ -2340,7 +2340,7 @@ WvBlitExperiments(
     for (k = 0; k < 3; k++)
     {
         static const ULONG Order[3] = { 1, 0, 2 };
-        ULONG Dst = 0x320000 + k * 0x20000;
+        ULONG Dst = 0x308000 + k * 0x2000;
 
         Mode = Order[k];
         WvVramSet(VSrc, 0x31313131, 16);
@@ -2357,7 +2357,7 @@ WvBlitExperiments(
     for (k = 0; k < 3; k++)
     {
         static const ULONG Order[3] = { 1, 0, 2 };
-        ULONG Dst = 0x3A0000 + k * 0x20000;
+        ULONG Dst = 0x308000 + k * 0x2000;
 
         Mode = Order[k];
         WvVramSet(Dst, 0x22222222, 16);
