@@ -2438,6 +2438,8 @@ WvGpuNvCopy(
  * Devuelve cuantos dwords TOCO la GPU (Matches + Others): 0 = comando descartado.
  */
 static LONG Known = -1;
+/* 10.53: TRUE = el canal murio tras un intento de copia y no revive: seguir probando no dice nada. */
+static BOOLEAN g_WvCopyChannelLost = FALSE;
 
 static
 ULONG
@@ -2480,7 +2482,12 @@ WvRamCopyTry(
             Known = (LONG)v;
             return Matches + Others;
         }
-        WvReviveChannel(Context, "tras la variante de copia");
+        if (!WvReviveChannel(Context, "tras la variante de copia"))
+        {
+            g_WvCopyChannelLost = TRUE;
+            DPRINT1("DxgKrnl: wvidpn: GPU lee RAM [%s]: EL INTENTO MATO EL CANAL y no revive: se aborta el barrido (los demas intentos serian sobre un canal muerto)\n", Name);
+            break;
+        }
     }
     return 0;
 }
@@ -2499,6 +2506,7 @@ WvCopyNodeScan(
     LONG Idx, Node;
     CHAR Name[96];
 
+    g_WvCopyChannelLost = FALSE;
     /*
      * miniport WDDM 1.3: un contexto con Flags.SystemContext=1 usa getSystemChannel() (TODOS comparten ese canal,
      * sea cual sea el nodo); uno con Flags 0 y sin pPrivateDriverData es "kernel" y usa getKernelChannel() (el CE con CE
@@ -2523,7 +2531,10 @@ WvCopyNodeScan(
         g_WvCopyNode = -1;
         DPRINT1("DxgKrnl: wvidpn: CONTEXTO nodo %ld (handle %p): destino %s, %lu dwords\n",
                 Node, g_WvNodeCtx[Node], Moved ? "*** SE MOVIO ***" : "intacto", Moved);
-        WvReviveChannel(Context, "tras el contexto");
+        if (!WvReviveChannel(Context, "tras el contexto"))
+            g_WvCopyChannelLost = TRUE;
+        if (g_WvCopyChannelLost)
+            break;
         if (Moved)
         {
             g_WvCopyNode = Node;    /* los siguientes controles usan este contexto */
@@ -2649,7 +2660,7 @@ WvGpuReadRamExperiment(
     /* CONTROL 1 (PDE intacta): copia VRAM->VRAM por la ventana 0x50000000. Si toca el destino, el COMANDO es valido. */
     Touched = WvCopyNodeScan(Context, 0x50000000ull + WV_RAM_SRC_PHYS) >= 0;
     DPRINT1("DxgKrnl: wvidpn: GPU lee RAM: CONTROL 1 -> %s\n",
-            Touched ? "el comando FUNCIONA en algun contexto (el destino se modifica)" : "el comando se descarta en los 7 contextos incluso desde la VRAM: el problema no es el contexto");
+            Touched ? "el comando FUNCIONA en algun contexto (el destino se modifica)" : (g_WvCopyChannelLost ? "el PRIMER intento mato el canal (no revive): barrido abortado" : "el comando se descarta en los 7 contextos incluso desde la VRAM: el problema no es el contexto"));
     WvReviveChannel(Context, "tras el control 1");
     if (!Touched)
     {
@@ -3053,7 +3064,7 @@ WvFillPrimary(
                 }
             }
             /* Punto 2 (una vez, con el escritorio ya presentado): que la GPU lea la RAM. */
-            if (Tick == 40 && ScanBase)
+            if (Tick == 40)
                 WvGpuReadRamExperiment(Context);
 
             Tick++;
