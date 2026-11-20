@@ -263,6 +263,153 @@ DxgkIntProbeVramWrite(
     ProbeVramAccess(Physical, (PULONG)Data, Words, TRUE, FALSE);
 }
 
+/* Lee Words dwords de la VRAM de una vez, tras un solo asentamiento (a diferencia de Read1, que tarda 350 ms por dword). */
+VOID
+DxgkIntProbeVramRead(
+    _In_ ULONGLONG Physical,
+    _Out_writes_(Words) PULONG Data,
+    _In_ ULONG Words)
+{
+    ULONG Done = 0;
+
+    RtlZeroMemory(Data, Words * sizeof(ULONG));
+    if (!ProbeMapWholeBar0())
+        return;
+
+    ProbeSettleDelay(150);
+    while (Done < Words)
+    {
+        ULONG n = min(Words - Done, 0x1000);
+
+        ProbeVramAccess(Physical + (ULONGLONG)Done * 4, Data + Done, n, FALSE, FALSE);
+        Done += n;
+    }
+}
+
+/*
+ * Cuenta cuantos de Words dwords de la VRAM en Physical valen Match (y cuantos Other), tras dejar
+ * asentar la escritura de la GPU. Words <= 0x10000 (256 KB). Sirve para ver SI la GPU copio algo
+ * sin depender del layout (GOB/swizzle) con que lo dejo.
+ */
+VOID
+DxgkIntProbeVramCount(
+    _In_ ULONGLONG Physical,
+    _In_ ULONG Words,
+    _In_ ULONG Match,
+    _In_ ULONG Other,
+    _Out_ PULONG Matches,
+    _Out_ PULONG Others)
+{
+    static ULONG Buf[0x1000];
+    ULONG Done = 0, k;
+
+    *Matches = 0;
+    *Others = 0;
+    if (!ProbeMapWholeBar0())
+        return;
+
+    ProbeSettleDelay(300);
+    while (Done < Words)
+    {
+        ULONG n = min(Words - Done, 0x1000);
+
+        ProbeVramAccess(Physical + (ULONGLONG)Done * 4, Buf, n, FALSE, FALSE);
+        for (k = 0; k < n; k++)
+        {
+            if (Buf[k] == Match)
+                (*Matches)++;
+            else if (Buf[k] != Other)
+                (*Others)++;
+        }
+        Done += n;
+    }
+}
+
+/* Lee Bytes de la memoria fisica del sistema (< 4 GB) con un mapeo temporal. */
+BOOLEAN
+DxgkIntProbeReadRam(
+    _In_ ULONGLONG Physical,
+    _Out_writes_bytes_(Bytes) PVOID Buffer,
+    _In_ ULONG Bytes)
+{
+    PHYSICAL_ADDRESS Pa;
+    PVOID Map;
+
+    if (Physical >= 0x100000000ull)
+        return FALSE;
+    Pa.QuadPart = (LONGLONG)Physical;
+    Map = MmMapIoSpace(Pa, Bytes, MmNonCached);
+    if (!Map)
+        return FALSE;
+    RtlCopyMemory(Buffer, Map, Bytes);
+    MmUnmapIoSpace(Map, Bytes);
+    return TRUE;
+}
+
+/*
+ * Busca el PDB (directorio de paginas) del primer canal activo: PCCSR (BAR0 + 0x800000 + 8*canal),
+ * bit 31 = habilitado, bits 27:0 = bloque de instancia >> 12, bits 29:28 = destino. En la instancia,
+ * +0x200/+0x204 = PDB (lo: direccion en 31:12, bits 1:0 = destino, hi). Solo vale si el PDB esta en
+ * la VRAM (destino 0 o 1, que es como esta en este driver). TRUE y *Pdb rellenado si lo encuentra.
+ */
+BOOLEAN
+DxgkIntProbeFindPdb(
+    _Out_ PULONGLONG Pdb)
+{
+    ULONG Ch;
+
+    *Pdb = 0;
+    if (!ProbeMapWholeBar0())
+        return FALSE;
+
+    for (Ch = 0; Ch < 512; Ch++)
+    {
+        ULONG Inst = READ_REGISTER_ULONG((PULONG)(g_ProbeBar0 + 0x800000 + Ch * 8));
+        ULONG Blk[2];
+        ULONGLONG Pd;
+
+        if (!(Inst & 0x80000000) || ((Inst >> 28) & 3) != 0)
+            continue;
+
+        ProbeVramAccess((ULONGLONG)(Inst & 0x0FFFFFFF) << 12 | 0x200, Blk, 2, FALSE, FALSE);
+        Pd = ((ULONGLONG)Blk[1] << 32) | (Blk[0] & 0xFFFFF000);
+        if (Pd && Pd < 0x200000000ull && ((Blk[0] & 3) <= 1))
+        {
+            DPRINT1("DxgKrnl: probe: canal %lu: PDB 0x%llx (instancia +0x200: %08lx %08lx)\n", Ch, Pd, Blk[0], Blk[1]);
+            *Pdb = Pd;
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+/*
+ * TLB invalidate por registros (BAR0), sin pasar por el canal (lo que hace el RM en Maxwell):
+ *   0x100CB8: bits 31:4 = PDB >> 12;  0x100CBC: bit 31 TRIGGER | bit 1 ALL_PDB | bit 0 ALL_VA;
+ *   0x100C80 bit 15 = la invalidacion termino.
+ */
+VOID
+DxgkIntProbeMmuInvalidate(
+    _In_ ULONGLONG Pdb)
+{
+    ULONG Ctl = 0, Spin;
+
+    if (!ProbeMapWholeBar0())
+        return;
+
+    WRITE_REGISTER_ULONG((PULONG)(g_ProbeBar0 + 0x100CB8), (ULONG)((Pdb >> 12) << 4));
+    WRITE_REGISTER_ULONG((PULONG)(g_ProbeBar0 + 0x100CBC), 0x80000003);
+    for (Spin = 0; Spin < 100000; Spin++)
+    {
+        Ctl = READ_REGISTER_ULONG((PULONG)(g_ProbeBar0 + 0x100C80));
+        if (Ctl & 0x8000)
+            break;
+        KeStallExecutionProcessor(1);
+    }
+    DPRINT1("DxgKrnl: probe: MMU invalidate: PDB 0x%llx, 0x100C80 = %08lx (%s)\n",
+            Pdb, Ctl, (Ctl & 0x8000) ? "terminado" : "SIN TERMINAR");
+}
+
 
 /*
  * Vuelca una imagen lineal de 32 bpp en la primaria por PRAMIN.
@@ -849,8 +996,10 @@ ProbeHexDump(
  * no salta porque no estamos en un DPC.
  */
 VOID
-DxgkIntProbeCreatePrimarySurface(
+DxgkIntProbeCreateSurface(
     _In_ PVOID Context,
+    _In_ ULONG Width,
+    _In_ ULONG Height,
     _Out_ DXGK_ALLOCATIONINFO *Info)
 {
     PROBE_DDI GetStandard = (PROBE_DDI)g_MiniportInitData.DxgkDdiGetStandardAllocationDriverData;
@@ -872,8 +1021,8 @@ DxgkIntProbeCreatePrimarySurface(
 
     /* Los datos de la primaria van en pData. Sin ellos el driver busca una
        superficie que no existe y desreferencia un puntero nulo. */
-    Primary.Width = 1024;
-    Primary.Height = 768;
+    Primary.Width = Width;
+    Primary.Height = Height;
     Primary.Format = 22;            /* X8R8G8B8 */
     Primary.RefreshNumerator = 60;
     Primary.RefreshDenominator = 1;
@@ -943,7 +1092,7 @@ DxgkIntProbeCreatePrimarySurface(
         Info->pPrivateDriverData = PrivateData;
         Info->PrivateDriverDataSize = PrivateSize;
         Info->Alignment = 512;
-        Info->Size = 1024 * 768 * 4;
+        Info->Size = Width * Height * 4;
         Info->PreferredSegment.SegmentId0 = 0;
         Info->PreferredSegment.Direction0 = 0;
         Info->SupportedReadSegmentSet = 1;
@@ -955,6 +1104,15 @@ DxgkIntProbeCreatePrimarySurface(
         DPRINT1("DxgKrnl: probe: CreateAllocation -> 0x%lx, handle %p, size %lu\n",
                 (ULONG)Status, Info->hAllocation, (ULONG)Info->Size);
     }
+}
+
+/* La superficie primaria del modo (1024x768). */
+VOID
+DxgkIntProbeCreatePrimarySurface(
+    _In_ PVOID Context,
+    _Out_ DXGK_ALLOCATIONINFO *Info)
+{
+    DxgkIntProbeCreateSurface(Context, 1024, 768, Info);
 }
 
 static

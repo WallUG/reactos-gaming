@@ -275,6 +275,35 @@ DxgkIntProbeVramWrite(
     _In_reads_(Words) const ULONG *Data,
     _In_ ULONG Words);
 
+VOID
+DxgkIntProbeVramRead(
+    _In_ ULONGLONG Physical,
+    _Out_writes_(Words) PULONG Data,
+    _In_ ULONG Words);
+
+VOID
+DxgkIntProbeVramCount(
+    _In_ ULONGLONG Physical,
+    _In_ ULONG Words,
+    _In_ ULONG Match,
+    _In_ ULONG Other,
+    _Out_ PULONG Matches,
+    _Out_ PULONG Others);
+
+BOOLEAN
+DxgkIntProbeReadRam(
+    _In_ ULONGLONG Physical,
+    _Out_writes_bytes_(Bytes) PVOID Buffer,
+    _In_ ULONG Bytes);
+
+BOOLEAN
+DxgkIntProbeFindPdb(
+    _Out_ PULONGLONG Pdb);
+
+VOID
+DxgkIntProbeMmuInvalidate(
+    _In_ ULONGLONG Pdb);
+
 ULONG
 DxgkIntProbeExpectedOffset(
     _In_ ULONG Physical,
@@ -513,6 +542,14 @@ typedef struct _DXGK_HANDLE_ENTRY
 VOID
 DxgkIntProbeCreatePrimarySurface(
     _In_ PVOID Context,
+    _Out_ DXGK_ALLOCATIONINFO *Info);
+
+/* Una asignacion de VRAM de Width x Height x 4 bytes (describe una primaria de ese tamano al driver). */
+VOID
+DxgkIntProbeCreateSurface(
+    _In_ PVOID Context,
+    _In_ ULONG Width,
+    _In_ ULONG Height,
     _Out_ DXGK_ALLOCATIONINFO *Info);
 
 D3DKMT_HANDLE

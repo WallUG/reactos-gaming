@@ -1677,7 +1677,7 @@ static PVOID g_WvNodeCtx[8];
  * 0x7FC270C0), guardada tal cual cuando se intercepta su copia, para volver a
  * aplicarla (los Fills de 64 KB y los comandos a mano la pisan).
  */
-static UCHAR g_WvSavedPte[1024];
+static UCHAR g_WvSavedPte[8192];
 static ULONG g_WvSavedPteBytes;
 static ULONGLONG g_WvSavedPteAddr;
 static PVOID g_WvPrimaryForExp;
@@ -1907,6 +1907,8 @@ WvGpuReplayFillEx(
     _In_ ULONG Width,
     _In_ ULONG Height,
     _In_ ULONG Launch,
+    _In_ ULONG SrcHi,
+    _In_ ULONG Remap,
     _In_ PCSTR What)
 {
     PULONG W;
@@ -1920,10 +1922,15 @@ WvGpuReplayFillEx(
 
     W[N++] = 0x20018014; W[N++] = 0x00000000;
     W[N++] = 0x2001800b; W[N++] = 0x48000001;
-    W[N++] = 0x20048100; W[N++] = 0; W[N++] = SrcVa; W[N++] = 0; W[N++] = DstVa;
+    W[N++] = 0x20048100; W[N++] = SrcHi; W[N++] = SrcVa; W[N++] = 0; W[N++] = DstVa;
     if (UsePattern)
     {
         W[N++] = 0x200381c0; W[N++] = Pattern; W[N++] = 0; W[N++] = 0x00030004;
+    }
+    else if (Remap)
+    {
+        /* SetRemapComponents (0x1C2) de NVIDIA para copiar: DST_X = SRC_X (0x03136610). */
+        W[N++] = 0x200181c2; W[N++] = Remap;
     }
     W[N++] = 0x200181c3; W[N++] = Pitch;
     W[N++] = 0x200381c6; W[N++] = 1; W[N++] = 0; W[N++] = 0;
@@ -1931,7 +1938,7 @@ WvGpuReplayFillEx(
     W[N++] = 0x200381cd; W[N++] = 1; W[N++] = 0; W[N++] = 0;
     W[N++] = 0x200281c4; W[N++] = Width; W[N++] = Height;
     W[N++] = 0x200281cb; W[N++] = Width; W[N++] = Height;
-    W[N++] = 0x20048100; W[N++] = 0; W[N++] = SrcVa; W[N++] = 0; W[N++] = DstVa;
+    W[N++] = 0x20048100; W[N++] = SrcHi; W[N++] = SrcVa; W[N++] = 0; W[N++] = DstVa;
     W[N++] = 0x20028106; W[N++] = Width; W[N++] = Height;
     W[N++] = 0x200180c0; W[N++] = Launch;
 
@@ -1958,7 +1965,7 @@ WvGpuReplayFill(
     _In_ ULONG Height,
     _In_ PCSTR What)
 {
-    return WvGpuReplayFillEx(Context, SrcVa, DstVa, Pattern, UsePattern, Pitch, Width, Height, 0x606, What);
+    return WvGpuReplayFillEx(Context, SrcVa, DstVa, Pattern, UsePattern, Pitch, Width, Height, 0x606, 0, 0, What);
 }
 
 
@@ -2075,13 +2082,15 @@ WvBuildAndSubmit(
                             {
                                 DxgkIntProbeVramWrite(Table, (PULONG)(g_WvPaging.Buffer + Source), Bytes / 4);
                                 DxgkIntProbeVramDump("tabla escrita", Table, 4);
-                                if (Bytes <= 1024)
+                                if (Bytes <= sizeof(g_WvSavedPte))
                                 {
+                                    static ULONG Back[2048];
                                     ULONG d, Bad = 0;
                                     PULONG Src = (PULONG)(g_WvPaging.Buffer + Source);
 
+                                    DxgkIntProbeVramRead(Table, Back, Bytes / 4);
                                     for (d = 0; d < Bytes / 4; d++)
-                                        if (DxgkIntProbeVramRead1(Table + d * 4) != Src[d])
+                                        if (Back[d] != Src[d])
                                             Bad++;
                                     DPRINT1("DxgKrnl: wvidpn:   tabla del driver: %lu dwords escritos por PRAMIN, %lu distintos al releer\n",
                                             Bytes / 4, Bad);
@@ -2161,9 +2170,14 @@ WvReapplyDriverTable(
         return;
     }
     DxgkIntProbeVramWrite(g_WvSavedPteAddr, Src, Words);
-    for (d = 0; d < Words; d++)
-        if (DxgkIntProbeVramRead1(g_WvSavedPteAddr + d * 4) != Src[d])
-            Bad++;
+    {
+        static ULONG Back[2048];
+
+        DxgkIntProbeVramRead(g_WvSavedPteAddr, Back, Words);
+        for (d = 0; d < Words; d++)
+            if (Back[d] != Src[d])
+                Bad++;
+    }
     DPRINT1("DxgKrnl: wvidpn: tabla del driver [%s]: %lu bytes reescritos en 0x%llx, %lu dwords distintos al releer\n",
             What, g_WvSavedPteBytes, g_WvSavedPteAddr, Bad);
     DxgkIntProbeVramDump("tabla reaplicada", g_WvSavedPteAddr, 4);
@@ -2266,11 +2280,193 @@ WvReviveChannel(
     if (Can != 0x00CC77CC && g_WvPrimaryForExp)
     {
         ULONG Res = WvDriverFillExperiment(Context, g_WvPrimaryForExp, "revivir con el Fill del driver");
+        WvReapplyDriverTableQuiet();   /* el Fill del driver deja la tabla pequena: vuelve la completa */
         Can = WvCanary(Context);
         DPRINT1("DxgKrnl: wvidpn: [%s] Fill del driver -> 0x300000 = %08lx, canario %08lx\n", What, Res, Can);
     }
     DPRINT1("DxgKrnl: wvidpn: [%s] canal %s (canario %08lx)\n", What, Can == 0x00CC77CC ? "REVIVIDO" : "SIGUE MUERTO", Can);
     return Can == 0x00CC77CC;
+}
+
+
+/*
+ * 10.48 (punto 1): VRAM AMPLIADA. El driver mapea min(FillSize, TotalSize de la asignacion): con la
+ * primaria de 3 MB el Fill de 4 MB solo cubre 3 MB. Aqui se crea una asignacion grande (una
+ * "primaria" de 4096x4096x4 = 64 MB; si el driver no la acepta, 2048x2048x4 = 16 MB), se hace el
+ * Fill de ese tamano sobre ella y se comprueba con el canario que el EXTREMO de la ventana es
+ * alcanzable (VA 0x50000000 + fisica). g_WvVramBytes = bytes de VRAM alcanzables desde 0x300000.
+ */
+static ULONG g_WvVramBytes = WV_PROBE_VRAM_SIZE;
+
+static
+VOID
+WvEnlargeVram(
+    _In_ PVOID Context)
+{
+    static const ULONG Sides[] = { 4096, 2048 };
+    ULONG Try;
+
+    for (Try = 0; Try < RTL_NUMBER_OF(Sides); Try++)
+    {
+        DXGK_ALLOCATIONINFO Big;
+        WV_ARG_BUILDPAGINGBUFFER Arg;
+        ULONG Size = Sides[Try] * Sides[Try] * 4;
+        ULONG FarPhys = 0x300000 + Size - 0x200000;
+        ULONG Seen;
+        NTSTATUS Status;
+
+        DxgkIntProbeCreateSurface(Context, Sides[Try], Sides[Try], &Big);
+        DPRINT1("DxgKrnl: wvidpn: VRAM ampliada: asignacion de %lu MB (%lux%lu) -> handle %p, tamano que dice el driver %lu\n",
+                Size >> 20, Sides[Try], Sides[Try], Big.hAllocation, (ULONG)Big.Size);
+        if (!Big.hAllocation)
+            continue;
+
+        RtlZeroMemory(g_WvPaging.Buffer, WV_PAGING_BUFFER_SIZE);
+        RtlZeroMemory(&Arg, sizeof(Arg));
+        Arg.Operation = WV_OP_FILL;
+        Arg.Fill.hAllocation = Big.hAllocation;
+        Arg.Fill.FillSize = Size;
+        Arg.Fill.FillPattern = 0x00ABCDEF;
+        Arg.Fill.Destination.SegmentId = WV_PRIMARY_SEGMENT;
+        Arg.Fill.Destination.SegmentAddress = 0x300000;
+        Status = WvBuildAndSubmit(Context, &Arg, "relleno de la VRAM ampliada");
+        DPRINT1("DxgKrnl: wvidpn: VRAM ampliada: Fill de %lu MB -> 0x%lx, tabla guardada %lu bytes en 0x%llx\n",
+                Size >> 20, (ULONG)Status, g_WvSavedPteBytes, g_WvSavedPteAddr);
+
+        /* Canario cerca (el canal sigue vivo?) y en el extremo de la ventana (esta mapeada?). */
+        if (!WvReviveChannel(Context, "tras ampliar la VRAM"))
+            return;
+        WvReapplyDriverTableQuiet();
+        WvVramSet(FarPhys, 0x22222222, 16);
+        WvGpuReplayFill(Context, 0x50000000 + FarPhys, 0x50000000 + FarPhys, 0x00CC77CC, TRUE, 0x1040, 0x80, 0x80,
+                        "extremo de la VRAM ampliada");
+        Seen = DxgkIntProbeVramRead1(FarPhys);
+        if (Seen != 0x00CC77CC && DxgkIntProbeVramRead1(FarPhys + 0x1040) == 0x00CC77CC)
+            Seen = 0x00CC77CC;
+        DPRINT1("DxgKrnl: wvidpn: VRAM AMPLIADA: extremo 0x%lx (VA 0x%lx): %08lx (00cc77cc = MAPEADO) -> %s\n",
+                FarPhys, 0x50000000 + FarPhys, Seen, Seen == 0x00CC77CC ? "SE VEN LOS BYTES" : "NO");
+        if (Seen == 0x00CC77CC)
+        {
+            g_WvVramBytes = Size;
+            DPRINT1("DxgKrnl: wvidpn: VRAM ampliada a %lu MB (0x300000..0x%lx)\n", Size >> 20, 0x300000 + Size);
+            return;
+        }
+        WvReviveChannel(Context, "ampliacion fallida");
+    }
+    DPRINT1("DxgKrnl: wvidpn: la VRAM no se pudo ampliar: se queda en %lu MB\n", g_WvVramBytes >> 20);
+}
+
+/*
+ * 10.48 (punto 2): QUE LA GPU LEA LA RAM. La GPU solo lee las VA que tienen PDE: la apertura esta en
+ * la PDE[34] (VA 0x110000000), cuya tabla pequena esta en la RAM del sistema. Aqui se copia esa
+ * tabla (2048 PTE = 8 MB) a la VRAM (0x10000000), se le anaden las PTE de un buffer de prueba de
+ * 256 KB (PTE 2048.., VA 0x110800000), se apunta la PDE[34] a la tabla de la VRAM, se invalida la
+ * MMU y la GPU copia de esa VA a la VRAM (remap de NVIDIA 0x03136610, DST_X = SRC_X). Se cuenta
+ * cuantos dwords del destino valen el patron del buffer (sin depender del layout). Al terminar se
+ * restaura la PDE[34]. Canario antes y despues. Solo si la VRAM ampliada deja sitio al destino.
+ */
+#define WV_RAM_TABLE_VRAM   0x10000000ull
+#define WV_RAM_DST_PHYS     0x700000
+#define WV_RAM_PATTERN      0xA5C3E1F0
+
+static
+VOID
+WvGpuReadRamExperiment(
+    _In_ PVOID Context)
+{
+    ULONGLONG Pdb, TablePhys;
+    ULONG Old[2], Pte0[2], Pde1, k, Matches, Others;
+    PULONG Table = NULL, Buf = NULL;
+    PHYSICAL_ADDRESS Low, High, Skip, BufPhys;
+    static ULONG Fill[0x1000];
+
+    if (g_WvVramBytes < 0x1000000)
+    {
+        DPRINT1("DxgKrnl: wvidpn: GPU lee RAM: sin VRAM ampliada (%lu MB), no se prueba\n", g_WvVramBytes >> 20);
+        return;
+    }
+    if (!WvReviveChannel(Context, "antes de leer la RAM"))
+        return;
+
+    if (!DxgkIntProbeFindPdb(&Pdb))
+    {
+        DPRINT1("DxgKrnl: wvidpn: GPU lee RAM: no se encuentra el PDB\n");
+        return;
+    }
+    DxgkIntProbeVramRead(Pdb + 34 * 8, Old, 2);
+    DPRINT1("DxgKrnl: wvidpn: GPU lee RAM: PDE[34] = %08lx %08lx\n", Old[0], Old[1]);
+    if ((Old[1] & 3) < 2 || !(Old[1] & 0xFFFFFFF0))
+    {
+        DPRINT1("DxgKrnl: wvidpn: GPU lee RAM: la PDE[34] no tiene tabla pequena en la RAM, no se prueba\n");
+        return;
+    }
+    TablePhys = (ULONGLONG)(Old[1] & 0xFFFFFFF0) << 8;
+
+    Low.QuadPart = 0;
+    High.QuadPart = 0xFFFFFFFFull;
+    Skip.QuadPart = 0;
+    Buf = MmAllocateContiguousMemorySpecifyCache(0x40000, Low, High, Skip, MmNonCached);
+    Table = ExAllocatePoolWithTag(NonPagedPool, 0x8000, WV_TAG);
+    if (!Buf || !Table)
+        goto Done;
+
+    RtlZeroMemory(Table, 0x8000);
+    if (!DxgkIntProbeReadRam(TablePhys, Table, 0x4000))
+    {
+        DPRINT1("DxgKrnl: wvidpn: GPU lee RAM: no se puede leer la tabla de la RAM 0x%llx\n", TablePhys);
+        goto Done;
+    }
+    Pte0[0] = Table[0];
+    Pte0[1] = Table[1];
+    DPRINT1("DxgKrnl: wvidpn: GPU lee RAM: tabla de la RAM 0x%llx, PTE 0 = %08lx %08lx\n", TablePhys, Pte0[0], Pte0[1]);
+    if (!(Pte0[0] & 1))
+        goto Done;
+
+    for (k = 0; k < 0x10000; k++)
+        Buf[k] = WV_RAM_PATTERN;
+    BufPhys = MmGetPhysicalAddress(Buf);
+    for (k = 0; k < 64; k++)
+    {
+        Table[(2048 + k) * 2] = (ULONG)(((BufPhys.QuadPart + (ULONGLONG)k * PAGE_SIZE) >> 8) & 0xFFFFFFF0) | (Pte0[0] & 0xF);
+        Table[(2048 + k) * 2 + 1] = Pte0[1];
+    }
+    DxgkIntProbeVramWrite(WV_RAM_TABLE_VRAM, Table, 0x2000);
+
+    for (k = 0; k < 0x1000; k++)
+        Fill[k] = 0x22222222;
+    for (k = 0; k < 16; k++)
+        DxgkIntProbeVramWrite(WV_RAM_DST_PHYS + k * 0x4000, Fill, 0x1000);
+
+    /* PDE[34] -> la tabla de la VRAM (apertura 1), MMU invalidada. */
+    Pde1 = (ULONG)((WV_RAM_TABLE_VRAM >> 8) & 0xFFFFFFF0) | 1;
+    DxgkIntProbeVramWrite(Pdb + 34 * 8 + 4, &Pde1, 1);
+    DxgkIntProbeMmuInvalidate(Pdb);
+    DxgkIntProbeVramRead(Pdb + 34 * 8, Pte0, 2);
+    DPRINT1("DxgKrnl: wvidpn: GPU lee RAM: PDE[34] ahora %08lx %08lx (tabla en la VRAM 0x%llx); buffer fisico 0x%llx\n",
+            Pte0[0], Pte0[1], WV_RAM_TABLE_VRAM, (ULONGLONG)BufPhys.QuadPart);
+
+    WvGpuReplayFillEx(Context, (ULONG)(WV_APERTURE_VA_BASE + 0x800000), 0x50000000 + WV_RAM_DST_PHYS, 0, FALSE,
+                      0x1040, 0x80, 0x80, 0x606, (ULONG)((WV_APERTURE_VA_BASE + 0x800000) >> 32), 0x03136610,
+                      "copia desde la RAM (VA 0x110800000)");
+
+    DxgkIntProbeVramCount(WV_RAM_DST_PHYS, 0x10000, WV_RAM_PATTERN, 0x22222222, &Matches, &Others);
+    DPRINT1("DxgKrnl: wvidpn: GPU lee RAM: destino 0x%x: %lu dwords con el patron de la RAM, %lu otros, %lu sin tocar de 65536 -> %s\n",
+            WV_RAM_DST_PHYS, Matches, Others, 0x10000 - Matches - Others,
+            Matches ? "*** LA GPU LEE LA RAM ***" : (Others ? "la GPU escribio otra cosa (layout/remap)" : "la GPU no copio"));
+    DxgkIntProbeVramDump("destino de la copia", WV_RAM_DST_PHYS, 8);
+
+    /* Restaura la PDE[34] original. */
+    DxgkIntProbeVramWrite(Pdb + 34 * 8 + 4, &Old[1], 1);
+    DxgkIntProbeMmuInvalidate(Pdb);
+    DxgkIntProbeVramRead(Pdb + 34 * 8, Pte0, 2);
+    DPRINT1("DxgKrnl: wvidpn: GPU lee RAM: PDE[34] restaurada %08lx %08lx\n", Pte0[0], Pte0[1]);
+    WvReviveChannel(Context, "despues de leer la RAM");
+
+Done:
+    if (Table)
+        ExFreePoolWithTag(Table, WV_TAG);
+    if (Buf)
+        MmFreeContiguousMemory(Buf);
 }
 
 
@@ -2505,7 +2701,10 @@ WvFillPrimary(
                 DPRINT1("DxgKrnl: wvidpn: Fill del driver: la fisica 0x300000 vale %08lx (esperado 00aa55aa; paginacion %p, nodo %lu)\n",
                         Res, g_WvPaging.hContext, g_WvPaging.Node);
                 if (Res == 0x00AA55AA)
+                {
                     g_WvGpuReachable = TRUE;
+                    WvEnlargeVram(Context);
+                }
                 else
                     DPRINT1("DxgKrnl: wvidpn: la GPU NO ejecuta el Fill del driver: el scanout se queda en 0x0 (respaldo por CPU)\n");
             }
@@ -2618,6 +2817,10 @@ WvFillPrimary(
                             ((VLast ^ SLast) & 0xFFFFFF) ? "DISTINTO" : "igual");
                 }
             }
+            /* Punto 2 (una vez, con el escritorio ya presentado): que la GPU lea la RAM. */
+            if (Tick == 40 && ScanBase)
+                WvGpuReadRamExperiment(Context);
+
             Tick++;
 
             Pause.QuadPart = -300000;   /* 30 ms */
