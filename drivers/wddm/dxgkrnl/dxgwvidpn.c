@@ -1906,9 +1906,7 @@ static ULONG g_WvFillRemap = 0x00030004;
 static BOOLEAN g_WvGpuReachable;
 static BOOLEAN g_WvShadowGpuOk;
 /* Interruptor: FALSE = el scanout se queda en la fisica 0x0 (comportamiento anterior). */
-static BOOLEAN g_WvMoveScanout = TRUE;
-/* Variantes H/I (la GPU lee la sombra por la apertura): log 20-nov 02:04, 22222222 y el canal MUERE. Apagadas. */
-static BOOLEAN g_WvTryShadowGpu = TRUE;
+static BOOLEAN g_WvMoveScanout = FALSE;
 static ULONG g_WvGpuRange = 0x10000;   /* bytes de VRAM desde 0x300000 que la GPU alcanza (se amplia con la prueba de rango) */
 
 static
@@ -1986,10 +1984,6 @@ static BOOLEAN g_WvGpuFillPrimaryOk;
  */
 /* Experimento 20-nov: no interceptar la copia de la tabla (la ejecuta la GPU). */
 static BOOLEAN g_WvGpuTableCopy = FALSE;
-/* Ultima tabla de PTEs escrita en la RAM (para la PDE por CPU en 0x7FC270C8). */
-static ULONGLONG g_WvLastSysTable;
-/* Tabla de PTEs de 16 KB (VA 0..8 MB de la apertura) en la RAM: la PDE debe apuntar a ella. */
-static ULONGLONG g_WvAperturePt;
 
 static
 NTSTATUS
@@ -2105,11 +2099,6 @@ WvBuildAndSubmit(
                             {
                                 DxgkIntProbeVramWrite(Table, (PULONG)(g_WvPaging.Buffer + Source), Bytes / 4);
                                 DxgkIntProbeVramDump("tabla escrita", Table, 4);
-                                /*
-                                 * 20-nov 02:28: escribir aqui la PDE por CPU en
-                                 * 0x7FC270C8 (0000bd11 00000003) ROMPE el canal:
-                                 * el Fill del canario deja de llegar. Se quita.
-                                 */
                                 Start = (Index + 16) * 4;
                             }
                             else
@@ -2124,9 +2113,6 @@ WvBuildAndSubmit(
                                     DPRINT1("DxgKrnl: wvidpn:   tabla en memoria del sistema 0x%llx (modo %lu), antes: %08lx %08lx %08lx %08lx\n",
                                             Table, W[Index + 2], Mapped[0], Mapped[1], Mapped[2], Mapped[3]);
                                     RtlCopyMemory(Mapped, g_WvPaging.Buffer + Source, Bytes);
-                                    g_WvLastSysTable = Table;
-                                    if (Bytes == 16384)
-                                        g_WvAperturePt = Table;   /* PTEs de la VA 0..8 MB */
                                     DPRINT1("DxgKrnl: wvidpn:   tabla en memoria del sistema, escrita: %08lx %08lx %08lx %08lx\n",
                                             Mapped[0], Mapped[1], Mapped[2], Mapped[3]);
                                     MmUnmapIoSpace(Mapped, Bytes);
@@ -2591,119 +2577,6 @@ WvBlitExperiments(
             }
         }
 
-        /*
-         * Variantes H, I (log 20-nov 02:04): el origen era la VA 0x810000, que
-         * es la sombra, y la sombra NO esta mapeada todavia en este punto (se
-         * mapea despues, en WvGpuPresent). La tabla en RAM (modo 2) es correcta:
-         * es donde el RM de NVIDIA pone la tabla, y por ella la GPU ya lee el
-         * buffer de paginacion. Ahora el origen es el de prueba de 64 KB, ya
-         * mapeado en la VA 0x800000 (16 paginas), con 0x00123456 en la palabra 0.
-         */
-        {
-            static const struct { PCSTR Name; ULONG In, Out, Launch; } HI[2] = {
-                { "H (copia origen de prueba VA 0x800000, OffsetOut=VA 0x50308000)", 0x800000, 0x50308000, 0x606 },
-                { "I (copia origen de prueba VA 0x800000, Launch 0x2606, OffsetOut fisica 0x308000)", 0x800000, 0x00308000, 0x2606 },
-            };
-
-            /*
-             * PDE en el formato real de la MMU (GF100/Kepler, verificado contra
-             * las PTEs del log: "0009e991 00000007" = (dir>>8)|valido, y 7 =
-             * volatil + aperture 3). La PDE son 8 bytes: dword bajo = tabla de
-             * paginas GRANDES, dword alto = tabla de paginas PEQUENAS, cada una
-             * (dir>>8) | aperture (1 VRAM, 2 sistema coherente (+bit 3 vol),
-             * 3 sistema no coherente). La PDE anterior "0000bd11 00000003" ponia
-             * la tabla en el dword bajo (grandes) y basura en el alto.
-             * Cada candidata se escribe por CPU, se prueba H y, si la GPU no
-             * lee la RAM o el canal muere, se RESTAURA la PDE original.
-             */
-            if (g_WvTryShadowGpu && !g_WvShadowGpuOk && g_WvAperturePt)
-            {
-                static const struct { ULONGLONG Pde; BOOLEAN KeepLow; ULONG HiFlags; } Cand[4] = {
-                    { 0x7FC270C0, TRUE,  3 },     /* conserva la tabla grande del driver, pequena NCOH */
-                    { 0x7FC270C0, FALSE, 3 },     /* solo pequena NCOH */
-                    { 0x7FC270C0, TRUE,  2 | 8 }, /* pequena coherente + vol */
-                    { 0x7FC270C8, FALSE, 3 },
-                };
-                ULONG ci;
-
-                for (ci = 0; ci < 4 && !g_WvShadowGpuOk; ci++)
-                {
-                    ULONG Orig[2], New[2], Pre, Res, Can;
-
-                    Orig[0] = DxgkIntProbeVramRead1(Cand[ci].Pde);
-                    Orig[1] = DxgkIntProbeVramRead1(Cand[ci].Pde + 4);
-                    New[0] = Cand[ci].KeepLow ? Orig[0] : 0;
-                    New[1] = (ULONG)(g_WvAperturePt >> 8) | Cand[ci].HiFlags;
-                    DxgkIntProbeVramWrite(Cand[ci].Pde, New, 2);
-
-                    Pre = WvCanary(Context);
-                    SrcRam[0] = 0x00123456;
-                    WvVramSet(0x308000, 0x22222222, 16);
-                    g_WvFillRemap = 0x00030000;
-                    WvGpuReplayFillEx(Context, 0x800000, 0x50308000, 0x00CC77CC, TRUE, 0x1040, 0x80, 0x80, 0x606, "PDE candidata");
-                    g_WvFillRemap = 0x00030004;
-                    Res = DxgkIntProbeVramRead1(0x308000);
-                    Can = WvCanary(Context);
-                    DPRINT1("DxgKrnl: wvidpn: PDE CANDIDATA %lu en 0x%llx: %08lx %08lx -> %08lx %08lx: canario previo %08lx, 0x308000 = %08lx (00123456 = LEE LA RAM), canal despues %08lx\n",
-                            ci, Cand[ci].Pde, Orig[0], Orig[1], New[0], New[1], Pre, Res, Can);
-                    if (Res == 0x00123456)
-                    {
-                        DPRINT1("DxgKrnl: wvidpn: *** LA GPU LEE LA RAM con la PDE candidata %lu ***\n", ci);
-                        g_WvShadowGpuOk = TRUE;
-                    }
-                    else
-                    {
-                        DxgkIntProbeVramWrite(Cand[ci].Pde, Orig, 2);
-                        WvHandReplayDriverFill(Context, NULL, 0, "fill del driver tras PDE candidata");
-                    }
-                }
-            }
-
-            for (e = 0; g_WvTryShadowGpu && e < 2 && !g_WvShadowGpuOk; e++)
-            {
-                ULONG Pre, Res, Can;
-
-                Pre = WvCanary(Context);
-                if (Pre != 0x00CC77CC)
-                    Pre = WvCanary(Context);
-                SrcRam[0] = 0x00123456;
-                WvVramSet(0x308000, 0x22222222, 16);
-                g_WvFillRemap = 0x00030000;
-                WvGpuReplayFillEx(Context, HI[e].In, HI[e].Out, 0x00CC77CC, TRUE, 0x1040, 0x80, 0x80, HI[e].Launch, "variante sombra HI");
-                g_WvFillRemap = 0x00030004;
-                Res = DxgkIntProbeVramRead1(0x308000);
-                Can = WvCanary(Context);
-                DPRINT1("DxgKrnl: wvidpn: VARIANTE SOMBRA %s: canario previo %08lx, fisica 0x308000 = %08lx (00123456 = COPIA DE LA RAM, 00cc77cc = Fill, 22222222 = nada), canal despues %08lx\n",
-                        HI[e].Name, Pre, Res, Can);
-                if (Res == 0x00123456)
-                {
-                    DPRINT1("DxgKrnl: wvidpn: *** VARIANTE %s: LA GPU LEE LA RAM POR LA APERTURA ***\n", HI[e].Name);
-                    g_WvShadowGpuOk = TRUE;
-                }
-                else
-                {
-                    /* Revivir el canal con el Fill del driver antes de la siguiente. */
-                    ULONG Rev = WvHandReplayDriverFill(Context, NULL, 0, "fill del driver entre variantes");
-
-                    DPRINT1("DxgKrnl: wvidpn: tras la variante %s: Fill del driver -> %08lx (00bb66bb = vivo)\n", HI[e].Name, Rev);
-                }
-            }
-
-            /* Reprueba de E con la copia de tabla por la GPU: debe seguir escribiendo. */
-            {
-                ULONG Pre, Res, Can;
-
-                Pre = WvCanary(Context);
-                if (Pre != 0x00CC77CC)
-                    Pre = WvCanary(Context);
-                WvVramSet(0x308000, 0x22222222, 16);
-                WvGpuReplayFillEx(Context, 0x50300000, 0x50308000, 0x00CC77CC, TRUE, 0x1040, 0x80, 0x80, 0x606, "reprueba E");
-                Res = DxgkIntProbeVramRead1(0x308000);
-                Can = WvCanary(Context);
-                DPRINT1("DxgKrnl: wvidpn: REPRUEBA E (tabla por %s): canario previo %08lx, fisica 0x308000 = %08lx (00cc77cc = sigue funcionando), canal despues %08lx\n",
-                        g_WvGpuTableCopy ? "la GPU" : "la CPU", Pre, Res, Can);
-            }
-        }
     }
 
     /* PASO 0a: copia = Fill del driver con direcciones y remap cambiados, tras un Fill (canal preparado). */
