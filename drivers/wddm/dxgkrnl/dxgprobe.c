@@ -375,12 +375,13 @@ DxgkIntProbeFindPdb(
         Pd = ((ULONGLONG)Blk[1] << 32) | (Blk[0] & 0xFFFFF000);
         if (Pd && Pd < 0x200000000ull && ((Blk[0] & 3) <= 1))
         {
-            DPRINT1("DxgKrnl: probe: canal %lu: PDB 0x%llx (instancia +0x200: %08lx %08lx)\n", Ch, Pd, Blk[0], Blk[1]);
-            *Pdb = Pd;
-            return TRUE;
+            DPRINT1("DxgKrnl: probe: canal %lu: PDB 0x%llx (instancia +0x200: %08lx %08lx)%s\n", Ch, Pd, Blk[0], Blk[1],
+                    *Pdb ? " [otro canal activo]" : " [el elegido]");
+            if (!*Pdb)
+                *Pdb = Pd;
         }
     }
-    return FALSE;
+    return *Pdb != 0;
 }
 
 /*

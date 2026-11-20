@@ -2367,7 +2367,57 @@ WvEnlargeVram(
  */
 #define WV_RAM_TABLE_VRAM   0x10000000ull
 #define WV_RAM_DST_PHYS     0x700000
+#define WV_RAM_SRC_PHYS     0x800000        /* origen del control VRAM->VRAM (VA 0x50800000) */
+#define WV_RAM_SPAN         0x90000         /* bytes que toca la copia (128 lineas de pitch 0x1040) */
 #define WV_RAM_PATTERN      0xA5C3E1F0
+#define WV_RAM_FILL         0x22222222
+
+/*
+ * Un intento de copia: rellena el destino con WV_RAM_FILL, manda la copia desde SrcVa (64 bits) y cuenta
+ * los dwords del destino que valen el patron (Matches), los que cambiaron a otra cosa (Others) y los que
+ * siguen intactos. Devuelve cuantos dwords TOCO la GPU (Matches + Others): 0 = comando descartado.
+ */
+static
+ULONG
+WvRamCopyTry(
+    _In_ PVOID Context,
+    _In_ ULONGLONG SrcVa,
+    _In_ PCSTR What)
+{
+    static ULONG Fill[0x1000];
+    ULONG k, Matches, Others, Total = WV_RAM_SPAN / 4;
+
+    for (k = 0; k < 0x1000; k++)
+        Fill[k] = WV_RAM_FILL;
+    for (k = 0; k < WV_RAM_SPAN / 0x4000; k++)
+        DxgkIntProbeVramWrite(WV_RAM_DST_PHYS + k * 0x4000, Fill, 0x1000);
+
+    WvGpuReplayFillEx(Context, (ULONG)SrcVa, 0x50000000 + WV_RAM_DST_PHYS, 0, FALSE,
+                      0x1040, 0x80, 0x80, 0x606, (ULONG)(SrcVa >> 32), 0x03136610, What);
+
+    DxgkIntProbeVramCount(WV_RAM_DST_PHYS, Total, WV_RAM_PATTERN, WV_RAM_FILL, &Matches, &Others);
+    DPRINT1("DxgKrnl: wvidpn: GPU lee RAM [%s]: origen VA 0x%llx: %lu dwords con el patron, %lu otros, %lu intactos de %lu -> %s\n",
+            What, SrcVa, Matches, Others, Total - Matches - Others, Total,
+            Matches ? "*** COPIO EL PATRON ***" : (Others ? "la GPU escribio otra cosa" : "DESCARTADO (no toco nada)"));
+    DxgkIntProbeVramDump(What, WV_RAM_DST_PHYS, 4);
+    return Matches + Others;
+}
+
+static
+VOID
+WvDumpPde(
+    _In_ ULONGLONG Pdb,
+    _In_ PCSTR When)
+{
+    ULONG P[2], Idx;
+
+    for (Idx = 33; Idx <= 35; Idx++)
+    {
+        DxgkIntProbeVramRead(Pdb + Idx * 8, P, 2);
+        DPRINT1("DxgKrnl: wvidpn: GPU lee RAM: PDE[%lu] %s (leida de la VRAM en PDB 0x%llx + 0x%lx): dword0 %08lx dword1 %08lx -> tabla 0x%llx, flags %lx\n",
+                Idx, When, Pdb, Idx * 8, P[0], P[1], (ULONGLONG)(P[1] & 0xFFFFFFF0) << 8, P[1] & 0xF);
+    }
+}
 
 static
 VOID
@@ -2375,10 +2425,15 @@ WvGpuReadRamExperiment(
     _In_ PVOID Context)
 {
     ULONGLONG Pdb, TablePhys;
-    ULONG Old[2], Pte0[2], Pde1, k, Matches, Others;
-    PULONG Table = NULL, Buf = NULL;
-    PHYSICAL_ADDRESS Low, High, Skip, BufPhys;
+    ULONG Old[2], Pte0[2], Pde1, k, Var, Touched = 0, Bad;
+    PULONG Table = NULL, Readback = NULL, Buf = NULL, RamTable = NULL;
+    PHYSICAL_ADDRESS Low, High, Skip, BufPhys, RamTablePhys;
     static ULONG Fill[0x1000];
+    static const struct { PCSTR Name; BOOLEAN InRam; ULONG Flags; } Variants[] = {
+        { "tabla nueva en la RAM, flags 7 como el driver", TRUE, 0x7 },
+        { "tabla en la VRAM, flags 1", FALSE, 0x1 },
+        { "tabla en la VRAM, flags 5 (volatil)", FALSE, 0x5 },
+    };
 
     if (g_WvVramBytes < 0x1000000)
     {
@@ -2393,21 +2448,27 @@ WvGpuReadRamExperiment(
         DPRINT1("DxgKrnl: wvidpn: GPU lee RAM: no se encuentra el PDB\n");
         return;
     }
+    /* (a) La PDE esta en la VRAM (en el PDB), no en la RAM: se lee por PRAMIN. Lo que esta en la RAM es su TABLA. */
+    WvDumpPde(Pdb, "ANTES");
     DxgkIntProbeVramRead(Pdb + 34 * 8, Old, 2);
-    DPRINT1("DxgKrnl: wvidpn: GPU lee RAM: PDE[34] = %08lx %08lx\n", Old[0], Old[1]);
+    DxgkIntProbeVramRead(Pdb + 10 * 8, Pte0, 2);
+    DPRINT1("DxgKrnl: wvidpn: GPU lee RAM: PDE[10] (ventana de la VRAM, 0x50000000) = %08lx %08lx\n", Pte0[0], Pte0[1]);
     if ((Old[1] & 3) < 2 || !(Old[1] & 0xFFFFFFF0))
     {
         DPRINT1("DxgKrnl: wvidpn: GPU lee RAM: la PDE[34] no tiene tabla pequena en la RAM, no se prueba\n");
         return;
     }
+    /* (b) La tabla esta donde dice el dword1 de la PDE (<<8). */
     TablePhys = (ULONGLONG)(Old[1] & 0xFFFFFFF0) << 8;
 
     Low.QuadPart = 0;
     High.QuadPart = 0xFFFFFFFFull;
     Skip.QuadPart = 0;
     Buf = MmAllocateContiguousMemorySpecifyCache(0x40000, Low, High, Skip, MmNonCached);
+    RamTable = MmAllocateContiguousMemorySpecifyCache(0x8000, Low, High, Skip, MmNonCached);
     Table = ExAllocatePoolWithTag(NonPagedPool, 0x8000, WV_TAG);
-    if (!Buf || !Table)
+    Readback = ExAllocatePoolWithTag(NonPagedPool, 0x8000, WV_TAG);
+    if (!Buf || !Table || !Readback || !RamTable)
         goto Done;
 
     RtlZeroMemory(Table, 0x8000);
@@ -2418,55 +2479,90 @@ WvGpuReadRamExperiment(
     }
     Pte0[0] = Table[0];
     Pte0[1] = Table[1];
-    DPRINT1("DxgKrnl: wvidpn: GPU lee RAM: tabla de la RAM 0x%llx, PTE 0 = %08lx %08lx\n", TablePhys, Pte0[0], Pte0[1]);
+    DPRINT1("DxgKrnl: wvidpn: GPU lee RAM: tabla de la RAM 0x%llx, PTE 0 = %08lx %08lx, PTE 1 = %08lx %08lx, PTE 2047 = %08lx %08lx\n",
+            TablePhys, Pte0[0], Pte0[1], Table[2], Table[3], Table[4094], Table[4095]);
     if (!(Pte0[0] & 1))
         goto Done;
 
+    /* (c) PTE de 4 KB como las del driver: se copia dword1 (kind 0, apertura 3) y los 4 bits bajos de dword0. */
     for (k = 0; k < 0x10000; k++)
         Buf[k] = WV_RAM_PATTERN;
     BufPhys = MmGetPhysicalAddress(Buf);
+    /* (d) VA 0x110800000 - 0x110000000 = 0x800000 = 2048 paginas de 4 KB: PTE 2048.., a 16 KB del inicio. */
     for (k = 0; k < 64; k++)
     {
         Table[(2048 + k) * 2] = (ULONG)(((BufPhys.QuadPart + (ULONGLONG)k * PAGE_SIZE) >> 8) & 0xFFFFFFF0) | (Pte0[0] & 0xF);
         Table[(2048 + k) * 2 + 1] = Pte0[1];
     }
+    DPRINT1("DxgKrnl: wvidpn: GPU lee RAM: buffer fisico 0x%llx; PTE 2048 = %08lx %08lx (desplazamiento en la tabla 0x4000)\n",
+            (ULONGLONG)BufPhys.QuadPart, Table[4096], Table[4097]);
+
+    RtlCopyMemory(RamTable, Table, 0x8000);
+    RamTablePhys = MmGetPhysicalAddress(RamTable);
+
+    /* La copia a la VRAM, con comprobacion de lo escrito. */
     DxgkIntProbeVramWrite(WV_RAM_TABLE_VRAM, Table, 0x2000);
+    DxgkIntProbeVramRead(WV_RAM_TABLE_VRAM, Readback, 0x2000);
+    for (k = 0, Bad = 0; k < 0x2000; k++)
+        if (Readback[k] != Table[k])
+            Bad++;
+    DPRINT1("DxgKrnl: wvidpn: GPU lee RAM: tabla escrita en la VRAM 0x%llx: %lu dwords distintos al releer de 8192 (PTE 2048 leida: %08lx %08lx)\n",
+            WV_RAM_TABLE_VRAM, Bad, Readback[4096], Readback[4097]);
 
+    /* Origen del control VRAM->VRAM, con patron. */
     for (k = 0; k < 0x1000; k++)
-        Fill[k] = 0x22222222;
-    for (k = 0; k < 16; k++)
-        DxgkIntProbeVramWrite(WV_RAM_DST_PHYS + k * 0x4000, Fill, 0x1000);
+        Fill[k] = WV_RAM_PATTERN;
+    for (k = 0; k < WV_RAM_SPAN / 0x4000; k++)
+        DxgkIntProbeVramWrite(WV_RAM_SRC_PHYS + k * 0x4000, Fill, 0x1000);
 
-    /* PDE[34] -> la tabla de la VRAM (apertura 1), MMU invalidada. */
-    Pde1 = (ULONG)((WV_RAM_TABLE_VRAM >> 8) & 0xFFFFFFF0) | 1;
-    DxgkIntProbeVramWrite(Pdb + 34 * 8 + 4, &Pde1, 1);
-    DxgkIntProbeMmuInvalidate(Pdb);
-    DxgkIntProbeVramRead(Pdb + 34 * 8, Pte0, 2);
-    DPRINT1("DxgKrnl: wvidpn: GPU lee RAM: PDE[34] ahora %08lx %08lx (tabla en la VRAM 0x%llx); buffer fisico 0x%llx\n",
-            Pte0[0], Pte0[1], WV_RAM_TABLE_VRAM, (ULONGLONG)BufPhys.QuadPart);
+    /* CONTROL 1 (PDE intacta): copia VRAM->VRAM por la ventana 0x50000000. Si toca el destino, el COMANDO es valido. */
+    Touched = WvRamCopyTry(Context, 0x50000000ull + WV_RAM_SRC_PHYS, "control 1: VRAM->VRAM (VA 0x50800000)");
+    DPRINT1("DxgKrnl: wvidpn: GPU lee RAM: CONTROL 1 -> %s\n",
+            Touched ? "el comando FUNCIONA (el destino se modifica)" : "el comando se descarta INCLUSO desde la VRAM: el problema es el comando, no la PDE");
+    WvReviveChannel(Context, "tras el control 1");
 
-    WvGpuReplayFillEx(Context, (ULONG)(WV_APERTURE_VA_BASE + 0x800000), 0x50000000 + WV_RAM_DST_PHYS, 0, FALSE,
-                      0x1040, 0x80, 0x80, 0x606, (ULONG)((WV_APERTURE_VA_BASE + 0x800000) >> 32), 0x03136610,
-                      "copia desde la RAM (VA 0x110800000)");
+    /* CONTROL 2 (PDE intacta): leer la RAM por la apertura original (VA 0x110000000, PTE 0). Si toca, la GPU lee la RAM. */
+    Touched = WvRamCopyTry(Context, WV_APERTURE_VA_BASE, "control 2: RAM por la PDE[34] original (VA 0x110000000)");
+    DPRINT1("DxgKrnl: wvidpn: GPU lee RAM: CONTROL 2 -> %s\n",
+            Touched ? "LA GPU LEE LA RAM por la apertura original" : "el comando se descarta con la apertura original");
+    WvReviveChannel(Context, "tras el control 2");
 
-    DxgkIntProbeVramCount(WV_RAM_DST_PHYS, 0x10000, WV_RAM_PATTERN, 0x22222222, &Matches, &Others);
-    DPRINT1("DxgKrnl: wvidpn: GPU lee RAM: destino 0x%x: %lu dwords con el patron de la RAM, %lu otros, %lu sin tocar de 65536 -> %s\n",
-            WV_RAM_DST_PHYS, Matches, Others, 0x10000 - Matches - Others,
-            Matches ? "*** LA GPU LEE LA RAM ***" : (Others ? "la GPU escribio otra cosa (layout/remap)" : "la GPU no copio"));
-    DxgkIntProbeVramDump("destino de la copia", WV_RAM_DST_PHYS, 8);
+    for (Var = 0; Var < RTL_NUMBER_OF(Variants) && !Touched; Var++)
+    {
 
-    /* Restaura la PDE[34] original. */
-    DxgkIntProbeVramWrite(Pdb + 34 * 8 + 4, &Old[1], 1);
-    DxgkIntProbeMmuInvalidate(Pdb);
-    DxgkIntProbeVramRead(Pdb + 34 * 8, Pte0, 2);
-    DPRINT1("DxgKrnl: wvidpn: GPU lee RAM: PDE[34] restaurada %08lx %08lx\n", Pte0[0], Pte0[1]);
-    WvReviveChannel(Context, "despues de leer la RAM");
+        if (Variants[Var].InRam)
+            Pde1 = (ULONG)((RamTablePhys.QuadPart >> 8) & 0xFFFFFFF0) | Variants[Var].Flags;
+        else
+            Pde1 = (ULONG)((WV_RAM_TABLE_VRAM >> 8) & 0xFFFFFFF0) | Variants[Var].Flags;
+
+        /* (e) PDE primero, invalidacion despues, comando al final. (0x100CB8 = PDB>>8, 0x100CBC = 0x80000003, como el RM.) */
+        DxgkIntProbeVramWrite(Pdb + 34 * 8 + 4, &Pde1, 1);
+        DxgkIntProbeMmuInvalidate(Pdb);
+        WvDumpPde(Pdb, Variants[Var].Name);
+        /* (f) el SET_MEM (0x20048100) lleva hi=1 lo=0x10800000: se ve en el volcado del comando. */
+        Touched = WvRamCopyTry(Context, WV_APERTURE_VA_BASE + 0x800000, Variants[Var].Name);
+
+        /* Restaura la PDE[34] original antes de seguir. */
+        DxgkIntProbeVramWrite(Pdb + 34 * 8 + 4, &Old[1], 1);
+        DxgkIntProbeMmuInvalidate(Pdb);
+        WvReviveChannel(Context, "tras la variante");
+        if (Touched)
+            DPRINT1("DxgKrnl: wvidpn: GPU lee RAM: *** FUNCIONA con la variante: %s ***\n", Variants[Var].Name);
+    }
+    if (!Touched)
+        DPRINT1("DxgKrnl: wvidpn: GPU lee RAM: NINGUNA variante toco el destino\n");
+
+    WvDumpPde(Pdb, "DESPUES (restaurada)");
 
 Done:
     if (Table)
         ExFreePoolWithTag(Table, WV_TAG);
+    if (Readback)
+        ExFreePoolWithTag(Readback, WV_TAG);
     if (Buf)
         MmFreeContiguousMemory(Buf);
+    if (RamTable)
+        MmFreeContiguousMemory(RamTable);
 }
 
 
