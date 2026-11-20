@@ -2104,21 +2104,10 @@ WvBuildAndSubmit(
                                 DxgkIntProbeVramWrite(Table, (PULONG)(g_WvPaging.Buffer + Source), Bytes / 4);
                                 DxgkIntProbeVramDump("tabla escrita", Table, 4);
                                 /*
-                                 * 20-nov: la PDE de las paginas pequenas
-                                 * (0x7FC270C8) queda a CERO. Se escribe por
-                                 * CPU apuntando a la tabla en la RAM:
-                                 * (dir>>8)|1, aperture 3 (sistema no coherente),
-                                 * el mismo formato que las PTEs.
+                                 * 20-nov 02:28: escribir aqui la PDE por CPU en
+                                 * 0x7FC270C8 (0000bd11 00000003) ROMPE el canal:
+                                 * el Fill del canario deja de llegar. Se quita.
                                  */
-                                if (Table == 0x7FC270C0 && g_WvLastSysTable &&
-                                    DxgkIntProbeVramRead1(0x7FC270C8) == 0)
-                                {
-                                    ULONG Pde[2];
-                                    Pde[0] = (ULONG)(g_WvLastSysTable >> 8) | 1;
-                                    Pde[1] = 3;
-                                    DxgkIntProbeVramWrite(0x7FC270C8, Pde, 2);
-                                    DxgkIntProbeVramDump("PDE por CPU", 0x7FC270C8, 4);
-                                }
                                 Start = (Index + 16) * 4;
                             }
                             else
