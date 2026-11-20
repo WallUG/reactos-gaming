@@ -2031,6 +2031,11 @@ WvGpuTlbInvalidate(
     PULONG W;
     ULONG N = 0;
 
+    /* 10.28: el invalidate por REGISTROS (MMU_INVALIDATE 0x100CB8/0x100CBC, PDB 0x7FC29000) va siempre primero. */
+    DxgkIntProbeMmuInvalidate(0x7FC29000);
+    if (Variant >= 3)
+        return STATUS_SUCCESS;
+
     if (!g_WvPaging.Buffer || !g_WvPaging.hContext)
         return STATUS_UNSUCCESSFUL;
 
@@ -3338,15 +3343,16 @@ WvGpuReadRamExperiment(
         {
             ULONG Try;
 
-            for (Try = 0; Try < 4 && Seen != 0x33333333; Try++)
+            for (Try = 0; Try < 5 && Seen != 0x33333333; Try++)
             {
-                if (Try == 0 || Try >= 2)
-                    WvGpuTlbInvalidate(Context, Try == 0 ? 0 : Try - 1);
+                /* 0) solo registros, 1) registros + 906F, 2) copia repetida, 3) + B06F, 4) + C06F */
+                if (Try != 2)
+                    WvGpuTlbInvalidate(Context, Try == 0 ? 3 : Try == 1 ? 0 : Try - 2);
                 WvVramSet(0x308000, 0x11111111, 16);
                 WvGpuReplayFillEx(Context, 0x50600000, 0x50308000, 0, FALSE, 0x1040, 0x80, 0x1, 0x606, "control VRAM ranura 48");
                 Seen = DxgkIntProbeVramRead1(0x308000);
                 DPRINT1("DxgKrnl: wvidpn: CONTROL RANURA 48, intento %lu (%s): destino 0x308000 = %08lx\n", Try,
-                        Try == 0 ? "invalidate 906F + copia" : Try == 1 ? "copia repetida" : Try == 2 ? "invalidate B06F + copia" : "invalidate C06F + copia", Seen);
+                        Try == 0 ? "invalidate por registros + copia" : Try == 1 ? "registros + 906F + copia" : Try == 2 ? "copia repetida" : Try == 3 ? "registros + B06F + copia" : "registros + C06F + copia", Seen);
                 if (Seen != 0x33333333 && WvCanary(Context) != 0x00CC77CC &&
                     !WvReviveChannel(Context, "tras un intento del control de la ranura 48"))
                 {
@@ -3367,30 +3373,48 @@ WvGpuReadRamExperiment(
         }
     }
 
-    for (v = 0; Alive && v < RTL_NUMBER_OF(V) && !g_WvGpuReadsRam; v++)
+    /*
+     * 10.28: las variantes se prueban dos veces. Modo 0: PTE grande (128 KB) en la ranura 48 de
+     * la tabla grande (0x7FC27180). Modo 1: la ranura 48 grande a cero y PTE de 4 KB en la tabla
+     * PEQUENA de la PDE[10] (0x7FAA0000 + indice 0x600 * 8 = 0x7FAA3000): VA 0x50600000.
+     */
+    for (v = 0; Alive && v < 2 * RTL_NUMBER_OF(V) && !g_WvGpuReadsRam; v++)
     {
         ULONG Pte[2], Seen;
+        ULONG Mode = v / RTL_NUMBER_OF(V);
+        PCSTR VName = V[v % RTL_NUMBER_OF(V)].Name;
 
         WvReapplyDriverTableQuiet();
         Pte[0] = (ULONG)((Phys >> 12) << 4) | 1;
-        Pte[1] = V[v].Hi;
-        DxgkIntProbeVramWrite(WV_PTE_SLOT_ADDR(48), Pte, 2);   /* PTE 48 = VA 0x50600000 = 0x7FC27180 */
+        Pte[1] = V[v % RTL_NUMBER_OF(V)].Hi;
+        if (Mode == 0)
+        {
+            DxgkIntProbeVramWrite(WV_PTE_SLOT_ADDR(48), Pte, 2);   /* PTE 48 = VA 0x50600000 = 0x7FC27180 */
+        }
+        else
+        {
+            ULONG Zero[2] = { 0, 0 };
+
+            DxgkIntProbeVramWrite(WV_PTE_SLOT_ADDR(48), Zero, 2);
+            DxgkIntProbeVramWrite(0x7FAA3000, Pte, 2);
+            DxgkIntProbeVramDump("PTE pequena 0x600 (0x7FAA3000)", 0x7FAA3000, 4);
+        }
 
         WvGpuTlbInvalidate(Context, 0);   /* 10.28: invalidate propio tras escribir la PTE */
         WvVramSet(0x308000, 0x11111111, 16);
         WvGpuReplayFillEx(Context, 0x50600000, 0x50308000, 0, FALSE, 0x1040, 0x80, 0x1, 0x606, "lectura de RAM");
         Seen = DxgkIntProbeVramRead1(0x308000);
-        DPRINT1("DxgKrnl: wvidpn: LECTURA DE RAM [%s] PTE %08lx %08lx: destino 0x308000 = %08lx (5a5a5a5a = LA GPU LEE LA RAM, 11111111 = nada); RAM[0] = %08lx\n",
-                V[v].Name, Pte[0], Pte[1], Seen, Ram[0]);
+        DPRINT1("DxgKrnl: wvidpn: LECTURA DE RAM [%s, %s] PTE %08lx %08lx: destino 0x308000 = %08lx (5a5a5a5a = LA GPU LEE LA RAM, 11111111 = nada); RAM[0] = %08lx\n",
+                Mode ? "tabla PEQUENA 4 KB" : "tabla grande", VName, Pte[0], Pte[1], Seen, Ram[0]);
         if (Seen == 0x5A5A5A5A)
         {
             g_WvGpuReadsRam = TRUE;
-            DPRINT1("DxgKrnl: wvidpn: *** LA GPU LEE LA RAM con la variante %s ***\n", V[v].Name);
+            DPRINT1("DxgKrnl: wvidpn: *** LA GPU LEE LA RAM con la variante %s (modo %lu) ***\n", VName, Mode);
         }
         WvReapplyDriverTableQuiet();
         if (!WvReviveChannel(Context, "tras una variante de lectura de RAM"))
         {
-            DPRINT1("DxgKrnl: wvidpn: *** LA VARIANTE %lu (%s) MATA EL CANAL y no revive: se para ***\n", v, V[v].Name);
+            DPRINT1("DxgKrnl: wvidpn: *** LA VARIANTE %lu (%s) MATA EL CANAL y no revive: se para ***\n", v, VName);
             Alive = FALSE;
             break;
         }
@@ -3399,6 +3423,7 @@ WvGpuReadRamExperiment(
     {
         ULONG Zero[2] = { 0, 0 };
         DxgkIntProbeVramWrite(WV_PTE_SLOT_ADDR(48), Zero, 2);
+        DxgkIntProbeVramWrite(0x7FAA3000, Zero, 2);
     }
     if (!g_WvGpuReadsRam)
         DPRINT1("DxgKrnl: wvidpn: LECTURA DE RAM: la GPU NO lee la RAM con estas variantes: PLAN B = la CPU copia la sombra a la VRAM (PRAMIN) y el scanout esta en 0x%lx\n",

@@ -251,6 +251,35 @@ DxgkIntProbeVramRead1(
     return Data[2];
 }
 
+/* Lee Words dwords de una tabla segun la apertura de la PDE: 1 = VRAM, 2/3 = memoria del sistema. */
+static
+VOID
+ProbeReadTable(
+    _In_ ULONG Aperture,
+    _In_ ULONGLONG Address,
+    _Out_writes_(Words) PULONG Data,
+    _In_ ULONG Words)
+{
+    RtlZeroMemory(Data, Words * sizeof(ULONG));
+    if (Aperture == 1)
+    {
+        ProbeVramAccess(Address, Data, Words, FALSE, FALSE);
+    }
+    else if (Aperture >= 2 && Address < 0x100000000ull)
+    {
+        PHYSICAL_ADDRESS Pa;
+        PULONG Map;
+
+        Pa.QuadPart = (LONGLONG)Address;
+        Map = MmMapIoSpace(Pa, Words * sizeof(ULONG), MmNonCached);
+        if (Map)
+        {
+            RtlCopyMemory(Data, Map, Words * sizeof(ULONG));
+            MmUnmapIoSpace(Map, Words * sizeof(ULONG));
+        }
+    }
+}
+
 /*
  * 20-nov, via 3: de donde sale la tabla de paginas de la GPU. Solo LECTURA.
  * PCCSR (BAR0 + 0x800000 + 8*canal): bit 31 = habilitado?, bits 27:0 = bloque
@@ -343,26 +372,64 @@ DxgkIntProbeChannelDump(VOID)
                                 P[0], P[1], P[2], P[3], P[4], P[5], P[6], P[7], P[8], P[9], P[10], P[11], P[12], P[13], P[14], P[15]);
                     }
                 }
-                /* Primeras PTEs de cada tabla (solo VRAM), en crudo. */
+                /* Primeras PTEs de cada tabla, en crudo. Apertura de la PDE: 0 invalida, 1 VRAM, 2/3 sistema. */
                 for (t = 0; t < 2; t++)
                 {
                     ULONGLONG Tab = t ? Small : Big;
-                    ULONG Pte[16];
+                    ULONG Ap = (t ? D1 : D0) & 3;
+                    ULONG Pte[64], n, Show = 8;
 
-                    if (!Tab || Tab > 0x200000000ull)
+                    if (!Tab || !Ap || (Ap == 1 && Tab > 0x200000000ull))
                         continue;
-                    RtlZeroMemory(Pte, sizeof(Pte));
-                    ProbeVramAccess(Tab, Pte, 16, FALSE, FALSE);
-                    DPRINT1("DxgKrnl: canales: canal %lu: PDE[%lu] tabla %s 0x%llx PTE0..7: %08lx:%08lx %08lx:%08lx %08lx:%08lx %08lx:%08lx\n",
-                            Ch, Idx, t ? "pequena" : "grande", Tab, Pte[0], Pte[1], Pte[2], Pte[3], Pte[4], Pte[5], Pte[6], Pte[7]);
-                    DPRINT1("DxgKrnl: canales: canal %lu: PDE[%lu] tabla %s 0x%llx PTE4..7: %08lx:%08lx %08lx:%08lx %08lx:%08lx %08lx:%08lx\n",
-                            Ch, Idx, t ? "pequena" : "grande", Tab + 32, Pte[8], Pte[9], Pte[10], Pte[11], Pte[12], Pte[13], Pte[14], Pte[15]);
+                    if (Ap >= 2 && Ch != 0)
+                        continue;   /* tablas en RAM: solo se mapean para el canal 0 */
+                    /* 10.28: PDE[10] pequena (0x7FAA0000) y PDE[34] (sombra, en RAM): 32 entradas */
+                    if (Ch == 0 && (Idx == 10 || Idx == 34 || Idx == 8) && t)
+                        Show = 32;
+                    ProbeReadTable(Ap, Tab, Pte, Show * 2);
+                    for (n = 0; n < Show; n += 8)
+                        DPRINT1("DxgKrnl: canales: canal %lu: PDE[%lu] tabla %s (apertura %lu) 0x%llx PTE %lu..%lu: %08lx:%08lx %08lx:%08lx %08lx:%08lx %08lx:%08lx %08lx:%08lx %08lx:%08lx %08lx:%08lx %08lx:%08lx\n",
+                                Ch, Idx, t ? "pequena" : "grande", Ap, Tab + n * 8, n, n + 7,
+                                Pte[n * 2], Pte[n * 2 + 1], Pte[n * 2 + 2], Pte[n * 2 + 3], Pte[n * 2 + 4], Pte[n * 2 + 5], Pte[n * 2 + 6], Pte[n * 2 + 7],
+                                Pte[n * 2 + 8], Pte[n * 2 + 9], Pte[n * 2 + 10], Pte[n * 2 + 11], Pte[n * 2 + 12], Pte[n * 2 + 13], Pte[n * 2 + 14], Pte[n * 2 + 15]);
                 }
             }
             DPRINT1("DxgKrnl: canales: canal %lu: %lu PDE no vacias de 256\n", Ch, NonZero);
         }
     }
     DPRINT1("DxgKrnl: canales: ===== FIN =====\n");
+}
+
+/*
+ * 20-nov (10.28): TLB INVALIDATE POR REGISTROS (BAR0), sin pasar por el canal.
+ * Es lo que hace el RM de NVIDIA en Maxwell (dev_fb.h de gm200):
+ *   NV_PFB_PRI_MMU_INVALIDATE_PDB (0x100CB8): bits 31:4 = PDB >> 12, bit 1 = apertura (1 = sistema)
+ *   NV_PFB_PRI_MMU_INVALIDATE     (0x100CBC): bit0 ALL_VA, bit1 ALL_PDB, bit2 HUBTLB_ONLY, bit31 TRIGGER
+ *   NV_PFB_PRI_MMU_CTRL           (0x100C80): bit 15 PRI_FIFO_EMPTY (la invalidacion termino)
+ * El invalidate de canal (MEM_OP_B 0x2c, 0x48000001) solo lo emite el driver para el canal del
+ * contexto de sistema 0 y lo despacha el motor; este vale para todos los canales.
+ */
+VOID
+DxgkIntProbeMmuInvalidate(
+    _In_ ULONGLONG Pdb)
+{
+    ULONG Ctl = 0, Spin;
+
+    if (!ProbeMapWholeBar0())
+        return;
+
+    WRITE_REGISTER_ULONG((PULONG)(g_ProbeBar0 + 0x100CB8), (ULONG)((Pdb >> 12) << 4));
+    WRITE_REGISTER_ULONG((PULONG)(g_ProbeBar0 + 0x100CBC), 0x80000003);   /* TRIGGER | ALL_PDB | ALL_VA */
+    for (Spin = 0; Spin < 100000; Spin++)
+    {
+        Ctl = READ_REGISTER_ULONG((PULONG)(g_ProbeBar0 + 0x100C80));
+        if (Ctl & 0x8000)
+            break;
+        KeStallExecutionProcessor(1);
+    }
+    DPRINT1("DxgKrnl: MMU invalidate por registros: PDB 0x%llx, 0x100C80 = %08lx (%s), 0x100CBC = %08lx\n",
+            Pdb, Ctl, (Ctl & 0x8000) ? "terminado" : "SIN TERMINAR",
+            READ_REGISTER_ULONG((PULONG)(g_ProbeBar0 + 0x100CBC)));
 }
 
 VOID

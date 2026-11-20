@@ -257,6 +257,9 @@ DxgkIntProbeHardware(
     _In_ PCSTR When);
 VOID
 DxgkIntProbeSchedule(VOID);
+VOID
+DxgkIntProbeMmuInvalidate(
+    _In_ ULONGLONG Pdb);
 
 VOID
 DxgkIntProbeVramDump(
