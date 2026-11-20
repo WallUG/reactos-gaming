@@ -1903,7 +1903,17 @@ WvDumpCmd(
 /* La GPU escribe en la fisica 0x300000.. (variantes E/G del log 20-nov 01:53 y 04:34): se puede mover el scanout alli. */
 static BOOLEAN g_WvGpuReachable;
 /* Interruptor: FALSE = el scanout se queda en la fisica 0x0 (comportamiento anterior). */
-static BOOLEAN g_WvMoveScanout = TRUE;
+/*
+ * El swizzle de DxgkIntProbeVramBlit (tabla de 'Pair') se calibro con la
+ * primaria en la fisica 0x0. La tabla usa los bits Y8/Y9 como bits 20/21 de
+ * la direccion; con base 0x300000 esos bits cambian y los bloques con detalle
+ * (iconos, barra de tareas) salen garabateados (foto del 20-nov 04:47), aunque
+ * el fondo liso se vea bien. El blit es por CPU, asi que no necesita que la
+ * GPU alcance la primaria: el scanout se queda en 0x0 (calibrado).
+ * Para probar otra base, multiplo de 4 MB (bits 0-21 a cero): g_WvScanoutBase.
+ */
+static BOOLEAN g_WvMoveScanout = FALSE;
+static ULONG g_WvScanoutBase = 0x400000;
 
 static
 NTSTATUS
@@ -3153,15 +3163,15 @@ WvFillPrimary(
             RtlZeroMemory(&Move, sizeof(Move));
             Move.VidPnSourceId = 0;
             Move.PrimarySegment = WV_PRIMARY_SEGMENT;
-            Move.PrimaryAddress = 0x300000;
+            Move.PrimaryAddress = g_WvScanoutBase;
             Move.hAllocation = hPrimary;
             Move.Flags = WV_SETVIDPNSOURCEADDRESS_MODECHANGE;
             MoveStatus = ((WV_DDI)g_MiniportInitData.DxgkDdiSetVidPnSourceAddress)(Context, &Move);
-            DPRINT1("DxgKrnl: wvidpn: SCANOUT movido a la fisica 0x300000 (segmento %lu): SetVidPnSourceAddress -> 0x%lx\n",
-                    (ULONG)WV_PRIMARY_SEGMENT, (ULONG)MoveStatus);
+            DPRINT1("DxgKrnl: wvidpn: SCANOUT movido a la fisica 0x%lx (segmento %lu): SetVidPnSourceAddress -> 0x%lx\n",
+                    g_WvScanoutBase, (ULONG)WV_PRIMARY_SEGMENT, (ULONG)MoveStatus);
             if (NT_SUCCESS(MoveStatus))
             {
-                ScanBase = 0x300000;
+                ScanBase = g_WvScanoutBase;
                 /* La cache del frente ya no vale: se vuelca todo a la nueva base. */
                 RtlFillMemory(g_WvFront, (SIZE_T)Width * Height * 4, 0xA5);
             }
