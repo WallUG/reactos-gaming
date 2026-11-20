@@ -1699,6 +1699,10 @@ typedef struct _WV_PAGING
 } WV_PAGING;
 
 static WV_PAGING g_WvPaging;
+/* Experimento: enviar con otro contexto (NULL = el de paginacion). */
+static PVOID g_WvSubmitCtxOverride;
+static ULONG g_WvSubmitNodeOverride;
+static PVOID g_WvNodeCtx[8];
 
 /* Manda a la GPU lo que el miniport escribio en [Start, End) del buffer */
 static
@@ -1717,7 +1721,7 @@ WvSubmitPaging(
     KIRQL OldIrql;
 
     RtlZeroMemory(&Arg, sizeof(Arg));
-    Arg.hContext = g_WvPaging.hContext;
+    Arg.hContext = g_WvSubmitCtxOverride ? g_WvSubmitCtxOverride : g_WvPaging.hContext;
     Arg.DmaBufferSegmentId = g_WvPaging.SubmitSegment;
     Arg.DmaBufferPhysicalAddress = g_WvPaging.SubmitAddress;
     Arg.DmaBufferSize = WV_PAGING_BUFFER_SIZE;
@@ -1729,7 +1733,7 @@ WvSubmitPaging(
     Arg.DmaBufferPrivateDataSubmissionEndOffset = PrivateEnd;
     Arg.SubmissionFenceId = ++g_WvPaging.NextFence;
     Arg.Flags = 1;
-    Arg.NodeOrdinal = g_WvPaging.Node;
+    Arg.NodeOrdinal = g_WvSubmitCtxOverride ? g_WvSubmitNodeOverride : g_WvPaging.Node;
     Arg.EngineOrdinal = 0;
 
     /* El recurso, justo antes de mandarlo. */
@@ -2072,6 +2076,47 @@ WvBuildAndSubmit(
 }
 
 
+/*
+ * EXPERIMENTO DEL FILL DEL DRIVER (19-nov): la CPU escribe 0x11111111 en la
+ * fisica 0x300000; el DRIVER construye un Fill (BuildPagingBuffer,
+ * WV_OP_FILL) con un patron distinto y se envia con el contexto indicado
+ * (NULL = el de paginacion). Devuelve lo que la CPU lee despues.
+ */
+static
+ULONG
+WvDriverFillExperiment(
+    _In_ PVOID Context,
+    _In_ PVOID hPrimary,
+    _In_opt_ PVOID SubmitCtx,
+    _In_ ULONG SubmitNode,
+    _In_ PCSTR What)
+{
+    WV_ARG_BUILDPAGINGBUFFER Arg;
+    ULONG Probe = 0x11111111, k;
+
+    for (k = 0; k < 16; k++)
+        DxgkIntProbeVramWrite(0x300000 + k * 4, &Probe, 1);
+    if (DxgkIntProbeVramRead1(0x300000) != Probe)
+        DPRINT1("DxgKrnl: wvidpn: [%s] OJO: la CPU no lee 0x11111111 antes del Fill\n", What);
+
+    RtlZeroMemory(g_WvPaging.Buffer, 0x1000);
+    RtlZeroMemory(&Arg, sizeof(Arg));
+    Arg.Operation = WV_OP_FILL;
+    Arg.Fill.hAllocation = hPrimary;
+    Arg.Fill.FillSize = 0x10000;
+    Arg.Fill.FillPattern = 0x00AA55AA;
+    Arg.Fill.Destination.SegmentId = WV_PRIMARY_SEGMENT;
+    Arg.Fill.Destination.SegmentAddress = 0x300000;
+
+    g_WvSubmitCtxOverride = SubmitCtx;
+    g_WvSubmitNodeOverride = SubmitNode;
+    WvBuildAndSubmit(Context, &Arg, What);
+    g_WvSubmitCtxOverride = NULL;
+
+    return DxgkIntProbeVramRead1(0x300000);
+}
+
+
 static
 VOID
 WvFillPrimary(
@@ -2175,6 +2220,8 @@ WvFillPrimary(
 
             if (NT_SUCCESS(Status))
             {
+                if (Node < RTL_NUMBER_OF(g_WvNodeCtx))
+                    g_WvNodeCtx[Node] = ContextArg.hContext;
                 if (Node == WV_PAGING_NODE)
                     Good = ContextArg.hContext;
                 else if (!Fallback)
@@ -2362,22 +2409,53 @@ WvFillPrimary(
 
                             DPRINT1("DxgKrnl: wvidpn: ===== GPU: la copia con MDL a la VRAM se omite tambien =====\n");
 
-                            /* PASO 1: el Fill exacto hacia la primaria, patron rojo. */
-                            DxgkIntProbeVramDump("fill a primaria, antes", 0, 4);
-                            WvGpuReplayFill(Context, 0x50000000, 0x50000000, 0x00FF0000, TRUE,
-                                            0x1040, 0x80, 0x80, "fill a la primaria");
-                            DxgkIntProbeVramDump("fill a primaria, despues", 0, 4);
-                            DxgkIntProbeVramDump("fill a primaria, despues", 0x1040, 4);
-                            g_WvGpuFillPrimaryOk = (DxgkIntProbeVramRead1(0) == 0x00FF0000);
-                            DPRINT1("DxgKrnl: wvidpn: PASO 1: la GPU %s la primaria\n",
-                                    g_WvGpuFillPrimaryOk ? "ESCRIBE en" : "NO escribe en");
-                            /* PASO 1b: el mismo Fill hacia 0x50300000 (VRAM 0x300000), patron rojo. */
-                            DxgkIntProbeVramDump("PASO 1b antes", 0x300000, 4);
-                            WvGpuReplayFill(Context, 0x50300000, 0x50300000, 0x00FF0000, TRUE,
-                                            0x1040, 0x80, 0x80, "fill a 0x50300000");
-                            DxgkIntProbeVramDump("PASO 1b despues", 0x300000, 4);
-                            DPRINT1("DxgKrnl: wvidpn: PASO 1b: la GPU %s en 0x50300000\n",
-                                    (DxgkIntProbeVramRead1(0x300000) == 0x00FF0000) ? "ESCRIBE" : "NO escribe");
+                            /*
+                             * EXPERIMENTO DEL FILL DEL DRIVER: el Fill lo
+                             * construye el driver (patron 0x00AA55AA) y se
+                             * envia con todos los contextos disponibles. Sin
+                             * comandos a mano.
+                             */
+                            {
+                                ULONG Res, Node;
+                                BOOLEAN Any = FALSE;
+                                static const PCSTR Names[8] = {
+                                    "fill del driver (nodo 0)", "fill del driver (nodo 1)",
+                                    "fill del driver (nodo 2)", "fill del driver (nodo 3)",
+                                    "fill del driver (nodo 4)", "fill del driver (nodo 5)",
+                                    "fill del driver (nodo 6)", "fill del driver (nodo 7)" };
+
+                                Res = WvDriverFillExperiment(Context, hPrimary, NULL, 0, "fill del driver (paginacion)");
+                                DPRINT1("DxgKrnl: wvidpn: EL FILL DEL DRIVER: la fisica 0x300000 vale %08lx (contexto de paginacion %p, nodo %lu)\n",
+                                        Res, g_WvPaging.hContext, g_WvPaging.Node);
+                                Any |= (Res == 0x00AA55AA);
+
+                                for (Node = 0; Node <= WV_PAGING_NODE; Node++)
+                                {
+                                    if (!g_WvNodeCtx[Node])
+                                        continue;
+                                    Res = WvDriverFillExperiment(Context, hPrimary, g_WvNodeCtx[Node], Node, Names[Node]);
+                                    DPRINT1("DxgKrnl: wvidpn: EL FILL DEL DRIVER: la fisica 0x300000 vale %08lx (contexto %p, nodo %lu)\n",
+                                            Res, g_WvNodeCtx[Node], Node);
+                                    Any |= (Res == 0x00AA55AA);
+                                }
+
+                                if (g_WvPresentContext)
+                                {
+                                    Res = WvDriverFillExperiment(Context, hPrimary, g_WvPresentContext, 0, "fill del driver (presentacion)");
+                                    DPRINT1("DxgKrnl: wvidpn: EL FILL DEL DRIVER: la fisica 0x300000 vale %08lx (contexto de presentacion %p, nodo 0)\n",
+                                            Res, g_WvPresentContext);
+                                    Any |= (Res == 0x00AA55AA);
+                                }
+
+                                DPRINT1("DxgKrnl: wvidpn: CONCLUSION: %s\n", Any ?
+                                        "EL DRIVER EJECUTA su Fill: el problema es NUESTRO comando" :
+                                        "NI EL DRIVER EJECUTA: problema de motor/canal");
+                                DxgkIntProbeHardware("tras el experimento del Fill del driver");
+                                DxgkIntProbeSchedule();
+                                DxgkIntNvLogDump();
+                                if (!Any)
+                                    g_WvGpuPresent = FALSE;
+                            }
                             g_WvGpuCopyReady = TRUE;
                         }
                     }
