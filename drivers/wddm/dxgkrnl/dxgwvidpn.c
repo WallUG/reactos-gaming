@@ -2082,6 +2082,9 @@ WvBuildAndSubmit(
  * WV_OP_FILL) con un patron distinto y se envia con el contexto indicado
  * (NULL = el de paginacion). Devuelve lo que la CPU lee despues.
  */
+static UCHAR g_WvDriverFillCopy[164];
+static BOOLEAN g_WvDriverFillCopyValid;
+
 static
 ULONG
 WvDriverFillExperiment(
@@ -2111,6 +2114,60 @@ WvDriverFillExperiment(
     g_WvSubmitCtxOverride = SubmitCtx;
     g_WvSubmitNodeOverride = SubmitNode;
     WvBuildAndSubmit(Context, &Arg, What);
+    g_WvSubmitCtxOverride = NULL;
+
+    /* Copia de los 164 bytes [0x48, 0xEC) que ha construido el driver. */
+    if (g_WvPaging.Buffer)
+    {
+        RtlCopyMemory(g_WvDriverFillCopy, g_WvPaging.Buffer + 0x48, sizeof(g_WvDriverFillCopy));
+        g_WvDriverFillCopyValid = TRUE;
+    }
+
+    return DxgkIntProbeVramRead1(0x300000);
+}
+
+/*
+ * Reenvio A MANO de los mismos 164 bytes del Fill del driver, rango exacto
+ * [0x48, 0xEC), cambiando solo el patron (la palabra que sigue a 0x200381c0).
+ * Devuelve lo que la CPU lee en la fisica 0x300000.
+ */
+static
+ULONG
+WvHandReplayDriverFill(
+    _In_ PVOID Context,
+    _In_opt_ PVOID SubmitCtx,
+    _In_ ULONG SubmitNode,
+    _In_ PCSTR What)
+{
+    ULONG Probe = 0x11111111, k, Words = sizeof(g_WvDriverFillCopy) / 4, Changed = 0;
+    PULONG W;
+
+    if (!g_WvDriverFillCopyValid)
+        return 0;
+
+    for (k = 0; k < 16; k++)
+        DxgkIntProbeVramWrite(0x300000 + k * 4, &Probe, 1);
+
+    RtlZeroMemory(g_WvPaging.Buffer, 0x1000);
+    RtlCopyMemory(g_WvPaging.Buffer + 0x48, g_WvDriverFillCopy, sizeof(g_WvDriverFillCopy));
+    W = (PULONG)(g_WvPaging.Buffer + 0x48);
+    for (k = 0; k + 1 < Words; k++)
+    {
+        if (W[k] == 0x200381c0)
+        {
+            W[k + 1] = 0x00BB66BB;
+            Changed++;
+        }
+    }
+    if (g_WvPaging.Private)
+        ((PULONG)g_WvPaging.Private)[1] = 0xEC;
+
+    DPRINT1("DxgKrnl: wvidpn: ===== GPU: reenvio a mano del Fill del driver (%s): %lu bytes [0x48,0xEC), patron cambiado en %lu sitios =====\n",
+            What, (ULONG)sizeof(g_WvDriverFillCopy), Changed);
+
+    g_WvSubmitCtxOverride = SubmitCtx;
+    g_WvSubmitNodeOverride = SubmitNode;
+    WvSubmitPaging(Context, 0x48, 0xEC, 0, What);
     g_WvSubmitCtxOverride = NULL;
 
     return DxgkIntProbeVramRead1(0x300000);
@@ -2445,6 +2502,14 @@ WvFillPrimary(
                                     DPRINT1("DxgKrnl: wvidpn: EL FILL DEL DRIVER: la fisica 0x300000 vale %08lx (contexto de presentacion %p, nodo 0)\n",
                                             Res, g_WvPresentContext);
                                     Any |= (Res == 0x00AA55AA);
+                                }
+
+                                Res = WvHandReplayDriverFill(Context, NULL, 0, "fill del driver a mano (paginacion)");
+                                DPRINT1("DxgKrnl: wvidpn: FILL A MANO CON EL RANGO DEL DRIVER: la fisica 0x300000 vale %08lx (esperado 00bb66bb, paginacion)\n", Res);
+                                if (g_WvPresentContext)
+                                {
+                                    Res = WvHandReplayDriverFill(Context, g_WvPresentContext, 0, "fill del driver a mano (presentacion)");
+                                    DPRINT1("DxgKrnl: wvidpn: FILL A MANO CON EL RANGO DEL DRIVER: la fisica 0x300000 vale %08lx (esperado 00bb66bb, presentacion)\n", Res);
                                 }
 
                                 DPRINT1("DxgKrnl: wvidpn: CONCLUSION: %s\n", Any ?
