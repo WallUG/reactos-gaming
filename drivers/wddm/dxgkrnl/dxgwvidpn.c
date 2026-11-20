@@ -69,6 +69,11 @@ static BOOLEAN g_WvGpuPresentReady;
 static WV_ARG_PRESENT g_WvPresentArg;
 static PVOID g_WvShadowAlloc;
 static ULONGLONG g_WvShadowAddress;
+/* 10.32: VA REAL de la apertura (PDE[34] del PDB, tabla 0xbd1000 en RAM): 0x1_1000_0000 + desplazamiento del segmento 1. */
+#define WV_APERTURE_VA_BASE 0x110000000ull
+static ULONG g_WvSrcUpper;   /* dword alto del OffsetIn de las copias de prueba (1 = origen en la apertura) */
+static BOOLEAN g_WvExpDeferred;
+static PULONG g_WvExpSrc;
 static BOOLEAN g_WvGpuUsePresent = FALSE;   /* el Present inventado (WV_ARG_PRESENT) queda apagado */
 static PVOID g_WvPrimaryAlloc;
 static BOOLEAN g_WvRealPresent = FALSE;      /* experimento con DXGKARG_PRESENT real */
@@ -2552,7 +2557,7 @@ WvGpuNvLinearCopy(
     W[N++] = Pitch; W[N++] = Pitch; W[N++] = Len; W[N++] = 1;
     W[N++] = 0x200181C2; W[N++] = 0x03136610;                    /* SET_REMAP_COMPONENTS */
     W[N++] = 0x20018101; W[N++] = SrcVa;                         /* OFFSET_IN_LOWER */
-    W[N++] = 0x20018100; W[N++] = 0;                             /* OFFSET_IN_UPPER */
+    W[N++] = 0x20018100; W[N++] = g_WvSrcUpper;                  /* OFFSET_IN_UPPER */
     W[N++] = 0x200180c0; W[N++] = Launch;
     W[N++] = 0x20018014; W[N++] = 0x00000000;                    /* SET_REFERENCE */
     W[N++] = 0x2001800b; W[N++] = 0x48000001;                    /* MEM_OP como el Fill */
@@ -2619,7 +2624,7 @@ WvGpuDriverCopy(
     {
         if (W[k] == 0x20048100)          /* InUpper, InLower, OutUpper, OutLower */
         {
-            W[k + 1] = 0; W[k + 2] = SrcVa; W[k + 3] = 0; W[k + 4] = DstVa;
+            W[k + 1] = g_WvSrcUpper; W[k + 2] = SrcVa; W[k + 3] = 0; W[k + 4] = DstVa;
             Hits++;
         }
         else if (W[k] == 0x20028106)     /* LineLengthIn, LineCount */
@@ -3226,7 +3231,12 @@ WvBlitExperiments(
                 g_WvShadow[0] = 0x00123456;
             WvVramSet(0x308000, 0x22222222, 16);
             WvCanary(Context);
-            WvGpuDriverCopy(Context, 0x810000, 0x50308000, Won, WonV, "copia de la sombra (Fill del driver)");
+            if (g_WvShadowAlloc)
+            {
+                g_WvSrcUpper = (ULONG)((WV_APERTURE_VA_BASE + g_WvShadowAddress) >> 32);
+                WvGpuDriverCopy(Context, (ULONG)(WV_APERTURE_VA_BASE + g_WvShadowAddress), 0x50308000, Won, WonV, "copia de la sombra (Fill del driver)");
+                g_WvSrcUpper = 0;
+            }
             DPRINT1("DxgKrnl: wvidpn: COPIA DE LA SOMBRA (VA 0x810000) con el comando del driver: destino %08lx (copia = 00123456, nada = 22222222)\n",
                     DxgkIntProbeVramRead1(0x308000));
             WvCanary(Context);
@@ -3284,7 +3294,12 @@ WvBlitExperiments(
         if (g_WvShadow)
             g_WvShadow[0] = 0x00123456;
         WvVramSet(0x308000, 0x22222222, 16);
-        WvGpuNvLinearCopy(Context, 0x810000, 0x308000, 1024, g_WvNvCopyVariant, "copia NVIDIA sombra");
+        if (g_WvShadowAlloc)
+        {
+            g_WvSrcUpper = (ULONG)((WV_APERTURE_VA_BASE + g_WvShadowAddress) >> 32);
+            WvGpuNvLinearCopy(Context, (ULONG)(WV_APERTURE_VA_BASE + g_WvShadowAddress), 0x308000, 1024, g_WvNvCopyVariant, "copia NVIDIA sombra");
+            g_WvSrcUpper = 0;
+        }
         DPRINT1("DxgKrnl: wvidpn: COPIA NVIDIA DE LA SOMBRA (VA 0x810000): destino %08lx (copia = 00123456, nada = 22222222)\n",
                 DxgkIntProbeVramRead1(0x308000));
         WvCanary(Context);
@@ -4100,7 +4115,16 @@ WvFillPrimary(
                                 DPRINT1("DxgKrnl: wvidpn: FILL A MANO CON EL RANGO DEL DRIVER: la fisica 0x300000 vale %08lx (esperado 00bb66bb, paginacion)\n", Res);
 
                                 g_WvPrimaryForExp = hPrimary;
-                                WvBlitExperiments(Context, (PULONG)Src);
+                                /*
+                                 * 10.32: los experimentos matan el canal (log 20-nov 08:21: canario muerto
+                                 * antes de la presentacion). La presentacion por GPU va PRIMERO; los
+                                 * experimentos se ejecutan despues (g_WvExpDeferred).
+                                 */
+                                g_WvExpDeferred = TRUE;
+                                g_WvExpSrc = (PULONG)Src;
+                                /* El Fill del driver escribio en 0x300000 (canal vivo): la GPU llega a la VRAM. */
+                                if (Any)
+                                    g_WvGpuReachable = TRUE;
 
                                 DPRINT1("DxgKrnl: wvidpn: CONCLUSION: %s\n", Any ?
                                         "EL DRIVER EJECUTA su Fill: el problema es NUESTRO comando" :
@@ -4248,6 +4272,14 @@ SkipMove:;
 #endif
         if (ScanBase == g_WvScanoutBase && g_WvScanoutMapped)
             WvB2DriverBlitToVram(Context, hPrimary, Width, Height);
+        if (g_WvExpDeferred)
+        {
+            g_WvExpDeferred = FALSE;
+            DPRINT1("DxgKrnl: wvidpn: ===== 10.32: tras la presentacion por GPU (B2/B3) se ejecutan los experimentos diferidos (pueden matar el canal) =====\n");
+            WvBlitExperiments(Context, g_WvExpSrc);
+            /* Lo que dejen los experimentos (tabla, VRAM) se descarta: se repinta todo. */
+            RtlFillMemory(g_WvFront, (SIZE_T)Width * Height * 4, 0xA5);
+        }
         DPRINT1("DxgKrnl: wvidpn: ===== PRESENTACION: la sombra %p (%lux%lu) se vuelca a la primaria por CPU (PRAMIN) =====\n",
                 g_WvShadow, Width, Height);
 
@@ -4995,6 +5027,34 @@ WvB2DriverBlitToVram(
         Words = Used / 4;
         Cmd = (PULONG)Dma;
         WvDumpCmd("B2: comandos del Present del driver", Cmd, Words);
+
+        /*
+         * 10.32: la tabla de PTE de la apertura esta en RAM (PDE[34] -> 0xbd1000, 8 bytes por PTE y 4 KB de VA
+         * cada una desde la VA 0x110000000): la PTE de la sombra y las de al lado, en crudo.
+         */
+        DxgkIntProbeRamPtes(0xbd1000, (ULONG)(g_WvShadowAddress >> 12), 4, "PTE de la sombra");
+        DxgkIntProbeRamPtes(0xbd1000, 0, 2, "PTE 0 de la apertura (buffer de paginacion)");
+
+        /* Decodifica cada OffsetIn/OffsetOut de los comandos del Present. */
+        for (k = 0; k + 4 < Words; k++)
+            if (Cmd[k] == 0x20048100)
+                DPRINT1("DxgKrnl: wvidpn: B2 [%s]: comando de copia en +0x%lx: OffsetIn 0x%08lx:%08lx, OffsetOut 0x%08lx:%08lx (la sombra esta en la VA real 0x%llx)\n",
+                        Names[Variant], k * 4, Cmd[k + 1], Cmd[k + 2], Cmd[k + 3], Cmd[k + 4],
+                        WV_APERTURE_VA_BASE + g_WvShadowAddress);
+
+        /*
+         * Un OffsetIn por debajo de 0x40000000 no tiene PDE (PDE[0..7] a cero en el PDB): la GPU
+         * falla la pagina y mata el canal. Se lleva a la VA real de la apertura (PDE[34]).
+         */
+        for (k = 0; k + 4 < Words; k++)
+            if (Cmd[k] == 0x20048100 && Cmd[k + 1] == 0 && Cmd[k + 2] < 0x40000000)
+            {
+                ULONGLONG Fixed = WV_APERTURE_VA_BASE + Cmd[k + 2];
+
+                Cmd[k + 1] = (ULONG)(Fixed >> 32);
+                Cmd[k + 2] = (ULONG)Fixed;
+                DPRINT1("DxgKrnl: wvidpn: B2 [%s]: OffsetIn parcheado a la VA real de la apertura 0x%llx\n", Names[Variant], Fixed);
+            }
 
         if (Variant == 1)
         {

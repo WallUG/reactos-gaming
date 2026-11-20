@@ -390,6 +390,30 @@ ProbeDumpPdb(
     ProbeSummarizeVa(Ch, Pd, PdAperture, 0x50300000, "VRAM mapeada 0x50300000");
     ProbeSummarizeVa(Ch, Pd, PdAperture, 2ull << 27, "indice 2 (0x10000000)");
     ProbeSummarizeVa(Ch, Pd, PdAperture, 34ull << 27, "PDE[34] (RAM del driver)");
+    /* 8 MB despues del inicio de la apertura: indice 2048, fuera de los 16 KB de la tabla de 0xbd1000. */
+    ProbeSummarizeVa(Ch, Pd, PdAperture, (34ull << 27) + 0x800000, "apertura +8MB (0x110800000)");
+}
+
+/*
+ * 10.32: PTEs de RAM de la tabla del driver (apertura 3, kind 0) en crudo y decodificadas.
+ * Table = fisica de la tabla; First/Count = indices de PTE (8 bytes cada una, 4 KB de VA cada una).
+ */
+VOID
+DxgkIntProbeRamPtes(
+    _In_ ULONGLONG Table,
+    _In_ ULONG First,
+    _In_ ULONG Count,
+    _In_ PCSTR Name)
+{
+    ULONG Pte[16], k, n = min(Count, 8);
+
+    RtlZeroMemory(Pte, sizeof(Pte));
+    ProbeReadTable(3, Table + (ULONGLONG)First * 8, Pte, n * 2);
+    for (k = 0; k < n; k++)
+        DPRINT1("DxgKrnl: ptes: [%s] tabla 0x%llx PTE %lu en 0x%llx: %08lx:%08lx -> valida %lu, fisica 0x%llx, apertura %lu, kind 0x%lx (VA 0x%llx)\n",
+                Name, Table, First + k, Table + (ULONGLONG)(First + k) * 8, Pte[k * 2], Pte[k * 2 + 1],
+                Pte[k * 2] & 1, (ULONGLONG)(Pte[k * 2] & 0xFFFFFFF0) << 8, (Pte[k * 2 + 1] >> 1) & 3,
+                (Pte[k * 2 + 1] >> 4) & 0xFF, 0x110000000ull + ((ULONGLONG)(First + k) << 12));
 }
 
 VOID

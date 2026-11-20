@@ -286,6 +286,13 @@ DxgkIntProbeVramWrite(
     _In_ ULONG Words);
 
 VOID
+DxgkIntProbeRamPtes(
+    _In_ ULONGLONG Table,
+    _In_ ULONG First,
+    _In_ ULONG Count,
+    _In_ PCSTR Name);
+
+VOID
 DxgkIntProbeVramFill(
     _In_ ULONGLONG Physical,
     _In_ ULONG Words,
