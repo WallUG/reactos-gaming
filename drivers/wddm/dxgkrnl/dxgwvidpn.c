@@ -2614,6 +2614,28 @@ WvBlitExperiments(
                     DPRINT1("DxgKrnl: wvidpn: *** VARIANTE %s: LA GPU LEE LA RAM POR LA APERTURA ***\n", HI[e].Name);
                     g_WvShadowGpuOk = TRUE;
                 }
+                else
+                {
+                    /* Revivir el canal con el Fill del driver antes de la siguiente. */
+                    ULONG Rev = WvHandReplayDriverFill(Context, NULL, 0, "fill del driver entre variantes");
+
+                    DPRINT1("DxgKrnl: wvidpn: tras la variante %s: Fill del driver -> %08lx (00bb66bb = vivo)\n", HI[e].Name, Rev);
+                }
+            }
+
+            /* Reprueba de E con la copia de tabla por la GPU: debe seguir escribiendo. */
+            {
+                ULONG Pre, Res, Can;
+
+                Pre = WvCanary(Context);
+                if (Pre != 0x00CC77CC)
+                    Pre = WvCanary(Context);
+                WvVramSet(0x308000, 0x22222222, 16);
+                WvGpuReplayFillEx(Context, 0x50300000, 0x50308000, 0x00CC77CC, TRUE, 0x1040, 0x80, 0x80, 0x606, "reprueba E");
+                Res = DxgkIntProbeVramRead1(0x308000);
+                Can = WvCanary(Context);
+                DPRINT1("DxgKrnl: wvidpn: REPRUEBA E (tabla por %s): canario previo %08lx, fisica 0x308000 = %08lx (00cc77cc = sigue funcionando), canal despues %08lx\n",
+                        g_WvGpuTableCopy ? "la GPU" : "la CPU", Pre, Res, Can);
             }
         }
     }
@@ -3025,18 +3047,36 @@ WvFillPrimary(
 
             if (NT_SUCCESS(Status))
             {
-                RtlZeroMemory(g_WvPaging.Buffer, WV_PAGING_BUFFER_SIZE);
-                RtlZeroMemory(&Arg, sizeof(Arg));
-                Arg.Operation = WV_OP_FILL;
-                Arg.Fill.hAllocation = hPrimary;
-                Arg.Fill.FillSize = 0x10000;
-                Arg.Fill.FillPattern = 0x00ABCDEF;
-                Arg.Fill.Destination.SegmentId = WV_PRIMARY_SEGMENT;
-                Arg.Fill.Destination.SegmentAddress = 0x300000;
+                ULONG Try;
+                ULONG Probe0 = 0x11111111;
 
-                DPRINT1("DxgKrnl: wvidpn: ===== GPU: relleno de 64 KB con 0x00ABCDEF en la VRAM fisica 0x300000 =====\n");
-                DxgkIntProbeVramDump("destino antes", 0x300000, 4);
-                Status = WvBuildAndSubmit(Context, &Arg, "relleno por la GPU");
+                /*
+                 * 20-nov: las copias de tabla (PDE a la VRAM) ya NO las hace la
+                 * CPU: llegan a la GPU tal cual las construye el driver. Si el
+                 * primer Fill falla con ese modo, se repite con la CPU.
+                 */
+                g_WvGpuTableCopy = TRUE;
+                for (Try = 0; Try < 2; Try++)
+                {
+                    RtlZeroMemory(g_WvPaging.Buffer, WV_PAGING_BUFFER_SIZE);
+                    RtlZeroMemory(&Arg, sizeof(Arg));
+                    Arg.Operation = WV_OP_FILL;
+                    Arg.Fill.hAllocation = hPrimary;
+                    Arg.Fill.FillSize = 0x10000;
+                    Arg.Fill.FillPattern = 0x00ABCDEF;
+                    Arg.Fill.Destination.SegmentId = WV_PRIMARY_SEGMENT;
+                    Arg.Fill.Destination.SegmentAddress = 0x300000;
+
+                    DxgkIntProbeVramWrite(0x300000, &Probe0, 1);
+                    DPRINT1("DxgKrnl: wvidpn: ===== GPU: relleno de 64 KB con 0x00ABCDEF en la VRAM fisica 0x300000 (copia de tabla por %s) =====\n",
+                            g_WvGpuTableCopy ? "la GPU" : "la CPU");
+                    DxgkIntProbeVramDump("destino antes", 0x300000, 4);
+                    Status = WvBuildAndSubmit(Context, &Arg, "relleno por la GPU");
+                    if (DxgkIntProbeVramRead1(0x300000) == 0x00ABCDEF || !g_WvGpuTableCopy)
+                        break;
+                    DPRINT1("DxgKrnl: wvidpn: *** el Fill no llego con la copia de tabla por la GPU: se vuelve a la CPU ***\n");
+                    g_WvGpuTableCopy = FALSE;
+                }
                 DxgkIntProbeVramDump("destino despues", 0x300000, 4);
                 DxgkIntProbeVramDump("destino despues", 0x30FFF0, 4);
 
@@ -3066,9 +3106,7 @@ WvFillPrimary(
                         Arg.MapApertureSegment.pMdl = SrcMdl;
                         DPRINT1("DxgKrnl: wvidpn: ===== GPU: mapeo del origen de la copia en la apertura 0x%lx =====\n",
                                 (ULONG)WV_PAGING_BUFFER_SIZE);
-                        g_WvGpuTableCopy = TRUE;
                         Status = WvBuildAndSubmit(Context, &Arg, "mapeo del origen");
-                        g_WvGpuTableCopy = FALSE;
 
                         if (NT_SUCCESS(Status))
                         {
