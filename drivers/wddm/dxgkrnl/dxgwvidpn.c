@@ -3177,30 +3177,68 @@ WvGpuTableVariant(
  */
 static BOOLEAN g_WvGpuReadsRam;
 
+/*
+ * Formato de PTE (fermi/gf100/dev_mmu.h, confirmado por la tabla de RAM que
+ * escribe el driver, "0009e761 00000007"):
+ *   DWORD 0: bit0 VALID, bit1 PRIVILEGE, bit2 READ_ONLY, bit3 ENCRYPTED,
+ *            bits 31:4 = direccion >> 12
+ *   DWORD 1: bit0 VOL, bits 2:1 APERTURE (0 VRAM, 2 sistema coherente,
+ *            3 sistema no coherente), bit3 LOCK, bits 11:4 KIND
+ * El experimento viejo ponia la apertura en el DWORD 0 (bits PRIVILEGE y
+ * READ_ONLY): formato equivocado. 0xFE0 es el KIND de la PTE de VRAM del driver.
+ */
 static
 VOID
 WvGpuReadRamExperiment(
     _In_ PVOID Context)
 {
-    static const struct { ULONG Aperture; ULONG Hi; PCSTR Name; } V[] = {
-        { 2, 0x00000FE0, "apertura 2 (coherente), 0xFE0" },
-        { 3, 0x00000FE0, "apertura 3 (no coherente), 0xFE0" },
-        { 2, 0x00000007, "apertura 2, alto dword 7" },
-        { 3, 0x00000007, "apertura 3, alto dword 7 (como la tabla de la apertura)" },
+    static const struct { ULONG Hi; PCSTR Name; } V[] = {
+        { 0x00000007, "VOL + apertura 3 (no coherente), kind 0 (como la tabla de RAM del driver)" },
+        { 0x00000005, "VOL + apertura 2 (coherente), kind 0" },
+        { 0x00000006, "apertura 3 sin VOL, kind 0" },
+        { 0x00000FE7, "VOL + apertura 3, kind 0xFE (como la PTE de VRAM)" },
+        { 0x00000FE5, "VOL + apertura 2, kind 0xFE" },
     };
     PHYSICAL_ADDRESS Low, High, Skip;
+    PUCHAR RamRaw;
     PULONG Ram;
     ULONGLONG Phys;
-    ULONG v, k;
+    ULONG v, k, Can;
 
-    if (!g_WvSavedPteBytes || WvCanary(Context) != 0x00CC77CC)
-        return;
+    Can = WvCanary(Context);
+    if (!g_WvSavedPteBytes || Can != 0x00CC77CC)
+    {
+        DPRINT1("DxgKrnl: wvidpn: LECTURA DE RAM omitida: g_WvSavedPteBytes=%lu (0 = no se guardo la tabla del driver), canario=%08lx (debe ser 00cc77cc)\n",
+                g_WvSavedPteBytes, Can);
+        if (!g_WvSavedPteBytes)
+            return;
+        /* Un intento de revivir el canal con la tabla guardada. */
+        WvReapplyDriverTable("para la lectura de RAM");
+        Can = WvCanary(Context);
+        DPRINT1("DxgKrnl: wvidpn: LECTURA DE RAM: tras reaplicar la tabla, canario=%08lx\n", Can);
+        if (Can != 0x00CC77CC)
+        {
+            DPRINT1("DxgKrnl: wvidpn: LECTURA DE RAM omitida: el canal sigue muerto\n");
+            return;
+        }
+    }
 
+    /* La PTE es de 128 KB: el bloque tiene que estar alineado a 128 KB. */
     Low.QuadPart = 0; High.QuadPart = 0xFFFFFFFFull; Skip.QuadPart = 0;
-    Ram = MmAllocateContiguousMemorySpecifyCache(0x20000, Low, High, Skip, MmNonCached);
-    if (!Ram)
+    RamRaw = MmAllocateContiguousMemorySpecifyCache(0x40000, Low, High, Skip, MmNonCached);
+    if (!RamRaw)
+    {
+        DPRINT1("DxgKrnl: wvidpn: LECTURA DE RAM omitida: no hay 256 KB contiguos\n");
         return;
-    Phys = MmGetPhysicalAddress(Ram).QuadPart;
+    }
+    Phys = MmGetPhysicalAddress(RamRaw).QuadPart;
+    Ram = (PULONG)RamRaw;
+    if (Phys & 0x1FFFF)
+    {
+        ULONG Adj = 0x20000 - (ULONG)(Phys & 0x1FFFF);
+        Ram = (PULONG)(RamRaw + Adj);
+        Phys += Adj;
+    }
     for (k = 0; k < 0x20000 / 4; k++)
         Ram[k] = 0x5A5A5A5A;
 
@@ -3210,7 +3248,7 @@ WvGpuReadRamExperiment(
         ULONG Pte[2], Seen;
 
         WvReapplyDriverTableQuiet();
-        Pte[0] = (ULONG)(((Phys >> 12) << 4) | 1 | (V[v].Aperture << 1));
+        Pte[0] = (ULONG)((Phys >> 12) << 4) | 1;
         Pte[1] = V[v].Hi;
         DxgkIntProbeVramWrite(g_WvSavedPteAddr + 24 * 8, Pte, 2);
 
@@ -3235,7 +3273,7 @@ WvGpuReadRamExperiment(
         DPRINT1("DxgKrnl: wvidpn: LECTURA DE RAM: la GPU NO lee la RAM con estas variantes: PLAN B = la CPU copia la sombra a la VRAM (PRAMIN) y el scanout esta en 0x%lx\n",
                 g_WvScanoutBase);
     WvReapplyDriverTable("tras la lectura de RAM");
-    MmFreeContiguousMemory(Ram);
+    MmFreeContiguousMemory(RamRaw);
     DPRINT1("DxgKrnl: wvidpn: ===== FIN LECTURA DE RAM =====\n");
 }
 
