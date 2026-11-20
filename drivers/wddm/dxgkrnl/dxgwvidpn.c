@@ -1866,26 +1866,6 @@ WvSubmitPaging(
 }
 
 
-/*
- * Envia el SET_OBJECT (00003001 00000fe0) en su PROPIO rango [0, 8), como
- * el driver hace antes del Fill. Es un metodo de un solo argumento: dentro
- * del rango del comando descuadraria el conteo del metodo siguiente.
- */
-static
-VOID
-WvSendSetObject(
-    _In_ PVOID Context,
-    _In_ PCSTR What)
-{
-    PULONG W = (PULONG)g_WvPaging.Buffer;
-
-    W[0] = 0x00003001;
-    W[1] = 0x00000fe0;
-    if (g_WvPaging.Private)
-        ((PULONG)g_WvPaging.Private)[1] = 8;
-    WvSubmitPaging(Context, 0, 8, 0, What);
-}
-
 /* Volcado del comando REAL que se va a enviar (palabras del buffer desde 0x48). */
 static
 VOID
@@ -1916,7 +1896,8 @@ WvDumpCmd(
  * miniport: un blit 2D del rango [0x48, 0xEC) del buffer. Aqui se copia
  * palabra a palabra, cambiando solo el origen/destino (VA de GPU), el
  * patron y, para copiar en vez de rellenar, quitando el metodo del patron.
- * El SET_OBJECT del principio ya esta enlazado del envio anterior.
+ * NO se manda SET_OBJECT aparte: el objeto ya queda ligado por el comando
+ * de apertura del driver ([0x4040,0x4050)); mandarlo suelto mato el canario.
  */
 static
 NTSTATUS
@@ -1938,7 +1919,6 @@ WvGpuReplayFill(
         return STATUS_UNSUCCESSFUL;
 
     RtlZeroMemory(g_WvPaging.Buffer, 0x200);
-    WvSendSetObject(Context, "SET_OBJECT");
     W = (PULONG)(g_WvPaging.Buffer + 0x48);
 
     W[N++] = 0x20018014; W[N++] = 0x00000000;
@@ -2273,7 +2253,6 @@ WvGpuRawCopy(
         return STATUS_UNSUCCESSFUL;
 
     RtlZeroMemory(g_WvPaging.Buffer, 0x200);
-    WvSendSetObject(Context, "SET_OBJECT");
     W = (PULONG)(g_WvPaging.Buffer + 0x48);
 
     W[N++] = 0x20018014; W[N++] = 0x00000000;
@@ -2349,7 +2328,6 @@ WvGpuNvLinearCopy(
         return STATUS_UNSUCCESSFUL;
 
     RtlZeroMemory(g_WvPaging.Buffer, 0x200);
-    WvSendSetObject(Context, "SET_OBJECT");
     W = (PULONG)(g_WvPaging.Buffer + 0x48);
 
     W[N++] = 0x20028098; W[N++] = 0; W[N++] = 0;                 /* SRC/DST_PHYS_MODE = LOCAL_FB */
