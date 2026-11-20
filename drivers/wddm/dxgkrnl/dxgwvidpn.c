@@ -1717,6 +1717,19 @@ static PVOID g_WvNodeCtx[8];
 #define WV_WINDOW_EXP 0
 #endif
 static BOOLEAN g_WvTableOnly;
+
+/*
+ * Tabla de PTE del driver (192 bytes = 24 PTE de 128 KB en la fisica
+ * 0x7FC270C0), guardada tal cual cuando se intercepta su copia, para volver a
+ * aplicarla (los Fills de 64 KB y los comandos a mano la pisan).
+ * g_WvGpuTableCopy: variante en la que NO se intercepta la copia de tabla y la
+ * ejecuta la GPU con el comando del driver.
+ */
+static UCHAR g_WvSavedPte[1024];
+static ULONG g_WvSavedPteBytes;
+static ULONGLONG g_WvSavedPteAddr;
+static BOOLEAN g_WvGpuTableCopy;
+static BOOLEAN g_WvRangeFull;
 static PVOID g_WvPrimaryForExp;
 
 /* Manda a la GPU lo que el miniport escribio en [Start, End) del buffer */
@@ -2076,6 +2089,7 @@ WvBuildAndSubmit(
                 ULONG Words = Used / 4;
                 ULONG Start = 0;
                 ULONG Index;
+                ULONG GpuFrom = ~0UL;
 
                 /*
                  * El miniport pone en el buffer entradas de tabla de paginas
@@ -2098,7 +2112,16 @@ WvBuildAndSubmit(
                         DPRINT1("DxgKrnl: wvidpn:   copia de tabla en +0x%lx: %lu bytes desde la VA 0x%08lx:%08lx (buffer +0x%lx) a la fisica 0x%llx\n",
                                 Index * 4, Bytes, W[Index + 13], W[Index + 11], Source, Table);
 
-                        if (g_WvPaging.SubmitSegment == WV_APERTURE_SEGMENT &&
+                        if (g_WvGpuTableCopy && g_WvPaging.SubmitSegment == WV_APERTURE_SEGMENT &&
+                            W[Index + 13] == 0 && Bytes && Bytes <= Used && Source <= Used - Bytes)
+                        {
+                            /* Variante 2: la copia de tabla la ejecuta la GPU (se envia desde el comando de copia). */
+                            DPRINT1("DxgKrnl: wvidpn:   VARIANTE GPU: la copia de tabla (%lu bytes a 0x%llx) NO se intercepta, la hace la GPU\n",
+                                    Bytes, Table);
+                            if (GpuFrom == ~0UL)
+                                GpuFrom = Index * 4;
+                        }
+                        else if (g_WvPaging.SubmitSegment == WV_APERTURE_SEGMENT &&
                             W[Index + 13] == 0 && Bytes && Bytes <= Used && Source <= Used - Bytes)
                         {
                             /*
@@ -2110,6 +2133,23 @@ WvBuildAndSubmit(
                             {
                                 DxgkIntProbeVramWrite(Table, (PULONG)(g_WvPaging.Buffer + Source), Bytes / 4);
                                 DxgkIntProbeVramDump("tabla escrita", Table, 4);
+                                if (Bytes <= 1024)
+                                {
+                                    ULONG d, Bad = 0;
+                                    PULONG Src = (PULONG)(g_WvPaging.Buffer + Source);
+
+                                    for (d = 0; d < Bytes / 4; d++)
+                                        if (DxgkIntProbeVramRead1(Table + d * 4) != Src[d])
+                                            Bad++;
+                                    DPRINT1("DxgKrnl: wvidpn:   tabla del driver: %lu dwords escritos por PRAMIN, %lu distintos al releer\n",
+                                            Bytes / 4, Bad);
+                                    if (Bytes > g_WvSavedPteBytes)
+                                    {
+                                        RtlCopyMemory(g_WvSavedPte, Src, Bytes);
+                                        g_WvSavedPteBytes = Bytes;
+                                        g_WvSavedPteAddr = Table;
+                                    }
+                                }
                                 Start = (Index + 16) * 4;
                             }
                             else
@@ -2134,6 +2174,9 @@ WvBuildAndSubmit(
                     }
                 }
 
+                if (GpuFrom != ~0UL)
+                    Start = GpuFrom;
+
                 if (g_WvTableOnly)
                     DPRINT1("DxgKrnl: wvidpn:   solo tabla: el relleno del driver NO se envia\n");
                 else if (Start < Used)
@@ -2150,6 +2193,66 @@ WvBuildAndSubmit(
     return WV_STATUS_INSUFFICIENT_DMA;
 }
 
+
+static VOID WvVramSet(_In_ ULONG Phys, _In_ ULONG Value, _In_ ULONG Words);
+
+/* Vuelve a escribir por PRAMIN la tabla de PTE del driver guardada (192 bytes), y la relee. */
+static
+VOID
+WvReapplyDriverTable(
+    _In_ PCSTR What)
+{
+    ULONG d, Bad = 0, Words = g_WvSavedPteBytes / 4;
+    PULONG Src = (PULONG)g_WvSavedPte;
+
+    if (!Words)
+    {
+        DPRINT1("DxgKrnl: wvidpn: tabla del driver [%s]: no hay tabla guardada\n", What);
+        return;
+    }
+    DxgkIntProbeVramWrite(g_WvSavedPteAddr, Src, Words);
+    for (d = 0; d < Words; d++)
+        if (DxgkIntProbeVramRead1(g_WvSavedPteAddr + d * 4) != Src[d])
+            Bad++;
+    DPRINT1("DxgKrnl: wvidpn: tabla del driver [%s]: %lu bytes reescritos en 0x%llx, %lu dwords distintos al releer\n",
+            What, g_WvSavedPteBytes, g_WvSavedPteAddr, Bad);
+    DxgkIntProbeVramDump("tabla reaplicada", g_WvSavedPteAddr, 4);
+    DxgkIntProbeVramDump("tabla reaplicada (ultima PTE)", g_WvSavedPteAddr + g_WvSavedPteBytes - 16, 4);
+}
+
+/* Centinelas por todo el rango de 3 MB, para ver donde llega una escritura de la GPU. */
+static const ULONG g_WvSentinelAddr[] = { 0x300000, 0x308000, 0x310000, 0x320000, 0x340000, 0x400000, 0x500000, 0x5FFFF0 };
+
+static
+VOID
+WvSentinelSet(
+    _In_ ULONG Value)
+{
+    ULONG i;
+
+    for (i = 0; i < RTL_NUMBER_OF(g_WvSentinelAddr); i++)
+        WvVramSet(g_WvSentinelAddr[i], Value, 4);
+}
+
+static
+ULONG
+WvSentinelReport(
+    _In_ ULONG Value,
+    _In_ PCSTR What)
+{
+    ULONG i, Changed = 0;
+
+    for (i = 0; i < RTL_NUMBER_OF(g_WvSentinelAddr); i++)
+    {
+        ULONG V = DxgkIntProbeVramRead1(g_WvSentinelAddr[i]);
+
+        if (V != Value)
+            Changed++;
+        DPRINT1("DxgKrnl: wvidpn: centinela [%s] fisica 0x%08lx = %08lx (%s)\n", What, g_WvSentinelAddr[i], V,
+                V == Value ? "SIN TOCAR" : "ESCRITA POR LA GPU");
+    }
+    return Changed;
+}
 
 /*
  * EXPERIMENTO DEL FILL DEL DRIVER (19-nov): la CPU escribe 0x11111111 en la
@@ -2520,7 +2623,9 @@ WvCanary(
 static
 BOOLEAN
 WvMeasureVramRange(
-    _In_ PVOID Context)
+    _In_ PVOID Context,
+    _In_ ULONG Count,
+    _In_ PCSTR Tag)
 {
     static const ULONG Addr[] = {
         0x300000, 0x308000, 0x310000, 0x318000, 0x320000, 0x328000, 0x330000, 0x340000,
@@ -2534,10 +2639,13 @@ WvMeasureVramRange(
     RtlZeroMemory(State, sizeof(State));
 
     Zero = DxgkIntProbeVramRead1(0x0);
-    DPRINT1("DxgKrnl: wvidpn: ===== MEDICION DE RANGO VRAM (inicio en el indice %lu) =====\n", (ULONG)WV_RANGE_START);
+    if (Count > RTL_NUMBER_OF(Addr))
+        Count = RTL_NUMBER_OF(Addr);
+    DPRINT1("DxgKrnl: wvidpn: ===== MEDICION DE RANGO VRAM [%s] (inicio en el indice %lu, %lu direcciones) =====\n",
+            Tag, (ULONG)WV_RANGE_START, Count);
     DPRINT1("DxgKrnl: wvidpn: rango: antes de empezar, fisica 0x0 (CPU, PRAMIN) = %08lx\n", Zero);
 
-    for (i = WV_RANGE_START; i < RTL_NUMBER_OF(Addr) && Alive; i++)
+    for (i = WV_RANGE_START; i < Count && Alive; i++)
     {
         ULONG Phys = Addr[i];
 
@@ -2573,13 +2681,28 @@ WvMeasureVramRange(
     DPRINT1("DxgKrnl: wvidpn: ===== TABLA DE RANGO VRAM (00cc77cc = mapeada; 11111111 = lo que puso la CPU) =====\n");
     DPRINT1("DxgKrnl: wvidpn: tabla: 0x00000000 = %08lx (Fill VA 0x50000000 del log 05:05: 11111111 = NO mapeada)\n", Zero);
     DPRINT1("DxgKrnl: wvidpn: tabla: 0x00400000 = 22222222 (Fill VA 0x50400000 del log 05:05: NO mapeada)\n");
-    for (i = 0; i < RTL_NUMBER_OF(Addr); i++)
+    for (i = 0; i < Count; i++)
     {
         DPRINT1("DxgKrnl: wvidpn: tabla: 0x%08lx = %08lx  %s\n", Addr[i], Seen[i],
                 State[i] == 0 ? (i < WV_RANGE_START ? "(saltada)" : "(no probada: canal muerto antes)") :
                 (State[i] == 1 ? "MAPEADA" : (State[i] == 2 ? "no mapeada" : "MATO EL CANAL (siguiente arranque: -DWV_RANGE_START=siguiente)")));
     }
-    DPRINT1("DxgKrnl: wvidpn: ===== FIN DE LA TABLA (canal %s) =====\n", Alive ? "vivo" : "muerto");
+    {
+        /* Rango completo = todas las direcciones hasta 0x5F0000 (indice 12) leidas como MAPEADA. */
+        ULONG Full = 1;
+
+        for (i = 0; i < 13 && i < Count; i++)
+            if (State[i] != 1)
+                Full = 0;
+        if (Count >= 13 && Full)
+        {
+            g_WvRangeFull = TRUE;
+            DPRINT1("DxgKrnl: wvidpn: *** [%s] LOS 3 MB (0x300000..0x5F0000) ESTAN MAPEADOS: la GPU ve el rango entero ***\n", Tag);
+        }
+        else
+            DPRINT1("DxgKrnl: wvidpn: [%s] rango completo: NO (mapeadas hasta la primera que falla)\n", Tag);
+    }
+    DPRINT1("DxgKrnl: wvidpn: ===== FIN DE LA TABLA [%s] (canal %s) =====\n", Tag, Alive ? "vivo" : "muerto");
     return Alive;
 }
 #endif /* WV_RANGE_MEASURE */
@@ -2715,8 +2838,13 @@ WvBlitExperiments(
         WvWindowExperiment(Context);
 #endif
 #if WV_RANGE_MEASURE
-        if (!WvMeasureVramRange(Context))
+        /* Se vuelve a aplicar la tabla del driver (el Fill de 64 KB y los comandos a mano la pisan). */
+        WvReapplyDriverTable("antes de la medicion final");
+        /* 13 direcciones: hasta 0x5F0000. 0x600000 mata el canal y ya no aporta nada. */
+        if (!WvMeasureVramRange(Context, 13, "tabla reaplicada"))
             return;
+        if (g_WvRangeFull)
+            DPRINT1("DxgKrnl: wvidpn: ===== HITO: con la tabla del driver reaplicada la GPU ve los 3 MB; siguen las copias de la apertura =====\n");
 #endif
         if (WvCanary(Context) != 0x00CC77CC)
             return;
@@ -2964,6 +3092,65 @@ WvBlitExperiments(
 }
 
 
+/*
+ * VARIANTE 2 (20-nov): NO interceptar la copia de la tabla. Se ponen a cero
+ * las PTE 1..23 del driver en la VRAM (la 0 se deja para el canario), se
+ * ponen centinelas 33333333 en todo el rango y se manda el Fill de 4 MB del
+ * driver con la copia de tabla SIN interceptar: si los centinelas lejanos
+ * cambian, la GPU ha ejecutado la copia de tabla (leyendo el buffer por la
+ * apertura) y despues ha rellenado. Al final se restaura la tabla guardada.
+ */
+static
+VOID
+WvGpuTableVariant(
+    _In_ PVOID Context,
+    _In_ PVOID hPrimary)
+{
+    WV_ARG_BUILDPAGINGBUFFER Arg;
+    ULONG d, Zero = 0, Changed, Can;
+
+    if (!g_WvSavedPteBytes || !g_WvPaging.Buffer)
+        return;
+    if (WvCanary(Context) != 0x00CC77CC)
+    {
+        DPRINT1("DxgKrnl: wvidpn: VARIANTE 2: el canal esta muerto antes de empezar, se omite\n");
+        return;
+    }
+
+    DPRINT1("DxgKrnl: wvidpn: ===== VARIANTE 2: la GPU ejecuta la copia de la tabla (sin interceptar) =====\n");
+    for (d = 2; d < g_WvSavedPteBytes / 4; d++)
+        DxgkIntProbeVramWrite(g_WvSavedPteAddr + d * 4, &Zero, 1);
+    DxgkIntProbeVramDump("variante 2: PTE 1 antes (a cero)", g_WvSavedPteAddr + 8, 4);
+    WvSentinelSet(0x33333333);
+
+    RtlZeroMemory(g_WvPaging.Buffer, WV_PAGING_BUFFER_SIZE);
+    RtlZeroMemory(&Arg, sizeof(Arg));
+    Arg.Operation = WV_OP_FILL;
+    Arg.Fill.hAllocation = hPrimary;
+    Arg.Fill.FillSize = WV_PROBE_VRAM_SIZE;
+    Arg.Fill.FillPattern = 0x00ABCDEF;
+    Arg.Fill.Destination.SegmentId = WV_PRIMARY_SEGMENT;
+    Arg.Fill.Destination.SegmentAddress = 0x300000;
+
+    g_WvGpuTableCopy = TRUE;
+    WvBuildAndSubmit(Context, &Arg, "variante 2: la GPU copia la tabla");
+    g_WvGpuTableCopy = FALSE;
+
+    DxgkIntProbeVramDump("variante 2: PTE 1 despues", g_WvSavedPteAddr + 8, 4);
+    DxgkIntProbeVramDump("variante 2: ultima PTE despues", g_WvSavedPteAddr + g_WvSavedPteBytes - 16, 4);
+    Changed = WvSentinelReport(0x33333333, "tras la variante 2");
+    DPRINT1("DxgKrnl: wvidpn: VARIANTE 2: %lu de %lu centinelas escritos por la GPU (la copia de tabla %s)\n",
+            Changed, (ULONG)RTL_NUMBER_OF(g_WvSentinelAddr),
+            Changed > 2 ? "FUNCIONA" : "NO funciona");
+
+    Can = WvCanary(Context);
+    DPRINT1("DxgKrnl: wvidpn: VARIANTE 2: canario %08lx (%s)\n", Can, Can == 0x00CC77CC ? "canal vivo" : "CANAL MUERTO");
+    WvReapplyDriverTable("tras la variante 2");
+    if (Can == 0x00CC77CC)
+        Can = WvCanary(Context);
+    DPRINT1("DxgKrnl: wvidpn: ===== FIN VARIANTE 2 (canario %08lx) =====\n", Can);
+}
+
 static
 VOID
 WvFillPrimary(
@@ -3181,6 +3368,8 @@ WvFillPrimary(
                 Arg.Fill.Destination.SegmentAddress = 0x300000;
 
                 DPRINT1("DxgKrnl: wvidpn: ===== GPU: relleno de 4 MB con 0x00ABCDEF en la VRAM fisica 0x300000 =====\n");
+                WvSentinelSet(0x11111111);
+                WvSentinelReport(0x11111111, "antes del Fill de 4 MB (la CPU acaba de escribir 11111111)");
                 DxgkIntProbeVramDump("destino antes", 0x300000, 4);
                 Status = WvBuildAndSubmit(Context, &Arg, "relleno por la GPU");
                 DxgkIntProbeVramDump("destino despues", 0x300000, 4);
@@ -3190,6 +3379,24 @@ WvFillPrimary(
 
                 /* Como ha quedado la tabla de la apertura en la VRAM. */
                 DxgkIntProbeVramDump("tabla de la apertura", 0x7FC270C8, 8);
+
+                /*
+                 * Variante 1 (tabla del driver interceptada y escrita por
+                 * PRAMIN): quien ha escrito los centinelas? (los 00abcdef del
+                 * log 05:22 podian venir de un arranque anterior). Y el rango
+                 * medido AHORA, antes de que el Fill de 64 KB y los comandos a
+                 * mano toquen la tabla.
+                 */
+                {
+                    ULONG Changed = WvSentinelReport(0x11111111, "tras el Fill de 4 MB (variante 1)");
+
+                    DPRINT1("DxgKrnl: wvidpn: VARIANTE 1 (tabla interceptada): %lu de %lu centinelas escritos por la GPU\n",
+                            Changed, (ULONG)RTL_NUMBER_OF(g_WvSentinelAddr));
+#if WV_RANGE_MEASURE
+                    if (WvCanary(Context) == 0x00CC77CC)
+                        WvMeasureVramRange(Context, 13, "justo tras el Fill de 4 MB");
+#endif
+                }
 
                 /*
                  * Copia por la GPU: 64 KB de memoria del sistema (mapeados
@@ -3283,6 +3490,7 @@ WvFillPrimary(
 
                                 g_WvPrimaryForExp = hPrimary;
                                 WvBlitExperiments(Context, (PULONG)Src);
+                                WvGpuTableVariant(Context, hPrimary);
 
                                 DPRINT1("DxgKrnl: wvidpn: CONCLUSION: %s\n", Any ?
                                         "EL DRIVER EJECUTA su Fill: el problema es NUESTRO comando" :
