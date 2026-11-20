@@ -327,7 +327,17 @@ ULONG
  * su indice lineal en la memoria. La foto de la pantalla dice EXACTAMENTE como lee
  * el panel los bloques (reordenados = swizzle, en orden = lineal).
  */
-#define WV_BLIT_INDEX_PATTERN 1
+#ifndef WV_BLIT_INDEX_PATTERN
+#define WV_BLIT_INDEX_PATTERN 0
+#endif
+/*
+ * 10.43: modo LINEAL (sin swizzle ni orden de bloques): pixel (X,Y) en
+ * Physical + (Y*Width + X)*4. A 1 en este build de prueba; a 0 vuelve el layout
+ * de bloques de 8 KB con swizzle.
+ */
+#ifndef WV_BLIT_LINEAR
+#define WV_BLIT_LINEAR 1
+#endif
 
 DxgkIntProbeVramBlit(
     _In_ ULONGLONG Physical,

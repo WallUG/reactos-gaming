@@ -851,7 +851,7 @@ DxgkIntProbeVramBlit(
      * lineal (sin swizzle dentro del bloque) y los 16 primeros dwords de cada
      * bloque, para que se vean aunque el panel lea bloques pequenos.
      */
-    if (WV_BLIT_INDEX_PATTERN)
+    if (WV_BLIT_INDEX_PATTERN && !WV_BLIT_LINEAR)
     {
         for (BlockY = 0; BlockY * PROBE_BLOCK_ROWS < Height; BlockY++)
         {
@@ -866,6 +866,29 @@ DxgkIntProbeVramBlit(
                                 Block, 16, TRUE, FALSE);
                 Written++;
             }
+        }
+        return Written;
+    }
+
+    /*
+     * 10.43: modo LINEAL. Cada pixel a Physical + (Y*Width + X)*4, sin swizzle ni
+     * orden de bloques. Se escribe por filas, solo las que cambian respecto a Front.
+     */
+    if (WV_BLIT_LINEAR)
+    {
+        ULONG Y;
+
+        for (Y = 0; Y < Height; Y++)
+        {
+            if (Front)
+            {
+                if (RtlCompareMemory(&Pixels[Y * Stride], &Front[Y * Stride], Width * 4) == Width * 4)
+                    continue;
+                RtlCopyMemory(&Front[Y * Stride], &Pixels[Y * Stride], Width * 4);
+            }
+            ProbeVramAccess(Physical + (ULONGLONG)Y * Width * 4,
+                            (PULONG)&(Front ? Front : (PULONG)Pixels)[Y * Stride], Width, TRUE, FALSE);
+            Written++;
         }
         return Written;
     }
@@ -1239,6 +1262,26 @@ ProbeDump(
     }
 }
 
+/* 10.43: volcado hexadecimal completo, 16 bytes por linea con el offset. */
+static
+VOID
+ProbeHexDump(
+    _In_ PCSTR What,
+    _In_ PVOID Buffer,
+    _In_ ULONG Bytes)
+{
+    PULONG Data = Buffer;
+    ULONG Offset;
+
+    for (Offset = 0; Offset < Bytes; Offset += 16)
+    {
+        ULONG D = Offset / 4;
+
+        DPRINT1("DxgKrnl: privados %s [%lu bytes] +%03lx: %08lx %08lx %08lx %08lx\n",
+                What, Bytes, Offset, Data[D], Data[D + 1], Data[D + 2], Data[D + 3]);
+    }
+}
+
 /*
  * ProbeCreateAllocation: crea la asignacion de la superficie primaria y le
  * dice al driver donde esta, que es el paso que enciende la salida.
@@ -1328,7 +1371,7 @@ DxgkIntProbeCreatePrimarySurface(
         return;
     }
 
-    ProbeDump("primaria", PrivateData, min(64, (PrivateSize + 31) / 32 * 8));
+    ProbeHexDump("primaria(recurso 0)", PrivateData, (PrivateSize + 15) & ~15);
 
     /* La asignacion. Los 508 bytes de datos privados (la firma "NVDA") van
        en pPrivateDriverData: es lo que hace Windows para la superficie
@@ -1519,8 +1562,8 @@ ProbeQueries(VOID)
             DPRINT1("DxgKrnl: probe B: primaria 1024x768: datos -> 0x%lx\n", (ULONG)Status);
             if (NT_SUCCESS(Status) && Arg.AllocationPrivateDriverDataSize)
             {
-                ProbeDump("primaria", Buffer,
-                          min(64, (Arg.AllocationPrivateDriverDataSize + 31) / 32 * 8));
+                ProbeHexDump("primaria(probe B)", Buffer,
+                             (Arg.AllocationPrivateDriverDataSize + 15) & ~15);
             }
         }
     }
