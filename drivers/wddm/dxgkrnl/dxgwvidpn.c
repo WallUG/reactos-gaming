@@ -1900,6 +1900,11 @@ WvDumpCmd(
  * NO se manda SET_OBJECT aparte: el objeto ya queda ligado por el comando
  * de apertura del driver ([0x4040,0x4050)); mandarlo suelto mato el canario.
  */
+/* La GPU escribe en la fisica 0x300000.. (variantes E/G del log 20-nov 01:53 y 04:34): se puede mover el scanout alli. */
+static BOOLEAN g_WvGpuReachable;
+/* Interruptor: FALSE = el scanout se queda en la fisica 0x0 (comportamiento anterior). */
+static BOOLEAN g_WvMoveScanout = TRUE;
+
 static
 NTSTATUS
 WvGpuReplayFillEx(
@@ -2534,7 +2539,7 @@ WvBlitExperiments(
 
         for (e = 0; e < 3; e++)
         {
-            ULONG Pre, Res, Can;
+            ULONG Pre, Res, Can, Can2;
 
             Pre = WvCanary(Context);
             if (Pre != 0x00CC77CC)
@@ -2544,13 +2549,19 @@ WvBlitExperiments(
             WvGpuReplayFillEx(Context, EFG[e].In, EFG[e].Out, 0x00CC77CC, TRUE, 0x1040, 0x80, 0x80, EFG[e].Launch, "variante canario EFG");
             Res = DxgkIntProbeVramRead1(0x308000);
             Can = DxgkIntProbeVramRead1(0x300000);
+            Can2 = Can;
             DPRINT1("DxgKrnl: wvidpn: VARIANTE CANARIO %s: canario previo %08lx, fisica 0x308000 = %08lx, fisica 0x300000 = %08lx (00cc77cc = escrito, 22222222/11111111 = nada)\n",
                     EFG[e].Name, Pre, Res, Can);
             Can = WvCanary(Context);
             DPRINT1("DxgKrnl: wvidpn: VARIANTE CANARIO %s: canal despues del canario: %08lx (00cc77cc = vivo)\n",
                     EFG[e].Name, Can);
             if (Res == 0x00CC77CC)
+            {
                 DPRINT1("DxgKrnl: wvidpn: *** VARIANTE %s ESCRIBE EN 0x308000 ***\n", EFG[e].Name);
+                /* F no cuenta: tambien escribio en 0x300000 (ambigua). E y G son limpias. */
+                if (e != 1 && Can2 == 0x11111111)
+                    g_WvGpuReachable = TRUE;
+            }
         }
     }
 
@@ -3127,6 +3138,34 @@ WvFillPrimary(
     {
         ULONG Tick = 0;
         ULONG Total = 0;
+        ULONGLONG ScanBase = 0;
+
+        /*
+         * Scanout en la fisica 0x300000 (el rango que la GPU escribe: variantes
+         * E/G). Si SetVidPnSourceAddress falla, se queda en 0x0 y el blit por
+         * CPU sigue como antes.
+         */
+        if (g_WvMoveScanout && g_WvGpuReachable && hPrimary && WvInMiniport(g_MiniportInitData.DxgkDdiSetVidPnSourceAddress))
+        {
+            WV_ARG_SETVIDPNSOURCEADDRESS Move;
+            NTSTATUS MoveStatus;
+
+            RtlZeroMemory(&Move, sizeof(Move));
+            Move.VidPnSourceId = 0;
+            Move.PrimarySegment = WV_PRIMARY_SEGMENT;
+            Move.PrimaryAddress = 0x300000;
+            Move.hAllocation = hPrimary;
+            Move.Flags = WV_SETVIDPNSOURCEADDRESS_MODECHANGE;
+            MoveStatus = ((WV_DDI)g_MiniportInitData.DxgkDdiSetVidPnSourceAddress)(Context, &Move);
+            DPRINT1("DxgKrnl: wvidpn: SCANOUT movido a la fisica 0x300000 (segmento %lu): SetVidPnSourceAddress -> 0x%lx\n",
+                    (ULONG)WV_PRIMARY_SEGMENT, (ULONG)MoveStatus);
+            if (NT_SUCCESS(MoveStatus))
+            {
+                ScanBase = 0x300000;
+                /* La cache del frente ya no vale: se vuelca todo a la nueva base. */
+                RtlFillMemory(g_WvFront, (SIZE_T)Width * Height * 4, 0xA5);
+            }
+        }
 
         DPRINT1("DxgKrnl: wvidpn: ===== PRESENTACION: la sombra %p (%lux%lu) se vuelca a la primaria por CPU (PRAMIN) =====\n",
                 g_WvShadow, Width, Height);
@@ -3152,7 +3191,7 @@ WvFillPrimary(
              * 1) SIEMPRE: el blit por CPU (PRAMIN). Es lo que dibuja el
              *    escritorio y NO depende de que la GPU funcione.
              */
-            Written = DxgkIntProbeVramBlit(0, g_WvShadow, g_WvFront, Width, Height, Width);
+            Written = DxgkIntProbeVramBlit(ScanBase, g_WvShadow, g_WvFront, Width, Height, Width);
 
             /*
              * 2) ENCIMA, solo si la GPU ha demostrado que copia
