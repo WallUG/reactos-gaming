@@ -1908,7 +1908,8 @@ static BOOLEAN g_WvShadowGpuOk;
 /* Interruptor: FALSE = el scanout se queda en la fisica 0x0 (comportamiento anterior). */
 static BOOLEAN g_WvMoveScanout = TRUE;
 /* Variantes H/I (la GPU lee la sombra por la apertura): log 20-nov 02:04, 22222222 y el canal MUERE. Apagadas. */
-static BOOLEAN g_WvTryShadowGpu = FALSE;
+static BOOLEAN g_WvTryShadowGpu = TRUE;
+static ULONG g_WvGpuRange = 0x10000;   /* bytes de VRAM desde 0x300000 que la GPU alcanza (se amplia con la prueba de rango) */
 
 static
 NTSTATUS
@@ -2570,37 +2571,38 @@ WvBlitExperiments(
         }
 
         /*
-         * Variantes H, I: el mismo comando que E y G pero con el remap de COPIA
-         * (DST_X=SRC_X, 0x00030000) y el origen = la sombra (VA 0x810000, con
-         * 0x00123456 en la primera palabra). Si sale 0x00123456 en 0x308000, la
-         * GPU copia la sombra a la VRAM.
+         * Variantes H, I (log 20-nov 02:04): el origen era la VA 0x810000, que
+         * es la sombra, y la sombra NO esta mapeada todavia en este punto (se
+         * mapea despues, en WvGpuPresent). La tabla en RAM (modo 2) es correcta:
+         * es donde el RM de NVIDIA pone la tabla, y por ella la GPU ya lee el
+         * buffer de paginacion. Ahora el origen es el de prueba de 64 KB, ya
+         * mapeado en la VA 0x800000 (16 paginas), con 0x00123456 en la palabra 0.
          */
         {
             static const struct { PCSTR Name; ULONG In, Out, Launch; } HI[2] = {
-                { "H (copia sombra, OffsetOut=VA 0x50308000)", 0x810000, 0x50308000, 0x606 },
-                { "I (copia sombra, Launch 0x2606, OffsetOut fisica 0x308000)", 0x810000, 0x00308000, 0x2606 },
+                { "H (copia origen de prueba VA 0x800000, OffsetOut=VA 0x50308000)", 0x800000, 0x50308000, 0x606 },
+                { "I (copia origen de prueba VA 0x800000, Launch 0x2606, OffsetOut fisica 0x308000)", 0x800000, 0x00308000, 0x2606 },
             };
 
-            for (e = 0; g_WvTryShadowGpu && e < 2; e++)
+            for (e = 0; g_WvTryShadowGpu && e < 2 && !g_WvShadowGpuOk; e++)
             {
                 ULONG Pre, Res, Can;
 
                 Pre = WvCanary(Context);
                 if (Pre != 0x00CC77CC)
                     Pre = WvCanary(Context);
-                if (g_WvShadow)
-                    g_WvShadow[0] = 0x00123456;
+                SrcRam[0] = 0x00123456;
                 WvVramSet(0x308000, 0x22222222, 16);
                 g_WvFillRemap = 0x00030000;
                 WvGpuReplayFillEx(Context, HI[e].In, HI[e].Out, 0x00CC77CC, TRUE, 0x1040, 0x80, 0x80, HI[e].Launch, "variante sombra HI");
                 g_WvFillRemap = 0x00030004;
                 Res = DxgkIntProbeVramRead1(0x308000);
                 Can = WvCanary(Context);
-                DPRINT1("DxgKrnl: wvidpn: VARIANTE SOMBRA %s: canario previo %08lx, fisica 0x308000 = %08lx (00123456 = COPIA DE LA SOMBRA, 00cc77cc = Fill, 22222222 = nada), canal despues %08lx\n",
+                DPRINT1("DxgKrnl: wvidpn: VARIANTE SOMBRA %s: canario previo %08lx, fisica 0x308000 = %08lx (00123456 = COPIA DE LA RAM, 00cc77cc = Fill, 22222222 = nada), canal despues %08lx\n",
                         HI[e].Name, Pre, Res, Can);
                 if (Res == 0x00123456)
                 {
-                    DPRINT1("DxgKrnl: wvidpn: *** VARIANTE %s COPIA LA SOMBRA A LA VRAM ***\n", HI[e].Name);
+                    DPRINT1("DxgKrnl: wvidpn: *** VARIANTE %s: LA GPU LEE LA RAM POR LA APERTURA ***\n", HI[e].Name);
                     g_WvShadowGpuOk = TRUE;
                 }
             }
@@ -2775,6 +2777,35 @@ WvBlitExperiments(
     }
     else
         DPRINT1("DxgKrnl: wvidpn: la GPU NO copia de la apertura a la VRAM con estas variantes\n");
+
+    /*
+     * RANGO que la GPU alcanza: Fill a distintas VA, de menor a mayor. Se para
+     * en la primera que no se escribe (un acceso fuera de rango mata el canal,
+     * y se revive con el canario). Solo hace falta si la GPU lee la RAM.
+     */
+    if (g_WvShadowGpuOk)
+    {
+        static const ULONG Offs[] = { 0x80000, 0x100000, 0x200000, 0x2F0000 };
+        ULONG o;
+
+        for (o = 0; o < sizeof(Offs) / sizeof(Offs[0]); o++)
+        {
+            ULONG Phys = 0x300000 + Offs[o];
+
+            WvVramSet(Phys, 0x22222222, 16);
+            WvGpuReplayFill(Context, 0x50000000 + Phys, 0x50000000 + Phys, 0x00CC77CC, TRUE, 0x1040, 0x80, 0x80, "rango");
+            R[0] = DxgkIntProbeVramRead1(Phys);
+            DPRINT1("DxgKrnl: wvidpn: RANGO: Fill en la fisica 0x%lx (VA 0x%lx) -> %08lx (00cc77cc = alcanza)\n",
+                    Phys, 0x50000000 + Phys, R[0]);
+            if (R[0] != 0x00CC77CC)
+                break;
+            g_WvGpuRange = Offs[o] + 0x10000;
+        }
+        if (WvCanary(Context) != 0x00CC77CC)
+            WvCanary(Context);
+        DPRINT1("DxgKrnl: wvidpn: RANGO de la GPU en la VRAM desde 0x300000: 0x%lx bytes (la pantalla necesita %lu)\n",
+                g_WvGpuRange, g_WvShadowWidth * g_WvShadowHeight * 4);
+    }
 }
 
 
@@ -3241,7 +3272,13 @@ WvFillPrimary(
              *    presentacion por GPU. Cualquier fallo de la GPU solo apaga
              *    esta parte, nunca el blit de arriba.
              */
-            if (g_WvGpuPresent && g_WvGpuFillPrimaryOk)
+            /*
+             * Fallback automatico (plan B): la GPU solo presenta si lee la RAM
+             * (g_WvShadowGpuOk) y alcanza toda la pantalla; si no, el blit por
+             * CPU a 0x300000 de arriba es lo que dibuja.
+             */
+            if (g_WvGpuPresent && g_WvGpuFillPrimaryOk && g_WvShadowGpuOk &&
+                g_WvGpuRange >= Width * Height * 4)
             {
                 if (!g_WvGpuPresentReady)
                 {
