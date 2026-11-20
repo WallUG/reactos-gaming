@@ -1907,6 +1907,8 @@ static BOOLEAN g_WvGpuReachable;
 static BOOLEAN g_WvShadowGpuOk;
 /* Interruptor: FALSE = el scanout se queda en la fisica 0x0 (comportamiento anterior). */
 static BOOLEAN g_WvMoveScanout = TRUE;
+/* Variantes H/I (la GPU lee la sombra por la apertura): log 20-nov 02:04, 22222222 y el canal MUERE. Apagadas. */
+static BOOLEAN g_WvTryShadowGpu = FALSE;
 
 static
 NTSTATUS
@@ -2579,7 +2581,7 @@ WvBlitExperiments(
                 { "I (copia sombra, Launch 0x2606, OffsetOut fisica 0x308000)", 0x810000, 0x00308000, 0x2606 },
             };
 
-            for (e = 0; e < 2; e++)
+            for (e = 0; g_WvTryShadowGpu && e < 2; e++)
             {
                 ULONG Pre, Res, Can;
 
