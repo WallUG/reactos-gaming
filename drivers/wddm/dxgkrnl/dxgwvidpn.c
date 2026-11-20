@@ -2011,6 +2011,57 @@ WvGpuReplayFill(
     return WvGpuReplayFillEx(Context, SrcVa, DstVa, Pattern, UsePattern, Pitch, Width, Height, 0x606, What);
 }
 
+/*
+ * 20-nov (10.28): TLB INVALIDATE SUELTO, en un submit propio, entre la escritura de la PTE
+ * por PRAMIN y la copia de prueba. Codigo fuente de NVIDIA (miniport WDDM 1.3,
+ * 6940-6992, 7994-8030; clases cl906f.h / clb06f.h / clc06f.h). Cabecera de metodo:
+ * 0x20000000 | count<<16 | subcanal<<13 | metodo/4 (subcanal 4 = copia).
+ *   Variante 0 (clase 906F, pre-Maxwell; ES LA QUE USA EL DRIVER, la del Fill capturado):
+ *     0x2001800b (MEM_OP_B, 0x2c) <- OPERATION 9 (MMU_TLB_INVALIDATE) <<27 | PDB_ALL(bit0) | GPC_ENABLE(bit1=0) = 0x48000001
+ *   Variante 1 (clase B06F, Maxwell GM20x): 0x2002800c (MEM_OP_C 0x30, 2 args) <- 0x00000001, 0x48000000
+ *   Variante 2 (clase C06F, Pascal+): 0x2004800a (MEM_OP_A 0x28, 4 args) <- 0, 0, 0x00000081 (PDB_ALL|PTE_ONLY), 0x48000000
+ * El PDB_INFO/PDB_ADDR solo se usa con CAP_SUPPORT_INVALIDATETLB_BY_PDEONE (Volta+): no aplica.
+ */
+static
+NTSTATUS
+WvGpuTlbInvalidate(
+    _In_ PVOID Context,
+    _In_ ULONG Variant)
+{
+    PULONG W;
+    ULONG N = 0;
+
+    if (!g_WvPaging.Buffer || !g_WvPaging.hContext)
+        return STATUS_UNSUCCESSFUL;
+
+    RtlZeroMemory(g_WvPaging.Buffer, 0x200);
+    W = (PULONG)(g_WvPaging.Buffer + 0x48);
+
+    W[N++] = 0x20018014; W[N++] = 0x00000000;                    /* SET_REFERENCE: espera a que la GPU este ociosa */
+    if (Variant == 0)
+    {
+        W[N++] = 0x2001800b; W[N++] = 0x48000001;
+    }
+    else if (Variant == 1)
+    {
+        W[N++] = 0x2002800c; W[N++] = 0x00000001; W[N++] = 0x48000000;
+    }
+    else
+    {
+        W[N++] = 0x2004800a; W[N++] = 0; W[N++] = 0; W[N++] = 0x00000081; W[N++] = 0x48000000;
+    }
+    W[N++] = 0x20018014; W[N++] = 0x00000000;
+
+    if (g_WvPaging.Private)
+        ((PULONG)g_WvPaging.Private)[1] = 0x48 + N * 4;
+
+    DPRINT1("DxgKrnl: wvidpn: ===== GPU: TLB INVALIDATE variante %lu (%s), %lu palabras =====\n",
+            Variant, Variant == 0 ? "906F" : Variant == 1 ? "B06F" : "C06F", N);
+    WvDumpCmd("TLB invalidate", W, N);
+
+    return WvSubmitPaging(Context, 0x48, 0x48 + N * 4, 0, "TLB invalidate");
+}
+
 static BOOLEAN g_WvGpuCopyReady;
 static BOOLEAN g_WvGpuFillPrimaryOk;
 
@@ -3277,9 +3328,33 @@ WvGpuReadRamExperiment(
         WvVramSet(0x340000, 0x33333333, 16);
         DxgkIntProbeVramWrite(WV_PTE_SLOT_ADDR(48), Pte, 2);
         DxgkIntProbeVramDump("PTE 48 (control VRAM)", WV_PTE_SLOT_ADDR(48), 4);
-        WvVramSet(0x308000, 0x11111111, 16);
-        WvGpuReplayFillEx(Context, 0x50600000, 0x50308000, 0, FALSE, 0x1040, 0x80, 0x1, 0x606, "control VRAM ranura 48");
-        Seen = DxgkIntProbeVramRead1(0x308000);
+        /*
+         * 10.28: tras escribir la PTE, el TLB invalidate va en un submit PROPIO y se espera a
+         * que acabe; luego la copia. Intentos: 0) invalidate 906F + copia, 1) la copia otra vez
+         * (descarta un TLB lleno por el primer intento), 2) invalidate B06F, 3) invalidate C06F.
+         * Se para en cuanto 0x308000 vale 33333333.
+         */
+        Seen = 0;
+        {
+            ULONG Try;
+
+            for (Try = 0; Try < 4 && Seen != 0x33333333; Try++)
+            {
+                if (Try == 0 || Try >= 2)
+                    WvGpuTlbInvalidate(Context, Try == 0 ? 0 : Try - 1);
+                WvVramSet(0x308000, 0x11111111, 16);
+                WvGpuReplayFillEx(Context, 0x50600000, 0x50308000, 0, FALSE, 0x1040, 0x80, 0x1, 0x606, "control VRAM ranura 48");
+                Seen = DxgkIntProbeVramRead1(0x308000);
+                DPRINT1("DxgKrnl: wvidpn: CONTROL RANURA 48, intento %lu (%s): destino 0x308000 = %08lx\n", Try,
+                        Try == 0 ? "invalidate 906F + copia" : Try == 1 ? "copia repetida" : Try == 2 ? "invalidate B06F + copia" : "invalidate C06F + copia", Seen);
+                if (Seen != 0x33333333 && WvCanary(Context) != 0x00CC77CC &&
+                    !WvReviveChannel(Context, "tras un intento del control de la ranura 48"))
+                {
+                    DPRINT1("DxgKrnl: wvidpn: *** el intento %lu del control mata el canal y no revive ***\n", Try);
+                    break;
+                }
+            }
+        }
         DPRINT1("DxgKrnl: wvidpn: CONTROL RANURA 48 con VRAM (0x340000): PTE %08lx %08lx, destino 0x308000 = %08lx (33333333 = LA RANURA 48 FUNCIONA, 11111111 = nada)\n",
                 Pte[0], Pte[1], Seen);
         if (Seen == 0x33333333)
@@ -3301,6 +3376,7 @@ WvGpuReadRamExperiment(
         Pte[1] = V[v].Hi;
         DxgkIntProbeVramWrite(WV_PTE_SLOT_ADDR(48), Pte, 2);   /* PTE 48 = VA 0x50600000 = 0x7FC27180 */
 
+        WvGpuTlbInvalidate(Context, 0);   /* 10.28: invalidate propio tras escribir la PTE */
         WvVramSet(0x308000, 0x11111111, 16);
         WvGpuReplayFillEx(Context, 0x50600000, 0x50308000, 0, FALSE, 0x1040, 0x80, 0x1, 0x606, "lectura de RAM");
         Seen = DxgkIntProbeVramRead1(0x308000);
