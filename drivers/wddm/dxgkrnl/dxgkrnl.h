@@ -321,6 +321,14 @@ DxgkIntProbeVramPattern(
     _In_ ULONG Size);
 
 ULONG
+/*
+ * 10.43: PATRON DE INDICES DE BLOQUE (diagnostico del layout de la VRAM).
+ * A 1: en vez de la imagen se escribe en cada bloque de 8 KB un color que codifica
+ * su indice lineal en la memoria. La foto de la pantalla dice EXACTAMENTE como lee
+ * el panel los bloques (reordenados = swizzle, en orden = lineal).
+ */
+#define WV_BLIT_INDEX_PATTERN 1
+
 DxgkIntProbeVramBlit(
     _In_ ULONGLONG Physical,
     _In_reads_(Stride * Height) const ULONG *Pixels,

@@ -841,6 +841,35 @@ DxgkIntProbeVramBlit(
     if (!ProbeMapWholeBar0())
         return 0;
 
+    /*
+     * 10.43: PATRON DE INDICES (diagnostico). Si WV_BLIT_INDEX_PATTERN esta a 1,
+     * en vez de la imagen se escribe en cada bloque de 8 KB un color que codifica
+     * su indice LINEAL en la memoria (R = indice & 0xFF, G = (indice >> 8) & 0xFF,
+     * B = 0x40). El panel lo muestra como una rejilla de colores: con la foto se
+     * ve EXACTAMENTE como lee el panel los bloques (si el swizzle se aplica, los
+     * colores salen reordenados; si no, salen en orden). El patron se escribe
+     * lineal (sin swizzle dentro del bloque) y los 16 primeros dwords de cada
+     * bloque, para que se vean aunque el panel lea bloques pequenos.
+     */
+    if (WV_BLIT_INDEX_PATTERN)
+    {
+        for (BlockY = 0; BlockY * PROBE_BLOCK_ROWS < Height; BlockY++)
+        {
+            for (BlockX = 0; BlockX < BlocksPerRow; BlockX++)
+            {
+                ULONG Index = BlockY * BlocksPerRow + BlockX;
+                ULONG Colour = (Index & 0xFF) | (((Index >> 8) & 0xFF) << 8) | 0x00400000;
+
+                RtlFillMemory(Block, PROBE_BLOCK_BYTES, Colour);
+                ProbeVramAccess(Physical +
+                                (ULONGLONG)(BlockY * BlocksPerRow + BlockX) * PROBE_BLOCK_BYTES,
+                                Block, 16, TRUE, FALSE);
+                Written++;
+            }
+        }
+        return Written;
+    }
+
     for (BlockY = 0; BlockY * PROBE_BLOCK_ROWS < Height; BlockY++)
     {
         for (BlockX = 0; BlockX < BlocksPerRow; BlockX++)
