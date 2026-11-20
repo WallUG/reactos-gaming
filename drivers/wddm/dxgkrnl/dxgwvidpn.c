@@ -2332,6 +2332,7 @@ WvGpuNvLinearCopy(
     _In_ ULONG Variant,
     _In_ ULONG SrcTarget,
     _In_ ULONG DstTarget,
+    _In_ ULONG Pitch,
     _In_ PCSTR What)
 {
     PULONG W;
@@ -2356,7 +2357,7 @@ WvGpuNvLinearCopy(
     }
     W[N++] = 0x20088100;
     W[N++] = 0; W[N++] = SrcVa; W[N++] = 0; W[N++] = DstVa;
-    W[N++] = 0xFFFFF000; W[N++] = 0xFFFFF000; W[N++] = Bytes; W[N++] = 1;
+    W[N++] = Pitch; W[N++] = Pitch; W[N++] = Bytes; W[N++] = 1;
     /* NON_PIPELINED | FLUSH | PITCH/PITCH, sin MULTI_LINE, sin REMAP */
     W[N++] = 0x200180c0; W[N++] = 0x00000186;
 
@@ -2430,17 +2431,19 @@ WvBlitExperiments(
      * Variantes: 0 = solo las 8 palabras + LAUNCH; 1 = con el preambulo del
      * Fill; 2 = con SetSrc/DstPhysMode LOCAL_FB (0,0).
      */
-    for (k = 0; k < 3; k++)
+    for (k = 0; k < 6; k++)
     {
         ULONG Res, Can;
+        /* k 0..2: pitch = longitud de linea (1024); k 3..5: MAX_CE_PITCH como NVIDIA */
+        ULONG Pitch = (k < 3) ? 1024 : 0xFFFFF000;
 
         WvVramSet(0x300000, 0x31313131, 16);
         WvVramSet(0x308000, 0x22222222, 16);
-        WvGpuNvLinearCopy(Context, 0x50308000, 0x50300000, 1024, k, 0, 0, "copia NVIDIA lineal");
+        WvGpuNvLinearCopy(Context, 0x50308000, 0x50300000, 1024, k % 3, 0, 0, Pitch, "copia NVIDIA lineal");
         Res = DxgkIntProbeVramRead1(0x300000);
         Can = WvCanary(Context);
-        DPRINT1("DxgKrnl: wvidpn: COPIA NVIDIA LINEAL variante %lu: destino %08lx (copia = 22222222, nada = 31313131) canario %08lx\n",
-                k, Res, Can);
+        DPRINT1("DxgKrnl: wvidpn: COPIA NVIDIA LINEAL variante %lu pitch %08lx: destino %08lx (copia = 22222222, nada = 31313131) canario %08lx\n",
+                k % 3, Pitch, Res, Can);
         if (Res == 0x22222222)
         {
             DPRINT1("DxgKrnl: wvidpn: *** LA GPU COPIA con la copia lineal de NVIDIA (variante %lu) ***\n", k);
