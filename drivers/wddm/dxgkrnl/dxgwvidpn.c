@@ -2486,7 +2486,12 @@ WvFillPrimary(
                                         Res, g_WvPaging.hContext, g_WvPaging.Node);
                                 Any |= (Res == 0x00AA55AA);
 
-                                for (Node = 0; Node <= WV_PAGING_NODE; Node++)
+                                /*
+                                 * Solo los nodos 0 y 1: el envio por el
+                                 * nodo 2 peta dentro de nvlddmkm (log del
+                                 * 19-nov 20:05, CR2 0x63) y mata el resto.
+                                 */
+                                for (Node = 0; Node <= 1; Node++)
                                 {
                                     if (!g_WvNodeCtx[Node])
                                         continue;
