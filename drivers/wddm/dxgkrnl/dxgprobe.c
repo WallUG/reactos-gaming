@@ -809,6 +809,37 @@ ProbeSwizzleLocal(
     return (Index ^ 8) | (Pair << 5);
 }
 
+/*
+ * 10.44: orden de los bloques de 8 KB en la memoria, segun WV_BLIT_VARIANT:
+ *   0 = por filas (el de 10.42, la foto 1 "casi bien")
+ *   1 = por teselas de 16x2 bloques (256x256 px), bloques por filas dentro de la tesela
+ *   2 = igual pero en zigzag (las filas impares de bloques de la tesela, al reves)
+ *   3 = como 0; la variante solo escribe los bloques con direccion < 0x400000 (diagnostico bit 22)
+ * Con un ancho que no es multiplo de 16 bloques se cae al orden por filas.
+ */
+static
+ULONG
+ProbeBlockSlot(
+    _In_ ULONG BlockX,
+    _In_ ULONG BlockY,
+    _In_ ULONG BlocksPerRow)
+{
+#if (WV_BLIT_VARIANT == 1) || (WV_BLIT_VARIANT == 2)
+    if ((BlocksPerRow & 15) == 0)
+    {
+        ULONG Tile = (BlockY >> 1) * (BlocksPerRow >> 4) + (BlockX >> 4);
+        ULONG Cx = BlockX & 15;
+
+#if WV_BLIT_VARIANT == 2
+        if (BlockY & 1)
+            Cx = 15 - Cx;
+#endif
+        return Tile * 32 + (BlockY & 1) * 16 + Cx;
+    }
+#endif
+    return BlockY * BlocksPerRow + BlockX;
+}
+
 /* 10.35: desplazamiento en bytes (desde Physical) donde el layout de la primaria deja el pixel (X,Y). */
 ULONG
 DxgkIntProbeExpectedOffset(
@@ -821,7 +852,7 @@ DxgkIntProbeExpectedOffset(
     ULONG BlockX = X / 16, BlockY = Y / PROBE_BLOCK_ROWS;
     ULONG Word = ProbeSwizzleLocal(BlockX * 16 + (X & 15), BlockY * PROBE_BLOCK_ROWS + (Y % PROBE_BLOCK_ROWS), Physical);
 
-    return (BlockY * BlocksPerRow + BlockX) * PROBE_BLOCK_BYTES + Word * 4;
+    return ProbeBlockSlot(BlockX, BlockY, BlocksPerRow) * PROBE_BLOCK_BYTES + Word * 4;
 }
 
 ULONG
@@ -939,8 +970,12 @@ DxgkIntProbeVramBlit(
                 }
             }
 
+#if WV_BLIT_VARIANT == 3
+            if (Physical + (ULONGLONG)ProbeBlockSlot(BlockX, BlockY, BlocksPerRow) * PROBE_BLOCK_BYTES >= 0x400000)
+                continue;
+#endif
             ProbeVramAccess(Physical +
-                            (ULONGLONG)(BlockY * BlocksPerRow + BlockX) * PROBE_BLOCK_BYTES,
+                            (ULONGLONG)ProbeBlockSlot(BlockX, BlockY, BlocksPerRow) * PROBE_BLOCK_BYTES,
                             Block, PROBE_BLOCK_BYTES / 4, TRUE, FALSE);
             Written++;
         }

@@ -335,8 +335,12 @@ ULONG
  * Physical + (Y*Width + X)*4. A 1 en este build de prueba; a 0 vuelve el layout
  * de bloques de 8 KB con swizzle.
  */
+/* 10.44: variante del orden de bloques de 8 KB (ver ProbeBlockSlot en dxgprobe.c): 0 filas, 1 teselas, 2 zigzag, 3 solo dir < 4 MB. */
+#ifndef WV_BLIT_VARIANT
+#define WV_BLIT_VARIANT 3
+#endif
 #ifndef WV_BLIT_LINEAR
-#define WV_BLIT_LINEAR 1
+#define WV_BLIT_LINEAR 0
 #endif
 
 DxgkIntProbeVramBlit(
