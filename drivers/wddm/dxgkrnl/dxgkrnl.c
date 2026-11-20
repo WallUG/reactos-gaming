@@ -381,6 +381,58 @@ DxgkIntMiniportContext(
     return g_MiniportDeviceContext;
 }
 
+/*
+ * Variable de registro "PreferSystemMemoryPTEs" del driver de NVIDIA (clave del miniport, cadena presente en el
+ * 365.19): en HKLM\System\CCS\Services\nvlddmkm\Parameters. A 1 el driver pone las PTE de la RAM del
+ * sistema en la RAM; a 0 las pone en la VRAM y la GPU puede leer la RAM. Se crea en cuanto se conoce la ruta
+ * de servicio del miniport (su DriverEntry) y otra vez antes del StartDevice, y se relee para comprobarla.
+ */
+static
+VOID
+DxgkIntSetPreferSystemMemoryPTEs(
+    _In_ PCSTR When)
+{
+    static const WCHAR SubKey[] = L"\\Parameters";
+    static const WCHAR ValueName[] = L"PreferSystemMemoryPTEs";
+    WCHAR Path[512];
+    UNICODE_STRING Name, Value;
+    OBJECT_ATTRIBUTES Oa;
+    HANDLE Key = NULL;
+    ULONG Disposition = 0, Data = 0, Back = 0xFFFFFFFF, Len = 0;
+    NTSTATUS Status;
+    UCHAR Buf[sizeof(KEY_VALUE_PARTIAL_INFORMATION) + sizeof(ULONG)];
+
+    if (!g_MiniportRegistryPath.Buffer || !g_MiniportRegistryPath.Length ||
+        g_MiniportRegistryPath.Length + sizeof(SubKey) > sizeof(Path))
+    {
+        DPRINT1("DxgKrnl: PreferSystemMemoryPTEs [%s]: no hay ruta de registro del miniport\n", When);
+        return;
+    }
+    RtlCopyMemory(Path, g_MiniportRegistryPath.Buffer, g_MiniportRegistryPath.Length);
+    RtlCopyMemory((PUCHAR)Path + g_MiniportRegistryPath.Length, SubKey, sizeof(SubKey));
+    RtlInitUnicodeString(&Name, Path);
+    InitializeObjectAttributes(&Oa, &Name, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
+
+    Status = ZwCreateKey(&Key, KEY_ALL_ACCESS, &Oa, 0, NULL, REG_OPTION_NON_VOLATILE, &Disposition);
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("DxgKrnl: PreferSystemMemoryPTEs [%s]: ZwCreateKey(%wZ) fallo 0x%lx\n", When, &Name, (ULONG)Status);
+        return;
+    }
+    RtlInitUnicodeString(&Value, ValueName);
+    Status = ZwSetValueKey(Key, &Value, 0, REG_DWORD, &Data, sizeof(Data));
+    if (NT_SUCCESS(Status))
+    {
+        Status = ZwQueryValueKey(Key, &Value, KeyValuePartialInformation, Buf, sizeof(Buf), &Len);
+        if (NT_SUCCESS(Status))
+            Back = *(PULONG)((PKEY_VALUE_PARTIAL_INFORMATION)Buf)->Data;
+    }
+    DPRINT1("DxgKrnl: PreferSystemMemoryPTEs [%s]: clave %wZ (%s), valor puesto a 0, estado 0x%lx, releido %lu -> %s\n",
+            When, &Name, Disposition == REG_CREATED_NEW_KEY ? "creada" : "ya existia", (ULONG)Status, Back,
+            (NT_SUCCESS(Status) && Back == 0) ? "OK" : "FALLO");
+    ZwClose(Key);
+}
+
 static
 NTSTATUS
 NTAPI
@@ -415,6 +467,7 @@ DxgkStartDevice(
            arranque: desde aqui el ISR ya se las entrega. */
         if (!g_MiniportIsRddm)
         {
+            DxgkIntSetPreferSystemMemoryPTEs("antes de StartDevice");
             DxgkIntProbeHardware("antes de StartDevice");
             DxgkIntNvLogPrepare();
             DxgkIntArmInterrupt(TRUE);
@@ -834,6 +887,7 @@ DxgkInitializeCore(
                 g_MiniportRegistryPath.Buffer = g_MiniportRegistryPathBuffer;
                 g_MiniportRegistryPath.Length = (USHORT)(Chars * sizeof(WCHAR));
                 g_MiniportRegistryPath.MaximumLength = (USHORT)(sizeof(g_MiniportRegistryPathBuffer));
+                DxgkIntSetPreferSystemMemoryPTEs("DriverEntry del miniport");
             }
         }
 
