@@ -251,291 +251,6 @@ DxgkIntProbeVramRead1(
     return Data[2];
 }
 
-/* Lee Words dwords de una tabla segun la apertura de la PDE: 1 = VRAM, 2/3 = memoria del sistema. */
-static
-VOID
-ProbeReadTable(
-    _In_ ULONG Aperture,
-    _In_ ULONGLONG Address,
-    _Out_writes_(Words) PULONG Data,
-    _In_ ULONG Words)
-{
-    RtlZeroMemory(Data, Words * sizeof(ULONG));
-    if (Aperture == 1)
-    {
-        ProbeVramAccess(Address, Data, Words, FALSE, FALSE);
-    }
-    else if (Aperture >= 2 && Address < 0x100000000ull)
-    {
-        PHYSICAL_ADDRESS Pa;
-        PULONG Map;
-
-        Pa.QuadPart = (LONGLONG)Address;
-        Map = MmMapIoSpace(Pa, Words * sizeof(ULONG), MmNonCached);
-        if (Map)
-        {
-            RtlCopyMemory(Data, Map, Words * sizeof(ULONG));
-            MmUnmapIoSpace(Map, Words * sizeof(ULONG));
-        }
-    }
-}
-
-/*
- * 20-nov, via 3: de donde sale la tabla de paginas de la GPU. Solo LECTURA.
- * PCCSR (BAR0 + 0x800000 + 8*canal): bit 31 = habilitado?, bits 27:0 = bloque
- * de instancia >> 12, bits 29:28 = destino (0 VRAM, 2/3 sistema). En el bloque
- * de instancia (Fermi/Maxwell), +0x200/+0x204 = PDB (lo: direccion >> 12 en
- * bits 31:12, bit 0 = destino/volatil...; hi) y +0x208/+0x20C = limite de VA.
- * Con el PDB se lee la PDE de la VA 0x50300000 (indice VA >> 27 = 10, 8 bytes
- * por PDE) y de la VA 0x810000 (indice 0): dicen que tabla de PTE usa cada
- * una y en que direccion fisica esta. Se imprimen en crudo, sin decodificar.
- */
-/*
- * 10.32 (B1): una PTE (8 bytes) de una tabla leida segun la apertura de la PDE.
- * Imprime la PTE que cubre Va (tabla grande: 128 KB por PTE; pequena: 4 KB) y las 3 siguientes.
- */
-static
-VOID
-ProbeShowPteForVa(
-    _In_ ULONG Ch,
-    _In_ ULONGLONG Va,
-    _In_ PCSTR Which,
-    _In_ ULONG Aperture,
-    _In_ ULONGLONG Table,
-    _In_ ULONG PageShift)
-{
-    ULONG Index = (ULONG)((Va & 0x07FFFFFF) >> PageShift);
-    ULONG Pte[8];
-
-    if (!Table || !Aperture)
-    {
-        DPRINT1("DxgKrnl: canales: canal %lu: VA 0x%llx: tabla %s no existe (apertura %lu)\n", Ch, Va, Which, Aperture);
-        return;
-    }
-    ProbeReadTable(Aperture, Table + (ULONGLONG)Index * 8, Pte, 8);
-    DPRINT1("DxgKrnl: canales: canal %lu: VA 0x%llx tabla %s (apertura %lu) 0x%llx PTE %lu en 0x%llx: %08lx:%08lx %08lx:%08lx %08lx:%08lx %08lx:%08lx -> PTE: valida %lu, fisica 0x%llx, apertura %lu, kind 0x%lx\n",
-            Ch, Va, Which, Aperture, Table, Index, Table + (ULONGLONG)Index * 8,
-            Pte[0], Pte[1], Pte[2], Pte[3], Pte[4], Pte[5], Pte[6], Pte[7],
-            Pte[0] & 1, (ULONGLONG)(Pte[0] & 0xFFFFFFF0) << 8, (Pte[1] >> 1) & 3, (Pte[1] >> 4) & 0xFF);
-}
-
-/* Resumen de la PDE que cubre Va: cual es, y las PTE de la VA en las dos tablas. */
-static
-VOID
-ProbeSummarizeVa(
-    _In_ ULONG Ch,
-    _In_ ULONGLONG Pd,
-    _In_ ULONG PdAperture,
-    _In_ ULONGLONG Va,
-    _In_ PCSTR Name)
-{
-    ULONG Idx = (ULONG)(Va >> 27);
-    ULONG Pde[2];
-    ULONG BigAp, SmallAp;
-    ULONGLONG Big, Small;
-
-    ProbeReadTable(PdAperture, Pd + (ULONGLONG)Idx * 8, Pde, 2);
-    /* En una PDE: dword0 = tabla grande, dword1 = tabla pequena; bits 2:1 = apertura (1 = VRAM en esta decodificacion). */
-    Big = (ULONGLONG)(Pde[0] & 0xFFFFFFF0) << 8;
-    Small = (ULONGLONG)(Pde[1] & 0xFFFFFFF0) << 8;
-    BigAp = Pde[0] & 3;
-    SmallAp = Pde[1] & 3;
-    DPRINT1("DxgKrnl: canales: canal %lu: [%s] VA 0x%llx -> PDE[%lu] en 0x%llx: %08lx %08lx: tabla grande 0x%llx (apertura %lu), tabla pequena 0x%llx (apertura %lu)%s\n",
-            Ch, Name, Va, Idx, Pd + (ULONGLONG)Idx * 8, Pde[0], Pde[1], Big, BigAp, Small, SmallAp,
-            (!Pde[0] && !Pde[1]) ? " *** LA PDE NO EXISTE: la VA NO esta paginada en este contexto ***" : "");
-    if (Pde[0] || Pde[1])
-    {
-        ProbeShowPteForVa(Ch, Va, "grande", BigAp, Big, 17);
-        ProbeShowPteForVa(Ch, Va, "pequena", SmallAp, Small, 12);
-    }
-}
-
-/*
- * Vuelca un PDB (en VRAM o en RAM) con el mapa completo de las PDE y, aparte, el resumen
- * de las VA que importan: 0x810000 (sombra), 0x800000 (apertura), 0x8000000 (indice 1),
- * 0x50300000 (la VRAM mapeada, indice 10) y la zona de la PDE[34] (RAM del driver).
- */
-static
-VOID
-ProbeDumpPdb(
-    _In_ ULONG Ch,
-    _In_ ULONGLONG Pd,
-    _In_ ULONG PdAperture)
-{
-    static ULONG Pdes[512];
-    ULONG Pdb[4], Idx, NonZero = 0;
-
-    RtlZeroMemory(Pdb, sizeof(Pdb));
-    ProbeReadTable(PdAperture, Pd, Pdb, 4);
-    DPRINT1("DxgKrnl: canales: canal %lu: PDB 0x%llx (apertura %lu): %08lx %08lx %08lx %08lx\n", Ch, Pd, PdAperture, Pdb[0], Pdb[1], Pdb[2], Pdb[3]);
-
-    RtlZeroMemory(Pdes, sizeof(Pdes));
-    ProbeReadTable(PdAperture, Pd, Pdes, 512);
-    for (Idx = 0; Idx < 256; Idx++)
-    {
-        ULONG D0 = Pdes[Idx * 2], D1 = Pdes[Idx * 2 + 1];
-
-        if (!D0 && !D1)
-            continue;
-        NonZero++;
-        DPRINT1("DxgKrnl: canales: canal %lu: PDE[%lu] VA 0x%llx..0x%llx en 0x%llx: %08lx %08lx -> tabla grande 0x%llx (apertura %lu), tabla pequena 0x%llx (apertura %lu)\n",
-                Ch, Idx, (ULONGLONG)Idx << 27, ((ULONGLONG)Idx << 27) + 0x07FFFFFF, Pd + Idx * 8, D0, D1,
-                (ULONGLONG)(D0 & 0xFFFFFFF0) << 8, D0 & 3, (ULONGLONG)(D1 & 0xFFFFFFF0) << 8, D1 & 3);
-    }
-    DPRINT1("DxgKrnl: canales: canal %lu: %lu PDE no vacias de 256\n", Ch, NonZero);
-
-    ProbeSummarizeVa(Ch, Pd, PdAperture, 0x810000, "sombra 0x810000");
-    ProbeSummarizeVa(Ch, Pd, PdAperture, 0x800000, "apertura 0x800000");
-    ProbeSummarizeVa(Ch, Pd, PdAperture, 0x8000000, "indice 1 (0x8000000)");
-    ProbeSummarizeVa(Ch, Pd, PdAperture, 0x50300000, "VRAM mapeada 0x50300000");
-    ProbeSummarizeVa(Ch, Pd, PdAperture, 2ull << 27, "indice 2 (0x10000000)");
-    ProbeSummarizeVa(Ch, Pd, PdAperture, 34ull << 27, "PDE[34] (RAM del driver)");
-    /* 8 MB despues del inicio de la apertura: indice 2048, fuera de los 16 KB de la tabla de 0xbd1000. */
-    ProbeSummarizeVa(Ch, Pd, PdAperture, (34ull << 27) + 0x800000, "apertura +8MB (0x110800000)");
-}
-
-/*
- * 10.32: PTEs de RAM de la tabla del driver (apertura 3, kind 0) en crudo y decodificadas.
- * Table = fisica de la tabla; First/Count = indices de PTE (8 bytes cada una, 4 KB de VA cada una).
- */
-VOID
-DxgkIntProbeRamPtes(
-    _In_ ULONGLONG Table,
-    _In_ ULONG First,
-    _In_ ULONG Count,
-    _In_ PCSTR Name)
-{
-    ULONG Pte[16], k, n = min(Count, 8);
-
-    RtlZeroMemory(Pte, sizeof(Pte));
-    ProbeReadTable(3, Table + (ULONGLONG)First * 8, Pte, n * 2);
-    for (k = 0; k < n; k++)
-        DPRINT1("DxgKrnl: ptes: [%s] tabla 0x%llx PTE %lu en 0x%llx: %08lx:%08lx -> valida %lu, fisica 0x%llx, apertura %lu, kind 0x%lx (VA 0x%llx)\n",
-                Name, Table, First + k, Table + (ULONGLONG)(First + k) * 8, Pte[k * 2], Pte[k * 2 + 1],
-                Pte[k * 2] & 1, (ULONGLONG)(Pte[k * 2] & 0xFFFFFFF0) << 8, (Pte[k * 2 + 1] >> 1) & 3,
-                (Pte[k * 2 + 1] >> 4) & 0xFF, 0x110000000ull + ((ULONGLONG)(First + k) << 12));
-}
-
-VOID
-DxgkIntProbeChannelDump(VOID)
-{
-    static ULONGLONG Seen[16];
-    ULONG Ch, Shown = 0, NSeen = 0, k;
-
-    if (!ProbeMapWholeBar0())
-        return;
-
-    DPRINT1("DxgKrnl: canales: ===== 10.32 B1: PCCSR -> bloque de instancia -> PDB -> PDE (todos los canales, solo lectura) =====\n");
-    for (Ch = 0; Ch < 512 && Shown < 64; Ch++)
-    {
-        ULONG Inst = READ_REGISTER_ULONG((PULONG)(g_ProbeBar0 + 0x800000 + Ch * 8));
-        ULONG Ctl = READ_REGISTER_ULONG((PULONG)(g_ProbeBar0 + 0x800004 + Ch * 8));
-        ULONGLONG InstAddr, Pd;
-        ULONG Blk[4], Target, PdAp;
-
-        if (!Inst && !Ctl)
-            continue;
-        Shown++;
-        Target = (Inst >> 28) & 3;
-        InstAddr = (ULONGLONG)(Inst & 0x0FFFFFFF) << 12;
-        DPRINT1("DxgKrnl: canales: canal %lu: INST %08lx CTL %08lx -> bloque 0x%llx destino %lu\n",
-                Ch, Inst, Ctl, InstAddr, Target);
-        if (!(Inst & 0x80000000))
-            continue;
-
-        /* El bloque de instancia en VRAM (destino 0) o en RAM (2/3). */
-        RtlZeroMemory(Blk, sizeof(Blk));
-        ProbeReadTable(Target == 0 ? 1 : Target, InstAddr + 0x200, Blk, 4);
-        DPRINT1("DxgKrnl: canales: canal %lu: instancia+0x200: %08lx %08lx %08lx %08lx (PDB lo/hi, limite lo/hi)\n",
-                Ch, Blk[0], Blk[1], Blk[2], Blk[3]);
-
-        /* PDB: bits 1:0 de dword0 = destino (0 VRAM, 2/3 sistema), bit 2 = volatil. */
-        PdAp = (Blk[0] & 3) ? (Blk[0] & 3) : 1;
-        Pd = ((ULONGLONG)Blk[1] << 32) | (Blk[0] & 0xFFFFF000);
-        if (Pd == 0 || (PdAp == 1 && Pd > 0x200000000ull) || (PdAp >= 2 && Pd >= 0x100000000ull))
-            continue;
-        for (k = 0; k < NSeen; k++)
-            if (Seen[k] == (Pd | PdAp))
-                break;
-        if (k < NSeen)
-        {
-            DPRINT1("DxgKrnl: canales: canal %lu: PDB 0x%llx ya volcado (mismo PDB que otro canal)\n", Ch, Pd);
-            continue;
-        }
-        if (NSeen < 16)
-            Seen[NSeen++] = Pd | PdAp;
-        ProbeDumpPdb(Ch, Pd, PdAp);
-    }
-    DPRINT1("DxgKrnl: canales: ===== FIN (%lu canales, %lu PDB distintos) =====\n", Shown, NSeen);
-}
-
-/*
- * 20-nov (10.28): TLB INVALIDATE POR REGISTROS (BAR0), sin pasar por el canal.
- * Es lo que hace el RM de NVIDIA en Maxwell (dev_fb.h de gm200):
- *   NV_PFB_PRI_MMU_INVALIDATE_PDB (0x100CB8): bits 31:4 = PDB >> 12, bit 1 = apertura (1 = sistema)
- *   NV_PFB_PRI_MMU_INVALIDATE     (0x100CBC): bit0 ALL_VA, bit1 ALL_PDB, bit2 HUBTLB_ONLY, bit31 TRIGGER
- *   NV_PFB_PRI_MMU_CTRL           (0x100C80): bit 15 PRI_FIFO_EMPTY (la invalidacion termino)
- * El invalidate de canal (MEM_OP_B 0x2c, 0x48000001) solo lo emite el driver para el canal del
- * contexto de sistema 0 y lo despacha el motor; este vale para todos los canales.
- */
-VOID
-DxgkIntProbeMmuInvalidate(
-    _In_ ULONGLONG Pdb)
-{
-    ULONG Ctl = 0, Spin;
-
-    if (!ProbeMapWholeBar0())
-        return;
-
-    WRITE_REGISTER_ULONG((PULONG)(g_ProbeBar0 + 0x100CB8), (ULONG)((Pdb >> 12) << 4));
-    WRITE_REGISTER_ULONG((PULONG)(g_ProbeBar0 + 0x100CBC), 0x80000003);   /* TRIGGER | ALL_PDB | ALL_VA */
-    for (Spin = 0; Spin < 100000; Spin++)
-    {
-        Ctl = READ_REGISTER_ULONG((PULONG)(g_ProbeBar0 + 0x100C80));
-        if (Ctl & 0x8000)
-            break;
-        KeStallExecutionProcessor(1);
-    }
-    DPRINT1("DxgKrnl: MMU invalidate por registros: PDB 0x%llx, 0x100C80 = %08lx (%s), 0x100CBC = %08lx\n",
-            Pdb, Ctl, (Ctl & 0x8000) ? "terminado" : "SIN TERMINAR",
-            READ_REGISTER_ULONG((PULONG)(g_ProbeBar0 + 0x100CBC)));
-}
-
-/*
- * 20-nov (10.30): FALLOS DE LA MMU, solo lectura. Es lo que lee gf100_fifo_intr_fault de nouveau:
- * PFIFO_INTR (0x2100) bit 28 = fallo de MMU; 0x259C = unidades que han fallado; por unidad u,
- * 0x2800 + u*0x10: +0 instancia, +4/+8 VA (lo/hi), +0xC estado (bit 31 = valido, bits 3:0 =
- * motivo, bit 6 = escritura, bits 12:8 = cliente). Dice POR QUE la copia no lee la ranura.
- * No se limpia nada: solo se imprime.
- */
-VOID
-DxgkIntProbeMmuFaultDump(
-    _In_ PCSTR When)
-{
-    ULONG Intr, Units, u, Shown = 0;
-
-    if (!ProbeMapWholeBar0())
-        return;
-    Intr = READ_REGISTER_ULONG((PULONG)(g_ProbeBar0 + 0x2100));
-    Units = READ_REGISTER_ULONG((PULONG)(g_ProbeBar0 + 0x259C));
-    DPRINT1("DxgKrnl: fallos MMU [%s]: PFIFO_INTR 0x2100 = %08lx (bit 28 = fallo MMU: %lu), unidades 0x259C = %08lx\n",
-            When, Intr, (Intr >> 28) & 1, Units);
-    for (u = 0; u < 32 && Shown < 8; u++)
-    {
-        ULONG Inst, Lo, Hi, St;
-
-        if (!(Units & (1u << u)))
-            continue;
-        Shown++;
-        Inst = READ_REGISTER_ULONG((PULONG)(g_ProbeBar0 + 0x2800 + u * 0x10));
-        Lo = READ_REGISTER_ULONG((PULONG)(g_ProbeBar0 + 0x2804 + u * 0x10));
-        Hi = READ_REGISTER_ULONG((PULONG)(g_ProbeBar0 + 0x2808 + u * 0x10));
-        St = READ_REGISTER_ULONG((PULONG)(g_ProbeBar0 + 0x280C + u * 0x10));
-        DPRINT1("DxgKrnl: fallos MMU [%s]: unidad %lu: instancia %08lx VA %08lx:%08lx estado %08lx (motivo %lu, escritura %lu, cliente %lu)\n",
-                When, u, Inst, Hi, Lo, St, St & 0xF, (St >> 6) & 1, (St >> 8) & 0x1F);
-    }
-}
-
 VOID
 DxgkIntProbeVramWrite(
     _In_ ULONGLONG Physical,
@@ -548,87 +263,6 @@ DxgkIntProbeVramWrite(
     ProbeVramAccess(Physical, (PULONG)Data, Words, TRUE, FALSE);
 }
 
-
-/* Bandas de 64 KB de colores, escritas por la CPU en la VRAM fisica */
-/* 10.32: rellena Words dwords de VRAM (por PRAMIN) con Value. */
-VOID
-DxgkIntProbeVramFill(
-    _In_ ULONGLONG Physical,
-    _In_ ULONG Words,
-    _In_ ULONG Value)
-{
-    ULONG Done = 0;
-
-    if (!ProbeMapWholeBar0())
-        return;
-    while (Done < Words)
-    {
-        ULONG n = min(Words - Done, 0x1000);
-
-        ProbeVramAccess(Physical + (ULONGLONG)Done * 4, &Value, n, TRUE, TRUE);
-        Done += n;
-    }
-}
-
-/*
- * 10.32 (B3): cuenta los dwords distintos de Fill en [Physical, +Words*4) y busca el centinela.
- * Devuelve el numero de cambiados; *SentOff = desplazamiento en bytes de la primera aparicion
- * del centinela (0xFFFFFFFF si no aparece).
- */
-ULONG
-DxgkIntProbeVramScan(
-    _In_ ULONGLONG Physical,
-    _In_ ULONG Words,
-    _In_ ULONG Fill,
-    _In_ ULONG Sentinel,
-    _Out_ PULONG SentOff)
-{
-    static ULONG Buf[0x400];
-    ULONG Done = 0, Changed = 0, k;
-
-    *SentOff = 0xFFFFFFFF;
-    if (!ProbeMapWholeBar0())
-        return 0;
-    ProbeSettleDelay(150);
-    while (Done < Words)
-    {
-        ULONG n = min(Words - Done, 0x400);
-
-        ProbeVramAccess(Physical + (ULONGLONG)Done * 4, Buf, n, FALSE, FALSE);
-        for (k = 0; k < n; k++)
-        {
-            if (Buf[k] != Fill)
-                Changed++;
-            if (Buf[k] == Sentinel && *SentOff == 0xFFFFFFFF)
-                *SentOff = (Done + k) * 4;
-        }
-        Done += n;
-    }
-    return Changed;
-}
-
-VOID
-DxgkIntProbeVramPattern(
-    _In_ ULONGLONG Physical,
-    _In_ ULONG Size)
-{
-    static const ULONG Palette[8] =
-    {
-        0x00FF0000, 0x0000FF00, 0x000000FF, 0x00FFFFFF,
-        0x00FF00FF, 0x0000FFFF, 0x00FFFF00, 0x00808080
-    };
-    ULONG Offset;
-
-    if (!ProbeMapWholeBar0())
-        return;
-
-    for (Offset = 0; Offset < Size; Offset += 0x10000)
-    {
-        ULONG Color = Palette[(Offset >> 16) & 7];
-
-        ProbeVramAccess(Physical + Offset, &Color, 0x10000 / 4, TRUE, TRUE);
-    }
-}
 
 /*
  * Vuelca una imagen lineal de 32 bpp en la primaria por PRAMIN.
@@ -825,38 +459,7 @@ ProbeSwizzleLocal(
     return (Index ^ 8) | (Pair << 5);
 }
 
-/*
- * 10.44: orden de los bloques de 8 KB en la memoria, segun WV_BLIT_VARIANT:
- *   0 = por filas (el de 10.42, la foto 1 "casi bien")
- *   1 = por teselas de 16x2 bloques (256x256 px), bloques por filas dentro de la tesela
- *   2 = igual pero en zigzag (las filas impares de bloques de la tesela, al reves)
- *   3 = como 0; la variante solo escribe los bloques con direccion < 0x400000 (diagnostico bit 22)
- * Con un ancho que no es multiplo de 16 bloques se cae al orden por filas.
- */
-static
-ULONG
-ProbeBlockSlot(
-    _In_ ULONG BlockX,
-    _In_ ULONG BlockY,
-    _In_ ULONG BlocksPerRow)
-{
-#if (WV_BLIT_VARIANT == 1) || (WV_BLIT_VARIANT == 2)
-    if ((BlocksPerRow & 15) == 0)
-    {
-        ULONG Tile = (BlockY >> 1) * (BlocksPerRow >> 4) + (BlockX >> 4);
-        ULONG Cx = BlockX & 15;
-
-#if WV_BLIT_VARIANT == 2
-        if (BlockY & 1)
-            Cx = 15 - Cx;
-#endif
-        return Tile * 32 + (BlockY & 1) * 16 + Cx;
-    }
-#endif
-    return BlockY * BlocksPerRow + BlockX;
-}
-
-/* 10.35: desplazamiento en bytes (desde Physical) donde el layout de la primaria deja el pixel (X,Y). */
+/* Desplazamiento en bytes (desde Physical) donde el layout de la primaria deja el pixel (X,Y). */
 ULONG
 DxgkIntProbeExpectedOffset(
     _In_ ULONG Physical,
@@ -869,9 +472,15 @@ DxgkIntProbeExpectedOffset(
     ULONG BlockX = X / 16, BlockY = Y / PROBE_BLOCK_ROWS;
     ULONG Word = ProbeSwizzleLocal(X, Y, Physical);
 
-    return ProbeBlockSlot(BlockX, BlockY, BlocksPerRow) * PROBE_BLOCK_BYTES + Word * 4;
+    UNREFERENCED_PARAMETER(Height);
+    return (BlockY * BlocksPerRow + BlockX) * PROBE_BLOCK_BYTES + Word * 4;
 }
 
+/*
+ * Copia Pixels (Width x Height, Stride en pixeles) a la VRAM en Physical con el layout del panel:
+ * bloques de 16x128 pixeles (8 KB) en orden de filas y swizzle de 3 bits dentro del bloque.
+ * Front es la cache de lo ya escrito: solo se envian los bloques que cambian. Devuelve los bloques escritos.
+ */
 ULONG
 DxgkIntProbeVramBlit(
     _In_ ULONGLONG Physical,
@@ -888,58 +497,6 @@ DxgkIntProbeVramBlit(
 
     if (!ProbeMapWholeBar0())
         return 0;
-
-    /*
-     * 10.43: PATRON DE INDICES (diagnostico). Si WV_BLIT_INDEX_PATTERN esta a 1,
-     * en vez de la imagen se escribe en cada bloque de 8 KB un color que codifica
-     * su indice LINEAL en la memoria (R = indice & 0xFF, G = (indice >> 8) & 0xFF,
-     * B = 0x40). El panel lo muestra como una rejilla de colores: con la foto se
-     * ve EXACTAMENTE como lee el panel los bloques (si el swizzle se aplica, los
-     * colores salen reordenados; si no, salen en orden). El patron se escribe
-     * lineal (sin swizzle dentro del bloque) y los 16 primeros dwords de cada
-     * bloque, para que se vean aunque el panel lea bloques pequenos.
-     */
-    if (WV_BLIT_INDEX_PATTERN && !WV_BLIT_LINEAR)
-    {
-        for (BlockY = 0; BlockY * PROBE_BLOCK_ROWS < Height; BlockY++)
-        {
-            for (BlockX = 0; BlockX < BlocksPerRow; BlockX++)
-            {
-                ULONG Index = BlockY * BlocksPerRow + BlockX;
-                ULONG Colour = (Index & 0xFF) | (((Index >> 8) & 0xFF) << 8) | 0x00400000;
-
-                RtlFillMemory(Block, PROBE_BLOCK_BYTES, Colour);
-                ProbeVramAccess(Physical +
-                                (ULONGLONG)(BlockY * BlocksPerRow + BlockX) * PROBE_BLOCK_BYTES,
-                                Block, 16, TRUE, FALSE);
-                Written++;
-            }
-        }
-        return Written;
-    }
-
-    /*
-     * 10.43: modo LINEAL. Cada pixel a Physical + (Y*Width + X)*4, sin swizzle ni
-     * orden de bloques. Se escribe por filas, solo las que cambian respecto a Front.
-     */
-    if (WV_BLIT_LINEAR)
-    {
-        ULONG Y;
-
-        for (Y = 0; Y < Height; Y++)
-        {
-            if (Front)
-            {
-                if (RtlCompareMemory(&Pixels[Y * Stride], &Front[Y * Stride], Width * 4) == Width * 4)
-                    continue;
-                RtlCopyMemory(&Front[Y * Stride], &Pixels[Y * Stride], Width * 4);
-            }
-            ProbeVramAccess(Physical + (ULONGLONG)Y * Width * 4,
-                            (PULONG)&(Front ? Front : (PULONG)Pixels)[Y * Stride], Width, TRUE, FALSE);
-            Written++;
-        }
-        return Written;
-    }
 
     for (BlockY = 0; BlockY * PROBE_BLOCK_ROWS < Height; BlockY++)
     {
@@ -987,71 +544,13 @@ DxgkIntProbeVramBlit(
                 }
             }
 
-#if WV_BLIT_VARIANT == 3
-            if (Physical + (ULONGLONG)ProbeBlockSlot(BlockX, BlockY, BlocksPerRow) * PROBE_BLOCK_BYTES >= 0x400000)
-                continue;
-#endif
-            ProbeVramAccess(Physical +
-                            (ULONGLONG)ProbeBlockSlot(BlockX, BlockY, BlocksPerRow) * PROBE_BLOCK_BYTES,
+            ProbeVramAccess(Physical + (ULONGLONG)(BlockY * BlocksPerRow + BlockX) * PROBE_BLOCK_BYTES,
                             Block, PROBE_BLOCK_BYTES / 4, TRUE, FALSE);
             Written++;
         }
     }
 
     return Written;
-}
-
-/*
- * Calibracion: en todos los bloques de 8 KB, la palabra de indice I se pone
- * en blanco si tiene puesto el bit Bit de I (o toda blanca / toda negra con
- * Bit = 32 / 33). Con las 11 imagenes se lee en la capturadora que indice
- * de palabra muestra cada pixel del bloque.
- */
-ULONG
-DxgkIntProbeVramBitPlane(
-    _In_ ULONGLONG Physical,
-    _In_ ULONG Blocks,
-    _In_ ULONG Bit)
-{
-    static ULONG Block[PROBE_BLOCK_BYTES / 4];
-    static ULONG Check[PROBE_BLOCK_BYTES / 4];
-    ULONG Mismatches = 0;
-    ULONG Index;
-    ULONG Word;
-
-    if (!ProbeMapWholeBar0())
-        return 0xFFFFFFFF;
-
-    for (Index = 0; Index < Blocks; Index++)
-    {
-        for (Word = 0; Word < PROBE_BLOCK_BYTES / 4; Word++)
-        {
-            ULONG Global = Index * (PROBE_BLOCK_BYTES / 4) + Word;
-            BOOLEAN White = (Bit == 32) ? TRUE : (Bit == 33) ? FALSE : ((Global >> Bit) & 1);
-
-            Block[Word] = White ? 0x00FFFFFF : 0x00000000;
-        }
-
-        ProbeVramAccess(Physical + (ULONGLONG)Index * PROBE_BLOCK_BYTES,
-                        Block, PROBE_BLOCK_BYTES / 4, TRUE, FALSE);
-    }
-
-    for (Index = 0; Index < Blocks; Index++)
-    {
-        ProbeVramAccess(Physical + (ULONGLONG)Index * PROBE_BLOCK_BYTES,
-                        Check, PROBE_BLOCK_BYTES / 4, FALSE, FALSE);
-
-        for (Word = 0; Word < PROBE_BLOCK_BYTES / 4; Word++)
-        {
-            ULONG Global = Index * (PROBE_BLOCK_BYTES / 4) + Word;
-            BOOLEAN White = (Bit == 32) ? TRUE : (Bit == 33) ? FALSE : ((Global >> Bit) & 1);
-
-            if (Check[Word] != (White ? 0x00FFFFFFUL : 0x00000000UL))
-                Mismatches++;
-        }
-    }
-
-    return Mismatches;
 }
 
 /* El estado armado del motor de display: nucleo (cabezas) y canales base */

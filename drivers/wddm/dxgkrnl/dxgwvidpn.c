@@ -44,7 +44,6 @@ static ULONG g_WvShadowHeight;
 static BOOLEAN g_WvShadowTaken;
 
 /* Preparacion de la GPU (apertura, Fill del driver, tabla de PTE): imprescindible para el scanout en 0x300000 */
-static BOOLEAN g_WvGpuExperiment = TRUE;
 
 #define WV_TAG 'vwED'
 
@@ -1665,11 +1664,7 @@ typedef struct _WV_PAGING
 } WV_PAGING;
 
 static WV_PAGING g_WvPaging;
-/* Experimento: enviar con otro contexto (NULL = el de paginacion). */
-static PVOID g_WvSubmitCtxOverride;
-static ULONG g_WvSubmitNodeOverride;
 static PVOID g_WvNodeCtx[8];
-/* Experimento de ventana: aplicar solo las PTE del driver, sin ejecutar su relleno. */
 /*
  * Tamano que se pide al driver en el Fill de la sonda (antes 64 KB). Segun el
  * contrato observado del miniport WDDM 1.3 (Fill virtual) las PTE cubren
@@ -1704,7 +1699,7 @@ WvSubmitPaging(
     KIRQL OldIrql;
 
     RtlZeroMemory(&Arg, sizeof(Arg));
-    Arg.hContext = g_WvSubmitCtxOverride ? g_WvSubmitCtxOverride : g_WvPaging.hContext;
+    Arg.hContext = g_WvPaging.hContext;
     Arg.DmaBufferSegmentId = g_WvPaging.SubmitSegment;
     Arg.DmaBufferPhysicalAddress = g_WvPaging.SubmitAddress;
     Arg.DmaBufferSize = WV_PAGING_BUFFER_SIZE;
@@ -1716,7 +1711,7 @@ WvSubmitPaging(
     Arg.DmaBufferPrivateDataSubmissionEndOffset = PrivateEnd;
     Arg.SubmissionFenceId = ++g_WvPaging.NextFence;
     Arg.Flags = 1;
-    Arg.NodeOrdinal = g_WvSubmitCtxOverride ? g_WvSubmitNodeOverride : g_WvPaging.Node;
+    Arg.NodeOrdinal = g_WvPaging.Node;
     Arg.EngineOrdinal = 0;
 
     /* El recurso, justo antes de mandarlo. */
@@ -2189,8 +2184,6 @@ ULONG
 WvDriverFillExperiment(
     _In_ PVOID Context,
     _In_ PVOID hPrimary,
-    _In_opt_ PVOID SubmitCtx,
-    _In_ ULONG SubmitNode,
     _In_ PCSTR What)
 {
     WV_ARG_BUILDPAGINGBUFFER Arg;
@@ -2210,10 +2203,7 @@ WvDriverFillExperiment(
     Arg.Fill.Destination.SegmentId = WV_PRIMARY_SEGMENT;
     Arg.Fill.Destination.SegmentAddress = 0x300000;
 
-    g_WvSubmitCtxOverride = SubmitCtx;
-    g_WvSubmitNodeOverride = SubmitNode;
     WvBuildAndSubmit(Context, &Arg, What);
-    g_WvSubmitCtxOverride = NULL;
 
     /* Copia de los 164 bytes [0x48, 0xEC) que ha construido el driver. */
     if (g_WvPaging.Buffer)
@@ -2253,7 +2243,7 @@ WvCanary(
     return DxgkIntProbeVramRead1(0x300000);
 }
 
-static ULONG WvDriverFillExperiment(_In_ PVOID Context, _In_ PVOID hPrimary, _In_opt_ PVOID SubmitCtx, _In_ ULONG SubmitNode, _In_ PCSTR What);
+static ULONG WvDriverFillExperiment(_In_ PVOID Context, _In_ PVOID hPrimary, _In_ PCSTR What);
 
 /*
  * Devuelve el canal a la vida: si el canario no vale, reaplica la tabla
@@ -2275,7 +2265,7 @@ WvReviveChannel(
     Can = WvCanary(Context);
     if (Can != 0x00CC77CC && g_WvPrimaryForExp)
     {
-        ULONG Res = WvDriverFillExperiment(Context, g_WvPrimaryForExp, NULL, 0, "revivir con el Fill del driver");
+        ULONG Res = WvDriverFillExperiment(Context, g_WvPrimaryForExp, "revivir con el Fill del driver");
         Can = WvCanary(Context);
         DPRINT1("DxgKrnl: wvidpn: [%s] Fill del driver -> 0x300000 = %08lx, canario %08lx\n", What, Res, Can);
     }
@@ -2449,7 +2439,7 @@ WvFillPrimary(
      * reaplicarla. Con eso la GPU alcanza la VRAM fisica 0x300000..0x5FFFFF y el canario
      * (WvCanary/WvReviveChannel) puede comprobar y reanimar el canal.
      */
-    if (g_WvGpuExperiment && !g_WvPaging.Mdl)
+    if (!g_WvPaging.Mdl)
     {
         g_WvPaging.Buffer = ExAllocatePoolWithTag(NonPagedPool, WV_PAGING_BUFFER_SIZE, WV_TAG);
         g_WvPaging.Private = ExAllocatePoolWithTag(NonPagedPool, WV_PAGING_PRIVATE_SIZE, WV_TAG);
@@ -2511,7 +2501,7 @@ WvFillPrimary(
                  * contexto de paginacion: el nodo 0 (presentacion) mata nvlddmkm.
                  */
                 g_WvPrimaryForExp = hPrimary;
-                Res = WvDriverFillExperiment(Context, hPrimary, NULL, 0, "fill del driver (paginacion)");
+                Res = WvDriverFillExperiment(Context, hPrimary, "fill del driver (paginacion)");
                 DPRINT1("DxgKrnl: wvidpn: Fill del driver: la fisica 0x300000 vale %08lx (esperado 00aa55aa; paginacion %p, nodo %lu)\n",
                         Res, g_WvPaging.hContext, g_WvPaging.Node);
                 if (Res == 0x00AA55AA)
@@ -2612,9 +2602,9 @@ WvFillPrimary(
                         Tick, Written, Total, g_WvShadowTaken ? "dibuja en la sombra" : "no ha pedido la sombra");
                 /* Centinela: primer y ultimo pixel de la sombra frente a lo que hay en la VRAM (layout esperado). */
                 {
-                    ULONG OffFirst = WV_BLIT_LINEAR ? 0 :
+                    ULONG OffFirst =
                         DxgkIntProbeExpectedOffset((ULONG)ScanBase, 0, 0, Width, Height);
-                    ULONG OffLast = WV_BLIT_LINEAR ? (Width * Height - 1) * 4 :
+                    ULONG OffLast =
                         DxgkIntProbeExpectedOffset((ULONG)ScanBase, Width - 1, Height - 1, Width, Height);
                     ULONG VFirst = DxgkIntProbeVramRead1(ScanBase + OffFirst);
                     ULONG VLast = DxgkIntProbeVramRead1(ScanBase + OffLast);

@@ -260,45 +260,20 @@ DxgkIntProbeHardware(
 VOID
 DxgkIntProbeSchedule(VOID);
 VOID
-DxgkIntProbeMmuInvalidate(
-    _In_ ULONGLONG Pdb);
-
-VOID
 DxgkIntProbeVramDump(
     _In_ PCSTR When,
     _In_ ULONGLONG Physical,
     _In_ ULONG Words);
-
 
 ULONG
 DxgkIntProbeVramRead1(
     _In_ ULONGLONG Physical);
 
 VOID
-DxgkIntProbeChannelDump(VOID);
-
-VOID
-DxgkIntProbeMmuFaultDump(
-    _In_ PCSTR When);
-
-VOID
 DxgkIntProbeVramWrite(
     _In_ ULONGLONG Physical,
     _In_reads_(Words) const ULONG *Data,
     _In_ ULONG Words);
-
-VOID
-DxgkIntProbeRamPtes(
-    _In_ ULONGLONG Table,
-    _In_ ULONG First,
-    _In_ ULONG Count,
-    _In_ PCSTR Name);
-
-VOID
-DxgkIntProbeVramFill(
-    _In_ ULONGLONG Physical,
-    _In_ ULONG Words,
-    _In_ ULONG Value);
 
 ULONG
 DxgkIntProbeExpectedOffset(
@@ -308,42 +283,8 @@ DxgkIntProbeExpectedOffset(
     _In_ ULONG Width,
     _In_ ULONG Height);
 
+/* Copia una imagen a la VRAM con el layout del panel (bloques de 8 KB con swizzle de 3 bits). */
 ULONG
-DxgkIntProbeVramScan(
-    _In_ ULONGLONG Physical,
-    _In_ ULONG Words,
-    _In_ ULONG Fill,
-    _In_ ULONG Sentinel,
-    _Out_ PULONG SentOff);
-
-VOID
-DxgkIntProbeVramPattern(
-    _In_ ULONGLONG Physical,
-    _In_ ULONG Size);
-
-ULONG
-/*
- * 10.43: PATRON DE INDICES DE BLOQUE (diagnostico del layout de la VRAM).
- * A 1: en vez de la imagen se escribe en cada bloque de 8 KB un color que codifica
- * su indice lineal en la memoria. La foto de la pantalla dice EXACTAMENTE como lee
- * el panel los bloques (reordenados = swizzle, en orden = lineal).
- */
-#ifndef WV_BLIT_INDEX_PATTERN
-#define WV_BLIT_INDEX_PATTERN 0
-#endif
-/*
- * 10.43: modo LINEAL (sin swizzle ni orden de bloques): pixel (X,Y) en
- * Physical + (Y*Width + X)*4. A 1 en este build de prueba; a 0 vuelve el layout
- * de bloques de 8 KB con swizzle.
- */
-/* 10.44: variante del orden de bloques de 8 KB (ver ProbeBlockSlot en dxgprobe.c): 0 filas, 1 teselas, 2 zigzag, 3 solo dir < 4 MB. */
-#ifndef WV_BLIT_VARIANT
-#define WV_BLIT_VARIANT 0
-#endif
-#ifndef WV_BLIT_LINEAR
-#define WV_BLIT_LINEAR 0
-#endif
-
 DxgkIntProbeVramBlit(
     _In_ ULONGLONG Physical,
     _In_reads_(Stride * Height) const ULONG *Pixels,
@@ -356,12 +297,6 @@ struct _DXGKRNL_SHADOW_PRIMARY;
 NTSTATUS
 DxgkIntWvGetShadow(
     _Out_ struct _DXGKRNL_SHADOW_PRIMARY *Shadow);
-
-ULONG
-DxgkIntProbeVramBitPlane(
-    _In_ ULONGLONG Physical,
-    _In_ ULONG Blocks,
-    _In_ ULONG Bit);
 
 VOID
 DxgkIntProbeDisplayDump(
