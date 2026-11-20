@@ -42,6 +42,7 @@
 
 static PUCHAR g_NvLogObject = NULL;
 static ULONG g_NvLogStartCount[NVLOG_CATEGORIES];
+static ULONG g_NvLogLastCount[NVLOG_CATEGORIES];
 
 static
 BOOLEAN
@@ -104,6 +105,7 @@ DxgkIntNvLogPrepare(VOID)
         ULONG Enabled = 0;
 
         g_NvLogStartCount[Category] = NvLogField(0x128, Category);
+        g_NvLogLastCount[Category] = g_NvLogStartCount[Category];
 
         /* Sin bufer el miniport no puede anotar: activar la mascara le
            haria escribir en un puntero nulo. */
@@ -172,6 +174,66 @@ DxgkIntNvLogDump(VOID)
                     Record[5], Record[6], Record[7], Record[8],
                     Record[14], Record[15], Record[16], Record[17],
                     Record[18], Record[19]);
+        }
+    }
+}
+
+/*
+ * DxgkIntNvLogDelta (10.33): vuelca SOLO lo anotado desde la llamada anterior
+ * (o desde Prepare), con una etiqueta. Se llama tras cada envio importante:
+ * el primer envio tras el cual aparecen eventos nuevos de las categorias 1
+ * (avisos), 2 (errores) o 3 (DMA/cola) es el que el driver ha tratado de
+ * forma distinta. La categoria 0 (entrada/salida de funciones) es ruido en
+ * su mayoria: solo se cuenta y se muestran los ultimos 6.
+ */
+VOID
+DxgkIntNvLogDelta(
+    _In_ PCSTR Tag)
+{
+    static const ULONG Limit[NVLOG_CATEGORIES] = { 6, 16, 16, 24 };
+    ULONG Category;
+
+    if (!g_NvLogObject)
+        return;
+
+    for (Category = 0; Category < NVLOG_CATEGORIES; Category++)
+    {
+        ULONG Records = NvLogField(0xF4, Category);
+        PUCHAR Ring = (PUCHAR)NvLogField(0x118, Category);
+        ULONG Count = NvLogField(0x128, Category);
+        ULONG New = Count - g_NvLogLastCount[Category];
+        ULONG Shown;
+        ULONG Back;
+
+        g_NvLogLastCount[Category] = Count;
+
+        if (!New)
+            continue;
+
+        DPRINT1("DxgKrnl: nvlog delta [%s]: categoria %lu: %lu eventos nuevos\n", Tag, Category, New);
+
+        if (!Ring || !Records || Records > NVLOG_MAX_RECORDS)
+            continue;
+
+        Shown = New;
+        if (Shown > Records)
+            Shown = Records;
+        if (Shown > Limit[Category])
+            Shown = Limit[Category];
+
+        for (Back = Shown; Back > 0; Back--)
+        {
+            ULONG Index = (Count - (Back - 1)) % Records;
+            PULONG Record = (PULONG)(Ring + Index * NVLOG_RECORD_SIZE);
+
+            if (!NvLogValid(Record, NVLOG_RECORD_SIZE))
+                break;
+
+            DPRINT1("DxgKrnl: nvlog d c%lu %08lx: %08lx %08lx %08lx %08lx %08lx %08lx %08lx %08lx | %08lx %08lx %08lx %08lx\n",
+                    Category, Record[0],
+                    Record[1], Record[2], Record[3], Record[4],
+                    Record[5], Record[6], Record[7], Record[8],
+                    Record[14], Record[15], Record[16], Record[17]);
         }
     }
 }

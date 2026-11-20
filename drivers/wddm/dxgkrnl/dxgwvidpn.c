@@ -1898,6 +1898,9 @@ WvSubmitPaging(
             DxgkIntFenceAdvanced();
         }
     }
+
+    /* 10.33: lo que el driver anoto en su nvlog por ESTE envio (avisos, errores, DMA). */
+    DxgkIntNvLogDelta(What);
     return Status;
 }
 
@@ -3777,6 +3780,61 @@ WvGpuDirectPass(
     return WvCanary(Context) == 0x00CC77CC;
 }
 
+/*
+ * 10.33: experimento del buffer de paginacion en el segmento 0. MATA el canal:
+ * va el ULTIMO.
+ */
+static
+VOID
+WvSegment0Experiment(
+    _In_ PVOID Context,
+    _In_ PVOID hPrimary)
+{
+    WV_ARG_BUILDPAGINGBUFFER Arg;
+    PHYSICAL_ADDRESS Physical;
+
+    Physical = MmGetPhysicalAddress(g_WvPaging.Buffer);
+
+    DPRINT1("DxgKrnl: wvidpn: ===== GPU: relleno con el buffer en el segmento 0 (memoria del sistema) =====\n");
+    DPRINT1("DxgKrnl: wvidpn: ===== GPU: el buffer esta en la fisica 0x%llx =====\n",
+            (ULONGLONG)Physical.QuadPart);
+
+    g_WvPaging.SubmitSegment = 0;
+    g_WvPaging.SubmitAddress = Physical.QuadPart;
+
+    RtlZeroMemory(g_WvPaging.Buffer, WV_PAGING_BUFFER_SIZE);
+    RtlZeroMemory(&Arg, sizeof(Arg));
+    Arg.Operation = WV_OP_FILL;
+    Arg.Fill.hAllocation = hPrimary;
+    Arg.Fill.FillSize = WV_PROBE_VRAM_SIZE;
+    Arg.Fill.FillPattern = 0x00ABCDEF;
+    Arg.Fill.Destination.SegmentId = WV_PRIMARY_SEGMENT;
+    Arg.Fill.Destination.SegmentAddress = 0x300000;
+
+    DxgkIntProbeVramDump("destino antes", 0x300000, 4);
+    (VOID)WvBuildAndSubmit(Context, &Arg, "relleno con el buffer en el sistema");
+    DxgkIntProbeVramDump("destino despues", 0x300000, 4);
+    DxgkIntProbeVramDump("destino despues", 0x30FFF0, 4);
+
+    /* Y la cerca, a ver si el driver la ha movido. */
+    {
+        WV_DDI QueryFence = (WV_DDI)g_MiniportInitData.DxgkDdiQueryCurrentFence;
+        ULONG Fence[16];
+
+        RtlZeroMemory(Fence, sizeof(Fence));
+
+        if (QueryFence)
+            (VOID)QueryFence(Context, Fence);
+
+        DPRINT1("DxgKrnl: wvidpn: ===== GPU: la cerca tras el envio con el buffer en el sistema: 0x%08lx (enviada %lu) =====\n",
+                Fence[0x2C / 4], g_WvPaging.NextFence);
+    }
+
+    /* Se vuelve a la apertura para el resto del experimento. */
+    g_WvPaging.SubmitSegment = WV_APERTURE_SEGMENT;
+    g_WvPaging.SubmitAddress = 0;
+}
+
 static
 VOID
 WvFillPrimary(
@@ -3943,7 +4001,6 @@ WvFillPrimary(
      */
     if (g_WvGpuExperiment && !g_WvPaging.Mdl)
     {
-        PHYSICAL_ADDRESS Physical;
         g_WvPaging.Buffer = ExAllocatePoolWithTag(NonPagedPool, WV_PAGING_BUFFER_SIZE, WV_TAG);
         g_WvPaging.Private = ExAllocatePoolWithTag(NonPagedPool, WV_PAGING_PRIVATE_SIZE, WV_TAG);
 
@@ -4145,60 +4202,9 @@ WvFillPrimary(
                 DPRINT1("DxgKrnl: wvidpn: ===== GPU: fin del registro interno =====\n");
             }
 
-            /*
-             * EXPERIMENTO: el mismo relleno, pero con el buffer de paginacion
-             * en el SEGMENTO 0 (memoria del sistema) y su direccion fisica
-             * real, en vez de en la apertura con la direccion 0.
-             *
-             * El driver calcula la direccion final del comando como
-             * DmaBufferPhysicalAddress + DmaBufferSubmissionStartOffset (RVA
-             * 0xDA5A5), y con la direccion 0 el comando queda en la fisica
-             * 0x140, que no es donde esta. En Windows, cuando el miniport
-             * pide el buffer en el segmento 0, el kernel le pasa la direccion
-             * fisica de la memoria del sistema y el driver lo traduce.
-             */
-            {
-                Physical = MmGetPhysicalAddress(g_WvPaging.Buffer);
-
-                DPRINT1("DxgKrnl: wvidpn: ===== GPU: relleno con el buffer en el segmento 0 (memoria del sistema) =====\n");
-                DPRINT1("DxgKrnl: wvidpn: ===== GPU: el buffer esta en la fisica 0x%llx =====\n",
-                        (ULONGLONG)Physical.QuadPart);
-
-                g_WvPaging.SubmitSegment = 0;
-                g_WvPaging.SubmitAddress = Physical.QuadPart;
-
-                RtlZeroMemory(g_WvPaging.Buffer, WV_PAGING_BUFFER_SIZE);
-                RtlZeroMemory(&Arg, sizeof(Arg));
-                Arg.Operation = WV_OP_FILL;
-                Arg.Fill.hAllocation = hPrimary;
-                Arg.Fill.FillSize = WV_PROBE_VRAM_SIZE;
-                Arg.Fill.FillPattern = 0x00ABCDEF;
-                Arg.Fill.Destination.SegmentId = WV_PRIMARY_SEGMENT;
-                Arg.Fill.Destination.SegmentAddress = 0x300000;
-
-                DxgkIntProbeVramDump("destino antes", 0x300000, 4);
-                Status = WvBuildAndSubmit(Context, &Arg, "relleno con el buffer en el sistema");
-                DxgkIntProbeVramDump("destino despues", 0x300000, 4);
-                DxgkIntProbeVramDump("destino despues", 0x30FFF0, 4);
-
-                /* Y la cerca, a ver si el driver la ha movido. */
-                {
-                    WV_DDI QueryFence = (WV_DDI)g_MiniportInitData.DxgkDdiQueryCurrentFence;
-                    ULONG Fence[16];
-
-                    RtlZeroMemory(Fence, sizeof(Fence));
-
-                    if (QueryFence)
-                        Status = QueryFence(Context, Fence);
-
-                    DPRINT1("DxgKrnl: wvidpn: ===== GPU: la cerca tras el envio con el buffer en el sistema: 0x%08lx (enviada %lu) =====\n",
-                            Fence[0x2C / 4], g_WvPaging.NextFence);
-                }
-
-                /* Se vuelve a la apertura para el resto del experimento. */
-                g_WvPaging.SubmitSegment = WV_APERTURE_SEGMENT;
-                g_WvPaging.SubmitAddress = 0;
-            }
+            /* 10.33: el experimento del buffer en el segmento 0 MATA el canal (log 20-nov 08:56:
+             * la cerca se queda en 5 desde el envio 6). Pasa a WvSegment0Experiment, que se
+             * ejecuta al FINAL, despues de la presentacion por GPU. */
 
         }
     }
@@ -4277,6 +4283,8 @@ SkipMove:;
             g_WvExpDeferred = FALSE;
             DPRINT1("DxgKrnl: wvidpn: ===== 10.32: tras la presentacion por GPU (B2/B3) se ejecutan los experimentos diferidos (pueden matar el canal) =====\n");
             WvBlitExperiments(Context, g_WvExpSrc);
+            WvSegment0Experiment(Context, hPrimary);
+            DxgkIntNvLogDelta("tras los experimentos diferidos");
             /* Lo que dejen los experimentos (tabla, VRAM) se descarta: se repinta todo. */
             RtlFillMemory(g_WvFront, (SIZE_T)Width * Height * 4, 0xA5);
         }

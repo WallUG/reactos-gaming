@@ -244,6 +244,8 @@ VOID
 DxgkIntNvLogPrepare(VOID);
 VOID
 DxgkIntNvLogDump(VOID);
+VOID
+DxgkIntNvLogDelta(_In_ PCSTR Tag);
 
 /* Experimento: imagen por el miniport sin VidPn (dxgsysdisp.c). */
 VOID
