@@ -1905,6 +1905,8 @@ static ULONG g_WvFillRemap = 0x00030004;
 /* La GPU escribe en la fisica 0x300000.. (variantes E/G del log 20-nov 01:53): se puede mover el scanout alli. */
 static BOOLEAN g_WvGpuReachable;
 static BOOLEAN g_WvShadowGpuOk;
+/* Interruptor: FALSE = el scanout se queda en la fisica 0x0 (comportamiento anterior). */
+static BOOLEAN g_WvMoveScanout = TRUE;
 
 static
 NTSTATUS
@@ -3183,7 +3185,7 @@ WvFillPrimary(
          * E/G del log 20-nov 01:53). Si SetVidPnSourceAddress falla, se queda en
          * 0x0 y el blit por CPU sigue como antes.
          */
-        if (g_WvGpuReachable && hPrimary && WvInMiniport(g_MiniportInitData.DxgkDdiSetVidPnSourceAddress))
+        if (g_WvMoveScanout && g_WvGpuReachable && hPrimary && WvInMiniport(g_MiniportInitData.DxgkDdiSetVidPnSourceAddress))
         {
             WV_ARG_SETVIDPNSOURCEADDRESS Move;
             NTSTATUS MoveStatus;
