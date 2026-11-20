@@ -207,15 +207,48 @@ DxgkIntProbeVramDump(
     }
 }
 
+static
+VOID
+ProbeSettleDelay(
+    _In_ LONG Milliseconds)
+{
+    LARGE_INTEGER Interval;
+
+    if (KeGetCurrentIrql() > APC_LEVEL)
+        return;
+    Interval.QuadPart = -10000LL * Milliseconds;
+    KeDelayExecutionThread(KernelMode, FALSE, &Interval);
+}
+
+/*
+ * 20-nov: lectura "asentada". Si la GPU esta ejecutando un comando que escribe
+ * en la VRAM y la leemos por PRAMIN (un puerto compartido) demasiado pronto,
+ * vemos el valor viejo. Se espera 150 ms, se lee tres veces con 100 ms entre
+ * medias y se devuelve la ULTIMA lectura. Si las tres difieren, se registra
+ * (eso seria la prueba de que la GPU escribia durante la lectura).
+ */
 ULONG
 DxgkIntProbeVramRead1(
     _In_ ULONGLONG Physical)
 {
-    ULONG Data = 0;
+    ULONG Data[3] = { 0, 0, 0 };
+    ULONG k;
 
-    if (ProbeMapWholeBar0())
-        ProbeVramAccess(Physical, &Data, 1, FALSE, FALSE);
-    return Data;
+    if (!ProbeMapWholeBar0())
+        return 0;
+
+    ProbeSettleDelay(150);
+    for (k = 0; k < 3; k++)
+    {
+        if (k)
+            ProbeSettleDelay(100);
+        ProbeVramAccess(Physical, &Data[k], 1, FALSE, FALSE);
+    }
+
+    if (Data[0] != Data[2] || Data[1] != Data[2])
+        DPRINT1("DxgKrnl: vram lectura 0x%llx CAMBIA con el tiempo: %08lx %08lx %08lx (usa la ultima)\n",
+                Physical, Data[0], Data[1], Data[2]);
+    return Data[2];
 }
 
 VOID
