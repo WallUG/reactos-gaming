@@ -2889,29 +2889,6 @@ WvGpuReadRamExperiment(
         Buf[k] = WV_RAM_PATTERN;
     BufPhys = MmGetPhysicalAddress(Buf);
     g_WvCopyChannelLost = FALSE;
-    {
-        /* Paginas grandes (128 KB): el buffer de RAM tiene que estar alineado a 128 KB (el de 256 KB siempre deja un trozo). */
-        ULONG Off = (ULONG)((0x20000 - (BufPhys.QuadPart & 0x1FFFF)) & 0x1FFFF);
-
-        /* Variantes de dword1: 7 = sistema no coherente kind 0 (como la tabla de RAM del driver), 5 = coherente,
-         * y las mismas conservando el kind 0xFE de la PTE original. Se para en la primera que funciona. */
-        static const struct { ULONG D1; BOOLEAN Kind; } Var1[] = { {7, FALSE}, {7, TRUE}, {5, FALSE}, {5, TRUE} };
-        BOOLEAN Worked = FALSE;
-        ULONG v;
-
-        for (v = 0; v < RTL_NUMBER_OF(Var1) && !Worked; v++)
-            Worked = WvFillToRamPte(Context, Pdb, Buf + Off / 4, BufPhys.QuadPart + Off, Pte0[0], Var1[v].D1, Var1[v].Kind,
-                                    0x7fc27000ull, 0x20000, 1, "PDE[10] tabla grande 0x7fc27000");
-        if (Worked)
-            DPRINT1("DxgKrnl: wvidpn: CONTROL 0: *** la GPU escribe en la RAM por una PTE de pagina grande ***\n");
-        /* La tabla de paginas pequenas de la PDE[10] es la de dword1 (0x7faa0000 en este log). */
-        Pde1 = 0;
-        DxgkIntProbeVramRead(Pdb + 10 * 8 + 4, &Pde1, 1);
-        if (Pde1 & 1)
-            for (v = 0; v < RTL_NUMBER_OF(Var1) && !Worked; v++)
-                Worked = WvFillToRamPte(Context, Pdb, Buf, BufPhys.QuadPart, Pte0[0], Var1[v].D1, Var1[v].Kind,
-                                        (ULONGLONG)(Pde1 & 0xFFFFFFF0) << 8, 0x1000, 32, "PDE[10] tabla pequena");
-    }
     for (k = 0; k < 0x10000; k++)
         Buf[k] = WV_RAM_PATTERN;
     /* (d) VA 0x110800000 - 0x110000000 = 0x800000 = 2048 paginas de 4 KB: PTE 2048.., a 16 KB del inicio. */
@@ -3037,6 +3014,31 @@ WvGpuReadRamExperiment(
             DxgkIntProbeMmuInvalidate(Pdb);
             WvReviveChannel(Context, "tras la plantilla E");
         }
+    }
+    /*
+     * F. (10.56) CONTROL 0 por la PDE[10], AL FINAL: una PTE con el kind incoherente con el tamano de la tabla deja el
+     *    MMU fatal (log 18:37: 0xC1D00020), asi que va despues de todos los demas experimentos. Solo variantes COHERENTES:
+     *    tabla pequena (4 KB): dword1 = 7 / 5 (kind 0); tabla grande (128 KB, kind 0xFE): dword1 = 0xFE0 / 0xFE7 / 0xFE5,
+     *    con la fisica alineada a 128 KB (pfn multiplo de 0x20). Se para en la primera que funciona.
+     */
+    {
+        static const ULONG VarSmall[] = { 7, 5 };
+        static const ULONG VarLarge[] = { 0xFE0, 0xFE7, 0xFE5 };
+        ULONG Off = (ULONG)((0x20000 - (BufPhys.QuadPart & 0x1FFFF)) & 0x1FFFF);
+        BOOLEAN Worked = FALSE;
+        ULONG v;
+
+        Pde1 = 0;
+        DxgkIntProbeVramRead(Pdb + 10 * 8 + 4, &Pde1, 1);
+        if (Pde1 & 1)
+            for (v = 0; v < RTL_NUMBER_OF(VarSmall) && !Worked; v++)
+                Worked = WvFillToRamPte(Context, Pdb, Buf, BufPhys.QuadPart, Pte0[0], VarSmall[v], FALSE,
+                                        (ULONGLONG)(Pde1 & 0xFFFFFFF0) << 8, 0x1000, 32, "PDE[10] tabla pequena");
+        for (v = 0; v < RTL_NUMBER_OF(VarLarge) && !Worked; v++)
+            Worked = WvFillToRamPte(Context, Pdb, Buf + Off / 4, BufPhys.QuadPart + Off, Pte0[0], VarLarge[v], FALSE,
+                                    0x7fc27000ull, 0x20000, 1, "PDE[10] tabla grande 0x7fc27000");
+        DPRINT1("DxgKrnl: wvidpn: CONTROL 0 por la PDE[10] (al final) -> %s\n",
+                Worked ? "*** LA GPU ESCRIBE EN LA RAM POR UNA PTE NUESTRA ***" : "no funciona");
     }
     DPRINT1("DxgKrnl: wvidpn: GPU lee RAM: fin de las pruebas con la plantilla del driver%s. El escritorio se presenta con la CPU (sombra -> VRAM por PRAMIN)\n",
             g_WvCopyChannelLost ? " (el canal murio y no revive)" : "");
