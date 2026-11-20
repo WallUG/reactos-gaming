@@ -2312,6 +2312,64 @@ WvGpuRawCopy(
     return WvSubmitPaging(Context, 0x48, 0x48 + N * 4, 0, What);
 }
 
+
+/*
+ * LA COPIA LINEAL DE NVIDIA (transferencia lineal WDDM 1.3,
+ * ruta de "linea parcial"): 8 palabras desde OFFSET_IN_UPPER (0x20088100)
+ * = InHi, InLo, OutHi, OutLo, PitchIn, PitchOut, LineLength, LineCount, y
+ * LAUNCH_DMA sin remap, PITCH/PITCH. MAX_CE_PITCH = 0xFFFFF000; para un
+ * trozo de menos de 0xFFFFF000 bytes NVIDIA usa 1 linea de "Bytes" bytes.
+ * Variante: 1 = con el preambulo 0x20018014/0x2001800b del Fill del driver;
+ * 2 = ademas SetSrcPhysMode/SetDstPhysMode (src, dst) con TARGET dados.
+ */
+static
+NTSTATUS
+WvGpuNvLinearCopy(
+    _In_ PVOID Context,
+    _In_ ULONG SrcVa,
+    _In_ ULONG DstVa,
+    _In_ ULONG Bytes,
+    _In_ ULONG Variant,
+    _In_ ULONG SrcTarget,
+    _In_ ULONG DstTarget,
+    _In_ PCSTR What)
+{
+    PULONG W;
+    ULONG N = 0;
+
+    if (!g_WvPaging.Buffer || !g_WvPaging.hContext)
+        return STATUS_UNSUCCESSFUL;
+
+    RtlZeroMemory(g_WvPaging.Buffer, 0x200);
+    WvSendSetObject(Context, "SET_OBJECT");
+    W = (PULONG)(g_WvPaging.Buffer + 0x48);
+
+    if (Variant >= 1)
+    {
+        W[N++] = 0x20018014; W[N++] = 0x00000000;
+        W[N++] = 0x2001800b; W[N++] = 0x48000001;
+    }
+    if (Variant >= 2)
+    {
+        /* SET_SRC_PHYS_MODE (0x260) y SET_DST_PHYS_MODE (0x264): metodo 0x98, 2 palabras */
+        W[N++] = 0x20028098; W[N++] = SrcTarget; W[N++] = DstTarget;
+    }
+    W[N++] = 0x20088100;
+    W[N++] = 0; W[N++] = SrcVa; W[N++] = 0; W[N++] = DstVa;
+    W[N++] = 0xFFFFF000; W[N++] = 0xFFFFF000; W[N++] = Bytes; W[N++] = 1;
+    /* NON_PIPELINED | FLUSH | PITCH/PITCH, sin MULTI_LINE, sin REMAP */
+    W[N++] = 0x200180c0; W[N++] = 0x00000186;
+
+    if (g_WvPaging.Private)
+        ((PULONG)g_WvPaging.Private)[1] = 0x48 + N * 4;
+
+    DPRINT1("DxgKrnl: wvidpn: ===== GPU: copia lineal NVIDIA %s variante %lu: VA 0x%lx -> 0x%lx, %lu bytes, %lu palabras =====\n",
+            What, Variant, SrcVa, DstVa, Bytes, N);
+    WvDumpCmd(What, W, N);
+
+    return WvSubmitPaging(Context, 0x48, 0x48 + N * 4, 0, What);
+}
+
 /* El Fill conocido (patron 00CC77CC en la fisica 0x300000): ve si el canal sigue vivo. */
 static
 ULONG
@@ -2363,6 +2421,36 @@ WvBlitExperiments(
             WvGpuReplayFill(Context, 0x50000000 + Phys, 0x50000000 + Phys, 0x00CC77CC, TRUE, 0x1040, 0x80, 0x80, "extension VA");
             DPRINT1("DxgKrnl: wvidpn: EXTENSION VA: Fill en la fisica 0x%lx -> %08lx (00cc77cc = mapeado, 22222222 = no)\n",
                     Phys, DxgkIntProbeVramRead1(Phys));
+        }
+    }
+
+    /*
+     * PASO 0: LA COPIA LINEAL DE NVIDIA (pipelineLinearTransfer), una linea de
+     * 1024 bytes de la fisica 0x308000 a la 0x300000 (VA = fisica + 0x50000000).
+     * Variantes: 0 = solo las 8 palabras + LAUNCH; 1 = con el preambulo del
+     * Fill; 2 = con SetSrc/DstPhysMode LOCAL_FB (0,0).
+     */
+    for (k = 0; k < 3; k++)
+    {
+        ULONG Res, Can;
+
+        WvVramSet(0x300000, 0x31313131, 16);
+        WvVramSet(0x308000, 0x22222222, 16);
+        WvGpuNvLinearCopy(Context, 0x50308000, 0x50300000, 1024, k, 0, 0, "copia NVIDIA lineal");
+        Res = DxgkIntProbeVramRead1(0x300000);
+        Can = WvCanary(Context);
+        DPRINT1("DxgKrnl: wvidpn: COPIA NVIDIA LINEAL variante %lu: destino %08lx (copia = 22222222, nada = 31313131) canario %08lx\n",
+                k, Res, Can);
+        if (Res == 0x22222222)
+        {
+            DPRINT1("DxgKrnl: wvidpn: *** LA GPU COPIA con la copia lineal de NVIDIA (variante %lu) ***\n", k);
+            g_WvGpuCopyReady = TRUE;
+            break;
+        }
+        if (Can != 0x00CC77CC)
+        {
+            DPRINT1("DxgKrnl: wvidpn: *** EL CANAL MUERE con la copia NVIDIA variante %lu: se paran los experimentos ***\n", k);
+            return;
         }
     }
 
