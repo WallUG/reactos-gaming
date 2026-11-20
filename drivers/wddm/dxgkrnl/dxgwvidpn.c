@@ -1984,6 +1984,9 @@ static BOOLEAN g_WvGpuFillPrimaryOk;
  * Llama a BuildPagingBuffer desde el principio del buffer y manda lo que
  * escriba el miniport, repitiendo mientras pida mas pasadas.
  */
+/* Experimento 20-nov: no interceptar la copia de la tabla (la ejecuta la GPU). */
+static BOOLEAN g_WvGpuTableCopy = FALSE;
+
 static
 NTSTATUS
 WvBuildAndSubmit(
@@ -2080,7 +2083,13 @@ WvBuildAndSubmit(
                         DPRINT1("DxgKrnl: wvidpn:   copia de tabla en +0x%lx: %lu bytes desde la VA 0x%08lx:%08lx (buffer +0x%lx) a la fisica 0x%llx\n",
                                 Index * 4, Bytes, W[Index + 13], W[Index + 11], Source, Table);
 
-                        if (g_WvPaging.SubmitSegment == WV_APERTURE_SEGMENT &&
+                        if (g_WvGpuTableCopy)
+                        {
+                            /* Se salta solo el relleno de PTEs; la copia la ejecuta la GPU. */
+                            DPRINT1("DxgKrnl: wvidpn:   copia de tabla NO interceptada: la ejecuta la GPU\n");
+                            Start = Index * 4;
+                        }
+                        else if (g_WvPaging.SubmitSegment == WV_APERTURE_SEGMENT &&
                             W[Index + 13] == 0 && Bytes && Bytes <= Used && Source <= Used - Bytes)
                         {
                             /*
@@ -3057,7 +3066,9 @@ WvFillPrimary(
                         Arg.MapApertureSegment.pMdl = SrcMdl;
                         DPRINT1("DxgKrnl: wvidpn: ===== GPU: mapeo del origen de la copia en la apertura 0x%lx =====\n",
                                 (ULONG)WV_PAGING_BUFFER_SIZE);
+                        g_WvGpuTableCopy = TRUE;
                         Status = WvBuildAndSubmit(Context, &Arg, "mapeo del origen");
+                        g_WvGpuTableCopy = FALSE;
 
                         if (NT_SUCCESS(Status))
                         {
