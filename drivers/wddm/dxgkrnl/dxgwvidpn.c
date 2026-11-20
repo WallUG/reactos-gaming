@@ -4231,19 +4231,24 @@ WvFillPrimary(
             ULONG Seen;
 
             /* Canario: esta mapeada la base del scanout (VA == fisica + 0x50000000)? */
-            /* Tabla del driver reaplicada y Fill de una linea (los Fills previos la dejan a 32 KB). */
+            /* Tabla del driver reaplicada y Fill de 128x128 como el canario (10.34: con Height=1 el
+             * log 20-nov 09:12 dio un falso negativo: el Fill de 1 linea no tocaba el primer dword). */
             WvReapplyDriverTableQuiet();
             WvVramSet(g_WvScanoutBase, 0x22222222, 16);
             WvGpuReplayFill(Context, 0x50000000 + g_WvScanoutBase, 0x50000000 + g_WvScanoutBase,
-                            0x00CC77CC, TRUE, 0x1040, 0x80, 0x1, "base del scanout");
+                            0x00CC77CC, TRUE, 0x1040, 0x80, 0x80, "base del scanout");
             Seen = DxgkIntProbeVramRead1(g_WvScanoutBase);
+            if (Seen != 0x00CC77CC && DxgkIntProbeVramRead1(g_WvScanoutBase + 0x1040) == 0x00CC77CC)
+                Seen = 0x00CC77CC;
             if (Seen != 0x00CC77CC && WvReviveChannel(Context, "antes de mover el scanout"))
             {
                 WvReapplyDriverTableQuiet();
                 WvVramSet(g_WvScanoutBase, 0x22222222, 16);
                 WvGpuReplayFill(Context, 0x50000000 + g_WvScanoutBase, 0x50000000 + g_WvScanoutBase,
-                                0x00CC77CC, TRUE, 0x1040, 0x80, 0x1, "base del scanout (tras revivir)");
+                                0x00CC77CC, TRUE, 0x1040, 0x80, 0x80, "base del scanout (tras revivir)");
                 Seen = DxgkIntProbeVramRead1(g_WvScanoutBase);
+                if (Seen != 0x00CC77CC && DxgkIntProbeVramRead1(g_WvScanoutBase + 0x1040) == 0x00CC77CC)
+                    Seen = 0x00CC77CC;
             }
             g_WvScanoutMapped = (Seen == 0x00CC77CC);
             DPRINT1("DxgKrnl: wvidpn: BASE DEL SCANOUT 0x%lx via Fill VA 0x%lx: %08lx (00cc77cc = MAPEADA, 22222222 = no) -> %s\n",
