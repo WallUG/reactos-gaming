@@ -2390,7 +2390,8 @@ WvBlitExperiments(
      * desplazamientos.
      */
     {
-        static const ULONG Offs[] = { 0x1000, 0x10000, 0x20000, 0x50000, 0x100000 };
+        /* 0x20000 y mas NO estan mapeados: la falta de pagina mata el canal (log 20-nov 01:21). */
+        static const ULONG Offs[] = { 0x1000, 0x10000 };
         ULONG o;
 
         for (o = 0; o < sizeof(Offs) / sizeof(Offs[0]); o++)
