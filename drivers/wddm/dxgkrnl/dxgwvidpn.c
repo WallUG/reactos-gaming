@@ -1717,6 +1717,12 @@ static PVOID g_WvNodeCtx[8];
 #define WV_WINDOW_EXP 0
 #endif
 static BOOLEAN g_WvTableOnly;
+/*
+ * 20-nov: NO interceptar la copia de la tabla. La CPU la sigue escribiendo por
+ * PRAMIN (estado conocido) pero ademas el comando del driver (SET_DST_PHYS_MODE +
+ * LaunchDma) se manda tambien a la GPU, con SU contexto y SU tabla.
+ */
+static BOOLEAN g_WvTablePassthru;
 
 /*
  * Tabla de PTE del driver (192 bytes = 24 PTE de 128 KB en la fisica
@@ -2138,7 +2144,10 @@ WvBuildAndSubmit(
                                         g_WvSavedPteAddr = Table;
                                     }
                                 }
-                                Start = (Index + 16) * 4;
+                                if (!g_WvTablePassthru)
+                                    Start = (Index + 16) * 4;
+                                else
+                                    DPRINT1("DxgKrnl: wvidpn:   PASSTHRU: la copia de la tabla tambien se manda a la GPU (comando del driver)\n");
                             }
                             else
                             {
@@ -2155,7 +2164,8 @@ WvBuildAndSubmit(
                                     DPRINT1("DxgKrnl: wvidpn:   tabla en memoria del sistema, escrita: %08lx %08lx %08lx %08lx\n",
                                             Mapped[0], Mapped[1], Mapped[2], Mapped[3]);
                                     MmUnmapIoSpace(Mapped, Bytes);
-                                    Start = (Index + 16) * 4;
+                                    if (!g_WvTablePassthru)
+                                        Start = (Index + 16) * 4;
                                 }
                             }
                         }
@@ -2643,7 +2653,7 @@ WvReviveChannel(
 #endif
 /* La medicion con Fill de 128 lineas mata el canal en 0x318000: activa (una linea por direccion). */
 #ifndef WV_RANGE_MEASURE
-#define WV_RANGE_MEASURE 1
+#define WV_RANGE_MEASURE 0
 #endif
 
 #if WV_RANGE_MEASURE
@@ -2843,7 +2853,13 @@ WvWindowExperiment(
 
 #endif /* WV_WINDOW_EXP */
 
+/* Log 20-nov 06:55: la lectura de RAM artificial (5 variantes de PTE) da 11111111: apagada, se prueba la presentacion directa. */
+#ifndef WV_RAM_READ_EXP
+#define WV_RAM_READ_EXP 0
+#endif
+#if WV_RAM_READ_EXP
 static BOOLEAN WvGpuReadRamExperiment(_In_ PVOID Context);
+#endif
 
 static
 VOID
@@ -2872,11 +2888,13 @@ WvBlitExperiments(
     /* Via 3: PDB y PDE de los canales (solo lectura), con el canal vivo. */
     DxgkIntProbeChannelDump();
 
+#if WV_RAM_READ_EXP
     if (C[0] == 0x00CC77CC && !WvGpuReadRamExperiment(Context))
     {
         DPRINT1("DxgKrnl: wvidpn: el canal murio en la LECTURA DE RAM y no revive: se paran los experimentos\n");
         return;
     }
+#endif
 
     /* Medicion del rango mapeado antes de nada: si mata el canal, se acaba aqui. */
     if (C[0] == 0x00CC77CC)
@@ -3177,6 +3195,7 @@ static BOOLEAN g_WvGpuReadsRam;
  * El experimento viejo ponia la apertura en el DWORD 0 (bits PRIVILEGE y
  * READ_ONLY): formato equivocado. 0xFE0 es el KIND de la PTE de VRAM del driver.
  */
+#if WV_RAM_READ_EXP
 static
 BOOLEAN
 WvGpuReadRamExperiment(
@@ -3261,6 +3280,132 @@ WvGpuReadRamExperiment(
     MmFreeContiguousMemory(RamRaw);
     DPRINT1("DxgKrnl: wvidpn: ===== FIN LECTURA DE RAM (canal %s) =====\n", Alive ? "vivo" : "muerto");
     return Alive;
+}
+
+#endif
+
+/*
+ * 20-nov: PRESENTACION DIRECTA POR GPU, "como en Windows". Sin lectura de RAM
+ * artificial y sin reescribir PTE: la sombra se mapea en la apertura con el
+ * mapeo del driver (BuildPagingBuffer, MAP_APERTURE_SEGMENT; su tabla la
+ * escribe la CPU por PRAMIN tal cual, y con WV_TABLE_PASSTHRU tambien la
+ * ejecuta la GPU) y la GPU copia sombra (VA de la apertura 0x810000..) -> VRAM
+ * 0x300000 (VA 0x50300000..), que es donde apunta el scanout. Cada pasada
+ * mira por PRAMIN si lo que hay en la VRAM es la sombra. Si tras
+ * WV_GPU_DIRECT_PASSES pasadas no coincide, se apaga y vuelve el blit por CPU.
+ */
+#ifndef WV_GPU_DIRECT
+#define WV_GPU_DIRECT 1
+#endif
+#ifndef WV_GPU_DIRECT_PASSES
+#define WV_GPU_DIRECT_PASSES 150
+#endif
+#ifndef WV_TABLE_PASSTHRU
+#define WV_TABLE_PASSTHRU 1
+#endif
+
+static BOOLEAN g_WvDirectActive;
+static BOOLEAN g_WvDirectOk;
+static ULONG g_WvDirectSrcVa;
+
+static
+BOOLEAN
+WvGpuDirectSetup(
+    _In_ PVOID Context,
+    _In_ ULONG Width,
+    _In_ ULONG Height)
+{
+    WV_ARG_BUILDPAGINGBUFFER Arg;
+    ULONG Bytes = Width * Height * 4;
+    PMDL Mdl;
+    NTSTATUS Status;
+    ULONG Can;
+
+    (void)g_WvRangeFull;
+    (void)g_WvGpuReadsRam;
+    if (!g_WvShadow || !g_WvPaging.hContext || !g_WvPaging.Mdl)
+        return FALSE;
+    Mdl = IoAllocateMdl(g_WvShadow, Bytes, FALSE, FALSE, NULL);
+    if (!Mdl)
+        return FALSE;
+    MmBuildMdlForNonPagedPool(Mdl);
+
+    RtlZeroMemory(&Arg, sizeof(Arg));
+    Arg.Operation = WV_OP_MAP_APERTURE_SEGMENT;
+    Arg.MapApertureSegment.SegmentId = WV_APERTURE_SEGMENT;
+    Arg.MapApertureSegment.OffsetInPages = WV_PAGING_BUFFER_SIZE / PAGE_SIZE + 16;
+    Arg.MapApertureSegment.NumberOfPages = Bytes / PAGE_SIZE;
+    Arg.MapApertureSegment.pMdl = Mdl;
+
+    g_WvTablePassthru = WV_TABLE_PASSTHRU;
+    DPRINT1("DxgKrnl: wvidpn: ===== PRESENTACION DIRECTA: mapeo de la sombra por el driver (passthru de la tabla: %s) =====\n",
+            g_WvTablePassthru ? "SI" : "no");
+    Status = WvBuildAndSubmit(Context, &Arg, "presentacion directa: mapeo de la sombra");
+    g_WvTablePassthru = FALSE;
+    Can = WvCanary(Context);
+    DPRINT1("DxgKrnl: wvidpn: PRESENTACION DIRECTA: mapeo -> 0x%lx, canario tras el mapeo %08lx (00cc77cc = canal vivo)\n",
+            (ULONG)Status, Can);
+    if (Can != 0x00CC77CC)
+    {
+        DPRINT1("DxgKrnl: wvidpn: *** el passthru de la tabla MATA EL CANAL: la tabla se reaplica y se intenta revivir ***\n");
+        WvReapplyDriverTable("tras el passthru");
+        if (!WvReviveChannel(Context, "tras el passthru de la tabla"))
+            return FALSE;
+    }
+    if (!NT_SUCCESS(Status))
+        return FALSE;
+
+    g_WvDirectSrcVa = (Arg.MapApertureSegment.OffsetInPages) * PAGE_SIZE;
+    DxgkIntProbeVramDump("tabla del driver tras el mapeo", g_WvSavedPteAddr, 4);
+    WvReapplyDriverTableQuiet();
+    DPRINT1("DxgKrnl: wvidpn: PRESENTACION DIRECTA: sombra en la apertura, VA 0x%lx\n", g_WvDirectSrcVa);
+    return TRUE;
+}
+
+/* Una pasada: la GPU copia la sombra a ScanBase. Devuelve TRUE si el canal sigue vivo. */
+static
+BOOLEAN
+WvGpuDirectPass(
+    _In_ PVOID Context,
+    _In_ ULONG Width,
+    _In_ ULONG Height,
+    _In_ ULONG ScanBase,
+    _In_ ULONG Pass)
+{
+    ULONG Mid = (Height / 2) * Width + Width / 2;
+    ULONG Last = Width * Height - 1;
+    ULONG V0, V1, V2;
+    BOOLEAN Match;
+
+    if (Pass == 0)
+    {
+        WvReapplyDriverTableQuiet();
+        /* Distinguir "la GPU escribio" de "no hizo nada": centinela en 3 sitios. */
+        WvVramSet(ScanBase, 0x11111111, 1);
+        WvVramSet(ScanBase + Mid * 4, 0x11111111, 1);
+        WvVramSet(ScanBase + Last * 4, 0x11111111, 1);
+        g_WvShadow[0] = 0x00203060;
+    }
+
+    WvGpuReplayFill(Context, g_WvDirectSrcVa, 0x50000000 + ScanBase, 0, FALSE,
+                    Width * 4, Width, Height, "presentacion directa");
+
+    V0 = DxgkIntProbeVramRead1(ScanBase);
+    V1 = DxgkIntProbeVramRead1(ScanBase + Mid * 4);
+    V2 = DxgkIntProbeVramRead1(ScanBase + Last * 4);
+    Match = V0 != 0x11111111 && V1 != 0x11111111 && V2 != 0x11111111;
+    if (Pass < 3 || (Pass % 64) == 0 || (Match && !g_WvDirectOk))
+        DPRINT1("DxgKrnl: wvidpn: PRESENTACION DIRECTA pasada %lu: VRAM[ini] %08lx (sombra %08lx), VRAM[mitad] %08lx (sombra %08lx), VRAM[fin] %08lx (sombra %08lx) -> %s\n",
+                Pass, V0, g_WvShadow[0], V1, g_WvShadow[Mid], V2, g_WvShadow[Last],
+                Match ? "LA GPU ESCRIBIO" : "nada (11111111)");
+    if (Match && !g_WvDirectOk)
+    {
+        g_WvDirectOk = TRUE;
+        DPRINT1("DxgKrnl: wvidpn: *** HITO: LA GPU COPIA LA SOMBRA A LA VRAM (%s) ***\n",
+                ((V0 & 0xFFFFFF) == (g_WvShadow[0] & 0xFFFFFF) && (V1 & 0xFFFFFF) == (g_WvShadow[Mid] & 0xFFFFFF)) ?
+                "contenido IGUAL al de la sombra" : "ha escrito, pero el contenido o el layout NO coinciden: ver pitch/swizzle");
+    }
+    return WvCanary(Context) == 0x00CC77CC;
 }
 
 static
@@ -3733,6 +3878,12 @@ WvFillPrimary(
 SkipMove:;
         }
 
+#if WV_GPU_DIRECT
+        if (ScanBase == g_WvScanoutBase && g_WvScanoutMapped)
+            g_WvDirectActive = WvGpuDirectSetup(Context, Width, Height);
+        DPRINT1("DxgKrnl: wvidpn: PRESENTACION DIRECTA POR GPU %s (scanout 0x%llx)\n",
+                g_WvDirectActive ? "ACTIVA" : "no disponible: blit por CPU", ScanBase);
+#endif
         DPRINT1("DxgKrnl: wvidpn: ===== PRESENTACION: la sombra %p (%lux%lu) se vuelca a la primaria por CPU (PRAMIN) =====\n",
                 g_WvShadow, Width, Height);
 
@@ -3757,6 +3908,26 @@ SkipMove:;
              * 1) SIEMPRE: el blit por CPU (PRAMIN). Es lo que dibuja el
              *    escritorio y NO depende de que la GPU funcione.
              */
+#if WV_GPU_DIRECT
+            if (g_WvDirectActive)
+            {
+                /* Fase GPU: sin blit por CPU, a ver que sale de la GPU. */
+                if (!WvGpuDirectPass(Context, Width, Height, (ULONG)ScanBase, Tick))
+                {
+                    DPRINT1("DxgKrnl: wvidpn: *** PRESENTACION DIRECTA: la GPU mata el canal en la pasada %lu: vuelve el blit por CPU ***\n", Tick);
+                    g_WvDirectActive = FALSE;
+                    RtlFillMemory(g_WvFront, (SIZE_T)Width * Height * 4, 0xA5);
+                }
+                else if (!g_WvDirectOk && Tick >= WV_GPU_DIRECT_PASSES)
+                {
+                    DPRINT1("DxgKrnl: wvidpn: PRESENTACION DIRECTA: tras %lu pasadas la GPU no escribe nada: vuelve el blit por CPU\n", Tick);
+                    g_WvDirectActive = FALSE;
+                    RtlFillMemory(g_WvFront, (SIZE_T)Width * Height * 4, 0xA5);
+                }
+                Written = 0;
+            }
+            else
+#endif
             Written = DxgkIntProbeVramBlit(ScanBase, g_WvShadow, g_WvFront, Width, Height, Width);
 
             /*

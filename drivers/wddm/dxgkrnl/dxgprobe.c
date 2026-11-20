@@ -318,6 +318,27 @@ DxgkIntProbeChannelDump(VOID)
                 DPRINT1("DxgKrnl: canales: canal %lu: PDE[%lu] VA 0x%08lx..0x%08lx en 0x%llx: %08lx %08lx -> tabla grande 0x%llx (valida %lu), tabla pequena 0x%llx\n",
                         Ch, Idx, Idx << 27, (Idx << 27) + 0x07FFFFFF, Pd + Idx * 8, D0, D1,
                         Big, D0 & 1, Small);
+                /* Crudo en decimal y las 3 decodificaciones del puntero (sin desplazar, << 8, << 12). */
+                DPRINT1("DxgKrnl: canales: canal %lu: PDE[%lu] CRUDO dword0 %08lx (%lu) dword1 %08lx (%lu); puntero grande: sin desplazar 0x%lx, <<8 0x%llx, <<12 0x%llx; pequeno: sin desplazar 0x%lx, <<8 0x%llx, <<12 0x%llx\n",
+                        Ch, Idx, D0, D0, D1, D1,
+                        D0 & 0xFFFFFFF0, (ULONGLONG)(D0 & 0xFFFFFFF0) << 8, (ULONGLONG)(D0 & 0xFFFFFFF0) << 12,
+                        D1 & 0xFFFFFFF0, (ULONGLONG)(D1 & 0xFFFFFFF0) << 8, (ULONGLONG)(D1 & 0xFFFFFFF0) << 12);
+                /* La tabla grande de la PDE[10] (VA 0x50000000): las PTE 22..29 (la 24 = 0x50300000) y 46..53 (la 48 = 0x50600000). */
+                if (Idx == 10 && Big && Big < 0x200000000ull)
+                {
+                    ULONG P[16], q;
+
+                    for (q = 0; q < 2; q++)
+                    {
+                        ULONG First = q ? 46 : 22;
+
+                        RtlZeroMemory(P, sizeof(P));
+                        ProbeVramAccess(Big + First * 8, P, 16, FALSE, FALSE);
+                        DPRINT1("DxgKrnl: canales: canal %lu: PDE[10] tabla grande PTE %lu..%lu (0x%llx): %08lx:%08lx %08lx:%08lx %08lx:%08lx %08lx:%08lx %08lx:%08lx %08lx:%08lx %08lx:%08lx %08lx:%08lx\n",
+                                Ch, First, First + 7, Big + First * 8,
+                                P[0], P[1], P[2], P[3], P[4], P[5], P[6], P[7], P[8], P[9], P[10], P[11], P[12], P[13], P[14], P[15]);
+                    }
+                }
                 /* Primeras PTEs de cada tabla (solo VRAM), en crudo. */
                 for (t = 0; t < 2; t++)
                 {
