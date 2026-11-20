@@ -1665,6 +1665,8 @@ typedef struct _WV_PAGING
 
 static WV_PAGING g_WvPaging;
 static PVOID g_WvNodeCtx[8];
+/* Contexto/nodo al que va el SubmitCommand de la copia del CE (-1 = el de paginacion). */
+static LONG g_WvCopyNode = -1;
 /*
  * Tamano que se pide al driver en el Fill de la sonda (antes 64 KB). Segun el
  * contrato observado del miniport WDDM 1.3 (Fill virtual) las PTE cubren
@@ -1699,7 +1701,7 @@ WvSubmitPaging(
     KIRQL OldIrql;
 
     RtlZeroMemory(&Arg, sizeof(Arg));
-    Arg.hContext = g_WvPaging.hContext;
+    Arg.hContext = (g_WvCopyNode >= 0 && g_WvNodeCtx[g_WvCopyNode]) ? g_WvNodeCtx[g_WvCopyNode] : g_WvPaging.hContext;
     Arg.DmaBufferSegmentId = g_WvPaging.SubmitSegment;
     Arg.DmaBufferPhysicalAddress = g_WvPaging.SubmitAddress;
     Arg.DmaBufferSize = WV_PAGING_BUFFER_SIZE;
@@ -1711,7 +1713,7 @@ WvSubmitPaging(
     Arg.DmaBufferPrivateDataSubmissionEndOffset = PrivateEnd;
     Arg.SubmissionFenceId = ++g_WvPaging.NextFence;
     Arg.Flags = 1;
-    Arg.NodeOrdinal = g_WvPaging.Node;
+    Arg.NodeOrdinal = (g_WvCopyNode >= 0) ? (ULONG)g_WvCopyNode : g_WvPaging.Node;
     Arg.EngineOrdinal = 0;
 
     /* El recurso, justo antes de mandarlo. */
@@ -2434,6 +2436,8 @@ WvGpuNvCopy(
  * los que siguen intactos. Prueba las variantes del comando de NVIDIA hasta que una toque el destino y la recuerda.
  * Devuelve cuantos dwords TOCO la GPU (Matches + Others): 0 = comando descartado.
  */
+static LONG Known = -1;
+
 static
 ULONG
 WvRamCopyTry(
@@ -2447,7 +2451,6 @@ WvRamCopyTry(
         { TRUE,  0x186, 0x1000, WV_RAM_SPAN,  1 },
         { TRUE,  0x386, 0x1000, 0x1000, WV_RAM_SPAN / 0x1000 },
     };
-    static LONG Known = -1;
     static ULONG Fill[0x1000];
     ULONG v, k, Matches = 0, Others = 0, Total = WV_RAM_SPAN / 4;
     CHAR Name[96];
@@ -2479,6 +2482,48 @@ WvRamCopyTry(
         WvReviveChannel(Context, "tras la variante de copia");
     }
     return 0;
+}
+
+/*
+ * 10.52: el driver tiene dos canales por motor, "system" (PBDMA) y "kernel" (CE); con CE paging el canal 0 es el CE.
+ * Se prueba la copia VRAM->VRAM en cada uno de los contextos creados (nodos 0..6, el 0 primero). Con canario antes y
+ * despues de cada intento. Devuelve el nodo en el que se movio el destino (queda fijado en g_WvCopyNode) o -1.
+ */
+static
+LONG
+WvCopyNodeScan(
+    _In_ PVOID Context,
+    _In_ ULONGLONG SrcVa)
+{
+    LONG Node;
+    CHAR Name[96];
+
+    for (Node = 0; Node < (LONG)RTL_NUMBER_OF(g_WvNodeCtx); Node++)
+    {
+        ULONG Moved;
+
+        if (!g_WvNodeCtx[Node])
+            continue;
+        g_WvCopyNode = -1;
+        WvReviveChannel(Context, "antes del contexto");
+        DPRINT1("DxgKrnl: wvidpn: ===== COPIA EN EL CONTEXTO nodo %ld (handle %p%s) =====\n",
+                Node, g_WvNodeCtx[Node], g_WvNodeCtx[Node] == g_WvPaging.hContext ? ", el de paginacion" : "");
+        g_WvCopyNode = Node;
+        Known = -1;
+        _snprintf(Name, sizeof(Name), "nodo %ld", Node);
+        Moved = WvRamCopyTry(Context, SrcVa, Name);
+        g_WvCopyNode = -1;
+        DPRINT1("DxgKrnl: wvidpn: CONTEXTO nodo %ld (handle %p): destino %s, %lu dwords\n",
+                Node, g_WvNodeCtx[Node], Moved ? "*** SE MOVIO ***" : "intacto", Moved);
+        WvReviveChannel(Context, "tras el contexto");
+        if (Moved)
+        {
+            g_WvCopyNode = Node;    /* los siguientes controles usan este contexto */
+            return Node;
+        }
+    }
+    Known = -1;
+    return -1;
 }
 
 static
@@ -2594,13 +2639,13 @@ WvGpuReadRamExperiment(
         DxgkIntProbeVramWrite(WV_RAM_SRC_PHYS + k * 0x4000, Fill, 0x1000);
 
     /* CONTROL 1 (PDE intacta): copia VRAM->VRAM por la ventana 0x50000000. Si toca el destino, el COMANDO es valido. */
-    Touched = WvRamCopyTry(Context, 0x50000000ull + WV_RAM_SRC_PHYS, "control 1: VRAM->VRAM (VA 0x50800000)");
+    Touched = WvCopyNodeScan(Context, 0x50000000ull + WV_RAM_SRC_PHYS) >= 0;
     DPRINT1("DxgKrnl: wvidpn: GPU lee RAM: CONTROL 1 -> %s\n",
-            Touched ? "el comando FUNCIONA (el destino se modifica)" : "el comando se descarta INCLUSO desde la VRAM: el problema es el comando, no la PDE");
+            Touched ? "el comando FUNCIONA en algun contexto (el destino se modifica)" : "el comando se descarta en los 7 contextos incluso desde la VRAM: el problema no es el contexto");
     WvReviveChannel(Context, "tras el control 1");
     if (!Touched)
     {
-        DPRINT1("DxgKrnl: wvidpn: GPU lee RAM: ni el comando de NVIDIA copia VRAM->VRAM: no se prueba la RAM. El escritorio se presenta con la CPU (sombra -> VRAM por PRAMIN)\n");
+        DPRINT1("DxgKrnl: wvidpn: GPU lee RAM: ni el comando de NVIDIA copia VRAM->VRAM en ningun contexto (nodos 0..6): no se prueba la RAM. El escritorio se presenta con la CPU (sombra -> VRAM por PRAMIN)\n");
         WvDumpPde(Pdb, "DESPUES (intacta)");
         goto Done;
     }
