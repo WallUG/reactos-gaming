@@ -1984,6 +1984,22 @@ static BOOLEAN g_WvGpuFillPrimaryOk;
  */
 /* Experimento 20-nov: no interceptar la copia de la tabla (la ejecuta la GPU). */
 static BOOLEAN g_WvGpuTableCopy = FALSE;
+/* 20-nov (tarea 2): copiar la tabla del driver (RAM) tal cual a la VRAM 0x7FC270C8 por PRAMIN. */
+static BOOLEAN g_WvTableToVram = TRUE;
+
+/* Espera para que la GPU termine de escribir antes de leer la VRAM por PRAMIN. */
+static
+VOID
+WvSettle(
+    _In_ LONG Milliseconds)
+{
+    LARGE_INTEGER Interval;
+
+    if (KeGetCurrentIrql() > APC_LEVEL)
+        return;
+    Interval.QuadPart = -10000LL * Milliseconds;
+    KeDelayExecutionThread(KernelMode, FALSE, &Interval);
+}
 
 static
 NTSTATUS
@@ -2113,6 +2129,21 @@ WvBuildAndSubmit(
                                     DPRINT1("DxgKrnl: wvidpn:   tabla en memoria del sistema 0x%llx (modo %lu), antes: %08lx %08lx %08lx %08lx\n",
                                             Table, W[Index + 2], Mapped[0], Mapped[1], Mapped[2], Mapped[3]);
                                     RtlCopyMemory(Mapped, g_WvPaging.Buffer + Source, Bytes);
+                                    if (g_WvTableToVram && Bytes == 0x4000)
+                                    {
+                                        /*
+                                         * TAREA 2: la tabla de la apertura (2048 PTEs) se copia TAL CUAL
+                                         * desde la RAM (el contenido que acabamos de dejar en 0xBD1000)
+                                         * a la VRAM 0x7FC270C8 por PRAMIN, sin tocar un byte. La cabecera
+                                         * de 8 bytes (0x7FC270C0) la escribe la copia de modo 0.
+                                         */
+                                        DxgkIntProbeVramWrite(0x7FC270C8, Mapped, Bytes / 4);
+                                        DPRINT1("DxgKrnl: wvidpn:   TABLA TAL CUAL: %lu bytes de la RAM 0x%llx a la VRAM 0x7FC270C8 por PRAMIN (primeras PTE %08lx %08lx %08lx %08lx)\n",
+                                                Bytes, Table, Mapped[0], Mapped[1], Mapped[2], Mapped[3]);
+                                        DxgkIntProbeVramDump("cabecera de la apertura", 0x7FC270C0, 4);
+                                        DxgkIntProbeVramDump("tabla tal cual", 0x7FC270C8, 4);
+                                        DxgkIntProbeVramDump("tabla tal cual (fin)", 0x7FC270C8 + Bytes - 16, 4);
+                                    }
                                     DPRINT1("DxgKrnl: wvidpn:   tabla en memoria del sistema, escrita: %08lx %08lx %08lx %08lx\n",
                                             Mapped[0], Mapped[1], Mapped[2], Mapped[3]);
                                     MmUnmapIoSpace(Mapped, Bytes);
@@ -2484,6 +2515,7 @@ WvCanary(
 
     DxgkIntProbeVramWrite(0x300000, &V, 1);
     WvGpuReplayFill(Context, 0x50300000, 0x50300000, 0x00CC77CC, TRUE, 0x1040, 0x80, 0x80, "canario");
+    WvSettle(200);      /* el comando se acaba de mandar: se espera antes de leer */
     return DxgkIntProbeVramRead1(0x300000);
 }
 
@@ -2506,6 +2538,30 @@ WvBlitExperiments(
 
     C[0] = WvCanary(Context);
     DPRINT1("DxgKrnl: wvidpn: CANARIO inicial: %08lx (esperado 00cc77cc)\n", C[0]);
+
+    /*
+     * TAREA 2, copia H: la GPU lee el origen de prueba (VA 0x800000, mapeado en la
+     * apertura) y lo copia a la fisica 0x308000. Con la tabla del driver copiada tal
+     * cual a la VRAM debe salir 00123456. Se hace con un canario antes y otro despues.
+     */
+    {
+        ULONG Pre, Res, Post;
+
+        SrcRam[0] = 0x00123456;
+        Pre = WvCanary(Context);
+        if (Pre != 0x00CC77CC)
+            Pre = WvCanary(Context);
+        WvVramSet(0x308000, 0x22222222, 16);
+        WvGpuDriverCopy(Context, ApSrc, 0x50308000, 0x00030000, &g_WvDCopyVariants[0], "copia H");
+        WvSettle(200);
+        Res = DxgkIntProbeVramRead1(0x308000);
+        WvSettle(200);
+        Post = WvCanary(Context);
+        DPRINT1("DxgKrnl: wvidpn: H (GPU lee VA 0x%lx): canario previo %08lx, destino 0x308000 = %08lx (00123456 = LEE LA RAM, 22222222 = nada), canario posterior %08lx\n",
+                ApSrc, Pre, Res, Post);
+        if (Res == 0x00123456)
+            DPRINT1("DxgKrnl: wvidpn: *** H: LA GPU LEE LA RAM POR LA APERTURA ***\n");
+    }
 
     /*
      * Extension de la VA mapeada: el Fill que funciona usa VA == fisica +
@@ -2779,6 +2835,101 @@ WvBlitExperiments(
 }
 
 
+/*
+ * TAREA 3: secuencia SIN NINGUN COMANDO A MANO. Solo los que genera el driver
+ * (mapeo de la apertura, relleno Fill, mapeo del origen) y con la copia de la
+ * tabla ejecutada por la GPU. Hasta el final no se manda el canario (que si es
+ * un comando nuestro). Si el canario sobrevive, la copia de la tabla por la GPU
+ * no cuelga el canal. Despues el flujo normal repite los mapeos con la CPU.
+ */
+static
+VOID
+WvNoHandPhase(
+    _In_ PVOID Context,
+    _In_ PVOID hPrimary)
+{
+    WV_ARG_BUILDPAGINGBUFFER Arg;
+    BOOLEAN SavedGpu = g_WvGpuTableCopy, SavedVram = g_WvTableToVram;
+    PUCHAR Src;
+    PMDL SrcMdl;
+    ULONG Fill, Pre, Can, i;
+    NTSTATUS Status;
+
+    DPRINT1("DxgKrnl: wvidpn: ===== TAREA 3: SIN COMANDOS A MANO (copia de tabla por la GPU) =====\n");
+    g_WvGpuTableCopy = TRUE;
+    g_WvTableToVram = FALSE;
+
+    RtlZeroMemory(g_WvPaging.Buffer, WV_PAGING_BUFFER_SIZE);
+    RtlZeroMemory(&Arg, sizeof(Arg));
+    Arg.Operation = WV_OP_MAP_APERTURE_SEGMENT;
+    Arg.MapApertureSegment.SegmentId = WV_APERTURE_SEGMENT;
+    Arg.MapApertureSegment.OffsetInPages = 0;
+    Arg.MapApertureSegment.NumberOfPages = WV_PAGING_BUFFER_SIZE / PAGE_SIZE;
+    Arg.MapApertureSegment.pMdl = g_WvPaging.Mdl;
+    Status = WvBuildAndSubmit(Context, &Arg, "T3 mapeo de la apertura");
+    DPRINT1("DxgKrnl: wvidpn: T3: mapeo de la apertura -> 0x%lx\n", (ULONG)Status);
+
+    if (NT_SUCCESS(Status))
+    {
+        ULONG Probe0 = 0x11111111;
+
+        RtlZeroMemory(g_WvPaging.Buffer, WV_PAGING_BUFFER_SIZE);
+        RtlZeroMemory(&Arg, sizeof(Arg));
+        Arg.Operation = WV_OP_FILL;
+        Arg.Fill.hAllocation = hPrimary;
+        Arg.Fill.FillSize = 0x10000;
+        Arg.Fill.FillPattern = 0x00ABCDEF;
+        Arg.Fill.Destination.SegmentId = WV_PRIMARY_SEGMENT;
+        Arg.Fill.Destination.SegmentAddress = 0x300000;
+        DxgkIntProbeVramWrite(0x300000, &Probe0, 1);
+        Status = WvBuildAndSubmit(Context, &Arg, "T3 relleno");
+        Fill = DxgkIntProbeVramRead1(0x300000);
+        DPRINT1("DxgKrnl: wvidpn: T3: Fill del driver -> 0x%lx, fisica 0x300000 = %08lx (00abcdef = llego, 11111111 = no)\n",
+                (ULONG)Status, Fill);
+
+        Src = ExAllocatePoolWithTag(NonPagedPool, 0x10000, WV_TAG);
+        SrcMdl = Src ? IoAllocateMdl(Src, 0x10000, FALSE, FALSE, NULL) : NULL;
+        if (SrcMdl)
+        {
+            for (i = 0; i < 0x4000; i++)
+                ((PULONG)Src)[i] = 0x00123456;
+            MmBuildMdlForNonPagedPool(SrcMdl);
+            RtlZeroMemory(g_WvPaging.Buffer, WV_PAGING_BUFFER_SIZE);
+            RtlZeroMemory(&Arg, sizeof(Arg));
+            Arg.Operation = WV_OP_MAP_APERTURE_SEGMENT;
+            Arg.MapApertureSegment.SegmentId = WV_APERTURE_SEGMENT;
+            Arg.MapApertureSegment.OffsetInPages = WV_PAGING_BUFFER_SIZE / PAGE_SIZE;
+            Arg.MapApertureSegment.NumberOfPages = 0x10000 / PAGE_SIZE;
+            Arg.MapApertureSegment.pMdl = SrcMdl;
+            Status = WvBuildAndSubmit(Context, &Arg, "T3 mapeo del origen");
+            DPRINT1("DxgKrnl: wvidpn: T3: mapeo del origen -> 0x%lx\n", (ULONG)Status);
+        }
+
+        /* Primer comando a mano de toda la secuencia: el canario, con lectura retrasada. */
+        WvSettle(300);
+        Pre = DxgkIntProbeVramRead1(0x300000);
+        Can = WvCanary(Context);
+        if (Can != 0x00CC77CC)
+        {
+            ULONG Can2 = WvCanary(Context);
+
+            DPRINT1("DxgKrnl: wvidpn: T3: canario %08lx (previo %08lx), segundo intento %08lx\n", Can, Pre, Can2);
+            Can = Can2;
+        }
+        DPRINT1("DxgKrnl: wvidpn: T3 RESULTADO: canario %08lx (00cc77cc = EL CANAL SOBREVIVE: la copia de tabla por la GPU NO es la culpable)\n",
+                Can);
+
+        if (SrcMdl)
+            IoFreeMdl(SrcMdl);
+        if (Src)
+            ExFreePoolWithTag(Src, WV_TAG);
+    }
+
+    g_WvGpuTableCopy = SavedGpu;
+    g_WvTableToVram = SavedVram;
+    DPRINT1("DxgKrnl: wvidpn: ===== TAREA 3: fin =====\n");
+}
+
 static
 VOID
 WvFillPrimary(
@@ -2979,6 +3130,8 @@ WvFillPrimary(
             Arg.MapApertureSegment.pMdl = g_WvPaging.Mdl;
             Arg.MapApertureSegment.Flags = 0;
             Arg.MapApertureSegment.MdlOffset = 0;
+
+            WvNoHandPhase(Context, hPrimary);
 
             DPRINT1("DxgKrnl: wvidpn: ===== GPU: mapeo del buffer de paginacion en la apertura =====\n");
             Status = WvBuildAndSubmit(Context, &Arg, "mapeo de la apertura");
