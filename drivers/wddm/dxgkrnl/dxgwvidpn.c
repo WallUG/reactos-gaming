@@ -38,6 +38,7 @@ static PULONG g_WvShadow;
 #define WV_APERTURE_VA_BASE 0x110000000ull
 /* Contexto de presentacion (no de sistema), aparte del de paginacion. */
 static PVOID g_WvPresentContext;
+static ULONG g_WvPresentNode;
 static PULONG g_WvFront;
 static ULONG g_WvShadowWidth;
 static ULONG g_WvShadowHeight;
@@ -1713,7 +1714,7 @@ WvSubmitPaging(
     Arg.DmaBufferPrivateDataSubmissionEndOffset = PrivateEnd;
     Arg.SubmissionFenceId = ++g_WvPaging.NextFence;
     Arg.Flags = 1;
-    Arg.NodeOrdinal = (g_WvCopyNode >= 0) ? (ULONG)g_WvCopyNode : g_WvPaging.Node;
+    Arg.NodeOrdinal = (g_WvCopyNode == 7) ? g_WvPresentNode : (g_WvCopyNode >= 0) ? (ULONG)g_WvCopyNode : g_WvPaging.Node;
     Arg.EngineOrdinal = 0;
 
     /* El recurso, justo antes de mandarlo. */
@@ -2495,19 +2496,26 @@ WvCopyNodeScan(
     _In_ PVOID Context,
     _In_ ULONGLONG SrcVa)
 {
-    LONG Node;
+    LONG Idx, Node;
     CHAR Name[96];
 
-    for (Node = 0; Node < (LONG)RTL_NUMBER_OF(g_WvNodeCtx); Node++)
+    /*
+     * miniport WDDM 1.3: un contexto con Flags.SystemContext=1 usa getSystemChannel() (TODOS comparten ese canal,
+     * sea cual sea el nodo); uno con Flags 0 y sin pPrivateDriverData es "kernel" y usa getKernelChannel() (el CE con CE
+     * paging). Los nodos 0..6 son system (mismo canal); el KERNEL es el de presentacion (ranura 7): va primero.
+     */
+    for (Idx = 0; Idx < (LONG)RTL_NUMBER_OF(g_WvNodeCtx); Idx++)
     {
         ULONG Moved;
+
+        Node = (Idx == 0) ? 7 : Idx - 1;
 
         if (!g_WvNodeCtx[Node])
             continue;
         g_WvCopyNode = -1;
         WvReviveChannel(Context, "antes del contexto");
         DPRINT1("DxgKrnl: wvidpn: ===== COPIA EN EL CONTEXTO nodo %ld (handle %p%s) =====\n",
-                Node, g_WvNodeCtx[Node], g_WvNodeCtx[Node] == g_WvPaging.hContext ? ", el de paginacion" : "");
+                Node, g_WvNodeCtx[Node], Node == 7 ? ", KERNEL (presentacion, Flags 0)" : (g_WvNodeCtx[Node] == g_WvPaging.hContext ? ", el de paginacion (system)" : ", system"));
         g_WvCopyNode = Node;
         Known = -1;
         _snprintf(Name, sizeof(Name), "nodo %ld", Node);
@@ -2846,6 +2854,8 @@ WvFillPrimary(
             if (NT_SUCCESS(Status) && PArg.hContext)
             {
                 g_WvPresentContext = PArg.hContext;
+                g_WvPresentNode = PArg.NodeOrdinal;
+                g_WvNodeCtx[7] = PArg.hContext;     /* ranura 7 = contexto KERNEL (Flags 0, sin datos privados) */
                 break;
             }
         }
