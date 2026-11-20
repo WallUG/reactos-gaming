@@ -80,7 +80,7 @@ static BOOLEAN g_WvShadowTaken;
 
 /* El experimento de envios a la GPU escribe en la tabla de paginas del
    miniport y no consigue que la GPU ejecute: apagado salvo para depurar */
-static BOOLEAN g_WvGpuExperiment = TRUE;    /* 20-nov: reactivado; las pruebas que cuelgan el motor (remap) van al final */
+static BOOLEAN g_WvGpuExperiment = TRUE;
 
 #define WV_TAG 'vwED'
 
@@ -1900,15 +1900,6 @@ WvDumpCmd(
  * NO se manda SET_OBJECT aparte: el objeto ya queda ligado por el comando
  * de apertura del driver ([0x4040,0x4050)); mandarlo suelto mato el canario.
  */
-/* Componentes del remap del comando del canario: 0x00030004 = DST_X=CONST_A (Fill), 0x00030000 = DST_X=SRC_X (copia). */
-static ULONG g_WvFillRemap = 0x00030004;
-/* La GPU escribe en la fisica 0x300000.. (variantes E/G del log 20-nov 01:53): se puede mover el scanout alli. */
-static BOOLEAN g_WvGpuReachable;
-static BOOLEAN g_WvShadowGpuOk;
-/* Interruptor: FALSE = el scanout se queda en la fisica 0x0 (comportamiento anterior). */
-static BOOLEAN g_WvMoveScanout = FALSE;
-static ULONG g_WvGpuRange = 0x10000;   /* bytes de VRAM desde 0x300000 que la GPU alcanza (se amplia con la prueba de rango) */
-
 static
 NTSTATUS
 WvGpuReplayFillEx(
@@ -1937,7 +1928,7 @@ WvGpuReplayFillEx(
     W[N++] = 0x20048100; W[N++] = 0; W[N++] = SrcVa; W[N++] = 0; W[N++] = DstVa;
     if (UsePattern)
     {
-        W[N++] = 0x200381c0; W[N++] = Pattern; W[N++] = 0; W[N++] = g_WvFillRemap;
+        W[N++] = 0x200381c0; W[N++] = Pattern; W[N++] = 0; W[N++] = 0x00030004;
     }
     W[N++] = 0x200181c3; W[N++] = Pitch;
     W[N++] = 0x200381c6; W[N++] = 1; W[N++] = 0; W[N++] = 0;
@@ -1982,25 +1973,6 @@ static BOOLEAN g_WvGpuFillPrimaryOk;
  * Llama a BuildPagingBuffer desde el principio del buffer y manda lo que
  * escriba el miniport, repitiendo mientras pida mas pasadas.
  */
-/* Experimento 20-nov: no interceptar la copia de la tabla (la ejecuta la GPU). */
-static BOOLEAN g_WvGpuTableCopy = FALSE;
-/* 20-nov (tarea 2): copiar la tabla del driver (RAM) tal cual a la VRAM 0x7FC270C8 por PRAMIN. */
-static BOOLEAN g_WvTableToVram = TRUE;
-
-/* Espera para que la GPU termine de escribir antes de leer la VRAM por PRAMIN. */
-static
-VOID
-WvSettle(
-    _In_ LONG Milliseconds)
-{
-    LARGE_INTEGER Interval;
-
-    if (KeGetCurrentIrql() > APC_LEVEL)
-        return;
-    Interval.QuadPart = -10000LL * Milliseconds;
-    KeDelayExecutionThread(KernelMode, FALSE, &Interval);
-}
-
 static
 NTSTATUS
 WvBuildAndSubmit(
@@ -2097,13 +2069,7 @@ WvBuildAndSubmit(
                         DPRINT1("DxgKrnl: wvidpn:   copia de tabla en +0x%lx: %lu bytes desde la VA 0x%08lx:%08lx (buffer +0x%lx) a la fisica 0x%llx\n",
                                 Index * 4, Bytes, W[Index + 13], W[Index + 11], Source, Table);
 
-                        if (g_WvGpuTableCopy)
-                        {
-                            /* Se salta solo el relleno de PTEs; la copia la ejecuta la GPU. */
-                            DPRINT1("DxgKrnl: wvidpn:   copia de tabla NO interceptada: la ejecuta la GPU\n");
-                            Start = Index * 4;
-                        }
-                        else if (g_WvPaging.SubmitSegment == WV_APERTURE_SEGMENT &&
+                        if (g_WvPaging.SubmitSegment == WV_APERTURE_SEGMENT &&
                             W[Index + 13] == 0 && Bytes && Bytes <= Used && Source <= Used - Bytes)
                         {
                             /*
@@ -2129,21 +2095,6 @@ WvBuildAndSubmit(
                                     DPRINT1("DxgKrnl: wvidpn:   tabla en memoria del sistema 0x%llx (modo %lu), antes: %08lx %08lx %08lx %08lx\n",
                                             Table, W[Index + 2], Mapped[0], Mapped[1], Mapped[2], Mapped[3]);
                                     RtlCopyMemory(Mapped, g_WvPaging.Buffer + Source, Bytes);
-                                    if (g_WvTableToVram && Bytes == 0x4000)
-                                    {
-                                        /*
-                                         * TAREA 2: la tabla de la apertura (2048 PTEs) se copia TAL CUAL
-                                         * desde la RAM (el contenido que acabamos de dejar en 0xBD1000)
-                                         * a la VRAM 0x7FC270C8 por PRAMIN, sin tocar un byte. La cabecera
-                                         * de 8 bytes (0x7FC270C0) la escribe la copia de modo 0.
-                                         */
-                                        DxgkIntProbeVramWrite(0x7FC270C8, Mapped, Bytes / 4);
-                                        DPRINT1("DxgKrnl: wvidpn:   TABLA TAL CUAL: %lu bytes de la RAM 0x%llx a la VRAM 0x7FC270C8 por PRAMIN (primeras PTE %08lx %08lx %08lx %08lx)\n",
-                                                Bytes, Table, Mapped[0], Mapped[1], Mapped[2], Mapped[3]);
-                                        DxgkIntProbeVramDump("cabecera de la apertura", 0x7FC270C0, 4);
-                                        DxgkIntProbeVramDump("tabla tal cual", 0x7FC270C8, 4);
-                                        DxgkIntProbeVramDump("tabla tal cual (fin)", 0x7FC270C8 + Bytes - 16, 4);
-                                    }
                                     DPRINT1("DxgKrnl: wvidpn:   tabla en memoria del sistema, escrita: %08lx %08lx %08lx %08lx\n",
                                             Mapped[0], Mapped[1], Mapped[2], Mapped[3]);
                                     MmUnmapIoSpace(Mapped, Bytes);
@@ -2427,8 +2378,6 @@ typedef struct _WV_DCOPY_VARIANT
     BOOLEAN DstPhys;    /* OFFSET_OUT = fisica (sin +0x50000000) */
     ULONG SrcBlk;       /* SetSrcBlockSize (0 = el del Fill) */
     ULONG DstBlk;       /* SetDstBlockSize (0 = el del Fill) */
-    ULONG Height;       /* SetSrcHeight/SetDstHeight (0 = 1) */
-    ULONG LineCount;    /* LINE_COUNT (0 = 1) */
 } WV_DCOPY_VARIANT;
 
 /* Informe seccion 15: A = patron/longitudes, B = destino fisico, C/D = bloques GOB de NVIDIA. */
@@ -2478,7 +2427,7 @@ WvGpuDriverCopy(
         else if (W[k] == 0x20028106)     /* LineLengthIn, LineCount */
         {
             W[k + 1] = V->LineLen;
-            W[k + 2] = V->LineCount ? V->LineCount : 1;
+            W[k + 2] = 1;
         }
         else if (W[k] == 0x200381c0)     /* RemapConstA, ConstB, Components */
         {
@@ -2488,7 +2437,7 @@ WvGpuDriverCopy(
         else if (W[k] == 0x200281c4 || W[k] == 0x200281cb)   /* Dst/SrcWidth, Height */
         {
             W[k + 1] = V->Width;
-            W[k + 2] = V->Height ? V->Height : 1;
+            W[k + 2] = 1;
         }
         else if (W[k] == 0x200181c3 && V->DstBlk)
             W[k + 1] = V->DstBlk;
@@ -2507,631 +2456,17 @@ WvGpuDriverCopy(
     return WvSubmitPaging(Context, 0x48, 0xEC, 0, What);
 }
 
-/* Resultado de la ultima espera de la cerca del canario: TRUE si los "avances" subieron tras el Fill. */
-static BOOLEAN g_WvCanaryFenceOk;
-static ULONG g_WvCanaryNoFence;
-
-/*
- * El Fill conocido (patron 00CC77CC en la fisica 0x300000): ve si el canal sigue vivo.
- * Tras mandarlo espera (hasta ~3 s) a que el contador "avances" de dxgkrnlcb.c suba; si no sube,
- * la GPU no completo el Fill y el canario NO es valido (no es lo mismo que "canario muerto").
- */
+/* El Fill conocido (patron 00CC77CC en la fisica 0x300000): ve si el canal sigue vivo. */
 static
 ULONG
 WvCanary(
     _In_ PVOID Context)
 {
-    ULONG V = 0x11111111, Waited;
-    LONG Before = DxgkIntFenceAdvanceCount();
+    ULONG V = 0x11111111;
 
     DxgkIntProbeVramWrite(0x300000, &V, 1);
     WvGpuReplayFill(Context, 0x50300000, 0x50300000, 0x00CC77CC, TRUE, 0x1040, 0x80, 0x80, "canario");
-    g_WvCanaryFenceOk = FALSE;
-    for (Waited = 0; Waited < 3000; Waited += 50)
-    {
-        if (DxgkIntFenceAdvanceCount() > Before)
-        {
-            g_WvCanaryFenceOk = TRUE;
-            break;
-        }
-        if (KeGetCurrentIrql() > APC_LEVEL)
-            break;
-        WvSettle(50);
-    }
-    if (!g_WvCanaryFenceOk)
-    {
-        g_WvCanaryNoFence++;
-        DPRINT1("DxgKrnl: wvidpn: la GPU no completo el Fill: el canario no es valido (avances %ld, antes %ld, esperado %lu ms)\n",
-                DxgkIntFenceAdvanceCount(), Before, Waited);
-        WvSettle(200);
-    }
     return DxgkIntProbeVramRead1(0x300000);
-}
-
-/*
- * Valores exactos del codigo de NVIDIA (drivers/common/inc/nvBlockLinear.h y class/cl90b5.h):
- *   NV_FERMI_BLOCK_LINEAR_LOG_GOB_WIDTH 6 -> NV_FERMI_BLOCK_LINEAR_GOB_WIDTH  = 64 bytes
- *   NV_FERMI_BLOCK_LINEAR_LOG_GOB_HEIGHT 3 -> NV_FERMI_BLOCK_LINEAR_GOB_HEIGHT = 8 filas
- *   NV_FERMI_BLOCK_LINEAR_LOG_GOB_DEPTH 0 -> NV_FERMI_BLOCK_LINEAR_GOB_DEPTH  = 1
- *   NV_FERMI_BLOCK_LINEAR_GOB_SIZE = 512 bytes
- *   NV90B5_SET_{SRC,DST}_BLOCK_SIZE: WIDTH 3:0, HEIGHT 7:4, DEPTH 11:8, GOB_HEIGHT 15:12
- *   GOB_HEIGHT_FERMI_8 = 1
- */
-#define WV_FERMI_GOB_WIDTH        64U
-#define WV_FERMI_GOB_HEIGHT       8U
-#define WV_FERMI_GOB_DEPTH        1U
-#define WV_FERMI_GOB_SIZE         512U
-#define WV_GOB_HEIGHT_FERMI_8     1U
-#define WV_BLOCK_SIZE(lx, ly, lz) ((lx) | ((ly) << 4) | ((lz) << 8) | (WV_GOB_HEIGHT_FERMI_8 << 12))
-/* El swizzle de la presentacion (dxgprobe.c): bloque de 16 GOBs de alto (128 filas), 1 GOB de ancho = 0x1040. */
-#define WV_PROBE_BLOCK_SIZE       WV_BLOCK_SIZE(0U, 4U, 0U)
-
-/* LAUNCH_DMA campo a campo (cl90b5.h) */
-#define WV_LD_NON_PIPELINED   0x002U    /* 1:0 = 2 */
-#define WV_LD_FLUSH_TRUE      0x004U    /* 2 */
-#define WV_LD_SEMAPHORE_NONE  0x000U
-#define WV_LD_INTERRUPT_NONE  0x000U
-#define WV_LD_SRC_PITCH       0x080U    /* 7 */
-#define WV_LD_DST_PITCH       0x100U    /* 8 */
-#define WV_LD_MULTI_LINE      0x200U    /* 9 */
-#define WV_LD_REMAP           0x400U    /* 10 */
-#define WV_MAX_CE_PITCH       0xFFFFF000U
-
-/* La copia que ha funcionado de verdad (para el hito de la presentacion por GPU). */
-typedef struct _WV_PROVEN_COPY
-{
-    ULONG Kind;             /* 0 = ninguna, 1 = comando del Fill, 2 = pipelineLinearTransfer, 3 = GOB, 4 = copia NVIDIA 0x2586/0x2186 */
-    ULONG Comps;
-    ULONG NvVariant;
-    WV_DCOPY_VARIANT V;
-} WV_PROVEN_COPY;
-
-static WV_PROVEN_COPY g_WvProven;
-
-/*
- * LaunchDma (clc0b5): bit 2 FLUSH, bits 1:0 NON_PIPELINED(2), bit 7 SRC_MEMORY_LAYOUT (0 = BLOCKLINEAR,
- * 1 = PITCH), bit 8 DST_MEMORY_LAYOUT (idem), bit 9 MULTI_LINE_ENABLE, bit 10 REMAP_ENABLE.
- * OJO: 0x606 = bits 1,2,9,10 => BLOCKLINEAR/BLOCKLINEAR (el bit 8 NO esta), multilinea y REMAP.
- * Para "origen BLOCKLINEAR, destino PITCH" hace falta el bit 8: 0x706 con remap, 0x306 sin remap.
- */
-#define WV_LAUNCH_GOB_REMAP     0x0706      /* src BL, dst PITCH, multilinea, REMAP (pipelineSwizzleTransfer) */
-#define WV_LAUNCH_GOB_NOREMAP   0x0306      /* igual sin REMAP */
-#define WV_LAUNCH_PITCH_NOREMAP 0x0386      /* src PITCH, dst PITCH, multilinea, sin REMAP */
-
-static BOOLEAN WvNvLinearTry(_In_ PVOID Context, _In_ const ULONG *Order, _In_ ULONG Count);
-
-/* Copia con el metodo que haya demostrado funcionar (hito de la presentacion por GPU). */
-static
-VOID
-WvProvenCopy(
-    _In_ PVOID Context,
-    _In_ ULONG SrcVa,
-    _In_ ULONG DstVa,
-    _In_ PCSTR What);
-
-/*
- * pipelineLinearTransfer (miniport WDDM 1.3) tal cual. Subcanal 4, una sola cabecera de
- * 8 palabras desde OFFSET_IN_UPPER (0x400): srcHi, srcLo, dstHi, dstLo, PITCH_IN, PITCH_OUT,
- * LINE_LENGTH_IN, LINE_COUNT; y LAUNCH_DMA con DATA_TRANSFER_TYPE=NON_PIPELINED, FLUSH_ENABLE=TRUE,
- * SEMAPHORE_TYPE=NONE, INTERRUPT_TYPE=NONE, REMAP_ENABLE=FALSE, SRC/DST_MEMORY_LAYOUT=PITCH y
- * MULTI_LINE_ENABLE segun LineCount > 1.
- * Dos formas, como en NVIDIA: lineas completas (pitches = MAX_CE_PITCH, LINE_LENGTH = MAX_CE_PITCH:
- * solo para >= 4 GB, aqui no se usa) y el trozo final (pitches = MAX_CE_PITCH, LINE_LENGTH = bytes, 1 linea).
- * Para probar multilinea se usa pitch = LINE_LENGTH = Bytes y LineCount > 1.
- * Nota: 0x606|0x80 = 0x686 llevaria REMAP_ENABLE; la lista de campos de NVIDIA (REMAP_ENABLE=FALSE)
- * da 0x186 (1 linea) o 0x386 (multilinea), que es lo que se manda.
- */
-static
-NTSTATUS
-WvGpuPipelineLinear(
-    _In_ PVOID Context,
-    _In_ ULONG SrcVa,
-    _In_ ULONG DstVa,
-    _In_ ULONG LineLength,
-    _In_ ULONG LinePitch,       /* WV_MAX_CE_PITCH (trozo final de NVIDIA) o la longitud de linea (multilinea) */
-    _In_ ULONG LineCount,
-    _In_ PCSTR What)
-{
-    PULONG W;
-    ULONG N = 0, Launch;
-
-    if (!g_WvPaging.Buffer || !g_WvPaging.hContext)
-        return STATUS_UNSUCCESSFUL;
-
-    Launch = WV_LD_NON_PIPELINED | WV_LD_FLUSH_TRUE | WV_LD_SEMAPHORE_NONE | WV_LD_INTERRUPT_NONE |
-             WV_LD_SRC_PITCH | WV_LD_DST_PITCH | ((LineCount > 1) ? WV_LD_MULTI_LINE : 0);
-
-    RtlZeroMemory(g_WvPaging.Buffer, 0x200);
-    W = (PULONG)(g_WvPaging.Buffer + 0x48);
-
-    W[N++] = 0x20018014; W[N++] = 0x00000000;        /* SET_REFERENCE, como el canal que si funciona */
-    W[N++] = 0x2001800b; W[N++] = 0x48000001;        /* MEM_OP del Fill */
-    W[N++] = 0x20088100;                             /* PACK_CMD_INC_NEW(subch 4, OFFSET_IN_UPPER, 8) */
-    W[N++] = 0;           /* NvU64_HI32(srcAddress) */
-    W[N++] = SrcVa;       /* NvU64_LO32(srcAddress) */
-    W[N++] = 0;           /* NvU64_HI32(dstAddress) */
-    W[N++] = DstVa;       /* NvU64_LO32(dstAddress) */
-    W[N++] = LinePitch;   /* PITCH_IN */
-    W[N++] = LinePitch;   /* PITCH_OUT */
-    W[N++] = LineLength;  /* LINE_LENGTH_IN */
-    W[N++] = LineCount;   /* LINE_COUNT */
-    W[N++] = 0x200180c0; W[N++] = Launch;            /* PACK_CMD_INC_NEW(subch 4, LAUNCH_DMA, 1) */
-
-    if (g_WvPaging.Private)
-        ((PULONG)g_WvPaging.Private)[1] = 0x48 + N * 4;
-
-    DPRINT1("DxgKrnl: wvidpn: ===== GPU: pipelineLinearTransfer %s: VA 0x%lx -> 0x%lx, linea %lu, pitch %08lx, lineas %lu, launch %04lx, %lu palabras =====\n",
-            What, SrcVa, DstVa, LineLength, LinePitch, LineCount, Launch, N);
-    WvDumpCmd(What, W, N);
-
-    return WvSubmitPaging(Context, 0x48, 0x48 + N * 4, 0, What);
-}
-
-/* Una prueba de la copia lineal de NVIDIA: canario (Fill del driver) delante y detras. */
-static
-BOOLEAN
-WvLinearOne(
-    _In_ PVOID Context,
-    _In_ PULONG SrcRam,
-    _In_ BOOLEAN FromAperture,
-    _In_ ULONG LinePitch,
-    _In_ ULONG Lines,
-    _In_ PCSTR Name)
-{
-    ULONG Pre, Res[4], Post, X, Exp = FromAperture ? 0x00123456 : 0x00CC77CC;
-
-    SrcRam[0] = SrcRam[1] = 0x00123456;
-    Pre = WvCanary(Context);
-    if (Pre != 0x00CC77CC)
-        Pre = WvCanary(Context);
-    WvVramSet(0x308000, 0x22222222, 16);
-    WvGpuPipelineLinear(Context, FromAperture ? 0x800000 : 0x50300000, 0x50308000, 0x40,
-                        LinePitch == 0 ? WV_MAX_CE_PITCH : LinePitch, Lines, Name);
-    WvSettle(200);
-    for (X = 0; X < 4; X++)
-        Res[X] = DxgkIntProbeVramRead1(0x308000 + X * 4);
-    Post = WvCanary(Context);
-    DPRINT1("DxgKrnl: wvidpn: LINEAL NVIDIA [%s]: canario previo %08lx, destino %08lx %08lx %08lx %08lx (esperado %08lx, 22222222 = nada), canario posterior %08lx%s\n",
-            Name, Pre, Res[0], Res[1], Res[2], Res[3], Exp, Post, Post != 0x00CC77CC ? " [MATA EL CANAL]" : "");
-    if (Res[0] == Exp)
-    {
-        DPRINT1("DxgKrnl: wvidpn: *** LA COPIA LINEAL DE NVIDIA COPIA [%s] ***\n", Name);
-        if (!g_WvProven.Kind)
-        {
-            g_WvProven.Kind = 2;
-            g_WvProven.NvVariant = (LinePitch == 0) ? 0 : 1;
-            g_WvProven.V.LineLen = 0x40;
-            g_WvProven.V.LineCount = Lines;
-            g_WvProven.V.Pattern = LinePitch;
-        }
-        return TRUE;
-    }
-    return FALSE;
-}
-
-/* Copias SIN remap (no cuelgan el motor): primero a la VRAM, luego leyendo la apertura. */
-static
-VOID
-WvLinearExperiments(
-    _In_ PVOID Context,
-    _In_ PULONG SrcRam)
-{
-    BOOLEAN Any = FALSE;
-
-    Any |= WvLinearOne(Context, SrcRam, FALSE, 0, 1, "L1 VRAM->VRAM, trozo final (pitch MAX_CE_PITCH)");
-    Any |= WvLinearOne(Context, SrcRam, FALSE, 0x40, 1, "L2 VRAM->VRAM, 1 linea, pitch 0x40");
-    Any |= WvLinearOne(Context, SrcRam, FALSE, 0x40, 4, "L3 VRAM->VRAM, multilinea 4x0x40");
-    Any |= WvLinearOne(Context, SrcRam, TRUE, 0, 1, "L4 apertura->VRAM, trozo final");
-    Any |= WvLinearOne(Context, SrcRam, TRUE, 0x40, 1, "L5 apertura->VRAM, 1 linea, pitch 0x40");
-    if (Any)
-        g_WvGpuCopyReady = TRUE;
-    DPRINT1("DxgKrnl: wvidpn: LINEAL NVIDIA: %s\n", Any ? "ALGUNA VARIANTE COPIA" : "ninguna variante copia");
-}
-
-/* Una prueba GOB: canario (Fill del driver) y luego el comando con la fuente en GOB. */
-static
-VOID
-WvGobOne(
-    _In_ PVOID Context,
-    _In_ ULONG Comps,
-    _In_ const WV_DCOPY_VARIANT *V,
-    _In_ PCSTR Name)
-{
-    ULONG X, Pre, Res[4], Post;
-
-    Pre = WvCanary(Context);
-    if (Pre != 0x00CC77CC)
-        Pre = WvCanary(Context);
-    WvVramSet(0x308000, 0x22222222, 16);
-    WvGpuDriverCopy(Context, 0x800000, 0x50308000, Comps, V, Name);
-    WvSettle(200);
-    for (X = 0; X < 4; X++)
-        Res[X] = DxgkIntProbeVramRead1(0x308000 + X * 4);
-    Post = WvCanary(Context);
-    DPRINT1("DxgKrnl: wvidpn: GOB [%s] launch %04lx comps %08lx srcblk %08lx: destino %08lx %08lx %08lx %08lx (esperado 00a00000 00a00001 00a00002 00a00003; 22222222 = nada), canario previo %08lx posterior %08lx%s\n",
-            Name, V->Launch, Comps, V->SrcBlk, Res[0], Res[1], Res[2], Res[3], Pre, Post,
-            Post != 0x00CC77CC ? " [MATA EL CANAL]" : "");
-    if (Res[0] == 0x00A00000 && Res[1] == 0x00A00001 && Res[2] == 0x00A00002 && Res[3] == 0x00A00003)
-    {
-        DPRINT1("DxgKrnl: wvidpn: *** LA COPIA LEE EL ORIGEN GOB Y LO REORDENA [%s] ***\n", Name);
-        if (!g_WvProven.Kind)
-            g_WvProven.Kind = 3;
-        g_WvGpuCopyReady = TRUE;
-    }
-    else if (Res[0] == 0x00A00000)
-        DPRINT1("DxgKrnl: wvidpn: *** LA COPIA LEE EL ORIGEN GOB [%s] (orden no confirmado) ***\n", Name);
-}
-
-/*
- * Origen en formato GOB, en un canal VIVO (Fill del driver = canario antes de cada prueba). La sombra
- * de prueba (VA 0x800000) se reordena con el swizzle de la presentacion (DxgkIntProbeSwizzleIndex =
- * ProbeSwizzleLocal): el pixel (X, Y) vale 0x00A00000 + (Y << 8) + X.
- * SetSrcBlockSize de verdad: WV_BLOCK_SIZE(log2GobsPerBlock.x/y/z) con GOB_HEIGHT_FERMI_8; el bloque
- * de la sombra es de 16 GOBs de alto (log2 y = 4) => WV_PROBE_BLOCK_SIZE = 0x1040. Ancho/alto del
- * destino en BYTES/filas, como pipelineSwizzleTransfer. Lanzamiento: SRC BLOCKLINEAR (bit 7 = 0),
- * DST PITCH (bit 8 = 1), REMAP_ENABLE (bit 10 = 1) = 0x706; SetRemapComponents con DST_X = SRC_X (0x03136610).
- * Remap = Remap TRUE: cuelga el motor y va en WvRemapExperiments, al final de todo.
- */
-static
-VOID
-WvGobExperiments(
-    _In_ PVOID Context,
-    _In_ PULONG SrcRam,
-    _In_ BOOLEAN Remap)
-{
-    ULONG X, Y;
-    WV_DCOPY_VARIANT V;
-
-    for (X = 0; X < 0x4000; X++)
-        SrcRam[X] = 0x00DEAD00;
-    for (Y = 0; Y < 8; Y++)
-        for (X = 0; X < 16; X++)
-            SrcRam[DxgkIntProbeSwizzleIndex(X, Y)] = 0x00A00000 + (Y << 8) + X;
-
-    if (!Remap)
-    {
-        /* G1: GOB -> pitch, SIN remap: LINE_LENGTH en bytes (64 = 16 pixeles). No puede colgar el motor. */
-        V = g_WvDCopyVariants[0];
-        V.Pattern = 0; V.LineLen = 64; V.Width = 64; V.Height = 8;
-        V.Launch = WV_LAUNCH_GOB_NOREMAP; V.SrcBlk = WV_PROBE_BLOCK_SIZE;
-        WvGobOne(Context, 0x00030004, &V, "G1 GOB sin remap");
-
-        /* G2: igual con el bloque 0x1000 (log2 = 0). */
-        V.SrcBlk = WV_BLOCK_SIZE(0U, 0U, 0U);
-        WvGobOne(Context, 0x00030004, &V, "G2 GOB sin remap, bloque 0x1000");
-    }
-    else
-    {
-        /* G3: la prueba de NVIDIA (DST_X = SRC_X, launch 0x706, SetSrcBlockSize real): cuelga el motor, va al final. */
-        V = g_WvDCopyVariants[0];
-        V.Pattern = 0; V.LineLen = 16; V.Width = 64; V.Height = 8;
-        V.Launch = WV_LAUNCH_GOB_REMAP; V.SrcBlk = WV_PROBE_BLOCK_SIZE;
-        WvGobOne(Context, 0x03136610, &V, "G3 GOB con remap NVIDIA");
-    }
-
-    for (X = 0; X < 0x4000; X++)
-        SrcRam[X] = 0x00123456;
-}
-
-/*
- * Todo lo que usa REMAP_ENABLE con DST_X = SRC_X. Con ese remap el motor de esta GPU se cuelga
- * (no hay interrupcion y el canal no vuelve): por eso va al FINAL de los experimentos.
- */
-static
-VOID
-WvRemapExperiments(
-    _In_ PVOID Context,
-    _In_ PULONG SrcRam)
-{
-    const ULONG ApSrc = 0x800000;
-
-    /* G3 (GOB con remap NVIDIA) y las copias NVIDIA con remap: la primera que cuelga invalida las siguientes. */
-    WvGobExperiments(Context, SrcRam, TRUE);
-    {
-        static const ULONG WithRemap[3] = { 0, 1, 2 };
-
-        WvNvLinearTry(Context, WithRemap, 3);
-    }
-
-    /*
-     * TAREA 2, copia H: la GPU lee el origen de prueba (VA 0x800000, mapeado en la
-     * apertura) y lo copia a la fisica 0x308000. Con la tabla del driver copiada tal
-     * cual a la VRAM debe salir 00123456. Se hace con un canario antes y otro despues.
-     */
-    {
-        ULONG Pre, Res, Post;
-
-        SrcRam[0] = 0x00123456;
-        Pre = WvCanary(Context);
-        if (Pre != 0x00CC77CC)
-            Pre = WvCanary(Context);
-        WvVramSet(0x308000, 0x22222222, 16);
-        WvGpuDriverCopy(Context, ApSrc, 0x50308000, 0x00030000, &g_WvDCopyVariants[0], "copia H");
-        WvSettle(200);
-        Res = DxgkIntProbeVramRead1(0x308000);
-        WvSettle(200);
-        Post = WvCanary(Context);
-        DPRINT1("DxgKrnl: wvidpn: H (GPU lee VA 0x%lx): canario previo %08lx, destino 0x308000 = %08lx (00123456 = LEE LA RAM, 22222222 = nada), canario posterior %08lx\n",
-                ApSrc, Pre, Res, Post);
-        if (Res == 0x00123456)
-        {
-            DPRINT1("DxgKrnl: wvidpn: *** H: LA GPU LEE LA RAM POR LA APERTURA ***\n");
-            if (!g_WvProven.Kind)
-            {
-                g_WvProven.Kind = 1;
-                g_WvProven.Comps = 0x00030000;
-                g_WvProven.V = g_WvDCopyVariants[0];
-            }
-            g_WvGpuCopyReady = TRUE;
-        }
-    }
-
-
-    /*
-     * 20-nov (log 03:04, tabla del driver ya en la VRAM): la GPU lee la apertura. Se prueba la
-     * copia con el remap de NVIDIA y combinaciones de bits. Cambia SOLO Components, patron,
-     * launch y origen respecto al comando del canario (que si funciona). Origen A = VA 0x800000
-     * (RAM por la apertura, 00123456); origen B = VA 0x50300000 (canario 00cc77cc en la VRAM).
-     * Con patron 0: si el motor lee SRC_X sale el valor del origen; si lee CONST_A, sale 0.
-     */
-    {
-        static const struct { ULONG Comps; PCSTR Name; } Cm[] = {
-            { 0x03136610, "NVIDIA 03136610" },
-            { 0x00030010, "00030010 (DST_X=SRC_X, DST_Y=SRC_Y)" },
-            { 0x00036610, "00036610 (+DST_Z/W=NO_WRITE)" },
-            { 0x01036610, "01036610 (NUM_SRC=0, NUM_DST=1)" },
-            { 0x00130010, "00130010 (NUM_SRC=1)" },
-        };
-        static const struct { ULONG Launch; BOOLEAN Phys; PCSTR Name; } Ln[] = {
-            { 0x0606, FALSE, "launch 0606, destino VA" },
-            { 0x2606, TRUE,  "launch 2606, destino fisico" },
-        };
-        ULONG ci, li, si, pi;
-
-        for (ci = 0; ci < 5; ci++)
-        for (li = 0; li < 2; li++)
-        for (si = 0; si < 2; si++)
-        for (pi = 0; pi < 2; pi++)
-        {
-            WV_DCOPY_VARIANT V = g_WvDCopyVariants[0];
-            ULONG Src = si ? 0x50300000 : ApSrc, Exp = si ? 0x00CC77CC : 0x00123456;
-            ULONG Pre, Res, Post;
-
-            if (si && !pi)
-                continue;       /* el origen B solo con patron 0: distingue SRC_X de CONST_A */
-            V.Pattern = pi ? 0 : 0x00CC77CC;
-            V.Launch = Ln[li].Launch;
-            V.DstPhys = Ln[li].Phys;
-            SrcRam[0] = 0x00123456;
-            Pre = WvCanary(Context);
-            if (Pre != 0x00CC77CC)
-                Pre = WvCanary(Context);
-            WvVramSet(0x308000, 0x22222222, 16);
-            WvGpuDriverCopy(Context, Src, 0x50308000, Cm[ci].Comps, &V, "copia remap NVIDIA");
-            WvSettle(200);
-            Res = DxgkIntProbeVramRead1(0x308000);
-            WvSettle(200);
-            Post = WvCanary(Context);
-            DPRINT1("DxgKrnl: wvidpn: REMAP %s, %s, origen %s, patron %08lx: canario previo %08lx, destino %08lx (origen %08lx, 22222222 = nada), canario posterior %08lx%s\n",
-                    Cm[ci].Name, Ln[li].Name, si ? "B VRAM" : "A apertura", V.Pattern, Pre, Res, Exp, Post,
-                    Post != 0x00CC77CC ? " [MATA EL CANAL]" : "");
-            if (Res == Exp)
-            {
-                DPRINT1("DxgKrnl: wvidpn: *** REMAP %s COPIA EL ORIGEN (%s) ***\n", Cm[ci].Name, Ln[li].Name);
-                if (!g_WvProven.Kind)
-                {
-                    g_WvProven.Kind = 1;
-                    g_WvProven.Comps = Cm[ci].Comps;
-                    g_WvProven.V = V;
-                }
-                g_WvGpuCopyReady = TRUE;
-            }
-        }
-    }
-
-    /* PASO 0a: copia = Fill del driver con direcciones y remap cambiados, tras un Fill (canal preparado). */
-    {
-        /*
-         * 0x03136610 = 2 componentes de origen de 4 B -> 4 de destino: lee 8 B por
-         * elemento (128 KB), se sale de la VA mapeada (0x300000-0x320000) y mata el
-         * canal (log 20-nov 01:31). La copia 1:1 de 4 B es DST_X=SRC_X, tamano 4 B,
-         * 1 componente: 0x00030000 (el Fill es lo mismo con DST_X=CONST_A, 0x00030004).
-         */
-        static const ULONG Comps[] = { 0x00030000, 0x03136610 };
-        ULONG ci, vi, Pre, Res, Can, Won = 0;
-        const WV_DCOPY_VARIANT *WonV = NULL;
-
-        for (vi = 0; vi < sizeof(g_WvDCopyVariants) / sizeof(g_WvDCopyVariants[0]) && !Won; vi++)
-        for (ci = 0; ci < sizeof(Comps) / sizeof(Comps[0]) && !Won; ci++)
-        {
-            const WV_DCOPY_VARIANT *V = &g_WvDCopyVariants[vi];
-
-            /* Canario al principio de cada variante: si el canal murio, el Fill lo revive. */
-            Pre = WvCanary(Context);
-            if (Pre != 0x00CC77CC)
-                Pre = WvCanary(Context);
-            WvVramSet(0x308000, 0x22222222, 16);
-            WvGpuDriverCopy(Context, 0x50300000, 0x50308000, Comps[ci], V, "copia del Fill del driver");
-            Res = DxgkIntProbeVramRead1(0x308000);
-            Can = WvCanary(Context);
-            DPRINT1("DxgKrnl: wvidpn: COPIA DEL FILL DEL DRIVER: variante %s, componentes %08lx, canario previo %08lx, destino fisico 0x308000 = %08lx (copia = 00cc77cc, nada = 22222222), canario despues %08lx\n",
-                    V->Name, Comps[ci], Pre, Res, Can);
-            if (Res == 0x00CC77CC)
-            {
-                Won = Comps[ci];
-                WonV = V;
-                if (!g_WvProven.Kind)
-                {
-                    g_WvProven.Kind = 1;
-                    g_WvProven.Comps = Comps[ci];
-                    g_WvProven.V = *V;
-                }
-            }
-            else if (Can != 0x00CC77CC)
-                DPRINT1("DxgKrnl: wvidpn: la variante %s (componentes %08lx) mata el canal\n", V->Name, Comps[ci]);
-        }
-
-        if (Won)
-        {
-            DPRINT1("DxgKrnl: wvidpn: *** LA GPU COPIO con el comando del Fill del driver (componentes %08lx) ***\n", Won);
-            g_WvGpuCopyReady = TRUE;
-            g_WvDriverCopyOk = TRUE;
-            if (g_WvShadow)
-                g_WvShadow[0] = 0x00123456;
-            WvVramSet(0x308000, 0x22222222, 16);
-            WvCanary(Context);
-            WvGpuDriverCopy(Context, 0x810000, 0x50308000, Won, WonV, "copia de la sombra (Fill del driver)");
-            DPRINT1("DxgKrnl: wvidpn: COPIA DE LA SOMBRA (VA 0x810000) con el comando del driver: destino %08lx (copia = 00123456, nada = 22222222)\n",
-                    DxgkIntProbeVramRead1(0x308000));
-            WvCanary(Context);
-        }
-    }
-
-}
-
-/* Prueba variantes de WvGpuNvLinearCopy; true y g_WvNvCopyVariant si alguna copia. */
-static
-BOOLEAN
-WvNvLinearTry(
-    _In_ PVOID Context,
-    _In_ const ULONG *Order,
-    _In_ ULONG Count)
-{
-    ULONG k;
-
-    for (k = 0; k < Count; k++)
-    {
-        ULONG Res, Can, Pre, Var = Order[k];
-
-        Pre = WvCanary(Context);
-        if (Pre != 0x00CC77CC)
-            Pre = WvCanary(Context);     /* segundo intento de revivir */
-        WvVramSet(0x308000, 0x22222222, 16);
-        WvGpuNvLinearCopy(Context, 0x50300000, 0x308000, 1024, Var, "copia NVIDIA");
-        Res = DxgkIntProbeVramRead1(0x308000);
-        Can = WvCanary(Context);
-        DPRINT1("DxgKrnl: wvidpn: COPIA NVIDIA variante %lu: canario previo %08lx, destino fisico 0x308000 = %08lx (copia = 00cc77cc, nada = 22222222), canario despues %08lx\n",
-                Var, Pre, Res, Can);
-        if (Res == 0x00CC77CC)
-        {
-            DPRINT1("DxgKrnl: wvidpn: *** LA GPU COPIA con el comando de NVIDIA (variante %lu) ***\n", Var);
-            g_WvGpuCopyReady = TRUE;
-            g_WvNvCopyVariant = Var;
-            if (!g_WvProven.Kind)
-            {
-                g_WvProven.Kind = 4;
-                g_WvProven.NvVariant = Var;
-            }
-            return TRUE;
-        }
-        if (Can != 0x00CC77CC)
-            DPRINT1("DxgKrnl: wvidpn: la variante %lu mata el canal (se sigue con la siguiente)\n", Var);
-    }
-    return FALSE;
-}
-
-static
-VOID
-WvProvenCopy(
-    _In_ PVOID Context,
-    _In_ ULONG SrcVa,
-    _In_ ULONG DstVa,
-    _In_ PCSTR What)
-{
-    switch (g_WvProven.Kind)
-    {
-        case 1:
-            WvGpuDriverCopy(Context, SrcVa, DstVa, g_WvProven.Comps, &g_WvProven.V, What);
-            break;
-        case 2:
-            WvGpuPipelineLinear(Context, SrcVa, DstVa, g_WvProven.V.LineLen,
-                                g_WvProven.V.Pattern ? g_WvProven.V.Pattern : WV_MAX_CE_PITCH,
-                                g_WvProven.V.LineCount, What);
-            break;
-        case 4:
-            WvGpuNvLinearCopy(Context, SrcVa, DstVa & 0x0FFFFFFF, 1024, g_WvProven.NvVariant, What);
-            break;
-        default:
-            break;
-    }
-}
-
-/*
- * HITO: solo si alguna prueba copio. Mapea la sombra completa en la apertura (VA 0x810000), copia
- * desde ella, mide el rango de la GPU con Fills (+0x80000 .. +0x2F0000 sobre 0x300000) y, si cubre la
- * pantalla (3 MB), activa la presentacion por GPU.
- */
-static
-VOID
-WvGpuMilestone(
-    _In_ PVOID Context)
-{
-    static const ULONG Offs[] = { 0x80000, 0x100000, 0x200000, 0x2F0000 };
-    WV_ARG_BUILDPAGINGBUFFER Arg;
-    PMDL Mdl;
-    ULONG Bytes, o, Res;
-    NTSTATUS Status;
-
-    if (!g_WvProven.Kind || g_WvProven.Kind == 3 || !g_WvShadow)
-    {
-        DPRINT1("DxgKrnl: wvidpn: HITO: sin copia lineal demostrada (tipo %lu): no se activa la presentacion por GPU\n",
-                g_WvProven.Kind);
-        return;
-    }
-    if (WvCanary(Context) != 0x00CC77CC && WvCanary(Context) != 0x00CC77CC)
-    {
-        DPRINT1("DxgKrnl: wvidpn: HITO: el canal esta muerto tras las pruebas: no se activa\n");
-        return;
-    }
-
-    Bytes = g_WvShadowWidth * g_WvShadowHeight * 4;
-    Mdl = IoAllocateMdl(g_WvShadow, Bytes, FALSE, FALSE, NULL);
-    if (!Mdl)
-        return;
-    MmBuildMdlForNonPagedPool(Mdl);
-    RtlZeroMemory(&Arg, sizeof(Arg));
-    Arg.Operation = WV_OP_MAP_APERTURE_SEGMENT;
-    Arg.MapApertureSegment.SegmentId = WV_APERTURE_SEGMENT;
-    Arg.MapApertureSegment.OffsetInPages = WV_PAGING_BUFFER_SIZE / PAGE_SIZE + 16;
-    Arg.MapApertureSegment.NumberOfPages = Bytes / PAGE_SIZE;
-    Arg.MapApertureSegment.pMdl = Mdl;
-    Status = WvBuildAndSubmit(Context, &Arg, "hito: mapeo de la sombra completa");
-    DPRINT1("DxgKrnl: wvidpn: HITO: mapeo de la sombra (%lu paginas) -> 0x%lx\n", Bytes / PAGE_SIZE, (ULONG)Status);
-    if (!NT_SUCCESS(Status))
-        return;     /* el MDL se queda: la apertura lo referencia */
-
-    g_WvShadow[0] = 0x00123456;
-    WvCanary(Context);
-    WvVramSet(0x308000, 0x22222222, 16);
-    WvProvenCopy(Context, 0x810000, 0x50308000, "hito: copia de la sombra");
-    Res = DxgkIntProbeVramRead1(0x308000);
-    DPRINT1("DxgKrnl: wvidpn: HITO: copia desde 0x810000: destino %08lx (00123456 = la GPU lee la sombra)\n", Res);
-    if (Res != 0x00123456)
-        return;
-    g_WvShadowGpuOk = TRUE;
-
-    for (o = 0; o < sizeof(Offs) / sizeof(Offs[0]); o++)
-    {
-        ULONG Phys = 0x300000 + Offs[o];
-
-        WvVramSet(Phys, 0x22222222, 16);
-        WvGpuReplayFill(Context, 0x50000000 + Phys, 0x50000000 + Phys, 0x00CC77CC, TRUE, 0x1040, 0x80, 0x80, "rango");
-        Res = DxgkIntProbeVramRead1(Phys);
-        DPRINT1("DxgKrnl: wvidpn: RANGO: Fill en la fisica 0x%lx -> %08lx (00cc77cc = alcanza)\n", Phys, Res);
-        if (Res != 0x00CC77CC)
-            break;
-        g_WvGpuRange = Offs[o] + 0x10000;
-    }
-    if (WvCanary(Context) != 0x00CC77CC)
-        WvCanary(Context);
-    DPRINT1("DxgKrnl: wvidpn: HITO: rango de la GPU 0x%lx bytes, la pantalla necesita %lu\n", g_WvGpuRange, Bytes);
-    if (g_WvGpuRange >= 0x300000 && g_WvGpuRange >= Bytes)
-    {
-        g_WvGpuFillPrimaryOk = TRUE;
-        g_WvGpuPresent = TRUE;
-        g_WvMoveScanout = TRUE;
-        DPRINT1("DxgKrnl: wvidpn: *** HITO: PRESENTACION POR GPU ACTIVADA (rango %lu >= %lu) ***\n", g_WvGpuRange, Bytes);
-    }
 }
 
 static
@@ -3152,29 +2487,7 @@ WvBlitExperiments(
                   sizeof(g_WvDriverFillCopy) / 4);
 
     C[0] = WvCanary(Context);
-    DPRINT1("DxgKrnl: wvidpn: avances DESPUES del primer Fill del driver: %ld (cerca %s)\n",
-            DxgkIntFenceAdvanceCount(), g_WvCanaryFenceOk ? "completada" : "NO completada");
-    DxgkIntNotifyDump("tras el primer Fill del canario");
     DPRINT1("DxgKrnl: wvidpn: CANARIO inicial: %08lx (esperado 00cc77cc)\n", C[0]);
-    if (C[0] != 0x00CC77CC)
-        C[0] = WvCanary(Context);
-    if (C[0] != 0x00CC77CC && !g_WvCanaryFenceOk)
-    {
-        DPRINT1("DxgKrnl: wvidpn: *** LA GPU NO EJECUTA NADA en este arranque (avances %ld, el Fill no se completo): el canario no es valido y no hay nada que medir. Probable arranque en caliente; con arranque en frio, mirar DxgkIntProbeHardware/DxgkIntProbeSchedule y el nvlog (rechazos del PBDMA) ***\n",
-                DxgkIntFenceAdvanceCount());
-        return;
-    }
-    if (C[0] != 0x00CC77CC)
-    {
-        /* Log 20-nov 03:17: el canal estaba muerto desde el PRIMER Fill del arranque, antes de cualquier remap. */
-        DPRINT1("DxgKrnl: wvidpn: *** CANAL MUERTO DESDE EL ARRANQUE (canario %08lx): no se hace ningun experimento. Hace falta un arranque EN FRIO (apagar del todo): un reinicio en caliente deja la GPU colgada por la sesion anterior ***\n",
-                C[0]);
-        return;
-    }
-
-
-    WvGobExperiments(Context, SrcRam, FALSE);
-    WvLinearExperiments(Context, SrcRam);
 
     /*
      * Extension de la VA mapeada: el Fill que funciona usa VA == fisica +
@@ -3221,7 +2534,7 @@ WvBlitExperiments(
 
         for (e = 0; e < 3; e++)
         {
-            ULONG Pre, Res, Can, Can2;
+            ULONG Pre, Res, Can;
 
             Pre = WvCanary(Context);
             if (Pre != 0x00CC77CC)
@@ -3231,28 +2544,90 @@ WvBlitExperiments(
             WvGpuReplayFillEx(Context, EFG[e].In, EFG[e].Out, 0x00CC77CC, TRUE, 0x1040, 0x80, 0x80, EFG[e].Launch, "variante canario EFG");
             Res = DxgkIntProbeVramRead1(0x308000);
             Can = DxgkIntProbeVramRead1(0x300000);
-            Can2 = Can;
             DPRINT1("DxgKrnl: wvidpn: VARIANTE CANARIO %s: canario previo %08lx, fisica 0x308000 = %08lx, fisica 0x300000 = %08lx (00cc77cc = escrito, 22222222/11111111 = nada)\n",
                     EFG[e].Name, Pre, Res, Can);
             Can = WvCanary(Context);
             DPRINT1("DxgKrnl: wvidpn: VARIANTE CANARIO %s: canal despues del canario: %08lx (00cc77cc = vivo)\n",
                     EFG[e].Name, Can);
             if (Res == 0x00CC77CC)
-            {
                 DPRINT1("DxgKrnl: wvidpn: *** VARIANTE %s ESCRIBE EN 0x308000 ***\n", EFG[e].Name);
-                /* F no cuenta: tambien escribio en 0x300000 (ambigua). E y G son limpias. */
-                if (e != 1 && Can2 == 0x11111111)
-                    g_WvGpuReachable = TRUE;
-            }
         }
-
     }
 
-    /* Variantes de la copia NVIDIA SIN remap (3, 4): no cuelgan. Las 0-2 llevan remap y van al final. */
+    /* PASO 0a: copia = Fill del driver con direcciones y remap cambiados, tras un Fill (canal preparado). */
     {
-        static const ULONG NoRemap[2] = { 3, 4 };
+        /*
+         * 0x03136610 = 2 componentes de origen de 4 B -> 4 de destino: lee 8 B por
+         * elemento (128 KB), se sale de la VA mapeada (0x300000-0x320000) y mata el
+         * canal (log 20-nov 01:31). La copia 1:1 de 4 B es DST_X=SRC_X, tamano 4 B,
+         * 1 componente: 0x00030000 (el Fill es lo mismo con DST_X=CONST_A, 0x00030004).
+         */
+        static const ULONG Comps[] = { 0x00030000, 0x03136610 };
+        ULONG ci, vi, Pre, Res, Can, Won = 0;
+        const WV_DCOPY_VARIANT *WonV = NULL;
 
-        WvNvLinearTry(Context, NoRemap, 2);
+        for (vi = 0; vi < sizeof(g_WvDCopyVariants) / sizeof(g_WvDCopyVariants[0]) && !Won; vi++)
+        for (ci = 0; ci < sizeof(Comps) / sizeof(Comps[0]) && !Won; ci++)
+        {
+            const WV_DCOPY_VARIANT *V = &g_WvDCopyVariants[vi];
+
+            /* Canario al principio de cada variante: si el canal murio, el Fill lo revive. */
+            Pre = WvCanary(Context);
+            if (Pre != 0x00CC77CC)
+                Pre = WvCanary(Context);
+            WvVramSet(0x308000, 0x22222222, 16);
+            WvGpuDriverCopy(Context, 0x50300000, 0x50308000, Comps[ci], V, "copia del Fill del driver");
+            Res = DxgkIntProbeVramRead1(0x308000);
+            Can = WvCanary(Context);
+            DPRINT1("DxgKrnl: wvidpn: COPIA DEL FILL DEL DRIVER: variante %s, componentes %08lx, canario previo %08lx, destino fisico 0x308000 = %08lx (copia = 00cc77cc, nada = 22222222), canario despues %08lx\n",
+                    V->Name, Comps[ci], Pre, Res, Can);
+            if (Res == 0x00CC77CC)
+            {
+                Won = Comps[ci];
+                WonV = V;
+            }
+            else if (Can != 0x00CC77CC)
+                DPRINT1("DxgKrnl: wvidpn: la variante %s (componentes %08lx) mata el canal\n", V->Name, Comps[ci]);
+        }
+
+        if (Won)
+        {
+            DPRINT1("DxgKrnl: wvidpn: *** LA GPU COPIO con el comando del Fill del driver (componentes %08lx) ***\n", Won);
+            g_WvGpuCopyReady = TRUE;
+            g_WvDriverCopyOk = TRUE;
+            if (g_WvShadow)
+                g_WvShadow[0] = 0x00123456;
+            WvVramSet(0x308000, 0x22222222, 16);
+            WvCanary(Context);
+            WvGpuDriverCopy(Context, 0x810000, 0x50308000, Won, WonV, "copia de la sombra (Fill del driver)");
+            DPRINT1("DxgKrnl: wvidpn: COPIA DE LA SOMBRA (VA 0x810000) con el comando del driver: destino %08lx (copia = 00123456, nada = 22222222)\n",
+                    DxgkIntProbeVramRead1(0x308000));
+            WvCanary(Context);
+        }
+    }
+
+    for (k = 0; k < 5; k++)
+    {
+        ULONG Res, Can, Pre;
+
+        Pre = WvCanary(Context);
+        if (Pre != 0x00CC77CC)
+            Pre = WvCanary(Context);     /* segundo intento de revivir */
+        WvVramSet(0x308000, 0x22222222, 16);
+        WvGpuNvLinearCopy(Context, 0x50300000, 0x308000, 1024, k, "copia NVIDIA");
+        Res = DxgkIntProbeVramRead1(0x308000);
+        Can = WvCanary(Context);
+        DPRINT1("DxgKrnl: wvidpn: COPIA NVIDIA variante %lu: canario previo %08lx, destino fisico 0x308000 = %08lx (copia = 00cc77cc, nada = 22222222), canario despues %08lx\n",
+                k, Pre, Res, Can);
+        if (Res == 0x00CC77CC)
+        {
+            DPRINT1("DxgKrnl: wvidpn: *** LA GPU COPIA con el comando de NVIDIA (variante %lu) ***\n", k);
+            g_WvGpuCopyReady = TRUE;
+            g_WvNvCopyVariant = k;
+            break;
+        }
+        if (Can != 0x00CC77CC)
+            DPRINT1("DxgKrnl: wvidpn: la variante %lu mata el canal (se sigue con la siguiente)\n", k);
     }
 
     /* Es la primaria (fisica 0x0) alcanzable por la GPU? Fill a la VA 0x50000000. */
@@ -3282,9 +2657,9 @@ WvBlitExperiments(
      * PASO 1: copia dentro del rango mapeado (0x300000-0x310000).
      * Origen fisica 0x300000, destino fisica 0x308000.
      */
-    for (k = 0; k < 2; k++)
+    for (k = 0; k < 3; k++)
     {
-        static const ULONG Order[2] = { 0, 2 };     /* el modo 1 (remap) cuelga el motor: no se prueba aqui */
+        static const ULONG Order[3] = { 0, 2, 1 };
 
         Mode = Order[k];
         WvVramSet(0x300000, 0x31313131, 16);
@@ -3312,21 +2687,21 @@ WvBlitExperiments(
     SrcRam[0] = 0x00123456;
     if (g_WvShadow)
         g_WvShadow[0] = 0x00123456;
-    for (k = 0; k < 4; k++)
+    for (k = 0; k < 6; k++)
     {
-        static const ULONG Order[2] = { 0, 2 };
-        ULONG Src = (k < 2) ? ApSrc : 0x810000;
+        static const ULONG Order[3] = { 0, 2, 1 };
+        ULONG Src = (k < 3) ? ApSrc : 0x810000;
 
-        Mode = Order[k % 2];
+        Mode = Order[k % 3];
         WvVramSet(0x300000, 0x22222222, 16);
         WvGpuRawCopy(Context, Src, 0x50300000, Mode, "copia apertura->0x300000");
-        R[3 + (k % 2)] = DxgkIntProbeVramRead1(0x300000);
-        C[4 + (k % 2)] = WvCanary(Context);
+        R[3 + (k % 3)] = DxgkIntProbeVramRead1(0x300000);
+        C[4 + (k % 3)] = WvCanary(Context);
         DPRINT1("DxgKrnl: wvidpn: COPIA DE LA APERTURA A 0x300000: modo %lu (origen VA 0x%lx) -> %08lx [%s]\n",
-                Mode, Src, R[3 + (k % 2)], Names[Mode]);
-        if (R[3 + (k % 2)] == 0x00123456)
+                Mode, Src, R[3 + (k % 3)], Names[Mode]);
+        if (R[3 + (k % 3)] == 0x00123456)
             DPRINT1("DxgKrnl: wvidpn: *** LA GPU LEE LA APERTURA (VA 0x%lx, modo %lu) ***\n", Src, Mode);
-        if (C[4 + (k % 2)] != 0x00CC77CC)
+        if (C[4 + (k % 3)] != 0x00CC77CC)
         {
             DPRINT1("DxgKrnl: wvidpn: *** EL CANAL MUERE con la copia de la apertura modo %lu: se paran los experimentos ***\n", Mode);
             return;
@@ -3347,12 +2722,6 @@ WvBlitExperiments(
     }
     else
         DPRINT1("DxgKrnl: wvidpn: la GPU NO copia de la apertura a la VRAM con estas variantes\n");
-
-    /* ---- AL FINAL: todo lo que usa REMAP_ENABLE con DST_X=SRC_X (cuelga el motor, log 20-nov 03:17) ---- */
-    WvRemapExperiments(Context, SrcRam);
-
-    /* El hito va despues de todo: si el remap colgo el motor, el canario lo detecta y no se activa nada. */
-    WvGpuMilestone(Context);
 }
 
 
@@ -3563,37 +2932,18 @@ WvFillPrimary(
 
             if (NT_SUCCESS(Status))
             {
-                ULONG Try;
-                ULONG Probe0 = 0x11111111;
+                RtlZeroMemory(g_WvPaging.Buffer, WV_PAGING_BUFFER_SIZE);
+                RtlZeroMemory(&Arg, sizeof(Arg));
+                Arg.Operation = WV_OP_FILL;
+                Arg.Fill.hAllocation = hPrimary;
+                Arg.Fill.FillSize = 0x10000;
+                Arg.Fill.FillPattern = 0x00ABCDEF;
+                Arg.Fill.Destination.SegmentId = WV_PRIMARY_SEGMENT;
+                Arg.Fill.Destination.SegmentAddress = 0x300000;
 
-                /*
-                 * 20-nov: las copias de tabla (PDE a la VRAM) ya NO las hace la
-                 * CPU: llegan a la GPU tal cual las construye el driver. Si el
-                 * primer Fill falla con ese modo, se repite con la CPU.
-                 */
-                /* 20-nov 02:20: con la GPU el Fill no llega y E deja de funcionar: CPU. */
-                g_WvGpuTableCopy = FALSE;
-                for (Try = 0; Try < 2; Try++)
-                {
-                    RtlZeroMemory(g_WvPaging.Buffer, WV_PAGING_BUFFER_SIZE);
-                    RtlZeroMemory(&Arg, sizeof(Arg));
-                    Arg.Operation = WV_OP_FILL;
-                    Arg.Fill.hAllocation = hPrimary;
-                    Arg.Fill.FillSize = 0x10000;
-                    Arg.Fill.FillPattern = 0x00ABCDEF;
-                    Arg.Fill.Destination.SegmentId = WV_PRIMARY_SEGMENT;
-                    Arg.Fill.Destination.SegmentAddress = 0x300000;
-
-                    DxgkIntProbeVramWrite(0x300000, &Probe0, 1);
-                    DPRINT1("DxgKrnl: wvidpn: ===== GPU: relleno de 64 KB con 0x00ABCDEF en la VRAM fisica 0x300000 (copia de tabla por %s) =====\n",
-                            g_WvGpuTableCopy ? "la GPU" : "la CPU");
-                    DxgkIntProbeVramDump("destino antes", 0x300000, 4);
-                    Status = WvBuildAndSubmit(Context, &Arg, "relleno por la GPU");
-                    if (DxgkIntProbeVramRead1(0x300000) == 0x00ABCDEF || !g_WvGpuTableCopy)
-                        break;
-                    DPRINT1("DxgKrnl: wvidpn: *** el Fill no llego con la copia de tabla por la GPU: se vuelve a la CPU ***\n");
-                    g_WvGpuTableCopy = FALSE;
-                }
+                DPRINT1("DxgKrnl: wvidpn: ===== GPU: relleno de 64 KB con 0x00ABCDEF en la VRAM fisica 0x300000 =====\n");
+                DxgkIntProbeVramDump("destino antes", 0x300000, 4);
+                Status = WvBuildAndSubmit(Context, &Arg, "relleno por la GPU");
                 DxgkIntProbeVramDump("destino despues", 0x300000, 4);
                 DxgkIntProbeVramDump("destino despues", 0x30FFF0, 4);
 
@@ -3777,34 +3127,6 @@ WvFillPrimary(
     {
         ULONG Tick = 0;
         ULONG Total = 0;
-        ULONGLONG ScanBase = 0;
-
-        /*
-         * Scanout en la fisica 0x300000 (el rango que la GPU escribe: variantes
-         * E/G del log 20-nov 01:53). Si SetVidPnSourceAddress falla, se queda en
-         * 0x0 y el blit por CPU sigue como antes.
-         */
-        if (g_WvMoveScanout && g_WvGpuReachable && hPrimary && WvInMiniport(g_MiniportInitData.DxgkDdiSetVidPnSourceAddress))
-        {
-            WV_ARG_SETVIDPNSOURCEADDRESS Move;
-            NTSTATUS MoveStatus;
-
-            RtlZeroMemory(&Move, sizeof(Move));
-            Move.VidPnSourceId = 0;
-            Move.PrimarySegment = WV_PRIMARY_SEGMENT;
-            Move.PrimaryAddress = 0x300000;
-            Move.hAllocation = hPrimary;
-            Move.Flags = WV_SETVIDPNSOURCEADDRESS_MODECHANGE;
-            MoveStatus = ((WV_DDI)g_MiniportInitData.DxgkDdiSetVidPnSourceAddress)(Context, &Move);
-            DPRINT1("DxgKrnl: wvidpn: SCANOUT movido a la fisica 0x300000 (segmento %lu): SetVidPnSourceAddress -> 0x%lx\n",
-                    (ULONG)WV_PRIMARY_SEGMENT, (ULONG)MoveStatus);
-            if (NT_SUCCESS(MoveStatus))
-            {
-                ScanBase = 0x300000;
-                /* La cache del frente ya no vale: se vuelca todo a la nueva base. */
-                RtlFillMemory(g_WvFront, (SIZE_T)Width * Height * 4, 0xA5);
-            }
-        }
 
         DPRINT1("DxgKrnl: wvidpn: ===== PRESENTACION: la sombra %p (%lux%lu) se vuelca a la primaria por CPU (PRAMIN) =====\n",
                 g_WvShadow, Width, Height);
@@ -3830,7 +3152,7 @@ WvFillPrimary(
              * 1) SIEMPRE: el blit por CPU (PRAMIN). Es lo que dibuja el
              *    escritorio y NO depende de que la GPU funcione.
              */
-            Written = DxgkIntProbeVramBlit(ScanBase, g_WvShadow, g_WvFront, Width, Height, Width);
+            Written = DxgkIntProbeVramBlit(0, g_WvShadow, g_WvFront, Width, Height, Width);
 
             /*
              * 2) ENCIMA, solo si la GPU ha demostrado que copia
@@ -3838,13 +3160,7 @@ WvFillPrimary(
              *    presentacion por GPU. Cualquier fallo de la GPU solo apaga
              *    esta parte, nunca el blit de arriba.
              */
-            /*
-             * Fallback automatico (plan B): la GPU solo presenta si lee la RAM
-             * (g_WvShadowGpuOk) y alcanza toda la pantalla; si no, el blit por
-             * CPU a 0x300000 de arriba es lo que dibuja.
-             */
-            if (g_WvGpuPresent && g_WvGpuFillPrimaryOk && g_WvShadowGpuOk &&
-                g_WvGpuRange >= Width * Height * 4)
+            if (g_WvGpuPresent && g_WvGpuFillPrimaryOk)
             {
                 if (!g_WvGpuPresentReady)
                 {

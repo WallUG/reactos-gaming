@@ -230,9 +230,6 @@ DxgkIntFenceMoved(
 VOID
 DxgkIntFenceAdvanced(VOID);
 
-LONG
-DxgkIntFenceAdvanceCount(VOID);
-
 ULONG
 DxgkIntDmaCompletedFence(VOID);
 
@@ -282,11 +279,6 @@ VOID
 DxgkIntProbeVramPattern(
     _In_ ULONGLONG Physical,
     _In_ ULONG Size);
-
-ULONG
-DxgkIntProbeSwizzleIndex(
-    _In_ ULONG X,
-    _In_ ULONG Y);
 
 ULONG
 DxgkIntProbeVramBlit(

@@ -1609,12 +1609,6 @@ static volatile LONG g_FenceLast = -1;
 static volatile LONG g_FenceAdvanced;
 static volatile LONG g_FenceDpcEnqueued;
 
-LONG
-DxgkIntFenceAdvanceCount(VOID)
-{
-    return g_FenceAdvanced;
-}
-
 VOID
 DxgkIntFenceAdvanced(VOID)
 {
