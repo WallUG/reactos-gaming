@@ -80,7 +80,7 @@ static BOOLEAN g_WvShadowTaken;
 
 /* El experimento de envios a la GPU escribe en la tabla de paginas del
    miniport y no consigue que la GPU ejecute: apagado salvo para depurar */
-static BOOLEAN g_WvGpuExperiment = TRUE;
+static BOOLEAN g_WvGpuExperiment = FALSE;   /* log 20-nov 03:17: remap, GOB y copia no escriben; canal muerto */
 
 #define WV_TAG 'vwED'
 
