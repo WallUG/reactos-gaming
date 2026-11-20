@@ -276,6 +276,10 @@ VOID
 DxgkIntProbeChannelDump(VOID);
 
 VOID
+DxgkIntProbeMmuFaultDump(
+    _In_ PCSTR When);
+
+VOID
 DxgkIntProbeVramWrite(
     _In_ ULONGLONG Physical,
     _In_reads_(Words) const ULONG *Data,

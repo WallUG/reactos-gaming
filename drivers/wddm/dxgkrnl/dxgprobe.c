@@ -344,8 +344,8 @@ DxgkIntProbeChannelDump(VOID)
                 if (!D0 && !D1)
                     continue;
                 NonZero++;
-                DPRINT1("DxgKrnl: canales: canal %lu: PDE[%lu] VA 0x%08lx..0x%08lx en 0x%llx: %08lx %08lx -> tabla grande 0x%llx (valida %lu), tabla pequena 0x%llx\n",
-                        Ch, Idx, Idx << 27, (Idx << 27) + 0x07FFFFFF, Pd + Idx * 8, D0, D1,
+                DPRINT1("DxgKrnl: canales: canal %lu: PDE[%lu] VA 0x%llx..0x%llx en 0x%llx: %08lx %08lx -> tabla grande 0x%llx (valida %lu), tabla pequena 0x%llx\n",
+                        Ch, Idx, (ULONGLONG)Idx << 27, ((ULONGLONG)Idx << 27) + 0x07FFFFFF, Pd + Idx * 8, D0, D1,
                         Big, D0 & 1, Small);
                 /* Crudo en decimal y las 3 decodificaciones del puntero (sin desplazar, << 8, << 12). */
                 DPRINT1("DxgKrnl: canales: canal %lu: PDE[%lu] CRUDO dword0 %08lx (%lu) dword1 %08lx (%lu); puntero grande: sin desplazar 0x%lx, <<8 0x%llx, <<12 0x%llx; pequeno: sin desplazar 0x%lx, <<8 0x%llx, <<12 0x%llx\n",
@@ -430,6 +430,41 @@ DxgkIntProbeMmuInvalidate(
     DPRINT1("DxgKrnl: MMU invalidate por registros: PDB 0x%llx, 0x100C80 = %08lx (%s), 0x100CBC = %08lx\n",
             Pdb, Ctl, (Ctl & 0x8000) ? "terminado" : "SIN TERMINAR",
             READ_REGISTER_ULONG((PULONG)(g_ProbeBar0 + 0x100CBC)));
+}
+
+/*
+ * 20-nov (10.30): FALLOS DE LA MMU, solo lectura. Es lo que lee gf100_fifo_intr_fault de nouveau:
+ * PFIFO_INTR (0x2100) bit 28 = fallo de MMU; 0x259C = unidades que han fallado; por unidad u,
+ * 0x2800 + u*0x10: +0 instancia, +4/+8 VA (lo/hi), +0xC estado (bit 31 = valido, bits 3:0 =
+ * motivo, bit 6 = escritura, bits 12:8 = cliente). Dice POR QUE la copia no lee la ranura.
+ * No se limpia nada: solo se imprime.
+ */
+VOID
+DxgkIntProbeMmuFaultDump(
+    _In_ PCSTR When)
+{
+    ULONG Intr, Units, u, Shown = 0;
+
+    if (!ProbeMapWholeBar0())
+        return;
+    Intr = READ_REGISTER_ULONG((PULONG)(g_ProbeBar0 + 0x2100));
+    Units = READ_REGISTER_ULONG((PULONG)(g_ProbeBar0 + 0x259C));
+    DPRINT1("DxgKrnl: fallos MMU [%s]: PFIFO_INTR 0x2100 = %08lx (bit 28 = fallo MMU: %lu), unidades 0x259C = %08lx\n",
+            When, Intr, (Intr >> 28) & 1, Units);
+    for (u = 0; u < 32 && Shown < 8; u++)
+    {
+        ULONG Inst, Lo, Hi, St;
+
+        if (!(Units & (1u << u)))
+            continue;
+        Shown++;
+        Inst = READ_REGISTER_ULONG((PULONG)(g_ProbeBar0 + 0x2800 + u * 0x10));
+        Lo = READ_REGISTER_ULONG((PULONG)(g_ProbeBar0 + 0x2804 + u * 0x10));
+        Hi = READ_REGISTER_ULONG((PULONG)(g_ProbeBar0 + 0x2808 + u * 0x10));
+        St = READ_REGISTER_ULONG((PULONG)(g_ProbeBar0 + 0x280C + u * 0x10));
+        DPRINT1("DxgKrnl: fallos MMU [%s]: unidad %lu: instancia %08lx VA %08lx:%08lx estado %08lx (motivo %lu, escritura %lu, cliente %lu)\n",
+                When, u, Inst, Hi, Lo, St, St & 0xF, (St >> 6) & 1, (St >> 8) & 0x1F);
+    }
 }
 
 VOID

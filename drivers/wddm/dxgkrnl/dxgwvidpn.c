@@ -2924,6 +2924,12 @@ WvWindowExperiment(
 #ifndef WV_PRIMARY_PROBE
 #define WV_PRIMARY_PROBE 0
 #endif
+/*
+ * PTE de 4 KB de la tabla PEQUENA de la PDE[10] (0x7FAA0000, en VRAM, 32768 entradas de 8 bytes):
+ * indice = (VA - 0x50000000) >> 12. Para 0x50600000 el indice es 0x600 (no 0x6000: eso seria la VA
+ * 0x56000000) y la direccion 0x7FAA0000 + 0x600*8 = 0x7FAA3000.
+ */
+#define WV_SMALL_PTE_ADDR(Va) (0x7FAA0000ull + ((ULONGLONG)((Va) - 0x50000000u) >> 12) * 8)
 #define WV_PTE_SLOT_ADDR(Slot) (g_WvSavedPteAddr - 24 * 8 + (ULONGLONG)(Slot) * 8)
 #if WV_RAM_READ_EXP
 static BOOLEAN WvGpuReadRamExperiment(_In_ PVOID Context);
@@ -3374,6 +3380,50 @@ WvGpuReadRamExperiment(
     }
 
     /*
+     * 10.30 CONTROL EN LA TABLA PEQUENA: PTE de 4 KB de VRAM (kind 0xFE) en 0x7FAA3000 con la ranura
+     * 48 grande a cero. Si el destino lee 33333333, la tabla pequena vale y lo que falla es el tipo
+     * de la RAM. Si no, el problema no es el contenido de la PTE sino como la GPU llega a ella:
+     * se vuelca el registro de fallos de la MMU para ver el motivo.
+     */
+    if (Alive)
+    {
+        ULONG Pte[2], Zero[2] = { 0, 0 }, Seen = 0, Try;
+
+        WvReapplyDriverTableQuiet();
+        Pte[0] = (0x340000 >> 12 << 4) | 1;
+        Pte[1] = 0x00000FE0;
+        WvVramSet(0x340000, 0x33333333, 16);
+        DxgkIntProbeVramWrite(WV_PTE_SLOT_ADDR(48), Zero, 2);
+        DxgkIntProbeVramWrite(WV_SMALL_PTE_ADDR(0x50600000), Pte, 2);
+        DxgkIntProbeVramDump("PTE pequena 0x600 (control VRAM)", WV_SMALL_PTE_ADDR(0x50600000), 4);
+        for (Try = 0; Try < 3 && Seen != 0x33333333; Try++)
+        {
+            WvGpuTlbInvalidate(Context, Try == 0 ? 3 : Try == 1 ? 0 : 1);
+            WvVramSet(0x308000, 0x11111111, 16);
+            WvGpuReplayFillEx(Context, 0x50600000, 0x50308000, 0, FALSE, 0x1040, 0x80, 0x1, 0x606, "control VRAM tabla pequena");
+            Seen = DxgkIntProbeVramRead1(0x308000);
+            DPRINT1("DxgKrnl: wvidpn: CONTROL TABLA PEQUENA, intento %lu: PTE %08lx %08lx en 0x%llx, destino 0x308000 = %08lx (33333333 = LA TABLA PEQUENA FUNCIONA)\n",
+                    Try, Pte[0], Pte[1], WV_SMALL_PTE_ADDR(0x50600000), Seen);
+            if (Seen != 0x33333333)
+            {
+                DxgkIntProbeMmuFaultDump("control tabla pequena");
+                if (WvCanary(Context) != 0x00CC77CC && !WvReviveChannel(Context, "tras el control de la tabla pequena"))
+                {
+                    Alive = FALSE;
+                    break;
+                }
+            }
+        }
+        if (Seen == 0x33333333)
+            DPRINT1("DxgKrnl: wvidpn: *** HITO: la PTE de 4 KB en la tabla PEQUENA de la PDE[10] (0x%llx) es leida por la GPU ***\n",
+                    WV_SMALL_PTE_ADDR(0x50600000));
+        DxgkIntProbeVramWrite(WV_SMALL_PTE_ADDR(0x50600000), Zero, 2);
+        WvReapplyDriverTableQuiet();
+        if (Alive && !WvReviveChannel(Context, "tras el control de la tabla pequena"))
+            Alive = FALSE;
+    }
+
+    /*
      * 10.28: las variantes se prueban dos veces. Modo 0: PTE grande (128 KB) en la ranura 48 de
      * la tabla grande (0x7FC27180). Modo 1: la ranura 48 grande a cero y PTE de 4 KB en la tabla
      * PEQUENA de la PDE[10] (0x7FAA0000 + indice 0x600 * 8 = 0x7FAA3000): VA 0x50600000.
@@ -3396,14 +3446,16 @@ WvGpuReadRamExperiment(
             ULONG Zero[2] = { 0, 0 };
 
             DxgkIntProbeVramWrite(WV_PTE_SLOT_ADDR(48), Zero, 2);
-            DxgkIntProbeVramWrite(0x7FAA3000, Pte, 2);
-            DxgkIntProbeVramDump("PTE pequena 0x600 (0x7FAA3000)", 0x7FAA3000, 4);
+            DxgkIntProbeVramWrite(WV_SMALL_PTE_ADDR(0x50600000), Pte, 2);
+            DxgkIntProbeVramDump("PTE pequena 0x600 (0x7FAA3000)", WV_SMALL_PTE_ADDR(0x50600000), 4);
         }
 
         WvGpuTlbInvalidate(Context, 0);   /* 10.28: invalidate propio tras escribir la PTE */
         WvVramSet(0x308000, 0x11111111, 16);
         WvGpuReplayFillEx(Context, 0x50600000, 0x50308000, 0, FALSE, 0x1040, 0x80, 0x1, 0x606, "lectura de RAM");
         Seen = DxgkIntProbeVramRead1(0x308000);
+        if (Seen != 0x5A5A5A5A && v == 0)
+            DxgkIntProbeMmuFaultDump("lectura de RAM, primera variante");
         DPRINT1("DxgKrnl: wvidpn: LECTURA DE RAM [%s, %s] PTE %08lx %08lx: destino 0x308000 = %08lx (5a5a5a5a = LA GPU LEE LA RAM, 11111111 = nada); RAM[0] = %08lx\n",
                 Mode ? "tabla PEQUENA 4 KB" : "tabla grande", VName, Pte[0], Pte[1], Seen, Ram[0]);
         if (Seen == 0x5A5A5A5A)
@@ -3423,7 +3475,7 @@ WvGpuReadRamExperiment(
     {
         ULONG Zero[2] = { 0, 0 };
         DxgkIntProbeVramWrite(WV_PTE_SLOT_ADDR(48), Zero, 2);
-        DxgkIntProbeVramWrite(0x7FAA3000, Zero, 2);
+        DxgkIntProbeVramWrite(WV_SMALL_PTE_ADDR(0x50600000), Zero, 2);
     }
     if (!g_WvGpuReadsRam)
         DPRINT1("DxgKrnl: wvidpn: LECTURA DE RAM: la GPU NO lee la RAM con estas variantes: PLAN B = la CPU copia la sombra a la VRAM (PRAMIN) y el scanout esta en 0x%lx\n",
