@@ -2174,6 +2174,102 @@ WvHandReplayDriverFill(
 }
 
 
+/*
+ * EXPERIMENTO DE LA COPIA (blit 2D con el comando del Fill del driver, sin
+ * patron, cambiando origen y destino). SIEMPRE con el contexto de paginacion
+ * (nodo 6): el de presentacion (nodo 0) mata nvlddmkm al enviar.
+ * El origen en la apertura (0x800000) es un buffer de RAM (SrcRam) que la
+ * CPU puede leer/escribir; el VRAM se lee por PRAMIN.
+ */
+static BOOLEAN g_WvBlitPatternNeeded;
+static ULONG g_WvBlitPitch = 0x1040;
+static BOOLEAN g_WvBlitStride;      /* el pitch ganador era Width*4 */
+
+static
+VOID
+WvVramSet(
+    _In_ ULONG Phys,
+    _In_ ULONG Value,
+    _In_ ULONG Words)
+{
+    ULONG k;
+
+    for (k = 0; k < Words; k++)
+        DxgkIntProbeVramWrite(Phys + k * 4, &Value, 1);
+}
+
+static
+VOID
+WvBlitExperiments(
+    _In_ PVOID Context,
+    _In_ PULONG SrcRam)
+{
+    const ULONG VSrc = 0x310000, ApSrc = 0x800000;
+    ULONG R1, R1b, R1p, R3, R3b, R3p, R4, R4b;
+
+    DPRINT1("DxgKrnl: wvidpn: ===== GPU: EXPERIMENTOS DE COPIA (contexto de paginacion, nodo %lu) =====\n",
+            g_WvPaging.Node);
+
+    /* T1: VRAM -> VRAM, sin patron, pitch del driver (0x1040). */
+    WvVramSet(VSrc, 0x31313131, 16);
+    WvVramSet(0x320000, 0x22222222, 16);
+    WvGpuReplayFill(Context, 0x50000000 + VSrc, 0x50320000, 0, FALSE, 0x1040, 0x80, 0x80, "copia T1 VRAM->VRAM pitch 1040");
+    R1 = DxgkIntProbeVramRead1(0x320000);
+
+    /* T1b: igual con pitch 0x200 */
+    WvVramSet(0x340000, 0x22222222, 16);
+    WvGpuReplayFill(Context, 0x50000000 + VSrc, 0x50340000, 0, FALSE, 0x200, 0x80, 0x80, "copia T1b VRAM->VRAM pitch 200");
+    R1b = DxgkIntProbeVramRead1(0x340000);
+
+    /* T1p: con patron (si el patron es parte del disparo) */
+    WvVramSet(0x350000, 0x22222222, 16);
+    WvGpuReplayFill(Context, 0x50000000 + VSrc, 0x50350000, 0x00CC77CC, TRUE, 0x1040, 0x80, 0x80, "copia T1p VRAM->VRAM con patron");
+    R1p = DxgkIntProbeVramRead1(0x350000);
+
+    DPRINT1("DxgKrnl: wvidpn: COPIA VRAM->VRAM: T1(sin patron,1040) %08lx, T1b(sin patron,200) %08lx, T1p(con patron) %08lx (copia=31313131, relleno=00cc77cc, nada=22222222)\n",
+            R1, R1b, R1p);
+
+    /* T3: apertura (RAM 0x00123456) -> VRAM */
+    WvVramSet(0x360000, 0x22222222, 16);
+    WvGpuReplayFill(Context, ApSrc, 0x50360000, 0, FALSE, 0x1040, 0x80, 0x80, "copia T3 apertura->VRAM pitch 1040");
+    R3 = DxgkIntProbeVramRead1(0x360000);
+
+    WvVramSet(0x380000, 0x22222222, 16);
+    WvGpuReplayFill(Context, ApSrc, 0x50380000, 0, FALSE, 0x200, 0x80, 0x80, "copia T3b apertura->VRAM pitch 200");
+    R3b = DxgkIntProbeVramRead1(0x380000);
+
+    WvVramSet(0x3A0000, 0x22222222, 16);
+    WvGpuReplayFill(Context, ApSrc, 0x503A0000, 0x00CC77CC, TRUE, 0x200, 0x80, 0x80, "copia T3p apertura->VRAM con patron");
+    R3p = DxgkIntProbeVramRead1(0x3A0000);
+
+    DPRINT1("DxgKrnl: wvidpn: COPIA APERTURA->VRAM: T3(1040) %08lx, T3b(200) %08lx, T3p(patron) %08lx (copia=00123456)\n",
+            R3, R3b, R3p);
+
+    /* T4: VRAM -> apertura (RAM, se lee con la CPU) */
+    SrcRam[0] = SrcRam[1] = 0x44444444;
+    WvGpuReplayFill(Context, 0x50000000 + VSrc, ApSrc, 0, FALSE, 0x1040, 0x80, 0x80, "copia T4 VRAM->apertura pitch 1040");
+    R4 = SrcRam[0];
+    SrcRam[0] = SrcRam[1] = 0x44444444;
+    WvGpuReplayFill(Context, 0x50000000 + VSrc, ApSrc, 0, FALSE, 0x200, 0x80, 0x80, "copia T4b VRAM->apertura pitch 200");
+    R4b = SrcRam[0];
+
+    DPRINT1("DxgKrnl: wvidpn: COPIA VRAM->APERTURA: T4(1040) %08lx, T4b(200) %08lx (copia=31313131, nada=44444444)\n",
+            R4, R4b);
+
+    if (R3 == 0x00123456 || R3b == 0x00123456 || R3p == 0x00123456)
+    {
+        g_WvGpuFillPrimaryOk = TRUE;
+        g_WvBlitStride = (R3 != 0x00123456);
+        g_WvBlitPitch = (R3 == 0x00123456) ? 0x1040 : 0x200;
+        g_WvBlitPatternNeeded = (R3 != 0x00123456 && R3b != 0x00123456);
+        DPRINT1("DxgKrnl: wvidpn: LA GPU COPIA DE LA APERTURA A LA VRAM (pitch 0x%lx, patron %s)\n",
+                g_WvBlitPitch, g_WvBlitPatternNeeded ? "necesario" : "no");
+    }
+    else
+        DPRINT1("DxgKrnl: wvidpn: la GPU NO copia de la apertura a la VRAM con estas variantes\n");
+}
+
+
 static
 VOID
 WvFillPrimary(
@@ -2473,13 +2569,8 @@ WvFillPrimary(
                              * comandos a mano.
                              */
                             {
-                                ULONG Res, Node;
+                                ULONG Res;
                                 BOOLEAN Any = FALSE;
-                                static const PCSTR Names[8] = {
-                                    "fill del driver (nodo 0)", "fill del driver (nodo 1)",
-                                    "fill del driver (nodo 2)", "fill del driver (nodo 3)",
-                                    "fill del driver (nodo 4)", "fill del driver (nodo 5)",
-                                    "fill del driver (nodo 6)", "fill del driver (nodo 7)" };
 
                                 Res = WvDriverFillExperiment(Context, hPrimary, NULL, 0, "fill del driver (paginacion)");
                                 DPRINT1("DxgKrnl: wvidpn: EL FILL DEL DRIVER: la fisica 0x300000 vale %08lx (contexto de paginacion %p, nodo %lu)\n",
@@ -2487,35 +2578,14 @@ WvFillPrimary(
                                 Any |= (Res == 0x00AA55AA);
 
                                 /*
-                                 * Solo los nodos 0 y 1: el envio por el
-                                 * nodo 2 peta dentro de nvlddmkm (log del
-                                 * 19-nov 20:05, CR2 0x63) y mata el resto.
+                                 * Los envios van SOLO con el contexto de
+                                 * paginacion (nodo 6): el nodo 0 (presentacion)
+                                 * y el 2 matan nvlddmkm (log del 19-nov 20:05).
                                  */
-                                for (Node = 0; Node <= 1; Node++)
-                                {
-                                    if (!g_WvNodeCtx[Node])
-                                        continue;
-                                    Res = WvDriverFillExperiment(Context, hPrimary, g_WvNodeCtx[Node], Node, Names[Node]);
-                                    DPRINT1("DxgKrnl: wvidpn: EL FILL DEL DRIVER: la fisica 0x300000 vale %08lx (contexto %p, nodo %lu)\n",
-                                            Res, g_WvNodeCtx[Node], Node);
-                                    Any |= (Res == 0x00AA55AA);
-                                }
-
-                                if (g_WvPresentContext)
-                                {
-                                    Res = WvDriverFillExperiment(Context, hPrimary, g_WvPresentContext, 0, "fill del driver (presentacion)");
-                                    DPRINT1("DxgKrnl: wvidpn: EL FILL DEL DRIVER: la fisica 0x300000 vale %08lx (contexto de presentacion %p, nodo 0)\n",
-                                            Res, g_WvPresentContext);
-                                    Any |= (Res == 0x00AA55AA);
-                                }
-
                                 Res = WvHandReplayDriverFill(Context, NULL, 0, "fill del driver a mano (paginacion)");
                                 DPRINT1("DxgKrnl: wvidpn: FILL A MANO CON EL RANGO DEL DRIVER: la fisica 0x300000 vale %08lx (esperado 00bb66bb, paginacion)\n", Res);
-                                if (g_WvPresentContext)
-                                {
-                                    Res = WvHandReplayDriverFill(Context, g_WvPresentContext, 0, "fill del driver a mano (presentacion)");
-                                    DPRINT1("DxgKrnl: wvidpn: FILL A MANO CON EL RANGO DEL DRIVER: la fisica 0x300000 vale %08lx (esperado 00bb66bb, presentacion)\n", Res);
-                                }
+
+                                WvBlitExperiments(Context, (PULONG)Src);
 
                                 DPRINT1("DxgKrnl: wvidpn: CONCLUSION: %s\n", Any ?
                                         "EL DRIVER EJECUTA su Fill: el problema es NUESTRO comando" :
@@ -2523,7 +2593,7 @@ WvFillPrimary(
                                 DxgkIntProbeHardware("tras el experimento del Fill del driver");
                                 DxgkIntProbeSchedule();
                                 DxgkIntNvLogDump();
-                                if (!Any)
+                                if (!Any || !g_WvGpuFillPrimaryOk)
                                     g_WvGpuPresent = FALSE;
                             }
                             g_WvGpuCopyReady = TRUE;
@@ -3094,8 +3164,10 @@ WvGpuPresent(
     {
         /* PASO 2: el Fill convertido en copia (sin patron), pitch 4096. */
         DxgkIntProbeVramDump("primaria antes de la copia", 0x1000, 4);
-        Status = WvGpuReplayFill(Context, (ULONG)g_WvShadowAddress, 0x50000000, 0, FALSE,
-                                 Width * 4, Width, Height, "sombra a primaria");
+        Status = WvGpuReplayFill(Context, (ULONG)g_WvShadowAddress, 0x50000000,
+                                 0x00CC77CC, g_WvBlitPatternNeeded,
+                                 g_WvBlitStride ? Width * 4 : g_WvBlitPitch,
+                                 Width, Height, "sombra a primaria");
         DxgkIntProbeVramDump("primaria despues de la copia", 0x1000, 4);
         DxgkIntProbeVramDump("primaria despues de la copia", 0, 4);
         Status = STATUS_SUCCESS;
