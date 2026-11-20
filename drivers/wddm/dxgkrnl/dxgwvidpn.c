@@ -2485,6 +2485,84 @@ WvCanary(
     return DxgkIntProbeVramRead1(0x300000);
 }
 
+/*
+ * MEDICION DEL RANGO REAL DE VRAM MAPEADA POR LA GPU (log 20-nov 05:05: la
+ * fisica 0x0 y 0x400000 NO estan mapeadas). Fill (patron 00cc77cc) a cada
+ * direccion fisica, VA = fisica + 0x50000000, de una en una, con canario
+ * antes y despues. Un Fill a una VA sin mapear mata el canal: en ese caso se
+ * anota por donde iba y se para; para seguir en el arranque siguiente se
+ * compila con -DWV_RANGE_START=<indice> (indice de la tabla, 0 = 0x300000).
+ */
+#ifndef WV_RANGE_START
+#define WV_RANGE_START 0
+#endif
+
+static
+BOOLEAN
+WvMeasureVramRange(
+    _In_ PVOID Context)
+{
+    static const ULONG Addr[] = {
+        0x300000, 0x308000, 0x310000, 0x318000, 0x320000, 0x328000, 0x330000, 0x340000,
+        0x380000, 0x3C0000, 0x400000, 0x500000, 0x800000, 0x1000000, 0x2000000, 0x4000000 };
+    ULONG Seen[RTL_NUMBER_OF(Addr)];
+    UCHAR State[RTL_NUMBER_OF(Addr)];   /* 0 = no probada, 1 = mapeada, 2 = no mapeada, 3 = mato el canal */
+    ULONG i, Can, Zero;
+    BOOLEAN Alive = TRUE;
+
+    RtlZeroMemory(Seen, sizeof(Seen));
+    RtlZeroMemory(State, sizeof(State));
+
+    Zero = DxgkIntProbeVramRead1(0x0);
+    DPRINT1("DxgKrnl: wvidpn: ===== MEDICION DE RANGO VRAM (inicio en el indice %lu) =====\n", (ULONG)WV_RANGE_START);
+    DPRINT1("DxgKrnl: wvidpn: rango: antes de empezar, fisica 0x0 (CPU, PRAMIN) = %08lx\n", Zero);
+
+    for (i = WV_RANGE_START; i < RTL_NUMBER_OF(Addr) && Alive; i++)
+    {
+        ULONG Phys = Addr[i];
+
+        Can = WvCanary(Context);
+        if (Can != 0x00CC77CC)
+        {
+            DPRINT1("DxgKrnl: wvidpn: rango [%lu] 0x%lx: el canal YA estaba muerto antes (canario %08lx): se para\n", i, Phys, Can);
+            Alive = FALSE;
+            break;
+        }
+
+        if (Phys != 0x300000)
+            WvVramSet(Phys, 0x11111111, 16);
+        WvGpuReplayFill(Context, 0x50000000 + Phys, 0x50000000 + Phys, 0x00CC77CC, TRUE, 0x1040, 0x80, 0x80, "rango");
+        Seen[i] = DxgkIntProbeVramRead1(Phys);
+        Can = WvCanary(Context);
+
+        if (Can != 0x00CC77CC)
+        {
+            State[i] = 3;
+            Alive = FALSE;
+        }
+        else
+        {
+            State[i] = (Seen[i] == 0x00CC77CC) ? 1 : 2;
+        }
+
+        DPRINT1("DxgKrnl: wvidpn: rango [%lu] fisica 0x%08lx VA 0x%08lx: leido %08lx -> %s, canario despues %08lx\n",
+                i, Phys, 0x50000000 + Phys, Seen[i],
+                State[i] == 1 ? "MAPEADA" : (State[i] == 2 ? "NO mapeada" : "MATA EL CANAL"), Can);
+    }
+
+    DPRINT1("DxgKrnl: wvidpn: ===== TABLA DE RANGO VRAM (00cc77cc = mapeada; 11111111 = lo que puso la CPU) =====\n");
+    DPRINT1("DxgKrnl: wvidpn: tabla: 0x00000000 = %08lx (Fill VA 0x50000000 del log 05:05: 11111111 = NO mapeada)\n", Zero);
+    DPRINT1("DxgKrnl: wvidpn: tabla: 0x00400000 = 22222222 (Fill VA 0x50400000 del log 05:05: NO mapeada)\n");
+    for (i = 0; i < RTL_NUMBER_OF(Addr); i++)
+    {
+        DPRINT1("DxgKrnl: wvidpn: tabla: 0x%08lx = %08lx  %s\n", Addr[i], Seen[i],
+                State[i] == 0 ? (i < WV_RANGE_START ? "(saltada)" : "(no probada: canal muerto antes)") :
+                (State[i] == 1 ? "MAPEADA" : (State[i] == 2 ? "no mapeada" : "MATO EL CANAL (siguiente arranque: -DWV_RANGE_START=siguiente)")));
+    }
+    DPRINT1("DxgKrnl: wvidpn: ===== FIN DE LA TABLA (canal %s) =====\n", Alive ? "vivo" : "muerto");
+    return Alive;
+}
+
 static
 VOID
 WvBlitExperiments(
@@ -2504,6 +2582,10 @@ WvBlitExperiments(
 
     C[0] = WvCanary(Context);
     DPRINT1("DxgKrnl: wvidpn: CANARIO inicial: %08lx (esperado 00cc77cc)\n", C[0]);
+
+    /* Medicion del rango mapeado antes de nada: si mata el canal, se acaba aqui. */
+    if (C[0] == 0x00CC77CC && !WvMeasureVramRange(Context))
+        return;
 
     /*
      * Extension de la VA mapeada: el Fill que funciona usa VA == fisica +
