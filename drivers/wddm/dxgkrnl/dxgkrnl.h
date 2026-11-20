@@ -230,6 +230,9 @@ DxgkIntFenceMoved(
 VOID
 DxgkIntFenceAdvanced(VOID);
 
+LONG
+DxgkIntFenceAdvanceCount(VOID);
+
 ULONG
 DxgkIntDmaCompletedFence(VOID);
 

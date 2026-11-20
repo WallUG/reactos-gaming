@@ -2507,17 +2507,44 @@ WvGpuDriverCopy(
     return WvSubmitPaging(Context, 0x48, 0xEC, 0, What);
 }
 
-/* El Fill conocido (patron 00CC77CC en la fisica 0x300000): ve si el canal sigue vivo. */
+/* Resultado de la ultima espera de la cerca del canario: TRUE si los "avances" subieron tras el Fill. */
+static BOOLEAN g_WvCanaryFenceOk;
+static ULONG g_WvCanaryNoFence;
+
+/*
+ * El Fill conocido (patron 00CC77CC en la fisica 0x300000): ve si el canal sigue vivo.
+ * Tras mandarlo espera (hasta ~3 s) a que el contador "avances" de dxgkrnlcb.c suba; si no sube,
+ * la GPU no completo el Fill y el canario NO es valido (no es lo mismo que "canario muerto").
+ */
 static
 ULONG
 WvCanary(
     _In_ PVOID Context)
 {
-    ULONG V = 0x11111111;
+    ULONG V = 0x11111111, Waited;
+    LONG Before = DxgkIntFenceAdvanceCount();
 
     DxgkIntProbeVramWrite(0x300000, &V, 1);
     WvGpuReplayFill(Context, 0x50300000, 0x50300000, 0x00CC77CC, TRUE, 0x1040, 0x80, 0x80, "canario");
-    WvSettle(200);      /* el comando se acaba de mandar: se espera antes de leer */
+    g_WvCanaryFenceOk = FALSE;
+    for (Waited = 0; Waited < 3000; Waited += 50)
+    {
+        if (DxgkIntFenceAdvanceCount() > Before)
+        {
+            g_WvCanaryFenceOk = TRUE;
+            break;
+        }
+        if (KeGetCurrentIrql() > APC_LEVEL)
+            break;
+        WvSettle(50);
+    }
+    if (!g_WvCanaryFenceOk)
+    {
+        g_WvCanaryNoFence++;
+        DPRINT1("DxgKrnl: wvidpn: la GPU no completo el Fill: el canario no es valido (avances %ld, antes %ld, esperado %lu ms)\n",
+                DxgkIntFenceAdvanceCount(), Before, Waited);
+        WvSettle(200);
+    }
     return DxgkIntProbeVramRead1(0x300000);
 }
 
@@ -3125,9 +3152,18 @@ WvBlitExperiments(
                   sizeof(g_WvDriverFillCopy) / 4);
 
     C[0] = WvCanary(Context);
+    DPRINT1("DxgKrnl: wvidpn: avances DESPUES del primer Fill del driver: %ld (cerca %s)\n",
+            DxgkIntFenceAdvanceCount(), g_WvCanaryFenceOk ? "completada" : "NO completada");
+    DxgkIntNotifyDump("tras el primer Fill del canario");
     DPRINT1("DxgKrnl: wvidpn: CANARIO inicial: %08lx (esperado 00cc77cc)\n", C[0]);
     if (C[0] != 0x00CC77CC)
         C[0] = WvCanary(Context);
+    if (C[0] != 0x00CC77CC && !g_WvCanaryFenceOk)
+    {
+        DPRINT1("DxgKrnl: wvidpn: *** LA GPU NO EJECUTA NADA en este arranque (avances %ld, el Fill no se completo): el canario no es valido y no hay nada que medir. Probable arranque en caliente; con arranque en frio, mirar DxgkIntProbeHardware/DxgkIntProbeSchedule y el nvlog (rechazos del PBDMA) ***\n",
+                DxgkIntFenceAdvanceCount());
+        return;
+    }
     if (C[0] != 0x00CC77CC)
     {
         /* Log 20-nov 03:17: el canal estaba muerto desde el PRIMER Fill del arranque, antes de cualquier remap. */
