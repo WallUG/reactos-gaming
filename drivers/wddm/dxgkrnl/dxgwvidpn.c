@@ -1706,6 +1706,16 @@ static PVOID g_WvSubmitCtxOverride;
 static ULONG g_WvSubmitNodeOverride;
 static PVOID g_WvNodeCtx[8];
 /* Experimento de ventana: aplicar solo las PTE del driver, sin ejecutar su relleno. */
+/*
+ * Tamano que se pide al driver en el Fill de la sonda (antes 64 KB). Segun el
+ * contrato observado del miniport WDDM 1.3 (Fill virtual) las PTE cubren
+ * min(FillSize, TotalSize de la asignacion): la ventana la fija esto.
+ */
+#define WV_PROBE_VRAM_SIZE 0x400000
+/* El experimento de ventana del 20-nov (ventanas propias) contamina la medicion de la asignacion: apagado. */
+#ifndef WV_WINDOW_EXP
+#define WV_WINDOW_EXP 0
+#endif
 static BOOLEAN g_WvTableOnly;
 static PVOID g_WvPrimaryForExp;
 
@@ -2501,9 +2511,9 @@ WvCanary(
 #ifndef WV_RANGE_START
 #define WV_RANGE_START 0
 #endif
-/* La medicion con Fill de 128 lineas mata el canal en 0x318000: desactivada por defecto. */
+/* La medicion con Fill de 128 lineas mata el canal en 0x318000: activa (una linea por direccion). */
 #ifndef WV_RANGE_MEASURE
-#define WV_RANGE_MEASURE 0
+#define WV_RANGE_MEASURE 1
 #endif
 
 #if WV_RANGE_MEASURE
@@ -2514,7 +2524,7 @@ WvMeasureVramRange(
 {
     static const ULONG Addr[] = {
         0x300000, 0x308000, 0x310000, 0x318000, 0x320000, 0x328000, 0x330000, 0x340000,
-        0x380000, 0x3C0000, 0x400000, 0x500000, 0x800000, 0x1000000, 0x2000000, 0x4000000 };
+        0x380000, 0x3C0000, 0x400000, 0x500000, 0x5F0000, 0x600000, 0x6F0000, 0x700000, 0x800000, 0x1000000, 0x2000000, 0x4000000 };
     ULONG Seen[RTL_NUMBER_OF(Addr)];
     UCHAR State[RTL_NUMBER_OF(Addr)];   /* 0 = no probada, 1 = mapeada, 2 = no mapeada, 3 = mato el canal */
     ULONG i, Can, Zero;
@@ -2541,7 +2551,7 @@ WvMeasureVramRange(
 
         if (Phys != 0x300000)
             WvVramSet(Phys, 0x11111111, 16);
-        WvGpuReplayFill(Context, 0x50000000 + Phys, 0x50000000 + Phys, 0x00CC77CC, TRUE, 0x1040, 0x80, 0x80, "rango");
+        WvGpuReplayFill(Context, 0x50000000 + Phys, 0x50000000 + Phys, 0x00CC77CC, TRUE, 0x1040, 0x80, 0x1, "rango");
         Seen[i] = DxgkIntProbeVramRead1(Phys);
         Can = WvCanary(Context);
 
@@ -2585,6 +2595,7 @@ WvMeasureVramRange(
  * pitch 0x1040 ocupa 532 KB: puede cruzar el final de la pagina y matar el
  * canal sin que la direccion inicial este fuera de la ventana).
  */
+#if WV_WINDOW_EXP
 static
 VOID
 WvBuildWindow(
@@ -2675,6 +2686,8 @@ WvWindowExperiment(
             WvCanary(Context) == 0x00CC77CC ? "vivo" : "muerto");
 }
 
+#endif /* WV_WINDOW_EXP */
+
 static
 VOID
 WvBlitExperiments(
@@ -2698,7 +2711,9 @@ WvBlitExperiments(
     /* Medicion del rango mapeado antes de nada: si mata el canal, se acaba aqui. */
     if (C[0] == 0x00CC77CC)
     {
+#if WV_WINDOW_EXP
         WvWindowExperiment(Context);
+#endif
 #if WV_RANGE_MEASURE
         if (!WvMeasureVramRange(Context))
             return;
@@ -3160,16 +3175,18 @@ WvFillPrimary(
                 RtlZeroMemory(&Arg, sizeof(Arg));
                 Arg.Operation = WV_OP_FILL;
                 Arg.Fill.hAllocation = hPrimary;
-                Arg.Fill.FillSize = 0x10000;
+                Arg.Fill.FillSize = WV_PROBE_VRAM_SIZE;
                 Arg.Fill.FillPattern = 0x00ABCDEF;
                 Arg.Fill.Destination.SegmentId = WV_PRIMARY_SEGMENT;
                 Arg.Fill.Destination.SegmentAddress = 0x300000;
 
-                DPRINT1("DxgKrnl: wvidpn: ===== GPU: relleno de 64 KB con 0x00ABCDEF en la VRAM fisica 0x300000 =====\n");
+                DPRINT1("DxgKrnl: wvidpn: ===== GPU: relleno de 4 MB con 0x00ABCDEF en la VRAM fisica 0x300000 =====\n");
                 DxgkIntProbeVramDump("destino antes", 0x300000, 4);
                 Status = WvBuildAndSubmit(Context, &Arg, "relleno por la GPU");
                 DxgkIntProbeVramDump("destino despues", 0x300000, 4);
                 DxgkIntProbeVramDump("destino despues", 0x30FFF0, 4);
+                DxgkIntProbeVramDump("destino despues (+1 MB)", 0x400000, 4);
+                DxgkIntProbeVramDump("destino despues (final de 3 MB)", 0x5FFFF0, 4);
 
                 /* Como ha quedado la tabla de la apertura en la VRAM. */
                 DxgkIntProbeVramDump("tabla de la apertura", 0x7FC270C8, 8);
@@ -3312,7 +3329,7 @@ WvFillPrimary(
                 RtlZeroMemory(&Arg, sizeof(Arg));
                 Arg.Operation = WV_OP_FILL;
                 Arg.Fill.hAllocation = hPrimary;
-                Arg.Fill.FillSize = 0x10000;
+                Arg.Fill.FillSize = WV_PROBE_VRAM_SIZE;
                 Arg.Fill.FillPattern = 0x00ABCDEF;
                 Arg.Fill.Destination.SegmentId = WV_PRIMARY_SEGMENT;
                 Arg.Fill.Destination.SegmentAddress = 0x300000;
