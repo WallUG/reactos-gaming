@@ -2438,6 +2438,19 @@ WvGpuNvCopy(
  * Devuelve cuantos dwords TOCO la GPU (Matches + Others): 0 = comando descartado.
  */
 static LONG Known = -1;
+/*
+ * 10.54: el log del 20-nov 17:47 mostro que la PRIMERA copia en el contexto KERNEL (ranura 7, Flags 0) deja el canal muerto
+ * para siempre (ni el Fill conocido ni la tabla reaplicada lo reviven), y que todos los nodos system probados DESPUES
+ * lo fueron sobre un canal muerto (no cuentan). Ese contexto se salta por defecto (WV_SCAN_KERNEL_CE=1 lo reactiva) y de
+ * los nodos 0..6 (un solo canal system) se prueba uno (WV_SCAN_ALL_SYSTEM=1 los prueba todos).
+ */
+#ifndef WV_SCAN_KERNEL_CE
+#define WV_SCAN_KERNEL_CE 0
+#endif
+#ifndef WV_SCAN_ALL_SYSTEM
+#define WV_SCAN_ALL_SYSTEM 0
+#endif
+
 /* 10.53: TRUE = el canal murio tras un intento de copia y no revive: seguir probando no dice nada. */
 static BOOLEAN g_WvCopyChannelLost = FALSE;
 
@@ -2512,7 +2525,7 @@ WvCopyNodeScan(
      * sea cual sea el nodo); uno con Flags 0 y sin pPrivateDriverData es "kernel" y usa getKernelChannel() (el CE con CE
      * paging). Los nodos 0..6 son system (mismo canal); el KERNEL es el de presentacion (ranura 7): va primero.
      */
-    for (Idx = 0; Idx < (LONG)RTL_NUMBER_OF(g_WvNodeCtx); Idx++)
+    for (Idx = WV_SCAN_KERNEL_CE ? 0 : 1; Idx < (LONG)RTL_NUMBER_OF(g_WvNodeCtx); Idx++)
     {
         ULONG Moved;
 
@@ -2540,6 +2553,8 @@ WvCopyNodeScan(
             g_WvCopyNode = Node;    /* los siguientes controles usan este contexto */
             return Node;
         }
+        if (Node != 7 && !WV_SCAN_ALL_SYSTEM)
+            break;      /* los nodos 0..6 son el MISMO canal system: probar uno basta */
     }
     Known = -1;
     return -1;
@@ -2559,6 +2574,100 @@ WvDumpPde(
         DPRINT1("DxgKrnl: wvidpn: GPU lee RAM: PDE[%lu] %s (leida de la VRAM en PDB 0x%llx + 0x%lx): dword0 %08lx dword1 %08lx -> tabla 0x%llx, flags %lx\n",
                 Idx, When, Pdb, Idx * 8, P[0], P[1], (ULONGLONG)(P[1] & 0xFFFFFFF0) << 8, P[1] & 0xF);
     }
+}
+
+/*
+ * 10.54 CONTROL 0 (VIA 1, la barata): puede la GPU ESCRIBIR en la RAM del sistema a traves de una PTE nuestra?
+ * Usa SOLO el Fill del driver (el unico comando que se sabe que la GPU ejecuta). Se busca en la tabla de PTE de la
+ * ventana (VRAM 0x7fc27000..) la PTE de la fisica WV_RAM_DST_PHYS (VA 0x50000000 + fisica) y 31 mas, se reescriben
+ * como PTE de RAM (formato de la PTE 0 de la tabla de RAM del driver: dword0 = (fisica >> 8) | flags, dword1 = el del
+ * driver), se invalida la MMU y se manda el Fill. Si la CPU lee el patron en el buffer de RAM, la GPU alcanza la RAM
+ * por esa ruta y lo que falla en la copia es el comando; si el patron aparece en la VRAM, la MMU no siguio la PTE.
+ */
+#define WV_CTRL0_PAGES 32
+
+static
+VOID
+WvFillToRamControl(
+    _In_ PVOID Context,
+    _In_ ULONGLONG Pdb,
+    _In_ PULONG Buf,
+    _In_ ULONGLONG BufPhys,
+    _In_ ULONG RamFlags,
+    _In_ ULONG RamDword1)
+{
+    static ULONG Tab[0x2000], Orig[WV_CTRL0_PAGES * 2], New[WV_CTRL0_PAGES * 2], Fill[0x1000], Back[WV_CTRL0_PAGES * 2];
+    const ULONGLONG TableBase = 0x7fc27000ull;
+    const ULONG Want0 = (ULONG)((WV_RAM_DST_PHYS >> 8) & 0xFFFFFFF0);
+    ULONGLONG PteAddr = 0;
+    ULONG Chunk, i, k, Bad, InRam = 0, RamOther = 0, InVram = 0, VramOther = 0, Total = WV_CTRL0_PAGES * 0x1000 / 4;
+
+    if (!WvReviveChannel(Context, "antes del control 0"))
+        return;
+
+    for (Chunk = 0; Chunk < 5 && !PteAddr; Chunk++)
+    {
+        DxgkIntProbeVramRead(TableBase + Chunk * 0x8000ull, Tab, 0x2000);
+        for (i = 0; i + 2 * WV_CTRL0_PAGES <= 0x2000; i += 2)
+        {
+            if ((Tab[i] & 1) && (Tab[i] & 0xFFFFFFF0) == Want0 &&
+                (Tab[i + 2] & 0xFFFFFFF0) == Want0 + 0x10 && (Tab[i + 4] & 0xFFFFFFF0) == Want0 + 0x20)
+            {
+                PteAddr = TableBase + Chunk * 0x8000ull + i * 4ull;
+                RtlCopyMemory(Orig, &Tab[i], sizeof(Orig));
+                break;
+            }
+        }
+    }
+    if (!PteAddr)
+    {
+        DPRINT1("DxgKrnl: wvidpn: CONTROL 0 (Fill hacia la RAM): no se encuentra la PTE de la fisica 0x%x en 0x%llx..+0xA0000, no se hace\n",
+                WV_RAM_DST_PHYS, TableBase);
+        return;
+    }
+    DPRINT1("DxgKrnl: wvidpn: CONTROL 0 (Fill hacia la RAM): PTE de la fisica 0x%x en la VRAM 0x%llx = %08lx %08lx (VRAM); se cambian %u PTE por las de la RAM 0x%llx\n",
+            WV_RAM_DST_PHYS, PteAddr, Orig[0], Orig[1], WV_CTRL0_PAGES, BufPhys);
+
+    for (k = 0; k < WV_CTRL0_PAGES; k++)
+    {
+        New[k * 2] = (ULONG)(((BufPhys + (ULONGLONG)k * PAGE_SIZE) >> 8) & 0xFFFFFFF0) | (RamFlags & 0xF);
+        New[k * 2 + 1] = RamDword1;
+    }
+    for (k = 0; k < 0x1000; k++)
+        Fill[k] = WV_RAM_FILL;
+    for (k = 0; k < WV_CTRL0_PAGES * 0x400; k++)
+        Buf[k] = WV_RAM_FILL;
+    for (k = 0; k < WV_CTRL0_PAGES; k++)
+        DxgkIntProbeVramWrite(WV_RAM_DST_PHYS + k * 0x1000ull, Fill, 0x400);
+
+    DxgkIntProbeVramWrite(PteAddr, New, WV_CTRL0_PAGES * 2);
+    DxgkIntProbeVramRead(PteAddr, Back, WV_CTRL0_PAGES * 2);
+    for (k = 0, Bad = 0; k < WV_CTRL0_PAGES * 2; k++)
+        if (Back[k] != New[k])
+            Bad++;
+    DPRINT1("DxgKrnl: wvidpn: CONTROL 0: PTE nueva %08lx %08lx escrita, %lu dwords distintos al releer\n", New[0], New[1], Bad);
+    DxgkIntProbeMmuInvalidate(Pdb);
+
+    WvGpuReplayFill(Context, 0x50000000 + WV_RAM_DST_PHYS, 0x50000000 + WV_RAM_DST_PHYS, 0x00CC77CC, TRUE, 0x1040, 0x80, 0x80,
+                    "control 0: Fill hacia la RAM");
+
+    for (k = 0; k < Total; k++)
+    {
+        if (Buf[k] == 0x00CC77CC)
+            InRam++;
+        else if (Buf[k] != WV_RAM_FILL)
+            RamOther++;
+    }
+    DxgkIntProbeVramCount(WV_RAM_DST_PHYS, Total, 0x00CC77CC, WV_RAM_FILL, &InVram, &VramOther);
+    DPRINT1("DxgKrnl: wvidpn: CONTROL 0: en la RAM %lu dwords con el patron y %lu otros; en la VRAM %lu con el patron y %lu otros (de %lu) -> %s\n",
+            InRam, RamOther, InVram, VramOther, Total,
+            InRam ? "*** LA GPU ESCRIBE EN LA RAM A TRAVES DE NUESTRA PTE ***" :
+            (InVram ? "el Fill fue a la VRAM: la MMU NO siguio la PTE nueva (cache o invalidacion)" : "el Fill no toco ni la RAM ni la VRAM (falta de pagina o canal)"));
+    DxgkIntProbeVramDump("control 0 VRAM", WV_RAM_DST_PHYS, 4);
+
+    DxgkIntProbeVramWrite(PteAddr, Orig, WV_CTRL0_PAGES * 2);
+    DxgkIntProbeMmuInvalidate(Pdb);
+    WvReviveChannel(Context, "tras el control 0");
 }
 
 static
@@ -2630,6 +2739,9 @@ WvGpuReadRamExperiment(
     for (k = 0; k < 0x10000; k++)
         Buf[k] = WV_RAM_PATTERN;
     BufPhys = MmGetPhysicalAddress(Buf);
+    WvFillToRamControl(Context, Pdb, Buf, (ULONGLONG)BufPhys.QuadPart, Pte0[0], Pte0[1]);
+    for (k = 0; k < 0x10000; k++)
+        Buf[k] = WV_RAM_PATTERN;
     /* (d) VA 0x110800000 - 0x110000000 = 0x800000 = 2048 paginas de 4 KB: PTE 2048.., a 16 KB del inicio. */
     for (k = 0; k < 64; k++)
     {
