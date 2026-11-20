@@ -2378,9 +2378,61 @@ WvEnlargeVram(
 #define WV_RAM_FILL         0x22222222
 
 /*
- * Un intento de copia: rellena el destino con WV_RAM_FILL, manda la copia desde SrcVa (64 bits) y cuenta
- * los dwords del destino que valen el patron (Matches), los que cambiaron a otra cosa (Others) y los que
- * siguen intactos. Devuelve cuantos dwords TOCO la GPU (Matches + Others): 0 = comando descartado.
+ * 10.51: EL COMANDO DE COPIA REAL DE NVIDIA (miniport WDDM 1.3, pipelineLinearTransfer), en el subcanal 4 del
+ * CE (cabecera 0x2xxx8yyy: subcanal = bits 15:13 = 4). Una sola rafaga de 8 palabras desde NV90B5_OFFSET_IN_UPPER
+ * (0x400): src_hi, src_lo, dst_hi, dst_lo, PITCH_IN, PITCH_OUT, LINE_LENGTH_IN, LINE_COUNT, y LAUNCH_DMA (0x300) con
+ * NON_PIPELINED(2) | FLUSH(4) | SRC_PITCH(0x80) | DST_PITCH(0x100) [| MULTI_LINE(0x200)] y SIN REMAP: 0x186 una
+ * linea, 0x386 multilinea. Sin SetRemapComponents ni ningun otro metodo. "Prefijo" = los dos metodos con los que
+ * empieza el buffer de Fill que si funciona (0x20018014 y 0x2001800b).
+ */
+static
+NTSTATUS
+WvGpuNvCopy(
+    _In_ PVOID Context,
+    _In_ ULONGLONG SrcVa,
+    _In_ ULONGLONG DstVa,
+    _In_ ULONG Pitch,
+    _In_ ULONG LineLength,
+    _In_ ULONG LineCount,
+    _In_ ULONG Launch,
+    _In_ BOOLEAN Prefix,
+    _In_ PCSTR What)
+{
+    PULONG W;
+    ULONG N = 0;
+
+    if (!g_WvPaging.Buffer || !g_WvPaging.hContext)
+        return STATUS_UNSUCCESSFUL;
+
+    RtlZeroMemory(g_WvPaging.Buffer, 0x200);
+    W = (PULONG)(g_WvPaging.Buffer + 0x48);
+
+    if (Prefix)
+    {
+        W[N++] = 0x20018014; W[N++] = 0x00000000;
+        W[N++] = 0x2001800b; W[N++] = 0x48000001;
+    }
+    W[N++] = 0x20088100;
+    W[N++] = (ULONG)(SrcVa >> 32); W[N++] = (ULONG)SrcVa;
+    W[N++] = (ULONG)(DstVa >> 32); W[N++] = (ULONG)DstVa;
+    W[N++] = Pitch; W[N++] = Pitch; W[N++] = LineLength; W[N++] = LineCount;
+    W[N++] = 0x200180c0; W[N++] = Launch;
+
+    if (g_WvPaging.Private)
+        ((PULONG)g_WvPaging.Private)[1] = 0x48 + N * 4;
+
+    DPRINT1("DxgKrnl: wvidpn: ===== GPU: copia NVIDIA [%s]: VA 0x%llx -> 0x%llx, pitch 0x%lx, linea 0x%lx x %lu, launch 0x%lx, prefijo %s, %lu palabras =====\n",
+            What, SrcVa, DstVa, Pitch, LineLength, LineCount, Launch, Prefix ? "si" : "no", N);
+    WvDumpCmd(What, W, N);
+
+    return WvSubmitPaging(Context, 0x48, 0x48 + N * 4, 0, What);
+}
+
+/*
+ * Un intento de copia (WV_RAM_SPAN bytes lineales): rellena el destino con WV_RAM_FILL, manda la copia desde SrcVa
+ * (64 bits) y cuenta los dwords del destino que valen el patron (Matches), los que cambiaron a otra cosa (Others) y
+ * los que siguen intactos. Prueba las variantes del comando de NVIDIA hasta que una toque el destino y la recuerda.
+ * Devuelve cuantos dwords TOCO la GPU (Matches + Others): 0 = comando descartado.
  */
 static
 ULONG
@@ -2389,139 +2441,44 @@ WvRamCopyTry(
     _In_ ULONGLONG SrcVa,
     _In_ PCSTR What)
 {
+    static const struct { BOOLEAN Prefix; ULONG Launch; ULONG Pitch; ULONG Line; ULONG Count; } Variants[] = {
+        { FALSE, 0x186, 0x1000, WV_RAM_SPAN,  1 },      /* exacto: una linea lineal */
+        { FALSE, 0x386, 0x1000, 0x1000, WV_RAM_SPAN / 0x1000 },  /* multilinea */
+        { TRUE,  0x186, 0x1000, WV_RAM_SPAN,  1 },
+        { TRUE,  0x386, 0x1000, 0x1000, WV_RAM_SPAN / 0x1000 },
+    };
+    static LONG Known = -1;
     static ULONG Fill[0x1000];
-    ULONG k, Matches, Others, Total = WV_RAM_SPAN / 4;
+    ULONG v, k, Matches = 0, Others = 0, Total = WV_RAM_SPAN / 4;
+    CHAR Name[96];
 
-    for (k = 0; k < 0x1000; k++)
-        Fill[k] = WV_RAM_FILL;
-    for (k = 0; k < WV_RAM_SPAN / 0x4000; k++)
-        DxgkIntProbeVramWrite(WV_RAM_DST_PHYS + k * 0x4000, Fill, 0x1000);
-
-    WvGpuReplayFillEx(Context, (ULONG)SrcVa, 0x50000000 + WV_RAM_DST_PHYS, 0, FALSE,
-                      0x1040, 0x80, 0x80, 0x606, (ULONG)(SrcVa >> 32), 0x03136610, What);
-
-    DxgkIntProbeVramCount(WV_RAM_DST_PHYS, Total, WV_RAM_PATTERN, WV_RAM_FILL, &Matches, &Others);
-    DPRINT1("DxgKrnl: wvidpn: GPU lee RAM [%s]: origen VA 0x%llx: %lu dwords con el patron, %lu otros, %lu intactos de %lu -> %s\n",
-            What, SrcVa, Matches, Others, Total - Matches - Others, Total,
-            Matches ? "*** COPIO EL PATRON ***" : (Others ? "la GPU escribio otra cosa" : "DESCARTADO (no toco nada)"));
-    DxgkIntProbeVramDump(What, WV_RAM_DST_PHYS, 4);
-    return Matches + Others;
-}
-
-/*
- * 10.50: LAS COMBINACIONES DE LOS BITS 7 Y 8 DEL LAUNCH_DMA (cl85b5.h: bit 7 = SRC_MEMORY_LAYOUT, bit 8 =
- * DST_MEMORY_LAYOUT; 0 = BLOCKLINEAR, 1 = PITCH). Ojo: 0x606 tiene AMBOS a 0 (BLOCKLINEAR/BLOCKLINEAR): 0x606 =
- * 0x400 + 0x200 + 0x6. Las cuatro combinaciones con MULTI_LINE (bit 9) y REMAP (bit 10) puestos son 0x606,
- * 0x686 (origen PITCH), 0x706 (destino PITCH) y 0x786 (ambos PITCH); 0x506/0x586 quitan ademas MULTI_LINE.
- * Origen y destino en la VRAM, cada uno con su patron, en los dos sentidos. Canario antes y despues.
- */
-static
-ULONG
-WvLayoutTry(
-    _In_ PVOID Context,
-    _In_ ULONG Launch,
-    _In_ ULONG SrcPhys,
-    _In_ ULONG DstPhys,
-    _In_ ULONG SrcPat,
-    _In_ ULONG DstPat)
-{
-    static ULONG Fill[0x1000];
-    ULONG k, Matches, Others, SrcM, SrcO, Total = WV_RAM_SPAN / 4;
-    CHAR What[64];
-
-    for (k = 0; k < 0x1000; k++)
-        Fill[k] = SrcPat;
-    for (k = 0; k < WV_RAM_SPAN / 0x4000; k++)
-        DxgkIntProbeVramWrite(SrcPhys + k * 0x4000, Fill, 0x1000);
-    for (k = 0; k < 0x1000; k++)
-        Fill[k] = DstPat;
-    for (k = 0; k < WV_RAM_SPAN / 0x4000; k++)
-        DxgkIntProbeVramWrite(DstPhys + k * 0x4000, Fill, 0x1000);
-
-    _snprintf(What, sizeof(What), "layout %03lx %lx->%lx", Launch, SrcPhys, DstPhys);
-    WvGpuReplayFillEx(Context, 0x50000000 + SrcPhys, 0x50000000 + DstPhys, 0, FALSE,
-                      0x1040, 0x80, 0x80, Launch, 0, 0x03136610, What);
-    DxgkIntProbeVramCount(DstPhys, Total, SrcPat, DstPat, &Matches, &Others);
-    DxgkIntProbeVramCount(SrcPhys, Total, SrcPat, DstPat, &SrcM, &SrcO);
-    DPRINT1("DxgKrnl: wvidpn: LAYOUT launch 0x%03lx (src %s, dst %s, multilinea %s) origen 0x%lx(%08lx) -> destino 0x%lx(%08lx): "
-            "destino: %lu con el patron del ORIGEN, %lu otros, %lu intactos de %lu; origen: %lu intactos -> %s\n",
-            Launch, (Launch & 0x80) ? "PITCH" : "BLOCKLINEAR", (Launch & 0x100) ? "PITCH" : "BLOCKLINEAR",
-            (Launch & 0x200) ? "si" : "no", SrcPhys, SrcPat, DstPhys, DstPat,
-            Matches, Others, Total - Matches - Others, Total, SrcM,
-            Matches ? "*** LA GPU COPIA ***" : (Others ? "la GPU escribio otra cosa" : "descartado"));
-    return Matches + Others;
-}
-
-/*
- * Origen en "formato GOB/block-linear": la memoria se rellena con un dword unico por posicion (indice) y la
- * copia BLOCKLINEAR->BLOCKLINEAR con la misma geometria es la identidad byte a byte: si dst[i] == i para todo i
- * el motor ha leido y escrito el origen tal cual lo interpreta (sin necesidad de swizzlear en la CPU).
- */
-static
-VOID
-WvLayoutGradient(
-    _In_ PVOID Context,
-    _In_ ULONG Launch)
-{
-    static ULONG Buf[0x1000];
-    ULONG k, i, Same = 0, Zero = 0, Total = WV_RAM_SPAN / 4;
-
-    for (k = 0; k < WV_RAM_SPAN / 0x4000; k++)
+    for (v = 0; v < RTL_NUMBER_OF(Variants); v++)
     {
-        for (i = 0; i < 0x1000; i++)
-            Buf[i] = 0x5A000000 + k * 0x1000 + i;
-        DxgkIntProbeVramWrite(WV_RAM_SRC_PHYS + k * 0x4000, Buf, 0x1000);
-        for (i = 0; i < 0x1000; i++)
-            Buf[i] = WV_RAM_FILL;
-        DxgkIntProbeVramWrite(WV_RAM_DST_PHYS + k * 0x4000, Buf, 0x1000);
-    }
-    WvGpuReplayFillEx(Context, 0x50000000 + WV_RAM_SRC_PHYS, 0x50000000 + WV_RAM_DST_PHYS, 0, FALSE,
-                      0x1040, 0x80, 0x80, Launch, 0, 0x03136610, "gradiente");
-    for (k = 0; k < WV_RAM_SPAN / 0x4000; k++)
-    {
-        DxgkIntProbeVramRead(WV_RAM_DST_PHYS + k * 0x4000, Buf, 0x1000);
-        for (i = 0; i < 0x1000; i++)
+        if (Known >= 0 && (LONG)v != Known)
+            continue;
+
+        for (k = 0; k < 0x1000; k++)
+            Fill[k] = WV_RAM_FILL;
+        for (k = 0; k < WV_RAM_SPAN / 0x4000 + 1; k++)
+            DxgkIntProbeVramWrite(WV_RAM_DST_PHYS + k * 0x4000, Fill, 0x1000);
+
+        _snprintf(Name, sizeof(Name), "%s / v%lu", What, v);
+        WvGpuNvCopy(Context, SrcVa, 0x50000000ull + WV_RAM_DST_PHYS, Variants[v].Pitch, Variants[v].Line,
+                    Variants[v].Count, Variants[v].Launch, Variants[v].Prefix, Name);
+
+        DxgkIntProbeVramCount(WV_RAM_DST_PHYS, Total, WV_RAM_PATTERN, WV_RAM_FILL, &Matches, &Others);
+        DPRINT1("DxgKrnl: wvidpn: GPU lee RAM [%s]: origen VA 0x%llx: %lu dwords con el patron, %lu otros, %lu intactos de %lu -> %s\n",
+                Name, SrcVa, Matches, Others, Total - Matches - Others, Total,
+                Matches ? "*** COPIO EL PATRON ***" : (Others ? "la GPU escribio otra cosa" : "DESCARTADO (no toco nada)"));
+        DxgkIntProbeVramDump(Name, WV_RAM_DST_PHYS, 4);
+        if (Matches || Others)
         {
-            if (Buf[i] == 0x5A000000 + k * 0x1000 + i)
-                Same++;
-            else if (Buf[i] != WV_RAM_FILL)
-                Zero++;
+            Known = (LONG)v;
+            return Matches + Others;
         }
+        WvReviveChannel(Context, "tras la variante de copia");
     }
-    DPRINT1("DxgKrnl: wvidpn: LAYOUT gradiente launch 0x%03lx: %lu de %lu dwords del destino == origen (identidad), %lu distintos del relleno y del origen\n",
-            Launch, Same, Total, Zero);
-}
-
-static
-VOID
-WvLayoutExperiment(
-    _In_ PVOID Context)
-{
-    static const ULONG Launches[] = { 0x606, 0x686, 0x706, 0x786, 0x506, 0x586 };
-    ULONG L, Dir, Touched, AnyTouched = 0, First = 0;
-
-    for (L = 0; L < RTL_NUMBER_OF(Launches); L++)
-    {
-        for (Dir = 0; Dir < 2; Dir++)
-        {
-            if (Dir == 0)
-                Touched = WvLayoutTry(Context, Launches[L], WV_RAM_SRC_PHYS, WV_RAM_DST_PHYS, 0x00AA55AA, 0x00BB66BB);
-            else
-                Touched = WvLayoutTry(Context, Launches[L], WV_RAM_DST_PHYS, WV_RAM_SRC_PHYS, 0x00BB66BB, 0x00AA55AA);
-            if (Touched && !AnyTouched)
-            {
-                AnyTouched = 1;
-                First = Launches[L];
-            }
-            WvReviveChannel(Context, "tras la combinacion de layout");
-        }
-    }
-    DPRINT1("DxgKrnl: wvidpn: LAYOUT: %s\n", AnyTouched ? "ALGUNA combinacion toco el destino" : "NINGUNA combinacion toco el destino");
-    if (AnyTouched)
-    {
-        WvLayoutGradient(Context, First);
-        WvReviveChannel(Context, "tras el gradiente");
-    }
+    return 0;
 }
 
 static
@@ -2551,9 +2508,9 @@ WvGpuReadRamExperiment(
     PHYSICAL_ADDRESS Low, High, Skip, BufPhys, RamTablePhys;
     static ULONG Fill[0x1000];
     static const struct { PCSTR Name; BOOLEAN InRam; ULONG Flags; } Variants[] = {
+        { "tabla copiada a la VRAM, flags 1", FALSE, 0x1 },
+        { "tabla copiada a la VRAM, flags 5 (volatil)", FALSE, 0x5 },
         { "tabla nueva en la RAM, flags 7 como el driver", TRUE, 0x7 },
-        { "tabla en la VRAM, flags 1", FALSE, 0x1 },
-        { "tabla en la VRAM, flags 5 (volatil)", FALSE, 0x5 },
     };
 
     if (g_WvVramBytes < 0x1000000)
@@ -2641,9 +2598,12 @@ WvGpuReadRamExperiment(
     DPRINT1("DxgKrnl: wvidpn: GPU lee RAM: CONTROL 1 -> %s\n",
             Touched ? "el comando FUNCIONA (el destino se modifica)" : "el comando se descarta INCLUSO desde la VRAM: el problema es el comando, no la PDE");
     WvReviveChannel(Context, "tras el control 1");
-
-    /* 10.50: las combinaciones de layout del LAUNCH_DMA, VRAM->VRAM con patrones distintos. */
-    WvLayoutExperiment(Context);
+    if (!Touched)
+    {
+        DPRINT1("DxgKrnl: wvidpn: GPU lee RAM: ni el comando de NVIDIA copia VRAM->VRAM: no se prueba la RAM. El escritorio se presenta con la CPU (sombra -> VRAM por PRAMIN)\n");
+        WvDumpPde(Pdb, "DESPUES (intacta)");
+        goto Done;
+    }
 
     /* CONTROL 2 (PDE intacta): leer la RAM por la apertura original (VA 0x110000000, PTE 0). Si toca, la GPU lee la RAM. */
     Touched = WvRamCopyTry(Context, WV_APERTURE_VA_BASE, "control 2: RAM por la PDE[34] original (VA 0x110000000)");
