@@ -61,7 +61,7 @@ static PULONG g_WvShadow;
  * La presentacion por GPU (VIA A). Desactivada: el Present del driver tumba
  * a win32k y la tabla de la apertura se queda a cero (log del 19 de julio).
  */
-static BOOLEAN g_WvGpuPresent = TRUE;
+static BOOLEAN g_WvGpuPresent = TRUE;   /* solo apaga la parte de GPU; el blit por CPU no depende de el */
 static BOOLEAN g_WvGpuPresentReady;
 static WV_ARG_PRESENT g_WvPresentArg;
 static PVOID g_WvShadowAlloc;
@@ -1885,6 +1885,29 @@ WvSendSetObject(
     WvSubmitPaging(Context, 0, 8, 0, What);
 }
 
+/* Volcado del comando REAL que se va a enviar (palabras del buffer desde 0x48). */
+static
+VOID
+WvDumpCmd(
+    _In_ PCSTR What,
+    _In_ const ULONG *W,
+    _In_ ULONG N)
+{
+    ULONG i;
+
+    DPRINT1("DxgKrnl: wvidpn: COMANDO ENVIADO [%s]: %lu palabras (%lu bytes), rango [0x48, 0x%lx)\n",
+            What, N, N * 4, 0x48 + N * 4);
+    for (i = 0; i < N; i += 8)
+    {
+        ULONG R = N - i;
+
+        DPRINT1("DxgKrnl: wvidpn:   cmd +%03lx: %08lx %08lx %08lx %08lx %08lx %08lx %08lx %08lx\n",
+                0x48 + i * 4,
+                W[i], R > 1 ? W[i + 1] : 0, R > 2 ? W[i + 2] : 0, R > 3 ? W[i + 3] : 0,
+                R > 4 ? W[i + 4] : 0, R > 5 ? W[i + 5] : 0, R > 6 ? W[i + 6] : 0, R > 7 ? W[i + 7] : 0);
+    }
+}
+
 /*
  * REPETICION DEL FILL DEL DRIVER (log del 19-nov 15:36).
  *
@@ -1939,6 +1962,7 @@ WvGpuReplayFill(
 
     DPRINT1("DxgKrnl: wvidpn: ===== GPU: Fill repetido %s: VA 0x%lx -> 0x%lx, patron 0x%08lx (%s), pitch 0x%lx, %lux%lu, %lu palabras =====\n",
             What, SrcVa, DstVa, Pattern, UsePattern ? "si" : "no", Pitch, Width, Height, N);
+    WvDumpCmd(What, W, N);
 
     return WvSubmitPaging(Context, 0x48, 0x48 + N * 4, 0, What);
 }
@@ -2182,6 +2206,7 @@ WvHandReplayDriverFill(
     }
     if (g_WvPaging.Private)
         ((PULONG)g_WvPaging.Private)[1] = 0xEC;
+    WvDumpCmd(What, W, Words);
 
     DPRINT1("DxgKrnl: wvidpn: ===== GPU: reenvio a mano del Fill del driver (%s): %lu bytes [0x48,0xEC), patron cambiado en %lu sitios =====\n",
             What, (ULONG)sizeof(g_WvDriverFillCopy), Changed);
@@ -2282,6 +2307,7 @@ WvGpuRawCopy(
 
     DPRINT1("DxgKrnl: wvidpn: ===== GPU: copia cruda %s modo %lu: VA 0x%lx -> 0x%lx, %lu palabras =====\n",
             What, Mode, SrcVa, DstVa, N);
+    WvDumpCmd(What, W, N);
 
     return WvSubmitPaging(Context, 0x48, 0x48 + N * 4, 0, What);
 }
@@ -2311,6 +2337,10 @@ WvBlitExperiments(
 
     DPRINT1("DxgKrnl: wvidpn: ===== GPU: EXPERIMENTOS DE COPIA v3 (todo dentro de los 64 KB de la VA 0x50300000) (motor de copia Maxwell, nodo %lu) =====\n",
             g_WvPaging.Node);
+
+    if (g_WvDriverFillCopyValid)
+        WvDumpCmd("REFERENCIA: Fill construido por el driver", (const ULONG *)g_WvDriverFillCopy,
+                  sizeof(g_WvDriverFillCopy) / 4);
 
     C[0] = WvCanary(Context);
     DPRINT1("DxgKrnl: wvidpn: CANARIO inicial: %08lx (esperado 00cc77cc)\n", C[0]);
@@ -2615,6 +2645,26 @@ WvFillPrimary(
 
             if (NT_SUCCESS(Status))
             {
+                /*
+                 * PRUEBA: la COPIA como PRIMERA operacion de la GPU, antes de
+                 * cualquier Fill (el Fill podria dejar el motor en modo
+                 * relleno). Solo el mapeo del buffer de paginacion va antes.
+                 */
+                {
+                    ULONG First;
+
+                    WvVramSet(0x300000, 0x31313131, 16);
+                    WvVramSet(0x308000, 0x22222222, 16);
+                    WvGpuRawCopy(Context, 0x50300000, 0x50308000, 1, "copia PRIMERA (antes del Fill)");
+                    First = DxgkIntProbeVramRead1(0x308000);
+                    DPRINT1("DxgKrnl: wvidpn: COPIA PRIMERA (antes de cualquier Fill): destino %08lx (copia = 31313131, nada = 22222222)\n",
+                            First);
+                    if (First == 0x31313131)
+                    {
+                        DPRINT1("DxgKrnl: wvidpn: *** LA GPU COPIA cuando es la primera operacion ***\n");
+                    }
+                }
+
                 RtlZeroMemory(g_WvPaging.Buffer, WV_PAGING_BUFFER_SIZE);
                 RtlZeroMemory(&Arg, sizeof(Arg));
                 Arg.Operation = WV_OP_FILL;
@@ -2831,19 +2881,33 @@ WvFillPrimary(
              * allocation de la sombra, y hay que conseguir que la tabla de
              * la apertura se rellene.
              */
-            Written = 0;
-            if (g_WvGpuPresent)
+            /*
+             * 1) SIEMPRE: el blit por CPU (PRAMIN). Es lo que dibuja el
+             *    escritorio y NO depende de que la GPU funcione.
+             */
+            Written = DxgkIntProbeVramBlit(0, g_WvShadow, g_WvFront, Width, Height, Width);
+
+            /*
+             * 2) ENCIMA, solo si la GPU ha demostrado que copia
+             *    (g_WvGpuFillPrimaryOk) y no se ha desactivado: la
+             *    presentacion por GPU. Cualquier fallo de la GPU solo apaga
+             *    esta parte, nunca el blit de arriba.
+             */
+            if (g_WvGpuPresent && g_WvGpuFillPrimaryOk)
             {
                 if (!g_WvGpuPresentReady)
                 {
                     Status = WvGpuPresent(Context, hPrimary, Width, Height);
                     g_WvGpuPresentReady = NT_SUCCESS(Status);
                     DPRINT1("DxgKrnl: wvidpn: presentacion: la GPU presento -> 0x%lx\n", (ULONG)Status);
+                    if (!g_WvGpuPresentReady)
+                        g_WvGpuPresent = FALSE;
                 }
                 else
                 {
                     /* Cada pasada: SetVidPnSourceAddress sobre la sombra (el PLOT). */
                     WV_ARG_SETVIDPNSOURCEADDRESS Again;
+                    NTSTATUS PresentStatus = STATUS_NOT_SUPPORTED;
 
                     RtlZeroMemory(&Again, sizeof(Again));
                     Again.VidPnSourceId = 0;
@@ -2855,30 +2919,21 @@ WvFillPrimary(
                         Again.ContextCount = 1;
                         Again.Context[0] = g_WvPresentContext;
                     }
-                    NTSTATUS PresentStatus = STATUS_NOT_SUPPORTED;
 
                     Status = ((WV_DDI)g_MiniportInitData.DxgkDdiSetVidPnSourceAddress)(Context, &Again);
                     if (g_WvGpuUsePresent)
                         PresentStatus = WvPresent(Context, &g_WvPresentArg);
-                    Written = NT_SUCCESS(Status) ? 1 : 0;
 
-                    /* Present real: ColorFill, Blt y Flip, una vez cada uno. */
                     if (g_WvRealPresent && (Tick == 2 || Tick == 8 || Tick == 14))
                         WvRealPresentTry(Context, (Tick - 2) / 6, Width, Height);
 
-                    /* Hallazgo 133703: la primaria se miraba solo una vez, justo tras
-                       el primer source address. Ahora tambien despues de varias pasadas. */
                     if (Tick == 1 || Tick == 3 || Tick == 50 || (Tick % 512) == 0)
                     {
-                        DPRINT1("DxgKrnl: wvidpn: presentacion: pasada %lu, SetVidPnSourceAddress -> 0x%lx, Present -> 0x%lx\n",
+                        DPRINT1("DxgKrnl: wvidpn: presentacion GPU: pasada %lu, SetVidPnSourceAddress -> 0x%lx, Present -> 0x%lx\n",
                                 Tick, (ULONG)Status, (ULONG)PresentStatus);
                         DxgkIntProbeVramDump("primaria en la pasada de presentacion", 0, 4);
                     }
                 }
-            }
-            else
-            {
-                Written = DxgkIntProbeVramBlit(0, g_WvShadow, g_WvFront, Width, Height, Width);
             }
             Total += Written;
 
