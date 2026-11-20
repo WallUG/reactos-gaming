@@ -1705,6 +1705,9 @@ static WV_PAGING g_WvPaging;
 static PVOID g_WvSubmitCtxOverride;
 static ULONG g_WvSubmitNodeOverride;
 static PVOID g_WvNodeCtx[8];
+/* Experimento de ventana: aplicar solo las PTE del driver, sin ejecutar su relleno. */
+static BOOLEAN g_WvTableOnly;
+static PVOID g_WvPrimaryForExp;
 
 /* Manda a la GPU lo que el miniport escribio en [Start, End) del buffer */
 static
@@ -2121,7 +2124,9 @@ WvBuildAndSubmit(
                     }
                 }
 
-                if (Start < Used)
+                if (g_WvTableOnly)
+                    DPRINT1("DxgKrnl: wvidpn:   solo tabla: el relleno del driver NO se envia\n");
+                else if (Start < Used)
                     WvSubmitPaging(Context, Start, Used, PrivateUsed, What);
                 else
                     DPRINT1("DxgKrnl: wvidpn:   nada que mandar a la GPU tras las copias\n");
@@ -2496,7 +2501,12 @@ WvCanary(
 #ifndef WV_RANGE_START
 #define WV_RANGE_START 0
 #endif
+/* La medicion con Fill de 128 lineas mata el canal en 0x318000: desactivada por defecto. */
+#ifndef WV_RANGE_MEASURE
+#define WV_RANGE_MEASURE 0
+#endif
 
+#if WV_RANGE_MEASURE
 static
 BOOLEAN
 WvMeasureVramRange(
@@ -2562,6 +2572,108 @@ WvMeasureVramRange(
     DPRINT1("DxgKrnl: wvidpn: ===== FIN DE LA TABLA (canal %s) =====\n", Alive ? "vivo" : "muerto");
     return Alive;
 }
+#endif /* WV_RANGE_MEASURE */
+
+/*
+ * EXPERIMENTO DE LA VENTANA DE VA (20-nov). Lo medido: la PTE que el driver
+ * escribe en 0x7FC270C0 (= 0x7FC27000 + 24*8) es 00003001 00000fe0: pagina de
+ * 128 KB, VA 0x50300000 -> fisica 0x300000. El driver emite UNA PTE por cada
+ * 128 KB del FillSize del Fill que se le pide, y el Fill que le pedimos es de
+ * 64 KB. Hipotesis: la ventana la fija el FillSize/destino que pedimos, no el
+ * driver. Aqui se le piden Fills mayores, se aplican SOLO sus PTE (sin
+ * ejecutar el relleno) y se mide con Fills de UNA linea (el de 128 lineas con
+ * pitch 0x1040 ocupa 532 KB: puede cruzar el final de la pagina y matar el
+ * canal sin que la direccion inicial este fuera de la ventana).
+ */
+static
+VOID
+WvBuildWindow(
+    _In_ PVOID Context,
+    _In_ ULONG Base,
+    _In_ ULONG Size,
+    _In_ PCSTR What)
+{
+    WV_ARG_BUILDPAGINGBUFFER Arg;
+
+    if (!g_WvPrimaryForExp)
+        return;
+
+    RtlZeroMemory(g_WvPaging.Buffer, WV_PAGING_BUFFER_SIZE);
+    RtlZeroMemory(&Arg, sizeof(Arg));
+    Arg.Operation = WV_OP_FILL;
+    Arg.Fill.hAllocation = g_WvPrimaryForExp;
+    Arg.Fill.FillSize = Size;
+    Arg.Fill.FillPattern = 0x00AA55AA;
+    Arg.Fill.Destination.SegmentId = WV_PRIMARY_SEGMENT;
+    Arg.Fill.Destination.SegmentAddress = Base;
+
+    DPRINT1("DxgKrnl: wvidpn: ===== VENTANA: el driver construye un Fill de 0x%lx bytes en la fisica 0x%lx (%s), solo tabla =====\n",
+            Size, Base, What);
+    g_WvTableOnly = TRUE;
+    WvBuildAndSubmit(Context, &Arg, What);
+    g_WvTableOnly = FALSE;
+}
+
+static
+VOID
+WvLineProbe(
+    _In_ PVOID Context,
+    _In_ ULONG Phys,
+    _In_ PCSTR What)
+{
+    ULONG Saved[32], i, Seen, Can;
+
+    for (i = 0; i < 32; i++)
+        Saved[i] = DxgkIntProbeVramRead1(Phys + i * 4);
+    WvVramSet(Phys, 0x11111111, 32);
+    WvGpuReplayFill(Context, 0x50000000 + Phys, 0x50000000 + Phys, 0x00CC77CC, TRUE, 0x1040, 0x80, 0x1, "linea");
+    Seen = DxgkIntProbeVramRead1(Phys);
+    Can = WvCanary(Context);
+    for (i = 0; i < 32; i++)
+        DxgkIntProbeVramWrite(Phys + i * 4, &Saved[i], 1);
+    DPRINT1("DxgKrnl: wvidpn: VENTANA [%s] fisica 0x%08lx VA 0x%08lx, UNA linea: leido %08lx -> %s, canario despues %08lx\n",
+            What, Phys, 0x50000000 + Phys, Seen,
+            Seen == 0x00CC77CC ? "MAPEADA" : "no mapeada", Can);
+}
+
+static
+VOID
+WvWindowExperiment(
+    _In_ PVOID Context)
+{
+    ULONG i;
+
+    DPRINT1("DxgKrnl: wvidpn: ===== EXPERIMENTO DE LA VENTANA DE VA =====\n");
+    for (i = 0; i < 4; i++)
+        DxgkIntProbeVramDump("PTE antes (indice 24 + i)", 0x7FC27000 + (24 + i) * 8, 4);
+
+    /* A: pantalla entera (3 MB = 24 PTE de 128 KB). Solo se registra el tamano de la copia de tabla. */
+    WvBuildWindow(Context, 0, 0x300000, "ventana 3 MB en 0x0");
+    DxgkIntProbeVramDump("PTE indice 0", 0x7FC27000, 4);
+    DxgkIntProbeVramDump("PTE indice 23", 0x7FC27000 + 23 * 8, 4);
+
+    /* B: ventana de 512 KB FUERA de la pantalla (0x400000), para medir sin tocar el escritorio. */
+    WvBuildWindow(Context, 0x400000, 0x80000, "ventana 512 KB en 0x400000");
+    DxgkIntProbeVramDump("PTE indice 32", 0x7FC27000 + 32 * 8, 4);
+    DxgkIntProbeVramDump("PTE indice 35", 0x7FC27000 + 35 * 8, 4);
+
+    if (WvCanary(Context) != 0x00CC77CC)
+    {
+        DPRINT1("DxgKrnl: wvidpn: VENTANA: el canal esta muerto antes de medir\n");
+        return;
+    }
+
+    /* Primero lo seguro: dentro de la pagina conocida y en la nueva ventana. */
+    WvLineProbe(Context, 0x300000, "conocida");
+    WvLineProbe(Context, 0x400000, "nueva, 1a pagina");
+    WvLineProbe(Context, 0x460000, "nueva, 4a pagina");
+    /* Despues el que mataba el canal con 128 lineas (dentro de la pagina 0x300000..0x320000). */
+    WvLineProbe(Context, 0x318000, "0x318000 con una linea");
+    /* Y la pantalla: ultima fila (0x2FFF80), se restaura despues. */
+    WvLineProbe(Context, 0x2FFF80, "pantalla, ultima fila");
+    DPRINT1("DxgKrnl: wvidpn: ===== FIN DEL EXPERIMENTO DE LA VENTANA (canal %s) =====\n",
+            WvCanary(Context) == 0x00CC77CC ? "vivo" : "muerto");
+}
 
 static
 VOID
@@ -2584,8 +2696,16 @@ WvBlitExperiments(
     DPRINT1("DxgKrnl: wvidpn: CANARIO inicial: %08lx (esperado 00cc77cc)\n", C[0]);
 
     /* Medicion del rango mapeado antes de nada: si mata el canal, se acaba aqui. */
-    if (C[0] == 0x00CC77CC && !WvMeasureVramRange(Context))
-        return;
+    if (C[0] == 0x00CC77CC)
+    {
+        WvWindowExperiment(Context);
+#if WV_RANGE_MEASURE
+        if (!WvMeasureVramRange(Context))
+            return;
+#endif
+        if (WvCanary(Context) != 0x00CC77CC)
+            return;
+    }
 
     /*
      * Extension de la VA mapeada: el Fill que funciona usa VA == fisica +
@@ -3144,6 +3264,7 @@ WvFillPrimary(
                                 Res = WvHandReplayDriverFill(Context, NULL, 0, "fill del driver a mano (paginacion)");
                                 DPRINT1("DxgKrnl: wvidpn: FILL A MANO CON EL RANGO DEL DRIVER: la fisica 0x300000 vale %08lx (esperado 00bb66bb, paginacion)\n", Res);
 
+                                g_WvPrimaryForExp = hPrimary;
                                 WvBlitExperiments(Context, (PULONG)Src);
 
                                 DPRINT1("DxgKrnl: wvidpn: CONCLUSION: %s\n", Any ?
