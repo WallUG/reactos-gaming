@@ -2198,6 +2198,85 @@ WvVramSet(
         DxgkIntProbeVramWrite(Phys + k * 4, &Value, 1);
 }
 
+/*
+ * DECODIFICACION DEL FILL DEL DRIVER (log 19-nov 20:32): es el motor de copia
+ * Maxwell (DMA_COPY_A). 0x200180c0 = LAUNCH_DMA (0x300), 0x20048100 =
+ * OFFSET_IN/OUT (0x400..), 0x20028106 = LINE_LENGTH_IN/LINE_COUNT (0x418),
+ * 0x200381c0 = REMAP_CONST_A/B/COMPONENTS (0x700), 0x200181c3 y 0x200181ca =
+ * SRC/DST_BLOCK_SIZE (0x70C/0x728): el 0x1040 NO es un pitch, es un tamano
+ * de bloque. LAUNCH 0x606 = NON_PIPELINED|FLUSH|MULTI_LINE|REMAP_ENABLE con
+ * capas BLOCKLINEAR. COMPONENTS 0x00030004 = tamano 4 bytes, DST_X = CONST_A.
+ *
+ * Copia real: SIN remap y con capas PITCH: LAUNCH 0x386, PITCH_IN/OUT
+ * (0x410/0x414 = metodo 0x104), LINE_LENGTH en BYTES.
+ */
+static
+NTSTATUS
+WvGpuRawCopy(
+    _In_ PVOID Context,
+    _In_ ULONG SrcVa,
+    _In_ ULONG DstVa,
+    _In_ ULONG Mode,   /* 0 = pitch sin remap, 1 = remap SRC_X blocklinear, 2 = blocklinear sin remap */
+    _In_ PCSTR What)
+{
+    PULONG W;
+    ULONG N = 0;
+
+    if (!g_WvPaging.Buffer || !g_WvPaging.hContext)
+        return STATUS_UNSUCCESSFUL;
+
+    RtlZeroMemory(g_WvPaging.Buffer, 0x200);
+    W = (PULONG)(g_WvPaging.Buffer + 0x48);
+
+    W[N++] = 0x20018014; W[N++] = 0x00000000;
+    W[N++] = 0x2001800b; W[N++] = 0x48000001;
+    W[N++] = 0x20048100; W[N++] = 0; W[N++] = SrcVa; W[N++] = 0; W[N++] = DstVa;
+
+    if (Mode == 0)
+    {
+        W[N++] = 0x20028104; W[N++] = 0x200; W[N++] = 0x200;
+        W[N++] = 0x20028106; W[N++] = 0x200; W[N++] = 0x80;
+        W[N++] = 0x200180c0; W[N++] = 0x00000386;
+    }
+    else
+    {
+        if (Mode == 1)
+        {
+            W[N++] = 0x200381c0; W[N++] = 0; W[N++] = 0; W[N++] = 0x00030000;
+        }
+        W[N++] = 0x200181c3; W[N++] = 0x1040;
+        W[N++] = 0x200381c6; W[N++] = 1; W[N++] = 0; W[N++] = 0;
+        W[N++] = 0x200181ca; W[N++] = 0x1040;
+        W[N++] = 0x200381cd; W[N++] = 1; W[N++] = 0; W[N++] = 0;
+        W[N++] = 0x200281c4; W[N++] = (Mode == 1) ? 0x80 : 0x200; W[N++] = 0x80;
+        W[N++] = 0x200281cb; W[N++] = (Mode == 1) ? 0x80 : 0x200; W[N++] = 0x80;
+        W[N++] = 0x20048100; W[N++] = 0; W[N++] = SrcVa; W[N++] = 0; W[N++] = DstVa;
+        W[N++] = 0x20028106; W[N++] = (Mode == 1) ? 0x80 : 0x200; W[N++] = 0x80;
+        W[N++] = 0x200180c0; W[N++] = (Mode == 1) ? 0x00000606 : 0x00000206;
+    }
+
+    if (g_WvPaging.Private)
+        ((PULONG)g_WvPaging.Private)[1] = 0x48 + N * 4;
+
+    DPRINT1("DxgKrnl: wvidpn: ===== GPU: copia cruda %s modo %lu: VA 0x%lx -> 0x%lx, %lu palabras =====\n",
+            What, Mode, SrcVa, DstVa, N);
+
+    return WvSubmitPaging(Context, 0x48, 0x48 + N * 4, 0, What);
+}
+
+/* El Fill conocido (patron 00CC77CC en la fisica 0x300000): ve si el canal sigue vivo. */
+static
+ULONG
+WvCanary(
+    _In_ PVOID Context)
+{
+    ULONG V = 0x11111111;
+
+    DxgkIntProbeVramWrite(0x300000, &V, 1);
+    WvGpuReplayFill(Context, 0x50300000, 0x50300000, 0x00CC77CC, TRUE, 0x1040, 0x80, 0x80, "canario");
+    return DxgkIntProbeVramRead1(0x300000);
+}
+
 static
 VOID
 WvBlitExperiments(
@@ -2205,65 +2284,58 @@ WvBlitExperiments(
     _In_ PULONG SrcRam)
 {
     const ULONG VSrc = 0x310000, ApSrc = 0x800000;
-    ULONG R1, R1b, R1p, R3, R3b, R3p, R4, R4b;
+    ULONG R[8], C[8], Mode, k;
+    static const PCSTR Names[3] = { "pitch sin remap (0x386)", "remap SRC_X blocklinear (0x606)", "blocklinear sin remap (0x206)" };
 
-    DPRINT1("DxgKrnl: wvidpn: ===== GPU: EXPERIMENTOS DE COPIA (contexto de paginacion, nodo %lu) =====\n",
+    DPRINT1("DxgKrnl: wvidpn: ===== GPU: EXPERIMENTOS DE COPIA v2 (motor de copia Maxwell, nodo %lu) =====\n",
             g_WvPaging.Node);
 
-    /* T1: VRAM -> VRAM, sin patron, pitch del driver (0x1040). */
-    WvVramSet(VSrc, 0x31313131, 16);
-    WvVramSet(0x320000, 0x22222222, 16);
-    WvGpuReplayFill(Context, 0x50000000 + VSrc, 0x50320000, 0, FALSE, 0x1040, 0x80, 0x80, "copia T1 VRAM->VRAM pitch 1040");
-    R1 = DxgkIntProbeVramRead1(0x320000);
+    C[0] = WvCanary(Context);
+    DPRINT1("DxgKrnl: wvidpn: CANARIO inicial: %08lx (esperado 00cc77cc)\n", C[0]);
 
-    /* T1b: igual con pitch 0x200 */
-    WvVramSet(0x340000, 0x22222222, 16);
-    WvGpuReplayFill(Context, 0x50000000 + VSrc, 0x50340000, 0, FALSE, 0x200, 0x80, 0x80, "copia T1b VRAM->VRAM pitch 200");
-    R1b = DxgkIntProbeVramRead1(0x340000);
+    /* Orden: del mas fiel al Fill del driver al menos. VRAM -> VRAM. */
+    for (k = 0; k < 3; k++)
+    {
+        static const ULONG Order[3] = { 1, 0, 2 };
+        ULONG Dst = 0x320000 + k * 0x20000;
 
-    /* T1p: con patron (si el patron es parte del disparo) */
-    WvVramSet(0x350000, 0x22222222, 16);
-    WvGpuReplayFill(Context, 0x50000000 + VSrc, 0x50350000, 0x00CC77CC, TRUE, 0x1040, 0x80, 0x80, "copia T1p VRAM->VRAM con patron");
-    R1p = DxgkIntProbeVramRead1(0x350000);
+        Mode = Order[k];
+        WvVramSet(VSrc, 0x31313131, 16);
+        WvVramSet(Dst, 0x22222222, 16);
+        WvGpuRawCopy(Context, 0x50000000 + VSrc, 0x50000000 + Dst, Mode, "copia VRAM->VRAM");
+        R[k] = DxgkIntProbeVramRead1(Dst);
+        C[k + 1] = WvCanary(Context);
+        DPRINT1("DxgKrnl: wvidpn: COPIA VRAM->VRAM modo %lu [%s]: destino %08lx (copia=31313131, nada=22222222), canario %08lx\n",
+                Mode, Names[Mode], R[k], C[k + 1]);
+    }
 
-    DPRINT1("DxgKrnl: wvidpn: COPIA VRAM->VRAM: T1(sin patron,1040) %08lx, T1b(sin patron,200) %08lx, T1p(con patron) %08lx (copia=31313131, relleno=00cc77cc, nada=22222222)\n",
-            R1, R1b, R1p);
+    /* apertura -> VRAM (el origen en RAM lo escribe la CPU) */
+    SrcRam[0] = 0x00123456;
+    for (k = 0; k < 3; k++)
+    {
+        static const ULONG Order[3] = { 1, 0, 2 };
+        ULONG Dst = 0x3A0000 + k * 0x20000;
 
-    /* T3: apertura (RAM 0x00123456) -> VRAM */
-    WvVramSet(0x360000, 0x22222222, 16);
-    WvGpuReplayFill(Context, ApSrc, 0x50360000, 0, FALSE, 0x1040, 0x80, 0x80, "copia T3 apertura->VRAM pitch 1040");
-    R3 = DxgkIntProbeVramRead1(0x360000);
+        Mode = Order[k];
+        WvVramSet(Dst, 0x22222222, 16);
+        WvGpuRawCopy(Context, ApSrc, 0x50000000 + Dst, Mode, "copia apertura->VRAM");
+        R[3 + k] = DxgkIntProbeVramRead1(Dst);
+        C[4 + k] = WvCanary(Context);
+        DPRINT1("DxgKrnl: wvidpn: COPIA APERTURA->VRAM modo %lu [%s]: destino %08lx (copia=00123456, nada=22222222), canario %08lx\n",
+                Mode, Names[Mode], R[3 + k], C[4 + k]);
+    }
 
-    WvVramSet(0x380000, 0x22222222, 16);
-    WvGpuReplayFill(Context, ApSrc, 0x50380000, 0, FALSE, 0x200, 0x80, 0x80, "copia T3b apertura->VRAM pitch 200");
-    R3b = DxgkIntProbeVramRead1(0x380000);
-
-    WvVramSet(0x3A0000, 0x22222222, 16);
-    WvGpuReplayFill(Context, ApSrc, 0x503A0000, 0x00CC77CC, TRUE, 0x200, 0x80, 0x80, "copia T3p apertura->VRAM con patron");
-    R3p = DxgkIntProbeVramRead1(0x3A0000);
-
-    DPRINT1("DxgKrnl: wvidpn: COPIA APERTURA->VRAM: T3(1040) %08lx, T3b(200) %08lx, T3p(patron) %08lx (copia=00123456)\n",
-            R3, R3b, R3p);
-
-    /* T4: VRAM -> apertura (RAM, se lee con la CPU) */
+    /* VRAM -> apertura */
     SrcRam[0] = SrcRam[1] = 0x44444444;
-    WvGpuReplayFill(Context, 0x50000000 + VSrc, ApSrc, 0, FALSE, 0x1040, 0x80, 0x80, "copia T4 VRAM->apertura pitch 1040");
-    R4 = SrcRam[0];
-    SrcRam[0] = SrcRam[1] = 0x44444444;
-    WvGpuReplayFill(Context, 0x50000000 + VSrc, ApSrc, 0, FALSE, 0x200, 0x80, 0x80, "copia T4b VRAM->apertura pitch 200");
-    R4b = SrcRam[0];
+    WvGpuRawCopy(Context, 0x50000000 + VSrc, ApSrc, 0, "copia VRAM->apertura");
+    R[6] = SrcRam[0];
+    DPRINT1("DxgKrnl: wvidpn: COPIA VRAM->APERTURA pitch: %08lx (copia=31313131, nada=44444444)\n", R[6]);
 
-    DPRINT1("DxgKrnl: wvidpn: COPIA VRAM->APERTURA: T4(1040) %08lx, T4b(200) %08lx (copia=31313131, nada=44444444)\n",
-            R4, R4b);
-
-    if (R3 == 0x00123456 || R3b == 0x00123456 || R3p == 0x00123456)
+    if (R[3] == 0x00123456 || R[4] == 0x00123456 || R[5] == 0x00123456)
     {
         g_WvGpuFillPrimaryOk = TRUE;
-        g_WvBlitStride = (R3 != 0x00123456);
-        g_WvBlitPitch = (R3 == 0x00123456) ? 0x1040 : 0x200;
-        g_WvBlitPatternNeeded = (R3 != 0x00123456 && R3b != 0x00123456);
-        DPRINT1("DxgKrnl: wvidpn: LA GPU COPIA DE LA APERTURA A LA VRAM (pitch 0x%lx, patron %s)\n",
-                g_WvBlitPitch, g_WvBlitPatternNeeded ? "necesario" : "no");
+        DPRINT1("DxgKrnl: wvidpn: LA GPU COPIA DE LA APERTURA A LA VRAM (R3 %08lx R4 %08lx R5 %08lx)\n",
+                R[3], R[4], R[5]);
     }
     else
         DPRINT1("DxgKrnl: wvidpn: la GPU NO copia de la apertura a la VRAM con estas variantes\n");
