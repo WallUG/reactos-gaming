@@ -52,6 +52,7 @@ WvPresent(
     _In_ WV_ARG_PRESENT *Arg);
 
 static ULONG g_WvNvCopyVariant;
+static BOOLEAN g_WvDriverCopyOk;
 static VOID WvRealPresentTry(_In_ PVOID Context, _In_ ULONG Variant, _In_ ULONG Width, _In_ ULONG Height);
 
 #include <debug.h>
@@ -2350,6 +2351,55 @@ WvGpuNvLinearCopy(
     return WvSubmitPaging(Context, 0x48, 0x48 + N * 4, 0, What);
 }
 
+/*
+ * COPIA = EL COMANDO DEL FILL DEL DRIVER (41 palabras) con solo cambiados:
+ * origen/destino (OffsetIn/OutUpper+Lower, aparecen dos veces), el patron
+ * (SetRemapConstA, a 0) y SetRemapComponents (0x00030004 -> 0x03136610,
+ * DST_X=SRC_X). Se manda DESPUES de un Fill del driver (canal preparado).
+ * SrcVa/DstVa son VAs de GPU (VA == fisica + 0x50000000 en el rango mapeado).
+ */
+static
+NTSTATUS
+WvGpuDriverCopy(
+    _In_ PVOID Context,
+    _In_ ULONG SrcVa,
+    _In_ ULONG DstVa,
+    _In_ ULONG Components,
+    _In_ PCSTR What)
+{
+    ULONG k, Words = sizeof(g_WvDriverFillCopy) / 4, Hits = 0;
+    PULONG W;
+
+    if (!g_WvDriverFillCopyValid || !g_WvPaging.Buffer || !g_WvPaging.hContext)
+        return STATUS_UNSUCCESSFUL;
+
+    RtlZeroMemory(g_WvPaging.Buffer, 0x1000);
+    RtlCopyMemory(g_WvPaging.Buffer + 0x48, g_WvDriverFillCopy, sizeof(g_WvDriverFillCopy));
+    W = (PULONG)(g_WvPaging.Buffer + 0x48);
+
+    for (k = 0; k + 4 < Words; k++)
+    {
+        if (W[k] == 0x20048100)          /* InUpper, InLower, OutUpper, OutLower */
+        {
+            W[k + 1] = 0; W[k + 2] = SrcVa; W[k + 3] = 0; W[k + 4] = DstVa;
+            Hits++;
+        }
+        else if (W[k] == 0x200381c0)     /* RemapConstA, ConstB, Components */
+        {
+            W[k + 1] = 0;
+            W[k + 3] = Components;
+        }
+    }
+
+    if (g_WvPaging.Private)
+        ((PULONG)g_WvPaging.Private)[1] = 0xEC;
+    DPRINT1("DxgKrnl: wvidpn: ===== GPU: copia = Fill del driver con direcciones/remap cambiados (%s): VA 0x%lx -> 0x%lx, componentes %08lx, %lu sitios =====\n",
+            What, SrcVa, DstVa, Components, Hits);
+    WvDumpCmd(What, W, Words);
+
+    return WvSubmitPaging(Context, 0x48, 0xEC, 0, What);
+}
+
 /* El Fill conocido (patron 00CC77CC en la fisica 0x300000): ve si el canal sigue vivo. */
 static
 ULONG
@@ -2411,6 +2461,35 @@ WvBlitExperiments(
      * TODAS las variantes aunque una mate el canal: antes de cada una se
      * revive el canal con el Fill del canario (que ademas deja el origen).
      */
+    /* PASO 0a: copia = Fill del driver con direcciones y remap cambiados, tras un Fill (canal preparado). */
+    {
+        ULONG Pre, Res, Can;
+
+        Pre = WvCanary(Context);
+        if (Pre != 0x00CC77CC)
+            Pre = WvCanary(Context);
+        WvVramSet(0x308000, 0x22222222, 16);
+        WvGpuDriverCopy(Context, 0x50300000, 0x50308000, 0x03136610, "copia del Fill del driver");
+        Res = DxgkIntProbeVramRead1(0x308000);
+        Can = WvCanary(Context);
+        DPRINT1("DxgKrnl: wvidpn: COPIA DEL FILL DEL DRIVER: canario previo %08lx, destino fisico 0x308000 = %08lx (copia = 00cc77cc, nada = 22222222), canario despues %08lx\n",
+                Pre, Res, Can);
+        if (Res == 0x00CC77CC)
+        {
+            DPRINT1("DxgKrnl: wvidpn: *** LA GPU COPIO con el comando del Fill del driver ***\n");
+            g_WvGpuCopyReady = TRUE;
+            g_WvDriverCopyOk = TRUE;
+            if (g_WvShadow)
+                g_WvShadow[0] = 0x00123456;
+            WvVramSet(0x308000, 0x22222222, 16);
+            WvCanary(Context);
+            WvGpuDriverCopy(Context, 0x810000, 0x50308000, 0x03136610, "copia de la sombra (Fill del driver)");
+            DPRINT1("DxgKrnl: wvidpn: COPIA DE LA SOMBRA (VA 0x810000) con el comando del driver: destino %08lx (copia = 00123456, nada = 22222222)\n",
+                    DxgkIntProbeVramRead1(0x308000));
+            WvCanary(Context);
+        }
+    }
+
     for (k = 0; k < 5; k++)
     {
         ULONG Res, Can, Pre;
@@ -2737,26 +2816,6 @@ WvFillPrimary(
 
             if (NT_SUCCESS(Status))
             {
-                /*
-                 * PRUEBA: la COPIA como PRIMERA operacion de la GPU, antes de
-                 * cualquier Fill (el Fill podria dejar el motor en modo
-                 * relleno). Solo el mapeo del buffer de paginacion va antes.
-                 */
-                {
-                    ULONG First;
-
-                    WvVramSet(0x300000, 0x31313131, 16);
-                    WvVramSet(0x308000, 0x22222222, 16);
-                    WvGpuRawCopy(Context, 0x50300000, 0x50308000, 1, "copia PRIMERA (antes del Fill)");
-                    First = DxgkIntProbeVramRead1(0x308000);
-                    DPRINT1("DxgKrnl: wvidpn: COPIA PRIMERA (antes de cualquier Fill): destino %08lx (copia = 31313131, nada = 22222222)\n",
-                            First);
-                    if (First == 0x31313131)
-                    {
-                        DPRINT1("DxgKrnl: wvidpn: *** LA GPU COPIA cuando es la primera operacion ***\n");
-                    }
-                }
-
                 RtlZeroMemory(g_WvPaging.Buffer, WV_PAGING_BUFFER_SIZE);
                 RtlZeroMemory(&Arg, sizeof(Arg));
                 Arg.Operation = WV_OP_FILL;
