@@ -3275,6 +3275,53 @@ static BOOLEAN g_WvGpuReadsRam;
  * READ_ONLY): formato equivocado. 0xFE0 es el KIND de la PTE de VRAM del driver.
  */
 #if WV_RAM_READ_EXP
+/*
+ * 10.31 CONTROL CON ORIGEN Y DESTINO EN LA MISMA TABLA. Escribe PTE de VRAM en SrcPte (-> VRAM 0x340000,
+ * 33333333) y DstPte (-> VRAM 0x360000, 11111111) y copia SrcVa -> DstVa. Devuelve lo que lee el
+ * destino por PRAMIN. Kind: 0xFE (GENERIC_16BX2, como la ventana del driver) o 0 (PITCH).
+ */
+static
+ULONG
+WvSameTableControl(
+    _In_ PVOID Context,
+    _In_ PCSTR What,
+    _In_ ULONGLONG SrcPte,
+    _In_ ULONGLONG DstPte,
+    _In_ ULONG SrcVa,
+    _In_ ULONG DstVa,
+    _In_ ULONG Kind)
+{
+    ULONG Src[2], Dst[2], Zero[2] = { 0, 0 }, Seen = 0, Try;
+
+    WvReapplyDriverTableQuiet();
+    Src[0] = (0x340000 >> 12 << 4) | 1;  Src[1] = Kind << 4;
+    Dst[0] = (0x360000 >> 12 << 4) | 1;  Dst[1] = Kind << 4;
+    WvVramSet(0x340000, 0x33333333, 16);
+    DxgkIntProbeVramWrite(SrcPte, Src, 2);
+    DxgkIntProbeVramWrite(DstPte, Dst, 2);
+    DxgkIntProbeVramDump("PTE origen", SrcPte, 4);
+    DxgkIntProbeVramDump("PTE destino", DstPte, 4);
+    for (Try = 0; Try < 3 && Seen != 0x33333333; Try++)
+    {
+        WvGpuTlbInvalidate(Context, Try == 0 ? 3 : Try == 1 ? 0 : 1);
+        WvVramSet(0x360000, 0x11111111, 16);
+        WvGpuReplayFillEx(Context, SrcVa, DstVa, 0, FALSE, 0x1040, 0x80, 0x1, 0x606, What);
+        Seen = DxgkIntProbeVramRead1(0x360000);
+        DPRINT1("DxgKrnl: wvidpn: CONTROL MISMA TABLA [%s] kind 0x%lx intento %lu: VA 0x%08lx -> 0x%08lx, PTE@0x%llx/0x%llx, destino VRAM 0x360000 = %08lx (33333333 = FUNCIONA, 11111111 = nada)\n",
+                What, Kind, Try, SrcVa, DstVa, SrcPte, DstPte, Seen);
+        if (Seen != 0x33333333)
+        {
+            DxgkIntProbeMmuFaultDump(What);
+            if (WvCanary(Context) != 0x00CC77CC && !WvReviveChannel(Context, What))
+                break;
+        }
+    }
+    DxgkIntProbeVramWrite(SrcPte, Zero, 2);
+    DxgkIntProbeVramWrite(DstPte, Zero, 2);
+    WvReapplyDriverTableQuiet();
+    return Seen;
+}
+
 static
 BOOLEAN
 WvGpuReadRamExperiment(
@@ -3380,47 +3427,38 @@ WvGpuReadRamExperiment(
     }
 
     /*
-     * 10.30 CONTROL EN LA TABLA PEQUENA: PTE de 4 KB de VRAM (kind 0xFE) en 0x7FAA3000 con la ranura
-     * 48 grande a cero. Si el destino lee 33333333, la tabla pequena vale y lo que falla es el tipo
-     * de la RAM. Si no, el problema no es el contenido de la PTE sino como la GPU llega a ella:
-     * se vuelca el registro de fallos de la MMU para ver el motivo.
+     * 10.31: DOS CONTROLES, cada uno con origen y destino en la MISMA tabla.
+     * (a) tabla GRANDE, ranuras libres 23 (origen, VA 0x502E0000) y 22 (destino, VA 0x502C0000).
+     *     La PTE grande cubre 128 KB (0x20000), no 124 KB: el 0xFE0 es el KIND, no un tamano.
+     * (b) tabla PEQUENA de la PDE[10], PTE 0x600 (VA 0x50600000) y 0x601 (0x50601000), con la ranura
+     *     grande 48 a cero para que la GPU no tenga otra opcion.
+     * Se prueba kind 0xFE y kind 0 en cada una.
      */
     if (Alive)
     {
-        ULONG Pte[2], Zero[2] = { 0, 0 }, Seen = 0, Try;
+        static const ULONG Kinds[2] = { 0xFE, 0x00 };
+        ULONG k, R;
+        ULONG Zero[2] = { 0, 0 };
 
-        WvReapplyDriverTableQuiet();
-        Pte[0] = (0x340000 >> 12 << 4) | 1;
-        Pte[1] = 0x00000FE0;
-        WvVramSet(0x340000, 0x33333333, 16);
-        DxgkIntProbeVramWrite(WV_PTE_SLOT_ADDR(48), Zero, 2);
-        DxgkIntProbeVramWrite(WV_SMALL_PTE_ADDR(0x50600000), Pte, 2);
-        DxgkIntProbeVramDump("PTE pequena 0x600 (control VRAM)", WV_SMALL_PTE_ADDR(0x50600000), 4);
-        for (Try = 0; Try < 3 && Seen != 0x33333333; Try++)
+        for (k = 0; Alive && k < 2; k++)
         {
-            WvGpuTlbInvalidate(Context, Try == 0 ? 3 : Try == 1 ? 0 : 1);
-            WvVramSet(0x308000, 0x11111111, 16);
-            WvGpuReplayFillEx(Context, 0x50600000, 0x50308000, 0, FALSE, 0x1040, 0x80, 0x1, 0x606, "control VRAM tabla pequena");
-            Seen = DxgkIntProbeVramRead1(0x308000);
-            DPRINT1("DxgKrnl: wvidpn: CONTROL TABLA PEQUENA, intento %lu: PTE %08lx %08lx en 0x%llx, destino 0x308000 = %08lx (33333333 = LA TABLA PEQUENA FUNCIONA)\n",
-                    Try, Pte[0], Pte[1], WV_SMALL_PTE_ADDR(0x50600000), Seen);
-            if (Seen != 0x33333333)
-            {
-                DxgkIntProbeMmuFaultDump("control tabla pequena");
-                if (WvCanary(Context) != 0x00CC77CC && !WvReviveChannel(Context, "tras el control de la tabla pequena"))
-                {
-                    Alive = FALSE;
-                    break;
-                }
-            }
+            R = WvSameTableControl(Context, "tabla grande", WV_PTE_SLOT_ADDR(23), WV_PTE_SLOT_ADDR(22),
+                                   0x502E0000, 0x502C0000, Kinds[k]);
+            DPRINT1("DxgKrnl: wvidpn: RESULTADO tabla GRANDE kind 0x%lx: %08lx %s\n", Kinds[k], R,
+                    R == 0x33333333 ? "*** FUNCIONA ***" : "no copia");
+            if (!WvReviveChannel(Context, "tras el control de la tabla grande"))
+                Alive = FALSE;
         }
-        if (Seen == 0x33333333)
-            DPRINT1("DxgKrnl: wvidpn: *** HITO: la PTE de 4 KB en la tabla PEQUENA de la PDE[10] (0x%llx) es leida por la GPU ***\n",
-                    WV_SMALL_PTE_ADDR(0x50600000));
-        DxgkIntProbeVramWrite(WV_SMALL_PTE_ADDR(0x50600000), Zero, 2);
-        WvReapplyDriverTableQuiet();
-        if (Alive && !WvReviveChannel(Context, "tras el control de la tabla pequena"))
-            Alive = FALSE;
+        for (k = 0; Alive && k < 2; k++)
+        {
+            DxgkIntProbeVramWrite(WV_PTE_SLOT_ADDR(48), Zero, 2);
+            R = WvSameTableControl(Context, "tabla pequena", WV_SMALL_PTE_ADDR(0x50600000), WV_SMALL_PTE_ADDR(0x50601000),
+                                   0x50600000, 0x50601000, Kinds[k]);
+            DPRINT1("DxgKrnl: wvidpn: RESULTADO tabla PEQUENA kind 0x%lx: %08lx %s\n", Kinds[k], R,
+                    R == 0x33333333 ? "*** FUNCIONA ***" : "no copia");
+            if (!WvReviveChannel(Context, "tras el control de la tabla pequena"))
+                Alive = FALSE;
+        }
     }
 
     /*
