@@ -1912,7 +1912,8 @@ static BOOLEAN g_WvGpuReachable;
  * GPU alcance la primaria: el scanout se queda en 0x0 (calibrado).
  * Para probar otra base, multiplo de 4 MB (bits 0-21 a cero): g_WvScanoutBase.
  */
-static BOOLEAN g_WvMoveScanout = FALSE;
+static BOOLEAN g_WvMoveScanout = TRUE;
+static BOOLEAN g_WvScanoutMapped;
 static ULONG g_WvScanoutBase = 0x400000;
 
 static
@@ -3159,6 +3160,19 @@ WvFillPrimary(
         {
             WV_ARG_SETVIDPNSOURCEADDRESS Move;
             NTSTATUS MoveStatus;
+            ULONG Seen;
+
+            /* Canario: esta mapeada la base del scanout (VA == fisica + 0x50000000)? */
+            WvVramSet(g_WvScanoutBase, 0x22222222, 16);
+            WvGpuReplayFill(Context, 0x50000000 + g_WvScanoutBase, 0x50000000 + g_WvScanoutBase,
+                            0x00CC77CC, TRUE, 0x1040, 0x80, 0x80, "base del scanout");
+            Seen = DxgkIntProbeVramRead1(g_WvScanoutBase);
+            g_WvScanoutMapped = (Seen == 0x00CC77CC);
+            DPRINT1("DxgKrnl: wvidpn: BASE DEL SCANOUT 0x%lx via Fill VA 0x%lx: %08lx (00cc77cc = MAPEADA, 22222222 = no) -> %s\n",
+                    g_WvScanoutBase, 0x50000000 + g_WvScanoutBase, Seen,
+                    g_WvScanoutMapped ? "se mueve" : "NO se mueve, scanout en 0x0");
+            if (!g_WvScanoutMapped)
+                goto SkipMove;
 
             RtlZeroMemory(&Move, sizeof(Move));
             Move.VidPnSourceId = 0;
@@ -3175,6 +3189,7 @@ WvFillPrimary(
                 /* La cache del frente ya no vale: se vuelca todo a la nueva base. */
                 RtlFillMemory(g_WvFront, (SIZE_T)Width * Height * 4, 0xA5);
             }
+SkipMove:;
         }
 
         DPRINT1("DxgKrnl: wvidpn: ===== PRESENTACION: la sombra %p (%lux%lu) se vuelca a la primaria por CPU (PRAMIN) =====\n",

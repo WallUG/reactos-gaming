@@ -442,13 +442,22 @@ static
 ULONG
 ProbeSwizzleLocal(
     _In_ ULONG X,
-    _In_ ULONG Y)
+    _In_ ULONG Y,
+    _In_ ULONG Base)
 {
+    /*
+     * X/Y son relativos a la superficie. Los bits 8/9 de Y hacen de bits 20/21
+     * de la direccion; con una base distinta de cero hay que usar los bits
+     * 20/21 de la direccion ABSOLUTA: (Base>>20) + (Y>>8). Con base 0 es
+     * identico a la calibracion original.
+     */
+    ULONG Hi = ((Base >> 20) + (Y >> 8)) & 3;
+
 #define B(v, k) (((v) >> (k)) & 1)
     ULONG Key = (B(X, 3) << 12) | (B(X, 4) << 11) | (B(X, 6) << 10) |
                 (B(X, 8) << 9) | (B(X, 9) << 8) |
                 (B(Y, 2) << 7) | (B(Y, 3) << 6) | (B(Y, 4) << 5) | (B(Y, 5) << 4) |
-                (B(Y, 6) << 3) | (B(Y, 7) << 2) | (B(Y, 8) << 1) | B(Y, 9);
+                (B(Y, 6) << 3) | (B(Y, 7) << 2) | ((Hi & 1) << 1) | ((Hi >> 1) & 1);
     ULONG Pair = (g_ProbeSwizzleTable[Key >> 2] >> ((Key & 3) * 2)) & 3;
     ULONG Index = B(X, 0) | (B(X, 1) << 1) | (B(Y, 0) << 2) |
                   ((B(X, 2) ^ B(Y, 1)) << 3) | ((B(X, 2) ^ B(Y, 2)) << 4) |
@@ -516,7 +525,7 @@ DxgkIntProbeVramBlit(
                 {
                     ULONG X = X0 + Column;
 
-                    Block[ProbeSwizzleLocal(X, Y)] =
+                    Block[ProbeSwizzleLocal(X, Y, (ULONG)Physical)] =
                         (X < Width && Y < Height) ? Source[Y * Stride + X] : 0;
                 }
             }
