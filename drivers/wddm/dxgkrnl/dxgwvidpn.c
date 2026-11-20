@@ -2336,36 +2336,59 @@ WvBlitExperiments(
         }
     }
 
-    /* Orden: del mas fiel al Fill del driver al menos. VRAM -> VRAM. */
+    /*
+     * PASO 1: copia dentro del rango mapeado (0x300000-0x310000).
+     * Origen fisica 0x300000, destino fisica 0x308000.
+     */
     for (k = 0; k < 3; k++)
     {
-        static const ULONG Order[3] = { 1, 0, 2 };
-        ULONG Dst = 0x308000 + k * 0x2000;
+        static const ULONG Order[3] = { 0, 2, 1 };
 
         Mode = Order[k];
-        WvVramSet(VSrc, 0x31313131, 16);
-        WvVramSet(Dst, 0x22222222, 16);
-        WvGpuRawCopy(Context, 0x50000000 + VSrc, 0x50000000 + Dst, Mode, "copia VRAM->VRAM");
-        R[k] = DxgkIntProbeVramRead1(Dst);
+        WvVramSet(0x300000, 0x31313131, 16);
+        WvVramSet(0x308000, 0x22222222, 16);
+        WvGpuRawCopy(Context, 0x50300000, 0x50308000, Mode, "copia dentro del rango");
+        R[k] = DxgkIntProbeVramRead1(0x308000);
         C[k + 1] = WvCanary(Context);
-        DPRINT1("DxgKrnl: wvidpn: COPIA VRAM->VRAM modo %lu [%s]: destino %08lx (copia=31313131, nada=22222222), canario %08lx\n",
-                Mode, Names[Mode], R[k], C[k + 1]);
+        DPRINT1("DxgKrnl: wvidpn: COPIA DENTRO DEL RANGO: modo %lu -> destino %08lx (origen %08lx) [%s] canario %08lx\n",
+                Mode, R[k], 0x31313131, Names[Mode], C[k + 1]);
+        if (R[k] == 0x31313131 || R[k] == 0x00CC77CC)
+            DPRINT1("DxgKrnl: wvidpn: *** LA GPU COPIA DENTRO DEL RANGO con el modo %lu ***\n", Mode);
+        if (C[k + 1] != 0x00CC77CC)
+        {
+            /* Un canal muerto invalida el resto de modos: se para (se prueba el siguiente en otro arranque). */
+            DPRINT1("DxgKrnl: wvidpn: *** EL CANAL MUERE con la copia modo %lu (canario %08lx): se paran los experimentos ***\n",
+                    Mode, C[k + 1]);
+            return;
+        }
     }
 
-    /* apertura -> VRAM (el origen en RAM lo escribe la CPU) */
+    /*
+     * PASO 2: apertura -> fisica 0x300000 (VA 0x50300000). Origen: la
+     * apertura 0x800000 (SrcRam) y la sombra en 0x810000.
+     */
     SrcRam[0] = 0x00123456;
-    for (k = 0; k < 3; k++)
+    if (g_WvShadow)
+        g_WvShadow[0] = 0x00123456;
+    for (k = 0; k < 6; k++)
     {
-        static const ULONG Order[3] = { 1, 0, 2 };
-        ULONG Dst = 0x308000 + k * 0x2000;
+        static const ULONG Order[3] = { 0, 2, 1 };
+        ULONG Src = (k < 3) ? ApSrc : 0x810000;
 
-        Mode = Order[k];
-        WvVramSet(Dst, 0x22222222, 16);
-        WvGpuRawCopy(Context, ApSrc, 0x50000000 + Dst, Mode, "copia apertura->VRAM");
-        R[3 + k] = DxgkIntProbeVramRead1(Dst);
-        C[4 + k] = WvCanary(Context);
-        DPRINT1("DxgKrnl: wvidpn: COPIA APERTURA->VRAM modo %lu [%s]: destino %08lx (copia=00123456, nada=22222222), canario %08lx\n",
-                Mode, Names[Mode], R[3 + k], C[4 + k]);
+        Mode = Order[k % 3];
+        WvVramSet(0x300000, 0x22222222, 16);
+        WvGpuRawCopy(Context, Src, 0x50300000, Mode, "copia apertura->0x300000");
+        R[3 + (k % 3)] = DxgkIntProbeVramRead1(0x300000);
+        C[4 + (k % 3)] = WvCanary(Context);
+        DPRINT1("DxgKrnl: wvidpn: COPIA DE LA APERTURA A 0x300000: modo %lu (origen VA 0x%lx) -> %08lx [%s]\n",
+                Mode, Src, R[3 + (k % 3)], Names[Mode]);
+        if (R[3 + (k % 3)] == 0x00123456)
+            DPRINT1("DxgKrnl: wvidpn: *** LA GPU LEE LA APERTURA (VA 0x%lx, modo %lu) ***\n", Src, Mode);
+        if (C[4 + (k % 3)] != 0x00CC77CC)
+        {
+            DPRINT1("DxgKrnl: wvidpn: *** EL CANAL MUERE con la copia de la apertura modo %lu: se paran los experimentos ***\n", Mode);
+            return;
+        }
     }
 
     /* VRAM -> apertura */
