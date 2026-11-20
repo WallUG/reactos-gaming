@@ -4459,6 +4459,40 @@ typedef struct _WV_DXGKARG_PRESENT
 C_ASSERT(FIELD_OFFSET(WV_DXGKARG_PRESENT, Flags) == 0x50);
 C_ASSERT(FIELD_OFFSET(WV_DXGKARG_PRESENT, DmaBufferSegmentId) == 0x54);
 
+
+/*
+ * 10.37: DXGK_PRESENTALLOCATIONINFO (Windows 10+: el DDI de Present ya no usa DXGK_ALLOCATIONLIST).
+ * El driver (hwContext.cpp:1275) indexa [0]=nulo, [1]=origen, [2]=destino con zancada de 32 bytes;
+ * con la lista vieja de 16 bytes y 2 entradas leia [1] en +32 y [2] en +64, fuera del buffer.
+ * Campos como ULONG para no depender del alineado de ULONGLONG de GCC (MSVC x86 alinea a 8).
+ */
+typedef struct _WV_PRESENTINFO
+{
+    PVOID hDeviceSpecificAllocation;    /* +0x00 */
+    ULONG Pad0;
+    ULONG VaLow, VaHigh;                /* +0x08 AllocationVirtualAddress */
+    ULONG PhysLow, PhysHigh;            /* +0x10 PhysicalAddress */
+    ULONG SegmentId;                    /* +0x18 */
+    ULONG Pad1;
+} WV_PRESENTINFO;
+C_ASSERT(sizeof(WV_PRESENTINFO) == 32);
+
+static
+VOID
+WvFillPresentInfo(
+    _Out_writes_(3) WV_PRESENTINFO *Info,
+    _In_ PVOID Src, _In_ ULONGLONG SrcPhys, _In_ ULONG SrcSeg,
+    _In_ PVOID Dst, _In_ ULONGLONG DstPhys, _In_ ULONG DstSeg)
+{
+    RtlZeroMemory(Info, 3 * sizeof(*Info));
+    Info[1].hDeviceSpecificAllocation = Src;
+    Info[1].PhysLow = (ULONG)SrcPhys; Info[1].PhysHigh = (ULONG)(SrcPhys >> 32);
+    Info[1].SegmentId = SrcSeg;
+    Info[2].hDeviceSpecificAllocation = Dst;
+    Info[2].PhysLow = (ULONG)DstPhys; Info[2].PhysHigh = (ULONG)(DstPhys >> 32);
+    Info[2].SegmentId = DstSeg;
+}
+
 /*
  * Present REAL (DXGKARG_PRESENT del WDK 8.1). En WDDM el Present no hace nada
  * por si solo: ESCRIBE comandos en pDmaBuffer, y luego hay que enviarlos con
@@ -4478,7 +4512,7 @@ WvRealPresentTry(
     WV_DDI Present = (WV_DDI)g_MiniportInitData.DxgkDdiPresent;
     static const PCSTR Names[] = { "ColorFill", "Blt", "Flip" };
     WV_DXGKARG_PRESENT Arg;
-    WV_ALLOCLIST List[2];
+    WV_PRESENTINFO List[3];
     PUCHAR Dma;
     PUCHAR Private;
     PUCHAR DmaStart;
@@ -4500,14 +4534,9 @@ WvRealPresentTry(
         return;
     RtlZeroMemory(Private, WV_PAGING_PRIVATE_SIZE);
 
-    /* Lista de allocations: [0] origen (sombra, apertura), [1] destino (primaria, VRAM). */
-    RtlZeroMemory(List, sizeof(List));
-    List[0].hDeviceSpecificAllocation = g_WvShadowAlloc;
-    List[0].Bits = WV_APERTURE_SEGMENT << 1;
-    List[0].PhysicalAddress = g_WvShadowAddress;
-    List[1].hDeviceSpecificAllocation = g_WvPrimaryAlloc;
-    List[1].Bits = 1 | (2 << 1);
-    List[1].PhysicalAddress = 0;
+    /* 10.37: [0] nulo, [1] origen (sombra, apertura), [2] destino (primaria, VRAM). */
+    WvFillPresentInfo(List, g_WvShadowAlloc, g_WvShadowAddress, WV_APERTURE_SEGMENT,
+                      g_WvPrimaryAlloc, 0, 2);
 
     RtlZeroMemory(&Arg, sizeof(Arg));
     Arg.pDmaBuffer = Dma;
@@ -4526,7 +4555,16 @@ WvRealPresentTry(
     DPRINT1("DxgKrnl: wvidpn: ===== present real %s: hContext %p, dma %p, lista %p (sizeof ARG %lu, Flags 0x%lx) =====\n",
             Names[Variant], g_WvPresentContext, Dma, List, (ULONG)sizeof(Arg), Arg.Flags);
 
-    Status = Present(g_WvPresentContext, &Arg);
+    _SEH2_TRY
+    {
+        Status = Present(g_WvPresentContext, &Arg);
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = _SEH2_GetExceptionCode();
+        DPRINT1("DxgKrnl: wvidpn: present real: excepcion 0x%lx\n", (ULONG)Status);
+    }
+    _SEH2_END;
     Used = (ULONG)((PUCHAR)Arg.pDmaBuffer - DmaStart);
     DPRINT1("DxgKrnl: wvidpn: present real %s -> 0x%lx, usado %lu bytes, DmaSize %lu, privados %lu\n",
             Names[Variant], (ULONG)Status, Used, Arg.DmaSize,
@@ -5037,7 +5075,7 @@ WvB2DriverBlitToVram(
     for (Variant = 0; Variant < 2; Variant++)
     {
         WV_DXGKARG_PRESENT Arg;
-        WV_ALLOCLIST List[2];
+        WV_PRESENTINFO List[3];
         PUCHAR Dma = g_WvPaging.Buffer + 0x48;
         PULONG Cmd;
         ULONG Used, PrivUsed, Words, k, Patched = 0, Changed, OffFirst, OffLast, Can;
@@ -5049,13 +5087,8 @@ WvB2DriverBlitToVram(
 
         RtlZeroMemory(g_WvPaging.Buffer, 0x1000);
         RtlZeroMemory(g_WvPaging.Private, WV_PAGING_PRIVATE_SIZE);
-        RtlZeroMemory(List, sizeof(List));
-        List[0].hDeviceSpecificAllocation = g_WvShadowAlloc;
-        List[0].Bits = WV_APERTURE_SEGMENT << 1;
-        List[0].PhysicalAddress = g_WvShadowAddress;
-        List[1].hDeviceSpecificAllocation = g_WvPrimaryAlloc;
-        List[1].Bits = 1 | (WV_PRIMARY_SEGMENT << 1);
-        List[1].PhysicalAddress = (Variant == 0) ? g_WvScanoutBase : 0;
+        WvFillPresentInfo(List, g_WvShadowAlloc, g_WvShadowAddress, WV_APERTURE_SEGMENT,
+                          g_WvPrimaryAlloc, (Variant == 0) ? g_WvScanoutBase : 0, WV_PRIMARY_SEGMENT);
 
         RtlZeroMemory(&Arg, sizeof(Arg));
         Arg.pDmaBuffer = Dma;
@@ -5069,7 +5102,16 @@ WvB2DriverBlitToVram(
         Arg.DmaBufferPhysicalAddress = g_WvPaging.SubmitAddress;
         Arg.Flags = 1;   /* Blt */
 
-        Status = Present(PresentCtx, &Arg);
+        _SEH2_TRY
+        {
+            Status = Present(PresentCtx, &Arg);
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            Status = _SEH2_GetExceptionCode();
+            DPRINT1("DxgKrnl: wvidpn: B2 [%s]: el Present del driver lanzo la excepcion 0x%lx\n", Names[Variant], (ULONG)Status);
+        }
+        _SEH2_END;
         Used = (ULONG)((PUCHAR)Arg.pDmaBuffer - Dma);
         PrivUsed = (ULONG)((PUCHAR)Arg.pDmaBufferPrivateData - g_WvPaging.Private);
         DPRINT1("DxgKrnl: wvidpn: B2 [%s]: Present del driver -> 0x%lx, %lu bytes de comandos, %lu de privados\n",
