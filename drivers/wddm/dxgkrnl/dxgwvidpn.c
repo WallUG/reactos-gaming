@@ -54,8 +54,13 @@ WvPresent(
 static ULONG g_WvNvCopyVariant;
 static BOOLEAN g_WvDriverCopyOk;
 static VOID WvRealPresentTry(_In_ PVOID Context, _In_ ULONG Variant, _In_ ULONG Width, _In_ ULONG Height);
+#ifndef WV_B2_PRESENT
+#define WV_B2_PRESENT 0
+#endif
+#if WV_B2_PRESENT
 static VOID WvB2ReturnScanout(_In_ PVOID Context, _In_ PVOID hPrimary);
 static VOID WvB2DriverBlitToVram(_In_ PVOID Context, _In_ PVOID hPrimary, _In_ ULONG Width, _In_ ULONG Height);
+#endif
 
 #include <pseh/pseh2.h>
 #include <debug.h>
@@ -4284,8 +4289,22 @@ SkipMove:;
         DPRINT1("DxgKrnl: wvidpn: PRESENTACION DIRECTA POR GPU %s (scanout 0x%llx)\n",
                 g_WvDirectActive ? "ACTIVA" : "no disponible: blit por CPU", ScanBase);
 #endif
+        /*
+         * 10.38: B2 (Present del driver) apagado por defecto. El Present con Flags.Blt es el caso especial de
+         * NVIDIA (HClone / m_pBlitInterface), exige una estructura completa que no tenemos; en el log del
+         * 20-nov 10:23 lanzaba 0xc0000005 y despues el sistema caia (null+0x28 a DISPATCH_LEVEL). La via C
+         * (la CPU escribe la sombra por PRAMIN con el swizzle relativo a la base 0x300000) presenta bien.
+         */
+#if WV_B2_PRESENT
         if (ScanBase == g_WvScanoutBase && g_WvScanoutMapped)
             WvB2DriverBlitToVram(Context, hPrimary, Width, Height);
+#else
+        if (ScanBase == g_WvScanoutBase && g_WvScanoutMapped)
+            DPRINT1("DxgKrnl: wvidpn: 10.38: B2 (Present Blt del driver) apagado; via C: la CPU escribe la sombra por PRAMIN con el swizzle de la base 0x%lx (esperado pixel 0 en +0x%lx, ultimo en +0x%lx)\n",
+                    g_WvScanoutBase,
+                    DxgkIntProbeExpectedOffset(g_WvScanoutBase, 0, 0, Width),
+                    DxgkIntProbeExpectedOffset(g_WvScanoutBase, Width - 1, Height - 1, Width));
+#endif
         if (g_WvExpDeferred)
         {
             g_WvExpDeferred = FALSE;
@@ -4973,6 +4992,7 @@ DxgkIntWvGetShadow(
 }
 
 
+#if WV_B2_PRESENT
 /*
  * 10.32 B2/B3: QUE EL DRIVER BLITEE A LA VRAM.
  * El Present REAL del driver (Blt sombra -> primaria) escribe sus comandos en pDmaBuffer. Se manda por el
@@ -5100,7 +5120,7 @@ WvB2DriverBlitToVram(
         Arg.SrcRect[2] = Width; Arg.SrcRect[3] = Height;
         Arg.DmaBufferSegmentId = g_WvPaging.SubmitSegment;
         Arg.DmaBufferPhysicalAddress = g_WvPaging.SubmitAddress;
-        Arg.Flags = 1;   /* Blt */
+        Arg.Flags = 0;   /* 10.38: sin Blt */
 
         _SEH2_TRY
         {
@@ -5199,3 +5219,4 @@ WvB2DriverBlitToVram(
     DPRINT1("DxgKrnl: wvidpn: B4: si B2 no escribio el centinela, se queda la via C (la CPU copia la sombra a la VRAM por PRAMIN; scanout en 0x%lx)\n",
             g_WvScanoutBase);
 }
+#endif /* WV_B2_PRESENT */
