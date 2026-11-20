@@ -1900,6 +1900,12 @@ WvDumpCmd(
  * NO se manda SET_OBJECT aparte: el objeto ya queda ligado por el comando
  * de apertura del driver ([0x4040,0x4050)); mandarlo suelto mato el canario.
  */
+/* Componentes del remap del comando del canario: 0x00030004 = DST_X=CONST_A (Fill), 0x00030000 = DST_X=SRC_X (copia). */
+static ULONG g_WvFillRemap = 0x00030004;
+/* La GPU escribe en la fisica 0x300000.. (variantes E/G del log 20-nov 01:53): se puede mover el scanout alli. */
+static BOOLEAN g_WvGpuReachable;
+static BOOLEAN g_WvShadowGpuOk;
+
 static
 NTSTATUS
 WvGpuReplayFillEx(
@@ -1928,7 +1934,7 @@ WvGpuReplayFillEx(
     W[N++] = 0x20048100; W[N++] = 0; W[N++] = SrcVa; W[N++] = 0; W[N++] = DstVa;
     if (UsePattern)
     {
-        W[N++] = 0x200381c0; W[N++] = Pattern; W[N++] = 0; W[N++] = 0x00030004;
+        W[N++] = 0x200381c0; W[N++] = Pattern; W[N++] = 0; W[N++] = g_WvFillRemap;
     }
     W[N++] = 0x200181c3; W[N++] = Pitch;
     W[N++] = 0x200381c6; W[N++] = 1; W[N++] = 0; W[N++] = 0;
@@ -2534,7 +2540,7 @@ WvBlitExperiments(
 
         for (e = 0; e < 3; e++)
         {
-            ULONG Pre, Res, Can;
+            ULONG Pre, Res, Can, Can2;
 
             Pre = WvCanary(Context);
             if (Pre != 0x00CC77CC)
@@ -2544,13 +2550,56 @@ WvBlitExperiments(
             WvGpuReplayFillEx(Context, EFG[e].In, EFG[e].Out, 0x00CC77CC, TRUE, 0x1040, 0x80, 0x80, EFG[e].Launch, "variante canario EFG");
             Res = DxgkIntProbeVramRead1(0x308000);
             Can = DxgkIntProbeVramRead1(0x300000);
+            Can2 = Can;
             DPRINT1("DxgKrnl: wvidpn: VARIANTE CANARIO %s: canario previo %08lx, fisica 0x308000 = %08lx, fisica 0x300000 = %08lx (00cc77cc = escrito, 22222222/11111111 = nada)\n",
                     EFG[e].Name, Pre, Res, Can);
             Can = WvCanary(Context);
             DPRINT1("DxgKrnl: wvidpn: VARIANTE CANARIO %s: canal despues del canario: %08lx (00cc77cc = vivo)\n",
                     EFG[e].Name, Can);
             if (Res == 0x00CC77CC)
+            {
                 DPRINT1("DxgKrnl: wvidpn: *** VARIANTE %s ESCRIBE EN 0x308000 ***\n", EFG[e].Name);
+                /* F no cuenta: tambien escribio en 0x300000 (ambigua). E y G son limpias. */
+                if (e != 1 && Can2 == 0x11111111)
+                    g_WvGpuReachable = TRUE;
+            }
+        }
+
+        /*
+         * Variantes H, I: el mismo comando que E y G pero con el remap de COPIA
+         * (DST_X=SRC_X, 0x00030000) y el origen = la sombra (VA 0x810000, con
+         * 0x00123456 en la primera palabra). Si sale 0x00123456 en 0x308000, la
+         * GPU copia la sombra a la VRAM.
+         */
+        {
+            static const struct { PCSTR Name; ULONG In, Out, Launch; } HI[2] = {
+                { "H (copia sombra, OffsetOut=VA 0x50308000)", 0x810000, 0x50308000, 0x606 },
+                { "I (copia sombra, Launch 0x2606, OffsetOut fisica 0x308000)", 0x810000, 0x00308000, 0x2606 },
+            };
+
+            for (e = 0; e < 2; e++)
+            {
+                ULONG Pre, Res, Can;
+
+                Pre = WvCanary(Context);
+                if (Pre != 0x00CC77CC)
+                    Pre = WvCanary(Context);
+                if (g_WvShadow)
+                    g_WvShadow[0] = 0x00123456;
+                WvVramSet(0x308000, 0x22222222, 16);
+                g_WvFillRemap = 0x00030000;
+                WvGpuReplayFillEx(Context, HI[e].In, HI[e].Out, 0x00CC77CC, TRUE, 0x1040, 0x80, 0x80, HI[e].Launch, "variante sombra HI");
+                g_WvFillRemap = 0x00030004;
+                Res = DxgkIntProbeVramRead1(0x308000);
+                Can = WvCanary(Context);
+                DPRINT1("DxgKrnl: wvidpn: VARIANTE SOMBRA %s: canario previo %08lx, fisica 0x308000 = %08lx (00123456 = COPIA DE LA SOMBRA, 00cc77cc = Fill, 22222222 = nada), canal despues %08lx\n",
+                        HI[e].Name, Pre, Res, Can);
+                if (Res == 0x00123456)
+                {
+                    DPRINT1("DxgKrnl: wvidpn: *** VARIANTE %s COPIA LA SOMBRA A LA VRAM ***\n", HI[e].Name);
+                    g_WvShadowGpuOk = TRUE;
+                }
+            }
         }
     }
 
@@ -3127,6 +3176,34 @@ WvFillPrimary(
     {
         ULONG Tick = 0;
         ULONG Total = 0;
+        ULONGLONG ScanBase = 0;
+
+        /*
+         * Scanout en la fisica 0x300000 (el rango que la GPU escribe: variantes
+         * E/G del log 20-nov 01:53). Si SetVidPnSourceAddress falla, se queda en
+         * 0x0 y el blit por CPU sigue como antes.
+         */
+        if (g_WvGpuReachable && hPrimary && WvInMiniport(g_MiniportInitData.DxgkDdiSetVidPnSourceAddress))
+        {
+            WV_ARG_SETVIDPNSOURCEADDRESS Move;
+            NTSTATUS MoveStatus;
+
+            RtlZeroMemory(&Move, sizeof(Move));
+            Move.VidPnSourceId = 0;
+            Move.PrimarySegment = WV_PRIMARY_SEGMENT;
+            Move.PrimaryAddress = 0x300000;
+            Move.hAllocation = hPrimary;
+            Move.Flags = WV_SETVIDPNSOURCEADDRESS_MODECHANGE;
+            MoveStatus = ((WV_DDI)g_MiniportInitData.DxgkDdiSetVidPnSourceAddress)(Context, &Move);
+            DPRINT1("DxgKrnl: wvidpn: SCANOUT movido a la fisica 0x300000 (segmento %lu): SetVidPnSourceAddress -> 0x%lx\n",
+                    (ULONG)WV_PRIMARY_SEGMENT, (ULONG)MoveStatus);
+            if (NT_SUCCESS(MoveStatus))
+            {
+                ScanBase = 0x300000;
+                /* La cache del frente ya no vale: se vuelca todo a la nueva base. */
+                RtlFillMemory(g_WvFront, (SIZE_T)Width * Height * 4, 0xA5);
+            }
+        }
 
         DPRINT1("DxgKrnl: wvidpn: ===== PRESENTACION: la sombra %p (%lux%lu) se vuelca a la primaria por CPU (PRAMIN) =====\n",
                 g_WvShadow, Width, Height);
@@ -3152,7 +3229,7 @@ WvFillPrimary(
              * 1) SIEMPRE: el blit por CPU (PRAMIN). Es lo que dibuja el
              *    escritorio y NO depende de que la GPU funcione.
              */
-            Written = DxgkIntProbeVramBlit(0, g_WvShadow, g_WvFront, Width, Height, Width);
+            Written = DxgkIntProbeVramBlit(ScanBase, g_WvShadow, g_WvFront, Width, Height, Width);
 
             /*
              * 2) ENCIMA, solo si la GPU ha demostrado que copia
