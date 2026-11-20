@@ -1940,7 +1940,7 @@ static BOOLEAN g_WvGpuReachable;
  */
 static BOOLEAN g_WvMoveScanout = TRUE;
 static BOOLEAN g_WvScanoutMapped;
-static ULONG g_WvScanoutBase = 0x400000;
+static ULONG g_WvScanoutBase = 0x300000;
 
 static
 NTSTATUS
@@ -2197,6 +2197,16 @@ WvBuildAndSubmit(
 static VOID WvVramSet(_In_ ULONG Phys, _In_ ULONG Value, _In_ ULONG Words);
 
 /* Vuelve a escribir por PRAMIN la tabla de PTE del driver guardada (192 bytes), y la relee. */
+static
+VOID
+WvReapplyDriverTableQuiet(VOID)
+{
+    ULONG Words = g_WvSavedPteBytes / 4;
+
+    if (Words)
+        DxgkIntProbeVramWrite(g_WvSavedPteAddr, (PULONG)g_WvSavedPte, Words);
+}
+
 static
 VOID
 WvReapplyDriverTable(
@@ -2649,19 +2659,18 @@ WvMeasureVramRange(
     {
         ULONG Phys = Addr[i];
 
-        Can = WvCanary(Context);
-        if (Can != 0x00CC77CC)
-        {
-            DPRINT1("DxgKrnl: wvidpn: rango [%lu] 0x%lx: el canal YA estaba muerto antes (canario %08lx): se para\n", i, Phys, Can);
-            Alive = FALSE;
-            break;
-        }
-
-        if (Phys != 0x300000)
-            WvVramSet(Phys, 0x11111111, 16);
+        /*
+         * SIN canario (log 20-nov 05:33: el Fill de 32 KB del canario resetea
+         * la PTE y contaminaba la medicion). Se reaplica la tabla del driver,
+         * se pone el centinela por la CPU y se mira si el Fill lo cambia.
+         */
+        WvReapplyDriverTableQuiet();
+        WvVramSet(Phys, 0x11111111, 16);
         WvGpuReplayFill(Context, 0x50000000 + Phys, 0x50000000 + Phys, 0x00CC77CC, TRUE, 0x1040, 0x80, 0x1, "rango");
         Seen[i] = DxgkIntProbeVramRead1(Phys);
-        Can = WvCanary(Context);
+        Can = 0x00CC77CC;
+        if (Seen[i] != 0x00CC77CC && Seen[i] != 0x11111111)
+            Can = Seen[i];
 
         if (Can != 0x00CC77CC)
         {
@@ -2670,7 +2679,13 @@ WvMeasureVramRange(
         }
         else
         {
-            State[i] = (Seen[i] == 0x00CC77CC) ? 1 : 2;
+            State[i] = 1;
+        }
+        if (Seen[i] == 0x11111111)
+        {
+            State[i] = 2;
+            Alive = (WvCanary(Context) == 0x00CC77CC);
+            WvReapplyDriverTableQuiet();
         }
 
         DPRINT1("DxgKrnl: wvidpn: rango [%lu] fisica 0x%08lx VA 0x%08lx: leido %08lx -> %s, canario despues %08lx\n",
@@ -3151,6 +3166,79 @@ WvGpuTableVariant(
     DPRINT1("DxgKrnl: wvidpn: ===== FIN VARIANTE 2 (canario %08lx) =====\n", Can);
 }
 
+/*
+ * EXPERIMENTO (20-nov): LA GPU LEE LA RAM. Un bloque contiguo de 128 KB de
+ * memoria del sistema con un valor puesto por la CPU; se escribe una PTE de
+ * 128 KB (la 48, VA 0x50600000, justo tras las 24 del driver) apuntando a el
+ * con distintas variantes de bits de apertura, y la GPU copia de esa VA al
+ * destino 0x50300000 (VRAM, centinela previo 11111111). Si el destino cambia
+ * a 5A5A5A5A, la GPU ha leido la RAM. Tras cada variante se reaplica la
+ * tabla y se revive el canal con el canario.
+ */
+static BOOLEAN g_WvGpuReadsRam;
+
+static
+VOID
+WvGpuReadRamExperiment(
+    _In_ PVOID Context)
+{
+    static const struct { ULONG Aperture; ULONG Hi; PCSTR Name; } V[] = {
+        { 2, 0x00000FE0, "apertura 2 (coherente), 0xFE0" },
+        { 3, 0x00000FE0, "apertura 3 (no coherente), 0xFE0" },
+        { 2, 0x00000007, "apertura 2, alto dword 7" },
+        { 3, 0x00000007, "apertura 3, alto dword 7 (como la tabla de la apertura)" },
+    };
+    PHYSICAL_ADDRESS Low, High, Skip;
+    PULONG Ram;
+    ULONGLONG Phys;
+    ULONG v, k;
+
+    if (!g_WvSavedPteBytes || WvCanary(Context) != 0x00CC77CC)
+        return;
+
+    Low.QuadPart = 0; High.QuadPart = 0xFFFFFFFFull; Skip.QuadPart = 0;
+    Ram = MmAllocateContiguousMemorySpecifyCache(0x20000, Low, High, Skip, MmNonCached);
+    if (!Ram)
+        return;
+    Phys = MmGetPhysicalAddress(Ram).QuadPart;
+    for (k = 0; k < 0x20000 / 4; k++)
+        Ram[k] = 0x5A5A5A5A;
+
+    DPRINT1("DxgKrnl: wvidpn: ===== EXPERIMENTO: LA GPU LEE LA RAM (bloque de 128 KB en la fisica 0x%llx) =====\n", Phys);
+    for (v = 0; v < RTL_NUMBER_OF(V) && !g_WvGpuReadsRam; v++)
+    {
+        ULONG Pte[2], Seen;
+
+        WvReapplyDriverTableQuiet();
+        Pte[0] = (ULONG)(((Phys >> 12) << 4) | 1 | (V[v].Aperture << 1));
+        Pte[1] = V[v].Hi;
+        DxgkIntProbeVramWrite(g_WvSavedPteAddr + 24 * 8, Pte, 2);
+
+        WvVramSet(0x300000, 0x11111111, 16);
+        WvGpuReplayFillEx(Context, 0x50600000, 0x50300000, 0, FALSE, 0x1040, 0x80, 0x1, 0x606, "lectura de RAM");
+        Seen = DxgkIntProbeVramRead1(0x300000);
+        DPRINT1("DxgKrnl: wvidpn: LECTURA DE RAM [%s] PTE %08lx %08lx: destino 0x300000 = %08lx (5a5a5a5a = LA GPU LEE LA RAM, 11111111 = nada)\n",
+                V[v].Name, Pte[0], Pte[1], Seen);
+        if (Seen == 0x5A5A5A5A)
+        {
+            g_WvGpuReadsRam = TRUE;
+            DPRINT1("DxgKrnl: wvidpn: *** LA GPU LEE LA RAM con la variante %s ***\n", V[v].Name);
+        }
+        WvReapplyDriverTableQuiet();
+        if (WvCanary(Context) != 0x00CC77CC)
+        {
+            DPRINT1("DxgKrnl: wvidpn: la variante %lu mata el canal: se para\n", v);
+            break;
+        }
+    }
+    if (!g_WvGpuReadsRam)
+        DPRINT1("DxgKrnl: wvidpn: LECTURA DE RAM: la GPU NO lee la RAM con estas variantes: PLAN B = la CPU copia la sombra a la VRAM (PRAMIN) y el scanout esta en 0x%lx\n",
+                g_WvScanoutBase);
+    WvReapplyDriverTable("tras la lectura de RAM");
+    MmFreeContiguousMemory(Ram);
+    DPRINT1("DxgKrnl: wvidpn: ===== FIN LECTURA DE RAM =====\n");
+}
+
 static
 VOID
 WvFillPrimary(
@@ -3491,6 +3579,7 @@ WvFillPrimary(
                                 g_WvPrimaryForExp = hPrimary;
                                 WvBlitExperiments(Context, (PULONG)Src);
                                 WvGpuTableVariant(Context, hPrimary);
+                                WvGpuReadRamExperiment(Context);
 
                                 DPRINT1("DxgKrnl: wvidpn: CONCLUSION: %s\n", Any ?
                                         "EL DRIVER EJECUTA su Fill: el problema es NUESTRO comando" :
@@ -3591,9 +3680,11 @@ WvFillPrimary(
             ULONG Seen;
 
             /* Canario: esta mapeada la base del scanout (VA == fisica + 0x50000000)? */
+            /* Tabla del driver reaplicada y Fill de una linea (los Fills previos la dejan a 32 KB). */
+            WvReapplyDriverTableQuiet();
             WvVramSet(g_WvScanoutBase, 0x22222222, 16);
             WvGpuReplayFill(Context, 0x50000000 + g_WvScanoutBase, 0x50000000 + g_WvScanoutBase,
-                            0x00CC77CC, TRUE, 0x1040, 0x80, 0x80, "base del scanout");
+                            0x00CC77CC, TRUE, 0x1040, 0x80, 0x1, "base del scanout");
             Seen = DxgkIntProbeVramRead1(g_WvScanoutBase);
             g_WvScanoutMapped = (Seen == 0x00CC77CC);
             DPRINT1("DxgKrnl: wvidpn: BASE DEL SCANOUT 0x%lx via Fill VA 0x%lx: %08lx (00cc77cc = MAPEADA, 22222222 = no) -> %s\n",
