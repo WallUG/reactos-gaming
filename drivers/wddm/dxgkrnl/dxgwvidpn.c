@@ -1986,6 +1986,8 @@ static BOOLEAN g_WvGpuFillPrimaryOk;
  */
 /* Experimento 20-nov: no interceptar la copia de la tabla (la ejecuta la GPU). */
 static BOOLEAN g_WvGpuTableCopy = FALSE;
+/* Ultima tabla de PTEs escrita en la RAM (para la PDE por CPU en 0x7FC270C8). */
+static ULONGLONG g_WvLastSysTable;
 
 static
 NTSTATUS
@@ -2101,6 +2103,22 @@ WvBuildAndSubmit(
                             {
                                 DxgkIntProbeVramWrite(Table, (PULONG)(g_WvPaging.Buffer + Source), Bytes / 4);
                                 DxgkIntProbeVramDump("tabla escrita", Table, 4);
+                                /*
+                                 * 20-nov: la PDE de las paginas pequenas
+                                 * (0x7FC270C8) queda a CERO. Se escribe por
+                                 * CPU apuntando a la tabla en la RAM:
+                                 * (dir>>8)|1, aperture 3 (sistema no coherente),
+                                 * el mismo formato que las PTEs.
+                                 */
+                                if (Table == 0x7FC270C0 && g_WvLastSysTable &&
+                                    DxgkIntProbeVramRead1(0x7FC270C8) == 0)
+                                {
+                                    ULONG Pde[2];
+                                    Pde[0] = (ULONG)(g_WvLastSysTable >> 8) | 1;
+                                    Pde[1] = 3;
+                                    DxgkIntProbeVramWrite(0x7FC270C8, Pde, 2);
+                                    DxgkIntProbeVramDump("PDE por CPU", 0x7FC270C8, 4);
+                                }
                                 Start = (Index + 16) * 4;
                             }
                             else
@@ -2115,6 +2133,7 @@ WvBuildAndSubmit(
                                     DPRINT1("DxgKrnl: wvidpn:   tabla en memoria del sistema 0x%llx (modo %lu), antes: %08lx %08lx %08lx %08lx\n",
                                             Table, W[Index + 2], Mapped[0], Mapped[1], Mapped[2], Mapped[3]);
                                     RtlCopyMemory(Mapped, g_WvPaging.Buffer + Source, Bytes);
+                                    g_WvLastSysTable = Table;
                                     DPRINT1("DxgKrnl: wvidpn:   tabla en memoria del sistema, escrita: %08lx %08lx %08lx %08lx\n",
                                             Mapped[0], Mapped[1], Mapped[2], Mapped[3]);
                                     MmUnmapIoSpace(Mapped, Bytes);
@@ -3055,7 +3074,8 @@ WvFillPrimary(
                  * CPU: llegan a la GPU tal cual las construye el driver. Si el
                  * primer Fill falla con ese modo, se repite con la CPU.
                  */
-                g_WvGpuTableCopy = TRUE;
+                /* 20-nov 02:20: con la GPU el Fill no llega y E deja de funcionar: CPU. */
+                g_WvGpuTableCopy = FALSE;
                 for (Try = 0; Try < 2; Try++)
                 {
                     RtlZeroMemory(g_WvPaging.Buffer, WV_PAGING_BUFFER_SIZE);
