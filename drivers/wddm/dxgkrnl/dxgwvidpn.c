@@ -1722,13 +1722,10 @@ static BOOLEAN g_WvTableOnly;
  * Tabla de PTE del driver (192 bytes = 24 PTE de 128 KB en la fisica
  * 0x7FC270C0), guardada tal cual cuando se intercepta su copia, para volver a
  * aplicarla (los Fills de 64 KB y los comandos a mano la pisan).
- * g_WvGpuTableCopy: variante en la que NO se intercepta la copia de tabla y la
- * ejecuta la GPU con el comando del driver.
  */
 static UCHAR g_WvSavedPte[1024];
 static ULONG g_WvSavedPteBytes;
 static ULONGLONG g_WvSavedPteAddr;
-static BOOLEAN g_WvGpuTableCopy;
 static BOOLEAN g_WvRangeFull;
 static PVOID g_WvPrimaryForExp;
 
@@ -2112,16 +2109,7 @@ WvBuildAndSubmit(
                         DPRINT1("DxgKrnl: wvidpn:   copia de tabla en +0x%lx: %lu bytes desde la VA 0x%08lx:%08lx (buffer +0x%lx) a la fisica 0x%llx\n",
                                 Index * 4, Bytes, W[Index + 13], W[Index + 11], Source, Table);
 
-                        if (g_WvGpuTableCopy && g_WvPaging.SubmitSegment == WV_APERTURE_SEGMENT &&
-                            W[Index + 13] == 0 && Bytes && Bytes <= Used && Source <= Used - Bytes)
-                        {
-                            /* Variante 2: la copia de tabla la ejecuta la GPU (se envia desde el comando de copia). */
-                            DPRINT1("DxgKrnl: wvidpn:   VARIANTE GPU: la copia de tabla (%lu bytes a 0x%llx) NO se intercepta, la hace la GPU\n",
-                                    Bytes, Table);
-                            if (GpuFrom == ~0UL)
-                                GpuFrom = Index * 4;
-                        }
-                        else if (g_WvPaging.SubmitSegment == WV_APERTURE_SEGMENT &&
+                        if (g_WvPaging.SubmitSegment == WV_APERTURE_SEGMENT &&
                             W[Index + 13] == 0 && Bytes && Bytes <= Used && Source <= Used - Bytes)
                         {
                             /*
@@ -2856,6 +2844,8 @@ WvWindowExperiment(
 
 #endif /* WV_WINDOW_EXP */
 
+static BOOLEAN WvGpuReadRamExperiment(_In_ PVOID Context);
+
 static
 VOID
 WvBlitExperiments(
@@ -2875,6 +2865,19 @@ WvBlitExperiments(
 
     C[0] = WvCanary(Context);
     DPRINT1("DxgKrnl: wvidpn: CANARIO inicial: %08lx (esperado 00cc77cc)\n", C[0]);
+
+    /*
+     * LA LECTURA DE RAM VA LA PRIMERA, con el canal vivo (log 20-nov 06:35: una
+     * vez muerto el canal no revive). Todo lo que pueda matarlo va despues.
+     */
+    /* Via 3: PDB y PDE de los canales (solo lectura), con el canal vivo. */
+    DxgkIntProbeChannelDump();
+
+    if (C[0] == 0x00CC77CC && !WvGpuReadRamExperiment(Context))
+    {
+        DPRINT1("DxgKrnl: wvidpn: el canal murio en la LECTURA DE RAM y no revive: se paran los experimentos\n");
+        return;
+    }
 
     /* Medicion del rango mapeado antes de nada: si mata el canal, se acaba aqui. */
     if (C[0] == 0x00CC77CC)
@@ -2956,6 +2959,11 @@ WvBlitExperiments(
             Can = WvCanary(Context);
             DPRINT1("DxgKrnl: wvidpn: VARIANTE CANARIO %s: canal despues del canario: %08lx (00cc77cc = vivo)\n",
                     EFG[e].Name, Can);
+            if (Can != 0x00CC77CC && !WvReviveChannel(Context, "tras una variante EFG"))
+            {
+                DPRINT1("DxgKrnl: wvidpn: *** LA VARIANTE %s MATA EL CANAL y no revive: se paran los experimentos ***\n", EFG[e].Name);
+                return;
+            }
             if (Res == 0x00CC77CC)
             {
                 DPRINT1("DxgKrnl: wvidpn: *** VARIANTE %s ESCRIBE EN 0x308000 ***\n", EFG[e].Name);
@@ -2999,7 +3007,15 @@ WvBlitExperiments(
                 WonV = V;
             }
             else if (Can != 0x00CC77CC)
+            {
                 DPRINT1("DxgKrnl: wvidpn: la variante %s (componentes %08lx) mata el canal\n", V->Name, Comps[ci]);
+                if (!WvReviveChannel(Context, "tras una copia del Fill del driver"))
+                {
+                    DPRINT1("DxgKrnl: wvidpn: *** LA VARIANTE %s (componentes %08lx) MATA EL CANAL y no revive: se paran los experimentos ***\n",
+                            V->Name, Comps[ci]);
+                    return;
+                }
+            }
         }
 
         if (Won)
@@ -3031,6 +3047,11 @@ WvBlitExperiments(
         Can = WvCanary(Context);
         DPRINT1("DxgKrnl: wvidpn: COPIA NVIDIA variante %lu: canario previo %08lx, destino fisico 0x308000 = %08lx (copia = 00cc77cc, nada = 22222222), canario despues %08lx\n",
                 k, Pre, Res, Can);
+        if (Can != 0x00CC77CC && !WvReviveChannel(Context, "tras una copia NVIDIA"))
+        {
+            DPRINT1("DxgKrnl: wvidpn: *** LA COPIA NVIDIA variante %lu MATA EL CANAL y no revive: se paran los experimentos ***\n", k);
+            return;
+        }
         if (Res == 0x00CC77CC)
         {
             DPRINT1("DxgKrnl: wvidpn: *** LA GPU COPIA con el comando de NVIDIA (variante %lu) ***\n", k);
@@ -3138,65 +3159,6 @@ WvBlitExperiments(
 
 
 /*
- * VARIANTE 2 (20-nov): NO interceptar la copia de la tabla. Se ponen a cero
- * las PTE 1..23 del driver en la VRAM (la 0 se deja para el canario), se
- * ponen centinelas 33333333 en todo el rango y se manda el Fill de 4 MB del
- * driver con la copia de tabla SIN interceptar: si los centinelas lejanos
- * cambian, la GPU ha ejecutado la copia de tabla (leyendo el buffer por la
- * apertura) y despues ha rellenado. Al final se restaura la tabla guardada.
- */
-static
-VOID
-WvGpuTableVariant(
-    _In_ PVOID Context,
-    _In_ PVOID hPrimary)
-{
-    WV_ARG_BUILDPAGINGBUFFER Arg;
-    ULONG d, Zero = 0, Changed, Can;
-
-    if (!g_WvSavedPteBytes || !g_WvPaging.Buffer)
-        return;
-    if (!WvReviveChannel(Context, "antes de la variante 2"))
-    {
-        DPRINT1("DxgKrnl: wvidpn: VARIANTE 2: el canal esta muerto antes de empezar, se omite\n");
-        return;
-    }
-
-    DPRINT1("DxgKrnl: wvidpn: ===== VARIANTE 2: la GPU ejecuta la copia de la tabla (sin interceptar) =====\n");
-    for (d = 2; d < g_WvSavedPteBytes / 4; d++)
-        DxgkIntProbeVramWrite(g_WvSavedPteAddr + d * 4, &Zero, 1);
-    DxgkIntProbeVramDump("variante 2: PTE 1 antes (a cero)", g_WvSavedPteAddr + 8, 4);
-    WvSentinelSet(0x33333333);
-
-    RtlZeroMemory(g_WvPaging.Buffer, WV_PAGING_BUFFER_SIZE);
-    RtlZeroMemory(&Arg, sizeof(Arg));
-    Arg.Operation = WV_OP_FILL;
-    Arg.Fill.hAllocation = hPrimary;
-    Arg.Fill.FillSize = WV_PROBE_VRAM_SIZE;
-    Arg.Fill.FillPattern = 0x00ABCDEF;
-    Arg.Fill.Destination.SegmentId = WV_PRIMARY_SEGMENT;
-    Arg.Fill.Destination.SegmentAddress = 0x300000;
-
-    g_WvGpuTableCopy = TRUE;
-    WvBuildAndSubmit(Context, &Arg, "variante 2: la GPU copia la tabla");
-    g_WvGpuTableCopy = FALSE;
-
-    DxgkIntProbeVramDump("variante 2: PTE 1 despues", g_WvSavedPteAddr + 8, 4);
-    DxgkIntProbeVramDump("variante 2: ultima PTE despues", g_WvSavedPteAddr + g_WvSavedPteBytes - 16, 4);
-    Changed = WvSentinelReport(0x33333333, "tras la variante 2");
-    DPRINT1("DxgKrnl: wvidpn: VARIANTE 2: %lu de %lu centinelas escritos por la GPU (la copia de tabla %s)\n",
-            Changed, (ULONG)RTL_NUMBER_OF(g_WvSentinelAddr),
-            Changed > 2 ? "FUNCIONA" : "NO funciona");
-
-    Can = WvCanary(Context);
-    DPRINT1("DxgKrnl: wvidpn: VARIANTE 2: canario %08lx (%s)\n", Can, Can == 0x00CC77CC ? "canal vivo" : "CANAL MUERTO");
-    WvReapplyDriverTable("tras la variante 2");
-    if (Can == 0x00CC77CC)
-        Can = WvCanary(Context);
-    DPRINT1("DxgKrnl: wvidpn: ===== FIN VARIANTE 2 (canario %08lx) =====\n", Can);
-}
-
-/*
  * EXPERIMENTO (20-nov): LA GPU LEE LA RAM. Un bloque contiguo de 128 KB de
  * memoria del sistema con un valor puesto por la CPU; se escribe una PTE de
  * 128 KB (la 48, VA 0x50600000, justo tras las 24 del driver) apuntando a el
@@ -3218,7 +3180,7 @@ static BOOLEAN g_WvGpuReadsRam;
  * READ_ONLY): formato equivocado. 0xFE0 es el KIND de la PTE de VRAM del driver.
  */
 static
-VOID
+BOOLEAN
 WvGpuReadRamExperiment(
     _In_ PVOID Context)
 {
@@ -3234,16 +3196,17 @@ WvGpuReadRamExperiment(
     PULONG Ram;
     ULONGLONG Phys;
     ULONG v, k;
+    BOOLEAN Alive = TRUE;
 
     if (!g_WvSavedPteBytes)
     {
         DPRINT1("DxgKrnl: wvidpn: LECTURA DE RAM omitida: no se guardo la tabla del driver\n");
-        return;
+        return TRUE;
     }
     if (!WvReviveChannel(Context, "antes de la lectura de RAM"))
     {
         DPRINT1("DxgKrnl: wvidpn: LECTURA DE RAM omitida: el canal no revive\n");
-        return;
+        return FALSE;
     }
 
     /* La PTE es de 128 KB: el bloque tiene que estar alineado a 128 KB. */
@@ -3252,7 +3215,7 @@ WvGpuReadRamExperiment(
     if (!RamRaw)
     {
         DPRINT1("DxgKrnl: wvidpn: LECTURA DE RAM omitida: no hay 256 KB contiguos\n");
-        return;
+        return TRUE;
     }
     Phys = MmGetPhysicalAddress(RamRaw).QuadPart;
     Ram = (PULONG)RamRaw;
@@ -3288,7 +3251,8 @@ WvGpuReadRamExperiment(
         WvReapplyDriverTableQuiet();
         if (!WvReviveChannel(Context, "tras una variante de lectura de RAM"))
         {
-            DPRINT1("DxgKrnl: wvidpn: la variante %lu mata el canal y no revive: se para\n", v);
+            DPRINT1("DxgKrnl: wvidpn: *** LA VARIANTE %lu (%s) MATA EL CANAL y no revive: se para ***\n", v, V[v].Name);
+            Alive = FALSE;
             break;
         }
     }
@@ -3297,7 +3261,8 @@ WvGpuReadRamExperiment(
                 g_WvScanoutBase);
     WvReapplyDriverTable("tras la lectura de RAM");
     MmFreeContiguousMemory(RamRaw);
-    DPRINT1("DxgKrnl: wvidpn: ===== FIN LECTURA DE RAM =====\n");
+    DPRINT1("DxgKrnl: wvidpn: ===== FIN LECTURA DE RAM (canal %s) =====\n", Alive ? "vivo" : "muerto");
+    return Alive;
 }
 
 static
@@ -3639,9 +3604,6 @@ WvFillPrimary(
 
                                 g_WvPrimaryForExp = hPrimary;
                                 WvBlitExperiments(Context, (PULONG)Src);
-                                /* La lectura de RAM primero; la variante 2 (mata el canal) al final. */
-                                WvGpuReadRamExperiment(Context);
-                                WvGpuTableVariant(Context, hPrimary);
 
                                 DPRINT1("DxgKrnl: wvidpn: CONCLUSION: %s\n", Any ?
                                         "EL DRIVER EJECUTA su Fill: el problema es NUESTRO comando" :

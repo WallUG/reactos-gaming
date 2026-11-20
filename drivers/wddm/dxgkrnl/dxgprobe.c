@@ -251,6 +251,68 @@ DxgkIntProbeVramRead1(
     return Data[2];
 }
 
+/*
+ * 20-nov, via 3: de donde sale la tabla de paginas de la GPU. Solo LECTURA.
+ * PCCSR (BAR0 + 0x800000 + 8*canal): bit 31 = habilitado?, bits 27:0 = bloque
+ * de instancia >> 12, bits 29:28 = destino (0 VRAM, 2/3 sistema). En el bloque
+ * de instancia (Fermi/Maxwell), +0x200/+0x204 = PDB (lo: direccion >> 12 en
+ * bits 31:12, bit 0 = destino/volatil...; hi) y +0x208/+0x20C = limite de VA.
+ * Con el PDB se lee la PDE de la VA 0x50300000 (indice VA >> 27 = 10, 8 bytes
+ * por PDE) y de la VA 0x810000 (indice 0): dicen que tabla de PTE usa cada
+ * una y en que direccion fisica esta. Se imprimen en crudo, sin decodificar.
+ */
+VOID
+DxgkIntProbeChannelDump(VOID)
+{
+    ULONG Ch, Shown = 0;
+
+    if (!ProbeMapWholeBar0())
+        return;
+
+    DPRINT1("DxgKrnl: canales: ===== PCCSR -> bloque de instancia -> PDB -> PDE (solo lectura) =====\n");
+    for (Ch = 0; Ch < 512 && Shown < 12; Ch++)
+    {
+        ULONG Inst = READ_REGISTER_ULONG((PULONG)(g_ProbeBar0 + 0x800000 + Ch * 8));
+        ULONG Ctl = READ_REGISTER_ULONG((PULONG)(g_ProbeBar0 + 0x800004 + Ch * 8));
+        ULONGLONG InstAddr;
+        ULONG Blk[4], Pdb[4], Pde[4], Target;
+
+        if (!Inst && !Ctl)
+            continue;
+        Shown++;
+        Target = (Inst >> 28) & 3;
+        InstAddr = (ULONGLONG)(Inst & 0x0FFFFFFF) << 12;
+        DPRINT1("DxgKrnl: canales: canal %lu: INST %08lx CTL %08lx -> bloque 0x%llx destino %lu\n",
+                Ch, Inst, Ctl, InstAddr, Target);
+        if (Target != 0 || !(Inst & 0x80000000))
+            continue;
+
+        RtlZeroMemory(Blk, sizeof(Blk));
+        ProbeVramAccess(InstAddr + 0x200, Blk, 4, FALSE, FALSE);
+        DPRINT1("DxgKrnl: canales: canal %lu: instancia+0x200: %08lx %08lx %08lx %08lx (PDB lo/hi, limite lo/hi)\n",
+                Ch, Blk[0], Blk[1], Blk[2], Blk[3]);
+        {
+            ULONGLONG Pd = ((ULONGLONG)Blk[1] << 32) | (Blk[0] & 0xFFFFF000);
+            ULONG Which[2] = { 0, 10 };
+            ULONG w;
+
+            if (Pd == 0 || Pd > 0x200000000ull || (Blk[0] & 6))
+                continue;   /* PDB en memoria del sistema o vacio */
+            RtlZeroMemory(Pdb, sizeof(Pdb));
+            ProbeVramAccess(Pd, Pdb, 4, FALSE, FALSE);
+            DPRINT1("DxgKrnl: canales: canal %lu: PDB 0x%llx: %08lx %08lx %08lx %08lx\n", Ch, Pd, Pdb[0], Pdb[1], Pdb[2], Pdb[3]);
+            for (w = 0; w < 2; w++)
+            {
+                RtlZeroMemory(Pde, sizeof(Pde));
+                ProbeVramAccess(Pd + Which[w] * 8, Pde, 2, FALSE, FALSE);
+                DPRINT1("DxgKrnl: canales: canal %lu: PDE[%lu] (VA 0x%lx) en 0x%llx: %08lx %08lx\n",
+                        Ch, Which[w], Which[w] << 27, Pd + Which[w] * 8, Pde[0], Pde[1]);
+            }
+        }
+    }
+    DPRINT1("DxgKrnl: canales: ===== FIN =====\n");
+}
+
 VOID
 DxgkIntProbeVramWrite(
     _In_ ULONGLONG Physical,
