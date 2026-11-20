@@ -1866,6 +1866,26 @@ WvSubmitPaging(
 
 
 /*
+ * Envia el SET_OBJECT (00003001 00000fe0) en su PROPIO rango [0, 8), como
+ * el driver hace antes del Fill. Es un metodo de un solo argumento: dentro
+ * del rango del comando descuadraria el conteo del metodo siguiente.
+ */
+static
+VOID
+WvSendSetObject(
+    _In_ PVOID Context,
+    _In_ PCSTR What)
+{
+    PULONG W = (PULONG)g_WvPaging.Buffer;
+
+    W[0] = 0x00003001;
+    W[1] = 0x00000fe0;
+    if (g_WvPaging.Private)
+        ((PULONG)g_WvPaging.Private)[1] = 8;
+    WvSubmitPaging(Context, 0, 8, 0, What);
+}
+
+/*
  * REPETICION DEL FILL DEL DRIVER (log del 19-nov 15:36).
  *
  * El unico comando que la GPU ha ejecutado de verdad es el Fill del
@@ -1894,6 +1914,7 @@ WvGpuReplayFill(
         return STATUS_UNSUCCESSFUL;
 
     RtlZeroMemory(g_WvPaging.Buffer, 0x200);
+    WvSendSetObject(Context, "SET_OBJECT");
     W = (PULONG)(g_WvPaging.Buffer + 0x48);
 
     W[N++] = 0x20018014; W[N++] = 0x00000000;
@@ -2226,6 +2247,7 @@ WvGpuRawCopy(
         return STATUS_UNSUCCESSFUL;
 
     RtlZeroMemory(g_WvPaging.Buffer, 0x200);
+    WvSendSetObject(Context, "SET_OBJECT");
     W = (PULONG)(g_WvPaging.Buffer + 0x48);
 
     W[N++] = 0x20018014; W[N++] = 0x00000000;
@@ -2292,6 +2314,27 @@ WvBlitExperiments(
 
     C[0] = WvCanary(Context);
     DPRINT1("DxgKrnl: wvidpn: CANARIO inicial: %08lx (esperado 00cc77cc)\n", C[0]);
+
+    /*
+     * Extension de la VA mapeada: el Fill que funciona usa VA == fisica +
+     * 0x50000000 en 0x300000. Si el origen/destino de las copias (0x310000..)
+     * no esta mapeado, la GPU descarta el comando. Fill (src=dst) a distintos
+     * desplazamientos.
+     */
+    {
+        static const ULONG Offs[] = { 0x1000, 0x10000, 0x20000, 0x50000, 0x100000 };
+        ULONG o;
+
+        for (o = 0; o < sizeof(Offs) / sizeof(Offs[0]); o++)
+        {
+            ULONG Phys = 0x300000 + Offs[o];
+
+            WvVramSet(Phys, 0x22222222, 16);
+            WvGpuReplayFill(Context, 0x50000000 + Phys, 0x50000000 + Phys, 0x00CC77CC, TRUE, 0x1040, 0x80, 0x80, "extension VA");
+            DPRINT1("DxgKrnl: wvidpn: EXTENSION VA: Fill en la fisica 0x%lx -> %08lx (00cc77cc = mapeado, 22222222 = no)\n",
+                    Phys, DxgkIntProbeVramRead1(Phys));
+        }
+    }
 
     /* Orden: del mas fiel al Fill del driver al menos. VRAM -> VRAM. */
     for (k = 0; k < 3; k++)
