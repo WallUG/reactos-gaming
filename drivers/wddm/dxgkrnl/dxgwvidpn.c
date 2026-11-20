@@ -54,6 +54,15 @@ WvPresent(
 static ULONG g_WvNvCopyVariant;
 static BOOLEAN g_WvDriverCopyOk;
 static VOID WvRealPresentTry(_In_ PVOID Context, _In_ ULONG Variant, _In_ ULONG Width, _In_ ULONG Height);
+/*
+ * 10.39: los experimentos diferidos (WvBlitExperiments, WvSegment0Experiment) quedan APAGADOS: el del
+ * segmento 0 manda un paging buffer en memoria del sistema que la GPU no ve (cerca 0, canal muerto,
+ * VRAM sucia). Todos los envios van con el buffer en el segmento 1 (apertura/VRAM).
+ */
+#ifndef WV_EXPERIMENTS
+#define WV_EXPERIMENTS 0
+#endif
+
 #ifndef WV_B2_PRESENT
 #define WV_B2_PRESENT 0
 #endif
@@ -3801,6 +3810,14 @@ WvSegment0Experiment(
     WV_ARG_BUILDPAGINGBUFFER Arg;
     PHYSICAL_ADDRESS Physical;
 
+#if !WV_EXPERIMENTS
+    /* 10.39: NUNCA se envia con SubmitSegment = 0 (la GPU no ve la memoria del sistema). */
+    UNREFERENCED_PARAMETER(Context);
+    UNREFERENCED_PARAMETER(hPrimary);
+    DPRINT1("DxgKrnl: wvidpn: 10.39: WvSegment0Experiment desactivado (el buffer siempre va en el segmento %lu)\n",
+            (ULONG)WV_APERTURE_SEGMENT);
+    return;
+#endif
     Physical = MmGetPhysicalAddress(g_WvPaging.Buffer);
 
     DPRINT1("DxgKrnl: wvidpn: ===== GPU: relleno con el buffer en el segmento 0 (memoria del sistema) =====\n");
@@ -4185,7 +4202,9 @@ WvFillPrimary(
                                  * antes de la presentacion). La presentacion por GPU va PRIMERO; los
                                  * experimentos se ejecutan despues (g_WvExpDeferred).
                                  */
+#if WV_EXPERIMENTS
                                 g_WvExpDeferred = TRUE;
+#endif
                                 g_WvExpSrc = (PULONG)Src;
                                 /* El Fill del driver escribio en 0x300000 (canal vivo): la GPU llega a la VRAM. */
                                 if (Any)
@@ -4357,7 +4376,13 @@ SkipMove:;
                 }
                 Written = 0;
             }
-            else
+#endif
+            /* 10.39: refresco completo periodico (la GPU/experimentos pueden haber ensuciado la VRAM). */
+            if (Tick == 8 || (Tick % 512) == 511)
+                RtlFillMemory(g_WvFront, (SIZE_T)Width * Height * 4, 0xA5);
+#if WV_GPU_DIRECT
+            /* 10.39: si la GPU mata el canal en esta pasada, el blit por CPU copia la sombra ENTERA ya (antes 0 bloques). */
+            if (!g_WvDirectActive)
 #endif
             Written = DxgkIntProbeVramBlit(ScanBase, g_WvShadow, g_WvFront, Width, Height, Width);
 
@@ -4415,6 +4440,21 @@ SkipMove:;
             {
                 DPRINT1("DxgKrnl: wvidpn: presentacion: pasada %lu, %lu bloques ahora, %lu en total, win32k %s\n",
                         Tick, Written, Total, g_WvShadowTaken ? "dibuja en la sombra" : "no ha pedido la sombra");
+                /* 10.39: centinela: primer y ultimo pixel de la sombra frente a lo que hay en la VRAM (layout esperado). */
+                {
+                    ULONG OffFirst = DxgkIntProbeExpectedOffset((ULONG)ScanBase, 0, 0, Width);
+                    ULONG OffLast = DxgkIntProbeExpectedOffset((ULONG)ScanBase, Width - 1, Height - 1, Width);
+                    ULONG VFirst = DxgkIntProbeVramRead1(ScanBase + OffFirst);
+                    ULONG VLast = DxgkIntProbeVramRead1(ScanBase + OffLast);
+                    ULONG SFirst = g_WvShadow[0];
+                    ULONG SLast = g_WvShadow[(SIZE_T)Width * Height - 1];
+
+                    DPRINT1("DxgKrnl: wvidpn: centinela pasada %lu: bloques %lu; primer pixel VRAM[+0x%lx]=%08lx sombra=%08lx (%s); ultimo VRAM[+0x%lx]=%08lx sombra=%08lx (%s)\n",
+                            Tick, Written, OffFirst, VFirst, SFirst,
+                            ((VFirst ^ SFirst) & 0xFFFFFF) ? "DISTINTO" : "igual",
+                            OffLast, VLast, SLast,
+                            ((VLast ^ SLast) & 0xFFFFFF) ? "DISTINTO" : "igual");
+                }
             }
             Tick++;
 
