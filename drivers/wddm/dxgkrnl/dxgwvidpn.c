@@ -3010,6 +3010,45 @@ WvGpuReadRamExperiment(
                               "E: RAM por la PDE[34] -> VRAM fisica");
             DPRINT1("DxgKrnl: wvidpn: GPU lee RAM: PLANTILLA E (%s) -> %s\n", Variants[Var].Name,
                     Copied ? "*** LA GPU LEE LA RAM POR LA PDE[34] ***" : "no copia");
+            /*
+             * G/H (10.57): copia VIRTUAL -> VIRTUAL con el launch del Fill sin REMAP (0x186 / 0x386 multilinea), que es el
+             * camino que SI funciona para escribir (Fill: destino virtual por PDE[10]/PDE[34]). Los launch con DST_TYPE
+             * fisico (0x2186/0x3186) no copian ni VRAM->VRAM (B), asi que el fallo puede ser el modo fisico, no la RAM.
+             *   G: origen RAM (PDE[34], VA 0x110800000) -> destino VRAM por la ventana (VA 0x50700000)
+             *   H: origen VRAM (VA 0x50800000)          -> destino RAM (PDE[34], VA 0x110800000)
+             */
+            {
+                static const ULONG Launches[] = { 0x186, 0x386 };
+                ULONG li;
+
+                for (li = 0; li < RTL_NUMBER_OF(Launches) && !g_WvCopyChannelLost; li++)
+                {
+                    CHAR N3[64];
+
+                    if (!WvReviveChannel(Context, "antes de la copia virtual"))
+                        break;
+                    for (k = 0; k < 0x10000; k++)
+                        Buf[k] = WV_RAM_PATTERN;
+                    _snprintf(N3, sizeof(N3), "G: RAM VA -> VRAM VA launch 0x%lx", Launches[li]);
+                    Copied = WvTplTry(Context, WV_APERTURE_VA_BASE + 0x800000, 0, 0x50000000ull + WV_RAM_DST_PHYS, 0,
+                                      FALSE, Buf, Launches[li], N3);
+                    DPRINT1("DxgKrnl: wvidpn: GPU lee RAM: COPIA VIRTUAL G launch 0x%lx (RAM->VRAM) -> %s\n", Launches[li],
+                            Copied ? "*** LA GPU LEE LA RAM ***" : "no copia");
+                    if (Copied)
+                        break;
+                    if (g_WvCopyChannelLost || !WvReviveChannel(Context, "antes de la copia virtual H"))
+                        break;
+                    for (k = 0; k < 0x10000; k++)
+                        Buf[k] = WV_RAM_FILL;
+                    _snprintf(N3, sizeof(N3), "H: VRAM VA -> RAM VA launch 0x%lx", Launches[li]);
+                    Copied = WvTplTry(Context, 0x50000000ull + WV_RAM_SRC_PHYS, 0, WV_APERTURE_VA_BASE + 0x800000, 0,
+                                      TRUE, Buf, Launches[li], N3);
+                    DPRINT1("DxgKrnl: wvidpn: GPU lee RAM: COPIA VIRTUAL H launch 0x%lx (VRAM->RAM) -> %s\n", Launches[li],
+                            Copied ? "*** LA GPU COPIA HACIA LA RAM ***" : "no copia");
+                    if (Copied)
+                        break;
+                }
+            }
             DxgkIntProbeVramWrite(Pdb + 34 * 8 + 4, &Old[1], 1);
             DxgkIntProbeMmuInvalidate(Pdb);
             WvReviveChannel(Context, "tras la plantilla E");
