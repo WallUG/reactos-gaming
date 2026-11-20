@@ -275,7 +275,7 @@ DxgkIntProbeChannelDump(VOID)
         ULONG Inst = READ_REGISTER_ULONG((PULONG)(g_ProbeBar0 + 0x800000 + Ch * 8));
         ULONG Ctl = READ_REGISTER_ULONG((PULONG)(g_ProbeBar0 + 0x800004 + Ch * 8));
         ULONGLONG InstAddr;
-        ULONG Blk[4], Pdb[4], Pde[4], Target;
+        ULONG Blk[4], Pdb[4], Target;
 
         if (!Inst && !Ctl)
             continue;
@@ -293,21 +293,48 @@ DxgkIntProbeChannelDump(VOID)
                 Ch, Blk[0], Blk[1], Blk[2], Blk[3]);
         {
             ULONGLONG Pd = ((ULONGLONG)Blk[1] << 32) | (Blk[0] & 0xFFFFF000);
-            ULONG Which[2] = { 0, 10 };
-            ULONG w;
+            static ULONG Pdes[512];
+            ULONG Idx, NonZero = 0;
 
             if (Pd == 0 || Pd > 0x200000000ull || (Blk[0] & 6))
                 continue;   /* PDB en memoria del sistema o vacio */
             RtlZeroMemory(Pdb, sizeof(Pdb));
             ProbeVramAccess(Pd, Pdb, 4, FALSE, FALSE);
             DPRINT1("DxgKrnl: canales: canal %lu: PDB 0x%llx: %08lx %08lx %08lx %08lx\n", Ch, Pd, Pdb[0], Pdb[1], Pdb[2], Pdb[3]);
-            for (w = 0; w < 2; w++)
+
+            /* MAPA COMPLETO: las 256 PDE (2 KB), cada una cubre 128 MB (VA = indice << 27). */
+            RtlZeroMemory(Pdes, sizeof(Pdes));
+            ProbeVramAccess(Pd, Pdes, 512, FALSE, FALSE);
+            for (Idx = 0; Idx < 256; Idx++)
             {
-                RtlZeroMemory(Pde, sizeof(Pde));
-                ProbeVramAccess(Pd + Which[w] * 8, Pde, 2, FALSE, FALSE);
-                DPRINT1("DxgKrnl: canales: canal %lu: PDE[%lu] (VA 0x%lx) en 0x%llx: %08lx %08lx\n",
-                        Ch, Which[w], Which[w] << 27, Pd + Which[w] * 8, Pde[0], Pde[1]);
+                ULONG D0 = Pdes[Idx * 2], D1 = Pdes[Idx * 2 + 1];
+                ULONGLONG Big = (ULONGLONG)(D0 & 0xFFFFFFF0) << 8;
+                ULONGLONG Small = (ULONGLONG)(D1 & 0xFFFFFFF0) << 8;
+                ULONG t;
+
+                if (!D0 && !D1)
+                    continue;
+                NonZero++;
+                DPRINT1("DxgKrnl: canales: canal %lu: PDE[%lu] VA 0x%08lx..0x%08lx en 0x%llx: %08lx %08lx -> tabla grande 0x%llx (valida %lu), tabla pequena 0x%llx\n",
+                        Ch, Idx, Idx << 27, (Idx << 27) + 0x07FFFFFF, Pd + Idx * 8, D0, D1,
+                        Big, D0 & 1, Small);
+                /* Primeras PTEs de cada tabla (solo VRAM), en crudo. */
+                for (t = 0; t < 2; t++)
+                {
+                    ULONGLONG Tab = t ? Small : Big;
+                    ULONG Pte[16];
+
+                    if (!Tab || Tab > 0x200000000ull)
+                        continue;
+                    RtlZeroMemory(Pte, sizeof(Pte));
+                    ProbeVramAccess(Tab, Pte, 16, FALSE, FALSE);
+                    DPRINT1("DxgKrnl: canales: canal %lu: PDE[%lu] tabla %s 0x%llx PTE0..7: %08lx:%08lx %08lx:%08lx %08lx:%08lx %08lx:%08lx\n",
+                            Ch, Idx, t ? "pequena" : "grande", Tab, Pte[0], Pte[1], Pte[2], Pte[3], Pte[4], Pte[5], Pte[6], Pte[7]);
+                    DPRINT1("DxgKrnl: canales: canal %lu: PDE[%lu] tabla %s 0x%llx PTE4..7: %08lx:%08lx %08lx:%08lx %08lx:%08lx %08lx:%08lx\n",
+                            Ch, Idx, t ? "pequena" : "grande", Tab + 32, Pte[8], Pte[9], Pte[10], Pte[11], Pte[12], Pte[13], Pte[14], Pte[15]);
+                }
             }
+            DPRINT1("DxgKrnl: canales: canal %lu: %lu PDE no vacias de 256\n", Ch, NonZero);
         }
     }
     DPRINT1("DxgKrnl: canales: ===== FIN =====\n");

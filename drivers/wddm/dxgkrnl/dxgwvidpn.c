@@ -2516,7 +2516,6 @@ typedef struct _WV_DCOPY_VARIANT
 static const WV_DCOPY_VARIANT g_WvDCopyVariants[] =
 {
     { "A patron 00cc77cc, linea 256",       0x00CC77CC, 256, 256,  0x0606, FALSE, 0,      0      },
-    { "B destino FISICO, launch 0x2606",    0x00CC77CC, 256, 256,  0x2606, TRUE,  0,      0      },
     { "C bloques GOB (0x1000)",             0x00CC77CC, 256, 256,  0x0606, FALSE, 0x1000, 0x1000 },
     { "D GOB, ancho en bytes (1024)",       0x00CC77CC, 256, 1024, 0x0606, FALSE, 0x1000, 0x1000 },
 };
@@ -2930,18 +2929,17 @@ WvBlitExperiments(
      * Variantes E, F, G (log 20-nov 01:42): el comando del canario EXACTO
      * (remap 0x00030004, patron 00cc77cc, linea 0x80, blocks 0x1040) cambiando
      * UN solo dato. E: OffsetOut=VA 0x50308000. F: OffsetIn=VA 0x50308000.
-     * G: Launch=0x2606 (DST_TYPE=PHYSICAL) y OffsetOut=fisica 0x308000.
+     * (G, Launch 0x2606, se quito: mata el canal, log 20-nov.)
      * Canario al principio y Fill del driver entre variantes para revivir el canal.
      */
     {
-        static const struct { PCSTR Name; ULONG In, Out, Launch; } EFG[3] = {
+        static const struct { PCSTR Name; ULONG In, Out, Launch; } EFG[2] = {
             { "E (solo OffsetOut=0x50308000)", 0x50300000, 0x50308000, 0x606 },
             { "F (solo OffsetIn=0x50308000)",  0x50308000, 0x50300000, 0x606 },
-            { "G (Launch 0x2606, OffsetOut fisica 0x308000)", 0x50300000, 0x00308000, 0x2606 },
         };
         ULONG e;
 
-        for (e = 0; e < 3; e++)
+        for (e = 0; e < 2; e++)
         {
             ULONG Pre, Res, Can, Can2;
 
@@ -2967,7 +2965,7 @@ WvBlitExperiments(
             if (Res == 0x00CC77CC)
             {
                 DPRINT1("DxgKrnl: wvidpn: *** VARIANTE %s ESCRIBE EN 0x308000 ***\n", EFG[e].Name);
-                /* F no cuenta: tambien escribio en 0x300000 (ambigua). E y G son limpias. */
+                /* F no cuenta: tambien escribio en 0x300000 (ambigua). E es limpia. */
                 if (e != 1 && Can2 == 0x11111111)
                     g_WvGpuReachable = TRUE;
             }
@@ -3236,13 +3234,13 @@ WvGpuReadRamExperiment(
         WvReapplyDriverTableQuiet();
         Pte[0] = (ULONG)((Phys >> 12) << 4) | 1;
         Pte[1] = V[v].Hi;
-        DxgkIntProbeVramWrite(g_WvSavedPteAddr + 24 * 8, Pte, 2);
+        DxgkIntProbeVramWrite(g_WvSavedPteAddr + 48 * 8, Pte, 2);   /* PTE 48 = VA 0x50600000; la 24 es la del destino 0x50300000 */
 
         WvVramSet(0x300000, 0x11111111, 16);
         WvGpuReplayFillEx(Context, 0x50600000, 0x50300000, 0, FALSE, 0x1040, 0x80, 0x1, 0x606, "lectura de RAM");
         Seen = DxgkIntProbeVramRead1(0x300000);
-        DPRINT1("DxgKrnl: wvidpn: LECTURA DE RAM [%s] PTE %08lx %08lx: destino 0x300000 = %08lx (5a5a5a5a = LA GPU LEE LA RAM, 11111111 = nada)\n",
-                V[v].Name, Pte[0], Pte[1], Seen);
+        DPRINT1("DxgKrnl: wvidpn: LECTURA DE RAM [%s] PTE %08lx %08lx: destino 0x300000 = %08lx (5a5a5a5a = LA GPU LEE LA RAM, 11111111 = nada); RAM[0] = %08lx\n",
+                V[v].Name, Pte[0], Pte[1], Seen, Ram[0]);
         if (Seen == 0x5A5A5A5A)
         {
             g_WvGpuReadsRam = TRUE;
