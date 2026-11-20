@@ -1902,7 +1902,7 @@ WvDumpCmd(
  */
 static
 NTSTATUS
-WvGpuReplayFill(
+WvGpuReplayFillEx(
     _In_ PVOID Context,
     _In_ ULONG SrcVa,
     _In_ ULONG DstVa,
@@ -1911,6 +1911,7 @@ WvGpuReplayFill(
     _In_ ULONG Pitch,
     _In_ ULONG Width,
     _In_ ULONG Height,
+    _In_ ULONG Launch,
     _In_ PCSTR What)
 {
     PULONG W;
@@ -1937,7 +1938,7 @@ WvGpuReplayFill(
     W[N++] = 0x200281cb; W[N++] = Width; W[N++] = Height;
     W[N++] = 0x20048100; W[N++] = 0; W[N++] = SrcVa; W[N++] = 0; W[N++] = DstVa;
     W[N++] = 0x20028106; W[N++] = Width; W[N++] = Height;
-    W[N++] = 0x200180c0; W[N++] = 0x00000606;
+    W[N++] = 0x200180c0; W[N++] = Launch;
 
     if (g_WvPaging.Private)
         ((PULONG)g_WvPaging.Private)[1] = 0x48 + N * 4;
@@ -1947,6 +1948,22 @@ WvGpuReplayFill(
     WvDumpCmd(What, W, N);
 
     return WvSubmitPaging(Context, 0x48, 0x48 + N * 4, 0, What);
+}
+
+static
+NTSTATUS
+WvGpuReplayFill(
+    _In_ PVOID Context,
+    _In_ ULONG SrcVa,
+    _In_ ULONG DstVa,
+    _In_ ULONG Pattern,
+    _In_ BOOLEAN UsePattern,
+    _In_ ULONG Pitch,
+    _In_ ULONG Width,
+    _In_ ULONG Height,
+    _In_ PCSTR What)
+{
+    return WvGpuReplayFillEx(Context, SrcVa, DstVa, Pattern, UsePattern, Pitch, Width, Height, 0x606, What);
 }
 
 static BOOLEAN g_WvGpuCopyReady;
@@ -2500,6 +2517,43 @@ WvBlitExperiments(
      * TODAS las variantes aunque una mate el canal: antes de cada una se
      * revive el canal con el Fill del canario (que ademas deja el origen).
      */
+    /*
+     * Variantes E, F, G (log 20-nov 01:42): el comando del canario EXACTO
+     * (remap 0x00030004, patron 00cc77cc, linea 0x80, blocks 0x1040) cambiando
+     * UN solo dato. E: OffsetOut=VA 0x50308000. F: OffsetIn=VA 0x50308000.
+     * G: Launch=0x2606 (DST_TYPE=PHYSICAL) y OffsetOut=fisica 0x308000.
+     * Canario al principio y Fill del driver entre variantes para revivir el canal.
+     */
+    {
+        static const struct { PCSTR Name; ULONG In, Out, Launch; } EFG[3] = {
+            { "E (solo OffsetOut=0x50308000)", 0x50300000, 0x50308000, 0x606 },
+            { "F (solo OffsetIn=0x50308000)",  0x50308000, 0x50300000, 0x606 },
+            { "G (Launch 0x2606, OffsetOut fisica 0x308000)", 0x50300000, 0x00308000, 0x2606 },
+        };
+        ULONG e;
+
+        for (e = 0; e < 3; e++)
+        {
+            ULONG Pre, Res, Can;
+
+            Pre = WvCanary(Context);
+            if (Pre != 0x00CC77CC)
+                Pre = WvCanary(Context);
+            WvVramSet(0x308000, 0x22222222, 16);
+            WvVramSet(0x300000, 0x11111111, 1);
+            WvGpuReplayFillEx(Context, EFG[e].In, EFG[e].Out, 0x00CC77CC, TRUE, 0x1040, 0x80, 0x80, EFG[e].Launch, "variante canario EFG");
+            Res = DxgkIntProbeVramRead1(0x308000);
+            Can = DxgkIntProbeVramRead1(0x300000);
+            DPRINT1("DxgKrnl: wvidpn: VARIANTE CANARIO %s: canario previo %08lx, fisica 0x308000 = %08lx, fisica 0x300000 = %08lx (00cc77cc = escrito, 22222222/11111111 = nada)\n",
+                    EFG[e].Name, Pre, Res, Can);
+            Can = WvCanary(Context);
+            DPRINT1("DxgKrnl: wvidpn: VARIANTE CANARIO %s: canal despues del canario: %08lx (00cc77cc = vivo)\n",
+                    EFG[e].Name, Can);
+            if (Res == 0x00CC77CC)
+                DPRINT1("DxgKrnl: wvidpn: *** VARIANTE %s ESCRIBE EN 0x308000 ***\n", EFG[e].Name);
+        }
+    }
+
     /* PASO 0a: copia = Fill del driver con direcciones y remap cambiados, tras un Fill (canal preparado). */
     {
         /*
