@@ -39,6 +39,7 @@ add_library(dxgkrnl MODULE
 add_pch(dxgkrnl dxgkrnl.h SOURCE)
 
 set_module_type(dxgkrnl kernelmodedriver)
+target_link_libraries(dxgkrnl pseh)
 add_importlibs(dxgkrnl ntoskrnl hal)
 # Without NO_CAB: the driver has to go into reactos.cab, otherwise it stays
 # loose on the CD and is never installed on the target system.

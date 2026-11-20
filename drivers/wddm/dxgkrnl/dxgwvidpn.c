@@ -54,8 +54,10 @@ WvPresent(
 static ULONG g_WvNvCopyVariant;
 static BOOLEAN g_WvDriverCopyOk;
 static VOID WvRealPresentTry(_In_ PVOID Context, _In_ ULONG Variant, _In_ ULONG Width, _In_ ULONG Height);
+static VOID WvB2ReturnScanout(_In_ PVOID Context, _In_ PVOID hPrimary);
 static VOID WvB2DriverBlitToVram(_In_ PVOID Context, _In_ PVOID hPrimary, _In_ ULONG Width, _In_ ULONG Height);
 
+#include <pseh/pseh2.h>
 #include <debug.h>
 #include <reactos/rddm/rddm_private.h>
 
@@ -4943,6 +4945,40 @@ DxgkIntWvGetShadow(
  * escanea la VRAM por PRAMIN: cuantos dwords cambian y donde aparece cada centinela. (La sombra se
  * restaura; el escaneo mira solo los primeros 256 KB de la VRAM.)
  */
+/*
+ * 10.36: devuelve el scanout a la VRAM tras B2/B3. Sin MODECHANGE y sin contexto (la forma de las
+ * llamadas por pasada, que funciona) y bajo SEH: un fallo del driver aqui ya no tumba el sistema.
+ */
+static
+VOID
+WvB2ReturnScanout(
+    _In_ PVOID Context,
+    _In_ PVOID hPrimary)
+{
+    WV_ARG_SETVIDPNSOURCEADDRESS Back;
+    NTSTATUS Status = STATUS_UNSUCCESSFUL;
+
+    if (!WvInMiniport(g_MiniportInitData.DxgkDdiSetVidPnSourceAddress) || !hPrimary)
+        return;
+    RtlZeroMemory(&Back, sizeof(Back));
+    Back.VidPnSourceId = 0;
+    Back.PrimarySegment = WV_PRIMARY_SEGMENT;
+    Back.PrimaryAddress = g_WvScanoutBase;
+    Back.hAllocation = hPrimary;
+    Back.Flags = 0;
+    _SEH2_TRY
+    {
+        Status = ((WV_DDI)g_MiniportInitData.DxgkDdiSetVidPnSourceAddress)(Context, &Back);
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = _SEH2_GetExceptionCode();
+        DPRINT1("DxgKrnl: wvidpn: B2: *** el driver revento al devolver el scanout (0x%lx) ***\n", (ULONG)Status);
+    }
+    _SEH2_END;
+    DPRINT1("DxgKrnl: wvidpn: B2: scanout devuelto a 0x%lx (hPrimary %p) -> 0x%lx\n", g_WvScanoutBase, hPrimary, (ULONG)Status);
+}
+
 static
 VOID
 WvB2DriverBlitToVram(
@@ -4978,24 +5014,20 @@ WvB2DriverBlitToVram(
         Status = WvGpuPresent(Context, hPrimary, Width, Height);
         DPRINT1("DxgKrnl: wvidpn: B2: allocation de la sombra -> 0x%lx (sombra %p en la apertura 0x%llx)\n",
                 (ULONG)Status, g_WvShadowAlloc, g_WvShadowAddress);
-        /* WvGpuPresent apunta el scanout a la sombra de la apertura: se devuelve a la VRAM. */
-        if (WvInMiniport(g_MiniportInitData.DxgkDdiSetVidPnSourceAddress))
-        {
-            WV_ARG_SETVIDPNSOURCEADDRESS Back;
-
-            RtlZeroMemory(&Back, sizeof(Back));
-            Back.VidPnSourceId = 0;
-            Back.PrimarySegment = WV_PRIMARY_SEGMENT;
-            Back.PrimaryAddress = g_WvScanoutBase;
-            Back.hAllocation = hPrimary;
-            Back.Flags = WV_SETVIDPNSOURCEADDRESS_MODECHANGE;
-            Status = ((WV_DDI)g_MiniportInitData.DxgkDdiSetVidPnSourceAddress)(Context, &Back);
-            DPRINT1("DxgKrnl: wvidpn: B2: scanout devuelto a 0x%lx -> 0x%lx\n", g_WvScanoutBase, (ULONG)Status);
-        }
+        /*
+         * 10.36: el scanout se queda en la sombra durante B2/B3 (no hace falta para medir el blit).
+         * Devolverlo aqui con MODECHANGE reventaba el driver (EAX 0xCCCCCCCC, CR2 0xCCCCCCD4: el
+         * driver recorre el estado de la allocation de origen anterior). Se hace al final, bajo SEH.
+         */
+        DPRINT1("DxgKrnl: wvidpn: B2: fisica real de la sombra %I64x (el driver la ve en 0x%I64x, pfn 0x%lx); el scanout se devuelve al final\n",
+                MmGetPhysicalAddress(g_WvShadow).QuadPart,
+                MmGetPhysicalAddress(g_WvShadow).QuadPart + 0x10000000ull,
+                (ULONG)((MmGetPhysicalAddress(g_WvShadow).QuadPart + 0x10000000ull) >> 12));
     }
     if (!g_WvShadowAlloc || !g_WvPrimaryAlloc)
     {
         DPRINT1("DxgKrnl: wvidpn: B2: sin allocation de la sombra: se pasa a C\n");
+        WvB2ReturnScanout(Context, hPrimary);
         return;
     }
 
@@ -5119,6 +5151,7 @@ WvB2DriverBlitToVram(
 
     g_WvShadow[0] = OldFirst;
     g_WvShadow[Pixels - 1] = OldLast;
+    WvB2ReturnScanout(Context, hPrimary);
     /* La VRAM del scanout quedo manchada (22222222 / blit del driver): se fuerza el repintado por CPU. */
     RtlFillMemory(g_WvFront, (SIZE_T)Pixels * 4, 0xA5);
     DPRINT1("DxgKrnl: wvidpn: B4: si B2 no escribio el centinela, se queda la via C (la CPU copia la sombra a la VRAM por PRAMIN; scanout en 0x%lx)\n",
