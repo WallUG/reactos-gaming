@@ -3695,6 +3695,7 @@ WvGpuReadRamExperiment(
 static BOOLEAN g_WvDirectActive;
 static BOOLEAN g_WvDirectOk;
 static ULONG g_WvDirectSrcVa;
+static ULONG g_WvDirectCopies;
 
 static
 BOOLEAN
@@ -3751,7 +3752,90 @@ WvGpuDirectSetup(
     return TRUE;
 }
 
-/* Una pasada: la GPU copia la sombra a ScanBase. Devuelve TRUE si el canal sigue vivo. */
+/*
+ * 10.40: el comando de la presentacion directa NO llevaba SetRemapComponents (ni ConstA): el
+ * motor usaba el remap por defecto (1 byte por elemento) y no copiaba la sombra. El 00cc77cc que
+ * se veia en VRAM[ini] lo escribe el CANARIO (Fill con ese patron en 0x300000), no la copia.
+ * Ahora el comando lleva SET_REMAP_COMPONENTS explicito (DST_X = SRC_X) y se prueban variantes.
+ */
+typedef struct _WV_DIRECT_VARIANT
+{
+    PCSTR Name;
+    ULONG Components;   /* SET_REMAP_COMPONENTS (0x708) */
+    ULONG Launch;       /* LAUNCH_DMA */
+    BOOLEAN PitchIn;    /* emite PITCH_IN/PITCH_OUT (origen PITCH, bit 7 del launch) */
+    BOOLEAN Half;       /* elementos de 8 B: la mitad de anchura */
+} WV_DIRECT_VARIANT;
+
+static const WV_DIRECT_VARIANT g_WvDirectVariants[] =
+{
+    { "DST_X=SRC_X 4B x1, launch 0606 (el Fill del driver sin patron)", 0x00030000, 0x0606, FALSE, FALSE },
+    { "NVIDIA 0x03136610 (8B->16B, mitad de anchura), launch 0606",     0x03136610, 0x0606, FALSE, TRUE  },
+    { "DST_X=SRC_X 4B x1, origen PITCH, launch 0686",                    0x00030000, 0x0686, TRUE,  FALSE },
+    { "NVIDIA 0x03136610, origen PITCH, launch 0686",                    0x03136610, 0x0686, TRUE,  TRUE  },
+};
+#define WV_DIRECT_VARIANT_COUNT (sizeof(g_WvDirectVariants) / sizeof(g_WvDirectVariants[0]))
+#define WV_DIRECT_PASSES_PER_VARIANT 3
+
+static ULONG g_WvDirectVariant;
+static ULONG g_WvDirectVarPass;
+
+static
+NTSTATUS
+WvGpuDirectCopy(
+    _In_ PVOID Context,
+    _In_ ULONG SrcVa,
+    _In_ ULONG DstVa,
+    _In_ ULONG Width,
+    _In_ ULONG Height,
+    _In_ const WV_DIRECT_VARIANT *V)
+{
+    PULONG W;
+    ULONG N = 0;
+    ULONG Pitch = Width * 4;
+    ULONG Elems = V->Half ? Width / 2 : Width;
+
+    if (!g_WvPaging.Buffer || !g_WvPaging.hContext)
+        return STATUS_UNSUCCESSFUL;
+
+    RtlZeroMemory(g_WvPaging.Buffer, 0x200);
+    W = (PULONG)(g_WvPaging.Buffer + 0x48);
+
+    W[N++] = 0x20018014; W[N++] = 0x00000000;
+    W[N++] = 0x2001800b; W[N++] = 0x48000001;
+    W[N++] = 0x20048100; W[N++] = 0; W[N++] = SrcVa; W[N++] = 0; W[N++] = DstVa;
+    W[N++] = 0x200181c2; W[N++] = V->Components;                  /* SET_REMAP_COMPONENTS (DST_X = SRC_X) */
+    if (V->PitchIn)
+    {
+        W[N++] = 0x20028104; W[N++] = Pitch; W[N++] = Pitch;      /* PITCH_IN / PITCH_OUT */
+    }
+    W[N++] = 0x200181c3; W[N++] = Pitch;
+    W[N++] = 0x200381c6; W[N++] = 1; W[N++] = 0; W[N++] = 0;
+    W[N++] = 0x200181ca; W[N++] = Pitch;
+    W[N++] = 0x200381cd; W[N++] = 1; W[N++] = 0; W[N++] = 0;
+    W[N++] = 0x200281c4; W[N++] = Elems; W[N++] = Height;
+    W[N++] = 0x200281cb; W[N++] = Elems; W[N++] = Height;
+    W[N++] = 0x20048100; W[N++] = 0; W[N++] = SrcVa; W[N++] = 0; W[N++] = DstVa;
+    W[N++] = 0x20028106; W[N++] = Elems; W[N++] = Height;
+    W[N++] = 0x200180c0; W[N++] = V->Launch;
+
+    if (g_WvPaging.Private)
+        ((PULONG)g_WvPaging.Private)[1] = 0x48 + N * 4;
+
+    if (g_WvDirectVarPass == 0)
+    {
+        DPRINT1("DxgKrnl: wvidpn: ===== PRESENTACION DIRECTA: variante %lu [%s]: VA 0x%lx -> 0x%lx, %lux%lu, %lu palabras =====\n",
+                g_WvDirectVariant, V->Name, SrcVa, DstVa, Elems, Height, N);
+        WvDumpCmd("presentacion directa", W, N);
+    }
+    return WvSubmitPaging(Context, 0x48, 0x48 + N * 4, 0, "presentacion directa");
+}
+
+/*
+ * Una pasada: la GPU copia la sombra a ScanBase. Devuelve TRUE si el canal sigue vivo.
+ * Orden: canario ANTES de la copia (si fuera despues machacaria 128 lineas de la esquina cada pasada),
+ * centinelas al empezar cada variante, copia, lectura.
+ */
 static
 BOOLEAN
 WvGpuDirectPass(
@@ -3764,37 +3848,61 @@ WvGpuDirectPass(
     ULONG Mid = (Height / 2) * Width + Width / 2;
     ULONG Last = Width * Height - 1;
     ULONG V0, V1, V2;
-    BOOLEAN Match;
+    BOOLEAN Written, Same;
+    const WV_DIRECT_VARIANT *V;
+
+    if (g_WvDirectVariant >= WV_DIRECT_VARIANT_COUNT)
+        return FALSE;
+    V = &g_WvDirectVariants[g_WvDirectVariant];
 
     if (Pass == 0)
-    {
         WvReapplyDriverTableQuiet();
-        /* Distinguir "la GPU escribio" de "no hizo nada": centinela en 3 sitios. */
+
+    /* Canario: en la busqueda, cada pasada; despues, cada 64 copias (y el canal se revive si hace falta). */
+    if (!g_WvDirectOk || (g_WvDirectCopies % 64) == 0)
+    {
+        if (!WvReviveChannel(Context, "presentacion directa"))
+            return FALSE;
+    }
+
+    if (!g_WvDirectOk && g_WvDirectVarPass == 0)
+    {
         WvVramSet(ScanBase, 0x11111111, 1);
         WvVramSet(ScanBase + Mid * 4, 0x11111111, 1);
         WvVramSet(ScanBase + Last * 4, 0x11111111, 1);
-        g_WvShadow[0] = 0x00203060;
     }
 
-    WvGpuReplayFill(Context, g_WvDirectSrcVa, 0x50000000 + ScanBase, 0, FALSE,
-                    Width * 4, Width, Height, "presentacion directa");
+    WvGpuDirectCopy(Context, g_WvDirectSrcVa, 0x50000000 + ScanBase, Width, Height, V);
 
     V0 = DxgkIntProbeVramRead1(ScanBase);
     V1 = DxgkIntProbeVramRead1(ScanBase + Mid * 4);
     V2 = DxgkIntProbeVramRead1(ScanBase + Last * 4);
-    Match = V0 != 0x11111111 && V1 != 0x11111111 && V2 != 0x11111111;
-    if (Pass < 3 || (Pass % 64) == 0 || (Match && !g_WvDirectOk))
-        DPRINT1("DxgKrnl: wvidpn: PRESENTACION DIRECTA pasada %lu: VRAM[ini] %08lx (sombra %08lx), VRAM[mitad] %08lx (sombra %08lx), VRAM[fin] %08lx (sombra %08lx) -> %s\n",
-                Pass, V0, g_WvShadow[0], V1, g_WvShadow[Mid], V2, g_WvShadow[Last],
-                Match ? "LA GPU ESCRIBIO" : "nada (11111111)");
-    if (Match && !g_WvDirectOk)
+    Written = V0 != 0x11111111 && V1 != 0x11111111 && V2 != 0x11111111;
+    Same = ((V1 ^ g_WvShadow[Mid]) & 0xFFFFFF) == 0 || ((V2 ^ g_WvShadow[Last]) & 0xFFFFFF) == 0;
+
+    if (!g_WvDirectOk || (g_WvDirectCopies % 256) == 0)
+        DPRINT1("DxgKrnl: wvidpn: PRESENTACION DIRECTA pasada %lu (variante %lu, copias %lu): VRAM[ini] %08lx (sombra %08lx), VRAM[mitad] %08lx (sombra %08lx), VRAM[fin] %08lx (sombra %08lx) -> %s\n",
+                Pass, g_WvDirectVariant, g_WvDirectCopies, V0, g_WvShadow[0], V1, g_WvShadow[Mid], V2, g_WvShadow[Last],
+                Written ? (Same ? "COPIA IGUAL A LA SOMBRA" : "escribe, pero distinto de la sombra") : "nada (11111111)");
+
+    if (!g_WvDirectOk)
     {
-        g_WvDirectOk = TRUE;
-        DPRINT1("DxgKrnl: wvidpn: *** HITO: LA GPU COPIA LA SOMBRA A LA VRAM (%s) ***\n",
-                ((V0 & 0xFFFFFF) == (g_WvShadow[0] & 0xFFFFFF) && (V1 & 0xFFFFFF) == (g_WvShadow[Mid] & 0xFFFFFF)) ?
-                "contenido IGUAL al de la sombra" : "ha escrito, pero el contenido o el layout NO coinciden: ver pitch/swizzle");
+        if (Written && Same)
+        {
+            g_WvDirectOk = TRUE;
+            DPRINT1("DxgKrnl: wvidpn: *** HITO: LA GPU COPIA LA SOMBRA A LA VRAM con la variante %lu [%s] ***\n",
+                    g_WvDirectVariant, V->Name);
+        }
+        else if (++g_WvDirectVarPass >= WV_DIRECT_PASSES_PER_VARIANT)
+        {
+            DPRINT1("DxgKrnl: wvidpn: PRESENTACION DIRECTA: la variante %lu no copia: se pasa a la siguiente\n", g_WvDirectVariant);
+            g_WvDirectVariant++;
+            g_WvDirectVarPass = 0;
+            if (g_WvDirectVariant >= WV_DIRECT_VARIANT_COUNT)
+                return FALSE;
+        }
     }
-    return WvCanary(Context) == 0x00CC77CC;
+    return TRUE;
 }
 
 /*
@@ -4361,9 +4469,37 @@ SkipMove:;
 #if WV_GPU_DIRECT
             if (g_WvDirectActive)
             {
-                /* Fase GPU: sin blit por CPU, a ver que sale de la GPU. */
-                if (!WvGpuDirectPass(Context, Width, Height, (ULONG)ScanBase, Tick))
+                /*
+                 * 10.40 cadencia: la GPU copia solo si la sombra ha cambiado respecto a la ultima copia
+                 * (g_WvFront hace de cache), o durante la busqueda de variante, o en el refresco completo
+                 * (g_WvFront relleno de 0xA5 cada 512 pasadas). No es un bucle de copias: ~1 por cambio.
+                 */
+                BOOLEAN Dirty = !g_WvDirectOk;
+                BOOLEAN GpuAlive = TRUE;
+
+                if (!Dirty)
                 {
+                    SIZE_T Words = (SIZE_T)Width * Height, i;
+
+                    for (i = 0; i < Words; i++)
+                    {
+                        if (g_WvShadow[i] != g_WvFront[i])
+                        {
+                            Dirty = TRUE;
+                            break;
+                        }
+                    }
+                }
+                if (Dirty)
+                {
+                    if (g_WvDirectOk)
+                        RtlCopyMemory(g_WvFront, g_WvShadow, (SIZE_T)Width * Height * 4);
+                    GpuAlive = WvGpuDirectPass(Context, Width, Height, (ULONG)ScanBase, Tick);
+                    g_WvDirectCopies++;
+                }
+                if (!GpuAlive)
+                {
+
                     DPRINT1("DxgKrnl: wvidpn: *** PRESENTACION DIRECTA: la GPU mata el canal en la pasada %lu: vuelve el blit por CPU ***\n", Tick);
                     g_WvDirectActive = FALSE;
                     RtlFillMemory(g_WvFront, (SIZE_T)Width * Height * 4, 0xA5);
