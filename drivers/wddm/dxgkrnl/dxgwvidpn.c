@@ -1985,7 +1985,7 @@ static BOOLEAN g_WvGpuFillPrimaryOk;
 /* Experimento 20-nov: no interceptar la copia de la tabla (la ejecuta la GPU). */
 static BOOLEAN g_WvGpuTableCopy = FALSE;
 /* 20-nov (tarea 2): copiar la tabla del driver (RAM) tal cual a la VRAM 0x7FC270C8 por PRAMIN. */
-static BOOLEAN g_WvTableToVram = TRUE;
+static BOOLEAN g_WvTableToVram = FALSE;
 
 /* Espera para que la GPU termine de escribir antes de leer la VRAM por PRAMIN. */
 static
@@ -2916,7 +2916,7 @@ WvNoHandPhase(
             DPRINT1("DxgKrnl: wvidpn: T3: canario %08lx (previo %08lx), segundo intento %08lx\n", Can, Pre, Can2);
             Can = Can2;
         }
-        DPRINT1("DxgKrnl: wvidpn: T3 RESULTADO: canario %08lx (00cc77cc = EL CANAL SOBREVIVE: la copia de tabla por la GPU NO es la culpable)\n",
+        DPRINT1("DxgKrnl: wvidpn: T3 RESULTADO: canario %08lx (00cc77cc = el Fill llega; 11111111 = el Fill NO llega ni sin comandos a mano)\n",
                 Can);
 
         if (SrcMdl)
