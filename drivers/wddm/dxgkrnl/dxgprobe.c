@@ -809,6 +809,21 @@ ProbeSwizzleLocal(
     return (Index ^ 8) | (Pair << 5);
 }
 
+/* 10.35: desplazamiento en bytes (desde Physical) donde el layout de la primaria deja el pixel (X,Y). */
+ULONG
+DxgkIntProbeExpectedOffset(
+    _In_ ULONG Physical,
+    _In_ ULONG X,
+    _In_ ULONG Y,
+    _In_ ULONG Width)
+{
+    ULONG BlocksPerRow = (Width + 15) / 16;
+    ULONG BlockX = X / 16, BlockY = Y / PROBE_BLOCK_ROWS;
+    ULONG Word = ProbeSwizzleLocal(BlockX * 16 + (X & 15), BlockY * PROBE_BLOCK_ROWS + (Y % PROBE_BLOCK_ROWS), Physical);
+
+    return (BlockY * BlocksPerRow + BlockX) * PROBE_BLOCK_BYTES + Word * 4;
+}
+
 ULONG
 DxgkIntProbeVramBlit(
     _In_ ULONGLONG Physical,

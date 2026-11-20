@@ -3673,7 +3673,7 @@ WvGpuReadRamExperiment(
 #define WV_GPU_DIRECT_PASSES 150
 #endif
 #ifndef WV_TABLE_PASSTHRU
-#define WV_TABLE_PASSTHRU 1
+#define WV_TABLE_PASSTHRU 0   /* 10.35: el passthru MATA el canal (log 20-nov 09:26) */
 #endif
 
 static BOOLEAN g_WvDirectActive;
@@ -3719,7 +3719,8 @@ WvGpuDirectSetup(
             (ULONG)Status, Can);
     if (Can != 0x00CC77CC)
     {
-        DPRINT1("DxgKrnl: wvidpn: *** el passthru de la tabla MATA EL CANAL: la tabla se reaplica y se intenta revivir ***\n");
+        DPRINT1("DxgKrnl: wvidpn: *** el mapeo de la sombra deja el canal muerto (passthru %s): la tabla se reaplica y se intenta revivir ***\n",
+                WV_TABLE_PASSTHRU ? "SI" : "no");
         WvReapplyDriverTable("tras el passthru");
         if (!WvReviveChannel(Context, "tras el passthru de la tabla"))
             return FALSE;
@@ -4962,8 +4963,14 @@ WvB2DriverBlitToVram(
         DPRINT1("DxgKrnl: wvidpn: B2: faltan datos (sombra %p, buffer %p, contexto %p)\n", g_WvShadow, g_WvPaging.Buffer, g_WvPaging.hContext);
         return;
     }
-    if (!WvReviveChannel(Context, "antes de B2"))
-        return;
+    {
+        BOOLEAN Alive = WvReviveChannel(Context, "antes de B2");
+
+        DPRINT1("DxgKrnl: wvidpn: B2: canal %s antes de empezar (canario %08lx)\n",
+                Alive ? "VIVO" : "MUERTO: B2 no se intenta", WvCanary(Context));
+        if (!Alive)
+            return;
+    }
 
     /* La allocation de la sombra en la apertura (la prepara WvGpuPresent: Create + MapApertureSegment). */
     if (!g_WvShadowAlloc)
@@ -5085,6 +5092,16 @@ WvB2DriverBlitToVram(
         DxgkIntProbeVramScan(g_WvScanoutBase, 0x10000, 0x22222222, 0x00BEEF01, &OffLast);
         DPRINT1("DxgKrnl: wvidpn: B3 [%s]: %lu de 65536 dwords cambian en 0x%lx; centinela primero en +0x%lx, ultimo en +0x%lx (FFFFFFFF = no aparece)\n",
                 Names[Variant], Changed, g_WvScanoutBase, OffFirst, OffLast);
+        {
+            ULONG ExpFirst = DxgkIntProbeExpectedOffset(g_WvScanoutBase, 0, 0, Width);
+            ULONG ExpLast = DxgkIntProbeExpectedOffset(g_WvScanoutBase, Width - 1, Height - 1, Width);
+
+            DPRINT1("DxgKrnl: wvidpn: B3 [%s]: layout esperado por el panel (swizzle de la primaria): pixel 0 en +0x%lx, ultimo en +0x%lx; el driver escribio en +0x%lx / +0x%lx -> %s\n",
+                    Names[Variant], ExpFirst, ExpLast, OffFirst, OffLast,
+                    (OffFirst == ExpFirst && OffLast == ExpLast) ? "MISMO LAYOUT (el scanout lo mostrara bien)" :
+                    (OffFirst == 0xFFFFFFFF) ? "sin escritura" :
+                    (OffFirst == 0 && OffLast == (Pixels - 1) * 4) ? "LINEAL: el panel espera swizzle, saldra corrupto" : "layout distinto");
+        }
         if (OffFirst != 0xFFFFFFFF)
             DPRINT1("DxgKrnl: wvidpn: *** B2 FUNCIONA (%s): el blit del driver escribe la sombra en la VRAM; swizzle: el pixel 0 cae en +0x%lx ***\n",
                     Names[Variant], OffFirst);

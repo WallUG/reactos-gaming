@@ -301,6 +301,13 @@ DxgkIntProbeVramFill(
     _In_ ULONG Value);
 
 ULONG
+DxgkIntProbeExpectedOffset(
+    _In_ ULONG Physical,
+    _In_ ULONG X,
+    _In_ ULONG Y,
+    _In_ ULONG Width);
+
+ULONG
 DxgkIntProbeVramScan(
     _In_ ULONGLONG Physical,
     _In_ ULONG Words,
