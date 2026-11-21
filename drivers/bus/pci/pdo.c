@@ -32,96 +32,7 @@ HalIsApicMode(
 
 /*** PRIVATE *****************************************************************/
 
-static UCHAR
-PciReadLpcRc(
-    _In_ UCHAR Letter)
-{
-    PCI_SLOT_NUMBER LpcSlot;
-    ULONG Reg = (Letter < 4) ? (0x60 + Letter) : (0x68 + (Letter - 4));
-    UCHAR Val = 0x80;
-
-    LpcSlot.u.AsULONG = 0;
-    LpcSlot.u.bits.DeviceNumber = 31;
-    LpcSlot.u.bits.FunctionNumber = 0;
-    if (HalGetBusDataByOffset(PCIConfiguration, 0, LpcSlot.u.AsULONG,
-                              &Val, Reg, sizeof(Val)) != sizeof(Val))
-    {
-        return 0x80;
-    }
-    return Val;
-}
-
-static VOID
-PciWriteLpcRc(
-    _In_ UCHAR Letter,
-    _In_ UCHAR Value)
-{
-    PCI_SLOT_NUMBER LpcSlot;
-    ULONG Reg = (Letter < 4) ? (0x60 + Letter) : (0x68 + (Letter - 4));
-
-    LpcSlot.u.AsULONG = 0;
-    LpcSlot.u.bits.DeviceNumber = 31;
-    LpcSlot.u.bits.FunctionNumber = 0;
-    HalSetBusDataByOffset(PCIConfiguration, 0, LpcSlot.u.AsULONG,
-                          &Value, Reg, sizeof(Value));
-}
-
 static const UCHAR PciPirqDevOrder[9] = {31, 30, 29, 28, 27, 26, 25, 22, 20};
-
-static VOID
-PciFreezePirqRouting(
-    _In_ volatile ULONG *Base)
-{
-    static const UCHAR Targets[] = {29, 26, 27, 20, 31};
-    ULONG t, i, Size;
-
-    for (t = 0; t < sizeof(Targets); t++)
-    {
-        UCHAR Dev = Targets[t], Pin = 0, Irq = 0xFF, Cur, L = 0xFF, Rc;
-        ULONG DxxIr;
-        PCI_SLOT_NUMBER Slot;
-
-        for (i = 0; i < RTL_NUMBER_OF(PciPirqDevOrder); i++)
-        {
-            if (PciPirqDevOrder[i] == Dev) break;
-        }
-        if (i >= RTL_NUMBER_OF(PciPirqDevOrder)) continue;
-
-        Slot.u.AsULONG = 0;
-        Slot.u.bits.DeviceNumber = Dev;
-        Slot.u.bits.FunctionNumber = 0;
-        Size = HalGetBusDataByOffset(PCIConfiguration, 0, Slot.u.AsULONG,
-                                     &Pin, 0x3D, sizeof(Pin));
-        if (Size != sizeof(Pin) || Pin < 1 || Pin > 4) continue;
-        Size = HalGetBusDataByOffset(PCIConfiguration, 0, Slot.u.AsULONG,
-                                     &Irq, 0x3C, sizeof(Irq));
-        if (Size != sizeof(Irq) || Irq == 0 || Irq == 0xFF || Irq > 15) continue;
-
-        DxxIr = Base[i];
-        if (DxxIr & 0x88888888) continue;
-        Cur = (UCHAR)((DxxIr >> ((Pin - 1) * 4)) & 0x7);
-        Rc = PciReadLpcRc(Cur);
-        if (Rc != 0x80 && (Rc & 0xF) == Irq) continue;
-
-        for (L = 0; L < 8; L++)
-        {
-            Rc = PciReadLpcRc(L);
-            if (Rc != 0x80 && (Rc & 0xF) == Irq) break;
-        }
-        if (L >= 8)
-        {
-            for (L = 0; L < 8; L++)
-            {
-                if (PciReadLpcRc(L) == 0x80) break;
-            }
-            if (L >= 8) continue;
-        }
-
-        DxxIr = (DxxIr & ~(0xFUL << ((Pin - 1) * 4))) | ((ULONG)L << ((Pin - 1) * 4));
-        Base[i] = DxxIr;
-        PciWriteLpcRc(L, Irq);
-    }
-}
 
 static BOOLEAN PciBridgesScanned = FALSE;
 static UCHAR PciParBus[16], PciParDev[16], PciParFunc[16], PciParValid[16];
@@ -304,7 +215,6 @@ PciPirqToGsi(
                 DxxIrBase = MmMapIoSpace(PhysAddr, 0x40, MmNonCached);
                 if (DxxIrBase != NULL) Usable = TRUE;
             }
-            if (Usable) PciFreezePirqRouting(DxxIrBase);
         }
     }
     if (!Usable) return FALSE;
@@ -883,8 +793,7 @@ PdoQueryResourceRequirements(
 
             Descriptor->u.Interrupt.MinimumVector = 0;
             Descriptor->u.Interrupt.MaximumVector = 0xFF;
-            if (HalIsApicMode() &&
-                PciPirqToGsi(DeviceExtension->PciDevice->BusNumber,
+            if (PciPirqToGsi(DeviceExtension->PciDevice->BusNumber,
                              DeviceExtension->PciDevice->SlotNumber,
                              PciConfig.u.type0.InterruptPin,
                              &Gsi))
@@ -1178,8 +1087,7 @@ PdoQueryResources(
             Descriptor->Type = CmResourceTypeInterrupt;
             Descriptor->ShareDisposition = CmResourceShareShared;
             Descriptor->Flags = CM_RESOURCE_INTERRUPT_LEVEL_SENSITIVE;
-            if (HalIsApicMode() &&
-                PciPirqToGsi(DeviceExtension->PciDevice->BusNumber,
+            if (PciPirqToGsi(DeviceExtension->PciDevice->BusNumber,
                              DeviceExtension->PciDevice->SlotNumber,
                              PciConfig.u.type0.InterruptPin,
                              &Gsi))
