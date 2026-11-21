@@ -228,12 +228,27 @@ PciRootBridgeGsi(
     _In_ ULONG Pin,
     _Out_ ULONG *Gsi)
 {
-    if (Dev == 1 && Func == 0 && Pin < 4)
+    PCI_SLOT_NUMBER Slot;
+    UCHAR Ipin = 0;
+
+    if (Pin >= 4) return FALSE;
+    if (Dev == 1 && Func == 0)
     {
         *Gsi = 16 + Pin;
         return TRUE;
     }
-    return FALSE;
+    if (Dev != 28) return FALSE;
+
+    Slot.u.AsULONG = 0;
+    Slot.u.bits.DeviceNumber = Dev;
+    Slot.u.bits.FunctionNumber = Func;
+    if (HalGetBusDataByOffset(PCIConfiguration, 0, Slot.u.AsULONG,
+                              &Ipin, 0x3D, sizeof(Ipin)) != sizeof(Ipin) ||
+        Ipin < 1 || Ipin > 4)
+    {
+        return FALSE;
+    }
+    return PciPchGsi(Dev, (Pin + Ipin - 1) % 4, Gsi);
 }
 
 static BOOLEAN
@@ -243,25 +258,19 @@ PciPirqToGsi(
     _In_ UCHAR InterruptPin,
     _Out_ ULONG *Gsi)
 {
-    ULONG DeviceNumber = Slot.u.bits.DeviceNumber;
+    ULONG RootDev, RootFunc, RootPin;
 
-    if (!HalIsApicMode()) return FALSE;
-
-    if (BusNumber != 0)
+    if (!HalIsApicMode() || InterruptPin < 1 || InterruptPin > 4) return FALSE;
+    if (BusNumber == 0)
     {
-        ULONG RootDev = 0, RootFunc = 0, RootPin = 0, RootGsi = 0;
-
-        if (PciWalkToRoot(BusNumber, DeviceNumber, InterruptPin,
-                          &RootDev, &RootFunc, &RootPin) &&
-            PciRootBridgeGsi(RootDev, RootFunc, RootPin, &RootGsi))
-        {
-            *Gsi = RootGsi;
-            return TRUE;
-        }
+        return PciPchGsi(Slot.u.bits.DeviceNumber, InterruptPin - 1, Gsi);
+    }
+    if (!PciWalkToRoot(BusNumber, Slot.u.bits.DeviceNumber, InterruptPin,
+                       &RootDev, &RootFunc, &RootPin))
+    {
         return FALSE;
     }
-    if (InterruptPin < 1 || InterruptPin > 4) return FALSE;
-    return PciPchGsi(DeviceNumber, InterruptPin - 1, Gsi);
+    return PciRootBridgeGsi(RootDev, RootFunc, RootPin, Gsi);
 }
 
 static NTSTATUS
