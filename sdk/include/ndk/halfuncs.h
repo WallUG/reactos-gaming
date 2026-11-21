@@ -296,6 +296,27 @@ HalEnableSystemInterrupt(
     _In_ KINTERRUPT_MODE InterruptMode
 );
 
+NTHALAPI
+BOOLEAN
+NTAPI
+HalIsApicMode(
+    VOID
+);
+
+NTHALAPI
+VOID
+NTAPI
+HalRearmSystemInterrupt(
+    _In_ ULONG Vector
+);
+
+NTHALAPI
+VOID
+NTAPI
+HalStormMaskVector(
+    _In_ ULONG Vector
+);
+
 #ifdef __REACTOS__
 NTHALAPI
 VOID

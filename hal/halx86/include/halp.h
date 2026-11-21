@@ -242,6 +242,11 @@ DECLSPEC_NORETURN VOID FASTCALL HalpDispatchInterrupt2ndEntry(IN PKTRAP_FRAME Tr
 /* profil.c */
 extern BOOLEAN HalpProfilingStopped;
 
+/* madt.c */
+extern ULONG HalpPicVectorRedirect[16];
+extern UCHAR HalpPicPolarity[16];
+extern UCHAR HalpPicTrigger[16];
+
 /* timer.c */
 CODE_SEG("INIT") VOID NTAPI HalpInitializeClock(VOID);
 VOID __cdecl HalpClockInterrupt(VOID);

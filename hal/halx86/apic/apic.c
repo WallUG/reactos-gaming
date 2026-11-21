@@ -27,6 +27,10 @@
 ULONG ApicVersion;
 UCHAR HalpVectorToIndex[256];
 
+UCHAR HalpStormHeld[256] = {0};
+ULONG HalpStormRearmCalls[256] = {0};
+#define STORM_REARM_PROBE_CALLS 1200
+
 #ifndef _M_AMD64
 const UCHAR
 HalpIRQLtoTPR[32] =
@@ -93,20 +97,39 @@ FORCEINLINE
 ULONG
 IOApicRead(UCHAR Register)
 {
-    /* Select the register, then do the read */
+    ULONG Value;
+    ULONG Flags;
+
     ASSERT(Register <= 0x3F);
+
+    Flags = __readeflags();
+    _disable();
+
+    /* Select the register, then do the read */
     WRITE_REGISTER_ULONG((PULONG)(IOAPIC_BASE + IOAPIC_IOREGSEL), Register);
-    return READ_REGISTER_ULONG((PULONG)(IOAPIC_BASE + IOAPIC_IOWIN));
+    Value = READ_REGISTER_ULONG((PULONG)(IOAPIC_BASE + IOAPIC_IOWIN));
+
+    __writeeflags(Flags);
+
+    return Value;
 }
 
 FORCEINLINE
 VOID
 IOApicWrite(UCHAR Register, ULONG Value)
 {
-    /* Select the register, then do the write */
+    ULONG Flags;
+
     ASSERT(Register <= 0x3F);
+
+    Flags = __readeflags();
+    _disable();
+
+    /* Select the register, then do the write */
     WRITE_REGISTER_ULONG((PULONG)(IOAPIC_BASE + IOAPIC_IOREGSEL), Register);
     WRITE_REGISTER_ULONG((PULONG)(IOAPIC_BASE + IOAPIC_IOWIN), Value);
+
+    __writeeflags(Flags);
 }
 
 FORCEINLINE
@@ -390,6 +413,9 @@ HalpAllocateSystemInterrupt(
     /* Initialize entry */
     ApicWriteIORedirectionEntry(Irq, ReDirReg);
 
+    HalpStormHeld[Vector & 0xFF] = 0;
+    HalpStormRearmCalls[Vector & 0xFF] = 0;
+
     /* Save irq in the table */
     HalpVectorToIndex[Vector] = Irq;
 
@@ -416,6 +442,9 @@ HalpGetRootInterruptVector(
         /* Calculate IRQL */
         NT_ASSERT(HalpVectorToIndex[Vector] == BusInterruptLevel);
         *OutIrql = HalpVectorToIrql(Vector);
+
+        HalpStormHeld[Vector & 0xFF] = 0;
+        HalpStormRearmCalls[Vector & 0xFF] = 0;
     }
     else
     {
@@ -679,6 +708,8 @@ HalEnableSystemInterrupt(
     ASSERT(Irql <= HIGH_LEVEL);
     ASSERT((IrqlToTpr(Irql) & 0xF0) == (Vector & 0xF0));
 
+    if (Vector >= RTL_NUMBER_OF(HalpVectorToIndex)) return FALSE;
+
     /* Get the irq for this vector */
     Index = HalpVectorToIndex[Vector];
 
@@ -688,6 +719,8 @@ HalEnableSystemInterrupt(
         /* Interrupt is not in use */
         return FALSE;
     }
+
+    if (Index >= APIC_MAX_IRQ) return FALSE;
 
     /* Read the redirection entry */
     ReDirReg = ApicReadIORedirectionEntry(Index);
@@ -700,6 +733,8 @@ HalEnableSystemInterrupt(
         return (ReDirReg.Vector == Vector);
     }
 
+    if (HalpStormHeld[Vector & 0xFF]) return FALSE;
+
     /* Set up the redirection entry */
     ReDirReg.Vector = Vector;
     ReDirReg.MessageType = APIC_MT_Fixed;
@@ -707,10 +742,49 @@ HalEnableSystemInterrupt(
     ReDirReg.Destination = ApicRead(APIC_ID) >> 24;
     ReDirReg.TriggerMode = (InterruptMode == LevelSensitive) ?
         APIC_TGM_Level : APIC_TGM_Edge;
+    ReDirReg.Polarity = 0;
     ReDirReg.Mask = FALSE;
 
-    /* Write back the entry */
+    {
+        UCHAR Irq;
+        BOOLEAN ExplicitPolarity = FALSE;
+
+        for (Irq = 0; Irq < 16; Irq++)
+        {
+            if (HalpPicVectorRedirect[Irq] != Index) continue;
+
+            if (HalpPicPolarity[Irq] == 1)
+            {
+                ReDirReg.Polarity = 0;
+                ExplicitPolarity = TRUE;
+            }
+            else if (HalpPicPolarity[Irq] == 3)
+            {
+                ReDirReg.Polarity = 1;
+                ExplicitPolarity = TRUE;
+            }
+
+            if (HalpPicTrigger[Irq] == 1)
+                ReDirReg.TriggerMode = APIC_TGM_Edge;
+            else if (HalpPicTrigger[Irq] == 3)
+                ReDirReg.TriggerMode = APIC_TGM_Level;
+
+            break;
+        }
+
+        if (!ExplicitPolarity &&
+            ReDirReg.TriggerMode == APIC_TGM_Level &&
+            Index < 24)
+        {
+            ReDirReg.Polarity = 1;
+        }
+    }
+
+    ReDirReg.Mask = TRUE;
     ApicWriteIORedirectionEntry(Index, ReDirReg);
+
+    ReDirReg.Mask = FALSE;
+    IOApicWrite(IOAPIC_REDTBL + 2 * Index, ReDirReg.Long0);
 
     return TRUE;
 }
@@ -735,6 +809,67 @@ HalDisableSystemInterrupt(
     ReDirReg.Mask = 1;
 
     /* Write back lower dword */
+    IOApicWrite(IOAPIC_REDTBL + 2 * Index, ReDirReg.Long0);
+}
+
+VOID
+NTAPI
+HalStormMaskVector(
+    IN ULONG Vector)
+{
+    IOAPIC_REDIRECTION_REGISTER ReDirReg;
+    UCHAR Index;
+
+    if (Vector >= RTL_NUMBER_OF(HalpVectorToIndex)) return;
+    Index = HalpVectorToIndex[Vector];
+    if (Index >= APIC_MAX_IRQ) return;
+
+    ReDirReg.Long0 = IOApicRead(IOAPIC_REDTBL + 2 * Index);
+    ReDirReg.Mask = 1;
+    IOApicWrite(IOAPIC_REDTBL + 2 * Index, ReDirReg.Long0);
+
+    HalpStormHeld[Vector & 0xFF] = 1;
+    HalpStormRearmCalls[Vector & 0xFF] = 0;
+}
+
+BOOLEAN
+NTAPI
+HalIsApicMode(
+    VOID)
+{
+    return TRUE;
+}
+
+VOID
+NTAPI
+HalRearmSystemInterrupt(
+    IN ULONG Vector)
+{
+    IOAPIC_REDIRECTION_REGISTER ReDirReg;
+    UCHAR Index;
+    UCHAR WasHeld;
+    ULONG RearmCalls;
+
+    if (Vector >= RTL_NUMBER_OF(HalpVectorToIndex)) return;
+    Index = HalpVectorToIndex[Vector];
+    if (Index >= APIC_MAX_IRQ) return;
+
+    ReDirReg.Long0 = IOApicRead(IOAPIC_REDTBL + 2 * Index);
+
+    WasHeld = HalpStormHeld[Vector & 0xFF];
+    if (WasHeld)
+    {
+        RearmCalls = ++HalpStormRearmCalls[Vector & 0xFF];
+        if (RearmCalls < STORM_REARM_PROBE_CALLS) return;
+        if (ReDirReg.RemoteIRR) return;
+
+        HalpStormHeld[Vector & 0xFF] = 0;
+        HalpStormRearmCalls[Vector & 0xFF] = 0;
+    }
+
+    if (ReDirReg.Mask == 0) return;
+
+    ReDirReg.Mask = 0;
     IOApicWrite(IOAPIC_REDTBL + 2 * Index, ReDirReg.Long0);
 }
 
