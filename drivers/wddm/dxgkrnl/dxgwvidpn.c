@@ -35,7 +35,6 @@
 
 static PULONG g_WvShadow;
 /* 10.32: VA REAL de la apertura (PDE[34] del PDB, tabla 0xbd1000 en RAM): 0x1_1000_0000 + desplazamiento del segmento 1. */
-#define WV_APERTURE_VA_BASE 0x110000000ull
 /* Contexto de presentacion (no de sistema), aparte del de paginacion. */
 static PVOID g_WvPresentContext;
 static ULONG g_WvPresentNode;
@@ -2366,354 +2365,27 @@ WvEnlargeVram(
 }
 
 /*
- * 10.48 (punto 2): QUE LA GPU LEA LA RAM. La GPU solo lee las VA que tienen PDE: la apertura esta en
- * la PDE[34] (VA 0x110000000), cuya tabla pequena esta en la RAM del sistema. Aqui se copia esa
- * tabla (2048 PTE = 8 MB) a la VRAM (0x10000000), se le anaden las PTE de un buffer de prueba de
- * 256 KB (PTE 2048.., VA 0x110800000), se apunta la PDE[34] a la tabla de la VRAM, se invalida la
- * MMU y la GPU copia de esa VA a la VRAM (remap de NVIDIA 0x03136610, DST_X = SRC_X). Se cuenta
- * cuantos dwords del destino valen el patron del buffer (sin depender del layout). Al terminar se
- * restaura la PDE[34]. Canario antes y despues. Solo si la VRAM ampliada deja sitio al destino.
+ * ULTIMO INTENTO de que la GPU copie (20-nov, log 19:12: la GPU escribe en la RAM y copia VRAM->VRAM no, ni con
+ * pipelineLinearTransfer ni con la plantilla del driver en el contexto system). Aqui la plantilla del driver
+ * (20028098 modos / 20068102 destino+pitch+linea / 20018101 src_lo / 20018100 src_hi / 200180c0 launch) con el mismo
+ * prefijo de SET_REFERENCE (20018014) y modo (2001800b 48000001) que lleva el driver, mandada en el contexto KERNEL
+ * (el de presentacion, Flags 0; ranura 7) con el launch 0x2186 (REMAP_ENABLE + DST_TYPE fisico). Es el unico
+ * experimento que queda; si el canario (VRAM->VRAM, destino fisico 0x700000) no cambia, el tema se cierra.
  */
-#define WV_RAM_TABLE_VRAM   0x10000000ull
-#define WV_RAM_DST_PHYS     0x700000
-#define WV_RAM_SRC_PHYS     0x800000        /* origen del control VRAM->VRAM (VA 0x50800000) */
-#define WV_RAM_SPAN         0x90000         /* bytes que toca la copia (128 lineas de pitch 0x1040) */
-#define WV_RAM_PATTERN      0xA5C3E1F0
-#define WV_RAM_FILL         0x22222222
+#define WV_KT_DST_PHYS      0x700000
+#define WV_KT_SRC_PHYS      0x800000
+#define WV_KT_BYTES         0x4000
+#define WV_KT_PATTERN       0xA5C3E1F0
+#define WV_KT_FILL          0x22222222
 
-/*
- * 10.51: EL COMANDO DE COPIA REAL DE NVIDIA (miniport WDDM 1.3, pipelineLinearTransfer), en el subcanal 4 del
- * CE (cabecera 0x2xxx8yyy: subcanal = bits 15:13 = 4). Una sola rafaga de 8 palabras desde NV90B5_OFFSET_IN_UPPER
- * (0x400): src_hi, src_lo, dst_hi, dst_lo, PITCH_IN, PITCH_OUT, LINE_LENGTH_IN, LINE_COUNT, y LAUNCH_DMA (0x300) con
- * NON_PIPELINED(2) | FLUSH(4) | SRC_PITCH(0x80) | DST_PITCH(0x100) [| MULTI_LINE(0x200)] y SIN REMAP: 0x186 una
- * linea, 0x386 multilinea. Sin SetRemapComponents ni ningun otro metodo. "Prefijo" = los dos metodos con los que
- * empieza el buffer de Fill que si funciona (0x20018014 y 0x2001800b).
- */
-static
-NTSTATUS
-WvGpuNvCopy(
-    _In_ PVOID Context,
-    _In_ ULONGLONG SrcVa,
-    _In_ ULONGLONG DstVa,
-    _In_ ULONG Pitch,
-    _In_ ULONG LineLength,
-    _In_ ULONG LineCount,
-    _In_ ULONG Launch,
-    _In_ BOOLEAN Prefix,
-    _In_ PCSTR What)
-{
-    PULONG W;
-    ULONG N = 0;
-
-    if (!g_WvPaging.Buffer || !g_WvPaging.hContext)
-        return STATUS_UNSUCCESSFUL;
-
-    RtlZeroMemory(g_WvPaging.Buffer, 0x200);
-    W = (PULONG)(g_WvPaging.Buffer + 0x48);
-
-    if (Prefix)
-    {
-        W[N++] = 0x20018014; W[N++] = 0x00000000;
-        W[N++] = 0x2001800b; W[N++] = 0x48000001;
-    }
-    W[N++] = 0x20088100;
-    W[N++] = (ULONG)(SrcVa >> 32); W[N++] = (ULONG)SrcVa;
-    W[N++] = (ULONG)(DstVa >> 32); W[N++] = (ULONG)DstVa;
-    W[N++] = Pitch; W[N++] = Pitch; W[N++] = LineLength; W[N++] = LineCount;
-    W[N++] = 0x200180c0; W[N++] = Launch;
-
-    if (g_WvPaging.Private)
-        ((PULONG)g_WvPaging.Private)[1] = 0x48 + N * 4;
-
-    DPRINT1("DxgKrnl: wvidpn: ===== GPU: copia NVIDIA [%s]: VA 0x%llx -> 0x%llx, pitch 0x%lx, linea 0x%lx x %lu, launch 0x%lx, prefijo %s, %lu palabras =====\n",
-            What, SrcVa, DstVa, Pitch, LineLength, LineCount, Launch, Prefix ? "si" : "no", N);
-    WvDumpCmd(What, W, N);
-
-    return WvSubmitPaging(Context, 0x48, 0x48 + N * 4, 0, What);
-}
-
-/*
- * Un intento de copia (WV_RAM_SPAN bytes lineales): rellena el destino con WV_RAM_FILL, manda la copia desde SrcVa
- * (64 bits) y cuenta los dwords del destino que valen el patron (Matches), los que cambiaron a otra cosa (Others) y
- * los que siguen intactos. Prueba las variantes del comando de NVIDIA hasta que una toque el destino y la recuerda.
- * Devuelve cuantos dwords TOCO la GPU (Matches + Others): 0 = comando descartado.
- */
-static LONG Known = -1;
-/*
- * 10.54: el log del 20-nov 17:47 mostro que la PRIMERA copia en el contexto KERNEL (ranura 7, Flags 0) deja el canal muerto
- * para siempre (ni el Fill conocido ni la tabla reaplicada lo reviven), y que todos los nodos system probados DESPUES
- * lo fueron sobre un canal muerto (no cuentan). Ese contexto se salta por defecto (WV_SCAN_KERNEL_CE=1 lo reactiva) y de
- * los nodos 0..6 (un solo canal system) se prueba uno (WV_SCAN_ALL_SYSTEM=1 los prueba todos).
- */
-#ifndef WV_TRY_OLD_COPY
-#define WV_TRY_OLD_COPY 0
-#endif
-#ifndef WV_SCAN_KERNEL_CE
-#define WV_SCAN_KERNEL_CE 0
-#endif
-#ifndef WV_SCAN_ALL_SYSTEM
-#define WV_SCAN_ALL_SYSTEM 0
-#endif
-
-/* 10.53: TRUE = el canal murio tras un intento de copia y no revive: seguir probando no dice nada. */
-static BOOLEAN g_WvCopyChannelLost = FALSE;
-
-static
-ULONG
-WvRamCopyTry(
-    _In_ PVOID Context,
-    _In_ ULONGLONG SrcVa,
-    _In_ PCSTR What)
-{
-    static const struct { BOOLEAN Prefix; ULONG Launch; ULONG Pitch; ULONG Line; ULONG Count; } Variants[] = {
-        { FALSE, 0x186, 0x1000, WV_RAM_SPAN,  1 },      /* exacto: una linea lineal */
-        { FALSE, 0x386, 0x1000, 0x1000, WV_RAM_SPAN / 0x1000 },  /* multilinea */
-        { TRUE,  0x186, 0x1000, WV_RAM_SPAN,  1 },
-        { TRUE,  0x386, 0x1000, 0x1000, WV_RAM_SPAN / 0x1000 },
-    };
-    static ULONG Fill[0x1000];
-    ULONG v, k, Matches = 0, Others = 0, Total = WV_RAM_SPAN / 4;
-    CHAR Name[96];
-
-    for (v = 0; v < RTL_NUMBER_OF(Variants); v++)
-    {
-        if (Known >= 0 && (LONG)v != Known)
-            continue;
-
-        for (k = 0; k < 0x1000; k++)
-            Fill[k] = WV_RAM_FILL;
-        for (k = 0; k < WV_RAM_SPAN / 0x4000 + 1; k++)
-            DxgkIntProbeVramWrite(WV_RAM_DST_PHYS + k * 0x4000, Fill, 0x1000);
-
-        _snprintf(Name, sizeof(Name), "%s / v%lu", What, v);
-        WvGpuNvCopy(Context, SrcVa, 0x50000000ull + WV_RAM_DST_PHYS, Variants[v].Pitch, Variants[v].Line,
-                    Variants[v].Count, Variants[v].Launch, Variants[v].Prefix, Name);
-
-        DxgkIntProbeVramCount(WV_RAM_DST_PHYS, Total, WV_RAM_PATTERN, WV_RAM_FILL, &Matches, &Others);
-        DPRINT1("DxgKrnl: wvidpn: GPU lee RAM [%s]: origen VA 0x%llx: %lu dwords con el patron, %lu otros, %lu intactos de %lu -> %s\n",
-                Name, SrcVa, Matches, Others, Total - Matches - Others, Total,
-                Matches ? "*** COPIO EL PATRON ***" : (Others ? "la GPU escribio otra cosa" : "DESCARTADO (no toco nada)"));
-        DxgkIntProbeVramDump(Name, WV_RAM_DST_PHYS, 4);
-        if (Matches || Others)
-        {
-            Known = (LONG)v;
-            return Matches + Others;
-        }
-        if (!WvReviveChannel(Context, "tras la variante de copia"))
-        {
-            g_WvCopyChannelLost = TRUE;
-            DPRINT1("DxgKrnl: wvidpn: GPU lee RAM [%s]: EL INTENTO MATO EL CANAL y no revive: se aborta el barrido (los demas intentos serian sobre un canal muerto)\n", Name);
-            break;
-        }
-    }
-    return 0;
-}
-
-/*
- * 10.52: el driver tiene dos canales por motor, "system" (PBDMA) y "kernel" (CE); con CE paging el canal 0 es el CE.
- * Se prueba la copia VRAM->VRAM en cada uno de los contextos creados (nodos 0..6, el 0 primero). Con canario antes y
- * despues de cada intento. Devuelve el nodo en el que se movio el destino (queda fijado en g_WvCopyNode) o -1.
- */
-static
-__attribute__((unused))
-LONG
-WvCopyNodeScan(
-    _In_ PVOID Context,
-    _In_ ULONGLONG SrcVa)
-{
-    LONG Idx, Node;
-    CHAR Name[96];
-
-    g_WvCopyChannelLost = FALSE;
-    /*
-     * miniport WDDM 1.3: un contexto con Flags.SystemContext=1 usa getSystemChannel() (TODOS comparten ese canal,
-     * sea cual sea el nodo); uno con Flags 0 y sin pPrivateDriverData es "kernel" y usa getKernelChannel() (el CE con CE
-     * paging). Los nodos 0..6 son system (mismo canal); el KERNEL es el de presentacion (ranura 7): va primero.
-     */
-    for (Idx = WV_SCAN_KERNEL_CE ? 0 : 1; Idx < (LONG)RTL_NUMBER_OF(g_WvNodeCtx); Idx++)
-    {
-        ULONG Moved;
-
-        Node = (Idx == 0) ? 7 : Idx - 1;
-
-        if (!g_WvNodeCtx[Node])
-            continue;
-        g_WvCopyNode = -1;
-        WvReviveChannel(Context, "antes del contexto");
-        DPRINT1("DxgKrnl: wvidpn: ===== COPIA EN EL CONTEXTO nodo %ld (handle %p%s) =====\n",
-                Node, g_WvNodeCtx[Node], Node == 7 ? ", KERNEL (presentacion, Flags 0)" : (g_WvNodeCtx[Node] == g_WvPaging.hContext ? ", el de paginacion (system)" : ", system"));
-        g_WvCopyNode = Node;
-        Known = -1;
-        _snprintf(Name, sizeof(Name), "nodo %ld", Node);
-        Moved = WvRamCopyTry(Context, SrcVa, Name);
-        g_WvCopyNode = -1;
-        DPRINT1("DxgKrnl: wvidpn: CONTEXTO nodo %ld (handle %p): destino %s, %lu dwords\n",
-                Node, g_WvNodeCtx[Node], Moved ? "*** SE MOVIO ***" : "intacto", Moved);
-        if (!WvReviveChannel(Context, "tras el contexto"))
-            g_WvCopyChannelLost = TRUE;
-        if (g_WvCopyChannelLost)
-            break;
-        if (Moved)
-        {
-            g_WvCopyNode = Node;    /* los siguientes controles usan este contexto */
-            return Node;
-        }
-        if (Node != 7 && !WV_SCAN_ALL_SYSTEM)
-            break;      /* los nodos 0..6 son el MISMO canal system: probar uno basta */
-    }
-    Known = -1;
-    return -1;
-}
-
-static
-VOID
-WvDumpPde(
-    _In_ ULONGLONG Pdb,
-    _In_ PCSTR When)
-{
-    ULONG P[2], Idx;
-
-    for (Idx = 33; Idx <= 35; Idx++)
-    {
-        DxgkIntProbeVramRead(Pdb + Idx * 8, P, 2);
-        DPRINT1("DxgKrnl: wvidpn: GPU lee RAM: PDE[%lu] %s (leida de la VRAM en PDB 0x%llx + 0x%lx): dword0 %08lx dword1 %08lx -> tabla 0x%llx, flags %lx\n",
-                Idx, When, Pdb, Idx * 8, P[0], P[1], (ULONGLONG)(P[1] & 0xFFFFFFF0) << 8, P[1] & 0xF);
-    }
-}
-
-/*
- * 10.54 CONTROL 0 (la via barata): puede la GPU ESCRIBIR en la RAM del sistema a traves de una PTE nuestra?
- * Usa SOLO el Fill del driver (el unico comando que se sabe que la GPU ejecuta). Se busca en la tabla de PTE
- * TableBase la PTE de la fisica WV_RAM_DST_PHYS y se reescribe como PTE de RAM (Pages paginas de PageBytes).
- *
- * CORRECCION (log 18:06): la tabla de 0x7fc27000 (dword0 de la PDE[10]) es de paginas GRANDES de 128 KB (las PTE
- * 00003001, 00003201... avanzan 0x200 = 128 KB), y la busqueda anterior exigia PTE de 4 KB consecutivas (paso 0x10),
- * asi que no podia encontrar nada. Ahora el paso depende de PageBytes. La tabla de paginas pequenas de esa PDE es la
- * de dword1 (0x7faa0000).
- */
-#define WV_CTRL0_MAXPTE 32
-
-static
-BOOLEAN
-WvFillToRamPte(
-    _In_ PVOID Context,
-    _In_ ULONGLONG Pdb,
-    _In_ PULONG Buf,
-    _In_ ULONGLONG BufPhys,
-    _In_ ULONG RamFlags,
-    _In_ ULONG RamDword1,
-    _In_ BOOLEAN KeepKind,
-    _In_ ULONGLONG TableBase,
-    _In_ ULONG PageBytes,
-    _In_ ULONG Pages,
-    _In_ PCSTR Name)
-{
-    static ULONG Tab[0x2000], Orig[WV_CTRL0_MAXPTE * 2], New[WV_CTRL0_MAXPTE * 2], Fill[0x400], Back[WV_CTRL0_MAXPTE * 2];
-    const ULONG Stride = PageBytes >> 8;
-    const ULONG Want0 = (ULONG)((WV_RAM_DST_PHYS >> 8) & 0xFFFFFFF0);
-    ULONGLONG PteAddr = 0;
-    ULONG Chunk, i, k, Bad, InRam = 0, RamOther = 0, InVram = 0, VramOther = 0, Rows;
-    ULONG TotalBytes = Pages * PageBytes, Total = TotalBytes / 4, Present = 0;
-
-    if (Pages > WV_CTRL0_MAXPTE)
-        return FALSE;
-    if (!WvReviveChannel(Context, "antes del control 0"))
-        return FALSE;
-
-    for (Chunk = 0; Chunk < 2 && !PteAddr; Chunk++)
-    {
-        DxgkIntProbeVramRead(TableBase + Chunk * 0x8000ull, Tab, 0x2000);
-        for (i = 0; i + 2 * Pages <= 0x2000; i += 2)
-        {
-            if (Tab[i] & 1)
-                Present++;
-            if ((Tab[i] & 1) && (Tab[i] & 0xFFFFFFF0) == Want0 && (Tab[i + 2] & 0xFFFFFFF0) == Want0 + Stride)
-            {
-                PteAddr = TableBase + Chunk * 0x8000ull + i * 4ull;
-                RtlCopyMemory(Orig, &Tab[i], Pages * 8);
-                break;
-            }
-        }
-    }
-    if (!PteAddr)
-    {
-        DPRINT1("DxgKrnl: wvidpn: CONTROL 0 [%s]: sin PTE de la fisica 0x%x en 0x%llx (paginas de 0x%lx, %lu PTE presentes vistas), no se hace\n",
-                Name, WV_RAM_DST_PHYS, TableBase, PageBytes, Present);
-        return FALSE;
-    }
-    DPRINT1("DxgKrnl: wvidpn: CONTROL 0 [%s]: PTE de la fisica 0x%x en la VRAM 0x%llx = %08lx %08lx; se cambian %lu PTE (paginas de 0x%lx) por las de la RAM 0x%llx\n",
-            Name, WV_RAM_DST_PHYS, PteAddr, Orig[0], Orig[1], Pages, PageBytes, BufPhys);
-
-    for (k = 0; k < Pages; k++)
-    {
-        New[k * 2] = (ULONG)(((BufPhys + (ULONGLONG)k * PageBytes) >> 8) & 0xFFFFFFF0) | (RamFlags & 0xF);
-        /* dword1 (Kepler): bit0 VOL, bits2:1 APERTURE (3 = sistema no coherente, 2 = coherente), bits11:4 KIND.
-         * RamDword1 trae VOL+APERTURE; si KeepKind, se conserva el KIND de la PTE original (0xFE en la tabla grande). */
-        New[k * 2 + 1] = RamDword1 | (KeepKind ? (Orig[1] & 0xFF0) : 0);
-    }
-    DPRINT1("DxgKrnl: wvidpn: CONTROL 0 [%s]: PTE dword0 = ((0x%llx >> 12) << 4) | flags = %08lx (original %08lx = fisica 0x%llx); dword1 = %08lx (VOL %lu, apertura %lu, kind 0x%lx; original kind 0x%lx)\n",
-            Name, BufPhys, New[0], Orig[0], (ULONGLONG)(Orig[0] >> 4) << 12, New[1], New[1] & 1, (New[1] >> 1) & 3, (New[1] >> 4) & 0xFF, (Orig[1] >> 4) & 0xFF);
-    for (k = 0; k < 0x400; k++)
-        Fill[k] = WV_RAM_FILL;
-    for (k = 0; k < Total; k++)
-        Buf[k] = WV_RAM_FILL;
-    for (k = 0; k < TotalBytes / 0x1000; k++)
-        DxgkIntProbeVramWrite(WV_RAM_DST_PHYS + k * 0x1000ull, Fill, 0x400);
-
-    DxgkIntProbeVramWrite(PteAddr, New, Pages * 2);
-    DxgkIntProbeVramRead(PteAddr, Back, Pages * 2);
-    for (k = 0, Bad = 0; k < Pages * 2; k++)
-        if (Back[k] != New[k])
-            Bad++;
-    DPRINT1("DxgKrnl: wvidpn: CONTROL 0 [%s]: PTE nueva %08lx %08lx escrita, %lu dwords distintos al releer\n", Name, New[0], New[1], Bad);
-    DxgkIntProbeMmuInvalidate(Pdb);
-
-    Rows = (TotalBytes - 0x80) / 0x1040 + 1;
-    WvGpuReplayFill(Context, 0x50000000 + WV_RAM_DST_PHYS, 0x50000000 + WV_RAM_DST_PHYS, 0x00CC77CC, TRUE, 0x1040, 0x80, Rows,
-                    "control 0: Fill hacia la RAM");
-
-    for (k = 0; k < Total; k++)
-    {
-        if (Buf[k] == 0x00CC77CC)
-            InRam++;
-        else if (Buf[k] != WV_RAM_FILL)
-            RamOther++;
-    }
-    DxgkIntProbeVramCount(WV_RAM_DST_PHYS, Total, 0x00CC77CC, WV_RAM_FILL, &InVram, &VramOther);
-    DPRINT1("DxgKrnl: wvidpn: CONTROL 0 [%s]: en la RAM %lu dwords con el patron y %lu otros; en la VRAM %lu con el patron y %lu otros (de %lu) -> %s\n",
-            Name, InRam, RamOther, InVram, VramOther, Total,
-            InRam ? "*** LA GPU ESCRIBE EN LA RAM A TRAVES DE NUESTRA PTE ***" :
-            (InVram ? "el Fill fue a la VRAM: la MMU NO siguio la PTE nueva (cache o invalidacion)" : "el Fill no toco ni la RAM ni la VRAM (falta de pagina o canal)"));
-    DxgkIntProbeVramDump("control 0 VRAM", WV_RAM_DST_PHYS, 4);
-
-    DxgkIntProbeVramWrite(PteAddr, Orig, Pages * 2);
-    DxgkIntProbeMmuInvalidate(Pdb);
-    WvReviveChannel(Context, "tras el control 0");
-    return InRam != 0;
-}
-
-/*
- * 10.54b LA PLANTILLA DE COPIA DEL PROPIO DRIVER (la que se ve en el log en "cmd +c0", la copia de tabla de PTE a una
- * direccion fisica que hacemos por CPU): se manda TAL CUAL, con el mismo orden y metodos, cambiando solo origen,
- * destino y modos:
- *   20028098 SRC_PHYS_MODE DST_PHYS_MODE            (metodos 0x260/0x264; 0 = VRAM, 1/2 = memoria del sistema)
- *   20068102 DST_HI DST_LO PITCH_IN PITCH_OUT LINE_LENGTH LINE_COUNT   (0x408..)
- *   20018101 SRC_LO ; 20018100 SRC_HI                (NOTESE el orden: lo antes que hi, como el driver)
- *   200180c0 LAUNCH                                  (0x2186 = 0x186 + DST_TYPE fisico; 0x3186 = origen tambien fisico)
- * Mucho mas corta que la de WvGpuNvCopy y con SET_PHYS_MODE, que esa no lleva.
- */
 static
 NTSTATUS
 WvGpuTplCopy(
     _In_ PVOID Context,
     _In_ ULONGLONG SrcAddr,
-    _In_ ULONG SrcMode,
     _In_ ULONGLONG DstAddr,
-    _In_ ULONG DstMode,
     _In_ ULONG Pitch,
-    _In_ ULONG Bytes,
     _In_ ULONG Launch,
-    _In_ BOOLEAN Prefix,
     _In_ PCSTR What)
 {
     PULONG W;
@@ -2724,14 +2396,11 @@ WvGpuTplCopy(
 
     RtlZeroMemory(g_WvPaging.Buffer, 0x200);
     W = (PULONG)(g_WvPaging.Buffer + 0x48);
-    if (Prefix)
-    {
-        W[N++] = 0x20018014; W[N++] = 0x00000000;
-        W[N++] = 0x2001800b; W[N++] = 0x48000001;
-    }
-    W[N++] = 0x20028098; W[N++] = SrcMode; W[N++] = DstMode;
+    W[N++] = 0x20018014; W[N++] = 0x00000000;
+    W[N++] = 0x2001800b; W[N++] = 0x48000001;
+    W[N++] = 0x20028098; W[N++] = 0; W[N++] = 0;
     W[N++] = 0x20068102; W[N++] = (ULONG)(DstAddr >> 32); W[N++] = (ULONG)DstAddr;
-    W[N++] = Pitch; W[N++] = Pitch; W[N++] = Bytes; W[N++] = 1;
+    W[N++] = Pitch; W[N++] = Pitch; W[N++] = WV_KT_BYTES; W[N++] = 1;
     W[N++] = 0x20018101; W[N++] = (ULONG)SrcAddr;
     W[N++] = 0x20018100; W[N++] = (ULONG)(SrcAddr >> 32);
     W[N++] = 0x200180c0; W[N++] = Launch;
@@ -2739,375 +2408,66 @@ WvGpuTplCopy(
     if (g_WvPaging.Private)
         ((PULONG)g_WvPaging.Private)[1] = 0x48 + N * 4;
 
-    DPRINT1("DxgKrnl: wvidpn: ===== GPU: plantilla del driver [%s]: 0x%llx (modo %lu) -> 0x%llx (modo %lu), pitch 0x%lx, %lu bytes, launch 0x%lx, prefijo %s, %lu palabras =====\n",
-            What, SrcAddr, SrcMode, DstAddr, DstMode, Pitch, Bytes, Launch, Prefix ? "si" : "no", N);
+    DPRINT1("DxgKrnl: wvidpn: ===== GPU: plantilla del driver en el contexto KERNEL [%s]: 0x%llx -> fisica 0x%llx, pitch 0x%lx, launch 0x%lx, %lu palabras =====\n",
+            What, SrcAddr, DstAddr, Pitch, Launch, N);
     WvDumpCmd(What, W, N);
     return WvSubmitPaging(Context, 0x48, 0x48 + N * 4, 0, What);
 }
 
-#define WV_TPL_BYTES 0x4000
-
-/*
- * Un intento con la plantilla (variantes: prefijo si/no x pitch del driver 0xfffff000 / pitch = bytes). El destino es la
- * VRAM WV_RAM_DST_PHYS (se mira por PRAMIN) o, si DstRam, el buffer de RAM Buf (se mira por CPU). Devuelve los dwords
- * del destino que valen el patron de origen (WV_RAM_PATTERN). Si un intento mata el canal, g_WvCopyChannelLost.
- */
-static
-ULONG
-WvTplTry(
-    _In_ PVOID Context,
-    _In_ ULONGLONG SrcAddr,
-    _In_ ULONG SrcMode,
-    _In_ ULONGLONG DstAddr,
-    _In_ ULONG DstMode,
-    _In_ BOOLEAN DstRam,
-    _In_ PULONG Buf,
-    _In_ ULONG Launch,
-    _In_ PCSTR Name)
-{
-    static ULONG Fill[0x400];
-    static const struct { BOOLEAN Prefix; ULONG Pitch; } Variants[] = {
-        { FALSE, 0xfffff000 }, { TRUE, 0xfffff000 }, { FALSE, WV_TPL_BYTES }, { TRUE, WV_TPL_BYTES },
-    };
-    ULONG v, k, Matches, Others, Total = WV_TPL_BYTES / 4;
-    CHAR N[112];
-
-    if (g_WvCopyChannelLost)
-        return 0;
-    for (v = 0; v < RTL_NUMBER_OF(Variants); v++)
-    {
-        for (k = 0; k < 0x400; k++)
-            Fill[k] = WV_RAM_FILL;
-        if (DstRam)
-        {
-            for (k = 0; k < Total; k++)
-                Buf[k] = WV_RAM_FILL;
-        }
-        else
-        {
-            for (k = 0; k < WV_TPL_BYTES / 0x1000; k++)
-                DxgkIntProbeVramWrite(WV_RAM_DST_PHYS + k * 0x1000ull, Fill, 0x400);
-        }
-        _snprintf(N, sizeof(N), "%s / t%lu", Name, v);
-        WvGpuTplCopy(Context, SrcAddr, SrcMode, DstAddr, DstMode, Variants[v].Pitch, WV_TPL_BYTES, Launch, Variants[v].Prefix, N);
-
-        Matches = Others = 0;
-        if (DstRam)
-        {
-            for (k = 0; k < Total; k++)
-            {
-                if (Buf[k] == WV_RAM_PATTERN)
-                    Matches++;
-                else if (Buf[k] != WV_RAM_FILL)
-                    Others++;
-            }
-        }
-        else
-            DxgkIntProbeVramCount(WV_RAM_DST_PHYS, Total, WV_RAM_PATTERN, WV_RAM_FILL, &Matches, &Others);
-        DPRINT1("DxgKrnl: wvidpn: PLANTILLA [%s]: %lu dwords con el patron, %lu otros, %lu intactos de %lu -> %s\n",
-                N, Matches, Others, Total - Matches - Others, Total,
-                Matches ? "*** COPIO EL PATRON ***" : (Others ? "la GPU escribio otra cosa" : "DESCARTADO"));
-        if (Matches || Others)
-            return Matches + Others;
-        if (!WvReviveChannel(Context, "tras la plantilla"))
-        {
-            g_WvCopyChannelLost = TRUE;
-            DPRINT1("DxgKrnl: wvidpn: PLANTILLA [%s]: EL INTENTO MATO EL CANAL y no revive: se abortan las pruebas de copia\n", N);
-            return 0;
-        }
-    }
-    return 0;
-}
-
 static
 VOID
-WvGpuReadRamExperiment(
+WvGpuKernelCopyAttempt(
     _In_ PVOID Context)
 {
-    ULONGLONG Pdb, TablePhys;
-    ULONG Old[2], Pte0[2], Pde1, k, Var, FillVar, Mode, Copied, Touched = 0, Bad;
-    PULONG Table = NULL, Readback = NULL, Buf = NULL, RamTable = NULL;
-    PHYSICAL_ADDRESS Low, High, Skip, BufPhys, RamTablePhys;
-    static ULONG Fill[0x1000];
-    static const struct { PCSTR Name; BOOLEAN InRam; ULONG Flags; } Variants[] = {
-        { "tabla copiada a la VRAM, flags 1", FALSE, 0x1 },
-        { "tabla copiada a la VRAM, flags 5 (volatil)", FALSE, 0x5 },
-        { "tabla nueva en la RAM, flags 7 como el driver", TRUE, 0x7 },
-    };
+    static ULONG Fill[0x400];
+    static const ULONG Pitches[] = { 0xfffff000, WV_KT_BYTES };
+    static const ULONG Launches[] = { 0x2186, 0x186 };
+    ULONG li, pi, k, Matches, Others, Alive;
+    BOOLEAN Copied = FALSE;
+    CHAR Name[64];
 
-    if (g_WvVramBytes < 0x1000000)
+    if (g_WvVramBytes < 0x1000000 || !g_WvNodeCtx[7])
     {
-        DPRINT1("DxgKrnl: wvidpn: GPU lee RAM: sin VRAM ampliada (%lu MB), no se prueba\n", g_WvVramBytes >> 20);
+        DPRINT1("DxgKrnl: wvidpn: COPIA KERNEL: sin VRAM ampliada o sin contexto kernel, no se prueba\n");
         return;
     }
-    if (!WvReviveChannel(Context, "antes de leer la RAM"))
+    if (!WvReviveChannel(Context, "antes de la copia en el contexto kernel"))
         return;
 
-    if (!DxgkIntProbeFindPdb(&Pdb))
+    for (k = 0; k < 0x400; k++)
+        Fill[k] = WV_KT_PATTERN;
+    for (k = 0; k < WV_KT_BYTES / 0x1000; k++)
+        DxgkIntProbeVramWrite(WV_KT_SRC_PHYS + k * 0x1000ull, Fill, 0x400);
+
+    for (li = 0; li < RTL_NUMBER_OF(Launches) && !Copied; li++)
     {
-        DPRINT1("DxgKrnl: wvidpn: GPU lee RAM: no se encuentra el PDB\n");
-        return;
-    }
-    /* (a) La PDE esta en la VRAM (en el PDB), no en la RAM: se lee por PRAMIN. Lo que esta en la RAM es su TABLA. */
-    WvDumpPde(Pdb, "ANTES");
-    DxgkIntProbeVramRead(Pdb + 34 * 8, Old, 2);
-    DxgkIntProbeVramRead(Pdb + 10 * 8, Pte0, 2);
-    DPRINT1("DxgKrnl: wvidpn: GPU lee RAM: PDE[10] (ventana de la VRAM, 0x50000000) = %08lx %08lx (dword0 = tabla de paginas GRANDES 128 KB, dword1 = tabla de pequenas)\n", Pte0[0], Pte0[1]);
-    if ((Old[1] & 3) < 2 || !(Old[1] & 0xFFFFFFF0))
-    {
-        DPRINT1("DxgKrnl: wvidpn: GPU lee RAM: la PDE[34] no tiene tabla pequena en la RAM, no se prueba\n");
-        return;
-    }
-    /* (b) La tabla esta donde dice el dword1 de la PDE (<<8). */
-    TablePhys = (ULONGLONG)(Old[1] & 0xFFFFFFF0) << 8;
-
-    Low.QuadPart = 0;
-    High.QuadPart = 0xFFFFFFFFull;
-    Skip.QuadPart = 0;
-    Buf = MmAllocateContiguousMemorySpecifyCache(0x40000, Low, High, Skip, MmNonCached);
-    RamTable = MmAllocateContiguousMemorySpecifyCache(0x8000, Low, High, Skip, MmNonCached);
-    Table = ExAllocatePoolWithTag(NonPagedPool, 0x8000, WV_TAG);
-    Readback = ExAllocatePoolWithTag(NonPagedPool, 0x8000, WV_TAG);
-    if (!Buf || !Table || !Readback || !RamTable)
-        goto Done;
-
-    RtlZeroMemory(Table, 0x8000);
-    if (!DxgkIntProbeReadRam(TablePhys, Table, 0x4000))
-    {
-        DPRINT1("DxgKrnl: wvidpn: GPU lee RAM: no se puede leer la tabla de la RAM 0x%llx\n", TablePhys);
-        goto Done;
-    }
-    Pte0[0] = Table[0];
-    Pte0[1] = Table[1];
-    DPRINT1("DxgKrnl: wvidpn: GPU lee RAM: tabla de la RAM 0x%llx, PTE 0 = %08lx %08lx, PTE 1 = %08lx %08lx, PTE 2047 = %08lx %08lx\n",
-            TablePhys, Pte0[0], Pte0[1], Table[2], Table[3], Table[4094], Table[4095]);
-    if (!(Pte0[0] & 1))
-        goto Done;
-
-    /* (c) PTE de 4 KB como las del driver: se copia dword1 (kind 0, apertura 3) y los 4 bits bajos de dword0. */
-    for (k = 0; k < 0x10000; k++)
-        Buf[k] = WV_RAM_PATTERN;
-    BufPhys = MmGetPhysicalAddress(Buf);
-    g_WvCopyChannelLost = FALSE;
-    for (k = 0; k < 0x10000; k++)
-        Buf[k] = WV_RAM_PATTERN;
-    /* (d) VA 0x110800000 - 0x110000000 = 0x800000 = 2048 paginas de 4 KB: PTE 2048.., a 16 KB del inicio. */
-    for (k = 0; k < 64; k++)
-    {
-        Table[(2048 + k) * 2] = (ULONG)(((BufPhys.QuadPart + (ULONGLONG)k * PAGE_SIZE) >> 8) & 0xFFFFFFF0) | (Pte0[0] & 0xF);
-        Table[(2048 + k) * 2 + 1] = Pte0[1];
-    }
-    DPRINT1("DxgKrnl: wvidpn: GPU lee RAM: buffer fisico 0x%llx; PTE 2048 = %08lx %08lx (desplazamiento en la tabla 0x4000)\n",
-            (ULONGLONG)BufPhys.QuadPart, Table[4096], Table[4097]);
-
-    RtlCopyMemory(RamTable, Table, 0x8000);
-    RamTablePhys = MmGetPhysicalAddress(RamTable);
-
-    /* La copia a la VRAM, con comprobacion de lo escrito. */
-    DxgkIntProbeVramWrite(WV_RAM_TABLE_VRAM, Table, 0x2000);
-    DxgkIntProbeVramRead(WV_RAM_TABLE_VRAM, Readback, 0x2000);
-    for (k = 0, Bad = 0; k < 0x2000; k++)
-        if (Readback[k] != Table[k])
-            Bad++;
-    DPRINT1("DxgKrnl: wvidpn: GPU lee RAM: tabla escrita en la VRAM 0x%llx: %lu dwords distintos al releer de 8192 (PTE 2048 leida: %08lx %08lx)\n",
-            WV_RAM_TABLE_VRAM, Bad, Readback[4096], Readback[4097]);
-
-    /* Origen del control VRAM->VRAM, con patron. */
-    for (k = 0; k < 0x1000; k++)
-        Fill[k] = WV_RAM_PATTERN;
-    for (k = 0; k < WV_RAM_SPAN / 0x4000; k++)
-        DxgkIntProbeVramWrite(WV_RAM_SRC_PHYS + k * 0x4000, Fill, 0x1000);
-
-    /*
-     * A. CONTROL 0 por la PDE[34]: la tabla de 32 KB (ya con las PTE 2048.. hacia Buf) se apunta desde la PDE[34]
-     *    (VRAM o RAM, tres variantes), se invalida la MMU y se manda el FILL DEL DRIVER (el unico comando que se
-     *    ejecuta) a la VA 0x110800000 (hi 1, lo 0x10800000). Si el patron aparece en Buf, la GPU escribe en la RAM.
-     */
-    Touched = FALSE;
-    FillVar = RTL_NUMBER_OF(Variants);
-    for (Var = 0; Var < RTL_NUMBER_OF(Variants); Var++)
-    {
-        ULONG InRam = 0, RamOther = 0;
-
-        if (!WvReviveChannel(Context, "antes del control 0 (PDE[34])"))
-            break;
-        if (Variants[Var].InRam)
-            Pde1 = (ULONG)((RamTablePhys.QuadPart >> 8) & 0xFFFFFFF0) | Variants[Var].Flags;
-        else
-            Pde1 = (ULONG)((WV_RAM_TABLE_VRAM >> 8) & 0xFFFFFFF0) | Variants[Var].Flags;
-        for (k = 0; k < 0x10000; k++)
-            Buf[k] = WV_RAM_FILL;
-        DxgkIntProbeVramWrite(Pdb + 34 * 8 + 4, &Pde1, 1);
-        DxgkIntProbeMmuInvalidate(Pdb);
-        WvDumpPde(Pdb, Variants[Var].Name);
-        WvGpuReplayFillEx(Context, 0x10800000, 0x10800000, 0x00CC77CC, TRUE, 0x1040, 0x80, 0x3C, 0x606, 1, 1, 0,
-                          "control 0: Fill por la PDE[34]");
-        for (k = 0; k < 0x10000; k++)
+        for (pi = 0; pi < RTL_NUMBER_OF(Pitches) && !Copied; pi++)
         {
-            if (Buf[k] == 0x00CC77CC)
-                InRam++;
-            else if (Buf[k] != WV_RAM_FILL)
-                RamOther++;
-        }
-        DPRINT1("DxgKrnl: wvidpn: CONTROL 0 [PDE[34], %s]: en la RAM %lu dwords con el patron y %lu otros -> %s\n",
-                Variants[Var].Name, InRam, RamOther,
-                InRam ? "*** LA GPU ESCRIBE EN LA RAM POR LA PDE[34] ***" : "el Fill no llego a la RAM");
-        DxgkIntProbeVramWrite(Pdb + 34 * 8 + 4, &Old[1], 1);
-        DxgkIntProbeMmuInvalidate(Pdb);
-        WvReviveChannel(Context, "tras el control 0 (PDE[34])");
-        if (InRam)
-        {
-            Touched = TRUE;
-            if (FillVar == RTL_NUMBER_OF(Variants))
-                FillVar = Var;
+            for (k = 0; k < 0x400; k++)
+                Fill[k] = WV_KT_FILL;
+            for (k = 0; k < WV_KT_BYTES / 0x1000; k++)
+                DxgkIntProbeVramWrite(WV_KT_DST_PHYS + k * 0x1000ull, Fill, 0x400);
+
+            _snprintf(Name, sizeof(Name), "kernel launch 0x%lx pitch 0x%lx", Launches[li], Pitches[pi]);
+            g_WvCopyNode = 7;
+            WvGpuTplCopy(Context, 0x50000000ull + WV_KT_SRC_PHYS, WV_KT_DST_PHYS, Pitches[pi], Launches[li], Name);
+            g_WvCopyNode = -1;
+
+            Matches = Others = 0;
+            DxgkIntProbeVramCount(WV_KT_DST_PHYS, WV_KT_BYTES / 4, WV_KT_PATTERN, WV_KT_FILL, &Matches, &Others);
+            Copied = (Matches || Others);
+            Alive = WvReviveChannel(Context, "tras la copia en el contexto kernel");
+            DPRINT1("DxgKrnl: wvidpn: COPIA KERNEL [%s]: %lu dwords con el patron, %lu otros de %u -> %s; canal %s\n",
+                    Name, Matches, Others, WV_KT_BYTES / 4,
+                    Matches ? "*** LA GPU COPIA ***" : (Others ? "la GPU escribio otra cosa" : "DESCARTADO"),
+                    Alive ? "vivo (el canario sobrevive)" : "MUERTO (no revive)");
+            if (!Alive)
+                return;
         }
     }
-    DPRINT1("DxgKrnl: wvidpn: GPU lee RAM: CONTROL 0 por la PDE[34] -> %s\n",
-            Touched ? "LA GPU ESCRIBE EN LA RAM (la ruta de PTE de RAM funciona)" : "el Fill no llega a la RAM por ninguna variante");
-
-    /* B-D. La plantilla de copia DEL DRIVER (20028098.. 200180c0 2186) sin PTE de RAM: VRAM->VRAM, VRAM->RAM fisica, RAM fisica->VRAM. */
-    for (k = 0; k < 0x10000; k++)
-        Buf[k] = WV_RAM_PATTERN;
-    if (WvReviveChannel(Context, "antes de la plantilla"))
-    {
-        Copied = WvTplTry(Context, 0x50000000ull + WV_RAM_SRC_PHYS, 0, WV_RAM_DST_PHYS, 0, FALSE, Buf, 0x2186,
-                          "B: VRAM VA -> VRAM fisica");
-        DPRINT1("DxgKrnl: wvidpn: GPU lee RAM: PLANTILLA B (VRAM->VRAM) -> %s\n", Copied ? "FUNCIONA" : "no copia");
-        for (Mode = 1; Mode <= 2 && !g_WvCopyChannelLost; Mode++)
-        {
-            CHAR N2[64];
-
-            _snprintf(N2, sizeof(N2), "C: VRAM VA -> RAM fisica modo %lu", Mode);
-            Copied = WvTplTry(Context, 0x50000000ull + WV_RAM_SRC_PHYS, 0, (ULONGLONG)BufPhys.QuadPart, Mode, TRUE, Buf, 0x2186, N2);
-            DPRINT1("DxgKrnl: wvidpn: GPU lee RAM: PLANTILLA C modo %lu (VRAM->RAM fisica) -> %s\n", Mode,
-                    Copied ? "*** LA GPU ESCRIBE EN LA RAM CON LA PLANTILLA ***" : "no copia");
-            for (k = 0; k < 0x10000; k++)
-                Buf[k] = WV_RAM_PATTERN;
-        }
-        for (Mode = 1; Mode <= 2 && !g_WvCopyChannelLost; Mode++)
-        {
-            CHAR N2[64];
-
-            _snprintf(N2, sizeof(N2), "D: RAM fisica modo %lu -> VRAM fisica", Mode);
-            Copied = WvTplTry(Context, (ULONGLONG)BufPhys.QuadPart, Mode, WV_RAM_DST_PHYS, 0, FALSE, Buf, 0x3186, N2);
-            DPRINT1("DxgKrnl: wvidpn: GPU lee RAM: PLANTILLA D modo %lu (RAM fisica->VRAM) -> %s\n", Mode,
-                    Copied ? "*** LA GPU LEE LA RAM CON LA PLANTILLA ***" : "no copia");
-        }
-
-        /* E. Origen en la RAM por la PDE[34] (VA 0x110800000), destino VRAM fisica. */
-        if (!g_WvCopyChannelLost && WvReviveChannel(Context, "antes de la plantilla E"))
-        {
-            Var = (FillVar < RTL_NUMBER_OF(Variants)) ? FillVar : 0;
-            if (Variants[Var].InRam)
-                Pde1 = (ULONG)((RamTablePhys.QuadPart >> 8) & 0xFFFFFFF0) | Variants[Var].Flags;
-            else
-                Pde1 = (ULONG)((WV_RAM_TABLE_VRAM >> 8) & 0xFFFFFFF0) | Variants[Var].Flags;
-            for (k = 0; k < 0x10000; k++)
-                Buf[k] = WV_RAM_PATTERN;
-            DxgkIntProbeVramWrite(Pdb + 34 * 8 + 4, &Pde1, 1);
-            DxgkIntProbeMmuInvalidate(Pdb);
-            Copied = WvTplTry(Context, WV_APERTURE_VA_BASE + 0x800000, 0, WV_RAM_DST_PHYS, 0, FALSE, Buf, 0x2186,
-                              "E: RAM por la PDE[34] -> VRAM fisica");
-            DPRINT1("DxgKrnl: wvidpn: GPU lee RAM: PLANTILLA E (%s) -> %s\n", Variants[Var].Name,
-                    Copied ? "*** LA GPU LEE LA RAM POR LA PDE[34] ***" : "no copia");
-            /*
-             * G/H (10.57): copia VIRTUAL -> VIRTUAL con el launch del Fill sin REMAP (0x186 / 0x386 multilinea), que es el
-             * camino que SI funciona para escribir (Fill: destino virtual por PDE[10]/PDE[34]). Los launch con DST_TYPE
-             * fisico (0x2186/0x3186) no copian ni VRAM->VRAM (B), asi que el fallo puede ser el modo fisico, no la RAM.
-             *   G: origen RAM (PDE[34], VA 0x110800000) -> destino VRAM por la ventana (VA 0x50700000)
-             *   H: origen VRAM (VA 0x50800000)          -> destino RAM (PDE[34], VA 0x110800000)
-             */
-            {
-                static const ULONG Launches[] = { 0x186, 0x386 };
-                ULONG li;
-
-                for (li = 0; li < RTL_NUMBER_OF(Launches) && !g_WvCopyChannelLost; li++)
-                {
-                    CHAR N3[64];
-
-                    if (!WvReviveChannel(Context, "antes de la copia virtual"))
-                        break;
-                    for (k = 0; k < 0x10000; k++)
-                        Buf[k] = WV_RAM_PATTERN;
-                    _snprintf(N3, sizeof(N3), "G: RAM VA -> VRAM VA launch 0x%lx", Launches[li]);
-                    Copied = WvTplTry(Context, WV_APERTURE_VA_BASE + 0x800000, 0, 0x50000000ull + WV_RAM_DST_PHYS, 0,
-                                      FALSE, Buf, Launches[li], N3);
-                    DPRINT1("DxgKrnl: wvidpn: GPU lee RAM: COPIA VIRTUAL G launch 0x%lx (RAM->VRAM) -> %s\n", Launches[li],
-                            Copied ? "*** LA GPU LEE LA RAM ***" : "no copia");
-                    if (Copied)
-                        break;
-                    if (g_WvCopyChannelLost || !WvReviveChannel(Context, "antes de la copia virtual H"))
-                        break;
-                    for (k = 0; k < 0x10000; k++)
-                        Buf[k] = WV_RAM_FILL;
-                    _snprintf(N3, sizeof(N3), "H: VRAM VA -> RAM VA launch 0x%lx", Launches[li]);
-                    Copied = WvTplTry(Context, 0x50000000ull + WV_RAM_SRC_PHYS, 0, WV_APERTURE_VA_BASE + 0x800000, 0,
-                                      TRUE, Buf, Launches[li], N3);
-                    DPRINT1("DxgKrnl: wvidpn: GPU lee RAM: COPIA VIRTUAL H launch 0x%lx (VRAM->RAM) -> %s\n", Launches[li],
-                            Copied ? "*** LA GPU COPIA HACIA LA RAM ***" : "no copia");
-                    if (Copied)
-                        break;
-                }
-            }
-            DxgkIntProbeVramWrite(Pdb + 34 * 8 + 4, &Old[1], 1);
-            DxgkIntProbeMmuInvalidate(Pdb);
-            WvReviveChannel(Context, "tras la plantilla E");
-        }
-    }
-    /*
-     * F. (10.56) CONTROL 0 por la PDE[10], AL FINAL: una PTE con el kind incoherente con el tamano de la tabla deja el
-     *    MMU fatal (log 18:37: 0xC1D00020), asi que va despues de todos los demas experimentos. Solo variantes COHERENTES:
-     *    tabla pequena (4 KB): dword1 = 7 / 5 (kind 0); tabla grande (128 KB, kind 0xFE): dword1 = 0xFE0 / 0xFE7 / 0xFE5,
-     *    con la fisica alineada a 128 KB (pfn multiplo de 0x20). Se para en la primera que funciona.
-     */
-    {
-        static const ULONG VarSmall[] = { 7, 5 };
-        static const ULONG VarLarge[] = { 0xFE0, 0xFE7, 0xFE5 };
-        ULONG Off = (ULONG)((0x20000 - (BufPhys.QuadPart & 0x1FFFF)) & 0x1FFFF);
-        BOOLEAN Worked = FALSE;
-        ULONG v;
-
-        Pde1 = 0;
-        DxgkIntProbeVramRead(Pdb + 10 * 8 + 4, &Pde1, 1);
-        if (Pde1 & 1)
-            for (v = 0; v < RTL_NUMBER_OF(VarSmall) && !Worked; v++)
-                Worked = WvFillToRamPte(Context, Pdb, Buf, BufPhys.QuadPart, Pte0[0], VarSmall[v], FALSE,
-                                        (ULONGLONG)(Pde1 & 0xFFFFFFF0) << 8, 0x1000, 32, "PDE[10] tabla pequena");
-        for (v = 0; v < RTL_NUMBER_OF(VarLarge) && !Worked; v++)
-            Worked = WvFillToRamPte(Context, Pdb, Buf + Off / 4, BufPhys.QuadPart + Off, Pte0[0], VarLarge[v], FALSE,
-                                    0x7fc27000ull, 0x20000, 1, "PDE[10] tabla grande 0x7fc27000");
-        DPRINT1("DxgKrnl: wvidpn: CONTROL 0 por la PDE[10] (al final) -> %s\n",
-                Worked ? "*** LA GPU ESCRIBE EN LA RAM POR UNA PTE NUESTRA ***" : "no funciona");
-    }
-    DPRINT1("DxgKrnl: wvidpn: GPU lee RAM: fin de las pruebas con la plantilla del driver%s. El escritorio se presenta con la CPU (sombra -> VRAM por PRAMIN)\n",
-            g_WvCopyChannelLost ? " (el canal murio y no revive)" : "");
-
-#if WV_TRY_OLD_COPY
-    /* Los controles 1 y 2 y las variantes con NUESTRO comando de copia (WvGpuNvCopy): mata el canal en el primer intento
-     * (log 18:06), asi que quedan desactivados (-DWV_TRY_OLD_COPY=1 los reactiva). */
-    Touched = WvCopyNodeScan(Context, 0x50000000ull + WV_RAM_SRC_PHYS) >= 0;
-    DPRINT1("DxgKrnl: wvidpn: GPU lee RAM: CONTROL 1 -> %s\n", Touched ? "funciona" : "descartado");
-    WvReviveChannel(Context, "tras el control 1");
-    if (Touched)
-    {
-        Touched = WvRamCopyTry(Context, WV_APERTURE_VA_BASE, "control 2: RAM por la PDE[34] original (VA 0x110000000)");
-        WvReviveChannel(Context, "tras el control 2");
-    }
-#endif
-
-    WvDumpPde(Pdb, "DESPUES (restaurada)");
-
-Done:
-    if (Table)
-        ExFreePoolWithTag(Table, WV_TAG);
-    if (Readback)
-        ExFreePoolWithTag(Readback, WV_TAG);
-    if (Buf)
-        MmFreeContiguousMemory(Buf);
-    if (RamTable)
-        MmFreeContiguousMemory(RamTable);
+    DPRINT1("DxgKrnl: wvidpn: COPIA KERNEL: %s. El escritorio se presenta con la CPU (sombra -> VRAM por PRAMIN)\n",
+            Copied ? "LA GPU COPIA" : "sin avance, tema cerrado");
 }
-
 
 static
 VOID
@@ -3460,7 +2820,7 @@ WvFillPrimary(
             }
             /* Punto 2 (una vez, con el escritorio ya presentado): que la GPU lea la RAM. */
             if (Tick == 40)
-                WvGpuReadRamExperiment(Context);
+                WvGpuKernelCopyAttempt(Context);
 
             Tick++;
 
