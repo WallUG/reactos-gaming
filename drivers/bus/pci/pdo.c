@@ -32,7 +32,99 @@ HalIsApicMode(
 
 /*** PRIVATE *****************************************************************/
 
-static const UCHAR PciPirqDevOrder[9] = {31, 30, 29, 28, 27, 26, 25, 22, 20};
+#define PCI_RCBA_DXXIR_BASE 0x3140
+#define PCI_RCBA_DXXIR_SIZE 0x22
+
+static const struct
+{
+    UCHAR Device;
+    USHORT Offset;
+} PciDxxIrTable[] =
+{
+    {31, 0x3140}, {29, 0x3144}, {28, 0x3146}, {27, 0x3148},
+    {26, 0x314C}, {25, 0x3150}, {22, 0x315C}, {20, 0x3160}
+};
+
+static const USHORT PciPchLpcIdRanges[][2] =
+{
+    {0x2910, 0x291F}, {0x3A10, 0x3A1F}, {0x3B00, 0x3B1F},
+    {0x1C40, 0x1C5F}, {0x1E40, 0x1E5F}, {0x8C40, 0x8C5F},
+    {0x9C40, 0x9C4F}, {0x8CC0, 0x8CCF}
+};
+
+static BOOLEAN PciDxxIrProbed = FALSE;
+static volatile UCHAR *PciDxxIrBase = NULL;
+
+static VOID
+PciMapDxxIr(VOID)
+{
+    PCI_SLOT_NUMBER LpcSlot;
+    ULONG Id = 0, RcbaRaw = 0, i;
+    USHORT DeviceId;
+    PHYSICAL_ADDRESS PhysAddr;
+
+    LpcSlot.u.AsULONG = 0;
+    LpcSlot.u.bits.DeviceNumber = 31;
+    LpcSlot.u.bits.FunctionNumber = 0;
+    if (HalGetBusDataByOffset(PCIConfiguration, 0, LpcSlot.u.AsULONG,
+                              &Id, 0x00, sizeof(Id)) != sizeof(Id) ||
+        (Id & 0xFFFF) != 0x8086)
+    {
+        return;
+    }
+    DeviceId = (USHORT)(Id >> 16);
+    for (i = 0; i < RTL_NUMBER_OF(PciPchLpcIdRanges); i++)
+    {
+        if (DeviceId >= PciPchLpcIdRanges[i][0] &&
+            DeviceId <= PciPchLpcIdRanges[i][1])
+        {
+            break;
+        }
+    }
+    if (i == RTL_NUMBER_OF(PciPchLpcIdRanges)) return;
+
+    if (HalGetBusDataByOffset(PCIConfiguration, 0, LpcSlot.u.AsULONG,
+                              &RcbaRaw, 0xF0, sizeof(RcbaRaw)) != sizeof(RcbaRaw) ||
+        !(RcbaRaw & 1) ||
+        (RcbaRaw & 0xFFFFC000) == 0 ||
+        (RcbaRaw & 0xFFFFC000) == 0xFFFFC000)
+    {
+        return;
+    }
+    PhysAddr.QuadPart = (RcbaRaw & 0xFFFFC000) + PCI_RCBA_DXXIR_BASE;
+    PciDxxIrBase = MmMapIoSpace(PhysAddr, PCI_RCBA_DXXIR_SIZE, MmNonCached);
+}
+
+static BOOLEAN
+PciPchGsi(
+    _In_ ULONG Dev,
+    _In_ ULONG Pin,
+    _Out_ ULONG *Gsi)
+{
+    ULONG i;
+    USHORT DxxIr;
+
+    for (i = 0; i < RTL_NUMBER_OF(PciDxxIrTable); i++)
+    {
+        if (PciDxxIrTable[i].Device == Dev) break;
+    }
+    if (i == RTL_NUMBER_OF(PciDxxIrTable) || Pin >= 4) return FALSE;
+
+    if (!PciDxxIrProbed)
+    {
+        PciDxxIrProbed = TRUE;
+        PciMapDxxIr();
+    }
+    if (PciDxxIrBase == NULL) return FALSE;
+
+    DxxIr = READ_REGISTER_USHORT((PUSHORT)(PciDxxIrBase +
+                                           PciDxxIrTable[i].Offset -
+                                           PCI_RCBA_DXXIR_BASE));
+    DxxIr = (DxxIr >> (Pin * 4)) & 0xF;
+    if (DxxIr & 0x8) return FALSE;
+    *Gsi = 16 + DxxIr;
+    return TRUE;
+}
 
 static BOOLEAN PciBridgesScanned = FALSE;
 static UCHAR PciParBus[16], PciParDev[16], PciParFunc[16], PciParValid[16];
@@ -151,16 +243,7 @@ PciPirqToGsi(
     _In_ UCHAR InterruptPin,
     _Out_ ULONG *Gsi)
 {
-    static BOOLEAN Probed = FALSE;
-    static BOOLEAN Usable = FALSE;
-    static volatile ULONG *DxxIrBase = NULL;
     ULONG DeviceNumber = Slot.u.bits.DeviceNumber;
-    PCI_SLOT_NUMBER LpcSlot;
-    USHORT VendorId = PCI_INVALID_VENDORID;
-    ULONG RcbaRaw = 0, Size, i, Idx;
-    PHYSICAL_ADDRESS PhysAddr;
-    ULONG DxxIr;
-    UCHAR Letter;
 
     if (!HalIsApicMode()) return FALSE;
 
@@ -178,52 +261,7 @@ PciPirqToGsi(
         return FALSE;
     }
     if (InterruptPin < 1 || InterruptPin > 4) return FALSE;
-
-    for (i = 0; i < RTL_NUMBER_OF(PciPirqDevOrder); i++)
-    {
-        if (PciPirqDevOrder[i] == DeviceNumber) break;
-    }
-    if (i == RTL_NUMBER_OF(PciPirqDevOrder)) return FALSE;
-    Idx = i;
-
-    if (!Probed)
-    {
-        Probed = TRUE;
-        LpcSlot.u.AsULONG = 0;
-        LpcSlot.u.bits.DeviceNumber = 31;
-        LpcSlot.u.bits.FunctionNumber = 0;
-        Size = HalGetBusDataByOffset(PCIConfiguration,
-                                     0,
-                                     LpcSlot.u.AsULONG,
-                                     &VendorId,
-                                     0x00,
-                                     sizeof(VendorId));
-        if (Size == sizeof(VendorId) && VendorId == 0x8086)
-        {
-            Size = HalGetBusDataByOffset(PCIConfiguration,
-                                         0,
-                                         LpcSlot.u.AsULONG,
-                                         &RcbaRaw,
-                                         0xF0,
-                                         sizeof(RcbaRaw));
-            if (Size == sizeof(RcbaRaw) &&
-                (RcbaRaw & 1) &&
-                (RcbaRaw & 0xFFFFC000) != 0 &&
-                (RcbaRaw & 0xFFFFC000) != 0xFFFFC000)
-            {
-                PhysAddr.QuadPart = (ULONGLONG)((RcbaRaw & 0xFFFFC000) + 0x3140);
-                DxxIrBase = MmMapIoSpace(PhysAddr, 0x40, MmNonCached);
-                if (DxxIrBase != NULL) Usable = TRUE;
-            }
-        }
-    }
-    if (!Usable) return FALSE;
-
-    DxxIr = DxxIrBase[Idx];
-    if (DxxIr & 0x88888888) return FALSE;
-    Letter = (UCHAR)((DxxIr >> ((InterruptPin - 1) * 4)) & 0x7);
-    *Gsi = 16 + Letter;
-    return TRUE;
+    return PciPchGsi(DeviceNumber, InterruptPin - 1, Gsi);
 }
 
 static NTSTATUS
