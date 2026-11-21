@@ -664,6 +664,7 @@ IoInitSystem(IN PLOADER_PARAMETER_BLOCK LoaderBlock)
     /* Initialize the interrupt storm guard */
     KiInitializeStormRearm();
 
+
     /* Return success */
     return TRUE;
 }

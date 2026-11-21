@@ -259,3 +259,10 @@ KeSynchronizeExecution(IN OUT PKINTERRUPT Interrupt,
     /* Return status */
     return Success;
 }
+
+VOID
+NTAPI
+KiInitializeStormRearm(
+    VOID)
+{
+}

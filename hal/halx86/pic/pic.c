@@ -1025,11 +1025,12 @@ HalIsApicMode(
     return FALSE;
 }
 
-VOID
+BOOLEAN
 NTAPI
 HalRearmSystemInterrupt(
     IN ULONG Vector)
 {
+    return TRUE;
 }
 
 VOID

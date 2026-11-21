@@ -304,7 +304,7 @@ HalIsApicMode(
 );
 
 NTHALAPI
-VOID
+BOOLEAN
 NTAPI
 HalRearmSystemInterrupt(
     _In_ ULONG Vector

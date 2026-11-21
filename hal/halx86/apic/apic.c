@@ -27,6 +27,8 @@
 ULONG ApicVersion;
 UCHAR HalpVectorToIndex[256];
 
+volatile LONG HalpIoApicLock;
+
 UCHAR HalpStormHeld[256] = {0};
 ULONG HalpStormRearmCalls[256] = {0};
 #define STORM_REARM_PROBE_CALLS 1200
@@ -105,10 +107,22 @@ IOApicRead(UCHAR Register)
     Flags = __readeflags();
     _disable();
 
+    /*
+     * The select and the access are two separate writes, so they have
+     * to be serialized between processors. A test and set is enough:
+     * the interrupts are already off and the IRQL is not touched, which
+     * matters because this runs from the interrupt handler.
+     */
+    while (InterlockedExchange(&HalpIoApicLock, 1) != 0)
+    {
+        __builtin_ia32_pause();
+    }
+
     /* Select the register, then do the read */
     WRITE_REGISTER_ULONG((PULONG)(IOAPIC_BASE + IOAPIC_IOREGSEL), Register);
     Value = READ_REGISTER_ULONG((PULONG)(IOAPIC_BASE + IOAPIC_IOWIN));
 
+    InterlockedExchange(&HalpIoApicLock, 0);
     __writeeflags(Flags);
 
     return Value;
@@ -125,10 +139,16 @@ IOApicWrite(UCHAR Register, ULONG Value)
     Flags = __readeflags();
     _disable();
 
+    while (InterlockedExchange(&HalpIoApicLock, 1) != 0)
+    {
+        __builtin_ia32_pause();
+    }
+
     /* Select the register, then do the write */
     WRITE_REGISTER_ULONG((PULONG)(IOAPIC_BASE + IOAPIC_IOREGSEL), Register);
     WRITE_REGISTER_ULONG((PULONG)(IOAPIC_BASE + IOAPIC_IOWIN), Value);
 
+    InterlockedExchange(&HalpIoApicLock, 0);
     __writeeflags(Flags);
 }
 
@@ -442,9 +462,6 @@ HalpGetRootInterruptVector(
         /* Calculate IRQL */
         NT_ASSERT(HalpVectorToIndex[Vector] == BusInterruptLevel);
         *OutIrql = HalpVectorToIrql(Vector);
-
-        HalpStormHeld[Vector & 0xFF] = 0;
-        HalpStormRearmCalls[Vector & 0xFF] = 0;
     }
     else
     {
@@ -733,7 +750,12 @@ HalEnableSystemInterrupt(
         return (ReDirReg.Vector == Vector);
     }
 
-    if (HalpStormHeld[Vector & 0xFF]) return FALSE;
+    /*
+     * The vector is held by the storm guard: the connection is accepted
+     * but the line stays masked. It is released later by the kernel's
+     * periodic probe, once the line has been quiet long enough.
+     */
+    if (HalpStormHeld[Vector & 0xFF]) return TRUE;
 
     /* Set up the redirection entry */
     ReDirReg.Vector = Vector;
@@ -840,7 +862,7 @@ HalIsApicMode(
     return TRUE;
 }
 
-VOID
+BOOLEAN
 NTAPI
 HalRearmSystemInterrupt(
     IN ULONG Vector)
@@ -850,9 +872,9 @@ HalRearmSystemInterrupt(
     UCHAR WasHeld;
     ULONG RearmCalls;
 
-    if (Vector >= RTL_NUMBER_OF(HalpVectorToIndex)) return;
+    if (Vector >= RTL_NUMBER_OF(HalpVectorToIndex)) return FALSE;
     Index = HalpVectorToIndex[Vector];
-    if (Index >= APIC_MAX_IRQ) return;
+    if (Index >= APIC_MAX_IRQ) return FALSE;
 
     ReDirReg.Long0 = IOApicRead(IOAPIC_REDTBL + 2 * Index);
 
@@ -860,17 +882,19 @@ HalRearmSystemInterrupt(
     if (WasHeld)
     {
         RearmCalls = ++HalpStormRearmCalls[Vector & 0xFF];
-        if (RearmCalls < STORM_REARM_PROBE_CALLS) return;
-        if (ReDirReg.RemoteIRR) return;
+        if (RearmCalls < STORM_REARM_PROBE_CALLS) return FALSE;
+        if (ReDirReg.RemoteIRR) return FALSE;
 
         HalpStormHeld[Vector & 0xFF] = 0;
         HalpStormRearmCalls[Vector & 0xFF] = 0;
     }
 
-    if (ReDirReg.Mask == 0) return;
+    if (ReDirReg.Mask == 0) return TRUE;
 
     ReDirReg.Mask = 0;
     IOApicWrite(IOAPIC_REDTBL + 2 * Index, ReDirReg.Long0);
+
+    return TRUE;
 }
 
 BOOLEAN

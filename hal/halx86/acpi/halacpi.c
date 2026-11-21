@@ -1049,6 +1049,11 @@ HalpBuildAcpiResourceList(IN PIO_RESOURCE_REQUIREMENTS_LIST ResourceList)
 
         /* Get the interrupt number */
         Interrupt = HalpPicVectorRedirect[HalpFixedAcpiDescTable.sci_int_vector];
+        if (Interrupt == 0xFF)
+        {
+            /* No MADT interrupt override for this source IRQ */
+            Interrupt = HalpFixedAcpiDescTable.sci_int_vector;
+        }
         ResourceList->List[0].Descriptors[0].u.Interrupt.MinimumVector = Interrupt;
         ResourceList->List[0].Descriptors[0].u.Interrupt.MaximumVector = Interrupt;
 

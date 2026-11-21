@@ -90,7 +90,10 @@ KiIsrStormRearmDpcRoutine(
     {
         if (!KiIsrStormMasked[Vector]) continue;
 
-        HalRearmSystemInterrupt(Vector);
+        if (HalRearmSystemInterrupt(Vector))
+        {
+            KiIsrStormMasked[Vector] = FALSE;
+        }
     }
 
     DueTime.QuadPart = -1 * ISR_STORM_REARM_PERIOD_MS * 10000;
@@ -625,8 +628,10 @@ KeConnectInterrupt(IN PKINTERRUPT Interrupt)
      */
     if ((Connected) && (Vector < 256) && (KiIsrStormMasked[Vector]))
     {
-        KiIsrStormMasked[Vector] = FALSE;
-        HalRearmSystemInterrupt(Vector);
+        if (HalRearmSystemInterrupt(Vector))
+        {
+            KiIsrStormMasked[Vector] = FALSE;
+        }
     }
 
     /* Return to caller */
