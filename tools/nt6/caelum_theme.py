@@ -105,7 +105,9 @@ OVERRIDES = {
 }
 
 for button in ("CloseButton", "MaxButton", "MinButton", "RestoreButton", "HelpButton"):
-    OVERRIDES[f"Window.{button}"] = {"SizingMargins": "4, 4, 4, 4",
+    OVERRIDES[f"Window.{button}"] = {"ImageFile": rf"ReactOS\{button}.bmp",
+                                     "GlyphType": "None",
+                                     "SizingMargins": "4, 4, 4, 4",
                                      "TRANSPARENT": "true",
                                      "TRANSPARENTCOLOR": "255 0 255"}
 
@@ -116,18 +118,18 @@ def lerp(a, b, t):
 
 def rounded_mask(w, h, r, top=True, bottom=True):
     mask = [[True] * w for _ in range(h)]
-    for y in range(h):
-        for x in range(w):
-            for cy, use in ((r - 1, top), (h - r, bottom)):
-                if not use:
-                    continue
-                for cx in (r - 1, w - r):
-                    inside_corner_box = (x < r if cx == r - 1 else x > w - r - 1) and \
-                                        (y < r if cy == r - 1 else y > h - r - 1)
-                    if inside_corner_box:
-                        dx, dy = x - cx, y - cy
-                        if dx * dx + dy * dy > (r - 0.5) ** 2:
-                            mask[y][x] = False
+    corners = []
+    if top:
+        corners += [(r, r, range(r), range(r)), (w - r, r, range(w - r, w), range(r))]
+    if bottom:
+        corners += [(r, h - r, range(r), range(h - r, h)),
+                    (w - r, h - r, range(w - r, w), range(h - r, h))]
+    for cx, cy, xs, ys in corners:
+        for y in ys:
+            for x in xs:
+                dx, dy = x + 0.5 - cx, y + 0.5 - cy
+                if dx * dx + dy * dy > r * r:
+                    mask[y][x] = False
     return mask
 
 
@@ -145,7 +147,7 @@ def outline_of(mask):
     return edge
 
 
-def caption_state(pal, w=52, h=30, r=6, rounded=True):
+def caption_state(pal, w=52, h=30, r=7, rounded=True):
     img = Image.new("RGB", (w, h), MAGENTA)
     mask = rounded_mask(w, h, r, top=rounded, bottom=False)
     edge = outline_of(mask)
@@ -217,9 +219,10 @@ def glyph_points(kind, w, h):
     cx, cy = w // 2, h // 2
     pts = []
     if kind == "close":
-        for i in range(-4, 5):
-            for t in (0, 1):
-                pts += [(cx + i + t, cy + i), (cx + i + t, cy - i)]
+        x0, y0 = (w - 11) // 2, (h - 10) // 2
+        for j in range(10):
+            pts += [(x0 + j, y0 + j), (x0 + j + 1, y0 + j),
+                    (x0 + 10 - j, y0 + j), (x0 + 9 - j, y0 + j)]
     elif kind == "max":
         for x in range(cx - 4, cx + 5):
             pts += [(x, cy - 4), (x, cy - 3), (x, cy + 4)]
@@ -269,11 +272,12 @@ def caption_button(kind, w=21, h=20):
                     if mask[y][x]:
                         img.putpixel((x, y), border if edge[y][x] else fill)
             pts = glyph_points(kind, w, h)
-            halo = (40, 20, 15) if kind == "close" else (255, 255, 255)
+            halo = (125, 38, 26) if kind == "close" else (255, 255, 255)
             if inactive:
                 halo = lerp(halo, (225, 232, 240), INACTIVE_FADE)
             for x, y in pts:
-                for dx, dy in ((1, 1),):
+                for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1),
+                               (1, 1), (-1, 1), (1, -1), (-1, -1)):
                     if 0 <= x + dx < w and 0 <= y + dy < h and (x + dx, y + dy) not in pts \
                             and mask[y + dy][x + dx] and not edge[y + dy][x + dx]:
                         img.putpixel((x + dx, y + dy), halo)
