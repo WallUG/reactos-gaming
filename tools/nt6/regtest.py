@@ -228,6 +228,13 @@ def serial_reader(path, serial_log, stop, kdb_stack=False, tracker=None):
         pass
 
 
+SOUND_CARDS = {
+    "ac97": ["-audiodev", "none,id=snd0", "-device", "AC97,audiodev=snd0"],
+    "none": [],
+}
+SOUND_CARD = "ac97"
+
+
 def run_qemu(iso, disk, serial_log, monitor, timeout, work_dir, memory=2048, smp=2,
              wait_marker=True, kdb_stack=False, tracker=None, suite_timeout=0):
     kvm = os.access("/dev/kvm", os.R_OK | os.W_OK)
@@ -252,6 +259,7 @@ def run_qemu(iso, disk, serial_log, monitor, timeout, work_dir, memory=2048, smp
         "-monitor", f"unix:{monitor},server,nowait",
         "-no-reboot",
     ]
+    command += SOUND_CARDS[SOUND_CARD]
 
     stop = threading.Event()
     reader = threading.Thread(target=serial_reader,
@@ -467,7 +475,13 @@ def main():
                              "stopped (0: no limit). It has to be bigger than "
                              "the timeout of dbgprint in the launcher script, "
                              "so that the script can go on by itself")
+    parser.add_argument("--sound-card", choices=sorted(SOUND_CARDS), default="ac97",
+                        help="Emulated sound card of the guest (the audio goes "
+                             "to the none backend of QEMU)")
     args = parser.parse_args()
+
+    global SOUND_CARD
+    SOUND_CARD = args.sound_card
 
     if not args.iso.is_file():
         print(f"missing ISO: {args.iso}", file=sys.stderr)
