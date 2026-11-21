@@ -1665,8 +1665,6 @@ typedef struct _WV_PAGING
 
 static WV_PAGING g_WvPaging;
 static PVOID g_WvNodeCtx[8];
-/* Contexto/nodo al que va el SubmitCommand de la copia del CE (-1 = el de paginacion). */
-static LONG g_WvCopyNode = -1;
 /*
  * Tamano que se pide al driver en el Fill de la sonda (antes 64 KB). Segun el
  * contrato observado del miniport WDDM 1.3 (Fill virtual) las PTE cubren
@@ -1701,7 +1699,7 @@ WvSubmitPaging(
     KIRQL OldIrql;
 
     RtlZeroMemory(&Arg, sizeof(Arg));
-    Arg.hContext = (g_WvCopyNode >= 0 && g_WvNodeCtx[g_WvCopyNode]) ? g_WvNodeCtx[g_WvCopyNode] : g_WvPaging.hContext;
+    Arg.hContext = g_WvPaging.hContext;
     Arg.DmaBufferSegmentId = g_WvPaging.SubmitSegment;
     Arg.DmaBufferPhysicalAddress = g_WvPaging.SubmitAddress;
     Arg.DmaBufferSize = WV_PAGING_BUFFER_SIZE;
@@ -1713,7 +1711,7 @@ WvSubmitPaging(
     Arg.DmaBufferPrivateDataSubmissionEndOffset = PrivateEnd;
     Arg.SubmissionFenceId = ++g_WvPaging.NextFence;
     Arg.Flags = 1;
-    Arg.NodeOrdinal = (g_WvCopyNode == 7) ? g_WvPresentNode : (g_WvCopyNode >= 0) ? (ULONG)g_WvCopyNode : g_WvPaging.Node;
+    Arg.NodeOrdinal = g_WvPaging.Node;
     Arg.EngineOrdinal = 0;
 
     /* El recurso, justo antes de mandarlo. */
@@ -2364,111 +2362,6 @@ WvEnlargeVram(
     DPRINT1("DxgKrnl: wvidpn: la VRAM no se pudo ampliar: se queda en %lu MB\n", g_WvVramBytes >> 20);
 }
 
-/*
- * ULTIMO INTENTO de que la GPU copie (20-nov, log 19:12: la GPU escribe en la RAM y copia VRAM->VRAM no, ni con
- * pipelineLinearTransfer ni con la plantilla del driver en el contexto system). Aqui la plantilla del driver
- * (20028098 modos / 20068102 destino+pitch+linea / 20018101 src_lo / 20018100 src_hi / 200180c0 launch) con el mismo
- * prefijo de SET_REFERENCE (20018014) y modo (2001800b 48000001) que lleva el driver, mandada en el contexto KERNEL
- * (el de presentacion, Flags 0; ranura 7) con el launch 0x2186 (REMAP_ENABLE + DST_TYPE fisico). Es el unico
- * experimento que queda; si el canario (VRAM->VRAM, destino fisico 0x700000) no cambia, el tema se cierra.
- */
-#define WV_KT_DST_PHYS      0x700000
-#define WV_KT_SRC_PHYS      0x800000
-#define WV_KT_BYTES         0x4000
-#define WV_KT_PATTERN       0xA5C3E1F0
-#define WV_KT_FILL          0x22222222
-
-static
-NTSTATUS
-WvGpuTplCopy(
-    _In_ PVOID Context,
-    _In_ ULONGLONG SrcAddr,
-    _In_ ULONGLONG DstAddr,
-    _In_ ULONG Pitch,
-    _In_ ULONG Launch,
-    _In_ PCSTR What)
-{
-    PULONG W;
-    ULONG N = 0;
-
-    if (!g_WvPaging.Buffer || !g_WvPaging.hContext)
-        return STATUS_UNSUCCESSFUL;
-
-    RtlZeroMemory(g_WvPaging.Buffer, 0x200);
-    W = (PULONG)(g_WvPaging.Buffer + 0x48);
-    W[N++] = 0x20018014; W[N++] = 0x00000000;
-    W[N++] = 0x2001800b; W[N++] = 0x48000001;
-    W[N++] = 0x20028098; W[N++] = 0; W[N++] = 0;
-    W[N++] = 0x20068102; W[N++] = (ULONG)(DstAddr >> 32); W[N++] = (ULONG)DstAddr;
-    W[N++] = Pitch; W[N++] = Pitch; W[N++] = WV_KT_BYTES; W[N++] = 1;
-    W[N++] = 0x20018101; W[N++] = (ULONG)SrcAddr;
-    W[N++] = 0x20018100; W[N++] = (ULONG)(SrcAddr >> 32);
-    W[N++] = 0x200180c0; W[N++] = Launch;
-
-    if (g_WvPaging.Private)
-        ((PULONG)g_WvPaging.Private)[1] = 0x48 + N * 4;
-
-    DPRINT1("DxgKrnl: wvidpn: ===== GPU: plantilla del driver en el contexto KERNEL [%s]: 0x%llx -> fisica 0x%llx, pitch 0x%lx, launch 0x%lx, %lu palabras =====\n",
-            What, SrcAddr, DstAddr, Pitch, Launch, N);
-    WvDumpCmd(What, W, N);
-    return WvSubmitPaging(Context, 0x48, 0x48 + N * 4, 0, What);
-}
-
-static
-VOID
-WvGpuKernelCopyAttempt(
-    _In_ PVOID Context)
-{
-    static ULONG Fill[0x400];
-    static const ULONG Pitches[] = { 0xfffff000, WV_KT_BYTES };
-    static const ULONG Launches[] = { 0x2186, 0x186 };
-    ULONG li, pi, k, Matches, Others, Alive;
-    BOOLEAN Copied = FALSE;
-    CHAR Name[64];
-
-    if (g_WvVramBytes < 0x1000000 || !g_WvNodeCtx[7])
-    {
-        DPRINT1("DxgKrnl: wvidpn: COPIA KERNEL: sin VRAM ampliada o sin contexto kernel, no se prueba\n");
-        return;
-    }
-    if (!WvReviveChannel(Context, "antes de la copia en el contexto kernel"))
-        return;
-
-    for (k = 0; k < 0x400; k++)
-        Fill[k] = WV_KT_PATTERN;
-    for (k = 0; k < WV_KT_BYTES / 0x1000; k++)
-        DxgkIntProbeVramWrite(WV_KT_SRC_PHYS + k * 0x1000ull, Fill, 0x400);
-
-    for (li = 0; li < RTL_NUMBER_OF(Launches) && !Copied; li++)
-    {
-        for (pi = 0; pi < RTL_NUMBER_OF(Pitches) && !Copied; pi++)
-        {
-            for (k = 0; k < 0x400; k++)
-                Fill[k] = WV_KT_FILL;
-            for (k = 0; k < WV_KT_BYTES / 0x1000; k++)
-                DxgkIntProbeVramWrite(WV_KT_DST_PHYS + k * 0x1000ull, Fill, 0x400);
-
-            _snprintf(Name, sizeof(Name), "kernel launch 0x%lx pitch 0x%lx", Launches[li], Pitches[pi]);
-            g_WvCopyNode = 7;
-            WvGpuTplCopy(Context, 0x50000000ull + WV_KT_SRC_PHYS, WV_KT_DST_PHYS, Pitches[pi], Launches[li], Name);
-            g_WvCopyNode = -1;
-
-            Matches = Others = 0;
-            DxgkIntProbeVramCount(WV_KT_DST_PHYS, WV_KT_BYTES / 4, WV_KT_PATTERN, WV_KT_FILL, &Matches, &Others);
-            Copied = (Matches || Others);
-            Alive = WvReviveChannel(Context, "tras la copia en el contexto kernel");
-            DPRINT1("DxgKrnl: wvidpn: COPIA KERNEL [%s]: %lu dwords con el patron, %lu otros de %u -> %s; canal %s\n",
-                    Name, Matches, Others, WV_KT_BYTES / 4,
-                    Matches ? "*** LA GPU COPIA ***" : (Others ? "la GPU escribio otra cosa" : "DESCARTADO"),
-                    Alive ? "vivo (el canario sobrevive)" : "MUERTO (no revive)");
-            if (!Alive)
-                return;
-        }
-    }
-    DPRINT1("DxgKrnl: wvidpn: COPIA KERNEL: %s. El escritorio se presenta con la CPU (sombra -> VRAM por PRAMIN)\n",
-            Copied ? "LA GPU COPIA" : "sin avance, tema cerrado");
-}
-
 static
 VOID
 WvFillPrimary(
@@ -2818,10 +2711,6 @@ WvFillPrimary(
                             ((VLast ^ SLast) & 0xFFFFFF) ? "DISTINTO" : "igual");
                 }
             }
-            /* Punto 2 (una vez, con el escritorio ya presentado): que la GPU lea la RAM. */
-            if (Tick == 40)
-                WvGpuKernelCopyAttempt(Context);
-
             Tick++;
 
             Pause.QuadPart = -300000;   /* 30 ms */
