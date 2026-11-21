@@ -412,6 +412,11 @@ if exist "%WINDIR%\bin\nt6actctx_apitest.exe" (
     dbgprint --process --timeout 180 "%WINDIR%\bin\nt6actctx_apitest.exe Nt6ActCtx"
 )
 
+if exist "%WINDIR%\bin\nt6appv6_apitest.exe" (
+    dbgprint NT6SUITE Nt6AppV6
+    dbgprint --process --timeout 180 "%WINDIR%\bin\nt6appv6_apitest.exe Nt6AppV6"
+)
+
 rem The translation of the commands of WDDM to the commands of Vulkan (R7).
 if exist "%WINDIR%\bin\wddmvulkan_apitest.exe" (
     dbgprint NT6SUITE WddmVulkan

@@ -1,0 +1,8 @@
+#define REACTOS_STR_FILE_DESCRIPTION  "NT 6.0 per-application common-controls 6.0 test"
+#define REACTOS_STR_INTERNAL_NAME     "nt6appv6_apitest"
+#define REACTOS_STR_ORIGINAL_FILENAME "nt6appv6_apitest.exe"
+#include <windef.h>
+#include <winuser.h>
+#include <reactos/version.rc>
+
+CREATEPROCESS_MANIFEST_RESOURCE_ID RT_MANIFEST "nt6appv6.exe.manifest"
