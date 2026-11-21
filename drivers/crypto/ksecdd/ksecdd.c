@@ -53,6 +53,7 @@ DriverEntry(
 
     /* Initialize */
     KsecInitializeEncryptionSupport();
+    KsecInitializeBCrypt();
 
     return STATUS_SUCCESS;
 }

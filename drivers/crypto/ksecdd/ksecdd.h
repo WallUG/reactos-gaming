@@ -96,6 +96,11 @@ NTAPI
 KsecInitializeEncryptionSupport (
     VOID);
 
+VOID
+NTAPI
+KsecInitializeBCrypt(
+    VOID);
+
 NTSTATUS
 NTAPI
 KsecEncryptMemory (
