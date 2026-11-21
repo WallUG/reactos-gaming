@@ -8,7 +8,12 @@
 #include <cguid.h>
 #include <tchar.h>
 #include <strsafe.h>
+#include <mmsystem.h>
+#include <mmreg.h>
+#include <propsys.h>
 #include <mmdeviceapi.h>
+#include <devpkey.h>
+#include <audioclient.h>
 
 #include <wine/list.h>
 #include <wine/debug.h>
@@ -19,3 +24,14 @@ EXTERN_C HRESULT __wine_unregister_resources(HMODULE module);
 
 // DeviceEnumerator.cpp
 EXTERN_C HRESULT MMDeviceEnumerator_Constructor(IUnknown *pUnkOuter, IUnknown **ppOut);
+VOID MMDeviceEnumerator_Init(VOID);
+VOID MMDeviceEnumerator_Cleanup(VOID);
+
+// mmdevice.cpp
+VOID MMDevice_Init(VOID);
+VOID MMDevice_Cleanup(VOID);
+UINT MMDevice_GetCount(VOID);
+IMMDevice *MMDevice_GetAt(UINT Index);
+EDataFlow MMDevice_GetFlow(IMMDevice *Device);
+DWORD MMDevice_GetStateOf(IMMDevice *Device);
+HRESULT MMDeviceCollection_Create(EDataFlow Flow, DWORD StateMask, IMMDeviceCollection **ppDevices);

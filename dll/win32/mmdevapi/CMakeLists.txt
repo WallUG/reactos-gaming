@@ -7,6 +7,7 @@ spec2def(mmdevapi.dll mmdevapi.spec ADD_IMPORTLIB)
 list(APPEND SOURCE
     DeviceEnumerator.cpp
     factory.cpp
+    mmdevice.cpp
     precomp.h
     ${CMAKE_CURRENT_BINARY_DIR}/mmdevapi_stubs.c)
 
@@ -18,7 +19,7 @@ add_library(mmdevapi MODULE
 
 set_module_type(mmdevapi win32dll)
 target_link_libraries(mmdevapi uuid wine cppstl)
-add_importlibs(mmdevapi ole32 oleaut32 user32 advapi32 kernel32 msvcrt ntdll)
+add_importlibs(mmdevapi winmm ole32 oleaut32 user32 advapi32 kernel32 msvcrt ntdll)
 add_pch(mmdevapi precomp.h SOURCE)
 add_dependencies(mmdevapi psdk)
 add_cd_file(TARGET mmdevapi DESTINATION reactos/system32 FOR all)

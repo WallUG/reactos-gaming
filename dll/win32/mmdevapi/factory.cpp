@@ -140,8 +140,14 @@ EXTERN_C BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvRese
         case DLL_PROCESS_ATTACH:
             g_hInstance = hinstDLL;
             DisableThreadLibraryCalls(hinstDLL);
+            MMDeviceEnumerator_Init();
+            MMDevice_Init();
             break;
         case DLL_PROCESS_DETACH:
+            if (lpvReserved)
+                break;
+            MMDeviceEnumerator_Cleanup();
+            MMDevice_Cleanup();
             break;
     }
 

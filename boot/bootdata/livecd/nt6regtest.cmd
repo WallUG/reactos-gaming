@@ -436,6 +436,8 @@ if exist "%WINDIR%\bin\nt6audio_apitest.exe" (
     dbgprint --process --timeout 180 "%WINDIR%\bin\nt6audio_apitest.exe Nt6AudioFfmpeg"
     dbgprint NT6SUITE Nt6AudioWave
     dbgprint --process --timeout 180 "%WINDIR%\bin\nt6audio_apitest.exe Nt6AudioWave"
+    dbgprint NT6SUITE Nt6AudioMMDevice
+    dbgprint --process --timeout 180 "%WINDIR%\bin\nt6audio_apitest.exe Nt6AudioMMDevice"
 )
 
 dbgprint NT6REGTEST-DONE
