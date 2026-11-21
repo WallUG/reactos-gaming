@@ -216,6 +216,18 @@ STDMETHODIMP CMMDevice::Activate(REFIID iid, DWORD dwClsCtx, PROPVARIANT *pActiv
         return E_POINTER;
 
     *ppv = NULL;
+    if (iid == IID_IAudioClient)
+    {
+        if (m_Flow != eRender)
+        {
+            FIXME("Capture audio client not supported\n");
+            return E_NOINTERFACE;
+        }
+        if (pActivationParams)
+            return E_INVALIDARG;
+        return AudioClient_Create(static_cast<IMMDevice *>(this), m_WaveId, &m_MixFormat, ppv);
+    }
+
     FIXME("Interface %s not supported\n", debugstr_guid(&iid));
     return E_NOINTERFACE;
 }

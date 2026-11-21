@@ -35,3 +35,4 @@ IMMDevice *MMDevice_GetAt(UINT Index);
 EDataFlow MMDevice_GetFlow(IMMDevice *Device);
 DWORD MMDevice_GetStateOf(IMMDevice *Device);
 HRESULT MMDeviceCollection_Create(EDataFlow Flow, DWORD StateMask, IMMDeviceCollection **ppDevices);
+HRESULT AudioClient_Create(IMMDevice *Device, UINT WaveId, const WAVEFORMATEXTENSIBLE *MixFormat, void **ppv);

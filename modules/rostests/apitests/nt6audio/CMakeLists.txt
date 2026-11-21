@@ -3,6 +3,7 @@ include_directories(${REACTOS_SOURCE_DIR}/sdk/lib/3rdparty/ffmpeg/compat)
 include_directories(${REACTOS_SOURCE_DIR}/sdk/lib/3rdparty/ffmpeg)
 
 list(APPEND SOURCE
+    audioclient.c
     ffmpeg.c
     ffwrap.c
     mmdevice.c

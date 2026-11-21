@@ -5,6 +5,7 @@ add_definitions(-D_WIN32_WINNT=0x600 -DWINE_REGISTER_DLL)
 spec2def(mmdevapi.dll mmdevapi.spec ADD_IMPORTLIB)
 
 list(APPEND SOURCE
+    audioclient.cpp
     DeviceEnumerator.cpp
     factory.cpp
     mmdevice.cpp
