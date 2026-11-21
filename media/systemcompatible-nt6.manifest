@@ -4,14 +4,12 @@
   version 6, para que las clases se redirijan con su version, como en NT 6.0.
 
   **No se usa por defecto**: el contexto de activacion implicito de todos los
-  procesos sigue siendo el de "systemcompatible.manifest" (common-controls 5.82,
-  sin version en las clases). Sustituirlo por este manifiesto rompe el cargador:
-  las dependencias que declara (common-controls 6.0 y GdiPlus 1.1) no se
-  resuelven en este arbol, y los procesos que las necesitan fallan con
-  STATUS_DLL_NOT_FOUND (0xC0000135) al cargar sus DLL. Ademas, mientras el
-  contexto de activacion no resuelva dependencias de ensamblados con version,
-  las clases tampoco salen versionadas ("6.0.2600.2982!Button"). Se deja aqui
-  preparada, y el criterio de activacion queda documentado en D13.
+  procesos es el de "systemcompatible.manifest" (common-controls 5.82, sin
+  version en las clases); RtlpInitializeActCtx carga siempre ese fichero.
+  Sus dependencias si se resuelven en winsxs: con este manifiesto como
+  implicito la regresion no pierde suites ni rompe el cargador, solo fallan
+  las aserciones que esperan las clases sin version (D66, medida el
+  20-nov-2026). Las aplicaciones obtienen el v6 con su propio manifiesto (D13).
 -->
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
 <dependency>
