@@ -52,4 +52,8 @@
 #define IDB_PROGRESS_BAR    21
 #define IDB_COPYRIGHT       22
 
-#define IDB_MAX_RESOURCES   IDB_COPYRIGHT
+/* ReactOS Gaming boot screen */
+#define IDB_GAMING_HEADER   23
+#define IDB_GAMING_FOOTER   24
+
+#define IDB_MAX_RESOURCES   IDB_GAMING_FOOTER
