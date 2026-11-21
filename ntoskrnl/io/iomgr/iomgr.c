@@ -36,6 +36,11 @@ NTAPI
 HbdInit(
     VOID);
 
+VOID
+NTAPI
+KiInitializeStormRearm(
+    VOID);
+
 /* DATA ********************************************************************/
 
 POBJECT_TYPE IoDeviceObjectType = NULL;
@@ -655,6 +660,9 @@ IoInitSystem(IN PLOADER_PARAMETER_BLOCK LoaderBlock)
 
     /* TEMP-DEBUG (remove after hang debug): start heartbeat watchdog */
     HbdInit();
+
+    /* Initialize the interrupt storm guard */
+    KiInitializeStormRearm();
 
     /* Return success */
     return TRUE;

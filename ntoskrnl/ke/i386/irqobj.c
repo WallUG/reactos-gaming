@@ -20,8 +20,98 @@
 ULONG KiISRTimeout = 55;
 USHORT KiISROverflow = 30000;
 extern ULONG NTAPI KiChainedDispatch2ndLvl(VOID);
+extern VOID NTAPI KiInitializeStormRearm(VOID);
 
-/* PRIVATE FUNCTIONS *********************************************************/
+/*
+ * A level line whose owner never acks it re-fires inside its own ISR
+ * thousands of times per tick: the nested frames overflow the interrupt
+ * stack and the machine triple-faults, or the CPU livelocks. The count is
+ * per vector and per tick; past the threshold the vector is masked through
+ * the HAL, which keeps it masked until a quiet-line probe lets it out.
+ */
+#define ISR_STORM_THRESHOLD 1000
+volatile ULONG KiIsrStormTick[256];
+volatile ULONG KiIsrStormCount[256];
+volatile BOOLEAN KiIsrStormMasked[256];
+
+/*
+ * The kernel owns the retry: a masked vector is released by a quiet-line
+ * probe in the HAL, and the probe is rate limited per vector. A periodic
+ * DPC drives those probes, so the mechanism is the same for every driver
+ * and no driver has to know about it.
+ */
+#define ISR_STORM_REARM_PERIOD_MS 500
+KDPC KiIsrStormRearmDpc;
+KTIMER KiIsrStormRearmTimer;
+
+FORCEINLINE
+BOOLEAN
+KiIsrStormCheck(
+    IN UCHAR Vector)
+{
+    ULONG Tick = KeTickCount.LowPart;
+    ULONG Last = (ULONG)InterlockedExchange((PLONG)&KiIsrStormTick[Vector], (LONG)Tick);
+    ULONG Count;
+
+    if (Last != Tick)
+    {
+        InterlockedExchange((PLONG)&KiIsrStormCount[Vector], 1);
+        return FALSE;
+    }
+
+    Count = InterlockedIncrement((PLONG)&KiIsrStormCount[Vector]);
+    if (Count == ISR_STORM_THRESHOLD)
+    {
+        HalStormMaskVector(Vector);
+        KiIsrStormMasked[Vector] = TRUE;
+        return TRUE;
+    }
+
+    return FALSE;
+}
+
+VOID
+NTAPI
+KiIsrStormRearmDpcRoutine(
+    IN PKDPC Dpc,
+    IN PVOID Context,
+    IN PVOID Argument1,
+    IN PVOID Argument2)
+{
+    LARGE_INTEGER DueTime;
+    ULONG Vector;
+
+    UNREFERENCED_PARAMETER(Dpc);
+    UNREFERENCED_PARAMETER(Context);
+    UNREFERENCED_PARAMETER(Argument1);
+    UNREFERENCED_PARAMETER(Argument2);
+
+    for (Vector = 0; Vector < 256; Vector++)
+    {
+        if (!KiIsrStormMasked[Vector]) continue;
+
+        HalRearmSystemInterrupt(Vector);
+    }
+
+    DueTime.QuadPart = -1 * ISR_STORM_REARM_PERIOD_MS * 10000;
+    KeSetTimerEx(&KiIsrStormRearmTimer, DueTime, ISR_STORM_REARM_PERIOD_MS,
+                 &KiIsrStormRearmDpc);
+}
+
+VOID
+NTAPI
+KiInitializeStormRearm(
+    VOID)
+{
+    LARGE_INTEGER DueTime;
+
+    KeInitializeTimerEx(&KiIsrStormRearmTimer, SynchronizationTimer);
+    KeInitializeDpc(&KiIsrStormRearmDpc, KiIsrStormRearmDpcRoutine, NULL);
+
+    DueTime.QuadPart = -1 * ISR_STORM_REARM_PERIOD_MS * 10000;
+    KeSetTimerEx(&KiIsrStormRearmTimer, DueTime, ISR_STORM_REARM_PERIOD_MS,
+                 &KiIsrStormRearmDpc);
+}
 
 VOID
 NTAPI
@@ -202,6 +292,28 @@ KiInterruptDispatch(IN PKTRAP_FRAME TrapFrame,
     /* Increase interrupt count */
     KeGetCurrentPrcb()->InterruptCount++;
 
+    /*
+     * Do not even enter a storming vector: its stack is already
+     * thousands deep elsewhere or about to be. Begin/End still run so
+     * the local APIC gets its EOI and the IRQL accounting stays exact,
+     * but the ISR is never called. The redirection entry is already
+     * masked by the check.
+     */
+    if (KiIsrStormCheck(Interrupt->Vector))
+    {
+        if (HalBeginSystemInterrupt(Interrupt->SynchronizeIrql,
+                                    Interrupt->Vector,
+                                    &OldIrql))
+        {
+            KiExitInterrupt(TrapFrame, OldIrql, FALSE);
+        }
+        else
+        {
+            KiExitInterrupt(TrapFrame, OldIrql, TRUE);
+        }
+        return;
+    }
+
     /* Begin the interrupt, making sure it's not spurious */
     if (HalBeginSystemInterrupt(Interrupt->SynchronizeIrql,
                                 Interrupt->Vector,
@@ -237,6 +349,26 @@ KiChainedDispatch(IN PKTRAP_FRAME TrapFrame,
 
     /* Increase interrupt count */
     KeGetCurrentPrcb()->InterruptCount++;
+
+    /*
+     * Shared level lines that nobody acks re-fire into themselves here.
+     * Same Begin/End discipline as above: EOI and exact IRQL restore,
+     * but no ISR.
+     */
+    if (KiIsrStormCheck(Interrupt->Vector))
+    {
+        if (HalBeginSystemInterrupt(Interrupt->Irql,
+                                    Interrupt->Vector,
+                                    &OldIrql))
+        {
+            KiExitInterrupt(TrapFrame, OldIrql, FALSE);
+        }
+        else
+        {
+            KiExitInterrupt(TrapFrame, OldIrql, TRUE);
+        }
+        return;
+    }
 
     /* Begin the interrupt, making sure it's not spurious */
     if (HalBeginSystemInterrupt(Interrupt->Irql,
@@ -484,6 +616,17 @@ KeConnectInterrupt(IN PKINTERRUPT Interrupt)
         DPRINT1("HalEnableSystemInterrupt failed\n");
         KeDisconnectInterrupt(Interrupt);
         Connected = FALSE;
+    }
+
+    /*
+     * A vector that the storm guard had masked stays masked until the HAL
+     * sees a quiet line. A driver connecting it is the moment to try
+     * again; the HAL keeps its own per vector rate limit.
+     */
+    if ((Connected) && (Vector < 256) && (KiIsrStormMasked[Vector]))
+    {
+        KiIsrStormMasked[Vector] = FALSE;
+        HalRearmSystemInterrupt(Vector);
     }
 
     /* Return to caller */
