@@ -24,7 +24,297 @@
 #define PCI_ADDRESS_MEMORY_ADDRESS_MASK_64     0xfffffffffffffff0ull
 #define PCI_ADDRESS_IO_ADDRESS_MASK_64         0xfffffffffffffffcull
 
+NTHALAPI
+BOOLEAN
+NTAPI
+HalIsApicMode(
+    VOID);
+
 /*** PRIVATE *****************************************************************/
+
+static UCHAR
+PciReadLpcRc(
+    _In_ UCHAR Letter)
+{
+    PCI_SLOT_NUMBER LpcSlot;
+    ULONG Reg = (Letter < 4) ? (0x60 + Letter) : (0x68 + (Letter - 4));
+    UCHAR Val = 0x80;
+
+    LpcSlot.u.AsULONG = 0;
+    LpcSlot.u.bits.DeviceNumber = 31;
+    LpcSlot.u.bits.FunctionNumber = 0;
+    if (HalGetBusDataByOffset(PCIConfiguration, 0, LpcSlot.u.AsULONG,
+                              &Val, Reg, sizeof(Val)) != sizeof(Val))
+    {
+        return 0x80;
+    }
+    return Val;
+}
+
+static VOID
+PciWriteLpcRc(
+    _In_ UCHAR Letter,
+    _In_ UCHAR Value)
+{
+    PCI_SLOT_NUMBER LpcSlot;
+    ULONG Reg = (Letter < 4) ? (0x60 + Letter) : (0x68 + (Letter - 4));
+
+    LpcSlot.u.AsULONG = 0;
+    LpcSlot.u.bits.DeviceNumber = 31;
+    LpcSlot.u.bits.FunctionNumber = 0;
+    HalSetBusDataByOffset(PCIConfiguration, 0, LpcSlot.u.AsULONG,
+                          &Value, Reg, sizeof(Value));
+}
+
+static const UCHAR PciPirqDevOrder[9] = {31, 30, 29, 28, 27, 26, 25, 22, 20};
+
+static VOID
+PciFreezePirqRouting(
+    _In_ volatile ULONG *Base)
+{
+    static const UCHAR Targets[] = {29, 26, 27, 20, 31};
+    ULONG t, i, Size;
+
+    for (t = 0; t < sizeof(Targets); t++)
+    {
+        UCHAR Dev = Targets[t], Pin = 0, Irq = 0xFF, Cur, L = 0xFF, Rc;
+        ULONG DxxIr;
+        PCI_SLOT_NUMBER Slot;
+
+        for (i = 0; i < RTL_NUMBER_OF(PciPirqDevOrder); i++)
+        {
+            if (PciPirqDevOrder[i] == Dev) break;
+        }
+        if (i >= RTL_NUMBER_OF(PciPirqDevOrder)) continue;
+
+        Slot.u.AsULONG = 0;
+        Slot.u.bits.DeviceNumber = Dev;
+        Slot.u.bits.FunctionNumber = 0;
+        Size = HalGetBusDataByOffset(PCIConfiguration, 0, Slot.u.AsULONG,
+                                     &Pin, 0x3D, sizeof(Pin));
+        if (Size != sizeof(Pin) || Pin < 1 || Pin > 4) continue;
+        Size = HalGetBusDataByOffset(PCIConfiguration, 0, Slot.u.AsULONG,
+                                     &Irq, 0x3C, sizeof(Irq));
+        if (Size != sizeof(Irq) || Irq == 0 || Irq == 0xFF || Irq > 15) continue;
+
+        DxxIr = Base[i];
+        if (DxxIr & 0x88888888) continue;
+        Cur = (UCHAR)((DxxIr >> ((Pin - 1) * 4)) & 0x7);
+        Rc = PciReadLpcRc(Cur);
+        if (Rc != 0x80 && (Rc & 0xF) == Irq) continue;
+
+        for (L = 0; L < 8; L++)
+        {
+            Rc = PciReadLpcRc(L);
+            if (Rc != 0x80 && (Rc & 0xF) == Irq) break;
+        }
+        if (L >= 8)
+        {
+            for (L = 0; L < 8; L++)
+            {
+                if (PciReadLpcRc(L) == 0x80) break;
+            }
+            if (L >= 8) continue;
+        }
+
+        DxxIr = (DxxIr & ~(0xFUL << ((Pin - 1) * 4))) | ((ULONG)L << ((Pin - 1) * 4));
+        Base[i] = DxxIr;
+        PciWriteLpcRc(L, Irq);
+    }
+}
+
+static BOOLEAN PciBridgesScanned = FALSE;
+static UCHAR PciParBus[16], PciParDev[16], PciParFunc[16], PciParValid[16];
+
+static VOID
+PciScanBridges(VOID)
+{
+    ULONG bus, dev, func, Size;
+    UCHAR Hdr = 0, Sec = 0, Sub = 0;
+    BOOLEAN MultiFunc;
+    PCI_SLOT_NUMBER Slot;
+
+    PciBridgesScanned = TRUE;
+    RtlZeroMemory(PciParValid, sizeof(PciParValid));
+    for (bus = 0; bus < 16; bus++)
+    {
+        for (dev = 0; dev < 32; dev++)
+        {
+            Slot.u.AsULONG = 0;
+            Slot.u.bits.DeviceNumber = dev;
+            Slot.u.bits.FunctionNumber = 0;
+            Size = HalGetBusDataByOffset(PCIConfiguration, bus,
+                                         Slot.u.AsULONG, &Hdr, 0x0E,
+                                         sizeof(Hdr));
+            if (Size != sizeof(Hdr)) continue;
+            MultiFunc = (Hdr & 0x80) != 0;
+            for (func = 0; func < 8; func++)
+            {
+                if (func > 0 && !MultiFunc) break;
+                Slot.u.bits.FunctionNumber = func;
+                Size = HalGetBusDataByOffset(PCIConfiguration, bus,
+                                             Slot.u.AsULONG, &Hdr, 0x0E,
+                                             sizeof(Hdr));
+                if (Size != sizeof(Hdr)) continue;
+                if ((Hdr & 0x7F) != 1) continue;
+                Size = HalGetBusDataByOffset(PCIConfiguration, bus,
+                                             Slot.u.AsULONG, &Sec, 0x19,
+                                             sizeof(Sec));
+                if (Size != sizeof(Sec)) continue;
+                Size = HalGetBusDataByOffset(PCIConfiguration, bus,
+                                             Slot.u.AsULONG, &Sub, 0x1A,
+                                             sizeof(Sub));
+                if (Size != sizeof(Sub)) continue;
+                if (Sec > 0 && Sec < 16 && Sec <= Sub)
+                {
+                    if (!PciParValid[Sec])
+                    {
+                        PciParValid[Sec] = TRUE;
+                        PciParBus[Sec] = (UCHAR)bus;
+                        PciParDev[Sec] = (UCHAR)dev;
+                        PciParFunc[Sec] = (UCHAR)func;
+                    }
+                }
+            }
+        }
+    }
+}
+
+static BOOLEAN
+PciWalkToRoot(
+    _In_ ULONG BusNumber,
+    _In_ ULONG DeviceNumber,
+    _In_ UCHAR InterruptPin,
+    _Out_ ULONG *RootDev,
+    _Out_ ULONG *RootFunc,
+    _Out_ ULONG *RootPin)
+{
+    ULONG bus, dev, func, pin, lvl;
+
+    if (BusNumber >= 16 || InterruptPin < 1 || InterruptPin > 4) return FALSE;
+    if (!PciBridgesScanned) PciScanBridges();
+
+    bus = BusNumber;
+    dev = DeviceNumber;
+    pin = InterruptPin - 1;
+    lvl = 0;
+    func = 0;
+    while (bus != 0 && bus < 16 && lvl < 8)
+    {
+        if (!PciParValid[bus]) break;
+        pin = (pin + dev) % 4;
+        dev = PciParDev[bus];
+        func = PciParFunc[bus];
+        bus = PciParBus[bus];
+        lvl++;
+    }
+    if (bus == 0)
+    {
+        *RootDev = dev;
+        *RootFunc = func;
+        *RootPin = pin;
+        return TRUE;
+    }
+    return FALSE;
+}
+
+static BOOLEAN
+PciRootBridgeGsi(
+    _In_ ULONG Dev,
+    _In_ ULONG Func,
+    _In_ ULONG Pin,
+    _Out_ ULONG *Gsi)
+{
+    if (Dev == 1 && Func == 0 && Pin < 4)
+    {
+        *Gsi = 16 + Pin;
+        return TRUE;
+    }
+    return FALSE;
+}
+
+static BOOLEAN
+PciPirqToGsi(
+    _In_ ULONG BusNumber,
+    _In_ PCI_SLOT_NUMBER Slot,
+    _In_ UCHAR InterruptPin,
+    _Out_ ULONG *Gsi)
+{
+    static BOOLEAN Probed = FALSE;
+    static BOOLEAN Usable = FALSE;
+    static volatile ULONG *DxxIrBase = NULL;
+    ULONG DeviceNumber = Slot.u.bits.DeviceNumber;
+    PCI_SLOT_NUMBER LpcSlot;
+    USHORT VendorId = PCI_INVALID_VENDORID;
+    ULONG RcbaRaw = 0, Size, i, Idx;
+    PHYSICAL_ADDRESS PhysAddr;
+    ULONG DxxIr;
+    UCHAR Letter;
+
+    if (!HalIsApicMode()) return FALSE;
+
+    if (BusNumber != 0)
+    {
+        ULONG RootDev = 0, RootFunc = 0, RootPin = 0, RootGsi = 0;
+
+        if (PciWalkToRoot(BusNumber, DeviceNumber, InterruptPin,
+                          &RootDev, &RootFunc, &RootPin) &&
+            PciRootBridgeGsi(RootDev, RootFunc, RootPin, &RootGsi))
+        {
+            *Gsi = RootGsi;
+            return TRUE;
+        }
+        return FALSE;
+    }
+    if (InterruptPin < 1 || InterruptPin > 4) return FALSE;
+
+    for (i = 0; i < RTL_NUMBER_OF(PciPirqDevOrder); i++)
+    {
+        if (PciPirqDevOrder[i] == DeviceNumber) break;
+    }
+    if (i == RTL_NUMBER_OF(PciPirqDevOrder)) return FALSE;
+    Idx = i;
+
+    if (!Probed)
+    {
+        Probed = TRUE;
+        LpcSlot.u.AsULONG = 0;
+        LpcSlot.u.bits.DeviceNumber = 31;
+        LpcSlot.u.bits.FunctionNumber = 0;
+        Size = HalGetBusDataByOffset(PCIConfiguration,
+                                     0,
+                                     LpcSlot.u.AsULONG,
+                                     &VendorId,
+                                     0x00,
+                                     sizeof(VendorId));
+        if (Size == sizeof(VendorId) && VendorId == 0x8086)
+        {
+            Size = HalGetBusDataByOffset(PCIConfiguration,
+                                         0,
+                                         LpcSlot.u.AsULONG,
+                                         &RcbaRaw,
+                                         0xF0,
+                                         sizeof(RcbaRaw));
+            if (Size == sizeof(RcbaRaw) &&
+                (RcbaRaw & 1) &&
+                (RcbaRaw & 0xFFFFC000) != 0 &&
+                (RcbaRaw & 0xFFFFC000) != 0xFFFFC000)
+            {
+                PhysAddr.QuadPart = (ULONGLONG)((RcbaRaw & 0xFFFFC000) + 0x3140);
+                DxxIrBase = MmMapIoSpace(PhysAddr, 0x40, MmNonCached);
+                if (DxxIrBase != NULL) Usable = TRUE;
+            }
+            if (Usable) PciFreezePirqRouting(DxxIrBase);
+        }
+    }
+    if (!Usable) return FALSE;
+
+    DxxIr = DxxIrBase[Idx];
+    if (DxxIr & 0x88888888) return FALSE;
+    Letter = (UCHAR)((DxxIr >> ((InterruptPin - 1) * 4)) & 0x7);
+    *Gsi = 16 + Letter;
+    return TRUE;
+}
 
 static NTSTATUS
 PdoQueryDeviceText(
@@ -584,6 +874,8 @@ PdoQueryResourceRequirements(
 
         if (PciConfig.u.type0.InterruptPin != 0)
         {
+            ULONG Gsi;
+
             Descriptor->Option = 0; /* Required */
             Descriptor->Type = CmResourceTypeInterrupt;
             Descriptor->ShareDisposition = CmResourceShareShared;
@@ -591,6 +883,15 @@ PdoQueryResourceRequirements(
 
             Descriptor->u.Interrupt.MinimumVector = 0;
             Descriptor->u.Interrupt.MaximumVector = 0xFF;
+            if (HalIsApicMode() &&
+                PciPirqToGsi(DeviceExtension->PciDevice->BusNumber,
+                             DeviceExtension->PciDevice->SlotNumber,
+                             PciConfig.u.type0.InterruptPin,
+                             &Gsi))
+            {
+                Descriptor->u.Interrupt.MinimumVector = Gsi;
+                Descriptor->u.Interrupt.MaximumVector = Gsi;
+            }
         }
     }
     else if (PCI_CONFIGURATION_TYPE(&PciConfig) == PCI_BRIDGE_TYPE)
@@ -871,11 +1172,22 @@ PdoQueryResources(
             (PciConfig.u.type0.InterruptLine != 0) &&
             (PciConfig.u.type0.InterruptLine != 0xFF))
         {
+            ULONG Irq = PciConfig.u.type0.InterruptLine;
+            ULONG Gsi;
+
             Descriptor->Type = CmResourceTypeInterrupt;
             Descriptor->ShareDisposition = CmResourceShareShared;
             Descriptor->Flags = CM_RESOURCE_INTERRUPT_LEVEL_SENSITIVE;
-            Descriptor->u.Interrupt.Level = PciConfig.u.type0.InterruptLine;
-            Descriptor->u.Interrupt.Vector = PciConfig.u.type0.InterruptLine;
+            if (HalIsApicMode() &&
+                PciPirqToGsi(DeviceExtension->PciDevice->BusNumber,
+                             DeviceExtension->PciDevice->SlotNumber,
+                             PciConfig.u.type0.InterruptPin,
+                             &Gsi))
+            {
+                Irq = Gsi;
+            }
+            Descriptor->u.Interrupt.Level = Irq;
+            Descriptor->u.Interrupt.Vector = Irq;
             Descriptor->u.Interrupt.Affinity = 0xFFFFFFFF;
         }
 
