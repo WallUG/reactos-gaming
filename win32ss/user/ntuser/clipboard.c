@@ -375,7 +375,7 @@ UserClipboardRelease(PWND pWindow)
 {
     PWINSTATION_OBJECT pWinStaObj;
 
-    if (!pWindow)
+    if (!pWindow || !UserGetProcessWindowStation())
         return;
 
     pWinStaObj = IntGetWinStaForCbAccess();
@@ -414,6 +414,9 @@ VOID FASTCALL
 UserClipboardFreeWindow(PWND pWindow)
 {
     PWINSTATION_OBJECT pWinStaObj;
+
+    if (!UserGetProcessWindowStation())
+        return;
 
     pWinStaObj = IntGetWinStaForCbAccess();
     if (!pWinStaObj)
