@@ -1571,14 +1571,23 @@ NdisMRegisterScatterGatherDma(
     }
     Dma->NumberOfMapRegisters = MapRegisters;
 
-    /*
-     * Size of a list for the largest mapping: one element per page it can span.
-     * This is what the miniport preallocates for NdisMAllocateNetBufferSGList.
-     */
-    DmaDescription->ScatterGatherListSize =
-        FIELD_OFFSET(SCATTER_GATHER_LIST, Elements) +
-        sizeof(SCATTER_GATHER_ELEMENT) *
-        (ADDRESS_AND_SIZE_TO_SPAN_PAGES(PAGE_SIZE - 1, DmaDescription->MaximumPhysicalMapping));
+    {
+        NTSTATUS Status;
+        Status = Dma->DmaAdapter->DmaOperations->CalculateScatterGatherList(
+                     Dma->DmaAdapter,
+                     NULL,
+                     UlongToPtr(PAGE_SIZE - 1),
+                     DmaDescription->MaximumPhysicalMapping,
+                     &DmaDescription->ScatterGatherListSize,
+                     NULL);
+        if (!NT_SUCCESS(Status))
+        {
+            NDIS_DbgPrint(MIN_TRACE, ("CalculateScatterGatherList failed (0x%lx)\n", Status));
+            Dma->DmaAdapter->DmaOperations->PutDmaAdapter(Dma->DmaAdapter);
+            ExFreePool(Dma);
+            return NDIS_STATUS_RESOURCES;
+        }
+    }
     Dma->Description = *DmaDescription;
 
     /* NdisMAllocateSharedMemory and NdisMGetDmaAlignment use the system adapter object */
