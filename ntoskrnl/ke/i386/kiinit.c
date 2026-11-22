@@ -825,16 +825,17 @@ KiSystemStartup(IN PLOADER_PARAMETER_BLOCK LoaderBlock)
     RtlCopyMemory(&Idt[8], &DoubleFaultEntry, sizeof(KIDTENTRY));
 
 AppCpuInit:
-    //TODO: We don't setup IPIs yet so freeze other processors here.
+    /*
+     * Do not freeze the APs here. The BSP waits in KeStartAllProcessors
+     * and has to service the AP's Verify and HalInit IPIs; signalling
+     * early lets the BSP run off while the AP spins unattended. The real
+     * signal is given by the AP at the end of KiInitializeKernel when it
+     * goes idle. Take the PCR from the current FS (the AP trampoline
+     * points at its own PCR) instead of an uninitialized BSP variable.
+     */
     if (Cpu)
     {
-        KeMemoryBarrier();
-        LoaderBlock->Prcb = 0;
-
-        for (;;)
-        {
-            YieldProcessor();
-        }
+        Pcr = (PKIPCR)KeGetPcr();
     }
 
     /* Loop until we can release the freeze lock */
