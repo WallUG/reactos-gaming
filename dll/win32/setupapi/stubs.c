@@ -78,14 +78,122 @@ BOOL WINAPI SetupSetSourceListW(DWORD flags, PCWSTR *list, UINT count)
 /***********************************************************************
  *      SetupDiRemoveDevice(SETUPAPI.@)
  */
+static
+VOID
+RegDeleteSubKeys(
+    _In_ HKEY hKey)
+{
+    HKEY hSubKey;
+    WCHAR Name[256];
+    DWORD Index = 0;
+    DWORD NameLength = sizeof(Name) / sizeof(Name[0]);
+
+    while (TRUE)
+    {
+        NameLength = sizeof(Name) / sizeof(Name[0]);
+
+        if (RegEnumKeyExW(hKey, Index++, Name, &NameLength,
+                          NULL, NULL, NULL, NULL) != ERROR_SUCCESS)
+        {
+            break;
+        }
+
+        if (RegOpenKeyExW(hKey, Name, 0, KEY_READ | KEY_WRITE, &hSubKey) !=
+            ERROR_SUCCESS)
+        {
+            continue;
+        }
+
+        RegDeleteSubKeys(hSubKey);
+        RegCloseKey(hSubKey);
+        RegDeleteKeyW(hKey, Name);
+    }
+}
+
+static
+VOID
+RegDeleteKeyTree(
+    _In_ HKEY hRoot,
+    _In_ LPCWSTR SubKey)
+{
+    HKEY hKey;
+
+    if (RegOpenKeyExW(hRoot, SubKey, 0, KEY_READ | KEY_WRITE, &hKey) !=
+        ERROR_SUCCESS)
+    {
+        return;
+    }
+
+    RegDeleteSubKeys(hKey);
+    RegCloseKey(hKey);
+    RegDeleteKeyW(hRoot, SubKey);
+}
+
 BOOL WINAPI
 SetupDiRemoveDevice(
     IN HDEVINFO DeviceInfoSet,
     IN PSP_DEVINFO_DATA DeviceInfoData)
 {
-    FIXME ("Stub %p %p\n", DeviceInfoSet, DeviceInfoData);
-    SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
-    return FALSE;
+    struct DeviceInfoSet *set = (struct DeviceInfoSet *)DeviceInfoSet;
+    WCHAR DeviceId[512];
+    CONFIGRET cr;
+    HKEY hKey = NULL;
+
+    TRACE("%p %p\n", DeviceInfoSet, DeviceInfoData);
+
+    if (!set || set->magic != SETUP_DEVICE_INFO_SET_MAGIC)
+    {
+        SetLastError(ERROR_INVALID_HANDLE);
+        return FALSE;
+    }
+
+    if (!DeviceInfoData || DeviceInfoData->cbSize != sizeof(SP_DEVINFO_DATA))
+    {
+        SetLastError(ERROR_INVALID_USER_BUFFER);
+        return FALSE;
+    }
+
+    cr = CM_Get_Device_ID_ExW(DeviceInfoData->DevInst,
+                              DeviceId,
+                              sizeof(DeviceId) / sizeof(DeviceId[0]),
+                              0,
+                              set->hMachine);
+    if (cr != CR_SUCCESS)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    cr = CM_Open_DevNode_Key_Ex(DeviceInfoData->DevInst,
+                                KEY_READ | KEY_WRITE,
+                                0,
+                                RegDisposition_OpenExisting,
+                                &hKey,
+                                0,
+                                set->hMachine);
+    if (cr != CR_SUCCESS)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    /*
+     * Remove the driver nodes of this instance and the instance itself
+     * from the machine's device tree.
+     */
+    RegDeleteSubKeys(hKey);
+
+    {
+        WCHAR Buffer[600];
+
+        swprintf(Buffer, sizeof(Buffer) / sizeof(Buffer[0]),
+                 L"SYSTEM\\CurrentControlSet\\Enum\\%ls",
+                 DeviceId);
+        RegDeleteKeyTree(HKEY_LOCAL_MACHINE, Buffer);
+    }
+
+    SetLastError(ERROR_SUCCESS);
+    return TRUE;
 }
 
 
