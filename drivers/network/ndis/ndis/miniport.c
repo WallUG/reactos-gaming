@@ -1097,14 +1097,38 @@ MiniDequeueWorkItem(
     }
     else if (MiniportWorkItem)
     {
-        /* safe due to adapter lock held */
-        Adapter->WorkQueueHead = (PNDIS_MINIPORT_WORK_ITEM)MiniportWorkItem->Link.Next;
+        PNDIS_MINIPORT_WORK_ITEM Prev = NULL;
+
+        while (MiniportWorkItem != NULL &&
+               MiniportWorkItem->WorkItemType == NdisWorkItemRequest &&
+               Adapter->NdisMiniportBlock.PendingRequest != NULL)
+        {
+            Prev = MiniportWorkItem;
+            MiniportWorkItem = (PNDIS_MINIPORT_WORK_ITEM)MiniportWorkItem->Link.Next;
+        }
+
+        if (!MiniportWorkItem)
+        {
+            return NDIS_STATUS_FAILURE;
+        }
+
+        if (Prev == NULL)
+        {
+            Adapter->WorkQueueHead = (PNDIS_MINIPORT_WORK_ITEM)MiniportWorkItem->Link.Next;
+        }
+        else
+        {
+            Prev->Link.Next = MiniportWorkItem->Link.Next;
+        }
 
         if (MiniportWorkItem == Adapter->WorkQueueTail)
-            Adapter->WorkQueueTail = NULL;
+            Adapter->WorkQueueTail = Prev;
 
         *WorkItemType    = MiniportWorkItem->WorkItemType;
         *WorkItemContext = MiniportWorkItem->WorkItemContext;
+
+        if (*WorkItemType == NdisWorkItemRequest)
+            Adapter->NdisMiniportBlock.PendingRequest = (PNDIS_REQUEST)*WorkItemContext;
 
         ExFreePool(MiniportWorkItem);
 
@@ -1118,18 +1142,12 @@ MiniDequeueWorkItem(
     }
 }
 
+static
 NDIS_STATUS
-MiniDoRequest(
+MiniDoRequestInternal(
     PLOGICAL_ADAPTER Adapter,
-    PNDIS_REQUEST NdisRequest)
-/*
- * FUNCTION: Sends a request to a miniport
- * ARGUMENTS:
- *     AdapterBinding = Pointer to binding used in the request
- *     NdisRequest    = Pointer to NDIS request structure describing request
- * RETURNS:
- *     Status of operation
- */
+    PNDIS_REQUEST NdisRequest,
+    BOOLEAN FromWorker)
 {
     NDIS_STATUS Status;
     KIRQL OldIrql;
@@ -1137,14 +1155,16 @@ MiniDoRequest(
 
     if (Adapter->Ndis6.IsNdis6)
     {
-        /* MiniportOidRequest runs at the caller's IRQL (<= DISPATCH_LEVEL) */
-        KeAcquireSpinLock(&Adapter->NdisMiniportBlock.Lock, &OldIrql);
-        Adapter->NdisMiniportBlock.PendingRequest = NdisRequest;
-        KeReleaseSpinLock(&Adapter->NdisMiniportBlock.Lock, OldIrql);
+        if (!FromWorker)
+        {
+            KeAcquireSpinLock(&Adapter->NdisMiniportBlock.Lock, &OldIrql);
+            Adapter->NdisMiniportBlock.PendingRequest = NdisRequest;
+            KeReleaseSpinLock(&Adapter->NdisMiniportBlock.Lock, OldIrql);
+        }
 
         Status = Ndis6DoRequest(Adapter, NdisRequest);
 
-        if (Status != NDIS_STATUS_PENDING)
+        if (Status != NDIS_STATUS_PENDING && !FromWorker)
         {
             KeAcquireSpinLock(&Adapter->NdisMiniportBlock.Lock, &OldIrql);
             Adapter->NdisMiniportBlock.PendingRequest = NULL;
@@ -1157,9 +1177,12 @@ MiniDoRequest(
 
     KeRaiseIrql(DISPATCH_LEVEL, &OldIrql);
 
-    KeAcquireSpinLockAtDpcLevel(&Adapter->NdisMiniportBlock.Lock);
-    Adapter->NdisMiniportBlock.PendingRequest = NdisRequest;
-    KeReleaseSpinLockFromDpcLevel(&Adapter->NdisMiniportBlock.Lock);
+    if (!FromWorker)
+    {
+        KeAcquireSpinLockAtDpcLevel(&Adapter->NdisMiniportBlock.Lock);
+        Adapter->NdisMiniportBlock.PendingRequest = NdisRequest;
+        KeReleaseSpinLockFromDpcLevel(&Adapter->NdisMiniportBlock.Lock);
+    }
 
     if (!Adapter->NdisMiniportBlock.DriverHandle->MiniportCharacteristics.CoRequestHandler)
     {
@@ -1194,11 +1217,11 @@ MiniDoRequest(
     {
         Status = (*Adapter->NdisMiniportBlock.DriverHandle->MiniportCharacteristics.CoRequestHandler)(
             Adapter->NdisMiniportBlock.MiniportAdapterContext,
-            NULL, /* FIXME */
+            NULL,
             NdisRequest);
     }
 
-    if (Status != NDIS_STATUS_PENDING) {
+    if (Status != NDIS_STATUS_PENDING && !FromWorker) {
         KeAcquireSpinLockAtDpcLevel(&Adapter->NdisMiniportBlock.Lock);
         Adapter->NdisMiniportBlock.PendingRequest = NULL;
         KeReleaseSpinLockFromDpcLevel(&Adapter->NdisMiniportBlock.Lock);
@@ -1206,11 +1229,64 @@ MiniDoRequest(
 
     KeLowerIrql(OldIrql);
 
-    if (Status != NDIS_STATUS_PENDING) {
+    if (Status != NDIS_STATUS_PENDING && !FromWorker) {
         MiniWorkItemComplete(Adapter, NdisWorkItemRequest);
     }
 
     return Status;
+}
+
+NDIS_STATUS
+MiniDoRequest(
+    PLOGICAL_ADAPTER Adapter,
+    PNDIS_REQUEST NdisRequest)
+{
+    return MiniDoRequestInternal(Adapter, NdisRequest, FALSE);
+}
+
+NDIS_STATUS
+MiniQueueOrStartRequest(
+    PLOGICAL_ADAPTER Adapter,
+    PNDIS_REQUEST NdisRequest)
+{
+    KIRQL OldIrql;
+    PNDIS_MINIPORT_WORK_ITEM MiniportWorkItem;
+
+    KeAcquireSpinLock(&Adapter->NdisMiniportBlock.Lock, &OldIrql);
+
+    if (Adapter->NdisMiniportBlock.PendingRequest != NULL ||
+        MiniGetFirstWorkItem(Adapter, NdisWorkItemRequest) != NULL)
+    {
+        MiniportWorkItem = ExAllocatePool(NonPagedPool, sizeof(NDIS_MINIPORT_WORK_ITEM));
+        if (!MiniportWorkItem)
+        {
+            KeReleaseSpinLock(&Adapter->NdisMiniportBlock.Lock, OldIrql);
+            return NDIS_STATUS_RESOURCES;
+        }
+
+        MiniportWorkItem->WorkItemType    = NdisWorkItemRequest;
+        MiniportWorkItem->WorkItemContext = NdisRequest;
+        MiniportWorkItem->Link.Next       = NULL;
+
+        if (!Adapter->WorkQueueHead)
+        {
+            Adapter->WorkQueueHead = MiniportWorkItem;
+            Adapter->WorkQueueTail = MiniportWorkItem;
+        }
+        else
+        {
+            Adapter->WorkQueueTail->Link.Next = (PSINGLE_LIST_ENTRY)MiniportWorkItem;
+            Adapter->WorkQueueTail = MiniportWorkItem;
+        }
+
+        KeReleaseSpinLock(&Adapter->NdisMiniportBlock.Lock, OldIrql);
+        return NDIS_STATUS_PENDING;
+    }
+
+    Adapter->NdisMiniportBlock.PendingRequest = NdisRequest;
+    KeReleaseSpinLock(&Adapter->NdisMiniportBlock.Lock, OldIrql);
+
+    return MiniDoRequestInternal(Adapter, NdisRequest, FALSE);
 }
 
 /*
@@ -1381,12 +1457,11 @@ MiniportWorker(IN PDEVICE_OBJECT DeviceObject, IN PVOID Context)
             break;
 
           case NdisWorkItemRequest:
-            NdisStatus = MiniDoRequest(Adapter, (PNDIS_REQUEST)WorkItemContext);
+            NdisStatus = MiniDoRequestInternal(Adapter, (PNDIS_REQUEST)WorkItemContext, TRUE);
 
             if (NdisStatus == NDIS_STATUS_PENDING)
               break;
 
-            Adapter->NdisMiniportBlock.PendingRequest = (PNDIS_REQUEST)WorkItemContext;
             switch (((PNDIS_REQUEST)WorkItemContext)->RequestType)
               {
                 case NdisRequestQueryInformation:
