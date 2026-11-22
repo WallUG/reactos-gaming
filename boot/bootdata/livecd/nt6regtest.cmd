@@ -6,6 +6,8 @@ dbgprint NT6REGTEST-START
 if exist "%WINDIR%\bin\nt6smp_apitest.exe" (
     dbgprint NT6SUITE Nt6SmpParallelism
     dbgprint --process --timeout 180 "%WINDIR%\bin\nt6smp_apitest.exe Nt6SmpParallelism"
+    dbgprint NT6SUITE Nt6SmpKdContention
+    dbgprint --process --timeout 180 "%WINDIR%\bin\nt6smp_apitest.exe Nt6SmpKdContention"
 )
 
 rem The suites of the NT6 work are run one by one, so that the result of

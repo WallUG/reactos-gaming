@@ -998,6 +998,24 @@ NTAPI
 KxThawExecution(
     VOID);
 
+#if defined(_M_IX86) && defined(CONFIG_SMP)
+VOID
+NTAPI
+KiFreezeTargetExecution(
+    _In_opt_ PKTRAP_FRAME TrapFrame,
+    _In_opt_ PKEXCEPTION_FRAME ExceptionFrame);
+
+VOID
+NTAPI
+KiPollFreezeExecution(
+    VOID);
+
+BOOLEAN
+NTAPI
+KiIsFreezeRecursive(
+    VOID);
+#endif
+
 BOOLEAN
 NTAPI
 KeFreezeExecution(IN PKTRAP_FRAME TrapFrame,

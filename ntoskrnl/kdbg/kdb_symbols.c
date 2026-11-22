@@ -32,6 +32,86 @@ static LIST_ENTRY SymbolsToLoad;
 static KSPIN_LOCK SymbolsToLoadLock;
 static KEVENT SymbolsToLoadEvent;
 
+#define KDB_DEFERRED_SYM_QUEUE_SIZE 64
+typedef struct _KDB_DEFERRED_SYM_ITEM
+{
+    PVOID BaseOfDll;
+    BOOLEAN Load;
+} KDB_DEFERRED_SYM_ITEM;
+
+static KDB_DEFERRED_SYM_ITEM KdbDeferredSymQueue[KDB_DEFERRED_SYM_QUEUE_SIZE];
+static volatile ULONG KdbDeferredSymHead = 0;
+static volatile ULONG KdbDeferredSymTail = 0;
+static volatile LONG KdbDeferredSymPending = 0;
+static BOOLEAN KdbDeferredSymReady = FALSE;
+static KDPC KdbDeferredSymDpc;
+
+static
+VOID
+NTAPI
+KdbSymDeferredDpcRoutine(
+    _In_ PKDPC Dpc,
+    _In_opt_ PVOID DeferredContext,
+    _In_opt_ PVOID SystemArgument1,
+    _In_opt_ PVOID SystemArgument2)
+{
+    UNREFERENCED_PARAMETER(Dpc);
+    UNREFERENCED_PARAMETER(DeferredContext);
+    UNREFERENCED_PARAMETER(SystemArgument1);
+    UNREFERENCED_PARAMETER(SystemArgument2);
+
+    while (KdbDeferredSymTail != KdbDeferredSymHead)
+    {
+        ULONG Tail = KdbDeferredSymTail;
+        PVOID BaseOfDll = KdbDeferredSymQueue[Tail].BaseOfDll;
+        BOOLEAN Load = KdbDeferredSymQueue[Tail].Load;
+        PLDR_DATA_TABLE_ENTRY LdrEntry;
+
+        KeMemoryBarrier();
+        KdbDeferredSymTail = (Tail + 1) % KDB_DEFERRED_SYM_QUEUE_SIZE;
+
+        if (KdbpSymFindModule(BaseOfDll, -1, &LdrEntry))
+        {
+            KdbSymProcessSymbols(LdrEntry, Load);
+        }
+    }
+}
+
+VOID
+KdbSymQueueDeferred(
+    _In_ PVOID BaseOfDll,
+    _In_ BOOLEAN Load)
+{
+    ULONG Head, NextHead;
+
+    if (!LoadSymbols || !KdbDeferredSymReady)
+        return;
+
+    Head = KdbDeferredSymHead;
+    NextHead = (Head + 1) % KDB_DEFERRED_SYM_QUEUE_SIZE;
+    if (NextHead == KdbDeferredSymTail)
+        return;
+
+    KdbDeferredSymQueue[Head].BaseOfDll = BaseOfDll;
+    KdbDeferredSymQueue[Head].Load = Load;
+    KeMemoryBarrier();
+    KdbDeferredSymHead = NextHead;
+    InterlockedExchange(&KdbDeferredSymPending, 1);
+}
+
+VOID
+KdbSymFlushDeferred(
+    VOID)
+{
+    if (!KdbDeferredSymReady)
+        return;
+
+    if (InterlockedExchange(&KdbDeferredSymPending, 0) != 0)
+    {
+        KeInsertQueueDpc(&KdbDeferredSymDpc, NULL, NULL);
+    }
+}
+
 /* FUNCTIONS ****************************************************************/
 
 static
@@ -435,6 +515,8 @@ KdbSymInit(
         InitializeListHead(&SymbolsToLoad);
         KeInitializeSpinLock(&SymbolsToLoadLock);
         KeInitializeEvent(&SymbolsToLoadEvent, SynchronizationEvent, FALSE);
+        KeInitializeDpc(&KdbDeferredSymDpc, KdbSymDeferredDpcRoutine, NULL);
+        KdbDeferredSymReady = TRUE;
 
         Status = PsCreateSystemThread(&Thread,
                                       THREAD_ALL_ACCESS,

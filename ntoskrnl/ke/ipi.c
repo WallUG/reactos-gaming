@@ -247,6 +247,13 @@ KiIpiServiceRoutine(IN PKTRAP_FRAME TrapFrame,
 
     Prcb = KeGetCurrentPrcb();
 
+#if defined(_M_IX86)
+    if (InterlockedBitTestAndReset((PLONG)&Prcb->IpiFrozen, IPI_FREEZE))
+    {
+        KiFreezeTargetExecution(TrapFrame, ExceptionFrame);
+    }
+#endif
+
     if (InterlockedBitTestAndReset((PLONG)&Prcb->IpiFrozen, IPI_APC))
     {
         HalRequestSoftwareInterrupt(APC_LEVEL);
@@ -272,6 +279,9 @@ KiIpiServiceRoutine(IN PKTRAP_FRAME TrapFrame,
             {
                 while (0 != InterlockedCompareExchangeUL(&SignalDone->CurrentPacket[1], 0, 0))
                 {
+#if defined(_M_IX86)
+                    KiPollFreezeExecution();
+#endif
                     YieldProcessor();
                 }
             }
@@ -285,6 +295,9 @@ KiIpiServiceRoutine(IN PKTRAP_FRAME TrapFrame,
             {
                 while (0 != InterlockedCompareExchangeUL(&SignalDone->TargetSet, 0, 0))
                 {
+#if defined(_M_IX86)
+                    KiPollFreezeExecution();
+#endif
                     YieldProcessor();
                 }
             }
@@ -377,6 +390,9 @@ KeIpiGenericCall(IN PKIPI_BROADCAST_WORKER Function,
             ULONG Spin = 0;
             while (Prcb->TargetSet != 0)
             {
+#if defined(_M_IX86)
+                KiPollFreezeExecution();
+#endif
                 YieldProcessor();
                 KeMemoryBarrierWithoutFence();
                 if (++Spin > 10000000UL)

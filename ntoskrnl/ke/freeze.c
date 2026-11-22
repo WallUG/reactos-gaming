@@ -16,7 +16,7 @@
 /* GLOBALS ********************************************************************/
 
 /* Freeze data */
-KIRQL KiOldIrql[MAXIMUM_PROCESSORS];
+KIRQL KiOldIrql;
 ULONG KiFreezeFlag;
 
 /* FUNCTIONS ******************************************************************/
@@ -34,11 +34,12 @@ KeFreezeExecution(IN PKTRAP_FRAME TrapFrame,
     UNREFERENCED_PARAMETER(ExceptionFrame);
 #endif
 
-    /* Disable interrupts, get previous state and set the freeze flag */
+    /* Disable interrupts and get previous state */
     Enable = KeDisableInterrupts();
-    KiFreezeFlag = 4;
 
 #ifndef CONFIG_SMP
+    KiFreezeFlag = 4;
+
     /* Raise IRQL if we have to */
     OldIrql = KeGetCurrentIrql();
     if (OldIrql < DISPATCH_LEVEL)
@@ -46,15 +47,18 @@ KeFreezeExecution(IN PKTRAP_FRAME TrapFrame,
 #else
     /* Raise IRQL to HIGH_LEVEL */
     KeRaiseIrql(HIGH_LEVEL, &OldIrql);
-#endif
 
-#ifdef CONFIG_SMP
-    /* Architecture specific freeze code */
+    /* Architecture specific freeze code (sets KiFreezeFlag once owner) */
     KxFreezeExecution();
 #endif
 
-    /* Save the old IRQL to be restored on unfreeze */
-    KiOldIrql[KeGetCurrentProcessorNumber()] = OldIrql;
+    /* Save the old IRQL to be restored on outer unfreeze */
+#if defined(_M_IX86) && defined(CONFIG_SMP)
+    if (!KiIsFreezeRecursive())
+        KiOldIrql = OldIrql;
+#else
+    KiOldIrql = OldIrql;
+#endif
 
     /* Return whether interrupts were enabled */
     return Enable;
@@ -64,23 +68,36 @@ VOID
 NTAPI
 KeThawExecution(IN BOOLEAN Enable)
 {
-    ULONG Cpu = KeGetCurrentProcessorNumber();
+    KIRQL OldIrql;
+#if defined(_M_IX86) && defined(CONFIG_SMP)
+    BOOLEAN Recursive = KiIsFreezeRecursive();
+#else
+    BOOLEAN Recursive = FALSE;
+#endif
+
+    OldIrql = KiOldIrql;
+    if (!Recursive)
+    {
+        /* Clear the freeze flag while we still own the freeze */
+        KiFreezeFlag = 0;
+
+        /* Cleanup CPU caches */
+        KeFlushCurrentTb();
+    }
+
 #ifdef CONFIG_SMP
     /* Architecture specific thaw code */
     KxThawExecution();
 #endif
 
-    /* Clear the freeze flag */
-    KiFreezeFlag = 0;
-
-    /* Cleanup CPU caches */
-    KeFlushCurrentTb();
-
-    /* Restore the old IRQL */
+    if (!Recursive)
+    {
+        /* Restore the old IRQL */
 #ifndef CONFIG_SMP
-    if (KiOldIrql[Cpu] < DISPATCH_LEVEL)
+        if (OldIrql < DISPATCH_LEVEL)
 #endif
-    KeLowerIrql(KiOldIrql[Cpu]);
+        KeLowerIrql(OldIrql);
+    }
 
     /* Re-enable interrupts */
     KeRestoreInterrupts(Enable);

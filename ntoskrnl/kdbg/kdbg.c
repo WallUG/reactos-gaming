@@ -87,12 +87,8 @@ KdSendPacket(
         PDBGKD_ANY_WAIT_STATE_CHANGE WaitStateChange = (PDBGKD_ANY_WAIT_STATE_CHANGE)MessageHeader->Buffer;
         if (WaitStateChange->NewState == DbgKdLoadSymbolsStateChange)
         {
-            /* Load or unload symbols */
-            PLDR_DATA_TABLE_ENTRY LdrEntry;
-            if (KdbpSymFindModule((PVOID)(ULONG_PTR)WaitStateChange->u.LoadSymbols.BaseOfDll, -1, &LdrEntry))
-            {
-                KdbSymProcessSymbols(LdrEntry, !WaitStateChange->u.LoadSymbols.UnloadSymbols);
-            }
+            KdbSymQueueDeferred((PVOID)(ULONG_PTR)WaitStateChange->u.LoadSymbols.BaseOfDll,
+                                !WaitStateChange->u.LoadSymbols.UnloadSymbols);
             return;
         }
         else if (WaitStateChange->NewState == DbgKdExceptionStateChange)

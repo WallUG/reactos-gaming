@@ -1893,12 +1893,16 @@ KdpQueryPerformanceCounter(IN PKTRAP_FRAME TrapFrame)
     return KeQueryPerformanceCounter(NULL);
 }
 
+static PKPRCB volatile KdpPortLockOwner = NULL;
+static ULONG KdpPortLockRecursion = 0;
+
 BOOLEAN
 NTAPI
 KdEnterDebugger(IN PKTRAP_FRAME TrapFrame,
                 IN PKEXCEPTION_FRAME ExceptionFrame)
 {
     BOOLEAN Enable;
+    PKPRCB CurrentPrcb;
 
     /* Check if we have a trap frame */
     if (TrapFrame)
@@ -1920,9 +1924,29 @@ KdEnterDebugger(IN PKTRAP_FRAME TrapFrame,
     /* Freeze all CPUs, raising also the IRQL to HIGH_LEVEL */
     Enable = KeFreezeExecution(TrapFrame, ExceptionFrame);
 
+    CurrentPrcb = KeGetCurrentPrcb();
+
     /* Lock the port, save its state and set the debugger entered flag */
-    KdpPortLocked[KeGetCurrentProcessorNumber()] =
-        KeTryToAcquireSpinLockAtDpcLevel(&KdpDebuggerLock);
+    if (KdpPortLockOwner == CurrentPrcb)
+    {
+        KdpPortLockRecursion++;
+    }
+    else
+    {
+        ULONG Spin = 0;
+        BOOLEAN Acquired = KeTryToAcquireSpinLockAtDpcLevel(&KdpDebuggerLock);
+        while (!Acquired && (++Spin < 100000UL))
+        {
+            YieldProcessor();
+            KeMemoryBarrier();
+            Acquired = KeTryToAcquireSpinLockAtDpcLevel(&KdpDebuggerLock);
+        }
+        KdpPortLocked = Acquired;
+        if (Acquired)
+        {
+            KdpPortLockOwner = CurrentPrcb;
+        }
+    }
     KdSave(FALSE);
     KdEnteredDebugger = TRUE;
 
@@ -1941,7 +1965,7 @@ KdEnterDebugger(IN PKTRAP_FRAME TrapFrame,
     }
 
     /* Make sure we acquired the port */
-    if (!KdpPortLocked[KeGetCurrentProcessorNumber()])
+    if (!KdpPortLocked && (KdpPortLockOwner != CurrentPrcb))
         KdpDprintf("Port lock was not acquired!\n");
 
     /* Return if interrupts needs to be re-enabled */
@@ -1953,18 +1977,31 @@ NTAPI
 KdExitDebugger(IN BOOLEAN Enable)
 {
     ULONG TimeSlip;
+    PKPRCB CurrentPrcb = KeGetCurrentPrcb();
 
     /* Reset the debugger entered flag, restore the port state and unlock it */
-    KdEnteredDebugger = FALSE;
-    KdRestore(FALSE);
-    if (KdpPortLocked[KeGetCurrentProcessorNumber()])
+    if (KdpPortLockRecursion > 0)
     {
-        KdpPortLocked[KeGetCurrentProcessorNumber()] = FALSE;
-        KdpPortUnlock();
+        KdpPortLockRecursion--;
+    }
+    else
+    {
+        KdEnteredDebugger = FALSE;
+        KdRestore(FALSE);
+        if (KdpPortLocked && (KdpPortLockOwner == CurrentPrcb))
+        {
+            KdpPortLocked = FALSE;
+            KdpPortLockOwner = NULL;
+            KdpPortUnlock();
+        }
     }
 
     /* Unfreeze the CPUs, restoring also the IRQL */
     KeThawExecution(Enable);
+
+#ifdef KDBG
+    KdbSymFlushDeferred();
+#endif
 
     /* Compare time with the one from KdEnterDebugger */
     if (!KdTimerStop.QuadPart)

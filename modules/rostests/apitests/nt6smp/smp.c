@@ -6,6 +6,7 @@
  */
 
 #define COBJMACROS
+#include <stdio.h>
 #include <apitest.h>
 #include <windows.h>
 #include <ndk/extypes.h>
@@ -207,4 +208,85 @@ START_TEST(Nt6SmpParallelism)
            "the slowest of %lu parallel workers took %I64d ticks against %I64d of a single one\n",
            Count, (LONGLONG)MaxTicks.QuadPart, (LONGLONG)SingleTicks.QuadPart);
     }
+}
+
+static DWORD WINAPI
+KdContentionWorker(LPVOID Parameter)
+{
+    CPU_WORKER *Worker = (CPU_WORKER *)Parameter;
+    ULONG Iter;
+    CHAR Msg[64];
+
+    if (!SetThreadAffinityMask(GetCurrentThread(), Worker->Affinity))
+    {
+        Worker->Processor = (DWORD)-1;
+        InterlockedIncrement(Worker->ReadyCount);
+        InterlockedIncrement(&Worker->Finished);
+        return 0;
+    }
+    SwitchToThread();
+    Worker->Processor = QueryCurrentCpu();
+
+    InterlockedIncrement(Worker->ReadyCount);
+    if (Worker->GoEvent != NULL)
+        WaitForSingleObject(Worker->GoEvent, 30000);
+
+    InterlockedIncrement(&Worker->Started);
+
+    for (Iter = 0; Iter < 40; Iter++)
+    {
+        sprintf(Msg, "KDCONT cpu=%lu iter=%lu\n", Worker->Processor, Iter);
+        OutputDebugStringA(Msg);
+    }
+
+    InterlockedIncrement(&Worker->Finished);
+    return 0;
+}
+
+START_TEST(Nt6SmpKdContention)
+{
+    CPU_WORKER Workers[MAX_TEST_CPUS];
+    ULONG CpuCount, Count, Index, WaitMs;
+    HANDLE GoEvent;
+    volatile LONG ReadyCount = 0;
+
+    CpuCount = GetProcessorCount();
+    ok(CpuCount >= 1, "the system reports %lu processors\n", CpuCount);
+    if (CpuCount < 1)
+        return;
+
+    Count = CpuCount < MAX_TEST_CPUS ? CpuCount : MAX_TEST_CPUS;
+    ZeroMemory(Workers, sizeof(Workers));
+
+    GoEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
+    for (Index = 0; Index < Count; Index++)
+    {
+        Workers[Index].Processor = (DWORD)-1;
+        Workers[Index].Affinity = 1UL << Index;
+        Workers[Index].GoEvent = GoEvent;
+        Workers[Index].ReadyCount = &ReadyCount;
+        Workers[Index].Thread = CreateThread(NULL, 0, KdContentionWorker, &Workers[Index],
+                                             0, NULL);
+        ok(Workers[Index].Thread != NULL, "failed to create worker %lu\n", Index);
+    }
+
+    for (WaitMs = 0; WaitMs < 30000 && (ULONG)ReadyCount < Count; WaitMs += 10)
+        Sleep(10);
+
+    if (GoEvent != NULL)
+        SetEvent(GoEvent);
+
+    for (Index = 0; Index < Count; Index++)
+    {
+        DWORD WaitResult;
+        if (Workers[Index].Thread == NULL)
+            continue;
+        WaitResult = WaitForSingleObject(Workers[Index].Thread, 120000);
+        ok(WaitResult == WAIT_OBJECT_0, "worker %lu wait returned %lu\n", Index, WaitResult);
+        ok(Workers[Index].Finished == 1, "worker %lu did not finish\n", Index);
+        CloseHandle(Workers[Index].Thread);
+    }
+
+    if (GoEvent != NULL)
+        CloseHandle(GoEvent);
 }
