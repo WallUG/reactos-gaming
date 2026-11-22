@@ -66,7 +66,11 @@ TestRealtekSequence(VOID)
         Status = BCryptGenerateSymmetricKey(Aes, &AesKeyHandle, KeyObject, ObjectLength, Secret, sizeof(Secret), 0);
         ok_eq_status(Status, STATUS_SUCCESS);
         ok_eq_pointer(AesKeyHandle, (BCRYPT_KEY_HANDLE)KeyObject);
+        Status = BCryptDestroyKey(AesKeyHandle);
+        ok_eq_status(Status, STATUS_SUCCESS);
         Status = BCryptGenerateSymmetricKey(Aes, &AesKeyHandle, KeyObject, ObjectLength - 1, Secret, sizeof(Secret), 0);
+        ok_eq_status(Status, STATUS_BUFFER_TOO_SMALL);
+        Status = BCryptGenerateSymmetricKey(Aes, &AesKeyHandle, KeyObject, 0, Secret, sizeof(Secret), 0);
         ok_eq_status(Status, STATUS_BUFFER_TOO_SMALL);
         Status = BCryptGenerateSymmetricKey(Aes, &AesKeyHandle, KeyObject, ObjectLength, Secret, sizeof(Secret), 0);
         ok_eq_status(Status, STATUS_SUCCESS);
@@ -111,10 +115,28 @@ TestAes(VOID)
 
     Status = BCryptGenerateSymmetricKey(Aes, &Key, NULL, 0, (PUCHAR)AesKey, 15, 0);
     ok_eq_status(Status, STATUS_INVALID_PARAMETER);
+    Status = BCryptGenerateSymmetricKey(Aes, &Key, NULL, 16, (PUCHAR)AesKey, sizeof(AesKey), 0);
+    ok_eq_status(Status, STATUS_INVALID_PARAMETER);
     Status = BCryptGenerateSymmetricKey(Aes, &Key, NULL, 0, (PUCHAR)AesKey, sizeof(AesKey), 0);
     ok_eq_status(Status, STATUS_SUCCESS);
     if (!NT_SUCCESS(Status))
         goto Close;
+
+    Status = BCryptEncrypt(Key, (PUCHAR)AesPlain, 16, NULL, NULL, 16, Output, sizeof(Output), &Result, 0);
+    ok_eq_status(Status, STATUS_INVALID_PARAMETER);
+    Status = BCryptDecrypt(Key, (PUCHAR)AesCbcCipher, 16, NULL, NULL, 16, Decrypted, sizeof(Decrypted), &Result, 0);
+    ok_eq_status(Status, STATUS_INVALID_PARAMETER);
+    Status = BCryptEncrypt(Key, (PUCHAR)AesPlain, 16, (VOID *)Iv, NULL, 0, Output, sizeof(Output), &Result, 0);
+    ok_eq_status(Status, STATUS_INVALID_PARAMETER);
+
+    RtlCopyMemory(Iv, AesIv, sizeof(Iv));
+    Status = BCryptEncrypt(Key, NULL, 0, NULL, Iv, sizeof(Iv), Output, sizeof(Output), &Result, BCRYPT_BLOCK_PADDING);
+    ok_eq_status(Status, STATUS_SUCCESS);
+    ok_eq_ulong(Result, 16UL);
+    RtlCopyMemory(Iv, AesIv, sizeof(Iv));
+    Status = BCryptDecrypt(Key, Output, 16, NULL, Iv, sizeof(Iv), Decrypted, sizeof(Decrypted), &Result, BCRYPT_BLOCK_PADDING);
+    ok_eq_status(Status, STATUS_SUCCESS);
+    ok_eq_ulong(Result, 0UL);
 
     RtlCopyMemory(Iv, AesIv, sizeof(Iv));
     Status = BCryptEncrypt(Key, (PUCHAR)AesPlain, sizeof(AesPlain), NULL, Iv, sizeof(Iv), NULL, 0, &Result, 0);
@@ -188,12 +210,14 @@ TestRsa(VOID)
 {
     static const UCHAR Message[] = "ReactOS ksecdd RSA";
     BCRYPT_ALG_HANDLE Rsa = NULL;
-    BCRYPT_KEY_HANDLE Key = NULL;
+    BCRYPT_KEY_HANDLE Key = NULL, Key8192 = NULL, Key16384 = NULL;
+    BCRYPT_KEY_LENGTHS_STRUCT KeyLengths;
     BCRYPT_OAEP_PADDING_INFO Oaep;
     BCRYPT_RSAKEY_BLOB *Header;
     PUCHAR Blob;
     UCHAR Cipher[128];
     UCHAR Plain[128];
+    ULONG PropVal = 0;
     ULONG Result = 0;
     ULONG BlobLength = 0;
     NTSTATUS Status;
@@ -203,12 +227,52 @@ TestRsa(VOID)
     if (!NT_SUCCESS(Status))
         return;
 
+    RtlZeroMemory(&KeyLengths, sizeof(KeyLengths));
+    Status = BCryptGetProperty(Rsa, BCRYPT_KEY_LENGTHS, (PUCHAR)&KeyLengths, sizeof(KeyLengths), &Result, 0);
+    ok_eq_status(Status, STATUS_SUCCESS);
+    ok_eq_ulong(Result, (ULONG)sizeof(KeyLengths));
+    ok_eq_ulong(KeyLengths.dwMinLength, 512UL);
+    ok_eq_ulong(KeyLengths.dwMaxLength, 8192UL);
+    ok_eq_ulong(KeyLengths.dwIncrement, 64UL);
+
+    Status = BCryptGenerateKeyPair(Rsa, &Key8192, 8192, 0);
+    ok_eq_status(Status, STATUS_SUCCESS);
+    if (NT_SUCCESS(Status))
+    {
+        PropVal = 0;
+        Status = BCryptGetProperty(Key8192, BCRYPT_KEY_LENGTH, (PUCHAR)&PropVal, sizeof(PropVal), &Result, 0);
+        ok_eq_status(Status, STATUS_SUCCESS);
+        ok_eq_ulong(PropVal, 8192UL);
+        PropVal = 0;
+        Status = BCryptGetProperty(Key8192, BCRYPT_KEY_STRENGTH, (PUCHAR)&PropVal, sizeof(PropVal), &Result, 0);
+        ok_eq_status(Status, STATUS_SUCCESS);
+        ok_eq_ulong(PropVal, 8192UL);
+        PropVal = 0;
+        Status = BCryptGetProperty(Key8192, BCRYPT_BLOCK_LENGTH, (PUCHAR)&PropVal, sizeof(PropVal), &Result, 0);
+        ok_eq_status(Status, STATUS_SUCCESS);
+        ok_eq_ulong(PropVal, 1024UL);
+        Status = BCryptDestroyKey(Key8192);
+        ok_eq_status(Status, STATUS_SUCCESS);
+    }
+
+    Status = BCryptGenerateKeyPair(Rsa, &Key16384, 16384, 0);
+    ok_eq_status(Status, STATUS_INVALID_PARAMETER);
+
     Status = BCryptGenerateKeyPair(Rsa, &Key, 1000, 0);
     ok_eq_status(Status, STATUS_INVALID_PARAMETER);
     Status = BCryptGenerateKeyPair(Rsa, &Key, 1024, 0);
     ok_eq_status(Status, STATUS_SUCCESS);
     if (!NT_SUCCESS(Status))
         goto Close;
+
+    PropVal = 0;
+    Status = BCryptGetProperty(Key, BCRYPT_BLOCK_LENGTH, (PUCHAR)&PropVal, sizeof(PropVal), &Result, 0);
+    ok_eq_status(Status, STATUS_SUCCESS);
+    ok_eq_ulong(PropVal, 128UL);
+    PropVal = 0;
+    Status = BCryptGetProperty(Key, BCRYPT_KEY_STRENGTH, (PUCHAR)&PropVal, sizeof(PropVal), &Result, 0);
+    ok_eq_status(Status, STATUS_SUCCESS);
+    ok_eq_ulong(PropVal, 1024UL);
 
     Status = BCryptExportKey(Key, NULL, BCRYPT_RSAPUBLIC_BLOB, NULL, 0, &BlobLength, 0);
     ok_eq_status(Status, STATUS_INVALID_HANDLE);
@@ -267,6 +331,42 @@ TestRsa(VOID)
     ok_eq_ulong(Result, (ULONG)sizeof(Message));
     ok(RtlCompareMemory(Plain, Message, sizeof(Message)) == sizeof(Message), "OAEP round trip mismatch\n");
 
+    Oaep.pszAlgId = L"sha1";
+    Oaep.pbLabel = NULL;
+    Oaep.cbLabel = 0;
+    Status = BCryptEncrypt(Key, (PUCHAR)Message, sizeof(Message), &Oaep, NULL, 0, Cipher, sizeof(Cipher), &Result, BCRYPT_PAD_OAEP);
+    ok_eq_status(Status, STATUS_SUCCESS);
+    Status = BCryptDecrypt(Key, Cipher, sizeof(Cipher), &Oaep, NULL, 0, Plain, sizeof(Plain), &Result, BCRYPT_PAD_OAEP);
+    ok_eq_status(Status, STATUS_SUCCESS);
+    ok_eq_ulong(Result, (ULONG)sizeof(Message));
+
+    Oaep.pszAlgId = BCRYPT_SHA1_ALGORITHM;
+    Oaep.pbLabel = NULL;
+    Oaep.cbLabel = 4;
+    Status = BCryptEncrypt(Key, (PUCHAR)Message, sizeof(Message), &Oaep, NULL, 0, Cipher, sizeof(Cipher), &Result, BCRYPT_PAD_OAEP);
+    ok_eq_status(Status, STATUS_INVALID_PARAMETER);
+    Status = BCryptDecrypt(Key, Cipher, sizeof(Cipher), &Oaep, NULL, 0, Plain, sizeof(Plain), &Result, BCRYPT_PAD_OAEP);
+    ok_eq_status(Status, STATUS_INVALID_PARAMETER);
+
+    Oaep.pszAlgId = BCRYPT_SHA1_ALGORITHM;
+    Oaep.pbLabel = NULL;
+    Oaep.cbLabel = 0;
+    Status = BCryptEncrypt(Key, NULL, 0, NULL, NULL, 0, Cipher, sizeof(Cipher), &Result, BCRYPT_PAD_PKCS1);
+    ok_eq_status(Status, STATUS_SUCCESS);
+    Status = BCryptDecrypt(Key, Cipher, sizeof(Cipher), NULL, NULL, 0, Plain, sizeof(Plain), &Result, BCRYPT_PAD_PKCS1);
+    ok_eq_status(Status, STATUS_SUCCESS);
+    ok_eq_ulong(Result, 0UL);
+    Status = BCryptEncrypt(Key, NULL, 0, &Oaep, NULL, 0, Cipher, sizeof(Cipher), &Result, BCRYPT_PAD_OAEP);
+    ok_eq_status(Status, STATUS_SUCCESS);
+    Status = BCryptDecrypt(Key, Cipher, sizeof(Cipher), &Oaep, NULL, 0, Plain, sizeof(Plain), &Result, BCRYPT_PAD_OAEP);
+    ok_eq_status(Status, STATUS_SUCCESS);
+    ok_eq_ulong(Result, 0UL);
+
+    Status = BCryptEncrypt(Key, (PUCHAR)Message, sizeof(Message), NULL, NULL, 0, Cipher, sizeof(Cipher), &Result, BCRYPT_PAD_NONE);
+    ok_eq_status(Status, STATUS_INVALID_PARAMETER);
+    Status = BCryptEncrypt(Key, (PUCHAR)Message, sizeof(Message), NULL, NULL, 16, Cipher, sizeof(Cipher), &Result, BCRYPT_PAD_PKCS1);
+    ok_eq_status(Status, STATUS_INVALID_PARAMETER);
+
     Status = BCryptDestroyKey(Key);
 
     ok_eq_status(Status, STATUS_SUCCESS);
@@ -280,19 +380,52 @@ VOID
 TestRngAndErrors(VOID)
 {
     BCRYPT_ALG_HANDLE Rng = NULL, Bogus = NULL;
+    BCRYPT_KEY_HANDLE FakeKey = NULL;
     UCHAR First[64], Second[64];
-    ULONG i, NonZero = 0;
+    ULONG i, NonZero = 0, Result = 0;
     NTSTATUS Status;
 
     Status = BCryptOpenAlgorithmProvider(&Bogus, L"FOO", NULL, 0);
     ok_eq_status(Status, STATUS_NOT_FOUND);
     Status = BCryptOpenAlgorithmProvider(&Bogus, BCRYPT_AES_ALGORITHM, L"Nope", 0);
     ok_eq_status(Status, STATUS_NOT_FOUND);
+    Status = BCryptOpenAlgorithmProvider(&Bogus, BCRYPT_AES_ALGORITHM, NULL, 0x1000);
+    ok_eq_status(Status, STATUS_INVALID_PARAMETER);
+    Status = BCryptOpenAlgorithmProvider(&Bogus, BCRYPT_AES_ALGORITHM, NULL, BCRYPT_ALG_HANDLE_HMAC_FLAG);
+    ok_eq_status(Status, STATUS_NOT_SUPPORTED);
+
+    Status = BCryptGenRandom(BCRYPT_RNG_ALG_HANDLE, First, sizeof(First), 0);
+    ok_eq_status(Status, STATUS_INVALID_HANDLE);
+    Status = BCryptCloseAlgorithmProvider(BCRYPT_RNG_ALG_HANDLE, 0);
+    ok_eq_status(Status, STATUS_INVALID_HANDLE);
+    Status = BCryptGetProperty(BCRYPT_RSA_ALG_HANDLE, BCRYPT_ALGORITHM_NAME, NULL, 0, &Result, 0);
+    ok_eq_status(Status, STATUS_INVALID_HANDLE);
+    Status = BCryptSetProperty(BCRYPT_AES_CBC_ALG_HANDLE, BCRYPT_CHAINING_MODE, (PUCHAR)BCRYPT_CHAIN_MODE_CBC, 0x20, 0);
+    ok_eq_status(Status, STATUS_INVALID_HANDLE);
+    Status = BCryptGenerateKeyPair(BCRYPT_RSA_ALG_HANDLE, &FakeKey, 1024, 0);
+    ok_eq_status(Status, STATUS_INVALID_HANDLE);
+    Status = BCryptGenerateSymmetricKey(BCRYPT_AES_CBC_ALG_HANDLE, &FakeKey, NULL, 0, (PUCHAR)AesKey, sizeof(AesKey), 0);
+    ok_eq_status(Status, STATUS_INVALID_HANDLE);
+    Status = BCryptFinalizeKeyPair((BCRYPT_KEY_HANDLE)BCRYPT_RSA_ALG_HANDLE, 0);
+    ok_eq_status(Status, STATUS_INVALID_HANDLE);
+    Status = BCryptDestroyKey((BCRYPT_KEY_HANDLE)BCRYPT_RSA_ALG_HANDLE);
+    ok_eq_status(Status, STATUS_INVALID_HANDLE);
+    Status = BCryptDestroyKey((BCRYPT_KEY_HANDLE)(ULONG_PTR)-1);
+    ok_eq_status(Status, STATUS_INVALID_HANDLE);
+    Status = BCryptEncrypt((BCRYPT_KEY_HANDLE)BCRYPT_AES_CBC_ALG_HANDLE, (PUCHAR)AesPlain, 16, NULL, NULL, 0, First, sizeof(First), &Result, 0);
+    ok_eq_status(Status, STATUS_INVALID_HANDLE);
+    Status = BCryptExportKey((BCRYPT_KEY_HANDLE)BCRYPT_RSA_ALG_HANDLE, NULL, BCRYPT_RSAPUBLIC_BLOB, NULL, 0, &Result, 0);
+    ok_eq_status(Status, STATUS_INVALID_HANDLE);
 
     Status = BCryptOpenAlgorithmProvider(&Rng, BCRYPT_RNG_ALGORITHM, NULL, 0);
     ok_eq_status(Status, STATUS_SUCCESS);
     if (!NT_SUCCESS(Status))
         return;
+
+    Status = BCryptSetProperty(Rng, BCRYPT_CHAINING_MODE, NULL, 0, 0);
+    ok_eq_status(Status, STATUS_INVALID_PARAMETER);
+    Status = BCryptGenRandom(Rng, NULL, 0, 0);
+    ok_eq_status(Status, STATUS_INVALID_PARAMETER);
 
     RtlZeroMemory(First, sizeof(First));
     RtlZeroMemory(Second, sizeof(Second));
@@ -336,8 +469,11 @@ TestEntry(
     Start = KeQueryPerformanceCounter(&Frequency);
     TestRealtekSequence();
     End = KeQueryPerformanceCounter(NULL);
-    trace("Realtek StartDevice sequence (RSA-1024 keygen): %I64u ms\n",
-          (End.QuadPart - Start.QuadPart) * 1000 / Frequency.QuadPart);
+    if (Frequency.QuadPart != 0)
+    {
+        trace("Realtek StartDevice sequence (RSA-1024 keygen): %I64u ms\n",
+              (End.QuadPart - Start.QuadPart) * 1000 / Frequency.QuadPart);
+    }
 
     TestAes();
     TestRsa();

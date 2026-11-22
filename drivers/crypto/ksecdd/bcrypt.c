@@ -22,6 +22,17 @@
 #define KSEC_BCRYPT_KEY_MAGIC 0x59454b4b
 #define KSEC_AES_BLOCK        16
 #define KSEC_RSA_EXPONENT     65537
+#define KSEC_RSA_MAX_BITS     MBEDTLS_MPI_MAX_BITS
+
+#ifndef BCRYPT_PROV_DISPATCH
+#define BCRYPT_PROV_DISPATCH  0x00000001
+#endif
+
+typedef struct _KSEC_BCRYPT_ENTROPY_STATE
+{
+    UCHAR Seed[MBEDTLS_CTR_DRBG_ENTROPY_LEN];
+    BOOLEAN Used;
+} KSEC_BCRYPT_ENTROPY_STATE, *PKSEC_BCRYPT_ENTROPY_STATE;
 
 typedef enum _KSEC_BCRYPT_ALG_ID
 {
@@ -62,16 +73,16 @@ typedef struct _KSEC_BCRYPT_KEY
         struct
         {
             ULONG Bits;
-            KGUARDED_MUTEX Lock;
+            KMUTEX Lock;
             mbedtls_rsa_context Context;
         } Rsa;
     } u;
 } KSEC_BCRYPT_KEY, *PKSEC_BCRYPT_KEY;
 
 static KGUARDED_MUTEX KsecBCryptRngLock;
-static BOOLEAN KsecBCryptRngSeeded;
+static volatile LONG KsecBCryptRngSeeded;
 static mbedtls_ctr_drbg_context KsecBCryptDrbg;
-static ULONG KsecBCryptEntropyCounter;
+static volatile LONG KsecBCryptEntropyCounter;
 
 void *
 KsecMbedCalloc(size_t Count, size_t Size)
@@ -99,42 +110,58 @@ KsecMbedFree(void *Pointer)
 }
 
 static
-int
-KsecBCryptEntropySource(void *Context, unsigned char *Output, size_t Length)
+NTSTATUS
+KsecBCryptGatherSeed(
+    _Out_writes_bytes_(Length) PUCHAR Output,
+    _In_ SIZE_T Length)
 {
     PKSEC_ENTROPY_DATA EntropyData;
+    KSEC_MACHINE_SPECIFIC_COUNTERS Counters;
     UCHAR Digest[64];
-    LARGE_INTEGER Counter;
-    ULONG64 Tsc;
+    LARGE_INTEGER PerfCounter;
+    LONG Seq;
     mbedtls_sha512_context Sha;
-    size_t Chunk;
-
-    UNREFERENCED_PARAMETER(Context);
+    SIZE_T Chunk;
+    NTSTATUS Status = STATUS_SUCCESS;
 
     EntropyData = ExAllocatePoolWithTag(NonPagedPool, sizeof(*EntropyData), KSEC_BCRYPT_TAG);
     if (!EntropyData)
-        return MBEDTLS_ERR_CTR_DRBG_ENTROPY_SOURCE_FAILED;
+        return STATUS_NO_MEMORY;
 
     RtlZeroMemory(EntropyData, sizeof(*EntropyData));
-    KsecGatherEntropyData(EntropyData);
+    if (KeGetCurrentIrql() == PASSIVE_LEVEL && !KeAreApcsDisabled())
+    {
+        KsecGatherEntropyData(EntropyData);
+    }
+    else
+    {
+        EntropyData->CurrentProcessId = PsGetCurrentProcessId();
+        EntropyData->CurrentThreadId = PsGetCurrentThreadId();
+        KeQueryTickCount(&EntropyData->TickCount);
+        KeQuerySystemTime(&EntropyData->SystemTime);
+        EntropyData->PerformanceCounter = KeQueryPerformanceCounter(&EntropyData->PerformanceFrequency);
+        KsecReadMachineSpecificCounters(&EntropyData->MachineSpecificCounters);
+        KsecGenRandom(EntropyData->EnvironmentHash, sizeof(EntropyData->EnvironmentHash));
+    }
 
     while (Length > 0)
     {
-        Counter = KeQueryPerformanceCounter(NULL);
-        Tsc = __rdtsc();
-        KsecBCryptEntropyCounter++;
+        PerfCounter = KeQueryPerformanceCounter(NULL);
+        RtlZeroMemory(&Counters, sizeof(Counters));
+        KsecReadMachineSpecificCounters(&Counters);
+        Seq = InterlockedIncrement(&KsecBCryptEntropyCounter);
 
         mbedtls_sha512_init(&Sha);
         if (mbedtls_sha512_starts_ret(&Sha, 0) != 0 ||
-            mbedtls_sha512_update_ret(&Sha, (PUCHAR)&KsecBCryptEntropyCounter, sizeof(KsecBCryptEntropyCounter)) != 0 ||
-            mbedtls_sha512_update_ret(&Sha, (PUCHAR)&Counter, sizeof(Counter)) != 0 ||
-            mbedtls_sha512_update_ret(&Sha, (PUCHAR)&Tsc, sizeof(Tsc)) != 0 ||
+            mbedtls_sha512_update_ret(&Sha, (PUCHAR)&Seq, sizeof(Seq)) != 0 ||
+            mbedtls_sha512_update_ret(&Sha, (PUCHAR)&PerfCounter, sizeof(PerfCounter)) != 0 ||
+            mbedtls_sha512_update_ret(&Sha, (PUCHAR)&Counters, sizeof(Counters)) != 0 ||
             mbedtls_sha512_update_ret(&Sha, (PUCHAR)EntropyData, sizeof(*EntropyData)) != 0 ||
             mbedtls_sha512_finish_ret(&Sha, Digest) != 0)
         {
             mbedtls_sha512_free(&Sha);
-            ExFreePoolWithTag(EntropyData, KSEC_BCRYPT_TAG);
-            return MBEDTLS_ERR_CTR_DRBG_ENTROPY_SOURCE_FAILED;
+            Status = STATUS_INTERNAL_ERROR;
+            goto Cleanup;
         }
         mbedtls_sha512_free(&Sha);
 
@@ -144,9 +171,27 @@ KsecBCryptEntropySource(void *Context, unsigned char *Output, size_t Length)
         Length -= Chunk;
     }
 
-    mbedtls_platform_zeroize(Digest, sizeof(Digest));
-    mbedtls_platform_zeroize(EntropyData, sizeof(*EntropyData));
+Cleanup:
+    RtlSecureZeroMemory(Digest, sizeof(Digest));
+    RtlSecureZeroMemory(&Counters, sizeof(Counters));
+    RtlSecureZeroMemory(EntropyData, sizeof(*EntropyData));
     ExFreePoolWithTag(EntropyData, KSEC_BCRYPT_TAG);
+    return Status;
+}
+
+static
+int
+KsecBCryptEntropyCallback(void *Context, unsigned char *Output, size_t Length)
+{
+    PKSEC_BCRYPT_ENTROPY_STATE State = Context;
+
+    if (!State || State->Used || Length > sizeof(State->Seed))
+        return MBEDTLS_ERR_CTR_DRBG_ENTROPY_SOURCE_FAILED;
+
+    if (Length > 0)
+        RtlCopyMemory(Output, State->Seed, Length);
+    State->Used = TRUE;
+    RtlSecureZeroMemory(State->Seed, sizeof(State->Seed));
     return 0;
 }
 
@@ -158,27 +203,41 @@ KsecBCryptRandom(
     _In_ BOOLEAN UseEntropyInBuffer)
 {
     static const UCHAR Personalization[] = "ReactOS ksecdd BCryptGenRandom";
+    KSEC_BCRYPT_ENTROPY_STATE EntropyState;
     NTSTATUS Status = STATUS_SUCCESS;
     SIZE_T Chunk;
     SIZE_T Offset;
 
-    KeAcquireGuardedMutex(&KsecBCryptRngLock);
-
-    if (!KsecBCryptRngSeeded)
+    if (InterlockedCompareExchange(&KsecBCryptRngSeeded, 0, 0) == 0)
     {
-        mbedtls_ctr_drbg_init(&KsecBCryptDrbg);
-        if (mbedtls_ctr_drbg_seed(&KsecBCryptDrbg,
-                                  KsecBCryptEntropySource,
-                                  NULL,
-                                  Personalization,
-                                  sizeof(Personalization) - 1) != 0)
+        Status = KsecBCryptGatherSeed(EntropyState.Seed, sizeof(EntropyState.Seed));
+        if (!NT_SUCCESS(Status))
+            return Status;
+        EntropyState.Used = FALSE;
+
+        KeAcquireGuardedMutex(&KsecBCryptRngLock);
+        if (InterlockedCompareExchange(&KsecBCryptRngSeeded, 0, 0) == 0)
         {
-            mbedtls_ctr_drbg_free(&KsecBCryptDrbg);
-            Status = STATUS_INTERNAL_ERROR;
-            goto Exit;
+            mbedtls_ctr_drbg_init(&KsecBCryptDrbg);
+            if (mbedtls_ctr_drbg_seed(&KsecBCryptDrbg,
+                                      KsecBCryptEntropyCallback,
+                                      &EntropyState,
+                                      Personalization,
+                                      sizeof(Personalization) - 1) != 0)
+            {
+                mbedtls_ctr_drbg_free(&KsecBCryptDrbg);
+                KeReleaseGuardedMutex(&KsecBCryptRngLock);
+                RtlSecureZeroMemory(&EntropyState, sizeof(EntropyState));
+                return STATUS_INTERNAL_ERROR;
+            }
+            KsecBCryptDrbg.p_entropy = NULL;
+            InterlockedExchange(&KsecBCryptRngSeeded, 1);
         }
-        KsecBCryptRngSeeded = TRUE;
+        KeReleaseGuardedMutex(&KsecBCryptRngLock);
+        RtlSecureZeroMemory(&EntropyState, sizeof(EntropyState));
     }
+
+    KeAcquireGuardedMutex(&KsecBCryptRngLock);
 
     if (UseEntropyInBuffer)
     {
@@ -195,6 +254,30 @@ KsecBCryptRandom(
 
     for (Offset = 0; Offset < Length; Offset += Chunk)
     {
+        if (KsecBCryptDrbg.reseed_counter >= KsecBCryptDrbg.reseed_interval)
+        {
+            KeReleaseGuardedMutex(&KsecBCryptRngLock);
+            Status = KsecBCryptGatherSeed(EntropyState.Seed, sizeof(EntropyState.Seed));
+            if (!NT_SUCCESS(Status))
+                return Status;
+            EntropyState.Used = FALSE;
+
+            KeAcquireGuardedMutex(&KsecBCryptRngLock);
+            if (KsecBCryptDrbg.reseed_counter >= KsecBCryptDrbg.reseed_interval)
+            {
+                KsecBCryptDrbg.p_entropy = &EntropyState;
+                if (mbedtls_ctr_drbg_reseed(&KsecBCryptDrbg, NULL, 0) != 0)
+                {
+                    KsecBCryptDrbg.p_entropy = NULL;
+                    RtlSecureZeroMemory(&EntropyState, sizeof(EntropyState));
+                    Status = STATUS_INTERNAL_ERROR;
+                    goto Exit;
+                }
+                KsecBCryptDrbg.p_entropy = NULL;
+            }
+            RtlSecureZeroMemory(&EntropyState, sizeof(EntropyState));
+        }
+
         Chunk = min(Length - Offset, (SIZE_T)MBEDTLS_CTR_DRBG_MAX_REQUEST);
         if (mbedtls_ctr_drbg_random(&KsecBCryptDrbg, Buffer + Offset, Chunk) != 0)
         {
@@ -224,7 +307,21 @@ NTAPI
 KsecInitializeBCrypt(VOID)
 {
     KeInitializeGuardedMutex(&KsecBCryptRngLock);
-    KsecBCryptRngSeeded = FALSE;
+    InterlockedExchange(&KsecBCryptRngSeeded, 0);
+}
+
+static
+BOOLEAN
+KsecBCryptIsNoMemoryError(int Error)
+{
+    int Neg;
+
+    if (Error >= 0)
+        return FALSE;
+
+    Neg = -Error;
+    return (Neg & 0x007F) == -MBEDTLS_ERR_MPI_ALLOC_FAILED ||
+           (Neg & 0xFF80) == -MBEDTLS_ERR_MD_ALLOC_FAILED;
 }
 
 static
@@ -233,9 +330,22 @@ KsecBCryptMapError(int Error)
 {
     if (Error == 0)
         return STATUS_SUCCESS;
-    if (Error == MBEDTLS_ERR_MPI_ALLOC_FAILED || Error == MBEDTLS_ERR_MD_ALLOC_FAILED)
+    if (KsecBCryptIsNoMemoryError(Error))
         return STATUS_NO_MEMORY;
     return STATUS_INTERNAL_ERROR;
+}
+
+static
+BOOLEAN
+KsecBCryptIsValidHandle(PVOID Handle)
+{
+    if (!Handle)
+        return FALSE;
+    if (((ULONG_PTR)Handle & 1) != 0)
+        return FALSE;
+    if ((ULONG_PTR)Handle < (ULONG_PTR)MmSystemRangeStart)
+        return FALSE;
+    return TRUE;
 }
 
 static
@@ -244,7 +354,7 @@ KsecBCryptGetAlg(BCRYPT_ALG_HANDLE Handle)
 {
     PKSEC_BCRYPT_ALG Alg = Handle;
 
-    if (!Alg || Alg->Magic != KSEC_BCRYPT_ALG_MAGIC)
+    if (!KsecBCryptIsValidHandle(Alg) || Alg->Magic != KSEC_BCRYPT_ALG_MAGIC)
         return NULL;
     return Alg;
 }
@@ -255,7 +365,7 @@ KsecBCryptGetKey(BCRYPT_KEY_HANDLE Handle)
 {
     PKSEC_BCRYPT_KEY Key = Handle;
 
-    if (!Key || Key->Magic != KSEC_BCRYPT_KEY_MAGIC)
+    if (!KsecBCryptIsValidHandle(Key) || Key->Magic != KSEC_BCRYPT_KEY_MAGIC)
         return NULL;
     return Key;
 }
@@ -377,6 +487,8 @@ BCryptOpenAlgorithmProvider(
 
     *phAlgorithm = NULL;
 
+    if (dwFlags & ~(BCRYPT_PROV_DISPATCH | BCRYPT_ALG_HANDLE_HMAC_FLAG | BCRYPT_HASH_REUSABLE_FLAG))
+        return STATUS_INVALID_PARAMETER;
     if (dwFlags != 0)
         return STATUS_NOT_SUPPORTED;
 
@@ -447,10 +559,10 @@ BCryptGenRandom(
             return STATUS_INVALID_HANDLE;
     }
 
-    if (cbBuffer == 0)
-        return STATUS_SUCCESS;
     if (!pbBuffer)
         return STATUS_INVALID_PARAMETER;
+    if (cbBuffer == 0)
+        return STATUS_SUCCESS;
 
     return KsecBCryptRandom(pbBuffer, cbBuffer, (dwFlags & BCRYPT_RNG_USE_ENTROPY_IN_BUFFER) != 0);
 }
@@ -490,7 +602,7 @@ KsecBCryptGetAlgProperty(
         if (!wcscmp(Property, BCRYPT_KEY_LENGTHS))
         {
             Lengths.dwMinLength = 512;
-            Lengths.dwMaxLength = 16384;
+            Lengths.dwMaxLength = KSEC_RSA_MAX_BITS;
             Lengths.dwIncrement = 64;
             return KsecBCryptReturnProperty(&Lengths, sizeof(Lengths), Output, OutputLength, ResultLength);
         }
@@ -520,15 +632,19 @@ KsecBCryptGetKeyProperty(
     {
         if (!wcscmp(Property, BCRYPT_BLOCK_LENGTH))
             return KsecBCryptReturnUlong(KSEC_AES_BLOCK, Output, OutputLength, ResultLength);
-        if (!wcscmp(Property, BCRYPT_KEY_LENGTH))
+        if (!wcscmp(Property, BCRYPT_KEY_LENGTH) ||
+            !wcscmp(Property, BCRYPT_KEY_STRENGTH))
             return KsecBCryptReturnUlong(Key->u.Aes.SecretLength * 8, Output, OutputLength, ResultLength);
         if (!wcscmp(Property, BCRYPT_CHAINING_MODE))
             return KsecBCryptReturnString(KsecBCryptModeName(Key->u.Aes.Mode), Output, OutputLength, ResultLength);
     }
     else if (Key->Id == KsecAlgRsa)
     {
-        if (!wcscmp(Property, BCRYPT_KEY_LENGTH))
+        if (!wcscmp(Property, BCRYPT_KEY_LENGTH) ||
+            !wcscmp(Property, BCRYPT_KEY_STRENGTH))
             return KsecBCryptReturnUlong(Key->u.Rsa.Bits, Output, OutputLength, ResultLength);
+        if (!wcscmp(Property, BCRYPT_BLOCK_LENGTH))
+            return KsecBCryptReturnUlong(Key->u.Rsa.Bits / 8, Output, OutputLength, ResultLength);
     }
 
     return STATUS_NOT_SUPPORTED;
@@ -577,7 +693,7 @@ BCryptSetProperty(
     KSEC_BCRYPT_MODE Mode;
     NTSTATUS Status;
 
-    if (!pszProperty)
+    if (!pszProperty || !pbInput)
         return STATUS_INVALID_PARAMETER;
     if (dwFlags != 0)
         return STATUS_INVALID_PARAMETER;
@@ -630,6 +746,8 @@ BCryptGenerateSymmetricKey(
 
     if (pbKeyObject)
     {
+        if (!KsecBCryptIsValidHandle(pbKeyObject))
+            return STATUS_INVALID_PARAMETER;
         if (cbKeyObject < sizeof(KSEC_BCRYPT_KEY))
             return STATUS_BUFFER_TOO_SMALL;
         Key = (PKSEC_BCRYPT_KEY)pbKeyObject;
@@ -637,6 +755,8 @@ BCryptGenerateSymmetricKey(
     }
     else
     {
+        if (cbKeyObject != 0)
+            return STATUS_INVALID_PARAMETER;
         Key = ExAllocatePoolWithTag(NonPagedPool, sizeof(*Key), KSEC_BCRYPT_TAG);
         if (!Key)
             return STATUS_NO_MEMORY;
@@ -684,7 +804,7 @@ BCryptGenerateKeyPair(
         return STATUS_NOT_SUPPORTED;
     if (!phKey || dwFlags != 0)
         return STATUS_INVALID_PARAMETER;
-    if (dwLength < 512 || dwLength > 16384 || (dwLength % 64) != 0)
+    if (dwLength < 512 || dwLength > KSEC_RSA_MAX_BITS || (dwLength % 64) != 0)
         return STATUS_INVALID_PARAMETER;
 
     Key = ExAllocatePoolWithTag(NonPagedPool, sizeof(*Key), KSEC_BCRYPT_TAG);
@@ -696,7 +816,7 @@ BCryptGenerateKeyPair(
     Key->OwnsMemory = TRUE;
     Key->Finalized = FALSE;
     Key->u.Rsa.Bits = dwLength;
-    KeInitializeGuardedMutex(&Key->u.Rsa.Lock);
+    KeInitializeMutex(&Key->u.Rsa.Lock, 0);
     mbedtls_rsa_init(&Key->u.Rsa.Context, MBEDTLS_RSA_PKCS_V15, 0);
     Key->Magic = KSEC_BCRYPT_KEY_MAGIC;
 
@@ -718,10 +838,10 @@ BCryptFinalizeKeyPair(
     if (dwFlags != 0)
         return STATUS_INVALID_PARAMETER;
 
-    KeAcquireGuardedMutex(&Key->u.Rsa.Lock);
+    KeWaitForSingleObject(&Key->u.Rsa.Lock, Executive, KernelMode, FALSE, NULL);
     if (Key->Finalized)
     {
-        KeReleaseGuardedMutex(&Key->u.Rsa.Lock);
+        KeReleaseMutex(&Key->u.Rsa.Lock, FALSE);
         return STATUS_INVALID_HANDLE;
     }
 
@@ -732,7 +852,7 @@ BCryptFinalizeKeyPair(
                                 KSEC_RSA_EXPONENT);
     if (Error == 0)
         Key->Finalized = TRUE;
-    KeReleaseGuardedMutex(&Key->u.Rsa.Lock);
+    KeReleaseMutex(&Key->u.Rsa.Lock, FALSE);
 
     if (Error != 0)
         DPRINT1("mbedtls_rsa_gen_key(%lu) failed: -0x%x\n", Key->u.Rsa.Bits, -Error);
@@ -825,7 +945,8 @@ KsecBCryptAesEncrypt(
         }
         else
         {
-            RtlCopyMemory(Block, Input + Offset, Remaining);
+            if (Remaining > 0)
+                RtlCopyMemory(Block, Input + Offset, Remaining);
             RtlFillMemory(Block + Remaining, KSEC_AES_BLOCK - Remaining, (UCHAR)(KSEC_AES_BLOCK - Remaining));
         }
 
@@ -938,7 +1059,8 @@ KsecBCryptAesDecrypt(
         RtlCopyMemory(Cipher, Input + Offset, KSEC_AES_BLOCK);
         if (Padding && Offset == InputLength - KSEC_AES_BLOCK)
         {
-            RtlCopyMemory(Output + Offset, Last, KSEC_AES_BLOCK - PadLength);
+            if (KSEC_AES_BLOCK - PadLength > 0)
+                RtlCopyMemory(Output + Offset, Last, KSEC_AES_BLOCK - PadLength);
         }
         else
         {
@@ -967,14 +1089,16 @@ KsecBCryptOaepHash(
 
     if (!Info || !Info->pszAlgId)
         return STATUS_INVALID_PARAMETER;
+    if (Info->cbLabel != 0 && !Info->pbLabel)
+        return STATUS_INVALID_PARAMETER;
 
-    if (!wcscmp(Info->pszAlgId, BCRYPT_SHA1_ALGORITHM))
+    if (!_wcsicmp(Info->pszAlgId, BCRYPT_SHA1_ALGORITHM))
         *Hash = MBEDTLS_MD_SHA1;
-    else if (!wcscmp(Info->pszAlgId, BCRYPT_SHA256_ALGORITHM))
+    else if (!_wcsicmp(Info->pszAlgId, BCRYPT_SHA256_ALGORITHM))
         *Hash = MBEDTLS_MD_SHA256;
-    else if (!wcscmp(Info->pszAlgId, BCRYPT_SHA384_ALGORITHM))
+    else if (!_wcsicmp(Info->pszAlgId, BCRYPT_SHA384_ALGORITHM))
         *Hash = MBEDTLS_MD_SHA384;
-    else if (!wcscmp(Info->pszAlgId, BCRYPT_SHA512_ALGORITHM))
+    else if (!_wcsicmp(Info->pszAlgId, BCRYPT_SHA512_ALGORITHM))
         *Hash = MBEDTLS_MD_SHA512;
     else
         return STATUS_NOT_SUPPORTED;
@@ -997,19 +1121,19 @@ KsecBCryptRsaCrypt(
     _Out_ ULONG *ResultLength,
     _In_ ULONG Flags)
 {
+    static const UCHAR EmptyByte = 0;
     mbedtls_rsa_context *Rsa = &Key->u.Rsa.Context;
     mbedtls_md_type_t Hash = MBEDTLS_MD_NONE;
     PUCHAR Label = NULL;
     SIZE_T LabelLength = 0;
     PUCHAR Temp = NULL;
-    PUCHAR Padded = NULL;
+    const UCHAR *SafeInput;
+    const UCHAR *SafeLabel;
     SIZE_T KeyBytes;
     size_t Plain = 0;
     NTSTATUS Status;
     int Error;
 
-    if (!Key->Finalized)
-        return STATUS_INVALID_HANDLE;
     if (Flags != BCRYPT_PAD_NONE && Flags != BCRYPT_PAD_PKCS1 && Flags != BCRYPT_PAD_OAEP)
         return STATUS_INVALID_PARAMETER;
     if (InputLength && !Input)
@@ -1022,31 +1146,53 @@ KsecBCryptRsaCrypt(
             return Status;
     }
 
+    SafeInput = Input ? Input : &EmptyByte;
+    SafeLabel = Label ? Label : &EmptyByte;
+
+    KeWaitForSingleObject(&Key->u.Rsa.Lock, Executive, KernelMode, FALSE, NULL);
+    if (!Key->Finalized)
+    {
+        KeReleaseMutex(&Key->u.Rsa.Lock, FALSE);
+        return STATUS_INVALID_HANDLE;
+    }
+
     KeyBytes = mbedtls_rsa_get_len(Rsa);
 
     if (Encrypt && !Output)
     {
+        KeReleaseMutex(&Key->u.Rsa.Lock, FALSE);
         *ResultLength = (ULONG)KeyBytes;
         return STATUS_SUCCESS;
     }
     if (Encrypt && OutputLength < KeyBytes)
     {
+        KeReleaseMutex(&Key->u.Rsa.Lock, FALSE);
         *ResultLength = (ULONG)KeyBytes;
         return STATUS_BUFFER_TOO_SMALL;
     }
+    if (Flags == BCRYPT_PAD_NONE && InputLength != KeyBytes)
+    {
+        KeReleaseMutex(&Key->u.Rsa.Lock, FALSE);
+        return STATUS_INVALID_PARAMETER;
+    }
     if (InputLength > KeyBytes)
+    {
+        KeReleaseMutex(&Key->u.Rsa.Lock, FALSE);
         return STATUS_INVALID_PARAMETER;
-    if (!Encrypt && Flags != BCRYPT_PAD_NONE && InputLength != KeyBytes)
+    }
+    if (!Encrypt && InputLength != KeyBytes)
+    {
+        KeReleaseMutex(&Key->u.Rsa.Lock, FALSE);
         return STATUS_INVALID_PARAMETER;
+    }
 
-    Temp = ExAllocatePoolWithTag(NonPagedPool, KeyBytes * 2, KSEC_BCRYPT_TAG);
+    Temp = ExAllocatePoolWithTag(NonPagedPool, KeyBytes, KSEC_BCRYPT_TAG);
     if (!Temp)
+    {
+        KeReleaseMutex(&Key->u.Rsa.Lock, FALSE);
         return STATUS_NO_MEMORY;
-    Padded = Temp + KeyBytes;
-    RtlZeroMemory(Padded, KeyBytes);
-    RtlCopyMemory(Padded + KeyBytes - InputLength, Input, InputLength);
+    }
 
-    KeAcquireGuardedMutex(&Key->u.Rsa.Lock);
     if (Flags == BCRYPT_PAD_OAEP)
         mbedtls_rsa_set_padding(Rsa, MBEDTLS_RSA_PKCS_V21, Hash);
     else
@@ -1055,41 +1201,41 @@ KsecBCryptRsaCrypt(
     if (Encrypt)
     {
         if (Flags == BCRYPT_PAD_NONE)
-            Error = mbedtls_rsa_public(Rsa, Padded, Temp);
+            Error = mbedtls_rsa_public(Rsa, SafeInput, Temp);
         else if (Flags == BCRYPT_PAD_PKCS1)
             Error = mbedtls_rsa_rsaes_pkcs1_v15_encrypt(Rsa, KsecBCryptRngCallback, NULL,
-                                                        MBEDTLS_RSA_PUBLIC, InputLength, Input, Temp);
+                                                        MBEDTLS_RSA_PUBLIC, InputLength, SafeInput, Temp);
         else
             Error = mbedtls_rsa_rsaes_oaep_encrypt(Rsa, KsecBCryptRngCallback, NULL,
-                                                   MBEDTLS_RSA_PUBLIC, Label, LabelLength,
-                                                   InputLength, Input, Temp);
+                                                   MBEDTLS_RSA_PUBLIC, SafeLabel, LabelLength,
+                                                   InputLength, SafeInput, Temp);
         Plain = KeyBytes;
     }
     else
     {
         if (Flags == BCRYPT_PAD_NONE)
         {
-            Error = mbedtls_rsa_private(Rsa, KsecBCryptRngCallback, NULL, Padded, Temp);
+            Error = mbedtls_rsa_private(Rsa, KsecBCryptRngCallback, NULL, SafeInput, Temp);
             Plain = KeyBytes;
         }
         else if (Flags == BCRYPT_PAD_PKCS1)
         {
             Error = mbedtls_rsa_rsaes_pkcs1_v15_decrypt(Rsa, KsecBCryptRngCallback, NULL,
-                                                        MBEDTLS_RSA_PRIVATE, &Plain, Input,
+                                                        MBEDTLS_RSA_PRIVATE, &Plain, SafeInput,
                                                         Temp, KeyBytes);
         }
         else
         {
             Error = mbedtls_rsa_rsaes_oaep_decrypt(Rsa, KsecBCryptRngCallback, NULL,
-                                                   MBEDTLS_RSA_PRIVATE, Label, LabelLength,
-                                                   &Plain, Input, Temp, KeyBytes);
+                                                   MBEDTLS_RSA_PRIVATE, SafeLabel, LabelLength,
+                                                   &Plain, SafeInput, Temp, KeyBytes);
         }
     }
-    KeReleaseGuardedMutex(&Key->u.Rsa.Lock);
+    KeReleaseMutex(&Key->u.Rsa.Lock, FALSE);
 
     if (Error != 0)
     {
-        Status = (Error == MBEDTLS_ERR_MPI_ALLOC_FAILED) ? STATUS_NO_MEMORY : STATUS_INVALID_PARAMETER;
+        Status = KsecBCryptIsNoMemoryError(Error) ? STATUS_NO_MEMORY : STATUS_INVALID_PARAMETER;
         goto Exit;
     }
 
@@ -1105,11 +1251,12 @@ KsecBCryptRsaCrypt(
         goto Exit;
     }
 
-    RtlCopyMemory(Output, Temp, Plain);
+    if (Plain > 0)
+        RtlCopyMemory(Output, Temp, Plain);
     Status = STATUS_SUCCESS;
 
 Exit:
-    mbedtls_platform_zeroize(Temp, KeyBytes * 2);
+    RtlSecureZeroMemory(Temp, KeyBytes);
     ExFreePoolWithTag(Temp, KSEC_BCRYPT_TAG);
     return Status;
 }
@@ -1138,13 +1285,17 @@ KsecBCryptCrypt(
 
     if (Key->Id == KsecAlgRsa)
     {
-        if (pbIV)
+        if (pbIV || cbIV != 0)
             return STATUS_INVALID_PARAMETER;
         return KsecBCryptRsaCrypt(Key, Encrypt, pbInput, cbInput, pPaddingInfo,
                                   pbOutput, cbOutput, pcbResult, dwFlags);
     }
 
+    if (pPaddingInfo)
+        return STATUS_INVALID_PARAMETER;
     if (dwFlags & ~BCRYPT_BLOCK_PADDING)
+        return STATUS_INVALID_PARAMETER;
+    if (!pbIV && cbIV != 0)
         return STATUS_INVALID_PARAMETER;
     if (pbIV && Key->u.Aes.Mode == KsecModeEcb)
         return STATUS_INVALID_PARAMETER;
@@ -1232,8 +1383,12 @@ KsecBCryptExportRsa(
     else
         return STATUS_NOT_SUPPORTED;
 
+    KeWaitForSingleObject(&Key->u.Rsa.Lock, Executive, KernelMode, FALSE, NULL);
     if (!Key->Finalized)
+    {
+        KeReleaseMutex(&Key->u.Rsa.Lock, FALSE);
         return STATUS_INVALID_HANDLE;
+    }
 
     Header.Magic = Magic;
     Header.BitLength = Key->u.Rsa.Bits;
@@ -1254,14 +1409,19 @@ KsecBCryptExportRsa(
 
     *ResultLength = (ULONG)Needed;
     if (!Output)
+    {
+        KeReleaseMutex(&Key->u.Rsa.Lock, FALSE);
         return STATUS_SUCCESS;
+    }
     if (OutputLength < Needed)
+    {
+        KeReleaseMutex(&Key->u.Rsa.Lock, FALSE);
         return STATUS_BUFFER_TOO_SMALL;
+    }
 
     RtlCopyMemory(Output, &Header, sizeof(Header));
     Cursor = Output + sizeof(Header);
 
-    KeAcquireGuardedMutex(&Key->u.Rsa.Lock);
     Status = KsecBCryptWriteMpi(&Rsa->E, Header.cbPublicExp, &Cursor);
     if (NT_SUCCESS(Status))
         Status = KsecBCryptWriteMpi(&Rsa->N, Header.cbModulus, &Cursor);
@@ -1281,7 +1441,7 @@ KsecBCryptExportRsa(
         if (NT_SUCCESS(Status))
             Status = KsecBCryptWriteMpi(&Rsa->D, Header.cbModulus, &Cursor);
     }
-    KeReleaseGuardedMutex(&Key->u.Rsa.Lock);
+    KeReleaseMutex(&Key->u.Rsa.Lock, FALSE);
 
     return Status;
 }

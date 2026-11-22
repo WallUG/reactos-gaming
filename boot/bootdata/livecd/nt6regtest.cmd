@@ -404,6 +404,13 @@ if exist "%WINDIR%\bin\PsProcessLayout_drv.sys" (
     dbgprint --process --timeout 180 "%WINDIR%\bin\kmtest.exe PsProcessLayout"
 )
 
+rem The kernel mode CNG (BCrypt* in ksecdd.sys): the driver de audio HDA de
+rem Realtek depende de estas doce funciones.
+if exist "%WINDIR%\bin\KsecBCrypt_drv.sys" (
+    dbgprint NT6SUITE KsecBCrypt
+    dbgprint --process --timeout 180 "%WINDIR%\bin\kmtest.exe KsecBCrypt"
+)
+
 rem The NT 6.0 implicit activation context has to redirect the window
 rem classes to their versioned name, and an API set with an in-tree
 rem equivalent has to load and its function has to work.

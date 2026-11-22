@@ -80,6 +80,11 @@ KsecDdDispatch(
     PDEVICE_OBJECT DeviceObject,
     PIRP Irp);
 
+VOID
+NTAPI
+KsecReadMachineSpecificCounters(
+    _Out_ PKSEC_MACHINE_SPECIFIC_COUNTERS MachineSpecificCounters);
+
 NTSTATUS
 NTAPI
 KsecGatherEntropyData(
