@@ -1525,8 +1525,11 @@ PiControlQueryRemoveDevice(
         return STATUS_NO_SUCH_DEVICE;
     }
 
-    UNIMPLEMENTED;
-    Status = STATUS_NOT_IMPLEMENTED;
+    Status = PiPerformSyncDeviceAction(DeviceObject, PiActionRemoveDevice);
+    if (Status == STATUS_PLUGPLAY_QUERY_VETOED)
+    {
+        ControlData->VetoType = PNP_VetoDevice;
+    }
 
     ObDereferenceObject(DeviceObject);
 

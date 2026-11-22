@@ -3775,8 +3775,70 @@ PNP_UninstallDevInst(
     LPWSTR pDeviceID,
     DWORD ulFlags)
 {
-    UNIMPLEMENTED;
-    return CR_CALL_NOT_IMPLEMENTED;
+    HKEY hDeviceKey = NULL;
+    WCHAR szDriver[MAX_PATH];
+    DWORD dwSize, dwType, dwError;
+    PWSTR pSep;
+
+    UNREFERENCED_PARAMETER(hBinding);
+
+    DPRINT("PNP_UninstallDevInst(%p %S 0x%08lx)\n", hBinding, pDeviceID, ulFlags);
+
+    if (ulFlags != 0)
+        return CR_INVALID_FLAG;
+
+    if (!IsValidDeviceInstanceID(pDeviceID) ||
+        IsRootDeviceInstanceID(pDeviceID))
+        return CR_INVALID_DEVINST;
+
+    dwError = RegOpenKeyExW(hEnumKey,
+                            pDeviceID,
+                            0,
+                            KEY_QUERY_VALUE,
+                            &hDeviceKey);
+    if (dwError != ERROR_SUCCESS)
+    {
+        if (dwError == ERROR_FILE_NOT_FOUND)
+            return CR_NO_SUCH_DEVNODE;
+        return CR_REGISTRY_ERROR;
+    }
+
+    dwSize = sizeof(szDriver) - sizeof(WCHAR);
+    dwType = 0;
+    if (RegQueryValueExW(hDeviceKey,
+                         L"Driver",
+                         NULL,
+                         &dwType,
+                         (LPBYTE)szDriver,
+                         &dwSize) == ERROR_SUCCESS &&
+        dwType == REG_SZ &&
+        dwSize >= sizeof(WCHAR))
+    {
+        szDriver[dwSize / sizeof(WCHAR)] = UNICODE_NULL;
+        if (szDriver[0] != UNICODE_NULL)
+            SHDeleteKeyW(hClassKey, szDriver);
+    }
+
+    RegCloseKey(hDeviceKey);
+
+    dwError = SHDeleteKeyW(hEnumKey, pDeviceID);
+    if (dwError != ERROR_SUCCESS && dwError != ERROR_FILE_NOT_FOUND)
+        return CR_REGISTRY_ERROR;
+
+    pSep = wcsrchr(pDeviceID, L'\\');
+    if (pSep != NULL)
+    {
+        WCHAR szParent[MAX_DEVICE_ID_LEN];
+        SIZE_T cchParent = (SIZE_T)(pSep - pDeviceID);
+        if (cchParent > 0 && cchParent < ARRAYSIZE(szParent))
+        {
+            CopyMemory(szParent, pDeviceID, cchParent * sizeof(WCHAR));
+            szParent[cchParent] = UNICODE_NULL;
+            RegDeleteKeyW(hEnumKey, szParent);
+        }
+    }
+
+    return CR_SUCCESS;
 }
 
 
@@ -3994,8 +4056,20 @@ PNP_QueryRemove(
     Status = NtPlugPlayControl(PlugPlayControlQueryAndRemoveDevice,
                                &PlugPlayData,
                                sizeof(PlugPlayData));
-    if (!NT_SUCCESS(Status))
+    if (Status == STATUS_NO_SUCH_DEVICE)
+    {
+        ret = CR_NO_SUCH_DEVNODE;
+    }
+    else if (Status == STATUS_PLUGPLAY_QUERY_VETOED)
+    {
+        if (pVetoType != NULL)
+            *pVetoType = PlugPlayData.VetoType;
+        ret = CR_REMOVE_VETOED;
+    }
+    else if (!NT_SUCCESS(Status))
+    {
         ret = NtStatusToCrError(Status);
+    }
 
     return ret;
 }
@@ -4042,8 +4116,20 @@ PNP_RequestDeviceEject(
     Status = NtPlugPlayControl(PlugPlayControlQueryAndRemoveDevice,
                                &PlugPlayData,
                                sizeof(PlugPlayData));
-    if (!NT_SUCCESS(Status))
+    if (Status == STATUS_NO_SUCH_DEVICE)
+    {
+        ret = CR_NO_SUCH_DEVNODE;
+    }
+    else if (Status == STATUS_PLUGPLAY_QUERY_VETOED)
+    {
+        if (pVetoType != NULL)
+            *pVetoType = PlugPlayData.VetoType;
+        ret = CR_REMOVE_VETOED;
+    }
+    else if (!NT_SUCCESS(Status))
+    {
         ret = NtStatusToCrError(Status);
+    }
 
     return ret;
 }

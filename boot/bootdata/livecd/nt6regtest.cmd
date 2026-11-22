@@ -10,6 +10,8 @@ if exist "%WINDIR%\bin\nt6smp_apitest.exe" (
     dbgprint --process --timeout 180 "%WINDIR%\bin\nt6smp_apitest.exe Nt6SmpKdContention"
     dbgprint NT6SUITE Nt6SmpTlbCoherency
     dbgprint --process --timeout 180 "%WINDIR%\bin\nt6smp_apitest.exe Nt6SmpTlbCoherency"
+    dbgprint NT6SUITE Nt6DevMgmtUninstall
+    dbgprint --process --timeout 180 "%WINDIR%\bin\nt6smp_apitest.exe Nt6DevMgmtUninstall"
     dbgprint NT6SUITE Nt6SmpIphlpapi
     dbgprint --process --timeout 180 "%WINDIR%\bin\nt6smp_apitest.exe Nt6SmpIphlpapi"
 )

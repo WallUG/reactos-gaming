@@ -123,6 +123,7 @@ struct ClassInstallParams
 {
     PSP_PROPCHANGE_PARAMS PropChangeParams;
     PSP_ADDPROPERTYPAGE_DATA AddPropertyPageData;
+    PSP_REMOVEDEVICE_PARAMS RemoveDeviceParams;
 };
 
 struct DeviceInfo /* Element of DeviceInfoSet.ListHead */
@@ -168,6 +169,7 @@ struct DeviceInfo /* Element of DeviceInfoSet.ListHead */
     PCWSTR DeviceDescription;
     GUID ClassGuid;
     DWORD CreationFlags;
+    BOOL Removed;
 
     /* If CreationFlags contains DICD_INHERIT_CLASSDRVS, this list is invalid */
     /* If the driver is not searched/detected, this list is empty */

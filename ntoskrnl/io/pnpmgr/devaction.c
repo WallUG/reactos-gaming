@@ -1739,10 +1739,13 @@ IopSendRemoveDevice(IN PDEVICE_OBJECT DeviceObject)
 
     PiSetDevNodeState(DeviceNode, DeviceNodeRemoved);
     PiNotifyTargetDeviceChange(&GUID_TARGET_DEVICE_REMOVE_COMPLETE, DeviceObject, NULL);
-    LONG_PTR refCount = ObDereferenceObject(DeviceObject);
-    if (refCount != 0)
+    if (DeviceNode->Flags & DNF_DEVICE_GONE)
     {
-        DPRINT1("Leaking device %wZ, refCount = %d\n", &DeviceNode->InstancePath, (INT32)refCount);
+        LONG_PTR refCount = ObDereferenceObject(DeviceObject);
+        if (refCount != 0)
+        {
+            DPRINT1("Leaking device %wZ, refCount = %d\n", &DeviceNode->InstancePath, (INT32)refCount);
+        }
     }
 }
 
@@ -1750,13 +1753,18 @@ static
 VOID
 IopSendRemoveDeviceRelations(PDEVICE_RELATIONS DeviceRelations)
 {
-    /* This function DOES dereference the device objects in all cases */
-
     ULONG i;
 
     for (i = 0; i < DeviceRelations->Count; i++)
     {
-        IopSendRemoveDevice(DeviceRelations->Objects[i]);
+        PDEVICE_OBJECT DevObj = DeviceRelations->Objects[i];
+        PDEVICE_NODE DevNode = IopGetDeviceNode(DevObj);
+        BOOLEAN WasGone = (DevNode != NULL) && BooleanFlagOn(DevNode->Flags, DNF_DEVICE_GONE);
+        IopSendRemoveDevice(DevObj);
+        if (!WasGone)
+        {
+            ObDereferenceObject(DevObj);
+        }
         DeviceRelations->Objects[i] = NULL;
     }
 
@@ -2534,6 +2542,8 @@ ActionToStr(
             return "PiActionStartDevice";
         case PiActionQueryState:
             return "PiActionQueryState";
+        case PiActionRemoveDevice:
+            return "PiActionRemoveDevice";
         default:
             return "(request unknown)";
     }
@@ -2627,6 +2637,27 @@ PipDeviceActionWorker(
                 }
                 // TODO: Windows may return STATUS_DELETE_PENDING here
                 status = STATUS_SUCCESS;
+                break;
+
+            case PiActionRemoveDevice:
+                if (deviceNode->State == DeviceNodeRemoved ||
+                    deviceNode->State == DeviceNodeUninitialized ||
+                    deviceNode->State == DeviceNodeInitialized ||
+                    deviceNode->State == DeviceNodeDeleted)
+                {
+                    status = STATUS_SUCCESS;
+                }
+                else
+                {
+                    PNP_DEVNODE_STATE PrevState = deviceNode->State;
+                    PiSetDevNodeState(deviceNode, DeviceNodeAwaitingQueuedRemoval);
+                    status = IopRemoveDevice(deviceNode);
+                    if (!NT_SUCCESS(status))
+                    {
+                        PiSetDevNodeState(deviceNode, PrevState);
+                        status = STATUS_PLUGPLAY_QUERY_VETOED;
+                    }
+                }
                 break;
 
             default:

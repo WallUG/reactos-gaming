@@ -820,6 +820,7 @@ DestroyClassInstallParams(struct ClassInstallParams* installParams)
 {
     HeapFree(GetProcessHeap(), 0, installParams->PropChangeParams);
     HeapFree(GetProcessHeap(), 0, installParams->AddPropertyPageData);
+    HeapFree(GetProcessHeap(), 0, installParams->RemoveDeviceParams);
     return TRUE;
 }
 
@@ -2180,6 +2181,11 @@ BOOL WINAPI SetupDiGetDeviceInstanceIdW(
         return FALSE;
     }
     devInfo = (struct DeviceInfo *)DeviceInfoData->Reserved;
+    if (devInfo->Removed)
+    {
+        SetLastError(ERROR_NO_SUCH_DEVINST);
+        return FALSE;
+    }
     if (!DeviceInstanceId && DeviceInstanceIdSize > 0)
     {
         SetLastError(ERROR_INVALID_PARAMETER);
@@ -5236,6 +5242,182 @@ IsDeviceInfoInDeviceInfoSet(
         ListEntry = ListEntry->Flink;
     }
 
+    return FALSE;
+}
+
+static LONG
+SETUP_DeleteRegKeyTree(HKEY hParent, PCWSTR SubKey)
+{
+    HKEY hKey;
+    LONG rc;
+    WCHAR ChildName[MAX_PATH];
+    DWORD ChildLen;
+
+    rc = RegOpenKeyExW(hParent, SubKey, 0, KEY_ENUMERATE_SUB_KEYS | DELETE, &hKey);
+    if (rc != ERROR_SUCCESS)
+        return rc;
+
+    for (;;)
+    {
+        ChildLen = ARRAYSIZE(ChildName);
+        rc = RegEnumKeyExW(hKey, 0, ChildName, &ChildLen, NULL, NULL, NULL, NULL);
+        if (rc == ERROR_NO_MORE_ITEMS)
+            break;
+        if (rc != ERROR_SUCCESS)
+            break;
+        SETUP_DeleteRegKeyTree(hKey, ChildName);
+    }
+
+    RegCloseKey(hKey);
+    return RegDeleteKeyW(hParent, SubKey);
+}
+
+BOOL WINAPI
+SetupDiRemoveDevice(
+    IN HDEVINFO DeviceInfoSet,
+    IN PSP_DEVINFO_DATA DeviceInfoData)
+{
+    struct DeviceInfoSet *set;
+    struct DeviceInfo *devInfo;
+    DWORD Scope = DI_REMOVEDEVICE_GLOBAL;
+    DWORD HwProfile = 0;
+
+    TRACE("%p %p\n", DeviceInfoSet, DeviceInfoData);
+
+    if (!DeviceInfoSet || DeviceInfoSet == INVALID_HANDLE_VALUE)
+    {
+        SetLastError(ERROR_INVALID_HANDLE);
+        return FALSE;
+    }
+
+    set = (struct DeviceInfoSet *)DeviceInfoSet;
+    if (set->magic != SETUP_DEVICE_INFO_SET_MAGIC)
+    {
+        SetLastError(ERROR_INVALID_HANDLE);
+        return FALSE;
+    }
+
+    if (!DeviceInfoData)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    if (DeviceInfoData->cbSize != sizeof(SP_DEVINFO_DATA))
+    {
+        SetLastError(ERROR_INVALID_USER_BUFFER);
+        return FALSE;
+    }
+
+    if (!DeviceInfoData->Reserved)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    devInfo = (struct DeviceInfo *)DeviceInfoData->Reserved;
+    if (devInfo->set != set)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    if ((devInfo->InstallParams.Flags & DI_CLASSINSTALLPARAMS) &&
+        devInfo->ClassInstallParams.RemoveDeviceParams)
+    {
+        Scope = devInfo->ClassInstallParams.RemoveDeviceParams->Scope;
+        HwProfile = devInfo->ClassInstallParams.RemoveDeviceParams->HwProfile;
+    }
+
+    if (Scope == DI_REMOVEDEVICE_GLOBAL)
+    {
+        if (!(devInfo->InstallParams.Flags & DI_DONOTCALLCONFIGMG))
+        {
+            PNP_VETO_TYPE VetoType = PNP_VetoTypeUnknown;
+            CONFIGRET cr;
+
+            cr = CM_Query_And_Remove_SubTree_ExW(devInfo->dnDevInst,
+                                                 &VetoType,
+                                                 NULL,
+                                                 0,
+                                                 CM_REMOVE_NO_RESTART,
+                                                 set->hMachine);
+            if (cr == CR_REMOVE_VETOED)
+            {
+                devInfo->InstallParams.Flags |= DI_NEEDREBOOT;
+            }
+
+            cr = CM_Uninstall_DevNode_Ex(devInfo->dnDevInst, 0, set->hMachine);
+            if (cr != CR_SUCCESS &&
+                cr != CR_NO_SUCH_DEVNODE &&
+                cr != CR_INVALID_DEVNODE)
+            {
+                SetLastError(GetErrorCodeFromCrCode(cr));
+                return FALSE;
+            }
+        }
+
+        if (devInfo->instanceId && devInfo->instanceId[0] != UNICODE_NULL)
+        {
+            HKEY hEnumKey = NULL;
+            if (RegOpenKeyExW(set->HKLM, REGSTR_PATH_SYSTEMENUM, 0,
+                              KEY_READ | KEY_WRITE | DELETE, &hEnumKey) == ERROR_SUCCESS)
+            {
+                HKEY hDevKey = NULL;
+                if (RegOpenKeyExW(hEnumKey, devInfo->instanceId, 0,
+                                  KEY_QUERY_VALUE, &hDevKey) == ERROR_SUCCESS)
+                {
+                    WCHAR szDriver[MAX_PATH];
+                    DWORD dwSize = sizeof(szDriver) - sizeof(WCHAR);
+                    DWORD dwType = 0;
+                    if (RegQueryValueExW(hDevKey, L"Driver", NULL, &dwType,
+                                         (LPBYTE)szDriver, &dwSize) == ERROR_SUCCESS &&
+                        dwType == REG_SZ && dwSize >= sizeof(WCHAR))
+                    {
+                        HKEY hClassKey = NULL;
+                        szDriver[dwSize / sizeof(WCHAR)] = UNICODE_NULL;
+                        if (szDriver[0] != UNICODE_NULL &&
+                            RegOpenKeyExW(set->HKLM, REGSTR_PATH_CLASS_NT, 0,
+                                          KEY_READ | KEY_WRITE | DELETE, &hClassKey) == ERROR_SUCCESS)
+                        {
+                            SETUP_DeleteRegKeyTree(hClassKey, szDriver);
+                            RegCloseKey(hClassKey);
+                        }
+                    }
+                    RegCloseKey(hDevKey);
+                }
+                SETUP_DeleteRegKeyTree(hEnumKey, devInfo->instanceId);
+                RegCloseKey(hEnumKey);
+            }
+        }
+
+        devInfo->Removed = TRUE;
+        return TRUE;
+    }
+    else if (Scope == DI_REMOVEDEVICE_CONFIGSPECIFIC)
+    {
+        if (devInfo->instanceId && devInfo->instanceId[0] != UNICODE_NULL)
+        {
+            WCHAR szProfilePath[MAX_PATH * 2];
+            if (HwProfile == 0)
+            {
+                wsprintfW(szProfilePath,
+                          L"SYSTEM\\CurrentControlSet\\Hardware Profiles\\Current\\System\\CurrentControlSet\\Enum\\%s",
+                          devInfo->instanceId);
+            }
+            else
+            {
+                wsprintfW(szProfilePath,
+                          L"SYSTEM\\CurrentControlSet\\Hardware Profiles\\%04lu\\System\\CurrentControlSet\\Enum\\%s",
+                          HwProfile,
+                          devInfo->instanceId);
+            }
+            SETUP_DeleteRegKeyTree(set->HKLM, szProfilePath);
+        }
+        return TRUE;
+    }
+
+    SetLastError(ERROR_INVALID_FLAGS);
     return FALSE;
 }
 
