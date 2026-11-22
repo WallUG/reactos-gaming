@@ -1,0 +1,68 @@
+[Version]
+Signature = "$Windows NT$"
+Class = MEDIA
+ClassGuid = {4D36E96C-E325-11CE-BFC1-08002BE10318}
+Provider = ReactOS
+DriverVer = 06/15/2017,6.0.1.8186
+
+[SourceDisksNames]
+1 = %DiskId1%,,,""
+
+[SourceDisksFiles]
+RTKVHDA.sys = 1,,
+
+[DestinationDirs]
+DefaultDestDir = 12
+
+[Manufacturer]
+%Realtek.Name% = RealtekModels,NT
+
+[RealtekModels.NT]
+%Realtek.DeviceDesc% = RealtekHDA_Device, HDAUDIO\FUNC_01&VEN_10EC&DEV_0256
+%Realtek.DeviceDesc% = RealtekHDA_Device, HDAUDIO\FUNC_01&VEN_10EC&DEV_0867
+%Realtek.DeviceDesc% = RealtekHDA_Device, HDAUDIO\FUNC_01&VEN_10EC&DEV_1220
+
+[RealtekHDA_Device.NT]
+CopyFiles = Drivers_Dir
+AddReg = RealtekHDA.AddReg
+
+[Drivers_Dir]
+RTKVHDA.sys
+
+[RealtekHDA.AddReg]
+HKR,,"DeviceCharacteristics",0x100
+HKR,,"Security",0x0
+HKR,,"Exclusive",0x0
+HKR,,"DefaultControl",0x0
+HKR,,"UIPostInstall",0x0
+HKR,,"UICurrent",0x0
+HKR,Settings,DeviceDescription_FUNC_01,,%HDAudioFG%
+HKR,Settings,DeviceDescription_FUNC_02,,%MODEMFG%
+HKR,Settings,DeviceDescription_Default,,%UNKNOWNFG%
+HKR,Settings,DeviceLocation,,%HDAudioBUS%
+HKR,Interrupt Management,,0x00000010
+HKR,,"UIPostInstall",0x0
+HKR,,"UICurrent",0x0
+HKR,,,"InfSectionName",%InfSectionName%
+HKR,,,"InfSectionExt",%InfSectionExt%
+HKR,,,"DriverDate",%DriverDate%
+HKR,,,"DriverVersion",%DriverVersion%
+HKR,,,"DriverDesc",%DriverDesc%
+HKR,,,"MatchingDeviceId",%MatchingDeviceId%
+HKR,,,"DriverProvider",%Provider%
+
+[Strings]
+AUDIOFG = "HDA Audio Function"
+MODEMFG = "HDA Modem Function"
+UNKNOWNFG = "HDA Unknown Function"
+HDAudioBUS = "HDAudio"
+DriverDate = "06/15/2017"
+DriverVersion = "6.0.1.8186"
+DriverDesc = "Realtek High Definition Audio"
+MatchingDeviceId = "HDAUDIO\FUNC_01&VEN_10EC&DEV_0256"
+InfSectionName = "IntcAzAudModel"
+InfSectionExt = ".NTX86.6.0"
+Provider = "Realtek"
+Realtek.Name = "Realtek"
+Realtek.DeviceDesc = "Realtek High Definition Audio"
+DiskId1 = "Realtek HDA driver install disk"

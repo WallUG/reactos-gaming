@@ -36,6 +36,18 @@ if(DLL_EXPORT_VERSION GREATER_EQUAL 0x600 AND NT6_NVIDIA_DRIVER AND
                DESTINATION reactos/system32/drivers NO_CAB FOR all)
 endif()
 
+# Driver de funcion HD Audio de Realtek (el que trajo el usuario). Se instala
+# en la clase MEDIA con el INF propio, porque el INF de Windows trae
+# coinstaladores que no funcionan fuera de Windows.
+option(NT6_REALTEK_HDA "Incluir el driver de funcion HD Audio de Realtek en la imagen" ON)
+
+if(DLL_EXPORT_VERSION GREATER_EQUAL 0x600 AND NT6_REALTEK_HDA AND
+   EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/livecd/RTKVHDA.sys)
+    add_registry_inf(hivesys-rtkhda.inf)
+    add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/livecd/RTKVHDA.sys
+               DESTINATION reactos/system32/drivers NO_CAB FOR all)
+endif()
+
 # Regtest
 add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/bootcdregtest/regtest.cmd DESTINATION reactos/bin FOR all)
 

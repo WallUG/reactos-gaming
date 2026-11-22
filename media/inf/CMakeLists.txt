@@ -1,6 +1,7 @@
 
 list(APPEND INF_FILES
     audio.inf
+    rtkhda.inf
     battery.inf
     bda.inf
     bth.inf
