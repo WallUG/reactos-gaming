@@ -285,15 +285,58 @@ VOID
     IN PKINTERRUPT Interrupt
 );
 
+#define KI_ISR_MAX_CPUS 32
+volatile LONG KiIsrCpuActive[KI_ISR_MAX_CPUS] = {0};
+
+FORCEINLINE
+BOOLEAN
+KiIsrNestedSelf(IN PKINTERRUPT Interrupt)
+{
+    ULONG Cpu = KeGetCurrentProcessorNumber();
+    if (Cpu >= KI_ISR_MAX_CPUS) return FALSE;
+    return (KiIsrCpuActive[Cpu] == (LONG)Interrupt->Vector + 1);
+}
+
+FORCEINLINE
+VOID
+KiIsrMarkActive(IN PKINTERRUPT Interrupt)
+{
+    ULONG Cpu = KeGetCurrentProcessorNumber();
+    if (Cpu < KI_ISR_MAX_CPUS) KiIsrCpuActive[Cpu] = (LONG)Interrupt->Vector + 1;
+}
+
+FORCEINLINE
+VOID
+KiIsrMarkIdle(VOID)
+{
+    ULONG Cpu = KeGetCurrentProcessorNumber();
+    if (Cpu < KI_ISR_MAX_CPUS) KiIsrCpuActive[Cpu] = 0;
+}
+
 VOID
 FASTCALL
 KiInterruptDispatch(IN PKTRAP_FRAME TrapFrame,
                     IN PKINTERRUPT Interrupt)
 {
-    KIRQL OldIrql;
+    KIRQL OldIrql = 0;
 
     /* Increase interrupt count */
     KeGetCurrentPrcb()->InterruptCount++;
+
+    if (KiIsrNestedSelf(Interrupt))
+    {
+        if (HalBeginSystemInterrupt(Interrupt->SynchronizeIrql,
+                                    Interrupt->Vector,
+                                    &OldIrql))
+        {
+            KiExitInterrupt(TrapFrame, OldIrql, FALSE);
+        }
+        else
+        {
+            KiExitInterrupt(TrapFrame, OldIrql, TRUE);
+        }
+        return;
+    }
 
     /*
      * Do not even enter a storming vector: its stack is already
@@ -325,8 +368,12 @@ KiInterruptDispatch(IN PKTRAP_FRAME TrapFrame,
         /* Acquire interrupt lock */
         KxAcquireSpinLock(Interrupt->ActualLock);
 
+        KiIsrMarkActive(Interrupt);
+
         /* Call the ISR */
         Interrupt->ServiceRoutine(Interrupt, Interrupt->ServiceContext);
+
+        KiIsrMarkIdle();
 
         /* Release interrupt lock */
         KxReleaseSpinLock(Interrupt->ActualLock);
@@ -346,12 +393,27 @@ FASTCALL
 KiChainedDispatch(IN PKTRAP_FRAME TrapFrame,
                   IN PKINTERRUPT Interrupt)
 {
-    KIRQL OldIrql, OldInterruptIrql = 0;
+    KIRQL OldIrql = 0, OldInterruptIrql = 0;
     BOOLEAN Handled;
     PLIST_ENTRY NextEntry, ListHead;
 
     /* Increase interrupt count */
     KeGetCurrentPrcb()->InterruptCount++;
+
+    if (KiIsrNestedSelf(Interrupt))
+    {
+        if (HalBeginSystemInterrupt(Interrupt->Irql,
+                                    Interrupt->Vector,
+                                    &OldIrql))
+        {
+            KiExitInterrupt(TrapFrame, OldIrql, FALSE);
+        }
+        else
+        {
+            KiExitInterrupt(TrapFrame, OldIrql, TRUE);
+        }
+        return;
+    }
 
     /*
      * Shared level lines that nobody acks re-fire into themselves here.
@@ -393,9 +455,13 @@ KiChainedDispatch(IN PKTRAP_FRAME TrapFrame,
             /* Acquire interrupt lock */
             KxAcquireSpinLock(Interrupt->ActualLock);
 
+            KiIsrMarkActive(Interrupt);
+
             /* Call the ISR */
             Handled = Interrupt->ServiceRoutine(Interrupt,
                                                 Interrupt->ServiceContext);
+
+            KiIsrMarkIdle();
 
             /* Release interrupt lock */
             KxReleaseSpinLock(Interrupt->ActualLock);
@@ -743,8 +809,12 @@ KeSynchronizeExecution(IN OUT PKINTERRUPT Interrupt,
     /* Acquire interrupt spinlock */
     KeAcquireSpinLockAtDpcLevel(Interrupt->ActualLock);
 
+    KiIsrMarkActive(Interrupt);
+
     /* Call the routine */
     Success = SynchronizeRoutine(SynchronizeContext);
+
+    KiIsrMarkIdle();
 
     /* Release lock */
     KeReleaseSpinLockFromDpcLevel(Interrupt->ActualLock);

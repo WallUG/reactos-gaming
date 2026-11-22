@@ -20,6 +20,12 @@ extern KSPIN_LOCK KiReverseStallIpiLock;
 
 #ifndef _M_AMD64
 
+typedef struct _KIPI_GENERIC_CALL_CONTEXT
+{
+    PKIPI_BROADCAST_WORKER Function;
+    ULONG_PTR Argument;
+} KIPI_GENERIC_CALL_CONTEXT, *PKIPI_GENERIC_CALL_CONTEXT;
+
 VOID
 NTAPI
 KiIpiGenericCallTarget(IN PKIPI_CONTEXT PacketContext,
@@ -27,8 +33,13 @@ KiIpiGenericCallTarget(IN PKIPI_CONTEXT PacketContext,
                        IN PVOID Argument,
                        IN PVOID Count)
 {
-    /* FIXME: TODO */
-    ASSERTMSG("Not yet implemented\n", FALSE);
+    PKIPI_GENERIC_CALL_CONTEXT Context = (PKIPI_GENERIC_CALL_CONTEXT)PacketContext;
+
+    UNREFERENCED_PARAMETER(BroadcastFunction);
+    UNREFERENCED_PARAMETER(Argument);
+    UNREFERENCED_PARAMETER(Count);
+
+    Context->Function(Context->Argument);
 }
 
 VOID
@@ -36,8 +47,28 @@ FASTCALL
 KiIpiSend(IN KAFFINITY TargetProcessors,
           IN ULONG IpiRequest)
 {
-    /* FIXME: TODO */
-    ASSERTMSG("Not yet implemented\n", FALSE);
+    PKPRCB Prcb = KeGetCurrentPrcb();
+    PKPRCB TargetPrcb;
+    KAFFINITY TargetMask = 0;
+    KAFFINITY Current;
+    LONG i;
+
+    for (i = 0, Current = 1; i < 32; i++, Current <<= 1)
+    {
+        if (!(TargetProcessors & Current)) continue;
+        if (Current == Prcb->SetMember) continue;
+
+        TargetPrcb = (i < KeNumberProcessors) ? KiProcessorBlock[i] : NULL;
+        if (TargetPrcb == NULL) continue;
+
+        InterlockedBitTestAndSet((PLONG)&TargetPrcb->IpiFrozen, IpiRequest);
+        TargetMask |= Current;
+    }
+
+    if (TargetMask != 0)
+    {
+        HalRequestIpi(TargetMask);
+    }
 }
 
 VOID
@@ -48,16 +79,71 @@ KiIpiSendPacket(IN KAFFINITY TargetProcessors,
                 IN ULONG_PTR Context,
                 IN PULONG Count)
 {
-    /* FIXME: TODO */
-    ASSERTMSG("Not yet implemented\n", FALSE);
+    PKPRCB Prcb = KeGetCurrentPrcb();
+    PKPRCB TargetPrcb;
+    KAFFINITY TargetMask = 0;
+    KAFFINITY Current;
+    LONG i;
+    ULONG TargetCount = 0;
+
+    UNREFERENCED_PARAMETER(BroadcastFunction);
+    UNREFERENCED_PARAMETER(Count);
+
+    for (i = 0, Current = 1; i < 32; i++, Current <<= 1)
+    {
+        if (!(TargetProcessors & Current)) continue;
+        if (Current == Prcb->SetMember) continue;
+
+        TargetPrcb = (i < KeNumberProcessors) ? KiProcessorBlock[i] : NULL;
+        if (TargetPrcb == NULL) continue;
+
+        TargetMask |= Current;
+        TargetCount++;
+    }
+
+    if (TargetCount == 0) return;
+
+    Prcb->TargetSet = TargetMask;
+    Prcb->WorkerRoutine = WorkerFunction;
+    Prcb->CurrentPacket[0] = (PVOID)Context;
+    Prcb->CurrentPacket[1] = (PVOID)(ULONG_PTR)TargetCount;
+    Prcb->CurrentPacket[2] = (PVOID)0;
+    KeMemoryBarrier();
+
+    for (i = 0, Current = 1; i < 32; i++, Current <<= 1)
+    {
+        if (!(TargetMask & Current)) continue;
+
+        TargetPrcb = KiProcessorBlock[i];
+
+        {
+            ULONG Spin = 0;
+            while (InterlockedCompareExchangeUL((PULONG)&TargetPrcb->SignalDone,
+                                                (ULONG)Prcb,
+                                                0) != 0)
+            {
+                YieldProcessor();
+                if (++Spin > 10000000UL)
+                {
+                    DbgPrint("KiIpiSendPacket: SignalDone of cpu %lu stuck %p, still waiting\n",
+                             (ULONG)i, (PVOID)TargetPrcb->SignalDone);
+                    Spin = 0;
+                }
+            }
+        }
+
+        InterlockedBitTestAndSet((PLONG)&TargetPrcb->IpiFrozen, IPI_SYNCH_REQUEST);
+    }
+
+    HalRequestIpi(TargetMask);
 }
 
 VOID
 FASTCALL
 KiIpiSignalPacketDone(IN PKIPI_CONTEXT PacketContext)
 {
-    /* FIXME: TODO */
-    ASSERTMSG("Not yet implemented\n", FALSE);
+    UNREFERENCED_PARAMETER(PacketContext);
+    KeMemoryBarrierWithoutFence();
 }
 
 VOID
@@ -65,8 +151,13 @@ FASTCALL
 KiIpiSignalPacketDoneAndStall(IN PKIPI_CONTEXT PacketContext,
                               IN volatile PULONG ReverseStall)
 {
-    /* FIXME: TODO */
-    ASSERTMSG("Not yet implemented\n", FALSE);
+    KiIpiSignalPacketDone(PacketContext);
+
+    while (*ReverseStall != 0)
+    {
+        YieldProcessor();
+        KeMemoryBarrierWithoutFence();
+    }
 }
 
 #if 0
@@ -172,18 +263,32 @@ KiIpiServiceRoutine(IN PKTRAP_FRAME TrapFrame,
 #if defined(_M_ARM) || defined(_M_AMD64)
         DbgBreakPoint();
 #else
-        (void)InterlockedDecrementUL(&Prcb->SignalDone->CurrentPacket[1]);
-        if (InterlockedCompareExchangeUL(&Prcb->SignalDone->CurrentPacket[2], 0, 0))
+        PKPRCB SignalDone = (PKPRCB)Prcb->SignalDone;
+        if (SignalDone != NULL)
         {
-            while (0 != InterlockedCompareExchangeUL(&Prcb->SignalDone->CurrentPacket[1], 0, 0));
+            BOOLEAN Sync = (InterlockedCompareExchangeUL(&SignalDone->CurrentPacket[2], 0, 0) != 0);
+            (void)InterlockedDecrementUL(&SignalDone->CurrentPacket[1]);
+            if (Sync)
+            {
+                while (0 != InterlockedCompareExchangeUL(&SignalDone->CurrentPacket[1], 0, 0))
+                {
+                    YieldProcessor();
+                }
+            }
+            SignalDone->WorkerRoutine(SignalDone->CurrentPacket[0],
+                                      NULL,
+                                      NULL,
+                                      NULL);
+            (void)InterlockedExchangePointer((PVOID*)&Prcb->SignalDone, NULL);
+            InterlockedBitTestAndReset((PLONG)&SignalDone->TargetSet, KeGetCurrentProcessorNumber());
+            if (Sync)
+            {
+                while (0 != InterlockedCompareExchangeUL(&SignalDone->TargetSet, 0, 0))
+                {
+                    YieldProcessor();
+                }
+            }
         }
-        ((VOID (NTAPI*)(PVOID))(Prcb->SignalDone->WorkerRoutine))(Prcb->SignalDone->CurrentPacket[0]);
-        InterlockedBitTestAndReset((PLONG)&Prcb->SignalDone->TargetSet, KeGetCurrentProcessorNumber());
-        if (InterlockedCompareExchangeUL(&Prcb->SignalDone->CurrentPacket[2], 0, 0))
-        {
-            while (0 != InterlockedCompareExchangeUL(&Prcb->SignalDone->TargetSet, 0, 0));
-        }
-        (void)InterlockedExchangePointer((PVOID*)&Prcb->SignalDone, NULL);
 #endif // _M_ARM
     }
 #endif
@@ -201,6 +306,7 @@ KeIpiGenericCall(IN PKIPI_BROADCAST_WORKER Function,
     ULONG_PTR Status;
     KIRQL OldIrql, OldIrql2;
 #ifdef CONFIG_SMP
+    KIPI_GENERIC_CALL_CONTEXT CallContext;
     KAFFINITY Affinity;
     ULONG Count;
     PKPRCB Prcb = KeGetCurrentPrcb();
@@ -226,29 +332,36 @@ KeIpiGenericCall(IN PKIPI_BROADCAST_WORKER Function,
     /* Make sure this is MP */
     if (Affinity)
     {
+        CallContext.Function = Function;
+        CallContext.Argument = Argument;
+
         /* Send an IPI */
         KiIpiSendPacket(Affinity,
                         KiIpiGenericCallTarget,
                         Function,
-                        Argument,
+                        (ULONG_PTR)&CallContext,
                         &Count);
 
-        /* Spin until the other processors are ready */
-        while (Count != 1)
         {
-            YieldProcessor();
-            KeMemoryBarrierWithoutFence();
+            ULONG Spin = 0;
+            while (Prcb->CurrentPacket[1] != NULL)
+            {
+                YieldProcessor();
+                KeMemoryBarrierWithoutFence();
+                if (++Spin > 10000000UL)
+                {
+                    DbgPrint("KeIpiGenericCall: target arrival %lu stuck, continuing degraded\n",
+                             (ULONG)(ULONG_PTR)Prcb->CurrentPacket[1]);
+                    Prcb->CurrentPacket[1] = NULL;
+                    break;
+                }
+            }
         }
     }
 #endif
 
     /* Raise to IPI level */
     KeRaiseIrql(IPI_LEVEL, &OldIrql2);
-
-#ifdef CONFIG_SMP
-    /* Let the other processors know it is time */
-    Count = 0;
-#endif
 
     /* Call the function */
     Status = Function(Argument);
@@ -260,8 +373,21 @@ KeIpiGenericCall(IN PKIPI_BROADCAST_WORKER Function,
         /* Sanity check */
         ASSERT(Prcb == KeGetCurrentPrcb());
 
-        /* FIXME: TODO */
-        ASSERTMSG("Not yet implemented\n", FALSE);
+        {
+            ULONG Spin = 0;
+            while (Prcb->TargetSet != 0)
+            {
+                YieldProcessor();
+                KeMemoryBarrierWithoutFence();
+                if (++Spin > 10000000UL)
+                {
+                    DbgPrint("KeIpiGenericCall: target(s) %lx never acked, continuing degraded\n",
+                             (ULONG)Prcb->TargetSet);
+                    Prcb->TargetSet = 0;
+                    break;
+                }
+            }
+        }
     }
 #endif
 

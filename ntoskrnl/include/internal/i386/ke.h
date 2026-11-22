@@ -355,6 +355,10 @@ KeRegisterInterruptHandler(IN ULONG Vector,
     Pcr->IDT[Entry].Offset = (USHORT)Address;
 }
 
+PKIDTENTRY
+NTAPI
+KiGetApIdt(IN ULONG Cpu);
+
 //
 // Returns the registered interrupt handler for a given IDT vector
 //

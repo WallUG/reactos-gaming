@@ -12,6 +12,20 @@
 #define               __builtin_expect(a,b) (a)
 #endif
 
+FORCEINLINE
+PVOID
+KiTrapGetExceptionList(VOID)
+{
+    return (PVOID)__readfsdword(FIELD_OFFSET(KPCR, NtTib.ExceptionList));
+}
+
+FORCEINLINE
+VOID
+KiTrapSetExceptionList(PVOID Value)
+{
+    __writefsdword(FIELD_OFFSET(KPCR, NtTib.ExceptionList), (ULONG)Value);
+}
+
 //
 // Helper Code
 //
@@ -128,9 +142,9 @@ KiExitTrapDebugChecks(IN PKTRAP_FRAME TrapFrame,
     }
 
     /* Make sure we have a valid SEH chain */
-    if (KeGetPcr()->NtTib.ExceptionList == 0)
+    if (KiTrapGetExceptionList() == 0)
     {
-        DbgPrint("Exiting with NULL exception chain: %p\n", KeGetPcr()->NtTib.ExceptionList);
+        DbgPrint("Exiting with NULL exception chain: %p\n", KiTrapGetExceptionList());
         __debugbreak();
     }
 
@@ -347,7 +361,7 @@ KiEnterV86Trap(IN PKTRAP_FRAME TrapFrame)
     PVOID ExceptionList;
 
     /* Check exception list */
-    ExceptionList = KeGetPcr()->NtTib.ExceptionList;
+    ExceptionList = KiTrapGetExceptionList();
     ASSERTMSG("V86 trap handler must not register an SEH frame\n",
               ExceptionList == TrapFrame->ExceptionList);
 
@@ -370,10 +384,10 @@ KiEnterInterruptTrap(IN PKTRAP_FRAME TrapFrame)
     PVOID ExceptionList;
 
     /* Check exception list and terminate it */
-    ExceptionList = KeGetPcr()->NtTib.ExceptionList;
+    ExceptionList = KiTrapGetExceptionList();
     ASSERTMSG("Interrupt handler must not register an SEH frame\n",
               ExceptionList == TrapFrame->ExceptionList);
-    KeGetPcr()->NtTib.ExceptionList = EXCEPTION_CHAIN_END;
+    KiTrapSetExceptionList(EXCEPTION_CHAIN_END);
 
     /* Default to debugging disabled */
     TrapFrame->Dr7 = 0;
@@ -404,7 +418,7 @@ KiEnterTrap(IN PKTRAP_FRAME TrapFrame)
     PVOID ExceptionList;
 
     /* Check exception list */
-    ExceptionList = KeGetPcr()->NtTib.ExceptionList;
+    ExceptionList = KiTrapGetExceptionList();
     ASSERTMSG("Trap handler must not register an SEH frame\n",
               ExceptionList == TrapFrame->ExceptionList);
 

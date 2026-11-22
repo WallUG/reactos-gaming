@@ -29,6 +29,13 @@ KSPIN_LOCK Ki486CompatibilityLock;
 ULONG ProcessCount;
 ULONGLONG BootCycles, BootCyclesEnd;
 
+typedef struct _KI_AP_INIT
+{
+    PVOID Thread;
+    PVOID KernelStack;
+} KI_AP_INIT, *PKI_AP_INIT;
+KI_AP_INIT KiApInitBlock[32] = {{0}};
+
 /* FUNCTIONS *****************************************************************/
 
 CODE_SEG("INIT")
@@ -145,10 +152,7 @@ KiInitMachineDependent(VOID)
                     CurrentSample->TSCStart = __rdtsc();
                     CurrentSample->PerfFreq.QuadPart = -50000;
 
-                    /* Sleep for this sample */
-                    KeDelayExecutionThread(KernelMode,
-                                           FALSE,
-                                           &CurrentSample->PerfFreq);
+                    KeStallExecutionProcessor(50000);
 
                     /* Do another dummy CPUID */
                     KiCpuId(&CpuInfo, 0);
@@ -163,6 +167,11 @@ KiInitMachineDependent(VOID)
                                                CurrentSample->PerfStart.QuadPart;
                     CurrentSample->TSCDelta = CurrentSample->TSCEnd -
                                               CurrentSample->TSCStart;
+
+                    if (CurrentSample->PerfDelta == 0)
+                    {
+                        break;
+                    }
 
                     /* Compute CPU Speed */
                     CurrentSample->MHz = (ULONG)((CurrentSample->TSCDelta *
@@ -347,26 +356,10 @@ KiVerifyCpuFeatures(PKPRCB Prcb)
 {
     CPU_INFO CpuInfo;
 
-    // 1. Check CPUID support
-    ULONG EFlags = __readeflags();
-
-    /* XOR out the ID bit and update EFlags */
-    ULONG NewEFlags = EFlags ^ EFLAGS_ID;
-    __writeeflags(NewEFlags);
-
-    /* Get them back and see if they were modified */
-    NewEFlags = __readeflags();
-
-    if (NewEFlags == EFlags)
     {
-        /* The modification did not work, so CPUID is not supported. */
-        KeBugCheckEx(UNSUPPORTED_PROCESSOR, 0x1, 0, 0, 0);
-    }
-    else
-    {
-        /* CPUID is supported. Set the ID Bit again. */
-        EFlags |= EFLAGS_ID;
-        __writeeflags(EFlags);
+        ULONG EFlags = __readeflags();
+        if (EFlags & EFLAGS_V86_MASK)
+            __writeeflags(EFlags & ~EFLAGS_V86_MASK);
     }
 
     /* Peform CPUID 0 to see if CPUID 1 is supported */
@@ -537,6 +530,7 @@ KiInitializeKernel(IN PKPROCESS InitProcess,
     {
         /* FIXME */
         DPRINT1("Starting CPU#%u - you are brave\n", Number);
+        KeLowerIrql(APC_LEVEL);
     }
 
     /* Setup the Idle Thread */
@@ -689,17 +683,26 @@ KiSystemStartupBootStack(VOID)
 {
     PKTHREAD Thread;
 
-    /* Initialize the kernel for the current CPU */
-    KiInitializeKernel(&KiInitialProcess.Pcb,
-                       (PKTHREAD)KeLoaderBlock->Thread,
-                       (PVOID)(KeLoaderBlock->KernelStack & ~3),
-                       (PKPRCB)__readfsdword(KPCR_PRCB),
-                       KeNumberProcessors - 1,
-                       KeLoaderBlock);
+    {
+        PKPRCB ApPrcb = (PKPRCB)__readfsdword(KPCR_PRCB);
+        ULONG ApIdx = (ULONG)ApPrcb->Number;
+        CCHAR ApNum = (CCHAR)ApIdx;
+        KiInitializeKernel(&KiInitialProcess.Pcb,
+                           (PKTHREAD)KiApInitBlock[ApIdx].Thread,
+                           (PVOID)((ULONG_PTR)KiApInitBlock[ApIdx].KernelStack & ~3),
+                           ApPrcb,
+                           ApNum,
+                           KeLoaderBlock);
+    }
 
     /* Set the priority of this thread to 0 */
     Thread = KeGetCurrentThread();
     Thread->Priority = 0;
+
+    if (KeGetCurrentProcessorNumber() != 0)
+    {
+        KeGetPcr()->NtTib.ExceptionList = EXCEPTION_CHAIN_END;
+    }
 
     /* Force interrupts enabled and lower IRQL back to DISPATCH_LEVEL */
     _enable();
@@ -753,23 +756,33 @@ KiSystemStartup(IN PLOADER_PARAMETER_BLOCK LoaderBlock)
     /* Boot cycles timestamp */
     BootCycles = __rdtsc();
 
-    /* Save the loader block and get the current CPU */
-    KeLoaderBlock = LoaderBlock;
+    _disable();
+
     Cpu = KeNumberProcessors;
     if (!Cpu)
     {
-        /* If this is the boot CPU, set FS and the CPU Number*/
+        KeLoaderBlock = LoaderBlock;
         Ke386SetFs(KGDT_R0_PCR);
         __writefsdword(KPCR_PROCESSOR_NUMBER, Cpu);
 
         /* Set the initial stack and idle thread as well */
         LoaderBlock->KernelStack = (ULONG_PTR)P0BootStack;
         LoaderBlock->Thread = (ULONG_PTR)&KiInitialThread;
-    }
 
-    /* Save the initial thread and stack */
-    InitialStack = LoaderBlock->KernelStack;
-    InitialThread = (PKTHREAD)LoaderBlock->Thread;
+        KiApInitBlock[0].Thread = (PVOID)&KiInitialThread;
+        KiApInitBlock[0].KernelStack = (PVOID)P0BootStack;
+
+        /* Save the initial thread and stack */
+        InitialStack = LoaderBlock->KernelStack;
+        InitialThread = (PKTHREAD)LoaderBlock->Thread;
+    }
+    else
+    {
+        Cpu = ((PKPRCB)__readfsdword(KPCR_PRCB))->Number;
+
+        InitialStack = (ULONG_PTR)KiApInitBlock[(ULONG)(UCHAR)Cpu].KernelStack;
+        InitialThread = (PKTHREAD)KiApInitBlock[(ULONG)(UCHAR)Cpu].Thread;
+    }
 
     /* Clean the APC List Head */
     InitializeListHead(&InitialThread->ApcState.ApcListHead[KernelMode]);
@@ -861,7 +874,6 @@ AppCpuInit:
     KiVerifyCpuFeatures(Pcr->Prcb);
 
     /* Initialize the Processor with HAL */
-    DbgPrint("NT6DIAG: kernel llama a HalInitializeProcessor(%lu)\n", Cpu);
     HalInitializeProcessor(Cpu, KeLoaderBlock);
 
     /* Set active processors */
