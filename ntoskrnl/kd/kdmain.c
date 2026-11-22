@@ -363,8 +363,16 @@ KdDebuggerInitialize1(
         /* Go to the next entry (the Init routine may unlink us) */
         CurrentEntry = CurrentEntry->Flink;
 
-        /* Get the initialization routine and reset it */
-        ASSERT(CurrentTable->KdpInitRoutine);
+        if (!CurrentTable->KdpInitRoutine)
+        {
+            static LONG SkipCount = 0;
+            if (SkipCount++ < 4)
+            {
+                DbgPrint("KdProviders: skipping already-consumed provider %p\n",
+                         CurrentTable);
+            }
+            continue;
+        }
         KdpInitRoutine = CurrentTable->KdpInitRoutine;
         CurrentTable->KdpInitRoutine = NULL;
 

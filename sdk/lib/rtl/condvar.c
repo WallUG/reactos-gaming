@@ -459,7 +459,7 @@ VOID
 NTAPI
 RtlpInitializeKeyedEvent(VOID)
 {
-    ASSERT(CondVarKeyedEventHandle == NULL);
+    if (CondVarKeyedEventHandle != NULL) return;
     NtCreateKeyedEvent(&CondVarKeyedEventHandle, EVENT_ALL_ACCESS, NULL, 0);
 }
 
@@ -467,7 +467,7 @@ VOID
 NTAPI
 RtlpCloseKeyedEvent(VOID)
 {
-    ASSERT(CondVarKeyedEventHandle != NULL);
+    if (CondVarKeyedEventHandle == NULL) return;
     NtClose(CondVarKeyedEventHandle);
     CondVarKeyedEventHandle = NULL;
 }

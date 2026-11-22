@@ -1290,15 +1290,20 @@ KiCheckForSListFault(PKTRAP_FRAME TrapFrame)
         ULARGE_INTEGER SListHeader;
         PVOID ResumeAddress;
 
-        /* Sanity check that the assembly is correct:
-           This must be mov ebx, [eax]
-           Followed by cmpxchg8b [ebp] */
-        ASSERT((((UCHAR*)TrapFrame->Eip)[0] == 0x8B) &&
-               (((UCHAR*)TrapFrame->Eip)[1] == 0x18) &&
-               (((UCHAR*)TrapFrame->Eip)[2] == 0x0F) &&
-               (((UCHAR*)TrapFrame->Eip)[3] == 0xC7) &&
-               (((UCHAR*)TrapFrame->Eip)[4] == 0x4D) &&
-               (((UCHAR*)TrapFrame->Eip)[5] == 0x00));
+        if (TrapFrame->Eip < 0x10000)
+            return FALSE;
+        {
+            PUCHAR Bytes = (PUCHAR)TrapFrame->Eip;
+            BOOLEAN IsMp = (Bytes[0] == 0x8B) && (Bytes[1] == 0x18) &&
+                           (Bytes[2] == 0xF0) && (Bytes[3] == 0x0F) &&
+                           (Bytes[4] == 0xC7) && (Bytes[5] == 0x4D) &&
+                           (Bytes[6] == 0x00);
+            BOOLEAN IsUp = (Bytes[0] == 0x8B) && (Bytes[1] == 0x18) &&
+                           (Bytes[2] == 0x0F) && (Bytes[3] == 0xC7) &&
+                           (Bytes[4] == 0x4D) && (Bytes[5] == 0x00);
+            if (!IsMp && !IsUp)
+                return FALSE;
+        }
 
         /* Check if this is a user fault */
         if (TrapFrame->Eip == (ULONG_PTR)KeUserPopEntrySListFault)

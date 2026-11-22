@@ -102,6 +102,8 @@ IopDeleteDriver(IN PVOID ObjectBody)
     {
         /* Unload it */
         MmUnloadSystemImage(DriverObject->DriverSection);
+        DriverObject->DriverSection = NULL;
+        KeFlushEntireTb(TRUE, TRUE);
     }
 
     /* Check if it has a name */

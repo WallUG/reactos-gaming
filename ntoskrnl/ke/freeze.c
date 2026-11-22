@@ -16,7 +16,7 @@
 /* GLOBALS ********************************************************************/
 
 /* Freeze data */
-KIRQL KiOldIrql;
+KIRQL KiOldIrql[MAXIMUM_PROCESSORS];
 ULONG KiFreezeFlag;
 
 /* FUNCTIONS ******************************************************************/
@@ -54,7 +54,7 @@ KeFreezeExecution(IN PKTRAP_FRAME TrapFrame,
 #endif
 
     /* Save the old IRQL to be restored on unfreeze */
-    KiOldIrql = OldIrql;
+    KiOldIrql[KeGetCurrentProcessorNumber()] = OldIrql;
 
     /* Return whether interrupts were enabled */
     return Enable;
@@ -64,6 +64,7 @@ VOID
 NTAPI
 KeThawExecution(IN BOOLEAN Enable)
 {
+    ULONG Cpu = KeGetCurrentProcessorNumber();
 #ifdef CONFIG_SMP
     /* Architecture specific thaw code */
     KxThawExecution();
@@ -77,9 +78,9 @@ KeThawExecution(IN BOOLEAN Enable)
 
     /* Restore the old IRQL */
 #ifndef CONFIG_SMP
-    if (KiOldIrql < DISPATCH_LEVEL)
+    if (KiOldIrql[Cpu] < DISPATCH_LEVEL)
 #endif
-    KeLowerIrql(KiOldIrql);
+    KeLowerIrql(KiOldIrql[Cpu]);
 
     /* Re-enable interrupts */
     KeRestoreInterrupts(Enable);

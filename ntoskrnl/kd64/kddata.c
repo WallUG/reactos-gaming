@@ -63,7 +63,7 @@ VOID NTAPI RtlpBreakWithStatusInstruction(VOID);
 // Debugger State
 //
 KD_CONTEXT KdpContext;
-BOOLEAN KdpPortLocked;
+BOOLEAN KdpPortLocked[MAXIMUM_PROCESSORS];
 KSPIN_LOCK KdpDebuggerLock;
 BOOLEAN KdpControlCPressed;
 BOOLEAN KdpContextSent;

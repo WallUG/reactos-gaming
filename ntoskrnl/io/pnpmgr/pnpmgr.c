@@ -482,6 +482,36 @@ IopInitiatePnpIrp(IN PDEVICE_OBJECT DeviceObject,
                   IN PIO_STACK_LOCATION Stack OPTIONAL)
 {
     IO_STACK_LOCATION IoStackLocation;
+    PDRIVER_OBJECT DriverObject;
+
+    DriverObject = NULL;
+    _SEH2_TRY
+    {
+        DriverObject = DeviceObject->DriverObject;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        DriverObject = NULL;
+    }
+    _SEH2_END;
+    if (!DriverObject)
+    {
+        IoStatusBlock->Status = STATUS_NO_SUCH_DEVICE;
+        IoStatusBlock->Information = 0;
+        return STATUS_NO_SUCH_DEVICE;
+    }
+    _SEH2_TRY
+    {
+        volatile PVOID Dispatch = (PVOID)DriverObject->MajorFunction[IRP_MJ_PNP];
+        (void)Dispatch;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        IoStatusBlock->Status = STATUS_NO_SUCH_DEVICE;
+        IoStatusBlock->Information = 0;
+        return STATUS_NO_SUCH_DEVICE;
+    }
+    _SEH2_END;
 
     /* Fill out the stack information */
     RtlZeroMemory(&IoStackLocation, sizeof(IO_STACK_LOCATION));

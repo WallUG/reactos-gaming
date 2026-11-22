@@ -651,6 +651,14 @@ IopCheckResourceDescriptor(
                 {
                     if (ResDesc->u.Interrupt.Vector == ResDesc2->u.Interrupt.Vector)
                     {
+                        if (ResDesc->u.Interrupt.Level == ResDesc2->u.Interrupt.Level &&
+                            ResDesc->ShareDisposition == CmResourceShareShared &&
+                            ResDesc2->ShareDisposition == CmResourceShareShared &&
+                            (ResDesc->Flags & CM_RESOURCE_INTERRUPT_LEVEL_SENSITIVE) &&
+                            (ResDesc2->Flags & CM_RESOURCE_INTERRUPT_LEVEL_SENSITIVE))
+                        {
+                            break;
+                        }
                         if (!Silent)
                         {
                             DPRINT1("Resource conflict: IRQ (0x%x 0x%x vs. 0x%x 0x%x)\n",
