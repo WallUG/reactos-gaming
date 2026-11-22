@@ -12,15 +12,13 @@
 
 #define MAX_TEST_CPUS 8
 
-typedef NTSTATUS (NTAPI *PFN_NtQuerySystemInformation)(
-    _In_ SYSTEM_INFORMATION_CLASS SystemInformationClass,
-    _Out_writes_bytes_opt_(SystemInformationLength) PVOID SystemInformation,
-    _In_ ULONG SystemInformationLength,
-    _Out_opt_ PULONG ReturnLength);
+typedef DWORD (WINAPI *PFN_GetCurrentProcessorNumber)(void);
 
 typedef struct
 {
     HANDLE Thread;
+    HANDLE GoEvent;
+    volatile LONG *ReadyCount;
     DWORD Processor;
     DWORD Affinity;
     volatile LONG Started;
@@ -29,33 +27,36 @@ typedef struct
 } CPU_WORKER;
 
 static DWORD
-GetProcessorNumber(void)
+GetProcessorCount(void)
 {
-    SYSTEM_PROCESSOR_INFORMATION Info[64];
-    ULONG ReturnLength = 0;
-    NTSTATUS Status;
-    static PFN_NtQuerySystemInformation NtQuerySystemInformation;
-    HMODULE Ntdll;
+    SYSTEM_INFO Info;
 
-    if (NtQuerySystemInformation == NULL)
+    ZeroMemory(&Info, sizeof(Info));
+    GetSystemInfo(&Info);
+    return Info.dwNumberOfProcessors;
+}
+
+static DWORD
+QueryCurrentCpu(void)
+{
+    static PFN_GetCurrentProcessorNumber pGetCurrentProcessorNumber;
+    static BOOL Checked;
+
+    if (!Checked)
     {
-        Ntdll = GetModuleHandleW(L"ntdll.dll");
-        if (Ntdll == NULL)
-            return 0;
-        NtQuerySystemInformation = (PFN_NtQuerySystemInformation)
-            GetProcAddress(Ntdll, "NtQuerySystemInformation");
-        if (NtQuerySystemInformation == NULL)
-            return 0;
+        HMODULE Kernel32 = GetModuleHandleW(L"kernel32.dll");
+        if (Kernel32 != NULL)
+        {
+            pGetCurrentProcessorNumber = (PFN_GetCurrentProcessorNumber)
+                GetProcAddress(Kernel32, "GetCurrentProcessorNumber");
+        }
+        Checked = TRUE;
     }
 
-    Status = NtQuerySystemInformation(SystemProcessorInformation,
-                                      Info,
-                                      sizeof(Info),
-                                      &ReturnLength);
-    if (!NT_SUCCESS(Status))
-        return 0;
+    if (pGetCurrentProcessorNumber != NULL)
+        return pGetCurrentProcessorNumber();
 
-    return (DWORD)(ReturnLength / sizeof(SYSTEM_PROCESSOR_INFORMATION));
+    return 0;
 }
 
 static DWORD WINAPI
@@ -66,14 +67,20 @@ CpuWorkerThread(LPVOID Parameter)
     ULONG Index;
     volatile ULONG Accumulator = 0;
 
-    if (!SetThreadAffinityMask(Worker->Thread, Worker->Affinity))
+    if (!SetThreadAffinityMask(GetCurrentThread(), Worker->Affinity))
     {
         Worker->Processor = (DWORD)-1;
+        InterlockedIncrement(Worker->ReadyCount);
         InterlockedIncrement(&Worker->Started);
         InterlockedIncrement(&Worker->Finished);
         return 0;
     }
-    Worker->Processor = 0;
+    SwitchToThread();
+    Worker->Processor = QueryCurrentCpu();
+
+    InterlockedIncrement(Worker->ReadyCount);
+    if (Worker->GoEvent != NULL)
+        WaitForSingleObject(Worker->GoEvent, 30000);
 
     InterlockedIncrement(&Worker->Started);
 
@@ -94,16 +101,30 @@ static void
 RunWorkers(CPU_WORKER *Workers, ULONG Count)
 {
     ULONG Index;
+    HANDLE GoEvent;
+    volatile LONG ReadyCount = 0;
+    ULONG WaitMs;
+
+    GoEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
 
     for (Index = 0; Index < Count; Index++)
     {
         Workers[Index].Started = 0;
         Workers[Index].Finished = 0;
         Workers[Index].Ticks.QuadPart = 0;
-        Workers[Index].Affinity = 1 << Index;
+        Workers[Index].Processor = (DWORD)-1;
+        Workers[Index].Affinity = 1UL << Index;
+        Workers[Index].GoEvent = GoEvent;
+        Workers[Index].ReadyCount = &ReadyCount;
         Workers[Index].Thread = CreateThread(NULL, 0, CpuWorkerThread, &Workers[Index],
-                                            0, NULL);
+                                             0, NULL);
     }
+
+    for (WaitMs = 0; WaitMs < 30000 && (ULONG)ReadyCount < Count; WaitMs += 10)
+        Sleep(10);
+
+    if (GoEvent != NULL)
+        SetEvent(GoEvent);
 
     for (Index = 0; Index < Count; Index++)
     {
@@ -113,6 +134,9 @@ RunWorkers(CPU_WORKER *Workers, ULONG Count)
         CloseHandle(Workers[Index].Thread);
         Workers[Index].Thread = NULL;
     }
+
+    if (GoEvent != NULL)
+        CloseHandle(GoEvent);
 }
 
 START_TEST(Nt6SmpParallelism)
@@ -123,7 +147,8 @@ START_TEST(Nt6SmpParallelism)
     LARGE_INTEGER SingleTicks, SumTicks, MaxTicks;
     DWORD Seen[MAX_TEST_CPUS];
 
-    CpuCount = GetProcessorNumber();
+    CpuCount = GetProcessorCount();
+    trace("Nt6SmpParallelism: %lu processors detected\n", CpuCount);
     ok(CpuCount >= 1, "the system reports %lu processors\n", CpuCount);
     if (CpuCount < 1)
         return;
@@ -132,7 +157,6 @@ START_TEST(Nt6SmpParallelism)
     ZeroMemory(Workers, sizeof(Workers));
     ZeroMemory(Seen, sizeof(Seen));
 
-    /* One worker alone: this is the reference cost of the job */
     RunWorkers(&Workers[0], 1);
     SingleTicks = Workers[0].Ticks;
     ok(Workers[0].Finished == 1, "the single worker did not finish\n");
@@ -140,8 +164,6 @@ START_TEST(Nt6SmpParallelism)
     if (SingleTicks.QuadPart <= 0)
         return;
 
-    /* All the workers at once: if the processors really run in parallel,
-     * the longest one cannot take much longer than the single one */
     RunWorkers(Workers, Count);
 
     Distinct = 0;
@@ -152,10 +174,12 @@ START_TEST(Nt6SmpParallelism)
             continue;
 
         Ticks[Index] = Workers[Index].Ticks;
+        trace("worker %lu: cpu=%lu ticks=%I64d\n",
+              Index, Workers[Index].Processor, (LONGLONG)Ticks[Index].QuadPart);
 
-        if (!Seen[Index])
+        if (Workers[Index].Processor < MAX_TEST_CPUS && !Seen[Workers[Index].Processor])
         {
-            Seen[Index] = 1;
+            Seen[Workers[Index].Processor] = 1;
             Distinct++;
         }
     }
@@ -175,16 +199,12 @@ START_TEST(Nt6SmpParallelism)
                 MaxTicks.QuadPart = Ticks[Index].QuadPart;
         }
 
-        /* The sum of the workers can not be smaller than the single one:
-         * each of them did the same job */
         ok(SumTicks.QuadPart >= SingleTicks.QuadPart,
-           "the sum of the parallel workers (%lld) is smaller than the single one (%lld)\n",
+           "the sum of the parallel workers (%I64d) is smaller than the single one (%I64d)\n",
            (LONGLONG)SumTicks.QuadPart, (LONGLONG)SingleTicks.QuadPart);
 
-        /* And the longest one can not be much longer than the single one:
-         * that is what parallelism means */
         ok(MaxTicks.QuadPart <= SingleTicks.QuadPart * 3 / 2,
-           "the slowest of %lu parallel workers took %lld ticks against %lld of a single one\n",
+           "the slowest of %lu parallel workers took %I64d ticks against %I64d of a single one\n",
            Count, (LONGLONG)MaxTicks.QuadPart, (LONGLONG)SingleTicks.QuadPart);
     }
 }

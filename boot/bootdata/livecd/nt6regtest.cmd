@@ -3,6 +3,11 @@ rem El marcador va al puerto de depuracion (y no a la consola) para poder
 rem saber desde el log de serie cuando arranca el script.
 dbgprint NT6REGTEST-START
 
+if exist "%WINDIR%\bin\nt6smp_apitest.exe" (
+    dbgprint NT6SUITE Nt6SmpParallelism
+    dbgprint --process --timeout 180 "%WINDIR%\bin\nt6smp_apitest.exe Nt6SmpParallelism"
+)
+
 rem The suites of the NT6 work are run one by one, so that the result of
 rem each of them can be told apart in the log.
 dbgprint NT6SUITE SetFileInformationByHandle
