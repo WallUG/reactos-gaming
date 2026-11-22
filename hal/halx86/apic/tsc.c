@@ -124,7 +124,12 @@ HalpCalibrateStallExecution(VOID)
 
     HalpInitializeTsc();
 
+#ifndef _M_AMD64
+    ((PKPCR)__readfsdword(FIELD_OFFSET(KPCR, SelfPcr)))->StallScaleFactor =
+        (ULONG)(HalpCpuClockFrequency.QuadPart / 1000000);
+#else
     KeGetPcr()->StallScaleFactor = (ULONG)(HalpCpuClockFrequency.QuadPart / 1000000);
+#endif
 }
 
 /* PUBLIC FUNCTIONS ***********************************************************/
@@ -161,7 +166,15 @@ KeStallExecutionProcessor(ULONG MicroSeconds)
     StartTime = __rdtsc();
 
     /* Calculate the ending time */
+#ifndef _M_AMD64
+    {
+        ULONG Scale = ((PKPCR)__readfsdword(FIELD_OFFSET(KPCR, SelfPcr)))->StallScaleFactor;
+        if (Scale == 0) Scale = (ULONG)(HalpCpuClockFrequency.QuadPart / 1000000);
+        EndTime = StartTime + (ULONG64)Scale * MicroSeconds;
+    }
+#else
     EndTime = StartTime + KeGetPcr()->StallScaleFactor * MicroSeconds;
+#endif
 
     /* Loop until time is elapsed */
     while (__rdtsc() < EndTime);

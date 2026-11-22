@@ -52,6 +52,10 @@
 #include <internal/amd64/mm.h>
 #include "internal/amd64/intrin_i.h"
 #else
+#if !defined(_MINIHAL_)
+#undef KeGetPcr
+#define KeGetPcr() ((KPCR *)__readfsdword(FIELD_OFFSET(KPCR, SelfPcr)))
+#endif
 #define KeGetCurrentThread _KeGetCurrentThread
 #include <internal/i386/ke.h>
 #include <internal/i386/mm.h>

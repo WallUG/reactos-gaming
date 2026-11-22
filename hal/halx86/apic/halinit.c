@@ -66,6 +66,28 @@ HalpInitPhase0(IN PLOADER_PARAMETER_BLOCK LoaderBlock)
                                APIC_PROFILE_LEVEL,
                                HalpProfileInterrupt,
                                Latched);
+
+#ifndef _M_AMD64
+    KeRegisterInterruptHandler(APIC_IPI_VECTOR, HalpIpiInterrupt);
+#endif
+
+    {
+        ULONG i, Edges = 0;
+        UCHAR LastC;
+        HalpAcquireCmosSpinLock();
+        LastC = HalpReadCmos(RTC_REGISTER_C);
+        HalpReleaseCmosSpinLock();
+        for (i = 0; (i < 16000) && (Edges < 4); i++)
+        {
+            UCHAR C;
+            KeStallExecutionProcessor(40);
+            HalpAcquireCmosSpinLock();
+            C = HalpReadCmos(RTC_REGISTER_C);
+            HalpReleaseCmosSpinLock();
+            if ((C ^ LastC) & 0x40) Edges++;
+            LastC = C;
+        }
+    }
 }
 
 VOID

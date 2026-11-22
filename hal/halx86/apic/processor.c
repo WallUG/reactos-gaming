@@ -14,6 +14,10 @@
 KAFFINITY HalpActiveProcessors;
 KAFFINITY HalpDefaultInterruptAffinity;
 
+#ifndef _M_AMD64
+extern const UCHAR HalpIRQLtoTPR[32];
+#endif
+
 /* PRIVATE FUNCTIONS *********************************************************/
 
 VOID
@@ -45,6 +49,18 @@ VOID
 NTAPI
 HalProcessorIdle(VOID)
 {
+#ifndef _M_AMD64
+    {
+        PKPCR Pcr = (PKPCR)__readfsdword(FIELD_OFFSET(KPCR, SelfPcr));
+        ULONG Irql = (ULONG)__readfsbyte(FIELD_OFFSET(KPCR, Irql));
+        ULONG Tpr;
+        if (Irql > 31) Irql = 31;
+        Tpr = HalpIRQLtoTPR[Irql];
+        *(volatile ULONG *)(0xFFFE0000 + 0x80) = Tpr;
+        Pcr->IRR = (KIRQL)Irql;
+    }
+#endif
+
     /* Enable interrupts and halt the processor */
     _enable();
     __halt();

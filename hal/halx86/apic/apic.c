@@ -205,22 +205,24 @@ ApicRequestSelfInterrupt(IN UCHAR Vector, UCHAR TriggerMode)
     Flags = __readeflags();
     _disable();
 
-    /* Wait for the APIC to be idle */
-    do
     {
-        IcrStatus.Long0 = ApicRead(APIC_ICR0);
-    } while (IcrStatus.DeliveryStatus);
+        ULONG IcrWait = 10000000UL;
+        do
+        {
+            IcrStatus.Long0 = ApicRead(APIC_ICR0);
+        } while (IcrStatus.DeliveryStatus && --IcrWait);
+    }
 
     /* Write high dword first, then low dword to send the interrupt */
     ApicWrite(APIC_ICR1, Icr.Long1);
     ApicWrite(APIC_ICR0, Icr.Long0);
 
-    /* Wait until we see the interrupt request.
-     * It will stay in requested state until we re-enable interrupts.
-     */
-    while (!(ApicRead(Irr) & IrrBit))
     {
-        YieldProcessor();
+        ULONG IrrWait = 1000UL;
+        while (!(ApicRead(Irr) & IrrBit) && --IrrWait)
+        {
+            YieldProcessor();
+        }
     }
 
     /* Finally, restore the original interrupt state */
@@ -268,6 +270,7 @@ ApicSetIrql(KIRQL Irql)
     __writecr8(Irql);
 #elif defined(APIC_LAZY_IRQL)
     __writefsbyte(FIELD_OFFSET(KPCR, Irql), Irql);
+    ApicWrite(APIC_TPR, IrqlToTpr(Irql));
 #else
     /* Convert IRQL and write the TPR */
     ApicWrite(APIC_TPR, IrqlToTpr(Irql));
@@ -275,21 +278,44 @@ ApicSetIrql(KIRQL Irql)
 }
 #define ApicRaiseIrql ApicSetIrql
 
+#ifndef _M_AMD64
+FORCEINLINE
+PKPCR
+ApicGetPcr(VOID)
+{
+    return (PKPCR)__readfsdword(FIELD_OFFSET(KPCR, SelfPcr));
+}
+#else
+#define ApicGetPcr() KeGetPcr()
+#endif
+
 #ifdef APIC_LAZY_IRQL
 FORCEINLINE
 VOID
 ApicLowerIrql(KIRQL Irql)
 {
+    PKPCR Pcr = ApicGetPcr();
+
     __writefsbyte(FIELD_OFFSET(KPCR, Irql), Irql);
 
     /* Is the new Irql lower than set in the TPR? */
-    if (Irql < KeGetPcr()->IRR)
+    if (Irql < Pcr->IRR)
     {
         /* Save the new hard IRQL in the IRR field */
-        KeGetPcr()->IRR = Irql;
+        Pcr->IRR = Irql;
 
         /* Need to lower it back */
         ApicWrite(APIC_TPR, IrqlToTpr(Irql));
+    }
+
+    {
+        ULONG Tpr = ApicRead(APIC_TPR) & 0xFF;
+        ULONG Expected = HalpIRQLtoTPR[Irql];
+        if ((Tpr & 0xF0) > (Expected & 0xF0))
+        {
+            ApicWrite(APIC_TPR, Expected);
+            Pcr->IRR = Irql;
+        }
     }
 }
 #else
@@ -301,6 +327,8 @@ FASTCALL
 HalpIrqToVector(UCHAR Irq)
 {
     IOAPIC_REDIRECTION_REGISTER ReDirReg;
+
+    if (Irq >= APIC_MAX_IRQ) return APIC_FREE_VECTOR;
 
     /* Read low dword of the redirection entry */
     ReDirReg.Long0 = IOApicRead(IOAPIC_REDTBL + 2 * Irq);
@@ -361,7 +389,11 @@ ApicInitializeLocalApic(ULONG Cpu)
     ApicWrite(APIC_LDR, ApicLogicalId(Cpu) << 24);
 
     /* Set the spurious ISR */
+#ifndef _M_AMD64
+    KeRegisterInterruptHandler(APIC_SPURIOUS_VECTOR, HalpSpuriousInterrupt);
+#else
     KeRegisterInterruptHandler(APIC_SPURIOUS_VECTOR, ApicSpuriousService);
+#endif
 
     /* Create a template LVT */
     LvtEntry.Long = 0;
@@ -394,16 +426,20 @@ ApicInitializeLocalApic(ULONG Cpu)
     LvtEntry.TriggerMode = APIC_TGM_Level;
     ApicWrite(APIC_LINT1, LvtEntry.Long);
 
+    LvtEntry.Mask = 1;
+    ApicWrite(APIC_ESR, 0);
+    (void)ApicRead(APIC_ESR);
+
     /* Enable error LVTR */
     LvtEntry.Vector = APIC_ERROR_VECTOR;
     LvtEntry.MessageType = APIC_MT_Fixed;
     ApicWrite(APIC_ERRLVTR, LvtEntry.Long);
 
     /* Set the IRQL from the PCR */
-    ApicSetIrql(KeGetPcr()->Irql);
+    ApicSetIrql(ApicGetPcr()->Irql);
 #ifdef APIC_LAZY_IRQL
     /* Save the new hard IRQL in the IRR field */
-    KeGetPcr()->IRR = KeGetPcr()->Irql;
+    ApicGetPcr()->IRR = ApicGetPcr()->Irql;
 #endif
 }
 
@@ -420,8 +456,8 @@ HalpAllocateSystemInterrupt(
 
     /* Setup a redirection entry */
     ReDirReg.Vector = Vector;
-    ReDirReg.MessageType = APIC_MT_LowestPriority;
-    ReDirReg.DestinationMode = APIC_DM_Logical;
+    ReDirReg.MessageType = APIC_MT_Fixed;
+    ReDirReg.DestinationMode = APIC_DM_Physical;
     ReDirReg.DeliveryStatus = 0;
     ReDirReg.Polarity = 0;
     ReDirReg.RemoteIRR = 0;
@@ -459,11 +495,14 @@ HalpGetRootInterruptVector(
     /* Check if it's used */
     if (Vector != APIC_FREE_VECTOR)
     {
-        /* Calculate IRQL */
-        NT_ASSERT(HalpVectorToIndex[Vector] == BusInterruptLevel);
-        *OutIrql = HalpVectorToIrql(Vector);
+        if (HalpVectorToIndex[Vector] == BusInterruptLevel)
+        {
+            *OutIrql = HalpVectorToIrql(Vector);
+            goto Exit;
+        }
+        DbgPrint("HalpGetRootInterruptVector: IRQ %lu stale vec %02x (owner %02x), reallocating\n",
+                 BusInterruptLevel, Vector, HalpVectorToIndex[Vector]);
     }
-    else
     {
         ULONG Offset;
 
@@ -519,6 +558,7 @@ ApicInitializeIOApic(VOID)
     Pte->CacheDisable = 1;
     Pte->Global = 1;
     _ReadWriteBarrier();
+    __invlpg((PVOID)IOAPIC_BASE);
 
     /* Setup a redirection entry */
     ReDirReg.Vector = APIC_FREE_VECTOR;
@@ -574,6 +614,7 @@ HalpInitializePICs(IN BOOLEAN EnableInterrupts)
     /* Manually reserve some vectors */
     HalpVectorToIndex[APC_VECTOR] = APIC_RESERVED_VECTOR;
     HalpVectorToIndex[DISPATCH_VECTOR] = APIC_RESERVED_VECTOR;
+    HalpVectorToIndex[APIC_IPI_VECTOR] = APIC_RESERVED_VECTOR;
     HalpVectorToIndex[APIC_CLOCK_VECTOR] = 8;
     HalpVectorToIndex[CLOCK_IPI_VECTOR] = APIC_RESERVED_VECTOR;
     HalpVectorToIndex[APIC_SPURIOUS_VECTOR] = APIC_RESERVED_VECTOR;
@@ -594,6 +635,35 @@ HalpInitializePICs(IN BOOLEAN EnableInterrupts)
     if (EnableInterrupts) EFlags |= EFLAGS_INTERRUPT_MASK;
     __writeeflags(EFlags);
 }
+
+#ifndef _M_AMD64
+VOID
+FASTCALL
+HalpSpuriousInterruptHandler(IN PKTRAP_FRAME TrapFrame)
+{
+    KiEnterInterruptTrap(TrapFrame);
+    KiEoiHelper(TrapFrame);
+}
+
+VOID
+FASTCALL
+HalpIpiInterruptHandler(IN PKTRAP_FRAME TrapFrame)
+{
+    KIRQL Irql;
+
+    KiEnterInterruptTrap(TrapFrame);
+
+    if (!HalBeginSystemInterrupt(IPI_LEVEL, APIC_IPI_VECTOR, &Irql))
+    {
+        KiEoiHelper(TrapFrame);
+        return;
+    }
+
+    KiIpiServiceRoutine(TrapFrame, NULL);
+
+    KiEndInterrupt(Irql, TrapFrame);
+}
+#endif
 
 
 /* SOFTWARE INTERRUPT TRAPS ***************************************************/
@@ -916,12 +986,6 @@ HalBeginSystemInterrupt(
         IOAPIC_REDIRECTION_REGISTER RedirReg;
         UCHAR Index;
 
-        /* It is not, set the real Irql in the TPR! */
-        ApicWrite(APIC_TPR, IrqlToTpr(CurrentIrql));
-
-        /* Save the new hard IRQL in the IRR field */
-        KeGetPcr()->IRR = CurrentIrql;
-
         /* End this interrupt */
         ApicSendEOI();
 
@@ -945,6 +1009,9 @@ HalBeginSystemInterrupt(
             /* Re-request the interrupt to be handled later */
             ApicRequestSelfInterrupt(Vector, APIC_TGM_Edge);
        }
+
+        ApicWrite(APIC_TPR, IrqlToTpr(CurrentIrql));
+        ApicGetPcr()->IRR = CurrentIrql;
 
         /* Pretend it was a spurious interrupt */
         return FALSE;
@@ -971,6 +1038,9 @@ HalEndSystemInterrupt(
 {
     /* Send an EOI */
     ApicSendEOI();
+
+    __outbyte(0xA0, 0x20);
+    __outbyte(0x20, 0x20);
 
     /* Restore the old IRQL */
     ApicLowerIrql(OldIrql);
