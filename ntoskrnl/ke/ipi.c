@@ -122,6 +122,9 @@ KiIpiSendPacket(IN KAFFINITY TargetProcessors,
                                                 (ULONG)Prcb,
                                                 0) != 0)
             {
+#if defined(_M_IX86) && defined(CONFIG_SMP)
+                KiPollFreezeExecution();
+#endif
                 YieldProcessor();
                 if (++Spin > 10000000UL)
                 {
@@ -390,7 +393,7 @@ KeIpiGenericCall(IN PKIPI_BROADCAST_WORKER Function,
             ULONG Spin = 0;
             while (Prcb->TargetSet != 0)
             {
-#if defined(_M_IX86)
+#if defined(_M_IX86) && defined(CONFIG_SMP)
                 KiPollFreezeExecution();
 #endif
                 YieldProcessor();

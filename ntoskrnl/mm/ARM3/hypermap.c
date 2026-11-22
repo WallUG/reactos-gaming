@@ -66,7 +66,11 @@ MiMapPageInHyperSpace(IN PEPROCESS Process,
         // Reset the PTEs
         //
         Offset = MI_HYPERSPACE_PTES;
+#ifdef CONFIG_SMP
+        KeFlushEntireTb(TRUE, TRUE);
+#else
         KeFlushProcessTb();
+#endif
     }
 
     //
@@ -138,7 +142,11 @@ MiMapPagesInZeroSpace(IN PMMPFN Pfn1,
         //
         Offset = MI_ZERO_PTES;
         PointerPte->u.Hard.PageFrameNumber = Offset;
+#ifdef CONFIG_SMP
+        KeFlushEntireTb(TRUE, TRUE);
+#else
         KeFlushProcessTb();
+#endif
     }
 
     //

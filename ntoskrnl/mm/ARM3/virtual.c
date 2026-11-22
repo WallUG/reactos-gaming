@@ -522,7 +522,11 @@ MiDeletePte(IN PMMPTE PointerPte,
     }
 
     /* Flush the TLB */
+#ifdef CONFIG_SMP
+    KeFlushEntireTb(TRUE, TRUE);
+#else
     KeFlushCurrentTb();
+#endif
 }
 
 VOID
@@ -2583,7 +2587,11 @@ MiProcessValidPteList(IN PMMPTE *ValidPteList,
     // All the PTEs have been dereferenced and made invalid, flush the TLB now
     // and then release the PFN lock
     //
+#ifdef CONFIG_SMP
+    KeFlushEntireTb(TRUE, TRUE);
+#else
     KeFlushCurrentTb();
+#endif
     MiReleasePfnLock(OldIrql);
 }
 

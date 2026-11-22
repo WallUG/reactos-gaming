@@ -8,6 +8,10 @@ if exist "%WINDIR%\bin\nt6smp_apitest.exe" (
     dbgprint --process --timeout 180 "%WINDIR%\bin\nt6smp_apitest.exe Nt6SmpParallelism"
     dbgprint NT6SUITE Nt6SmpKdContention
     dbgprint --process --timeout 180 "%WINDIR%\bin\nt6smp_apitest.exe Nt6SmpKdContention"
+    dbgprint NT6SUITE Nt6SmpTlbCoherency
+    dbgprint --process --timeout 180 "%WINDIR%\bin\nt6smp_apitest.exe Nt6SmpTlbCoherency"
+    dbgprint NT6SUITE Nt6SmpIphlpapi
+    dbgprint --process --timeout 180 "%WINDIR%\bin\nt6smp_apitest.exe Nt6SmpIphlpapi"
 )
 
 rem The suites of the NT6 work are run one by one, so that the result of

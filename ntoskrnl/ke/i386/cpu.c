@@ -1492,6 +1492,81 @@ KiFlushTargetEntireTb(IN PKIPI_CONTEXT PacketContext,
     KeFlushCurrentTb();
 }
 
+VOID
+NTAPI
+KiFlushTargetSingleTb(IN PKIPI_CONTEXT PacketContext,
+                      IN PVOID Ignored1,
+                      IN PVOID Ignored2,
+                      IN PVOID Ignored3)
+{
+    PVOID Address = (PVOID)PacketContext;
+
+    UNREFERENCED_PARAMETER(Ignored1);
+    UNREFERENCED_PARAMETER(Ignored2);
+    UNREFERENCED_PARAMETER(Ignored3);
+
+    KiIpiSignalPacketDone(PacketContext);
+    KeInvalidateTlbEntry(Address);
+}
+
+VOID
+NTAPI
+KeFlushSingleTb(IN PVOID VirtualAddress,
+                IN BOOLEAN AllProcessors)
+{
+#ifdef CONFIG_SMP
+    KIRQL OldIrql;
+    KAFFINITY TargetAffinity;
+    PKPRCB Prcb;
+
+    if (!AllProcessors || KeGetCurrentIrql() >= IPI_LEVEL)
+    {
+        KeInvalidateTlbEntry(VirtualAddress);
+        return;
+    }
+
+    OldIrql = KeRaiseIrqlToSynchLevel();
+    Prcb = KeGetCurrentPrcb();
+    TargetAffinity = KeActiveProcessors & ~Prcb->SetMember;
+
+    if (TargetAffinity)
+    {
+        KiIpiSendPacket(TargetAffinity,
+                        KiFlushTargetSingleTb,
+                        NULL,
+                        (ULONG_PTR)VirtualAddress,
+                        NULL);
+    }
+
+    KeInvalidateTlbEntry(VirtualAddress);
+
+    if (TargetAffinity)
+    {
+        ULONG Spin = 0;
+        ASSERT(Prcb == KeGetCurrentPrcb());
+        while (Prcb->TargetSet != 0)
+        {
+            KiPollFreezeExecution();
+            YieldProcessor();
+            KeMemoryBarrierWithoutFence();
+            if (++Spin > 200000000UL)
+            {
+                DPRINT1("KeFlushSingleTb: target(s) %lx never acked, continuing degraded\n",
+                        (ULONG)Prcb->TargetSet);
+                Prcb->TargetSet = 0;
+                break;
+            }
+        }
+    }
+
+    InterlockedExchangeAdd(&KiTbFlushTimeStamp, 1);
+    KeLowerIrql(OldIrql);
+#else
+    UNREFERENCED_PARAMETER(AllProcessors);
+    KeInvalidateTlbEntry(VirtualAddress);
+#endif
+}
+
 /*
  * @implemented
  */
@@ -1502,24 +1577,30 @@ KeFlushEntireTb(IN BOOLEAN Invalid,
 {
     KIRQL OldIrql;
 #ifdef CONFIG_SMP
-    KAFFINITY TargetAffinity;
-    PKPRCB Prcb = KeGetCurrentPrcb();
+    KAFFINITY TargetAffinity = 0;
+    PKPRCB Prcb;
 #endif
 
-    /* Raise the IRQL for the TB Flush */
+    UNREFERENCED_PARAMETER(Invalid);
+
+#ifdef CONFIG_SMP
+    if (!AllProcessors || KeGetCurrentIrql() >= IPI_LEVEL)
+    {
+        KeFlushCurrentTb();
+        InterlockedExchangeAdd(&KiTbFlushTimeStamp, 1);
+        return;
+    }
+#endif
+
     OldIrql = KeRaiseIrqlToSynchLevel();
 
 #ifdef CONFIG_SMP
-    /* FIXME: Use KiTbFlushTimeStamp to synchronize TB flush */
-
-    /* Get the current processor affinity, and exclude ourselves */
+    Prcb = KeGetCurrentPrcb();
     TargetAffinity = KeActiveProcessors;
     TargetAffinity &= ~Prcb->SetMember;
 
-    /* Make sure this is MP */
     if (TargetAffinity)
     {
-        /* Send an IPI TB flush to the other processors */
         KiIpiSendPacket(TargetAffinity,
                         KiFlushTargetEntireTb,
                         NULL,
@@ -1528,42 +1609,29 @@ KeFlushEntireTb(IN BOOLEAN Invalid,
     }
 #endif
 
-    /* Flush the TB for the Current CPU, and update the flush stamp */
     KeFlushCurrentTb();
 
 #ifdef CONFIG_SMP
-    /* If this is MP, wait for the other processors to finish */
     if (TargetAffinity)
     {
-        /* Sanity check */
+        ULONG Spin = 0;
         ASSERT(Prcb == KeGetCurrentPrcb());
-
-        /* Every target clears its own bit when done (see
-         * KiIpiSignalPacketDone/KiIpiServiceRoutine). Bounded: if a
-         * target died (wild AP jump) we would hang mute forever (seen
-         * on real HW: silence after RTEDBG idx11). After 10s, force
-         * the bits clear and continue degraded (UP-style) instead of
-         * hanging; a stale TLB on a dead/idle AP is harmless for boot
-         * and beats a hung machine. */
+        while (Prcb->TargetSet != 0)
         {
-            ULONG _spin = 0;
-            while (Prcb->TargetSet != 0)
+            KiPollFreezeExecution();
+            YieldProcessor();
+            KeMemoryBarrierWithoutFence();
+            if (++Spin > 200000000UL)
             {
-                YieldProcessor();
-                KeMemoryBarrierWithoutFence();
-                if (++_spin > 10000000UL)
-                {
-                    DPRINT1("KeFlushEntireTb: target(s) %lx never acked, continuing degraded\n",
-                            (ULONG)Prcb->TargetSet);
-                    Prcb->TargetSet = 0;
-                    break;
-                }
+                DPRINT1("KeFlushEntireTb: target(s) %lx never acked, continuing degraded\n",
+                        (ULONG)Prcb->TargetSet);
+                Prcb->TargetSet = 0;
+                break;
             }
         }
     }
 #endif
 
-    /* Update the flush stamp and return to original IRQL */
     InterlockedExchangeAdd(&KiTbFlushTimeStamp, 1);
     KeLowerIrql(OldIrql);
 }

@@ -837,6 +837,13 @@ VOID
 NTAPI
 KeFlushCurrentTb(VOID);
 
+VOID
+NTAPI
+KeFlushSingleTb(
+    IN PVOID VirtualAddress,
+    IN BOOLEAN AllProcessors
+);
+
 BOOLEAN
 NTAPI
 KeInvalidateAllCaches(VOID);

@@ -369,7 +369,11 @@ MiUnmapLockedPagesInUserSpace(
         MdlPages++;
     }
 
+#ifdef CONFIG_SMP
+    KeFlushEntireTb(TRUE, TRUE);
+#else
     KeFlushProcessTb();
+#endif
     MiReleasePfnLock(OldIrql);
     MiUnlockProcessWorkingSetUnsafe(Process, Thread);
     MmUnlockAddressSpace(&Process->Vm);

@@ -38,52 +38,49 @@ BOOLEAN ProtocolRegistered     = FALSE;
 LIST_ENTRY AdapterListHead;
 KSPIN_LOCK AdapterListLock;
 
+typedef struct _TCPIP_NDIS_REQUEST {
+    NDIS_REQUEST Request;
+    KEVENT Event;
+    NDIS_STATUS Status;
+} TCPIP_NDIS_REQUEST, *PTCPIP_NDIS_REQUEST;
+
 NDIS_STATUS NDISCall(
     PLAN_ADAPTER Adapter,
     NDIS_REQUEST_TYPE Type,
     NDIS_OID OID,
     PVOID Buffer,
     UINT Length)
-/*
- * FUNCTION: Send a request to NDIS
- * ARGUMENTS:
- *     Adapter     = Pointer to a LAN_ADAPTER structure
- *     Type        = Type of request (Set or Query)
- *     OID         = Value to be set/queried for
- *     Buffer      = Pointer to a buffer to use
- *     Length      = Number of bytes in Buffer
- * RETURNS:
- *     Status of operation
- */
 {
-    NDIS_REQUEST Request;
+    TCPIP_NDIS_REQUEST LocalRequest;
     NDIS_STATUS NdisStatus;
 
-    Request.RequestType = Type;
+    RtlZeroMemory(&LocalRequest, sizeof(LocalRequest));
+    KeInitializeEvent(&LocalRequest.Event, NotificationEvent, FALSE);
+
+    LocalRequest.Request.RequestType = Type;
     if (Type == NdisRequestSetInformation) {
-        Request.DATA.SET_INFORMATION.Oid                     = OID;
-        Request.DATA.SET_INFORMATION.InformationBuffer       = Buffer;
-        Request.DATA.SET_INFORMATION.InformationBufferLength = Length;
+        LocalRequest.Request.DATA.SET_INFORMATION.Oid                     = OID;
+        LocalRequest.Request.DATA.SET_INFORMATION.InformationBuffer       = Buffer;
+        LocalRequest.Request.DATA.SET_INFORMATION.InformationBufferLength = Length;
     } else {
-        Request.DATA.QUERY_INFORMATION.Oid                     = OID;
-        Request.DATA.QUERY_INFORMATION.InformationBuffer       = Buffer;
-        Request.DATA.QUERY_INFORMATION.InformationBufferLength = Length;
+        LocalRequest.Request.DATA.QUERY_INFORMATION.Oid                     = OID;
+        LocalRequest.Request.DATA.QUERY_INFORMATION.InformationBuffer       = Buffer;
+        LocalRequest.Request.DATA.QUERY_INFORMATION.InformationBufferLength = Length;
     }
 
     if (Adapter->State != LAN_STATE_RESETTING) {
-        NdisRequest(&NdisStatus, Adapter->NdisHandle, &Request);
+        NdisRequest(&NdisStatus, Adapter->NdisHandle, &LocalRequest.Request);
     } else {
         NdisStatus = NDIS_STATUS_NOT_ACCEPTED;
     }
 
-    /* Wait for NDIS to complete the request */
     if (NdisStatus == NDIS_STATUS_PENDING) {
-        KeWaitForSingleObject(&Adapter->Event,
+        KeWaitForSingleObject(&LocalRequest.Event,
                               UserRequest,
                               KernelMode,
                               FALSE,
                               NULL);
-        NdisStatus = Adapter->NdisStatus;
+        NdisStatus = LocalRequest.Status;
     }
 
     return NdisStatus;
@@ -270,22 +267,16 @@ VOID NTAPI ProtocolRequestComplete(
     NDIS_HANDLE BindingContext,
     PNDIS_REQUEST NdisRequest,
     NDIS_STATUS Status)
-/*
- * FUNCTION: Called by NDIS to complete a request
- * ARGUMENTS:
- *     BindingContext = Pointer to a device context (LAN_ADAPTER)
- *     NdisRequest    = Pointer to an object describing the request
- *     Status         = Status of the operation
- */
 {
-    PLAN_ADAPTER Adapter = (PLAN_ADAPTER)BindingContext;
+    PTCPIP_NDIS_REQUEST LocalRequest;
+
+    UNREFERENCED_PARAMETER(BindingContext);
 
     TI_DbgPrint(DEBUG_DATALINK, ("Called.\n"));
 
-    /* Save status of request and signal an event */
-    Adapter->NdisStatus = Status;
-
-    KeSetEvent(&Adapter->Event, 0, FALSE);
+    LocalRequest = CONTAINING_RECORD(NdisRequest, TCPIP_NDIS_REQUEST, Request);
+    LocalRequest->Status = Status;
+    KeSetEvent(&LocalRequest->Event, 0, FALSE);
 }
 
 

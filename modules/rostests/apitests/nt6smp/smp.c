@@ -290,3 +290,261 @@ START_TEST(Nt6SmpKdContention)
     if (GoEvent != NULL)
         CloseHandle(GoEvent);
 }
+
+
+typedef DWORD (WINAPI *PFN_GetAdaptersInfo)(PVOID pAdapterInfo, PULONG pOutBufLen);
+
+typedef struct
+{
+    HANDLE Thread;
+    HANDLE GoEvent;
+    volatile LONG *ReadyCount;
+    PFN_GetAdaptersInfo pGetAdaptersInfo;
+    DWORD Affinity;
+    ULONG Iterations;
+    ULONG SuccessCount;
+    ULONG ErrorCount;
+    volatile LONG Finished;
+} IPHLP_WORKER;
+
+static DWORD WINAPI
+IphlpapiWorker(LPVOID Parameter)
+{
+    IPHLP_WORKER *Worker = (IPHLP_WORKER *)Parameter;
+    ULONG Iter;
+    BYTE StackBuf[4096];
+
+    if (Worker->Affinity != 0)
+    {
+        SetThreadAffinityMask(GetCurrentThread(), Worker->Affinity);
+        SwitchToThread();
+    }
+
+    InterlockedIncrement(Worker->ReadyCount);
+    if (Worker->GoEvent != NULL)
+        WaitForSingleObject(Worker->GoEvent, 30000);
+
+    for (Iter = 0; Iter < Worker->Iterations; Iter++)
+    {
+        ULONG Size = sizeof(StackBuf);
+        DWORD Ret = Worker->pGetAdaptersInfo(StackBuf, &Size);
+        if (Ret == ERROR_BUFFER_OVERFLOW && Size > 0)
+        {
+            PVOID HeapBuf = HeapAlloc(GetProcessHeap(), 0, Size);
+            if (HeapBuf != NULL)
+            {
+                Ret = Worker->pGetAdaptersInfo(HeapBuf, &Size);
+                HeapFree(GetProcessHeap(), 0, HeapBuf);
+            }
+        }
+
+        if (Ret == ERROR_SUCCESS || Ret == ERROR_NO_DATA)
+            Worker->SuccessCount++;
+        else
+            Worker->ErrorCount++;
+    }
+
+    InterlockedIncrement(&Worker->Finished);
+    return 0;
+}
+
+START_TEST(Nt6SmpIphlpapi)
+{
+    HMODULE IphlpMod;
+    PFN_GetAdaptersInfo pGetAdaptersInfo;
+    IPHLP_WORKER Workers[MAX_TEST_CPUS];
+    ULONG CpuCount, Count, Index, WaitMs, Phase;
+
+    CpuCount = GetProcessorCount();
+    ok(CpuCount >= 1, "the system reports %lu processors\n", CpuCount);
+    if (CpuCount < 1)
+        return;
+
+    IphlpMod = LoadLibraryW(L"iphlpapi.dll");
+    ok(IphlpMod != NULL, "LoadLibraryW(iphlpapi.dll) failed: %lu\n", GetLastError());
+    if (IphlpMod == NULL)
+        return;
+
+    pGetAdaptersInfo = (PFN_GetAdaptersInfo)GetProcAddress(IphlpMod, "GetAdaptersInfo");
+    ok(pGetAdaptersInfo != NULL, "GetProcAddress(GetAdaptersInfo) failed\n");
+    if (pGetAdaptersInfo == NULL)
+    {
+        FreeLibrary(IphlpMod);
+        return;
+    }
+
+    Count = CpuCount < MAX_TEST_CPUS ? CpuCount : MAX_TEST_CPUS;
+
+    for (Phase = 0; Phase < 2; Phase++)
+    {
+        HANDLE GoEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
+        volatile LONG ReadyCount = 0;
+
+        ZeroMemory(Workers, sizeof(Workers));
+        for (Index = 0; Index < Count; Index++)
+        {
+            Workers[Index].GoEvent = GoEvent;
+            Workers[Index].ReadyCount = &ReadyCount;
+            Workers[Index].pGetAdaptersInfo = pGetAdaptersInfo;
+            Workers[Index].Affinity = (Phase == 0) ? (1UL << Index) : 0;
+            Workers[Index].Iterations = 200;
+            Workers[Index].Thread = CreateThread(NULL, 0, IphlpapiWorker, &Workers[Index], 0, NULL);
+            ok(Workers[Index].Thread != NULL, "phase %lu failed to create worker %lu\n", Phase, Index);
+        }
+
+        for (WaitMs = 0; WaitMs < 30000 && (ULONG)ReadyCount < Count; WaitMs += 10)
+            Sleep(10);
+
+        if (GoEvent != NULL)
+            SetEvent(GoEvent);
+
+        for (Index = 0; Index < Count; Index++)
+        {
+            DWORD WaitResult;
+            if (Workers[Index].Thread == NULL)
+                continue;
+            WaitResult = WaitForSingleObject(Workers[Index].Thread, 120000);
+            ok(WaitResult == WAIT_OBJECT_0, "phase %lu worker %lu wait returned %lu\n", Phase, Index, WaitResult);
+            ok(Workers[Index].Finished == 1, "phase %lu worker %lu did not finish\n", Phase, Index);
+            ok(Workers[Index].ErrorCount == 0, "phase %lu worker %lu had %lu errors (ok=%lu)\n",
+               Phase, Index, Workers[Index].ErrorCount, Workers[Index].SuccessCount);
+            CloseHandle(Workers[Index].Thread);
+        }
+
+        if (GoEvent != NULL)
+            CloseHandle(GoEvent);
+    }
+
+    FreeLibrary(IphlpMod);
+}
+
+
+typedef struct
+{
+    volatile ULONG *Base;
+    volatile LONG Ready;
+    volatile LONG Go;
+    volatile LONG Done;
+    volatile ULONG Observed;
+    DWORD Affinity;
+} TLB_READER_CTX;
+
+static DWORD WINAPI
+TlbReaderThread(LPVOID Parameter)
+{
+    TLB_READER_CTX *Ctx = (TLB_READER_CTX *)Parameter;
+
+    SetThreadAffinityMask(GetCurrentThread(), Ctx->Affinity);
+    SwitchToThread();
+
+    /* Prime this CPU's TLB with the initial mapping */
+    Ctx->Observed = Ctx->Base[0];
+    InterlockedExchange(&Ctx->Ready, 1);
+
+    /* Spin in user mode (no syscall, no CR3 switch) until writer remaps VA */
+    while (InterlockedCompareExchange(&Ctx->Go, 0, 0) == 0)
+    {
+        YieldProcessor();
+    }
+
+    Ctx->Observed = Ctx->Base[0];
+    InterlockedExchange(&Ctx->Done, 1);
+    return 0;
+}
+
+START_TEST(Nt6SmpTlbCoherency)
+{
+    ULONG CpuCount = GetProcessorCount();
+    HANDLE hMap1, hMap2;
+    PVOID View1, View2;
+    ULONG Round, StaleCount = 0;
+
+    ok(CpuCount >= 1, "the system reports %lu processors\n", CpuCount);
+    if (CpuCount < 2)
+    {
+        skip("Nt6SmpTlbCoherency requires >= 2 processors\n");
+        return;
+    }
+
+    SetThreadAffinityMask(GetCurrentThread(), 1UL);
+    SwitchToThread();
+
+    hMap1 = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, 4096, NULL);
+    hMap2 = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, 4096, NULL);
+    ok(hMap1 != NULL && hMap2 != NULL, "CreateFileMappingW failed\n");
+    if (!hMap1 || !hMap2)
+        return;
+
+    View1 = MapViewOfFile(hMap1, FILE_MAP_ALL_ACCESS, 0, 0, 4096);
+    View2 = MapViewOfFile(hMap2, FILE_MAP_ALL_ACCESS, 0, 0, 4096);
+    ok(View1 != NULL && View2 != NULL, "initial MapViewOfFile failed\n");
+    if (!View1 || !View2)
+        return;
+
+    *(volatile ULONG *)View1 = 0x11111111UL;
+    *(volatile ULONG *)View2 = 0x22222222UL;
+    UnmapViewOfFile(View2);
+    UnmapViewOfFile(View1);
+
+    for (Round = 0; Round < 20; Round++)
+    {
+        PVOID FixedAddr;
+        TLB_READER_CTX Ctx;
+        HANDLE hThread;
+        ULONG Spin;
+
+        FixedAddr = MapViewOfFile(hMap1, FILE_MAP_ALL_ACCESS, 0, 0, 4096);
+        if (!FixedAddr)
+        {
+            ok(0, "round %lu MapViewOfFile(hMap1) failed: %lu\n", Round, GetLastError());
+            break;
+        }
+
+        ZeroMemory(&Ctx, sizeof(Ctx));
+        Ctx.Base = (volatile ULONG *)FixedAddr;
+        Ctx.Affinity = 1UL << 1;
+
+        hThread = CreateThread(NULL, 0, TlbReaderThread, &Ctx, 0, NULL);
+        ok(hThread != NULL, "round %lu CreateThread failed\n", Round);
+        if (!hThread)
+        {
+            UnmapViewOfFile(FixedAddr);
+            break;
+        }
+
+        for (Spin = 0; Spin < 5000 && InterlockedCompareExchange(&Ctx.Ready, 0, 0) == 0; Spin++)
+            Sleep(1);
+
+        /* Unmap hMap1 and remap hMap2 at the EXACT same virtual address on CPU 0 */
+        UnmapViewOfFile(FixedAddr);
+        View2 = MapViewOfFileEx(hMap2, FILE_MAP_ALL_ACCESS, 0, 0, 4096, FixedAddr);
+        if (View2 != FixedAddr)
+        {
+            /* Keep VA valid so reader thread exits cleanly */
+            View2 = MapViewOfFileEx(hMap1, FILE_MAP_ALL_ACCESS, 0, 0, 4096, FixedAddr);
+            InterlockedExchange(&Ctx.Go, 1);
+            WaitForSingleObject(hThread, 10000);
+            CloseHandle(hThread);
+            if (View2) UnmapViewOfFile(View2);
+            continue;
+        }
+
+        InterlockedExchange(&Ctx.Go, 1);
+        WaitForSingleObject(hThread, 10000);
+        CloseHandle(hThread);
+
+        if (Ctx.Observed != 0x22222222UL)
+        {
+            StaleCount++;
+            trace("round %lu: CPU1 read stale VA=%p val=0x%08lx (expected 0x22222222)\n",
+                  Round, FixedAddr, Ctx.Observed);
+        }
+
+        UnmapViewOfFile(View2);
+    }
+
+    ok(StaleCount == 0, "CPU1 observed stale TLB entries in %lu of 20 rounds\n", StaleCount);
+
+    CloseHandle(hMap2);
+    CloseHandle(hMap1);
+}
