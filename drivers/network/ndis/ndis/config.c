@@ -212,7 +212,6 @@ NdisOpenConfiguration(
  */
 {
     HANDLE KeyHandle;
-    PMINIPORT_CONFIGURATION_CONTEXT ConfigurationContext;
     PNDIS_WRAPPER_CONTEXT WrapperContext = (PNDIS_WRAPPER_CONTEXT)WrapperConfigurationContext;
     HANDLE RootKeyHandle = WrapperContext->RegistryHandle;
     OBJECT_ATTRIBUTES ObjectAttributes;
@@ -235,13 +234,30 @@ NdisOpenConfiguration(
         return;
     }
 
+    *Status = NdisIOpenConfigurationFromKey(KeyHandle, ConfigurationHandle);
+
+    NDIS_DbgPrint(MAX_TRACE,("returning 0x%x\n", *Status));
+}
+
+NDIS_STATUS
+NdisIOpenConfigurationFromKey(
+    IN  HANDLE          KeyHandle,
+    OUT PNDIS_HANDLE    ConfigurationHandle)
+/*
+ * FUNCTION: Wraps an open registry key in a configuration handle with resource tracking
+ * NOTES:
+ *     The handle owns the key (NdisCloseConfiguration closes it), also on failure
+ */
+{
+    PMINIPORT_CONFIGURATION_CONTEXT ConfigurationContext;
+
     ConfigurationContext = ExAllocatePool(NonPagedPool, sizeof(MINIPORT_CONFIGURATION_CONTEXT));
     if(!ConfigurationContext)
     {
         NDIS_DbgPrint(MIN_TRACE,("Insufficient resources.\n"));
         ZwClose(KeyHandle);
-        *Status = NDIS_STATUS_RESOURCES;
-        return;
+        *ConfigurationHandle = NULL;
+        return NDIS_STATUS_RESOURCES;
     }
 
     KeInitializeSpinLock(&ConfigurationContext->ResourceLock);
@@ -250,9 +266,7 @@ NdisOpenConfiguration(
     ConfigurationContext->Handle = KeyHandle;
 
     *ConfigurationHandle = (NDIS_HANDLE)ConfigurationContext;
-    *Status = NDIS_STATUS_SUCCESS;
-
-    NDIS_DbgPrint(MAX_TRACE,("returning success\n"));
+    return NDIS_STATUS_SUCCESS;
 }
 
 

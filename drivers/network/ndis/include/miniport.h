@@ -7,6 +7,8 @@
 
 #pragma once
 
+#include "ndis6.h"
+
 struct _ADAPTER_BINDING;
 
 typedef struct _HARDWARE_ADDRESS {
@@ -24,6 +26,7 @@ typedef struct _NDIS_M_DRIVER_BLOCK {
     PDRIVER_OBJECT                  DriverObject;             /* Driver object of miniport */
     LIST_ENTRY                      DeviceList;               /* Adapters created by miniport */
     PUNICODE_STRING                 RegistryPath;             /* SCM Registry key */
+    NDIS6_DRIVER                    Ndis6;                    /* NDIS 6 miniport driver */
 #if !defined(_MSC_VER) && defined(_NDIS_)
 } NDIS_M_DRIVER_BLOCK_COMPATIBILITY_HACK_DONT_USE;
 #else
@@ -98,6 +101,7 @@ typedef struct _LOGICAL_ADAPTER
     PMINIPORT_BUGCHECK_CONTEXT  BugcheckContext;        /* Adapter's shutdown handler */
     BUS_INTERFACE_STANDARD     BusInterface;
     BOOLEAN                    BusInterfaceQueried;
+    NDIS6_ADAPTER              Ndis6;                   /* NDIS 6 miniport adapter */
 } LOGICAL_ADAPTER, *PLOGICAL_ADAPTER;
 
 #define GET_LOGICAL_ADAPTER(Handle)((PLOGICAL_ADAPTER)Handle)
@@ -184,6 +188,32 @@ MiniSendComplete(
     IN  PNDIS_PACKET    Packet,
     IN  NDIS_STATUS     Status);
 
+VOID NTAPI
+MiniRequestComplete(
+    IN NDIS_HANDLE MiniportAdapterHandle,
+    IN NDIS_STATUS Status);
+
+VOID NTAPI
+MiniResetComplete(
+    IN  NDIS_HANDLE MiniportAdapterHandle,
+    IN  NDIS_STATUS Status,
+    IN  BOOLEAN     AddressingReset);
+
+VOID NTAPI
+MiniStatus(
+    IN NDIS_HANDLE  MiniportHandle,
+    IN NDIS_STATUS  GeneralStatus,
+    IN PVOID  StatusBuffer,
+    IN UINT  StatusBufferSize);
+
+VOID NTAPI
+MiniStatusComplete(
+    IN NDIS_HANDLE  MiniportAdapterHandle);
+
+PNDIS_M_DRIVER_BLOCK
+MiniLookupDriverHandle(
+    NDIS_HANDLE Handle);
+
 BOOLEAN
 MiniIsBusy(
     PLOGICAL_ADAPTER Adapter,
@@ -201,5 +231,22 @@ VOID
 MiniWorkItemComplete(
     PLOGICAL_ADAPTER     Adapter,
     NDIS_WORK_ITEM_TYPE  WorkItemType);
+
+NTSTATUS
+NTAPI
+NdisIAddDevice(
+    IN PDRIVER_OBJECT DriverObject,
+    IN PDEVICE_OBJECT PhysicalDeviceObject);
+
+NTSTATUS
+NTAPI
+NdisGenericIrpHandler(
+    IN PDEVICE_OBJECT DeviceObject,
+    IN PIRP Irp);
+
+NDIS_STATUS
+NdisIOpenConfigurationFromKey(
+    IN  HANDLE          KeyHandle,
+    OUT PNDIS_HANDLE    ConfigurationHandle);
 
 /* EOF */

@@ -590,6 +590,7 @@ typedef MDL NDIS_BUFFER, *PNDIS_BUFFER;
 #define NDIS_ATTRIBUTE_SURPRISE_REMOVE_OK       0x00000080
 #define NDIS_ATTRIBUTE_NOT_CO_NDIS              0x00000100
 #define NDIS_ATTRIBUTE_USES_SAFE_BUFFER_APIS    0x00000200
+#define NDIS_ATTRIBUTE_DO_NOT_BIND_TO_ALL_CO    0x00000400
 
 /* Lock */
 
@@ -6688,6 +6689,16 @@ typedef VOID
   _In_ PVOID NdisReserved2);
 typedef MINIPORT_INTERRUPT_DPC *MINIPORT_INTERRUPT_DPC_HANDLER;
 
+#if NDIS_SUPPORT_NDIS620
+/* NDIS 6.20: NdisReserved1 of MiniportInterruptDPC points to this structure */
+typedef struct _NDIS_RECEIVE_THROTTLE_PARAMETERS {
+  ULONG MaxNblsToIndicate;
+  ULONG MoreNblsPending:1;
+} NDIS_RECEIVE_THROTTLE_PARAMETERS, *PNDIS_RECEIVE_THROTTLE_PARAMETERS;
+
+#define NDIS_INDICATE_ALL_NBLS (~0ul)
+#endif
+
 typedef VOID
 (NTAPI MINIPORT_DISABLE_INTERRUPT)(
   _In_ NDIS_HANDLE MiniportInterruptContext);
@@ -7510,6 +7521,9 @@ NdisGetProcessorInformation(
 /* ABI checks (values from the WDK 8.1 definitions) */
 
 C_ASSERT(sizeof(NDIS_OBJECT_HEADER) == 4);
+#if NDIS_SUPPORT_NDIS620
+C_ASSERT(sizeof(NDIS_RECEIVE_THROTTLE_PARAMETERS) == 8);
+#endif
 C_ASSERT(NdisRequestMethod == 12);
 C_ASSERT(NdisDevicePnPEventPowerProfileChanged == 5);
 C_ASSERT(NdisInterfacePci == 5);

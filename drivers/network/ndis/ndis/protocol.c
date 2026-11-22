@@ -525,6 +525,12 @@ ProSend(
         return ProIndicatePacket(Adapter, Packet);
 #endif
     } else {
+        if (Adapter->Ndis6.IsNdis6)
+        {
+            /* NDIS 6 miniport: the packet goes down as a NET_BUFFER_LIST */
+            return Ndis6SendPackets(Adapter, &Packet, 1, FALSE);
+        }
+
         if (Adapter->NdisMiniportBlock.ScatterGatherListSize != 0)
         {
             NDIS_DbgPrint(MID_TRACE, ("Using Scatter/Gather DMA\n"));
@@ -584,6 +590,16 @@ ProSendPackets(
     KIRQL RaiseOldIrql;
     NDIS_STATUS NdisStatus;
     UINT i;
+
+    if (Adapter->Ndis6.IsNdis6)
+    {
+        /* MiniSendComplete finds the binding in Reserved[1], as for ProSend */
+        for (i = 0; i < NumberOfPackets; i++)
+            PacketArray[i]->Reserved[1] = (ULONG_PTR)NdisBindingHandle;
+
+        Ndis6SendPackets(Adapter, PacketArray, NumberOfPackets, TRUE);
+        return;
+    }
 
     if(Adapter->NdisMiniportBlock.DriverHandle->MiniportCharacteristics.SendPacketsHandler)
     {
@@ -674,6 +690,14 @@ ProTransferData(
                                    0,
                                    BytesTransferred);
         return NDIS_STATUS_SUCCESS;
+    }
+
+    if (Adapter->Ndis6.IsNdis6)
+    {
+        /* NDIS 6 miniports have no MiniportTransferData: only the indicated copy exists */
+        NDIS_DbgPrint(MIN_TRACE, ("TransferData outside a receive indication\n"));
+        *BytesTransferred = 0;
+        return NDIS_STATUS_FAILURE;
     }
 
     ASSERT(Adapter->NdisMiniportBlock.DriverHandle->MiniportCharacteristics.TransferDataHandler);
