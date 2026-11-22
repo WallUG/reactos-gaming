@@ -21,6 +21,7 @@ list(APPEND SOURCE
     GetDriveType.c
     GetEnvironmentVariable.c
     GetFinalPathNameByHandle.c
+    GetQueuedCompletionStatusEx.c
     GetLocaleInfo.c
     GetModuleFileName.c
     GetVolumeInformation.c

@@ -75,6 +75,9 @@ dbgprint --process --timeout 180 "%WINDIR%\bin\kernel32_apitest.exe GetFinalPath
 dbgprint NT6SUITE kernel32 GetLocaleInfo
 dbgprint --process --timeout 180 "%WINDIR%\bin\kernel32_apitest.exe GetLocaleInfo"
 
+dbgprint NT6SUITE kernel32 GetQueuedCompletionStatusEx
+dbgprint --process --timeout 180 "%WINDIR%\bin\kernel32_apitest.exe GetQueuedCompletionStatusEx"
+
 dbgprint NT6SUITE kernel32 GetModuleFileName
 dbgprint --process --timeout 180 "%WINDIR%\bin\kernel32_apitest.exe GetModuleFileName"
 
