@@ -850,9 +850,17 @@ AppCpuInit:
     __writefsdword(KPCR_SET_MEMBER_COPY, 1 << Cpu);
     __writefsdword(KPCR_PRCB_SET_MEMBER, 1 << Cpu);
 
+    /*
+     * Release the freeze lock (parity with the amd64 path). On i386
+     * nobody released it: the first AP took it above and every later
+     * AP spun in the loop forever, so only one processor ever started.
+     */
+    InterlockedAnd((PLONG)&KiFreezeExecutionLock, 0);
+
     KiVerifyCpuFeatures(Pcr->Prcb);
 
     /* Initialize the Processor with HAL */
+    DbgPrint("NT6DIAG: kernel llama a HalInitializeProcessor(%lu)\n", Cpu);
     HalInitializeProcessor(Cpu, KeLoaderBlock);
 
     /* Set active processors */

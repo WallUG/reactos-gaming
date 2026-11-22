@@ -23,6 +23,10 @@ ULONG                                      ProcessCount = 0;
 double                                     dbIdleTime;
 double                                     dbKernelTime;
 double                                     dbSystemTime;
+#define PERF_MAX_CPU 32
+static double                              dbCpuUsage[PERF_MAX_CPU];
+static LARGE_INTEGER                       liOldCpuIdle[PERF_MAX_CPU];
+static LARGE_INTEGER                       liOldCpuKernel[PERF_MAX_CPU];
 LARGE_INTEGER                              liOldIdleTime = {{0,0}};
 double                                     OldKernelTime = 0;
 LARGE_INTEGER                              liOldSystemTime = {{0,0}};
@@ -240,6 +244,50 @@ void PerfDataRefresh(void)
     } while (status == STATUS_INFO_LENGTH_MISMATCH);
 
     EnterCriticalSection(&PerfDataCriticalSection);
+
+    /*
+     * Per-CPU usage (Fase 5.1 taskmgr): deltas por CPU contra tiempo de
+     * pared. Se calcula AQUI (query fresco aun valido) y no mas abajo:
+     * el buffer de consulta se libera tras el memcpy. Solo si ya hay
+     * muestra previa y hay tiempo transcurrido.
+     */
+    if (liOldIdleTime.QuadPart != 0) {
+        double sysDelta = Li2Double(SysTimeInfo.CurrentTime) - Li2Double(liOldSystemTime);
+        if (sysDelta > 0) {
+            ULONG ncpu = (ULONG)SystemBasicInfo.NumberOfProcessors;
+            if (ncpu > PERF_MAX_CPU) ncpu = PERF_MAX_CPU;
+            for (Idx = 0; Idx < ncpu; Idx++) {
+                double idleNew = Li2Double(SysProcessorTimeInfo[Idx].IdleTime);
+                double idleOld = Li2Double(liOldCpuIdle[Idx]);
+                double kNew = Li2Double(SysProcessorTimeInfo[Idx].KernelTime)
+                            + Li2Double(SysProcessorTimeInfo[Idx].UserTime)
+                            + Li2Double(SysProcessorTimeInfo[Idx].DpcTime)
+                            + Li2Double(SysProcessorTimeInfo[Idx].InterruptTime);
+                double kOld = Li2Double(liOldCpuKernel[Idx]);
+                double idleDelta = idleNew - idleOld;
+                double kDelta = kNew - kOld;
+                double usage;
+                UNREFERENCED_PARAMETER(kDelta);
+                if (idleDelta < 0) idleDelta = 0;
+                usage = 100.0 - (idleDelta / sysDelta) * 100.0;
+                if (usage < 0.) usage = 0.;
+                if (usage > 100.) usage = 100.;
+                dbCpuUsage[Idx] = usage;
+            }
+        }
+    }
+    /* Guarda muestra por-CPU para el proximo delta */
+    {
+        ULONG ncpu = (ULONG)SystemBasicInfo.NumberOfProcessors;
+        if (ncpu > PERF_MAX_CPU) ncpu = PERF_MAX_CPU;
+        for (Idx = 0; Idx < ncpu; Idx++) {
+            liOldCpuIdle[Idx] = SysProcessorTimeInfo[Idx].IdleTime;
+            liOldCpuKernel[Idx].QuadPart = SysProcessorTimeInfo[Idx].KernelTime.QuadPart
+                                         + SysProcessorTimeInfo[Idx].UserTime.QuadPart
+                                         + SysProcessorTimeInfo[Idx].DpcTime.QuadPart
+                                         + SysProcessorTimeInfo[Idx].InterruptTime.QuadPart;
+        }
+    }
 
     /*
      * Save system performance info
@@ -481,6 +529,26 @@ ULONG PerfDataGetProcessorSystemUsage(void)
     ULONG Result;
     EnterCriticalSection(&PerfDataCriticalSection);
     Result = (ULONG)min(max(dbKernelTime, 0.), 100.);
+    LeaveCriticalSection(&PerfDataCriticalSection);
+    return Result;
+}
+
+ULONG PerfDataGetProcessorCount(void)
+{
+    ULONG Result;
+    EnterCriticalSection(&PerfDataCriticalSection);
+    Result = (ULONG)SystemBasicInfo.NumberOfProcessors;
+    if (Result > PERF_MAX_CPU) Result = PERF_MAX_CPU;
+    LeaveCriticalSection(&PerfDataCriticalSection);
+    return Result;
+}
+
+ULONG PerfDataGetProcessorUsageEx(ULONG Cpu)
+{
+    ULONG Result = 0;
+    EnterCriticalSection(&PerfDataCriticalSection);
+    if (Cpu < PERF_MAX_CPU && Cpu < (ULONG)SystemBasicInfo.NumberOfProcessors)
+        Result = (ULONG)min(max(dbCpuUsage[Cpu], 0.), 100.);
     LeaveCriticalSection(&PerfDataCriticalSection);
     return Result;
 }
