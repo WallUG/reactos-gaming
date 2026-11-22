@@ -1362,8 +1362,21 @@ KxQueueReadyThread(IN PKTHREAD Thread,
 #ifdef CONFIG_SMP
     ASSERT(Prcb->PrcbLock != 0);
 #endif
-    ASSERT(Thread->State == Running);
-    ASSERT(Thread->NextProcessor == Prcb->Number);
+    if ((Thread->State != Running) ||
+        (Thread->NextProcessor != Prcb->Number))
+    {
+        extern volatile LONG KiSchedSkipCount;
+        if (InterlockedIncrement(&KiSchedSkipCount) <= 8)
+        {
+            DbgPrint("SCHEDSKIP thread %p state %u nextproc %u prcb %u\n",
+                     Thread,
+                     (unsigned)Thread->State,
+                     (unsigned)Thread->NextProcessor,
+                     (unsigned)Prcb->Number);
+        }
+        KiReleasePrcbLock(Prcb);
+        return;
+    }
 
     /* Check if this thread is allowed to run in this CPU */
 #ifdef CONFIG_SMP

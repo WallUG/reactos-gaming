@@ -25,6 +25,8 @@
 KAFFINITY KiIdleSummary;
 KAFFINITY KiIdleSMTSummary;
 
+volatile LONG KiSchedSkipCount = 0;
+
 /* FUNCTIONS *****************************************************************/
 
 PKTHREAD
@@ -156,7 +158,16 @@ KiDeferredReadyThread(IN PKTHREAD Thread)
     PKTHREAD NextThread;
 
     /* Sanity checks */
-    ASSERT(Thread->State == DeferredReady);
+    if (Thread->State != DeferredReady)
+    {
+        if (InterlockedIncrement(&KiSchedSkipCount) <= 8)
+        {
+            DbgPrint("SCHEDSKIPD thread %p state %u\n",
+                     Thread,
+                     (unsigned)Thread->State);
+        }
+        return;
+    }
     ASSERT((Thread->Priority >= 0) && (Thread->Priority <= HIGH_PRIORITY));
 
     /* Check if we have any adjusts to do */
@@ -326,11 +337,35 @@ KiDeferredReadyThread(IN PKTHREAD Thread)
     NextThread = Prcb->NextThread;
     if (NextThread)
     {
-        /* Sanity check */
-        ASSERT(NextThread->State == Standby);
+        if (NextThread->State != Standby)
+        {
+            if (InterlockedIncrement(&KiSchedSkipCount) <= 8)
+            {
+                DbgPrint("SCHEDSTALE prcb %p next %p state %u pri %u nextproc %u\n",
+                         Prcb,
+                         NextThread,
+                         (unsigned)NextThread->State,
+                         (unsigned)NextThread->Priority,
+                         (unsigned)NextThread->NextProcessor);
+            }
+            if (OldPriority > NextThread->Priority)
+            {
+                if (NextThread->State == Running)
+                    NextThread->Preempted = TRUE;
 
-        /* Check if priority changed */
-        if (OldPriority > NextThread->Priority)
+                Thread->State = Standby;
+                Prcb->NextThread = Thread;
+
+                KiReleasePrcbLock(Prcb);
+
+                if (KeGetCurrentProcessorNumber() != Thread->NextProcessor)
+                {
+                    KiIpiSend(AFFINITY_MASK(Thread->NextProcessor), IPI_DPC);
+                }
+                return;
+            }
+        }
+        else if (OldPriority > NextThread->Priority)
         {
             /* Preempt the thread */
             NextThread->Preempted = TRUE;

@@ -289,6 +289,29 @@ KiIdleLoop(VOID)
             /* Enable interrupts */
             _enable();
 
+#ifdef CONFIG_SMP
+            KfRaiseIrql(SYNCH_LEVEL);
+            KiAcquirePrcbLock(Prcb);
+
+            NewThread = Prcb->NextThread;
+            if (!NewThread)
+            {
+                KiReleasePrcbLock(Prcb);
+                KeLowerIrql(DISPATCH_LEVEL);
+                continue;
+            }
+
+            OldThread = Prcb->CurrentThread;
+            Prcb->NextThread = NULL;
+            Prcb->CurrentThread = NewThread;
+            NewThread->State = Running;
+            Prcb->IdleSchedule = FALSE;
+            InterlockedAnd((PLONG)&KiIdleSummary, ~(LONG)Prcb->SetMember);
+            KiReleasePrcbLock(Prcb);
+
+            KiSwapContext(APC_LEVEL, OldThread);
+            KeLowerIrql(DISPATCH_LEVEL);
+#else
             /* Capture current thread data */
             OldThread = Prcb->CurrentThread;
             NewThread = Prcb->NextThread;
@@ -300,17 +323,8 @@ KiIdleLoop(VOID)
             /* The thread is now running */
             NewThread->State = Running;
 
-#ifdef CONFIG_SMP
-            /* Do the swap at SYNCH_LEVEL */
-            KfRaiseIrql(SYNCH_LEVEL);
-#endif
-
             /* Switch away from the idle thread */
             KiSwapContext(APC_LEVEL, OldThread);
-
-#ifdef CONFIG_SMP
-            /* Go back to DISPATCH_LEVEL */
-            KeLowerIrql(DISPATCH_LEVEL);
 #endif
         }
         else
@@ -399,6 +413,11 @@ KiSwapContextExit(IN PKTHREAD OldThread,
                      0);
     }
 
+#ifdef CONFIG_SMP
+    _ReadWriteBarrier();
+    *(volatile BOOLEAN *)&OldThread->SwapBusy = FALSE;
+#endif
+
     /* Kernel APCs may be pending */
     if (NewThread->ApcState.KernelApcPending)
     {
@@ -445,12 +464,42 @@ KiSwapContextEntry(IN PKSWITCHFRAME SwitchFrame,
 
     /* Get the old thread and set its kernel stack */
     OldThread->KernelStack = SwitchFrame;
+    _ReadWriteBarrier();
 
-    /* Set swapbusy to false for the new thread */
+#ifdef CONFIG_SMP
+    if (NewThread != OldThread)
+    {
+        while (*(volatile BOOLEAN *)&NewThread->SwapBusy != FALSE)
+        {
+            YieldProcessor();
+        }
+        _ReadWriteBarrier();
+    }
+#else
     NewThread->SwapBusy = FALSE;
+#endif
 
     /* ISRs can change FPU state, so disable interrupts while checking */
     _disable();
+
+#ifdef CONFIG_SMP
+    if (Pcr->PrcbData.NpxThread != NULL)
+    {
+        PKTHREAD NpxThread = Pcr->PrcbData.NpxThread;
+        if (NpxThread->NpxState == NPX_STATE_LOADED)
+        {
+            PFX_SAVE_AREA OldFxSaveArea = KiGetThreadNpxArea(NpxThread);
+            ULONG SavedCr0 = __readcr0();
+            if (SavedCr0 & (CR0_MP | CR0_TS | CR0_EM))
+            {
+                __writecr0(SavedCr0 & ~(CR0_MP | CR0_TS | CR0_EM));
+            }
+            Ke386SaveFpuState(OldFxSaveArea);
+            NpxThread->NpxState = NPX_STATE_NOT_LOADED;
+        }
+        Pcr->PrcbData.NpxThread = NULL;
+    }
+#endif
 
     /* Get current and new CR0 and check if they've changed */
     Cr0 = __readcr0();
@@ -504,12 +553,25 @@ KiDispatchInterrupt(VOID)
     }
     else if (Prcb->NextThread)
     {
+#ifdef CONFIG_SMP
+        KfRaiseIrql(SYNCH_LEVEL);
+#endif
         /* Acquire the PRCB lock */
         KiAcquirePrcbLock(Prcb);
 
         /* Capture current thread data */
         OldThread = Prcb->CurrentThread;
         NewThread = Prcb->NextThread;
+        if (!NewThread)
+        {
+            KiReleasePrcbLock(Prcb);
+#ifdef CONFIG_SMP
+            KeLowerIrql(DISPATCH_LEVEL);
+#endif
+            return;
+        }
+
+        KiSetThreadSwapBusy(OldThread);
 
         /* Set new thread data */
         Prcb->NextThread = NULL;
@@ -524,6 +586,9 @@ KiDispatchInterrupt(VOID)
 
         /* Swap to the new thread */
         KiSwapContext(APC_LEVEL, OldThread);
+#ifdef CONFIG_SMP
+        KeLowerIrql(DISPATCH_LEVEL);
+#endif
     }
 }
 
