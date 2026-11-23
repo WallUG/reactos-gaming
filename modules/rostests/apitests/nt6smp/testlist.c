@@ -8,6 +8,7 @@ extern void func_Nt6SmpTlbCoherency(void);
 extern void func_Nt6DevMgmtUninstall(void);
 extern void func_Nt6PnpDeleteAndRetry(void);
 extern void func_Nt6RealtekNetInf(void);
+extern void func_Nt6RealtekHdaInf(void);
 
 const struct test winetest_testlist[] =
 {
@@ -18,5 +19,6 @@ const struct test winetest_testlist[] =
     { "Nt6DevMgmtUninstall", func_Nt6DevMgmtUninstall },
     { "Nt6PnpDeleteAndRetry", func_Nt6PnpDeleteAndRetry },
     { "Nt6RealtekNetInf", func_Nt6RealtekNetInf },
+    { "Nt6RealtekHdaInf", func_Nt6RealtekHdaInf },
     { 0, 0 }
 };

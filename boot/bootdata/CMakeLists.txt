@@ -45,7 +45,7 @@ if(DLL_EXPORT_VERSION GREATER_EQUAL 0x600 AND NT6_REALTEK_HDA AND
    EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/livecd/RTKVHDA.sys)
     add_registry_inf(hivesys-rtkhda.inf)
     add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/livecd/RTKVHDA.sys
-               DESTINATION reactos/system32/drivers NO_CAB FOR all)
+               DESTINATION reactos/system32/drivers FOR all)
 endif()
 
 option(NT6_REALTEK_NET "Incluir el driver de red NDIS 6.0 de Realtek en la imagen" ON)

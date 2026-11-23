@@ -2,10 +2,6 @@
 Signature = "$Windows NT$"
 
 [AddReg]
-
-; Driver de funcion HD Audio de Realtek (R2.83, el de la era Win7..Win10).
-; Se registra como servicio del sistema y el bus HDA lo enlaza a los codecs
-; HDAUDIO\FUNC_01 de Realtek. La clase es MEDIA ({4d36e96c-...}).
 HKLM,"SYSTEM\CurrentControlSet\Services\RTKVHDA","DisplayName",0x00000000,"Realtek High Definition Audio"
 HKLM,"SYSTEM\CurrentControlSet\Services\RTKVHDA","ErrorControl",0x00010001,0x00000000
 HKLM,"SYSTEM\CurrentControlSet\Services\RTKVHDA","Group",0x00000000,"Audio"
@@ -13,3 +9,9 @@ HKLM,"SYSTEM\CurrentControlSet\Services\RTKVHDA","ImagePath",0x00020000,"System3
 HKLM,"SYSTEM\CurrentControlSet\Services\RTKVHDA","Start",0x00010001,0x00000003
 HKLM,"SYSTEM\CurrentControlSet\Services\RTKVHDA","Type",0x00010001,0x00000001
 HKLM,"SYSTEM\CurrentControlSet\Services\RTKVHDA","Tag",0x00010001,0x00000001
+
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\HDAUDIO#FUNC_01&VEN_10EC","Service",0x00000000,"RTKVHDA"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\HDAUDIO#FUNC_01&VEN_10EC","ClassGUID",0x00000000,"{4D36E96C-E325-11CE-BFC1-08002BE10318}"
+
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\HDAUDIO#FUNC_01&VEN_1AF4&DEV_0012","Service",0x00000000,"RTKVHDA"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\HDAUDIO#FUNC_01&VEN_1AF4&DEV_0012","ClassGUID",0x00000000,"{4D36E96C-E325-11CE-BFC1-08002BE10318}"

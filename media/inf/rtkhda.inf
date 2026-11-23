@@ -1,15 +1,10 @@
 [Version]
-Signature = "$Windows NT$"
-Class = MEDIA
-ClassGuid = {4D36E96C-E325-11CE-BFC1-08002BE10318}
-Provider = ReactOS
-DriverVer = 06/15/2017,6.0.1.8186
-
-[SourceDisksNames]
-1 = %DiskId1%,,,""
-
-[SourceDisksFiles]
-RTKVHDA.sys = 1,,
+Signature  = "$Windows NT$"
+LayoutFile = layout.inf
+Class      = MEDIA
+ClassGuid  = {4D36E96C-E325-11CE-BFC1-08002BE10318}
+Provider   = %Provider%
+DriverVer  = 06/15/2017,6.0.1.8186
 
 [DestinationDirs]
 DefaultDestDir = 12
@@ -19,50 +14,58 @@ DefaultDestDir = 12
 
 [RealtekModels.NT]
 %Realtek.DeviceDesc% = RealtekHDA_Device, HDAUDIO\FUNC_01&VEN_10EC&DEV_0256
+%Realtek.DeviceDesc% = RealtekHDA_Device, HDAUDIO\FUNC_01&VEN_10EC&DEV_0662
 %Realtek.DeviceDesc% = RealtekHDA_Device, HDAUDIO\FUNC_01&VEN_10EC&DEV_0867
+%Realtek.DeviceDesc% = RealtekHDA_Device, HDAUDIO\FUNC_01&VEN_10EC&DEV_0887
+%Realtek.DeviceDesc% = RealtekHDA_Device, HDAUDIO\FUNC_01&VEN_10EC&DEV_0888
+%Realtek.DeviceDesc% = RealtekHDA_Device, HDAUDIO\FUNC_01&VEN_10EC&DEV_0889
+%Realtek.DeviceDesc% = RealtekHDA_Device, HDAUDIO\FUNC_01&VEN_10EC&DEV_0892
 %Realtek.DeviceDesc% = RealtekHDA_Device, HDAUDIO\FUNC_01&VEN_10EC&DEV_1220
+%Realtek.DeviceDesc% = RealtekHDA_Device, HDAUDIO\FUNC_01&VEN_10EC
+%Realtek.DeviceDesc% = RealtekHDA_Device, HDAUDIO\FUNC_01&VEN_1AF4&DEV_0012
 
 [RealtekHDA_Device.NT]
+Include   = ks.inf, wdmaudio.inf
+Needs     = KS.Registration, WDMAUDIO.Registration
 CopyFiles = Drivers_Dir
-AddReg = RealtekHDA.AddReg
+AddReg    = RealtekHDA.AddReg
 
 [Drivers_Dir]
 RTKVHDA.sys
 
 [RealtekHDA.AddReg]
-HKR,,"DeviceCharacteristics",0x100
-HKR,,"Security",0x0
-HKR,,"Exclusive",0x0
-HKR,,"DefaultControl",0x0
-HKR,,"UIPostInstall",0x0
-HKR,,"UICurrent",0x0
-HKR,Settings,DeviceDescription_FUNC_01,,%HDAudioFG%
+HKR,,AssociatedFilters,,"wdmaud,swmidi,redbook"
+HKR,,Driver,,RTKVHDA.sys
+HKR,Drivers,SubClasses,,"wave,midi,mixer,aux"
+HKR,Drivers\wave\wdmaud.drv,Driver,,wdmaud.drv
+HKR,Drivers\midi\wdmaud.drv,Driver,,wdmaud.drv
+HKR,Drivers\mixer\wdmaud.drv,Driver,,wdmaud.drv
+HKR,Drivers\aux\wdmaud.drv,Driver,,wdmaud.drv
+HKR,Drivers\wave\wdmaud.drv,Description,,%Realtek.DeviceDesc%
+HKR,Drivers\midi\wdmaud.drv,Description,,%Realtek.DeviceDesc%
+HKR,Drivers\mixer\wdmaud.drv,Description,,%Realtek.DeviceDesc%
+HKR,Drivers\aux\wdmaud.drv,Description,,%Realtek.DeviceDesc%
+HKR,Settings,DeviceDescription_FUNC_01,,%AUDIOFG%
 HKR,Settings,DeviceDescription_FUNC_02,,%MODEMFG%
 HKR,Settings,DeviceDescription_Default,,%UNKNOWNFG%
 HKR,Settings,DeviceLocation,,%HDAudioBUS%
-HKR,Interrupt Management,,0x00000010
-HKR,,"UIPostInstall",0x0
-HKR,,"UICurrent",0x0
-HKR,,,"InfSectionName",%InfSectionName%
-HKR,,,"InfSectionExt",%InfSectionExt%
-HKR,,,"DriverDate",%DriverDate%
-HKR,,,"DriverVersion",%DriverVersion%
-HKR,,,"DriverDesc",%DriverDesc%
-HKR,,,"MatchingDeviceId",%MatchingDeviceId%
-HKR,,,"DriverProvider",%Provider%
+
+[RealtekHDA_Device.NT.Services]
+AddService = RTKVHDA, 0x00000002, RealtekHDA_Service_Inst
+
+[RealtekHDA_Service_Inst]
+DisplayName    = %Realtek.DeviceDesc%
+ServiceType    = 1
+StartType      = 3
+ErrorControl   = 0
+ServiceBinary  = %12%\RTKVHDA.sys
+LoadOrderGroup = Audio
 
 [Strings]
 AUDIOFG = "HDA Audio Function"
 MODEMFG = "HDA Modem Function"
 UNKNOWNFG = "HDA Unknown Function"
 HDAudioBUS = "HDAudio"
-DriverDate = "06/15/2017"
-DriverVersion = "6.0.1.8186"
-DriverDesc = "Realtek High Definition Audio"
-MatchingDeviceId = "HDAUDIO\FUNC_01&VEN_10EC&DEV_0256"
-InfSectionName = "IntcAzAudModel"
-InfSectionExt = ".NTX86.6.0"
 Provider = "Realtek"
 Realtek.Name = "Realtek"
 Realtek.DeviceDesc = "Realtek High Definition Audio"
-DiskId1 = "Realtek HDA driver install disk"

@@ -684,7 +684,7 @@ Fdo_EnumerateCodec(
 {
     UINT32 cmdTmpl = (addr << 28) | (AC_NODE_ROOT << 20) |
         (AC_VERB_PARAMETERS << 8);
-    ULONG funcType = 0, vendorDevice, subsysId, revId, nodeCount;
+    ULONG funcType = 0, vendorDevice = 0, subsysId = 0, revId = 0, nodeCount = 0;
     if (!NT_SUCCESS(RunSingleHDACmd(fdoCtx, cmdTmpl | AC_PAR_VENDOR_ID, &vendorDevice))) {
         return;
     }
@@ -701,6 +701,7 @@ Fdo_EnumerateCodec(
     nodeCount = (nodeCount & 0x7FFF);
 
     UINT16 mainFuncGrp = 0;
+    UINT8 mainFuncType = 0;
     {
         UINT16 nid = startID;
         for (UINT32 i = 0; i < nodeCount; i++, nid++) {
@@ -711,21 +712,24 @@ Fdo_EnumerateCodec(
             }
             switch (funcType & 0xFF) {
             case AC_GRP_AUDIO_FUNCTION:
-            case AC_GRP_MODEM_FUNCTION:
                 mainFuncGrp = nid;
+                mainFuncType = AC_GRP_AUDIO_FUNCTION;
+                break;
+            case AC_GRP_MODEM_FUNCTION:
+                if (mainFuncType != AC_GRP_AUDIO_FUNCTION) {
+                    mainFuncGrp = nid;
+                    mainFuncType = AC_GRP_MODEM_FUNCTION;
+                }
                 break;
             }
         }
     }
 
-    UINT32 cmd = (addr << 28) | (mainFuncGrp << 20) |
+    UINT32 cmd = (addr << 28) | (((mainFuncGrp != 0) ? mainFuncGrp : startID) << 20) |
         (AC_VERB_GET_SUBSYSTEM_ID << 8);
     RunSingleHDACmd(fdoCtx, cmd, &subsysId);
 
     PDO_IDENTIFICATION_DESCRIPTION description;
-    //
-    // Initialize the description with the information about the detected codec.
-    //
     WDF_CHILD_IDENTIFICATION_DESCRIPTION_HEADER_INIT(
         &description.Header,
         sizeof(description)
@@ -742,11 +746,11 @@ Fdo_EnumerateCodec(
     else
         description.CodecIds.IsGraphicsCodec = FALSE;
 
-    description.CodecIds.FunctionGroupStartNode = startID;
+    description.CodecIds.FunctionGroupStartNode = (mainFuncGrp != 0) ? mainFuncGrp : startID;
 
     description.CodecIds.IsDSP = FALSE;
 
-    description.CodecIds.FuncId = funcType & 0xFF;
+    description.CodecIds.FuncId = (mainFuncType != 0) ? mainFuncType : (UINT8)(funcType & 0xFF);
     description.CodecIds.VenId = (vendorDevice >> 16) & 0xFFFF;
     description.CodecIds.DevId = vendorDevice & 0xFFFF;
     description.CodecIds.SubsysId = subsysId;
