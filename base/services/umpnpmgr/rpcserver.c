@@ -2512,6 +2512,245 @@ done:
 }
 
 
+static
+BOOL
+IsCallerAuthorized(
+    _In_ handle_t hBinding)
+{
+    SID_IDENTIFIER_AUTHORITY NtAuthority = {SECURITY_NT_AUTHORITY};
+    PRIVILEGE_SET PrivSet;
+    HANDLE hToken = NULL;
+    PSID pSystemSid = NULL;
+    PSID pAdminsSid = NULL;
+    BOOL bAuthorized = FALSE;
+    RPC_STATUS RpcStatus;
+
+    if (hBinding == NULL)
+        return TRUE;
+
+    RpcStatus = RpcImpersonateClient(hBinding);
+    if (RpcStatus != RPC_S_OK)
+        return FALSE;
+
+    if (OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &hToken))
+    {
+        PrivSet.PrivilegeCount = 1;
+        PrivSet.Control = PRIVILEGE_SET_ALL_NECESSARY;
+        PrivSet.Privilege[0].Luid = LoadDriverPrivilege;
+        PrivSet.Privilege[0].Attributes = 0;
+
+        if (!PrivilegeCheck(hToken, &PrivSet, &bAuthorized))
+            bAuthorized = FALSE;
+
+        if (!bAuthorized &&
+            AllocateAndInitializeSid(&NtAuthority,
+                                     1,
+                                     SECURITY_LOCAL_SYSTEM_RID,
+                                     0, 0, 0, 0, 0, 0, 0,
+                                     &pSystemSid))
+        {
+            if (!CheckTokenMembership(hToken, pSystemSid, &bAuthorized))
+                bAuthorized = FALSE;
+        }
+
+        if (!bAuthorized &&
+            AllocateAndInitializeSid(&NtAuthority,
+                                     2,
+                                     SECURITY_BUILTIN_DOMAIN_RID,
+                                     DOMAIN_ALIAS_RID_ADMINS,
+                                     0, 0, 0, 0, 0, 0,
+                                     &pAdminsSid))
+        {
+            if (!CheckTokenMembership(hToken, pAdminsSid, &bAuthorized))
+                bAuthorized = FALSE;
+        }
+
+        CloseHandle(hToken);
+    }
+
+    RpcRevertToSelf();
+
+    if (pSystemSid != NULL)
+        FreeSid(pSystemSid);
+
+    if (pAdminsSid != NULL)
+        FreeSid(pAdminsSid);
+
+    return bAuthorized;
+}
+
+
+static
+BOOL
+HasRegistryKeyPrefix(
+    _In_ LPCWSTR pszPath,
+    _In_ LPCWSTR pszPrefix)
+{
+    SIZE_T cchPrefix = wcslen(pszPrefix);
+
+    if (_wcsnicmp(pszPath, pszPrefix, cchPrefix) != 0)
+        return FALSE;
+
+    return (pszPath[cchPrefix] == UNICODE_NULL || pszPath[cchPrefix] == L'\\');
+}
+
+
+static
+BOOL
+HasUnsafeRegistryPath(
+    _In_ LPCWSTR pszPath)
+{
+    LPCWSTR p = pszPath;
+
+    if (pszPath == NULL || pszPath[0] == UNICODE_NULL || pszPath[0] == L'\\')
+        return TRUE;
+
+    while (*p != UNICODE_NULL)
+    {
+        LPCWSTR pEnd = wcschr(p, L'\\');
+        SIZE_T cch = (pEnd != NULL) ? (SIZE_T)(pEnd - p) : wcslen(p);
+
+        if (cch == 0)
+            return TRUE;
+
+        if ((cch == 1 && p[0] == L'.') ||
+            (cch == 2 && p[0] == L'.' && p[1] == L'.'))
+            return TRUE;
+
+        if (pEnd == NULL)
+            break;
+
+        p = pEnd + 1;
+    }
+
+    return FALSE;
+}
+
+
+static
+LPCWSTR
+GetHardwareProfileSuffix(
+    _In_ LPCWSTR pszParentKey)
+{
+    static const WCHAR szHwProfilesPrefix[] = L"System\\CurrentControlSet\\Hardware Profiles\\";
+    SIZE_T cchPrefix = ARRAYSIZE(szHwProfilesPrefix) - 1;
+    LPCWSTR pAfterProfile;
+
+    if (_wcsnicmp(pszParentKey, szHwProfilesPrefix, cchPrefix) != 0)
+        return NULL;
+
+    pAfterProfile = wcschr(pszParentKey + cchPrefix, L'\\');
+    if (pAfterProfile == NULL || pAfterProfile == pszParentKey + cchPrefix)
+        return NULL;
+
+    pAfterProfile++;
+    if (HasRegistryKeyPrefix(pAfterProfile, L"System\\CurrentControlSet\\Enum") ||
+        HasRegistryKeyPrefix(pAfterProfile, L"System\\CurrentControlSet\\Control\\Class"))
+        return pAfterProfile;
+
+    return NULL;
+}
+
+
+static
+BOOL
+IsValidPnPRegistryPath(
+    _In_ LPCWSTR pszParentKey,
+    _In_ LPCWSTR pszChildKey)
+{
+    if (HasUnsafeRegistryPath(pszParentKey) || HasUnsafeRegistryPath(pszChildKey))
+        return FALSE;
+
+    if (HasRegistryKeyPrefix(pszParentKey, L"System\\CurrentControlSet\\Enum") ||
+        HasRegistryKeyPrefix(pszParentKey, L"System\\CurrentControlSet\\Control\\Class") ||
+        HasRegistryKeyPrefix(pszParentKey, L"System\\CurrentControlSet\\Services"))
+        return TRUE;
+
+    if (GetHardwareProfileSuffix(pszParentKey) != NULL)
+        return TRUE;
+
+    return FALSE;
+}
+
+
+static
+CONFIGRET
+DeleteSubKeyAndEmptyIntermediate(
+    _In_ HKEY hParentKey,
+    _In_ LPCWSTR pszChildKey)
+{
+    HKEY hCheckKey = NULL;
+    DWORD dwError;
+    PCWSTR pSep;
+
+    dwError = RegOpenKeyExW(hParentKey,
+                            pszChildKey,
+                            0,
+                            KEY_READ,
+                            &hCheckKey);
+    if (dwError != ERROR_SUCCESS)
+    {
+        if (dwError == ERROR_FILE_NOT_FOUND)
+            return CR_NO_SUCH_REGISTRY_KEY;
+        if (dwError == ERROR_ACCESS_DENIED)
+            return CR_ACCESS_DENIED;
+        return CR_REGISTRY_ERROR;
+    }
+    RegCloseKey(hCheckKey);
+
+    dwError = SHDeleteKeyW(hParentKey, pszChildKey);
+    if (dwError != ERROR_SUCCESS)
+    {
+        if (dwError == ERROR_FILE_NOT_FOUND)
+            return CR_NO_SUCH_REGISTRY_KEY;
+        if (dwError == ERROR_ACCESS_DENIED)
+            return CR_ACCESS_DENIED;
+        return CR_REGISTRY_ERROR;
+    }
+
+    pSep = wcsrchr(pszChildKey, L'\\');
+    if (pSep != NULL)
+    {
+        WCHAR szIntermediate[MAX_DEVICE_ID_LEN];
+        SIZE_T cch = (SIZE_T)(pSep - pszChildKey);
+        if (cch > 0 && cch < ARRAYSIZE(szIntermediate))
+        {
+            HKEY hMidKey = NULL;
+            DWORD dwSubKeys = 0, dwValues = 0;
+
+            CopyMemory(szIntermediate, pszChildKey, cch * sizeof(WCHAR));
+            szIntermediate[cch] = UNICODE_NULL;
+
+            if (RegOpenKeyExW(hParentKey,
+                              szIntermediate,
+                              0,
+                              KEY_QUERY_VALUE | KEY_ENUMERATE_SUB_KEYS,
+                              &hMidKey) == ERROR_SUCCESS)
+            {
+                if (RegQueryInfoKeyW(hMidKey,
+                                     NULL, NULL, NULL,
+                                     &dwSubKeys,
+                                     NULL, NULL,
+                                     &dwValues,
+                                     NULL, NULL, NULL, NULL) == ERROR_SUCCESS &&
+                    dwSubKeys == 0 &&
+                    dwValues == 0)
+                {
+                    RegCloseKey(hMidKey);
+                    hMidKey = NULL;
+                    RegDeleteKeyW(hParentKey, szIntermediate);
+                }
+
+                if (hMidKey != NULL)
+                    RegCloseKey(hMidKey);
+            }
+        }
+    }
+
+    return CR_SUCCESS;
+}
+
+
 /* Function 17 */
 DWORD
 WINAPI
@@ -2522,8 +2761,123 @@ PNP_DeleteRegistryKey(
     LPWSTR pszChildKey,
     DWORD ulFlags)
 {
-    UNIMPLEMENTED;
-    return CR_CALL_NOT_IMPLEMENTED;
+    HKEY hParentKey = NULL;
+    DWORD dwError;
+    CONFIGRET ret;
+
+    DPRINT("PNP_DeleteRegistryKey(%p %S %S %S 0x%08lx)\n",
+           hBinding, pszDeviceID, pszParentKey, pszChildKey, ulFlags);
+
+    if (pszDeviceID == NULL || pszParentKey == NULL || pszChildKey == NULL)
+        return CR_INVALID_POINTER;
+
+    if (!IsValidDeviceInstanceID(pszDeviceID))
+        return CR_INVALID_DEVINST;
+
+    if (ulFlags != 0xFFFFFFFF && ulFlags > MAX_CONFIG_VALUE)
+        return CR_INVALID_FLAG;
+
+    if (!IsCallerAuthorized(hBinding))
+        return CR_ACCESS_DENIED;
+
+    if (!IsValidPnPRegistryPath(pszParentKey, pszChildKey))
+        return CR_INVALID_DATA;
+
+    if (IsRootDeviceInstanceID(pszDeviceID) &&
+        HasRegistryKeyPrefix(pszParentKey, L"System\\CurrentControlSet\\Enum"))
+        return CR_INVALID_DEVINST;
+
+    if (ulFlags == 0xFFFFFFFF)
+    {
+        LPCWSTR pszSuffix = GetHardwareProfileSuffix(pszParentKey);
+        HKEY hProfilesKey = NULL;
+        WCHAR szProfileName[MAX_PROFILE_LEN];
+        WCHAR szProfileParent[MAX_PATH * 2];
+        DWORD dwIndex;
+        BOOL bDeletedAny = FALSE;
+        CONFIGRET LastError = CR_NO_SUCH_REGISTRY_KEY;
+
+        if (pszSuffix == NULL)
+            return CR_INVALID_DATA;
+
+        dwError = RegOpenKeyExW(HKEY_LOCAL_MACHINE,
+                                L"System\\CurrentControlSet\\Hardware Profiles",
+                                0,
+                                KEY_ENUMERATE_SUB_KEYS,
+                                &hProfilesKey);
+        if (dwError != ERROR_SUCCESS)
+        {
+            if (dwError == ERROR_FILE_NOT_FOUND)
+                return CR_NO_SUCH_REGISTRY_KEY;
+            if (dwError == ERROR_ACCESS_DENIED)
+                return CR_ACCESS_DENIED;
+            return CR_REGISTRY_ERROR;
+        }
+
+        for (dwIndex = 0; ; dwIndex++)
+        {
+            DWORD dwNameLen = ARRAYSIZE(szProfileName);
+            HKEY hProfileParent = NULL;
+
+            dwError = RegEnumKeyExW(hProfilesKey,
+                                    dwIndex,
+                                    szProfileName,
+                                    &dwNameLen,
+                                    NULL,
+                                    NULL,
+                                    NULL,
+                                    NULL);
+            if (dwError == ERROR_NO_MORE_ITEMS)
+                break;
+            if (dwError != ERROR_SUCCESS)
+                continue;
+
+            if (_snwprintf(szProfileParent,
+                           ARRAYSIZE(szProfileParent),
+                           L"%ls\\%ls",
+                           szProfileName,
+                           pszSuffix) < 0)
+                continue;
+            szProfileParent[ARRAYSIZE(szProfileParent) - 1] = UNICODE_NULL;
+
+            dwError = RegOpenKeyExW(hProfilesKey,
+                                    szProfileParent,
+                                    0,
+                                    KEY_READ | KEY_WRITE | DELETE,
+                                    &hProfileParent);
+            if (dwError != ERROR_SUCCESS)
+                continue;
+
+            ret = DeleteSubKeyAndEmptyIntermediate(hProfileParent, pszChildKey);
+            RegCloseKey(hProfileParent);
+
+            if (ret == CR_SUCCESS)
+                bDeletedAny = TRUE;
+            else if (ret != CR_NO_SUCH_REGISTRY_KEY)
+                LastError = ret;
+        }
+
+        RegCloseKey(hProfilesKey);
+        return bDeletedAny ? CR_SUCCESS : LastError;
+    }
+
+    dwError = RegOpenKeyExW(HKEY_LOCAL_MACHINE,
+                            pszParentKey,
+                            0,
+                            KEY_READ | KEY_WRITE | DELETE,
+                            &hParentKey);
+    if (dwError != ERROR_SUCCESS)
+    {
+        if (dwError == ERROR_FILE_NOT_FOUND)
+            return CR_NO_SUCH_REGISTRY_KEY;
+        if (dwError == ERROR_ACCESS_DENIED)
+            return CR_ACCESS_DENIED;
+        return CR_REGISTRY_ERROR;
+    }
+
+    ret = DeleteSubKeyAndEmptyIntermediate(hParentKey, pszChildKey);
+    RegCloseKey(hParentKey);
+    return ret;
 }
 
 
@@ -3527,6 +3881,175 @@ EnableDeviceInstance(
 }
 
 
+static BOOL
+HasNonEmptyRegSzValue(
+    _In_ HKEY hKey,
+    _In_ LPCWSTR pszValueName)
+{
+    WCHAR szBuf[MAX_PATH];
+    DWORD dwType = 0;
+    DWORD dwSize = sizeof(szBuf) - sizeof(WCHAR);
+
+    if (RegQueryValueExW(hKey,
+                         pszValueName,
+                         NULL,
+                         &dwType,
+                         (LPBYTE)szBuf,
+                         &dwSize) != ERROR_SUCCESS)
+        return FALSE;
+
+    if (dwType != REG_SZ || dwSize < sizeof(WCHAR))
+        return FALSE;
+
+    szBuf[dwSize / sizeof(WCHAR)] = UNICODE_NULL;
+    return (szBuf[0] != UNICODE_NULL);
+}
+
+
+static VOID
+RetryInstallSingleDevice(
+    _In_ LPWSTR pszDeviceInstance,
+    _Inout_ PULONG pulQueued)
+{
+    HKEY hDeviceKey = NULL;
+    DWORD ulStatus = 0;
+    DWORD ulProblem = 0;
+    DWORD dwConfigFlags = 0;
+    DWORD dwSize;
+    BOOL bHasDriver;
+    BOOL bHasService;
+    BOOL bNeedsRetry;
+
+    if (IsRootDeviceInstanceID(pszDeviceInstance))
+        return;
+
+    if (GetDeviceStatus(pszDeviceInstance, &ulStatus, &ulProblem) != CR_SUCCESS)
+        return;
+
+    if (RegOpenKeyExW(hEnumKey,
+                      pszDeviceInstance,
+                      0,
+                      KEY_QUERY_VALUE | KEY_SET_VALUE,
+                      &hDeviceKey) != ERROR_SUCCESS)
+        return;
+
+    dwSize = sizeof(dwConfigFlags);
+    if (RegQueryValueExW(hDeviceKey,
+                         L"ConfigFlags",
+                         NULL,
+                         NULL,
+                         (LPBYTE)&dwConfigFlags,
+                         &dwSize) != ERROR_SUCCESS)
+    {
+        dwConfigFlags = 0;
+    }
+
+    if ((dwConfigFlags & CONFIGFLAG_DISABLED) ||
+        ((ulStatus & DN_HAS_PROBLEM) &&
+         (ulProblem == CM_PROB_DISABLED || ulProblem == CM_PROB_HARDWARE_DISABLED)))
+    {
+        RegCloseKey(hDeviceKey);
+        return;
+    }
+
+    bHasDriver = HasNonEmptyRegSzValue(hDeviceKey, L"Driver");
+    bHasService = HasNonEmptyRegSzValue(hDeviceKey, L"Service");
+
+    bNeedsRetry = FALSE;
+    if ((dwConfigFlags & (CONFIGFLAG_FAILEDINSTALL | CONFIGFLAG_REINSTALL)) != 0)
+    {
+        bNeedsRetry = TRUE;
+    }
+    else if ((ulStatus & DN_HAS_PROBLEM) &&
+             (ulProblem == CM_PROB_FAILED_INSTALL ||
+              ulProblem == CM_PROB_REINSTALL ||
+              ulProblem == CM_PROB_NOT_CONFIGURED))
+    {
+        bNeedsRetry = TRUE;
+    }
+    else if (!(ulStatus & DN_STARTED) && !bHasDriver && !bHasService)
+    {
+        bNeedsRetry = TRUE;
+    }
+
+    if (!bNeedsRetry)
+    {
+        RegCloseKey(hDeviceKey);
+        return;
+    }
+
+    if (dwConfigFlags & (CONFIGFLAG_FAILEDINSTALL | CONFIGFLAG_REINSTALL))
+    {
+        DWORD dwNewConfigFlags = dwConfigFlags & ~(CONFIGFLAG_FAILEDINSTALL | CONFIGFLAG_REINSTALL);
+        RegSetValueExW(hDeviceKey,
+                       L"ConfigFlags",
+                       0,
+                       REG_DWORD,
+                       (const BYTE *)&dwNewConfigFlags,
+                       sizeof(dwNewConfigFlags));
+    }
+
+    RegCloseKey(hDeviceKey);
+
+    if ((ulStatus & DN_HAS_PROBLEM) &&
+        (ulProblem == CM_PROB_FAILED_INSTALL ||
+         ulProblem == CM_PROB_REINSTALL ||
+         ulProblem == CM_PROB_NOT_CONFIGURED))
+    {
+        ClearDeviceStatus(pszDeviceInstance, DN_HAS_PROBLEM, ulProblem);
+    }
+
+    if (bHasDriver && bHasService && !(dwConfigFlags & CONFIGFLAG_REINSTALL))
+    {
+        EnableDeviceInstance(pszDeviceInstance);
+        return;
+    }
+
+    if (QueueDeviceInstall(pszDeviceInstance))
+        (*pulQueued)++;
+}
+
+
+static VOID
+RetryInstallSubtree(
+    _In_ LPWSTR pszDeviceInstance,
+    _In_ ULONG ulDepth,
+    _Inout_ PULONG pulQueued)
+{
+    WCHAR szChild[MAX_DEVICE_ID_LEN];
+    WCHAR szNext[MAX_DEVICE_ID_LEN];
+    PNP_RPC_STRING_LEN ulLength;
+    CONFIGRET cr;
+
+    if (ulDepth >= 64)
+        return;
+
+    RetryInstallSingleDevice(pszDeviceInstance, pulQueued);
+
+    ulLength = ARRAYSIZE(szChild);
+    cr = PNP_GetRelatedDeviceInstance(NULL,
+                                      PNP_GET_CHILD_DEVICE_INSTANCE,
+                                      pszDeviceInstance,
+                                      szChild,
+                                      &ulLength,
+                                      0);
+    while (cr == CR_SUCCESS)
+    {
+        RetryInstallSubtree(szChild, ulDepth + 1, pulQueued);
+
+        ulLength = ARRAYSIZE(szNext);
+        cr = PNP_GetRelatedDeviceInstance(NULL,
+                                          PNP_GET_SIBLING_DEVICE_INSTANCE,
+                                          szChild,
+                                          szNext,
+                                          &ulLength,
+                                          0);
+        if (cr == CR_SUCCESS)
+            wcscpy(szChild, szNext);
+    }
+}
+
+
 static CONFIGRET
 ReenumerateDeviceInstance(
     _In_ LPWSTR pszDeviceInstance,
@@ -3536,16 +4059,14 @@ ReenumerateDeviceInstance(
     CONFIGRET ret = CR_SUCCESS;
     NTSTATUS Status;
 
-    DPRINT1("ReenumerateDeviceInstance(%S 0x%08lx)\n",
+    DPRINT("ReenumerateDeviceInstance(%S 0x%08lx)\n",
            pszDeviceInstance, ulMinorAction);
 
     if (ulMinorAction & ~CM_REENUMERATE_BITS)
         return CR_INVALID_FLAG;
 
-    if (ulMinorAction & CM_REENUMERATE_RETRY_INSTALLATION)
-    {
-        DPRINT1("CM_REENUMERATE_RETRY_INSTALLATION not implemented!\n");
-    }
+    if (!IsValidDeviceInstanceID(pszDeviceInstance))
+        return CR_INVALID_DEVINST;
 
     RtlInitUnicodeString(&EnumerateDeviceData.DeviceInstance,
                          pszDeviceInstance);
@@ -3555,7 +4076,24 @@ ReenumerateDeviceInstance(
                                &EnumerateDeviceData,
                                sizeof(PLUGPLAY_CONTROL_ENUMERATE_DEVICE_DATA));
     if (!NT_SUCCESS(Status))
-        ret = NtStatusToCrError(Status);
+        return NtStatusToCrError(Status);
+
+    if (ulMinorAction & CM_REENUMERATE_RETRY_INSTALLATION)
+    {
+        ULONG ulQueued = 0;
+
+        RetryInstallSubtree(pszDeviceInstance, 0, &ulQueued);
+
+        if (ulQueued > 0 &&
+            (ulMinorAction & CM_REENUMERATE_SYNCHRONOUS) &&
+            !(ulMinorAction & CM_REENUMERATE_ASYNCHRONOUS) &&
+            hInstallEvent != NULL &&
+            hNoPendingInstalls != NULL &&
+            WaitForSingleObject(hInstallEvent, 0) == WAIT_OBJECT_0)
+        {
+            WaitForSingleObject(hNoPendingInstalls, 30000);
+        }
+    }
 
     return ret;
 }

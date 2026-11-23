@@ -11,6 +11,7 @@
 #include <windows.h>
 #include <setupapi.h>
 #include <cfgmgr32.h>
+#include <regstr.h>
 #include <ndk/extypes.h>
 
 #define MAX_TEST_CPUS 8
@@ -673,4 +674,183 @@ START_TEST(Nt6DevMgmtUninstall)
     }
 
     SetupDiDestroyDeviceInfoList(hDevInfo);
+}
+
+
+START_TEST(Nt6PnpDeleteAndRetry)
+{
+    static const GUID TestClassGuid =
+        { 0x4d36e972, 0xe325, 0x11ce, { 0xbf, 0xc1, 0x08, 0x00, 0x2b, 0xe1, 0x03, 0x18 } };
+    static const WCHAR DriverSubKey[] = L"{4d36e972-e325-11ce-bfc1-08002be10318}\\9998";
+    static const WCHAR DriverFullPath[] = L"SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e972-e325-11ce-bfc1-08002be10318}\\9998";
+    static const WCHAR DriverChildPath[] = L"SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e972-e325-11ce-bfc1-08002be10318}\\9998\\SubTest";
+    static const WCHAR ProfileDriverPath[] = L"SYSTEM\\CurrentControlSet\\Hardware Profiles\\0001\\System\\CurrentControlSet\\Control\\Class\\{4d36e972-e325-11ce-bfc1-08002be10318}\\9998";
+    static const WCHAR RetryEnumPath[] = L"SYSTEM\\CurrentControlSet\\Enum\\ROOT\\NT6TEST_P09RETRY\\0000";
+    HDEVINFO hDevInfo;
+    SP_DEVINFO_DATA DevData;
+    WCHAR EnumFullPath[MAX_PATH * 2];
+    HKEY hKey = NULL;
+    DEVINST RootDevInst = 0;
+    DEVINST RetryDevInst = 0;
+    ULONG Status = 0, Problem = 0;
+    DWORD ConfigFlags = 0, DataSize = 0;
+    CONFIGRET cr;
+    BOOL Ret;
+    LONG rc;
+
+    hDevInfo = SetupDiCreateDeviceInfoList(&TestClassGuid, NULL);
+    ok(hDevInfo != INVALID_HANDLE_VALUE, "SetupDiCreateDeviceInfoList failed: %lu\n", GetLastError());
+    if (hDevInfo == INVALID_HANDLE_VALUE)
+        return;
+
+    ZeroMemory(&DevData, sizeof(DevData));
+    DevData.cbSize = sizeof(DevData);
+    Ret = SetupDiCreateDeviceInfoW(hDevInfo,
+                                   L"ROOT\\NT6TEST_P09DEL\\0000",
+                                   &TestClassGuid,
+                                   L"NT6 P0.9 Delete Test Device",
+                                   NULL,
+                                   0,
+                                   &DevData);
+    ok(Ret, "SetupDiCreateDeviceInfoW failed: %lu\n", GetLastError());
+    if (Ret)
+    {
+        Ret = SetupDiRegisterDeviceInfo(hDevInfo, &DevData, 0, NULL, NULL, NULL);
+        ok(Ret, "SetupDiRegisterDeviceInfo failed: %lu\n", GetLastError());
+
+        rc = RegCreateKeyExW(HKEY_LOCAL_MACHINE, DriverChildPath, 0, NULL,
+                             REG_OPTION_NON_VOLATILE, KEY_ALL_ACCESS, NULL, &hKey, NULL);
+        ok(rc == ERROR_SUCCESS, "RegCreateKeyExW(DriverChildPath) failed: %ld\n", rc);
+        if (hKey)
+        {
+            RegCloseKey(hKey);
+            hKey = NULL;
+        }
+
+        rc = RegCreateKeyExW(HKEY_LOCAL_MACHINE, ProfileDriverPath, 0, NULL,
+                             REG_OPTION_NON_VOLATILE, KEY_ALL_ACCESS, NULL, &hKey, NULL);
+        ok(rc == ERROR_SUCCESS, "RegCreateKeyExW(ProfileDriverPath) failed: %ld\n", rc);
+        if (hKey)
+        {
+            RegCloseKey(hKey);
+            hKey = NULL;
+        }
+
+        _snwprintf(EnumFullPath, ARRAYSIZE(EnumFullPath),
+                   L"SYSTEM\\CurrentControlSet\\Enum\\ROOT\\NT6TEST_P09DEL\\0000");
+        EnumFullPath[ARRAYSIZE(EnumFullPath) - 1] = UNICODE_NULL;
+
+        rc = RegOpenKeyExW(HKEY_LOCAL_MACHINE, EnumFullPath, 0, KEY_SET_VALUE, &hKey);
+        ok(rc == ERROR_SUCCESS, "RegOpenKeyExW(EnumFullPath) failed: %ld\n", rc);
+        if (hKey)
+        {
+            rc = RegSetValueExW(hKey, L"Driver", 0, REG_SZ,
+                                (const BYTE *)DriverSubKey, sizeof(DriverSubKey));
+            ok(rc == ERROR_SUCCESS, "RegSetValueExW(Driver) failed: %ld\n", rc);
+            RegCloseKey(hKey);
+            hKey = NULL;
+        }
+
+        cr = CM_Delete_DevNode_Key(DevData.DevInst, 0, CM_REGISTRY_SOFTWARE);
+        ok(cr == CR_SUCCESS, "CM_Delete_DevNode_Key(SOFTWARE) returned 0x%lx\n", cr);
+
+        rc = RegOpenKeyExW(HKEY_LOCAL_MACHINE, DriverFullPath, 0, KEY_READ, &hKey);
+        ok(rc == ERROR_FILE_NOT_FOUND, "DriverFullPath still exists (rc=%ld)\n", rc);
+        if (hKey)
+        {
+            RegCloseKey(hKey);
+            hKey = NULL;
+        }
+
+        cr = CM_Delete_DevNode_Key(DevData.DevInst, 0, CM_REGISTRY_SOFTWARE);
+        ok(cr == CR_NO_SUCH_REGISTRY_KEY,
+           "second CM_Delete_DevNode_Key(SOFTWARE) returned 0x%lx\n", cr);
+
+        cr = CM_Delete_DevNode_Key(DevData.DevInst, 0xFFFFFFFF, CM_REGISTRY_SOFTWARE | CM_REGISTRY_CONFIG);
+        ok(cr == CR_SUCCESS, "CM_Delete_DevNode_Key(SOFTWARE|CONFIG all) returned 0x%lx\n", cr);
+
+        rc = RegOpenKeyExW(HKEY_LOCAL_MACHINE, ProfileDriverPath, 0, KEY_READ, &hKey);
+        ok(rc == ERROR_FILE_NOT_FOUND, "ProfileDriverPath still exists (rc=%ld)\n", rc);
+        if (hKey)
+        {
+            RegCloseKey(hKey);
+            hKey = NULL;
+        }
+
+        cr = CM_Delete_DevNode_Key(DevData.DevInst, 0, CM_REGISTRY_HARDWARE);
+        ok(cr == CR_SUCCESS, "CM_Delete_DevNode_Key(HARDWARE) returned 0x%lx\n", cr);
+
+        rc = RegOpenKeyExW(HKEY_LOCAL_MACHINE, EnumFullPath, 0, KEY_READ, &hKey);
+        ok(rc == ERROR_FILE_NOT_FOUND, "EnumFullPath still exists (rc=%ld)\n", rc);
+        if (hKey)
+        {
+            RegCloseKey(hKey);
+            hKey = NULL;
+        }
+    }
+
+    SetupDiDestroyDeviceInfoList(hDevInfo);
+
+    cr = CM_Locate_DevNodeW(&RootDevInst, NULL, CM_LOCATE_DEVNODE_NORMAL);
+    ok(cr == CR_SUCCESS, "CM_Locate_DevNodeW(root) returned 0x%lx\n", cr);
+    if (cr != CR_SUCCESS)
+        return;
+
+    cr = CM_Reenumerate_DevNode(RootDevInst, 0x80000000);
+    ok(cr == CR_INVALID_FLAG, "CM_Reenumerate_DevNode(invalid flag) returned 0x%lx\n", cr);
+
+    cr = CM_Create_DevNodeW(&RetryDevInst,
+                            L"ROOT\\NT6TEST_P09RETRY\\0000",
+                            RootDevInst,
+                            CM_CREATE_DEVNODE_NORMAL);
+    ok(cr == CR_SUCCESS, "CM_Create_DevNodeW(NT6TEST_P09RETRY) returned 0x%lx\n", cr);
+    if (cr == CR_SUCCESS)
+    {
+        rc = RegOpenKeyExW(HKEY_LOCAL_MACHINE, RetryEnumPath, 0, KEY_SET_VALUE, &hKey);
+        ok(rc == ERROR_SUCCESS, "RegOpenKeyExW(RetryEnumPath) failed: %ld\n", rc);
+        if (hKey)
+        {
+            ConfigFlags = CONFIGFLAG_FAILEDINSTALL;
+            rc = RegSetValueExW(hKey, L"ConfigFlags", 0, REG_DWORD,
+                                (const BYTE *)&ConfigFlags, sizeof(ConfigFlags));
+            ok(rc == ERROR_SUCCESS, "RegSetValueExW(ConfigFlags) failed: %ld\n", rc);
+            RegCloseKey(hKey);
+            hKey = NULL;
+        }
+
+        cr = CM_Get_DevNode_Status(&Status, &Problem, RetryDevInst, 0);
+        ok(cr == CR_SUCCESS, "CM_Get_DevNode_Status(before) returned 0x%lx\n", cr);
+        ok((Status & DN_HAS_PROBLEM) && Problem == CM_PROB_FAILED_INSTALL,
+           "expected CM_PROB_FAILED_INSTALL before retry, got status=0x%lx problem=%lu\n",
+           Status, Problem);
+
+        cr = CM_Reenumerate_DevNode(RetryDevInst,
+                                    CM_REENUMERATE_SYNCHRONOUS | CM_REENUMERATE_RETRY_INSTALLATION);
+        ok(cr == CR_SUCCESS, "CM_Reenumerate_DevNode(RETRY_INSTALLATION) returned 0x%lx\n", cr);
+
+        ConfigFlags = 0xdeadbeef;
+        DataSize = sizeof(ConfigFlags);
+        rc = RegOpenKeyExW(HKEY_LOCAL_MACHINE, RetryEnumPath, 0, KEY_QUERY_VALUE, &hKey);
+        ok(rc == ERROR_SUCCESS, "RegOpenKeyExW(RetryEnumPath query) failed: %ld\n", rc);
+        if (hKey)
+        {
+            rc = RegQueryValueExW(hKey, L"ConfigFlags", NULL, NULL,
+                                  (LPBYTE)&ConfigFlags, &DataSize);
+            ok(rc == ERROR_SUCCESS, "RegQueryValueExW(ConfigFlags) failed: %ld\n", rc);
+            ok((ConfigFlags & CONFIGFLAG_FAILEDINSTALL) == 0,
+               "CONFIGFLAG_FAILEDINSTALL was not cleared (0x%lx)\n", ConfigFlags);
+            RegCloseKey(hKey);
+            hKey = NULL;
+        }
+
+        Status = 0;
+        Problem = 0;
+        cr = CM_Get_DevNode_Status(&Status, &Problem, RetryDevInst, 0);
+        ok(cr == CR_SUCCESS, "CM_Get_DevNode_Status(after) returned 0x%lx\n", cr);
+        ok(Problem != CM_PROB_FAILED_INSTALL,
+           "expected problem cleared after retry, got status=0x%lx problem=%lu\n",
+           Status, Problem);
+
+        CM_Uninstall_DevNode(RetryDevInst, 0);
+    }
 }

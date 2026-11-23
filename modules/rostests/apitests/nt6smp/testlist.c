@@ -6,6 +6,7 @@ extern void func_Nt6SmpKdContention(void);
 extern void func_Nt6SmpIphlpapi(void);
 extern void func_Nt6SmpTlbCoherency(void);
 extern void func_Nt6DevMgmtUninstall(void);
+extern void func_Nt6PnpDeleteAndRetry(void);
 
 const struct test winetest_testlist[] =
 {
@@ -14,5 +15,6 @@ const struct test winetest_testlist[] =
     { "Nt6SmpIphlpapi", func_Nt6SmpIphlpapi },
     { "Nt6SmpTlbCoherency", func_Nt6SmpTlbCoherency },
     { "Nt6DevMgmtUninstall", func_Nt6DevMgmtUninstall },
+    { "Nt6PnpDeleteAndRetry", func_Nt6PnpDeleteAndRetry },
     { 0, 0 }
 };

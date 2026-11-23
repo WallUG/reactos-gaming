@@ -27,6 +27,7 @@ struct RefreshThreadData
     CDeviceView *This;
     BOOL ScanForChanges;
     BOOL UpdateView;
+    BOOL Reenumerate;
 };
 
 
@@ -216,7 +217,8 @@ void
 CDeviceView::Refresh(
     _In_ ViewType Type,
     _In_ bool ScanForChanges,
-    _In_ bool UpdateView
+    _In_ bool UpdateView,
+    _In_ bool Reenumerate
     )
 {
     // Enum devices on a separate thread to keep the gui responsive
@@ -228,6 +230,7 @@ CDeviceView::Refresh(
     ThreadData->This = this;
     ThreadData->ScanForChanges = ScanForChanges;
     ThreadData->UpdateView = UpdateView;
+    ThreadData->Reenumerate = Reenumerate;
 
     HANDLE hThread;
     hThread = (HANDLE)_beginthreadex(NULL,
@@ -255,6 +258,7 @@ CDeviceView::OnAction(
         case IDM_SCAN_HARDWARE:
         {
             Refresh(GetCurrentView(),
+                    true,
                     true,
                     true);
             break;
@@ -407,6 +411,11 @@ unsigned int __stdcall CDeviceView::RefreshThread(void *Param)
     // Refresh the devices only if requested
     if (ThreadData->ScanForChanges)
     {
+        if (ThreadData->Reenumerate && This->m_RootNode != NULL)
+        {
+            CM_Reenumerate_DevNode(This->m_RootNode->GetDeviceInst(),
+                                   CM_REENUMERATE_RETRY_INSTALLATION);
+        }
         This->RefreshDeviceList();
     }
 

@@ -80,6 +80,9 @@ InstallDevice(PCWSTR DeviceInstance, BOOL ShowWizard)
 
     ZeroMemory(&ProcessInfo, sizeof(ProcessInfo));
 
+    if (_wcsicmp(DeviceInstance, L"HTREE\\ROOT\\0") == 0)
+        return TRUE;
+
     {
         DEVINST DevInst = 0;
         ULONG DevStatus = 0, DevProblem = 0;
@@ -98,32 +101,52 @@ InstallDevice(PCWSTR DeviceInstance, BOOL ShowWizard)
                       KEY_QUERY_VALUE,
                       &DeviceKey) == ERROR_SUCCESS)
     {
-        if (RegQueryValueExW(DeviceKey,
-                             L"Class",
-                             NULL,
-                             NULL,
-                             NULL,
-                             NULL) == ERROR_SUCCESS)
-        {
-            DPRINT("No need to install: %S\n", DeviceInstance);
-            RegCloseKey(DeviceKey);
-            return TRUE;
-        }
+        DWORD dwConfigFlags = 0;
+        BOOL bHasClass, bHasDriver, bHasService;
 
         BytesWritten = sizeof(DWORD);
         if (RegQueryValueExW(DeviceKey,
                              L"ConfigFlags",
                              NULL,
                              NULL,
-                             (PBYTE)&Value,
-                             &BytesWritten) == ERROR_SUCCESS)
+                             (PBYTE)&dwConfigFlags,
+                             &BytesWritten) != ERROR_SUCCESS)
         {
-            if (Value & CONFIGFLAG_FAILEDINSTALL)
-            {
-                DPRINT("No need to install: %S\n", DeviceInstance);
-                RegCloseKey(DeviceKey);
-                return TRUE;
-            }
+            dwConfigFlags = 0;
+        }
+
+        if (dwConfigFlags & (CONFIGFLAG_FAILEDINSTALL | CONFIGFLAG_DISABLED))
+        {
+            DPRINT("No need to install: %S\n", DeviceInstance);
+            RegCloseKey(DeviceKey);
+            return TRUE;
+        }
+
+        bHasClass = (RegQueryValueExW(DeviceKey,
+                                      L"Class",
+                                      NULL,
+                                      NULL,
+                                      NULL,
+                                      NULL) == ERROR_SUCCESS);
+        bHasDriver = (RegQueryValueExW(DeviceKey,
+                                       L"Driver",
+                                       NULL,
+                                       NULL,
+                                       NULL,
+                                       NULL) == ERROR_SUCCESS);
+        bHasService = (RegQueryValueExW(DeviceKey,
+                                        L"Service",
+                                        NULL,
+                                        NULL,
+                                        NULL,
+                                        NULL) == ERROR_SUCCESS);
+
+        if (!(dwConfigFlags & CONFIGFLAG_REINSTALL) &&
+            bHasClass && (bHasDriver || bHasService))
+        {
+            DPRINT("No need to install: %S\n", DeviceInstance);
+            RegCloseKey(DeviceKey);
+            return TRUE;
         }
 
         RegCloseKey(DeviceKey);
@@ -535,6 +558,50 @@ IsUISuppressionAllowed(VOID)
 }
 
 
+BOOL
+QueueDeviceInstall(
+    _In_ PCWSTR pszDeviceInstance)
+{
+    PLIST_ENTRY Entry;
+    DeviceInstallParams *Params;
+    DWORD DeviceIdLength;
+    DWORD len;
+
+    if (pszDeviceInstance == NULL || pszDeviceInstance[0] == UNICODE_NULL)
+        return FALSE;
+
+    DeviceIdLength = lstrlenW(pszDeviceInstance);
+    len = FIELD_OFFSET(DeviceInstallParams, DeviceIds) + (DeviceIdLength + 1) * sizeof(WCHAR);
+    Params = HeapAlloc(GetProcessHeap(), 0, len);
+    if (Params == NULL)
+        return FALSE;
+
+    wcscpy(Params->DeviceIds, pszDeviceInstance);
+
+    WaitForSingleObject(hDeviceInstallListMutex, INFINITE);
+    for (Entry = DeviceInstallListHead.Flink;
+         Entry != &DeviceInstallListHead;
+         Entry = Entry->Flink)
+    {
+        DeviceInstallParams *Existing = CONTAINING_RECORD(Entry, DeviceInstallParams, ListEntry);
+        if (_wcsicmp(Existing->DeviceIds, pszDeviceInstance) == 0)
+        {
+            ReleaseMutex(hDeviceInstallListMutex);
+            HeapFree(GetProcessHeap(), 0, Params);
+            return TRUE;
+        }
+    }
+
+    InsertTailList(&DeviceInstallListHead, &Params->ListEntry);
+    if (hNoPendingInstalls != NULL)
+        ResetEvent(hNoPendingInstalls);
+    ReleaseMutex(hDeviceInstallListMutex);
+
+    SetEvent(hDeviceInstallListNotEmpty);
+    return TRUE;
+}
+
+
 /* Loop to install all queued devices installations */
 DWORD
 WINAPI
@@ -603,23 +670,31 @@ Step2:
 
     while (TRUE)
     {
-        /* Dequeue the next oldest device-install event */
         WaitForSingleObject(hDeviceInstallListMutex, INFINITE);
-        ListEntry = (IsListEmpty(&DeviceInstallListHead)
-                        ? NULL : RemoveHeadList(&DeviceInstallListHead));
+        if (IsListEmpty(&DeviceInstallListHead))
+        {
+            ListEntry = NULL;
+            SetEvent(hNoPendingInstalls);
+        }
+        else
+        {
+            ListEntry = RemoveHeadList(&DeviceInstallListHead);
+            ResetEvent(hNoPendingInstalls);
+        }
         ReleaseMutex(hDeviceInstallListMutex);
 
         if (ListEntry == NULL)
         {
-            SetEvent(hNoPendingInstalls);
             WaitForSingleObject(hDeviceInstallListNotEmpty, INFINITE);
         }
         else
         {
-            ResetEvent(hNoPendingInstalls);
+            BOOL Installed;
             Params = CONTAINING_RECORD(ListEntry, DeviceInstallParams, ListEntry);
-            InstallDevice(Params->DeviceIds, showWizard && !IsUISuppressionAllowed());
+            Installed = InstallDevice(Params->DeviceIds, showWizard && !IsUISuppressionAllowed());
             HeapFree(GetProcessHeap(), 0, Params);
+            if (Installed)
+                PostMessageW(HWND_BROADCAST, WM_DEVICECHANGE, DBT_DEVNODES_CHANGED, 0);
         }
     }
 

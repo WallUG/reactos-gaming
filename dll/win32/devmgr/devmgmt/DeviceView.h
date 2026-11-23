@@ -66,7 +66,8 @@ public:
     VOID Refresh(
         _In_ ViewType Type,
         _In_ bool ScanForChanges,
-        _In_ bool UpdateView
+        _In_ bool UpdateView,
+        _In_ bool Reenumerate = false
         );
 
     VOID DisplayPropertySheet();

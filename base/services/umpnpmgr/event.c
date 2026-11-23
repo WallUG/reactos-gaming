@@ -196,39 +196,12 @@ VOID
 ProcessDeviceInstallEvent(
     _In_ PPLUGPLAY_EVENT_BLOCK PnpEvent)
 {
-    DeviceInstallParams* Params;
-    DWORD len;
-    DWORD DeviceIdLength;
-//    DWORD dwRecipient;
-
     DPRINT("ProcessDeviceInstallEvent(%p)\n", PnpEvent);
     DPRINT("Device enumerated: %S\n", PnpEvent->InstallDevice.DeviceId);
 
-    DeviceIdLength = lstrlenW(PnpEvent->InstallDevice.DeviceId);
-    if (DeviceIdLength)
+    if (QueueDeviceInstall(PnpEvent->InstallDevice.DeviceId))
     {
-        /* Allocate a new device-install event */
-        len = FIELD_OFFSET(DeviceInstallParams, DeviceIds) + (DeviceIdLength + 1) * sizeof(WCHAR);
-        Params = HeapAlloc(GetProcessHeap(), 0, len);
-        if (Params)
-        {
-            wcscpy(Params->DeviceIds, PnpEvent->InstallDevice.DeviceId);
-
-            /* Queue the event (will be dequeued by DeviceInstallThread) */
-            WaitForSingleObject(hDeviceInstallListMutex, INFINITE);
-            InsertTailList(&DeviceInstallListHead, &Params->ListEntry);
-            ReleaseMutex(hDeviceInstallListMutex);
-
-            SetEvent(hDeviceInstallListNotEmpty);
-
-//            dwRecipient = BSM_ALLDESKTOPS | BSM_APPLICATIONS;
-//            BroadcastSystemMessageW(BSF_POSTMESSAGE,
-//                                    &dwRecipient,
-//                                    WM_DEVICECHANGE,
-//                                    DBT_DEVNODES_CHANGED,
-//                                    0);
-            SendMessageW(HWND_BROADCAST, WM_DEVICECHANGE, DBT_DEVNODES_CHANGED, 0);
-        }
+        SendMessageW(HWND_BROADCAST, WM_DEVICECHANGE, DBT_DEVNODES_CHANGED, 0);
     }
 }
 
