@@ -39,6 +39,7 @@ WdmAudInitWorkerRoutine(
         if (!NT_SUCCESS(Status))
         {
             DPRINT1("WdmAudOpenSysAudioDevices failed with %x\n", Status);
+            InterlockedDecrement((volatile long *)&DeviceExtension->WorkItemActive);
             return;
         }
     }
