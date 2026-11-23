@@ -1523,8 +1523,13 @@ DesktopWindowProc(PWND Wnd, UINT Msg, WPARAM wParam, LPARAM lParam, LRESULT *lRe
             PWINDOWPOS pWindowPos = (PWINDOWPOS)lParam;
             if ((pWindowPos->flags & SWP_SHOWWINDOW) != 0)
             {
-                HDESK hdesk = UserOpenInputDesktop(0, FALSE, DESKTOP_ALL_ACCESS);
-                IntSetThreadDesktop(hdesk, FALSE);
+                PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
+                if (pti && IsListEmpty(&pti->WindowListHead))
+                {
+                    HDESK hdesk = UserOpenInputDesktop(0, FALSE, DESKTOP_ALL_ACCESS);
+                    if (hdesk && !IntSetThreadDesktop(hdesk, FALSE))
+                        ObCloseHandle(hdesk, UserMode);
+                }
             }
             break;
         }
