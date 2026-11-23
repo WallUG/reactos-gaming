@@ -515,11 +515,17 @@ cleanup:
     return ret;
 }
 
+static BOOL
+SETUP_SplitInterfaceLink(
+    IN LPCWSTR SymbolicLink,
+    OUT LPWSTR *OutDevKey,
+    OUT LPWSTR *OutRefKey);
+
 HKEY WINAPI
 SetupDiOpenDeviceInterfaceRegKey(
     IN HDEVINFO  DeviceInfoSet, IN PSP_DEVICE_INTERFACE_DATA  DeviceInterfaceData, IN DWORD  Reserved, IN REGSAM  samDesired)
 {
-    HKEY hKey = INVALID_HANDLE_VALUE, hDevKey;
+    HKEY hKey = INVALID_HANDLE_VALUE, hDevKey, hRefKey;
     struct DeviceInfoSet * list;
 
     TRACE("%p %p %p 0x%08x 0x%08x)\n", DeviceInfoSet, DeviceInterfaceData, Reserved, samDesired);
@@ -539,62 +545,39 @@ SetupDiOpenDeviceInterfaceRegKey(
     else
     {
         struct DeviceInterface *DevItf;
-        LPWSTR Path, Guid, Slash;
-        DWORD Length;
+        LPWSTR DevKeyName = NULL, RefKeyName = NULL;
+        LONG rc;
+
         DevItf = (struct DeviceInterface *)DeviceInterfaceData->Reserved;
-
-        Length = wcslen(DevItf->SymbolicLink);
-
-        Path = HeapAlloc(GetProcessHeap(), 0, (Length+2) * sizeof(WCHAR));
-        if (!Path)
+        if (!SETUP_SplitInterfaceLink(DevItf->SymbolicLink, &DevKeyName, &RefKeyName))
         {
-            SetLastError(ERROR_NOT_ENOUGH_MEMORY);
-            return INVALID_HANDLE_VALUE;
-        }
-
-        wcscpy(Path, DevItf->SymbolicLink);
-
-        Guid = wcsrchr(Path, '}');
-        Slash = wcsrchr(Path, '\\');
-        if (!Guid || !Slash)
-        {
-            HeapFree(GetProcessHeap(), 0, Path);
             SetLastError(ERROR_INVALID_PARAMETER);
             return INVALID_HANDLE_VALUE;
         }
 
-        if ((ULONG_PTR)Slash > (ULONG_PTR)Guid)
-        {
-            /* Create an extra slash */
-            memmove(Slash+1, Slash, (wcslen(Slash) + 1) * sizeof(WCHAR));
-            Slash[1] = L'#';
-        }
-
-        Guid = Path;
-        while((ULONG_PTR)Guid < (ULONG_PTR)Slash)
-        {
-            if (*Guid == L'\\')
-                *Guid = L'#';
-
-            Guid++;
-        }
-
-        hKey = SetupDiOpenClassRegKeyExW(&DeviceInterfaceData->InterfaceClassGuid, samDesired, DIOCR_INTERFACE, NULL, NULL);
+        hKey = SetupDiOpenClassRegKeyExW(&DeviceInterfaceData->InterfaceClassGuid, KEY_READ, DIOCR_INTERFACE, NULL, NULL);
         if (hKey != INVALID_HANDLE_VALUE)
         {
-            if (RegOpenKeyExW(hKey, Path, 0, samDesired, &hDevKey) == ERROR_SUCCESS)
+            rc = RegOpenKeyExW(hKey, DevKeyName, 0, KEY_READ, &hDevKey);
+            RegCloseKey(hKey);
+            hKey = INVALID_HANDLE_VALUE;
+            if (rc == ERROR_SUCCESS)
             {
-                RegCloseKey(hKey);
-                hKey = hDevKey;
+                rc = RegOpenKeyExW(hDevKey, RefKeyName, 0, samDesired, &hRefKey);
+                RegCloseKey(hDevKey);
+                if (rc == ERROR_SUCCESS)
+                    hKey = hRefKey;
+                else
+                    SetLastError(rc);
             }
             else
             {
-                RegCloseKey(hKey);
-                hKey = INVALID_HANDLE_VALUE;
+                SetLastError(rc);
             }
         }
 
-        HeapFree(GetProcessHeap(), 0, Path);
+        HeapFree(GetProcessHeap(), 0, DevKeyName);
+        HeapFree(GetProcessHeap(), 0, RefKeyName);
     }
 
     return hKey;
@@ -633,6 +616,8 @@ SETUP_SplitInterfaceLink(
         if (*p == L'\\')
             *p = L'#';
     }
+    if (Len >= 4 && Copy[0] == L'#' && Copy[1] == L'?' && Copy[2] == L'?' && Copy[3] == L'#')
+        Copy[1] = L'#';
 
     if (Brace[1] == L'\\')
     {
