@@ -18,6 +18,8 @@ if exist "%WINDIR%\bin\nt6smp_apitest.exe" (
     dbgprint --process --timeout 180 "%WINDIR%\bin\nt6smp_apitest.exe Nt6RealtekNetInf"
     dbgprint NT6SUITE Nt6RealtekHdaInf
     dbgprint --process --timeout 180 "%WINDIR%\bin\nt6smp_apitest.exe Nt6RealtekHdaInf"
+    dbgprint NT6SUITE Nt6Ndis6Pnp
+    dbgprint --process --timeout 180 "%WINDIR%\bin\nt6smp_apitest.exe Nt6Ndis6Pnp"
     dbgprint NT6SUITE Nt6SmpIphlpapi
     dbgprint --process --timeout 180 "%WINDIR%\bin\nt6smp_apitest.exe Nt6SmpIphlpapi"
 )

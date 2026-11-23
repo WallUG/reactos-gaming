@@ -12,7 +12,9 @@
 #include <setupapi.h>
 #include <cfgmgr32.h>
 #include <regstr.h>
+#include <winioctl.h>
 #include <ndk/extypes.h>
+#include "../../drivers/ndis6pnp/ndis6pnp_ioctl.h"
 
 #define MAX_TEST_CPUS 8
 
@@ -1142,4 +1144,245 @@ START_TEST(Nt6RealtekHdaInf)
 
     SetupDiRemoveDevice(hDevInfo, &DevData);
     SetupDiDestroyDeviceInfoList(hDevInfo);
+}
+
+
+START_TEST(Nt6Ndis6Pnp)
+{
+    static const GUID NetClassGuid =
+        { 0x4d36e972, 0xe325, 0x11ce, { 0xbf, 0xc1, 0x08, 0x00, 0x2b, 0xe1, 0x03, 0x18 } };
+    static const WCHAR DriverSubKey[] = L"{4d36e972-e325-11ce-bfc1-08002be10318}\\9996";
+    static const WCHAR ClassKeyPath[] = L"SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e972-e325-11ce-bfc1-08002be10318}\\9996";
+    static const WCHAR LinkageKeyPath[] = L"SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e972-e325-11ce-bfc1-08002be10318}\\9996\\Linkage";
+    static const WCHAR ServiceKeyPath[] = L"SYSTEM\\CurrentControlSet\\Services\\Nt6Ndis6Pnp";
+    static const WCHAR EnumKeyPath[] = L"SYSTEM\\CurrentControlSet\\Enum\\ROOT\\NT6TEST_NDIS6\\0000";
+    static const WCHAR ExportName[] = L"\\Device\\Nt6Ndis6Pnp0";
+    static const WCHAR RootDevName[] = L"Nt6Ndis6Pnp0";
+    static const WCHAR ServiceName[] = L"Nt6Ndis6Pnp";
+    static const WCHAR GroupName[] = L"NDIS";
+    static const WCHAR ImagePathVal[] = L"System32\\drivers\\ndis6pnp.sys";
+    WCHAR WinDir[MAX_PATH];
+    WCHAR SrcPath[MAX_PATH];
+    WCHAR DstPath[MAX_PATH];
+    HDEVINFO hDevInfo = INVALID_HANDLE_VALUE;
+    SP_DEVINFO_DATA DevData;
+    SP_REMOVEDEVICE_PARAMS RemoveParams;
+    DEVINST RootDevInst = 0;
+    HKEY hKey = NULL;
+    HANDLE hCtl = INVALID_HANDLE_VALUE;
+    NDIS6PNP_STATS Stats;
+    NDIS6PNP_DIRECT_RESULT DirectRes;
+    DWORD BytesReturned = 0;
+    DWORD Val;
+    BOOL Ret;
+    LONG rc;
+    CONFIGRET cr;
+    ULONG WaitMs;
+
+    if (GetWindowsDirectoryW(WinDir, ARRAYSIZE(WinDir)) == 0)
+    {
+        ok(0, "GetWindowsDirectoryW failed: %lu\n", GetLastError());
+        return;
+    }
+
+    _snwprintf(SrcPath, ARRAYSIZE(SrcPath), L"%ls\\bin\\ndis6pnp.sys", WinDir);
+    SrcPath[ARRAYSIZE(SrcPath) - 1] = UNICODE_NULL;
+    _snwprintf(DstPath, ARRAYSIZE(DstPath), L"%ls\\system32\\drivers\\ndis6pnp.sys", WinDir);
+    DstPath[ARRAYSIZE(DstPath) - 1] = UNICODE_NULL;
+
+    if (GetFileAttributesW(SrcPath) == INVALID_FILE_ATTRIBUTES)
+    {
+        skip("ndis6pnp.sys not present at %S\n", SrcPath);
+        return;
+    }
+
+    Ret = CopyFileW(SrcPath, DstPath, FALSE);
+    ok(Ret, "CopyFileW(%S -> %S) failed: %lu\n", SrcPath, DstPath, GetLastError());
+    if (!Ret)
+        return;
+
+    rc = RegCreateKeyExW(HKEY_LOCAL_MACHINE, ServiceKeyPath, 0, NULL,
+                         REG_OPTION_NON_VOLATILE, KEY_ALL_ACCESS, NULL, &hKey, NULL);
+    ok(rc == ERROR_SUCCESS, "RegCreateKeyExW(Service) failed: %ld\n", rc);
+    if (rc != ERROR_SUCCESS)
+        goto Cleanup;
+
+    Val = 1;
+    RegSetValueExW(hKey, L"Type", 0, REG_DWORD, (const BYTE *)&Val, sizeof(Val));
+    Val = 3;
+    RegSetValueExW(hKey, L"Start", 0, REG_DWORD, (const BYTE *)&Val, sizeof(Val));
+    Val = 1;
+    RegSetValueExW(hKey, L"ErrorControl", 0, REG_DWORD, (const BYTE *)&Val, sizeof(Val));
+    RegSetValueExW(hKey, L"Group", 0, REG_SZ, (const BYTE *)GroupName, sizeof(GroupName));
+    RegSetValueExW(hKey, L"ImagePath", 0, REG_EXPAND_SZ, (const BYTE *)ImagePathVal, sizeof(ImagePathVal));
+    RegCloseKey(hKey);
+    hKey = NULL;
+
+    rc = RegCreateKeyExW(HKEY_LOCAL_MACHINE, LinkageKeyPath, 0, NULL,
+                         REG_OPTION_NON_VOLATILE, KEY_ALL_ACCESS, NULL, &hKey, NULL);
+    ok(rc == ERROR_SUCCESS, "RegCreateKeyExW(Linkage) failed: %ld\n", rc);
+    if (rc != ERROR_SUCCESS)
+        goto Cleanup;
+
+    RegSetValueExW(hKey, L"Export", 0, REG_SZ, (const BYTE *)ExportName, sizeof(ExportName));
+    RegSetValueExW(hKey, L"RootDevice", 0, REG_SZ, (const BYTE *)RootDevName, sizeof(RootDevName));
+    RegCloseKey(hKey);
+    hKey = NULL;
+
+    hDevInfo = SetupDiCreateDeviceInfoList(&NetClassGuid, NULL);
+    ok(hDevInfo != INVALID_HANDLE_VALUE, "SetupDiCreateDeviceInfoList failed: %lu\n", GetLastError());
+    if (hDevInfo == INVALID_HANDLE_VALUE)
+        goto Cleanup;
+
+    ZeroMemory(&DevData, sizeof(DevData));
+    DevData.cbSize = sizeof(DevData);
+    Ret = SetupDiCreateDeviceInfoW(hDevInfo,
+                                   L"ROOT\\NT6TEST_NDIS6\\0000",
+                                   &NetClassGuid,
+                                   L"NT6 NDIS 6 PnP Test Miniport",
+                                   NULL,
+                                   0,
+                                   &DevData);
+    ok(Ret, "SetupDiCreateDeviceInfoW failed: %lu\n", GetLastError());
+    if (!Ret)
+        goto Cleanup;
+
+    Ret = SetupDiRegisterDeviceInfo(hDevInfo, &DevData, 0, NULL, NULL, NULL);
+    ok(Ret, "SetupDiRegisterDeviceInfo failed: %lu\n", GetLastError());
+    if (!Ret)
+        goto Cleanup;
+
+    rc = RegOpenKeyExW(HKEY_LOCAL_MACHINE, EnumKeyPath, 0, KEY_SET_VALUE, &hKey);
+    ok(rc == ERROR_SUCCESS, "RegOpenKeyExW(Enum) failed: %ld\n", rc);
+    if (rc != ERROR_SUCCESS)
+        goto Cleanup;
+
+    RegSetValueExW(hKey, L"Service", 0, REG_SZ, (const BYTE *)ServiceName, sizeof(ServiceName));
+    RegSetValueExW(hKey, L"Driver", 0, REG_SZ, (const BYTE *)DriverSubKey, sizeof(DriverSubKey));
+    Val = 0;
+    RegSetValueExW(hKey, L"ConfigFlags", 0, REG_DWORD, (const BYTE *)&Val, sizeof(Val));
+    RegCloseKey(hKey);
+    hKey = NULL;
+
+    cr = CM_Locate_DevNodeW(&RootDevInst, NULL, CM_LOCATE_DEVNODE_NORMAL);
+    ok(cr == CR_SUCCESS, "CM_Locate_DevNodeW(root) returned 0x%lx\n", cr);
+
+    cr = CM_Reenumerate_DevNode(DevData.DevInst,
+                                CM_REENUMERATE_SYNCHRONOUS | CM_REENUMERATE_RETRY_INSTALLATION);
+    ok(cr == CR_SUCCESS, "CM_Reenumerate_DevNode(dev) returned 0x%lx\n", cr);
+
+    if (RootDevInst)
+        CM_Reenumerate_DevNode(RootDevInst, CM_REENUMERATE_SYNCHRONOUS);
+
+    for (WaitMs = 0; WaitMs < 10000; WaitMs += 100)
+    {
+        hCtl = CreateFileW(NDIS6PNP_WIN32_NAME,
+                           GENERIC_READ | GENERIC_WRITE,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE,
+                           NULL,
+                           OPEN_EXISTING,
+                           0,
+                           NULL);
+        if (hCtl != INVALID_HANDLE_VALUE)
+        {
+            ZeroMemory(&Stats, sizeof(Stats));
+            if (DeviceIoControl(hCtl, IOCTL_NDIS6PNP_GET_STATS, NULL, 0,
+                                &Stats, sizeof(Stats), &BytesReturned, NULL) &&
+                Stats.AdapterActive == 1)
+            {
+                break;
+            }
+            CloseHandle(hCtl);
+            hCtl = INVALID_HANDLE_VALUE;
+        }
+        Sleep(100);
+    }
+
+    ok(hCtl != INVALID_HANDLE_VALUE, "Could not open %S or adapter did not start (err=%lu)\n",
+       NDIS6PNP_WIN32_NAME, GetLastError());
+    if (hCtl == INVALID_HANDLE_VALUE)
+        goto Cleanup;
+
+    ok(Stats.AddDeviceCount == 1, "AddDeviceCount=%ld (expected 1)\n", Stats.AddDeviceCount);
+    ok(Stats.InitializeCount == 1, "InitializeCount=%ld (expected 1)\n", Stats.InitializeCount);
+    ok(Stats.RestartCount == 1, "RestartCount=%ld (expected 1)\n", Stats.RestartCount);
+    ok(Stats.TimerAllocated == 1, "TimerAllocated=%ld (expected 1)\n", Stats.TimerAllocated);
+    ok(Stats.HaltCount == 0, "HaltCount=%ld (expected 0)\n", Stats.HaltCount);
+
+    ZeroMemory(&DirectRes, sizeof(DirectRes));
+    Ret = DeviceIoControl(hCtl, IOCTL_NDIS6PNP_TEST_DIRECT_IRPS, NULL, 0,
+                          &DirectRes, sizeof(DirectRes), &BytesReturned, NULL);
+    ok(Ret, "IOCTL_NDIS6PNP_TEST_DIRECT_IRPS failed: %lu\n", GetLastError());
+    if (Ret)
+    {
+        ok(DirectRes.QueryCapabilitiesStatus == 0,
+           "IRP_MN_QUERY_CAPABILITIES status=0x%08lx\n", DirectRes.QueryCapabilitiesStatus);
+        ok(DirectRes.SurpriseRemovalOk == 1,
+           "IRP_MN_QUERY_CAPABILITIES did not propagate SurpriseRemovalOK\n");
+        ok(DirectRes.QueryDeviceRelationsStatus == 0,
+           "IRP_MN_QUERY_DEVICE_RELATIONS status=0x%08lx\n", DirectRes.QueryDeviceRelationsStatus);
+        ok(DirectRes.QueryRemoveStatus == 0,
+           "IRP_MN_QUERY_REMOVE_DEVICE status=0x%08lx\n", DirectRes.QueryRemoveStatus);
+        ok(DirectRes.PauseDelta == 1,
+           "IRP_MN_QUERY_REMOVE_DEVICE PauseDelta=%ld (expected 1)\n", DirectRes.PauseDelta);
+        ok(DirectRes.PauseReasonAfterQueryRemove == 0x80,
+           "PauseReason=0x%lx (expected 0x80)\n", DirectRes.PauseReasonAfterQueryRemove);
+        ok(DirectRes.QueryRemovedEventDelta == 1,
+           "IRP_MN_QUERY_REMOVE_DEVICE QueryRemovedEventDelta=%ld (expected 1)\n",
+           DirectRes.QueryRemovedEventDelta);
+        ok(DirectRes.CancelRemoveStatus == 0,
+           "IRP_MN_CANCEL_REMOVE_DEVICE status=0x%08lx\n", DirectRes.CancelRemoveStatus);
+        ok(DirectRes.RestartDelta == 1,
+           "IRP_MN_CANCEL_REMOVE_DEVICE RestartDelta=%ld (expected 1)\n", DirectRes.RestartDelta);
+    }
+
+    ZeroMemory(&RemoveParams, sizeof(RemoveParams));
+    RemoveParams.ClassInstallHeader.cbSize = sizeof(SP_CLASSINSTALL_HEADER);
+    RemoveParams.ClassInstallHeader.InstallFunction = DIF_REMOVE;
+    RemoveParams.Scope = DI_REMOVEDEVICE_GLOBAL;
+    RemoveParams.HwProfile = 0;
+
+    Ret = SetupDiSetClassInstallParamsW(hDevInfo,
+                                        &DevData,
+                                        &RemoveParams.ClassInstallHeader,
+                                        sizeof(RemoveParams));
+    ok(Ret, "SetupDiSetClassInstallParamsW(DIF_REMOVE) failed: %lu\n", GetLastError());
+
+    Ret = SetupDiCallClassInstaller(DIF_REMOVE, hDevInfo, &DevData);
+    ok(Ret, "SetupDiCallClassInstaller(DIF_REMOVE) failed: %lu\n", GetLastError());
+
+    ZeroMemory(&Stats, sizeof(Stats));
+    Ret = DeviceIoControl(hCtl, IOCTL_NDIS6PNP_GET_STATS, NULL, 0,
+                          &Stats, sizeof(Stats), &BytesReturned, NULL);
+    ok(Ret, "IOCTL_NDIS6PNP_GET_STATS(after remove) failed: %lu\n", GetLastError());
+    if (Ret)
+    {
+        ok(Stats.PnPEventQueryRemovedCount >= 2,
+           "PnPEventQueryRemovedCount=%ld (expected >= 2)\n", Stats.PnPEventQueryRemovedCount);
+        ok(Stats.PnPEventRemovedCount == 1,
+           "PnPEventRemovedCount=%ld (expected 1)\n", Stats.PnPEventRemovedCount);
+        ok(Stats.HaltCount == 1,
+           "HaltCount=%ld (expected 1)\n", Stats.HaltCount);
+        ok(Stats.LastHaltAction == 0,
+           "LastHaltAction=%ld (expected NdisHaltDeviceDisabled=0)\n", Stats.LastHaltAction);
+        ok(Stats.TimerFreed == 1,
+           "TimerFreed=%ld (expected 1)\n", Stats.TimerFreed);
+        ok(Stats.AdapterActive == 0,
+           "AdapterActive=%ld (expected 0)\n", Stats.AdapterActive);
+        ok(Stats.RemoveDeviceCount == 1,
+           "RemoveDeviceCount=%ld (expected 1)\n", Stats.RemoveDeviceCount);
+    }
+
+Cleanup:
+    if (hCtl != INVALID_HANDLE_VALUE)
+        CloseHandle(hCtl);
+    if (hDevInfo != INVALID_HANDLE_VALUE)
+    {
+        SetupDiRemoveDevice(hDevInfo, &DevData);
+        SetupDiDestroyDeviceInfoList(hDevInfo);
+    }
+    RegDeleteKeyW(HKEY_LOCAL_MACHINE, LinkageKeyPath);
+    RegDeleteKeyW(HKEY_LOCAL_MACHINE, ClassKeyPath);
+    RegDeleteKeyW(HKEY_LOCAL_MACHINE, ServiceKeyPath);
+    DeleteFileW(DstPath);
 }
