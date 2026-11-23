@@ -14,6 +14,8 @@ if exist "%WINDIR%\bin\nt6smp_apitest.exe" (
     dbgprint --process --timeout 180 "%WINDIR%\bin\nt6smp_apitest.exe Nt6DevMgmtUninstall"
     dbgprint NT6SUITE Nt6PnpDeleteAndRetry
     dbgprint --process --timeout 180 "%WINDIR%\bin\nt6smp_apitest.exe Nt6PnpDeleteAndRetry"
+    dbgprint NT6SUITE Nt6RealtekNetInf
+    dbgprint --process --timeout 180 "%WINDIR%\bin\nt6smp_apitest.exe Nt6RealtekNetInf"
     dbgprint NT6SUITE Nt6SmpIphlpapi
     dbgprint --process --timeout 180 "%WINDIR%\bin\nt6smp_apitest.exe Nt6SmpIphlpapi"
 )

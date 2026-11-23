@@ -2014,15 +2014,16 @@ SetupDiInstallDriverFiles(
         if (!ret)
             goto done;
 
-        /* Install files from .CoInstallers section */
         lstrcatW(SectionName, DotCoInstallers);
-        ret = SetupInstallFromInfSectionW(InstallParams.hwndParent,
+        if (!SetupInstallFromInfSectionW(InstallParams.hwndParent,
             SelectedDriver->InfFileDetails->hInf, SectionName,
             SPINST_FILES, NULL, SelectedDriver->InfFileDetails->DirectoryName, SP_COPY_NEWER,
             InstallMsgHandler, InstallMsgHandlerContext,
-            DeviceInfoSet, DeviceInfoData);
-        if (!ret)
-            goto done;
+            DeviceInfoSet, DeviceInfoData))
+        {
+            WARN("Ignoring .CoInstallers file copy failure %lu for %s\n", GetLastError(), debugstr_w(SectionName));
+            SetLastError(ERROR_SUCCESS);
+        }
 
         /* Set the DI_NOFILECOPY flag to prevent another
          * installation during SetupDiInstallDevice */

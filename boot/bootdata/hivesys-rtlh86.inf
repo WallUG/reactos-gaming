@@ -1,0 +1,11 @@
+[Version]
+Signature = "$Windows NT$"
+
+[AddReg]
+HKLM,"SYSTEM\CurrentControlSet\Services\RTL8169","DisplayName",0x00000000,"Realtek NDIS 6.0 PCI/PCIe Ethernet Driver"
+HKLM,"SYSTEM\CurrentControlSet\Services\RTL8169","ErrorControl",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\RTL8169","Group",0x00000000,"NDIS"
+HKLM,"SYSTEM\CurrentControlSet\Services\RTL8169","ImagePath",0x00020000,"System32\drivers\rtlh86.sys"
+HKLM,"SYSTEM\CurrentControlSet\Services\RTL8169","Start",0x00010001,0x00000003
+HKLM,"SYSTEM\CurrentControlSet\Services\RTL8169","Type",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\RTL8169","Tag",0x00010001,0x00000001

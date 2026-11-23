@@ -854,3 +854,151 @@ START_TEST(Nt6PnpDeleteAndRetry)
         CM_Uninstall_DevNode(RetryDevInst, 0);
     }
 }
+
+
+START_TEST(Nt6RealtekNetInf)
+{
+    static const GUID NetClassGuid =
+        { 0x4d36e972, 0xe325, 0x11ce, { 0xbf, 0xc1, 0x08, 0x00, 0x2b, 0xe1, 0x03, 0x18 } };
+    static const WCHAR HwIds[] =
+        L"PCI\\VEN_10EC&DEV_8136&SUBSYS_230F1565&REV_07\0"
+        L"PCI\\VEN_10EC&DEV_8136&SUBSYS_230F1565\0"
+        L"PCI\\VEN_10EC&DEV_8136\0";
+    HDEVINFO hDevInfo;
+    SP_DEVINFO_DATA DevData;
+    SP_DEVINSTALL_PARAMS_W InstallParams;
+    SP_DRVINFO_DATA_W DrvInfo;
+    WCHAR InfPath[MAX_PATH];
+    WCHAR WinDir[MAX_PATH];
+    WCHAR ValueBuf[MAX_PATH];
+    DWORD ValueType = 0, ValueSize = 0, ValueDword = 0;
+    HKEY hKey = NULL;
+    BOOL Ret;
+    LONG rc;
+
+    if (GetWindowsDirectoryW(WinDir, ARRAYSIZE(WinDir)) == 0)
+    {
+        ok(0, "GetWindowsDirectoryW failed: %lu\n", GetLastError());
+        return;
+    }
+
+    _snwprintf(InfPath, ARRAYSIZE(InfPath), L"%ls\\inf\\netrtlh86.inf", WinDir);
+    InfPath[ARRAYSIZE(InfPath) - 1] = UNICODE_NULL;
+
+    if (GetFileAttributesW(InfPath) == INVALID_FILE_ATTRIBUTES)
+    {
+        skip("netrtlh86.inf not present at %S\n", InfPath);
+        return;
+    }
+
+    hDevInfo = SetupDiCreateDeviceInfoList(&NetClassGuid, NULL);
+    ok(hDevInfo != INVALID_HANDLE_VALUE, "SetupDiCreateDeviceInfoList failed: %lu\n", GetLastError());
+    if (hDevInfo == INVALID_HANDLE_VALUE)
+        return;
+
+    ZeroMemory(&DevData, sizeof(DevData));
+    DevData.cbSize = sizeof(DevData);
+    Ret = SetupDiCreateDeviceInfoW(hDevInfo,
+                                   L"ROOT\\NT6TEST_RTLNET\\0000",
+                                   &NetClassGuid,
+                                   L"Realtek Test NIC",
+                                   NULL,
+                                   0,
+                                   &DevData);
+    ok(Ret, "SetupDiCreateDeviceInfoW failed: %lu\n", GetLastError());
+    if (!Ret)
+    {
+        SetupDiDestroyDeviceInfoList(hDevInfo);
+        return;
+    }
+
+    Ret = SetupDiRegisterDeviceInfo(hDevInfo, &DevData, 0, NULL, NULL, NULL);
+    ok(Ret, "SetupDiRegisterDeviceInfo failed: %lu\n", GetLastError());
+
+    Ret = SetupDiSetDeviceRegistryPropertyW(hDevInfo,
+                                            &DevData,
+                                            SPDRP_HARDWAREID,
+                                            (const BYTE *)HwIds,
+                                            sizeof(HwIds));
+    ok(Ret, "SetupDiSetDeviceRegistryPropertyW(HARDWAREID) failed: %lu\n", GetLastError());
+
+    ZeroMemory(&InstallParams, sizeof(InstallParams));
+    InstallParams.cbSize = sizeof(InstallParams);
+    Ret = SetupDiGetDeviceInstallParamsW(hDevInfo, &DevData, &InstallParams);
+    ok(Ret, "SetupDiGetDeviceInstallParamsW failed: %lu\n", GetLastError());
+    InstallParams.Flags |= DI_ENUMSINGLEINF | DI_NOFILECOPY | DI_DONOTCALLCONFIGMG;
+    InstallParams.FlagsEx |= DI_FLAGSEX_ALLOWEXCLUDEDDRVS;
+    lstrcpynW(InstallParams.DriverPath, InfPath, ARRAYSIZE(InstallParams.DriverPath));
+    Ret = SetupDiSetDeviceInstallParamsW(hDevInfo, &DevData, &InstallParams);
+    ok(Ret, "SetupDiSetDeviceInstallParamsW failed: %lu\n", GetLastError());
+
+    Ret = SetupDiBuildDriverInfoList(hDevInfo, &DevData, SPDIT_COMPATDRIVER);
+    ok(Ret, "SetupDiBuildDriverInfoList(netrtlh86.inf) failed: %lu\n", GetLastError());
+
+    ZeroMemory(&DrvInfo, sizeof(DrvInfo));
+    DrvInfo.cbSize = sizeof(DrvInfo);
+    Ret = SetupDiEnumDriverInfoW(hDevInfo, &DevData, SPDIT_COMPATDRIVER, 0, &DrvInfo);
+    ok(Ret, "SetupDiEnumDriverInfoW(0) failed: %lu\n", GetLastError());
+
+    if (Ret)
+    {
+        Ret = SetupDiSetSelectedDriverW(hDevInfo, &DevData, &DrvInfo);
+        ok(Ret, "SetupDiSetSelectedDriverW failed: %lu\n", GetLastError());
+
+        Ret = SetupDiCallClassInstaller(DIF_REGISTER_COINSTALLERS, hDevInfo, &DevData);
+        ok(Ret, "DIF_REGISTER_COINSTALLERS failed: %lu\n", GetLastError());
+
+        Ret = SetupDiInstallDevice(hDevInfo, &DevData);
+        ok(Ret, "SetupDiInstallDevice(netrtlh86.inf) failed: %lu\n", GetLastError());
+
+        rc = RegOpenKeyExW(HKEY_LOCAL_MACHINE,
+                           L"SYSTEM\\CurrentControlSet\\Services\\RTL8169",
+                           0, KEY_QUERY_VALUE, &hKey);
+        ok(rc == ERROR_SUCCESS, "Services\\RTL8169 not created (rc=%ld)\n", rc);
+        if (hKey)
+        {
+            ValueSize = sizeof(ValueBuf);
+            ZeroMemory(ValueBuf, sizeof(ValueBuf));
+            rc = RegQueryValueExW(hKey, L"ImagePath", NULL, &ValueType,
+                                  (LPBYTE)ValueBuf, &ValueSize);
+            ok(rc == ERROR_SUCCESS, "RTL8169\\ImagePath missing (rc=%ld)\n", rc);
+            ok(_wcsicmp(ValueBuf, L"system32\\drivers\\rtlh86.sys") == 0 ||
+               wcsstr(ValueBuf, L"rtlh86.sys") != NULL,
+               "unexpected ImagePath: %S\n", ValueBuf);
+
+            ValueSize = sizeof(ValueDword);
+            ValueDword = 0;
+            rc = RegQueryValueExW(hKey, L"Type", NULL, NULL,
+                                  (LPBYTE)&ValueDword, &ValueSize);
+            ok(rc == ERROR_SUCCESS && ValueDword == 1, "unexpected Type=%lu rc=%ld\n", ValueDword, rc);
+
+            ValueSize = sizeof(ValueDword);
+            ValueDword = 0;
+            rc = RegQueryValueExW(hKey, L"Start", NULL, NULL,
+                                  (LPBYTE)&ValueDword, &ValueSize);
+            ok(rc == ERROR_SUCCESS && ValueDword == 3, "unexpected Start=%lu rc=%ld\n", ValueDword, rc);
+
+            RegCloseKey(hKey);
+            hKey = NULL;
+        }
+
+        rc = RegOpenKeyExW(HKEY_LOCAL_MACHINE,
+                           L"SYSTEM\\CurrentControlSet\\Enum\\ROOT\\NT6TEST_RTLNET\\0000",
+                           0, KEY_QUERY_VALUE, &hKey);
+        ok(rc == ERROR_SUCCESS, "Enum test key missing (rc=%ld)\n", rc);
+        if (hKey)
+        {
+            ValueSize = sizeof(ValueBuf);
+            ZeroMemory(ValueBuf, sizeof(ValueBuf));
+            rc = RegQueryValueExW(hKey, L"Service", NULL, &ValueType,
+                                  (LPBYTE)ValueBuf, &ValueSize);
+            ok(rc == ERROR_SUCCESS && _wcsicmp(ValueBuf, L"RTL8169") == 0,
+               "Enum\\Service expected RTL8169, got '%S' (rc=%ld)\n", ValueBuf, rc);
+            RegCloseKey(hKey);
+            hKey = NULL;
+        }
+    }
+
+    SetupDiRemoveDevice(hDevInfo, &DevData);
+    SetupDiDestroyDeviceInfoList(hDevInfo);
+}

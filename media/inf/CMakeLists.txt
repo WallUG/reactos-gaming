@@ -21,6 +21,7 @@ list(APPEND INF_FILES
     msmouse.inf
     ndisuio.inf
     NET_NIC.inf
+    netrtlh86.inf
     nettcpip.inf
     ports.inf
     scsi.inf

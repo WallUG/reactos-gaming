@@ -4805,7 +4805,6 @@ BOOL WINAPI SetupDiCallClassInstaller(
                 }
             }
 
-            /* Call Class co-installers */
             Context.PostProcessing = FALSE;
             rc = NO_ERROR;
             ListEntry = ClassCoInstallersListHead.Flink;
@@ -4813,7 +4812,16 @@ BOOL WINAPI SetupDiCallClassInstaller(
             {
                 struct CoInstallerElement *coinstaller;
                 coinstaller = CONTAINING_RECORD(ListEntry, struct CoInstallerElement, ListEntry);
-                rc = (*coinstaller->Function)(InstallFunction, DeviceInfoSet, DeviceInfoData, &Context);
+                _SEH2_TRY
+                {
+                    rc = (*coinstaller->Function)(InstallFunction, DeviceInfoSet, DeviceInfoData, &Context);
+                }
+                _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+                {
+                    ERR("Class coinstaller raised exception 0x%08lx\n", _SEH2_GetExceptionCode());
+                    rc = NO_ERROR;
+                }
+                _SEH2_END;
                 coinstaller->PrivateData = Context.PrivateData;
                 if (rc == ERROR_DI_POSTPROCESSING_REQUIRED)
                 {
@@ -4823,23 +4831,32 @@ BOOL WINAPI SetupDiCallClassInstaller(
                 ListEntry = ListEntry->Flink;
             }
 
-            /* Call Device co-installers */
             ListEntry = DeviceCoInstallersListHead.Flink;
             while (rc == NO_ERROR && ListEntry != &DeviceCoInstallersListHead)
             {
                 struct CoInstallerElement *coinstaller;
+                DWORD CoRc = NO_ERROR;
                 coinstaller = CONTAINING_RECORD(ListEntry, struct CoInstallerElement, ListEntry);
-                rc = (*coinstaller->Function)(InstallFunction, DeviceInfoSet, DeviceInfoData, &Context);
+                _SEH2_TRY
+                {
+                    CoRc = (*coinstaller->Function)(InstallFunction, DeviceInfoSet, DeviceInfoData, &Context);
+                }
+                _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+                {
+                    ERR("Device coinstaller raised exception 0x%08lx\n", _SEH2_GetExceptionCode());
+                    CoRc = NO_ERROR;
+                }
+                _SEH2_END;
                 coinstaller->PrivateData = Context.PrivateData;
-                if (rc == ERROR_DI_POSTPROCESSING_REQUIRED)
+                if (CoRc == ERROR_DI_POSTPROCESSING_REQUIRED)
                 {
                     coinstaller->DoPostProcessing = TRUE;
-                    rc = NO_ERROR;
+                    CoRc = NO_ERROR;
                 }
+                rc = CoRc;
                 ListEntry = ListEntry->Flink;
             }
 
-            /* Call Class installer */
             if (ClassInstaller)
             {
                 rc = (*ClassInstaller)(InstallFunction, DeviceInfoSet, DeviceInfoData);
@@ -4848,7 +4865,6 @@ BOOL WINAPI SetupDiCallClassInstaller(
             else
                 rc = ERROR_DI_DO_DEFAULT;
 
-            /* Call default handler */
             if (rc == ERROR_DI_DO_DEFAULT)
             {
                 if (DefaultHandler && !(InstallParams.Flags & DI_NODI_DEFAULTACTION))
@@ -4862,7 +4878,6 @@ BOOL WINAPI SetupDiCallClassInstaller(
                     rc = NO_ERROR;
             }
 
-            /* Call Class co-installers that required postprocessing */
             Context.PostProcessing = TRUE;
             ListEntry = ClassCoInstallersListHead.Flink;
             while (ListEntry != &ClassCoInstallersListHead)
@@ -4871,15 +4886,24 @@ BOOL WINAPI SetupDiCallClassInstaller(
                 coinstaller = CONTAINING_RECORD(ListEntry, struct CoInstallerElement, ListEntry);
                 if (coinstaller->DoPostProcessing)
                 {
+                    DWORD PrevRc = rc;
                     Context.InstallResult = rc;
                     Context.PrivateData = coinstaller->PrivateData;
-                    rc = (*coinstaller->Function)(InstallFunction, DeviceInfoSet, DeviceInfoData, &Context);
+                    _SEH2_TRY
+                    {
+                        rc = (*coinstaller->Function)(InstallFunction, DeviceInfoSet, DeviceInfoData, &Context);
+                    }
+                    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+                    {
+                        ERR("Class coinstaller post-processing raised exception 0x%08lx\n", _SEH2_GetExceptionCode());
+                        rc = PrevRc;
+                    }
+                    _SEH2_END;
                 }
                 FreeFunctionPointer(coinstaller->Module, coinstaller->Function);
                 ListEntry = ListEntry->Flink;
             }
 
-            /* Call Device co-installers that required postprocessing */
             ListEntry = DeviceCoInstallersListHead.Flink;
             while (ListEntry != &DeviceCoInstallersListHead)
             {
@@ -4887,9 +4911,27 @@ BOOL WINAPI SetupDiCallClassInstaller(
                 coinstaller = CONTAINING_RECORD(ListEntry, struct CoInstallerElement, ListEntry);
                 if (coinstaller->DoPostProcessing)
                 {
+                    DWORD PrevRc = rc;
                     Context.InstallResult = rc;
                     Context.PrivateData = coinstaller->PrivateData;
-                    rc = (*coinstaller->Function)(InstallFunction, DeviceInfoSet, DeviceInfoData, &Context);
+                    _SEH2_TRY
+                    {
+                        rc = (*coinstaller->Function)(InstallFunction, DeviceInfoSet, DeviceInfoData, &Context);
+                    }
+                    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+                    {
+                        ERR("Device coinstaller post-processing raised exception 0x%08lx\n", _SEH2_GetExceptionCode());
+                        rc = PrevRc;
+                    }
+                    _SEH2_END;
+                    if (PrevRc == NO_ERROR &&
+                        (rc == ERROR_CALL_NOT_IMPLEMENTED ||
+                         rc == ERROR_PROC_NOT_FOUND ||
+                         rc == ERROR_MOD_NOT_FOUND ||
+                         rc == ERROR_FILE_NOT_FOUND))
+                    {
+                        rc = NO_ERROR;
+                    }
                 }
                 FreeFunctionPointer(coinstaller->Module, coinstaller->Function);
                 ListEntry = ListEntry->Flink;
@@ -6593,7 +6635,22 @@ SetupDiRegisterCoDeviceInstallers(
             SetupDefaultQueueCallbackW, Context,
             DeviceInfoSet, DeviceInfoData);
         if (!Result)
-            goto cleanup;
+        {
+            DWORD Err = GetLastError();
+            if (Err == ERROR_SECTION_NOT_FOUND ||
+                Err == ERROR_LINE_NOT_FOUND ||
+                Err == ERROR_FILE_NOT_FOUND ||
+                Err == ERROR_PATH_NOT_FOUND)
+            {
+                WARN("Ignoring non-fatal .CoInstallers error %lu for section %s\n",
+                     Err, debugstr_w(SectionName));
+                SetLastError(ERROR_SUCCESS);
+            }
+            else
+            {
+                goto cleanup;
+            }
+        }
 
         ret = TRUE;
 
@@ -6783,7 +6840,15 @@ SetupDiInstallDevice(
     lpFullGuidString[RequiredSize + 1] = '}';
     lpFullGuidString[RequiredSize + 2] = '\0';
 
-    /* Copy .inf file to Inf\ directory (if needed) */
+    WCHAR OriginalSourceDir[MAX_PATH];
+    OriginalSourceDir[0] = UNICODE_NULL;
+    if (SelectedDriver->InfFileDetails->DirectoryName != NULL)
+    {
+        lstrcpynW(OriginalSourceDir,
+                  SelectedDriver->InfFileDetails->DirectoryName,
+                  ARRAYSIZE(OriginalSourceDir));
+    }
+
     Result = InfIsFromOEMLocation(SelectedDriver->Details.InfFileName, &NeedtoCopyFile);
     if (!Result)
         goto cleanup;
@@ -6801,9 +6866,6 @@ SetupDiInstallDevice(
             NULL);
         if (!Result && GetLastError() != ERROR_FILE_EXISTS)
             goto cleanup;
-        /* Create a new struct InfFileDetails, and set it to
-         * SelectedDriver->InfFileDetails, to release use of
-         * current InfFile */
         newInfFileDetails = CreateInfFileDetails(NewFileName);
         if (!newInfFileDetails)
             goto cleanup;
@@ -6814,7 +6876,6 @@ SetupDiInstallDevice(
 
     deviceInfo = (struct DeviceInfo *)DeviceInfoData->Reserved;
 
-    /* Open/Create driver key information */
 #if _WIN32_WINNT >= 0x502
     hKey = SETUPDI_OpenDrvKey(set->HKLM, deviceInfo, KEY_READ | KEY_WRITE);
 #else
@@ -6829,7 +6890,6 @@ SetupDiInstallDevice(
     if (hKey == INVALID_HANDLE_VALUE)
         goto cleanup;
 
-    /* Install main section */
     DoAction = 0;
     if (!(InstallParams.FlagsEx & DI_FLAGSEX_NO_DRVREG_MODIFY))
         DoAction |= SPINST_REGISTRY;
@@ -6843,7 +6903,9 @@ SetupDiInstallDevice(
     *pSectionName = '\0';
     Result = SetupInstallFromInfSectionW(InstallParams.hwndParent,
         SelectedDriver->InfFileDetails->hInf, SectionName,
-        DoAction, hKey, SelectedDriver->InfFileDetails->DirectoryName, SP_COPY_NEWER,
+        DoAction, hKey,
+        OriginalSourceDir[0] ? OriginalSourceDir : SelectedDriver->InfFileDetails->DirectoryName,
+        SP_COPY_NEWER,
         SetupDefaultQueueCallbackW, Context,
         DeviceInfoSet, DeviceInfoData);
     if (!Result)
