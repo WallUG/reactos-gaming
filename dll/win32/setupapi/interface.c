@@ -600,6 +600,360 @@ SetupDiOpenDeviceInterfaceRegKey(
     return hKey;
 }
 
+static BOOL
+SETUP_SplitInterfaceLink(
+    IN LPCWSTR SymbolicLink,
+    OUT LPWSTR *OutDevKey,
+    OUT LPWSTR *OutRefKey)
+{
+    SIZE_T Len;
+    LPWSTR Copy, Brace, DevKey, RefKey, p;
+
+    *OutDevKey = NULL;
+    *OutRefKey = NULL;
+
+    if (!SymbolicLink || !SymbolicLink[0])
+        return FALSE;
+
+    Len = wcslen(SymbolicLink);
+    Copy = HeapAlloc(GetProcessHeap(), 0, (Len + 1) * sizeof(WCHAR));
+    if (!Copy)
+        return FALSE;
+    wcscpy(Copy, SymbolicLink);
+
+    Brace = wcsrchr(Copy, L'}');
+    if (!Brace)
+    {
+        HeapFree(GetProcessHeap(), 0, Copy);
+        return FALSE;
+    }
+
+    for (p = Copy; p <= Brace; p++)
+    {
+        if (*p == L'\\')
+            *p = L'#';
+    }
+
+    if (Brace[1] == L'\\')
+    {
+        SIZE_T RefLen = wcslen(Brace + 2);
+        RefKey = HeapAlloc(GetProcessHeap(), 0, (RefLen + 2) * sizeof(WCHAR));
+        if (!RefKey)
+        {
+            HeapFree(GetProcessHeap(), 0, Copy);
+            return FALSE;
+        }
+        RefKey[0] = L'#';
+        wcscpy(RefKey + 1, Brace + 2);
+        Brace[1] = UNICODE_NULL;
+    }
+    else if (Brace[1] == UNICODE_NULL)
+    {
+        RefKey = HeapAlloc(GetProcessHeap(), 0, 2 * sizeof(WCHAR));
+        if (!RefKey)
+        {
+            HeapFree(GetProcessHeap(), 0, Copy);
+            return FALSE;
+        }
+        RefKey[0] = L'#';
+        RefKey[1] = UNICODE_NULL;
+    }
+    else
+    {
+        HeapFree(GetProcessHeap(), 0, Copy);
+        return FALSE;
+    }
+
+    DevKey = Copy;
+    *OutDevKey = DevKey;
+    *OutRefKey = RefKey;
+    return TRUE;
+}
+
+static BOOL
+SETUP_IsInterfaceRefActive(
+    IN HKEY hDevKey,
+    IN LPCWSTR RefKeyName)
+{
+    HKEY hRefKey = NULL, hControlKey = NULL;
+    DWORD dwType = 0, dwLinked = 0, dwSize = sizeof(dwLinked);
+    BOOL Active = FALSE;
+
+    if (RegOpenKeyExW(hDevKey, RefKeyName, 0, KEY_READ, &hRefKey) == ERROR_SUCCESS)
+    {
+        if (RegOpenKeyExW(hRefKey, Control, 0, KEY_QUERY_VALUE, &hControlKey) == ERROR_SUCCESS)
+        {
+            if (RegQueryValueExW(hControlKey, Linked, NULL, &dwType,
+                                 (LPBYTE)&dwLinked, &dwSize) == ERROR_SUCCESS &&
+                dwType == REG_DWORD && dwLinked != 0)
+            {
+                Active = TRUE;
+            }
+            RegCloseKey(hControlKey);
+        }
+        RegCloseKey(hRefKey);
+    }
+
+    return Active;
+}
+
+static BOOL
+SETUP_HasRemainingInterfaceRefs(
+    IN HKEY hDevKey)
+{
+    WCHAR SubKeyName[MAX_PATH];
+    DWORD Index = 0;
+
+    for (;;)
+    {
+        DWORD NameLen = ARRAYSIZE(SubKeyName);
+        LONG rc = RegEnumKeyExW(hDevKey, Index, SubKeyName, &NameLen,
+                                NULL, NULL, NULL, NULL);
+        if (rc == ERROR_NO_MORE_ITEMS)
+            break;
+        if (rc != ERROR_SUCCESS)
+            return TRUE;
+        if (SubKeyName[0] == L'#')
+            return TRUE;
+        Index++;
+    }
+
+    return FALSE;
+}
+
+VOID
+SETUP_CleanupDeviceInterfaces(
+    IN struct DeviceInfoSet *set,
+    IN LPCWSTR InstanceId)
+{
+    HKEY hClassesKey = NULL;
+    WCHAR ClassName[MAX_PATH];
+    DWORD ClassIndex = 0;
+
+    if (!set || !InstanceId || !InstanceId[0])
+        return;
+
+    if (RegOpenKeyExW(set->HKLM, REGSTR_PATH_DEVICE_CLASSES, 0,
+                      KEY_READ | KEY_WRITE | DELETE, &hClassesKey) != ERROR_SUCCESS)
+    {
+        return;
+    }
+
+    for (;;)
+    {
+        DWORD ClassLen = ARRAYSIZE(ClassName);
+        HKEY hClassKey = NULL;
+        LONG rc = RegEnumKeyExW(hClassesKey, ClassIndex, ClassName, &ClassLen,
+                                NULL, NULL, NULL, NULL);
+        if (rc == ERROR_NO_MORE_ITEMS)
+            break;
+        if (rc != ERROR_SUCCESS)
+            break;
+        ClassIndex++;
+
+        if (RegOpenKeyExW(hClassesKey, ClassName, 0,
+                          KEY_READ | KEY_WRITE | DELETE, &hClassKey) != ERROR_SUCCESS)
+            continue;
+
+        DWORD DevIndex = 0;
+        for (;;)
+        {
+            WCHAR DevKeyName[MAX_PATH * 2];
+            DWORD DevLen = ARRAYSIZE(DevKeyName);
+            HKEY hDevKey = NULL;
+            WCHAR StoredInst[MAX_PATH];
+            DWORD InstSize = sizeof(StoredInst) - sizeof(WCHAR);
+            DWORD dwType = 0;
+            BOOL DeletedDev = FALSE;
+
+            rc = RegEnumKeyExW(hClassKey, DevIndex, DevKeyName, &DevLen,
+                               NULL, NULL, NULL, NULL);
+            if (rc == ERROR_NO_MORE_ITEMS)
+                break;
+            if (rc != ERROR_SUCCESS)
+                break;
+
+            if (RegOpenKeyExW(hClassKey, DevKeyName, 0,
+                              KEY_READ | KEY_WRITE | DELETE, &hDevKey) == ERROR_SUCCESS)
+            {
+                if (RegQueryValueExW(hDevKey, DeviceInstance, NULL, &dwType,
+                                     (LPBYTE)StoredInst, &InstSize) == ERROR_SUCCESS &&
+                    dwType == REG_SZ && InstSize >= sizeof(WCHAR))
+                {
+                    StoredInst[InstSize / sizeof(WCHAR)] = UNICODE_NULL;
+                    if (_wcsicmp(StoredInst, InstanceId) == 0)
+                    {
+                        DWORD RefIndex = 0;
+                        for (;;)
+                        {
+                            WCHAR RefName[MAX_PATH];
+                            DWORD RefLen = ARRAYSIZE(RefName);
+                            LONG refRc = RegEnumKeyExW(hDevKey, RefIndex, RefName, &RefLen,
+                                                       NULL, NULL, NULL, NULL);
+                            if (refRc == ERROR_NO_MORE_ITEMS)
+                                break;
+                            if (refRc != ERROR_SUCCESS)
+                                break;
+                            if (RefName[0] == L'#' && !SETUP_IsInterfaceRefActive(hDevKey, RefName))
+                            {
+                                SETUP_DeleteRegKeyTree(hDevKey, RefName);
+                                continue;
+                            }
+                            RefIndex++;
+                        }
+
+                        if (!SETUP_HasRemainingInterfaceRefs(hDevKey))
+                        {
+                            RegCloseKey(hDevKey);
+                            hDevKey = NULL;
+                            if (SETUP_DeleteRegKeyTree(hClassKey, DevKeyName) == ERROR_SUCCESS)
+                                DeletedDev = TRUE;
+                        }
+                    }
+                }
+                if (hDevKey)
+                    RegCloseKey(hDevKey);
+            }
+
+            if (!DeletedDev)
+                DevIndex++;
+        }
+
+        RegCloseKey(hClassKey);
+    }
+
+    RegCloseKey(hClassesKey);
+}
+
+static BOOL
+IsDeviceInterfaceInDeviceInfoSet(
+    IN struct DeviceInfoSet *list,
+    IN struct DeviceInterface *DevItf)
+{
+    PLIST_ENTRY DevEntry, ItfEntry;
+
+    if (!list || !DevItf)
+        return FALSE;
+
+    DevEntry = list->ListHead.Flink;
+    while (DevEntry != &list->ListHead)
+    {
+        struct DeviceInfo *devInfo = CONTAINING_RECORD(DevEntry, struct DeviceInfo, ListEntry);
+        ItfEntry = devInfo->InterfaceListHead.Flink;
+        while (ItfEntry != &devInfo->InterfaceListHead)
+        {
+            if (DevItf == CONTAINING_RECORD(ItfEntry, struct DeviceInterface, ListEntry))
+                return TRUE;
+            ItfEntry = ItfEntry->Flink;
+        }
+        DevEntry = DevEntry->Flink;
+    }
+
+    return FALSE;
+}
+
+BOOL WINAPI
+SetupDiRemoveDeviceInterface(
+    IN HDEVINFO DeviceInfoSet,
+    IN OUT PSP_DEVICE_INTERFACE_DATA DeviceInterfaceData)
+{
+    struct DeviceInfoSet *list;
+    struct DeviceInterface *DevItf;
+    LPWSTR DevKeyName = NULL, RefKeyName = NULL;
+    HKEY hClassKey = INVALID_HANDLE_VALUE, hDevKey = NULL;
+    BOOL DeleteDevKey = FALSE;
+
+    TRACE("%p %p\n", DeviceInfoSet, DeviceInterfaceData);
+
+    if (!DeviceInfoSet || DeviceInfoSet == INVALID_HANDLE_VALUE)
+    {
+        SetLastError(ERROR_INVALID_HANDLE);
+        return FALSE;
+    }
+
+    list = (struct DeviceInfoSet *)DeviceInfoSet;
+    if (list->magic != SETUP_DEVICE_INFO_SET_MAGIC)
+    {
+        SetLastError(ERROR_INVALID_HANDLE);
+        return FALSE;
+    }
+
+    if (!DeviceInterfaceData)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    if (DeviceInterfaceData->cbSize != sizeof(SP_DEVICE_INTERFACE_DATA))
+    {
+        SetLastError(ERROR_INVALID_USER_BUFFER);
+        return FALSE;
+    }
+
+    if (!DeviceInterfaceData->Reserved)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    DevItf = (struct DeviceInterface *)DeviceInterfaceData->Reserved;
+    if (!IsDeviceInterfaceInDeviceInfoSet(list, DevItf))
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    if ((DevItf->Flags & SPINT_ACTIVE) || (DeviceInterfaceData->Flags & SPINT_ACTIVE))
+    {
+        SetLastError(ERROR_DEVICE_INTERFACE_ACTIVE);
+        return FALSE;
+    }
+
+    if (!SETUP_SplitInterfaceLink(DevItf->SymbolicLink, &DevKeyName, &RefKeyName))
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    hClassKey = SetupDiOpenClassRegKeyExW(&DeviceInterfaceData->InterfaceClassGuid,
+                                          KEY_READ | KEY_WRITE | DELETE,
+                                          DIOCR_INTERFACE,
+                                          list->MachineName,
+                                          NULL);
+    if (hClassKey != INVALID_HANDLE_VALUE)
+    {
+        if (RegOpenKeyExW(hClassKey, DevKeyName, 0,
+                          KEY_READ | KEY_WRITE | DELETE, &hDevKey) == ERROR_SUCCESS)
+        {
+            if (SETUP_IsInterfaceRefActive(hDevKey, RefKeyName))
+            {
+                RegCloseKey(hDevKey);
+                RegCloseKey(hClassKey);
+                HeapFree(GetProcessHeap(), 0, DevKeyName);
+                HeapFree(GetProcessHeap(), 0, RefKeyName);
+                SetLastError(ERROR_DEVICE_INTERFACE_ACTIVE);
+                return FALSE;
+            }
+
+            SETUP_DeleteRegKeyTree(hDevKey, RefKeyName);
+            DeleteDevKey = !SETUP_HasRemainingInterfaceRefs(hDevKey);
+            RegCloseKey(hDevKey);
+
+            if (DeleteDevKey)
+                SETUP_DeleteRegKeyTree(hClassKey, DevKeyName);
+        }
+
+        RegCloseKey(hClassKey);
+    }
+
+    HeapFree(GetProcessHeap(), 0, DevKeyName);
+    HeapFree(GetProcessHeap(), 0, RefKeyName);
+
+    DevItf->Flags |= SPINT_REMOVED;
+    DeviceInterfaceData->Flags = DevItf->Flags;
+    return TRUE;
+}
+
 /***********************************************************************
  *		SetupDiDeleteDeviceInterfaceData (SETUPAPI.@)
  */
@@ -609,7 +963,42 @@ SetupDiDeleteDeviceInterfaceData(
     HDEVINFO DeviceInfoSet,
     PSP_DEVICE_INTERFACE_DATA DeviceInterfaceData)
 {
-    FIXME("SetupDiDeleteDeviceInterfaceData(%p %p) stub\n",
-          DeviceInfoSet, DeviceInterfaceData);
+    struct DeviceInfoSet *list;
+    struct DeviceInterface *DevItf;
+
+    TRACE("%p %p\n", DeviceInfoSet, DeviceInterfaceData);
+
+    if (!DeviceInfoSet || DeviceInfoSet == INVALID_HANDLE_VALUE)
+    {
+        SetLastError(ERROR_INVALID_HANDLE);
+        return FALSE;
+    }
+
+    list = (struct DeviceInfoSet *)DeviceInfoSet;
+    if (list->magic != SETUP_DEVICE_INFO_SET_MAGIC)
+    {
+        SetLastError(ERROR_INVALID_HANDLE);
+        return FALSE;
+    }
+
+    if (!DeviceInterfaceData || DeviceInterfaceData->cbSize != sizeof(SP_DEVICE_INTERFACE_DATA))
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    if (!DeviceInterfaceData->Reserved)
+        return TRUE;
+
+    DevItf = (struct DeviceInterface *)DeviceInterfaceData->Reserved;
+    if (!IsDeviceInterfaceInDeviceInfoSet(list, DevItf))
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    RemoveEntryList(&DevItf->ListEntry);
+    DestroyDeviceInterface(DevItf);
+    DeviceInterfaceData->Reserved = 0;
     return TRUE;
 }

@@ -124,6 +124,8 @@ struct ClassInstallParams
     PSP_PROPCHANGE_PARAMS PropChangeParams;
     PSP_ADDPROPERTYPAGE_DATA AddPropertyPageData;
     PSP_REMOVEDEVICE_PARAMS RemoveDeviceParams;
+    PSP_UNREMOVEDEVICE_PARAMS UnremoveDeviceParams;
+    PSP_SELECTDEVICE_PARAMS_W SelectDeviceParams;
 };
 
 struct DeviceInfo /* Element of DeviceInfoSet.ListHead */
@@ -321,6 +323,8 @@ HKEY SETUPDI_CreateDevKey(HKEY RootKey, struct DeviceInfo *devInfo, REGSAM samDe
 HKEY SETUPDI_CreateDrvKey(HKEY RootKey, struct DeviceInfo *devInfo, UUID *ClassGuid, REGSAM samDesired);
 HKEY SETUPDI_OpenDevKey(HKEY RootKey, struct DeviceInfo *devInfo, REGSAM samDesired);
 HKEY SETUPDI_OpenDrvKey(HKEY RootKey, struct DeviceInfo *devInfo, REGSAM samDesired);
+DWORD SETUPAPI_GetCurrentHwProfile(IN HDEVINFO DeviceInfoSet);
+LONG SETUP_DeleteRegKeyTree(IN HKEY hParent, IN PCWSTR SubKey);
 
 /* driver.c */
 
@@ -352,6 +356,11 @@ SETUP_CreateInterfaceList(
     CONST GUID *InterfaceGuid,
     PCWSTR DeviceInstanceW /* OPTIONAL */,
     BOOL OnlyPresentInterfaces);
+
+VOID
+SETUP_CleanupDeviceInterfaces(
+    IN struct DeviceInfoSet *set,
+    IN LPCWSTR InstanceId);
 
 /* misc.c */
 

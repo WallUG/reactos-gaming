@@ -66,6 +66,20 @@ SETUP_RemoveDeviceHandler(
     IN PSP_CLASSINSTALL_HEADER ClassInstallParams OPTIONAL,
     IN DWORD ClassInstallParamsSize);
 
+static BOOL
+SETUP_UnremoveDeviceHandler(
+    IN HDEVINFO DeviceInfoSet,
+    IN PSP_DEVINFO_DATA DeviceInfoData OPTIONAL,
+    IN PSP_CLASSINSTALL_HEADER ClassInstallParams OPTIONAL,
+    IN DWORD ClassInstallParamsSize);
+
+static BOOL
+SETUP_SelectDeviceHandler(
+    IN HDEVINFO DeviceInfoSet,
+    IN PSP_DEVINFO_DATA DeviceInfoData OPTIONAL,
+    IN PSP_CLASSINSTALL_HEADER ClassInstallParams OPTIONAL,
+    IN DWORD ClassInstallParamsSize);
+
 typedef struct _INSTALL_PARAMS_DATA
 {
     DI_FUNCTION Function;
@@ -81,6 +95,8 @@ static const INSTALL_PARAMS_DATA InstallParamsData[] = {
     ADD_PARAM_HANDLER(DIF_PROPERTYCHANGE, SETUP_PropertyChangeHandler, SP_PROPCHANGE_PARAMS, PropChangeParams)
     ADD_PARAM_HANDLER(DIF_ADDPROPERTYPAGE_ADVANCED, SETUP_PropertyAddPropertyAdvancedHandler, SP_ADDPROPERTYPAGE_DATA, AddPropertyPageData)
     ADD_PARAM_HANDLER(DIF_REMOVE, SETUP_RemoveDeviceHandler, SP_REMOVEDEVICE_PARAMS, RemoveDeviceParams)
+    ADD_PARAM_HANDLER(DIF_UNREMOVE, SETUP_UnremoveDeviceHandler, SP_UNREMOVEDEVICE_PARAMS, UnremoveDeviceParams)
+    ADD_PARAM_HANDLER(DIF_SELECTDEVICE, SETUP_SelectDeviceHandler, SP_SELECTDEVICE_PARAMS_W, SelectDeviceParams)
 };
 #undef ADD_PARAM_HANDLER
 
@@ -1017,6 +1033,100 @@ SETUP_RemoveDeviceHandler(
     }
 
     return ret;
+}
+
+static BOOL
+SETUP_UnremoveDeviceHandler(
+    IN HDEVINFO DeviceInfoSet,
+    IN PSP_DEVINFO_DATA DeviceInfoData OPTIONAL,
+    IN PSP_CLASSINSTALL_HEADER ClassInstallParams OPTIONAL,
+    IN DWORD ClassInstallParamsSize)
+{
+    PSP_UNREMOVEDEVICE_PARAMS UnremoveParams = (PSP_UNREMOVEDEVICE_PARAMS)ClassInstallParams;
+    BOOL ret = FALSE;
+
+    UNREFERENCED_PARAMETER(DeviceInfoSet);
+
+    if (!DeviceInfoData || !DeviceInfoData->Reserved)
+        SetLastError(ERROR_INVALID_PARAMETER);
+    else if (ClassInstallParamsSize != sizeof(SP_UNREMOVEDEVICE_PARAMS))
+        SetLastError(ERROR_INVALID_PARAMETER);
+    else if (UnremoveParams && UnremoveParams->Scope != DI_UNREMOVEDEVICE_CONFIGSPECIFIC)
+        SetLastError(ERROR_INVALID_FLAGS);
+    else
+    {
+        struct DeviceInfo *deviceInfo = (struct DeviceInfo *)DeviceInfoData->Reserved;
+        PSP_UNREMOVEDEVICE_PARAMS *CurrentParams = &deviceInfo->ClassInstallParams.UnremoveDeviceParams;
+
+        if (*CurrentParams)
+        {
+            MyFree(*CurrentParams);
+            *CurrentParams = NULL;
+        }
+        if (UnremoveParams)
+        {
+            *CurrentParams = MyMalloc(ClassInstallParamsSize);
+            if (!*CurrentParams)
+            {
+                SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+                return FALSE;
+            }
+            memcpy(*CurrentParams, UnremoveParams, ClassInstallParamsSize);
+        }
+        ret = TRUE;
+    }
+
+    return ret;
+}
+
+static BOOL
+SETUP_SelectDeviceHandler(
+    IN HDEVINFO DeviceInfoSet,
+    IN PSP_DEVINFO_DATA DeviceInfoData OPTIONAL,
+    IN PSP_CLASSINSTALL_HEADER ClassInstallParams OPTIONAL,
+    IN DWORD ClassInstallParamsSize)
+{
+    PSP_SELECTDEVICE_PARAMS_W SelectParams = (PSP_SELECTDEVICE_PARAMS_W)ClassInstallParams;
+    PSP_SELECTDEVICE_PARAMS_W *CurrentParams;
+
+    if (ClassInstallParamsSize != sizeof(SP_SELECTDEVICE_PARAMS_W))
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    if (DeviceInfoData)
+    {
+        if (!DeviceInfoData->Reserved)
+        {
+            SetLastError(ERROR_INVALID_PARAMETER);
+            return FALSE;
+        }
+        CurrentParams = &((struct DeviceInfo *)DeviceInfoData->Reserved)->ClassInstallParams.SelectDeviceParams;
+    }
+    else
+    {
+        CurrentParams = &((struct DeviceInfoSet *)DeviceInfoSet)->ClassInstallParams.SelectDeviceParams;
+    }
+
+    if (*CurrentParams)
+    {
+        MyFree(*CurrentParams);
+        *CurrentParams = NULL;
+    }
+
+    if (SelectParams)
+    {
+        *CurrentParams = MyMalloc(ClassInstallParamsSize);
+        if (!*CurrentParams)
+        {
+            SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+            return FALSE;
+        }
+        memcpy(*CurrentParams, SelectParams, ClassInstallParamsSize);
+    }
+
+    return TRUE;
 }
 
 /***********************************************************************

@@ -53,11 +53,12 @@ HalProcessorIdle(VOID)
     {
         PKPCR Pcr = (PKPCR)__readfsdword(FIELD_OFFSET(KPCR, SelfPcr));
         ULONG Irql = (ULONG)__readfsbyte(FIELD_OFFSET(KPCR, Irql));
-        ULONG Tpr;
         if (Irql > 31) Irql = 31;
-        Tpr = HalpIRQLtoTPR[Irql];
-        *(volatile ULONG *)(0xFFFE0000 + 0x80) = Tpr;
-        Pcr->IRR = (KIRQL)Irql;
+        if (Irql < *(volatile ULONG *)&Pcr->IRR)
+        {
+            *(volatile ULONG *)&Pcr->IRR = (KIRQL)Irql;
+            *(volatile ULONG *)(0xFFFE0000 + 0x80) = HalpIRQLtoTPR[Irql];
+        }
     }
 #endif
 

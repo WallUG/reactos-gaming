@@ -213,8 +213,7 @@ ApicRequestSelfInterrupt(IN UCHAR Vector, UCHAR TriggerMode)
         } while (IcrStatus.DeliveryStatus && --IcrWait);
     }
 
-    /* Write high dword first, then low dword to send the interrupt */
-    ApicWrite(APIC_ICR1, Icr.Long1);
+    /* For APIC_DSH_Self the destination field in ICR1 is ignored; skip the extra MMIO write */
     ApicWrite(APIC_ICR0, Icr.Long0);
 
     {
@@ -270,7 +269,6 @@ ApicSetIrql(KIRQL Irql)
     __writecr8(Irql);
 #elif defined(APIC_LAZY_IRQL)
     __writefsbyte(FIELD_OFFSET(KPCR, Irql), Irql);
-    ApicWrite(APIC_TPR, IrqlToTpr(Irql));
 #else
     /* Convert IRQL and write the TPR */
     ApicWrite(APIC_TPR, IrqlToTpr(Irql));
@@ -297,25 +295,22 @@ ApicLowerIrql(KIRQL Irql)
     PKPCR Pcr = ApicGetPcr();
 
     __writefsbyte(FIELD_OFFSET(KPCR, Irql), Irql);
+    _ReadWriteBarrier();
 
-    /* Is the new Irql lower than set in the TPR? */
-    if (Irql < Pcr->IRR)
+    /* Is the new Irql lower than what is currently programmed in APIC_TPR? */
+    if (Irql < *(volatile ULONG *)&Pcr->IRR)
     {
-        /* Save the new hard IRQL in the IRR field */
-        Pcr->IRR = Irql;
-
-        /* Need to lower it back */
-        ApicWrite(APIC_TPR, IrqlToTpr(Irql));
-    }
-
-    {
-        ULONG Tpr = ApicRead(APIC_TPR) & 0xFF;
-        ULONG Expected = HalpIRQLtoTPR[Irql];
-        if ((Tpr & 0xF0) > (Expected & 0xF0))
+        ULONG Flags = __readeflags();
+        _disable();
+        if (Irql < *(volatile ULONG *)&Pcr->IRR)
         {
-            ApicWrite(APIC_TPR, Expected);
-            Pcr->IRR = Irql;
+            /* Save the new hard IRQL in the IRR field */
+            *(volatile ULONG *)&Pcr->IRR = Irql;
+
+            /* Lower hardware TPR to match */
+            ApicWrite(APIC_TPR, IrqlToTpr(Irql));
         }
+        __writeeflags(Flags);
     }
 }
 #else
@@ -435,12 +430,17 @@ ApicInitializeLocalApic(ULONG Cpu)
     LvtEntry.MessageType = APIC_MT_Fixed;
     ApicWrite(APIC_ERRLVTR, LvtEntry.Long);
 
-    /* Set the IRQL from the PCR */
-    ApicSetIrql(ApicGetPcr()->Irql);
+    /* Set the IRQL from the PCR and sync hardware TPR once at CPU init */
+    {
+        PKPCR Pcr = ApicGetPcr();
+        KIRQL Irql = Pcr->Irql;
+        ApicSetIrql(Irql);
 #ifdef APIC_LAZY_IRQL
-    /* Save the new hard IRQL in the IRR field */
-    ApicGetPcr()->IRR = ApicGetPcr()->Irql;
+        ApicWrite(APIC_TPR, IrqlToTpr(Irql));
+        /* Save the new hard IRQL in the IRR field */
+        *(volatile ULONG *)&Pcr->IRR = Irql;
 #endif
+    }
 }
 
 UCHAR
@@ -617,6 +617,7 @@ HalpInitializePICs(IN BOOLEAN EnableInterrupts)
     HalpVectorToIndex[APIC_IPI_VECTOR] = APIC_RESERVED_VECTOR;
     HalpVectorToIndex[APIC_CLOCK_VECTOR] = 8;
     HalpVectorToIndex[CLOCK_IPI_VECTOR] = APIC_RESERVED_VECTOR;
+    HalpVectorToIndex[APIC_PROFILE_VECTOR] = APIC_RESERVED_VECTOR;
     HalpVectorToIndex[APIC_SPURIOUS_VECTOR] = APIC_RESERVED_VECTOR;
 
     /* Set interrupt handlers in the IDT */
@@ -768,8 +769,37 @@ VOID
 FASTCALL
 HalRequestSoftwareInterrupt(IN KIRQL Irql)
 {
+#ifdef APIC_LAZY_IRQL
+    ULONG Flags;
+    PKPCR Pcr = ApicGetPcr();
+    KIRQL CurrentIrql;
+
+    Flags = __readeflags();
+    _disable();
+
+    CurrentIrql = (KIRQL)__readfsbyte(FIELD_OFFSET(KPCR, Irql));
+    if (CurrentIrql >= Irql && *(volatile ULONG *)&Pcr->IRR < CurrentIrql)
+    {
+        /*
+         * Software interrupt is masked by our lazy IRQL. Sync hardware TPR
+         * before posting the self-IPI so the LAPIC holds it pending in IRR
+         * until IRQL lowers, avoiding a wasted trap + EOI + re-queue.
+         */
+        *(volatile ULONG *)&Pcr->IRR = CurrentIrql;
+        ApicWrite(APIC_TPR, IrqlToTpr(CurrentIrql));
+    }
+
     /* Convert irql to vector and request an interrupt */
     ApicRequestSelfInterrupt(IrqlToSoftVector(Irql), APIC_TGM_Edge);
+
+    if (Flags & EFLAGS_INTERRUPT_MASK)
+    {
+        _enable();
+    }
+#else
+    /* Convert irql to vector and request an interrupt */
+    ApicRequestSelfInterrupt(IrqlToSoftVector(Irql), APIC_TGM_Edge);
+#endif
 }
 
 VOID
@@ -1011,7 +1041,7 @@ HalBeginSystemInterrupt(
        }
 
         ApicWrite(APIC_TPR, IrqlToTpr(CurrentIrql));
-        ApicGetPcr()->IRR = CurrentIrql;
+        *(volatile ULONG *)&ApicGetPcr()->IRR = CurrentIrql;
 
         /* Pretend it was a spurious interrupt */
         return FALSE;
@@ -1038,9 +1068,6 @@ HalEndSystemInterrupt(
 {
     /* Send an EOI */
     ApicSendEOI();
-
-    __outbyte(0xA0, 0x20);
-    __outbyte(0x20, 0x20);
 
     /* Restore the old IRQL */
     ApicLowerIrql(OldIrql);
