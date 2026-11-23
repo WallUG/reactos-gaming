@@ -15,6 +15,8 @@
 #include <debug.h>
 
 LARGE_INTEGER HalpCpuClockFrequency = {{INITIAL_STALL_COUNT * 1000000}};
+static volatile LONGLONG HalpLastPerformanceCounter = 0;
+static LONGLONG HalpTscDelta[MAXIMUM_PROCESSORS];
 
 UCHAR TscCalibrationPhase;
 ULONG64 TscCalibrationArray[NUM_SAMPLES];
@@ -85,6 +87,8 @@ HalpInitializeTsc(VOID)
 
     /* Reset TSC value to 0 */
     __writemsr(MSR_RDTSC, 0);
+    HalpLastPerformanceCounter = 0;
+    RtlZeroMemory(HalpTscDelta, sizeof(HalpTscDelta));
 
     /* Enable the timer interrupt */
     HalEnableSystemInterrupt(APIC_CLOCK_VECTOR, CLOCK_LEVEL, Latched);
@@ -140,6 +144,8 @@ KeQueryPerformanceCounter(
     OUT PLARGE_INTEGER PerformanceFrequency OPTIONAL)
 {
     LARGE_INTEGER Result;
+    ULONG64 Current;
+    ULONG CpuNumber;
 
     /* Make sure it's calibrated */
     ASSERT(HalpCpuClockFrequency.QuadPart != 0);
@@ -151,8 +157,29 @@ KeQueryPerformanceCounter(
         *PerformanceFrequency = HalpCpuClockFrequency;
     }
 
-    /* Return the current value */
-    Result.QuadPart = __rdtsc();
+    Current = __rdtsc();
+    CpuNumber = KeGetCurrentProcessorNumber();
+    if (CpuNumber < MAXIMUM_PROCESSORS)
+        Current += HalpTscDelta[CpuNumber];
+
+    for (;;)
+    {
+        LONGLONG Last = HalpLastPerformanceCounter;
+        if ((LONGLONG)Current <= Last)
+        {
+            Current = (ULONG64)Last;
+            break;
+        }
+
+        if (InterlockedCompareExchange64(&HalpLastPerformanceCounter,
+                                         (LONGLONG)Current,
+                                         Last) == Last)
+        {
+            break;
+        }
+    }
+
+    Result.QuadPart = Current;
     return Result;
 }
 
@@ -186,7 +213,52 @@ HalCalibratePerformanceCounter(
     IN volatile PLONG Count,
     IN ULONGLONG NewCount)
 {
-    UNIMPLEMENTED;
-    ASSERT(FALSE);
+    ULONG_PTR Flags;
+    INT CpuInfo[4];
+    LONGLONG Last;
+
+    Flags = __readeflags();
+    _disable();
+
+    for (;;)
+    {
+        Last = HalpLastPerformanceCounter;
+        if (InterlockedCompareExchange64(&HalpLastPerformanceCounter,
+                                         (LONGLONG)NewCount,
+                                         Last) == Last)
+        {
+            break;
+        }
+    }
+
+    if (Count != NULL)
+    {
+        _InterlockedDecrement(Count);
+        while (*Count != 0)
+        {
+            YieldProcessor();
+        }
+    }
+
+    __cpuid(CpuInfo, 0);
+
+    if (KeGetCurrentPrcb()->FeatureBits & KF_RDTSC)
+    {
+        ULONG64 AfterTsc;
+        ULONG CpuNumber = KeGetCurrentProcessorNumber();
+
+        __writemsr(MSR_RDTSC, NewCount);
+        AfterTsc = __rdtsc();
+
+        if (CpuNumber < MAXIMUM_PROCESSORS)
+        {
+            if (NewCount >= 0x100000000ULL && AfterTsc < 0x100000000ULL)
+                HalpTscDelta[CpuNumber] = (LONGLONG)(NewCount - AfterTsc);
+            else
+                HalpTscDelta[CpuNumber] = 0;
+        }
+    }
+
+    __writeeflags(Flags);
 }
 
