@@ -494,6 +494,26 @@ LoadLogFiles(HKEY eventlogKey)
 }
 
 
+static BOOL
+IsMiniNT(VOID)
+{
+    HKEY hKey;
+    LONG Result;
+
+    Result = RegOpenKeyExW(HKEY_LOCAL_MACHINE,
+                           L"SYSTEM\\CurrentControlSet\\Control\\MiniNT",
+                           0,
+                           KEY_QUERY_VALUE,
+                           &hKey);
+    if (Result == ERROR_SUCCESS)
+    {
+        RegCloseKey(hKey);
+        return TRUE;
+    }
+
+    return FALSE;
+}
+
 int wmain(int argc, WCHAR* argv[])
 {
     INT RetCode = 0;
@@ -511,7 +531,7 @@ int wmain(int argc, WCHAR* argv[])
         LogPath[3] = UNICODE_NULL;
     }
 
-    if (GetDriveTypeW(LogPath) == DRIVE_CDROM)
+    if (GetDriveTypeW(LogPath) == DRIVE_CDROM || IsMiniNT())
     {
         DPRINT("LiveCD detected\n");
         onLiveCD = TRUE;
