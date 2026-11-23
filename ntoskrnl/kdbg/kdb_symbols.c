@@ -32,7 +32,7 @@ static LIST_ENTRY SymbolsToLoad;
 static KSPIN_LOCK SymbolsToLoadLock;
 static KEVENT SymbolsToLoadEvent;
 
-#define KDB_DEFERRED_SYM_QUEUE_SIZE 64
+#define KDB_DEFERRED_SYM_QUEUE_SIZE 256
 typedef struct _KDB_DEFERRED_SYM_ITEM
 {
     PVOID BaseOfDll;
@@ -60,20 +60,9 @@ KdbSymDeferredDpcRoutine(
     UNREFERENCED_PARAMETER(SystemArgument1);
     UNREFERENCED_PARAMETER(SystemArgument2);
 
-    while (KdbDeferredSymTail != KdbDeferredSymHead)
+    if (LoadSymbols)
     {
-        ULONG Tail = KdbDeferredSymTail;
-        PVOID BaseOfDll = KdbDeferredSymQueue[Tail].BaseOfDll;
-        BOOLEAN Load = KdbDeferredSymQueue[Tail].Load;
-        PLDR_DATA_TABLE_ENTRY LdrEntry;
-
-        KeMemoryBarrier();
-        KdbDeferredSymTail = (Tail + 1) % KDB_DEFERRED_SYM_QUEUE_SIZE;
-
-        if (KdbpSymFindModule(BaseOfDll, -1, &LdrEntry))
-        {
-            KdbSymProcessSymbols(LdrEntry, Load);
-        }
+        KeSetEvent(&SymbolsToLoadEvent, IO_NO_INCREMENT, FALSE);
     }
 }
 
@@ -282,6 +271,72 @@ static KSTART_ROUTINE LoadSymbolsRoutine;
  *
  * \param Context   Unused
  */
+static
+VOID
+KdbpLoadSymbolsFromFile(
+    _Inout_ PLDR_DATA_TABLE_ENTRY LdrEntry)
+{
+    HANDLE FileHandle;
+    OBJECT_ATTRIBUTES Attrib;
+    IO_STATUS_BLOCK Iosb;
+    NTSTATUS Status;
+
+    InitializeObjectAttributes(&Attrib, &LdrEntry->FullDllName, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
+    DPRINT("Trying %wZ\n", &LdrEntry->FullDllName);
+    Status = ZwOpenFile(&FileHandle,
+                        FILE_READ_ACCESS | SYNCHRONIZE,
+                        &Attrib,
+                        &Iosb,
+                        FILE_SHARE_READ,
+                        FILE_SYNCHRONOUS_IO_NONALERT);
+    if (!NT_SUCCESS(Status))
+    {
+        static const UNICODE_STRING System32Dir = RTL_CONSTANT_STRING(L"\\SystemRoot\\system32\\");
+        UNICODE_STRING ImagePath;
+        WCHAR ImagePathBuffer[256];
+        RtlInitEmptyUnicodeString(&ImagePath, ImagePathBuffer, sizeof(ImagePathBuffer));
+        RtlCopyUnicodeString(&ImagePath, &System32Dir);
+        RtlAppendUnicodeStringToString(&ImagePath, &LdrEntry->BaseDllName);
+        InitializeObjectAttributes(&Attrib, &ImagePath, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
+        DPRINT("Trying %wZ\n", &ImagePath);
+        Status = ZwOpenFile(&FileHandle,
+                            FILE_READ_ACCESS | SYNCHRONIZE,
+                            &Attrib,
+                            &Iosb,
+                            FILE_SHARE_READ,
+                            FILE_SYNCHRONOUS_IO_NONALERT);
+        if (!NT_SUCCESS(Status))
+        {
+            static const UNICODE_STRING DriversDir = RTL_CONSTANT_STRING(L"\\SystemRoot\\system32\\drivers\\");
+
+            RtlInitEmptyUnicodeString(&ImagePath, ImagePathBuffer, sizeof(ImagePathBuffer));
+            RtlCopyUnicodeString(&ImagePath, &DriversDir);
+            RtlAppendUnicodeStringToString(&ImagePath, &LdrEntry->BaseDllName);
+            InitializeObjectAttributes(&Attrib, &ImagePath, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
+            DPRINT("Trying %wZ\n", &ImagePath);
+            Status = ZwOpenFile(&FileHandle,
+                                FILE_READ_ACCESS | SYNCHRONIZE,
+                                &Attrib,
+                                &Iosb,
+                                FILE_SHARE_READ,
+                                FILE_SYNCHRONOUS_IO_NONALERT);
+        }
+    }
+
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT("Failed opening file %wZ (%wZ) for reading symbols (0x%08x)\n", &LdrEntry->FullDllName, &LdrEntry->BaseDllName, Status);
+        MmUnloadSystemImage(LdrEntry);
+        return;
+    }
+
+    if (!RosSymCreateFromFile(&FileHandle, (PROSSYM_INFO*)&LdrEntry->PatchInformation))
+        LdrEntry->PatchInformation = NULL;
+
+    NtClose(FileHandle);
+    MmUnloadSystemImage(LdrEntry);
+}
+
 _Use_decl_annotations_
 VOID
 NTAPI
@@ -301,70 +356,65 @@ LoadSymbolsRoutine(
             return;
         }
 
+        while (KdbDeferredSymTail != KdbDeferredSymHead)
+        {
+            ULONG Tail = KdbDeferredSymTail;
+            PVOID BaseOfDll = KdbDeferredSymQueue[Tail].BaseOfDll;
+            BOOLEAN Load = KdbDeferredSymQueue[Tail].Load;
+            PLDR_DATA_TABLE_ENTRY LdrEntry = NULL;
+            PROSSYM_INFO OldSymInfo = NULL;
+            KIRQL OldIrql;
+            LONG Count = 0;
+
+            KeMemoryBarrier();
+            KdbDeferredSymTail = (Tail + 1) % KDB_DEFERRED_SYM_QUEUE_SIZE;
+
+            if ((ULONG_PTR)BaseOfDll < (ULONG_PTR)MmSystemRangeStart)
+                continue;
+
+            KeAcquireSpinLock(&PsLoadedModuleSpinLock, &OldIrql);
+            if (KdbpSymSearchModuleList(PsLoadedModuleList.Flink,
+                                        &PsLoadedModuleList,
+                                        &Count,
+                                        BaseOfDll,
+                                        -1,
+                                        &LdrEntry))
+            {
+                if (!Load)
+                {
+                    OldSymInfo = LdrEntry->PatchInformation;
+                    LdrEntry->PatchInformation = NULL;
+                    LdrEntry = NULL;
+                }
+                else if (LdrEntry->PatchInformation == NULL && LdrEntry->LoadCount != 0)
+                {
+                    LdrEntry->LoadCount++;
+                }
+                else
+                {
+                    LdrEntry = NULL;
+                }
+            }
+            else
+            {
+                LdrEntry = NULL;
+            }
+            KeReleaseSpinLock(&PsLoadedModuleSpinLock, OldIrql);
+
+            if (OldSymInfo)
+            {
+                RosSymDelete(OldSymInfo);
+            }
+            else if (LdrEntry)
+            {
+                KdbpLoadSymbolsFromFile(LdrEntry);
+            }
+        }
+
         while ((ListEntry = ExInterlockedRemoveHeadList(&SymbolsToLoad, &SymbolsToLoadLock)))
         {
             PLDR_DATA_TABLE_ENTRY LdrEntry = CONTAINING_RECORD(ListEntry, LDR_DATA_TABLE_ENTRY, InInitializationOrderLinks);
-            HANDLE FileHandle;
-            OBJECT_ATTRIBUTES Attrib;
-            IO_STATUS_BLOCK Iosb;
-            InitializeObjectAttributes(&Attrib, &LdrEntry->FullDllName, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
-            DPRINT1("Trying %wZ\n", &LdrEntry->FullDllName);
-            Status = ZwOpenFile(&FileHandle,
-                                FILE_READ_ACCESS | SYNCHRONIZE,
-                                &Attrib,
-                                &Iosb,
-                                FILE_SHARE_READ,
-                                FILE_SYNCHRONOUS_IO_NONALERT);
-            if (!NT_SUCCESS(Status))
-            {
-                /* Try system paths */
-                static const UNICODE_STRING System32Dir = RTL_CONSTANT_STRING(L"\\SystemRoot\\system32\\");
-                UNICODE_STRING ImagePath;
-                WCHAR ImagePathBuffer[256];
-                RtlInitEmptyUnicodeString(&ImagePath, ImagePathBuffer, sizeof(ImagePathBuffer));
-                RtlCopyUnicodeString(&ImagePath, &System32Dir);
-                RtlAppendUnicodeStringToString(&ImagePath, &LdrEntry->BaseDllName);
-                InitializeObjectAttributes(&Attrib, &ImagePath, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
-                DPRINT1("Trying %wZ\n", &ImagePath);
-                Status = ZwOpenFile(&FileHandle,
-                                    FILE_READ_ACCESS | SYNCHRONIZE,
-                                    &Attrib,
-                                    &Iosb,
-                                    FILE_SHARE_READ,
-                                    FILE_SYNCHRONOUS_IO_NONALERT);
-                if (!NT_SUCCESS(Status))
-                {
-                    static const UNICODE_STRING DriversDir= RTL_CONSTANT_STRING(L"\\SystemRoot\\system32\\drivers\\");
-
-                    RtlInitEmptyUnicodeString(&ImagePath, ImagePathBuffer, sizeof(ImagePathBuffer));
-                    RtlCopyUnicodeString(&ImagePath, &DriversDir);
-                    RtlAppendUnicodeStringToString(&ImagePath, &LdrEntry->BaseDllName);
-                    InitializeObjectAttributes(&Attrib, &ImagePath, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
-                    DPRINT1("Trying %wZ\n", &ImagePath);
-                    Status = ZwOpenFile(&FileHandle,
-                                        FILE_READ_ACCESS | SYNCHRONIZE,
-                                        &Attrib,
-                                        &Iosb,
-                                        FILE_SHARE_READ,
-                                        FILE_SYNCHRONOUS_IO_NONALERT);
-                }
-            }
-
-            if (!NT_SUCCESS(Status))
-            {
-                DPRINT1("Failed opening file %wZ (%wZ) for reading symbols (0x%08x)\n", &LdrEntry->FullDllName, &LdrEntry->BaseDllName, Status);
-                /* We took a ref previously */
-                MmUnloadSystemImage(LdrEntry);
-                continue;
-            }
-
-            /* Hand it to Rossym */
-            if (!RosSymCreateFromFile(&FileHandle, (PROSSYM_INFO*)&LdrEntry->PatchInformation))
-                LdrEntry->PatchInformation = NULL;
-
-            /* We're done for this one. */
-            NtClose(FileHandle);
-            MmUnloadSystemImage(LdrEntry);
+            KdbpLoadSymbolsFromFile(LdrEntry);
         }
     }
 }
@@ -516,7 +566,6 @@ KdbSymInit(
         KeInitializeSpinLock(&SymbolsToLoadLock);
         KeInitializeEvent(&SymbolsToLoadEvent, SynchronizationEvent, FALSE);
         KeInitializeDpc(&KdbDeferredSymDpc, KdbSymDeferredDpcRoutine, NULL);
-        KdbDeferredSymReady = TRUE;
 
         Status = PsCreateSystemThread(&Thread,
                                       THREAD_ALL_ACCESS,
@@ -529,6 +578,8 @@ KdbSymInit(
             LoadSymbols = FALSE;
             return LoadSymbols;
         }
+
+        KdbDeferredSymReady = TRUE;
 
         RosSymInitKernelMode();
 
