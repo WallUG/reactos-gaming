@@ -1447,7 +1447,10 @@ LsarpOpenAccount(
                               AccountObject);
     if (!NT_SUCCESS(Status))
     {
-        ERR("LsapOpenDbObject(Accounts/%S) failed (Status 0x%08lx)\n", SidString, Status);
+        if (Status == STATUS_OBJECT_NAME_NOT_FOUND)
+            TRACE("LsapOpenDbObject(Accounts/%S) failed (Status 0x%08lx)\n", SidString, Status);
+        else
+            ERR("LsapOpenDbObject(Accounts/%S) failed (Status 0x%08lx)\n", SidString, Status);
     }
 
     if (SidString != NULL)
