@@ -21,8 +21,3 @@ HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#VEN_10DE&DEV_1
 
 ; dxgkrnl tiene que estar cuando el miniport busca \Device\DxgKrnl.
 HKLM,"SYSTEM\CurrentControlSet\Services\DXGKrnl","Start",0x00010001,0x00000000
-
-; Arranque del arnes de regresion NT6. El script nt6regtest.cmd solo esta
-; en las imagenes construidas con -DNT6_REGTEST=ON; si no esta, el Run
-; falla sin romper nada.
-HKLM,"Software\Microsoft\Windows\CurrentVersion\Run","NT6RegTest",0x00020000,"%WINDIR%\system32\cmd.exe /c %WINDIR%\bin\nt6regtest.cmd"
