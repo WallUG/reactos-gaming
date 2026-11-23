@@ -2366,35 +2366,49 @@ NTAPI
 NdisIPnPStopDevice(
     IN PDEVICE_OBJECT DeviceObject,
     PIRP Irp)
-/*
- * FUNCTION: Handle the PnP stop device event
- * ARGUMENTS:
- *     DeviceObject = Functional Device Object
- *     Irp          = IRP_MN_STOP_DEVICE I/O request packet
- * RETURNS:
- *     Status of operation
- */
 {
   PLOGICAL_ADAPTER Adapter = (PLOGICAL_ADAPTER)DeviceObject->DeviceExtension;
+  BOOLEAN WasStarted;
 
-  /* Remove adapter from adapter list for this miniport */
-  ExInterlockedRemoveEntryList(&Adapter->MiniportListEntry, &Adapter->NdisMiniportBlock.DriverHandle->Lock);
+  WasStarted = (Adapter->NdisMiniportBlock.PnPDeviceState == NdisPnPDeviceStarted ||
+                Adapter->NdisMiniportBlock.PnPDeviceState == NdisPnPDeviceQueryStopped ||
+                Adapter->NdisMiniportBlock.PnPDeviceState == NdisPnPDeviceQueryRemoved);
 
-  /* Remove adapter from global adapter list */
-  ExInterlockedRemoveEntryList(&Adapter->ListEntry, &AdapterListLock);
+  if (WasStarted)
+  {
+      ExInterlockedRemoveEntryList(&Adapter->MiniportListEntry, &Adapter->NdisMiniportBlock.DriverHandle->Lock);
+      InitializeListHead(&Adapter->MiniportListEntry);
 
-  KeCancelTimer(&Adapter->NdisMiniportBlock.WakeUpDpcTimer.Timer);
+      ExInterlockedRemoveEntryList(&Adapter->ListEntry, &AdapterListLock);
+      InitializeListHead(&Adapter->ListEntry);
 
-  /* Set this here so MiniportISR will be forced to run for interrupts generated in MiniportHalt */
-  Adapter->NdisMiniportBlock.OldPnPDeviceState = Adapter->NdisMiniportBlock.PnPDeviceState;
-  Adapter->NdisMiniportBlock.PnPDeviceState = NdisPnPDeviceStopped;
+      ndisUnbindProtocolsFromAdapter(Adapter);
 
-  if (Adapter->Ndis6.IsNdis6)
-      Ndis6HaltAdapter(Adapter, NdisHaltDeviceStopped);
+      KeCancelTimer(&Adapter->NdisMiniportBlock.WakeUpDpcTimer.Timer);
+      KeFlushQueuedDpcs();
+
+      Adapter->NdisMiniportBlock.OldPnPDeviceState = Adapter->NdisMiniportBlock.PnPDeviceState;
+      Adapter->NdisMiniportBlock.PnPDeviceState = NdisPnPDeviceStopped;
+
+      if (Adapter->Ndis6.IsNdis6)
+      {
+          Ndis6DevicePnPEventNotify(Adapter, NdisDevicePnPEventStopped, NULL, 0);
+          Ndis6HaltAdapter(Adapter, NdisHaltDeviceStopped);
+      }
+      else
+      {
+          (*Adapter->NdisMiniportBlock.DriverHandle->MiniportCharacteristics.HaltHandler)(
+              Adapter->NdisMiniportBlock.MiniportAdapterContext);
+      }
+  }
   else
-      (*Adapter->NdisMiniportBlock.DriverHandle->MiniportCharacteristics.HaltHandler)(Adapter);
+  {
+      Adapter->NdisMiniportBlock.OldPnPDeviceState = Adapter->NdisMiniportBlock.PnPDeviceState;
+      Adapter->NdisMiniportBlock.PnPDeviceState = NdisPnPDeviceStopped;
+  }
 
-  IoSetDeviceInterfaceState(&Adapter->NdisMiniportBlock.SymbolicLinkName, FALSE);
+  if (Adapter->NdisMiniportBlock.SymbolicLinkName.Buffer)
+      IoSetDeviceInterfaceState(&Adapter->NdisMiniportBlock.SymbolicLinkName, FALSE);
 
   if (Adapter->NdisMiniportBlock.AllocatedResources)
     {
@@ -2407,13 +2421,12 @@ NdisIPnPStopDevice(
       Adapter->NdisMiniportBlock.AllocatedResourcesTranslated = NULL;
     }
 
-    if (Adapter->BusInterface.SetBusData != NULL)
+  if (Adapter->BusInterface.InterfaceDereference)
     {
-      if (Adapter->BusInterface.InterfaceDereference)
-        Adapter->BusInterface.InterfaceDereference(Adapter->BusInterface.Context);
-
-      Adapter->BusInterface.SetBusData = NULL;
+      Adapter->BusInterface.InterfaceDereference(Adapter->BusInterface.Context);
     }
+  RtlZeroMemory(&Adapter->BusInterface, sizeof(Adapter->BusInterface));
+  Adapter->BusInterfaceQueried = FALSE;
 
   if (Adapter->NdisMiniportBlock.Resources)
     {
@@ -2517,36 +2530,67 @@ NdisIPnPRemoveDevice(
 {
     NTSTATUS Status;
     PLOGICAL_ADAPTER Adapter = DeviceObject->DeviceExtension;
-    
+    NDIS_PNP_DEVICE_STATE CurrentState = Adapter->NdisMiniportBlock.PnPDeviceState;
+    NDIS_PNP_DEVICE_STATE PrevState = Adapter->NdisMiniportBlock.OldPnPDeviceState;
+    BOOLEAN WasSurpriseRemoved = (CurrentState == NdisPnPDeviceSurpriseRemoved);
+    BOOLEAN NeedsHalt;
+
+    NeedsHalt = (CurrentState == NdisPnPDeviceStarted ||
+                 CurrentState == NdisPnPDeviceQueryRemoved ||
+                 CurrentState == NdisPnPDeviceQueryStopped ||
+                 (WasSurpriseRemoved &&
+                  PrevState != NdisPnPDeviceAdded &&
+                  PrevState != NdisPnPDeviceStopped &&
+                  PrevState != NdisPnPDeviceRemoved));
+
     if (Adapter->NdisMiniportBlock.SymbolicLinkName.Buffer)
     {
         IoSetDeviceInterfaceState(&Adapter->NdisMiniportBlock.SymbolicLinkName, FALSE);
         RtlFreeUnicodeString(&Adapter->NdisMiniportBlock.SymbolicLinkName);
+        Adapter->NdisMiniportBlock.SymbolicLinkName.Buffer = NULL;
     }
 
-    Irp->IoStatus.Status = STATUS_SUCCESS;
-    IoSkipCurrentIrpStackLocation(Irp);
-    Status = IoCallDriver(Adapter->NdisMiniportBlock.NextDeviceObject, Irp);
-
-    IoDetachDevice(Adapter->NdisMiniportBlock.NextDeviceObject);
-        
-    RtlFreeUnicodeString(&Adapter->NdisMiniportBlock.MiniportName);
-
-    if (Adapter->NdisMiniportBlock.PnPDeviceState == NdisPnPDeviceStarted)
+    if (NeedsHalt)
     {
-        /* Remove adapter from adapter list for this miniport */
         ExInterlockedRemoveEntryList(&Adapter->MiniportListEntry, &Adapter->NdisMiniportBlock.DriverHandle->Lock);
+        InitializeListHead(&Adapter->MiniportListEntry);
 
-        /* Remove adapter from global adapter list */
         ExInterlockedRemoveEntryList(&Adapter->ListEntry, &AdapterListLock);
+        InitializeListHead(&Adapter->ListEntry);
+
+        ndisUnbindProtocolsFromAdapter(Adapter);
 
         KeCancelTimer(&Adapter->NdisMiniportBlock.WakeUpDpcTimer.Timer);
+        KeFlushQueuedDpcs();
+
+        Adapter->NdisMiniportBlock.OldPnPDeviceState = CurrentState;
+        Adapter->NdisMiniportBlock.PnPDeviceState = NdisPnPDeviceRemoved;
 
         if (Adapter->Ndis6.IsNdis6)
-            Ndis6HaltAdapter(Adapter, NdisHaltDeviceDisabled);
+        {
+            if (!WasSurpriseRemoved)
+                Ndis6DevicePnPEventNotify(Adapter, NdisDevicePnPEventRemoved, NULL, 0);
+            Ndis6HaltAdapter(Adapter,
+                             WasSurpriseRemoved ? NdisHaltDeviceSurpriseRemoved : NdisHaltDeviceDisabled);
+        }
         else
-            Adapter->NdisMiniportBlock.DriverHandle->MiniportCharacteristics.HaltHandler(Adapter);
+        {
+            Adapter->NdisMiniportBlock.DriverHandle->MiniportCharacteristics.HaltHandler(
+                Adapter->NdisMiniportBlock.MiniportAdapterContext);
+        }
     }
+    else
+    {
+        Adapter->NdisMiniportBlock.OldPnPDeviceState = CurrentState;
+        Adapter->NdisMiniportBlock.PnPDeviceState = NdisPnPDeviceRemoved;
+    }
+
+    if (Adapter->BusInterface.InterfaceDereference)
+    {
+        Adapter->BusInterface.InterfaceDereference(Adapter->BusInterface.Context);
+    }
+    RtlZeroMemory(&Adapter->BusInterface, sizeof(Adapter->BusInterface));
+    Adapter->BusInterfaceQueried = FALSE;
 
     if (Adapter->Ndis6.IsNdis6)
         Ndis6RemoveDevice(Adapter);
@@ -2574,6 +2618,14 @@ NdisIPnPRemoveDevice(
         ExFreePool(Adapter->NdisMiniportBlock.AllocatedResourcesTranslated);
         Adapter->NdisMiniportBlock.AllocatedResourcesTranslated = NULL;
     }
+
+    Irp->IoStatus.Status = STATUS_SUCCESS;
+    IoSkipCurrentIrpStackLocation(Irp);
+    Status = IoCallDriver(Adapter->NdisMiniportBlock.NextDeviceObject, Irp);
+
+    IoDetachDevice(Adapter->NdisMiniportBlock.NextDeviceObject);
+
+    RtlFreeUnicodeString(&Adapter->NdisMiniportBlock.MiniportName);
 
     IoDeleteDevice(DeviceObject);
 
@@ -2613,26 +2665,111 @@ NdisIDispatchPnp(
 
       case IRP_MN_QUERY_REMOVE_DEVICE:
       case IRP_MN_QUERY_STOP_DEVICE:
-        Status = NdisIPnPQueryStopDevice(DeviceObject, Irp);
-        Irp->IoStatus.Status = Status;
-        if (Status != STATUS_SUCCESS)
+      {
+        BOOLEAN IsStop = (Stack->MinorFunction == IRP_MN_QUERY_STOP_DEVICE);
+
+        if ((IsStop && (Adapter->NdisMiniportBlock.PnPFlags & NDIS_DEVICE_NOT_STOPPABLE)) ||
+            (!IsStop && (Adapter->NdisMiniportBlock.PnPFlags & NDIS_DEVICE_NOT_REMOVEABLE)))
         {
+            Status = STATUS_UNSUCCESSFUL;
+            Irp->IoStatus.Status = Status;
+            IoCompleteRequest(Irp, IO_NO_INCREMENT);
+            return Status;
+        }
+
+        Status = NdisIPnPQueryStopDevice(DeviceObject, Irp);
+        if (Status == STATUS_PENDING)
+            return Status;
+
+        if (!NT_SUCCESS(Status))
+        {
+            Irp->IoStatus.Status = Status;
             IoCompleteRequest(Irp, IO_NO_INCREMENT);
             NDIS_DbgPrint(MIN_TRACE, ("Failing miniport halt request\n"));
             return Status;
         }
+
+        if (Adapter->Ndis6.IsNdis6 &&
+            Adapter->NdisMiniportBlock.PnPDeviceState == NdisPnPDeviceStarted)
+        {
+            Status = Ndis6QueryRemoveAdapter(Adapter, IsStop);
+            if (!NT_SUCCESS(Status))
+            {
+                NdisIPnPCancelStopDevice(DeviceObject, Irp);
+                Irp->IoStatus.Status = Status;
+                IoCompleteRequest(Irp, IO_NO_INCREMENT);
+                return Status;
+            }
+        }
+
+        if (Adapter->NdisMiniportBlock.PnPDeviceState == NdisPnPDeviceStarted)
+        {
+            Adapter->NdisMiniportBlock.OldPnPDeviceState = Adapter->NdisMiniportBlock.PnPDeviceState;
+            Adapter->NdisMiniportBlock.PnPDeviceState =
+                IsStop ? NdisPnPDeviceQueryStopped : NdisPnPDeviceQueryRemoved;
+        }
+
+        Irp->IoStatus.Status = STATUS_SUCCESS;
         break;
+      }
 
       case IRP_MN_CANCEL_REMOVE_DEVICE:
       case IRP_MN_CANCEL_STOP_DEVICE:
+      {
+        BOOLEAN IsStop = (Stack->MinorFunction == IRP_MN_CANCEL_STOP_DEVICE);
+
+        Irp->IoStatus.Status = STATUS_SUCCESS;
         Status = NdisIForwardIrpAndWait(Adapter, Irp);
         if (NT_SUCCESS(Status) && NT_SUCCESS(Irp->IoStatus.Status))
         {
+            if ((IsStop && Adapter->NdisMiniportBlock.PnPDeviceState == NdisPnPDeviceQueryStopped) ||
+                (!IsStop && Adapter->NdisMiniportBlock.PnPDeviceState == NdisPnPDeviceQueryRemoved))
+            {
+                Adapter->NdisMiniportBlock.PnPDeviceState = Adapter->NdisMiniportBlock.OldPnPDeviceState;
+            }
+
+            if (Adapter->Ndis6.IsNdis6)
+                Ndis6CancelRemoveAdapter(Adapter);
+
             Status = NdisIPnPCancelStopDevice(DeviceObject, Irp);
+            if (Status == STATUS_PENDING)
+                return Status;
         }
         else
         {
             NDIS_DbgPrint(MIN_TRACE, ("Lower driver failed cancel stop/remove request\n"));
+        }
+        Irp->IoStatus.Status = STATUS_SUCCESS;
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+        return STATUS_SUCCESS;
+      }
+
+      case IRP_MN_SURPRISE_REMOVAL:
+        if (Adapter->NdisMiniportBlock.SymbolicLinkName.Buffer)
+            IoSetDeviceInterfaceState(&Adapter->NdisMiniportBlock.SymbolicLinkName, FALSE);
+
+        if (Adapter->Ndis6.IsNdis6)
+            Ndis6DevicePnPEventNotify(Adapter, NdisDevicePnPEventSurpriseRemoved, NULL, 0);
+
+        if (Adapter->NdisMiniportBlock.PnPDeviceState != NdisPnPDeviceSurpriseRemoved)
+        {
+            Adapter->NdisMiniportBlock.OldPnPDeviceState = Adapter->NdisMiniportBlock.PnPDeviceState;
+            Adapter->NdisMiniportBlock.PnPDeviceState = NdisPnPDeviceSurpriseRemoved;
+        }
+
+        Irp->IoStatus.Status = STATUS_SUCCESS;
+        break;
+
+      case IRP_MN_QUERY_DEVICE_RELATIONS:
+      case IRP_MN_QUERY_INTERFACE:
+        break;
+
+      case IRP_MN_QUERY_CAPABILITIES:
+        Status = NdisIForwardIrpAndWait(Adapter, Irp);
+        if (NT_SUCCESS(Status) && Stack->Parameters.DeviceCapabilities.Capabilities)
+        {
+            if (Adapter->NdisMiniportBlock.Flags & NDIS_ATTRIBUTE_SURPRISE_REMOVE_OK)
+                Stack->Parameters.DeviceCapabilities.Capabilities->SurpriseRemovalOK = TRUE;
         }
         Irp->IoStatus.Status = Status;
         IoCompleteRequest(Irp, IO_NO_INCREMENT);
@@ -2650,7 +2787,6 @@ NdisIDispatchPnp(
       case IRP_MN_FILTER_RESOURCE_REQUIREMENTS:
         if (!Adapter->Ndis6.IsNdis6)
             break;
-        /* The bus driver builds the list first, then MiniportFilterResourceRequirements */
         Status = NdisIForwardIrpAndWait(Adapter, Irp);
         if (NT_SUCCESS(Status) || Status == STATUS_NOT_SUPPORTED)
             Status = Ndis6FilterResourceRequirements(Adapter, Irp, Status);
@@ -2801,6 +2937,8 @@ NdisIAddDevice(
   Adapter = (PLOGICAL_ADAPTER)DeviceObject->DeviceExtension;
   KeInitializeSpinLock(&Adapter->NdisMiniportBlock.Lock);
   InitializeListHead(&Adapter->ProtocolListHead);
+  InitializeListHead(&Adapter->ListEntry);
+  InitializeListHead(&Adapter->MiniportListEntry);
 
   Status = IoRegisterDeviceInterface(PhysicalDeviceObject,
                                      &GUID_DEVINTERFACE_NET,

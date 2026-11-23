@@ -2639,13 +2639,17 @@ Ndis6HaltAdapter(
     NDIS_HALT_ACTION HaltAction)
 {
     PNDIS6_DRIVER Driver = &Adapter->NdisMiniportBlock.DriverHandle->Ndis6;
+    ULONG PauseReason;
 
     PAGED_CODE();
 
     if (Adapter->Ndis6.State == Ndis6StateHalted)
         return;
 
-    Ndis6PauseAdapter(Adapter, NDIS_PAUSE_NDIS_INTERNAL);
+    PauseReason = (HaltAction == NdisHaltDeviceDisabled ||
+                   HaltAction == NdisHaltDeviceSurpriseRemoved) ?
+                  NDIS_PAUSE_MINIPORT_DEVICE_REMOVE : NDIS_PAUSE_NDIS_INTERNAL;
+    Ndis6PauseAdapter(Adapter, PauseReason);
 
     NDIS_DbgPrint(MIN_TRACE, ("Calling MiniportHaltEx (action %d)\n", HaltAction));
     Driver->Chars.HaltHandlerEx(Adapter->NdisMiniportBlock.MiniportAdapterContext, HaltAction);
@@ -2766,6 +2770,86 @@ Ndis6FilterResourceRequirements(
     NDIS_DbgPrint(MIN_TRACE, ("MiniportFilterResourceRequirements: 0x%lx\n", Status));
 
     return (Status == NDIS_STATUS_SUCCESS) ? STATUS_SUCCESS : (NTSTATUS)Status;
+}
+
+VOID
+Ndis6DevicePnPEventNotify(
+    PLOGICAL_ADAPTER Adapter,
+    NDIS_DEVICE_PNP_EVENT PnPEvent,
+    PVOID InformationBuffer,
+    ULONG InformationBufferLength)
+{
+    PNDIS6_DRIVER Driver = &Adapter->NdisMiniportBlock.DriverHandle->Ndis6;
+    NET_DEVICE_PNP_EVENT Event;
+
+    PAGED_CODE();
+
+    if (Adapter->Ndis6.State == Ndis6StateHalted ||
+        !Driver->Chars.DevicePnPEventNotifyHandler)
+    {
+        return;
+    }
+
+    RtlZeroMemory(&Event, sizeof(Event));
+    Event.Header.Type = NDIS_OBJECT_TYPE_DEFAULT;
+    Event.Header.Revision = NET_DEVICE_PNP_EVENT_REVISION_1;
+    Event.Header.Size = NDIS_SIZEOF_NET_DEVICE_PNP_EVENT_REVISION_1;
+    Event.PortNumber = NDIS_DEFAULT_PORT_NUMBER;
+    Event.DevicePnPEvent = PnPEvent;
+    Event.InformationBuffer = InformationBuffer;
+    Event.InformationBufferLength = InformationBufferLength;
+
+    NDIS_DbgPrint(MIN_TRACE, ("MiniportDevicePnPEventNotify: event %d\n", PnPEvent));
+    Driver->Chars.DevicePnPEventNotifyHandler(
+        Adapter->NdisMiniportBlock.MiniportAdapterContext,
+        &Event);
+}
+
+NTSTATUS
+Ndis6QueryRemoveAdapter(
+    PLOGICAL_ADAPTER Adapter,
+    BOOLEAN IsStop)
+{
+    PAGED_CODE();
+
+    if (IsStop)
+    {
+        if (Adapter->NdisMiniportBlock.PnPFlags & NDIS_DEVICE_NOT_STOPPABLE)
+            return STATUS_UNSUCCESSFUL;
+    }
+    else
+    {
+        if (Adapter->NdisMiniportBlock.PnPFlags & NDIS_DEVICE_NOT_REMOVEABLE)
+            return STATUS_UNSUCCESSFUL;
+    }
+
+    if (Adapter->Ndis6.State == Ndis6StateRunning)
+    {
+        Ndis6PauseAdapter(Adapter,
+                          IsStop ? NDIS_PAUSE_NDIS_INTERNAL : NDIS_PAUSE_MINIPORT_DEVICE_REMOVE);
+    }
+
+    if (Adapter->Ndis6.State != Ndis6StateHalted)
+    {
+        Ndis6DevicePnPEventNotify(Adapter,
+                                  IsStop ? NdisDevicePnPEventQueryStopped : NdisDevicePnPEventQueryRemoved,
+                                  NULL, 0);
+    }
+
+    return STATUS_SUCCESS;
+}
+
+VOID
+Ndis6CancelRemoveAdapter(
+    PLOGICAL_ADAPTER Adapter)
+{
+    PAGED_CODE();
+
+    if (Adapter->Ndis6.State == Ndis6StatePaused &&
+        Adapter->NdisMiniportBlock.PnPDeviceState == NdisPnPDeviceStarted)
+    {
+        Ndis6RestartAdapter(Adapter);
+    }
 }
 
 /* EOF */

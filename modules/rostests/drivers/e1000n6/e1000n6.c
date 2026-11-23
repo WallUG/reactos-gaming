@@ -766,6 +766,10 @@ E1000N6DevicePnPEvent(
     IN NDIS_HANDLE MiniportAdapterContext,
     IN PNET_DEVICE_PNP_EVENT NetDevicePnPEvent)
 {
+    UNREFERENCED_PARAMETER(MiniportAdapterContext);
+
+    NDIS_DbgPrint(MIN_TRACE, ("e1000n6: MiniportDevicePnPEventNotify (event %d)\n",
+                              NetDevicePnPEvent->DevicePnPEvent));
 }
 
 /* ---- Initialization ---------------------------------------------------- */

@@ -150,4 +150,20 @@ Ndis6FilterResourceRequirements(
     PIRP Irp,
     NTSTATUS LowerStatus);
 
+VOID
+Ndis6DevicePnPEventNotify(
+    struct _LOGICAL_ADAPTER *Adapter,
+    NDIS_DEVICE_PNP_EVENT PnPEvent,
+    PVOID InformationBuffer,
+    ULONG InformationBufferLength);
+
+NTSTATUS
+Ndis6QueryRemoveAdapter(
+    struct _LOGICAL_ADAPTER *Adapter,
+    BOOLEAN IsStop);
+
+VOID
+Ndis6CancelRemoveAdapter(
+    struct _LOGICAL_ADAPTER *Adapter);
+
 /* EOF */

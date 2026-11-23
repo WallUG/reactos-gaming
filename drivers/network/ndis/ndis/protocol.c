@@ -78,6 +78,12 @@ ProSendAndFreePnPEvent(
   {
      AdapterBinding = CONTAINING_RECORD(CurrentEntry, ADAPTER_BINDING, AdapterListEntry);
 
+     if (!AdapterBinding->ProtocolBinding->Chars.PnPEventHandler)
+     {
+         CurrentEntry = CurrentEntry->Flink;
+         continue;
+     }
+
      Status = (*AdapterBinding->ProtocolBinding->Chars.PnPEventHandler)(
       AdapterBinding->NdisOpenBlock.ProtocolBindingContext,
       PnPEvent);
@@ -237,6 +243,61 @@ NdisCompleteUnbindAdapter(
   }
 
   ExInterlockedRemoveEntryList(&Protocol->ListEntry, &ProtocolListLock);
+}
+
+VOID
+NTAPI
+ndisUnbindProtocolsFromAdapter(
+    IN PLOGICAL_ADAPTER Adapter)
+{
+    KIRQL OldIrql;
+    PLIST_ENTRY Entry;
+    PADAPTER_BINDING Binding;
+    UNBIND_HANDLER UnbindHandler;
+    NDIS_HANDLE ProtocolBindingContext;
+    NDIS_STATUS Status;
+
+    for (;;)
+    {
+        KeAcquireSpinLock(&Adapter->NdisMiniportBlock.Lock, &OldIrql);
+        if (IsListEmpty(&Adapter->ProtocolListHead))
+        {
+            KeReleaseSpinLock(&Adapter->NdisMiniportBlock.Lock, OldIrql);
+            break;
+        }
+        Entry = Adapter->ProtocolListHead.Flink;
+        Binding = CONTAINING_RECORD(Entry, ADAPTER_BINDING, AdapterListEntry);
+        UnbindHandler = Binding->ProtocolBinding->Chars.UnbindAdapterHandler;
+        ProtocolBindingContext = Binding->NdisOpenBlock.ProtocolBindingContext;
+        if (!UnbindHandler)
+        {
+            RemoveEntryList(&Binding->AdapterListEntry);
+            KeReleaseSpinLock(&Adapter->NdisMiniportBlock.Lock, OldIrql);
+            ExInterlockedRemoveEntryList(&Binding->ProtocolListEntry,
+                                         &Binding->ProtocolBinding->Lock);
+            ExFreePool(Binding);
+            continue;
+        }
+        KeReleaseSpinLock(&Adapter->NdisMiniportBlock.Lock, OldIrql);
+
+        Status = NDIS_STATUS_SUCCESS;
+        UnbindHandler(&Status, ProtocolBindingContext, Binding);
+
+        KeAcquireSpinLock(&Adapter->NdisMiniportBlock.Lock, &OldIrql);
+        if (!IsListEmpty(&Adapter->ProtocolListHead) &&
+            Adapter->ProtocolListHead.Flink == Entry)
+        {
+            RemoveEntryList(&Binding->AdapterListEntry);
+            KeReleaseSpinLock(&Adapter->NdisMiniportBlock.Lock, OldIrql);
+            ExInterlockedRemoveEntryList(&Binding->ProtocolListEntry,
+                                         &Binding->ProtocolBinding->Lock);
+            ExFreePool(Binding);
+        }
+        else
+        {
+            KeReleaseSpinLock(&Adapter->NdisMiniportBlock.Lock, OldIrql);
+        }
+    }
 }
 
 NDIS_STATUS
