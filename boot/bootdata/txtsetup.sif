@@ -136,6 +136,13 @@ mountmgr.sys = 1,,,,,,x,4,,,,1,4
 partmgr.sys  = 1,,,,,,x,4,,,,1,4
 wdfldr.sys   = 1,,,,,,,4,,,,1,4
 wdf01000.sys = 1,,,,,,x,4,,,,1,4
+ntkrnlmp.exe = 1,,,,,,,2,,,,1,2
+halacpi.dll  = 1,,,,,,,2,,,,1,2
+halmacpi.dll = 1,,,,,,,2,,,,1,2
+halapic.dll  = 1,,,,,,,2,,,,1,2
+halaacpi.dll = 1,,,,,,,2,,,,1,2
+halpc98.dll  = 1,,,,,,,2,,,,1,2
+halxbox.dll  = 1,,,,,,,2,,,,1,2
 
 [SourceDisksFiles.x86]
 acpi.sys     = 1,,,,,,,4,1,,,1,4
@@ -250,10 +257,10 @@ x64_mp = "Standard x64 Multiprocessor"
 
 [Map.Computer.NTx86]
 ;<id> = <pnp id string>
+acpi_mp = "ACPI MP"
 pci_up = "PC UP"
 ;pci_mp = "PC MP"
 acpi_up = "ACPI UP"
-acpi_mp = "ACPI MP"
 apic_up = "APIC UP"
 aacpi_up = "AAPIC UP"
 xbox = "Xbox"
