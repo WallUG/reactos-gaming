@@ -216,6 +216,7 @@ SETUP_CreateInterfaceList(
             {
                 /* Skip device interface with invalid reference value (i.e. interface not actually available for this device) */
                 RegCloseKey(hReferenceKey);
+                hReferenceKey = NULL;
                 continue;
             }
             if (dwRegType != REG_SZ)
@@ -224,57 +225,53 @@ SETUP_CreateInterfaceList(
                 goto cleanup;
             }
 
-            /* We have found a device */
-            /* Step 1. Create a device info element */
-            if (!CreateDeviceInfo(list, InstancePath, &ClassGuid, &deviceInfo))
             {
-                rc = GetLastError();
-                goto cleanup;
-            }
-            TRACE("Adding device %s to list\n", debugstr_w(InstancePath));
-            InsertTailList(&list->ListHead, &deviceInfo->ListEntry);
-
-            /* Step 2. Create an interface list for this element */
-            HeapFree(GetProcessHeap(), 0, pSymbolicLink);
-            pSymbolicLink = HeapAlloc(GetProcessHeap(), 0, dwLength + sizeof(WCHAR));
-            if (!pSymbolicLink)
-            {
-                rc = ERROR_NOT_ENOUGH_MEMORY;
-                goto cleanup;
-            }
-            rc = RegQueryValueExW(hReferenceKey, SymbolicLink, NULL, NULL, (LPBYTE)pSymbolicLink, &dwLength);
-            pSymbolicLink[dwLength / sizeof(WCHAR)] = '\0';
-            if (rc != ERROR_SUCCESS)
-                goto cleanup;
-            if (!CreateDeviceInterface(deviceInfo, pSymbolicLink, InterfaceGuid, &interfaceInfo))
-            {
-                rc = GetLastError();
-                goto cleanup;
-            }
-
-            /* Step 3. Update flags */
-            if (KeyBuffer[1] == '\0')
-                interfaceInfo->Flags |= SPINT_DEFAULT;
-            rc = RegOpenKeyExW(hReferenceKey, Control, 0, KEY_QUERY_VALUE, &hControlKey);
-            if (rc != ERROR_SUCCESS)
-            {
-#if 0
-                if (OnlyPresentInterfaces)
+                DWORD InterfaceFlags = 0;
+                if (KeyBuffer[1] == '\0')
+                    InterfaceFlags |= SPINT_DEFAULT;
+                rc = RegOpenKeyExW(hReferenceKey, Control, 0, KEY_QUERY_VALUE, &hControlKey);
+                if (rc == ERROR_SUCCESS)
                 {
-                    DestroyDeviceInterface(interfaceInfo);
-                    continue;
+                    DWORD LinkedLen = sizeof(DWORD);
+                    DWORD LinkedType = 0;
+                    if (RegQueryValueExW(hControlKey, Linked, NULL, &LinkedType, (LPBYTE)&LinkedValue, &LinkedLen) == ERROR_SUCCESS
+                        && LinkedType == REG_DWORD && LinkedValue)
+                        InterfaceFlags |= SPINT_ACTIVE;
+                    RegCloseKey(hControlKey);
                 }
-                else
-                    interfaceInfo->Flags |= SPINT_REMOVED;
-#endif
-            }
-            else
-            {
-                dwLength = sizeof(DWORD);
-                if (RegQueryValueExW(hControlKey, Linked, NULL, &dwRegType, (LPBYTE)&LinkedValue, &dwLength) == ERROR_SUCCESS
-                    && dwRegType == REG_DWORD && LinkedValue)
-                    interfaceInfo->Flags |= SPINT_ACTIVE;
-                RegCloseKey(hControlKey);
+
+                if (OnlyPresentInterfaces && !(InterfaceFlags & SPINT_ACTIVE))
+                    continue;
+
+                /* We have found a device */
+                /* Step 1. Create a device info element */
+                if (!CreateDeviceInfo(list, InstancePath, &ClassGuid, &deviceInfo))
+                {
+                    rc = GetLastError();
+                    goto cleanup;
+                }
+                TRACE("Adding device %s to list\n", debugstr_w(InstancePath));
+                InsertTailList(&list->ListHead, &deviceInfo->ListEntry);
+
+                /* Step 2. Create an interface list for this element */
+                HeapFree(GetProcessHeap(), 0, pSymbolicLink);
+                pSymbolicLink = HeapAlloc(GetProcessHeap(), 0, dwLength + sizeof(WCHAR));
+                if (!pSymbolicLink)
+                {
+                    rc = ERROR_NOT_ENOUGH_MEMORY;
+                    goto cleanup;
+                }
+                rc = RegQueryValueExW(hReferenceKey, SymbolicLink, NULL, NULL, (LPBYTE)pSymbolicLink, &dwLength);
+                pSymbolicLink[dwLength / sizeof(WCHAR)] = '\0';
+                if (rc != ERROR_SUCCESS)
+                    goto cleanup;
+                if (!CreateDeviceInterface(deviceInfo, pSymbolicLink, InterfaceGuid, &interfaceInfo))
+                {
+                    rc = GetLastError();
+                    goto cleanup;
+                }
+
+                interfaceInfo->Flags |= InterfaceFlags;
             }
 
             TRACE("Adding interface %s to list\n", debugstr_w(pSymbolicLink));
