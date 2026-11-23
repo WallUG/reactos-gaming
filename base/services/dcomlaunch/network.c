@@ -14,6 +14,7 @@
 #include <winreg.h>
 #include <winsvc.h>
 #include <ntddndis.h>
+#include <iptypes.h>
 
 #include <ndk/exfuncs.h>
 #include <ntsecapi.h>
@@ -23,14 +24,60 @@
 
 #define SEED_BUFFER_SIZE 6
 
+typedef ULONG (WINAPI *PFN_GET_ADAPTERS_INFO)(PIP_ADAPTER_INFO, PULONG);
+
 /* FUNCTIONS ****************************************************************/
 
 static BOOLEAN
 getMacAddress(UCHAR * MacAddress)
 {
-    /* FIXME: query NDIS for all the interfaces */
-    UNIMPLEMENTED;
-    return FALSE;
+    HMODULE hIphlpapi;
+    PFN_GET_ADAPTERS_INFO pGetAdaptersInfo;
+    PIP_ADAPTER_INFO AdapterInfo = NULL;
+    PIP_ADAPTER_INFO Cur;
+    ULONG BufLen = 0;
+    ULONG Ret;
+    BOOLEAN Found = FALSE;
+
+    hIphlpapi = LoadLibraryW(L"iphlpapi.dll");
+    if (!hIphlpapi)
+        return FALSE;
+
+    pGetAdaptersInfo = (PFN_GET_ADAPTERS_INFO)GetProcAddress(hIphlpapi, "GetAdaptersInfo");
+    if (!pGetAdaptersInfo)
+    {
+        FreeLibrary(hIphlpapi);
+        return FALSE;
+    }
+
+    Ret = pGetAdaptersInfo(NULL, &BufLen);
+    if (Ret == ERROR_BUFFER_OVERFLOW && BufLen > 0)
+    {
+        AdapterInfo = (PIP_ADAPTER_INFO)HeapAlloc(GetProcessHeap(), 0, BufLen);
+        if (AdapterInfo)
+        {
+            Ret = pGetAdaptersInfo(AdapterInfo, &BufLen);
+            if (Ret == ERROR_SUCCESS)
+            {
+                for (Cur = AdapterInfo; Cur != NULL; Cur = Cur->Next)
+                {
+                    if (Cur->AddressLength == SEED_BUFFER_SIZE &&
+                        (Cur->Address[0] & 0x01) == 0 &&
+                        (Cur->Address[0] | Cur->Address[1] | Cur->Address[2] |
+                         Cur->Address[3] | Cur->Address[4] | Cur->Address[5]) != 0)
+                    {
+                        memcpy(MacAddress, Cur->Address, SEED_BUFFER_SIZE);
+                        Found = TRUE;
+                        break;
+                    }
+                }
+            }
+            HeapFree(GetProcessHeap(), 0, AdapterInfo);
+        }
+    }
+
+    FreeLibrary(hIphlpapi);
+    return Found;
 }
 
 static VOID
