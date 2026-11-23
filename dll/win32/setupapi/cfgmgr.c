@@ -6858,23 +6858,27 @@ CM_Query_And_Remove_SubTree_ExA(
     _In_ ULONG ulFlags,
     _In_opt_ HMACHINE hMachine)
 {
-    LPWSTR lpLocalVetoName;
+    LPWSTR lpLocalVetoName = NULL;
     CONFIGRET ret;
 
     TRACE("CM_Query_And_Remove_SubTree_ExA(%lx %p %p %lu %lx %p)\n",
           dnAncestor, pVetoType, pszVetoName, ulNameLength,
           ulFlags, hMachine);
 
-    if (pszVetoName == NULL && ulNameLength == 0)
-        return CR_INVALID_POINTER;
+    if (ulNameLength != 0)
+    {
+        if (pszVetoName == NULL)
+            return CR_INVALID_POINTER;
 
-    lpLocalVetoName = HeapAlloc(GetProcessHeap(), 0, ulNameLength * sizeof(WCHAR));
-    if (lpLocalVetoName == NULL)
-        return CR_OUT_OF_MEMORY;
+        lpLocalVetoName = HeapAlloc(GetProcessHeap(), 0, ulNameLength * sizeof(WCHAR));
+        if (lpLocalVetoName == NULL)
+            return CR_OUT_OF_MEMORY;
+        lpLocalVetoName[0] = UNICODE_NULL;
+    }
 
     ret = CM_Query_And_Remove_SubTree_ExW(dnAncestor, pVetoType, lpLocalVetoName,
                                           ulNameLength, ulFlags, hMachine);
-    if (ret == CR_REMOVE_VETOED)
+    if (ret == CR_REMOVE_VETOED && ulNameLength != 0)
     {
         if (WideCharToMultiByte(CP_ACP,
                                 0,
@@ -6887,7 +6891,8 @@ CM_Query_And_Remove_SubTree_ExA(
             ret = CR_FAILURE;
     }
 
-    HeapFree(GetProcessHeap(), 0, lpLocalVetoName);
+    if (lpLocalVetoName != NULL)
+        HeapFree(GetProcessHeap(), 0, lpLocalVetoName);
 
     return ret;
 }
@@ -6921,8 +6926,11 @@ CM_Query_And_Remove_SubTree_ExW(
     if (ulFlags & ~CM_REMOVE_BITS)
         return CR_INVALID_FLAG;
 
-    if (pszVetoName == NULL && ulNameLength == 0)
+    if (pszVetoName == NULL && ulNameLength != 0)
         return CR_INVALID_POINTER;
+
+    if (ulNameLength == 0)
+        pszVetoName = NULL;
 
     if (hMachine != NULL)
     {

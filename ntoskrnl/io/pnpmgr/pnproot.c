@@ -116,6 +116,7 @@ PnpRootRegisterDevice(
 
     Device = ExAllocatePoolWithTag(PagedPool, sizeof(PNPROOT_DEVICE), TAG_PNP_ROOT);
     if (!Device) return STATUS_NO_MEMORY;
+    RtlZeroMemory(Device, sizeof(PNPROOT_DEVICE));
 
     DeviceNode = IopGetDeviceNode(DeviceObject);
     if (!RtlCreateUnicodeString(&InstancePathCopy, DeviceNode->InstancePath.Buffer))
@@ -1327,32 +1328,29 @@ PnpRootPdoPnpControl(
             break;
 
         case IRP_MN_REMOVE_DEVICE:
-            /* Remove the device from the device list and decrement the device count*/
-            KeAcquireGuardedMutex(&FdoDeviceExtension->DeviceListLock);
-            RemoveEntryList(&DeviceExtension->DeviceInfo->ListEntry);
-            FdoDeviceExtension->DeviceListCount--;
-            KeReleaseGuardedMutex(&FdoDeviceExtension->DeviceListLock);
+            if (DeviceExtension->DeviceInfo)
+            {
+                KeAcquireGuardedMutex(&FdoDeviceExtension->DeviceListLock);
+                RemoveEntryList(&DeviceExtension->DeviceInfo->ListEntry);
+                FdoDeviceExtension->DeviceListCount--;
+                KeReleaseGuardedMutex(&FdoDeviceExtension->DeviceListLock);
 
-            /* Free some strings we created */
-            RtlFreeUnicodeString(&DeviceExtension->DeviceInfo->DeviceDescription);
-            RtlFreeUnicodeString(&DeviceExtension->DeviceInfo->DeviceID);
-            RtlFreeUnicodeString(&DeviceExtension->DeviceInfo->InstanceID);
+                RtlFreeUnicodeString(&DeviceExtension->DeviceInfo->DeviceDescription);
+                RtlFreeUnicodeString(&DeviceExtension->DeviceInfo->DeviceID);
+                RtlFreeUnicodeString(&DeviceExtension->DeviceInfo->InstanceID);
 
-            /* Free the resource requirements list */
-            if (DeviceExtension->DeviceInfo->ResourceRequirementsList != NULL)
-            ExFreePool(DeviceExtension->DeviceInfo->ResourceRequirementsList);
+                if (DeviceExtension->DeviceInfo->ResourceRequirementsList != NULL)
+                    ExFreePool(DeviceExtension->DeviceInfo->ResourceRequirementsList);
 
-            /* Free the boot resources list */
-            if (DeviceExtension->DeviceInfo->ResourceList != NULL)
-            ExFreePool(DeviceExtension->DeviceInfo->ResourceList);
+                if (DeviceExtension->DeviceInfo->ResourceList != NULL)
+                    ExFreePool(DeviceExtension->DeviceInfo->ResourceList);
 
-            /* Free the device info */
-            ExFreePool(DeviceExtension->DeviceInfo);
+                ExFreePool(DeviceExtension->DeviceInfo);
+                DeviceExtension->DeviceInfo = NULL;
+            }
 
-            /* Finally, delete the device object */
             IoDeleteDevice(DeviceObject);
 
-            /* Return success */
             Status = STATUS_SUCCESS;
             break;
 
