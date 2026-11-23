@@ -15,6 +15,30 @@
 
 extern ARBITER_INSTANCE IopRootMemArbiter;
 
+#if (NTDDI_VERSION < NTDDI_VISTA)
+ULONGLONG
+NTAPI
+RtlIoDecodeMemIoResource(
+    _In_ PIO_RESOURCE_DESCRIPTOR Descriptor,
+    _Out_opt_ PULONGLONG Alignment,
+    _Out_opt_ PULONGLONG MinimumAddress,
+    _Out_opt_ PULONGLONG MaximumAddress);
+
+ULONGLONG
+NTAPI
+RtlCmDecodeMemIoResource(
+    _In_ PCM_PARTIAL_RESOURCE_DESCRIPTOR Descriptor,
+    _Out_opt_ PULONGLONG Start);
+
+NTSTATUS
+NTAPI
+RtlCmEncodeMemIoResource(
+    _In_ PCM_PARTIAL_RESOURCE_DESCRIPTOR Descriptor,
+    _In_ UCHAR Type,
+    _In_ ULONGLONG Length,
+    _In_ ULONGLONG Start);
+#endif
+
 /* FUNCTIONS *****************************************************************/
 
 NTSTATUS
@@ -27,15 +51,27 @@ IopArbMemUnpackRequirements(
     _Out_ PUINT64 OutAlignment)
 {
     PAGED_CODE();
-    DPRINT("IopArbMemUnpackRequirements: IoDescriptor: %p, OutMinimumAddress: %p, OutMaximumAddress: %p, OutLength: %p, OutAlignment: %p\n",
-           IoDescriptor,
-           OutMinimumAddress,
-           OutMaximumAddress,
-           OutLength,
-           OutAlignment);
 
-    UNIMPLEMENTED;
-    return STATUS_NOT_IMPLEMENTED;
+    if (!IoDescriptor || !OutMinimumAddress || !OutMaximumAddress || !OutLength || !OutAlignment)
+        return STATUS_INVALID_PARAMETER;
+
+    if (IoDescriptor->Type != CmResourceTypeMemory &&
+        IoDescriptor->Type != CmResourceTypeMemoryLarge)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    *OutLength = RtlIoDecodeMemIoResource(IoDescriptor,
+                                          OutAlignment,
+                                          OutMinimumAddress,
+                                          OutMaximumAddress);
+    if (*OutLength != 0 && *OutAlignment == 0)
+        *OutAlignment = 1;
+
+    if ((IoDescriptor->Flags & CM_RESOURCE_MEMORY_24) && *OutMaximumAddress > 0xFFFFFFULL)
+        *OutMaximumAddress = 0xFFFFFFULL;
+
+    return STATUS_SUCCESS;
 }
 
 NTSTATUS
@@ -45,14 +81,24 @@ IopArbMemPackResource(
     _In_ UINT64 Start,
     _Out_ PCM_PARTIAL_RESOURCE_DESCRIPTOR CmDescriptor)
 {
-    PAGED_CODE();
-    DPRINT("IopArbMemPackResource: IoDescriptor: %p, Start: %p, CmDescriptor: %p\n",
-           IoDescriptor,
-           Start,
-           CmDescriptor);
+    UINT64 Length;
 
-    UNIMPLEMENTED;
-    return STATUS_NOT_IMPLEMENTED;
+    PAGED_CODE();
+
+    if (!IoDescriptor || !CmDescriptor)
+        return STATUS_INVALID_PARAMETER;
+
+    if (IoDescriptor->Type != CmResourceTypeMemory &&
+        IoDescriptor->Type != CmResourceTypeMemoryLarge)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    Length = RtlIoDecodeMemIoResource(IoDescriptor, NULL, NULL, NULL);
+    CmDescriptor->ShareDisposition = IoDescriptor->ShareDisposition;
+    CmDescriptor->Flags = IoDescriptor->Flags;
+
+    return RtlCmEncodeMemIoResource(CmDescriptor, IoDescriptor->Type, Length, Start);
 }
 
 NTSTATUS
@@ -63,13 +109,18 @@ IopArbMemUnpackResource(
     _Out_ PUINT64 OutLength)
 {
     PAGED_CODE();
-    DPRINT("IopArbMemUnpackResource: CmDescriptor: %p, Start: %p, OutLength: %p\n",
-           CmDescriptor,
-           Start,
-           OutLength);
 
-    UNIMPLEMENTED;
-    return STATUS_NOT_IMPLEMENTED;
+    if (!CmDescriptor || !Start || !OutLength)
+        return STATUS_INVALID_PARAMETER;
+
+    if (CmDescriptor->Type != CmResourceTypeMemory &&
+        CmDescriptor->Type != CmResourceTypeMemoryLarge)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    *OutLength = RtlCmDecodeMemIoResource(CmDescriptor, Start);
+    return STATUS_SUCCESS;
 }
 
 INT32
@@ -77,12 +128,45 @@ NTAPI
 IopArbMemScoreRequirement(
     _In_ PIO_RESOURCE_DESCRIPTOR IoDescriptor)
 {
-    PAGED_CODE();
-    DPRINT("IopArbMemScoreRequirement: IoDescriptor: %p\n",
-           IoDescriptor);
+    UINT64 Minimum, Maximum, Length, Alignment;
+    UINT64 Start, Rem, Score;
 
-    UNIMPLEMENTED;
-    return 0;
+    PAGED_CODE();
+
+    if (!IoDescriptor)
+        return -1;
+
+    if (IoDescriptor->Type != CmResourceTypeMemory &&
+        IoDescriptor->Type != CmResourceTypeMemoryLarge)
+    {
+        return -1;
+    }
+
+    Length = RtlIoDecodeMemIoResource(IoDescriptor, &Alignment, &Minimum, &Maximum);
+    if ((IoDescriptor->Flags & CM_RESOURCE_MEMORY_24) && Maximum > 0xFFFFFFULL)
+        Maximum = 0xFFFFFFULL;
+
+    if (Length == 0)
+        return 0;
+
+    if (Alignment == 0)
+        Alignment = 1;
+
+    Start = Minimum;
+    Rem = Start % Alignment;
+    if (Rem != 0)
+    {
+        UINT64 Add = Alignment - Rem;
+        if (Start > 0xFFFFFFFFFFFFFFFFULL - Add)
+            return -1;
+        Start += Add;
+    }
+
+    if (Start > Maximum || (Maximum - Start) < (Length - 1))
+        return -1;
+
+    Score = ((Maximum - Start) - (Length - 1)) / Alignment + 1;
+    return (Score > MAXLONG) ? MAXLONG : (INT32)Score;
 }
 
 NTSTATUS

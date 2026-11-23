@@ -59,6 +59,9 @@ RtlCmDecodeMemIoResource(
     _In_ PCM_PARTIAL_RESOURCE_DESCRIPTOR Descriptor,
     _Out_opt_ PULONGLONG Start)
 {
+    if (!Descriptor)
+        return 0;
+
     if (Start != NULL)
         *Start = Descriptor->u.Generic.Start.QuadPart;
 
