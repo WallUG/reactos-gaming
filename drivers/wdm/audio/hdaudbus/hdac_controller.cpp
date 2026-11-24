@@ -250,7 +250,7 @@ NTSTATUS RunSingleHDACmd(PFDO_CONTEXT fdoCtx, ULONG val, ULONG* res) {
 	HDAUDIO_CODEC_TRANSFER transfer = { 0 };
 	transfer.Output.Command = val;
 
-	SklHdAudBusPrint(DEBUG_LEVEL_ERROR, DBG_IOCTL,
+	SklHdAudBusPrint(DEBUG_LEVEL_VERBOSE, DBG_IOCTL,
 		"%s: Called. Command: 0x%x\n", __func__, val);
 
 	NTSTATUS status = SendHDACmds(fdoCtx, 1, &transfer);
@@ -302,7 +302,7 @@ static void HDAFlushRIRB(PFDO_CONTEXT fdoCtx) {
 			response.IsUnsolicitedResponse = 1;
 			response.IsValid = 1;
 
-			SklHdAudBusPrint(DEBUG_LEVEL_ERROR, DBG_IOCTL,
+			SklHdAudBusPrint(DEBUG_LEVEL_VERBOSE, DBG_IOCTL,
 				"Unsol response on 0x%x: 0x%x\n", addr, response.Response);
 
 			PPDO_DEVICE_DATA codec = fdoCtx->codecs[addr];
@@ -322,7 +322,7 @@ static void HDAFlushRIRB(PFDO_CONTEXT fdoCtx) {
 				codecXfer->xfer[0]->Input.Response = rirb.response;
 				codecXfer->xfer[0]->Input.IsValid = 1;
 
-				SklHdAudBusPrint(DEBUG_LEVEL_ERROR, DBG_IOCTL,
+				SklHdAudBusPrint(DEBUG_LEVEL_VERBOSE, DBG_IOCTL,
 					"Got response on 0x%x for 0x%x: 0x%x\n", addr, codecXfer->xfer[0]->Output.Command, rirb.response);
 			}
 			else {

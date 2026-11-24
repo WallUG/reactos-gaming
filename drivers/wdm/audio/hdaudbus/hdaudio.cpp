@@ -62,7 +62,7 @@ HDA_AsyncWait(WDFWORKITEM WorkItem) {
 	WdfDeviceResumeIdle(fdoCtx->WdfDevice);
 	WdfObjectDelete(WorkItem);
 
-	SklHdAudBusPrint(DEBUG_LEVEL_VERBOSE, DBG_IOCTL, "%s exit (Count: %d)!\n", __func__);
+	SklHdAudBusPrint(DEBUG_LEVEL_VERBOSE, DBG_IOCTL, "%s exit (Count: %d)!\n", __func__, workItemContext->Count);
 }
 
 NTSTATUS
