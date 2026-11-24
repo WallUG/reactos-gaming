@@ -17,7 +17,14 @@ HKLM,"SYSTEM\CurrentControlSet\Services\NVLDDMKM","Tag",0x00010001,0x00000001
 ; El PnP engancha el driver al dispositivo con estos IDs. En QEMU el
 ; dispositivo de pruebas se presenta como 10de:128b (ver el HAL).
 HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#VEN_10DE&DEV_128B","Service",0x00000000,"NVLDDMKM"
-HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#VEN_10DE&DEV_128B","ClassGUID",0x00000000,"{4D36E97D-E325-11CE-BFC1-08002BE10318}"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#VEN_10DE&DEV_128B","ClassGUID",0x00000000,"{4D36E968-E325-11CE-BFC1-08002BE10318}"
+
+HKLM,"SYSTEM\CurrentControlSet\Services\NVLDDMKM\Device0","Device Description",0x00000000,"NVIDIA GeForce GT 710"
+HKLM,"SYSTEM\CurrentControlSet\Services\NVLDDMKM\Device0","InstalledDisplayDrivers",0x00010000,"nvd3dum","nvwgf2um"
+HKLM,"SYSTEM\CurrentControlSet\Services\NVLDDMKM\Device0","UserModeDriverName",0x00010000,"nvd3dum.dll","nvwgf2um.dll","nvwgf2um.dll"
+HKLM,"SYSTEM\CurrentControlSet\Services\NVLDDMKM\Device0","OpenGLDriverName",0x00010000,"nvoglv32.dll"
+HKLM,"SYSTEM\CurrentControlSet\Services\NVLDDMKM\Device0","OpenGLFlags",0x00010001,0x00000003
+HKLM,"SYSTEM\CurrentControlSet\Services\NVLDDMKM\Device0","OpenGLVersion",0x00010001,0x00001000
 
 ; dxgkrnl tiene que estar cuando el miniport busca \Device\DxgKrnl.
 HKLM,"SYSTEM\CurrentControlSet\Services\DXGKrnl","Start",0x00010001,0x00000000

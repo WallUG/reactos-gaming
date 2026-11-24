@@ -21,7 +21,10 @@ DisplayClassInstaller(
     SP_DEVINSTALL_PARAMS InstallParams;
     SP_DRVINFO_DATA DriverInfoData;
     HINF hInf = INVALID_HANDLE_VALUE;
+    TCHAR BaseSectionName[MAX_PATH];
     TCHAR SectionName[MAX_PATH];
+    INFCONTEXT InfContext;
+    BOOL bHasSoftwareSettings = FALSE;
     TCHAR ServiceName[MAX_SERVICE_NAME_LEN];
     TCHAR DeviceName[12];
     SP_DRVINFO_DETAIL_DATA DriverInfoDetailData;
@@ -98,10 +101,10 @@ DisplayClassInstaller(
         goto cleanup;
     }
 
-    cchMax = MAX_PATH - (sizeof(_T(".SoftwareSettings")) / sizeof(TCHAR));
+    cchMax = MAX_PATH - (sizeof(_T(".OpenGLSoftwareSettings")) / sizeof(TCHAR));
     result = SetupDiGetActualSectionToInstall(hInf,
                                               DriverInfoDetailData.SectionName,
-                                              SectionName,
+                                              BaseSectionName,
                                               cchMax,
                                               NULL,
                                               NULL);
@@ -111,6 +114,12 @@ DisplayClassInstaller(
         DPRINT("SetupDiGetActualSectionToInstall() failed with error 0x%lx\n", rc);
         goto cleanup;
     }
+    hr = StringCbCopy(SectionName, sizeof(SectionName), BaseSectionName);
+    if (FAILED(hr))
+    {
+        rc = ERROR_INSUFFICIENT_BUFFER;
+        goto cleanup;
+    }
     hr = StringCbCat(SectionName, sizeof(SectionName), _T(".SoftwareSettings"));
     if (FAILED(hr))
     {
@@ -118,43 +127,46 @@ DisplayClassInstaller(
         goto cleanup;
     }
 
-    /* Open driver registry key and create Settings subkey */
-    hDriverKey = SetupDiOpenDevRegKey(
-        DeviceInfoSet, DeviceInfoData,
-        DICS_FLAG_GLOBAL, 0, DIREG_DRV,
-        KEY_CREATE_SUB_KEY);
-    if (hDriverKey == INVALID_HANDLE_VALUE)
-    {
-        rc = GetLastError();
-        DPRINT("SetupDiOpenDevRegKey() failed with error 0x%lx\n", rc);
-        goto cleanup;
-    }
-    rc = RegCreateKeyEx(
-        hDriverKey, L"Settings",
-        0, NULL, REG_OPTION_NON_VOLATILE,
-#if _WIN32_WINNT >= 0x502
-        KEY_READ | KEY_WRITE,
-#else
-        KEY_ALL_ACCESS,
-#endif
-        NULL, &hSettingsKey, &disposition);
-    if (rc != ERROR_SUCCESS)
-    {
-        DPRINT("RegCreateKeyEx() failed with error 0x%lx\n", rc);
-        goto cleanup;
-    }
+    bHasSoftwareSettings = SetupFindFirstLine(hInf, SectionName, NULL, &InfContext);
 
-    /* Install .SoftwareSettings to Settings subkey */
-    result = SetupInstallFromInfSection(
-        InstallParams.hwndParent, hInf, SectionName,
-        SPINST_REGISTRY, hSettingsKey,
-        NULL, 0, NULL, NULL,
-        NULL, NULL);
-    if (!result)
+    if (bHasSoftwareSettings)
     {
-        rc = GetLastError();
-        DPRINT("SetupInstallFromInfSection() failed with error 0x%lx\n", rc);
-        goto cleanup;
+        hDriverKey = SetupDiOpenDevRegKey(
+            DeviceInfoSet, DeviceInfoData,
+            DICS_FLAG_GLOBAL, 0, DIREG_DRV,
+            KEY_CREATE_SUB_KEY);
+        if (hDriverKey == INVALID_HANDLE_VALUE)
+        {
+            rc = GetLastError();
+            DPRINT("SetupDiOpenDevRegKey() failed with error 0x%lx\n", rc);
+            goto cleanup;
+        }
+        rc = RegCreateKeyEx(
+            hDriverKey, L"Settings",
+            0, NULL, REG_OPTION_NON_VOLATILE,
+#if _WIN32_WINNT >= 0x502
+            KEY_READ | KEY_WRITE,
+#else
+            KEY_ALL_ACCESS,
+#endif
+            NULL, &hSettingsKey, &disposition);
+        if (rc != ERROR_SUCCESS)
+        {
+            DPRINT("RegCreateKeyEx() failed with error 0x%lx\n", rc);
+            goto cleanup;
+        }
+
+        result = SetupInstallFromInfSection(
+            InstallParams.hwndParent, hInf, SectionName,
+            SPINST_REGISTRY, hSettingsKey,
+            NULL, 0, NULL, NULL,
+            NULL, NULL);
+        if (!result)
+        {
+            rc = GetLastError();
+            DPRINT("SetupInstallFromInfSection() failed with error 0x%lx\n", rc);
+            goto cleanup;
+        }
     }
 
     /* Get service name and open service registry key */
@@ -215,19 +227,19 @@ DisplayClassInstaller(
         hDeviceSubKey = NULL;
     }
 
-    /* Install SoftwareSettings section */
-    /* Yes, we're installing this section for the second time.
-     * We don't want to create a link to Settings subkey */
-    result = SetupInstallFromInfSection(
-        InstallParams.hwndParent, hInf, SectionName,
-        SPINST_REGISTRY, hDeviceSubKey,
-        NULL, 0, NULL, NULL,
-        NULL, NULL);
-    if (!result)
+    if (bHasSoftwareSettings)
     {
-        rc = GetLastError();
-        DPRINT("SetupInstallFromInfSection() failed with error 0x%lx\n", rc);
-        goto cleanup;
+        result = SetupInstallFromInfSection(
+            InstallParams.hwndParent, hInf, SectionName,
+            SPINST_REGISTRY, hDeviceSubKey,
+            NULL, 0, NULL, NULL,
+            NULL, NULL);
+        if (!result)
+        {
+            rc = GetLastError();
+            DPRINT("SetupInstallFromInfSection() failed with error 0x%lx\n", rc);
+            goto cleanup;
+        }
     }
 
     /* Add Device Description string */
@@ -244,7 +256,16 @@ DisplayClassInstaller(
         goto cleanup;
     }
 
-    /* FIXME: install OpenGLSoftwareSettings section */
+    if (SUCCEEDED(StringCbCopy(SectionName, sizeof(SectionName), BaseSectionName)) &&
+        SUCCEEDED(StringCbCat(SectionName, sizeof(SectionName), _T(".OpenGLSoftwareSettings"))) &&
+        SetupFindFirstLine(hInf, SectionName, NULL, &InfContext))
+    {
+        SetupInstallFromInfSection(
+            InstallParams.hwndParent, hInf, SectionName,
+            SPINST_REGISTRY, hDeviceSubKey,
+            NULL, 0, NULL, NULL,
+            NULL, NULL);
+    }
 
     /* Reenumerate display devices ; this will rescan for potential new devices */
     DisplayDevice.cb = sizeof(DISPLAY_DEVICE);
