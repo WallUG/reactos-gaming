@@ -24,6 +24,14 @@ CheckDiskSpace(VOID)
     FIXME("CheckDiskSpace() stub\n");
 }
 
+EXTERN_C BOOL
+WINAPI
+InitNetworkAddressControl(VOID)
+{
+    FIXME("InitNetworkAddressControl() stub\n");
+    return TRUE;
+}
+
 /*
  * Unimplemented
  */
