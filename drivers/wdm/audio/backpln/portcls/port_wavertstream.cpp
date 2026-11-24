@@ -133,21 +133,21 @@ CPortWaveRTStreamInit::GetPhysicalPageAddress(
     IN PMDL MemoryDescriptorList,
     IN ULONG Index)
 {
-    PVOID Buffer;
     ULONG Pages;
-    PHYSICAL_ADDRESS Result, Addr;
+    PPFN_NUMBER PfnArray;
+    PHYSICAL_ADDRESS Result;
 
     Pages = ADDRESS_AND_SIZE_TO_SPAN_PAGES(0, MmGetMdlByteCount(MemoryDescriptorList));
     if (Pages <= Index)
     {
         DPRINT("OutOfBounds: Pages %u Index %u\n", Pages, Index);
-        return PHYSICAL_ADDRESS{0LL};
+        Address->QuadPart = 0;
+        Result.QuadPart = (ULONG_PTR)Address;
+        return Result;
     }
 
-    Buffer = (PUCHAR)MmGetSystemAddressForMdlSafe(MemoryDescriptorList, LowPagePriority) + (Index * PAGE_SIZE);
-
-    Addr = MmGetPhysicalAddress(Buffer);
-    Address->QuadPart = Addr.QuadPart;
+    PfnArray = MmGetMdlPfnArray(MemoryDescriptorList);
+    Address->QuadPart = ((ULONGLONG)PfnArray[Index]) << PAGE_SHIFT;
     Result.QuadPart = (ULONG_PTR)Address;
 
     return Result;

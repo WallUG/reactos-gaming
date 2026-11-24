@@ -176,7 +176,7 @@ CPortTopology::GetDeviceProperty(
         return STATUS_UNSUCCESSFUL;
     }
 
-    return IoGetDeviceProperty(m_pDeviceObject, DeviceRegistryProperty, BufferLength, PropertyBuffer, ReturnLength);
+    return PcGetDeviceProperty(m_pDeviceObject, DeviceRegistryProperty, BufferLength, PropertyBuffer, ReturnLength);
 }
 
 NTSTATUS

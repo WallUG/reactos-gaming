@@ -38,7 +38,7 @@ protected:
     friend PDEVICE_OBJECT GetDeviceObjectFromPortWaveRT(PPORTWAVERT iface);
 };
 
-static GUID InterfaceGuids[3] =
+static GUID InterfaceGuids[4] =
 {
     {
         /// KS_CATEGORY_AUDIO
@@ -51,6 +51,10 @@ static GUID InterfaceGuids[3] =
     {
         /// KSCATEGORY_CAPTURE
         0x65E8773DL, 0x8F56, 0x11D0, {0xA3, 0xB9, 0x00, 0xA0, 0xC9, 0x22, 0x31, 0x96}
+    },
+    {
+        /// KSCATEGORY_AUDIO_DEVICE
+        0xFBF6F530L, 0x07B9, 0x11D2, {0xA7, 0x1E, 0x00, 0x00, 0xF8, 0x00, 0x47, 0x88}
     }
 };
 
@@ -116,6 +120,7 @@ CPortWaveRT::QueryInterface(
     UNICODE_STRING GuidString;
 
     if (IsEqualGUIDAligned(refiid, IID_IPortWaveRT) ||
+        IsEqualGUIDAligned(refiid, IID_IPort) ||
         IsEqualGUIDAligned(refiid, IID_IUnknown))
     {
         *Output = PVOID(PPORTWAVERT(this));
@@ -180,7 +185,7 @@ CPortWaveRT::GetDeviceProperty(
         return STATUS_UNSUCCESSFUL;
     }
 
-    return IoGetDeviceProperty(m_pDeviceObject, DeviceRegistryProperty, BufferLength, PropertyBuffer, ReturnLength);
+    return PcGetDeviceProperty(m_pDeviceObject, DeviceRegistryProperty, BufferLength, PropertyBuffer, ReturnLength);
 }
 
 NTSTATUS
@@ -213,37 +218,33 @@ CPortWaveRT::Init(
         return STATUS_INVALID_PARAMETER;
     }
 
-    // Initialize port object
     m_pMiniport = Miniport;
     m_pDeviceObject = DeviceObject;
     m_bInitialized = TRUE;
     m_pResourceList = ResourceList;
-
-    // increment reference on miniport adapter
-    Miniport->AddRef();
 
     Status = Miniport->Init(UnknownAdapter, ResourceList, this);
     if (!NT_SUCCESS(Status))
     {
         DPRINT("IMiniportWaveRT_Init failed with %x\n", Status);
         Miniport->Release();
+        m_pMiniport = NULL;
         m_bInitialized = FALSE;
         return Status;
     }
 
-    // get the miniport device descriptor
     Status = Miniport->GetDescription(&m_pDescriptor);
     if (!NT_SUCCESS(Status))
     {
         DPRINT("failed to get description\n");
         Miniport->Release();
+        m_pMiniport = NULL;
         m_bInitialized = FALSE;
         return Status;
     }
 
-    // create the subdevice descriptor
     Status = PcCreateSubdeviceDescriptor(&m_SubDeviceDescriptor,
-                                         3,
+                                         4,
                                          InterfaceGuids,
                                          0,
                                          NULL,
@@ -261,28 +262,29 @@ CPortWaveRT::Init(
     {
         DPRINT("PcCreateSubdeviceDescriptor failed with %x\n", Status);
         Miniport->Release();
+        m_pMiniport = NULL;
         m_bInitialized = FALSE;
         return Status;
     }
 
-    // check if it supports IPinCount interface
+    m_SubDeviceDescriptor->UnknownMiniport = UnknownMiniport;
+
     Status = UnknownMiniport->QueryInterface(IID_IPinCount, (PVOID*)&PinCount);
     if (NT_SUCCESS(Status))
     {
-        // store IPinCount interface
         m_pPinCount = PinCount;
     }
 
-    // does the Miniport adapter support IPowerNotify interface*/
     Status = UnknownMiniport->QueryInterface(IID_IPowerNotify, (PVOID*)&PowerNotify);
     if (NT_SUCCESS(Status))
     {
-        // store reference
         m_pPowerNotify = PowerNotify;
     }
 
-    // increment reference on resource list
-    ResourceList->AddRef();
+    if (ResourceList)
+    {
+        ResourceList->AddRef();
+    }
 
     DPRINT("IPortWaveRT successfully initialized\n");
     return STATUS_SUCCESS;
@@ -331,6 +333,7 @@ CPortWaveRT::NewIrpTarget(
     if (m_Filter)
     {
         *OutTarget = (IIrpTarget*)m_Filter;
+        m_Filter->AddRef();
         return STATUS_SUCCESS;
     }
 
@@ -356,8 +359,37 @@ NTSTATUS
 NTAPI
 CPortWaveRT::ReleaseChildren()
 {
-    UNIMPLEMENTED;
-    return STATUS_UNSUCCESSFUL;
+    if (m_Filter)
+    {
+        m_Filter->Release();
+        m_Filter = NULL;
+    }
+
+    if (m_pPinCount)
+    {
+        m_pPinCount->Release();
+        m_pPinCount = NULL;
+    }
+
+    if (m_pPowerNotify)
+    {
+        m_pPowerNotify->Release();
+        m_pPowerNotify = NULL;
+    }
+
+    if (m_pResourceList)
+    {
+        m_pResourceList->Release();
+        m_pResourceList = NULL;
+    }
+
+    if (m_pMiniport)
+    {
+        m_pMiniport->Release();
+        m_pMiniport = NULL;
+    }
+
+    return STATUS_SUCCESS;
 }
 
 NTSTATUS

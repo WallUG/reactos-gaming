@@ -14,66 +14,139 @@
 class CPortPinWaveRT : public CUnknownImpl<IPortPinWaveRT>
 {
 public:
-    STDMETHODIMP QueryInterface( REFIID InterfaceId, PVOID* Interface);
+    STDMETHODIMP QueryInterface(REFIID InterfaceId, PVOID* Interface);
 
     IMP_IPortPinWaveRT;
-    CPortPinWaveRT(IUnknown *OuterUnknown){}
-    virtual ~CPortPinWaveRT(){}
+    CPortPinWaveRT(IUnknown *OuterUnknown) :
+        m_Port(NULL),
+        m_Filter(NULL),
+        m_KsPinDescriptor(NULL),
+        m_Miniport(NULL),
+        m_Stream(NULL),
+        m_PortStream(NULL),
+        m_State(KSSTATE_STOP),
+        m_Format(NULL),
+        m_ConnectDetails(NULL),
+        m_MappedBuffer(NULL),
+        m_OwnMapping(FALSE),
+        m_CommonBuffer(NULL),
+        m_CommonBufferSize(0),
+        m_CommonBufferOffset(0),
+        m_CommonBufferPos(0),
+        m_LastHwPos(0),
+        m_FrameSize(0),
+        m_IrpQueue(NULL),
+        m_Capture(FALSE),
+        m_SilenceByte(0),
+        m_TotalPackets(0),
+        m_CacheType(MmCached),
+        m_Mdl(NULL),
+        m_Descriptor(NULL),
+        m_ResetState(KSRESET_END),
+        m_TimerActive(FALSE),
+        m_HasPosReg(FALSE)
+    {
+        RtlZeroMemory(&m_Position, sizeof(m_Position));
+        RtlZeroMemory(&m_AllocatorFraming, sizeof(m_AllocatorFraming));
+        RtlZeroMemory(&m_PosReg, sizeof(m_PosReg));
+    }
+    virtual ~CPortPinWaveRT() {}
 
 protected:
+    VOID UpdateFormatMetrics(IN PKSDATAFORMAT DataFormat);
+    VOID PrefillPlaybackBuffer();
+    VOID PumpStream();
+    NTSTATUS TransitionState(IN KSSTATE NewState);
 
-    IPortWaveRT * m_Port;
-    IPortFilterWaveRT * m_Filter;
-    KSPIN_DESCRIPTOR * m_KsPinDescriptor;
+    friend NTSTATUS NTAPI PinWaveRTState(IN PIRP Irp, IN PKSIDENTIFIER Request, IN OUT PVOID Data);
+    friend NTSTATUS NTAPI PinWaveRTDataFormat(IN PIRP Irp, IN PKSIDENTIFIER Request, IN OUT PVOID Data);
+    friend NTSTATUS NTAPI PinWaveRTAudioPosition(IN PIRP Irp, IN PKSIDENTIFIER Request, IN OUT PVOID Data);
+    friend NTSTATUS NTAPI PinWaveRTAllocatorFraming(IN PIRP Irp, IN PKSIDENTIFIER Request, IN OUT PVOID Data);
+    friend NTSTATUS NTAPI PinWaveRTDRMHandler(IN PIRP Irp, IN PKSIDENTIFIER Request, IN OUT PVOID Data);
+    friend VOID NTAPI PinWaveRTPumpDpc(IN PKDPC Dpc, IN PVOID DeferredContext, IN PVOID SystemArgument1, IN PVOID SystemArgument2);
+
+    IPortWaveRT *m_Port;
+    IPortFilterWaveRT *m_Filter;
+    KSPIN_DESCRIPTOR *m_KsPinDescriptor;
     PMINIPORTWAVERT m_Miniport;
     PMINIPORTWAVERTSTREAM m_Stream;
     PPORTWAVERTSTREAM m_PortStream;
     KSSTATE m_State;
     PKSDATAFORMAT m_Format;
-    KSPIN_CONNECT * m_ConnectDetails;
+    PKSPIN_CONNECT m_ConnectDetails;
 
+    PVOID m_MappedBuffer;
+    BOOLEAN m_OwnMapping;
     PVOID m_CommonBuffer;
     ULONG m_CommonBufferSize;
     ULONG m_CommonBufferOffset;
+    ULONG m_CommonBufferPos;
+    ULONG m_LastHwPos;
+    ULONG m_FrameSize;
 
-    IIrpQueue * m_IrpQueue;
-
+    IIrpQueue *m_IrpQueue;
     BOOL m_Capture;
-
+    UCHAR m_SilenceByte;
     ULONG m_TotalPackets;
-    ULONG m_PreCompleted;
-    ULONG m_PostCompleted;
-
-    ULONGLONG m_Delay;
 
     MEMORY_CACHING_TYPE m_CacheType;
     PMDL m_Mdl;
+    KSAUDIO_POSITION m_Position;
+    KSALLOCATOR_FRAMING m_AllocatorFraming;
+    PSUBDEVICE_DESCRIPTOR m_Descriptor;
+    KSPIN_LOCK m_EventListLock;
+    LIST_ENTRY m_EventList;
+    KSRESET m_ResetState;
 
-    NTSTATUS NTAPI HandleKsProperty(IN PIRP Irp);
-    NTSTATUS NTAPI HandleKsStream(IN PIRP Irp);
-    VOID NTAPI SetStreamState(IN KSSTATE State);
-    friend VOID NTAPI SetStreamWorkerRoutine(IN PDEVICE_OBJECT  DeviceObject, IN PVOID  Context);
-    friend VOID NTAPI CloseStreamRoutine(IN PDEVICE_OBJECT  DeviceObject, IN PVOID Context);
-
+    KSPIN_LOCK m_Lock;
+    KTIMER m_Timer;
+    KDPC m_Dpc;
+    BOOLEAN m_TimerActive;
+    BOOLEAN m_HasPosReg;
+    KSRTAUDIO_HWREGISTER m_PosReg;
 };
 
-typedef struct
-{
-    CPortPinWaveRT *Pin;
-    PIO_WORKITEM WorkItem;
-    KSSTATE State;
-}SETSTREAM_CONTEXT, *PSETSTREAM_CONTEXT;
+NTSTATUS NTAPI PinWaveRTState(IN PIRP Irp, IN PKSIDENTIFIER Request, IN OUT PVOID Data);
+NTSTATUS NTAPI PinWaveRTDataFormat(IN PIRP Irp, IN PKSIDENTIFIER Request, IN OUT PVOID Data);
+NTSTATUS NTAPI PinWaveRTAudioPosition(IN PIRP Irp, IN PKSIDENTIFIER Request, IN OUT PVOID Data);
+NTSTATUS NTAPI PinWaveRTAllocatorFraming(IN PIRP Irp, IN PKSIDENTIFIER Request, IN OUT PVOID Data);
+NTSTATUS NTAPI PinWaveRTDRMHandler(IN PIRP Irp, IN PKSIDENTIFIER Request, IN OUT PVOID Data);
 
-//==================================================================================================================================
+DEFINE_KSPROPERTY_CONNECTIONSET(PinWaveRTConnectionSet, PinWaveRTState, PinWaveRTDataFormat, PinWaveRTAllocatorFraming);
+DEFINE_KSPROPERTY_AUDIOSET(PinWaveRTAudioSet, PinWaveRTAudioPosition);
+DEFINE_KSPROPERTY_DRMSET(PinWaveRTDRMSet, PinWaveRTDRMHandler);
+
+KSPROPERTY_SET PinWaveRTPropertySet[] =
+{
+    {
+        &KSPROPSETID_Connection,
+        sizeof(PinWaveRTConnectionSet) / sizeof(KSPROPERTY_ITEM),
+        (const KSPROPERTY_ITEM*)&PinWaveRTConnectionSet,
+        0,
+        NULL
+    },
+    {
+        &KSPROPSETID_Audio,
+        sizeof(PinWaveRTAudioSet) / sizeof(KSPROPERTY_ITEM),
+        (const KSPROPERTY_ITEM*)&PinWaveRTAudioSet,
+        0,
+        NULL
+    },
+    {
+        &KSPROPSETID_DrmAudioStream,
+        sizeof(PinWaveRTDRMSet) / sizeof(KSPROPERTY_ITEM),
+        (const KSPROPERTY_ITEM*)&PinWaveRTDRMSet,
+        0,
+        NULL
+    }
+};
 
 NTSTATUS
 NTAPI
 CPortPinWaveRT::QueryInterface(
-    IN  REFIID refiid,
+    IN REFIID refiid,
     OUT PVOID* Output)
 {
-    DPRINT("IServiceSink_fnQueryInterface entered\n");
-
     if (IsEqualGUIDAligned(refiid, IID_IIrpTarget) ||
         IsEqualGUIDAligned(refiid, IID_IUnknown))
     {
@@ -84,7 +157,501 @@ CPortPinWaveRT::QueryInterface(
     return STATUS_UNSUCCESSFUL;
 }
 
-//==================================================================================================================================
+VOID
+CPortPinWaveRT::UpdateFormatMetrics(
+    IN PKSDATAFORMAT DataFormat)
+{
+    ULONG FrameSize = 1764;
+    ULONG BlockAlign = 4;
+
+    m_SilenceByte = 0;
+
+    if (DataFormat && DataFormat->FormatSize >= sizeof(KSDATAFORMAT_WAVEFORMATEX))
+    {
+        PKSDATAFORMAT_WAVEFORMATEX WaveFormat = (PKSDATAFORMAT_WAVEFORMATEX)DataFormat;
+        if (WaveFormat->WaveFormatEx.nBlockAlign > 0)
+        {
+            BlockAlign = WaveFormat->WaveFormatEx.nBlockAlign;
+        }
+        if (WaveFormat->WaveFormatEx.nAvgBytesPerSec > 0)
+        {
+            FrameSize = WaveFormat->WaveFormatEx.nAvgBytesPerSec / 100;
+            if (BlockAlign > 0)
+            {
+                FrameSize = (FrameSize / BlockAlign) * BlockAlign;
+            }
+            if (FrameSize < BlockAlign)
+            {
+                FrameSize = BlockAlign;
+            }
+        }
+        if (WaveFormat->WaveFormatEx.wBitsPerSample == 8)
+        {
+            m_SilenceByte = 0x80;
+        }
+    }
+
+    m_FrameSize = FrameSize;
+    m_AllocatorFraming.FrameSize = FrameSize;
+}
+
+VOID
+CPortPinWaveRT::PrefillPlaybackBuffer()
+{
+    ULONG TargetLead;
+    ULONG ToCopy;
+    PUCHAR Src;
+    ULONG SrcSize;
+    ULONG Chunk;
+    ULONG CopyBytes;
+    KIRQL OldIrql;
+
+    if (m_Capture || !m_CommonBuffer || !m_CommonBufferSize || !m_IrpQueue)
+    {
+        return;
+    }
+
+    KeAcquireSpinLock(&m_Lock, &OldIrql);
+
+    TargetLead = m_FrameSize * 3;
+    if (TargetLead > m_CommonBufferSize / 2)
+    {
+        TargetLead = m_CommonBufferSize / 2;
+    }
+
+    ToCopy = TargetLead;
+    while (ToCopy > 0)
+    {
+        Chunk = min(ToCopy, m_CommonBufferSize - m_CommonBufferPos);
+        if (NT_SUCCESS(m_IrpQueue->GetMapping(&Src, &SrcSize)))
+        {
+            CopyBytes = min(Chunk, SrcSize);
+            RtlCopyMemory((PUCHAR)m_CommonBuffer + m_CommonBufferPos, Src, CopyBytes);
+            m_IrpQueue->UpdateMapping(CopyBytes);
+        }
+        else
+        {
+            CopyBytes = Chunk;
+            RtlFillMemory((PUCHAR)m_CommonBuffer + m_CommonBufferPos, CopyBytes, m_SilenceByte);
+        }
+
+        m_CommonBufferPos = (m_CommonBufferPos + CopyBytes) % m_CommonBufferSize;
+        ToCopy -= CopyBytes;
+    }
+
+    KeReleaseSpinLock(&m_Lock, OldIrql);
+}
+
+VOID
+CPortPinWaveRT::PumpStream()
+{
+    ULONG HwOffset = 0;
+    ULONG Delta;
+    ULONG Queued;
+    ULONG TargetLead;
+    ULONG ToCopy;
+    ULONG Avail;
+    ULONG Chunk;
+    ULONG CopyBytes;
+    PUCHAR Buffer;
+    ULONG BufferSize;
+    KSAUDIO_POSITION HwPos;
+
+    KeAcquireSpinLockAtDpcLevel(&m_Lock);
+
+    if (m_State != KSSTATE_RUN || m_ResetState != KSRESET_END ||
+        !m_Stream || !m_CommonBuffer || !m_CommonBufferSize || !m_IrpQueue)
+    {
+        KeReleaseSpinLockFromDpcLevel(&m_Lock);
+        return;
+    }
+
+    if (m_HasPosReg && m_PosReg.Register)
+    {
+        HwOffset = (*(volatile ULONG *)m_PosReg.Register) % m_CommonBufferSize;
+    }
+    else
+    {
+        RtlZeroMemory(&HwPos, sizeof(HwPos));
+        if (!NT_SUCCESS(m_Stream->GetPosition(&HwPos)))
+        {
+            KeReleaseSpinLockFromDpcLevel(&m_Lock);
+            return;
+        }
+        HwOffset = (ULONG)(HwPos.PlayOffset % m_CommonBufferSize);
+    }
+
+    if (HwOffset >= m_LastHwPos)
+    {
+        Delta = HwOffset - m_LastHwPos;
+    }
+    else
+    {
+        Delta = (m_CommonBufferSize - m_LastHwPos) + HwOffset;
+    }
+    m_LastHwPos = HwOffset;
+    m_Position.PlayOffset += Delta;
+
+    if (m_ConnectDetails->Interface.Id == KSINTERFACE_STANDARD_LOOPED_STREAMING &&
+        m_Position.WriteOffset)
+    {
+        m_Position.PlayOffset %= m_Position.WriteOffset;
+    }
+
+    if (!m_Capture)
+    {
+        TargetLead = m_FrameSize * 3;
+        if (TargetLead > m_CommonBufferSize / 2)
+        {
+            TargetLead = m_CommonBufferSize / 2;
+        }
+
+        if (m_CommonBufferPos >= HwOffset)
+        {
+            Queued = m_CommonBufferPos - HwOffset;
+        }
+        else
+        {
+            Queued = (m_CommonBufferSize - HwOffset) + m_CommonBufferPos;
+        }
+
+        if (Queued > m_CommonBufferSize - m_FrameSize)
+        {
+            m_CommonBufferPos = (HwOffset + m_FrameSize) % m_CommonBufferSize;
+            Queued = m_FrameSize;
+        }
+
+        ToCopy = (Queued < TargetLead) ? (TargetLead - Queued) : 0;
+        while (ToCopy > 0)
+        {
+            Chunk = min(ToCopy, m_CommonBufferSize - m_CommonBufferPos);
+            if (NT_SUCCESS(m_IrpQueue->GetMapping(&Buffer, &BufferSize)))
+            {
+                CopyBytes = min(Chunk, BufferSize);
+                RtlCopyMemory((PUCHAR)m_CommonBuffer + m_CommonBufferPos, Buffer, CopyBytes);
+                m_IrpQueue->UpdateMapping(CopyBytes);
+            }
+            else
+            {
+                CopyBytes = Chunk;
+                RtlFillMemory((PUCHAR)m_CommonBuffer + m_CommonBufferPos, CopyBytes, m_SilenceByte);
+            }
+
+            m_CommonBufferPos = (m_CommonBufferPos + CopyBytes) % m_CommonBufferSize;
+            ToCopy -= CopyBytes;
+        }
+    }
+    else
+    {
+        if (HwOffset >= m_CommonBufferPos)
+        {
+            Avail = HwOffset - m_CommonBufferPos;
+        }
+        else
+        {
+            Avail = (m_CommonBufferSize - m_CommonBufferPos) + HwOffset;
+        }
+
+        while (Avail > 0)
+        {
+            Chunk = min(Avail, m_CommonBufferSize - m_CommonBufferPos);
+            if (!NT_SUCCESS(m_IrpQueue->GetMapping(&Buffer, &BufferSize)))
+            {
+                break;
+            }
+
+            CopyBytes = min(Chunk, BufferSize);
+            RtlCopyMemory(Buffer, (PUCHAR)m_CommonBuffer + m_CommonBufferPos, CopyBytes);
+            m_IrpQueue->UpdateMapping(CopyBytes);
+            m_CommonBufferPos = (m_CommonBufferPos + CopyBytes) % m_CommonBufferSize;
+            Avail -= CopyBytes;
+        }
+    }
+
+    KeReleaseSpinLockFromDpcLevel(&m_Lock);
+}
+
+VOID
+NTAPI
+PinWaveRTPumpDpc(
+    IN PKDPC Dpc,
+    IN PVOID DeferredContext,
+    IN PVOID SystemArgument1,
+    IN PVOID SystemArgument2)
+{
+    CPortPinWaveRT *Pin = (CPortPinWaveRT *)DeferredContext;
+    if (Pin)
+    {
+        Pin->PumpStream();
+    }
+}
+
+NTSTATUS
+CPortPinWaveRT::TransitionState(
+    IN KSSTATE NewState)
+{
+    NTSTATUS Status = STATUS_SUCCESS;
+    KSSTATE CurState = m_State;
+    LARGE_INTEGER DueTime;
+
+    if (!m_Stream)
+    {
+        return STATUS_UNSUCCESSFUL;
+    }
+
+    if (CurState == NewState)
+    {
+        return STATUS_SUCCESS;
+    }
+
+    if (CurState == KSSTATE_RUN && NewState != KSSTATE_RUN)
+    {
+        if (m_TimerActive)
+        {
+            KeCancelTimer(&m_Timer);
+            KeFlushQueuedDpcs();
+            m_TimerActive = FALSE;
+        }
+    }
+
+    while (CurState < NewState)
+    {
+        KSSTATE Next = (KSSTATE)((ULONG)CurState + 1);
+        if (Next == KSSTATE_RUN)
+        {
+            PrefillPlaybackBuffer();
+        }
+        Status = m_Stream->SetState(Next);
+        if (!NT_SUCCESS(Status))
+        {
+            return Status;
+        }
+        CurState = Next;
+        m_State = CurState;
+    }
+
+    while (CurState > NewState)
+    {
+        KSSTATE Next = (KSSTATE)((ULONG)CurState - 1);
+        Status = m_Stream->SetState(Next);
+        if (!NT_SUCCESS(Status))
+        {
+            return Status;
+        }
+        CurState = Next;
+        m_State = CurState;
+    }
+
+    if (NewState == KSSTATE_RUN)
+    {
+        DueTime.QuadPart = -10 * 10000LL;
+        m_TimerActive = TRUE;
+        KeSetTimerEx(&m_Timer, DueTime, 10, &m_Dpc);
+    }
+    else if (NewState == KSSTATE_STOP)
+    {
+        if (m_CommonBuffer && m_CommonBufferSize)
+        {
+            RtlFillMemory(m_CommonBuffer, m_CommonBufferSize, m_SilenceByte);
+        }
+        if (m_IrpQueue)
+        {
+            m_IrpQueue->CancelBuffers();
+        }
+        m_Position.PlayOffset = 0;
+        m_Position.WriteOffset = 0;
+        m_CommonBufferPos = 0;
+        m_LastHwPos = 0;
+    }
+
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS
+NTAPI
+PinWaveRTDRMHandler(
+    IN PIRP Irp,
+    IN PKSIDENTIFIER Request,
+    IN OUT PVOID Data)
+{
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS
+NTAPI
+PinWaveRTAllocatorFraming(
+    IN PIRP Irp,
+    IN PKSIDENTIFIER Request,
+    IN OUT PVOID Data)
+{
+    CPortPinWaveRT *Pin;
+    PSUBDEVICE_DESCRIPTOR Descriptor;
+
+    Descriptor = (PSUBDEVICE_DESCRIPTOR)KSPROPERTY_ITEM_IRP_STORAGE(Irp);
+    PC_ASSERT(Descriptor);
+    PC_ASSERT(Descriptor->PortPin);
+
+    Pin = (CPortPinWaveRT*)Descriptor->PortPin;
+
+    if (Request->Flags & KSPROPERTY_TYPE_GET)
+    {
+        RtlMoveMemory(Data, &Pin->m_AllocatorFraming, sizeof(KSALLOCATOR_FRAMING));
+        Irp->IoStatus.Information = sizeof(KSALLOCATOR_FRAMING);
+        return STATUS_SUCCESS;
+    }
+
+    return STATUS_NOT_SUPPORTED;
+}
+
+NTSTATUS
+NTAPI
+PinWaveRTAudioPosition(
+    IN PIRP Irp,
+    IN PKSIDENTIFIER Request,
+    IN OUT PVOID Data)
+{
+    CPortPinWaveRT *Pin;
+    PSUBDEVICE_DESCRIPTOR Descriptor;
+    PKSAUDIO_POSITION Position;
+
+    Descriptor = (PSUBDEVICE_DESCRIPTOR)KSPROPERTY_ITEM_IRP_STORAGE(Irp);
+    PC_ASSERT(Descriptor);
+    PC_ASSERT(Descriptor->PortPin);
+
+    Pin = (CPortPinWaveRT*)Descriptor->PortPin;
+
+    if (Request->Flags & KSPROPERTY_TYPE_GET)
+    {
+        Position = (PKSAUDIO_POSITION)Data;
+        if (Pin->m_ConnectDetails->Interface.Id == KSINTERFACE_STANDARD_LOOPED_STREAMING)
+        {
+            Position->PlayOffset = Pin->m_Position.PlayOffset;
+            Position->WriteOffset = (ULONGLONG)Pin->m_IrpQueue->GetCurrentIrpOffset();
+        }
+        else
+        {
+            RtlMoveMemory(Data, &Pin->m_Position, sizeof(KSAUDIO_POSITION));
+        }
+
+        Irp->IoStatus.Information = sizeof(KSAUDIO_POSITION);
+        return STATUS_SUCCESS;
+    }
+
+    return STATUS_NOT_SUPPORTED;
+}
+
+NTSTATUS
+NTAPI
+PinWaveRTState(
+    IN PIRP Irp,
+    IN PKSIDENTIFIER Request,
+    IN OUT PVOID Data)
+{
+    NTSTATUS Status;
+    CPortPinWaveRT *Pin;
+    PSUBDEVICE_DESCRIPTOR Descriptor;
+    PKSSTATE State = (PKSSTATE)Data;
+
+    Descriptor = (PSUBDEVICE_DESCRIPTOR)KSPROPERTY_ITEM_IRP_STORAGE(Irp);
+    PC_ASSERT(Descriptor);
+    PC_ASSERT(Descriptor->PortPin);
+
+    Pin = (CPortPinWaveRT*)Descriptor->PortPin;
+
+    if (Request->Flags & KSPROPERTY_TYPE_SET)
+    {
+        Status = Pin->TransitionState(*State);
+        if (NT_SUCCESS(Status))
+        {
+            Irp->IoStatus.Information = sizeof(KSSTATE);
+        }
+        return Status;
+    }
+    else if (Request->Flags & KSPROPERTY_TYPE_GET)
+    {
+        *State = Pin->m_State;
+        Irp->IoStatus.Information = sizeof(KSSTATE);
+        return STATUS_SUCCESS;
+    }
+
+    return STATUS_NOT_SUPPORTED;
+}
+
+NTSTATUS
+NTAPI
+PinWaveRTDataFormat(
+    IN PIRP Irp,
+    IN PKSIDENTIFIER Request,
+    IN OUT PVOID Data)
+{
+    NTSTATUS Status = STATUS_UNSUCCESSFUL;
+    CPortPinWaveRT *Pin;
+    PSUBDEVICE_DESCRIPTOR Descriptor;
+    PIO_STACK_LOCATION IoStack;
+
+    IoStack = IoGetCurrentIrpStackLocation(Irp);
+    Descriptor = (PSUBDEVICE_DESCRIPTOR)KSPROPERTY_ITEM_IRP_STORAGE(Irp);
+    PC_ASSERT(Descriptor);
+    PC_ASSERT(Descriptor->PortPin);
+
+    Pin = (CPortPinWaveRT*)Descriptor->PortPin;
+
+    if (Request->Flags & KSPROPERTY_TYPE_SET)
+    {
+        PKSDATAFORMAT NewDataFormat;
+        PKSDATAFORMAT DataFormat = (PKSDATAFORMAT)Irp->UserBuffer;
+        ULONG Size = min(Pin->m_Format->FormatSize, DataFormat->FormatSize);
+
+        if (DataFormat->FormatSize == Pin->m_Format->FormatSize &&
+            RtlCompareMemory(DataFormat, Pin->m_Format, Size) == Size)
+        {
+            Irp->IoStatus.Information = DataFormat->FormatSize;
+            return STATUS_SUCCESS;
+        }
+
+        NewDataFormat = (PKSDATAFORMAT)AllocateItem(NonPagedPool, DataFormat->FormatSize, TAG_PORTCLASS);
+        if (!NewDataFormat)
+        {
+            return STATUS_NO_MEMORY;
+        }
+
+        RtlMoveMemory(NewDataFormat, DataFormat, DataFormat->FormatSize);
+
+        Status = Pin->m_Stream->SetFormat(NewDataFormat);
+        if (NT_SUCCESS(Status))
+        {
+            FreeItem(Pin->m_Format, TAG_PORTCLASS);
+            Pin->m_Format = NewDataFormat;
+            Pin->UpdateFormatMetrics(NewDataFormat);
+            Irp->IoStatus.Information = NewDataFormat->FormatSize;
+        }
+        else
+        {
+            FreeItem(NewDataFormat, TAG_PORTCLASS);
+        }
+
+        return Status;
+    }
+    else if (Request->Flags & KSPROPERTY_TYPE_GET)
+    {
+        if (!Pin->m_Format)
+        {
+            return STATUS_UNSUCCESSFUL;
+        }
+
+        if (Pin->m_Format->FormatSize > IoStack->Parameters.DeviceIoControl.OutputBufferLength)
+        {
+            Irp->IoStatus.Information = Pin->m_Format->FormatSize;
+            return STATUS_MORE_ENTRIES;
+        }
+
+        RtlMoveMemory(Data, Pin->m_Format, Pin->m_Format->FormatSize);
+        Irp->IoStatus.Information = Pin->m_Format->FormatSize;
+        return STATUS_SUCCESS;
+    }
+
+    return STATUS_NOT_SUPPORTED;
+}
 
 NTSTATUS
 NTAPI
@@ -103,228 +670,79 @@ CPortPinWaveRT::NewIrpTarget(
 
 NTSTATUS
 NTAPI
-CPortPinWaveRT::HandleKsProperty(
-    IN PIRP Irp)
-{
-    PKSPROPERTY Property;
-    NTSTATUS Status;
-    UNICODE_STRING GuidString;
-    PIO_STACK_LOCATION IoStack;
-
-    IoStack = IoGetCurrentIrpStackLocation(Irp);
-
-    DPRINT("IPortPinWave_HandleKsProperty entered\n");
-
-    if (IoStack->Parameters.DeviceIoControl.InputBufferLength < sizeof(KSPROPERTY))
-    {
-        Irp->IoStatus.Information = 0;
-        Irp->IoStatus.Status = STATUS_INVALID_PARAMETER;
-        IoCompleteRequest(Irp, IO_NO_INCREMENT);
-        return STATUS_INVALID_PARAMETER;
-    }
-
-    Property = (PKSPROPERTY)IoStack->Parameters.DeviceIoControl.Type3InputBuffer;
-
-    if (IsEqualGUIDAligned(Property->Set, KSPROPSETID_Connection))
-    {
-        if (Property->Id == KSPROPERTY_CONNECTION_STATE)
-        {
-            PKSSTATE State = (PKSSTATE)Irp->UserBuffer;
-
-            if (IoStack->Parameters.DeviceIoControl.OutputBufferLength < sizeof(KSSTATE))
-            {
-                Irp->IoStatus.Information = sizeof(KSSTATE);
-                Irp->IoStatus.Status = STATUS_BUFFER_TOO_SMALL;
-                IoCompleteRequest(Irp, IO_NO_INCREMENT);
-                return STATUS_BUFFER_TOO_SMALL;
-            }
-
-            if (Property->Flags & KSPROPERTY_TYPE_SET)
-            {
-                Status = STATUS_UNSUCCESSFUL;
-                Irp->IoStatus.Information = 0;
-
-                if (m_Stream)
-                {
-                    Status = m_Stream->SetState(*State);
-
-                    DPRINT("Setting state %u %x\n", *State, Status);
-                    if (NT_SUCCESS(Status))
-                    {
-                        m_State = *State;
-                    }
-                }
-                Irp->IoStatus.Status = Status;
-                IoCompleteRequest(Irp, IO_NO_INCREMENT);
-                return Status;
-            }
-            else if (Property->Flags & KSPROPERTY_TYPE_GET)
-            {
-                *State = m_State;
-                Irp->IoStatus.Information = sizeof(KSSTATE);
-                Irp->IoStatus.Status = STATUS_SUCCESS;
-                IoCompleteRequest(Irp, IO_NO_INCREMENT);
-                return STATUS_SUCCESS;
-            }
-        }
-        else if (Property->Id == KSPROPERTY_CONNECTION_DATAFORMAT)
-        {
-            PKSDATAFORMAT DataFormat = (PKSDATAFORMAT)Irp->UserBuffer;
-            if (Property->Flags & KSPROPERTY_TYPE_SET)
-            {
-                PKSDATAFORMAT NewDataFormat;
-                if (!RtlCompareMemory(DataFormat, m_Format, DataFormat->FormatSize))
-                {
-                    Irp->IoStatus.Information = DataFormat->FormatSize;
-                    Irp->IoStatus.Status = STATUS_SUCCESS;
-                    IoCompleteRequest(Irp, IO_NO_INCREMENT);
-                    return STATUS_SUCCESS;
-                }
-
-                NewDataFormat = (PKSDATAFORMAT)AllocateItem(NonPagedPool, DataFormat->FormatSize, TAG_PORTCLASS);
-                if (!NewDataFormat)
-                {
-                    Irp->IoStatus.Information = 0;
-                    Irp->IoStatus.Status = STATUS_NO_MEMORY;
-                    IoCompleteRequest(Irp, IO_NO_INCREMENT);
-                    return STATUS_NO_MEMORY;
-                }
-                RtlMoveMemory(NewDataFormat, DataFormat, DataFormat->FormatSize);
-
-                if (m_Stream)
-                {
-#if 0
-                    ASSERT(KeGetCurrentIrql() == PASSIVE_LEVEL);
-                    ASSERT(NewDataFormat->FormatSize == sizeof(KSDATAFORMAT_WAVEFORMATEX));
-                    ASSERT(IsEqualGUIDAligned(&((PKSDATAFORMAT_WAVEFORMATEX)NewDataFormat)->DataFormat.MajorFormat, &KSDATAFORMAT_TYPE_AUDIO));
-                    ASSERT(IsEqualGUIDAligned(&((PKSDATAFORMAT_WAVEFORMATEX)NewDataFormat)->DataFormat.SubFormat, &KSDATAFORMAT_SUBTYPE_PCM));
-                    ASSERT(IsEqualGUIDAligned(&((PKSDATAFORMAT_WAVEFORMATEX)NewDataFormat)->DataFormat.Specifier, &KSDATAFORMAT_SPECIFIER_WAVEFORMATEX));
-
-                    ASSERT(m_State == KSSTATE_STOP);
-#endif
-                    DPRINT("NewDataFormat: Channels %u Bits %u Samples %u\n", ((PKSDATAFORMAT_WAVEFORMATEX)NewDataFormat)->WaveFormatEx.nChannels,
-                                                                                 ((PKSDATAFORMAT_WAVEFORMATEX)NewDataFormat)->WaveFormatEx.wBitsPerSample,
-                                                                                 ((PKSDATAFORMAT_WAVEFORMATEX)NewDataFormat)->WaveFormatEx.nSamplesPerSec);
-
-                    Status = m_Stream->SetFormat(NewDataFormat);
-                    if (NT_SUCCESS(Status))
-                    {
-                        if (m_Format)
-                            FreeItem(m_Format, TAG_PORTCLASS);
-
-                        m_Format = NewDataFormat;
-                        Irp->IoStatus.Information = DataFormat->FormatSize;
-                        Irp->IoStatus.Status = STATUS_SUCCESS;
-                        IoCompleteRequest(Irp, IO_NO_INCREMENT);
-                        return STATUS_SUCCESS;
-                    }
-                }
-                DPRINT("Failed to set format\n");
-                Irp->IoStatus.Information = 0;
-                Irp->IoStatus.Status = STATUS_UNSUCCESSFUL;
-                IoCompleteRequest(Irp, IO_NO_INCREMENT);
-                return STATUS_UNSUCCESSFUL;
-            }
-            else if (Property->Flags & KSPROPERTY_TYPE_GET)
-            {
-                if (!m_Format)
-                {
-                    DPRINT("No format\n");
-                    Irp->IoStatus.Information = 0;
-                    Irp->IoStatus.Status = STATUS_UNSUCCESSFUL;
-                    IoCompleteRequest(Irp, IO_NO_INCREMENT);
-                    return STATUS_UNSUCCESSFUL;
-                }
-                if (m_Format->FormatSize > IoStack->Parameters.DeviceIoControl.OutputBufferLength)
-                {
-                    Irp->IoStatus.Information = m_Format->FormatSize;
-                    Irp->IoStatus.Status = STATUS_BUFFER_TOO_SMALL;
-                    IoCompleteRequest(Irp, IO_NO_INCREMENT);
-                    return STATUS_BUFFER_TOO_SMALL;
-                }
-
-                RtlMoveMemory(DataFormat, m_Format, m_Format->FormatSize);
-                Irp->IoStatus.Information = DataFormat->FormatSize;
-                Irp->IoStatus.Status = STATUS_SUCCESS;
-                IoCompleteRequest(Irp, IO_NO_INCREMENT);
-                return STATUS_SUCCESS;
-            }
-        }
-
-    }
-    RtlStringFromGUID(Property->Set, &GuidString);
-    DPRINT("Unhandled property Set |%S| Id %u Flags %x\n", GuidString.Buffer, Property->Id, Property->Flags);
-    RtlFreeUnicodeString(&GuidString);
-
-    Irp->IoStatus.Status = STATUS_NOT_IMPLEMENTED;
-    Irp->IoStatus.Information = 0;
-    IoCompleteRequest(Irp, IO_NO_INCREMENT);
-    return STATUS_NOT_IMPLEMENTED;
-}
-
-NTSTATUS
-NTAPI
-CPortPinWaveRT::HandleKsStream(
-    IN PIRP Irp)
-{
-    DPRINT("IPortPinWaveRT_HandleKsStream entered State %u Stream %p is UNIMPLEMENTED\n", m_State, m_Stream);
-
-    return STATUS_PENDING;
-}
-
-NTSTATUS
-NTAPI
 CPortPinWaveRT::DeviceIoControl(
     IN PDEVICE_OBJECT DeviceObject,
     IN PIRP Irp)
 {
     PIO_STACK_LOCATION IoStack;
+    NTSTATUS Status = STATUS_NOT_SUPPORTED;
+    ULONG Data = 0;
+    KSRESET ResetValue;
 
     IoStack = IoGetCurrentIrpStackLocation(Irp);
 
-    switch (IoStack->Parameters.DeviceIoControl.IoControlCode)
+    if (IoStack->Parameters.DeviceIoControl.IoControlCode == IOCTL_KS_PROPERTY)
     {
-        case IOCTL_KS_PROPERTY:
-            return HandleKsProperty(Irp);
+        Status = PcHandlePropertyWithTable(Irp,
+                                           m_Descriptor->FilterPropertySetCount,
+                                           m_Descriptor->FilterPropertySet,
+                                           m_Descriptor);
+    }
+    else if (IoStack->Parameters.DeviceIoControl.IoControlCode == IOCTL_KS_ENABLE_EVENT)
+    {
+        Status = PcHandleEnableEventWithTable(Irp, m_Descriptor);
+    }
+    else if (IoStack->Parameters.DeviceIoControl.IoControlCode == IOCTL_KS_DISABLE_EVENT)
+    {
+        Status = PcHandleDisableEventWithTable(Irp, m_Descriptor);
+    }
+    else if (IoStack->Parameters.DeviceIoControl.IoControlCode == IOCTL_KS_RESET_STATE)
+    {
+        Status = KsAcquireResetValue(Irp, &ResetValue);
+        if (NT_SUCCESS(Status))
+        {
+            if (ResetValue == KSRESET_BEGIN)
+            {
+                m_ResetState = KSRESET_BEGIN;
+                m_IrpQueue->CancelBuffers();
+            }
+            else if (ResetValue == KSRESET_END)
+            {
+                m_ResetState = KSRESET_END;
+            }
+        }
+    }
+    else if (IoStack->Parameters.DeviceIoControl.IoControlCode == IOCTL_KS_WRITE_STREAM ||
+             IoStack->Parameters.DeviceIoControl.IoControlCode == IOCTL_KS_READ_STREAM)
+    {
+        InterlockedIncrement((PLONG)&m_TotalPackets);
 
-        case IOCTL_KS_ENABLE_EVENT:
-            /* FIXME UNIMPLEMENTED */
-            UNIMPLEMENTED_ONCE;
-            break;
-
-        case IOCTL_KS_DISABLE_EVENT:
-            /* FIXME UNIMPLEMENTED */
-            UNIMPLEMENTED_ONCE;
-            break;
-
-        case IOCTL_KS_HANDSHAKE:
-            /* FIXME UNIMPLEMENTED */
-            UNIMPLEMENTED_ONCE;
-            break;
-
-        case IOCTL_KS_METHOD:
-            /* FIXME UNIMPLEMENTED */
-            UNIMPLEMENTED_ONCE;
-            return KsDefaultDeviceIoCompletion(DeviceObject, Irp);
-
-        case IOCTL_KS_RESET_STATE:
-            /* FIXME UNIMPLEMENTED */
-            UNIMPLEMENTED_ONCE;
-            break;
-
-        case IOCTL_KS_WRITE_STREAM:
-        case IOCTL_KS_READ_STREAM:
-            return HandleKsStream(Irp);
-
-        default:
-            return KsDefaultDeviceIoCompletion(DeviceObject, Irp);
+        if (m_ResetState == KSRESET_END)
+        {
+            Status = m_IrpQueue->AddMapping(Irp, &Data);
+            if (NT_SUCCESS(Status))
+            {
+                m_Position.WriteOffset += Data;
+                Status = STATUS_PENDING;
+            }
+        }
+        else
+        {
+            Status = STATUS_DEVICE_NOT_READY;
+        }
+    }
+    else
+    {
+        return KsDefaultDeviceIoCompletion(DeviceObject, Irp);
     }
 
-    Irp->IoStatus.Information = 0;
-    Irp->IoStatus.Status = STATUS_UNSUCCESSFUL;
-    IoCompleteRequest(Irp, IO_NO_INCREMENT);
+    if (Status != STATUS_PENDING)
+    {
+        Irp->IoStatus.Status = Status;
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+    }
 
-    return STATUS_UNSUCCESSFUL;
+    return Status;
 }
 
 NTSTATUS
@@ -354,125 +772,88 @@ CPortPinWaveRT::Flush(
     return KsDispatchInvalidDeviceRequest(DeviceObject, Irp);
 }
 
-VOID
-NTAPI
-CloseStreamRoutine(
-    IN PDEVICE_OBJECT  DeviceObject,
-    IN PVOID Context)
-{
-    PMINIPORTWAVERTSTREAM Stream;
-    NTSTATUS Status;
-    ISubdevice *ISubDevice;
-    PSUBDEVICE_DESCRIPTOR Descriptor;
-    CPortPinWaveRT * This;
-    PCLOSESTREAM_CONTEXT Ctx = (PCLOSESTREAM_CONTEXT)Context;
-
-    This = (CPortPinWaveRT*)Ctx->Pin;
-
-    if (This->m_Stream)
-    {
-        if (This->m_State != KSSTATE_STOP)
-        {
-            This->m_Stream->SetState(KSSTATE_STOP);
-            KeStallExecutionProcessor(10);
-        }
-    }
-
-    Status = This->m_Port->QueryInterface(IID_ISubdevice, (PVOID*)&ISubDevice);
-    if (NT_SUCCESS(Status))
-    {
-        Status = ISubDevice->GetDescriptor(&Descriptor);
-        if (NT_SUCCESS(Status))
-        {
-            Descriptor->Factory.Instances[This->m_ConnectDetails->PinId].CurrentPinInstanceCount--;
-        }
-        ISubDevice->Release();
-    }
-
-    if (This->m_Format)
-    {
-        FreeItem(This->m_Format, TAG_PORTCLASS);
-        This->m_Format = NULL;
-    }
-
-    if (This->m_IrpQueue)
-    {
-        This->m_IrpQueue->Release();
-    }
-
-    // complete the irp
-    Ctx->Irp->IoStatus.Information = 0;
-    Ctx->Irp->IoStatus.Status = STATUS_SUCCESS;
-    IoCompleteRequest(Ctx->Irp, IO_NO_INCREMENT);
-
-    // free the work item
-    IoFreeWorkItem(Ctx->WorkItem);
-
-    // free work item ctx
-    FreeItem(Ctx, TAG_PORTCLASS);
-
-    if (This->m_Stream)
-    {
-        Stream = This->m_Stream;
-        This->m_Stream = NULL;
-        DPRINT("Closing stream at Irql %u\n", KeGetCurrentIrql());
-        Stream->Release();
-    }
-}
-
 NTSTATUS
 NTAPI
 CPortPinWaveRT::Close(
     IN PDEVICE_OBJECT DeviceObject,
     IN PIRP Irp)
 {
-    PCLOSESTREAM_CONTEXT Ctx;
+    PC_ASSERT_IRQL(PASSIVE_LEVEL);
+
+    if (m_TimerActive)
+    {
+        KeCancelTimer(&m_Timer);
+        KeFlushQueuedDpcs();
+        m_TimerActive = FALSE;
+    }
 
     if (m_Stream)
     {
-        Ctx = (PCLOSESTREAM_CONTEXT)AllocateItem(NonPagedPool, sizeof(CLOSESTREAM_CONTEXT), TAG_PORTCLASS);
-        if (!Ctx)
+        if (m_State != KSSTATE_STOP)
         {
-            DPRINT("Failed to allocate stream context\n");
-            goto cleanup;
+            TransitionState(KSSTATE_STOP);
+        }
+    }
+
+    if (m_IrpQueue)
+    {
+        m_IrpQueue->CancelBuffers();
+        m_IrpQueue->Release();
+        m_IrpQueue = NULL;
+    }
+
+    if (m_Stream)
+    {
+        if (m_Mdl)
+        {
+            if (m_OwnMapping && m_MappedBuffer)
+            {
+                MmUnmapLockedPages(m_MappedBuffer, m_Mdl);
+                m_OwnMapping = FALSE;
+                m_MappedBuffer = NULL;
+            }
+            m_Stream->FreeAudioBuffer(m_Mdl, m_CommonBufferSize);
+            m_Mdl = NULL;
+            m_CommonBuffer = NULL;
+            m_CommonBufferSize = 0;
         }
 
-        Ctx->WorkItem = IoAllocateWorkItem(DeviceObject);
-        if (!Ctx->WorkItem)
-        {
-            DPRINT("Failed to allocate work item\n");
-            goto cleanup;
-        }
+        m_Stream->Release();
+        m_Stream = NULL;
+    }
 
-        Ctx->Irp = Irp;
-        Ctx->Pin = this;
+    if (m_PortStream)
+    {
+        m_PortStream->Release();
+        m_PortStream = NULL;
+    }
 
-        IoMarkIrpPending(Irp);
-        Irp->IoStatus.Information = 0;
-        Irp->IoStatus.Status = STATUS_PENDING;
+    if (m_Format)
+    {
+        FreeItem(m_Format, TAG_PORTCLASS);
+        m_Format = NULL;
+    }
 
-        // defer work item
-        IoQueueWorkItem(Ctx->WorkItem, CloseStreamRoutine, DelayedWorkQueue, (PVOID)Ctx);
-        // Return result
-        return STATUS_PENDING;
+    if (m_Filter)
+    {
+        m_Filter->FreePin((PPORTPINWAVERT)this);
+        m_Filter->Release();
+        m_Filter = NULL;
+    }
+
+    if (m_Port)
+    {
+        m_Port->Release();
+        m_Port = NULL;
     }
 
     Irp->IoStatus.Information = 0;
     Irp->IoStatus.Status = STATUS_SUCCESS;
     IoCompleteRequest(Irp, IO_NO_INCREMENT);
 
+    delete this;
+
     return STATUS_SUCCESS;
-
-cleanup:
-
-    if (Ctx)
-        FreeItem(Ctx, TAG_PORTCLASS);
-
-    Irp->IoStatus.Information = 0;
-    Irp->IoStatus.Status = STATUS_UNSUCCESSFUL;
-    IoCompleteRequest(Irp, IO_NO_INCREMENT);
-    return STATUS_UNSUCCESSFUL;
-
 }
 
 NTSTATUS
@@ -506,7 +887,7 @@ CPortPinWaveRT::FastDeviceIoControl(
     OUT PIO_STATUS_BLOCK StatusBlock,
     IN PDEVICE_OBJECT DeviceObject)
 {
-    return FALSE;
+    return KsDispatchFastIoDeviceControlFailure(FileObject, Wait, InputBuffer, InputBufferLength, OutputBuffer, OutputBufferLength, IoControlCode, StatusBlock, DeviceObject);
 }
 
 BOOLEAN
@@ -521,7 +902,7 @@ CPortPinWaveRT::FastRead(
     OUT PIO_STATUS_BLOCK StatusBlock,
     IN PDEVICE_OBJECT DeviceObject)
 {
-    return FALSE;
+    return KsDispatchFastReadFailure(FileObject, FileOffset, Length, Wait, LockKey, Buffer, StatusBlock, DeviceObject);
 }
 
 BOOLEAN
@@ -536,7 +917,7 @@ CPortPinWaveRT::FastWrite(
     OUT PIO_STATUS_BLOCK StatusBlock,
     IN PDEVICE_OBJECT DeviceObject)
 {
-    return FALSE;
+    return KsDispatchFastReadFailure(FileObject, FileOffset, Length, Wait, LockKey, Buffer, StatusBlock, DeviceObject);
 }
 
 NTSTATUS
@@ -552,25 +933,42 @@ CPortPinWaveRT::Init(
     PKSDATAFORMAT DataFormat;
     BOOLEAN Capture;
     KSRTAUDIO_HWLATENCY Latency;
+    ISubdevice *Subdevice = NULL;
+    PSUBDEVICE_DESCRIPTOR SubDeviceDescriptor = NULL;
+    ULONG RequestedSize;
+    PVOID MappedBuffer;
 
-    Port->AddRef();
-    Filter->AddRef();
-
-    m_Port = Port;
-    m_Filter = Filter;
     m_KsPinDescriptor = KsPinDescriptor;
     m_ConnectDetails = ConnectDetails;
     m_Miniport = GetWaveRTMiniport(Port);
 
     DataFormat = (PKSDATAFORMAT)(ConnectDetails + 1);
 
-    DPRINT("CPortPinWaveRT::Init entered\n");
+    if (KsPinDescriptor->Communication == KSPIN_COMMUNICATION_SINK &&
+        KsPinDescriptor->DataFlow == KSPIN_DATAFLOW_IN)
+    {
+        Capture = FALSE;
+    }
+    else if (KsPinDescriptor->Communication == KSPIN_COMMUNICATION_SINK &&
+             KsPinDescriptor->DataFlow == KSPIN_DATAFLOW_OUT)
+    {
+        Capture = TRUE;
+    }
+    else
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    m_Capture = Capture;
 
     m_Format = (PKSDATAFORMAT)AllocateItem(NonPagedPool, DataFormat->FormatSize, TAG_PORTCLASS);
     if (!m_Format)
+    {
         return STATUS_INSUFFICIENT_RESOURCES;
-
+    }
     RtlMoveMemory(m_Format, DataFormat, DataFormat->FormatSize);
+
+    UpdateFormatMetrics(m_Format);
 
     Status = NewIrpQueue(&m_IrpQueue);
     if (!NT_SUCCESS(Status))
@@ -578,7 +976,7 @@ CPortPinWaveRT::Init(
         goto cleanup;
     }
 
-    Status = m_IrpQueue->Init(ConnectDetails, KsPinDescriptor, 0, 0, FALSE);
+    Status = m_IrpQueue->Init(ConnectDetails, KsPinDescriptor, m_FrameSize, 0, FALSE);
     if (!NT_SUCCESS(Status))
     {
         goto cleanup;
@@ -590,53 +988,154 @@ CPortPinWaveRT::Init(
         goto cleanup;
     }
 
-    if (KsPinDescriptor->Communication == KSPIN_COMMUNICATION_SINK && KsPinDescriptor->DataFlow == KSPIN_DATAFLOW_IN)
+    Status = m_Miniport->NewStream(&m_Stream, m_PortStream, ConnectDetails->PinId, Capture, m_Format);
+    if (!NT_SUCCESS(Status))
     {
-        Capture = FALSE;
+        goto cleanup;
     }
-    else if (KsPinDescriptor->Communication == KSPIN_COMMUNICATION_SINK && KsPinDescriptor->DataFlow == KSPIN_DATAFLOW_OUT)
+
+    Status = Port->QueryInterface(IID_ISubdevice, (PVOID*)&Subdevice);
+    if (!NT_SUCCESS(Status))
     {
-        Capture = TRUE;
+        goto cleanup;
+    }
+
+    Status = Subdevice->GetDescriptor(&SubDeviceDescriptor);
+    if (!NT_SUCCESS(Status))
+    {
+        Subdevice->Release();
+        goto cleanup;
+    }
+
+    InitializeListHead(&m_EventList);
+    KeInitializeSpinLock(&m_EventListLock);
+
+    Status = PcCreateSubdeviceDescriptor(&m_Descriptor,
+                                         SubDeviceDescriptor->InterfaceCount,
+                                         SubDeviceDescriptor->Interfaces,
+                                         0,
+                                         NULL,
+                                         sizeof(PinWaveRTPropertySet) / sizeof(KSPROPERTY_SET),
+                                         PinWaveRTPropertySet,
+                                         0,
+                                         0,
+                                         0,
+                                         NULL,
+                                         0,
+                                         NULL,
+                                         SubDeviceDescriptor->DeviceDescriptor);
+    Subdevice->Release();
+    if (!NT_SUCCESS(Status))
+    {
+        goto cleanup;
+    }
+
+    m_Descriptor->UnknownStream = (PUNKNOWN)m_Stream;
+    m_Descriptor->UnknownMiniport = SubDeviceDescriptor->UnknownMiniport;
+    m_Descriptor->PortPin = (PVOID)this;
+    m_Descriptor->EventList = &m_EventList;
+    m_Descriptor->EventListLock = &m_EventListLock;
+
+    m_Stream->GetHWLatency(&Latency);
+
+    RequestedSize = m_FrameSize * 8;
+    if (RequestedSize < 16384)
+    {
+        RequestedSize = 16384;
+    }
+    else if (RequestedSize > 65536)
+    {
+        RequestedSize = 65536;
+    }
+    RequestedSize = (RequestedSize + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1);
+
+    Status = m_Stream->AllocateAudioBuffer(RequestedSize, &m_Mdl, &m_CommonBufferSize, &m_CommonBufferOffset, &m_CacheType);
+    if (!NT_SUCCESS(Status) || !m_Mdl || !m_CommonBufferSize)
+    {
+        if (NT_SUCCESS(Status))
+        {
+            Status = STATUS_INSUFFICIENT_RESOURCES;
+        }
+        goto cleanup;
+    }
+
+    if (m_Mdl->MdlFlags & (MDL_MAPPED_TO_SYSTEM_VA | MDL_SOURCE_IS_NONPAGED_POOL))
+    {
+        MappedBuffer = m_Mdl->MappedSystemVa;
+        m_OwnMapping = FALSE;
     }
     else
     {
-        DPRINT("Unexpected Communication %u DataFlow %u\n", KsPinDescriptor->Communication, KsPinDescriptor->DataFlow);
-        KeBugCheck(0);
-        while(TRUE);
+        MappedBuffer = MmMapLockedPagesSpecifyCache(m_Mdl, KernelMode, m_CacheType, NULL, FALSE, NormalPagePriority);
+        m_OwnMapping = (MappedBuffer != NULL);
     }
 
-    Status = m_Miniport->NewStream(&m_Stream, m_PortStream, ConnectDetails->PinId, Capture, m_Format);
-    DPRINT("CPortPinWaveRT::Init Status %x\n", Status);
-
-    if (!NT_SUCCESS(Status))
-        goto cleanup;
-
-    m_Stream->GetHWLatency(&Latency);
-    // delay of 10 millisec
-    m_Delay = Int32x32To64(10, -10000);
-
-    Status = m_Stream->AllocateAudioBuffer(16384 * 11, &m_Mdl, &m_CommonBufferSize, &m_CommonBufferOffset, &m_CacheType);
-    if (!NT_SUCCESS(Status))
+    if (!MappedBuffer)
     {
-        DPRINT("AllocateAudioBuffer failed with %x\n", Status);
-        goto cleanup;
-    }
-
-    m_CommonBuffer = MmGetSystemAddressForMdlSafe(m_Mdl, NormalPagePriority);
-    if (!m_CommonBuffer)
-    {
-        DPRINT("Failed to get system address %x\n", Status);
-        IoFreeMdl(m_Mdl);
+        m_Stream->FreeAudioBuffer(m_Mdl, m_CommonBufferSize);
         m_Mdl = NULL;
+        Status = STATUS_INSUFFICIENT_RESOURCES;
         goto cleanup;
     }
 
-    DPRINT("Setting state to acquire %x\n", m_Stream->SetState(KSSTATE_ACQUIRE));
-    DPRINT("Setting state to pause %x\n", m_Stream->SetState(KSSTATE_PAUSE));
-    m_State = KSSTATE_PAUSE;
+    m_MappedBuffer = MappedBuffer;
+    m_CommonBuffer = (PUCHAR)MappedBuffer + m_CommonBufferOffset;
+    RtlFillMemory(m_CommonBuffer, m_CommonBufferSize, m_SilenceByte);
+
+    if (NT_SUCCESS(m_Stream->GetPositionRegister(&m_PosReg)) &&
+        m_PosReg.Register != NULL &&
+        m_PosReg.Width == 32)
+    {
+        m_HasPosReg = TRUE;
+    }
+
+    m_AllocatorFraming.RequirementsFlags = KSALLOCATOR_REQUIREMENTF_SYSTEM_MEMORY | KSALLOCATOR_REQUIREMENTF_PREFERENCES_ONLY;
+    m_AllocatorFraming.PoolType = NonPagedPool;
+    m_AllocatorFraming.Frames = 8;
+    m_AllocatorFraming.FileAlignment = FILE_64_BYTE_ALIGNMENT;
+    m_AllocatorFraming.Reserved = 0;
+    m_AllocatorFraming.FrameSize = m_FrameSize;
+
+    KeInitializeSpinLock(&m_Lock);
+    KeInitializeTimer(&m_Timer);
+    KeInitializeDpc(&m_Dpc, PinWaveRTPumpDpc, this);
+
+    m_ResetState = KSRESET_END;
+    m_State = KSSTATE_STOP;
+    m_CommonBufferPos = 0;
+    m_LastHwPos = 0;
+
+    Port->AddRef();
+    Filter->AddRef();
+    m_Port = Port;
+    m_Filter = Filter;
+
     return STATUS_SUCCESS;
 
 cleanup:
+    if (m_Stream)
+    {
+        if (m_Mdl)
+        {
+            if (m_OwnMapping && m_MappedBuffer)
+            {
+                MmUnmapLockedPages(m_MappedBuffer, m_Mdl);
+                m_OwnMapping = FALSE;
+                m_MappedBuffer = NULL;
+            }
+            m_Stream->FreeAudioBuffer(m_Mdl, m_CommonBufferSize);
+            m_Mdl = NULL;
+        }
+        m_Stream->Release();
+        m_Stream = NULL;
+    }
+
+    if (m_PortStream)
+    {
+        m_PortStream->Release();
+        m_PortStream = NULL;
+    }
+
     if (m_IrpQueue)
     {
         m_IrpQueue->Release();
@@ -649,20 +1148,6 @@ cleanup:
         m_Format = NULL;
     }
 
-    if (m_Stream)
-    {
-        m_Stream->Release();
-        m_Stream = NULL;
-    }
-    else
-    {
-        if (m_PortStream)
-        {
-            m_PortStream->Release();
-            m_PortStream = NULL;
-        }
-
-    }
     return Status;
 }
 
@@ -678,7 +1163,6 @@ NewPortPinWaveRT(
 
     This->AddRef();
 
-    // store result
     *OutPin = (PPORTPINWAVERT)This;
 
     return STATUS_SUCCESS;

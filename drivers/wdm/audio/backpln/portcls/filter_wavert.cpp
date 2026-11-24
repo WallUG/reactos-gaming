@@ -80,21 +80,19 @@ CPortFilterWaveRT::NewIrpTarget(
         return STATUS_UNSUCCESSFUL;
     }
 
-    if (m_Pins[ConnectDetails->PinId] && m_Descriptor->Factory.Instances[ConnectDetails->PinId].CurrentPinInstanceCount)
+    if (m_Pins[ConnectDetails->PinId] &&
+        (m_Descriptor->Factory.Instances[ConnectDetails->PinId].CurrentPinInstanceCount ==
+         m_Descriptor->Factory.Instances[ConnectDetails->PinId].MaxFilterInstanceCount))
     {
-        // release existing instance
-        PC_ASSERT(0);
-        m_Pins[ConnectDetails->PinId]->Close(DeviceObject, NULL);
+        return STATUS_UNSUCCESSFUL;
     }
 
-    // now create the pin
     Status = NewPortPinWaveRT(&Pin);
     if (!NT_SUCCESS(Status))
     {
         return Status;
     }
 
-    // initialize the pin
     Status = Pin->Init(m_Port, this, ConnectDetails, &m_Descriptor->Factory.KsPinDescriptor[ConnectDetails->PinId], GetDeviceObjectFromPortWaveRT(m_Port));
     if (!NT_SUCCESS(Status))
     {
@@ -102,18 +100,8 @@ CPortFilterWaveRT::NewIrpTarget(
         return Status;
     }
 
-    // release existing pin
-    if (m_Pins[ConnectDetails->PinId])
-    {
-        m_Pins[ConnectDetails->PinId]->Release();
-    }
-    // store pin
     m_Pins[ConnectDetails->PinId] = Pin;
-
-    // store result
     *OutTarget = (IIrpTarget*)Pin;
-
-    // increment current instance count
     m_Descriptor->Factory.Instances[ConnectDetails->PinId].CurrentPinInstanceCount++;
 
     return Status;
@@ -134,10 +122,9 @@ CPortFilterWaveRT::DeviceIoControl(
     {
         DPRINT("Unhandled function %lx Length %x\n", IoStack->Parameters.DeviceIoControl.IoControlCode, IoStack->Parameters.DeviceIoControl.InputBufferLength);
 
-        Irp->IoStatus.Status = STATUS_SUCCESS;
-
+        Irp->IoStatus.Status = STATUS_NOT_FOUND;
         IoCompleteRequest(Irp, IO_NO_INCREMENT);
-        return STATUS_SUCCESS;
+        return STATUS_NOT_FOUND;
     }
 
     Status = PcHandlePropertyWithTable(Irp, m_Descriptor->FilterPropertySetCount, m_Descriptor->FilterPropertySet, m_Descriptor);
@@ -187,7 +174,7 @@ CPortFilterWaveRT::Close(
     Irp->IoStatus.Information = 0;
     IoCompleteRequest(Irp, IO_NO_INCREMENT);
 
-    return STATUS_UNSUCCESSFUL;
+    return STATUS_SUCCESS;
 }
 
 NTSTATUS
@@ -289,10 +276,31 @@ CPortFilterWaveRT::Init(
     if (!m_Pins)
         return STATUS_UNSUCCESSFUL;
 
-    // increment reference count
     Port->AddRef();
 
     return STATUS_SUCCESS;
+}
+
+NTSTATUS
+NTAPI
+CPortFilterWaveRT::FreePin(
+    IN PPORTPINWAVERT Pin)
+{
+    ULONG Index;
+
+    for (Index = 0; Index < m_Descriptor->Factory.PinDescriptorCount; Index++)
+    {
+        if (m_Pins[Index] == Pin)
+        {
+            if (m_Descriptor->Factory.Instances[Index].CurrentPinInstanceCount)
+            {
+                m_Descriptor->Factory.Instances[Index].CurrentPinInstanceCount--;
+            }
+            m_Pins[Index] = NULL;
+            return STATUS_SUCCESS;
+        }
+    }
+    return STATUS_UNSUCCESSFUL;
 }
 
 NTSTATUS
