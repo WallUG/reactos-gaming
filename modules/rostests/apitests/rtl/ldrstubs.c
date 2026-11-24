@@ -8,6 +8,7 @@
 
 BOOLEAN LdrpShutdownInProgress;
 HANDLE LdrpShutdownThreadId;
+ULONG LdrpManifestMaxCompatVersion = 0;
 
 VOID
 NTAPI
