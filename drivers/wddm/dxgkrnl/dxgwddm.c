@@ -1005,8 +1005,14 @@ DxgWddmCreateAllocation(
         {
             RtlZeroMemory(&OpenInfos[Index], sizeof(WDDM_OPENALLOCATIONINFO));
             OpenInfos[Index].hAllocation = (PVOID)(ULONG_PTR)pCreate->pAllocationInfo[Index].hAllocation;
-            OpenInfos[Index].pPrivateDriverData = AllocInfos[Index].pPrivateDriverData;
-            OpenInfos[Index].PrivateDriverDataSize = AllocInfos[Index].PrivateDriverDataSize;
+            /*
+             * DxgkDdiCreateAllocation puede limpiar pPrivateDriverData/Size en
+             * AllocInfos[]; usar siempre el buffer original de pCreate->pAllocationInfo[].
+             */
+            OpenInfos[Index].pPrivateDriverData =
+                (PVOID)(ULONG_PTR)pCreate->pAllocationInfo[Index].pPrivateDriverData;
+            OpenInfos[Index].PrivateDriverDataSize =
+                pCreate->pAllocationInfo[Index].PrivateDriverDataSize;
         }
     }
 
@@ -1237,6 +1243,15 @@ DxgWddmLockAllocation(
     Entry->Locked = TRUE;
     pLock->pData = Entry->UserLockAddress;
     pLock->GpuVirtualAddress = Entry->GpuVirtualAddress;
+    {
+        static volatile LONG LockLogCount = 0;
+        if (InterlockedIncrement(&LockLogCount) <= 12)
+        {
+            DPRINT1("DxgWddm: Lock OK h=0x%lx seg=%lu ptr=%p gpuVA=0x%llx fl=0x%lx\n",
+                    (ULONG)pLock->hAllocation, Entry->SegmentId,
+                    pLock->pData, pLock->GpuVirtualAddress, (ULONG)pLock->Flags.Value);
+        }
+    }
     return STATUS_SUCCESS;
 }
 
