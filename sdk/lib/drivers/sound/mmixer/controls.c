@@ -461,13 +461,10 @@ MMixerCountMixerControls(
          * b) the request is from an alternative mixer
               alternative mixer code scans all pins which have not been used and tries to build lines
          */
-        DPRINT1("MMixerCountMixerControls PinId %lu is not connected by any node\n", PinId);
-        MMixerPrintTopology(Topology);
+        DPRINT("MMixerCountMixerControls PinId %lu is not connected by any node\n", PinId);
+        MixerContext->Free(Nodes);
         return MM_STATUS_UNSUCCESSFUL;
     }
-
-    /* assume no topology split before getting line terminator */
-    ASSERT(NodesCount == 1);
 
     /* get first node */
     NodeIndex = Nodes[0];
@@ -571,17 +568,19 @@ MMixerGetChannelCountEnhanced(
 
                 if (Header->Flags & KSPROPERTY_MEMBER_FLAG_BASICSUPPORT_MULTICHANNEL)
                 {
-                    /* found enhanced flag */
-                    ASSERT(Header->MembersCount > 1);
-
-                    /* store channel count */
-                    *MaxChannels = Header->MembersCount;
-
-                    /* free description */
-                    MixerContext->Free(NewDescription);
-
-                    /* done */
-                    return MM_STATUS_SUCCESS;
+                    if (Header->MembersCount > 1)
+                    {
+                        *MaxChannels = Header->MembersCount;
+                        MixerContext->Free(NewDescription);
+                        return MM_STATUS_SUCCESS;
+                    }
+                    else if (Header->MembersCount == 1 &&
+                             !(Header->Flags & KSPROPERTY_MEMBER_FLAG_BASICSUPPORT_UNIFORM))
+                    {
+                        *MaxChannels = 1;
+                        MixerContext->Free(NewDescription);
+                        return MM_STATUS_SUCCESS;
+                    }
                 }
             }
 
