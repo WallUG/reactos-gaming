@@ -20,9 +20,11 @@ REDIRECT_HOSTS = {
     'gdi32full.dll': 'gdi32.dll'
 }
 
-# The WinRT entry points (Ro*, Windows*String) only exist in combase.dll
+# Entry points that only exist in the original host (Ro*/Windows*String in
+# combase.dll, the DPI scaling functions in shcore.dll)
 KEEP_HOST_PREFIXES = {
     'combase.dll': ('api-ms-win-core-winrt-',),
+    'shcore.dll': ('api-ms-win-shcore-scaling-',),
 }
 
 OUTPUT_HEADER = """/*
