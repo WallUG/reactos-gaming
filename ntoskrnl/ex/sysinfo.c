@@ -2076,19 +2076,51 @@ QSI_DEF(SystemVerifierRemoveDriverInformation)
     return STATUS_NOT_IMPLEMENTED;
 }
 
-/* Class 42 - Power Information */
+typedef struct _SYSTEM_PROCESSOR_IDLE_INFORMATION
+{
+    ULONGLONG IdleTime;
+    ULONGLONG C1Time;
+    ULONGLONG C2Time;
+    ULONGLONG C3Time;
+    ULONG C1Transitions;
+    ULONG C2Transitions;
+    ULONG C3Transitions;
+    ULONG Padding;
+} SYSTEM_PROCESSOR_IDLE_INFORMATION, *PSYSTEM_PROCESSOR_IDLE_INFORMATION;
+
+C_ASSERT(sizeof(SYSTEM_PROCESSOR_IDLE_INFORMATION) == 48);
+
+/* Class 42 - Processor Idle Information */
 QSI_DEF(SystemProcessorIdleInformation)
 {
-    *ReqSize = sizeof(PROCESSOR_POWER_INFORMATION) * KeNumberProcessors;
+    PSYSTEM_PROCESSOR_IDLE_INFORMATION IdleInfo =
+        (PSYSTEM_PROCESSOR_IDLE_INFORMATION)Buffer;
+    ULONG MaxCount, Count, i;
+    PKPRCB Prcb;
+    ULONG TotalIdleTicks;
 
-    if (sizeof(PROCESSOR_POWER_INFORMATION) * KeNumberProcessors > Size)
+    if (Size < sizeof(SYSTEM_PROCESSOR_IDLE_INFORMATION))
     {
+        *ReqSize = sizeof(SYSTEM_PROCESSOR_IDLE_INFORMATION) * KeNumberProcessors;
         return STATUS_INFO_LENGTH_MISMATCH;
     }
 
-    /* FIXME */
-    DPRINT1("NtQuerySystemInformation - SystemPowerInformation not implemented\n");
-    return STATUS_NOT_IMPLEMENTED;
+    MaxCount = Size / sizeof(SYSTEM_PROCESSOR_IDLE_INFORMATION);
+    Count = min((ULONG)KeNumberProcessors, MaxCount);
+    *ReqSize = Count * sizeof(SYSTEM_PROCESSOR_IDLE_INFORMATION);
+
+    RtlZeroMemory(IdleInfo, *ReqSize);
+    for (i = 0; i < Count; i++)
+    {
+        Prcb = KiProcessorBlock[i];
+        if (Prcb && Prcb->IdleThread)
+        {
+            TotalIdleTicks = Prcb->IdleThread->KernelTime + Prcb->IdleThread->UserTime;
+            IdleInfo[i].IdleTime = UInt32x32To64(TotalIdleTicks, KeMaximumIncrement);
+        }
+    }
+
+    return STATUS_SUCCESS;
 }
 
 /* Class 43 */

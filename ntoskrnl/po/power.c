@@ -1001,23 +1001,30 @@ NtPowerInformation(IN POWER_INFORMATION_LEVEL PowerInformationLevel,
         case ProcessorInformation:
         {
             PPROCESSOR_POWER_INFORMATION PowerInformation = (PPROCESSOR_POWER_INFORMATION)OutputBuffer;
+            ULONG MaxCount, Count, i;
 
             if (InputBuffer != NULL)
                 return STATUS_INVALID_PARAMETER;
             if (OutputBufferLength < sizeof(PROCESSOR_POWER_INFORMATION))
                 return STATUS_BUFFER_TOO_SMALL;
 
-            /* FIXME: return structures for all processors */
+            MaxCount = OutputBufferLength / sizeof(PROCESSOR_POWER_INFORMATION);
+            Count = min((ULONG)KeNumberProcessors, MaxCount);
 
             _SEH2_TRY
             {
-                /* FIXME: some values are hardcoded */
-                PowerInformation->Number = 0;
-                PowerInformation->MaxMhz = 1000;
-                PowerInformation->CurrentMhz = KeGetCurrentPrcb()->MHz;
-                PowerInformation->MhzLimit = 1000;
-                PowerInformation->MaxIdleState = 0;
-                PowerInformation->CurrentIdleState = 0;
+                for (i = 0; i < Count; i++)
+                {
+                    PKPRCB Prcb = KiProcessorBlock[i];
+                    ULONG Mhz = (Prcb && Prcb->MHz) ? Prcb->MHz : 1000;
+
+                    PowerInformation[i].Number = i;
+                    PowerInformation[i].MaxMhz = Mhz;
+                    PowerInformation[i].CurrentMhz = Mhz;
+                    PowerInformation[i].MhzLimit = Mhz;
+                    PowerInformation[i].MaxIdleState = 0;
+                    PowerInformation[i].CurrentIdleState = 0;
+                }
 
                 Status = STATUS_SUCCESS;
             }
