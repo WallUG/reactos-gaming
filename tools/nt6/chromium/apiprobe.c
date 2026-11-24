@@ -199,6 +199,17 @@ int main(void)
         LocalFree(sd);
     }
 
+    {
+        ULONG num = 0, cch = 0;
+        WCHAR langs[256];
+        BOOL ok = GetThreadPreferredUILanguages(0x38, &num, NULL, &cch);
+        printf("APIPROBE GetThreadPreferredUILanguages(0x38,NULL) ok=%d num=%lu cch=%lu err=%lu\n", ok, num, cch, ok ? 0UL : GetLastError());
+        cch = 256;
+        ok = ok && GetThreadPreferredUILanguages(0x38, &num, langs, &cch);
+        printf("APIPROBE GetThreadPreferredUILanguages primero='%ls' num=%lu\n", ok ? langs : L"", num);
+        check("GetThreadPreferredUILanguages", ok && num >= 1 && langs[0]);
+    }
+
     printf("APIPROBE-END\n");
     return 0;
 }

@@ -632,9 +632,92 @@ GetProcessPreferredUILanguages(
 }
 #endif
 
+static
+BOOL
+BasepBuildUILanguageList(
+    DWORD dwFlags,
+    const LANGID *LangIds,
+    ULONG Count,
+    PULONG pulNumLanguages,
+    PZZWSTR pwszLanguagesBuffer,
+    PULONG pcchLanguagesBuffer)
+{
+    WCHAR Names[4][LOCALE_NAME_MAX_LENGTH];
+    ULONG Lengths[4];
+    ULONG i, Required = 1, Offset = 0;
+
+    if (!pulNumLanguages || !pcchLanguagesBuffer ||
+        (dwFlags & (MUI_LANGUAGE_ID | MUI_LANGUAGE_NAME)) == (MUI_LANGUAGE_ID | MUI_LANGUAGE_NAME) ||
+        Count > ARRAYSIZE(Names))
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    for (i = 0; i < Count; i++)
+    {
+        if (dwFlags & MUI_LANGUAGE_ID)
+        {
+            swprintf(Names[i], LOCALE_NAME_MAX_LENGTH, L"%04x", LangIds[i]);
+            Lengths[i] = 5;
+        }
+        else
+        {
+            Lengths[i] = LCIDToLocaleName(MAKELCID(LangIds[i], SORT_DEFAULT), Names[i], LOCALE_NAME_MAX_LENGTH, 0);
+            if (!Lengths[i])
+                return FALSE;
+        }
+        Required += Lengths[i];
+    }
+
+    if (Count == 0)
+        Required = 2;
+
+    if (pwszLanguagesBuffer)
+    {
+        if (*pcchLanguagesBuffer < Required)
+        {
+            *pcchLanguagesBuffer = Required;
+            SetLastError(ERROR_INSUFFICIENT_BUFFER);
+            return FALSE;
+        }
+
+        for (i = 0; i < Count; i++)
+        {
+            RtlCopyMemory(&pwszLanguagesBuffer[Offset], Names[i], Lengths[i] * sizeof(WCHAR));
+            Offset += Lengths[i];
+        }
+        pwszLanguagesBuffer[Offset++] = UNICODE_NULL;
+        if (Count == 0)
+            pwszLanguagesBuffer[Offset] = UNICODE_NULL;
+    }
+
+    *pulNumLanguages = Count;
+    *pcchLanguagesBuffer = Required;
+    return TRUE;
+}
+
+static
+ULONG
+BasepAddUILanguage(
+    LANGID *LangIds,
+    ULONG Count,
+    LANGID LangId)
+{
+    ULONG i;
+
+    for (i = 0; i < Count; i++)
+    {
+        if (LangIds[i] == LangId)
+            return Count;
+    }
+    LangIds[Count] = LangId;
+    return Count + 1;
+}
+
 /*
-* @unimplemented
-*/
+ * @implemented
+ */
 BOOL
 WINAPI
 GetSystemPreferredUILanguages(
@@ -643,13 +726,14 @@ GetSystemPreferredUILanguages(
     PZZWSTR pwszLanguagesBuffer,
     PULONG pcchLanguagesBuffer)
 {
-    DPRINT1("%x %p %p %p\n", dwFlags, pulNumLanguages, pwszLanguagesBuffer, pcchLanguagesBuffer);
-    SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
-    return FALSE;
+    LANGID LangId = GetSystemDefaultUILanguage();
+
+    return BasepBuildUILanguageList(dwFlags, &LangId, 1, pulNumLanguages,
+                                    pwszLanguagesBuffer, pcchLanguagesBuffer);
 }
 
 /*
- * @unimplemented
+ * @implemented
  */
 BOOL
 WINAPI
@@ -659,9 +743,21 @@ GetThreadPreferredUILanguages(
     PZZWSTR pwszLanguagesBuffer,
     PULONG pcchLanguagesBuffer)
 {
-    DPRINT1("%x %p %p %p\n", dwFlags, pulNumLanguages, pwszLanguagesBuffer, pcchLanguagesBuffer);
-    SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
-    return FALSE;
+    LANGID LangIds[2];
+    ULONG Count = 0;
+    BOOL MergeUser = (dwFlags & MUI_MERGE_USER_FALLBACK) != 0;
+    BOOL MergeSystem = (dwFlags & MUI_MERGE_SYSTEM_FALLBACK) != 0;
+
+    if (!(dwFlags & MUI_THREAD_LANGUAGES) && !MergeUser && !MergeSystem)
+        MergeUser = MergeSystem = TRUE;
+
+    if (MergeUser)
+        Count = BasepAddUILanguage(LangIds, Count, GetUserDefaultUILanguage());
+    if (MergeSystem)
+        Count = BasepAddUILanguage(LangIds, Count, GetSystemDefaultUILanguage());
+
+    return BasepBuildUILanguageList(dwFlags, LangIds, Count, pulNumLanguages,
+                                    pwszLanguagesBuffer, pcchLanguagesBuffer);
 }
 
 /*
@@ -695,7 +791,7 @@ GetUILanguageInfo(
 
 
 /*
- * @unimplemented
+ * @implemented
  */
 BOOL
 WINAPI
@@ -705,9 +801,10 @@ GetUserPreferredUILanguages(
     PZZWSTR pwszLanguagesBuffer,
     PULONG pcchLanguagesBuffer)
 {
-    DPRINT1("%x %p %p %p\n", dwFlags, pulNumLanguages, pwszLanguagesBuffer, pcchLanguagesBuffer);
-    SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
-    return FALSE;
+    LANGID LangId = GetUserDefaultUILanguage();
+
+    return BasepBuildUILanguageList(dwFlags, &LangId, 1, pulNumLanguages,
+                                    pwszLanguagesBuffer, pcchLanguagesBuffer);
 }
 
 /*
