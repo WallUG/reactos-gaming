@@ -494,6 +494,7 @@ HalpDmaAllocateChildAdapter(IN ULONG NumberOfMapRegisters,
     AdapterObject->DmaHeader.DmaOperations = &HalpDmaOperations;
     AdapterObject->MapRegistersPerChannel = 1;
     AdapterObject->Dma32BitAddresses = DeviceDescription->Dma32BitAddresses;
+    AdapterObject->Dma64BitAddresses = DeviceDescription->Dma64BitAddresses;
     AdapterObject->ChannelNumber = 0xFF;
     AdapterObject->MasterAdapter = HalpMasterAdapter;
     KeInitializeDeviceQueue(&AdapterObject->ChannelWaitQueue);
@@ -1911,7 +1912,8 @@ IoFreeAdapterChannel(IN PADAPTER_OBJECT AdapterObject)
     PADAPTER_OBJECT MasterAdapter;
     PKDEVICE_QUEUE_ENTRY DeviceQueueEntry;
     PWAIT_CONTEXT_BLOCK WaitContextBlock;
-    ULONG Index = MAXULONG;
+    PGROW_WORK_ITEM WorkItem;
+    ULONG Index;
     ULONG Result;
     KIRQL OldIrql;
 
@@ -1941,8 +1943,10 @@ IoFreeAdapterChannel(IN PADAPTER_OBJECT AdapterObject)
         AdapterObject->CurrentWcb = WaitContextBlock;
         AdapterObject->NumberOfMapRegisters = WaitContextBlock->NumberOfMapRegisters;
 
-        if ((WaitContextBlock->NumberOfMapRegisters) && (AdapterObject->MasterAdapter))
+        if ((WaitContextBlock->NumberOfMapRegisters) && (AdapterObject->NeedsMapRegisters))
         {
+            Index = MAXULONG;
+
             KeAcquireSpinLock(&MasterAdapter->SpinLock, &OldIrql);
 
             if (IsListEmpty(&MasterAdapter->AdapterQueue))
@@ -1963,6 +1967,19 @@ IoFreeAdapterChannel(IN PADAPTER_OBJECT AdapterObject)
             if (Index == MAXULONG)
             {
                 InsertTailList(&MasterAdapter->AdapterQueue, &AdapterObject->AdapterQueue);
+
+                WorkItem = ExAllocatePoolWithTag(NonPagedPool,
+                                                 sizeof(GROW_WORK_ITEM),
+                                                 TAG_DMA);
+                if (WorkItem)
+                {
+                    ExInitializeWorkItem(&WorkItem->WorkQueueItem, HalpGrowMapBufferWorker, WorkItem);
+                    WorkItem->AdapterObject = AdapterObject;
+                    WorkItem->NumberOfMapRegisters = WaitContextBlock->NumberOfMapRegisters;
+
+                    ExQueueWorkItem(&WorkItem->WorkQueueItem, DelayedWorkQueue);
+                }
+
                 KeReleaseSpinLock(&MasterAdapter->SpinLock, OldIrql);
                 break;
             }
@@ -2085,12 +2102,16 @@ IoFreeMapRegisters(IN PADAPTER_OBJECT AdapterObject,
             case DeallocateObject:
                 if (AdapterObject->NumberOfMapRegisters)
                 {
+                    PROS_MAP_REGISTER_ENTRY RealMapRegisterBase;
+
+                    RealMapRegisterBase = (PROS_MAP_REGISTER_ENTRY)((ULONG_PTR)AdapterObject->MapRegisterBase & ~MAP_BASE_SW_SG);
                     KeAcquireSpinLock(&MasterAdapter->SpinLock, &OldIrql);
                     RtlClearBits(MasterAdapter->MapRegisters,
-                                 (ULONG)(AdapterObject->MapRegisterBase -
+                                 (ULONG)(RealMapRegisterBase -
                                          MasterAdapter->MapRegisterBase),
                                  AdapterObject->NumberOfMapRegisters);
                     KeReleaseSpinLock(&MasterAdapter->SpinLock, OldIrql);
+                    AdapterObject->NumberOfMapRegisters = 0;
                 }
 
                 IoFreeAdapterChannel(AdapterObject);
