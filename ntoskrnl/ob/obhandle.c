@@ -483,6 +483,42 @@ ObpChargeQuotaForObject(IN POBJECT_HEADER ObjectHeader,
     return STATUS_SUCCESS;
 }
 
+static
+BOOLEAN
+ObpSaclHasOnlyLowMandatoryLabels(IN PSECURITY_DESCRIPTOR SecurityDescriptor)
+{
+    BOOLEAN Present, Defaulted;
+    PACL Sacl;
+    PACE_HEADER Ace;
+    PSID Sid;
+    ULONG i;
+
+    if (!NT_SUCCESS(RtlGetSaclSecurityDescriptor(SecurityDescriptor, &Present, &Sacl, &Defaulted)) ||
+        !Present || !Sacl || !Sacl->AceCount)
+    {
+        return FALSE;
+    }
+
+    for (i = 0; i < Sacl->AceCount; i++)
+    {
+        if (!NT_SUCCESS(RtlGetAce(Sacl, i, (PVOID*)&Ace)) ||
+            Ace->AceType != SYSTEM_MANDATORY_LABEL_ACE_TYPE)
+        {
+            return FALSE;
+        }
+
+        Sid = (PSID)&((PSYSTEM_MANDATORY_LABEL_ACE)Ace)->SidStart;
+        if (RtlIdentifierAuthoritySid(Sid)->Value[5] != 16 ||
+            *RtlSubAuthorityCountSid(Sid) != 1 ||
+            *RtlSubAuthoritySid(Sid, 0) > SECURITY_MANDATORY_MEDIUM_RID)
+        {
+            return FALSE;
+        }
+    }
+
+    return TRUE;
+}
+
 NTSTATUS
 NTAPI
 ObpValidateAccessMask(IN PACCESS_STATE AccessState)
@@ -495,7 +531,8 @@ ObpValidateAccessMask(IN PACCESS_STATE AccessState)
     {
         /* Check if the SD has a system ACL but hasn't been granted access to get/set it */
         if ((SecurityDescriptor->Control & SE_SACL_PRESENT) &&
-            !(AccessState->PreviouslyGrantedAccess & ACCESS_SYSTEM_SECURITY))
+            !(AccessState->PreviouslyGrantedAccess & ACCESS_SYSTEM_SECURITY) &&
+            !ObpSaclHasOnlyLowMandatoryLabels(SecurityDescriptor))
         {
             /* We're gonna need access */
             AccessState->RemainingDesiredAccess |= ACCESS_SYSTEM_SECURITY;
