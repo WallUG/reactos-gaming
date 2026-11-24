@@ -1308,7 +1308,7 @@ IntGetDesktopObjectHandle(PDESKTOP DesktopObject)
         Status = ObOpenObjectByPointer(DesktopObject,
                                        0,
                                        NULL,
-                                       0,
+                                       MAXIMUM_ALLOWED,
                                        ExDesktopObjectType,
                                        UserMode,
                                        (PHANDLE)&hDesk);

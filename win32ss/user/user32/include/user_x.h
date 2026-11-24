@@ -18,8 +18,8 @@ DesktopPtrToUser(PVOID Ptr)
     pdi = pci->pDeskInfo;
 
     ASSERT(Ptr != NULL);
-    ASSERT(pdi != NULL);
-    if ((ULONG_PTR)Ptr >= (ULONG_PTR)pdi->pvDesktopBase &&
+    if (pdi != NULL &&
+        (ULONG_PTR)Ptr >= (ULONG_PTR)pdi->pvDesktopBase &&
         (ULONG_PTR)Ptr < (ULONG_PTR)pdi->pvDesktopLimit)
     {
         return (PVOID)((ULONG_PTR)Ptr - pci->ulClientDelta);
@@ -36,7 +36,7 @@ DesktopPtrToUser(PVOID Ptr)
 static __inline BOOL
 IsThreadHooked(PCLIENTINFO pci)
 {
-    return (pci->fsHooks|pci->pDeskInfo->fsHooks) != 0;
+    return (pci->fsHooks | (pci->pDeskInfo ? pci->pDeskInfo->fsHooks : 0)) != 0;
 }
 
 static __inline PDESKTOPINFO
