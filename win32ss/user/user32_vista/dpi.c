@@ -217,3 +217,76 @@ LogicalToPhysicalPoint(
     return TRUE;
 }
 
+/*
+ * @implemented
+ */
+BOOL
+WINAPI
+PhysicalToLogicalPoint(
+    _In_ HWND hwnd,
+    _Inout_ POINT *point)
+{
+    HDC hDC;
+    UINT dpiX, dpiY;
+
+    if (!point)
+        return FALSE;
+
+    hDC = NtUserGetDC(hwnd);
+    if (hDC)
+    {
+        dpiX = GetDeviceCaps(hDC, LOGPIXELSX);
+        dpiY = GetDeviceCaps(hDC, LOGPIXELSY);
+        ReleaseDC(hwnd, hDC);
+    }
+    else
+    {
+        dpiX = GetDpiForSystem();
+        dpiY = GetDpiForSystem();
+    }
+
+    if (dpiX == 0)
+        dpiX = 96;
+    if (dpiY == 0)
+        dpiY = 96;
+
+    point->x = (LONG)((LONGLONG)point->x * 96 / dpiX);
+    point->y = (LONG)((LONGLONG)point->y * 96 / dpiY);
+
+    return TRUE;
+}
+
+/*
+ * @implemented
+ */
+BOOL
+WINAPI
+GetPhysicalCursorPos(
+    _Out_ LPPOINT lpPoint)
+{
+    return GetCursorPos(lpPoint);
+}
+
+/*
+ * @implemented
+ */
+BOOL
+WINAPI
+SetPhysicalCursorPos(
+    _In_ INT X,
+    _In_ INT Y)
+{
+    return SetCursorPos(X, Y);
+}
+
+/*
+ * @implemented
+ */
+HWND
+WINAPI
+WindowFromPhysicalPoint(
+    _In_ POINT Point)
+{
+    return WindowFromPoint(Point);
+}
+

@@ -347,6 +347,7 @@
 @ stdcall GetNextDlgTabItem(long long long)
 @ stdcall GetOpenClipboardWindow() NtUserGetOpenClipboardWindow
 @ stdcall GetParent(long)
+@ stdcall -version=0x600+ GetPhysicalCursorPos(ptr)
 @ stdcall -version=0x602+ GetPointerInfo(long ptr)
 @ stdcall -version=0x602+ GetPointerTouchInfo(long ptr)
 @ stdcall -version=0x602+ GetPointerTouchInfoHistory(long ptr ptr)
@@ -554,6 +555,7 @@
 @ stdcall PaintMenuBar(long long long long long long) NtUserPaintMenuBar
 @ stdcall PeekMessageA(ptr long long long long)
 @ stdcall PeekMessageW(ptr long long long long)
+@ stdcall -version=0x600+ PhysicalToLogicalPoint(long ptr)
 @ stdcall PostMessageA(long long long long)
 @ stdcall PostMessageW(long long long long)
 @ stdcall PostQuitMessage(long)
@@ -670,6 +672,7 @@
 @ stdcall SetMessageExtraInfo(long)
 @ stdcall SetMessageQueue(long)
 @ stdcall SetParent(long long) NtUserSetParent
+@ stdcall -version=0x600+ SetPhysicalCursorPos(long long)
 @ stdcall -version=0x600+ SetProcessDPIAware()
 @ stdcall SetProcessDefaultLayout(long)
 @ stdcall -version=0xA00+ SetProcessDpiAwarenessContext(long)
@@ -794,6 +797,7 @@
 @ stdcall WinHelpA(long str long long)
 @ stdcall WinHelpW(long wstr long long)
 @ stdcall WindowFromDC(long)
+@ stdcall -version=0x600+ WindowFromPhysicalPoint(double)
 @ stdcall WindowFromPoint(double)
 @ stdcall keybd_event(long long long long)
 @ stdcall mouse_event(long long long long long)
