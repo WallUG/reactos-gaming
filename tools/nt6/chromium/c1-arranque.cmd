@@ -4,6 +4,9 @@ echo 1> C:\nt6app\ejecutado.txt
 dbgprint NT6APP-START
 cd /d C:\nt6app
 dbgprint --process --timeout 60 "C:\nt6app\pipeprobe.exe"
+dbgprint --process --timeout 60 "C:\nt6app\accprobe.exe"
+dbgprint --process --timeout 60 "C:\nt6app\inhprobe.exe"
+dbgprint --process --timeout 60 "C:\nt6app\roshm.exe"
 dbgprint NT6CHROME-APIPROBE
 dbgprint --process --timeout 120 "C:\nt6app\apiprobe.exe"
 set CHROMEFLAGS=--no-sandbox --disable-gpu --no-first-run --disable-breakpad --enable-logging --v=0 --user-data-dir=C:\nt6app\perfil

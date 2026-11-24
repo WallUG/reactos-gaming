@@ -2352,6 +2352,7 @@ MmInitSectionImplementation(VOID)
     ObjectTypeInitializer.DefaultPagedPoolCharge = sizeof(SECTION);
     ObjectTypeInitializer.PoolType = PagedPool;
     ObjectTypeInitializer.UseDefaultObject = TRUE;
+    ObjectTypeInitializer.SecurityRequired = TRUE;
     ObjectTypeInitializer.GenericMapping = MmpSectionMapping;
     ObjectTypeInitializer.DeleteProcedure = MmpDeleteSection;
     ObjectTypeInitializer.CloseProcedure = MmpCloseSection;
