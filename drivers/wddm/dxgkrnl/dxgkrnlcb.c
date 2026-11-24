@@ -2495,7 +2495,12 @@ DxgkCbGetHandleData(
         PDXGKRNL_ALLOCATION_ENTRY Alloc = DxgIntAllocationFind(Args->hObject);
         if (Alloc)
         {
-            if (Args->Flags.DeviceSpecific && Alloc->MiniportDeviceAllocation)
+            /*
+             * Con Flags.DeviceSpecific=1 el miniport pide la estructura
+             * por-dispositivo creada por DxgkDdiOpenAllocation; nunca
+             * devolver MiniportAllocation como respaldo (layout distinto).
+             */
+            if (Args->Flags.DeviceSpecific)
                 Data = Alloc->MiniportDeviceAllocation;
             else
                 Data = Alloc->MiniportAllocation;

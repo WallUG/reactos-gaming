@@ -1004,7 +1004,7 @@ DxgWddmCreateAllocation(
         if (OpenInfos)
         {
             RtlZeroMemory(&OpenInfos[Index], sizeof(WDDM_OPENALLOCATIONINFO));
-            OpenInfos[Index].hAllocation = Entry->MiniportAllocation;
+            OpenInfos[Index].hAllocation = (PVOID)(ULONG_PTR)pCreate->pAllocationInfo[Index].hAllocation;
             OpenInfos[Index].pPrivateDriverData = AllocInfos[Index].pPrivateDriverData;
             OpenInfos[Index].PrivateDriverDataSize = AllocInfos[Index].PrivateDriverDataSize;
         }
@@ -1012,6 +1012,7 @@ DxgWddmCreateAllocation(
 
     if (OpenInfos && Device->MiniportDeviceHandle && DxgWddmDdiValid(OpenAlloc))
     {
+        static volatile LONG OpenLogCount = 0;
         WDDM_ARG_OPENALLOCATION OpenArg;
         NTSTATUS OpenStatus;
 
@@ -1031,11 +1032,24 @@ DxgWddmCreateAllocation(
             for (Index = 0; Index < pCreate->NumAllocations; Index++)
                 AllocEntries[Index]->MiniportDeviceAllocation =
                     OpenInfos[Index].hDeviceSpecificAllocation;
+
+            if (InterlockedIncrement(&OpenLogCount) <= 16)
+            {
+                DPRINT1("DxgWddm: OpenAllocation OK num=%lu h[0]=0x%lx devAlloc[0]=%p\n",
+                        (ULONG)pCreate->NumAllocations,
+                        (ULONG)pCreate->pAllocationInfo[0].hAllocation,
+                        AllocEntries[0]->MiniportDeviceAllocation);
+            }
         }
         else
         {
-            DPRINT1("DxgWddm: OpenAllocation(num=%lu) FALLO 0x%lx\n",
-                    (ULONG)pCreate->NumAllocations, (ULONG)OpenStatus);
+            DPRINT1("DxgWddm: OpenAllocation(num=%lu h[0]=0x%lx) FALLO 0x%lx\n",
+                    (ULONG)pCreate->NumAllocations,
+                    (ULONG)pCreate->pAllocationInfo[0].hAllocation,
+                    (ULONG)OpenStatus);
+            ExFreePoolWithTag(OpenInfos, WDDM_TAG);
+            ExFreePoolWithTag(AllocInfos, WDDM_TAG);
+            return OpenStatus;
         }
     }
 
