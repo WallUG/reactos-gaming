@@ -137,6 +137,8 @@ def run_app(args):
     mt("mcopy", "-o", str(args.script), f"::/{windir}/bin/nt6regtest.cmd")
     for extra in args.copy or []:
         src, dst = extra.split("=", 1)
+        subprocess.run([mtools_bin("mattrib", args.mtools_dir), "-i", image, "-r", f"::/{dst}"],
+                       env=env, capture_output=True)
         mt("mcopy", "-o", src, f"::/{dst}")
 
     serial_log = work / "serial.log"
