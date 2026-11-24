@@ -30,6 +30,45 @@
 #include <debug.h>
 
 static
+VOID
+EnsureDirectoryExistsW(LPCWSTR lpPath)
+{
+    WCHAR szPath[MAX_PATH];
+    DWORD Attr;
+    LPWSTR p;
+
+    if (!lpPath || !lpPath[0])
+        return;
+
+    Attr = GetFileAttributesW(lpPath);
+    if (Attr != INVALID_FILE_ATTRIBUTES)
+        return;
+
+    if (FAILED(StringCbCopyW(szPath, sizeof(szPath), lpPath)))
+        return;
+
+    p = szPath;
+    if (p[0] != UNICODE_NULL && p[1] == L':')
+    {
+        p += 2;
+        if (*p == L'\\')
+            p++;
+    }
+
+    for (; *p != UNICODE_NULL; p++)
+    {
+        if (*p == L'\\')
+        {
+            *p = UNICODE_NULL;
+            CreateDirectoryW(szPath, NULL);
+            *p = L'\\';
+        }
+    }
+
+    CreateDirectoryW(szPath, NULL);
+}
+
+static
 BOOL
 SetUserEnvironmentVariable(PWSTR* Environment,
                            LPWSTR lpName,
@@ -80,6 +119,7 @@ SetUserEnvironmentVariable(PWSTR* Environment,
 
     if (!_wcsicmp(lpName, L"TEMP") || !_wcsicmp(lpName, L"TMP"))
     {
+        EnsureDirectoryExistsW(DstValue.Buffer);
         if (GetShortPathNameW(DstValue.Buffer, ShortName, ARRAYSIZE(ShortName)))
         {
             RtlInitUnicodeString(&DstValue, ShortName);

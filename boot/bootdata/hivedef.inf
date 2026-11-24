@@ -2626,7 +2626,7 @@ DESKTOP_SCHEME_20="Verde turquesa"
 DESKTOP_SCHEME_21="Trigo"
 DESKTOP_SCHEME_22="Red, White, and Blue"
 DESKTOP_SCHEME_SIZE_0="Tamaño predeterminado"
-TEMP_DIR="%USERPROFILE%\Configuración local\Temp"
+TEMP_DIR="%USERPROFILE%\AppData\Local\Temp"
 
 ; LANG_FINNISH SUBLANG_NEUTRAL
 [Strings.000B]
