@@ -2086,8 +2086,10 @@ IopRemoveDevice(PDEVICE_NODE DeviceNode)
     DPRINT("Removing device: %wZ\n", &DeviceNode->InstancePath);
 
     BOOLEAN surpriseRemoval = (_Bool)(DeviceNode->Flags & DNF_DEVICE_GONE);
+    BOOLEAN forceRemoval = surpriseRemoval ||
+                           (DeviceNode->PreviousState == DeviceNodeStartCompletion);
 
-    Status = IopPrepareDeviceForRemoval(DeviceNode->PhysicalDeviceObject, surpriseRemoval);
+    Status = IopPrepareDeviceForRemoval(DeviceNode->PhysicalDeviceObject, forceRemoval);
 
     if (surpriseRemoval)
     {
