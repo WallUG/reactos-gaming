@@ -1039,6 +1039,8 @@ RtlDosApplyFileIsolationRedirection_Ustr(IN ULONG Flags,
 #define RtlpAllocateStringMemory(Bytes, Tag) RtlpAllocateMemory(Bytes, Tag)
 #endif
 
+extern ULONG LdrpManifestMaxCompatVersion;
+
 static DWORD
 LdrpApisetVersion(VOID)
 {
@@ -1047,6 +1049,9 @@ LdrpApisetVersion(VOID)
     if (CachedApisetVersion == ~0u)
     {
         DWORD CompatVersion = RosGetProcessCompatVersion();
+
+        if (CompatVersion && LdrpManifestMaxCompatVersion > CompatVersion)
+            CompatVersion = LdrpManifestMaxCompatVersion;
 
         switch (CompatVersion)
         {

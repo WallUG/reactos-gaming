@@ -1712,6 +1712,8 @@ LdrpDisableProcessCompatGuidDetection(VOID)
 }
 
 
+ULONG LdrpManifestMaxCompatVersion;
+
 VOID
 NTAPI
 LdrpInitializeProcessCompat(PVOID pProcessActctx, PVOID* pOldShimData)
@@ -1822,6 +1824,21 @@ LdrpInitializeProcessCompat(PVOID pProcessActctx, PVOID* pOldShimData)
 
                     Peb->pShimData = pShimData;
                     *pOldShimData = pShimData;
+                }
+
+                /* The API set schema follows the newest version the manifest declares */
+                for (n = 0; n < ContextCompatInfo->ElementCount; ++n)
+                {
+                    DWORD Known;
+                    for (Known = 0; Known < RTL_NUMBER_OF(KnownCompatGuids); ++Known)
+                    {
+                        if (ContextCompatInfo->Elements[n].Type == ACTCTX_COMPATIBILITY_ELEMENT_TYPE_OS &&
+                            RtlCompareMemory(&ContextCompatInfo->Elements[n].Id, KnownCompatGuids[Known].Guid, sizeof(GUID)) == sizeof(GUID) &&
+                            KnownCompatGuids[Known].Version > LdrpManifestMaxCompatVersion)
+                        {
+                            LdrpManifestMaxCompatVersion = KnownCompatGuids[Known].Version;
+                        }
+                    }
                 }
 
                 /* Store the lowest found version, and bail out. */
