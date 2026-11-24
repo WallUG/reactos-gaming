@@ -206,6 +206,62 @@ PspDumpThreadInfoClassName(
 /*
  * @implemented
  */
+static
+NTSTATUS
+PspReferenceProcessForQuery(
+    _In_ HANDLE ProcessHandle,
+    _In_ BOOLEAN Limited,
+    _In_ KPROCESSOR_MODE PreviousMode,
+    _Out_ PEPROCESS *Process)
+{
+    NTSTATUS Status;
+
+    Status = ObReferenceObjectByHandle(ProcessHandle,
+                                       Limited ? PROCESS_QUERY_LIMITED_INFORMATION : PROCESS_QUERY_INFORMATION,
+                                       PsProcessType,
+                                       PreviousMode,
+                                       (PVOID*)Process,
+                                       NULL);
+    if (Limited && Status == STATUS_ACCESS_DENIED)
+    {
+        Status = ObReferenceObjectByHandle(ProcessHandle,
+                                           PROCESS_QUERY_INFORMATION,
+                                           PsProcessType,
+                                           PreviousMode,
+                                           (PVOID*)Process,
+                                           NULL);
+    }
+    return Status;
+}
+
+static
+NTSTATUS
+PspReferenceThreadForQuery(
+    _In_ HANDLE ThreadHandle,
+    _In_ BOOLEAN Limited,
+    _In_ KPROCESSOR_MODE PreviousMode,
+    _Out_ PETHREAD *Thread)
+{
+    NTSTATUS Status;
+
+    Status = ObReferenceObjectByHandle(ThreadHandle,
+                                       Limited ? THREAD_QUERY_LIMITED_INFORMATION : THREAD_QUERY_INFORMATION,
+                                       PsThreadType,
+                                       PreviousMode,
+                                       (PVOID*)Thread,
+                                       NULL);
+    if (Limited && Status == STATUS_ACCESS_DENIED)
+    {
+        Status = ObReferenceObjectByHandle(ThreadHandle,
+                                           THREAD_QUERY_INFORMATION,
+                                           PsThreadType,
+                                           PreviousMode,
+                                           (PVOID*)Thread,
+                                           NULL);
+    }
+    return Status;
+}
+
 NTSTATUS
 NTAPI
 NtQueryInformationProcess(
@@ -272,12 +328,7 @@ NtQueryInformationProcess(
             Length = sizeof(PROCESS_BASIC_INFORMATION);
 
             /* Reference the process */
-            Status = ObReferenceObjectByHandle(ProcessHandle,
-                                               PROCESS_QUERY_INFORMATION,
-                                               PsProcessType,
-                                               PreviousMode,
-                                               (PVOID*)&Process,
-                                               NULL);
+            Status = PspReferenceProcessForQuery(ProcessHandle, TRUE, PreviousMode, &Process);
             if (!NT_SUCCESS(Status)) break;
 
             /* Protect writes with SEH */
@@ -324,12 +375,7 @@ NtQueryInformationProcess(
             Extended = (Length == sizeof(QUOTA_LIMITS_EX));
 
             /* Reference the process */
-            Status = ObReferenceObjectByHandle(ProcessHandle,
-                                               PROCESS_QUERY_INFORMATION,
-                                               PsProcessType,
-                                               PreviousMode,
-                                               (PVOID*)&Process,
-                                               NULL);
+            Status = PspReferenceProcessForQuery(ProcessHandle, TRUE, PreviousMode, &Process);
             if (!NT_SUCCESS(Status)) break;
 
             /* Indicate success */
@@ -409,12 +455,7 @@ NtQueryInformationProcess(
             Length = sizeof(IO_COUNTERS);
 
             /* Reference the process */
-            Status = ObReferenceObjectByHandle(ProcessHandle,
-                                               PROCESS_QUERY_INFORMATION,
-                                               PsProcessType,
-                                               PreviousMode,
-                                               (PVOID*)&Process,
-                                               NULL);
+            Status = PspReferenceProcessForQuery(ProcessHandle, TRUE, PreviousMode, &Process);
             if (!NT_SUCCESS(Status)) break;
 
             /* Query IO counters from the process */
@@ -454,12 +495,7 @@ NtQueryInformationProcess(
             Length = sizeof(KERNEL_USER_TIMES);
 
             /* Reference the process */
-            Status = ObReferenceObjectByHandle(ProcessHandle,
-                                               PROCESS_QUERY_INFORMATION,
-                                               PsProcessType,
-                                               PreviousMode,
-                                               (PVOID*)&Process,
-                                               NULL);
+            Status = PspReferenceProcessForQuery(ProcessHandle, TRUE, PreviousMode, &Process);
             if (!NT_SUCCESS(Status)) break;
 
             /* Protect writes with SEH */
@@ -537,12 +573,7 @@ NtQueryInformationProcess(
             Length = sizeof(ULONG);
 
             /* Reference the process */
-            Status = ObReferenceObjectByHandle(ProcessHandle,
-                                               PROCESS_QUERY_INFORMATION,
-                                               PsProcessType,
-                                               PreviousMode,
-                                               (PVOID*)&Process,
-                                               NULL);
+            Status = PspReferenceProcessForQuery(ProcessHandle, TRUE, PreviousMode, &Process);
             if (!NT_SUCCESS(Status)) break;
 
             /* Count the number of handles this process has */
@@ -581,12 +612,7 @@ NtQueryInformationProcess(
             Length = sizeof(PROCESS_SESSION_INFORMATION);
 
             /* Reference the process */
-            Status = ObReferenceObjectByHandle(ProcessHandle,
-                                               PROCESS_QUERY_INFORMATION,
-                                               PsProcessType,
-                                               PreviousMode,
-                                               (PVOID*)&Process,
-                                               NULL);
+            Status = PspReferenceProcessForQuery(ProcessHandle, TRUE, PreviousMode, &Process);
             if (!NT_SUCCESS(Status)) break;
 
             /* Enter SEH for write safety */
@@ -621,12 +647,7 @@ NtQueryInformationProcess(
             }
 
             /* Reference the process */
-            Status = ObReferenceObjectByHandle(ProcessHandle,
-                                               PROCESS_QUERY_INFORMATION,
-                                               PsProcessType,
-                                               PreviousMode,
-                                               (PVOID*)&Process,
-                                               NULL);
+            Status = PspReferenceProcessForQuery(ProcessHandle, TRUE, PreviousMode, &Process);
             if (!NT_SUCCESS(Status)) break;
 
             /* Enter SEH for write safety */
@@ -714,12 +735,7 @@ NtQueryInformationProcess(
             Length = sizeof(ULONG);
 
             /* Reference the process */
-            Status = ObReferenceObjectByHandle(ProcessHandle,
-                                               PROCESS_QUERY_INFORMATION,
-                                               PsProcessType,
-                                               PreviousMode,
-                                               (PVOID*)&Process,
-                                               NULL);
+            Status = PspReferenceProcessForQuery(ProcessHandle, TRUE, PreviousMode, &Process);
             if (!NT_SUCCESS(Status)) break;
 
             /* Enter SEH for writing back data */
@@ -820,12 +836,7 @@ NtQueryInformationProcess(
             Length = sizeof(PROCESS_PRIORITY_CLASS);
 
             /* Reference the process */
-            Status = ObReferenceObjectByHandle(ProcessHandle,
-                                               PROCESS_QUERY_INFORMATION,
-                                               PsProcessType,
-                                               PreviousMode,
-                                               (PVOID*)&Process,
-                                               NULL);
+            Status = PspReferenceProcessForQuery(ProcessHandle, TRUE, PreviousMode, &Process);
             if (!NT_SUCCESS(Status)) break;
 
             /* Enter SEH for writing back data */
@@ -852,12 +863,7 @@ NtQueryInformationProcess(
             PUNICODE_STRING ImageName;
 
             /* Reference the process */
-            Status = ObReferenceObjectByHandle(ProcessHandle,
-                                               PROCESS_QUERY_INFORMATION,
-                                               PsProcessType,
-                                               PreviousMode,
-                                               (PVOID*)&Process,
-                                               NULL);
+            Status = PspReferenceProcessForQuery(ProcessHandle, TRUE, PreviousMode, &Process);
             if (!NT_SUCCESS(Status)) break;
 
             /* Get the image path */
@@ -911,13 +917,7 @@ NtQueryInformationProcess(
             POBJECT_NAME_INFORMATION ObjectNameInformation;
 
             /* Reference the process */
-            Status = ObReferenceObjectByHandle(ProcessHandle,
-            // FIXME: Use PROCESS_QUERY_LIMITED_INFORMATION when implemented
-                                               PROCESS_QUERY_INFORMATION,
-                                               PsProcessType,
-                                               PreviousMode,
-                                               (PVOID*)&Process,
-                                               NULL);
+            Status = PspReferenceProcessForQuery(ProcessHandle, TRUE, PreviousMode, &Process);
             if (!NT_SUCCESS(Status))
             {
                 break;
@@ -1263,12 +1263,7 @@ NtQueryInformationProcess(
             Length = sizeof(ULONG_PTR);
 
             /* Reference the process */
-            Status = ObReferenceObjectByHandle(ProcessHandle,
-                                               PROCESS_QUERY_INFORMATION,
-                                               PsProcessType,
-                                               PreviousMode,
-                                               (PVOID*)&Process,
-                                               NULL);
+            Status = PspReferenceProcessForQuery(ProcessHandle, TRUE, PreviousMode, &Process);
             if (!NT_SUCCESS(Status)) break;
 
 #if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
@@ -3071,12 +3066,7 @@ NtQueryInformationThread(
             }
 
             /* Reference the thread */
-            Status = ObReferenceObjectByHandle(ThreadHandle,
-                                               Access,
-                                               PsThreadType,
-                                               PreviousMode,
-                                               (PVOID*)&Thread,
-                                               NULL);
+            Status = PspReferenceThreadForQuery(ThreadHandle, TRUE, PreviousMode, &Thread);
             if (!NT_SUCCESS(Status))
                 break;
 
@@ -3118,12 +3108,7 @@ NtQueryInformationThread(
             }
 
             /* Reference the thread */
-            Status = ObReferenceObjectByHandle(ThreadHandle,
-                                               Access,
-                                               PsThreadType,
-                                               PreviousMode,
-                                               (PVOID*)&Thread,
-                                               NULL);
+            Status = PspReferenceThreadForQuery(ThreadHandle, TRUE, PreviousMode, &Thread);
             if (!NT_SUCCESS(Status))
                 break;
 
@@ -3292,12 +3277,7 @@ NtQueryInformationThread(
             }
 
             /* Reference the thread */
-            Status = ObReferenceObjectByHandle(ThreadHandle,
-                                               Access,
-                                               PsThreadType,
-                                               PreviousMode,
-                                               (PVOID*)&Thread,
-                                               NULL);
+            Status = PspReferenceThreadForQuery(ThreadHandle, TRUE, PreviousMode, &Thread);
             if (!NT_SUCCESS(Status))
                 break;
 
@@ -3366,12 +3346,7 @@ NtQueryInformationThread(
             }
 
             /* Reference the thread */
-            Status = ObReferenceObjectByHandle(ThreadHandle,
-                                               Access,
-                                               PsThreadType,
-                                               PreviousMode,
-                                               (PVOID*)&Thread,
-                                               NULL);
+            Status = PspReferenceThreadForQuery(ThreadHandle, TRUE, PreviousMode, &Thread);
             if (!NT_SUCCESS(Status))
                 break;
 
@@ -3480,12 +3455,7 @@ NtQueryInformationThread(
             }
 
             /* Reference the thread */
-            Status = ObReferenceObjectByHandle(ThreadHandle,
-                                               Access,
-                                               PsThreadType,
-                                               PreviousMode,
-                                               (PVOID*)&Thread,
-                                               NULL);
+            Status = PspReferenceThreadForQuery(ThreadHandle, TRUE, PreviousMode, &Thread);
             if (!NT_SUCCESS(Status))
                 break;
 
