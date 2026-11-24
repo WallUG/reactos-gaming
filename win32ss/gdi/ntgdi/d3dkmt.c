@@ -575,6 +575,11 @@ NtGdiDdDDICreateAllocation(_Inout_ D3DKMT_CREATEALLOCATION* unnamedParam1)
     D3DDDI_ALLOCATIONINFO *AllocationInfo = NULL;
     PVOID UserAllocationInfo;
     PVOID UserStandardAllocation;
+    PVOID UserPrivDriverData = NULL;
+    PVOID KernelPrivDriverData = NULL;
+    PVOID *UserAllocPriv = NULL;
+    PVOID *KernelAllocPriv = NULL;
+    ULONG i;
     NTSTATUS Status;
 
     if (!DxgEnsureInterface() || !DxgAdapterCallbacks.RxgkIntPfnCreateAllocation)
@@ -590,34 +595,48 @@ NtGdiDdDDICreateAllocation(_Inout_ D3DKMT_CREATEALLOCATION* unnamedParam1)
         return STATUS_INVALID_PARAMETER;
     }
 
-    /* El puntero del proceso que llama: el del array de la peticion (el
-     * request ya es una copia, el puntero sigue siendo del usuario). */
     UserAllocationInfo = (PVOID)(ULONG_PTR)Request.pAllocationInfo;
     UserStandardAllocation = (PVOID)(ULONG_PTR)Request.pStandardAllocation;
+    UserPrivDriverData = (PVOID)(ULONG_PTR)Request.pPrivateDriverData;
 
-    /*
-     * Los punteros de la peticion (la allocation estandar y el array de las
-     * allocations) son punteros del proceso que llama, asi que se rebotan a
-     * memoria de kernel antes de que el provider los vea. El array vuelve a
-     * copiarse al proceso porque el kernel escribe en el los handles de las
-     * allocations que crea.
-     */
+    if (UserPrivDriverData && Request.PrivateDriverDataSize)
+    {
+        if (Request.PrivateDriverDataSize > DXG_MAX_PRIVATE_DRIVER_DATA)
+            return STATUS_INVALID_PARAMETER;
+
+        KernelPrivDriverData = ExAllocatePoolWithTag(NonPagedPool,
+                                                     Request.PrivateDriverDataSize,
+                                                     'dXaD');
+        if (!KernelPrivDriverData)
+            return STATUS_INSUFFICIENT_RESOURCES;
+
+        Status = DxgCopyFromUser(KernelPrivDriverData,
+                                 UserPrivDriverData,
+                                 Request.PrivateDriverDataSize);
+        if (!NT_SUCCESS(Status))
+        {
+            ExFreePoolWithTag(KernelPrivDriverData, 'dXaD');
+            return Status;
+        }
+        Request.pPrivateDriverData = KernelPrivDriverData;
+    }
+
     if (Request.pStandardAllocation)
     {
         StandardAllocation = ExAllocatePoolWithTag(NonPagedPool,
                                                    sizeof(D3DKMT_CREATESTANDARDALLOCATION),
                                                    'dXaS');
         if (!StandardAllocation)
-            return STATUS_INSUFFICIENT_RESOURCES;
+        {
+            Status = STATUS_INSUFFICIENT_RESOURCES;
+            goto Cleanup;
+        }
 
         Status = DxgCopyFromUser(StandardAllocation,
                                  (PVOID)(ULONG_PTR)Request.pStandardAllocation,
                                  sizeof(D3DKMT_CREATESTANDARDALLOCATION));
         if (!NT_SUCCESS(Status))
-        {
-            ExFreePoolWithTag(StandardAllocation, 'dXaS');
-            return Status;
-        }
+            goto Cleanup;
 
         Request.pStandardAllocation = StandardAllocation;
     }
@@ -625,22 +644,52 @@ NtGdiDdDDICreateAllocation(_Inout_ D3DKMT_CREATEALLOCATION* unnamedParam1)
     AllocationInfo = ExAllocatePoolWithTag(NonPagedPool,
                                             Request.NumAllocations * sizeof(D3DDDI_ALLOCATIONINFO),
                                             'dXaI');
-    if (!AllocationInfo)
+    UserAllocPriv = ExAllocatePoolWithTag(NonPagedPool,
+                                          Request.NumAllocations * sizeof(PVOID),
+                                          'dXaU');
+    KernelAllocPriv = ExAllocatePoolWithTag(NonPagedPool,
+                                            Request.NumAllocations * sizeof(PVOID),
+                                            'dXaK');
+    if (!AllocationInfo || !UserAllocPriv || !KernelAllocPriv)
     {
-        if (StandardAllocation)
-            ExFreePoolWithTag(StandardAllocation, 'dXaS');
-        return STATUS_INSUFFICIENT_RESOURCES;
+        Status = STATUS_INSUFFICIENT_RESOURCES;
+        goto Cleanup;
     }
 
+    RtlZeroMemory(UserAllocPriv, Request.NumAllocations * sizeof(PVOID));
+    RtlZeroMemory(KernelAllocPriv, Request.NumAllocations * sizeof(PVOID));
+
     Status = DxgCopyFromUser(AllocationInfo,
-                             (PVOID)(ULONG_PTR)Request.pAllocationInfo,
+                             UserAllocationInfo,
                              Request.NumAllocations * sizeof(D3DDDI_ALLOCATIONINFO));
     if (!NT_SUCCESS(Status))
+        goto Cleanup;
+
+    for (i = 0; i < Request.NumAllocations; i++)
     {
-        ExFreePoolWithTag(AllocationInfo, 'dXaI');
-        if (StandardAllocation)
-            ExFreePoolWithTag(StandardAllocation, 'dXaS');
-        return Status;
+        UserAllocPriv[i] = (PVOID)(ULONG_PTR)AllocationInfo[i].pPrivateDriverData;
+        if (UserAllocPriv[i] && AllocationInfo[i].PrivateDriverDataSize)
+        {
+            if (AllocationInfo[i].PrivateDriverDataSize > DXG_MAX_PRIVATE_DRIVER_DATA)
+            {
+                Status = STATUS_INVALID_PARAMETER;
+                goto Cleanup;
+            }
+            KernelAllocPriv[i] = ExAllocatePoolWithTag(NonPagedPool,
+                                                       AllocationInfo[i].PrivateDriverDataSize,
+                                                       'dXaP');
+            if (!KernelAllocPriv[i])
+            {
+                Status = STATUS_INSUFFICIENT_RESOURCES;
+                goto Cleanup;
+            }
+            Status = DxgCopyFromUser(KernelAllocPriv[i],
+                                     UserAllocPriv[i],
+                                     AllocationInfo[i].PrivateDriverDataSize);
+            if (!NT_SUCCESS(Status))
+                goto Cleanup;
+            AllocationInfo[i].pPrivateDriverData = KernelAllocPriv[i];
+        }
     }
 
     Request.pAllocationInfo = AllocationInfo;
@@ -649,25 +698,49 @@ NtGdiDdDDICreateAllocation(_Inout_ D3DKMT_CREATEALLOCATION* unnamedParam1)
 
     if (NT_SUCCESS(Status))
     {
+        for (i = 0; i < Request.NumAllocations; i++)
+        {
+            if (KernelAllocPriv[i] && UserAllocPriv[i])
+            {
+                DxgCopyToUser(UserAllocPriv[i],
+                              KernelAllocPriv[i],
+                              AllocationInfo[i].PrivateDriverDataSize);
+            }
+            AllocationInfo[i].pPrivateDriverData = UserAllocPriv[i];
+        }
+
+        if (KernelPrivDriverData && UserPrivDriverData)
+            DxgCopyToUser(UserPrivDriverData, KernelPrivDriverData, Request.PrivateDriverDataSize);
+
         DxgCopyToUser(UserAllocationInfo,
                       AllocationInfo,
                       Request.NumAllocations * sizeof(D3DDDI_ALLOCATIONINFO));
 
-        /*
-         * Antes de copiar la peticion de vuelta, los punteros vuelven a ser
-         * los del usuario: en la copia de trabajo son los buffers de rebote
-         * del kernel y no se pueden dejar a la vista del proceso (una
-         * direccion del kernel no se devuelve al usuario).
-         */
         Request.pAllocationInfo = (D3DDDI_ALLOCATIONINFO *)UserAllocationInfo;
         Request.pStandardAllocation = (D3DKMT_CREATESTANDARDALLOCATION *)UserStandardAllocation;
+        Request.pPrivateDriverData = UserPrivDriverData;
 
         DxgCopyToUser((PVOID)(ULONG_PTR)unnamedParam1, &Request, sizeof(Request));
     }
 
-    ExFreePoolWithTag(AllocationInfo, 'dXaI');
+Cleanup:
+    if (KernelAllocPriv)
+    {
+        for (i = 0; i < Request.NumAllocations; i++)
+        {
+            if (KernelAllocPriv[i])
+                ExFreePoolWithTag(KernelAllocPriv[i], 'dXaP');
+        }
+        ExFreePoolWithTag(KernelAllocPriv, 'dXaK');
+    }
+    if (UserAllocPriv)
+        ExFreePoolWithTag(UserAllocPriv, 'dXaU');
+    if (AllocationInfo)
+        ExFreePoolWithTag(AllocationInfo, 'dXaI');
     if (StandardAllocation)
         ExFreePoolWithTag(StandardAllocation, 'dXaS');
+    if (KernelPrivDriverData)
+        ExFreePoolWithTag(KernelPrivDriverData, 'dXaD');
 
     return Status;
 }
@@ -698,7 +771,54 @@ NTSTATUS
 APIENTRY
 NtGdiDdDDICreateContext(_Inout_ D3DKMT_CREATECONTEXT* unnamedParam1)
 {
-    DXG_FORWARD_INOUT(D3DKMT_CREATECONTEXT, RxgkIntPfnCreateContext);
+    D3DKMT_CREATECONTEXT Request;
+    PVOID UserPriv = NULL;
+    PVOID KernelPriv = NULL;
+    NTSTATUS Status;
+
+    if (!DxgEnsureInterface() || !DxgAdapterCallbacks.RxgkIntPfnCreateContext)
+        return STATUS_PROCEDURE_NOT_FOUND;
+
+    Status = DxgCopyFromUser(&Request, (PVOID)(ULONG_PTR)unnamedParam1, sizeof(Request));
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Status = DxgProbeUserWritable(unnamedParam1, sizeof(Request));
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    UserPriv = (PVOID)(ULONG_PTR)Request.pPrivateDriverData;
+    if (UserPriv && Request.PrivateDriverDataSize)
+    {
+        if (Request.PrivateDriverDataSize > DXG_MAX_PRIVATE_DRIVER_DATA)
+            return STATUS_INVALID_PARAMETER;
+
+        KernelPriv = ExAllocatePoolWithTag(NonPagedPool, Request.PrivateDriverDataSize, 'dXcP');
+        if (!KernelPriv)
+            return STATUS_INSUFFICIENT_RESOURCES;
+
+        Status = DxgCopyFromUser(KernelPriv, UserPriv, Request.PrivateDriverDataSize);
+        if (!NT_SUCCESS(Status))
+        {
+            ExFreePoolWithTag(KernelPriv, 'dXcP');
+            return Status;
+        }
+        Request.pPrivateDriverData = KernelPriv;
+    }
+
+    Status = DxgAdapterCallbacks.RxgkIntPfnCreateContext(&Request);
+    if (NT_SUCCESS(Status))
+    {
+        if (KernelPriv && UserPriv)
+            DxgCopyToUser(UserPriv, KernelPriv, Request.PrivateDriverDataSize);
+        Request.pPrivateDriverData = UserPriv;
+        DxgCopyToUser(unnamedParam1, &Request, sizeof(Request));
+    }
+
+    if (KernelPriv)
+        ExFreePoolWithTag(KernelPriv, 'dXcP');
+
+    return Status;
 }
 
 NTSTATUS
@@ -737,10 +857,15 @@ NtGdiDdDDIDestroyAllocation(_In_ const D3DKMT_DESTROYALLOCATION* unnamedParam1)
     if (!NT_SUCCESS(Status))
         return Status;
 
-    if (Request.AllocationCount == 0 ||
-        Request.AllocationCount > DXG_MAX_ALLOCATIONS_PER_REQUEST)
-    {
+    if (Request.AllocationCount > DXG_MAX_ALLOCATIONS_PER_REQUEST)
         return STATUS_INVALID_PARAMETER;
+
+    if (Request.AllocationCount == 0)
+    {
+        if (!Request.hResource)
+            return STATUS_INVALID_PARAMETER;
+        Request.phAllocationList = NULL;
+        return DxgAdapterCallbacks.RxgkIntPfnDestroyAllocation(&Request);
     }
 
     /* El array de handles es del proceso que llama: se rebota a kernel. */
@@ -800,7 +925,45 @@ NTSTATUS
 APIENTRY
 NtGdiDdDDIEscape(_In_ const D3DKMT_ESCAPE* unnamedParam1)
 {
-    DXG_FORWARD_IN(D3DKMT_ESCAPE, RxgkIntPfnEscape);
+    D3DKMT_ESCAPE Request;
+    PVOID UserPriv = NULL;
+    PVOID KernelPriv = NULL;
+    NTSTATUS Status;
+
+    if (!DxgEnsureInterface() || !DxgAdapterCallbacks.RxgkIntPfnEscape)
+        return STATUS_PROCEDURE_NOT_FOUND;
+
+    Status = DxgCopyFromUser(&Request, (PVOID)(ULONG_PTR)unnamedParam1, sizeof(Request));
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    UserPriv = (PVOID)(ULONG_PTR)Request.pPrivateDriverData;
+    if (UserPriv && Request.PrivateDriverDataSize)
+    {
+        if (Request.PrivateDriverDataSize > DXG_MAX_PRIVATE_DRIVER_DATA)
+            return STATUS_INVALID_PARAMETER;
+
+        KernelPriv = ExAllocatePoolWithTag(NonPagedPool, Request.PrivateDriverDataSize, 'dXeP');
+        if (!KernelPriv)
+            return STATUS_INSUFFICIENT_RESOURCES;
+
+        Status = DxgCopyFromUser(KernelPriv, UserPriv, Request.PrivateDriverDataSize);
+        if (!NT_SUCCESS(Status))
+        {
+            ExFreePoolWithTag(KernelPriv, 'dXeP');
+            return Status;
+        }
+        Request.pPrivateDriverData = KernelPriv;
+    }
+
+    Status = DxgAdapterCallbacks.RxgkIntPfnEscape(&Request);
+    if (NT_SUCCESS(Status) && KernelPriv && UserPriv)
+        DxgCopyToUser(UserPriv, KernelPriv, Request.PrivateDriverDataSize);
+
+    if (KernelPriv)
+        ExFreePoolWithTag(KernelPriv, 'dXeP');
+
+    return Status;
 }
 
 NTSTATUS
@@ -828,7 +991,55 @@ NTSTATUS
 APIENTRY
 NtGdiDdDDIGetDisplayModeList(_Inout_ D3DKMT_GETDISPLAYMODELIST* unnamedParam1)
 {
-    DXG_FORWARD_INOUT(D3DKMT_GETDISPLAYMODELIST, RxgkIntPfnGetDisplayModeList);
+    D3DKMT_GETDISPLAYMODELIST Request;
+    D3DKMT_DISPLAYMODE *UserModes = NULL;
+    D3DKMT_DISPLAYMODE *KernelModes = NULL;
+    NTSTATUS Status;
+
+    if (!DxgEnsureInterface() || !DxgAdapterCallbacks.RxgkIntPfnGetDisplayModeList)
+        return STATUS_PROCEDURE_NOT_FOUND;
+
+    Status = DxgCopyFromUser(&Request, (PVOID)(ULONG_PTR)unnamedParam1, sizeof(Request));
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Status = DxgProbeUserWritable(unnamedParam1, sizeof(Request));
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    UserModes = (D3DKMT_DISPLAYMODE *)(ULONG_PTR)Request.pModeList;
+    if (UserModes && Request.ModeCount)
+    {
+        if (Request.ModeCount > 256)
+            return STATUS_INVALID_PARAMETER;
+
+        KernelModes = ExAllocatePoolWithTag(NonPagedPool,
+                                            Request.ModeCount * sizeof(D3DKMT_DISPLAYMODE),
+                                            'dXmL');
+        if (!KernelModes)
+            return STATUS_INSUFFICIENT_RESOURCES;
+
+        RtlZeroMemory(KernelModes, Request.ModeCount * sizeof(D3DKMT_DISPLAYMODE));
+        Request.pModeList = KernelModes;
+    }
+
+    Status = DxgAdapterCallbacks.RxgkIntPfnGetDisplayModeList(&Request);
+    if (NT_SUCCESS(Status))
+    {
+        if (KernelModes && UserModes && Request.ModeCount)
+        {
+            DxgCopyToUser(UserModes,
+                          KernelModes,
+                          Request.ModeCount * sizeof(D3DKMT_DISPLAYMODE));
+        }
+        Request.pModeList = UserModes;
+        DxgCopyToUser(unnamedParam1, &Request, sizeof(Request));
+    }
+
+    if (KernelModes)
+        ExFreePoolWithTag(KernelModes, 'dXmL');
+
+    return Status;
 }
 
 NTSTATUS
@@ -1246,7 +1457,37 @@ NTSTATUS
 WINAPI
 NtGdiDdDDIUnlock(_In_ const D3DKMT_UNLOCK* unnamedParam1)
 {
-    DXG_FORWARD_IN(D3DKMT_UNLOCK, RxgkIntPfnUnlock);
+    D3DKMT_UNLOCK Request;
+    D3DKMT_HANDLE *Handles = NULL;
+    NTSTATUS Status;
+
+    if (!DxgEnsureInterface() || !DxgAdapterCallbacks.RxgkIntPfnUnlock)
+        return STATUS_PROCEDURE_NOT_FOUND;
+
+    Status = DxgCopyFromUser(&Request, (PVOID)(ULONG_PTR)unnamedParam1, sizeof(Request));
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    if (Request.NumAllocations == 0 || Request.NumAllocations > DXG_MAX_ALLOCATIONS_PER_REQUEST)
+        return STATUS_INVALID_PARAMETER;
+
+    Handles = ExAllocatePoolWithTag(NonPagedPool,
+                                    Request.NumAllocations * sizeof(D3DKMT_HANDLE),
+                                    'dXuL');
+    if (!Handles)
+        return STATUS_INSUFFICIENT_RESOURCES;
+
+    Status = DxgCopyFromUser(Handles,
+                             (PVOID)(ULONG_PTR)Request.phAllocations,
+                             Request.NumAllocations * sizeof(D3DKMT_HANDLE));
+    if (NT_SUCCESS(Status))
+    {
+        Request.phAllocations = Handles;
+        Status = DxgAdapterCallbacks.RxgkIntPfnUnlock(&Request);
+    }
+
+    ExFreePoolWithTag(Handles, 'dXuL');
+    return Status;
 }
 
 NTSTATUS
