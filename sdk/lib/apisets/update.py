@@ -20,6 +20,11 @@ REDIRECT_HOSTS = {
     'gdi32full.dll': 'gdi32.dll'
 }
 
+# The WinRT entry points (Ro*, Windows*String) only exist in combase.dll
+KEEP_HOST_PREFIXES = {
+    'combase.dll': ('api-ms-win-core-winrt-',),
+}
+
 OUTPUT_HEADER = """/*
  * PROJECT:     ReactOS apisets
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
@@ -76,6 +81,8 @@ class Apiset:
         else:
             # Check to see if there is any dll we want to swap (kernelbase -> kernel32)
             replace = REDIRECT_HOSTS.get(host.lower(), None)
+            if replace and name.lower().startswith(KEEP_HOST_PREFIXES.get(host.lower(), ())):
+                replace = None
             if replace:
                 postfix = ' // ' + host
                 host = replace
