@@ -970,17 +970,84 @@ DxgIntDestroyOverlay(
     }
 
 /* La implementacion de DxgIntCreateAllocation esta en dxgalloc.c. */
-DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntCheckMonitorPowerState, const D3DKMT_CHECKMONITORPOWERSTATE*)
-DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntCheckOcclusion, const D3DKMT_CHECKOCCLUSION*)
+static NTSTATUS
+DxgIntCheckMonitorPowerState(
+    const D3DKMT_CHECKMONITORPOWERSTATE *pCheck)
+{
+    if (!pCheck)
+        return STATUS_INVALID_PARAMETER;
+    if (!DxgkMiniportIsWddm())
+        return STATUS_PROCEDURE_NOT_FOUND;
+    if (!DxgIntFindAdapter(pCheck->hAdapter))
+        return STATUS_INVALID_HANDLE;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS
+DxgIntCheckOcclusion(
+    const D3DKMT_CHECKOCCLUSION *pCheck)
+{
+    if (!pCheck)
+        return STATUS_INVALID_PARAMETER;
+    if (!DxgkMiniportIsWddm())
+        return STATUS_PROCEDURE_NOT_FOUND;
+    return STATUS_SUCCESS;
+}
+
 /* La implementacion de DxgIntCreateContext esta en dxgsched.c. */
 /* La implementacion de DxgIntDestroyAllocation esta en dxgalloc.c. */
 /* La implementacion de DxgIntDestroyContext esta en dxgsched.c. */
 /* La implementacion de DxgIntGetContextSchedulingPriority esta en dxgsched.c. */
-DXG_INTERFACE_UNSUPPORTED(DxgIntGetMultisampleMethodList, D3DKMT_GETMULTISAMPLEMETHODLIST*)
+static NTSTATUS
+DxgIntGetMultisampleMethodList(
+    D3DKMT_GETMULTISAMPLEMETHODLIST *pList)
+{
+    if (!pList)
+        return STATUS_INVALID_PARAMETER;
+    if (!DxgkMiniportIsWddm())
+        return STATUS_PROCEDURE_NOT_FOUND;
+    if (!DxgIntFindAdapter(pList->hAdapter))
+        return STATUS_INVALID_HANDLE;
+
+    if (pList->pMethodList && pList->MethodCount >= 1)
+    {
+        D3DKMT_MULTISAMPLEMETHOD *Methods = (D3DKMT_MULTISAMPLEMETHOD *)(ULONG_PTR)pList->pMethodList;
+        Methods[0].NumSamples = 1;
+        Methods[0].NumQualityLevels = 1;
+        Methods[0].Reserved = 0;
+    }
+    pList->MethodCount = 1;
+    return STATUS_SUCCESS;
+}
+
 /* La implementacion de DxgIntGetPresentHistory esta mas abajo. */
 DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntGetRuntimeData, const D3DKMT_GETRUNTIMEDATA*)
-DXG_INTERFACE_UNSUPPORTED(DxgIntGetScanLine, D3DKMT_GETSCANLINE*)
-DXG_INTERFACE_UNSUPPORTED(DxgIntGetSharedPrimaryHandle, D3DKMT_GETSHAREDPRIMARYHANDLE*)
+
+static NTSTATUS
+DxgIntGetScanLine(
+    D3DKMT_GETSCANLINE *pGetScanLine)
+{
+    if (!pGetScanLine)
+        return STATUS_INVALID_PARAMETER;
+    if (!DxgkMiniportIsWddm())
+        return STATUS_PROCEDURE_NOT_FOUND;
+    if (!DxgIntFindAdapter(pGetScanLine->hAdapter))
+        return STATUS_INVALID_HANDLE;
+
+    pGetScanLine->InVerticalBlank = FALSE;
+    pGetScanLine->ScanLine = 0;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS
+DxgIntGetSharedPrimaryHandle(
+    D3DKMT_GETSHAREDPRIMARYHANDLE *pGetSharedPrimary)
+{
+    if (!DxgkMiniportIsWddm())
+        return STATUS_PROCEDURE_NOT_FOUND;
+    return DxgWddmGetSharedPrimaryHandle(pGetSharedPrimary);
+}
+
 /* La implementacion de DxgIntInvalidateActiveVidPn esta mas abajo. */
 /* La implementacion de DxgIntLock/Unlock/OpenResource/QueryResourceInfo esta en dxgalloc.c. */
 /* La implementacion de DxgIntPollDisplayChildren esta mas abajo. */
@@ -992,7 +1059,19 @@ DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntQueryStatistics, const D3DKMT_QUERYSTATIST
 DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntSetDisplayMode, const D3DKMT_SETDISPLAYMODE*)
 DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntSetDisplayPrivateDriverFormat, const D3DKMT_SETDISPLAYPRIVATEDRIVERFORMAT*)
 DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntSetGammaRamp, const D3DKMT_SETGAMMARAMP*)
-DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntSetQueuedLimit, const D3DKMT_SETQUEUEDLIMIT*)
+
+static NTSTATUS
+DxgIntSetQueuedLimit(
+    const D3DKMT_SETQUEUEDLIMIT *pSetQueuedLimit)
+{
+    if (!pSetQueuedLimit)
+        return STATUS_INVALID_PARAMETER;
+    if (!DxgkMiniportIsWddm())
+        return STATUS_PROCEDURE_NOT_FOUND;
+    if (!DxgIntFindDevice(pSetQueuedLimit->hDevice))
+        return STATUS_INVALID_HANDLE;
+    return STATUS_SUCCESS;
+}
 /* La implementacion de DxgIntWaitForIdle esta en dxgsched.c. */
 
 static NTSTATUS

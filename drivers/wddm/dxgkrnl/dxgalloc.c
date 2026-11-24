@@ -63,7 +63,6 @@ DxgIntAllocationFind(
  * DxgIntResourceFind: la entrada de la tabla de recursos de un handle, o
  * NULL cuando el handle no es uno nuestro.
  */
-static
 PDXGKRNL_RESOURCE_ENTRY
 DxgIntResourceFind(
     _In_ D3DKMT_HANDLE hResource)
@@ -180,7 +179,7 @@ DxgIntCreateAllocation(
     PDXGKRNL_RESOURCE_ENTRY Resource;
     D3DKMT_HANDLE hResource = 0;
     SIZE_T Size = 0;
-    PDXGKRNL_ALLOCATION_ENTRY CreatedEntries[DXGKRNL_MAX_ALLOCATIONS];
+    PDXGKRNL_ALLOCATION_ENTRY CreatedEntries[DXGKRNL_MAX_ALLOCS_PER_CREATE];
     ULONG Index;
     ULONG Created = 0;
     BOOLEAN bNewResource = FALSE;
@@ -198,7 +197,7 @@ DxgIntCreateAllocation(
         return STATUS_INVALID_HANDLE;
 
     if (pCreateAllocation->NumAllocations == 0 ||
-        pCreateAllocation->NumAllocations > DXGKRNL_MAX_ALLOCATIONS)
+        pCreateAllocation->NumAllocations > DXGKRNL_MAX_ALLOCS_PER_CREATE)
     {
         return STATUS_INVALID_PARAMETER;
     }
@@ -285,6 +284,7 @@ DxgIntCreateAllocation(
             Candidate->Size = Size;
             Candidate->pMemory = pMemory;
             Candidate->bUserMemory = (Info->pSystemMem != NULL);
+            Candidate->MdlLocked = FALSE;
             Candidate->VidPnSourceId = Info->VidPnSourceId;
             Candidate->Flags = Info->Flags.Value;
             Candidate->Priority = 0;

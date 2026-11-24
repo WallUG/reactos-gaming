@@ -702,8 +702,9 @@ extern DXGKRNL_SYNC_OBJECT DxgSyncObjects[DXGKRNL_MAX_SYNC_OBJECTS];
  */
 #define DXGKRNL_ALLOCATION_HANDLE_TAG 0x0d540000
 #define DXGKRNL_RESOURCE_HANDLE_TAG 0x0d550000
-#define DXGKRNL_MAX_ALLOCATIONS 64
-#define DXGKRNL_MAX_RESOURCES 16
+#define DXGKRNL_MAX_ALLOCATIONS 512
+#define DXGKRNL_MAX_RESOURCES 256
+#define DXGKRNL_MAX_ALLOCS_PER_CREATE 64
 
 /*
  * La memoria de una allocation: la del usuario (pSystemMem) o la que
@@ -720,6 +721,7 @@ typedef struct _DXGKRNL_ALLOCATION_ENTRY
     SIZE_T Size;
     PVOID pMemory;
     BOOLEAN bUserMemory;
+    BOOLEAN MdlLocked;
     D3DDDI_VIDEO_PRESENT_SOURCE_ID VidPnSourceId;
     ULONG Flags;
     ULONG Priority;
@@ -977,6 +979,10 @@ PDXGKRNL_ALLOCATION_ENTRY
 DxgIntAllocationFind(
     _In_ D3DKMT_HANDLE hAllocation);
 
+PDXGKRNL_RESOURCE_ENTRY
+DxgIntResourceFind(
+    _In_ D3DKMT_HANDLE hResource);
+
 NTSTATUS
 DxgIntDestroyAllocation(
     _In_ const D3DKMT_DESTROYALLOCATION *pDestroyAllocation);
@@ -1125,4 +1131,14 @@ NTSTATUS
 DxgWddmPresent(
     _In_ PDXGKRNL_CONTEXT_ENTRY Context,
     _In_ const D3DKMT_PRESENT *pPresent);
+
+NTSTATUS
+DxgWddmGetSharedPrimaryHandle(
+    _Inout_ D3DKMT_GETSHAREDPRIMARYHANDLE *pGetSharedPrimary);
+
+BOOLEAN
+DxgkIntWvGetPrimaryInfo(
+    _Out_opt_ PVOID *MiniportAllocation,
+    _Out_opt_ PULONG SegmentId,
+    _Out_opt_ PULONGLONG PhysicalAddress);
 

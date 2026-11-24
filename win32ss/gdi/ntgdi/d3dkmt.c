@@ -24,9 +24,9 @@ static volatile BOOLEAN DxgInterfaceConnected = FALSE;
  * of this size before the provider gets to see it. */
 #define DXG_MAX_DEVICE_NAME_CHARS 64
 
-/* The private driver data of QueryAdapterInfo is bounced through a kernel
- * buffer of this size at most. */
-#define DXG_MAX_PRIVATE_DRIVER_DATA (64 * 1024)
+/* The private driver data of QueryAdapterInfo/Escape is bounced through a
+ * kernel buffer of this size at most. */
+#define DXG_MAX_PRIVATE_DRIVER_DATA (1024 * 1024)
 
 /*
  * DxStartupDxgkInt: the handshake with dxgkrnl (CORE-20027).
@@ -1046,7 +1046,58 @@ NTSTATUS
 APIENTRY
 NtGdiDdDDIGetMultisampleMethodList(_Inout_ D3DKMT_GETMULTISAMPLEMETHODLIST* unnamedParam1)
 {
-    DXG_FORWARD_INOUT(D3DKMT_GETMULTISAMPLEMETHODLIST, RxgkIntPfnGetMultisampleMethodList);
+    D3DKMT_GETMULTISAMPLEMETHODLIST Request;
+    D3DKMT_MULTISAMPLEMETHOD *UserMethods = NULL;
+    D3DKMT_MULTISAMPLEMETHOD *KernelMethods = NULL;
+    ULONG OrigCount;
+    NTSTATUS Status;
+
+    if (!DxgEnsureInterface() || !DxgAdapterCallbacks.RxgkIntPfnGetMultisampleMethodList)
+        return STATUS_PROCEDURE_NOT_FOUND;
+
+    Status = DxgCopyFromUser(&Request, (PVOID)(ULONG_PTR)unnamedParam1, sizeof(Request));
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Status = DxgProbeUserWritable(unnamedParam1, sizeof(Request));
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    UserMethods = (D3DKMT_MULTISAMPLEMETHOD *)(ULONG_PTR)Request.pMethodList;
+    OrigCount = Request.MethodCount;
+    if (UserMethods && OrigCount)
+    {
+        if (OrigCount > 64)
+            return STATUS_INVALID_PARAMETER;
+
+        KernelMethods = ExAllocatePoolWithTag(NonPagedPool,
+                                              OrigCount * sizeof(D3DKMT_MULTISAMPLEMETHOD),
+                                              'dXmM');
+        if (!KernelMethods)
+            return STATUS_INSUFFICIENT_RESOURCES;
+
+        RtlZeroMemory(KernelMethods, OrigCount * sizeof(D3DKMT_MULTISAMPLEMETHOD));
+        Request.pMethodList = KernelMethods;
+    }
+
+    Status = DxgAdapterCallbacks.RxgkIntPfnGetMultisampleMethodList(&Request);
+    if (NT_SUCCESS(Status))
+    {
+        if (KernelMethods && UserMethods && Request.MethodCount)
+        {
+            ULONG CopyCount = min(Request.MethodCount, OrigCount);
+            DxgCopyToUser(UserMethods,
+                          KernelMethods,
+                          CopyCount * sizeof(D3DKMT_MULTISAMPLEMETHOD));
+        }
+        Request.pMethodList = UserMethods;
+        DxgCopyToUser(unnamedParam1, &Request, sizeof(Request));
+    }
+
+    if (KernelMethods)
+        ExFreePoolWithTag(KernelMethods, 'dXmM');
+
+    return Status;
 }
 
 NTSTATUS
@@ -1109,7 +1160,85 @@ NTSTATUS
 APIENTRY
 NtGdiDdDDIPresent(_In_ D3DKMT_PRESENT* unnamedParam1)
 {
-    DXG_FORWARD_INOUT(D3DKMT_PRESENT, RxgkIntPfnPresent);
+    D3DKMT_PRESENT Request;
+    const RECT *UserSubRects = NULL;
+    RECT *KernelSubRects = NULL;
+#if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WDDM2_0)
+    PVOID UserPriv = NULL;
+    PVOID KernelPriv = NULL;
+#endif
+    NTSTATUS Status;
+
+    if (!DxgEnsureInterface() || !DxgAdapterCallbacks.RxgkIntPfnPresent)
+        return STATUS_PROCEDURE_NOT_FOUND;
+
+    Status = DxgCopyFromUser(&Request, (PVOID)(ULONG_PTR)unnamedParam1, sizeof(Request));
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    UserSubRects = (const RECT *)(ULONG_PTR)Request.pSrcSubRects;
+    if (UserSubRects && Request.SubRectCnt > 0)
+    {
+        if (Request.SubRectCnt > 1024)
+            return STATUS_INVALID_PARAMETER;
+
+        KernelSubRects = ExAllocatePoolWithTag(NonPagedPool,
+                                               Request.SubRectCnt * sizeof(RECT),
+                                               'dXpR');
+        if (!KernelSubRects)
+            return STATUS_INSUFFICIENT_RESOURCES;
+
+        Status = DxgCopyFromUser(KernelSubRects,
+                                 (PVOID)UserSubRects,
+                                 Request.SubRectCnt * sizeof(RECT));
+        if (!NT_SUCCESS(Status))
+        {
+            ExFreePoolWithTag(KernelSubRects, 'dXpR');
+            return Status;
+        }
+        Request.pSrcSubRects = KernelSubRects;
+    }
+
+#if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WDDM2_0)
+    UserPriv = (PVOID)(ULONG_PTR)Request.pPrivateDriverData;
+    if (UserPriv && Request.PrivateDriverDataSize > 0)
+    {
+        if (Request.PrivateDriverDataSize > DXG_MAX_PRIVATE_DRIVER_DATA)
+        {
+            if (KernelSubRects) ExFreePoolWithTag(KernelSubRects, 'dXpR');
+            return STATUS_INVALID_PARAMETER;
+        }
+
+        KernelPriv = ExAllocatePoolWithTag(NonPagedPool,
+                                           Request.PrivateDriverDataSize,
+                                           'dXpD');
+        if (!KernelPriv)
+        {
+            if (KernelSubRects) ExFreePoolWithTag(KernelSubRects, 'dXpR');
+            return STATUS_INSUFFICIENT_RESOURCES;
+        }
+
+        Status = DxgCopyFromUser(KernelPriv, UserPriv, Request.PrivateDriverDataSize);
+        if (!NT_SUCCESS(Status))
+        {
+            ExFreePoolWithTag(KernelPriv, 'dXpD');
+            if (KernelSubRects) ExFreePoolWithTag(KernelSubRects, 'dXpR');
+            return Status;
+        }
+        Request.pPrivateDriverData = KernelPriv;
+    }
+#endif
+
+    Status = DxgAdapterCallbacks.RxgkIntPfnPresent(&Request);
+
+#if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WDDM2_0)
+    if (KernelPriv)
+        ExFreePoolWithTag(KernelPriv, 'dXpD');
+#endif
+    if (KernelSubRects)
+        ExFreePoolWithTag(KernelSubRects, 'dXpR');
+
+    return Status;
 }
 
 NTSTATUS

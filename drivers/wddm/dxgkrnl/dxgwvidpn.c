@@ -1684,6 +1684,9 @@ static ULONGLONG g_WvSavedPteAddr;
 static PVOID g_WvPrimaryForExp;
 
 /* Manda a la GPU lo que el miniport escribio en [Start, End) del buffer */
+static ULONGLONG g_WvActiveScanBase = 0;
+static BOOLEAN g_WvBootDone = FALSE;
+
 static
 NTSTATUS
 WvSubmitPaging(
@@ -1716,7 +1719,7 @@ WvSubmitPaging(
     Arg.EngineOrdinal = 0;
 
     /* El recurso, justo antes de mandarlo. */
-    if (g_WvPaging.Private)
+    if (!g_WvBootDone && g_WvPaging.Private)
     {
         PULONG Pr = (PULONG)g_WvPaging.Private;
 
@@ -1727,6 +1730,30 @@ WvSubmitPaging(
     KeRaiseIrql(DISPATCH_LEVEL, &OldIrql);
     Status = Submit(Context, &Arg);
     KeLowerIrql(OldIrql);
+
+    if (g_WvBootDone)
+    {
+        ULONG Wait;
+
+        if (!NT_SUCCESS(Status))
+        {
+            DPRINT1("DxgKrnl: wvidpn: SubmitCommand %s [0x%lx, 0x%lx) cerca %lu FALLO 0x%lx\n",
+                    What, Start, End, Arg.SubmissionFenceId, (ULONG)Status);
+        }
+        else
+        {
+            for (Wait = 0; Wait < 15; Wait++)
+            {
+                if (DxgkIntDmaCompletedFence() >= Arg.SubmissionFenceId)
+                    break;
+                Delay.QuadPart = -10000; /* 1 ms */
+                KeDelayExecutionThread(KernelMode, FALSE, &Delay);
+            }
+            if (DxgkIntFenceMoved(DxgkIntDmaCompletedFence()))
+                DxgkIntFenceAdvanced();
+        }
+        return Status;
+    }
 
     /* Y despues, por si el driver lo cambia. */
     if (g_WvPaging.Private)
@@ -2012,20 +2039,28 @@ WvBuildAndSubmit(
         Used = (ULONG)((PUCHAR)Arg->pDmaBuffer - g_WvPaging.Buffer);
         PrivateUsed = (ULONG)((PUCHAR)Arg->pDmaBufferPrivateData - g_WvPaging.Private);
 
-        DPRINT1("DxgKrnl: wvidpn: BuildPagingBuffer %s pasada %lu -> 0x%lx: %lu bytes de comandos, %lu privados, multipass 0x%lx\n",
-                What, Pass, (ULONG)Status, Used, PrivateUsed, Arg->MultipassOffset);
-
-        /*
-         * El contenido del buffer privado. Es el "recurso" del comando: el
-         * driver lo usa como arg[0x1C] del SubmitCommand y en RVA 0xDA225
-         * exige que su primer DWORD sea 2.
-         */
-        if (g_WvPaging.Private)
+        if (!g_WvBootDone)
         {
-            PULONG Pr = (PULONG)g_WvPaging.Private;
+            DPRINT1("DxgKrnl: wvidpn: BuildPagingBuffer %s pasada %lu -> 0x%lx: %lu bytes de comandos, %lu privados, multipass 0x%lx\n",
+                    What, Pass, (ULONG)Status, Used, PrivateUsed, Arg->MultipassOffset);
 
-            DPRINT1("DxgKrnl: wvidpn:   privado: %08lx %08lx %08lx %08lx %08lx %08lx %08lx %08lx\n",
-                    Pr[0], Pr[1], Pr[2], Pr[3], Pr[4], Pr[5], Pr[6], Pr[7]);
+            /*
+             * El contenido del buffer privado. Es el "recurso" del comando: el
+             * driver lo usa como arg[0x1C] del SubmitCommand y en RVA 0xDA225
+             * exige que su primer DWORD sea 2.
+             */
+            if (g_WvPaging.Private)
+            {
+                PULONG Pr = (PULONG)g_WvPaging.Private;
+
+                DPRINT1("DxgKrnl: wvidpn:   privado: %08lx %08lx %08lx %08lx %08lx %08lx %08lx %08lx\n",
+                        Pr[0], Pr[1], Pr[2], Pr[3], Pr[4], Pr[5], Pr[6], Pr[7]);
+            }
+        }
+        else if (Status != STATUS_SUCCESS && Status != WV_STATUS_INSUFFICIENT_DMA)
+        {
+            DPRINT1("DxgKrnl: wvidpn: BuildPagingBuffer %s pasada %lu FALLO 0x%lx\n",
+                    What, Pass, (ULONG)Status);
         }
 
         if (Status != STATUS_SUCCESS && Status != WV_STATUS_INSUFFICIENT_DMA)
@@ -2033,23 +2068,26 @@ WvBuildAndSubmit(
 
         if (Used && Used <= WV_PAGING_BUFFER_SIZE)
         {
-            ULONG Dump;
-
-            ULONG Shown = 0;
-
-            for (Dump = 0; Dump < Used / 4 && Shown < 96; Dump += 4)
+            if (!g_WvBootDone)
             {
-                PULONG W = (PULONG)g_WvPaging.Buffer + Dump;
+                ULONG Dump;
+                ULONG Shown = 0;
 
-                if (Dump >= 128 && !(W[0] | W[1] | W[2] | W[3]))
-                    continue;
+                for (Dump = 0; Dump < Used / 4 && Shown < 96; Dump += 4)
+                {
+                    PULONG W = (PULONG)g_WvPaging.Buffer + Dump;
 
-                Shown++;
-                DPRINT1("DxgKrnl: wvidpn:   cmd +%02lx: %08lx %08lx %08lx %08lx\n",
-                        Dump * 4, W[0], W[1], W[2], W[3]);
+                    if (Dump >= 128 && !(W[0] | W[1] | W[2] | W[3]))
+                        continue;
+
+                    Shown++;
+                    DPRINT1("DxgKrnl: wvidpn:   cmd +%02lx: %08lx %08lx %08lx %08lx\n",
+                            Dump * 4, W[0], W[1], W[2], W[3]);
+                }
             }
 
             {
+                static volatile LONG RuntimeLogCount = 0;
                 PULONG W = (PULONG)g_WvPaging.Buffer;
                 ULONG Words = Used / 4;
                 ULONG Start = 0;
@@ -2074,8 +2112,20 @@ WvBuildAndSubmit(
                         ULONG Bytes = W[Index + 8] * W[Index + 9];
                         ULONG Source = W[Index + 11] - (ULONG)g_WvPaging.SubmitAddress;
 
-                        DPRINT1("DxgKrnl: wvidpn:   copia de tabla en +0x%lx: %lu bytes desde la VA 0x%08lx:%08lx (buffer +0x%lx) a la fisica 0x%llx\n",
-                                Index * 4, Bytes, W[Index + 13], W[Index + 11], Source, Table);
+                        /*
+                         * nvlddmkm puede anteponer comandos de 8 bytes (p.ej.
+                         * 2001800b 70000000) antes de las PTE inline, dejando
+                         * W[Index + 11] a 0. Las PTE inline siempre acaban
+                         * justo antes del LAUNCH_DMA en Index * 4.
+                         */
+                        if (Source == 0 && Index * 4 > Bytes)
+                            Source = Index * 4 - Bytes;
+
+                        if (!g_WvBootDone)
+                        {
+                            DPRINT1("DxgKrnl: wvidpn:   copia de tabla en +0x%lx: %lu bytes desde la VA 0x%08lx:%08lx (buffer +0x%lx) a la fisica 0x%llx\n",
+                                    Index * 4, Bytes, W[Index + 13], W[Index + 11], Source, Table);
+                        }
 
                         if (g_WvPaging.SubmitSegment == WV_APERTURE_SEGMENT &&
                             W[Index + 13] == 0 && Bytes && Bytes <= Used && Source <= Used - Bytes)
@@ -2088,8 +2138,9 @@ WvBuildAndSubmit(
                             if (W[Index + 2] == 0)
                             {
                                 DxgkIntProbeVramWrite(Table, (PULONG)(g_WvPaging.Buffer + Source), Bytes / 4);
-                                DxgkIntProbeVramDump("tabla escrita", Table, 4);
-                                if (Bytes <= sizeof(g_WvSavedPte))
+                                if (!g_WvBootDone)
+                                    DxgkIntProbeVramDump("tabla escrita", Table, 4);
+                                if (!g_WvBootDone && Bytes <= sizeof(g_WvSavedPte))
                                 {
                                     static ULONG Back[2048];
                                     ULONG d, Bad = 0;
@@ -2119,11 +2170,25 @@ WvBuildAndSubmit(
                                 Mapped = MmMapIoSpace(Address, Bytes, MmNonCached);
                                 if (Mapped)
                                 {
-                                    DPRINT1("DxgKrnl: wvidpn:   tabla en memoria del sistema 0x%llx (modo %lu), antes: %08lx %08lx %08lx %08lx\n",
-                                            Table, W[Index + 2], Mapped[0], Mapped[1], Mapped[2], Mapped[3]);
+                                    if (!g_WvBootDone)
+                                    {
+                                        DPRINT1("DxgKrnl: wvidpn:   tabla en memoria del sistema 0x%llx (modo %lu), antes: %08lx %08lx %08lx %08lx\n",
+                                                Table, W[Index + 2], Mapped[0], Mapped[1], Mapped[2], Mapped[3]);
+                                    }
                                     RtlCopyMemory(Mapped, g_WvPaging.Buffer + Source, Bytes);
-                                    DPRINT1("DxgKrnl: wvidpn:   tabla en memoria del sistema, escrita: %08lx %08lx %08lx %08lx\n",
-                                            Mapped[0], Mapped[1], Mapped[2], Mapped[3]);
+                                    if (!g_WvBootDone)
+                                    {
+                                        DPRINT1("DxgKrnl: wvidpn:   tabla en memoria del sistema, escrita: %08lx %08lx %08lx %08lx\n",
+                                                Mapped[0], Mapped[1], Mapped[2], Mapped[3]);
+                                    }
+                                    else if (InterlockedIncrement(&RuntimeLogCount) <= 12)
+                                    {
+                                        DPRINT1("DxgKrnl: wvidpn: %s PTEs +%lx -> sys 0x%llx (%lu B): %08lx %08lx %08lx %08lx\n",
+                                                What, Source, Table, Bytes,
+                                                Mapped[0], Mapped[1],
+                                                Bytes >= 12 ? Mapped[2] : 0,
+                                                Bytes >= 16 ? Mapped[3] : 0);
+                                    }
                                     MmUnmapIoSpace(Mapped, Bytes);
                                     Start = (Index + 16) * 4;
                                 }
@@ -2137,7 +2202,7 @@ WvBuildAndSubmit(
 
                 if (Start < Used)
                     WvSubmitPaging(Context, Start, Used, PrivateUsed, What);
-                else
+                else if (!g_WvBootDone)
                     DPRINT1("DxgKrnl: wvidpn:   nada que mandar a la GPU tras las copias\n");
             }
         }
@@ -2674,6 +2739,9 @@ WvFillPrimary(
             }
         }
 
+        g_WvActiveScanBase = ScanBase;
+        g_WvBootDone = TRUE;
+
         DPRINT1("DxgKrnl: wvidpn: PRESENTACION: la sombra %p (%lux%lu) se copia a la VRAM por PRAMIN (via C), scanout en 0x%llx%s\n",
                 g_WvShadow, Width, Height, ScanBase, ScanBase ? " (la GPU presenta desde ahi)" : " (respaldo: primaria 0x0)");
 
@@ -2885,6 +2953,24 @@ DxgkIntWvGetActiveMode(
         *Width = g_WvShadowWidth ? g_WvShadowWidth : 1024;
     if (Height)
         *Height = g_WvShadowHeight ? g_WvShadowHeight : 768;
+}
+
+BOOLEAN
+DxgkIntWvGetPrimaryInfo(
+    _Out_opt_ PVOID *MiniportAllocation,
+    _Out_opt_ PULONG SegmentId,
+    _Out_opt_ PULONGLONG PhysicalAddress)
+{
+    if (!g_WvPrimaryForExp)
+        return FALSE;
+
+    if (MiniportAllocation)
+        *MiniportAllocation = g_WvPrimaryForExp;
+    if (SegmentId)
+        *SegmentId = WV_PRIMARY_SEGMENT;
+    if (PhysicalAddress)
+        *PhysicalAddress = g_WvActiveScanBase;
+    return TRUE;
 }
 
 static KGUARDED_MUTEX g_WvApertureMutex;

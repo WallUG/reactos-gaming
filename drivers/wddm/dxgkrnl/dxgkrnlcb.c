@@ -2476,20 +2476,49 @@ DxgkIntGetHandleData(
 
 /*
  * DxgkCbGetHandleData: el miniport pide los datos privados de un handle
- * suyo. Los que crea la tabla de arriba (por ahora, el VidPn del commit)
- * se resuelven; los de contexto y asignacion de la GPU, que no existen
- * todavia, se quedan como estaban.
+ * suyo (allocation, resource, o handle interno de la tabla generica).
  */
 PVOID
 NTAPI
 DxgkCbGetHandleData(
     _In_ IN_CONST_PDXGKARGCB_GETHANDLEDATA Args)
 {
-    DPRINT1("DxgKrnl: CALL DxgkCbGetHandleData\n");
+    static volatile LONG LogCount = 0;
+    PVOID Data = NULL;
+
     if (!Args)
         return NULL;
 
-    return DxgkIntGetHandleData(Args->hObject, NULL, NULL);
+    if (Args->Type == DXGK_HANDLE_ALLOCATION ||
+        (Args->hObject & 0xffff0000) == DXGKRNL_ALLOCATION_HANDLE_TAG)
+    {
+        PDXGKRNL_ALLOCATION_ENTRY Alloc = DxgIntAllocationFind(Args->hObject);
+        if (Alloc)
+        {
+            if (Args->Flags.DeviceSpecific && Alloc->MiniportDeviceAllocation)
+                Data = Alloc->MiniportDeviceAllocation;
+            else
+                Data = Alloc->MiniportAllocation;
+        }
+    }
+    else if (Args->Type == DXGK_HANDLE_RESOURCE ||
+             (Args->hObject & 0xffff0000) == DXGKRNL_RESOURCE_HANDLE_TAG)
+    {
+        PDXGKRNL_RESOURCE_ENTRY Res = DxgIntResourceFind(Args->hObject);
+        if (Res)
+            Data = Res->MiniportResource;
+    }
+
+    if (!Data)
+        Data = DxgkIntGetHandleData(Args->hObject, NULL, NULL);
+
+    if (!Data || InterlockedIncrement(&LogCount) <= 24)
+    {
+        DPRINT1("DxgKrnl: DxgkCbGetHandleData(h=0x%lx type=%lu flags=0x%lx) -> %p\n",
+                (ULONG)Args->hObject, (ULONG)Args->Type, (ULONG)Args->Flags.Value, Data);
+    }
+
+    return Data;
 }
 
 D3DKMT_HANDLE
@@ -2497,9 +2526,12 @@ NTAPI
 DxgkCbGetHandleParent(
     _In_ D3DKMT_HANDLE hAllocation)
 {
-    DPRINT1("DxgKrnl: CALL DxgkCbGetHandleParent\n");
-    UNREFERENCED_PARAMETER(hAllocation);
-    return 0;
+    PDXGKRNL_ALLOCATION_ENTRY Alloc = DxgIntAllocationFind(hAllocation);
+    D3DKMT_HANDLE Parent = Alloc ? Alloc->hResource : 0;
+
+    DPRINT1("DxgKrnl: DxgkCbGetHandleParent(0x%lx) -> 0x%lx\n",
+            (ULONG)hAllocation, (ULONG)Parent);
+    return Parent;
 }
 
 D3DKMT_HANDLE
@@ -2507,8 +2539,23 @@ NTAPI
 DxgkCbEnumHandleChildren(
     _In_ IN_CONST_PDXGKARGCB_ENUMHANDLECHILDREN Args)
 {
-    DPRINT1("DxgKrnl: CALL DxgkCbEnumHandleChildren\n");
-    UNREFERENCED_PARAMETER(Args);
+    ULONG Index;
+    ULONG Match = 0;
+
+    if (!Args || !Args->hObject)
+        return 0;
+
+    for (Index = 0; Index < DXGKRNL_MAX_ALLOCATIONS; Index++)
+    {
+        if (DxgAllocations[Index].InUse &&
+            DxgAllocations[Index].hResource == Args->hObject)
+        {
+            if (Match == Args->Index)
+                return DXGKRNL_ALLOCATION_HANDLE_TAG | (Index + 1);
+            Match++;
+        }
+    }
+
     return 0;
 }
 
