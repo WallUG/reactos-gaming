@@ -102,6 +102,28 @@ CddQueryShadow(
     return TRUE;
 }
 
+BOOL
+NTAPI
+CddGetWddmDeviceInfo(
+    _Out_opt_ PDEVICE_OBJECT *ppPdo,
+    _Out_opt_ PCWSTR *ppwszDescription,
+    _Out_opt_ PCWSTR *ppwszDeviceKey)
+{
+    if (!gbCddShadowValid)
+        CddQueryShadow(NULL, NULL, NULL, NULL);
+
+    if (!gbCddShadowValid || !gCddShadow.PhysicalDeviceObject)
+        return FALSE;
+
+    if (ppPdo)
+        *ppPdo = (PDEVICE_OBJECT)gCddShadow.PhysicalDeviceObject;
+    if (ppwszDescription)
+        *ppwszDescription = gCddShadow.DeviceDescription[0] ? gCddShadow.DeviceDescription : NULL;
+    if (ppwszDeviceKey)
+        *ppwszDeviceKey = gCddShadow.DeviceKey[0] ? gCddShadow.DeviceKey : NULL;
+    return TRUE;
+}
+
 static
 DHPDEV
 APIENTRY

@@ -268,47 +268,21 @@ DxgWddmAllocVramSpace(
 
 static
 NTSTATUS
-DxgWddmReadDeviceRegString(
+DxgWddmReadRegStringFromKey(
+    _In_ HANDLE hKey,
     _In_ PCWSTR ValueName,
     _Out_writes_bytes_(BufferSize) PWSTR Buffer,
     _In_ ULONG BufferSize)
 {
-    WCHAR KeyPathBuf[256];
-    UNICODE_STRING KeyPath;
     UNICODE_STRING ValName;
-    OBJECT_ATTRIBUTES ObjAttrs;
-    HANDLE hKey = NULL;
     PKEY_VALUE_PARTIAL_INFORMATION Info;
     ULONG InfoSize = sizeof(KEY_VALUE_PARTIAL_INFORMATION) + BufferSize;
     ULONG ResultLength = 0;
     NTSTATUS Status;
 
-    if (!g_DxgkrnlMiniportName[0] || !Buffer || BufferSize < sizeof(WCHAR))
-        return STATUS_OBJECT_NAME_NOT_FOUND;
-
-    _snwprintf(KeyPathBuf,
-               RTL_NUMBER_OF(KeyPathBuf) - 1,
-               L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Services\\%ls\\Device0",
-               g_DxgkrnlMiniportName);
-    KeyPathBuf[RTL_NUMBER_OF(KeyPathBuf) - 1] = L'\0';
-    RtlInitUnicodeString(&KeyPath, KeyPathBuf);
-
-    InitializeObjectAttributes(&ObjAttrs,
-                               &KeyPath,
-                               OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE,
-                               NULL,
-                               NULL);
-
-    Status = ZwOpenKey(&hKey, KEY_READ, &ObjAttrs);
-    if (!NT_SUCCESS(Status))
-        return Status;
-
     Info = ExAllocatePoolWithTag(PagedPool, InfoSize, WDDM_TAG);
     if (!Info)
-    {
-        ZwClose(hKey);
         return STATUS_NO_MEMORY;
-    }
 
     RtlInitUnicodeString(&ValName, ValueName);
     Status = ZwQueryValueKey(hKey,
@@ -331,28 +305,39 @@ DxgWddmReadDeviceRegString(
     }
 
     ExFreePoolWithTag(Info, WDDM_TAG);
-    ZwClose(hKey);
     return Status;
 }
 
-static
 NTSTATUS
-DxgWddmReadDeviceRegDword(
+DxgWddmReadDeviceRegString(
     _In_ PCWSTR ValueName,
-    _Out_ PULONG ValueOut)
+    _Out_writes_bytes_(BufferSize) PWSTR Buffer,
+    _In_ ULONG BufferSize)
 {
     WCHAR KeyPathBuf[256];
     UNICODE_STRING KeyPath;
-    UNICODE_STRING ValName;
     OBJECT_ATTRIBUTES ObjAttrs;
     HANDLE hKey = NULL;
-    UCHAR InfoBuf[sizeof(KEY_VALUE_PARTIAL_INFORMATION) + sizeof(ULONG)];
-    PKEY_VALUE_PARTIAL_INFORMATION Info = (PKEY_VALUE_PARTIAL_INFORMATION)InfoBuf;
-    ULONG ResultLength = 0;
-    NTSTATUS Status;
+    NTSTATUS Status = STATUS_OBJECT_NAME_NOT_FOUND;
 
-    if (!g_DxgkrnlMiniportName[0] || !ValueOut)
-        return STATUS_OBJECT_NAME_NOT_FOUND;
+    if (!Buffer || BufferSize < sizeof(WCHAR))
+        return STATUS_INVALID_PARAMETER;
+
+    if (g_MiniportPdo &&
+        NT_SUCCESS(IoOpenDeviceRegistryKey(g_MiniportPdo,
+                                           PLUGPLAY_REGKEY_DRIVER,
+                                           KEY_READ,
+                                           &hKey)))
+    {
+        Status = DxgWddmReadRegStringFromKey(hKey, ValueName, Buffer, BufferSize);
+        ZwClose(hKey);
+        hKey = NULL;
+        if (NT_SUCCESS(Status))
+            return Status;
+    }
+
+    if (!g_DxgkrnlMiniportName[0])
+        return Status;
 
     _snwprintf(KeyPathBuf,
                RTL_NUMBER_OF(KeyPathBuf) - 1,
@@ -371,6 +356,24 @@ DxgWddmReadDeviceRegDword(
     if (!NT_SUCCESS(Status))
         return Status;
 
+    Status = DxgWddmReadRegStringFromKey(hKey, ValueName, Buffer, BufferSize);
+    ZwClose(hKey);
+    return Status;
+}
+
+static
+NTSTATUS
+DxgWddmReadRegDwordFromKey(
+    _In_ HANDLE hKey,
+    _In_ PCWSTR ValueName,
+    _Out_ PULONG ValueOut)
+{
+    UNICODE_STRING ValName;
+    UCHAR InfoBuf[sizeof(KEY_VALUE_PARTIAL_INFORMATION) + sizeof(ULONG)];
+    PKEY_VALUE_PARTIAL_INFORMATION Info = (PKEY_VALUE_PARTIAL_INFORMATION)InfoBuf;
+    ULONG ResultLength = 0;
+    NTSTATUS Status;
+
     RtlInitUnicodeString(&ValName, ValueName);
     Status = ZwQueryValueKey(hKey,
                              &ValName,
@@ -379,10 +382,62 @@ DxgWddmReadDeviceRegDword(
                              sizeof(InfoBuf),
                              &ResultLength);
     if (NT_SUCCESS(Status) && Info->Type == REG_DWORD && Info->DataLength == sizeof(ULONG))
+    {
         *ValueOut = *(PULONG)Info->Data;
-    else if (NT_SUCCESS(Status))
-        Status = STATUS_OBJECT_TYPE_MISMATCH;
+        return STATUS_SUCCESS;
+    }
+    return NT_SUCCESS(Status) ? STATUS_OBJECT_TYPE_MISMATCH : Status;
+}
 
+static
+NTSTATUS
+DxgWddmReadDeviceRegDword(
+    _In_ PCWSTR ValueName,
+    _Out_ PULONG ValueOut)
+{
+    WCHAR KeyPathBuf[256];
+    UNICODE_STRING KeyPath;
+    OBJECT_ATTRIBUTES ObjAttrs;
+    HANDLE hKey = NULL;
+    NTSTATUS Status = STATUS_OBJECT_NAME_NOT_FOUND;
+
+    if (!ValueOut)
+        return STATUS_INVALID_PARAMETER;
+
+    if (g_MiniportPdo &&
+        NT_SUCCESS(IoOpenDeviceRegistryKey(g_MiniportPdo,
+                                           PLUGPLAY_REGKEY_DRIVER,
+                                           KEY_READ,
+                                           &hKey)))
+    {
+        Status = DxgWddmReadRegDwordFromKey(hKey, ValueName, ValueOut);
+        ZwClose(hKey);
+        hKey = NULL;
+        if (NT_SUCCESS(Status))
+            return Status;
+    }
+
+    if (!g_DxgkrnlMiniportName[0])
+        return Status;
+
+    _snwprintf(KeyPathBuf,
+               RTL_NUMBER_OF(KeyPathBuf) - 1,
+               L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Services\\%ls\\Device0",
+               g_DxgkrnlMiniportName);
+    KeyPathBuf[RTL_NUMBER_OF(KeyPathBuf) - 1] = L'\0';
+    RtlInitUnicodeString(&KeyPath, KeyPathBuf);
+
+    InitializeObjectAttributes(&ObjAttrs,
+                               &KeyPath,
+                               OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE,
+                               NULL,
+                               NULL);
+
+    Status = ZwOpenKey(&hKey, KEY_READ, &ObjAttrs);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Status = DxgWddmReadRegDwordFromKey(hKey, ValueName, ValueOut);
     ZwClose(hKey);
     return Status;
 }
@@ -603,6 +658,8 @@ DxgWddmQueryAdapterInfo(
             else
                 OglInfo->Flags = 0x3;
 
+            DPRINT1("DxgWddm: KMTQAITYPE_UMOPENGLINFO -> '%ls' ver=0x%lx flags=0x%lx\n",
+                    OglInfo->UmdOpenGlIcdFileName, OglInfo->Version, OglInfo->Flags);
             return STATUS_SUCCESS;
         }
 

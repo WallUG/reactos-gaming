@@ -438,8 +438,41 @@ DxgkStartDevice(
         }
         else if (!g_MiniportIsRddm)
         {
+            static const GUID GuidDisplayAdapter =
+                { 0x5b45201d, 0xf2f2, 0x4f3b, { 0x85, 0xbb, 0x30, 0xff, 0x1f, 0x95, 0x35, 0x99 } };
+            static const GUID GuidDisplayArrival =
+                { 0x1ca05180, 0xa699, 0x450a, { 0x9a, 0x0c, 0xde, 0x4f, 0xbe, 0x3d, 0xdd, 0x89 } };
+
             DPRINT1("DxgKrnl: miniport StartDevice ok: %lu fuentes, %lu hijos\n",
                     Sources, Children);
+
+            if (g_MiniportPdo)
+            {
+                UNICODE_STRING SymLink;
+                NTSTATUS IfStatus;
+
+                RtlInitEmptyUnicodeString(&SymLink, NULL, 0);
+                IfStatus = IoRegisterDeviceInterface(g_MiniportPdo,
+                                                     &GuidDisplayAdapter,
+                                                     NULL,
+                                                     &SymLink);
+                if (NT_SUCCESS(IfStatus))
+                {
+                    IoSetDeviceInterfaceState(&SymLink, TRUE);
+                    RtlFreeUnicodeString(&SymLink);
+                }
+
+                RtlInitEmptyUnicodeString(&SymLink, NULL, 0);
+                IfStatus = IoRegisterDeviceInterface(g_MiniportPdo,
+                                                     &GuidDisplayArrival,
+                                                     NULL,
+                                                     &SymLink);
+                if (NT_SUCCESS(IfStatus))
+                {
+                    IoSetDeviceInterfaceState(&SymLink, TRUE);
+                    RtlFreeUnicodeString(&SymLink);
+                }
+            }
             /* Las salidas del miniport y cual tiene monitor */
             DxgkIntSystemDisplayExperiment(DxgkIntMiniportContext(Ext), Children);
             /*
@@ -628,6 +661,28 @@ DxgkDispatchPnp(
 }
 
 static
+NTSTATUS
+NTAPI
+DxgkDispatchPower(
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _Inout_ PIRP Irp)
+{
+    PDXGKRNL_FDO_EXTENSION Ext = (PDXGKRNL_FDO_EXTENSION)DeviceObject->DeviceExtension;
+
+    PoStartNextPowerIrp(Irp);
+
+    if (DeviceObject != g_DxgkrnlDeviceObject && Ext && Ext->LowerDevice)
+    {
+        IoSkipCurrentIrpStackLocation(Irp);
+        return PoCallDriver(Ext->LowerDevice, Irp);
+    }
+
+    Irp->IoStatus.Status = STATUS_SUCCESS;
+    IoCompleteRequest(Irp, IO_NO_INCREMENT);
+    return STATUS_SUCCESS;
+}
+
+static
 VOID
 NTAPI
 DxgkDriverUnload(
@@ -795,7 +850,7 @@ DxgkInitializeCore(
          * Se imprime la ruta con su Length y su MaximumLength: el miniport
          * recorta la Length, asi que el log deja ver lo que pasa de verdad.
          */
-        DPRINT1("DxgKrnl: miniport, ruta de registro %wZ (Length=%u Max=%u) servicio '%s'\n",
+        DPRINT1("DxgKrnl: miniport, ruta de registro %wZ (Length=%u Max=%u) servicio '%ls'\n",
                 RegistryPath,
                 (ULONG)RegistryPath->Length,
                 (ULONG)RegistryPath->MaximumLength,
@@ -865,6 +920,7 @@ DxgkInitializeCore(
         g_DxgkrnlDriverObject->MajorFunction[IRP_MJ_CREATE] = DxgkDispatchCreateClose;
         g_DxgkrnlDriverObject->MajorFunction[IRP_MJ_CLOSE] = DxgkDispatchCreateClose;
         g_DxgkrnlDriverObject->MajorFunction[IRP_MJ_PNP] = DxgkDispatchPnp;
+        g_DxgkrnlDriverObject->MajorFunction[IRP_MJ_POWER] = DxgkDispatchPower;
         g_DxgkrnlDriverObject->MajorFunction[IRP_MJ_DEVICE_CONTROL] = DxgkDispatchDeviceControl;
         g_DxgkrnlDriverObject->MajorFunction[IRP_MJ_INTERNAL_DEVICE_CONTROL] = DxgkDispatchDeviceControl;
         g_DxgkrnlDriverObject->DriverUnload = DxgkDriverUnload;
@@ -1377,6 +1433,7 @@ DriverEntry(
     DriverObject->MajorFunction[IRP_MJ_CREATE] = DxgkDispatchCreateClose;
     DriverObject->MajorFunction[IRP_MJ_CLOSE] = DxgkDispatchCreateClose;
     DriverObject->MajorFunction[IRP_MJ_PNP] = DxgkDispatchPnp;
+    DriverObject->MajorFunction[IRP_MJ_POWER] = DxgkDispatchPower;
     DriverObject->MajorFunction[IRP_MJ_DEVICE_CONTROL] = DxgkDispatchDeviceControl;
     DriverObject->MajorFunction[IRP_MJ_INTERNAL_DEVICE_CONTROL] = DxgkDispatchDeviceControl;
     DriverObject->DriverUnload = DxgkDriverUnload;

@@ -374,6 +374,12 @@ DxgkIntWvUnmapAperture(
     _In_ SIZE_T NumberOfPages);
 
 NTSTATUS
+DxgWddmReadDeviceRegString(
+    _In_ PCWSTR ValueName,
+    _Out_writes_bytes_(BufferSize) PWSTR Buffer,
+    _In_ ULONG BufferSize);
+
+NTSTATUS
 DxgWddmQueryAdapterInfo(
     _Inout_ const D3DKMT_QUERYADAPTERINFO *pQueryAdapterInfo);
 

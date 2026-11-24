@@ -75,8 +75,33 @@ D3DKMTOpenAdapterFromGdiDisplayName(_Inout_ D3DKMT_OPENADAPTERFROMGDIDISPLAYNAME
 NTSTATUS WINAPI
 D3DKMTOpenAdapterFromLuid(_Inout_ CONST D3DKMT_OPENADAPTERFROMLUID* Description)
 {
-    /* There is no syscall for this call: it is answered here. */
-    return D3DKMTEmuOpenAdapterFromLuid((D3DKMT_OPENADAPTERFROMLUID*)Description);
+    D3DKMT_OPENADAPTERFROMLUID* Out = (D3DKMT_OPENADAPTERFROMLUID*)Description;
+    D3DKMT_OPENADAPTERFROMGDIDISPLAYNAME GdiOpen;
+    NTSTATUS Status;
+
+    if (!Out)
+        return STATUS_INVALID_PARAMETER;
+
+    ZeroMemory(&GdiOpen, sizeof(GdiOpen));
+    wcscpy(GdiOpen.DeviceName, L"\\\\.\\DISPLAY1");
+    Status = NtGdiDdDDIOpenAdapterFromGdiDisplayName(&GdiOpen);
+    if (NT_SUCCESS(Status))
+    {
+        if (GdiOpen.AdapterLuid.LowPart == Out->AdapterLuid.LowPart &&
+            GdiOpen.AdapterLuid.HighPart == Out->AdapterLuid.HighPart)
+        {
+            Out->hAdapter = GdiOpen.hAdapter;
+            return STATUS_SUCCESS;
+        }
+        else
+        {
+            D3DKMT_CLOSEADAPTER CloseArg;
+            CloseArg.hAdapter = GdiOpen.hAdapter;
+            NtGdiDdDDICloseAdapter(&CloseArg);
+        }
+    }
+
+    return D3DKMTEmuOpenAdapterFromLuid(Out);
 }
 
 NTSTATUS WINAPI

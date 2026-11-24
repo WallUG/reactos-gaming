@@ -23,6 +23,121 @@ typedef struct
 #define OPENGL_GETINFO_DRVNAME 0
 #endif
 
+typedef ULONG OGL_D3DKMT_HANDLE;
+
+typedef struct _OGL_D3DKMT_OPENADAPTERFROMHDC
+{
+    HDC hDc;
+    OGL_D3DKMT_HANDLE hAdapter;
+    LUID AdapterLuid;
+    ULONG VidPnSourceId;
+} OGL_D3DKMT_OPENADAPTERFROMHDC;
+
+typedef struct _OGL_D3DKMT_OPENADAPTERFROMGDIDISPLAYNAME
+{
+    WCHAR DeviceName[32];
+    OGL_D3DKMT_HANDLE hAdapter;
+    LUID AdapterLuid;
+    ULONG VidPnSourceId;
+} OGL_D3DKMT_OPENADAPTERFROMGDIDISPLAYNAME;
+
+typedef struct _OGL_D3DKMT_QUERYADAPTERINFO
+{
+    OGL_D3DKMT_HANDLE hAdapter;
+    ULONG Type;
+    VOID *pPrivateDriverData;
+    ULONG PrivateDriverDataSize;
+} OGL_D3DKMT_QUERYADAPTERINFO;
+
+typedef struct _OGL_D3DKMT_CLOSEADAPTER
+{
+    OGL_D3DKMT_HANDLE hAdapter;
+} OGL_D3DKMT_CLOSEADAPTER;
+
+typedef struct _OGL_D3DKMT_OPENGLINFO
+{
+    WCHAR UmdOpenGlIcdFileName[MAX_PATH];
+    ULONG Version;
+    ULONG Flags;
+} OGL_D3DKMT_OPENGLINFO;
+
+#define OGL_KMTQAITYPE_UMOPENGLINFO 2
+
+static BOOL IntQueryWddmOpenGlInfo(HDC hdc, pDrv_Opengl_Info pInfo, PULONG pFlags)
+{
+    typedef LONG (WINAPI *PFN_OPEN_HDC)(OGL_D3DKMT_OPENADAPTERFROMHDC *);
+    typedef LONG (WINAPI *PFN_OPEN_GDI)(OGL_D3DKMT_OPENADAPTERFROMGDIDISPLAYNAME *);
+    typedef LONG (WINAPI *PFN_QUERY)(const OGL_D3DKMT_QUERYADAPTERINFO *);
+    typedef LONG (WINAPI *PFN_CLOSE)(const OGL_D3DKMT_CLOSEADAPTER *);
+
+    HMODULE hGdi32;
+    PFN_OPEN_HDC pfnOpenHdc;
+    PFN_OPEN_GDI pfnOpenGdi;
+    PFN_QUERY pfnQuery;
+    PFN_CLOSE pfnClose;
+    OGL_D3DKMT_HANDLE hAdapter = 0;
+    OGL_D3DKMT_QUERYADAPTERINFO Query;
+    OGL_D3DKMT_OPENGLINFO OglInfo;
+    OGL_D3DKMT_CLOSEADAPTER Close;
+    LONG Status;
+
+    hGdi32 = GetModuleHandleW(L"gdi32.dll");
+    if (!hGdi32)
+        return FALSE;
+
+    pfnOpenHdc = (PFN_OPEN_HDC)GetProcAddress(hGdi32, "D3DKMTOpenAdapterFromHdc");
+    pfnOpenGdi = (PFN_OPEN_GDI)GetProcAddress(hGdi32, "D3DKMTOpenAdapterFromGdiDisplayName");
+    pfnQuery = (PFN_QUERY)GetProcAddress(hGdi32, "D3DKMTQueryAdapterInfo");
+    pfnClose = (PFN_CLOSE)GetProcAddress(hGdi32, "D3DKMTCloseAdapter");
+    if (!pfnQuery || !pfnClose || (!pfnOpenHdc && !pfnOpenGdi))
+        return FALSE;
+
+    if (pfnOpenHdc && hdc)
+    {
+        OGL_D3DKMT_OPENADAPTERFROMHDC OpenHdc;
+        memset(&OpenHdc, 0, sizeof(OpenHdc));
+        OpenHdc.hDc = hdc;
+        Status = pfnOpenHdc(&OpenHdc);
+        if (Status >= 0)
+            hAdapter = OpenHdc.hAdapter;
+    }
+
+    if (!hAdapter && pfnOpenGdi)
+    {
+        OGL_D3DKMT_OPENADAPTERFROMGDIDISPLAYNAME OpenGdi;
+        memset(&OpenGdi, 0, sizeof(OpenGdi));
+        wcscpy(OpenGdi.DeviceName, L"\\\\.\\DISPLAY1");
+        Status = pfnOpenGdi(&OpenGdi);
+        if (Status >= 0)
+            hAdapter = OpenGdi.hAdapter;
+    }
+
+    if (!hAdapter)
+        return FALSE;
+
+    memset(&OglInfo, 0, sizeof(OglInfo));
+    memset(&Query, 0, sizeof(Query));
+    Query.hAdapter = hAdapter;
+    Query.Type = OGL_KMTQAITYPE_UMOPENGLINFO;
+    Query.pPrivateDriverData = &OglInfo;
+    Query.PrivateDriverDataSize = sizeof(OglInfo);
+
+    Status = pfnQuery(&Query);
+    Close.hAdapter = hAdapter;
+    pfnClose(&Close);
+
+    if (Status < 0 || !OglInfo.UmdOpenGlIcdFileName[0])
+        return FALSE;
+
+    memset(pInfo, 0, sizeof(*pInfo));
+    pInfo->Version = OglInfo.Version;
+    pInfo->DriverVersion = OglInfo.Version;
+    wcsncpy(pInfo->DriverName, OglInfo.UmdOpenGlIcdFileName, MAX_PATH - 1);
+    if (pFlags)
+        *pFlags = OglInfo.Flags;
+    return TRUE;
+}
+
 typedef enum
 {
     OGL_CD_NOT_QUERIED,
@@ -69,6 +184,7 @@ struct ICD_Data* IntGetIcdData(HDC hdc)
     HKEY OglKey = NULL;
     HKEY DrvKey, CustomKey;
     WCHAR DllName[MAX_PATH];
+    BOOL IsWddmIcd = FALSE;
     BOOL (WINAPI *DrvValidateVersion)(DWORD);
     void (WINAPI *DrvSetCallbackProcs)(int nProcs, PROC* pProcs);
 
@@ -138,25 +254,34 @@ custom_end:
     }
     else
     {
-        /* First, see if the driver supports this */
+        /* First, see if the driver supports XDDM OPENGL_GETINFO */
         dwInput = OPENGL_GETINFO;
         ret = ExtEscape(hdc, QUERYESCSUPPORT, sizeof(DWORD), (LPCSTR)&dwInput, 0, NULL);
 
-        /* Driver doesn't support opengl */
-        if(ret <= 0)
-            return NULL;
-
-        /* Query for the ICD DLL name and version */
-        dwInput = OPENGL_GETINFO_DRVNAME;
-        ret = ExtEscape(hdc, OPENGL_GETINFO, sizeof(DWORD), (LPCSTR)&dwInput, sizeof(DrvInfo), (LPSTR)&DrvInfo);
-
-        if(ret <= 0)
+        if (ret > 0)
         {
-            ERR("Driver claims to support OPENGL_GETINFO escape code, but doesn't. ret: %X\n", ret);
+            /* Query for the ICD DLL name and version */
+            dwInput = OPENGL_GETINFO_DRVNAME;
+            ret = ExtEscape(hdc, OPENGL_GETINFO, sizeof(DWORD), (LPCSTR)&dwInput, sizeof(DrvInfo), (LPSTR)&DrvInfo);
+
+            if (ret <= 0)
+            {
+                ERR("Driver claims to support OPENGL_GETINFO escape code, but doesn't. ret: %X\n", ret);
+                return NULL;
+            }
+
+            pDrvInfo = &DrvInfo;
+        }
+        else if (IntQueryWddmOpenGlInfo(hdc, &DrvInfo, &Flags))
+        {
+            IsWddmIcd = TRUE;
+            pDrvInfo = &DrvInfo;
+        }
+        else
+        {
+            /* Driver doesn't support opengl */
             return NULL;
         }
-
-        pDrvInfo = &DrvInfo;
     }
 
     /* Protect the list while we are loading*/
@@ -176,6 +301,16 @@ custom_end:
         data = data->next;
     }
 
+    if (IsWddmIcd)
+    {
+        wcsncpy(DllName, pDrvInfo->DriverName, MAX_PATH - 1);
+        DllName[MAX_PATH - 1] = L'\0';
+        Version = pDrvInfo->Version;
+        DriverVersion = pDrvInfo->DriverVersion;
+        ERR("Loading WDDM OpenGL ICD: %S (Version 0x%lx, Flags 0x%lx)\n", DllName, Version, Flags);
+    }
+    else
+    {
     /* It was still not loaded, look for it in the registry */
     ret = RegOpenKeyExW(HKEY_LOCAL_MACHINE, OpenGLDrivers_Key, 0, KEY_READ, &OglKey);
     if(ret != ERROR_SUCCESS)
@@ -255,6 +390,7 @@ custom_end:
     }
     /* No need for this anymore */
     RegCloseKey(OglKey);
+    }
 
     /* So far so good, allocate data */
     data = HeapAlloc(GetProcessHeap(), 0, sizeof(*data));

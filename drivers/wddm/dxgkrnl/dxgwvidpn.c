@@ -2810,9 +2810,12 @@ NTSTATUS
 DxgkIntWvGetShadow(
     _Out_ struct _DXGKRNL_SHADOW_PRIMARY *Shadow)
 {
+    ULONG ResultLen = 0;
+
     if (!g_WvShadow)
         return STATUS_DEVICE_NOT_READY;
 
+    RtlZeroMemory(Shadow, sizeof(*Shadow));
     Shadow->Size = sizeof(*Shadow);
     Shadow->Bits = g_WvShadow;
     Shadow->Width = g_WvShadowWidth;
@@ -2820,10 +2823,56 @@ DxgkIntWvGetShadow(
     Shadow->Pitch = g_WvShadowWidth * 4;
     Shadow->BitsPerPixel = 32;
     Shadow->Frequency = 60;
+    Shadow->PhysicalDeviceObject = g_MiniportPdo;
+
+    if (!NT_SUCCESS(DxgWddmReadDeviceRegString(L"DriverDesc",
+                                               Shadow->DeviceDescription,
+                                               sizeof(Shadow->DeviceDescription))) ||
+        !Shadow->DeviceDescription[0])
+    {
+        if (!NT_SUCCESS(DxgWddmReadDeviceRegString(L"Device Description",
+                                                   Shadow->DeviceDescription,
+                                                   sizeof(Shadow->DeviceDescription))) ||
+            !Shadow->DeviceDescription[0])
+        {
+            RtlZeroMemory(Shadow->DeviceDescription, sizeof(Shadow->DeviceDescription));
+        }
+    }
+
+    if (!Shadow->DeviceDescription[0] && g_MiniportPdo)
+    {
+        if (!NT_SUCCESS(IoGetDeviceProperty(g_MiniportPdo,
+                                            DevicePropertyDeviceDescription,
+                                            sizeof(Shadow->DeviceDescription) - sizeof(WCHAR),
+                                            Shadow->DeviceDescription,
+                                            &ResultLen)) ||
+            !Shadow->DeviceDescription[0])
+        {
+            RtlZeroMemory(Shadow->DeviceDescription, sizeof(Shadow->DeviceDescription));
+        }
+    }
+
+    if (!Shadow->DeviceDescription[0] && g_DxgkrnlMiniportName[0])
+    {
+        _snwprintf(Shadow->DeviceDescription,
+                   RTL_NUMBER_OF(Shadow->DeviceDescription) - 1,
+                   L"%ls",
+                   g_DxgkrnlMiniportName);
+    }
+
+    if (g_DxgkrnlMiniportName[0])
+    {
+        _snwprintf(Shadow->DeviceKey,
+                   RTL_NUMBER_OF(Shadow->DeviceKey) - 1,
+                   L"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\%ls\\Device0",
+                   g_DxgkrnlMiniportName);
+    }
+
     g_WvShadowTaken = TRUE;
 
-    DPRINT1("DxgKrnl: wvidpn: win32k recibe la sombra %p (%lux%lu)\n",
-            g_WvShadow, g_WvShadowWidth, g_WvShadowHeight);
+    DPRINT1("DxgKrnl: wvidpn: win32k recibe la sombra %p (%lux%lu) pdo=%p desc='%ls'\n",
+            g_WvShadow, g_WvShadowWidth, g_WvShadowHeight,
+            Shadow->PhysicalDeviceObject, Shadow->DeviceDescription);
     return STATUS_SUCCESS;
 }
 

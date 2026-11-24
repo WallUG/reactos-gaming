@@ -314,9 +314,24 @@ UserEnumDisplayDevices(
     /* Copy device name, device string and StateFlags */
     if (!pustrDevice)
     {
+        PDEVICE_OBJECT WddmPdo = NULL;
+        PCWSTR WddmDesc = NULL;
+        PCWSTR WddmKey = NULL;
+
         RtlStringCbCopyW(pdispdev->DeviceName, sizeof(pdispdev->DeviceName), pGraphicsDevice->szWinDeviceName);
         RtlStringCbCopyW(pdispdev->DeviceString, sizeof(pdispdev->DeviceString), pGraphicsDevice->pwszDescription);
         pdispdev->StateFlags = pGraphicsDevice->StateFlags;
+
+        if ((pGraphicsDevice->StateFlags & DISPLAY_DEVICE_PRIMARY_DEVICE) &&
+            CddGetWddmDeviceInfo(&WddmPdo, &WddmDesc, &WddmKey))
+        {
+            if (WddmPdo)
+                pdo = WddmPdo;
+            if (WddmDesc && WddmDesc[0])
+                RtlStringCbCopyW(pdispdev->DeviceString, sizeof(pdispdev->DeviceString), WddmDesc);
+            if (WddmKey && WddmKey[0])
+                RtlStringCbCopyW(pdispdev->DeviceKey, sizeof(pdispdev->DeviceKey), WddmKey);
+        }
     }
     else
     {

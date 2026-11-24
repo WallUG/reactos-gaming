@@ -229,6 +229,13 @@ CddQueryShadow(
     _Out_opt_ PULONG pulFrequency);
 
 BOOL
+NTAPI
+CddGetWddmDeviceInfo(
+    _Out_opt_ PDEVICE_OBJECT *ppPdo,
+    _Out_opt_ PCWSTR *ppwszDescription,
+    _Out_opt_ PCWSTR *ppwszDeviceKey);
+
+BOOL
 APIENTRY
 CddEnableDriver(
     _In_ ULONG iEngineVersion,

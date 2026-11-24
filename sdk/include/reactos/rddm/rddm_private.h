@@ -44,4 +44,7 @@ typedef struct _DXGKRNL_SHADOW_PRIMARY
     ULONG Pitch;
     ULONG BitsPerPixel;
     ULONG Frequency;
+    PVOID PhysicalDeviceObject;
+    WCHAR DeviceDescription[128];
+    WCHAR DeviceKey[256];
 } DXGKRNL_SHADOW_PRIMARY, *PDXGKRNL_SHADOW_PRIMARY;
