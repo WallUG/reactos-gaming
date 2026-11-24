@@ -336,9 +336,9 @@ MMixerCheckFormat(
     }
 
     if (bInput)
-        WaveInfo->u.InCaps.dwFormats = Result;
+        WaveInfo->u.InCaps.dwFormats |= Result;
     else
-        WaveInfo->u.OutCaps.dwFormats = Result;
+        WaveInfo->u.OutCaps.dwFormats |= Result;
 
     DPRINT("Format %lx bInput %u\n", Result, bInput);
 }
@@ -409,28 +409,44 @@ MMixerInitializeWaveInfo(
         return MM_STATUS_UNSUCCESSFUL;
     }
 
-    /* find an KSDATARANGE_AUDIO range */
-    Status = MMixerFindAudioDataRange(MultipleItem, &DataRangeAudio);
-    if (Status != MM_STATUS_SUCCESS)
     {
-        /* failed to find audio pin data range */
-        MixerContext->Free(MultipleItem);
-        MixerContext->Free(WaveInfo);
-        return MM_STATUS_UNSUCCESSFUL;
-    }
+        ULONG RangeIndex;
+        ULONG FoundRanges = 0;
+        PKSDATARANGE DataRange = (PKSDATARANGE)(MultipleItem + 1);
 
-    /* store channel count */
-    if (bWaveIn)
-    {
-        WaveInfo->u.InCaps.wChannels = DataRangeAudio->MaximumChannels;
-    }
-    else
-    {
-       WaveInfo->u.OutCaps.wChannels = DataRangeAudio->MaximumChannels;
-    }
+        for (RangeIndex = 0; RangeIndex < MultipleItem->Count; RangeIndex++)
+        {
+            if (DataRange->FormatSize >= sizeof(KSDATARANGE_AUDIO))
+            {
+                DataRangeAudio = (PKSDATARANGE_AUDIO)DataRange;
+                if (IsEqualGUIDAligned(&DataRangeAudio->DataRange.MajorFormat, &KSDATAFORMAT_TYPE_AUDIO) &&
+                    IsEqualGUIDAligned(&DataRangeAudio->DataRange.SubFormat, &KSDATAFORMAT_SUBTYPE_PCM) &&
+                    IsEqualGUIDAligned(&DataRangeAudio->DataRange.Specifier, &KSDATAFORMAT_SPECIFIER_WAVEFORMATEX))
+                {
+                    if (bWaveIn)
+                    {
+                        if (DataRangeAudio->MaximumChannels > WaveInfo->u.InCaps.wChannels)
+                            WaveInfo->u.InCaps.wChannels = (WORD)DataRangeAudio->MaximumChannels;
+                    }
+                    else
+                    {
+                        if (DataRangeAudio->MaximumChannels > WaveInfo->u.OutCaps.wChannels)
+                            WaveInfo->u.OutCaps.wChannels = (WORD)DataRangeAudio->MaximumChannels;
+                    }
+                    MMixerCheckFormat(DataRangeAudio, WaveInfo, bWaveIn);
+                    FoundRanges++;
+                }
+            }
+            DataRange = (PKSDATARANGE)((ULONG_PTR)DataRange + ((DataRange->FormatSize + 7) & ~7));
+        }
 
-    /* get all supported formats */
-    MMixerCheckFormat(DataRangeAudio, WaveInfo, bWaveIn);
+        if (FoundRanges == 0)
+        {
+            MixerContext->Free(MultipleItem);
+            MixerContext->Free(WaveInfo);
+            return MM_STATUS_UNSUCCESSFUL;
+        }
+    }
 
     /* free dataranges buffer */
     MixerContext->Free(MultipleItem);
