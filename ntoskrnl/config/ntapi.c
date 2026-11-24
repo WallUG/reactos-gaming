@@ -405,6 +405,25 @@ NtOpenKey(OUT PHANDLE KeyHandle,
 
 NTSTATUS
 NTAPI
+NtOpenKeyEx(OUT PHANDLE KeyHandle,
+            IN ACCESS_MASK DesiredAccess,
+            IN POBJECT_ATTRIBUTES ObjectAttributes,
+            IN ULONG OpenOptions)
+{
+    PAGED_CODE();
+
+    if (OpenOptions & ~(REG_OPTION_OPEN_LINK | REG_OPTION_BACKUP_RESTORE))
+        return STATUS_INVALID_PARAMETER_4;
+
+    if (OpenOptions)
+        return STATUS_NOT_SUPPORTED;
+
+    return NtOpenKey(KeyHandle, DesiredAccess, ObjectAttributes);
+}
+
+
+NTSTATUS
+NTAPI
 NtDeleteKey(IN HANDLE KeyHandle)
 {
     PCM_KEY_BODY KeyObject;

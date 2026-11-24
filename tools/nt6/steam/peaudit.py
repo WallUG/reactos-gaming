@@ -65,7 +65,7 @@ class PE:
         step = 8 if self.pe64 else 4
         flag = 1 << 63 if self.pe64 else 1 << 31
         o = self.fo(ilt)
-        while True:
+        while o is not None:
             v = struct.unpack_from('<Q' if self.pe64 else '<I', self.d, o)[0]
             if not v:
                 break

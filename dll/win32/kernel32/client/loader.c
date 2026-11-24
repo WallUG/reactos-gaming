@@ -336,9 +336,21 @@ LoadLibraryExW(LPCWSTR lpLibFileName,
     }
 
     /* Compute the load path */
-    SearchPath = BaseComputeProcessDllPath((dwFlags & LOAD_WITH_ALTERED_SEARCH_PATH) ?
-                                           DllName.Buffer : NULL,
-                                           NULL);
+    if (dwFlags & BASE_LOAD_LIBRARY_SEARCH_FLAGS)
+    {
+        SearchPath = BasepComputeSearchFlagsDllPath(dwFlags & BASE_LOAD_LIBRARY_SEARCH_FLAGS,
+                                                    DllName.Buffer);
+    }
+    else if (BasepDefaultDllDirectories && !(dwFlags & LOAD_WITH_ALTERED_SEARCH_PATH))
+    {
+        SearchPath = BasepComputeSearchFlagsDllPath(BasepDefaultDllDirectories, NULL);
+    }
+    else
+    {
+        SearchPath = BaseComputeProcessDllPath((dwFlags & LOAD_WITH_ALTERED_SEARCH_PATH) ?
+                                               DllName.Buffer : NULL,
+                                               NULL);
+    }
     if (!SearchPath)
     {
         /* Getting DLL path failed, so set last error, free mem and return */

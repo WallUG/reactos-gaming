@@ -317,6 +317,29 @@ BaseComputeProcessDllPath(
     IN PVOID Environment
 );
 
+#ifndef LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR
+#define LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR            0x00000100
+#define LOAD_LIBRARY_SEARCH_APPLICATION_DIR         0x00000200
+#define LOAD_LIBRARY_SEARCH_USER_DIRS               0x00000400
+#define LOAD_LIBRARY_SEARCH_SYSTEM32                0x00000800
+#define LOAD_LIBRARY_SEARCH_DEFAULT_DIRS            0x00001000
+#endif
+
+#define BASE_LOAD_LIBRARY_SEARCH_FLAGS (LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | \
+                                        LOAD_LIBRARY_SEARCH_APPLICATION_DIR | \
+                                        LOAD_LIBRARY_SEARCH_USER_DIRS | \
+                                        LOAD_LIBRARY_SEARCH_SYSTEM32 | \
+                                        LOAD_LIBRARY_SEARCH_DEFAULT_DIRS)
+
+extern ULONG BasepDefaultDllDirectories;
+
+LPWSTR
+WINAPI
+BasepComputeSearchFlagsDllPath(
+    IN ULONG SearchFlags,
+    IN LPWSTR FullPath
+);
+
 LPWSTR
 WINAPI
 BaseComputeProcessExePath(

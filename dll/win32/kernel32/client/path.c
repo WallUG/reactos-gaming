@@ -80,6 +80,8 @@ BASE_SEARCH_PATH_TYPE BaseProcessOrder[BaseSearchPathMax] =
 
 BASE_CURRENT_DIR_PLACEMENT BasepDllCurrentDirPlacement = BaseCurrentDirPlacementInvalid;
 
+ULONG BasepDefaultDllDirectories;
+
 extern UNICODE_STRING BasePathVariableName;
 
 /* PRIVATE FUNCTIONS **********************************************************/
@@ -791,6 +793,122 @@ BasepIsCurDirAllowedForPlainExeNames(VOID)
 }
 
 /* PUBLIC FUNCTIONS ***********************************************************/
+
+LPWSTR
+WINAPI
+BasepComputeSearchFlagsDllPath(IN ULONG SearchFlags,
+                               IN LPWSTR FullPath)
+{
+    PWCHAR DllDir = NULL, DllDirEnd = NULL, AppDir = NULL, AppDirEnd = NULL;
+    PWCHAR PathBuffer, PathCurrent;
+    SIZE_T PathLengthInBytes = sizeof(UNICODE_NULL);
+    RTL_PATH_TYPE PathType;
+
+    if (SearchFlags & LOAD_LIBRARY_SEARCH_DEFAULT_DIRS)
+    {
+        SearchFlags |= LOAD_LIBRARY_SEARCH_APPLICATION_DIR |
+                       LOAD_LIBRARY_SEARCH_USER_DIRS |
+                       LOAD_LIBRARY_SEARCH_SYSTEM32;
+    }
+
+    if ((SearchFlags & LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR) && FullPath)
+    {
+        PathType = RtlDetermineDosPathNameType_U(FullPath);
+        if (PathType == RtlPathTypeDriveAbsolute || PathType == RtlPathTypeUncAbsolute)
+        {
+            DllDirEnd = BasepEndOfDirName(FullPath);
+            if (DllDirEnd)
+            {
+                DllDir = FullPath;
+                PathLengthInBytes += ((DllDirEnd - DllDir) * sizeof(WCHAR)) + sizeof(L';');
+            }
+        }
+    }
+
+    if (SearchFlags & LOAD_LIBRARY_SEARCH_APPLICATION_DIR)
+    {
+        if (!BasepExeLdrEntry)
+        {
+            LdrEnumerateLoadedModules(0,
+                                      BasepLocateExeLdrEntry,
+                                      NtCurrentPeb()->ImageBaseAddress);
+        }
+        if (BasepExeLdrEntry)
+        {
+            AppDir = BasepExeLdrEntry->FullDllName.Buffer;
+            AppDirEnd = BasepEndOfDirName(AppDir);
+            if (AppDirEnd)
+                PathLengthInBytes += ((AppDirEnd - AppDir) * sizeof(WCHAR)) + sizeof(L';');
+            else
+                AppDir = NULL;
+        }
+    }
+
+    RtlEnterCriticalSection(&BaseDllDirectoryLock);
+
+    if ((SearchFlags & LOAD_LIBRARY_SEARCH_USER_DIRS) && BaseDllDirectory.Length)
+        PathLengthInBytes += BaseDllDirectory.Length + sizeof(L';');
+
+    if (SearchFlags & LOAD_LIBRARY_SEARCH_SYSTEM32)
+        PathLengthInBytes += BaseWindowsSystemDirectory.Length + sizeof(L';');
+
+    PathBuffer = RtlAllocateHeap(RtlGetProcessHeap(), 0, PathLengthInBytes);
+    if (!PathBuffer)
+    {
+        RtlLeaveCriticalSection(&BaseDllDirectoryLock);
+        return NULL;
+    }
+
+    PathCurrent = PathBuffer;
+    if (DllDir)
+    {
+        RtlCopyMemory(PathCurrent, DllDir, (DllDirEnd - DllDir) * sizeof(WCHAR));
+        PathCurrent += DllDirEnd - DllDir;
+        *PathCurrent++ = L';';
+    }
+    if (AppDir)
+    {
+        RtlCopyMemory(PathCurrent, AppDir, (AppDirEnd - AppDir) * sizeof(WCHAR));
+        PathCurrent += AppDirEnd - AppDir;
+        *PathCurrent++ = L';';
+    }
+    if ((SearchFlags & LOAD_LIBRARY_SEARCH_USER_DIRS) && BaseDllDirectory.Length)
+    {
+        RtlCopyMemory(PathCurrent, BaseDllDirectory.Buffer, BaseDllDirectory.Length);
+        PathCurrent += BaseDllDirectory.Length / sizeof(WCHAR);
+        *PathCurrent++ = L';';
+    }
+    if (SearchFlags & LOAD_LIBRARY_SEARCH_SYSTEM32)
+    {
+        RtlCopyMemory(PathCurrent,
+                      BaseWindowsSystemDirectory.Buffer,
+                      BaseWindowsSystemDirectory.Length);
+        PathCurrent += BaseWindowsSystemDirectory.Length / sizeof(WCHAR);
+        *PathCurrent++ = L';';
+    }
+
+    RtlLeaveCriticalSection(&BaseDllDirectoryLock);
+
+    if (PathCurrent != PathBuffer)
+        PathCurrent--;
+    *PathCurrent = UNICODE_NULL;
+    return PathBuffer;
+}
+
+BOOL
+WINAPI
+SetDefaultDllDirectories(IN DWORD DirectoryFlags)
+{
+    if (!DirectoryFlags ||
+        (DirectoryFlags & ~(BASE_LOAD_LIBRARY_SEARCH_FLAGS & ~LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR)))
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    BasepDefaultDllDirectories = DirectoryFlags;
+    return TRUE;
+}
 
 /*
  * @implemented

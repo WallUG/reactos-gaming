@@ -7,6 +7,7 @@ include_directories(${REACTOS_SOURCE_DIR}/sdk/include/reactos/subsys ..)
 spec2def(kernel32_vista.dll kernel32_vista.spec ADD_IMPORTLIB)
 
 list(APPEND SOURCE
+    DynamicTimeZone.c
     EnumSystemLocalesEx.c
     firmware.c
     GetLocaleInfoEx.c
@@ -23,10 +24,18 @@ list(APPEND SOURCE
     IsValidLocaleName.c
     LCIDToLocaleName.c
     LocaleNameToLCID.c
+    package.c
+    powerreq.c
+    procattr.c
+    processor.c
+    procinfo.c
+    ResolveLocaleName.c
     sync.c
     ThreadDescription.c
     threadpool.c
-    vista.c)
+    vista.c
+    vmem.c
+    wer.c)
 
 # These functions are not exported from kernel32_vista (yet).
 # They are only used when NT6 exports in kernel32 are enabled.
