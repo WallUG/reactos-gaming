@@ -1224,6 +1224,9 @@
 @ stdcall VirtualQuery(ptr ptr long)
 @ stdcall VirtualQueryEx(long ptr ptr long)
 @ stdcall VirtualUnlock(ptr long)
+@ stdcall -version=0x600+ WaitOnAddress(ptr ptr long long) kernel32_vista.WaitOnAddress
+@ stdcall -version=0x600+ WakeByAddressAll(ptr) kernel32_vista.WakeByAddressAll
+@ stdcall -version=0x600+ WakeByAddressSingle(ptr) kernel32_vista.WakeByAddressSingle
 @ stdcall -version=0x600+ WerRegisterRuntimeExceptionModule(wstr ptr) kernel32_vista.WerRegisterRuntimeExceptionModule
 @ stdcall -version=0x600+ WerUnregisterRuntimeExceptionModule(wstr ptr) kernel32_vista.WerUnregisterRuntimeExceptionModule
 @ stdcall WTSGetActiveConsoleSessionId()

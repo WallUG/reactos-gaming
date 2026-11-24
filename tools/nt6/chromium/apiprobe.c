@@ -29,6 +29,20 @@ typedef struct
     PVOID SecurityQualityOfService;
 } OATTR;
 
+static volatile LONG wa_slots[1024];
+static volatile LONG wa_done[2];
+
+static DWORD WINAPI wa_thread(LPVOID param)
+{
+    int i = (int)(INT_PTR)param;
+    LONG undesired = 0;
+    volatile LONG *addr = &wa_slots[i ? 512 : 0];
+    while (*addr == undesired)
+        WaitOnAddress(addr, &undesired, sizeof(LONG), 5000);
+    wa_done[i] = 1;
+    return 0;
+}
+
 static void check(const char *name, BOOL ok)
 {
     printf("APIPROBE %-40s %s (err=%lu)\n", name, ok ? "OK" : "FALLA", ok ? 0UL : GetLastError());
@@ -208,6 +222,27 @@ int main(void)
         ok = ok && GetThreadPreferredUILanguages(0x38, &num, langs, &cch);
         printf("APIPROBE GetThreadPreferredUILanguages primero='%ls' num=%lu\n", ok ? langs : L"", num);
         check("GetThreadPreferredUILanguages", ok && num >= 1 && langs[0]);
+    }
+
+    {
+        HANDLE t0 = CreateThread(NULL, 0, wa_thread, (LPVOID)0, 0, NULL);
+        HANDLE t1 = CreateThread(NULL, 0, wa_thread, (LPVOID)1, 0, NULL);
+        LONG undesired = 0;
+        DWORD start;
+        BOOL r;
+        Sleep(300);
+        wa_slots[0] = 1;
+        WakeByAddressAll((PVOID)&wa_slots[0]);
+        check("WaitOnAddress hilo 0 despierta", WaitForSingleObject(t0, 3000) == WAIT_OBJECT_0 && wa_done[0]);
+        check("WakeByAddressAll no despierta otra direccion del cubo", !wa_done[1]);
+        wa_slots[512] = 1;
+        WakeByAddressSingle((PVOID)&wa_slots[512]);
+        check("WaitOnAddress hilo 1 despierta", WaitForSingleObject(t1, 3000) == WAIT_OBJECT_0 && wa_done[1]);
+        start = GetTickCount();
+        wa_slots[1] = 0;
+        r = WaitOnAddress(&wa_slots[1], &undesired, sizeof(LONG), 200);
+        printf("APIPROBE WaitOnAddress timeout r=%d err=%lu ms=%lu\n", r, GetLastError(), GetTickCount() - start);
+        check("WaitOnAddress timeout -> ERROR_TIMEOUT", !r && GetLastError() == ERROR_TIMEOUT);
     }
 
     printf("APIPROBE-END\n");

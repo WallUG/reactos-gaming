@@ -138,17 +138,22 @@ RtlWaitOnAddress(PVOID Address, PVOID CompareAddress, SIZE_T AddressSize, PLARGE
 
 static VOID WakeByAddressInternal(PVOID Address, BOOLEAN WakeAll) {
     PWAKEADDRESS_HASH_BUCKET bucket = GetWakeAddressHashBucket(Address);
+    PWAKEADDRESS_BLOCK current, next;
+    ULONG count = 0;
+
     RtlAcquireSRWLockExclusive(&bucket->Lock);
 
-    PWAKEADDRESS_BLOCK current = bucket->WaitBlocks;
-    if (!current) {
-        RtlReleaseSRWLockExclusive(&bucket->Lock);
-        return;
+    current = bucket->WaitBlocks;
+    if (current) {
+        do {
+            count++;
+            current = current->Next;
+        } while (current != bucket->WaitBlocks);
     }
-    
-    PWAKEADDRESS_BLOCK startNode = current;
-    do {
-        PWAKEADDRESS_BLOCK next = current->Next;
+
+    current = bucket->WaitBlocks;
+    while (count-- && current) {
+        next = current->Next;
 
         if (current->Address == Address) {
             HANDLE eventToSignal = current->EventHandle;
@@ -159,13 +164,9 @@ static VOID WakeByAddressInternal(PVOID Address, BOOLEAN WakeAll) {
                 break;
             }
         }
-        
-        if (bucket->WaitBlocks == NULL) {
-            break;
-        }
 
         current = next;
-    } while (current != startNode);
+    }
 
     RtlReleaseSRWLockExclusive(&bucket->Lock);
 }

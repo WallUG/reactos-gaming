@@ -35,6 +35,7 @@ list(APPEND SOURCE
     threadpool.c
     vista.c
     vmem.c
+    waitaddress.c
     wer.c)
 
 # These functions are not exported from kernel32_vista (yet).
