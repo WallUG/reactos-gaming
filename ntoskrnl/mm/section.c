@@ -1138,11 +1138,18 @@ MmUnsharePageEntrySectionSegment(PMEMORY_AREA MemoryArea,
     if (!FlagOn(Segment->Image.Characteristics, IMAGE_SCN_MEM_SHARED))
     {
         ASSERT(Segment->WriteCopy);
-        ASSERT(!IS_DIRTY_SSE(Entry));
-        ASSERT(MmGetSavedSwapEntryPage(Page) == 0);
-        /* So this must have been a read-only page. Keep it ! */
-        MmSetPageEntrySectionSegment(Segment, Offset, Entry);
-        return FALSE;
+        if (!IS_DIRTY_SSE(Entry))
+        {
+            ASSERT(MmGetSavedSwapEntryPage(Page) == 0);
+            /* So this must have been a read-only page. Keep it ! */
+            MmSetPageEntrySectionSegment(Segment, Offset, Entry);
+            return FALSE;
+        }
+        /*
+         * A non-shared image page became dirty (e.g. VirtualProtect RWX + write
+         * by a user-mode ICD/JIT). Fall through to discard it so the next load
+         * reads a clean copy from the image file.
+         */
     }
 
     /*
