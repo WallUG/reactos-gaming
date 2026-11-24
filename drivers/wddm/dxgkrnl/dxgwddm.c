@@ -1043,10 +1043,35 @@ DxgWddmCreateAllocation(
         }
         else
         {
-            DPRINT1("DxgWddm: OpenAllocation(num=%lu h[0]=0x%lx) FALLO 0x%lx\n",
-                    (ULONG)pCreate->NumAllocations,
-                    (ULONG)pCreate->pAllocationInfo[0].hAllocation,
-                    (ULONG)OpenStatus);
+            static volatile LONG OpenFailLogCount = 0;
+            PUCHAR DevBytes = (PUCHAR)Device->MiniportDeviceHandle;
+            PUCHAR MpBytes = (PUCHAR)AllocEntries[0]->MiniportAllocation;
+            PULONG PrivWords = (PULONG)OpenInfos[0].pPrivateDriverData;
+
+            if (InterlockedIncrement(&OpenFailLogCount) <= 4)
+            {
+                DPRINT1("DxgWddm: OpenAllocation(num=%lu h[0]=0x%lx) FALLO 0x%lx priv=%p sz=0x%lx devAlloc=%p\n",
+                        (ULONG)pCreate->NumAllocations,
+                        (ULONG)pCreate->pAllocationInfo[0].hAllocation,
+                        (ULONG)OpenStatus,
+                        OpenInfos[0].pPrivateDriverData,
+                        (ULONG)OpenInfos[0].PrivateDriverDataSize,
+                        OpenInfos[0].hDeviceSpecificAllocation);
+                if (DevBytes && MpBytes)
+                {
+                    DPRINT1("DxgWddm:   dev f4=%u 13d=%u ctxCnt=%lu | mp 1c=0x%08lx 5d..5f=%02x,%02x,%02x 8c=0x%lx\n",
+                            DevBytes[0xf4], DevBytes[0x13d], *(PULONG)(DevBytes + 0x8c),
+                            *(PULONG)(MpBytes + 0x1c), MpBytes[0x5d], MpBytes[0x5e], MpBytes[0x5f],
+                            *(PULONG)(MpBytes + 0x8c));
+                }
+                if (PrivWords && OpenInfos[0].PrivateDriverDataSize >= 0x30)
+                {
+                    DPRINT1("DxgWddm:   priv[0..5]=%08lx %08lx %08lx %08lx %08lx %08lx [0x28]=%08lx\n",
+                            PrivWords[0], PrivWords[1], PrivWords[2], PrivWords[3],
+                            PrivWords[4], PrivWords[5], PrivWords[10]);
+                }
+                DxgkIntNvLogDelta("OpenAllocation FALLO");
+            }
             ExFreePoolWithTag(OpenInfos, WDDM_TAG);
             ExFreePoolWithTag(AllocInfos, WDDM_TAG);
             return OpenStatus;
@@ -1261,9 +1286,30 @@ DxgWddmCreateContext(
 
     if (!NT_SUCCESS(Status))
     {
-        DPRINT1("DxgWddm: CreateContext(node=%lu aff=0x%lx flags=0x%lx priv=%lu) FALLO 0x%lx\n",
-                (ULONG)Arg.NodeOrdinal, (ULONG)Arg.EngineAffinity, (ULONG)Arg.Flags,
-                (ULONG)Arg.PrivateDriverDataSize, (ULONG)Status);
+        static volatile LONG CtxFailLogCount = 0;
+        if (InterlockedIncrement(&CtxFailLogCount) <= 4)
+        {
+            PUCHAR DevBytes = (PUCHAR)Device->MiniportDeviceHandle;
+            PUCHAR ClientBytes = DevBytes ? *(PUCHAR *)(DevBytes + 0x3c) : NULL;
+            PULONG PrivWords = (PULONG)Arg.pPrivateDriverData;
+
+            DPRINT1("DxgWddm: CreateContext(node=%lu aff=0x%lx flags=0x%lx priv=%lu) FALLO 0x%lx\n",
+                    (ULONG)Arg.NodeOrdinal, (ULONG)Arg.EngineAffinity, (ULONG)Arg.Flags,
+                    (ULONG)Arg.PrivateDriverDataSize, (ULONG)Status);
+            if (DevBytes)
+            {
+                DPRINT1("DxgWddm:   dev=%p 13d=%u ctxCnt=%lu client=%p client+48=0x%lx\n",
+                        DevBytes, DevBytes[0x13d], *(PULONG)(DevBytes + 0x8c),
+                        ClientBytes, ClientBytes ? *(PULONG)(ClientBytes + 0x48) : 0UL);
+            }
+            if (PrivWords && Arg.PrivateDriverDataSize >= 0x20)
+            {
+                DPRINT1("DxgWddm:   ctxPriv[0..7]=%08lx %08lx %08lx %08lx %08lx %08lx %08lx %08lx\n",
+                        PrivWords[0], PrivWords[1], PrivWords[2], PrivWords[3],
+                        PrivWords[4], PrivWords[5], PrivWords[6], PrivWords[7]);
+            }
+            DxgkIntNvLogDelta("CreateContext FALLO");
+        }
         return Status;
     }
 
