@@ -1291,7 +1291,14 @@ DxgWddmCreateContext(
     Arg.hContext = (PVOID)(ULONG_PTR)Context->hContext;
     Arg.NodeOrdinal = pCreateContext->NodeOrdinal;
     Arg.EngineAffinity = pCreateContext->EngineAffinity ? pCreateContext->EngineAffinity : 1;
-    Arg.Flags = pCreateContext->Flags.Value;
+    /*
+     * D3DDDI_CREATECONTEXTFLAGS (modo usuario: bit 0 = NullRendering, bit 1 = InitialData)
+     * no coincide con DXGK_CREATECONTEXTFLAGS (kernel: bit 0 = SystemContext, bit 1 = GdiContext).
+     * Pasar pCreateContext->Flags.Value en crudo hacia que un contexto NullRendering del UMD se
+     * crease como SystemContext, pisando Adapter->PagingContext[NodeOrdinal] (+0x1eb4) y dejandolo
+     * colgado al destruirse (BSOD CR2=0x10e4 en OpenAllocation). Un contexto UMD nunca es SystemContext.
+     */
+    Arg.Flags = 0;
     Arg.pPrivateDriverData = pCreateContext->pPrivateDriverData;
     Arg.PrivateDriverDataSize = pCreateContext->PrivateDriverDataSize;
 
@@ -1408,8 +1415,9 @@ DxgWddmCreateContext(
     pCreateContext->PatchLocationListSize = Context->PatchLocationListSize;
     pCreateContext->CommandBuffer = WDDM_APERTURE_GPU_BASE + Context->DmaBufferApertureOffset;
 
-    DPRINT1("DxgWddm: CreateContext OK h=0x%lx mp=%p node=%lu dma=%lu alloc=%lu patch=%lu aper=0x%llx\n",
+    DPRINT1("DxgWddm: CreateContext OK h=0x%lx mp=%p node=%lu ufl=0x%lx priv=%lu dma=%lu alloc=%lu patch=%lu aper=0x%llx\n",
             (ULONG)Context->hContext, Context->MiniportContext, Context->NodeOrdinal,
+            (ULONG)pCreateContext->Flags.Value, (ULONG)pCreateContext->PrivateDriverDataSize,
             Context->DmaBufferSize, Context->AllocationListSize, Context->PatchLocationListSize,
             Context->DmaBufferApertureOffset);
 
@@ -1868,7 +1876,19 @@ DxgWddmPresent(
         PresentArg.pDstSubRects = &DefaultSubRect;
     }
     PresentArg.FlipInterval = pPresent->FlipInterval;
-    PresentArg.Flags = pPresent->Flags.Value;
+    {
+        /* Traducir D3DKMT_PRESENTFLAGS (UMD) a DXGK_PRESENTFLAGS (KMD) */
+        ULONG KmdFlags = 0;
+        if (pPresent->Flags.Blt)           KmdFlags |= 0x0001;
+        if (pPresent->Flags.ColorFill)     KmdFlags |= 0x0002;
+        if (pPresent->Flags.Flip)          KmdFlags |= 0x0004;
+        if (pPresent->Flags.FlipDoNotWait) KmdFlags |= 0x0008;
+        if (pPresent->Flags.SrcColorKey)   KmdFlags |= 0x0010;
+        if (pPresent->Flags.DstColorKey)   KmdFlags |= 0x0020;
+        if (pPresent->Flags.LinearToSrgb)  KmdFlags |= 0x0040;
+        if (pPresent->Flags.Rotate)        KmdFlags |= 0x0080;
+        PresentArg.Flags = KmdFlags;
+    }
     PresentArg.DmaBufferSegmentId = WDDM_APERTURE_SEGMENT;
     PresentArg.DmaBufferPhysicalAddress = Context->DmaBufferApertureOffset;
 
