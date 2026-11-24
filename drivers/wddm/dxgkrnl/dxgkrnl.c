@@ -977,6 +977,12 @@ DxgkMiniportIsRddm(VOID)
     return g_DxgkrnlInitialized && g_MiniportIsRddm;
 }
 
+BOOLEAN
+DxgkMiniportIsWddm(VOID)
+{
+    return g_DxgkrnlInitialized && !g_MiniportIsRddm && (g_MiniportDeviceContext != NULL);
+}
+
 /*
  * DxgkIsRddmDdiVersion: la version de DDI dice si el miniport habla el
  * contrato RDDM (el nuestro: el display-only propio y las pruebas) o el de
@@ -1364,6 +1370,7 @@ DriverEntry(
 
     /* El compositor (R4b): su estado y su recurso. */
     DxgIntCompositorInitialize();
+    DxgkIntCallbacksInit();
 
     /* Sin miniport aun: solo registra dispatches base para carga manual `sc start` */
     DriverObject->DriverExtension->AddDevice = DxgkAddDevice;

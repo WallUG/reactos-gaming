@@ -195,6 +195,16 @@ DxgIntCreateSynchronizationObject(
                 return STATUS_INVALID_PARAMETER;
             break;
 
+        case D3DDDI_FENCE:
+            MaxCount = MAXLONG;
+            InitialCount = 0;
+            break;
+
+        case D3DDDI_CPU_NOTIFICATION:
+            MaxCount = 1;
+            InitialCount = 0;
+            break;
+
         default:
             return STATUS_NOT_SUPPORTED;
     }
@@ -220,6 +230,7 @@ DxgIntCreateSynchronizationObject(
         Sync->Type = pCreateSynchronizationObject->Info.Type;
         Sync->MaxCount = MaxCount;
         Sync->SignalCount = (LONG)InitialCount;
+        Sync->FenceValue = 0;
         Sync->References = 1;
         InitializeListHead(&Sync->Waiters);
 
@@ -612,4 +623,38 @@ DxgIntDestroyDeviceSyncObjects(
         if (bRelease)
             DxgIntSyncRelease(Sync);
     }
+}
+
+VOID
+DxgIntSyncOnDmaCompleted(
+    _In_ ULONG CompletedFence)
+{
+    KIRQL OldIrql;
+    ULONG Index;
+
+    KeAcquireSpinLock(&g_DxgkrnlSyncLock, &OldIrql);
+    for (Index = 0; Index < DXGKRNL_MAX_SYNC_OBJECTS; Index++)
+    {
+        DXGKRNL_SYNC_OBJECT *Sync = &DxgSyncObjects[Index];
+        PLIST_ENTRY Entry;
+
+        if (!Sync->InUse || Sync->Destroyed)
+            continue;
+
+        if (Sync->Type != D3DDDI_FENCE && Sync->Type != D3DDDI_CPU_NOTIFICATION)
+            continue;
+
+        if (Sync->Type == D3DDDI_FENCE && Sync->FenceValue > CompletedFence)
+            continue;
+
+        if (Sync->SignalCount < (LONG)Sync->MaxCount)
+            Sync->SignalCount++;
+
+        for (Entry = Sync->Waiters.Flink; Entry != &Sync->Waiters; Entry = Entry->Flink)
+        {
+            PDXGKRNL_SYNC_WAITER Waiter = CONTAINING_RECORD(Entry, DXGKRNL_SYNC_WAITER, ListEntry);
+            KeSetEvent(&Waiter->Event, IO_NO_INCREMENT, FALSE);
+        }
+    }
+    KeReleaseSpinLock(&g_DxgkrnlSyncLock, OldIrql);
 }

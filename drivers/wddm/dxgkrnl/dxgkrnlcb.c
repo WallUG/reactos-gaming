@@ -17,7 +17,53 @@
  */
 
 #include "dxgkrnl.h"
+#include <ntifs.h>
 #include <debug.h>
+
+C_ASSERT(FIELD_OFFSET(DXGKARGCB_CREATECONTEXTALLOCATION, hAllocation) == 0x30);
+C_ASSERT(FIELD_OFFSET(DXGKARGCB_NOTIFY_INTERRUPT_DATA, DmaCompleted.SubmissionFenceId) == 0x08);
+C_ASSERT(FIELD_OFFSET(DXGKARGCB_NOTIFY_INTERRUPT_DATA, DmaCompleted.NodeOrdinal) == 0x0C);
+
+#define DXGK_MAX_NODES 16
+#define DXGK_CTX_ALLOC_MAX_BYTES (16 * 1024 * 1024)
+#define DXGK_NOTIFY_DPC_DMA   0x00000001
+#define DXGK_NOTIFY_DPC_VSYNC 0x00000002
+
+typedef struct _DXGK_CONTEXT_ALLOC_ENTRY
+{
+    LIST_ENTRY ListEntry;
+    HANDLE hAdapter;
+    HANDLE hDevice;
+    HANDLE hContext;
+    HANDLE hDriverAllocation;
+    D3DKMT_HANDLE hOsAllocation;
+    SIZE_T Size;
+    UINT Alignment;
+    UINT SupportedSegmentSet;
+    PVOID BackingBuffer;
+    PMDL BackingMdl;
+} DXGK_CONTEXT_ALLOC_ENTRY, *PDXGK_CONTEXT_ALLOC_ENTRY;
+
+typedef struct _DXGK_MAPPED_MEMORY_ENTRY
+{
+    LIST_ENTRY ListEntry;
+    PVOID VirtualAddress;
+    PVOID MappedBase;
+    SIZE_T Length;
+    PEPROCESS Process;
+    BOOLEAN IsUserMode;
+} DXGK_MAPPED_MEMORY_ENTRY, *PDXGK_MAPPED_MEMORY_ENTRY;
+
+static LIST_ENTRY g_DxgkrnlCtxAllocs = { &g_DxgkrnlCtxAllocs, &g_DxgkrnlCtxAllocs };
+static KSPIN_LOCK g_DxgkrnlCtxAllocLock;
+static LIST_ENTRY g_DxgkrnlMappings = { &g_DxgkrnlMappings, &g_DxgkrnlMappings };
+static KSPIN_LOCK g_DxgkrnlMapLock;
+static KEVENT g_DmaFenceEvent;
+static KEVENT g_VsyncEvent;
+static volatile BOOLEAN g_CallbacksInitialized = FALSE;
+static volatile LONG g_NotifyDpcPending;
+
+static VOID DxgkIntEnsureCallbacksInit(VOID);
 
 extern NTSYSAPI USHORT NTAPI RtlCaptureStackBackTrace(
     _In_ ULONG FramesToSkip,
@@ -47,9 +93,72 @@ NTAPI
 DxgkCbCreateContextAllocation(
     _Inout_ PDXGKARGCB_CREATECONTEXTALLOCATION Args)
 {
-    UNREFERENCED_PARAMETER(Args);
-    DPRINT1("DxgKrnl: CALL DxgkCbCreateContextAllocation\n");
-    return STATUS_NOT_SUPPORTED;
+    PDXGK_CONTEXT_ALLOC_ENTRY Entry;
+    D3DKMT_HANDLE OsHandle;
+    KIRQL OldIrql;
+
+    if (!Args || Args->Size == 0)
+        return STATUS_INVALID_PARAMETER;
+
+    DxgkIntEnsureCallbacksInit();
+
+    Entry = ExAllocatePoolWithTag(NonPagedPool, sizeof(*Entry), 'aCgK');
+    if (!Entry)
+        return STATUS_NO_MEMORY;
+
+    RtlZeroMemory(Entry, sizeof(*Entry));
+    Entry->hAdapter = Args->hAdapter;
+    Entry->hDevice = Args->hDevice;
+    Entry->hContext = Args->hContext;
+    Entry->hDriverAllocation = Args->hDriverAllocation;
+    Entry->Size = Args->Size;
+    Entry->Alignment = Args->Alignment;
+    Entry->SupportedSegmentSet = Args->SupportedSegmentSet;
+
+    if (Args->Size <= DXGK_CTX_ALLOC_MAX_BYTES)
+    {
+        SIZE_T AllocSize = (Args->Size < PAGE_SIZE) ? PAGE_SIZE : Args->Size;
+        Entry->BackingBuffer = ExAllocatePoolWithTag(NonPagedPool, AllocSize, 'bCgK');
+        if (!Entry->BackingBuffer)
+        {
+            ExFreePoolWithTag(Entry, 'aCgK');
+            return STATUS_NO_MEMORY;
+        }
+        RtlZeroMemory(Entry->BackingBuffer, AllocSize);
+
+        Entry->BackingMdl = IoAllocateMdl(Entry->BackingBuffer,
+                                          (ULONG)AllocSize,
+                                          FALSE,
+                                          FALSE,
+                                          NULL);
+        if (!Entry->BackingMdl)
+        {
+            ExFreePoolWithTag(Entry->BackingBuffer, 'bCgK');
+            ExFreePoolWithTag(Entry, 'aCgK');
+            return STATUS_NO_MEMORY;
+        }
+        MmBuildMdlForNonPagedPool(Entry->BackingMdl);
+    }
+
+    OsHandle = DxgkIntCreateHandle('CAxD', Args->hDriverAllocation, (ULONG)Args->Size);
+    if (!OsHandle)
+    {
+        if (Entry->BackingMdl)
+            IoFreeMdl(Entry->BackingMdl);
+        if (Entry->BackingBuffer)
+            ExFreePoolWithTag(Entry->BackingBuffer, 'bCgK');
+        ExFreePoolWithTag(Entry, 'aCgK');
+        return STATUS_NO_MEMORY;
+    }
+
+    Entry->hOsAllocation = OsHandle;
+
+    KeAcquireSpinLock(&g_DxgkrnlCtxAllocLock, &OldIrql);
+    InsertTailList(&g_DxgkrnlCtxAllocs, &Entry->ListEntry);
+    KeReleaseSpinLock(&g_DxgkrnlCtxAllocLock, OldIrql);
+
+    Args->hAllocation = (HANDLE)(ULONG_PTR)OsHandle;
+    return STATUS_SUCCESS;
 }
 
 static
@@ -59,10 +168,45 @@ DxgkCbDestroyContextAllocation(
     _In_ HANDLE Adapter,
     _In_ HANDLE Allocation)
 {
+    PLIST_ENTRY List;
+    PDXGK_CONTEXT_ALLOC_ENTRY Entry = NULL;
+    D3DKMT_HANDLE TargetHandle = (D3DKMT_HANDLE)(ULONG_PTR)Allocation;
+    KIRQL OldIrql;
+
     UNREFERENCED_PARAMETER(Adapter);
-    UNREFERENCED_PARAMETER(Allocation);
-    DPRINT1("DxgKrnl: CALL DxgkCbDestroyContextAllocation\n");
-    return STATUS_NOT_SUPPORTED;
+
+    if (!Allocation)
+        return STATUS_INVALID_PARAMETER;
+
+    DxgkIntEnsureCallbacksInit();
+
+    KeAcquireSpinLock(&g_DxgkrnlCtxAllocLock, &OldIrql);
+    for (List = g_DxgkrnlCtxAllocs.Flink;
+         List != &g_DxgkrnlCtxAllocs;
+         List = List->Flink)
+    {
+        PDXGK_CONTEXT_ALLOC_ENTRY Candidate =
+            CONTAINING_RECORD(List, DXGK_CONTEXT_ALLOC_ENTRY, ListEntry);
+        if (Candidate->hOsAllocation == TargetHandle)
+        {
+            RemoveEntryList(&Candidate->ListEntry);
+            Entry = Candidate;
+            break;
+        }
+    }
+    KeReleaseSpinLock(&g_DxgkrnlCtxAllocLock, OldIrql);
+
+    if (!Entry)
+        return STATUS_INVALID_HANDLE;
+
+    DxgkIntDestroyHandle(Entry->hOsAllocation);
+    if (Entry->BackingMdl)
+        IoFreeMdl(Entry->BackingMdl);
+    if (Entry->BackingBuffer)
+        ExFreePoolWithTag(Entry->BackingBuffer, 'bCgK');
+    ExFreePoolWithTag(Entry, 'aCgK');
+
+    return STATUS_SUCCESS;
 }
 
 static
@@ -1014,8 +1158,12 @@ DxgkCbMapMemory(
     _In_ MEMORY_CACHING_TYPE CacheType,
     _Outptr_ PVOID *VirtualAddress)
 {
-    DPRINT1("DxgKrnl: CALL DxgkCbMapMemory\n");
-    PVOID Va;
+    PDXGK_MAPPED_MEMORY_ENTRY Entry;
+    PVOID Va = NULL;
+    PVOID MappedBase = NULL;
+    SIZE_T MappedLength = Length;
+    PEPROCESS Process = NULL;
+    KIRQL OldIrql;
 
     UNREFERENCED_PARAMETER(DeviceHandle);
     UNREFERENCED_PARAMETER(InIoSpace);
@@ -1025,40 +1173,176 @@ DxgkCbMapMemory(
 
     *VirtualAddress = NULL;
 
-    if (MapToUserMode)
-        return STATUS_NOT_SUPPORTED;
-
     if (!Length)
         return STATUS_INVALID_PARAMETER;
 
-    Va = MmMapIoSpace(TranslatedAddress, Length, CacheType);
-    if (!Va)
-        return STATUS_INSUFFICIENT_RESOURCES;
+    DxgkIntEnsureCallbacksInit();
 
-    DPRINT1("DxgKrnl: DxgkCbMapMemory: fisica 0x%lx len=%lu -> virtual %p\n",
-            TranslatedAddress.LowPart, Length, Va);
+    if (MapToUserMode)
+    {
+        OBJECT_ATTRIBUTES ObjAttrs;
+        UNICODE_STRING PhysMemName = RTL_CONSTANT_STRING(L"\\Device\\PhysicalMemory");
+        HANDLE hSection = NULL;
+        LARGE_INTEGER SectionOffset;
+        ULONG OffsetInPage = TranslatedAddress.LowPart & (PAGE_SIZE - 1);
+        SIZE_T ViewSize = (SIZE_T)(((ULONGLONG)Length + OffsetInPage + PAGE_SIZE - 1) & ~(ULONGLONG)(PAGE_SIZE - 1));
+        ULONG Protect;
+        NTSTATUS Status;
+
+        SectionOffset.QuadPart = TranslatedAddress.QuadPart & ~((LONGLONG)(PAGE_SIZE - 1));
+
+        switch (CacheType)
+        {
+            case MmNonCached:
+                Protect = PAGE_READWRITE | PAGE_NOCACHE;
+                break;
+            case MmWriteCombined:
+                Protect = PAGE_READWRITE | PAGE_WRITECOMBINE;
+                break;
+            default:
+                Protect = PAGE_READWRITE;
+                break;
+        }
+
+        InitializeObjectAttributes(&ObjAttrs,
+                                   &PhysMemName,
+                                   OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE,
+                                   NULL,
+                                   NULL);
+
+        Status = ZwOpenSection(&hSection, SECTION_ALL_ACCESS, &ObjAttrs);
+        if (!NT_SUCCESS(Status))
+            return Status;
+
+        Status = ZwMapViewOfSection(hSection,
+                                    NtCurrentProcess(),
+                                    &MappedBase,
+                                    0,
+                                    ViewSize,
+                                    &SectionOffset,
+                                    &ViewSize,
+                                    ViewUnmap,
+                                    0,
+                                    Protect);
+        if (!NT_SUCCESS(Status) && CacheType == MmWriteCombined)
+        {
+            MappedBase = NULL;
+            ViewSize = (SIZE_T)(((ULONGLONG)Length + OffsetInPage + PAGE_SIZE - 1) & ~(ULONGLONG)(PAGE_SIZE - 1));
+            Status = ZwMapViewOfSection(hSection,
+                                        NtCurrentProcess(),
+                                        &MappedBase,
+                                        0,
+                                        ViewSize,
+                                        &SectionOffset,
+                                        &ViewSize,
+                                        ViewUnmap,
+                                        0,
+                                        PAGE_READWRITE | PAGE_NOCACHE);
+        }
+
+        ZwClose(hSection);
+        if (!NT_SUCCESS(Status))
+            return Status;
+
+        Va = (PUCHAR)MappedBase + OffsetInPage;
+        MappedLength = ViewSize;
+        Process = PsGetCurrentProcess();
+        ObReferenceObject(Process);
+    }
+    else
+    {
+        Va = MmMapIoSpace(TranslatedAddress, Length, CacheType);
+        if (!Va)
+            return STATUS_INSUFFICIENT_RESOURCES;
+        MappedBase = Va;
+    }
+
+    Entry = ExAllocatePoolWithTag(NonPagedPool, sizeof(*Entry), 'mMgK');
+    if (!Entry)
+    {
+        if (MapToUserMode)
+        {
+            ZwUnmapViewOfSection(NtCurrentProcess(), MappedBase);
+            ObDereferenceObject(Process);
+        }
+        else
+        {
+            MmUnmapIoSpace(Va, Length);
+        }
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    Entry->VirtualAddress = Va;
+    Entry->MappedBase = MappedBase;
+    Entry->Length = MappedLength;
+    Entry->Process = Process;
+    Entry->IsUserMode = MapToUserMode;
+
+    KeAcquireSpinLock(&g_DxgkrnlMapLock, &OldIrql);
+    InsertTailList(&g_DxgkrnlMappings, &Entry->ListEntry);
+    KeReleaseSpinLock(&g_DxgkrnlMapLock, OldIrql);
 
     *VirtualAddress = Va;
     return STATUS_SUCCESS;
 }
 
-/*
- * DxgkCbUnmapMemory: deshace un DxgkCbMapMemory.
- */
 NTSTATUS
 NTAPI
 DxgkCbUnmapMemory(
     _In_ HANDLE DeviceHandle,
     _In_ PVOID VirtualAddress)
 {
-    DPRINT1("DxgKrnl: CALL DxgkCbUnmapMemory\n");
+    PLIST_ENTRY List;
+    PDXGK_MAPPED_MEMORY_ENTRY Entry = NULL;
+    KIRQL OldIrql;
+
     UNREFERENCED_PARAMETER(DeviceHandle);
 
     if (!VirtualAddress)
         return STATUS_INVALID_PARAMETER;
 
-    MmUnmapIoSpace(VirtualAddress, 0);
+    DxgkIntEnsureCallbacksInit();
 
+    KeAcquireSpinLock(&g_DxgkrnlMapLock, &OldIrql);
+    for (List = g_DxgkrnlMappings.Flink;
+         List != &g_DxgkrnlMappings;
+         List = List->Flink)
+    {
+        PDXGK_MAPPED_MEMORY_ENTRY Candidate =
+            CONTAINING_RECORD(List, DXGK_MAPPED_MEMORY_ENTRY, ListEntry);
+        if (Candidate->VirtualAddress == VirtualAddress)
+        {
+            RemoveEntryList(&Candidate->ListEntry);
+            Entry = Candidate;
+            break;
+        }
+    }
+    KeReleaseSpinLock(&g_DxgkrnlMapLock, OldIrql);
+
+    if (!Entry)
+        return STATUS_INVALID_PARAMETER;
+
+    if (Entry->IsUserMode)
+    {
+        if (Entry->Process == PsGetCurrentProcess())
+        {
+            ZwUnmapViewOfSection(NtCurrentProcess(), Entry->MappedBase);
+        }
+        else
+        {
+            KAPC_STATE ApcState;
+            KeStackAttachProcess((PKPROCESS)Entry->Process, &ApcState);
+            ZwUnmapViewOfSection(NtCurrentProcess(), Entry->MappedBase);
+            KeUnstackDetachProcess(&ApcState);
+        }
+        ObDereferenceObject(Entry->Process);
+    }
+    else
+    {
+        MmUnmapIoSpace(Entry->VirtualAddress, Entry->Length);
+    }
+
+    ExFreePoolWithTag(Entry, 'mMgK');
     return STATUS_SUCCESS;
 }
 
@@ -1586,6 +1870,9 @@ DxgkIntDpcRoutine(
 
     if (g_MiniportInterruptArmed && g_MiniportInitData.DxgkDdiDpcRoutine)
         g_MiniportInitData.DxgkDdiDpcRoutine(g_MiniportDeviceContext);
+
+    if (g_NotifyDpcPending)
+        DxgkCbNotifyDpc(NULL);
 }
 
 /*
@@ -1805,11 +2092,50 @@ DxgkCbSynchronizeExecution(
 static volatile LONG g_NotifyCount[DXGK_NOTIFY_TYPES];
 static ULONG g_NotifyLast[DXGK_NOTIFY_TYPES][3];
 static volatile LONG g_DmaCompletedFence;
+static volatile LONG g_NodeCompletedFence[DXGK_MAX_NODES];
+static volatile LONG g_DmaFaultedFence;
+static volatile NTSTATUS g_DmaFaultStatus;
+static volatile LONG g_VsyncCount;
 
 ULONG
 DxgkIntDmaCompletedFence(VOID)
 {
     return (ULONG)g_DmaCompletedFence;
+}
+
+ULONG
+DxgkIntGetNodeCompletedFence(
+    _In_ ULONG NodeOrdinal)
+{
+    if (NodeOrdinal >= DXGK_MAX_NODES)
+        return (ULONG)g_DmaCompletedFence;
+    return (ULONG)g_NodeCompletedFence[NodeOrdinal];
+}
+
+ULONG
+DxgkIntGetVsyncCount(VOID)
+{
+    return (ULONG)g_VsyncCount;
+}
+
+static
+VOID
+DxgkIntRecordCompletedFence(
+    _In_ ULONG NodeOrdinal,
+    _In_ ULONG FenceId)
+{
+    LONG Prev;
+
+    if (NodeOrdinal < DXGK_MAX_NODES)
+    {
+        Prev = g_NodeCompletedFence[NodeOrdinal];
+        if ((LONG)(FenceId - (ULONG)Prev) > 0)
+            g_NodeCompletedFence[NodeOrdinal] = (LONG)FenceId;
+    }
+
+    Prev = g_DmaCompletedFence;
+    if ((LONG)(FenceId - (ULONG)Prev) > 0)
+        g_DmaCompletedFence = (LONG)FenceId;
 }
 
 VOID
@@ -1834,12 +2160,36 @@ DxgkCbNotifyInterrupt(
     g_NotifyLast[Type][1] = ((const ULONG *)InterruptData)[2];
     g_NotifyLast[Type][2] = ((const ULONG *)InterruptData)[3];
 
-    if (Type == 1)
+    switch (InterruptData->InterruptType)
     {
-        LONG Fence = (LONG)((const ULONG *)InterruptData)[2];
+        case DXGK_INTERRUPT_DMA_COMPLETED:
+            DxgkIntRecordCompletedFence(InterruptData->DmaCompleted.NodeOrdinal,
+                                        InterruptData->DmaCompleted.SubmissionFenceId);
+            InterlockedOr(&g_NotifyDpcPending, DXGK_NOTIFY_DPC_DMA);
+            break;
 
-        if (Fence > g_DmaCompletedFence)
-            g_DmaCompletedFence = Fence;
+        case DXGK_INTERRUPT_DMA_PREEMPTED:
+            DxgkIntRecordCompletedFence(InterruptData->DmaPreempted.NodeOrdinal,
+                                        InterruptData->DmaPreempted.LastCompletedFenceId);
+            InterlockedOr(&g_NotifyDpcPending, DXGK_NOTIFY_DPC_DMA);
+            break;
+
+        case DXGK_INTERRUPT_DMA_FAULTED:
+            g_DmaFaultedFence = (LONG)InterruptData->DmaFaulted.FaultedFenceId;
+            g_DmaFaultStatus = InterruptData->DmaFaulted.Status;
+            DxgkIntRecordCompletedFence(InterruptData->DmaFaulted.NodeOrdinal,
+                                        InterruptData->DmaFaulted.FaultedFenceId);
+            InterlockedOr(&g_NotifyDpcPending, DXGK_NOTIFY_DPC_DMA);
+            break;
+
+        case DXGK_INTERRUPT_CRTC_VSYNC:
+        case DXGK_INTERRUPT_DISPLAYONLY_VSYNC:
+            InterlockedIncrement(&g_VsyncCount);
+            InterlockedOr(&g_NotifyDpcPending, DXGK_NOTIFY_DPC_VSYNC);
+            break;
+
+        default:
+            break;
     }
 }
 
@@ -1864,13 +2214,91 @@ DxgkIntNotifyDump(
     }
 }
 
-/* Corre en el DPC del miniport: no se traza */
 VOID
 NTAPI
 DxgkCbNotifyDpc(
     _In_ HANDLE DeviceHandle)
 {
+    LONG Pending;
+
     UNREFERENCED_PARAMETER(DeviceHandle);
+
+    if (!g_CallbacksInitialized)
+        return;
+
+    Pending = InterlockedExchange(&g_NotifyDpcPending, 0);
+    if (Pending & DXGK_NOTIFY_DPC_DMA)
+    {
+        KeSetEvent(&g_DmaFenceEvent, IO_NO_INCREMENT, FALSE);
+        DxgIntSyncOnDmaCompleted((ULONG)g_DmaCompletedFence);
+    }
+    if (Pending & DXGK_NOTIFY_DPC_VSYNC)
+    {
+        KeSetEvent(&g_VsyncEvent, IO_NO_INCREMENT, FALSE);
+    }
+}
+
+NTSTATUS
+DxgkIntWaitForFence(
+    _In_ ULONG NodeOrdinal,
+    _In_ ULONG FenceId,
+    _In_ ULONG TimeoutMs)
+{
+    LARGE_INTEGER StartTick, NowTick;
+    ULONGLONG MaxTicks;
+    ULONG Increment;
+
+    if (FenceId == 0)
+        return STATUS_SUCCESS;
+
+    DxgkIntEnsureCallbacksInit();
+
+    Increment = KeQueryTimeIncrement();
+    MaxTicks = ((ULONGLONG)TimeoutMs * 10000ULL) / (Increment ? Increment : 10000ULL);
+    KeQueryTickCount(&StartTick);
+
+    for (;;)
+    {
+        ULONG Completed = DxgkIntGetNodeCompletedFence(NodeOrdinal);
+        ULONG GlobalCompleted = (ULONG)g_DmaCompletedFence;
+        LARGE_INTEGER WaitStep;
+
+        if ((LONG)(Completed - FenceId) >= 0 || (LONG)(GlobalCompleted - FenceId) >= 0)
+            return STATUS_SUCCESS;
+
+        KeQueryTickCount(&NowTick);
+        if ((ULONGLONG)(NowTick.QuadPart - StartTick.QuadPart) >= MaxTicks)
+            return STATUS_TIMEOUT;
+
+        KeClearEvent(&g_DmaFenceEvent);
+
+        Completed = DxgkIntGetNodeCompletedFence(NodeOrdinal);
+        GlobalCompleted = (ULONG)g_DmaCompletedFence;
+        if ((LONG)(Completed - FenceId) >= 0 || (LONG)(GlobalCompleted - FenceId) >= 0)
+            return STATUS_SUCCESS;
+
+        WaitStep.QuadPart = -100000LL; /* 10 ms */
+        KeWaitForSingleObject(&g_DmaFenceEvent, Executive, KernelMode, FALSE, &WaitStep);
+    }
+}
+
+NTSTATUS
+DxgkIntWaitForVsync(
+    _In_ ULONG TimeoutMs)
+{
+    LONG InitialCount;
+    LARGE_INTEGER Timeout;
+
+    DxgkIntEnsureCallbacksInit();
+
+    InitialCount = g_VsyncCount;
+    KeClearEvent(&g_VsyncEvent);
+    if (g_VsyncCount != InitialCount)
+        return STATUS_SUCCESS;
+
+    Timeout.QuadPart = -10000LL * (LONGLONG)TimeoutMs;
+    KeWaitForSingleObject(&g_VsyncEvent, Executive, KernelMode, FALSE, &Timeout);
+    return (g_VsyncCount != InitialCount) ? STATUS_SUCCESS : STATUS_TIMEOUT;
 }
 
 /*
@@ -1923,6 +2351,31 @@ DxgkCbLogEtwEvent(
 static LIST_ENTRY g_DxgkrnlHandles = { &g_DxgkrnlHandles, &g_DxgkrnlHandles };
 static KSPIN_LOCK g_DxgkrnlHandleLock;
 
+VOID
+DxgkIntCallbacksInit(VOID)
+{
+    if (g_CallbacksInitialized)
+        return;
+
+    KeInitializeSpinLock(&g_DxgkrnlHandleLock);
+    InitializeListHead(&g_DxgkrnlHandles);
+    KeInitializeSpinLock(&g_DxgkrnlCtxAllocLock);
+    InitializeListHead(&g_DxgkrnlCtxAllocs);
+    KeInitializeSpinLock(&g_DxgkrnlMapLock);
+    InitializeListHead(&g_DxgkrnlMappings);
+    KeInitializeEvent(&g_DmaFenceEvent, NotificationEvent, FALSE);
+    KeInitializeEvent(&g_VsyncEvent, NotificationEvent, FALSE);
+    g_CallbacksInitialized = TRUE;
+}
+
+static
+VOID
+DxgkIntEnsureCallbacksInit(VOID)
+{
+    if (!g_CallbacksInitialized)
+        DxgkIntCallbacksInit();
+}
+
 D3DKMT_HANDLE
 DxgkIntCreateHandle(
     _In_ ULONG Tag,
@@ -1931,6 +2384,8 @@ DxgkIntCreateHandle(
 {
     PDXGK_HANDLE_ENTRY Entry;
     KIRQL OldIrql;
+
+    DxgkIntEnsureCallbacksInit();
 
     Entry = ExAllocatePoolWithTag(NonPagedPool, sizeof(*Entry), 'vHgK');
     if (!Entry)
@@ -1942,13 +2397,46 @@ DxgkIntCreateHandle(
     Entry->Length = Length;
 
     KeAcquireSpinLock(&g_DxgkrnlHandleLock, &OldIrql);
-    if (!g_DxgkrnlHandles.Flink)
-        InitializeListHead(&g_DxgkrnlHandles);
     InsertTailList(&g_DxgkrnlHandles, &Entry->ListEntry);
     KeReleaseSpinLock(&g_DxgkrnlHandleLock, OldIrql);
 
-    DPRINT1("DxgKrnl: handle creado %p (tag 0x%lx, %lu bytes)\n", Entry, Tag, Length);
     return (D3DKMT_HANDLE)Entry;
+}
+
+BOOLEAN
+DxgkIntDestroyHandle(
+    _In_ D3DKMT_HANDLE Handle)
+{
+    PLIST_ENTRY List;
+    PDXGK_HANDLE_ENTRY Entry = NULL;
+    KIRQL OldIrql;
+
+    if (!Handle)
+        return FALSE;
+
+    DxgkIntEnsureCallbacksInit();
+
+    KeAcquireSpinLock(&g_DxgkrnlHandleLock, &OldIrql);
+    for (List = g_DxgkrnlHandles.Flink;
+         List && (List != &g_DxgkrnlHandles);
+         List = List->Flink)
+    {
+        PDXGK_HANDLE_ENTRY Candidate = CONTAINING_RECORD(List, DXGK_HANDLE_ENTRY, ListEntry);
+        if ((D3DKMT_HANDLE)Candidate == Handle)
+        {
+            RemoveEntryList(&Candidate->ListEntry);
+            Entry = Candidate;
+            break;
+        }
+    }
+    KeReleaseSpinLock(&g_DxgkrnlHandleLock, OldIrql);
+
+    if (!Entry)
+        return FALSE;
+
+    Entry->Magic = 0;
+    ExFreePoolWithTag(Entry, 'vHgK');
+    return TRUE;
 }
 
 PVOID

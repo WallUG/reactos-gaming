@@ -137,6 +137,7 @@ typedef struct _DXGKRNL_DEVICE_ENTRY
     D3DKMT_HANDLE hAdapter;
     /* El proceso que creo el device (su PID, como HANDLE). */
     HANDLE OwnerProcessId;
+    PVOID MiniportDeviceHandle;
 } DXGKRNL_DEVICE_ENTRY, *PDXGKRNL_DEVICE_ENTRY;
 
 /*
@@ -178,6 +179,7 @@ typedef struct _DXGKRNL_SYNC_OBJECT
     D3DDDI_SYNCHRONIZATIONOBJECT_TYPE Type;
     ULONG MaxCount;
     LONG SignalCount;
+    ULONGLONG FenceValue;
     LIST_ENTRY Waiters;
     /* El objeto se destruyo: las esperas que quedan en el se cancelan. */
     BOOLEAN Destroyed;
@@ -192,6 +194,8 @@ extern BOOLEAN g_DxgkrnlInitialized;
    llamar, E6.30). */
 BOOLEAN
 DxgkMiniportIsRddm(VOID);
+BOOLEAN
+DxgkMiniportIsWddm(VOID);
 /* Version del DDI negociada con el miniport registrado (0 si no hay). */
 extern ULONG g_MiniportDdiVersion;
 /* Version de NDDI (el ABI del kernel) del kernel sobre el que corre dxgkrnl. */
@@ -232,6 +236,30 @@ DxgkIntFenceAdvanced(VOID);
 
 ULONG
 DxgkIntDmaCompletedFence(VOID);
+
+ULONG
+DxgkIntGetNodeCompletedFence(
+    _In_ ULONG NodeOrdinal);
+
+ULONG
+DxgkIntGetVsyncCount(VOID);
+
+NTSTATUS
+DxgkIntWaitForFence(
+    _In_ ULONG NodeOrdinal,
+    _In_ ULONG FenceId,
+    _In_ ULONG TimeoutMs);
+
+NTSTATUS
+DxgkIntWaitForVsync(
+    _In_ ULONG TimeoutMs);
+
+VOID
+DxgkIntCallbacksInit(VOID);
+
+VOID
+DxgIntSyncOnDmaCompleted(
+    _In_ ULONG CompletedFence);
 
 VOID
 DxgkIntArmInterrupt(
@@ -326,6 +354,57 @@ struct _DXGKRNL_SHADOW_PRIMARY;
 NTSTATUS
 DxgkIntWvGetShadow(
     _Out_ struct _DXGKRNL_SHADOW_PRIMARY *Shadow);
+
+VOID
+DxgkIntWvGetActiveMode(
+    _Out_ PULONG Width,
+    _Out_ PULONG Height);
+
+NTSTATUS
+DxgkIntWvMapAperture(
+    _In_opt_ PVOID hAllocation,
+    _In_ PMDL Mdl,
+    _In_ SIZE_T OffsetInPages,
+    _In_ SIZE_T NumberOfPages);
+
+NTSTATUS
+DxgkIntWvUnmapAperture(
+    _In_opt_ PVOID hAllocation,
+    _In_ SIZE_T OffsetInPages,
+    _In_ SIZE_T NumberOfPages);
+
+NTSTATUS
+DxgWddmQueryAdapterInfo(
+    _Inout_ const D3DKMT_QUERYADAPTERINFO *pQueryAdapterInfo);
+
+NTSTATUS
+DxgWddmCreateDevice(
+    _In_ D3DKMT_HANDLE KernelDeviceHandle,
+    _Out_ PVOID *MiniportDeviceOut);
+
+VOID
+DxgWddmDestroyDevice(
+    _In_opt_ PVOID MiniportDeviceHandle);
+
+NTSTATUS
+DxgWddmEscape(
+    _In_ const D3DKMT_ESCAPE *pEscape);
+
+NTSTATUS
+DxgIntLock(
+    _Inout_ D3DKMT_LOCK *pLock);
+
+NTSTATUS
+DxgIntUnlock(
+    _In_ const D3DKMT_UNLOCK *pUnlock);
+
+NTSTATUS
+DxgIntOpenResource(
+    _Inout_ D3DKMT_OPENRESOURCE *pOpenResource);
+
+NTSTATUS
+DxgIntQueryResourceInfo(
+    _Inout_ D3DKMT_QUERYRESOURCEINFO *pQueryResourceInfo);
 
 VOID
 DxgkIntProbeDisplayDump(
@@ -564,6 +643,10 @@ DxgkIntGetHandleData(
     _Out_ PULONG Tag,
     _Out_ PULONG Length);
 
+BOOLEAN
+DxgkIntDestroyHandle(
+    _In_ D3DKMT_HANDLE Handle);
+
 /*
  * El contexto del miniport es global (hay un solo adaptador sintetico) y lo
  * destruye el teardown (StopDevice/RemoveDevice) mientras un present puede
@@ -634,6 +717,17 @@ typedef struct _DXGKRNL_ALLOCATION_ENTRY
     D3DDDI_VIDEO_PRESENT_SOURCE_ID VidPnSourceId;
     ULONG Flags;
     ULONG Priority;
+    PVOID MiniportAllocation;
+    PVOID MiniportDeviceAllocation;
+    D3DKMT_HANDLE MiniportOsHandle;
+    ULONG SegmentId;
+    ULONGLONG SegmentAddress;
+    ULONGLONG GpuVirtualAddress;
+    PMDL BackingMdl;
+    PVOID UserLockAddress;
+    BOOLEAN Locked;
+    PVOID PrivateDriverData;
+    ULONG PrivateDriverDataSize;
 } DXGKRNL_ALLOCATION_ENTRY, *PDXGKRNL_ALLOCATION_ENTRY;
 
 /*
@@ -646,6 +740,12 @@ typedef struct _DXGKRNL_RESOURCE_ENTRY
     D3DKMT_HANDLE hDevice;
     HANDLE OwnerProcessId;
     ULONG AllocationCount;
+    PVOID MiniportResource;
+    D3DKMT_HANDLE hGlobalShare;
+    PVOID PrivateRuntimeData;
+    ULONG PrivateRuntimeDataSize;
+    PVOID ResourcePrivateDriverData;
+    ULONG ResourcePrivateDriverDataSize;
 } DXGKRNL_RESOURCE_ENTRY, *PDXGKRNL_RESOURCE_ENTRY;
 
 extern DXGKRNL_ALLOCATION_ENTRY DxgAllocations[DXGKRNL_MAX_ALLOCATIONS];
@@ -919,6 +1019,22 @@ typedef struct _DXGKRNL_CONTEXT_ENTRY
     ULONG OldestPendingSequence;
     ULONG SubmittedPackets;
     ULONG ExecutedPackets;
+    PVOID MiniportContext;
+    ULONG NodeOrdinal;
+    ULONG EngineAffinity;
+    ULONG DmaBufferSize;
+    ULONG DmaBufferSegmentSet;
+    ULONG DmaBufferPrivateDataSize;
+    ULONG AllocationListSize;
+    ULONG PatchLocationListSize;
+    PVOID UserCommandBuffer;
+    PVOID UserAllocationList;
+    PVOID UserPatchLocationList;
+    PVOID DmaBufferKernel;
+    PVOID DmaPrivateKernel;
+    PMDL DmaBufferMdl;
+    ULONGLONG DmaBufferApertureOffset;
+    ULONG LastSubmittedFence;
 } DXGKRNL_CONTEXT_ENTRY, *PDXGKRNL_CONTEXT_ENTRY;
 
 extern DXGKRNL_CONTEXT_ENTRY DxgContexts[DXGKRNL_MAX_CONTEXTS];
@@ -960,4 +1076,47 @@ DxgIntWaitForIdle(
 VOID
 DxgIntDestroyDeviceContexts(
     _In_ D3DKMT_HANDLE hDevice);
+
+NTSTATUS
+DxgWddmCreateAllocation(
+    _In_ PDXGKRNL_DEVICE_ENTRY Device,
+    _Inout_ PDXGKRNL_RESOURCE_ENTRY Resource,
+    _Inout_ D3DKMT_CREATEALLOCATION *pCreate,
+    _Inout_ PDXGKRNL_ALLOCATION_ENTRY *AllocEntries);
+
+VOID
+DxgWddmDestroyAllocation(
+    _In_opt_ PDXGKRNL_DEVICE_ENTRY Device,
+    _Inout_ PDXGKRNL_ALLOCATION_ENTRY Entry,
+    _In_opt_ PVOID MiniportResource,
+    _In_ BOOLEAN DestroyResource);
+
+NTSTATUS
+DxgWddmLockAllocation(
+    _Inout_ PDXGKRNL_ALLOCATION_ENTRY Entry,
+    _Inout_ D3DKMT_LOCK *pLock);
+
+NTSTATUS
+DxgWddmUnlockAllocation(
+    _Inout_ PDXGKRNL_ALLOCATION_ENTRY Entry);
+
+NTSTATUS
+DxgWddmCreateContext(
+    _In_ PDXGKRNL_DEVICE_ENTRY Device,
+    _Inout_ PDXGKRNL_CONTEXT_ENTRY Context,
+    _Inout_ D3DKMT_CREATECONTEXT *pCreateContext);
+
+VOID
+DxgWddmDestroyContext(
+    _Inout_ PDXGKRNL_CONTEXT_ENTRY Context);
+
+NTSTATUS
+DxgWddmRender(
+    _Inout_ PDXGKRNL_CONTEXT_ENTRY Context,
+    _Inout_ D3DKMT_RENDER *pRender);
+
+NTSTATUS
+DxgWddmPresent(
+    _In_ PDXGKRNL_CONTEXT_ENTRY Context,
+    _In_ const D3DKMT_PRESENT *pPresent);
 

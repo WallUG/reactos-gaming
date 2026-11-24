@@ -116,6 +116,12 @@ DxgIntResourceCreate(
         Resource->hDevice = hDevice;
         Resource->OwnerProcessId = PsGetCurrentProcessId();
         Resource->AllocationCount = 0;
+        Resource->MiniportResource = NULL;
+        Resource->hGlobalShare = 0;
+        Resource->PrivateRuntimeData = NULL;
+        Resource->PrivateRuntimeDataSize = 0;
+        Resource->ResourcePrivateDriverData = NULL;
+        Resource->ResourcePrivateDriverDataSize = 0;
 
         KeReleaseSpinLock(&g_DxgkrnlAllocLock, OldIrql);
 
@@ -134,10 +140,15 @@ DxgIntResourceCreate(
 static
 VOID
 DxgIntAllocationFree(
-    _Inout_ PDXGKRNL_ALLOCATION_ENTRY Allocation)
+    _In_opt_ PDXGKRNL_DEVICE_ENTRY Device,
+    _Inout_ PDXGKRNL_ALLOCATION_ENTRY Allocation,
+    _In_opt_ PVOID MiniportResource,
+    _In_ BOOLEAN DestroyResource)
 {
     PVOID pMemory = NULL;
     KIRQL OldIrql;
+
+    DxgWddmDestroyAllocation(Device, Allocation, MiniportResource, DestroyResource);
 
     KeRaiseIrql(DISPATCH_LEVEL, &OldIrql);
     KeAcquireSpinLockAtDpcLevel(&g_DxgkrnlAllocLock);
@@ -169,6 +180,7 @@ DxgIntCreateAllocation(
     PDXGKRNL_RESOURCE_ENTRY Resource;
     D3DKMT_HANDLE hResource = 0;
     SIZE_T Size = 0;
+    PDXGKRNL_ALLOCATION_ENTRY CreatedEntries[DXGKRNL_MAX_ALLOCATIONS];
     ULONG Index;
     ULONG Created = 0;
     BOOLEAN bNewResource = FALSE;
@@ -276,6 +288,17 @@ DxgIntCreateAllocation(
             Candidate->VidPnSourceId = Info->VidPnSourceId;
             Candidate->Flags = Info->Flags.Value;
             Candidate->Priority = 0;
+            Candidate->MiniportAllocation = NULL;
+            Candidate->MiniportDeviceAllocation = NULL;
+            Candidate->MiniportOsHandle = 0;
+            Candidate->SegmentId = 0;
+            Candidate->SegmentAddress = 0;
+            Candidate->GpuVirtualAddress = 0;
+            Candidate->BackingMdl = NULL;
+            Candidate->UserLockAddress = NULL;
+            Candidate->Locked = FALSE;
+            Candidate->PrivateDriverData = NULL;
+            Candidate->PrivateDriverDataSize = 0;
 
             KeReleaseSpinLock(&g_DxgkrnlAllocLock, OldIrql);
 
@@ -292,7 +315,13 @@ DxgIntCreateAllocation(
         }
 
         Info->hAllocation = DXGKRNL_ALLOCATION_HANDLE_TAG | (Slot + 1);
+        CreatedEntries[Created] = Allocation;
         Created++;
+    }
+
+    if (Status == STATUS_SUCCESS && DxgkMiniportIsWddm())
+    {
+        Status = DxgWddmCreateAllocation(Device, Resource, pCreateAllocation, CreatedEntries);
     }
 
     if (Status == STATUS_SUCCESS)
@@ -300,26 +329,22 @@ DxgIntCreateAllocation(
         KeRaiseIrql(DISPATCH_LEVEL, &OldIrql);
         KeAcquireSpinLockAtDpcLevel(&g_DxgkrnlAllocLock);
         Resource->AllocationCount += Created;
+        if (pCreateAllocation->Flags.CreateShared && !Resource->hGlobalShare)
+            Resource->hGlobalShare = hResource;
         KeReleaseSpinLock(&g_DxgkrnlAllocLock, OldIrql);
 
         pCreateAllocation->hResource = hResource;
-        /* No hay recursos compartidos en esta fase. */
-        pCreateAllocation->hGlobalShare = 0;
+        pCreateAllocation->hGlobalShare = pCreateAllocation->Flags.CreateShared ? Resource->hGlobalShare : 0;
     }
     else
     {
-        /*
-         * El fallo se lleva lo que ya se habia creado: las allocations que
-         * kabian en el array de la peticion y, si era nuevo, el recurso.
-         * Si no, el llamante se queda con objetos que no conoce.
-         */
         for (Index = 0; Index < Created; Index++)
         {
             PDXGKRNL_ALLOCATION_ENTRY Allocation;
 
             Allocation = DxgIntAllocationFind(pCreateAllocation->pAllocationInfo[Index].hAllocation);
             if (Allocation)
-                DxgIntAllocationFree(Allocation);
+                DxgIntAllocationFree(Device, Allocation, Resource->MiniportResource, FALSE);
         }
 
         if (bNewResource)
@@ -357,29 +382,71 @@ DxgIntDestroyAllocation(
     if (Device->OwnerProcessId != PsGetCurrentProcessId())
         return STATUS_INVALID_HANDLE;
 
-    if (pDestroyAllocation->AllocationCount == 0 ||
-        pDestroyAllocation->AllocationCount > DXGKRNL_MAX_ALLOCATIONS)
-    {
+    if (pDestroyAllocation->AllocationCount > DXGKRNL_MAX_ALLOCATIONS)
         return STATUS_INVALID_PARAMETER;
+
+    if (pDestroyAllocation->AllocationCount == 0)
+    {
+        KIRQL OldIrql;
+
+        if (!DxgkMiniportIsWddm() || !pDestroyAllocation->hResource)
+            return STATUS_INVALID_PARAMETER;
+
+        Resource = DxgIntResourceFind(pDestroyAllocation->hResource);
+        if (!Resource || Resource->hDevice != pDestroyAllocation->hDevice)
+            return STATUS_INVALID_HANDLE;
+
+        for (Index = 0; Index < DXGKRNL_MAX_ALLOCATIONS; Index++)
+        {
+            PDXGKRNL_ALLOCATION_ENTRY Allocation = &DxgAllocations[Index];
+            if (Allocation->InUse &&
+                Allocation->hDevice == pDestroyAllocation->hDevice &&
+                Allocation->hResource == pDestroyAllocation->hResource &&
+                Allocation->OwnerProcessId == PsGetCurrentProcessId())
+            {
+                DxgIntAllocationFree(Device, Allocation, Resource->MiniportResource, FALSE);
+            }
+        }
+
+        KeRaiseIrql(DISPATCH_LEVEL, &OldIrql);
+        KeAcquireSpinLockAtDpcLevel(&g_DxgkrnlAllocLock);
+        Resource->AllocationCount = 0;
+        Resource->MiniportResource = NULL;
+        Resource->hGlobalShare = 0;
+        Resource->InUse = FALSE;
+        KeReleaseSpinLock(&g_DxgkrnlAllocLock, OldIrql);
+        return STATUS_SUCCESS;
     }
 
     if (!pDestroyAllocation->phAllocationList)
         return STATUS_INVALID_PARAMETER;
 
-    Resource = DxgIntResourceFind(pDestroyAllocation->hResource);
-    if (!Resource || Resource->hDevice != pDestroyAllocation->hDevice)
+    if (pDestroyAllocation->hResource != 0)
+    {
+        Resource = DxgIntResourceFind(pDestroyAllocation->hResource);
+        if (!Resource || Resource->hDevice != pDestroyAllocation->hDevice)
+            return STATUS_INVALID_HANDLE;
+    }
+    else if (DxgkMiniportIsWddm())
+    {
+        Resource = NULL;
+    }
+    else
+    {
         return STATUS_INVALID_HANDLE;
+    }
 
     for (Index = 0; Index < pDestroyAllocation->AllocationCount; Index++)
     {
         PDXGKRNL_ALLOCATION_ENTRY Allocation;
+        PDXGKRNL_RESOURCE_ENTRY AllocRes;
 
         Allocation = DxgIntAllocationFind(pDestroyAllocation->phAllocationList[Index]);
         if (!Allocation)
             return STATUS_INVALID_HANDLE;
 
         if (Allocation->hDevice != pDestroyAllocation->hDevice ||
-            Allocation->hResource != pDestroyAllocation->hResource)
+            (Resource && Allocation->hResource != pDestroyAllocation->hResource))
         {
             return STATUS_INVALID_HANDLE;
         }
@@ -387,11 +454,28 @@ DxgIntDestroyAllocation(
         if (Allocation->OwnerProcessId != PsGetCurrentProcessId())
             return STATUS_INVALID_HANDLE;
 
-        DxgIntAllocationFree(Allocation);
+        AllocRes = Resource ? Resource : DxgIntResourceFind(Allocation->hResource);
+        DxgIntAllocationFree(Device,
+                             Allocation,
+                             AllocRes ? AllocRes->MiniportResource : NULL,
+                             (AllocRes != NULL &&
+                              Index + 1 == pDestroyAllocation->AllocationCount &&
+                              AllocRes->AllocationCount <= pDestroyAllocation->AllocationCount));
+        if (!Resource && AllocRes)
+        {
+            KIRQL OldIrql;
+            KeRaiseIrql(DISPATCH_LEVEL, &OldIrql);
+            KeAcquireSpinLockAtDpcLevel(&g_DxgkrnlAllocLock);
+            if (AllocRes->AllocationCount > 0)
+                AllocRes->AllocationCount--;
+            if (AllocRes->AllocationCount == 0)
+                AllocRes->InUse = FALSE;
+            KeReleaseSpinLock(&g_DxgkrnlAllocLock, OldIrql);
+        }
         Destroyed++;
     }
 
-    if (Destroyed > 0)
+    if (Resource && Destroyed > 0)
     {
         KIRQL OldIrql;
 
@@ -534,11 +618,21 @@ DxgIntQueryAllocationResidency(
             return STATUS_INVALID_HANDLE;
         }
 
-        /* Sin memoria no se puede estar residente en ella. */
-        pQueryAllocationResidency->pResidencyStatus[Index] =
-            Allocation->pMemory ?
-                D3DKMT_ALLOCATIONRESIDENCYSTATUS_RESIDENTINSHAREDMEMORY :
+        if (Allocation->SegmentId == 2)
+        {
+            pQueryAllocationResidency->pResidencyStatus[Index] =
+                D3DKMT_ALLOCATIONRESIDENCYSTATUS_RESIDENTINGPUMEMORY;
+        }
+        else if (Allocation->SegmentId == 1 || Allocation->pMemory)
+        {
+            pQueryAllocationResidency->pResidencyStatus[Index] =
+                D3DKMT_ALLOCATIONRESIDENCYSTATUS_RESIDENTINSHAREDMEMORY;
+        }
+        else
+        {
+            pQueryAllocationResidency->pResidencyStatus[Index] =
                 D3DKMT_ALLOCATIONRESIDENCYSTATUS_NOTRESIDENT;
+        }
     }
 
     KeReleaseSpinLock(&g_DxgkrnlAllocLock, OldIrql);
@@ -554,32 +648,18 @@ VOID
 DxgIntDestroyDeviceAllocations(
     _In_ D3DKMT_HANDLE hDevice)
 {
+    DXGKRNL_DEVICE_ENTRY *Device = DxgIntFindDevice(hDevice);
     KIRQL OldIrql;
     ULONG Index;
 
     for (Index = 0; Index < DXGKRNL_MAX_ALLOCATIONS; Index++)
     {
         PDXGKRNL_ALLOCATION_ENTRY Allocation = &DxgAllocations[Index];
-        PVOID pMemory = NULL;
-
-        KeRaiseIrql(DISPATCH_LEVEL, &OldIrql);
-        KeAcquireSpinLockAtDpcLevel(&g_DxgkrnlAllocLock);
 
         if (Allocation->InUse && Allocation->hDevice == hDevice)
         {
-            /* La memoria del kernel se libera fuera del lock; la del usuario
-             * no se toca nunca. */
-            if (!Allocation->bUserMemory)
-                pMemory = Allocation->pMemory;
-
-            Allocation->pMemory = NULL;
-            Allocation->InUse = FALSE;
+            DxgIntAllocationFree(Device, Allocation, NULL, FALSE);
         }
-
-        KeReleaseSpinLock(&g_DxgkrnlAllocLock, OldIrql);
-
-        if (pMemory)
-            ExFreePoolWithTag(pMemory, 'dXaM');
     }
 
     for (Index = 0; Index < DXGKRNL_MAX_RESOURCES; Index++)
@@ -590,8 +670,133 @@ DxgIntDestroyDeviceAllocations(
         KeAcquireSpinLockAtDpcLevel(&g_DxgkrnlAllocLock);
 
         if (Resource->InUse && Resource->hDevice == hDevice)
+        {
+            Resource->MiniportResource = NULL;
+            Resource->hGlobalShare = 0;
             Resource->InUse = FALSE;
+        }
 
         KeReleaseSpinLock(&g_DxgkrnlAllocLock, OldIrql);
     }
+}
+
+NTSTATUS
+DxgIntLock(
+    _Inout_ D3DKMT_LOCK *pLock)
+{
+    DXGKRNL_DEVICE_ENTRY *Device;
+    PDXGKRNL_ALLOCATION_ENTRY Allocation;
+
+    if (!pLock)
+        return STATUS_INVALID_PARAMETER;
+
+    if (!DxgkMiniportIsWddm())
+        return STATUS_PROCEDURE_NOT_FOUND;
+
+    Device = DxgIntFindDevice(pLock->hDevice);
+    if (!Device || Device->OwnerProcessId != PsGetCurrentProcessId())
+        return STATUS_INVALID_HANDLE;
+
+    Allocation = DxgIntAllocationFind(pLock->hAllocation);
+    if (!Allocation ||
+        Allocation->hDevice != pLock->hDevice ||
+        Allocation->OwnerProcessId != PsGetCurrentProcessId())
+    {
+        return STATUS_INVALID_HANDLE;
+    }
+
+    return DxgWddmLockAllocation(Allocation, pLock);
+}
+
+NTSTATUS
+DxgIntUnlock(
+    _In_ const D3DKMT_UNLOCK *pUnlock)
+{
+    DXGKRNL_DEVICE_ENTRY *Device;
+    const D3DKMT_HANDLE *Handles;
+    ULONG Index;
+
+    if (!pUnlock)
+        return STATUS_INVALID_PARAMETER;
+
+    if (!DxgkMiniportIsWddm())
+        return STATUS_PROCEDURE_NOT_FOUND;
+
+    Device = DxgIntFindDevice(pUnlock->hDevice);
+    if (!Device || Device->OwnerProcessId != PsGetCurrentProcessId())
+        return STATUS_INVALID_HANDLE;
+
+    if (pUnlock->NumAllocations == 0 || pUnlock->NumAllocations > DXGKRNL_MAX_ALLOCATIONS)
+        return STATUS_INVALID_PARAMETER;
+
+    Handles = (const D3DKMT_HANDLE *)(ULONG_PTR)pUnlock->phAllocations;
+    if (!Handles)
+        return STATUS_INVALID_PARAMETER;
+
+    for (Index = 0; Index < pUnlock->NumAllocations; Index++)
+    {
+        PDXGKRNL_ALLOCATION_ENTRY Allocation = DxgIntAllocationFind(Handles[Index]);
+        if (!Allocation ||
+            Allocation->hDevice != pUnlock->hDevice ||
+            Allocation->OwnerProcessId != PsGetCurrentProcessId())
+        {
+            return STATUS_INVALID_HANDLE;
+        }
+        DxgWddmUnlockAllocation(Allocation);
+    }
+
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS
+DxgIntQueryResourceInfo(
+    _Inout_ D3DKMT_QUERYRESOURCEINFO *pQueryResourceInfo)
+{
+    DXGKRNL_DEVICE_ENTRY *Device;
+    PDXGKRNL_RESOURCE_ENTRY Resource;
+
+    if (!pQueryResourceInfo)
+        return STATUS_INVALID_PARAMETER;
+
+    if (!DxgkMiniportIsWddm())
+        return STATUS_PROCEDURE_NOT_FOUND;
+
+    Device = DxgIntFindDevice(pQueryResourceInfo->hDevice);
+    if (!Device || Device->OwnerProcessId != PsGetCurrentProcessId())
+        return STATUS_INVALID_HANDLE;
+
+    Resource = DxgIntResourceFind(pQueryResourceInfo->hGlobalShare);
+    if (!Resource || Resource->hGlobalShare != pQueryResourceInfo->hGlobalShare)
+        return STATUS_INVALID_HANDLE;
+
+    pQueryResourceInfo->NumAllocations = Resource->AllocationCount;
+    pQueryResourceInfo->PrivateRuntimeDataSize = Resource->PrivateRuntimeDataSize;
+    pQueryResourceInfo->ResourcePrivateDriverDataSize = Resource->ResourcePrivateDriverDataSize;
+    pQueryResourceInfo->TotalPrivateDriverDataSize = 0;
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS
+DxgIntOpenResource(
+    _Inout_ D3DKMT_OPENRESOURCE *pOpenResource)
+{
+    DXGKRNL_DEVICE_ENTRY *Device;
+    PDXGKRNL_RESOURCE_ENTRY SharedRes;
+
+    if (!pOpenResource)
+        return STATUS_INVALID_PARAMETER;
+
+    if (!DxgkMiniportIsWddm())
+        return STATUS_PROCEDURE_NOT_FOUND;
+
+    Device = DxgIntFindDevice(pOpenResource->hDevice);
+    if (!Device || Device->OwnerProcessId != PsGetCurrentProcessId())
+        return STATUS_INVALID_HANDLE;
+
+    SharedRes = DxgIntResourceFind(pOpenResource->hGlobalShare);
+    if (!SharedRes || SharedRes->hGlobalShare != pOpenResource->hGlobalShare)
+        return STATUS_INVALID_HANDLE;
+
+    pOpenResource->hResource = pOpenResource->hGlobalShare;
+    return STATUS_SUCCESS;
 }

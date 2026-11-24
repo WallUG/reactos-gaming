@@ -186,6 +186,33 @@ DxgIntVidPnInitialize(
     if (!Adapter)
         return STATUS_INVALID_PARAMETER;
 
+    if (DxgkMiniportIsWddm())
+    {
+        ULONG Width = 1024, Height = 768;
+
+        DxgkIntWvGetActiveMode(&Width, &Height);
+        DxgIntVidPnLockAcquire(Adapter, &LockState);
+
+        RtlZeroMemory(&Adapter->VidPn.PublishedConfig, sizeof(Adapter->VidPn.PublishedConfig));
+        Adapter->VidPn.PublishedConfig.SourceCount = 1;
+        Adapter->VidPn.PublishedConfig.TargetCount = 1;
+        Adapter->VidPn.PublishedConfig.Sources[0].VidPnSourceId = 0;
+        Adapter->VidPn.PublishedConfig.Sources[0].Width = Width;
+        Adapter->VidPn.PublishedConfig.Sources[0].Height = Height;
+        Adapter->VidPn.PublishedConfig.Sources[0].BitsPerPixel = 32;
+        Adapter->VidPn.PublishedConfig.Targets[0].VidPnTargetId = g_DxgkConnectedTarget ? g_DxgkConnectedTarget : 1;
+        Adapter->VidPn.PublishedConfig.Targets[0].Width = Width;
+        Adapter->VidPn.PublishedConfig.Targets[0].Height = Height;
+        Adapter->VidPn.PublishedConfig.Targets[0].BitsPerPixel = 32;
+        Adapter->VidPn.CommittedConfig = Adapter->VidPn.PublishedConfig;
+        Adapter->VidPn.HasCommittedConfig = TRUE;
+        Adapter->VidPn.CommitCount = 1;
+        Adapter->VidPn.Sources[0].InUse = TRUE;
+
+        DxgIntVidPnLockRelease(Adapter, &LockState);
+        return STATUS_SUCCESS;
+    }
+
     if (!DxgkMiniportIsRddm() ||
         !g_MiniportInitData.DxgkDdiQueryDisplayConfig ||
         !g_DxgkrnlAdapterFdo)

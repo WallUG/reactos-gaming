@@ -52,7 +52,7 @@ DxgIntOpenAdapter(
     ULONG Index;
     NTSTATUS Status;
 
-    if (!g_DxgkrnlAdapterFdo)
+    if (!g_DxgkrnlAdapterFdo && !DxgkMiniportIsWddm())
         return STATUS_DEVICE_NOT_CONNECTED;
 
     for (Index = 0; Index < DXGKRNL_MAX_ADAPTERS; Index++)
@@ -211,9 +211,16 @@ DxgIntCloseAdapter(
         if (DxgDevices[Index].InUse &&
             DxgDevices[Index].hAdapter == pCloseAdapter->hAdapter)
         {
-            DxgIntDestroyDeviceSyncObjects(DXGKRNL_DEVICE_HANDLE_TAG | (Index + 1));
-            DxgIntDestroyDeviceContexts(DXGKRNL_DEVICE_HANDLE_TAG | (Index + 1));
+            D3DKMT_HANDLE DevHandle = DXGKRNL_DEVICE_HANDLE_TAG | (Index + 1);
+            PVOID MiniportDev = DxgDevices[Index].MiniportDeviceHandle;
+
+            DxgIntDestroyDeviceSyncObjects(DevHandle);
+            DxgIntDestroyDeviceAllocations(DevHandle);
+            DxgIntDestroyDeviceContexts(DevHandle);
+            DxgDevices[Index].MiniportDeviceHandle = NULL;
             InterlockedExchange(&DxgDevices[Index].InUse, FALSE);
+            if (MiniportDev)
+                DxgWddmDestroyDevice(MiniportDev);
         }
     }
 
@@ -284,13 +291,29 @@ DxgIntCreateDevice(
 
     for (Index = 0; Index < DXGKRNL_MAX_DEVICES; Index++)
     {
+        D3DKMT_HANDLE DevHandle;
+        PVOID MiniportDev = NULL;
+
         if (InterlockedCompareExchange(&DxgDevices[Index].InUse, TRUE, FALSE))
             continue;
 
+        DevHandle = DXGKRNL_DEVICE_HANDLE_TAG | (Index + 1);
         DxgDevices[Index].hAdapter = pCreateDevice->hAdapter;
         DxgDevices[Index].OwnerProcessId = PsGetCurrentProcessId();
+        DxgDevices[Index].MiniportDeviceHandle = NULL;
 
-        pCreateDevice->hDevice = DXGKRNL_DEVICE_HANDLE_TAG | (Index + 1);
+        if (DxgkMiniportIsWddm())
+        {
+            NTSTATUS Status = DxgWddmCreateDevice(DevHandle, &MiniportDev);
+            if (!NT_SUCCESS(Status))
+            {
+                InterlockedExchange(&DxgDevices[Index].InUse, FALSE);
+                return Status;
+            }
+            DxgDevices[Index].MiniportDeviceHandle = MiniportDev;
+        }
+
+        pCreateDevice->hDevice = DevHandle;
         pCreateDevice->pCommandBuffer = NULL;
         pCreateDevice->CommandBufferSize = 0;
         pCreateDevice->pAllocationList = NULL;
@@ -355,7 +378,13 @@ DxgIntDestroyDevice(
         }
     }
 
-    InterlockedExchange(&Entry->InUse, FALSE);
+    {
+        PVOID MiniportDev = Entry->MiniportDeviceHandle;
+        Entry->MiniportDeviceHandle = NULL;
+        InterlockedExchange(&Entry->InUse, FALSE);
+        if (MiniportDev)
+            DxgWddmDestroyDevice(MiniportDev);
+    }
 
     return STATUS_SUCCESS;
 }
@@ -463,6 +492,9 @@ DxgIntQueryAdapterInfo(
 
     if (!pQueryAdapterInfo)
         return STATUS_INVALID_PARAMETER;
+
+    if (DxgkMiniportIsWddm())
+        return DxgWddmQueryAdapterInfo(pQueryAdapterInfo);
 
     if (!g_DxgkrnlAdapterFdo)
         return STATUS_DEVICE_NOT_CONNECTED;
@@ -943,21 +975,16 @@ DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntCheckOcclusion, const D3DKMT_CHECKOCCLUSIO
 /* La implementacion de DxgIntCreateContext esta en dxgsched.c. */
 /* La implementacion de DxgIntDestroyAllocation esta en dxgalloc.c. */
 /* La implementacion de DxgIntDestroyContext esta en dxgsched.c. */
-DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntEscape, const D3DKMT_ESCAPE*)
 /* La implementacion de DxgIntGetContextSchedulingPriority esta en dxgsched.c. */
-DXG_INTERFACE_UNSUPPORTED(DxgIntGetDeviceState, D3DKMT_GETDEVICESTATE*)
-DXG_INTERFACE_UNSUPPORTED(DxgIntGetDisplayModeList, D3DKMT_GETDISPLAYMODELIST*)
 DXG_INTERFACE_UNSUPPORTED(DxgIntGetMultisampleMethodList, D3DKMT_GETMULTISAMPLEMETHODLIST*)
 /* La implementacion de DxgIntGetPresentHistory esta mas abajo. */
 DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntGetRuntimeData, const D3DKMT_GETRUNTIMEDATA*)
 DXG_INTERFACE_UNSUPPORTED(DxgIntGetScanLine, D3DKMT_GETSCANLINE*)
 DXG_INTERFACE_UNSUPPORTED(DxgIntGetSharedPrimaryHandle, D3DKMT_GETSHAREDPRIMARYHANDLE*)
 /* La implementacion de DxgIntInvalidateActiveVidPn esta mas abajo. */
-DXG_INTERFACE_UNSUPPORTED(DxgIntLock, D3DKMT_LOCK*)
-DXG_INTERFACE_UNSUPPORTED(DxgIntOpenResource, D3DKMT_OPENRESOURCE*)
+/* La implementacion de DxgIntLock/Unlock/OpenResource/QueryResourceInfo esta en dxgalloc.c. */
 /* La implementacion de DxgIntPollDisplayChildren esta mas abajo. */
 /* La implementacion de DxgIntQueryAllocationResidency esta en dxgalloc.c. */
-DXG_INTERFACE_UNSUPPORTED(DxgIntQueryResourceInfo, D3DKMT_QUERYRESOURCEINFO*)
 DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntQueryStatistics, const D3DKMT_QUERYSTATISTICS*)
 /* La implementacion de DxgIntRender esta en dxgsched.c. */
 /* La implementacion de DxgIntSetAllocationPriority esta en dxgalloc.c. */
@@ -966,9 +993,111 @@ DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntSetDisplayMode, const D3DKMT_SETDISPLAYMOD
 DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntSetDisplayPrivateDriverFormat, const D3DKMT_SETDISPLAYPRIVATEDRIVERFORMAT*)
 DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntSetGammaRamp, const D3DKMT_SETGAMMARAMP*)
 DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntSetQueuedLimit, const D3DKMT_SETQUEUEDLIMIT*)
-DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntUnlock, const D3DKMT_UNLOCK*)
 /* La implementacion de DxgIntWaitForIdle esta en dxgsched.c. */
-DXG_INTERFACE_UNSUPPORTED_CONST(DxgIntWaitForVerticalBlankEvent, const D3DKMT_WAITFORVERTICALBLANKEVENT*)
+
+static NTSTATUS
+DxgIntEscape(
+    const D3DKMT_ESCAPE *pEscape)
+{
+    if (!DxgkMiniportIsWddm())
+        return STATUS_PROCEDURE_NOT_FOUND;
+
+    return DxgWddmEscape(pEscape);
+}
+
+static NTSTATUS
+DxgIntWaitForVerticalBlankEvent(
+    const D3DKMT_WAITFORVERTICALBLANKEVENT *pWait)
+{
+    if (!pWait)
+        return STATUS_INVALID_PARAMETER;
+
+    if (!DxgkMiniportIsWddm())
+        return STATUS_PROCEDURE_NOT_FOUND;
+
+    if (!DxgIntFindAdapter(pWait->hAdapter))
+        return STATUS_INVALID_HANDLE;
+
+    DxgkIntWaitForVsync(100);
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS
+DxgIntGetDeviceState(
+    D3DKMT_GETDEVICESTATE *pGetDeviceState)
+{
+    DXGKRNL_DEVICE_ENTRY *Device;
+
+    if (!pGetDeviceState)
+        return STATUS_INVALID_PARAMETER;
+
+    if (!DxgkMiniportIsWddm())
+        return STATUS_PROCEDURE_NOT_FOUND;
+
+    Device = DxgIntFindDevice(pGetDeviceState->hDevice);
+    if (!Device || Device->OwnerProcessId != PsGetCurrentProcessId())
+        return STATUS_INVALID_HANDLE;
+
+    if (pGetDeviceState->StateType == D3DKMT_DEVICESTATE_EXECUTION)
+    {
+        pGetDeviceState->ExecutionState = D3DKMT_DEVICEEXECUTION_ACTIVE;
+        return STATUS_SUCCESS;
+    }
+
+    if (pGetDeviceState->StateType == D3DKMT_DEVICESTATE_PRESENT)
+    {
+        pGetDeviceState->PresentState.PresentStats.PresentCount = 0;
+        pGetDeviceState->PresentState.PresentStats.PresentRefreshCount = DxgkIntGetVsyncCount();
+        pGetDeviceState->PresentState.PresentStats.SyncRefreshCount = DxgkIntGetVsyncCount();
+        return STATUS_SUCCESS;
+    }
+
+    return STATUS_NOT_SUPPORTED;
+}
+
+static NTSTATUS
+DxgIntGetDisplayModeList(
+    D3DKMT_GETDISPLAYMODELIST *pGetDisplayModeList)
+{
+    static const ULONG Modes[3][2] = { { 1024, 768 }, { 800, 600 }, { 640, 480 } };
+    ULONG Count = RTL_NUMBER_OF(Modes);
+    ULONG i;
+
+    if (!pGetDisplayModeList)
+        return STATUS_INVALID_PARAMETER;
+
+    if (!DxgkMiniportIsWddm())
+        return STATUS_PROCEDURE_NOT_FOUND;
+
+    if (!DxgIntFindAdapter(pGetDisplayModeList->hAdapter))
+        return STATUS_INVALID_HANDLE;
+
+    if (!pGetDisplayModeList->pModeList)
+    {
+        pGetDisplayModeList->ModeCount = Count;
+        return STATUS_SUCCESS;
+    }
+
+    if (pGetDisplayModeList->ModeCount < Count)
+        Count = pGetDisplayModeList->ModeCount;
+
+    for (i = 0; i < Count; i++)
+    {
+        D3DKMT_DISPLAYMODE *Mode = &pGetDisplayModeList->pModeList[i];
+        RtlZeroMemory(Mode, sizeof(*Mode));
+        Mode->Width = Modes[i][0];
+        Mode->Height = Modes[i][1];
+        Mode->Format = D3DDDIFMT_X8R8G8B8;
+        Mode->IntegerRefreshRate = 60;
+        Mode->RefreshRate.Numerator = 60;
+        Mode->RefreshRate.Denominator = 1;
+        Mode->ScanLineOrdering = D3DDDI_VSSLO_PROGRESSIVE;
+        Mode->DisplayOrientation = D3DDDI_ROTATION_IDENTITY;
+    }
+
+    pGetDisplayModeList->ModeCount = Count;
+    return STATUS_SUCCESS;
+}
 
 /*
  * DxgIntInvalidateActiveVidPn: el VidPn activo se invalida. El kernel vuelve
@@ -1076,6 +1205,42 @@ DxgIntPresent(
 
     if (!pPresent)
         return STATUS_INVALID_PARAMETER;
+
+    if (DxgkMiniportIsWddm())
+    {
+        PDXGKRNL_CONTEXT_ENTRY Ctx = NULL;
+        ULONG Index;
+
+        if ((pPresent->hContext & 0xffff0000) == DXGKRNL_CONTEXT_HANDLE_TAG)
+        {
+            Index = (pPresent->hContext & 0x0000ffff) - 1;
+            if (Index < DXGKRNL_MAX_CONTEXTS && DxgContexts[Index].InUse &&
+                DxgContexts[Index].OwnerProcessId == PsGetCurrentProcessId())
+            {
+                Ctx = &DxgContexts[Index];
+            }
+        }
+        else
+        {
+            Entry = DxgIntFindDevice(pPresent->hDevice);
+            if (!Entry || Entry->OwnerProcessId != PsGetCurrentProcessId())
+                return STATUS_INVALID_HANDLE;
+
+            for (Index = 0; Index < DXGKRNL_MAX_CONTEXTS; Index++)
+            {
+                if (DxgContexts[Index].InUse && DxgContexts[Index].hDevice == pPresent->hDevice)
+                {
+                    Ctx = &DxgContexts[Index];
+                    break;
+                }
+            }
+        }
+
+        if (!Ctx)
+            return STATUS_INVALID_HANDLE;
+
+        return DxgWddmPresent(Ctx, pPresent);
+    }
 
     Entry = DxgIntFindDevice(pPresent->hDevice);
     if (!Entry)

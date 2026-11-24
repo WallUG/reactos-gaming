@@ -1514,6 +1514,7 @@ DxgkIntWvModeset(
 #define WV_OP_FILL                   1
 #define WV_OP_DISCARD_CONTENT        2
 #define WV_OP_MAP_APERTURE_SEGMENT   5
+#define WV_OP_UNMAP_APERTURE_SEGMENT 6
 #define WV_STATUS_INSUFFICIENT_DMA   ((NTSTATUS)0xC01E0001L)
 #define WV_APERTURE_SEGMENT          1
 #ifndef WV_ENGINE_AFFINITY
@@ -2824,6 +2825,91 @@ DxgkIntWvGetShadow(
     DPRINT1("DxgKrnl: wvidpn: win32k recibe la sombra %p (%lux%lu)\n",
             g_WvShadow, g_WvShadowWidth, g_WvShadowHeight);
     return STATUS_SUCCESS;
+}
+
+VOID
+DxgkIntWvGetActiveMode(
+    _Out_ PULONG Width,
+    _Out_ PULONG Height)
+{
+    if (Width)
+        *Width = g_WvShadowWidth ? g_WvShadowWidth : 1024;
+    if (Height)
+        *Height = g_WvShadowHeight ? g_WvShadowHeight : 768;
+}
+
+static KGUARDED_MUTEX g_WvApertureMutex;
+static volatile LONG g_WvApertureMutexInit = 0;
+
+static
+VOID
+WvEnsureApertureMutex(VOID)
+{
+    if (InterlockedCompareExchange(&g_WvApertureMutexInit, 1, 0) == 0)
+        KeInitializeGuardedMutex(&g_WvApertureMutex);
+}
+
+NTSTATUS
+DxgkIntWvMapAperture(
+    _In_opt_ PVOID hAllocation,
+    _In_ PMDL Mdl,
+    _In_ SIZE_T OffsetInPages,
+    _In_ SIZE_T NumberOfPages)
+{
+    WV_ARG_BUILDPAGINGBUFFER Arg;
+    NTSTATUS Status;
+
+    if (!g_MiniportDeviceContext || !g_WvPaging.hContext || !g_WvPaging.Buffer || !Mdl)
+        return STATUS_DEVICE_NOT_READY;
+
+    WvEnsureApertureMutex();
+    KeAcquireGuardedMutex(&g_WvApertureMutex);
+
+    RtlZeroMemory(&Arg, sizeof(Arg));
+    Arg.Operation = WV_OP_MAP_APERTURE_SEGMENT;
+    Arg.MapApertureSegment.hDevice = g_WvPaging.hDevice;
+    Arg.MapApertureSegment.hAllocation = hAllocation;
+    Arg.MapApertureSegment.SegmentId = WV_APERTURE_SEGMENT;
+    Arg.MapApertureSegment.OffsetInPages = OffsetInPages;
+    Arg.MapApertureSegment.NumberOfPages = NumberOfPages;
+    Arg.MapApertureSegment.pMdl = Mdl;
+    Arg.MapApertureSegment.Flags = 0;
+    Arg.MapApertureSegment.MdlOffset = 0;
+
+    Status = WvBuildAndSubmit(g_MiniportDeviceContext, &Arg, "map aperture");
+    KeReleaseGuardedMutex(&g_WvApertureMutex);
+    return Status;
+}
+
+NTSTATUS
+DxgkIntWvUnmapAperture(
+    _In_opt_ PVOID hAllocation,
+    _In_ SIZE_T OffsetInPages,
+    _In_ SIZE_T NumberOfPages)
+{
+    WV_ARG_BUILDPAGINGBUFFER Arg;
+    NTSTATUS Status;
+
+    if (!g_MiniportDeviceContext || !g_WvPaging.hContext || !g_WvPaging.Buffer)
+        return STATUS_DEVICE_NOT_READY;
+
+    WvEnsureApertureMutex();
+    KeAcquireGuardedMutex(&g_WvApertureMutex);
+
+    RtlZeroMemory(&Arg, sizeof(Arg));
+    Arg.Operation = WV_OP_UNMAP_APERTURE_SEGMENT;
+    Arg.MapApertureSegment.hDevice = g_WvPaging.hDevice;
+    Arg.MapApertureSegment.hAllocation = hAllocation;
+    Arg.MapApertureSegment.SegmentId = WV_APERTURE_SEGMENT;
+    Arg.MapApertureSegment.OffsetInPages = OffsetInPages;
+    Arg.MapApertureSegment.NumberOfPages = NumberOfPages;
+    Arg.MapApertureSegment.pMdl = NULL;
+    Arg.MapApertureSegment.Flags = 0;
+    Arg.MapApertureSegment.MdlOffset = 0;
+
+    Status = WvBuildAndSubmit(g_MiniportDeviceContext, &Arg, "unmap aperture");
+    KeReleaseGuardedMutex(&g_WvApertureMutex);
+    return Status;
 }
 
 

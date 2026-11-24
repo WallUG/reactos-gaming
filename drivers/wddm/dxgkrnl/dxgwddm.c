@@ -1,0 +1,1690 @@
+#include "dxgkrnl.h"
+#include <ntifs.h>
+#include <pseh/pseh2.h>
+#include <debug.h>
+
+#define WDDM_TAG 'dwXD'
+
+typedef NTSTATUS (NTAPI *WDDM_DDI)(PVOID Context, PVOID Argument);
+typedef NTSTATUS (NTAPI *WDDM_DDI_1)(PVOID Handle);
+
+#include <pshpack4.h>
+typedef struct _WDDM_ARG_QUERYADAPTERINFO
+{
+    ULONG Type;
+    PVOID pInputData;
+    ULONG InputDataSize;
+    PVOID pOutputData;
+    ULONG OutputDataSize;
+} WDDM_ARG_QUERYADAPTERINFO;
+
+typedef struct _WDDM_QUERYSEGMENTOUT
+{
+    ULONG NbSegment;
+    PVOID pSegmentDescriptor;
+    ULONG PagingBufferSegmentId;
+    ULONG PagingBufferSize;
+    ULONG PagingBufferPrivateDataSize;
+} WDDM_QUERYSEGMENTOUT;
+
+typedef struct _WDDM_ARG_CREATEDEVICE
+{
+    PVOID hDevice;
+    union
+    {
+        ULONG Flags;
+        PVOID pInfo;
+    };
+} WDDM_ARG_CREATEDEVICE;
+
+typedef struct _WDDM_ARG_CREATECONTEXT
+{
+    PVOID hContext;
+    ULONG NodeOrdinal;
+    ULONG EngineAffinity;
+    ULONG Flags;
+    PVOID pPrivateDriverData;
+    ULONG PrivateDriverDataSize;
+    ULONG DmaBufferSize;
+    ULONG DmaBufferSegmentSet;
+    ULONG DmaBufferPrivateDataSize;
+    ULONG AllocationListSize;
+    ULONG PatchLocationListSize;
+    ULONG DmaBufferAllocationGroup;
+} WDDM_ARG_CREATECONTEXT;
+
+typedef struct _WDDM_ARG_DESTROYALLOCATION
+{
+    ULONG NumAllocations;
+    const PVOID *pAllocationList;
+    PVOID hResource;
+    ULONG Flags;
+} WDDM_ARG_DESTROYALLOCATION;
+
+typedef struct _WDDM_OPENALLOCATIONINFO
+{
+    PVOID hAllocation;
+    PVOID pPrivateDriverData;
+    ULONG PrivateDriverDataSize;
+    PVOID hDeviceSpecificAllocation;
+} WDDM_OPENALLOCATIONINFO;
+
+typedef struct _WDDM_ARG_OPENALLOCATION
+{
+    ULONG NumAllocations;
+    WDDM_OPENALLOCATIONINFO *pOpenAllocation;
+    PVOID pPrivateDriverData;
+    ULONG PrivateDriverSize;
+    ULONG Flags;
+    ULONG SubresourceIndex;
+    SIZE_T SubresourceOffset;
+    ULONG Pitch;
+} WDDM_ARG_OPENALLOCATION;
+
+typedef struct _WDDM_ARG_CLOSEALLOCATION
+{
+    ULONG NumAllocations;
+    const PVOID *pOpenHandleList;
+} WDDM_ARG_CLOSEALLOCATION;
+
+typedef struct _WDDM_ARG_ESCAPE
+{
+    PVOID hDevice;
+    ULONG Flags;
+    PVOID pPrivateDriverData;
+    ULONG PrivateDriverDataSize;
+    PVOID hContext;
+} WDDM_ARG_ESCAPE;
+#include <poppack.h>
+
+typedef struct _WDDM_ALLOCATIONLIST
+{
+    PVOID hDeviceSpecificAllocation;
+    struct
+    {
+        UINT WriteOperation : 1;
+        UINT SegmentId : 5;
+        UINT Reserved : 26;
+    };
+    ULONGLONG PhysicalAddress;
+} WDDM_ALLOCATIONLIST;
+
+typedef struct _WDDM_ARG_RENDER
+{
+    const VOID *pCommand;
+    UINT CommandLength;
+    PVOID pDmaBuffer;
+    UINT DmaSize;
+    PVOID pDmaBufferPrivateData;
+    UINT DmaBufferPrivateDataSize;
+    WDDM_ALLOCATIONLIST *pAllocationList;
+    UINT AllocationListSize;
+    D3DDDI_PATCHLOCATIONLIST *pPatchLocationListIn;
+    UINT PatchLocationListInSize;
+    D3DDDI_PATCHLOCATIONLIST *pPatchLocationListOut;
+    UINT PatchLocationListOutSize;
+    UINT MultipassOffset;
+    UINT DmaBufferSegmentId;
+    ULONGLONG DmaBufferPhysicalAddress;
+} WDDM_ARG_RENDER;
+
+typedef struct _WDDM_ARG_PATCH
+{
+    PVOID hContext;
+    UINT DmaBufferSegmentId;
+    ULONGLONG DmaBufferPhysicalAddress;
+    PVOID pDmaBuffer;
+    UINT DmaBufferSize;
+    UINT DmaBufferSubmissionStartOffset;
+    UINT DmaBufferSubmissionEndOffset;
+    PVOID pDmaBufferPrivateData;
+    UINT DmaBufferPrivateDataSize;
+    UINT DmaBufferPrivateDataSubmissionStartOffset;
+    UINT DmaBufferPrivateDataSubmissionEndOffset;
+    const WDDM_ALLOCATIONLIST *pAllocationList;
+    UINT AllocationListSize;
+    const D3DDDI_PATCHLOCATIONLIST *pPatchLocationList;
+    UINT PatchLocationListSize;
+    UINT PatchLocationListSubmissionStart;
+    UINT PatchLocationListSubmissionLength;
+    UINT SubmissionFenceId;
+    UINT Flags;
+    UINT EngineOrdinal;
+} WDDM_ARG_PATCH;
+
+typedef struct _WDDM_ARG_SUBMITCOMMAND
+{
+    PVOID hContext;
+    ULONG DmaBufferSegmentId;
+    ULONGLONG DmaBufferPhysicalAddress;
+    ULONG DmaBufferSize;
+    ULONG DmaBufferSubmissionStartOffset;
+    ULONG DmaBufferSubmissionEndOffset;
+    PVOID pDmaBufferPrivateData;
+    ULONG DmaBufferPrivateDataSize;
+    ULONG DmaBufferPrivateDataSubmissionStartOffset;
+    ULONG DmaBufferPrivateDataSubmissionEndOffset;
+    ULONG SubmissionFenceId;
+    ULONG VidPnSourceId;
+    ULONG FlipInterval;
+    ULONG Flags;
+    ULONG EngineOrdinal;
+    ULONGLONG DmaBufferVirtualAddress;
+    ULONG NodeOrdinal;
+} WDDM_ARG_SUBMITCOMMAND;
+
+typedef struct _WDDM_ARG_PRESENT
+{
+    PVOID pDmaBuffer;
+    UINT DmaSize;
+    PVOID pDmaBufferPrivateData;
+    UINT DmaBufferPrivateDataSize;
+    WDDM_ALLOCATIONLIST *pAllocationList;
+    D3DDDI_PATCHLOCATIONLIST *pPatchLocationListOut;
+    UINT PatchLocationListOutSize;
+    UINT MultipassOffset;
+    UINT Color;
+    RECT DstRect;
+    RECT SrcRect;
+    UINT SubRectCnt;
+    const RECT *pDstSubRects;
+    UINT FlipInterval;
+    UINT Flags;
+    UINT DmaBufferSegmentId;
+    ULONGLONG DmaBufferPhysicalAddress;
+    UINT Reserved;
+} WDDM_ARG_PRESENT;
+
+C_ASSERT(FIELD_OFFSET(WDDM_ALLOCATIONLIST, PhysicalAddress) == 0x08);
+C_ASSERT(sizeof(WDDM_ALLOCATIONLIST) == 0x10);
+C_ASSERT(FIELD_OFFSET(WDDM_ARG_RENDER, DmaBufferPhysicalAddress) == 0x38);
+C_ASSERT(FIELD_OFFSET(WDDM_ARG_PATCH, DmaBufferPhysicalAddress) == 0x08);
+C_ASSERT(FIELD_OFFSET(WDDM_ARG_PATCH, SubmissionFenceId) == 0x48);
+C_ASSERT(FIELD_OFFSET(WDDM_ARG_SUBMITCOMMAND, SubmissionFenceId) == 0x2C);
+C_ASSERT(FIELD_OFFSET(WDDM_ARG_SUBMITCOMMAND, NodeOrdinal) == 0x48);
+C_ASSERT(FIELD_OFFSET(WDDM_ARG_PRESENT, DmaBufferPhysicalAddress) == 0x58);
+
+#define WDDM_APERTURE_SEGMENT   1
+#define WDDM_VRAM_SEGMENT       2
+#define WDDM_APERTURE_GPU_BASE  0x110000000ULL
+#define WDDM_VRAM_GPU_BASE      0x050000000ULL
+#define WDDM_APERTURE_START     0x01000000ULL
+#define WDDM_APERTURE_LIMIT     0x40000000ULL
+#define WDDM_VRAM_START         0x04000000ULL
+#define WDDM_VRAM_LIMIT         0x40000000ULL
+
+static ULONGLONG g_WddmApertureCursor = WDDM_APERTURE_START;
+static ULONGLONG g_WddmVramCursor = WDDM_VRAM_START;
+static LONG g_WddmNextFence = 1000;
+
+static
+BOOLEAN
+DxgWddmDdiValid(
+    _In_opt_ PVOID Routine)
+{
+    PUCHAR Start;
+
+    if (!Routine || !g_MiniportDriverObject)
+        return FALSE;
+
+    Start = (PUCHAR)g_MiniportDriverObject->DriverStart;
+    return ((PUCHAR)Routine >= Start &&
+            (PUCHAR)Routine < Start + g_MiniportDriverObject->DriverSize);
+}
+
+static
+ULONGLONG
+DxgWddmAllocApertureSpace(
+    _In_ SIZE_T Bytes)
+{
+    ULONGLONG Aligned = (Bytes + PAGE_SIZE - 1) & ~((ULONGLONG)PAGE_SIZE - 1);
+    ULONGLONG Base;
+
+    if (g_WddmApertureCursor + Aligned > WDDM_APERTURE_LIMIT)
+        g_WddmApertureCursor = WDDM_APERTURE_START;
+
+    Base = g_WddmApertureCursor;
+    g_WddmApertureCursor += Aligned;
+    return Base;
+}
+
+static
+ULONGLONG
+DxgWddmAllocVramSpace(
+    _In_ SIZE_T Bytes,
+    _In_ ULONG Alignment)
+{
+    ULONGLONG Align = (Alignment > PAGE_SIZE) ? Alignment : 0x20000ULL;
+    ULONGLONG AlignedSize = (Bytes + Align - 1) & ~(Align - 1);
+    ULONGLONG Base;
+
+    Base = (g_WddmVramCursor + Align - 1) & ~(Align - 1);
+    if (Base + AlignedSize > WDDM_VRAM_LIMIT)
+        Base = WDDM_VRAM_START;
+
+    g_WddmVramCursor = Base + AlignedSize;
+    return Base;
+}
+
+static
+NTSTATUS
+DxgWddmReadDeviceRegString(
+    _In_ PCWSTR ValueName,
+    _Out_writes_bytes_(BufferSize) PWSTR Buffer,
+    _In_ ULONG BufferSize)
+{
+    WCHAR KeyPathBuf[256];
+    UNICODE_STRING KeyPath;
+    UNICODE_STRING ValName;
+    OBJECT_ATTRIBUTES ObjAttrs;
+    HANDLE hKey = NULL;
+    PKEY_VALUE_PARTIAL_INFORMATION Info;
+    ULONG InfoSize = sizeof(KEY_VALUE_PARTIAL_INFORMATION) + BufferSize;
+    ULONG ResultLength = 0;
+    NTSTATUS Status;
+
+    if (!g_DxgkrnlMiniportName[0] || !Buffer || BufferSize < sizeof(WCHAR))
+        return STATUS_OBJECT_NAME_NOT_FOUND;
+
+    _snwprintf(KeyPathBuf,
+               RTL_NUMBER_OF(KeyPathBuf) - 1,
+               L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Services\\%ls\\Device0",
+               g_DxgkrnlMiniportName);
+    KeyPathBuf[RTL_NUMBER_OF(KeyPathBuf) - 1] = L'\0';
+    RtlInitUnicodeString(&KeyPath, KeyPathBuf);
+
+    InitializeObjectAttributes(&ObjAttrs,
+                               &KeyPath,
+                               OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE,
+                               NULL,
+                               NULL);
+
+    Status = ZwOpenKey(&hKey, KEY_READ, &ObjAttrs);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Info = ExAllocatePoolWithTag(PagedPool, InfoSize, WDDM_TAG);
+    if (!Info)
+    {
+        ZwClose(hKey);
+        return STATUS_NO_MEMORY;
+    }
+
+    RtlInitUnicodeString(&ValName, ValueName);
+    Status = ZwQueryValueKey(hKey,
+                             &ValName,
+                             KeyValuePartialInformation,
+                             Info,
+                             InfoSize,
+                             &ResultLength);
+    if (NT_SUCCESS(Status) &&
+        (Info->Type == REG_SZ || Info->Type == REG_MULTI_SZ || Info->Type == REG_EXPAND_SZ) &&
+        Info->DataLength >= sizeof(WCHAR))
+    {
+        ULONG CopyBytes = min(Info->DataLength, BufferSize - sizeof(WCHAR));
+        RtlZeroMemory(Buffer, BufferSize);
+        RtlCopyMemory(Buffer, Info->Data, CopyBytes);
+    }
+    else if (NT_SUCCESS(Status))
+    {
+        Status = STATUS_OBJECT_TYPE_MISMATCH;
+    }
+
+    ExFreePoolWithTag(Info, WDDM_TAG);
+    ZwClose(hKey);
+    return Status;
+}
+
+static
+NTSTATUS
+DxgWddmReadDeviceRegDword(
+    _In_ PCWSTR ValueName,
+    _Out_ PULONG ValueOut)
+{
+    WCHAR KeyPathBuf[256];
+    UNICODE_STRING KeyPath;
+    UNICODE_STRING ValName;
+    OBJECT_ATTRIBUTES ObjAttrs;
+    HANDLE hKey = NULL;
+    UCHAR InfoBuf[sizeof(KEY_VALUE_PARTIAL_INFORMATION) + sizeof(ULONG)];
+    PKEY_VALUE_PARTIAL_INFORMATION Info = (PKEY_VALUE_PARTIAL_INFORMATION)InfoBuf;
+    ULONG ResultLength = 0;
+    NTSTATUS Status;
+
+    if (!g_DxgkrnlMiniportName[0] || !ValueOut)
+        return STATUS_OBJECT_NAME_NOT_FOUND;
+
+    _snwprintf(KeyPathBuf,
+               RTL_NUMBER_OF(KeyPathBuf) - 1,
+               L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Services\\%ls\\Device0",
+               g_DxgkrnlMiniportName);
+    KeyPathBuf[RTL_NUMBER_OF(KeyPathBuf) - 1] = L'\0';
+    RtlInitUnicodeString(&KeyPath, KeyPathBuf);
+
+    InitializeObjectAttributes(&ObjAttrs,
+                               &KeyPath,
+                               OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE,
+                               NULL,
+                               NULL);
+
+    Status = ZwOpenKey(&hKey, KEY_READ, &ObjAttrs);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    RtlInitUnicodeString(&ValName, ValueName);
+    Status = ZwQueryValueKey(hKey,
+                             &ValName,
+                             KeyValuePartialInformation,
+                             Info,
+                             sizeof(InfoBuf),
+                             &ResultLength);
+    if (NT_SUCCESS(Status) && Info->Type == REG_DWORD && Info->DataLength == sizeof(ULONG))
+        *ValueOut = *(PULONG)Info->Data;
+    else if (NT_SUCCESS(Status))
+        Status = STATUS_OBJECT_TYPE_MISMATCH;
+
+    ZwClose(hKey);
+    return Status;
+}
+
+static
+NTSTATUS
+DxgWddmQuerySegmentSizes(
+    _Out_ D3DKMT_SEGMENTSIZEINFO *Info)
+{
+    static const ULONG SegmentTypes[3] = { 5, 4, 2 };
+    WDDM_DDI QueryAdapterInfo = (WDDM_DDI)g_MiniportInitData.DxgkDdiQueryAdapterInfo;
+    PUCHAR Buffer;
+    ULONG Index;
+    NTSTATUS Status = STATUS_NOT_SUPPORTED;
+
+    RtlZeroMemory(Info, sizeof(*Info));
+    Info->DedicatedVideoMemorySize = 64ULL * 1024ULL * 1024ULL;
+    Info->DedicatedSystemMemorySize = 0;
+    Info->SharedSystemMemorySize = 512ULL * 1024ULL * 1024ULL;
+
+    if (!DxgWddmDdiValid(QueryAdapterInfo))
+        return STATUS_SUCCESS;
+
+    Buffer = ExAllocatePoolWithTag(NonPagedPool, 0x1000, WDDM_TAG);
+    if (!Buffer)
+        return STATUS_SUCCESS;
+
+    for (Index = 0; Index < RTL_NUMBER_OF(SegmentTypes); Index++)
+    {
+        WDDM_ARG_QUERYADAPTERINFO Query;
+        WDDM_QUERYSEGMENTOUT Out;
+        UCHAR In[24];
+        DXGKRNL_LOCKSTATE LockState;
+
+        RtlZeroMemory(In, sizeof(In));
+        RtlZeroMemory(&Out, sizeof(Out));
+        RtlZeroMemory(&Query, sizeof(Query));
+        Query.Type = SegmentTypes[Index];
+        Query.pInputData = In;
+        Query.InputDataSize = sizeof(In);
+        Query.pOutputData = &Out;
+        Query.OutputDataSize = sizeof(Out);
+
+        DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
+        Status = QueryAdapterInfo(g_MiniportDeviceContext, &Query);
+        DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
+
+        if (!NT_SUCCESS(Status) || Out.NbSegment == 0 || Out.NbSegment > 32)
+            continue;
+
+        RtlZeroMemory(Buffer, 0x1000);
+        Out.pSegmentDescriptor = Buffer;
+
+        DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
+        Status = QueryAdapterInfo(g_MiniportDeviceContext, &Query);
+        DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
+
+        if (NT_SUCCESS(Status))
+        {
+            ULONG Seg;
+            ULONGLONG DedicatedVram = 0;
+            ULONGLONG SharedSys = 0;
+
+            for (Seg = 0; Seg < Out.NbSegment; Seg++)
+            {
+                PUCHAR Desc = Buffer + Seg * 48;
+                ULONG Flags = *(PULONG)(Desc + 0x00);
+                ULONG Size32 = *(PULONG)(Desc + 0x14);
+                if (Flags & 0x1)
+                    SharedSys += Size32;
+                else
+                    DedicatedVram += Size32;
+            }
+
+            if (DedicatedVram)
+                Info->DedicatedVideoMemorySize = DedicatedVram;
+            if (SharedSys)
+                Info->SharedSystemMemorySize = SharedSys;
+            break;
+        }
+    }
+
+    ExFreePoolWithTag(Buffer, WDDM_TAG);
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS
+DxgWddmQueryAdapterInfo(
+    _Inout_ const D3DKMT_QUERYADAPTERINFO *pQueryAdapterInfo)
+{
+    WDDM_DDI QueryAdapterInfo = (WDDM_DDI)g_MiniportInitData.DxgkDdiQueryAdapterInfo;
+    DXGKRNL_LOCKSTATE LockState;
+    NTSTATUS Status;
+
+    if (!pQueryAdapterInfo || !DxgkMiniportIsWddm())
+        return STATUS_DEVICE_NOT_CONNECTED;
+
+    switch (pQueryAdapterInfo->Type)
+    {
+        case KMTQAITYPE_UMDRIVERPRIVATE:
+        {
+            WDDM_ARG_QUERYADAPTERINFO Arg;
+
+            if (!DxgIntFindAdapter(pQueryAdapterInfo->hAdapter))
+                return STATUS_INVALID_HANDLE;
+
+            if (!DxgWddmDdiValid(QueryAdapterInfo))
+                return STATUS_NOT_SUPPORTED;
+
+            RtlZeroMemory(&Arg, sizeof(Arg));
+            Arg.Type = 0;
+            Arg.pOutputData = pQueryAdapterInfo->pPrivateDriverData;
+            Arg.OutputDataSize = pQueryAdapterInfo->PrivateDriverDataSize;
+
+            DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
+            Status = QueryAdapterInfo(g_MiniportDeviceContext, &Arg);
+            DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
+            return Status;
+        }
+
+        case KMTQAITYPE_UMDRIVERNAME:
+        {
+            WCHAR RegVal[MAX_PATH];
+
+            if (!pQueryAdapterInfo->pPrivateDriverData)
+                return STATUS_INVALID_PARAMETER;
+
+            if (pQueryAdapterInfo->PrivateDriverDataSize >= sizeof(D3DKMT_UMDFILENAMEINFO))
+            {
+                D3DKMT_UMDFILENAMEINFO *UmdInfo =
+                    (D3DKMT_UMDFILENAMEINFO *)pQueryAdapterInfo->pPrivateDriverData;
+                WCHAR MultiBuf[MAX_PATH * 3];
+                PWSTR Selected = NULL;
+
+                RtlZeroMemory(MultiBuf, sizeof(MultiBuf));
+                if (NT_SUCCESS(DxgWddmReadDeviceRegString(L"UserModeDriverName",
+                                                          MultiBuf,
+                                                          sizeof(MultiBuf))))
+                {
+                    ULONG Idx = 0;
+                    PWSTR Cur = MultiBuf;
+                    Selected = Cur;
+                    while (*Cur && Idx < (ULONG)UmdInfo->Version)
+                    {
+                        Cur += wcslen(Cur) + 1;
+                        if (*Cur)
+                        {
+                            Selected = Cur;
+                            Idx++;
+                        }
+                    }
+                }
+
+                RtlZeroMemory(UmdInfo->UmdFileName, sizeof(UmdInfo->UmdFileName));
+                if (Selected && Selected[0])
+                {
+                    wcsncpy(UmdInfo->UmdFileName, Selected, MAX_PATH - 1);
+                }
+                else
+                {
+                    wcsncpy(UmdInfo->UmdFileName, g_DxgkrnlMiniportName, MAX_PATH - 1);
+                }
+                return STATUS_SUCCESS;
+            }
+
+            RtlZeroMemory(RegVal, sizeof(RegVal));
+            if (NT_SUCCESS(DxgWddmReadDeviceRegString(L"UserModeDriverName",
+                                                      RegVal,
+                                                      sizeof(RegVal))) &&
+                RegVal[0])
+            {
+                SIZE_T Bytes = (wcslen(RegVal) + 1) * sizeof(WCHAR);
+                if (pQueryAdapterInfo->PrivateDriverDataSize < Bytes)
+                    return STATUS_BUFFER_TOO_SMALL;
+                RtlCopyMemory(pQueryAdapterInfo->pPrivateDriverData, RegVal, Bytes);
+                return STATUS_SUCCESS;
+            }
+
+            if (g_DxgkrnlMiniportName[0])
+            {
+                SIZE_T Bytes = (wcslen(g_DxgkrnlMiniportName) + 1) * sizeof(WCHAR);
+                if (pQueryAdapterInfo->PrivateDriverDataSize < Bytes)
+                    return STATUS_BUFFER_TOO_SMALL;
+                RtlCopyMemory(pQueryAdapterInfo->pPrivateDriverData, g_DxgkrnlMiniportName, Bytes);
+                return STATUS_SUCCESS;
+            }
+            return STATUS_NOT_SUPPORTED;
+        }
+
+        case KMTQAITYPE_UMOPENGLINFO:
+        {
+            D3DKMT_OPENGLINFO *OglInfo;
+            ULONG Val = 0;
+
+            if (!pQueryAdapterInfo->pPrivateDriverData ||
+                pQueryAdapterInfo->PrivateDriverDataSize < sizeof(D3DKMT_OPENGLINFO))
+            {
+                return STATUS_BUFFER_TOO_SMALL;
+            }
+
+            OglInfo = (D3DKMT_OPENGLINFO *)pQueryAdapterInfo->pPrivateDriverData;
+            RtlZeroMemory(OglInfo, sizeof(*OglInfo));
+
+            if (!NT_SUCCESS(DxgWddmReadDeviceRegString(L"OpenGLDriverName",
+                                                       OglInfo->UmdOpenGlIcdFileName,
+                                                       sizeof(OglInfo->UmdOpenGlIcdFileName))))
+            {
+                return STATUS_OBJECT_NAME_NOT_FOUND;
+            }
+
+            if (NT_SUCCESS(DxgWddmReadDeviceRegDword(L"OpenGLVersion", &Val)))
+                OglInfo->Version = Val;
+            else
+                OglInfo->Version = 0x1000;
+
+            if (NT_SUCCESS(DxgWddmReadDeviceRegDword(L"OpenGLFlags", &Val)))
+                OglInfo->Flags = Val;
+            else
+                OglInfo->Flags = 0x3;
+
+            return STATUS_SUCCESS;
+        }
+
+        case KMTQAITYPE_GETSEGMENTSIZE:
+        {
+            if (!pQueryAdapterInfo->pPrivateDriverData ||
+                pQueryAdapterInfo->PrivateDriverDataSize < sizeof(D3DKMT_SEGMENTSIZEINFO))
+            {
+                return STATUS_BUFFER_TOO_SMALL;
+            }
+            return DxgWddmQuerySegmentSizes((D3DKMT_SEGMENTSIZEINFO *)pQueryAdapterInfo->pPrivateDriverData);
+        }
+
+        case KMTQAITYPE_ADAPTERREGISTRYINFO:
+        {
+            D3DKMT_ADAPTERREGISTRYINFO *RegInfo;
+
+            if (!pQueryAdapterInfo->pPrivateDriverData ||
+                pQueryAdapterInfo->PrivateDriverDataSize < sizeof(D3DKMT_ADAPTERREGISTRYINFO))
+            {
+                return STATUS_BUFFER_TOO_SMALL;
+            }
+
+            RegInfo = (D3DKMT_ADAPTERREGISTRYINFO *)pQueryAdapterInfo->pPrivateDriverData;
+            RtlZeroMemory(RegInfo, sizeof(*RegInfo));
+            if (!NT_SUCCESS(DxgWddmReadDeviceRegString(L"Device Description",
+                                                       RegInfo->AdapterString,
+                                                       sizeof(RegInfo->AdapterString))))
+            {
+                wcsncpy(RegInfo->AdapterString, g_DxgkrnlMiniportName, MAX_PATH - 1);
+            }
+            wcsncpy(RegInfo->ChipType, L"NVIDIA WDDM", MAX_PATH - 1);
+            wcsncpy(RegInfo->DacType, L"Integrated RAMDAC", MAX_PATH - 1);
+            return STATUS_SUCCESS;
+        }
+
+        case KMTQAITYPE_CURRENTDISPLAYMODE:
+        {
+            D3DKMT_CURRENTDISPLAYMODE *ModeInfo;
+            ULONG Width = 1024, Height = 768;
+
+            if (!pQueryAdapterInfo->pPrivateDriverData ||
+                pQueryAdapterInfo->PrivateDriverDataSize < sizeof(D3DKMT_CURRENTDISPLAYMODE))
+            {
+                return STATUS_BUFFER_TOO_SMALL;
+            }
+
+            DxgkIntWvGetActiveMode(&Width, &Height);
+            ModeInfo = (D3DKMT_CURRENTDISPLAYMODE *)pQueryAdapterInfo->pPrivateDriverData;
+            RtlZeroMemory(&ModeInfo->DisplayMode, sizeof(ModeInfo->DisplayMode));
+            ModeInfo->DisplayMode.Width = Width;
+            ModeInfo->DisplayMode.Height = Height;
+            ModeInfo->DisplayMode.Format = D3DDDIFMT_X8R8G8B8;
+            ModeInfo->DisplayMode.IntegerRefreshRate = 60;
+            ModeInfo->DisplayMode.RefreshRate.Numerator = 60;
+            ModeInfo->DisplayMode.RefreshRate.Denominator = 1;
+            ModeInfo->DisplayMode.ScanLineOrdering = D3DDDI_VSSLO_PROGRESSIVE;
+            ModeInfo->DisplayMode.DisplayOrientation = D3DDDI_ROTATION_IDENTITY;
+            return STATUS_SUCCESS;
+        }
+
+        case KMTQAITYPE_CHECKDRIVERUPDATESTATUS:
+        {
+            if (!pQueryAdapterInfo->pPrivateDriverData ||
+                pQueryAdapterInfo->PrivateDriverDataSize < sizeof(BOOL))
+            {
+                return STATUS_BUFFER_TOO_SMALL;
+            }
+            *(BOOL *)pQueryAdapterInfo->pPrivateDriverData = FALSE;
+            return STATUS_SUCCESS;
+        }
+
+        case KMTQAITYPE_DRIVERVERSION:
+        {
+            if (!pQueryAdapterInfo->pPrivateDriverData ||
+                pQueryAdapterInfo->PrivateDriverDataSize < sizeof(ULONG))
+            {
+                return STATUS_BUFFER_TOO_SMALL;
+            }
+            *(PULONG)pQueryAdapterInfo->pPrivateDriverData =
+                (g_MiniportDdiVersion >= DXGKDDI_INTERFACE_VERSION_WDDM1_3) ? 1300 : 1200;
+            return STATUS_SUCCESS;
+        }
+
+        case KMTQAITYPE_ADAPTERTYPE:
+        {
+            D3DKMT_ADAPTERTYPE *TypeInfo;
+
+            if (!pQueryAdapterInfo->pPrivateDriverData ||
+                pQueryAdapterInfo->PrivateDriverDataSize < sizeof(D3DKMT_ADAPTERTYPE))
+            {
+                return STATUS_BUFFER_TOO_SMALL;
+            }
+            TypeInfo = (D3DKMT_ADAPTERTYPE *)pQueryAdapterInfo->pPrivateDriverData;
+            TypeInfo->Value = 0;
+            TypeInfo->RenderSupported = 1;
+            TypeInfo->DisplaySupported = 1;
+            TypeInfo->PostDevice = 1;
+            return STATUS_SUCCESS;
+        }
+
+        default:
+            return STATUS_NOT_SUPPORTED;
+    }
+}
+
+NTSTATUS
+DxgWddmCreateDevice(
+    _In_ D3DKMT_HANDLE KernelDeviceHandle,
+    _Out_ PVOID *MiniportDeviceOut)
+{
+    WDDM_DDI CreateDevice = (WDDM_DDI)g_MiniportInitData.DxgkDdiCreateDevice;
+    WDDM_ARG_CREATEDEVICE Arg;
+    DXGKRNL_LOCKSTATE LockState;
+    NTSTATUS Status;
+
+    *MiniportDeviceOut = NULL;
+    if (!DxgkMiniportIsWddm() || !DxgWddmDdiValid(CreateDevice))
+        return STATUS_SUCCESS;
+
+    RtlZeroMemory(&Arg, sizeof(Arg));
+    Arg.hDevice = (PVOID)(ULONG_PTR)KernelDeviceHandle;
+    Arg.Flags = 0;
+
+    DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
+    Status = CreateDevice(g_MiniportDeviceContext, &Arg);
+    DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
+
+    if (NT_SUCCESS(Status))
+        *MiniportDeviceOut = Arg.hDevice;
+
+    return Status;
+}
+
+VOID
+DxgWddmDestroyDevice(
+    _In_opt_ PVOID MiniportDeviceHandle)
+{
+    WDDM_DDI_1 DestroyDevice = (WDDM_DDI_1)g_MiniportInitData.DxgkDdiDestroyDevice;
+    DXGKRNL_LOCKSTATE LockState;
+
+    if (!MiniportDeviceHandle || !DxgkMiniportIsWddm() || !DxgWddmDdiValid(DestroyDevice))
+        return;
+
+    DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
+    DestroyDevice(MiniportDeviceHandle);
+    DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
+}
+
+NTSTATUS
+DxgWddmCreateAllocation(
+    _In_ PDXGKRNL_DEVICE_ENTRY Device,
+    _Inout_ PDXGKRNL_RESOURCE_ENTRY Resource,
+    _Inout_ D3DKMT_CREATEALLOCATION *pCreate,
+    _Inout_ PDXGKRNL_ALLOCATION_ENTRY *AllocEntries)
+{
+    WDDM_DDI CreateAlloc = (WDDM_DDI)g_MiniportInitData.DxgkDdiCreateAllocation;
+    WDDM_DDI OpenAlloc = (WDDM_DDI)g_MiniportInitData.DxgkDdiOpenAllocation;
+    DXGKARG_CREATEALLOCATION CreateArg;
+    DXGK_ALLOCATIONINFO *AllocInfos = NULL;
+    WDDM_OPENALLOCATIONINFO *OpenInfos = NULL;
+    DXGKRNL_LOCKSTATE LockState;
+    ULONG Index;
+    NTSTATUS Status;
+
+    if (!DxgkMiniportIsWddm() || !DxgWddmDdiValid(CreateAlloc))
+        return STATUS_SUCCESS;
+
+    AllocInfos = ExAllocatePoolWithTag(NonPagedPool,
+                                       pCreate->NumAllocations * sizeof(DXGK_ALLOCATIONINFO),
+                                       WDDM_TAG);
+    if (!AllocInfos)
+        return STATUS_NO_MEMORY;
+
+    RtlZeroMemory(AllocInfos, pCreate->NumAllocations * sizeof(DXGK_ALLOCATIONINFO));
+    RtlZeroMemory(&CreateArg, sizeof(CreateArg));
+
+    CreateArg.pPrivateDriverData = (PVOID)(ULONG_PTR)pCreate->pPrivateDriverData;
+    CreateArg.PrivateDriverDataSize = pCreate->PrivateDriverDataSize;
+    CreateArg.NumAllocations = pCreate->NumAllocations;
+    CreateArg.pAllocationInfo = AllocInfos;
+    CreateArg.hResource = Resource->MiniportResource;
+    CreateArg.Flags.Resource = pCreate->Flags.CreateResource;
+    if (pCreate->Flags.CreateShared)
+        CreateArg.Flags.Value |= 0x2;
+
+    for (Index = 0; Index < pCreate->NumAllocations; Index++)
+    {
+        AllocInfos[Index].pPrivateDriverData =
+            (PVOID)(ULONG_PTR)pCreate->pAllocationInfo[Index].pPrivateDriverData;
+        AllocInfos[Index].PrivateDriverDataSize =
+            pCreate->pAllocationInfo[Index].PrivateDriverDataSize;
+    }
+
+    DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
+    Status = CreateAlloc(g_MiniportDeviceContext, &CreateArg);
+    DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
+
+    if (!NT_SUCCESS(Status))
+    {
+        ExFreePoolWithTag(AllocInfos, WDDM_TAG);
+        return Status;
+    }
+
+    if (CreateArg.hResource)
+        Resource->MiniportResource = CreateArg.hResource;
+
+    OpenInfos = ExAllocatePoolWithTag(NonPagedPool,
+                                      pCreate->NumAllocations * sizeof(WDDM_OPENALLOCATIONINFO),
+                                      WDDM_TAG);
+
+    for (Index = 0; Index < pCreate->NumAllocations; Index++)
+    {
+        PDXGKRNL_ALLOCATION_ENTRY Entry = AllocEntries[Index];
+        SIZE_T AllocSize = AllocInfos[Index].Size ? AllocInfos[Index].Size : Entry->Size;
+        ULONG PrefSeg = AllocInfos[Index].PreferredSegment.SegmentId0;
+        ULONG ReadMask = AllocInfos[Index].SupportedReadSegmentSet;
+        BOOLEAN UseAperture;
+
+        Entry->MiniportAllocation = AllocInfos[Index].hAllocation;
+        if (AllocSize)
+            Entry->Size = AllocSize;
+
+        Entry->MiniportOsHandle = DxgkIntCreateHandle('LAxD',
+                                                      Entry->MiniportAllocation,
+                                                      (ULONG)Entry->Size);
+
+        UseAperture = (PrefSeg == WDDM_APERTURE_SEGMENT) ||
+                      (PrefSeg == 0 && (ReadMask & (1 << (WDDM_APERTURE_SEGMENT - 1)))) ||
+                      AllocInfos[Index].Flags.CpuVisible;
+
+        if (UseAperture)
+        {
+            SIZE_T BackingBytes = (Entry->Size < PAGE_SIZE) ? PAGE_SIZE :
+                                  ((Entry->Size + PAGE_SIZE - 1) & ~((SIZE_T)PAGE_SIZE - 1));
+
+            if (!Entry->pMemory && BackingBytes <= (64 * 1024 * 1024))
+            {
+                Entry->pMemory = ExAllocatePoolWithTag(NonPagedPool, BackingBytes, 'dXaM');
+                if (Entry->pMemory)
+                {
+                    RtlZeroMemory(Entry->pMemory, BackingBytes);
+                    Entry->bUserMemory = FALSE;
+                }
+            }
+
+            if (Entry->pMemory && !Entry->bUserMemory)
+            {
+                Entry->BackingMdl = IoAllocateMdl(Entry->pMemory,
+                                                  (ULONG)BackingBytes,
+                                                  FALSE,
+                                                  FALSE,
+                                                  NULL);
+                if (Entry->BackingMdl)
+                {
+                    ULONGLONG AperOff = DxgWddmAllocApertureSpace(BackingBytes);
+                    MmBuildMdlForNonPagedPool(Entry->BackingMdl);
+                    Entry->SegmentId = WDDM_APERTURE_SEGMENT;
+                    Entry->SegmentAddress = AperOff;
+                    Entry->GpuVirtualAddress = WDDM_APERTURE_GPU_BASE + AperOff;
+
+                    DxgkIntWvMapAperture(Entry->MiniportAllocation,
+                                         Entry->BackingMdl,
+                                         (SIZE_T)(AperOff / PAGE_SIZE),
+                                         BackingBytes / PAGE_SIZE);
+                }
+            }
+        }
+        else
+        {
+            ULONGLONG VramOff = DxgWddmAllocVramSpace(Entry->Size ? Entry->Size : PAGE_SIZE,
+                                                      AllocInfos[Index].Alignment);
+            Entry->SegmentId = WDDM_VRAM_SEGMENT;
+            Entry->SegmentAddress = VramOff;
+            Entry->GpuVirtualAddress = WDDM_VRAM_GPU_BASE + VramOff;
+        }
+
+        if (OpenInfos)
+        {
+            RtlZeroMemory(&OpenInfos[Index], sizeof(WDDM_OPENALLOCATIONINFO));
+            OpenInfos[Index].hAllocation = Entry->MiniportAllocation;
+            OpenInfos[Index].pPrivateDriverData = AllocInfos[Index].pPrivateDriverData;
+            OpenInfos[Index].PrivateDriverDataSize = AllocInfos[Index].PrivateDriverDataSize;
+        }
+    }
+
+    if (OpenInfos && Device->MiniportDeviceHandle && DxgWddmDdiValid(OpenAlloc))
+    {
+        WDDM_ARG_OPENALLOCATION OpenArg;
+        NTSTATUS OpenStatus;
+
+        RtlZeroMemory(&OpenArg, sizeof(OpenArg));
+        OpenArg.NumAllocations = pCreate->NumAllocations;
+        OpenArg.pOpenAllocation = OpenInfos;
+        OpenArg.pPrivateDriverData = (PVOID)(ULONG_PTR)pCreate->pPrivateDriverData;
+        OpenArg.PrivateDriverSize = pCreate->PrivateDriverDataSize;
+        OpenArg.Flags = 1; /* Create = 1 */
+
+        DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
+        OpenStatus = OpenAlloc(Device->MiniportDeviceHandle, &OpenArg);
+        DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
+
+        if (NT_SUCCESS(OpenStatus))
+        {
+            for (Index = 0; Index < pCreate->NumAllocations; Index++)
+                AllocEntries[Index]->MiniportDeviceAllocation =
+                    OpenInfos[Index].hDeviceSpecificAllocation;
+        }
+    }
+
+    if (OpenInfos)
+        ExFreePoolWithTag(OpenInfos, WDDM_TAG);
+    ExFreePoolWithTag(AllocInfos, WDDM_TAG);
+    return STATUS_SUCCESS;
+}
+
+VOID
+DxgWddmDestroyAllocation(
+    _In_opt_ PDXGKRNL_DEVICE_ENTRY Device,
+    _Inout_ PDXGKRNL_ALLOCATION_ENTRY Entry,
+    _In_opt_ PVOID MiniportResource,
+    _In_ BOOLEAN DestroyResource)
+{
+    WDDM_DDI CloseAlloc = (WDDM_DDI)g_MiniportInitData.DxgkDdiCloseAllocation;
+    WDDM_DDI DestroyAlloc = (WDDM_DDI)g_MiniportInitData.DxgkDdiDestroyAllocation;
+    DXGKRNL_LOCKSTATE LockState;
+
+    if (Entry->Locked && Entry->UserLockAddress && Entry->BackingMdl)
+    {
+        MmUnmapLockedPages(Entry->UserLockAddress, Entry->BackingMdl);
+        Entry->UserLockAddress = NULL;
+        Entry->Locked = FALSE;
+    }
+
+    if (Entry->MiniportOsHandle)
+    {
+        DxgkIntDestroyHandle(Entry->MiniportOsHandle);
+        Entry->MiniportOsHandle = 0;
+    }
+
+    if (DxgkMiniportIsWddm())
+    {
+        if (Entry->SegmentId == WDDM_APERTURE_SEGMENT && Entry->BackingMdl)
+        {
+            SIZE_T Pages = (Entry->Size + PAGE_SIZE - 1) / PAGE_SIZE;
+            if (Pages == 0) Pages = 1;
+            DxgkIntWvUnmapAperture(Entry->MiniportAllocation,
+                                   (SIZE_T)(Entry->SegmentAddress / PAGE_SIZE),
+                                   Pages);
+        }
+
+        if (Entry->MiniportDeviceAllocation && Device && Device->MiniportDeviceHandle &&
+            DxgWddmDdiValid(CloseAlloc))
+        {
+            WDDM_ARG_CLOSEALLOCATION CloseArg;
+            PVOID OpenHandle = Entry->MiniportDeviceAllocation;
+
+            CloseArg.NumAllocations = 1;
+            CloseArg.pOpenHandleList = &OpenHandle;
+
+            DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
+            CloseAlloc(Device->MiniportDeviceHandle, &CloseArg);
+            DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
+            Entry->MiniportDeviceAllocation = NULL;
+        }
+
+        if (Entry->MiniportAllocation && DxgWddmDdiValid(DestroyAlloc))
+        {
+            WDDM_ARG_DESTROYALLOCATION DestroyArg;
+            PVOID AllocHandle = Entry->MiniportAllocation;
+
+            RtlZeroMemory(&DestroyArg, sizeof(DestroyArg));
+            DestroyArg.NumAllocations = 1;
+            DestroyArg.pAllocationList = &AllocHandle;
+            DestroyArg.hResource = MiniportResource;
+            DestroyArg.Flags = DestroyResource ? 1 : 0;
+
+            DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
+            DestroyAlloc(g_MiniportDeviceContext, &DestroyArg);
+            DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
+            Entry->MiniportAllocation = NULL;
+        }
+    }
+
+    if (Entry->BackingMdl)
+    {
+        IoFreeMdl(Entry->BackingMdl);
+        Entry->BackingMdl = NULL;
+    }
+
+    if (Entry->PrivateDriverData)
+    {
+        ExFreePoolWithTag(Entry->PrivateDriverData, WDDM_TAG);
+        Entry->PrivateDriverData = NULL;
+        Entry->PrivateDriverDataSize = 0;
+    }
+}
+
+NTSTATUS
+DxgWddmLockAllocation(
+    _Inout_ PDXGKRNL_ALLOCATION_ENTRY Entry,
+    _Inout_ D3DKMT_LOCK *pLock)
+{
+    if (!Entry || !pLock)
+        return STATUS_INVALID_PARAMETER;
+
+    if (Entry->bUserMemory && Entry->pMemory)
+    {
+        pLock->pData = Entry->pMemory;
+        pLock->GpuVirtualAddress = Entry->GpuVirtualAddress;
+        Entry->Locked = TRUE;
+        return STATUS_SUCCESS;
+    }
+
+    if (!Entry->pMemory && Entry->Size > 0 && Entry->Size <= (64 * 1024 * 1024))
+    {
+        SIZE_T AllocBytes = (Entry->Size + PAGE_SIZE - 1) & ~((SIZE_T)PAGE_SIZE - 1);
+        Entry->pMemory = ExAllocatePoolWithTag(NonPagedPool, AllocBytes, 'dXaM');
+        if (!Entry->pMemory)
+            return STATUS_NO_MEMORY;
+        RtlZeroMemory(Entry->pMemory, AllocBytes);
+        Entry->bUserMemory = FALSE;
+    }
+
+    if (Entry->pMemory && !Entry->BackingMdl)
+    {
+        SIZE_T AllocBytes = (Entry->Size < PAGE_SIZE) ? PAGE_SIZE :
+                            ((Entry->Size + PAGE_SIZE - 1) & ~((SIZE_T)PAGE_SIZE - 1));
+        Entry->BackingMdl = IoAllocateMdl(Entry->pMemory, (ULONG)AllocBytes, FALSE, FALSE, NULL);
+        if (!Entry->BackingMdl)
+            return STATUS_NO_MEMORY;
+        MmBuildMdlForNonPagedPool(Entry->BackingMdl);
+    }
+
+    if (!Entry->BackingMdl)
+        return STATUS_NOT_SUPPORTED;
+
+    if (!Entry->UserLockAddress)
+    {
+        PVOID UserVa = NULL;
+        _SEH2_TRY
+        {
+            UserVa = MmMapLockedPagesSpecifyCache(Entry->BackingMdl,
+                                                  UserMode,
+                                                  MmCached,
+                                                  NULL,
+                                                  FALSE,
+                                                  NormalPagePriority);
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            UserVa = NULL;
+        }
+        _SEH2_END;
+
+        if (!UserVa)
+            return STATUS_INSUFFICIENT_RESOURCES;
+
+        Entry->UserLockAddress = UserVa;
+    }
+
+    Entry->Locked = TRUE;
+    pLock->pData = Entry->UserLockAddress;
+    pLock->GpuVirtualAddress = Entry->GpuVirtualAddress;
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS
+DxgWddmUnlockAllocation(
+    _Inout_ PDXGKRNL_ALLOCATION_ENTRY Entry)
+{
+    if (!Entry)
+        return STATUS_INVALID_PARAMETER;
+
+    if (Entry->Locked && Entry->UserLockAddress && Entry->BackingMdl)
+    {
+        MmUnmapLockedPages(Entry->UserLockAddress, Entry->BackingMdl);
+        Entry->UserLockAddress = NULL;
+    }
+    Entry->Locked = FALSE;
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS
+DxgWddmCreateContext(
+    _In_ PDXGKRNL_DEVICE_ENTRY Device,
+    _Inout_ PDXGKRNL_CONTEXT_ENTRY Context,
+    _Inout_ D3DKMT_CREATECONTEXT *pCreateContext)
+{
+    WDDM_DDI CreateContext = (WDDM_DDI)g_MiniportInitData.DxgkDdiCreateContext;
+    WDDM_ARG_CREATECONTEXT Arg;
+    DXGKRNL_LOCKSTATE LockState;
+    NTSTATUS Status;
+    SIZE_T CmdSize, AllocBytes, PatchBytes, DmaSize, PrivSize;
+    PVOID UserCmd = NULL, UserAlloc = NULL, UserPatch = NULL;
+
+    if (!DxgkMiniportIsWddm() || !Device->MiniportDeviceHandle || !DxgWddmDdiValid(CreateContext))
+        return STATUS_SUCCESS;
+
+    RtlZeroMemory(&Arg, sizeof(Arg));
+    Arg.hContext = (PVOID)(ULONG_PTR)Context->hContext;
+    Arg.NodeOrdinal = pCreateContext->NodeOrdinal;
+    Arg.EngineAffinity = pCreateContext->EngineAffinity ? pCreateContext->EngineAffinity : 1;
+    Arg.Flags = pCreateContext->Flags.Value;
+    Arg.pPrivateDriverData = pCreateContext->pPrivateDriverData;
+    Arg.PrivateDriverDataSize = pCreateContext->PrivateDriverDataSize;
+
+    DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
+    Status = CreateContext(Device->MiniportDeviceHandle, &Arg);
+    DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
+
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Context->MiniportContext = Arg.hContext;
+    Context->NodeOrdinal = Arg.NodeOrdinal;
+    Context->EngineAffinity = Arg.EngineAffinity;
+    Context->DmaBufferSize = Arg.DmaBufferSize ? Arg.DmaBufferSize : (64 * 1024);
+    Context->DmaBufferSegmentSet = Arg.DmaBufferSegmentSet;
+    Context->DmaBufferPrivateDataSize = Arg.DmaBufferPrivateDataSize ? Arg.DmaBufferPrivateDataSize : 4096;
+    Context->AllocationListSize = Arg.AllocationListSize ? Arg.AllocationListSize : 256;
+    Context->PatchLocationListSize = Arg.PatchLocationListSize ? Arg.PatchLocationListSize : 512;
+
+    CmdSize = (Context->DmaBufferSize + PAGE_SIZE - 1) & ~((SIZE_T)PAGE_SIZE - 1);
+    AllocBytes = (Context->AllocationListSize * sizeof(D3DDDI_ALLOCATIONLIST) + PAGE_SIZE - 1) &
+                 ~((SIZE_T)PAGE_SIZE - 1);
+    PatchBytes = (Context->PatchLocationListSize * sizeof(D3DDDI_PATCHLOCATIONLIST) + PAGE_SIZE - 1) &
+                 ~((SIZE_T)PAGE_SIZE - 1);
+
+    Status = ZwAllocateVirtualMemory(NtCurrentProcess(), &UserCmd, 0, &CmdSize,
+                                     MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    if (NT_SUCCESS(Status))
+    {
+        Status = ZwAllocateVirtualMemory(NtCurrentProcess(), &UserAlloc, 0, &AllocBytes,
+                                         MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    }
+    if (NT_SUCCESS(Status))
+    {
+        Status = ZwAllocateVirtualMemory(NtCurrentProcess(), &UserPatch, 0, &PatchBytes,
+                                         MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    }
+
+    DmaSize = (Context->DmaBufferSize + PAGE_SIZE - 1) & ~((SIZE_T)PAGE_SIZE - 1);
+    PrivSize = (Context->DmaBufferPrivateDataSize + 15) & ~((SIZE_T)15);
+
+    if (NT_SUCCESS(Status))
+    {
+        Context->DmaBufferKernel = ExAllocatePoolWithTag(NonPagedPool, DmaSize, WDDM_TAG);
+        Context->DmaPrivateKernel = ExAllocatePoolWithTag(NonPagedPool, PrivSize, WDDM_TAG);
+        if (!Context->DmaBufferKernel || !Context->DmaPrivateKernel)
+            Status = STATUS_NO_MEMORY;
+    }
+
+    if (!NT_SUCCESS(Status))
+    {
+        SIZE_T Zero = 0;
+        if (UserCmd) ZwFreeVirtualMemory(NtCurrentProcess(), &UserCmd, &Zero, MEM_RELEASE);
+        if (UserAlloc) ZwFreeVirtualMemory(NtCurrentProcess(), &UserAlloc, &Zero, MEM_RELEASE);
+        if (UserPatch) ZwFreeVirtualMemory(NtCurrentProcess(), &UserPatch, &Zero, MEM_RELEASE);
+        if (Context->DmaBufferKernel) ExFreePoolWithTag(Context->DmaBufferKernel, WDDM_TAG);
+        if (Context->DmaPrivateKernel) ExFreePoolWithTag(Context->DmaPrivateKernel, WDDM_TAG);
+        Context->DmaBufferKernel = NULL;
+        Context->DmaPrivateKernel = NULL;
+        DxgWddmDestroyContext(Context);
+        return Status;
+    }
+
+    RtlZeroMemory(Context->DmaBufferKernel, DmaSize);
+    RtlZeroMemory(Context->DmaPrivateKernel, PrivSize);
+
+    Context->DmaBufferMdl = IoAllocateMdl(Context->DmaBufferKernel, (ULONG)DmaSize, FALSE, FALSE, NULL);
+    if (Context->DmaBufferMdl)
+    {
+        ULONGLONG AperOff = DxgWddmAllocApertureSpace(DmaSize);
+        MmBuildMdlForNonPagedPool(Context->DmaBufferMdl);
+        Context->DmaBufferApertureOffset = AperOff;
+        DxgkIntWvMapAperture(NULL,
+                             Context->DmaBufferMdl,
+                             (SIZE_T)(AperOff / PAGE_SIZE),
+                             DmaSize / PAGE_SIZE);
+    }
+
+    Context->UserCommandBuffer = UserCmd;
+    Context->UserAllocationList = UserAlloc;
+    Context->UserPatchLocationList = UserPatch;
+
+    pCreateContext->pCommandBuffer = UserCmd;
+    pCreateContext->CommandBufferSize = Context->DmaBufferSize;
+    pCreateContext->pAllocationList = (D3DDDI_ALLOCATIONLIST *)UserAlloc;
+    pCreateContext->AllocationListSize = Context->AllocationListSize;
+    pCreateContext->pPatchLocationList = (D3DDDI_PATCHLOCATIONLIST *)UserPatch;
+    pCreateContext->PatchLocationListSize = Context->PatchLocationListSize;
+    pCreateContext->CommandBuffer = WDDM_APERTURE_GPU_BASE + Context->DmaBufferApertureOffset;
+
+    return STATUS_SUCCESS;
+}
+
+VOID
+DxgWddmDestroyContext(
+    _Inout_ PDXGKRNL_CONTEXT_ENTRY Context)
+{
+    WDDM_DDI_1 DestroyCtx = (WDDM_DDI_1)g_MiniportInitData.DxgkDdiDestroyContext;
+    DXGKRNL_LOCKSTATE LockState;
+
+    if (Context->DmaBufferMdl)
+    {
+        SIZE_T Pages = (Context->DmaBufferSize + PAGE_SIZE - 1) / PAGE_SIZE;
+        if (DxgkMiniportIsWddm() && Pages)
+            DxgkIntWvUnmapAperture(NULL, (SIZE_T)(Context->DmaBufferApertureOffset / PAGE_SIZE), Pages);
+        IoFreeMdl(Context->DmaBufferMdl);
+        Context->DmaBufferMdl = NULL;
+    }
+
+    if (Context->DmaBufferKernel)
+    {
+        ExFreePoolWithTag(Context->DmaBufferKernel, WDDM_TAG);
+        Context->DmaBufferKernel = NULL;
+    }
+    if (Context->DmaPrivateKernel)
+    {
+        ExFreePoolWithTag(Context->DmaPrivateKernel, WDDM_TAG);
+        Context->DmaPrivateKernel = NULL;
+    }
+
+    if (Context->MiniportContext && DxgkMiniportIsWddm() && DxgWddmDdiValid(DestroyCtx))
+    {
+        DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
+        DestroyCtx(Context->MiniportContext);
+        DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
+        Context->MiniportContext = NULL;
+    }
+
+    if (Context->OwnerProcessId == PsGetCurrentProcessId())
+    {
+        SIZE_T Zero = 0;
+        if (Context->UserCommandBuffer)
+            ZwFreeVirtualMemory(NtCurrentProcess(), &Context->UserCommandBuffer, &Zero, MEM_RELEASE);
+        if (Context->UserAllocationList)
+            ZwFreeVirtualMemory(NtCurrentProcess(), &Context->UserAllocationList, &Zero, MEM_RELEASE);
+        if (Context->UserPatchLocationList)
+            ZwFreeVirtualMemory(NtCurrentProcess(), &Context->UserPatchLocationList, &Zero, MEM_RELEASE);
+    }
+
+    Context->UserCommandBuffer = NULL;
+    Context->UserAllocationList = NULL;
+    Context->UserPatchLocationList = NULL;
+}
+
+NTSTATUS
+DxgWddmRender(
+    _Inout_ PDXGKRNL_CONTEXT_ENTRY Context,
+    _Inout_ D3DKMT_RENDER *pRender)
+{
+    WDDM_DDI RenderDdi = (WDDM_DDI)g_MiniportInitData.DxgkDdiRender;
+    WDDM_DDI PatchDdi = (WDDM_DDI)g_MiniportInitData.DxgkDdiPatch;
+    WDDM_DDI SubmitDdi = (WDDM_DDI)g_MiniportInitData.DxgkDdiSubmitCommand;
+    PUCHAR CmdCopy = NULL;
+    WDDM_ALLOCATIONLIST *DxgAllocList = NULL;
+    D3DDDI_PATCHLOCATIONLIST *PatchIn = NULL;
+    D3DDDI_PATCHLOCATIONLIST *PatchOut = NULL;
+    ULONG AllocCount = pRender->AllocationCount;
+    ULONG PatchCount = pRender->PatchLocationCount;
+    WDDM_ARG_RENDER RenderArg;
+    DXGKRNL_LOCKSTATE LockState;
+    NTSTATUS Status = STATUS_SUCCESS;
+    ULONG i;
+
+    if (!Context->MiniportContext || !Context->DmaBufferKernel || !DxgWddmDdiValid(RenderDdi))
+        return STATUS_DEVICE_NOT_READY;
+
+    if (pRender->CommandLength > Context->DmaBufferSize ||
+        pRender->CommandOffset + pRender->CommandLength > Context->DmaBufferSize)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    if (AllocCount > Context->AllocationListSize || PatchCount > Context->PatchLocationListSize)
+        return STATUS_INVALID_PARAMETER;
+
+    if (pRender->CommandLength > 0)
+    {
+        PVOID SrcUser = pRender->Flags.RenderKm ?
+                        (PVOID)(ULONG_PTR)pRender->pNewCommandBuffer :
+                        Context->UserCommandBuffer;
+        if (!SrcUser)
+            return STATUS_INVALID_PARAMETER;
+
+        CmdCopy = ExAllocatePoolWithTag(NonPagedPool, pRender->CommandLength, WDDM_TAG);
+        if (!CmdCopy)
+            return STATUS_NO_MEMORY;
+
+        _SEH2_TRY
+        {
+            ProbeForRead((PUCHAR)SrcUser + pRender->CommandOffset, pRender->CommandLength, 1);
+            RtlCopyMemory(CmdCopy, (PUCHAR)SrcUser + pRender->CommandOffset, pRender->CommandLength);
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            Status = STATUS_ACCESS_VIOLATION;
+        }
+        _SEH2_END;
+
+        if (!NT_SUCCESS(Status))
+            goto Cleanup;
+    }
+
+    if (AllocCount > 0)
+    {
+        D3DDDI_ALLOCATIONLIST *UserAl = pRender->Flags.RenderKm ?
+                                        (D3DDDI_ALLOCATIONLIST *)(ULONG_PTR)pRender->pNewAllocationList :
+                                        (D3DDDI_ALLOCATIONLIST *)Context->UserAllocationList;
+        D3DDDI_ALLOCATIONLIST *TmpAl;
+
+        if (!UserAl)
+        {
+            Status = STATUS_INVALID_PARAMETER;
+            goto Cleanup;
+        }
+
+        TmpAl = ExAllocatePoolWithTag(NonPagedPool, AllocCount * sizeof(D3DDDI_ALLOCATIONLIST), WDDM_TAG);
+        DxgAllocList = ExAllocatePoolWithTag(NonPagedPool, AllocCount * sizeof(WDDM_ALLOCATIONLIST), WDDM_TAG);
+        if (!TmpAl || !DxgAllocList)
+        {
+            if (TmpAl) ExFreePoolWithTag(TmpAl, WDDM_TAG);
+            Status = STATUS_NO_MEMORY;
+            goto Cleanup;
+        }
+
+        _SEH2_TRY
+        {
+            ProbeForRead(UserAl, AllocCount * sizeof(D3DDDI_ALLOCATIONLIST), 1);
+            RtlCopyMemory(TmpAl, UserAl, AllocCount * sizeof(D3DDDI_ALLOCATIONLIST));
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            Status = STATUS_ACCESS_VIOLATION;
+        }
+        _SEH2_END;
+
+        if (!NT_SUCCESS(Status))
+        {
+            ExFreePoolWithTag(TmpAl, WDDM_TAG);
+            goto Cleanup;
+        }
+
+        RtlZeroMemory(DxgAllocList, AllocCount * sizeof(WDDM_ALLOCATIONLIST));
+        for (i = 0; i < AllocCount; i++)
+        {
+            PDXGKRNL_ALLOCATION_ENTRY Alloc = DxgIntAllocationFind(TmpAl[i].hAllocation);
+            if (Alloc)
+            {
+                DxgAllocList[i].hDeviceSpecificAllocation =
+                    Alloc->MiniportDeviceAllocation ? Alloc->MiniportDeviceAllocation : Alloc->MiniportAllocation;
+                DxgAllocList[i].WriteOperation = TmpAl[i].WriteOperation;
+                DxgAllocList[i].SegmentId = Alloc->SegmentId;
+                DxgAllocList[i].PhysicalAddress = Alloc->SegmentAddress;
+            }
+        }
+        ExFreePoolWithTag(TmpAl, WDDM_TAG);
+    }
+
+    if (PatchCount > 0)
+    {
+        D3DDDI_PATCHLOCATIONLIST *UserPl = pRender->Flags.RenderKm ?
+                                           (D3DDDI_PATCHLOCATIONLIST *)(ULONG_PTR)pRender->pNewPatchLocationList :
+                                           (D3DDDI_PATCHLOCATIONLIST *)Context->UserPatchLocationList;
+        if (!UserPl)
+        {
+            Status = STATUS_INVALID_PARAMETER;
+            goto Cleanup;
+        }
+
+        PatchIn = ExAllocatePoolWithTag(NonPagedPool, PatchCount * sizeof(D3DDDI_PATCHLOCATIONLIST), WDDM_TAG);
+        if (!PatchIn)
+        {
+            Status = STATUS_NO_MEMORY;
+            goto Cleanup;
+        }
+
+        _SEH2_TRY
+        {
+            ProbeForRead(UserPl, PatchCount * sizeof(D3DDDI_PATCHLOCATIONLIST), 1);
+            RtlCopyMemory(PatchIn, UserPl, PatchCount * sizeof(D3DDDI_PATCHLOCATIONLIST));
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            Status = STATUS_ACCESS_VIOLATION;
+        }
+        _SEH2_END;
+
+        if (!NT_SUCCESS(Status))
+            goto Cleanup;
+    }
+
+    PatchOut = ExAllocatePoolWithTag(NonPagedPool,
+                                     Context->PatchLocationListSize * sizeof(D3DDDI_PATCHLOCATIONLIST),
+                                     WDDM_TAG);
+    if (!PatchOut)
+    {
+        Status = STATUS_NO_MEMORY;
+        goto Cleanup;
+    }
+    RtlZeroMemory(PatchOut, Context->PatchLocationListSize * sizeof(D3DDDI_PATCHLOCATIONLIST));
+    RtlZeroMemory(Context->DmaBufferKernel, Context->DmaBufferSize);
+    RtlZeroMemory(Context->DmaPrivateKernel, Context->DmaBufferPrivateDataSize);
+
+    RtlZeroMemory(&RenderArg, sizeof(RenderArg));
+    RenderArg.pCommand = CmdCopy;
+    RenderArg.CommandLength = pRender->CommandLength;
+    RenderArg.pDmaBuffer = Context->DmaBufferKernel;
+    RenderArg.DmaSize = Context->DmaBufferSize;
+    RenderArg.pDmaBufferPrivateData = Context->DmaPrivateKernel;
+    RenderArg.DmaBufferPrivateDataSize = Context->DmaBufferPrivateDataSize;
+    RenderArg.pAllocationList = DxgAllocList;
+    RenderArg.AllocationListSize = AllocCount;
+    RenderArg.pPatchLocationListIn = PatchIn;
+    RenderArg.PatchLocationListInSize = PatchCount;
+    RenderArg.pPatchLocationListOut = PatchOut;
+    RenderArg.PatchLocationListOutSize = Context->PatchLocationListSize;
+    RenderArg.MultipassOffset = 0;
+    RenderArg.DmaBufferSegmentId = WDDM_APERTURE_SEGMENT;
+    RenderArg.DmaBufferPhysicalAddress = Context->DmaBufferApertureOffset;
+
+    DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
+    Status = RenderDdi(Context->MiniportContext, &RenderArg);
+    DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
+
+    if (NT_SUCCESS(Status))
+    {
+        ULONG DmaWritten = (ULONG)((PUCHAR)RenderArg.pDmaBuffer - (PUCHAR)Context->DmaBufferKernel);
+        ULONG PrivWritten = (ULONG)((PUCHAR)RenderArg.pDmaBufferPrivateData - (PUCHAR)Context->DmaPrivateKernel);
+        ULONG PatchOutUsed = (ULONG)(RenderArg.pPatchLocationListOut - PatchOut);
+        ULONG FenceId = (ULONG)InterlockedIncrement(&g_WddmNextFence);
+
+        if (DmaWritten > 0 && DmaWritten <= Context->DmaBufferSize)
+        {
+            if (DxgWddmDdiValid(PatchDdi))
+            {
+                WDDM_ARG_PATCH PatchArg;
+
+                RtlZeroMemory(&PatchArg, sizeof(PatchArg));
+                PatchArg.hContext = Context->MiniportContext;
+                PatchArg.DmaBufferSegmentId = WDDM_APERTURE_SEGMENT;
+                PatchArg.DmaBufferPhysicalAddress = Context->DmaBufferApertureOffset;
+                PatchArg.pDmaBuffer = Context->DmaBufferKernel;
+                PatchArg.DmaBufferSize = Context->DmaBufferSize;
+                PatchArg.DmaBufferSubmissionStartOffset = 0;
+                PatchArg.DmaBufferSubmissionEndOffset = DmaWritten;
+                PatchArg.pDmaBufferPrivateData = Context->DmaPrivateKernel;
+                PatchArg.DmaBufferPrivateDataSize = Context->DmaBufferPrivateDataSize;
+                PatchArg.DmaBufferPrivateDataSubmissionStartOffset = 0;
+                PatchArg.DmaBufferPrivateDataSubmissionEndOffset = PrivWritten;
+                PatchArg.pAllocationList = DxgAllocList;
+                PatchArg.AllocationListSize = AllocCount;
+                PatchArg.pPatchLocationList = PatchOut;
+                PatchArg.PatchLocationListSize = Context->PatchLocationListSize;
+                PatchArg.PatchLocationListSubmissionStart = 0;
+                PatchArg.PatchLocationListSubmissionLength = PatchOutUsed;
+                PatchArg.SubmissionFenceId = FenceId;
+                PatchArg.Flags = 0;
+                PatchArg.EngineOrdinal = 0;
+
+                DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
+                Status = PatchDdi(g_MiniportDeviceContext, &PatchArg);
+                DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
+            }
+
+            if (NT_SUCCESS(Status) && DxgWddmDdiValid(SubmitDdi))
+            {
+                WDDM_ARG_SUBMITCOMMAND SubmitArg;
+                KIRQL OldIrql;
+
+                RtlZeroMemory(&SubmitArg, sizeof(SubmitArg));
+                SubmitArg.hContext = Context->MiniportContext;
+                SubmitArg.DmaBufferSegmentId = WDDM_APERTURE_SEGMENT;
+                SubmitArg.DmaBufferPhysicalAddress = Context->DmaBufferApertureOffset;
+                SubmitArg.DmaBufferSize = Context->DmaBufferSize;
+                SubmitArg.DmaBufferSubmissionStartOffset = 0;
+                SubmitArg.DmaBufferSubmissionEndOffset = DmaWritten;
+                SubmitArg.pDmaBufferPrivateData = Context->DmaPrivateKernel;
+                SubmitArg.DmaBufferPrivateDataSize = Context->DmaBufferPrivateDataSize;
+                SubmitArg.DmaBufferPrivateDataSubmissionStartOffset = 0;
+                SubmitArg.DmaBufferPrivateDataSubmissionEndOffset = PrivWritten;
+                SubmitArg.SubmissionFenceId = FenceId;
+                SubmitArg.Flags = 0;
+                SubmitArg.EngineOrdinal = 0;
+                SubmitArg.DmaBufferVirtualAddress = WDDM_APERTURE_GPU_BASE + Context->DmaBufferApertureOffset;
+                SubmitArg.NodeOrdinal = Context->NodeOrdinal;
+
+                KeRaiseIrql(DISPATCH_LEVEL, &OldIrql);
+                Status = SubmitDdi(g_MiniportDeviceContext, &SubmitArg);
+                KeLowerIrql(OldIrql);
+
+                if (NT_SUCCESS(Status))
+                    Context->LastSubmittedFence = FenceId;
+            }
+        }
+    }
+
+    if (NT_SUCCESS(Status))
+    {
+        pRender->pNewCommandBuffer = Context->UserCommandBuffer;
+        pRender->NewCommandBufferSize = Context->DmaBufferSize;
+        pRender->pNewAllocationList = (D3DDDI_ALLOCATIONLIST *)Context->UserAllocationList;
+        pRender->NewAllocationListSize = Context->AllocationListSize;
+        pRender->pNewPatchLocationList = (D3DDDI_PATCHLOCATIONLIST *)Context->UserPatchLocationList;
+        pRender->NewPatchLocationListSize = Context->PatchLocationListSize;
+        pRender->QueuedBufferCount = 0;
+    }
+
+Cleanup:
+    if (PatchOut) ExFreePoolWithTag(PatchOut, WDDM_TAG);
+    if (PatchIn) ExFreePoolWithTag(PatchIn, WDDM_TAG);
+    if (DxgAllocList) ExFreePoolWithTag(DxgAllocList, WDDM_TAG);
+    if (CmdCopy) ExFreePoolWithTag(CmdCopy, WDDM_TAG);
+    return Status;
+}
+
+NTSTATUS
+DxgWddmPresent(
+    _In_ PDXGKRNL_CONTEXT_ENTRY Context,
+    _In_ const D3DKMT_PRESENT *pPresent)
+{
+    WDDM_DDI PresentDdi = (WDDM_DDI)g_MiniportInitData.DxgkDdiPresent;
+    WDDM_DDI PatchDdi = (WDDM_DDI)g_MiniportInitData.DxgkDdiPatch;
+    WDDM_DDI SubmitDdi = (WDDM_DDI)g_MiniportInitData.DxgkDdiSubmitCommand;
+    WDDM_ALLOCATIONLIST AllocList[3];
+    WDDM_ARG_PRESENT PresentArg;
+    DXGKRNL_LOCKSTATE LockState;
+    PDXGKRNL_ALLOCATION_ENTRY SrcAlloc;
+    NTSTATUS Status;
+
+    if (!Context || !Context->MiniportContext || !Context->DmaBufferKernel ||
+        !DxgWddmDdiValid(PresentDdi))
+    {
+        return STATUS_NOT_SUPPORTED;
+    }
+
+    RtlZeroMemory(AllocList, sizeof(AllocList));
+    SrcAlloc = DxgIntAllocationFind(pPresent->hSource);
+    if (SrcAlloc)
+    {
+        AllocList[1].hDeviceSpecificAllocation =
+            SrcAlloc->MiniportDeviceAllocation ? SrcAlloc->MiniportDeviceAllocation : SrcAlloc->MiniportAllocation;
+        AllocList[1].SegmentId = SrcAlloc->SegmentId;
+        AllocList[1].PhysicalAddress = SrcAlloc->SegmentAddress;
+    }
+
+    RtlZeroMemory(Context->DmaBufferKernel, Context->DmaBufferSize);
+    RtlZeroMemory(Context->DmaPrivateKernel, Context->DmaBufferPrivateDataSize);
+
+    RtlZeroMemory(&PresentArg, sizeof(PresentArg));
+    PresentArg.pDmaBuffer = Context->DmaBufferKernel;
+    PresentArg.DmaSize = Context->DmaBufferSize;
+    PresentArg.pDmaBufferPrivateData = Context->DmaPrivateKernel;
+    PresentArg.DmaBufferPrivateDataSize = Context->DmaBufferPrivateDataSize;
+    PresentArg.pAllocationList = AllocList;
+    PresentArg.Color = pPresent->Color;
+    PresentArg.DstRect = pPresent->DstRect;
+    PresentArg.SrcRect = pPresent->SrcRect;
+    PresentArg.SubRectCnt = pPresent->SubRectCnt;
+    PresentArg.pDstSubRects = (const RECT *)(ULONG_PTR)pPresent->pSrcSubRects;
+    PresentArg.FlipInterval = pPresent->FlipInterval;
+    PresentArg.Flags = pPresent->Flags.Value;
+    PresentArg.DmaBufferSegmentId = WDDM_APERTURE_SEGMENT;
+    PresentArg.DmaBufferPhysicalAddress = Context->DmaBufferApertureOffset;
+
+    DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
+    Status = PresentDdi(Context->MiniportContext, &PresentArg);
+    DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
+
+    if (NT_SUCCESS(Status))
+    {
+        ULONG DmaWritten = (ULONG)((PUCHAR)PresentArg.pDmaBuffer - (PUCHAR)Context->DmaBufferKernel);
+        ULONG PrivWritten = (ULONG)((PUCHAR)PresentArg.pDmaBufferPrivateData - (PUCHAR)Context->DmaPrivateKernel);
+        ULONG FenceId = (ULONG)InterlockedIncrement(&g_WddmNextFence);
+
+        if (DmaWritten > 0 && DmaWritten <= Context->DmaBufferSize)
+        {
+            if (DxgWddmDdiValid(PatchDdi))
+            {
+                WDDM_ARG_PATCH PatchArg;
+                RtlZeroMemory(&PatchArg, sizeof(PatchArg));
+                PatchArg.hContext = Context->MiniportContext;
+                PatchArg.DmaBufferSegmentId = WDDM_APERTURE_SEGMENT;
+                PatchArg.DmaBufferPhysicalAddress = Context->DmaBufferApertureOffset;
+                PatchArg.pDmaBuffer = Context->DmaBufferKernel;
+                PatchArg.DmaBufferSize = Context->DmaBufferSize;
+                PatchArg.DmaBufferSubmissionEndOffset = DmaWritten;
+                PatchArg.pDmaBufferPrivateData = Context->DmaPrivateKernel;
+                PatchArg.DmaBufferPrivateDataSize = Context->DmaBufferPrivateDataSize;
+                PatchArg.DmaBufferPrivateDataSubmissionEndOffset = PrivWritten;
+                PatchArg.pAllocationList = AllocList;
+                PatchArg.AllocationListSize = 3;
+                PatchArg.SubmissionFenceId = FenceId;
+                PatchArg.Flags = 2; /* Present = 1 */
+
+                DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
+                Status = PatchDdi(g_MiniportDeviceContext, &PatchArg);
+                DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
+            }
+
+            if (NT_SUCCESS(Status) && DxgWddmDdiValid(SubmitDdi))
+            {
+                WDDM_ARG_SUBMITCOMMAND SubmitArg;
+                KIRQL OldIrql;
+
+                RtlZeroMemory(&SubmitArg, sizeof(SubmitArg));
+                SubmitArg.hContext = Context->MiniportContext;
+                SubmitArg.DmaBufferSegmentId = WDDM_APERTURE_SEGMENT;
+                SubmitArg.DmaBufferPhysicalAddress = Context->DmaBufferApertureOffset;
+                SubmitArg.DmaBufferSize = Context->DmaBufferSize;
+                SubmitArg.DmaBufferSubmissionEndOffset = DmaWritten;
+                SubmitArg.pDmaBufferPrivateData = Context->DmaPrivateKernel;
+                SubmitArg.DmaBufferPrivateDataSize = Context->DmaBufferPrivateDataSize;
+                SubmitArg.DmaBufferPrivateDataSubmissionEndOffset = PrivWritten;
+                SubmitArg.SubmissionFenceId = FenceId;
+                SubmitArg.VidPnSourceId = pPresent->VidPnSourceId;
+                SubmitArg.FlipInterval = pPresent->FlipInterval;
+                SubmitArg.Flags = 2; /* Present = 1 */
+                SubmitArg.DmaBufferVirtualAddress = WDDM_APERTURE_GPU_BASE + Context->DmaBufferApertureOffset;
+                SubmitArg.NodeOrdinal = Context->NodeOrdinal;
+
+                KeRaiseIrql(DISPATCH_LEVEL, &OldIrql);
+                Status = SubmitDdi(g_MiniportDeviceContext, &SubmitArg);
+                KeLowerIrql(OldIrql);
+
+                if (NT_SUCCESS(Status))
+                    Context->LastSubmittedFence = FenceId;
+            }
+        }
+    }
+
+    return Status;
+}
+
+NTSTATUS
+DxgWddmEscape(
+    _In_ const D3DKMT_ESCAPE *pEscape)
+{
+    WDDM_DDI EscapeDdi = (WDDM_DDI)g_MiniportInitData.DxgkDdiEscape;
+    WDDM_ARG_ESCAPE Arg;
+    DXGKRNL_LOCKSTATE LockState;
+    NTSTATUS Status;
+
+    if (!pEscape)
+        return STATUS_INVALID_PARAMETER;
+
+    if (!DxgkMiniportIsWddm() || !DxgWddmDdiValid(EscapeDdi))
+        return STATUS_NOT_SUPPORTED;
+
+    if (!DxgIntFindAdapter(pEscape->hAdapter))
+        return STATUS_INVALID_HANDLE;
+
+    RtlZeroMemory(&Arg, sizeof(Arg));
+    if (pEscape->hDevice)
+    {
+        PDXGKRNL_DEVICE_ENTRY Dev = DxgIntFindDevice(pEscape->hDevice);
+        if (!Dev || Dev->OwnerProcessId != PsGetCurrentProcessId())
+            return STATUS_INVALID_HANDLE;
+        Arg.hDevice = Dev->MiniportDeviceHandle;
+    }
+
+    if (pEscape->hContext)
+    {
+        ULONG Index = (pEscape->hContext & 0x0000ffff) - 1;
+        if ((pEscape->hContext & 0xffff0000) == DXGKRNL_CONTEXT_HANDLE_TAG &&
+            Index < DXGKRNL_MAX_CONTEXTS &&
+            DxgContexts[Index].InUse &&
+            DxgContexts[Index].OwnerProcessId == PsGetCurrentProcessId())
+        {
+            Arg.hContext = DxgContexts[Index].MiniportContext;
+        }
+    }
+
+    Arg.Flags = pEscape->Flags.Value;
+    Arg.pPrivateDriverData = (PVOID)(ULONG_PTR)pEscape->pPrivateDriverData;
+    Arg.PrivateDriverDataSize = pEscape->PrivateDriverDataSize;
+
+    DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
+    Status = EscapeDdi(g_MiniportDeviceContext, &Arg);
+    DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
+
+    return Status;
+}

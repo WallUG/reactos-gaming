@@ -129,16 +129,26 @@ DxgIntCreateContext(
         Context->OldestPendingSequence = 0;
         Context->SubmittedPackets = 0;
         Context->ExecutedPackets = 0;
+        Context->MiniportContext = NULL;
+        Context->NodeOrdinal = pCreateContext->NodeOrdinal;
+        Context->EngineAffinity = pCreateContext->EngineAffinity;
+        Context->DmaBufferSize = 0;
+        Context->DmaBufferSegmentSet = 0;
+        Context->DmaBufferPrivateDataSize = 0;
+        Context->AllocationListSize = 0;
+        Context->PatchLocationListSize = 0;
+        Context->UserCommandBuffer = NULL;
+        Context->UserAllocationList = NULL;
+        Context->UserPatchLocationList = NULL;
+        Context->DmaBufferKernel = NULL;
+        Context->DmaPrivateKernel = NULL;
+        Context->DmaBufferMdl = NULL;
+        Context->DmaBufferApertureOffset = 0;
+        Context->LastSubmittedFence = 0;
 
         KeReleaseSpinLock(&g_DxgkrnlSchedLock, OldIrql);
 
         pCreateContext->hContext = Context->hContext;
-
-        /*
-         * Este camino no tiene motor de comandos: el contexto no tiene buffer
-         * de comandos y no se inventa una direccion. Los buffers de comandos y
-         * su ejecucion son del path de hardware.
-         */
         pCreateContext->pCommandBuffer = NULL;
         pCreateContext->CommandBufferSize = 0;
         pCreateContext->pAllocationList = NULL;
@@ -146,6 +156,19 @@ DxgIntCreateContext(
         pCreateContext->pPatchLocationList = NULL;
         pCreateContext->PatchLocationListSize = 0;
         pCreateContext->CommandBuffer = 0;
+
+        if (DxgkMiniportIsWddm())
+        {
+            NTSTATUS Status = DxgWddmCreateContext(Device, Context, pCreateContext);
+            if (!NT_SUCCESS(Status))
+            {
+                KeRaiseIrql(DISPATCH_LEVEL, &OldIrql);
+                KeAcquireSpinLockAtDpcLevel(&g_DxgkrnlSchedLock);
+                Context->InUse = FALSE;
+                KeReleaseSpinLock(&g_DxgkrnlSchedLock, OldIrql);
+                return Status;
+            }
+        }
 
         return STATUS_SUCCESS;
     }
@@ -194,6 +217,8 @@ DxgIntDestroyContext(
     Context->InUse = FALSE;
 
     KeReleaseSpinLock(&g_DxgkrnlSchedLock, OldIrql);
+
+    DxgWddmDestroyContext(Context);
 
     return STATUS_SUCCESS;
 }
@@ -302,6 +327,9 @@ DxgIntRender(
 
     if (Context->OwnerProcessId != PsGetCurrentProcessId())
         return STATUS_INVALID_HANDLE;
+
+    if (DxgkMiniportIsWddm() && Context->MiniportContext)
+        return DxgWddmRender(Context, pRender);
 
     /* Sin motor de comandos no hay rango de comandos que enviar. */
     if (pRender->CommandOffset != 0 || pRender->CommandLength != 0)
@@ -469,6 +497,19 @@ DxgIntWaitForIdle(
 
     KeReleaseSpinLock(&g_DxgkrnlSchedLock, OldIrql);
 
+    if (DxgkMiniportIsWddm())
+    {
+        for (Index = 0; Index < DXGKRNL_MAX_CONTEXTS; Index++)
+        {
+            Context = &DxgContexts[Index];
+            if (Context->InUse && Context->hDevice == pWaitForIdle->hDevice &&
+                Context->LastSubmittedFence != 0)
+            {
+                DxgkIntWaitForFence(Context->NodeOrdinal, Context->LastSubmittedFence, 2000);
+            }
+        }
+    }
+
     return STATUS_SUCCESS;
 }
 
@@ -507,5 +548,7 @@ DxgIntDestroyDeviceContexts(
         Context->InUse = FALSE;
 
         KeReleaseSpinLock(&g_DxgkrnlSchedLock, OldIrql);
+
+        DxgWddmDestroyContext(Context);
     }
 }

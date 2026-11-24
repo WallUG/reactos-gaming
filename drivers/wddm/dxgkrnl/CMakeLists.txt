@@ -20,6 +20,7 @@ list(APPEND SOURCE
     dxgkrnlcb.c
     dxgnvlog.c
     dxgwvidpn.c
+    dxgwddm.c
     dxgprobe.c
     dxgsysdisp.c
     dxgsync.c
