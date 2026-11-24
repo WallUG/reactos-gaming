@@ -1242,7 +1242,11 @@ DxgkCbMapMemory(
 
         ZwClose(hSection);
         if (!NT_SUCCESS(Status))
+        {
+            DPRINT1("DxgKrnl: DxgkCbMapMemory(user phys=0x%I64x len=0x%lx cache=%u) FALLO 0x%lx\n",
+                    TranslatedAddress.QuadPart, Length, (ULONG)CacheType, (ULONG)Status);
             return Status;
+        }
 
         Va = (PUCHAR)MappedBase + OffsetInPage;
         MappedLength = ViewSize;
@@ -1253,7 +1257,11 @@ DxgkCbMapMemory(
     {
         Va = MmMapIoSpace(TranslatedAddress, Length, CacheType);
         if (!Va)
+        {
+            DPRINT1("DxgKrnl: DxgkCbMapMemory(kern phys=0x%I64x len=0x%lx cache=%u) FALLO MmMapIoSpace\n",
+                    TranslatedAddress.QuadPart, Length, (ULONG)CacheType);
             return STATUS_INSUFFICIENT_RESOURCES;
+        }
         MappedBase = Va;
     }
 

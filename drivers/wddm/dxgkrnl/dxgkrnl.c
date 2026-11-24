@@ -54,18 +54,19 @@ ULONG g_OsNddiVersion = 0;
 ERESOURCE g_DxgkrnlMiniportLock;
 
 /*
- * La toma del recurso de ReactOS avisa (y entra en el depurador) si se hace
- * por debajo de APC_LEVEL, asi que la toma sube a APC_LEVEL y bloquea las
- * APCs de kernel. El estado es del hilo (va en la pila), no del recurso: dos
- * hilos pueden estar esperando el mismo.
+ * ExAcquireResourceExclusive exige tener deshabilitadas las APCs normales de
+ * kernel (KeEnterCriticalRegion), pero debe mantenerse en PASSIVE_LEVEL (IRQL 0):
+ * los DDIs de WDDM (CreateContext, CreateAllocation, Render, Present, etc.) y
+ * el RM de nvlddmkm (osMapKernelSpace en 0x166fb8) comprueban KeGetCurrentIrql()
+ * == PASSIVE_LEVEL y fallan con NV_ERR_GENERIC (0xffff) si se invocan a APC_LEVEL.
  */
 VOID
 DxgIntLockAcquire(
     _Inout_ PERESOURCE Resource,
     _Inout_ PDXGKRNL_LOCKSTATE LockState)
 {
+    LockState->OldIrql = KeGetCurrentIrql();
     KeEnterCriticalRegion();
-    KeRaiseIrql(APC_LEVEL, &LockState->OldIrql);
     ExAcquireResourceExclusive(Resource, TRUE);
 }
 
@@ -74,8 +75,8 @@ DxgIntLockRelease(
     _Inout_ PERESOURCE Resource,
     _In_ PDXGKRNL_LOCKSTATE LockState)
 {
+    UNREFERENCED_PARAMETER(LockState);
     ExReleaseResource(Resource);
-    KeLowerIrql(LockState->OldIrql);
     KeLeaveCriticalRegion();
 }
 PDEVICE_OBJECT g_DxgkrnlDeviceObject = NULL;
