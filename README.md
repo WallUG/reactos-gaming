@@ -1,20 +1,37 @@
 # ReactOS Gaming / NT6 — rama `feat/nt6-integration`
 
 > Base ReactOS preparada para correr drivers WDDM de Windows Vista/7 sobre hardware real.
-> **Hito actual (15 de noviembre)**: el driver propietario WDDM de NVIDIA 365.19
+> **Estado actual (25 de noviembre de 2026)**: el driver propietario WDDM de NVIDIA 365.19
 > (`nvlddmkm.sys`) **carga, pasa `DxgkDdiStartDevice`, win32k recibe la tabla de callbacks
 > DDI, DirectX se activa, el sistema arranca hasta el escritorio** y **el driver ya enciende
-> la salida de video**: el monitor tiene senal. Lo que falta es que lo que se escanea sea
-> nuestra superficie primaria (hoy se ve un bloque y memoria sin inicializar).
-> Detalle en [`docs/nt6/INFORME-SCANOUT-NVIDIA.md`](docs/nt6/INFORME-SCANOUT-NVIDIA.md).
+> la salida de video**: el monitor tiene senal. La presentación de pantalla sigue por CPU
+> (PRAMIN) porque la **GPU no puede leer la RAM del sistema** — bloqueo activo en el
+> **Paso 15: `ROBUST_CHANNEL_GR_FAULT_DURING_CTXSW`** (`ErrorType=0x2c`).
+>
+> 📊 **Página de estado detallada:** [`docs/nt6/estado.html`](docs/nt6/estado.html) (porcentaje de avance, compatibilidad, hits por paso, bloqueos y próximos pasos).
 
 - Upstream: `ReactOS-Longhorn-Initiative/reactos` (`Longhorn-ReactOS-Stable`, `328deb67`).
-- Rama de trabajo: `feat/nt6-integration` — **380 commits** por delante del upstream.
-- HEAD: `fac967faf5d` (`[NT6] Arregla el indice del codigo de excepcion en el volcado`).
+- Rama de trabajo: `feat/nt6-integration` — **380+ commits** por delante del upstream.
+- HEAD: `9fad9f1af4a` (`[NT6] DxgKrnl: copiar UserCommandBuffer completo en DxgWddmRender para evitar 0xc00000e8`).
 - Hardware validado: BIOSTAR H81MHV3, i3-4170 monoprocesador, **GT 710** (`10de:128b`),
   Realtek `10EC:8136`.
 
 ---
+
+## Estado de Avance (resumen)
+
+| Área | Avance | Estado | Detalle |
+|------|--------|--------|---------|
+| Driver NVIDIA 365.19 carga | 100% | ✅ | Todos los imports resueltos, llega a `DxgkDdiStartDevice`. |
+| Escritorio funcional (por CPU) | 90% | ✅ | 1024x768x32, presentación por CPU vía PRAMIN, swizzle corregido. |
+| GPU ejecuta comandos | 70% | ⚠️ | Fill y copia VRAM→VRAM dentro del rango mapeado (~192 KB). |
+| GPU lee RAM del sistema | 10% | ❌ | Tabla de páginas de la apertura no llega a VRAM / TLB no invalida. |
+| Presentación por GPU | 5% | ❌ | `SetVidPnSourceAddress`/`Present` devuelven 0x0 pero la GPU no escribe. |
+| OpenGL ICD funcional | 0% | ❌ | `nvoglv32.dll` llega a `DxgkDdiRender` pero `Render #2` falla con `0xc00000e8`. |
+
+Bloqueo actual: **Paso 15 — `ROBUST_CHANNEL_GR_FAULT_DURING_CTXSW`** (`ErrorType=0x2c`), VA `0xdbb865000` sin PTE en el VAS GPU durante el switch de contexto GR.
+
+Ver detalle completo: [`docs/nt6/estado.html`](docs/nt6/estado.html)
 
 ## Documentacion (empieza por aqui)
 
