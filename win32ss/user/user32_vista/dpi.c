@@ -290,3 +290,59 @@ WindowFromPhysicalPoint(
     return WindowFromPoint(Point);
 }
 
+
+#ifndef SM_CXPADDEDBORDER
+#define SM_CXPADDEDBORDER 92
+#endif
+
+/*
+ * @implemented
+ */
+INT
+WINAPI
+GetSystemMetricsForDpi(
+    _In_ INT nIndex,
+    _In_ UINT dpi)
+{
+    INT Value = GetSystemMetrics(nIndex);
+    UINT SystemDpi = GetDpiForSystem();
+
+    if (!dpi || dpi == SystemDpi)
+        return Value;
+
+    switch (nIndex)
+    {
+        case SM_CXVSCROLL:
+        case SM_CYHSCROLL:
+        case SM_CYCAPTION:
+        case SM_CYVTHUMB:
+        case SM_CXHTHUMB:
+        case SM_CXICON:
+        case SM_CYICON:
+        case SM_CXCURSOR:
+        case SM_CYCURSOR:
+        case SM_CYMENU:
+        case SM_CYVSCROLL:
+        case SM_CXHSCROLL:
+        case SM_CXSIZE:
+        case SM_CYSIZE:
+        case SM_CXFRAME:
+        case SM_CYFRAME:
+        case SM_CXICONSPACING:
+        case SM_CYICONSPACING:
+        case SM_CXSMICON:
+        case SM_CYSMICON:
+        case SM_CYSMCAPTION:
+        case SM_CXSMSIZE:
+        case SM_CYSMSIZE:
+        case SM_CXMENUSIZE:
+        case SM_CYMENUSIZE:
+        case SM_CXMENUCHECK:
+        case SM_CYMENUCHECK:
+        case SM_CXPADDEDBORDER:
+            return (INT)(((LONGLONG)Value * dpi + SystemDpi / 2) / SystemDpi);
+
+        default:
+            return Value;
+    }
+}
