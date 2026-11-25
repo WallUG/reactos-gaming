@@ -4,7 +4,7 @@ echo 1> C:\nt6app\ejecutado.txt
 dbgprint NT6APP-START
 cd /d C:\nt6app
 dbgprint NT6INST-RUN
-dbgprint --process --timeout 1200 "C:\nt6app\ChromeStandaloneSetup.exe"
+dbgprint --process --timeout 3000 "C:\nt6app\ChromeStandaloneSetup.exe"
 dbgprint NT6INST-EXIT
 dbgprint NT6INST-TASKLIST
 dbgprint --process --timeout 60 "%WINDIR%\system32\tasklist.exe"
