@@ -210,8 +210,8 @@ C_ASSERT(FIELD_OFFSET(WDDM_ARG_PRESENT, DmaBufferPhysicalAddress) == 0x58);
 #define WDDM_VRAM_GPU_BASE      0x050000000ULL
 #define WDDM_APERTURE_START     0x01000000ULL
 #define WDDM_APERTURE_LIMIT     0x40000000ULL
-#define WDDM_VRAM_START         0x04000000ULL
-#define WDDM_VRAM_LIMIT         0x40000000ULL
+#define WDDM_VRAM_START         0x01000000ULL
+#define WDDM_VRAM_LIMIT         0x04200000ULL
 
 static ULONGLONG g_WddmApertureCursor = WDDM_APERTURE_START;
 static ULONGLONG g_WddmVramCursor = WDDM_VRAM_START;
@@ -1755,6 +1755,13 @@ DxgWddmRender(
             DPRINT1("DxgWddm: Render(ctx=0x%lx cmd=%lu alloc=%lu patch=%lu) dma=%lu patchOut=%lu patch=0x%lx submit=0x%lx fence=%lu\n",
                     (ULONG)Context->hContext, (ULONG)pRender->CommandLength, AllocCount, PatchCount,
                     DmaWritten, PatchOutUsed, (ULONG)PatchStatus, (ULONG)SubmitStatus, FenceId);
+            if (RenderLogCount <= 2 && NT_SUCCESS(SubmitStatus))
+            {
+                LARGE_INTEGER Delay;
+                Delay.QuadPart = -100000LL; /* 10 ms */
+                KeDelayExecutionThread(KernelMode, FALSE, &Delay);
+                DxgkIntNvLogDelta("Render+Submit");
+            }
         }
     }
     else
