@@ -374,6 +374,13 @@ DxgkIntWvUnmapAperture(
     _In_ SIZE_T NumberOfPages);
 
 NTSTATUS
+DxgkIntWvFillVram(
+    _In_opt_ PVOID hAllocation,
+    _In_ ULONG SegmentId,
+    _In_ ULONGLONG SegmentAddress,
+    _In_ SIZE_T FillSize);
+
+NTSTATUS
 DxgWddmReadDeviceRegString(
     _In_ PCWSTR ValueName,
     _Out_writes_bytes_(BufferSize) PWSTR Buffer,

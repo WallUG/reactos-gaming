@@ -211,7 +211,7 @@ C_ASSERT(FIELD_OFFSET(WDDM_ARG_PRESENT, DmaBufferPhysicalAddress) == 0x58);
 #define WDDM_APERTURE_START     0x01000000ULL
 #define WDDM_APERTURE_LIMIT     0x40000000ULL
 #define WDDM_VRAM_START         0x01000000ULL
-#define WDDM_VRAM_LIMIT         0x04200000ULL
+#define WDDM_VRAM_LIMIT         0x08000000ULL
 
 static ULONGLONG g_WddmApertureCursor = WDDM_APERTURE_START;
 static ULONGLONG g_WddmVramCursor = WDDM_VRAM_START;
@@ -986,11 +986,32 @@ DxgWddmCreateAllocation(
         }
         else
         {
-            ULONGLONG VramOff = DxgWddmAllocVramSpace(Entry->Size ? Entry->Size : PAGE_SIZE,
+            SIZE_T FillSize = Entry->Size ? Entry->Size : PAGE_SIZE;
+            ULONGLONG VramOff = DxgWddmAllocVramSpace(FillSize,
                                                       AllocInfos[Index].Alignment);
+            NTSTATUS FillStatus;
+
             Entry->SegmentId = WDDM_VRAM_SEGMENT;
             Entry->SegmentAddress = VramOff;
             Entry->GpuVirtualAddress = WDDM_VRAM_GPU_BASE + VramOff;
+
+            /*
+             * Hacer residente la asignacion VRAM en nvlddmkm via
+             * DxgkDdiBuildPagingBuffer(DXGK_OPERATION_FILL) antes de
+             * OpenAllocation: fija CNvLAllocation->SegmentId=2 y su direccion
+             * fisica (0x12f36e) para que OpenAllocation (0x6c09fd) mapee sus
+             * PTEs en el VAS GPU del dispositivo y Render #1 no sufra fallo
+             * MMU (RC 0x1f).
+             */
+            FillStatus = DxgkIntWvFillVram(Entry->MiniportAllocation,
+                                           WDDM_VRAM_SEGMENT,
+                                           VramOff,
+                                           FillSize);
+            if (!NT_SUCCESS(FillStatus))
+            {
+                DPRINT1("DxgWddm: FillVram(mp=%p seg=2 off=0x%llx sz=0x%Ix) FALLO 0x%lx\n",
+                        Entry->MiniportAllocation, VramOff, FillSize, (ULONG)FillStatus);
+            }
         }
 
         if (InterlockedIncrement(&AllocLogCount) <= 16)

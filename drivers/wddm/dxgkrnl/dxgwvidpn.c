@@ -1744,7 +1744,7 @@ WvSubmitPaging(
         {
             for (Wait = 0; Wait < 15; Wait++)
             {
-                if (DxgkIntDmaCompletedFence() >= Arg.SubmissionFenceId)
+                if (DxgkIntGetNodeCompletedFence(g_WvPaging.Node) >= Arg.SubmissionFenceId)
                     break;
                 Delay.QuadPart = -10000; /* 1 ms */
                 KeDelayExecutionThread(KernelMode, FALSE, &Delay);
@@ -2029,8 +2029,16 @@ WvBuildAndSubmit(
          * driver es un NUMERO DE PAGINAS de 4096 bytes, no un offset en
          * bytes: el driver hace "shld ecx, eax, 0xC" (RVA 0x1207D2).
          */
-        Arg->pDmaBuffer = (PUCHAR)g_WvPaging.Buffer + (ULONG)Arg->MultipassOffset * PAGE_SIZE;
-        Arg->DmaSize = WV_PAGING_BUFFER_SIZE - (ULONG)Arg->MultipassOffset * PAGE_SIZE;
+        if (g_WvBootDone || (ULONGLONG)Arg->MultipassOffset * PAGE_SIZE >= WV_PAGING_BUFFER_SIZE)
+        {
+            Arg->pDmaBuffer = g_WvPaging.Buffer;
+            Arg->DmaSize = WV_PAGING_BUFFER_SIZE;
+        }
+        else
+        {
+            Arg->pDmaBuffer = (PUCHAR)g_WvPaging.Buffer + (ULONG)Arg->MultipassOffset * PAGE_SIZE;
+            Arg->DmaSize = WV_PAGING_BUFFER_SIZE - (ULONG)Arg->MultipassOffset * PAGE_SIZE;
+        }
         Arg->pDmaBufferPrivateData = g_WvPaging.Private;
         Arg->DmaBufferPrivateDataSize = WV_PAGING_PRIVATE_SIZE;
         Arg->hSystemContext = g_WvPaging.hContext;
@@ -2973,7 +2981,7 @@ DxgkIntWvGetPrimaryInfo(
     return TRUE;
 }
 
-static KGUARDED_MUTEX g_WvApertureMutex;
+static KMUTEX g_WvApertureMutex;
 static volatile LONG g_WvApertureMutexInit = 0;
 
 static
@@ -2981,7 +2989,7 @@ VOID
 WvEnsureApertureMutex(VOID)
 {
     if (InterlockedCompareExchange(&g_WvApertureMutexInit, 1, 0) == 0)
-        KeInitializeGuardedMutex(&g_WvApertureMutex);
+        KeInitializeMutex(&g_WvApertureMutex, 0);
 }
 
 NTSTATUS
@@ -2998,8 +3006,9 @@ DxgkIntWvMapAperture(
         return STATUS_DEVICE_NOT_READY;
 
     WvEnsureApertureMutex();
-    KeAcquireGuardedMutex(&g_WvApertureMutex);
+    KeWaitForSingleObject(&g_WvApertureMutex, Executive, KernelMode, FALSE, NULL);
 
+    RtlZeroMemory(g_WvPaging.Buffer, 0x1000);
     RtlZeroMemory(&Arg, sizeof(Arg));
     Arg.Operation = WV_OP_MAP_APERTURE_SEGMENT;
     Arg.MapApertureSegment.hDevice = g_WvPaging.hDevice;
@@ -3012,7 +3021,7 @@ DxgkIntWvMapAperture(
     Arg.MapApertureSegment.MdlOffset = 0;
 
     Status = WvBuildAndSubmit(g_MiniportDeviceContext, &Arg, "map aperture");
-    KeReleaseGuardedMutex(&g_WvApertureMutex);
+    KeReleaseMutex(&g_WvApertureMutex, FALSE);
     return Status;
 }
 
@@ -3029,8 +3038,9 @@ DxgkIntWvUnmapAperture(
         return STATUS_DEVICE_NOT_READY;
 
     WvEnsureApertureMutex();
-    KeAcquireGuardedMutex(&g_WvApertureMutex);
+    KeWaitForSingleObject(&g_WvApertureMutex, Executive, KernelMode, FALSE, NULL);
 
+    RtlZeroMemory(g_WvPaging.Buffer, 0x1000);
     RtlZeroMemory(&Arg, sizeof(Arg));
     Arg.Operation = WV_OP_UNMAP_APERTURE_SEGMENT;
     Arg.MapApertureSegment.hDevice = g_WvPaging.hDevice;
@@ -3043,7 +3053,40 @@ DxgkIntWvUnmapAperture(
     Arg.MapApertureSegment.MdlOffset = 0;
 
     Status = WvBuildAndSubmit(g_MiniportDeviceContext, &Arg, "unmap aperture");
-    KeReleaseGuardedMutex(&g_WvApertureMutex);
+    KeReleaseMutex(&g_WvApertureMutex, FALSE);
+    return Status;
+}
+
+NTSTATUS
+DxgkIntWvFillVram(
+    _In_opt_ PVOID hAllocation,
+    _In_ ULONG SegmentId,
+    _In_ ULONGLONG SegmentAddress,
+    _In_ SIZE_T FillSize)
+{
+    WV_ARG_BUILDPAGINGBUFFER Arg;
+    NTSTATUS Status;
+
+    if (!g_MiniportDeviceContext || !g_WvPaging.hContext || !g_WvPaging.Buffer ||
+        !hAllocation || FillSize == 0)
+    {
+        return STATUS_DEVICE_NOT_READY;
+    }
+
+    WvEnsureApertureMutex();
+    KeWaitForSingleObject(&g_WvApertureMutex, Executive, KernelMode, FALSE, NULL);
+
+    RtlZeroMemory(g_WvPaging.Buffer, 0x1000);
+    RtlZeroMemory(&Arg, sizeof(Arg));
+    Arg.Operation = WV_OP_FILL;
+    Arg.Fill.hAllocation = hAllocation;
+    Arg.Fill.FillSize = FillSize;
+    Arg.Fill.FillPattern = 0;
+    Arg.Fill.Destination.SegmentId = SegmentId;
+    Arg.Fill.Destination.SegmentAddress = SegmentAddress;
+
+    Status = WvBuildAndSubmit(g_MiniportDeviceContext, &Arg, "fill vram");
+    KeReleaseMutex(&g_WvApertureMutex, FALSE);
     return Status;
 }
 
