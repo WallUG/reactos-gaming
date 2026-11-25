@@ -42,7 +42,6 @@ IoAllocateMdl(IN PVOID VirtualAddress,
         /* This is bigger then our fixed-size MDLs. Calculate real size */
         Size *= sizeof(PFN_NUMBER);
         Size += sizeof(MDL);
-        if (Size > MAXUSHORT) return NULL;
     }
     else
     {
