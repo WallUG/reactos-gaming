@@ -281,6 +281,15 @@ int main(void)
         CloseHandle(ci_pipe);
     }
 
+    {
+        WIN32_FIND_DATAW fd;
+        HANDLE fh = FindFirstFileExW(L"C:\\nt6app\\*", FindExInfoBasic, &fd, FindExSearchNameMatch, NULL,
+                                     FIND_FIRST_EX_LARGE_FETCH);
+        check("FindFirstFileExW(FindExInfoBasic, LARGE_FETCH)", fh != INVALID_HANDLE_VALUE);
+        if (fh != INVALID_HANDLE_VALUE)
+            FindClose(fh);
+    }
+
     printf("APIPROBE-END\n");
     return 0;
 }
