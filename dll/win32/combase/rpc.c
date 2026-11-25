@@ -428,7 +428,7 @@ static DWORD start_local_service(const WCHAR *name, DWORD num, LPCWSTR *params)
 static HRESULT create_local_service(REFCLSID rclsid)
 {
     HRESULT hr;
-    WCHAR buf[CHARS_IN_GUID];
+    WCHAR buf[256 + 1];
     HKEY hkey;
     LONG r;
     DWORD type, sz;
@@ -455,12 +455,19 @@ static HRESULT create_local_service(REFCLSID rclsid)
          *        REG_MULTI_SZ here, but it's a REG_SZ for the services
          *        that I'm interested in for the moment.
          */
-        r = RegQueryValueExW(hkey, L"ServiceParams", NULL, &type, NULL, &sz);
+        const WCHAR *params_name = L"ServiceParameters";
+
+        r = RegQueryValueExW(hkey, params_name, NULL, &type, NULL, &sz);
+        if (r != ERROR_SUCCESS)
+        {
+            params_name = L"ServiceParams";
+            r = RegQueryValueExW(hkey, params_name, NULL, &type, NULL, &sz);
+        }
         if (r == ERROR_SUCCESS && type == REG_SZ && sz)
         {
             args[0] = calloc(1, sz);
             num_args++;
-            RegQueryValueExW(hkey, L"ServiceParams", NULL, &type, (LPBYTE)args[0], &sz);
+            RegQueryValueExW(hkey, params_name, NULL, &type, (LPBYTE)args[0], &sz);
         }
         r = start_local_service(buf, num_args, (LPCWSTR *)args);
         if (r != ERROR_SUCCESS)
