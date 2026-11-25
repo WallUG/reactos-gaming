@@ -8,7 +8,7 @@
 > (PRAMIN) porque la **GPU no puede leer la RAM del sistema** — bloqueo activo en el
 > **Paso 15: `ROBUST_CHANNEL_GR_FAULT_DURING_CTXSW`** (`ErrorType=0x2c`).
 >
-> 📊 **Página de estado detallada:** [`docs/nt6/estado.html`](docs/nt6/estado.html) (porcentaje de avance, compatibilidad, hits por paso, bloqueos y próximos pasos).
+> 📊 **Página de estado detallada:** [wallug.github.io/reactos-gaming-docs](https://wallug.github.io/reactos-gaming-docs) (porcentaje de avance, compatibilidad, hits por paso, bloqueos y próximos pasos).
 
 - Upstream: `ReactOS-Longhorn-Initiative/reactos` (`Longhorn-ReactOS-Stable`, `328deb67`).
 - Rama de trabajo: `feat/nt6-integration` — **380+ commits** por delante del upstream.
@@ -31,7 +31,7 @@
 
 Bloqueo actual: **Paso 15 — `ROBUST_CHANNEL_GR_FAULT_DURING_CTXSW`** (`ErrorType=0x2c`), VA `0xdbb865000` sin PTE en el VAS GPU durante el switch de contexto GR.
 
-Ver detalle completo: [`docs/nt6/estado.html`](docs/nt6/estado.html)
+Ver detalle completo: [wallug.github.io/reactos-gaming-docs](https://wallug.github.io/reactos-gaming-docs)
 
 ## Documentacion (empieza por aqui)
 
