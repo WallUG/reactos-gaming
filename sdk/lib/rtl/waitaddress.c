@@ -30,12 +30,27 @@ typedef struct _WAKEADDRESS_BLOCK {
  * @brief A bucket in the hash table containing a linked list of waiters.
  */
 typedef struct _WAKEADDRESS_HASH_BUCKET {
-    RTL_SRWLOCK        Lock;                    // Lock protecting this bucket.
+    volatile LONG      Lock;                    // Lock protecting this bucket.
     PWAKEADDRESS_BLOCK WaitBlocks;              // Head of the waiter list.
 } WAKEADDRESS_HASH_BUCKET, *PWAKEADDRESS_HASH_BUCKET;
 
 #define WAKEADDRESS_HASH_ENTRIES 128
 static WAKEADDRESS_HASH_BUCKET GlobalWakeAddressHashTable[WAKEADDRESS_HASH_ENTRIES] = {0};
+
+static VOID LockWakeAddressBucket(PWAKEADDRESS_HASH_BUCKET HashBucket) {
+    ULONG Spins = 0;
+
+    while (InterlockedExchange(&HashBucket->Lock, 1)) {
+        if ((++Spins % 64) == 0)
+            NtYieldExecution();
+        else
+            YieldProcessor();
+    }
+}
+
+static VOID UnlockWakeAddressBucket(PWAKEADDRESS_HASH_BUCKET HashBucket) {
+    InterlockedExchange(&HashBucket->Lock, 0);
+}
 
 static PWAKEADDRESS_HASH_BUCKET GetWakeAddressHashBucket(PVOID Address) {
     return &GlobalWakeAddressHashTable[(((ULONG_PTR)Address) >> 4) & (WAKEADDRESS_HASH_ENTRIES - 1)];
@@ -97,18 +112,23 @@ RtlWaitOnAddress(PVOID Address, PVOID CompareAddress, SIZE_T AddressSize, PLARGE
     }
 
     PWAKEADDRESS_HASH_BUCKET bucket = GetWakeAddressHashBucket(Address);
-    RtlAcquireSRWLockExclusive(&bucket->Lock);
 
     if (!IsMemoryEqual(Address, CompareAddress, AddressSize)) {
-        RtlReleaseSRWLockExclusive(&bucket->Lock);
         return STATUS_SUCCESS;
     }
 
     WAKEADDRESS_BLOCK waitBlock = { .Address = Address };
     NTSTATUS status = NtCreateEvent(&waitBlock.EventHandle, EVENT_ALL_ACCESS, NULL, NotificationEvent, FALSE);
     if (!NT_SUCCESS(status)) {
-        RtlReleaseSRWLockExclusive(&bucket->Lock);
         return status;
+    }
+
+    LockWakeAddressBucket(bucket);
+
+    if (!IsMemoryEqual(Address, CompareAddress, AddressSize)) {
+        UnlockWakeAddressBucket(bucket);
+        NtClose(waitBlock.EventHandle);
+        return STATUS_SUCCESS;
     }
 
     if (bucket->WaitBlocks == NULL) {
@@ -122,14 +142,14 @@ RtlWaitOnAddress(PVOID Address, PVOID CompareAddress, SIZE_T AddressSize, PLARGE
         bucket->WaitBlocks->Previous = &waitBlock;
     }
 
-    RtlReleaseSRWLockExclusive(&bucket->Lock);
+    UnlockWakeAddressBucket(bucket);
 
     status = NtWaitForSingleObject(waitBlock.EventHandle, FALSE, Timeout);
 
     if (status != STATUS_SUCCESS) {
-        RtlAcquireSRWLockExclusive(&bucket->Lock);
+        LockWakeAddressBucket(bucket);
         RemoveWakeAddressWaitBlock(bucket, &waitBlock);
-        RtlReleaseSRWLockExclusive(&bucket->Lock);
+        UnlockWakeAddressBucket(bucket);
     }
 
     NtClose(waitBlock.EventHandle);
@@ -141,7 +161,7 @@ static VOID WakeByAddressInternal(PVOID Address, BOOLEAN WakeAll) {
     PWAKEADDRESS_BLOCK current, next;
     ULONG count = 0;
 
-    RtlAcquireSRWLockExclusive(&bucket->Lock);
+    LockWakeAddressBucket(bucket);
 
     current = bucket->WaitBlocks;
     if (current) {
@@ -168,7 +188,7 @@ static VOID WakeByAddressInternal(PVOID Address, BOOLEAN WakeAll) {
         current = next;
     }
 
-    RtlReleaseSRWLockExclusive(&bucket->Lock);
+    UnlockWakeAddressBucket(bucket);
 }
 
 /**
