@@ -55,7 +55,48 @@ static const INFORMATION_CLASS_INFO SeTokenInformationClass[] = {
     IQS_SAME(TOKEN_AUDIT_POLICY_INFORMATION, ULONG, ICIF_SET | ICIF_SET_SIZE_VARIABLE),
     /* TokenOrigin */
     IQS_SAME(TOKEN_ORIGIN, ULONG, ICIF_QUERY | ICIF_SET),
+    /* TokenElevationType */
+    IQS_NONE,
+    /* TokenLinkedToken */
+    IQS_NONE,
+    /* TokenElevation */
+    IQS_NONE,
+    /* TokenHasRestrictions */
+    IQS_NONE,
+    /* TokenAccessInformation */
+    IQS_NONE,
+    /* TokenVirtualizationAllowed */
+    IQS_NONE,
+    /* TokenVirtualizationEnabled */
+    IQS_NONE,
+    /* TokenIntegrityLevel */
+    IQS_SAME(TOKEN_MANDATORY_LABEL, ULONG, ICIF_QUERY | ICIF_SET | ICIF_SIZE_VARIABLE),
 };
+
+static
+ULONG
+SepGetTokenIntegrityRid(
+    _In_ PTOKEN Token)
+{
+    ULONG Index;
+
+    if (Token->IntegrityLevelRid)
+        return Token->IntegrityLevelRid;
+
+    if (RtlEqualSid(Token->UserAndGroups[0].Sid, SeLocalSystemSid))
+        return SECURITY_MANDATORY_SYSTEM_RID;
+
+    for (Index = 1; Index < Token->UserAndGroupCount; Index++)
+    {
+        if ((Token->UserAndGroups[Index].Attributes & SE_GROUP_ENABLED) &&
+            RtlEqualSid(Token->UserAndGroups[Index].Sid, SeAliasAdminsSid))
+        {
+            return SECURITY_MANDATORY_HIGH_RID;
+        }
+    }
+
+    return SECURITY_MANDATORY_MEDIUM_RID;
+}
 
 /* PUBLIC FUNCTIONS *****************************************************************/
 
@@ -1047,6 +1088,41 @@ NtQueryInformationToken(
                 break;
             }
 
+            case TokenIntegrityLevel:
+            {
+                PTOKEN_MANDATORY_LABEL Label = (PTOKEN_MANDATORY_LABEL)TokenInformation;
+                SID_IDENTIFIER_AUTHORITY MandatoryAuthority = {SECURITY_MANDATORY_LABEL_AUTHORITY};
+                ULONG Rid = SepGetTokenIntegrityRid(Token);
+
+                RequiredLength = sizeof(TOKEN_MANDATORY_LABEL) + RtlLengthRequiredSid(1);
+
+                _SEH2_TRY
+                {
+                    if (TokenInformationLength >= RequiredLength)
+                    {
+                        PSID Sid = (PSID)(Label + 1);
+
+                        RtlInitializeSid(Sid, &MandatoryAuthority, 1);
+                        *RtlSubAuthoritySid(Sid, 0) = Rid;
+                        Label->Label.Sid = Sid;
+                        Label->Label.Attributes = SE_GROUP_INTEGRITY | SE_GROUP_INTEGRITY_ENABLED;
+                    }
+                    else
+                    {
+                        Status = STATUS_BUFFER_TOO_SMALL;
+                    }
+
+                    *ReturnLength = RequiredLength;
+                }
+                _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+                {
+                    Status = _SEH2_GetExceptionCode();
+                }
+                _SEH2_END;
+
+                break;
+            }
+
             case TokenSessionId:
             {
                 ULONG SessionId = 0;
@@ -1467,6 +1543,53 @@ NtSetInformationToken(
                 {
                     Status = STATUS_INFO_LENGTH_MISMATCH;
                 }
+                break;
+            }
+
+            case TokenIntegrityLevel:
+            {
+                SID_IDENTIFIER_AUTHORITY MandatoryAuthority = {SECURITY_MANDATORY_LABEL_AUTHORITY};
+                PSID InputSid = NULL, CapturedSid;
+                ULONG Rid;
+
+                _SEH2_TRY
+                {
+                    InputSid = ((PTOKEN_MANDATORY_LABEL)TokenInformation)->Label.Sid;
+                }
+                _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+                {
+                    Status = _SEH2_GetExceptionCode();
+                    _SEH2_YIELD(goto Cleanup);
+                }
+                _SEH2_END;
+
+                Status = SepCaptureSid(InputSid, PreviousMode, PagedPool, FALSE, &CapturedSid);
+                if (!NT_SUCCESS(Status))
+                    break;
+
+                if (*RtlSubAuthorityCountSid(CapturedSid) != 1 ||
+                    !RtlEqualMemory(RtlIdentifierAuthoritySid(CapturedSid), &MandatoryAuthority, sizeof(MandatoryAuthority)))
+                {
+                    SepReleaseSid(CapturedSid, PreviousMode, FALSE);
+                    Status = STATUS_INVALID_PARAMETER;
+                    break;
+                }
+
+                Rid = *RtlSubAuthoritySid(CapturedSid, 0);
+                SepReleaseSid(CapturedSid, PreviousMode, FALSE);
+
+                SepAcquireTokenLockExclusive(Token);
+                if (Rid > SepGetTokenIntegrityRid(Token) &&
+                    !SeSinglePrivilegeCheck(SeTcbPrivilege, PreviousMode))
+                {
+                    Status = STATUS_PRIVILEGE_NOT_HELD;
+                }
+                else
+                {
+                    Token->IntegrityLevelRid = Rid;
+                    ExAllocateLocallyUniqueId(&Token->ModifiedId);
+                }
+                SepReleaseTokenLock(Token);
                 break;
             }
 
