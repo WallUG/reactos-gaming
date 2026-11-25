@@ -234,6 +234,12 @@ DxgkIntNvLogDelta(
                     Record[1], Record[2], Record[3], Record[4],
                     Record[5], Record[6], Record[7], Record[8],
                     Record[14], Record[15], Record[16], Record[17]);
+            if (Category == 2)
+            {
+                DPRINT1("DxgKrnl: nvlog d c2+   %08lx %08lx %08lx %08lx %08lx %08lx\n",
+                        Record[18], Record[19], Record[20],
+                        Record[21], Record[22], Record[23]);
+            }
         }
     }
 }

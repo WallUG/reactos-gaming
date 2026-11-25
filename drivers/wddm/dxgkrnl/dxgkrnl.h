@@ -729,6 +729,8 @@ typedef struct _DXGKRNL_ALLOCATION_ENTRY
     PVOID pMemory;
     BOOLEAN bUserMemory;
     BOOLEAN MdlLocked;
+    BOOLEAN WriteCombined;
+    BOOLEAN PagesFromMdl;
     D3DDDI_VIDEO_PRESENT_SOURCE_ID VidPnSourceId;
     ULONG Flags;
     ULONG Priority;

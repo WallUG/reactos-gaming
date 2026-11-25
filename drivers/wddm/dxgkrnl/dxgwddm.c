@@ -909,8 +909,49 @@ DxgWddmCreateAllocation(
         {
             SIZE_T BackingBytes = (Entry->Size < PAGE_SIZE) ? PAGE_SIZE :
                                   ((Entry->Size + PAGE_SIZE - 1) & ~((SIZE_T)PAGE_SIZE - 1));
+            BOOLEAN WantWc = (!AllocInfos[Index].Flags.Cached && !Entry->bUserMemory);
 
-            if (!Entry->pMemory && BackingBytes <= (64 * 1024 * 1024))
+            /*
+             * Si nvlddmkm solicita apertura NO cacheable (Flags.Cached == 0,
+             * PTE GPU 0x6 = SYS_NCOH), la GPU NO hace snoop de la cache CPU.
+             * Reservar paginas con MmWriteCombined evita que las escrituras de
+             * nvoglv32 (shaders/estado/comandos) queden atrapadas en la cache
+             * L1/L2/L3 y la GPU lea ceros de la RAM.
+             */
+            if (WantWc && !Entry->pMemory && BackingBytes <= (64 * 1024 * 1024))
+            {
+                PHYSICAL_ADDRESS Low, High, Skip;
+                PMDL WcMdl;
+
+                Low.QuadPart = 0;
+                High.QuadPart = 0xFFFFFFFFULL;
+                Skip.QuadPart = 0;
+                WcMdl = MmAllocatePagesForMdlEx(Low, High, Skip, BackingBytes, MmWriteCombined, 0);
+                if (WcMdl && MmGetMdlByteCount(WcMdl) >= BackingBytes)
+                {
+                    ULONGLONG AperOff = DxgWddmAllocApertureSpace(BackingBytes);
+                    Entry->BackingMdl = WcMdl;
+                    Entry->PagesFromMdl = TRUE;
+                    Entry->WriteCombined = TRUE;
+                    Entry->MdlLocked = FALSE;
+                    Entry->bUserMemory = FALSE;
+                    Entry->SegmentId = WDDM_APERTURE_SEGMENT;
+                    Entry->SegmentAddress = AperOff;
+                    Entry->GpuVirtualAddress = WDDM_APERTURE_GPU_BASE + AperOff;
+
+                    DxgkIntWvMapAperture(Entry->MiniportAllocation,
+                                         Entry->BackingMdl,
+                                         (SIZE_T)(AperOff / PAGE_SIZE),
+                                         BackingBytes / PAGE_SIZE);
+                }
+                else if (WcMdl)
+                {
+                    MmFreePagesFromMdl(WcMdl);
+                    ExFreePool(WcMdl);
+                }
+            }
+
+            if (!Entry->BackingMdl && !Entry->pMemory && BackingBytes <= (64 * 1024 * 1024))
             {
                 Entry->pMemory = ExAllocatePoolWithTag(NonPagedPool, BackingBytes, 'dXaM');
                 if (Entry->pMemory)
@@ -920,7 +961,7 @@ DxgWddmCreateAllocation(
                 }
             }
 
-            if (Entry->pMemory && !Entry->bUserMemory)
+            if (!Entry->BackingMdl && Entry->pMemory && !Entry->bUserMemory)
             {
                 Entry->BackingMdl = IoAllocateMdl(Entry->pMemory,
                                                   (ULONG)BackingBytes,
@@ -942,7 +983,7 @@ DxgWddmCreateAllocation(
                                          BackingBytes / PAGE_SIZE);
                 }
             }
-            else if (Entry->pMemory && Entry->bUserMemory && BackingBytes <= (64 * 1024 * 1024))
+            else if (!Entry->BackingMdl && Entry->pMemory && Entry->bUserMemory && BackingBytes <= (64 * 1024 * 1024))
             {
                 PMDL UserMdl = IoAllocateMdl(Entry->pMemory,
                                              (ULONG)BackingBytes,
@@ -1016,10 +1057,11 @@ DxgWddmCreateAllocation(
 
         if (InterlockedIncrement(&AllocLogCount) <= 16)
         {
-            DPRINT1("DxgWddm: CreateAllocation[%lu] h=0x%lx mp=%p sz=0x%Ix pref=%lu seg=%lu addr=0x%llx user=%u\n",
+            DPRINT1("DxgWddm: CreateAllocation[%lu] h=0x%lx mp=%p sz=0x%Ix pref=%lu seg=%lu addr=0x%llx user=%u fl=0x%lx wc=%u\n",
                     Index, (ULONG)pCreate->pAllocationInfo[Index].hAllocation,
                     Entry->MiniportAllocation, Entry->Size, PrefSeg,
-                    Entry->SegmentId, Entry->SegmentAddress, Entry->bUserMemory ? 1 : 0);
+                    Entry->SegmentId, Entry->SegmentAddress, Entry->bUserMemory ? 1 : 0,
+                    (ULONG)AllocInfos[Index].Flags.Value, Entry->WriteCombined ? 1 : 0);
         }
 
         if (OpenInfos)
@@ -1181,14 +1223,24 @@ DxgWddmDestroyAllocation(
 
     if (Entry->BackingMdl)
     {
-        if (Entry->MdlLocked)
+        if (Entry->PagesFromMdl)
         {
-            MmUnlockPages(Entry->BackingMdl);
-            Entry->MdlLocked = FALSE;
+            MmFreePagesFromMdl(Entry->BackingMdl);
+            ExFreePool(Entry->BackingMdl);
+            Entry->PagesFromMdl = FALSE;
         }
-        IoFreeMdl(Entry->BackingMdl);
+        else
+        {
+            if (Entry->MdlLocked)
+            {
+                MmUnlockPages(Entry->BackingMdl);
+                Entry->MdlLocked = FALSE;
+            }
+            IoFreeMdl(Entry->BackingMdl);
+        }
         Entry->BackingMdl = NULL;
     }
+    Entry->WriteCombined = FALSE;
 
     if (Entry->PrivateDriverData)
     {
@@ -1214,7 +1266,7 @@ DxgWddmLockAllocation(
         return STATUS_SUCCESS;
     }
 
-    if (!Entry->pMemory && Entry->Size > 0 && Entry->Size <= (64 * 1024 * 1024))
+    if (!Entry->BackingMdl && !Entry->pMemory && Entry->Size > 0 && Entry->Size <= (64 * 1024 * 1024))
     {
         SIZE_T AllocBytes = (Entry->Size + PAGE_SIZE - 1) & ~((SIZE_T)PAGE_SIZE - 1);
         Entry->pMemory = ExAllocatePoolWithTag(NonPagedPool, AllocBytes, 'dXaM');
@@ -1244,7 +1296,7 @@ DxgWddmLockAllocation(
         {
             UserVa = MmMapLockedPagesSpecifyCache(Entry->BackingMdl,
                                                   UserMode,
-                                                  MmCached,
+                                                  Entry->WriteCombined ? MmWriteCombined : MmCached,
                                                   NULL,
                                                   FALSE,
                                                   NormalPagePriority);
@@ -1761,6 +1813,7 @@ DxgWddmRender(
                 SubmitArg.DmaBufferVirtualAddress = WDDM_APERTURE_GPU_BASE + Context->DmaBufferApertureOffset;
                 SubmitArg.NodeOrdinal = Context->NodeOrdinal;
 
+                KeMemoryBarrier();
                 KeRaiseIrql(DISPATCH_LEVEL, &OldIrql);
                 Status = SubmitDdi(g_MiniportDeviceContext, &SubmitArg);
                 KeLowerIrql(OldIrql);
@@ -1778,7 +1831,17 @@ DxgWddmRender(
                     DmaWritten, PatchOutUsed, (ULONG)PatchStatus, (ULONG)SubmitStatus, FenceId);
             if (RenderLogCount <= 2 && NT_SUCCESS(SubmitStatus))
             {
+                const ULONG *Dw = (const ULONG *)Context->DmaBufferKernel;
                 LARGE_INTEGER Delay;
+
+                DPRINT1("DxgWddm:   dma[0..3]=%08lx %08lx %08lx %08lx\n",
+                        Dw[0], Dw[1], Dw[2], Dw[3]);
+                for (i = 0; i < min(PatchOutUsed, 4UL); i++)
+                {
+                    DPRINT1("DxgWddm:   po[%lu] al=%u drv=0x%x alOff=0x%x pOff=0x%x\n",
+                            i, PatchOut[i].AllocationIndex, PatchOut[i].DriverId,
+                            PatchOut[i].AllocationOffset, PatchOut[i].PatchOffset);
+                }
                 Delay.QuadPart = -100000LL; /* 10 ms */
                 KeDelayExecutionThread(KernelMode, FALSE, &Delay);
                 DxgkIntNvLogDelta("Render+Submit");
