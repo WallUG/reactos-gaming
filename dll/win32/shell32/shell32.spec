@@ -660,5 +660,6 @@
 @ stdcall -version=0x601+ SHGetItemFromObject(ptr long ptr)
 @ stdcall -version=0x600+ SHGetItemFromDataObject(ptr long ptr ptr)
 
-@ stdcall -version=0x601+ GetCurrentProcessExplicitAppUserModelID(wstr)
-@ stdcall -version=0x601+ SetCurrentProcessExplicitAppUserModelID(wstr)
+@ stdcall -version=0x600+ GetCurrentProcessExplicitAppUserModelID(ptr)
+@ stdcall -version=0x600+ SetCurrentProcessExplicitAppUserModelID(wstr)
+@ stdcall -version=0x600+ SHGetPropertyStoreForWindow(ptr ptr ptr)

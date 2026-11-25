@@ -75,6 +75,7 @@ list(APPEND SOURCE
     CDefViewDual.cpp
     CDefViewBckgrndMenu.cpp
     stubs.cpp
+    appmodel.cpp
     systray.cpp
     CUserEventTimer.cpp
     CUserEventTimer.h
