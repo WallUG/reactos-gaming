@@ -37,6 +37,8 @@
 #include <mbedtls/sha1.h>
 #include <mbedtls/sha256.h>
 #include <mbedtls/sha512.h>
+#include <mbedtls/ecdsa.h>
+#include <mbedtls/ecp.h>
 #endif
 
 WINE_DEFAULT_DEBUG_CHANNEL(bcrypt);
@@ -254,6 +256,7 @@ NTSTATUS WINAPI BCryptEnumAlgorithms(ULONG dwAlgOperations, ULONG *pAlgCount,
 
 #define MAGIC_ALG  (('A' << 24) | ('L' << 16) | ('G' << 8) | '0')
 #define MAGIC_HASH (('H' << 24) | ('A' << 16) | ('S' << 8) | 'H')
+#define MAGIC_KEY  (('K' << 24) | ('E' << 16) | ('Y' << 8) | '0')
 struct object
 {
     ULONG magic;
@@ -1150,3 +1153,123 @@ BOOL WINAPI DllMain( HINSTANCE hinst, DWORD reason, LPVOID reserved )
     }
     return TRUE;
 }
+
+#ifdef SONAME_LIBMBEDTLS
+struct key
+{
+    struct object hdr;
+    enum alg_id id;
+    ULONG size;
+    mbedtls_ecp_group group;
+    mbedtls_ecp_point point;
+};
+
+static BOOL get_ecdsa_alg_id( BCRYPT_ALG_HANDLE handle, enum alg_id *id )
+{
+    struct algorithm *alg = handle;
+
+    if (handle == BCRYPT_ECDSA_P256_ALG_HANDLE)
+        *id = ALG_ID_ECDSA_P256;
+    else if (handle == BCRYPT_ECDSA_P384_ALG_HANDLE)
+        *id = ALG_ID_ECDSA_P384;
+    else if (alg && ((ULONG_PTR)alg & 0xffff0000) && alg->hdr.magic == MAGIC_ALG &&
+             (alg->id == ALG_ID_ECDSA_P256 || alg->id == ALG_ID_ECDSA_P384))
+        *id = alg->id;
+    else
+        return FALSE;
+    return TRUE;
+}
+
+NTSTATUS WINAPI BCryptImportKeyPair( BCRYPT_ALG_HANDLE algorithm, BCRYPT_KEY_HANDLE decrypt_key, LPCWSTR type,
+                                     BCRYPT_KEY_HANDLE *ret_key, UCHAR *input, ULONG input_len, ULONG flags )
+{
+    const BCRYPT_ECCKEY_BLOB *blob = (const BCRYPT_ECCKEY_BLOB *)input;
+    UCHAR point[1 + 2 * 48];
+    enum alg_id id;
+    ULONG magic, size;
+    struct key *key;
+
+    TRACE( "%p, %p, %s, %p, %p, %u, %u\n", algorithm, decrypt_key, debugstr_w(type), ret_key, input, input_len, flags );
+
+    if (!get_ecdsa_alg_id( algorithm, &id )) return STATUS_INVALID_HANDLE;
+    if (!ret_key || !type || !input) return STATUS_INVALID_PARAMETER;
+    if (decrypt_key) return STATUS_NOT_SUPPORTED;
+    if (strcmpW( type, BCRYPT_ECCPUBLIC_BLOB )) return STATUS_NOT_SUPPORTED;
+
+    if (id == ALG_ID_ECDSA_P256)
+    {
+        magic = BCRYPT_ECDSA_PUBLIC_P256_MAGIC;
+        size = 32;
+    }
+    else
+    {
+        magic = BCRYPT_ECDSA_PUBLIC_P384_MAGIC;
+        size = 48;
+    }
+
+    if (input_len < sizeof(*blob) || blob->dwMagic != magic || blob->cbKey != size ||
+        input_len < sizeof(*blob) + 2 * size)
+        return STATUS_INVALID_PARAMETER;
+
+    if (!(key = HeapAlloc( GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*key) ))) return STATUS_NO_MEMORY;
+    key->hdr.magic = MAGIC_KEY;
+    key->id = id;
+    key->size = size;
+    mbedtls_ecp_group_init( &key->group );
+    mbedtls_ecp_point_init( &key->point );
+
+    point[0] = 0x04;
+    memcpy( point + 1, blob + 1, 2 * size );
+    if (mbedtls_ecp_group_load( &key->group, id == ALG_ID_ECDSA_P256 ? MBEDTLS_ECP_DP_SECP256R1 : MBEDTLS_ECP_DP_SECP384R1 ) ||
+        mbedtls_ecp_point_read_binary( &key->group, &key->point, point, 1 + 2 * size ) ||
+        mbedtls_ecp_check_pubkey( &key->group, &key->point ))
+    {
+        mbedtls_ecp_point_free( &key->point );
+        mbedtls_ecp_group_free( &key->group );
+        HeapFree( GetProcessHeap(), 0, key );
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    *ret_key = key;
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS WINAPI BCryptVerifySignature( BCRYPT_KEY_HANDLE handle, void *padding, UCHAR *hash, ULONG hash_len,
+                                       UCHAR *signature, ULONG signature_len, ULONG flags )
+{
+    struct key *key = handle;
+    mbedtls_mpi r, s;
+    int ret;
+
+    TRACE( "%p, %p, %p, %u, %p, %u, %08x\n", handle, padding, hash, hash_len, signature, signature_len, flags );
+
+    if (!key || key->hdr.magic != MAGIC_KEY) return STATUS_INVALID_HANDLE;
+    if (!hash || !signature) return STATUS_INVALID_PARAMETER;
+    if (padding || flags) return STATUS_INVALID_PARAMETER;
+    if (signature_len != 2 * key->size) return STATUS_INVALID_SIGNATURE;
+
+    mbedtls_mpi_init( &r );
+    mbedtls_mpi_init( &s );
+    ret = mbedtls_mpi_read_binary( &r, signature, key->size );
+    if (!ret) ret = mbedtls_mpi_read_binary( &s, signature + key->size, key->size );
+    if (!ret) ret = mbedtls_ecdsa_verify( &key->group, hash, hash_len, &key->point, &r, &s );
+    mbedtls_mpi_free( &r );
+    mbedtls_mpi_free( &s );
+
+    return ret ? STATUS_INVALID_SIGNATURE : STATUS_SUCCESS;
+}
+
+NTSTATUS WINAPI BCryptDestroyKey( BCRYPT_KEY_HANDLE handle )
+{
+    struct key *key = handle;
+
+    TRACE( "%p\n", handle );
+
+    if (!key || key->hdr.magic != MAGIC_KEY) return STATUS_INVALID_HANDLE;
+    key->hdr.magic = 0;
+    mbedtls_ecp_point_free( &key->point );
+    mbedtls_ecp_group_free( &key->group );
+    HeapFree( GetProcessHeap(), 0, key );
+    return STATUS_SUCCESS;
+}
+#endif
