@@ -1,9 +1,9 @@
 @echo off
-if exist C:\nt6app\c22f-ejecutado.txt goto :eof
-echo 1> C:\nt6app\c22f-ejecutado.txt
+if exist C:\nt6app\c22g-ejecutado.txt goto :eof
+echo 1> C:\nt6app\c22g-ejecutado.txt
 dbgprint NT6APP-START
 cd /d C:\nt6app
-dbgprint --process --timeout 60 "C:\nt6app\appidprobe.exe"
+dbgprint --process --timeout 60 "C:\nt6app\timeprobe.exe"
 reg add "HKLM\SYSTEM\CurrentControlSet\Control\Windows" /v ErrorMode /t REG_DWORD /d 2 /f
 for %%I in ("%ProgramFiles%\Google\Chrome\Application\chrome.exe") do set CHROME=%%~sI
 dbgprint NT6CHROME-NORMAL
