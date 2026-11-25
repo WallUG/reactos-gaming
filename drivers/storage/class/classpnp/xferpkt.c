@@ -569,7 +569,7 @@ VOID EnqueueFreeTransferPacket(PDEVICE_OBJECT Fdo, __drv_aliasesMem PTRANSFER_PA
             //
             workItem = ExAllocatePoolWithTag(NonPagedPool, IoSizeofWorkItem(), 'cWkI');
             if (workItem) {
-                IoInitializeWorkItem(workItem, NULL, NULL);
+                IoInitializeWorkItem(Fdo, workItem);
             }
 
             //
@@ -590,7 +590,7 @@ VOID EnqueueFreeTransferPacket(PDEVICE_OBJECT Fdo, __drv_aliasesMem PTRANSFER_PA
                 // Queue a work item to trim down the total number of transfer packets to with the
                 // working size.
                 //
-                IoQueueWorkItemEx(workItem, Fdo, CleanupTransferPacketToWorkingSetSizeWorker, (PVOID)(ULONG_PTR)allocateNode);
+                IoQueueWorkItemEx(workItem, CleanupTransferPacketToWorkingSetSizeWorker, DelayedWorkQueue, (PVOID)(ULONG_PTR)allocateNode);
 
             } else {
 

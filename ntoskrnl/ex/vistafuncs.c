@@ -45,15 +45,14 @@ extern NTSTATUS NTAPI PoUnregisterPowerSettingCallback(PVOID Handle);
 /* El numero de procesadores activos (Windows Vista+) */
 extern ULONG NTAPI KeQueryActiveProcessorCount(ULONG Number);
 
-/* Los work items "Ex" (Windows 7+) */
+/* Los work items "Ex" (Windows Vista+) */
 extern VOID NTAPI IoQueueWorkItemEx(PIO_WORKITEM IoWorkItem,
-                                     PDEVICE_OBJECT DeviceObject,
                                      PIO_WORKITEM_ROUTINE_EX WorkerRoutine,
+                                     WORK_QUEUE_TYPE QueueType,
                                      PVOID Context);
 extern ULONG NTAPI IoSizeofWorkItem(VOID);
-extern VOID NTAPI IoInitializeWorkItem(PVOID IoWorkItem,
-                                        PIO_WORKITEM_ROUTINE WorkerRoutine,
-                                        PVOID Context);
+extern VOID NTAPI IoInitializeWorkItem(PVOID IoObject,
+                                        PIO_WORKITEM IoWorkItem);
 extern VOID NTAPI IoUninitializeWorkItem(PVOID IoWorkItem);
 
 /* El registro de callbacks extendidos del gestor de configuracion */

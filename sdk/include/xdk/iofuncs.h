@@ -2351,9 +2351,8 @@ NTKRNLVISTAAPI
 VOID
 NTAPI
 IoInitializeWorkItem(
-  _In_ PVOID IoWorkItem,
-  _In_ PIO_WORKITEM_ROUTINE WorkerRoutine,
-  _In_opt_ PVOID Context);
+  _In_ PVOID IoObject,
+  _Out_ PIO_WORKITEM IoWorkItem);
 
 NTKRNLVISTAAPI
 VOID
@@ -2367,8 +2366,8 @@ VOID
 NTAPI
 IoQueueWorkItemEx(
   _Inout_ PIO_WORKITEM IoWorkItem,
-  _In_ PDEVICE_OBJECT DeviceObject,
   _In_ PIO_WORKITEM_ROUTINE_EX WorkerRoutine,
+  _In_ WORK_QUEUE_TYPE QueueType,
   _In_opt_ __drv_aliasesMem PVOID Context);
 
 NTKRNLVISTAAPI
