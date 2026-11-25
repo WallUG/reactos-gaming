@@ -1494,6 +1494,12 @@ DxgWddmCreateContext(
             Context->DmaBufferSize, Context->AllocationListSize, Context->PatchLocationListSize,
             Context->DmaBufferApertureOffset);
 
+    {
+        static volatile LONG ChanDumpCount = 0;
+        if (InterlockedIncrement(&ChanDumpCount) <= 3)
+            DxgkIntProbeChannels("CreateContext");
+    }
+
     return STATUS_SUCCESS;
 }
 
@@ -1846,6 +1852,7 @@ DxgWddmRender(
                 KeDelayExecutionThread(KernelMode, FALSE, &Delay);
                 DxgkIntNvLogDelta("Render+Submit");
                 DxgkIntProbeGpuFault("Render+Submit");
+                DxgkIntProbeChannels("Render+Submit");
             }
         }
     }
@@ -1878,6 +1885,7 @@ DxgWddmRender(
             }
             DxgkIntNvLogDelta("Render FALLO");
             DxgkIntProbeGpuFault("Render FALLO");
+            DxgkIntProbeChannels("Render FALLO");
         }
     }
 

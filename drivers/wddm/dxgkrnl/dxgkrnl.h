@@ -336,6 +336,10 @@ VOID
 DxgkIntProbeGpuFault(
     _In_ PCSTR When);
 
+VOID
+DxgkIntProbeChannels(
+    _In_ PCSTR When);
+
 ULONG
 DxgkIntProbeExpectedOffset(
     _In_ ULONG Physical,

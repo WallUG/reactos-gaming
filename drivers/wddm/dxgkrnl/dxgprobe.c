@@ -448,10 +448,25 @@ DxgkIntProbeGpuFault(
         ULONG VaLo = PRB(0x2804 + Unit * 0x10);
         ULONG VaHi = PRB(0x2808 + Unit * 0x10);
         ULONG Type = PRB(0x280c + Unit * 0x10);
+        ULONG Prev;
+        BOOLEAN Dup = FALSE;
 
         if (!Inst && !VaLo && !VaHi && !Type)
             continue;
         if (Inst == 0xbadf1100 || (Inst & 0xfff00000) == 0xbad00000)
+            continue;
+
+        /* 171246.txt: en GK208 muchas unidades devuelven el mismo valor sin inicializar; solo la primera aparicion */
+        for (Prev = 0; Prev < Unit; Prev++)
+        {
+            if (PRB(0x2800 + Prev * 0x10) == Inst && PRB(0x2804 + Prev * 0x10) == VaLo &&
+                PRB(0x2808 + Prev * 0x10) == VaHi && PRB(0x280c + Prev * 0x10) == Type)
+            {
+                Dup = TRUE;
+                break;
+            }
+        }
+        if (Dup)
             continue;
 
         Found++;
@@ -472,6 +487,49 @@ DxgkIntProbeGpuFault(
 
     if (!Found)
         DPRINT1("DxgKrnl: gpufault [%s]: sin registros de fallo MMU latcheados\n", When);
+}
+
+/*
+ * Paso 16 (171246.txt): la instancia del fallo GR (0x7f5a4000) tiene el puntero al contexto GR
+ * (+0x210/+0x214) = 0x00000004 / 0 (valido, VA 0). Para saber si es el canal 3D y CUANDO (o si
+ * nunca) el RM enlaza el contexto, se recorre PCCSR (BAR0 + 0x800000 + 8*canal: +0 instancia,
+ * bit 31 enlazado, 29:28 destino, 27:0 instancia >> 12; +4 control/estado) y, para cada canal
+ * enlazado con instancia en VRAM, se vuelca instancia+0x200..+0x21c (PDB, limite, contexto GR).
+ */
+VOID
+DxgkIntProbeChannels(
+    _In_ PCSTR When)
+{
+    ULONG Ch, Count = 0;
+
+    if (!ProbeMapWholeBar0())
+        return;
+
+    for (Ch = 0; Ch < 512; Ch++)
+    {
+        ULONG Inst = READ_REGISTER_ULONG((PULONG)(g_ProbeBar0 + 0x800000 + Ch * 8));
+        ULONG Ctl = READ_REGISTER_ULONG((PULONG)(g_ProbeBar0 + 0x800004 + Ch * 8));
+        ULONG Blk[8];
+
+        if (!(Inst & 0x80000000) || (Inst & 0xfff00000) == 0xbad00000)
+            continue;
+
+        Count++;
+        if (((Inst >> 28) & 3) != 0 || !(Inst & 0x0FFFFFFF))
+        {
+            DPRINT1("DxgKrnl: canales [%s]: ch %lu inst=%08lx ctl=%08lx (instancia fuera de VRAM)\n",
+                    When, Ch, Inst, Ctl);
+            continue;
+        }
+
+        ProbeVramAccess(((ULONGLONG)(Inst & 0x0FFFFFFF) << 12) | 0x200, Blk, 8, FALSE, FALSE);
+        DPRINT1("DxgKrnl: canales [%s]: ch %lu inst=0x%llx ctl=%08lx pdb=%08lx%08lx lim=%08lx%08lx grctx=%08lx%08lx%s\n",
+                When, Ch, (ULONGLONG)(Inst & 0x0FFFFFFF) << 12, Ctl, Blk[1], Blk[0], Blk[3], Blk[2],
+                Blk[5], Blk[4],
+                (Blk[4] & 4) && !(Blk[4] & ~0xFFFul) && !Blk[5] ? " <- CONTEXTO GR SIN ENLAZAR (VA 0)" : "");
+    }
+
+    DPRINT1("DxgKrnl: canales [%s]: %lu canales enlazados\n", When, Count);
 }
 
 
