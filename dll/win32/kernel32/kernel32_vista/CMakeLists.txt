@@ -8,6 +8,7 @@ spec2def(kernel32_vista.dll kernel32_vista.spec ADD_IMPORTLIB)
 
 list(APPEND SOURCE
     CancelIoEx.c
+    realtime.c
     DynamicTimeZone.c
     EnumSystemLocalesEx.c
     firmware.c

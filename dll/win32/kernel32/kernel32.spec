@@ -85,6 +85,7 @@
 @ stdcall CommConfigDialogW(wstr long ptr)
 @ stdcall -stub -version=0x600+ CompareCalendarDates(ptr ptr ptr)
 @ stdcall CompareFileTime(ptr ptr)
+@ stdcall -version=0x600+ CompareObjectHandles(ptr ptr) kernel32_vista.CompareObjectHandles
 @ stdcall CompareStringA(long long str long str long)
 @ stdcall -version=0x600+ CompareStringEx(wstr long wstr long wstr long ptr ptr ptr)
 @ stdcall -version=0x600+ CompareStringOrdinal(wstr long wstr long long)
@@ -923,12 +924,16 @@
 @ stdcall -version=0x600+ QueryFullProcessImageNameW(ptr long ptr ptr)
 @ stub -version=0x600+ QueryIdleProcessorCycleTime
 @ stdcall QueryInformationJobObject(long long ptr long ptr)
+@ stdcall -version=0x600+ QueryInterruptTime(ptr) kernel32_vista.QueryInterruptTime
+@ stdcall -version=0x600+ QueryInterruptTimePrecise(ptr) kernel32_vista.QueryInterruptTimePrecise
 @ stdcall QueryMemoryResourceNotification(ptr ptr)
 @ stdcall QueryPerformanceCounter(ptr)
 @ stdcall QueryPerformanceFrequency(ptr)
 @ stub -version=0x600+ QueryProcessAffinityUpdateMode
 @ stub -version=0x600+ QueryProcessCycleTime
 @ stub -version=0x600+ QueryThreadCycleTime
+@ stdcall -version=0x600+ QueryUnbiasedInterruptTime(ptr) kernel32_vista.QueryUnbiasedInterruptTime
+@ stdcall -version=0x600+ QueryUnbiasedInterruptTimePrecise(ptr) kernel32_vista.QueryUnbiasedInterruptTimePrecise
 @ stdcall QueueUserAPC(ptr long long)
 @ stdcall QueueUserWorkItem(ptr ptr long)
 @ stdcall -norelay RaiseException(long long long ptr)

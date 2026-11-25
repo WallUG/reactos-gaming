@@ -128,3 +128,8 @@
 @ stdcall WakeByAddressAll(ptr) ntdll_vista.RtlWakeAddressAll
 @ stdcall WakeByAddressSingle(ptr) ntdll_vista.RtlWakeAddressSingle
 @ stdcall CancelIoEx(ptr ptr)
+@ stdcall CompareObjectHandles(ptr ptr)
+@ stdcall QueryInterruptTime(ptr)
+@ stdcall QueryInterruptTimePrecise(ptr)
+@ stdcall QueryUnbiasedInterruptTime(ptr)
+@ stdcall QueryUnbiasedInterruptTimePrecise(ptr)
