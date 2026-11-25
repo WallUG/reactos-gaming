@@ -130,7 +130,10 @@ def run_app(args):
 
     windir = args.windir
     if args.app_dir:
-        mt("mmd", "-D", "s", "::/nt6app")
+        probe = subprocess.run([mtools_bin("mdir", args.mtools_dir), "-i", image, "-b", "::/nt6app"],
+                               env=env, capture_output=True, text=True)
+        if probe.returncode:
+            mt("mmd", "::/nt6app")
         for item in sorted(Path(args.app_dir).iterdir()):
             mt("mcopy", "-s", "-o", str(item), "::/nt6app/")
         print(mt("mdir", "-/", "::/nt6app"))
