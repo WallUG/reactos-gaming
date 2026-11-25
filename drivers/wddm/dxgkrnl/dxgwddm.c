@@ -1484,6 +1484,7 @@ DxgWddmRender(
     WDDM_DDI PatchDdi = (WDDM_DDI)g_MiniportInitData.DxgkDdiPatch;
     WDDM_DDI SubmitDdi = (WDDM_DDI)g_MiniportInitData.DxgkDdiSubmitCommand;
     PUCHAR CmdCopy = NULL;
+    SIZE_T CmdCopyLen = 0;
     WDDM_ALLOCATIONLIST *DxgAllocList = NULL;
     D3DDDI_PATCHLOCATIONLIST *PatchIn = NULL;
     D3DDDI_PATCHLOCATIONLIST *PatchOut = NULL;
@@ -1511,17 +1512,32 @@ DxgWddmRender(
         PVOID SrcUser = pRender->Flags.RenderKm ?
                         (PVOID)(ULONG_PTR)pRender->pNewCommandBuffer :
                         Context->UserCommandBuffer;
+        SIZE_T CopyLen = pRender->CommandLength;
+
         if (!SrcUser)
             return STATUS_INVALID_PARAMETER;
 
-        CmdCopy = ExAllocatePoolWithTag(NonPagedPool, pRender->CommandLength, WDDM_TAG);
+        /*
+         * En WDDM, DxgkDdiRender recibe normalmente el puntero directo al
+         * UserCommandBuffer completo (DmaBufferSize bytes). El ICD nvoglv32
+         * envia CommandLength=17 (0x11) mientras deposita la cabecera NVDA
+         * extendida completa (>0x268 bytes) en UserCommandBuffer, y nvlddmkm
+         * (0xdd728 / 0xded5e) solo comprueba CommandLength >= 0x10 y lee mas
+         * alla de +0x10. Copiar solo CommandLength truncaba la cabecera y
+         * provocaba lecturas de basura del pool (0xc00000e8 / 0xc000000d).
+         */
+        if (!pRender->Flags.RenderKm && pRender->CommandOffset < Context->DmaBufferSize)
+            CopyLen = Context->DmaBufferSize - pRender->CommandOffset;
+
+        CmdCopy = ExAllocatePoolWithTag(NonPagedPool, CopyLen, WDDM_TAG);
         if (!CmdCopy)
             return STATUS_NO_MEMORY;
+        CmdCopyLen = CopyLen;
 
         _SEH2_TRY
         {
-            ProbeForRead((PUCHAR)SrcUser + pRender->CommandOffset, pRender->CommandLength, 1);
-            RtlCopyMemory(CmdCopy, (PUCHAR)SrcUser + pRender->CommandOffset, pRender->CommandLength);
+            ProbeForRead((PUCHAR)SrcUser + pRender->CommandOffset, CopyLen, 1);
+            RtlCopyMemory(CmdCopy, (PUCHAR)SrcUser + pRender->CommandOffset, CopyLen);
         }
         _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
         {
@@ -1664,6 +1680,10 @@ DxgWddmRender(
         NTSTATUS PatchStatus = STATUS_SUCCESS;
         NTSTATUS SubmitStatus = STATUS_SUCCESS;
 
+        /* nvlddmkm escribe su cabecera privada en pDmaBufferPrivateData sin avanzar el puntero */
+        if (PrivWritten == 0 || PrivWritten > Context->DmaBufferPrivateDataSize)
+            PrivWritten = Context->DmaBufferPrivateDataSize;
+
         if (DmaWritten > 0 && DmaWritten <= Context->DmaBufferSize)
         {
             if (DxgWddmDdiValid(PatchDdi))
@@ -1739,8 +1759,33 @@ DxgWddmRender(
     }
     else
     {
-        DPRINT1("DxgWddm: DxgkDdiRender(ctx=0x%lx cmd=%lu alloc=%lu patch=%lu) FALLO 0x%lx\n",
-                (ULONG)Context->hContext, (ULONG)pRender->CommandLength, AllocCount, PatchCount, (ULONG)Status);
+        static volatile LONG RenderFailLogCount = 0;
+        DPRINT1("DxgWddm: DxgkDdiRender(ctx=0x%lx off=%lu cmd=%lu alloc=%lu patch=%lu fl=0x%lx) FALLO 0x%lx\n",
+                (ULONG)Context->hContext, (ULONG)pRender->CommandOffset, (ULONG)pRender->CommandLength,
+                AllocCount, PatchCount, *(const ULONG *)&pRender->Flags, (ULONG)Status);
+        if (InterlockedIncrement(&RenderFailLogCount) <= 4)
+        {
+            if (CmdCopy && CmdCopyLen >= 48)
+            {
+                const ULONG *W = (const ULONG *)CmdCopy;
+                DPRINT1("DxgWddm:   cmd[0..7]=%08lx %08lx %08lx %08lx %08lx %08lx %08lx %08lx\n",
+                        W[0], W[1], W[2], W[3], W[4], W[5], W[6], W[7]);
+                DPRINT1("DxgWddm:   cmd[8..11]=%08lx %08lx %08lx %08lx\n",
+                        W[8], W[9], W[10], W[11]);
+            }
+            if (DxgAllocList && AllocCount > 0)
+            {
+                ULONG Lim = min(AllocCount, 6UL);
+                for (i = 0; i < Lim; i++)
+                {
+                    PUCHAR Da = (PUCHAR)DxgAllocList[i].hDeviceSpecificAllocation;
+                    ULONGLONG DaVa = Da ? *(const ULONGLONG *)(Da + 0x18) : 0ULL;
+                    DPRINT1("DxgWddm:   al[%lu] dev=%p seg=%u addr=0x%llx daVa=0x%llx\n",
+                            i, Da, DxgAllocList[i].SegmentId, DxgAllocList[i].PhysicalAddress, DaVa);
+                }
+            }
+            DxgkIntNvLogDelta("Render FALLO");
+        }
     }
 
     if (NT_SUCCESS(Status))
@@ -1752,6 +1797,7 @@ DxgWddmRender(
         pRender->pNewPatchLocationList = (D3DDDI_PATCHLOCATIONLIST *)Context->UserPatchLocationList;
         pRender->NewPatchLocationListSize = Context->PatchLocationListSize;
         pRender->QueuedBufferCount = 0;
+        pRender->NewCommandBuffer = WDDM_APERTURE_GPU_BASE + Context->DmaBufferApertureOffset;
     }
 
 Cleanup:
@@ -1902,6 +1948,9 @@ DxgWddmPresent(
         DmaWritten = (ULONG)((PUCHAR)PresentArg.pDmaBuffer - (PUCHAR)Context->DmaBufferKernel);
         PatchOutUsed = (ULONG)(PresentArg.pPatchLocationListOut - PatchOut);
         FenceId = (ULONG)InterlockedIncrement(&g_WddmNextFence);
+
+        if (PrivWritten == 0 || PrivWritten > Context->DmaBufferPrivateDataSize)
+            PrivWritten = Context->DmaBufferPrivateDataSize;
 
         if (DmaWritten > 0 && DmaWritten <= Context->DmaBufferSize)
         {
