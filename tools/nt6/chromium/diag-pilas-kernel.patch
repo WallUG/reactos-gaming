@@ -1,0 +1,67 @@
+--- a/ntoskrnl/ex/dbgctrl.c	2026-11-25 15:03:28.548864115 -0500
++++ b/ntoskrnl/ex/dbgctrl.c	2026-11-25 15:10:43.495441524 -0500
+@@ -204,6 +204,50 @@
+  *
+  * @see KdSystemDebugControl()
+  **/
++static VOID
++Nt6DiagDumpStacks(ULONG Pid)
++{
++    PEPROCESS Process;
++    PLIST_ENTRY Entry;
++    PLDR_DATA_TABLE_ENTRY Module;
++
++    for (Entry = PsLoadedModuleList.Flink; Entry != &PsLoadedModuleList; Entry = Entry->Flink)
++    {
++        Module = CONTAINING_RECORD(Entry, LDR_DATA_TABLE_ENTRY, InLoadOrderLinks);
++        DPRINT1("NT6STACK mod %p %08lx %wZ\n", Module->DllBase, Module->SizeOfImage, &Module->BaseDllName);
++    }
++
++    if (!NT_SUCCESS(PsLookupProcessByProcessId(UlongToHandle(Pid), &Process)))
++        return;
++
++    for (Entry = Process->ThreadListHead.Flink; Entry != &Process->ThreadListHead; Entry = Entry->Flink)
++    {
++        PETHREAD Thread = CONTAINING_RECORD(Entry, ETHREAD, ThreadListEntry);
++        PKTHREAD Tcb = &Thread->Tcb;
++        ULONG_PTR *Sp, Ebp, Low, High;
++        ULONG Depth;
++
++        if (Tcb == KeGetCurrentThread() || Tcb->State != Waiting || !Tcb->KernelStackResident)
++        {
++            DPRINT1("NT6STACK tid %lu estado %u\n", HandleToUlong(Thread->Cid.UniqueThread), Tcb->State);
++            continue;
++        }
++
++        Sp = (ULONG_PTR *)Tcb->KernelStack;
++        Low = (ULONG_PTR)Tcb->StackLimit;
++        High = (ULONG_PTR)Tcb->InitialStack;
++        DPRINT1("NT6STACK tid %lu espera %u eip %p\n", HandleToUlong(Thread->Cid.UniqueThread), Tcb->WaitReason, (PVOID)Sp[7]);
++        Ebp = Sp[3];
++        for (Depth = 0; Depth < 32 && Ebp >= Low && Ebp + 8 <= High; Depth++)
++        {
++            DPRINT1("NT6STACK   %p\n", (PVOID)((ULONG_PTR *)Ebp)[1]);
++            Ebp = ((ULONG_PTR *)Ebp)[0];
++        }
++    }
++
++    ObDereferenceObject(Process);
++}
++
+ NTSTATUS
+ NTAPI
+ NtSystemDebugControl(
+@@ -281,7 +325,12 @@
+                 break;
+ 
+             case SysDbgBreakPoint:
+-                if (KdDebuggerEnabled)
++                if (InputBuffer && InputBufferLength == sizeof(ULONG))
++                {
++                    Nt6DiagDumpStacks(*(PULONG)InputBuffer);
++                    Status = STATUS_SUCCESS;
++                }
++                else if (KdDebuggerEnabled)
+                 {
+                     DbgBreakPointWithStatus(DBG_STATUS_DEBUG_CONTROL);
+                     Status = STATUS_SUCCESS;

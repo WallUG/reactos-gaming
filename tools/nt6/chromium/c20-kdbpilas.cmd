@@ -1,0 +1,18 @@
+@echo off
+if exist C:\nt6app\c20b-ejecutado.txt goto :eof
+echo 1> C:\nt6app\c20b-ejecutado.txt
+dbgprint NT6APP-START
+cd /d C:\nt6app
+reg add "HKLM\SYSTEM\CurrentControlSet\Control\Windows" /v ErrorMode /t REG_DWORD /d 2 /f
+for %%I in ("%ProgramFiles%\Google\Chrome\Application\chrome.exe") do set CHROME=%%~sI
+dbgprint NT6CHROME-GUI
+start "" %CHROME% --enable-logging --v=1 --no-first-run --no-sandbox --disable-breakpad --in-process-gpu --disable-gpu --user-data-dir=C:\nt6app\pf https://example.com/
+ping -n 90 127.0.0.1 > nul
+mkdir C:\nt6app\dumps
+dbgprint NT6DUMP
+dbgprint --process --timeout 300 "C:\nt6app\dumpproc.exe chrome.exe C:\nt6app\dumps"
+ping -n 20 127.0.0.1 > nul
+dbgprint NT6KDB
+dbgprint --process --timeout 120 "C:\nt6app\kdbreak.exe chrome.exe"
+dbgprint --process --timeout 60 "%WINDIR%\system32\tasklist.exe"
+dbgprint NT6APP-DONE

@@ -56,6 +56,9 @@ KDB_STACK_ANSWERS = (b"o\n", b"bt\n", b"g\n")
 # leaves an empty command behind instead of half a command.
 PAGER_PROMPT = "Press q to abort"
 PAGER_ANSWER = b"r\n"
+# A guest tool can queue debugger commands by printing lines that start with
+# this marker; they are sent one per prompt, before any other answer.
+KDB_COMMAND_MARKER = "NT6KDB-CMD "
 
 
 class SuiteTracker:
@@ -157,6 +160,8 @@ def serial_reader(path, serial_log, stop, kdb_stack=False, tracker=None):
     waits for a single key and the guest never comes back from it on its own.
     """
     pending = ""
+    queued = []
+    partial = ""
     at_prompt = False
     last_prompt = 0.0
     answer = KDB_IGNORE
@@ -188,12 +193,22 @@ def serial_reader(path, serial_log, stop, kdb_stack=False, tracker=None):
                             out.flush()
                             if tracker is not None:
                                 tracker.feed(text)
+                            partial += text
+                            while "\n" in partial:
+                                line, partial = partial.split("\n", 1)
+                                index = line.find(KDB_COMMAND_MARKER)
+                                if index >= 0:
+                                    queued.append(line[index + len(KDB_COMMAND_MARKER):].strip().encode() + b"\n")
+                            partial = partial[-4096:]
                             pending = (pending + text)[-8192:]
                             if KDB_PROMPT in pending:
+                                pending_before = pending
                                 pending = ""
                                 at_prompt = True
                                 last_prompt = time.monotonic()
-                                if kdb_stack:
+                                if queued and "(boipt)" not in pending_before:
+                                    answer = queued.pop(0)
+                                elif kdb_stack:
                                     answer = KDB_STACK_ANSWERS[prompt_index % len(KDB_STACK_ANSWERS)]
                                     prompt_index += 1
                                 else:
