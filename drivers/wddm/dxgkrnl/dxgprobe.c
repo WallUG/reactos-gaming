@@ -411,6 +411,69 @@ DxgkIntProbeMmuInvalidate(
             Pdb, Ctl, (Ctl & 0x8000) ? "terminado" : "SIN TERMINAR");
 }
 
+/*
+ * Paso 15 (233703.txt): el RC del canal 3D es 0x2c = ROBUST_CHANNEL_GR_FAULT_DURING_CTXSW (Xid 44),
+ * un fallo MMU de PGRAPH/FECS al cargar el contexto del canal. Para saber QUE direccion GPU falta,
+ * se leen (solo lectura, BAR0) los registros de fallo MMU de Kepler que el RM deja latcheados:
+ *   0x2800 + 0x10*unidad: instancia (>>12), 0x2804/0x2808: VA lo/hi, 0x280c: tipo
+ *   (bits 3:0 motivo: 0 PDE, 1 PDE_SIZE, 2 PTE, 3 VA_LIMIT, 4 UNBOUND_INST, 5 PRIV, 6 RO,
+ *   7 WO, 8 PITCH, 9 WORK_CREATION, 10 APERTURA, 11 COMPRESION, 12 KIND, 13 REGION;
+ *   bit 6 hub, bit 7 escritura, 12:8 cliente, 28:24 GPC),
+ * mas el estado de PFIFO/PGRAPH/FECS y, para la primera instancia en VRAM, el bloque de
+ * instancia (+0x200 PDB, +0x208 limite, +0x210 puntero al contexto GR).
+ */
+VOID
+DxgkIntProbeGpuFault(
+    _In_ PCSTR When)
+{
+    static LONG InstDumps = 0;
+    ULONG Unit, Found = 0;
+
+    if (!ProbeMapWholeBar0())
+        return;
+
+#define PRB(r) READ_REGISTER_ULONG((PULONG)(g_ProbeBar0 + (r)))
+    DPRINT1("DxgKrnl: gpufault [%s]: PFIFO intr=%08lx en=%08lx sched=%08lx fltPend=%08lx | PGRAPH intr=%08lx trap=%08lx status=%08lx\n",
+            When, PRB(0x2100), PRB(0x2140), PRB(0x254c), PRB(0x259c), PRB(0x400100), PRB(0x400108), PRB(0x400700));
+    DPRINT1("DxgKrnl: gpufault [%s]: FECS st=%08lx mb0=%08lx mb1=%08lx mb2=%08lx mb3=%08lx cur=%08lx next=%08lx intr=%08lx\n",
+            When, PRB(0x409400), PRB(0x409800), PRB(0x409804), PRB(0x409808), PRB(0x40980c),
+            PRB(0x409b00), PRB(0x409b04), PRB(0x409008));
+    DPRINT1("DxgKrnl: gpufault [%s]: engst gr=%08lx 1=%08lx 2=%08lx 3=%08lx 4=%08lx 5=%08lx 6=%08lx | pbdma0 intr=%08lx 1=%08lx\n",
+            When, PRB(0x2640), PRB(0x2648), PRB(0x2650), PRB(0x2658), PRB(0x2660), PRB(0x2668), PRB(0x2670),
+            PRB(0x40108), PRB(0x42108));
+
+    for (Unit = 0; Unit < 32; Unit++)
+    {
+        ULONG Inst = PRB(0x2800 + Unit * 0x10);
+        ULONG VaLo = PRB(0x2804 + Unit * 0x10);
+        ULONG VaHi = PRB(0x2808 + Unit * 0x10);
+        ULONG Type = PRB(0x280c + Unit * 0x10);
+
+        if (!Inst && !VaLo && !VaHi && !Type)
+            continue;
+        if (Inst == 0xbadf1100 || (Inst & 0xfff00000) == 0xbad00000)
+            continue;
+
+        Found++;
+        DPRINT1("DxgKrnl: gpufault [%s]: MMU unidad %lu: inst=%08lx (0x%llx) va=0x%08lx%08lx tipo=%08lx motivo=%lu cliente=%lu gpc=%lu hub=%lu escritura=%lu\n",
+                When, Unit, Inst, (ULONGLONG)(Inst & 0x0FFFFFFF) << 12, VaHi, VaLo, Type,
+                Type & 0xF, (Type >> 8) & 0x1F, (Type >> 24) & 0x1F, (Type >> 6) & 1, (Type >> 7) & 1);
+
+        if (((Inst >> 28) & 3) == 0 && (Inst & 0x0FFFFFFF) && InterlockedIncrement(&InstDumps) <= 2)
+        {
+            ULONG Blk[8];
+
+            ProbeVramAccess(((ULONGLONG)(Inst & 0x0FFFFFFF) << 12) | 0x200, Blk, 8, FALSE, FALSE);
+            DPRINT1("DxgKrnl: gpufault [%s]:   instancia+0x200: pdb=%08lx %08lx lim=%08lx %08lx grctx=%08lx %08lx +0x218=%08lx %08lx\n",
+                    When, Blk[0], Blk[1], Blk[2], Blk[3], Blk[4], Blk[5], Blk[6], Blk[7]);
+        }
+    }
+#undef PRB
+
+    if (!Found)
+        DPRINT1("DxgKrnl: gpufault [%s]: sin registros de fallo MMU latcheados\n", When);
+}
+
 
 /*
  * Vuelca una imagen lineal de 32 bpp en la primaria por PRAMIN.

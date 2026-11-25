@@ -1842,9 +1842,10 @@ DxgWddmRender(
                             i, PatchOut[i].AllocationIndex, PatchOut[i].DriverId,
                             PatchOut[i].AllocationOffset, PatchOut[i].PatchOffset);
                 }
-                Delay.QuadPart = -100000LL; /* 10 ms */
+                Delay.QuadPart = -500000LL; /* 50 ms */
                 KeDelayExecutionThread(KernelMode, FALSE, &Delay);
                 DxgkIntNvLogDelta("Render+Submit");
+                DxgkIntProbeGpuFault("Render+Submit");
             }
         }
     }
@@ -1876,6 +1877,7 @@ DxgWddmRender(
                 }
             }
             DxgkIntNvLogDelta("Render FALLO");
+            DxgkIntProbeGpuFault("Render FALLO");
         }
     }
 
@@ -2256,9 +2258,24 @@ DxgWddmEscape(
 
     if (!NT_SUCCESS(Status) || InterlockedIncrement(&EscapeLogCount) <= 16)
     {
-        DPRINT1("DxgWddm: Escape(dev=%p ctx=%p sz=%lu fl=0x%lx) -> 0x%lx\n",
+        DPRINT1("DxgWddm: Escape(type=%lu udev=0x%lx uctx=0x%lx dev=%p ctx=%p sz=%lu fl=0x%lx) -> 0x%lx\n",
+                (ULONG)pEscape->Type, (ULONG)pEscape->hDevice, (ULONG)pEscape->hContext,
                 Arg.hDevice, Arg.hContext, (ULONG)Arg.PrivateDriverDataSize,
                 (ULONG)Arg.Flags, (ULONG)Status);
+        if (!NT_SUCCESS(Status) && Arg.pPrivateDriverData && Arg.PrivateDriverDataSize >= 32)
+        {
+            _SEH2_TRY
+            {
+                const ULONG *W = (const ULONG *)Arg.pPrivateDriverData;
+                ProbeForRead((PVOID)W, 32, 1);
+                DPRINT1("DxgWddm:   esc[0..7]=%08lx %08lx %08lx %08lx %08lx %08lx %08lx %08lx\n",
+                        W[0], W[1], W[2], W[3], W[4], W[5], W[6], W[7]);
+            }
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            {
+            }
+            _SEH2_END;
+        }
     }
 
     return Status;

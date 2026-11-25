@@ -332,6 +332,10 @@ VOID
 DxgkIntProbeMmuInvalidate(
     _In_ ULONGLONG Pdb);
 
+VOID
+DxgkIntProbeGpuFault(
+    _In_ PCSTR When);
+
 ULONG
 DxgkIntProbeExpectedOffset(
     _In_ ULONG Physical,
