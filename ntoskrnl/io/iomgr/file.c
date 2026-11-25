@@ -2208,17 +2208,17 @@ IopCloseFile(IN PEPROCESS Process OPTIONAL,
             DeviceObject = IoGetRelatedDeviceObject(FileObject);
         }
 
-        /* Check if this is a sync FO and lock it */
-        if (BooleanFlagOn(FileObject->Flags, FO_SYNCHRONOUS_IO))
-        {
-            (VOID)IopLockFileObject(FileObject, KernelMode);
-        }
-
         /* Go the FastIO path if possible, otherwise fall back to IRP */
         if (DeviceObject->DriverObject->FastIoDispatch == NULL ||
             DeviceObject->DriverObject->FastIoDispatch->FastIoUnlockAll == NULL ||
             !DeviceObject->DriverObject->FastIoDispatch->FastIoUnlockAll(FileObject, PsGetCurrentProcess(), &IoStatusBlock, DeviceObject))
         {
+            /* The IRP signals the event of a sync FO, so lock it first */
+            if (BooleanFlagOn(FileObject->Flags, FO_SYNCHRONOUS_IO))
+            {
+                (VOID)IopLockFileObject(FileObject, KernelMode);
+            }
+
             /* Clear and set up Events */
             KeClearEvent(&FileObject->Event);
             KeInitializeEvent(&Event, SynchronizationEvent, FALSE);
@@ -2254,12 +2254,12 @@ IopCloseFile(IN PEPROCESS Process OPTIONAL,
             }
 
             /* IO will unqueue & free for us */
-        }
 
-        /* Release the lock if we were holding it */
-        if (BooleanFlagOn(FileObject->Flags, FO_SYNCHRONOUS_IO))
-        {
-            IopUnlockFileObject(FileObject);
+            /* Release the lock if we were holding it */
+            if (BooleanFlagOn(FileObject->Flags, FO_SYNCHRONOUS_IO))
+            {
+                IopUnlockFileObject(FileObject);
+            }
         }
     }
 
