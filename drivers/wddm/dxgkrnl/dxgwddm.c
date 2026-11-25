@@ -1599,7 +1599,7 @@ DxgWddmRender(
          * alla de +0x10. Copiar solo CommandLength truncaba la cabecera y
          * provocaba lecturas de basura del pool (0xc00000e8 / 0xc000000d).
          */
-        if (!pRender->Flags.RenderKm && pRender->CommandOffset < Context->DmaBufferSize)
+        if (pRender->CommandOffset < Context->DmaBufferSize)
             CopyLen = Context->DmaBufferSize - pRender->CommandOffset;
 
         CmdCopy = ExAllocatePoolWithTag(NonPagedPool, CopyLen, WDDM_TAG);
