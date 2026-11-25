@@ -464,6 +464,7 @@ FsRtlPrivateLock(IN PFILE_LOCK FileLock,
                          Irp,
                          NULL,
                          NULL);
+                    return TRUE;
                 }
             }
             return FALSE;
@@ -510,6 +511,7 @@ FsRtlPrivateLock(IN PFILE_LOCK FileLock,
                                      Irp,
                                      NULL,
                                      NULL);
+                                return TRUE;
                             }
                         }
                         return FALSE;
