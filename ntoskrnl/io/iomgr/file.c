@@ -4142,6 +4142,202 @@ NtCancelIoFile(IN HANDLE FileHandle,
     return STATUS_SUCCESS;
 }
 
+typedef struct _IOP_CANCEL_EX_CONTEXT
+{
+    PFILE_OBJECT FileObject;
+    PIO_STATUS_BLOCK IoRequestToCancel;
+    volatile LONG Pending;
+    volatile LONG Found;
+    KEVENT Event;
+} IOP_CANCEL_EX_CONTEXT, *PIOP_CANCEL_EX_CONTEXT;
+
+typedef struct _IOP_CANCEL_EX_APC
+{
+    KAPC Apc;
+    PIOP_CANCEL_EX_CONTEXT Context;
+} IOP_CANCEL_EX_APC, *PIOP_CANCEL_EX_APC;
+
+static
+LONG
+IopCancelThreadIrpsForFile(IN PETHREAD Thread,
+                           IN PFILE_OBJECT FileObject,
+                           IN PIO_STATUS_BLOCK IoRequestToCancel)
+{
+    PLIST_ENTRY ListHead, NextEntry;
+    PIRP Irp;
+    LONG Count = 0;
+
+    ASSERT(KeGetCurrentIrql() == APC_LEVEL);
+
+    ListHead = &Thread->IrpList;
+    for (NextEntry = ListHead->Flink; NextEntry != ListHead; NextEntry = NextEntry->Flink)
+    {
+        Irp = CONTAINING_RECORD(NextEntry, IRP, ThreadListEntry);
+        if (Irp->Tail.Overlay.OriginalFileObject == FileObject &&
+            (!IoRequestToCancel || Irp->UserIosb == IoRequestToCancel))
+        {
+            IoCancelIrp(Irp);
+            Count++;
+        }
+    }
+
+    return Count;
+}
+
+static
+VOID
+IopCancelIoExDone(IN PIOP_CANCEL_EX_APC Entry)
+{
+    PIOP_CANCEL_EX_CONTEXT Context = Entry->Context;
+
+    ExFreePoolWithTag(Entry, TAG_IO);
+    if (!InterlockedDecrement(&Context->Pending))
+        KeSetEvent(&Context->Event, IO_NO_INCREMENT, FALSE);
+}
+
+static
+VOID
+NTAPI
+IopCancelIoExKernelRoutine(IN PKAPC Apc,
+                           IN OUT PKNORMAL_ROUTINE* NormalRoutine,
+                           IN OUT PVOID* NormalContext,
+                           IN OUT PVOID* SystemArgument1,
+                           IN OUT PVOID* SystemArgument2)
+{
+    PIOP_CANCEL_EX_APC Entry = CONTAINING_RECORD(Apc, IOP_CANCEL_EX_APC, Apc);
+    PIOP_CANCEL_EX_CONTEXT Context = Entry->Context;
+    LONG Count;
+
+    Count = IopCancelThreadIrpsForFile(PsGetCurrentThread(),
+                                       Context->FileObject,
+                                       Context->IoRequestToCancel);
+    if (Count)
+        InterlockedExchangeAdd(&Context->Found, Count);
+
+    IopCancelIoExDone(Entry);
+}
+
+static
+VOID
+NTAPI
+IopCancelIoExRundownRoutine(IN PKAPC Apc)
+{
+    IopCancelIoExDone(CONTAINING_RECORD(Apc, IOP_CANCEL_EX_APC, Apc));
+}
+
+/*
+ * @implemented
+ */
+NTSTATUS
+NTAPI
+NtCancelIoFileEx(IN HANDLE FileHandle,
+                 IN PIO_STATUS_BLOCK IoRequestToCancel OPTIONAL,
+                 OUT PIO_STATUS_BLOCK IoStatusBlock)
+{
+    PFILE_OBJECT FileObject;
+    PIOP_CANCEL_EX_CONTEXT Context;
+    PIOP_CANCEL_EX_APC Entry;
+    PEPROCESS Process = PsGetCurrentProcess();
+    PETHREAD CurrentThread = PsGetCurrentThread();
+    PETHREAD Thread;
+    KPROCESSOR_MODE PreviousMode = KeGetPreviousMode();
+    KIRQL OldIrql;
+    LONG Count;
+    NTSTATUS Status;
+    PAGED_CODE();
+
+    if (PreviousMode != KernelMode)
+    {
+        _SEH2_TRY
+        {
+            ProbeForWriteIoStatusBlock(IoStatusBlock);
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            _SEH2_YIELD(return _SEH2_GetExceptionCode());
+        }
+        _SEH2_END;
+    }
+
+    Status = ObReferenceObjectByHandle(FileHandle,
+                                       0,
+                                       IoFileObjectType,
+                                       PreviousMode,
+                                       (PVOID*)&FileObject,
+                                       NULL);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Context = ExAllocatePoolWithTag(NonPagedPool, sizeof(*Context), TAG_IO);
+    if (!Context)
+    {
+        ObDereferenceObject(FileObject);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    Context->FileObject = FileObject;
+    Context->IoRequestToCancel = IoRequestToCancel;
+    Context->Pending = 1;
+    Context->Found = 0;
+    KeInitializeEvent(&Context->Event, NotificationEvent, FALSE);
+
+    IopUpdateOperationCount(IopOtherTransfer);
+
+    for (Thread = PsGetNextProcessThread(Process, NULL);
+         Thread;
+         Thread = PsGetNextProcessThread(Process, Thread))
+    {
+        if (Thread == CurrentThread)
+        {
+            KeRaiseIrql(APC_LEVEL, &OldIrql);
+            Count = IopCancelThreadIrpsForFile(Thread, FileObject, IoRequestToCancel);
+            KeLowerIrql(OldIrql);
+            if (Count)
+                InterlockedExchangeAdd(&Context->Found, Count);
+            continue;
+        }
+
+        Entry = ExAllocatePoolWithTag(NonPagedPool, sizeof(*Entry), TAG_IO);
+        if (!Entry)
+            continue;
+
+        Entry->Context = Context;
+        KeInitializeApc(&Entry->Apc,
+                        &Thread->Tcb,
+                        OriginalApcEnvironment,
+                        IopCancelIoExKernelRoutine,
+                        IopCancelIoExRundownRoutine,
+                        NULL,
+                        KernelMode,
+                        NULL);
+
+        InterlockedIncrement(&Context->Pending);
+        if (!KeInsertQueueApc(&Entry->Apc, NULL, NULL, IO_NO_INCREMENT))
+        {
+            InterlockedDecrement(&Context->Pending);
+            ExFreePoolWithTag(Entry, TAG_IO);
+        }
+    }
+
+    if (InterlockedDecrement(&Context->Pending))
+        KeWaitForSingleObject(&Context->Event, Executive, KernelMode, FALSE, NULL);
+
+    Status = Context->Found ? STATUS_SUCCESS : STATUS_NOT_FOUND;
+    ExFreePoolWithTag(Context, TAG_IO);
+    ObDereferenceObject(FileObject);
+
+    _SEH2_TRY
+    {
+        IoStatusBlock->Status = Status;
+        IoStatusBlock->Information = 0;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+    }
+    _SEH2_END;
+
+    return Status;
+}
+
 /*
  * @implemented
  */

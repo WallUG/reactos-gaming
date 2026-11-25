@@ -127,3 +127,4 @@
 @ stdcall WaitOnAddress(ptr ptr long long)
 @ stdcall WakeByAddressAll(ptr) ntdll_vista.RtlWakeAddressAll
 @ stdcall WakeByAddressSingle(ptr) ntdll_vista.RtlWakeAddressSingle
+@ stdcall CancelIoEx(ptr ptr)

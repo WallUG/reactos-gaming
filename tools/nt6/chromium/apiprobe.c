@@ -43,6 +43,15 @@ static DWORD WINAPI wa_thread(LPVOID param)
     return 0;
 }
 
+static HANDLE ci_pipe;
+static OVERLAPPED *ci_ov;
+
+static DWORD WINAPI ci_thread(LPVOID param)
+{
+    Sleep(300);
+    return CancelIoEx(ci_pipe, ci_ov) ? 0 : GetLastError();
+}
+
 static void check(const char *name, BOOL ok)
 {
     printf("APIPROBE %-40s %s (err=%lu)\n", name, ok ? "OK" : "FALLA", ok ? 0UL : GetLastError());
@@ -243,6 +252,33 @@ int main(void)
         r = WaitOnAddress(&wa_slots[1], &undesired, sizeof(LONG), 200);
         printf("APIPROBE WaitOnAddress timeout r=%d err=%lu ms=%lu\n", r, GetLastError(), GetTickCount() - start);
         check("WaitOnAddress timeout -> ERROR_TIMEOUT", !r && GetLastError() == ERROR_TIMEOUT);
+    }
+
+    {
+        OVERLAPPED ov;
+        char buf[16];
+        DWORD n = 0, rc;
+        HANDLE cli, th;
+        BOOL r;
+        ci_pipe = CreateNamedPipeW(L"\\\\.\\pipe\\nt6cancel", PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
+                                   PIPE_TYPE_BYTE | PIPE_WAIT, 1, 512, 512, 0, NULL);
+        cli = CreateFileW(L"\\\\.\\pipe\\nt6cancel", GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+        ZeroMemory(&ov, sizeof(ov));
+        ov.hEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
+        ci_ov = &ov;
+        r = ReadFile(ci_pipe, buf, sizeof(buf), NULL, &ov);
+        printf("APIPROBE CancelIoEx: ReadFile pendiente r=%d err=%lu\n", r, GetLastError());
+        th = CreateThread(NULL, 0, ci_thread, NULL, 0, NULL);
+        WaitForSingleObject(th, 5000);
+        GetExitCodeThread(th, &rc);
+        r = GetOverlappedResult(ci_pipe, &ov, &n, TRUE);
+        printf("APIPROBE CancelIoEx desde otro hilo rc=%lu; GetOverlappedResult=%d err=%lu\n", rc, r, GetLastError());
+        check("CancelIoEx cancela E/S de otro hilo", rc == 0 && !r && GetLastError() == ERROR_OPERATION_ABORTED);
+        SetLastError(0);
+        r = CancelIoEx(ci_pipe, NULL);
+        check("CancelIoEx sin E/S pendiente -> ERROR_NOT_FOUND", !r && GetLastError() == ERROR_NOT_FOUND);
+        CloseHandle(cli);
+        CloseHandle(ci_pipe);
     }
 
     printf("APIPROBE-END\n");

@@ -328,4 +328,5 @@
     SVC_(AlpcSendWaitReceivePort, 8)
     SVC_(AlpcSetInformation, 4)
     SVC_(OpenKeyEx, 4)
+    SVC_(CancelIoFileEx, 3)
 #endif
