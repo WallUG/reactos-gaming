@@ -1130,6 +1130,20 @@ LdrpApplyFileNameRedirection(
             DPRINT1("ApiSetResolveToHost FAILED: (Status 0x%x)\n", Status);
             return Status;
         }
+
+        if (!*RedirectedDll)
+        {
+            static const UNICODE_STRING KernelBase = RTL_CONSTANT_STRING(L"kernelbase.dll");
+            static const UNICODE_STRING KernelBaseNoExt = RTL_CONSTANT_STRING(L"kernelbase");
+            static const UNICODE_STRING KernelBaseRos = RTL_CONSTANT_STRING(L"kernelbase_ros.dll");
+
+            if (RtlEqualUnicodeString(OriginalName, &KernelBase, TRUE) ||
+                RtlEqualUnicodeString(OriginalName, &KernelBaseNoExt, TRUE))
+            {
+                ApisetName = KernelBaseRos;
+                *RedirectedDll = TRUE;
+            }
+        }
     }
 
     if (*RedirectedDll)
