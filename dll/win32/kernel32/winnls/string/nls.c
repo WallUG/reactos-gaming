@@ -403,7 +403,8 @@ IntGetCodePageEntry(UINT CodePage)
     /* If the section doesn't exist, try to create it. */
     if (Status == STATUS_UNSUCCESSFUL ||
         Status == STATUS_OBJECT_NAME_NOT_FOUND ||
-        Status == STATUS_OBJECT_PATH_NOT_FOUND)
+        Status == STATUS_OBJECT_PATH_NOT_FOUND ||
+        Status == STATUS_ACCESS_DENIED)
     {
         FileNamePos = GetSystemDirectoryW(FileName, MAX_PATH);
         if (GetCPFileNameFromRegistry(CodePage,
@@ -432,14 +433,25 @@ IntGetCodePageEntry(UINT CodePage)
              * and already created this section. See bug 3626 for details */
             if (Status == STATUS_OBJECT_NAME_COLLISION)
             {
-                /* Close the file then */
-                NtClose(FileHandle);
-
                 /* And open the section */
                 Status = NtOpenSection(&SectionHandle,
                                        SECTION_MAP_READ,
                                        &ObjectAttributes);
             }
+
+            if (!NT_SUCCESS(Status) && FileHandle != INVALID_HANDLE_VALUE)
+            {
+                Status = NtCreateSection(&SectionHandle,
+                                         SECTION_MAP_READ,
+                                         NULL,
+                                         NULL,
+                                         PAGE_READONLY,
+                                         SEC_COMMIT,
+                                         FileHandle);
+            }
+
+            if (FileHandle != INVALID_HANDLE_VALUE)
+                NtClose(FileHandle);
         }
     }
     RtlFreeUnicodeString(&UnicodeName);
