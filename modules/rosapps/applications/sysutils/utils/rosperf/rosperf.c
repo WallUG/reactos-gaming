@@ -672,7 +672,7 @@ CreatePerfWindows(HINSTANCE hInstance, PPERF_INFO PerfInfo)
     }
 
   MainWnd = CreateWindowW(L"RosPerfMain",
-                          L"ReactOS performance test",
+                          L"ReactOS Gaming performance test",
                           WS_OVERLAPPEDWINDOW | WS_VISIBLE,
                           0,
                           0,

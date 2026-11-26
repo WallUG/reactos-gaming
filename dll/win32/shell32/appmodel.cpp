@@ -11,7 +11,7 @@ WINE_DEFAULT_DEBUG_CHANNEL(shell);
 
 #define APPUSERMODEL_ID_MAX 128
 
-static const WCHAR WindowPropertyStoreProp[] = L"ReactOS.Shell.WindowPropertyStore";
+static const WCHAR WindowPropertyStoreProp[] = L"ReactOS Gaming.Shell.WindowPropertyStore";
 static CRITICAL_SECTION AppIdLock = { NULL, -1, 0, 0, 0, 0 };
 static PWSTR ExplicitAppId;
 

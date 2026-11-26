@@ -3407,7 +3407,7 @@ static void test_async_file_errors(void)
     OVERLAPPED ovl;
 #ifdef __REACTOS__
     if (is_reactos()) {
-        ok(FALSE, "FIXME: test_async_file_errors() crashes on ReactOS!\n");
+        ok(FALSE, "FIXME: test_async_file_errors() crashes on ReactOS Gaming!\n");
         return;
     }
 #endif
@@ -4961,7 +4961,7 @@ static void test_WriteFileGather(void)
 
 #ifdef __REACTOS__
     if (is_reactos()) {
-        ok(FALSE, "FIXME: Calls to GetOverlappedResult hang on ReactOS!\n");
+        ok(FALSE, "FIXME: Calls to GetOverlappedResult hang on ReactOS Gaming!\n");
     } else {
 #endif
     tx = 0;
@@ -4991,7 +4991,7 @@ static void test_WriteFileGather(void)
 
 #ifdef __REACTOS__
     if (is_reactos()) {
-        ok(FALSE, "FIXME: Calls to GetOverlappedResult hang on ReactOS!\n");
+        ok(FALSE, "FIXME: Calls to GetOverlappedResult hang on ReactOS Gaming!\n");
     } else {
 #endif
     tx = 0;
@@ -5062,7 +5062,7 @@ static void test_WriteFileGather(void)
 
 #ifdef __REACTOS__
     if (is_reactos()) {
-        ok(FALSE, "FIXME: Calls to GetOverlappedResult hang on ReactOS!\n");
+        ok(FALSE, "FIXME: Calls to GetOverlappedResult hang on ReactOS Gaming!\n");
     } else {
 #endif
     tx = 0;
@@ -5098,7 +5098,7 @@ static void test_WriteFileGather(void)
 
 #ifdef __REACTOS__
     if (is_reactos()) {
-        ok(FALSE, "FIXME: Calls to GetOverlappedResult hang on ReactOS!\n");
+        ok(FALSE, "FIXME: Calls to GetOverlappedResult hang on ReactOS Gaming!\n");
     } else {
 #endif
     tx = 0;
@@ -5130,7 +5130,7 @@ static void test_WriteFileGather(void)
 
 #ifdef __REACTOS__
     if (is_reactos()) {
-        ok(FALSE, "FIXME: Calls to GetOverlappedResult hang on ReactOS!\n");
+        ok(FALSE, "FIXME: Calls to GetOverlappedResult hang on ReactOS Gaming!\n");
     } else {
 #endif
         br = GetOverlappedResult(hfile, &ovl, &tx, TRUE);

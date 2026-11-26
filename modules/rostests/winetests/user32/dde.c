@@ -2767,7 +2767,7 @@ START_TEST(dde)
 
 #if defined(__REACTOS__) && defined(__GNUC__)
     if (is_reactos()) {
-        ok(FALSE, "FIXME: Running these test_dde_aw_transaction() tests again crashes GCC ReactOS but not MSVC ReactOS!\n");
+        ok(FALSE, "FIXME: Running these test_dde_aw_transaction() tests again crashes GCC ReactOS Gaming but not MSVC ReactOS Gaming!\n");
     } else {
 #endif
     test_dde_aw_transaction( FALSE, TRUE );

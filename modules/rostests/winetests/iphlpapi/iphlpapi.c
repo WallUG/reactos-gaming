@@ -1832,7 +1832,7 @@ static void testNotifyAddrChange(void)
 
 #ifdef __REACTOS__
     if (IsReactOS()) {
-        skip("FIXME: testNotifyAddrChange() hangs on ReactOS! (works on Windows)\n");
+        skip("FIXME: testNotifyAddrChange() hangs on ReactOS Gaming! (works on Windows)\n");
         return;
     }
 #endif

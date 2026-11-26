@@ -1425,7 +1425,7 @@ static void test_Loader(void)
 #ifdef __REACTOS__
     else if (is_reactos() && orig_machine == IMAGE_FILE_MACHINE_AMD64)
     {
-        ok(FALSE, "FIXME: These tests crash on ReactOS x64!\n");
+        ok(FALSE, "FIXME: These tests crash on ReactOS Gaming x64!\n");
     }
     else
 #else

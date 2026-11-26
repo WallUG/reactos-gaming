@@ -4483,7 +4483,7 @@ START_TEST(virtual)
 
 #if defined(__REACTOS__) && defined(SKIPBADHEAP_K32_WINETEST)
     if (is_reactos()) {
-        ok(FALSE, "FIXME: These tests are too rough on ReactOS heap manager on x64. It will eventually finish but it takes over an hour to complete the test suite with it which isn't acceptable.\n");
+        ok(FALSE, "FIXME: These tests are too rough on ReactOS Gaming heap manager on x64. It will eventually finish but it takes over an hour to complete the test suite with it which isn't acceptable.\n");
         return;
     }
 #endif

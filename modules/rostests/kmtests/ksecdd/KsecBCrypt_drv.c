@@ -208,7 +208,7 @@ static
 VOID
 TestRsa(VOID)
 {
-    static const UCHAR Message[] = "ReactOS ksecdd RSA";
+    static const UCHAR Message[] = "ReactOS Gaming ksecdd RSA";
     BCRYPT_ALG_HANDLE Rsa = NULL;
     BCRYPT_KEY_HANDLE Key = NULL, Key8192 = NULL, Key16384 = NULL;
     BCRYPT_KEY_LENGTHS_STRUCT KeyLengths;

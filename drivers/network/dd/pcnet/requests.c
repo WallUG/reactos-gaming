@@ -212,7 +212,7 @@ MiniportQueryInformation(
 
     case OID_GEN_VENDOR_DESCRIPTION:
         {
-          static UCHAR VendorDesc[] = "ReactOS Team";
+          static UCHAR VendorDesc[] = "ReactOS Gaming Team";
           CopyFrom = VendorDesc;
           CopySize = sizeof(VendorDesc);
           break;

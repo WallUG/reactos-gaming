@@ -75,7 +75,7 @@ void ShowFFmpegRequiredMessage(void)
     MessageBoxW(
         GetActiveWindow(),
         L"FFMpeg is required to view this media.\nPlease install FFmpeg from RAPPS to proceed",
-        L"ReactOS - Media Foundation Error", MB_ICONERROR
+        L"ReactOS Gaming - Media Foundation Error", MB_ICONERROR
     );
 }
 

@@ -33,7 +33,7 @@ WINE_DEFAULT_DEBUG_CHANNEL(wmvcore);
 #ifdef __REACTOS__
 HRESULT WINAPI winegstreamer_create_wm_sync_reader(IUnknown *outer, void **out)
 {
-    FIXME("winegstreamer_create_wm_sync_reader failed as ReactOS currently does not import GStreamer\n");
+    FIXME("winegstreamer_create_wm_sync_reader failed as ReactOS Gaming currently does not import GStreamer\n");
     *out = NULL;
     return E_NOTIMPL;
 }

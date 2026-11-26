@@ -202,7 +202,7 @@ KsecBCryptRandom(
     _In_ SIZE_T Length,
     _In_ BOOLEAN UseEntropyInBuffer)
 {
-    static const UCHAR Personalization[] = "ReactOS ksecdd BCryptGenRandom";
+    static const UCHAR Personalization[] = "ReactOS Gaming ksecdd BCryptGenRandom";
     KSEC_BCRYPT_ENTROPY_STATE EntropyState;
     NTSTATUS Status = STATUS_SUCCESS;
     SIZE_T Chunk;

@@ -64,7 +64,7 @@ Test_IoOpenDeviceInterfaceRegistryKey(
     size_t n;
 
     RtlInitUnicodeString(&SymbolicLinkName, SymbolicLink);
-    RtlInitUnicodeString(&KeyName, L"ReactOS_kmtest");
+    RtlInitUnicodeString(&KeyName, L"ReactOS Gaming_kmtest");
 
     /* It's okay to call this from a user process's thread */
     Status = IoOpenDeviceInterfaceRegistryKey(&SymbolicLinkName, KEY_CREATE_SUB_KEY, &DeviceInterfaceKey);

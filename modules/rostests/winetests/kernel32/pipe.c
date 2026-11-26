@@ -4400,7 +4400,7 @@ START_TEST(pipe)
     test_GetOverlappedResultEx();
 #ifdef __REACTOS__
     if (is_reactos() || GetNTVersion() <= _WIN32_WINNT_WS03) {
-        skip("These next tests crash or hang on ReactOS and Windows Server 2003.\n");
+        skip("These next tests crash or hang on ReactOS Gaming and Windows Server 2003.\n");
         return;
     }
 #endif

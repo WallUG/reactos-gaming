@@ -46,15 +46,15 @@ static EVENT_LABEL_ITEM EventLabels[] =
 {
     {
         L"WindowsLogon",
-        L"ReactOS Logon",
+        L"ReactOS Gaming Logon",
         IDS_REACTOS_LOGON,
-        L"ReactOS_Logon.wav"
+        L"ReactOS Gaming_Logon.wav"
     },
     {
         L"WindowsLogoff",
-        L"ReactOS Logoff",
+        L"ReactOS Gaming Logoff",
         IDS_REACTOS_LOGOFF,
-        L"ReactOS_Logoff.wav"
+        L"ReactOS Gaming_Logoff.wav"
     },
     {
         NULL,
@@ -68,7 +68,7 @@ static SYSTEM_SCHEME_ITEM SystemSchemes[] =
 {
     {
         L".Default",
-        L"ReactOS Standard",
+        L"ReactOS Gaming Standard",
         IDS_REACTOS_DEFAULT_SCHEME
     },
     {
