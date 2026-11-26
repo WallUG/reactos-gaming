@@ -666,7 +666,24 @@ HRESULT rpc_get_local_class_object(REFCLSID rclsid, REFIID riid, void **obj)
         start_ticks = GetTickCount();
         do
         {
-            if (SUCCEEDED(CoWaitForMultipleHandles(0, 1000, (process != 0), &process, &index)) && process && !index)
+            if (!process)
+            {
+                DWORD elapsed = GetTickCount() - start_ticks;
+                MSG msg;
+
+                if (elapsed >= 1000)
+                    break;
+                if (MsgWaitForMultipleObjects(0, NULL, FALSE, 1000 - elapsed, QS_ALLINPUT) == WAIT_OBJECT_0)
+                {
+                    while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE))
+                    {
+                        TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    }
+                }
+                continue;
+            }
+            if (SUCCEEDED(CoWaitForMultipleHandles(0, 1000, 1, &process, &index)) && !index)
             {
                 WARN("Server for %s failed to start.\n", debugstr_guid(rclsid));
                 CloseHandle(process);
