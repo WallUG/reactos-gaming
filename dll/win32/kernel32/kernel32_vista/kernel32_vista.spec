@@ -129,6 +129,7 @@
 @ stdcall WakeByAddressSingle(ptr) ntdll_vista.RtlWakeAddressSingle
 @ stdcall CancelIoEx(ptr ptr)
 @ stdcall CompareObjectHandles(ptr ptr)
+@ stdcall CreateRemoteThreadEx(ptr ptr long ptr ptr long ptr ptr)
 @ stdcall QueryInterruptTime(ptr)
 @ stdcall QueryInterruptTimePrecise(ptr)
 @ stdcall QueryUnbiasedInterruptTime(ptr)

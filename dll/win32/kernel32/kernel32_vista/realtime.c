@@ -88,3 +88,20 @@ CompareObjectHandles(
     }
     return TRUE;
 }
+
+HANDLE
+WINAPI
+CreateRemoteThreadEx(
+    _In_ HANDLE hProcess,
+    _In_opt_ LPSECURITY_ATTRIBUTES lpThreadAttributes,
+    _In_ SIZE_T dwStackSize,
+    _In_ LPTHREAD_START_ROUTINE lpStartAddress,
+    _In_opt_ LPVOID lpParameter,
+    _In_ DWORD dwCreationFlags,
+    _In_opt_ LPPROC_THREAD_ATTRIBUTE_LIST lpAttributeList,
+    _Out_opt_ LPDWORD lpThreadId)
+{
+    UNREFERENCED_PARAMETER(lpAttributeList);
+    return CreateRemoteThread(hProcess, lpThreadAttributes, dwStackSize, lpStartAddress,
+                              lpParameter, dwCreationFlags, lpThreadId);
+}
