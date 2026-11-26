@@ -432,7 +432,8 @@ IopCompleteRequest(IN PKAPC Apc,
         else if (FileObject)
         {
             /* Signal the file object and set the status */
-            KeSetEvent(&FileObject->Event, 0, FALSE);
+            if (!(FileObject->Flags & FO_SKIP_SET_EVENT))
+                KeSetEvent(&FileObject->Event, 0, FALSE);
             FileObject->FinalStatus = Irp->IoStatus.Status;
 
             /*
@@ -492,7 +493,11 @@ IopCompleteRequest(IN PKAPC Apc,
             KeInsertQueueApc(&Irp->Tail.Apc, Irp->UserIosb, NULL, 2);
         }
         else if ((Port) &&
-                 (Irp->Overlay.AsynchronousParameters.UserApcContext))
+                 (Irp->Overlay.AsynchronousParameters.UserApcContext) &&
+                 !(!(Irp->PendingReturned) &&
+                   NT_SUCCESS(Irp->IoStatus.Status) &&
+                   (FileObject) &&
+                   (FileObject->Flags & FO_SKIP_COMPLETION_PORT)))
         {
             /* We have an I/O Completion setup... create the special Overlay */
             Irp->Tail.CompletionKey = Key;

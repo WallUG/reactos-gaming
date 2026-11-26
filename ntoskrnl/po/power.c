@@ -1037,11 +1037,45 @@ NtPowerInformation(IN POWER_INFORMATION_LEVEL PowerInformationLevel,
             break;
         }
 
-        default:
-            Status = STATUS_NOT_IMPLEMENTED;
-            DPRINT1("PowerInformationLevel 0x%x is UNIMPLEMENTED! Have a nice day.\n",
-                    PowerInformationLevel);
+        case SystemPowerInformation:
+        {
+            SYSTEM_POWER_INFORMATION PowerInformation;
+
+            if (InputBuffer != NULL)
+                return STATUS_INVALID_PARAMETER;
+            if (OutputBufferLength < sizeof(SYSTEM_POWER_INFORMATION))
+                return STATUS_BUFFER_TOO_SMALL;
+
+            RtlZeroMemory(&PowerInformation, sizeof(PowerInformation));
+
+            _SEH2_TRY
+            {
+                RtlCopyMemory(OutputBuffer, &PowerInformation, sizeof(PowerInformation));
+                Status = STATUS_SUCCESS;
+            }
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            {
+                Status = _SEH2_GetExceptionCode();
+            }
+            _SEH2_END;
+
             break;
+        }
+
+        default:
+        {
+            static ULONG ReportedLevels[4];
+            ULONG Index = (ULONG)PowerInformationLevel;
+
+            Status = STATUS_NOT_IMPLEMENTED;
+            if (Index >= 128 ||
+                !(InterlockedOr((PLONG)&ReportedLevels[Index / 32], 1 << (Index % 32)) & (1 << (Index % 32))))
+            {
+                DPRINT1("PowerInformationLevel 0x%x is UNIMPLEMENTED! Have a nice day.\n",
+                        PowerInformationLevel);
+            }
+            break;
+        }
     }
 
     return Status;

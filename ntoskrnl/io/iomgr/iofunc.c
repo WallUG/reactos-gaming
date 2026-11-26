@@ -447,7 +447,9 @@ IopDeviceFsIoControl(IN HANDLE DeviceHandle,
                 }
 
                 /* Set completion if required */
-                if (CompletionInfo.Port != NULL && UserApcContext != NULL)
+                if (CompletionInfo.Port != NULL && UserApcContext != NULL &&
+                    !(NT_SUCCESS(KernelIosb.Status) &&
+                      (FileObject->Flags & FO_SKIP_COMPLETION_PORT)))
                 {
                     if (!NT_SUCCESS(IoSetIoCompletion(CompletionInfo.Port,
                                                       CompletionInfo.Key,
@@ -1894,7 +1896,9 @@ NtLockFile(IN HANDLE FileHandle,
             }
 
             /* Set completion if required */
-            if (FileObject->CompletionContext != NULL && ApcContext != NULL)
+            if (FileObject->CompletionContext != NULL && ApcContext != NULL &&
+                !(NT_SUCCESS(KernelIosb.Status) &&
+                  (FileObject->Flags & FO_SKIP_COMPLETION_PORT)))
             {
                 if (!NT_SUCCESS(IoSetIoCompletion(FileObject->CompletionContext->Port,
                                                   FileObject->CompletionContext->Key,
@@ -3091,6 +3095,79 @@ NtSetEaFile(IN HANDLE FileHandle,
 /*
  * @implemented
  */
+#define IopFileIoCompletionNotificationInformation ((FILE_INFORMATION_CLASS)41)
+
+static
+NTSTATUS
+IopSetIoCompletionNotification(IN HANDLE FileHandle,
+                               OUT PIO_STATUS_BLOCK IoStatusBlock,
+                               IN PVOID FileInformation,
+                               IN ULONG Length,
+                               IN KPROCESSOR_MODE PreviousMode)
+{
+    PFILE_OBJECT FileObject;
+    NTSTATUS Status;
+    ULONG Flags;
+    ULONG ObjectFlags = 0;
+
+    if (Length < sizeof(FILE_IO_COMPLETION_NOTIFICATION_INFORMATION))
+        return STATUS_INFO_LENGTH_MISMATCH;
+
+    _SEH2_TRY
+    {
+        if (PreviousMode != KernelMode)
+        {
+            ProbeForWriteIoStatusBlock(IoStatusBlock);
+            ProbeForRead(FileInformation, sizeof(ULONG), sizeof(ULONG));
+        }
+        Flags = ((PFILE_IO_COMPLETION_NOTIFICATION_INFORMATION)FileInformation)->Flags;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        _SEH2_YIELD(return _SEH2_GetExceptionCode());
+    }
+    _SEH2_END;
+
+    if (Flags & ~(FILE_SKIP_COMPLETION_PORT_ON_SUCCESS |
+                  FILE_SKIP_SET_EVENT_ON_HANDLE |
+                  FILE_SKIP_SET_USER_EVENT_ON_FAST_IO))
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    Status = ObReferenceObjectByHandle(FileHandle,
+                                       0,
+                                       IoFileObjectType,
+                                       PreviousMode,
+                                       (PVOID*)&FileObject,
+                                       NULL);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    if (Flags & FILE_SKIP_COMPLETION_PORT_ON_SUCCESS)
+        ObjectFlags |= FO_SKIP_COMPLETION_PORT;
+    if (Flags & FILE_SKIP_SET_EVENT_ON_HANDLE)
+        ObjectFlags |= FO_SKIP_SET_EVENT;
+    if (Flags & FILE_SKIP_SET_USER_EVENT_ON_FAST_IO)
+        ObjectFlags |= FO_SKIP_SET_FAST_IO;
+
+    InterlockedOr((PLONG)&FileObject->Flags, (LONG)ObjectFlags);
+    ObDereferenceObject(FileObject);
+
+    _SEH2_TRY
+    {
+        IoStatusBlock->Status = STATUS_SUCCESS;
+        IoStatusBlock->Information = 0;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        NOTHING;
+    }
+    _SEH2_END;
+
+    return STATUS_SUCCESS;
+}
+
 NTSTATUS
 NTAPI
 NtSetInformationFile(IN HANDLE FileHandle,
@@ -3118,6 +3195,15 @@ NtSetInformationFile(IN HANDLE FileHandle,
     HANDLE TargetHandle = NULL;
     PAGED_CODE();
     IOTRACE(IO_API_DEBUG, "FileHandle: %p\n", FileHandle);
+
+    if (FileInformationClass == IopFileIoCompletionNotificationInformation)
+    {
+        return IopSetIoCompletionNotification(FileHandle,
+                                              IoStatusBlock,
+                                              FileInformation,
+                                              Length,
+                                              PreviousMode);
+    }
 
     /* Check if we're called from user mode */
     if (PreviousMode != KernelMode)
