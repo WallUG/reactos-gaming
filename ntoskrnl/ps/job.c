@@ -2062,6 +2062,7 @@ NtQueryInformationJobObject(
     NTSTATUS Status;
     BOOLEAN NoOutput;
     PVOID JobInfoBuffer;
+    JOBOBJECT_BASIC_UI_RESTRICTIONS UiRestrictions;
     PKTHREAD CurrentThread;
     KPROCESSOR_MODE PreviousMode;
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION ExtendedLimit;
@@ -2195,6 +2196,12 @@ NtQueryInformationJobObject(
         break;
     }
     case JobObjectBasicUIRestrictions:
+    {
+        UiRestrictions.UIRestrictionsClass = PsGetJobUIRestrictionsClass(Job);
+        JobInfoBuffer = &UiRestrictions;
+        Status = STATUS_SUCCESS;
+        break;
+    }
     case JobObjectSecurityLimitInformation:
     case JobObjectEndOfJobTimeInformation:
     case JobObjectAssociateCompletionPortInformation:
@@ -2416,10 +2423,34 @@ NtSetInformationJobObject(
         Status = PspAssociateCompletionPortWithJob(Job, &AssociateCpInfo);
         break;
     }
+    case JobObjectBasicUIRestrictions:
+    {
+        ULONG UIRestrictionsClass;
+
+        _SEH2_TRY
+        {
+            UIRestrictionsClass = ((PJOBOBJECT_BASIC_UI_RESTRICTIONS)JobInformation)->UIRestrictionsClass;
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            Status = _SEH2_GetExceptionCode();
+            break;
+        }
+        _SEH2_END;
+
+        if (UIRestrictionsClass & ~0xFFUL)
+        {
+            Status = STATUS_INVALID_PARAMETER;
+            break;
+        }
+
+        PsSetJobUIRestrictionsClass(Job, UIRestrictionsClass);
+        Status = STATUS_SUCCESS;
+        break;
+    }
     case JobObjectBasicAccountingInformation:
     case JobObjectBasicAndIoAccountingInformation:
     case JobObjectBasicProcessIdList:
-    case JobObjectBasicUIRestrictions:
     case JobObjectEndOfJobTimeInformation:
     case JobObjectJobSetInformation:
     case JobObjectSecurityLimitInformation:
