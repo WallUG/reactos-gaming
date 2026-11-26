@@ -2722,12 +2722,7 @@ WSPIoctl(IN  SOCKET Handle,
                     *((PVOID *)lpvOutBuffer) = WSPGetAcceptExSockaddrs;
                     cbRet = sizeof(PVOID);
                     Errno = NO_ERROR;
-                    /* See CORE-14966 and associated commits.
-                     * Original line below was 'Ret = NO_ERROR:'.
-                     * This caused winetest ws2_32:sock to hang.
-                     * This new Ret value allows the test to complete. */
-                    ERR("SIO_GET_EXTENSION_FUNCTION_POINTER UNIMPLEMENTED\n");
-                    Ret = SOCKET_ERROR;
+                    Ret = NO_ERROR;
                 }
                 else
                 {
@@ -3095,6 +3090,57 @@ Quit:
     return SOCKET_ERROR;
 }
 
+static
+INT
+NTAPI
+MsafdUpdateAcceptContext(
+    _In_ SOCKET Handle,
+    _In_ const char FAR *optval,
+    _In_ int optlen,
+    _Out_ LPINT lpErrno)
+{
+    PSOCKET_INFORMATION Socket = GetSocketStructure(Handle);
+    PSOCKET_INFORMATION ListenSocket;
+    INT Result;
+
+    if (!Socket)
+    {
+        if (lpErrno) *lpErrno = WSAENOTSOCK;
+        return SOCKET_ERROR;
+    }
+
+    if (!optval || optlen < sizeof(SOCKET))
+    {
+        if (lpErrno) *lpErrno = WSAEFAULT;
+        return SOCKET_ERROR;
+    }
+
+    ListenSocket = GetSocketStructure(*(const SOCKET *)optval);
+    if (!ListenSocket)
+    {
+        if (lpErrno) *lpErrno = WSAENOTSOCK;
+        return SOCKET_ERROR;
+    }
+
+    Result = MsafdUpdateConnectionContext(Handle, lpErrno);
+    if (Result != NO_ERROR)
+        return Result;
+
+    Socket->SharedData->NonBlocking = ListenSocket->SharedData->NonBlocking;
+    Socket->SharedData->OobInline = ListenSocket->SharedData->OobInline;
+    Socket->SharedData->Broadcast = ListenSocket->SharedData->Broadcast;
+    Socket->SharedData->Debug = ListenSocket->SharedData->Debug;
+    Socket->SharedData->LingerData = ListenSocket->SharedData->LingerData;
+
+    if (Socket->SharedData->State != SocketConnected)
+    {
+        if (lpErrno) *lpErrno = WSAENOTCONN;
+        return SOCKET_ERROR;
+    }
+
+    return NO_ERROR;
+}
+
 INT
 WSPAPI
 WSPSetSockOpt(
@@ -3237,6 +3283,9 @@ WSPSetSockOpt(
 
            case SO_UPDATE_CONNECT_CONTEXT:
               return MsafdUpdateConnectionContext(s, lpErrno);
+
+           case SO_UPDATE_ACCEPT_CONTEXT:
+              return MsafdUpdateAcceptContext(s, optval, optlen, lpErrno);
 
            case SO_ERROR:
               if (optlen < sizeof(INT))

@@ -45,6 +45,7 @@
 #define TAG_AFD_DISCONNECT_OPTIONS         'odfA'
 #define TAG_AFD_SUPER_CONNECT_BUFFER       'sdfA'
 #define TAG_AFD_ACCEPT_QUEUE               'qafA'
+#define TAG_AFD_SUPER_ACCEPT               'xafA'
 #define TAG_AFD_POLL_HANDLE                'hpfA'
 #define TAG_AFD_FCB                        'cffA'
 #define TAG_AFD_ACTIVE_POLL                'pafA'
@@ -282,6 +283,11 @@ NTSTATUS AfdListenSocket(PDEVICE_OBJECT DeviceObject, PIRP Irp,
 
 NTSTATUS AfdAccept( PDEVICE_OBJECT DeviceObject, PIRP Irp,
 		    PIO_STACK_LOCATION IrpSp );
+
+NTSTATUS AfdSuperAccept( PDEVICE_OBJECT DeviceObject, PIRP Irp,
+                         PIO_STACK_LOCATION IrpSp );
+
+VOID AfdSuperAcceptRelease( PIRP Irp );
 
 /* lock.c */
 

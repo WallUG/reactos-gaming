@@ -65,9 +65,86 @@ WSPAcceptEx(
     OUT LPDWORD lpdwBytesReceived,
     IN OUT LPOVERLAPPED lpOverlapped)
 {
-    UNIMPLEMENTED;
+    static LONG ReportedReceive;
+    AFD_SUPER_ACCEPT_INFO AcceptInfo;
+    PSOCKET_INFORMATION ListenSocket, AcceptSocket;
+    PIO_STATUS_BLOCK IoStatusBlock;
+    HANDLE Event;
+    PVOID ApcContext;
+    NTSTATUS Status;
 
-    return FALSE;
+    if (!lpOverlapped || !lpOutputBuffer)
+    {
+        SetLastError(WSA_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    ListenSocket = GetSocketStructure(sListenSocket);
+    AcceptSocket = GetSocketStructure(sAcceptSocket);
+    if (!ListenSocket || !AcceptSocket)
+    {
+        SetLastError(WSAENOTSOCK);
+        return FALSE;
+    }
+
+    if (!ListenSocket->SharedData->Listening ||
+        AcceptSocket->SharedData->State != SocketOpen)
+    {
+        SetLastError(WSAEINVAL);
+        return FALSE;
+    }
+
+    if (dwLocalAddressLength < sizeof(SOCKADDR) + sizeof(INT) ||
+        dwRemoteAddressLength < sizeof(SOCKADDR) + sizeof(INT))
+    {
+        SetLastError(WSAEFAULT);
+        return FALSE;
+    }
+
+    if (dwReceiveDataLength && !InterlockedExchange(&ReportedReceive, 1))
+        ERR("AcceptEx with %lu receive bytes, completing without initial data\n", dwReceiveDataLength);
+
+    AcceptInfo.AcceptHandle = (HANDLE)sAcceptSocket;
+    AcceptInfo.OutputBuffer = lpOutputBuffer;
+    AcceptInfo.ReceiveDataLength = dwReceiveDataLength;
+    AcceptInfo.LocalAddressLength = dwLocalAddressLength;
+    AcceptInfo.RemoteAddressLength = dwRemoteAddressLength;
+
+    Event = (HANDLE)((ULONG_PTR)lpOverlapped->hEvent & ~(ULONG_PTR)1);
+    ApcContext = ((ULONG_PTR)lpOverlapped->hEvent & 1) ? NULL : lpOverlapped;
+
+    IoStatusBlock = (PIO_STATUS_BLOCK)lpOverlapped;
+    IoStatusBlock->Status = STATUS_PENDING;
+    IoStatusBlock->Information = 0;
+
+    Status = NtDeviceIoControlFile((HANDLE)sListenSocket,
+                                   Event,
+                                   NULL,
+                                   ApcContext,
+                                   IoStatusBlock,
+                                   IOCTL_AFD_SUPER_ACCEPT,
+                                   &AcceptInfo,
+                                   sizeof(AcceptInfo),
+                                   NULL,
+                                   0);
+
+    if (Status == STATUS_PENDING)
+    {
+        SetLastError(ERROR_IO_PENDING);
+        return FALSE;
+    }
+
+    if (!NT_SUCCESS(Status))
+    {
+        SetLastError(TranslateNtStatusError(Status));
+        return FALSE;
+    }
+
+    if (lpdwBytesReceived)
+        *lpdwBytesReceived = 0;
+
+    SetLastError(NO_ERROR);
+    return TRUE;
 }
 
 BOOL
@@ -95,7 +172,17 @@ WSPGetAcceptExSockaddrs(
     OUT struct sockaddr **RemoteSockaddr,
     OUT LPINT RemoteSockaddrLength)
 {
-    UNIMPLEMENTED;
+    PCHAR Buffer = (PCHAR)lpOutputBuffer + dwReceiveDataLength;
+
+    UNREFERENCED_PARAMETER(dwRemoteAddressLength);
+
+    *LocalSockaddrLength = *(PINT)Buffer;
+    *LocalSockaddr = (struct sockaddr *)(Buffer + sizeof(INT));
+
+    Buffer += dwLocalAddressLength;
+
+    *RemoteSockaddrLength = *(PINT)Buffer;
+    *RemoteSockaddr = (struct sockaddr *)(Buffer + sizeof(INT));
 }
 
 /* EOF */
