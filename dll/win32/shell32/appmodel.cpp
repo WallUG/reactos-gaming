@@ -111,3 +111,15 @@ SHGetPropertyStoreForWindow(HWND hwnd, REFIID riid, void **ppv)
     Store->Release();
     return hr;
 }
+
+EXTERN_C HRESULT
+WINAPI
+SHCreateAssociationRegistration(REFIID riid, void **ppv)
+{
+    if (!ppv)
+        return E_POINTER;
+
+    *ppv = NULL;
+    TRACE("(%s, %p)\n", debugstr_guid(&riid), ppv);
+    return E_NOTIMPL;
+}
