@@ -732,7 +732,6 @@ NTSTATUS DispTdiQueryInformation(
             if (Endpoint == NULL || Endpoint->AddressFile == NULL)
             {
                 TI_DbgPrint(MIN_TRACE, ("FIXME: No connection endpoint file object.\n"));
-                ASSERT(Endpoint != NULL && Endpoint->AddressFile != NULL);
                 return STATUS_INVALID_PARAMETER;
             }
 
