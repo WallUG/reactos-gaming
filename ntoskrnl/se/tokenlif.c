@@ -1134,12 +1134,20 @@ SepPerformTokenFiltering(
          */
         AccessToken->RestrictedSidCount = RestrictedSidsCount;
         AccessToken->RestrictedSids = EndMem;
-        EndMem = (PVOID)((ULONG_PTR)EndMem + RestrictedSidsLength);
+        Status = RtlCopySidAndAttributesArray(RestrictedSidsCount,
+                                              RestrictedSidsIntoToken,
+                                              RestrictedSidsLength - RestrictedSidsCount * sizeof(SID_AND_ATTRIBUTES),
+                                              AccessToken->RestrictedSids,
+                                              &AccessToken->RestrictedSids[RestrictedSidsCount],
+                                              &EndMem,
+                                              &RestrictedSidsInToken);
+        if (!NT_SUCCESS(Status))
+        {
+            DPRINT1("SepPerformTokenFiltering(): RtlCopySidAndAttributesArray(RestrictedSids) failed (Status 0x%lx)\n", Status);
+            goto Quit;
+        }
+        EndMem = (PVOID)((ULONG_PTR)AccessToken->RestrictedSids + RestrictedSidsLength);
         VariableLength -= RestrictedSidsLength;
-
-        RtlCopyMemory(AccessToken->RestrictedSids,
-                      RestrictedSidsIntoToken,
-                      AccessToken->RestrictedSidCount * sizeof(SID_AND_ATTRIBUTES));
 
         /*
          * As we've copied the restricted SIDs into
