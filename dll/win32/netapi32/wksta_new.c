@@ -1187,3 +1187,27 @@ NetWkstaUserSetInfo(
 }
 
 /* EOF */
+
+
+HRESULT
+WINAPI
+NetGetAadJoinInformation(
+    _In_opt_ LPCWSTR pcszTenantId,
+    _Out_ PVOID *ppJoinInfo)
+{
+    TRACE("NetGetAadJoinInformation(%s %p)\n", debugstr_w(pcszTenantId), ppJoinInfo);
+
+    if (ppJoinInfo == NULL)
+        return E_POINTER;
+
+    *ppJoinInfo = NULL;
+    return S_OK;
+}
+
+VOID
+WINAPI
+NetFreeAadJoinInformation(
+    _In_opt_ PVOID pJoinInfo)
+{
+    TRACE("NetFreeAadJoinInformation(%p)\n", pJoinInfo);
+}

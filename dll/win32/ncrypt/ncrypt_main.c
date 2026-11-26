@@ -195,6 +195,15 @@ NCryptCreateClaim(
 
 SECURITY_STATUS
 WINAPI
+NCryptDeleteKey(
+    NCRYPT_KEY_HANDLE hKey,
+    DWORD dwFlags)
+{
+    return NTE_INVALID_HANDLE;
+}
+
+SECURITY_STATUS
+WINAPI
 NCryptFreeObject(
     NCRYPT_HANDLE hObject)
 {

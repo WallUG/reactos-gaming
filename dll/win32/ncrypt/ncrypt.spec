@@ -4,6 +4,7 @@
 @ stdcall NCryptEncrypt(ptr ptr long ptr ptr long ptr long)
 @ stdcall NCryptExportKey(ptr ptr wstr ptr ptr long ptr long)
 @ stdcall NCryptFinalizeKey(ptr long)
+@ stdcall NCryptDeleteKey(ptr long)
 @ stdcall NCryptFreeObject(ptr)
 @ stdcall NCryptGetProperty(ptr wstr ptr long ptr long)
 @ stdcall NCryptImportKey(ptr ptr wstr ptr ptr ptr long long)
