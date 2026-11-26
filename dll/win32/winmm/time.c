@@ -426,10 +426,11 @@ MMRESULT WINAPI timeBeginPeriod(UINT wPeriod)
         return TIMERR_NOCANDO;
 
     /*  High resolution timer requested, use QPC */
-    if (wPeriod <= 5 && TIME_qpcFreq.QuadPart == 0)
+    if (wPeriod <= 5 && InterlockedCompareExchange64(&TIME_qpcFreq.QuadPart, 0, 0) == 0)
     {
-        if (QueryPerformanceFrequency(&TIME_qpcFreq))
-            TIME_qpcFreq.QuadPart /= 1000;
+        LARGE_INTEGER Frequency;
+        if (QueryPerformanceFrequency(&Frequency) && Frequency.QuadPart >= 1000)
+            InterlockedExchange64(&TIME_qpcFreq.QuadPart, Frequency.QuadPart / 1000);
     }
 
     if (wPeriod > MMSYSTIME_MININTERVAL)
@@ -449,8 +450,8 @@ MMRESULT WINAPI timeEndPeriod(UINT wPeriod)
         return TIMERR_NOCANDO;
 
     /*  High resolution timer no longer requested, stop using QPC */
-    if (wPeriod <= 5 && TIME_qpcFreq.QuadPart != 0)
-        TIME_qpcFreq.QuadPart = 0;
+    if (wPeriod <= 5 && InterlockedCompareExchange64(&TIME_qpcFreq.QuadPart, 0, 0) != 0)
+        InterlockedExchange64(&TIME_qpcFreq.QuadPart, 0);
 
     if (wPeriod > MMSYSTIME_MININTERVAL)
     {
@@ -475,11 +476,13 @@ DWORD WINAPI timeGetTime(void)
     if (pFnReleaseThunkLock) pFnReleaseThunkLock(&count);
     if (pFnRestoreThunkLock) pFnRestoreThunkLock(count);
 #endif
+    LONGLONG qpcFreq = InterlockedCompareExchange64(&TIME_qpcFreq.QuadPart, 0, 0);
+
     /* Use QPC if a high-resolution timer was requested (<= 5ms) */
-    if (TIME_qpcFreq.QuadPart != 0)
+    if (qpcFreq != 0)
     {
         QueryPerformanceCounter(&perfCount);
-        return (DWORD)(perfCount.QuadPart / TIME_qpcFreq.QuadPart);
+        return (DWORD)(perfCount.QuadPart / qpcFreq);
     }
     /* Otherwise continue using GetTickCount */
     return GetTickCount();
