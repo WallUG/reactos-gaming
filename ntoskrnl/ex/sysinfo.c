@@ -895,6 +895,7 @@ ExpQuerySystemProcessInformation(
 {
     const ULONG ThreadInfoSize = Extended ? sizeof(SYSTEM_EXTENDED_THREAD_INFORMATION) : sizeof(SYSTEM_THREAD_INFORMATION);
     PSYSTEM_PROCESS_INFORMATION SpiCurrent;
+    PSYSTEM_PROCESS_INFORMATION SpiLast = NULL;
     PSYSTEM_THREAD_INFORMATION ThreadInfo;
     PSYSTEM_EXTENDED_THREAD_INFORMATION ThreadInfoEx;
     PEPROCESS Process = NULL, SystemProcess;
@@ -1100,6 +1101,7 @@ ExpQuerySystemProcessInformation(
                 TotalKernel = KeQueryRuntimeProcess(&Process->Pcb, &TotalUser);
                 SpiCurrent->UserTime.QuadPart = UInt32x32To64(TotalUser, KeMaximumIncrement);
                 SpiCurrent->KernelTime.QuadPart = UInt32x32To64(TotalKernel, KeMaximumIncrement);
+                SpiLast = SpiCurrent;
             }
 
             if (ProcessImageName)
@@ -1121,8 +1123,8 @@ Skip:
             ThreadsCount = 0;
             if ((Process == SystemProcess) || (Process == NULL))
             {
-                if (!Overflow)
-                    SpiCurrent->NextEntryOffset = 0;
+                if (!Overflow && SpiLast)
+                    SpiLast->NextEntryOffset = 0;
                 break;
             }
             else
