@@ -161,6 +161,10 @@ def run_app(args):
     if stale.exists():
         stale.unlink()
     raw = base_cache(args.base)
+    if args.copy:
+        private = work / "base-inyectada.raw"
+        subprocess.run(["cp", "--sparse=always", str(raw), str(private)], check=True)
+        raw = private
     disk = work / "disk.qcow2"
     ptype, offset = partition_offset(raw)
     print(f"partition type 0x{ptype:02x} at offset {offset}")
@@ -202,7 +206,7 @@ def run_app(args):
             path.unlink()
     stop = threading.Event()
     reader = threading.Thread(target=regtest.serial_reader,
-                              args=(serial_sock, serial_log, stop, False, None),
+                              args=(serial_sock, serial_log, stop, os.environ.get("NT6_KDB_STACK") == "1", None),
                               daemon=True)
     reader.start()
     with open(work / "qemu.log", "a", encoding="utf-8") as log:
