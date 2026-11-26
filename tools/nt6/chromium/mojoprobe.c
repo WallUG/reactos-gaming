@@ -2,6 +2,7 @@
 #include <windows.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <sddl.h>
 
 static void out(const char *fmt, ...)
 {
@@ -47,6 +48,33 @@ static int child(HANDLE h)
     return 0;
 }
 
+static HANDLE restricted_token(void)
+{
+    HANDLE token = NULL, restricted = NULL;
+    SID_AND_ATTRIBUTES restr[3];
+    TOKEN_MANDATORY_LABEL label;
+    PSID sids[4];
+    const char *text[] = { "S-1-1-0", "S-1-5-32-545", "S-1-5-12", "S-1-16-4096" };
+    int i;
+
+    for (i = 0; i < 4; i++)
+        ConvertStringSidToSidA(text[i], &sids[i]);
+    for (i = 0; i < 3; i++)
+    {
+        restr[i].Sid = sids[i];
+        restr[i].Attributes = 0;
+    }
+    OpenProcessToken(GetCurrentProcess(), TOKEN_ALL_ACCESS, &token);
+    if (!CreateRestrictedToken(token, DISABLE_MAX_PRIVILEGE, 0, NULL, 0, NULL, 3, restr, &restricted))
+        out("MOJOPROBE CreateRestrictedToken err=%lu\n", GetLastError());
+    label.Label.Sid = sids[3];
+    label.Label.Attributes = SE_GROUP_INTEGRITY;
+    if (!SetTokenInformation(restricted, TokenIntegrityLevel, &label, sizeof(label) + GetLengthSid(sids[3])))
+        out("MOJOPROBE SetTokenInformation err=%lu\n", GetLastError());
+    CloseHandle(token);
+    return restricted;
+}
+
 int main(int argc, char **argv)
 {
     char name[128], cmd[512], buf[64] = {0};
@@ -63,7 +91,7 @@ int main(int argc, char **argv)
     if (argc == 3 && !strcmp(argv[1], "--hijo"))
         return child((HANDLE)(ULONG_PTR)strtoul(argv[2], NULL, 10));
 
-    for (mode = 0; mode < 2; mode++)
+    for (mode = 0; mode < 3; mode++)
     {
         snprintf(name, sizeof(name), "\\\\.\\pipe\\mojo.%lu.%lu.%d", GetCurrentProcessId(), GetTickCount(), mode);
         server = CreateNamedPipeA(name, PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
@@ -71,7 +99,7 @@ int main(int argc, char **argv)
         client = CreateFileA(name, GENERIC_READ | GENERIC_WRITE, 0, &sa, OPEN_EXISTING,
                              SECURITY_SQOS_PRESENT | SECURITY_ANONYMOUS | FILE_FLAG_OVERLAPPED, NULL);
         ok = ConnectNamedPipe(server, &ov);
-        out("MOJOPROBE modo=%s server=%p client=%p connect=%d err=%lu\n", mode ? "lista_handles" : "herencia_simple",
+        out("MOJOPROBE modo=%s server=%p client=%p connect=%d err=%lu\n", mode == 2 ? "restringido_suspendido" : mode ? "lista_handles" : "herencia_simple",
             server, client, ok, ok ? 0 : GetLastError());
         port = CreateIoCompletionPort(server, NULL, 1, 0);
 
@@ -87,8 +115,20 @@ int main(int argc, char **argv)
         }
         GetModuleFileNameA(NULL, cmd, sizeof(cmd));
         snprintf(cmd + strlen(cmd), sizeof(cmd) - strlen(cmd), " --hijo %lu", (ULONG)(ULONG_PTR)client);
-        ok = CreateProcessA(NULL, cmd, NULL, NULL, TRUE, mode ? EXTENDED_STARTUPINFO_PRESENT : 0, NULL, NULL,
-                            &si.StartupInfo, &pi);
+        if (mode == 2)
+        {
+            HANDLE restricted = restricted_token();
+            ok = CreateProcessAsUserA(restricted, NULL, cmd, NULL, NULL, TRUE,
+                                      EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED, NULL, NULL, &si.StartupInfo, &pi);
+            if (ok)
+                ResumeThread(pi.hThread);
+            CloseHandle(restricted);
+        }
+        else
+        {
+            ok = CreateProcessA(NULL, cmd, NULL, NULL, TRUE, mode ? EXTENDED_STARTUPINFO_PRESENT : 0, NULL, NULL,
+                                &si.StartupInfo, &pi);
+        }
         out("MOJOPROBE CreateProcess=%d err=%lu\n", ok, ok ? 0 : GetLastError());
         CloseHandle(client);
 
