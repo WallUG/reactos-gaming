@@ -286,7 +286,13 @@ KiUserModeCallout(PKCALLOUT_FRAME CalloutFrame)
         {
             if (Status == STATUS_STACK_OVERFLOW)
             {
-                DPRINT1("Thread wants too much stack\n");
+                PKTHREAD Thread = KeGetCurrentThread();
+
+                DPRINT1("Thread wants too much stack: pide 0x%lx, limite 0x%lx (base 0x%lx, limite actual 0x%lx)\n",
+                        (ULONG_PTR)InitialStack,
+                        (ULONG_PTR)Thread->StackBase - KERNEL_LARGE_STACK_SIZE,
+                        (ULONG_PTR)Thread->StackBase,
+                        (ULONG_PTR)Thread->StackBase - (ULONG_PTR)Thread->StackLimit);
             }
 
             return Status;

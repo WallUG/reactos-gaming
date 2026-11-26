@@ -598,6 +598,20 @@ User32CallHookProcFromKernel(PVOID Arguments, ULONG ArgumentLength)
      }
   }
 
+  /*
+   * Un hook instalado por otro proceso tiene su WndProc en la direccion de
+   * ese proceso, que aqui no vale.  Si no se ha podido recalcular la
+   * direccion con el modulo, no se puede llamar: la llamada a un puntero
+   * nulo salta a la direccion 0 y revienta el proceso de usuario.
+   */
+  if (!Proc)
+  {
+     ERR("Hook without a valid WndProc: Id %d, Code %d, Module %S\n",
+         Common->HookId, Common->Code, Common->ModuleName);
+     if (Loaded) FreeLibrary(mod);
+     return ZwCallbackReturn(NULL, 0, STATUS_UNSUCCESSFUL);
+  }
+
   switch(Common->HookId)
   {
     case WH_CBT:
@@ -721,7 +735,15 @@ User32CallHookProcFromKernel(PVOID Arguments, ULONG ArgumentLength)
          pCWP->lParam = (LPARAM)((PCHAR)pCWP + sizeof(CWPSTRUCT));
          RtlCopyMemory( (PCHAR)pCWP + sizeof(CWPSTRUCT), &pcwps->Extra, Common->lParamSize );
       }
-      Result = Proc(Common->Code, Common->wParam, (LPARAM) pCWP);
+      _SEH2_TRY
+      {
+         Result = Proc(Common->Code, Common->wParam, (LPARAM) pCWP);
+      }
+      _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+      {
+         Hit = TRUE;
+      }
+      _SEH2_END;
       HeapFree(GetProcessHeap(), 0, pCWP);
     }
       break;
@@ -738,7 +760,15 @@ User32CallHookProcFromKernel(PVOID Arguments, ULONG ArgumentLength)
          pCWPR->lParam = (LPARAM)((PCHAR)pCWPR + sizeof(CWPRETSTRUCT));
          RtlCopyMemory( (PCHAR)pCWPR + sizeof(CWPRETSTRUCT), &pcwprs->Extra, Common->lParamSize );
       }
-      Result = Proc(Common->Code, Common->wParam, (LPARAM) pCWPR);
+      _SEH2_TRY
+      {
+         Result = Proc(Common->Code, Common->wParam, (LPARAM) pCWPR);
+      }
+      _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+      {
+         Hit = TRUE;
+      }
+      _SEH2_END;
       HeapFree(GetProcessHeap(), 0, pCWPR);
     }
       break;
@@ -764,7 +794,15 @@ User32CallHookProcFromKernel(PVOID Arguments, ULONG ArgumentLength)
       break;
     case WH_KEYBOARD:
     case WH_SHELL:
-      Result = Proc(Common->Code, Common->wParam, Common->lParam);
+      _SEH2_TRY
+      {
+         Result = Proc(Common->Code, Common->wParam, Common->lParam);
+      }
+      _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+      {
+         Hit = TRUE;
+      }
+      _SEH2_END;
       break;
     case WH_FOREGROUNDIDLE: /* <-- SEH support */
       _SEH2_TRY
