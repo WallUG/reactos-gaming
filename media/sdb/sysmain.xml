@@ -547,6 +547,13 @@
             <SHIM_REF NAME="Win10RTMVersionLie" />
         </EXE>
 
+        <EXE NAME="*" APP_NAME="Steam" VENDOR="Valve Corporation">
+            <MATCHING_FILE NAME="*">
+                <COMPANY_NAME>Valve Corporation</COMPANY_NAME>
+            </MATCHING_FILE>
+            <SHIM_REF NAME="Win10RTMVersionLie" />
+        </EXE>
+
         <EXE NAME="chrome.exe" APP_NAME="Google Chrome" VENDOR="Google LLC">
             <MATCHING_FILE NAME="*">
                 <COMPANY_NAME>Google LLC</COMPANY_NAME>
