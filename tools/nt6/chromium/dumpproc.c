@@ -14,6 +14,19 @@ int main(int argc, char **argv)
     if (argc < 3)
         return 1;
 
+    {
+        HANDLE token;
+        TOKEN_PRIVILEGES tp;
+        if (OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &token))
+        {
+            tp.PrivilegeCount = 1;
+            tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+            LookupPrivilegeValueA(NULL, "SeDebugPrivilege", &tp.Privileges[0].Luid);
+            AdjustTokenPrivileges(token, FALSE, &tp, sizeof(tp), NULL, NULL);
+            CloseHandle(token);
+        }
+    }
+
     snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
     pe.dwSize = sizeof(pe);
     for (BOOL ok = Process32First(snap, &pe); ok; ok = Process32Next(snap, &pe))
