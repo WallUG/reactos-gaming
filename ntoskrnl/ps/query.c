@@ -262,6 +262,116 @@ PspReferenceThreadForQuery(
     return Status;
 }
 
+
+#define PSP_PROCESS_HANDLE_TABLE_CLASS 58
+
+typedef struct _PSP_HANDLE_TABLE_QUERY
+{
+    PULONG Buffer;
+    ULONG Capacity;
+    ULONG Count;
+} PSP_HANDLE_TABLE_QUERY, *PPSP_HANDLE_TABLE_QUERY;
+
+static
+BOOLEAN
+NTAPI
+PspCollectHandleCallback(
+    _In_ PHANDLE_TABLE_ENTRY HandleTableEntry,
+    _In_ HANDLE Handle,
+    _In_ PVOID Context)
+{
+    PPSP_HANDLE_TABLE_QUERY Query = Context;
+
+    UNREFERENCED_PARAMETER(HandleTableEntry);
+
+    if (Query->Count < Query->Capacity)
+        Query->Buffer[Query->Count] = HandleToUlong(Handle);
+    Query->Count++;
+    return FALSE;
+}
+
+static
+NTSTATUS
+PspQueryProcessHandleTable(
+    _In_ HANDLE ProcessHandle,
+    _Out_writes_bytes_opt_(ProcessInformationLength) PVOID ProcessInformation,
+    _In_ ULONG ProcessInformationLength,
+    _Out_opt_ PULONG ReturnLength,
+    _In_ KPROCESSOR_MODE PreviousMode)
+{
+    PSP_HANDLE_TABLE_QUERY Query;
+    PEPROCESS Process;
+    PHANDLE_TABLE HandleTable;
+    NTSTATUS Status;
+    ULONG Length;
+
+    _SEH2_TRY
+    {
+        if (PreviousMode != KernelMode)
+        {
+            if (ProcessInformationLength)
+                ProbeForWrite(ProcessInformation, ProcessInformationLength, sizeof(ULONG));
+            if (ReturnLength)
+                ProbeForWriteUlong(ReturnLength);
+        }
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        _SEH2_YIELD(return _SEH2_GetExceptionCode());
+    }
+    _SEH2_END;
+
+    Status = ObReferenceObjectByHandle(ProcessHandle,
+                                       PROCESS_QUERY_INFORMATION,
+                                       PsProcessType,
+                                       PreviousMode,
+                                       (PVOID*)&Process,
+                                       NULL);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Query.Capacity = ProcessInformationLength / sizeof(ULONG);
+    Query.Count = 0;
+    Query.Buffer = NULL;
+    if (Query.Capacity)
+    {
+        Query.Buffer = ExAllocatePoolWithTag(PagedPool, Query.Capacity * sizeof(ULONG), 'hTsP');
+        if (!Query.Buffer)
+        {
+            ObDereferenceObject(Process);
+            return STATUS_INSUFFICIENT_RESOURCES;
+        }
+    }
+
+    HandleTable = ObReferenceProcessHandleTable(Process);
+    if (HandleTable)
+    {
+        ExEnumHandleTable(HandleTable, PspCollectHandleCallback, &Query, NULL);
+        ObDereferenceProcessHandleTable(Process);
+    }
+    ObDereferenceObject(Process);
+
+    Length = Query.Count * sizeof(ULONG);
+    Status = (Query.Count > Query.Capacity) ? STATUS_INFO_LENGTH_MISMATCH : STATUS_SUCCESS;
+
+    _SEH2_TRY
+    {
+        if (NT_SUCCESS(Status) && Length)
+            RtlCopyMemory(ProcessInformation, Query.Buffer, Length);
+        if (ReturnLength)
+            *ReturnLength = Length;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = _SEH2_GetExceptionCode();
+    }
+    _SEH2_END;
+
+    if (Query.Buffer)
+        ExFreePoolWithTag(Query.Buffer, 'hTsP');
+    return Status;
+}
+
 NTSTATUS
 NTAPI
 NtQueryInformationProcess(
@@ -278,6 +388,15 @@ NtQueryInformationProcess(
     ULONG Length = 0;
 
     PAGED_CODE();
+
+    if ((ULONG)ProcessInformationClass == PSP_PROCESS_HANDLE_TABLE_CLASS)
+    {
+        return PspQueryProcessHandleTable(ProcessHandle,
+                                          ProcessInformation,
+                                          ProcessInformationLength,
+                                          ReturnLength,
+                                          PreviousMode);
+    }
 
     /* Validate the information class */
     Status = DefaultQueryInfoBufferCheck(ProcessInformationClass,
