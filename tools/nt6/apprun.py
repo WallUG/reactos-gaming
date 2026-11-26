@@ -220,7 +220,7 @@ def run_app(args):
         if done_at is None and args.done_marker in text:
             done_at = now
         if now >= next_shot or (done_at and now - done_at > 1 and shots >= 0):
-            monitor_command(monitor, f"screendump -f png {work / f'shot-{shots:02d}.png'}")
+            monitor_command(monitor, f"screendump {work / f'shot-{shots:02d}.png'} -f png")
             shots += 1
             next_shot = now + args.shot_every
         if done_at and now - done_at > 3:
@@ -229,7 +229,7 @@ def run_app(args):
             print("timeout", flush=True)
             break
         time.sleep(1)
-    monitor_command(monitor, f"screendump -f png {work / 'shot-final.png'}")
+    monitor_command(monitor, f"screendump {work / 'shot-final.png'} -f png")
     process.terminate()
     try:
         process.wait(timeout=5)
