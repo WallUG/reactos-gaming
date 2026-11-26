@@ -1,6 +1,6 @@
 @echo off
-if exist C:\nt6app\c34b-ejecutado.txt goto :eof
-echo 1> C:\nt6app\c34b-ejecutado.txt
+if exist C:\nt6app\c34c-ejecutado.txt goto :eof
+echo 1> C:\nt6app\c34c-ejecutado.txt
 dbgprint NT6APP-START
 cd /d C:\nt6app
 mkdir C:\nt6app\dumps

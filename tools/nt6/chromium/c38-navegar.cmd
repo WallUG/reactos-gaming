@@ -1,6 +1,6 @@
 @echo off
-if exist C:\nt6app\c38e-ejecutado.txt goto :eof
-echo 1> C:\nt6app\c38e-ejecutado.txt
+if exist C:\nt6app\c38f-ejecutado.txt goto :eof
+echo 1> C:\nt6app\c38f-ejecutado.txt
 dbgprint NT6APP-START
 cd /d C:\nt6app
 reg add "HKLM\SYSTEM\CurrentControlSet\Control\Windows" /v ErrorMode /t REG_DWORD /d 2 /f
