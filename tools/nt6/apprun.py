@@ -66,7 +66,7 @@ def monitor_command(path, command):
         pass
 
 
-def qemu_command(disk, fmt, serial_sock, monitor, memory, smp, iso=None):
+def qemu_command(disk, fmt, serial_sock, monitor, memory, smp, iso=None, output=None):
     kvm = os.access("/dev/kvm", os.R_OK | os.W_OK)
     command = [
         "qemu-system-i386",
@@ -80,6 +80,10 @@ def qemu_command(disk, fmt, serial_sock, monitor, memory, smp, iso=None):
         command += ["-cdrom", str(iso), "-boot", "d"]
     command += [
         "-drive", f"file={disk},format={fmt},if=ide,index=0,media=disk",
+    ]
+    if output:
+        command += ["-drive", f"file={output},format=raw,if=ide,index=1,media=disk"]
+    command += [
         "-display", "none",
         "-chardev", f"socket,id=serial0,path={serial_sock},server=on,wait=off",
         "-serial", "chardev:serial0",
@@ -108,14 +112,56 @@ def make_base(args):
     return 0
 
 
+OUTPUT_SIZE = 64 * 1024 * 1024
+OUTPUT_OFFSET = 2048 * 512
+
+
+def base_cache(base):
+    base = Path(base).resolve()
+    cache = base.with_suffix(".raw")
+    if not cache.exists() or cache.stat().st_mtime < base.stat().st_mtime:
+        print(f"creando la cache del disco base {cache} (solo la primera vez)", flush=True)
+        tmp = cache.with_suffix(".raw.tmp")
+        subprocess.run(["qemu-img", "convert", "-O", "raw", str(base), str(tmp)], check=True)
+        tmp.rename(cache)
+    return cache
+
+
+def make_overlay(backing, disk):
+    if disk.exists():
+        disk.unlink()
+    subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", "-F", "raw",
+                    "-b", str(backing), str(disk)], check=True)
+
+
+def make_output_disk(path, mtools_dir, env):
+    import struct
+    sectors = OUTPUT_SIZE // 512 - 2048
+    mbr = bytearray(512)
+    mbr[446:462] = struct.pack("<B3sB3sII", 0x80, b"\0\0\0", 0x06, b"\0\0\0", 2048, sectors)
+    mbr[510:512] = b"\x55\xaa"
+    with open(path, "wb") as disk:
+        disk.write(mbr)
+        disk.truncate(OUTPUT_SIZE)
+    image = f"{path}@@{OUTPUT_OFFSET}"
+    subprocess.run([mtools_bin("mformat", mtools_dir), "-i", image, "-T", str(sectors),
+                    "-h", "16", "-s", "63", "-H", "2048", "-v", "SALIDA", "::"],
+                   env=env, check=True, capture_output=True)
+    marker = Path(path).with_suffix(".marca")
+    marker.write_text("salida nt6\r\n")
+    subprocess.run([mtools_bin("mcopy", mtools_dir), "-i", image, str(marker), "::/salida.txt"],
+                   env=env, check=True, capture_output=True)
+    marker.unlink()
+
+
 def run_app(args):
     work = args.work_dir
     work.mkdir(parents=True, exist_ok=True)
-    raw = work / "disk.raw"
-    if raw.exists():
-        raw.unlink()
-    subprocess.run(["qemu-img", "convert", "-O", "raw", str(args.base), str(raw)],
-                   check=True)
+    stale = work / "disk.raw"
+    if stale.exists():
+        stale.unlink()
+    raw = base_cache(args.base)
+    disk = work / "disk.qcow2"
     ptype, offset = partition_offset(raw)
     print(f"partition type 0x{ptype:02x} at offset {offset}")
     image = f"{raw}@@{offset}"
@@ -143,6 +189,9 @@ def run_app(args):
         subprocess.run([mtools_bin("mattrib", args.mtools_dir), "-i", image, "-r", f"::/{dst}"],
                        env=env, capture_output=True)
         mt("mcopy", "-o", src, f"::/{dst}")
+    make_overlay(raw, disk)
+    output = work / "salida.raw"
+    make_output_disk(output, args.mtools_dir, env)
 
     serial_log = work / "serial.log"
     serial_log.write_text("", encoding="utf-8")
@@ -158,7 +207,7 @@ def run_app(args):
     reader.start()
     with open(work / "qemu.log", "a", encoding="utf-8") as log:
         process = subprocess.Popen(
-            qemu_command(raw, "raw", serial_sock, monitor, args.memory, args.smp),
+            qemu_command(disk, "qcow2", serial_sock, monitor, args.memory, args.smp, output=output),
             stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
 
     started = time.monotonic()
@@ -171,7 +220,7 @@ def run_app(args):
         if done_at is None and args.done_marker in text:
             done_at = now
         if now >= next_shot or (done_at and now - done_at > 1 and shots >= 0):
-            monitor_command(monitor, f"screendump {work / f'shot-{shots:02d}.ppm'}")
+            monitor_command(monitor, f"screendump -f png {work / f'shot-{shots:02d}.png'}")
             shots += 1
             next_shot = now + args.shot_every
         if done_at and now - done_at > 3:
@@ -180,7 +229,7 @@ def run_app(args):
             print("timeout", flush=True)
             break
         time.sleep(1)
-    monitor_command(monitor, f"screendump {work / 'shot-final.ppm'}")
+    monitor_command(monitor, f"screendump -f png {work / 'shot-final.png'}")
     process.terminate()
     try:
         process.wait(timeout=5)
@@ -189,7 +238,7 @@ def run_app(args):
     stop.set()
     reader.join(timeout=2)
     if not args.keep_disk:
-        raw.unlink()
+        disk.unlink()
     print(f"serial log: {serial_log}")
     print(f"finished: {done_at is not None}")
     return 0 if done_at is not None else 2
