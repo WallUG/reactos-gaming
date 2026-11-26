@@ -39,7 +39,6 @@ typedef struct _COND_VAR_WAIT_ENTRY
 
 /* GLOBALS *******************************************************************/
 
-static HANDLE CondVarKeyedEventHandle = NULL;
 
 /* INTERNAL FUNCTIONS ********************************************************/
 
@@ -268,7 +267,6 @@ InternalWake(IN OUT PRTL_CONDITION_VARIABLE ConditionVariable,
     LARGE_INTEGER Timeout;
     PCOND_VAR_WAIT_ENTRY RemoveOnUnlockEntry;
 
-    ASSERT(CondVarKeyedEventHandle != NULL);
 
     if (HeadEntry == NULL)
     {
@@ -304,7 +302,7 @@ InternalWake(IN OUT PRTL_CONDITION_VARIABLE ConditionVariable,
 
         /* Wake the thread associated with this event. We will
            immediately return if we failed (zero timeout). */
-        Status = NtReleaseKeyedEvent(CondVarKeyedEventHandle,
+        Status = NtReleaseKeyedEvent(NULL,
                                      &Entry->WaitKey,
                                      FALSE,
                                      &Timeout);
@@ -312,7 +310,6 @@ InternalWake(IN OUT PRTL_CONDITION_VARIABLE ConditionVariable,
         if (!NT_SUCCESS(Status))
         {
             /* We failed to wake a thread. We'll keep trying. */
-            ASSERT(STATUS_INVALID_HANDLE != Status);
             continue;
         }
 
@@ -377,7 +374,6 @@ InternalSleep(IN OUT PRTL_CONDITION_VARIABLE ConditionVariable,
     COND_VAR_WAIT_ENTRY OwnEntry;
     NTSTATUS Status;
 
-    ASSERT(CondVarKeyedEventHandle != NULL);
     ASSERT((CriticalSection == NULL) != (SRWLock == NULL));
 
     RtlZeroMemory(&OwnEntry, sizeof(OwnEntry));
@@ -405,12 +401,18 @@ InternalSleep(IN OUT PRTL_CONDITION_VARIABLE ConditionVariable,
     }
 
     /* Now sleep using the caller provided timeout. */
-    Status = NtWaitForKeyedEvent(CondVarKeyedEventHandle,
+    Status = NtWaitForKeyedEvent(NULL,
                                  &OwnEntry.WaitKey,
                                  FALSE,
                                  (PLARGE_INTEGER)TimeOut);
 
-    ASSERT(STATUS_INVALID_HANDLE != Status);
+    /*
+     * Do not assert on STATUS_INVALID_HANDLE here. The wait uses the kernel's
+     * default keyed event, which cannot be invalidated, but a process that is
+     * shutting down may still have its waits aborted, and that must not turn
+     * into a crash of the calling process. The status is returned to the
+     * caller, which is what Windows does as well.
+     */
 
     if (!*InternalGetListRemovalHandledFlag(&OwnEntry))
     {
@@ -459,17 +461,33 @@ VOID
 NTAPI
 RtlpInitializeKeyedEvent(VOID)
 {
-    if (CondVarKeyedEventHandle != NULL) return;
-    NtCreateKeyedEvent(&CondVarKeyedEventHandle, EVENT_ALL_ACCESS, NULL, 0);
+    /*
+     * Condition variables now use the kernel's default keyed event, which is
+     * passed to NtWaitForKeyedEvent and NtReleaseKeyedEvent as a NULL handle.
+     *
+     * We used to create one keyed event per process and keep it in a global
+     * handle. That handle lives in the handle table of the process, and the
+     * table is cleared while the process is still running its exit path, so
+     * the wait could fail with STATUS_INVALID_HANDLE and trip the assertion
+     * below. The default keyed event is a kernel global that is never closed,
+     * so it cannot be invalidated this way.
+     *
+     * There is no risk of a process waking up a condition variable of another
+     * process: the default keyed event is also used for the kernel's
+     * out-of-memory critical sections, whose keys are kernel addresses, while
+     * the keys of the condition variables are user mode addresses.
+     *
+     * These two functions are kept because they are part of the internal
+     * interface of ntdll and are called by the loader and by the version lie
+     * shims.
+     */
 }
 
 VOID
 NTAPI
 RtlpCloseKeyedEvent(VOID)
 {
-    if (CondVarKeyedEventHandle == NULL) return;
-    NtClose(CondVarKeyedEventHandle);
-    CondVarKeyedEventHandle = NULL;
+    /* See RtlpInitializeKeyedEvent: there is no handle to close anymore. */
 }
 
 /* EXPORTED FUNCTIONS ********************************************************/
