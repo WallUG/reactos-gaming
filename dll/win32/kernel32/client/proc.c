@@ -2010,6 +2010,21 @@ WriteProcessMemory(IN HANDLE hProcess,
     }
     else
     {
+        NTSTATUS WriteStatus;
+        SIZE_T Written = 0;
+
+        WriteStatus = NtWriteVirtualMemory(hProcess,
+                                           lpBaseAddress,
+                                           (LPVOID)lpBuffer,
+                                           nSize,
+                                           &Written);
+        if (lpNumberOfBytesWritten) *lpNumberOfBytesWritten = Written;
+        if (NT_SUCCESS(WriteStatus))
+        {
+            NtFlushInstructionCache(hProcess, lpBaseAddress, nSize);
+            return TRUE;
+        }
+
         /* We failed */
         BaseSetLastNTError(Status);
         return FALSE;
