@@ -2216,6 +2216,40 @@ DxgWddmGetSharedPrimaryHandle(
     return s_SharedPrimaryHandle ? STATUS_SUCCESS : STATUS_INSUFFICIENT_RESOURCES;
 }
 
+/*
+ * Busca el dispositivo del miniport que corresponde a un adaptador, entre los
+ * que creo el proceso actual.  El driver de NVIDIA usa un solo dispositivo por
+ * proceso, asi que con esto basta.
+ */
+static
+PDXGKRNL_DEVICE_ENTRY
+DxgWddmFindDefaultDevice(
+    _In_ D3DKMT_HANDLE hAdapter)
+{
+    ULONG i;
+
+    for (i = 0; i < DXGKRNL_MAX_DEVICES; i++)
+    {
+        PDXGKRNL_DEVICE_ENTRY Dev = &DxgDevices[i];
+
+        if (!Dev->InUse)
+            continue;
+
+        if (Dev->hAdapter != hAdapter)
+            continue;
+
+        if (Dev->OwnerProcessId != PsGetCurrentProcessId())
+            continue;
+
+        if (!Dev->MiniportDeviceHandle)
+            continue;
+
+        return Dev;
+    }
+
+    return NULL;
+}
+
 NTSTATUS
 DxgWddmEscape(
     _In_ const D3DKMT_ESCAPE *pEscape)
@@ -2242,6 +2276,24 @@ DxgWddmEscape(
         if (!Dev || Dev->OwnerProcessId != PsGetCurrentProcessId())
             return STATUS_INVALID_HANDLE;
         Arg.hDevice = Dev->MiniportDeviceHandle;
+    }
+    else
+    {
+        /*
+         * El ICD de OpenGL de NVIDIA manda sus escapes sin hDevice (solo con
+         * el hAdapter), porque en su momento todavia no ha creado el device.
+         * El miniport necesita el hDevice para saber sobre que dispositivo
+         * trabaja, asi que se le da el del proceso actual.  Sin esto, esos
+         * escapes se responden con STATUS_INVALID_PARAMETER y el ICD se queda
+         * sin configurar, que es lo que hacia que el contexto grafico de la
+         * GPU se quedara sin direccion (valor 0) y el motor grafico cargara
+         * desde la direccion 0.
+         */
+        PDXGKRNL_DEVICE_ENTRY Dev = DxgWddmFindDefaultDevice(pEscape->hAdapter);
+        if (Dev)
+        {
+            Arg.hDevice = Dev->MiniportDeviceHandle;
+        }
     }
 
     if (pEscape->hContext)
