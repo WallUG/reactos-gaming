@@ -184,6 +184,8 @@ SetThreadInformation(
     return FALSE;
 }
 
+static volatile LONG BasepMitigationFlags[64];
+
 static
 SIZE_T
 BasepMitigationPolicySize(
@@ -269,6 +271,12 @@ GetProcessMitigationPolicy(
         return FALSE;
 
     RtlZeroMemory(lpBuffer, dwLength);
+    if (MitigationPolicy != ProcessMitigationOptionsMask &&
+        (ULONG)MitigationPolicy < ARRAYSIZE(BasepMitigationFlags) &&
+        (hProcess == NtCurrentProcess() || GetProcessId(hProcess) == GetCurrentProcessId()))
+    {
+        *(PDWORD)lpBuffer = (DWORD)BasepMitigationFlags[MitigationPolicy];
+    }
     return TRUE;
 }
 
@@ -326,11 +334,14 @@ SetProcessMitigationPolicy(
         return TRUE;
     }
 
-    if (*(PDWORD)lpBuffer == 0)
-        return TRUE;
+    if ((ULONG)MitigationPolicy >= ARRAYSIZE(BasepMitigationFlags))
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
 
-    SetLastError(ERROR_NOT_SUPPORTED);
-    return FALSE;
+    InterlockedOr(&BasepMitigationFlags[MitigationPolicy], (LONG)*(PDWORD)lpBuffer);
+    return TRUE;
 }
 
 BOOL
