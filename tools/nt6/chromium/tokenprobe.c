@@ -72,6 +72,21 @@ int main(void)
     ok = OpenProcessToken(GetCurrentProcess(), TOKEN_ALL_ACCESS, &token);
     out("TOKENPROBE OpenProcessToken=%d err=%lu\n", ok, ok ? 0 : GetLastError());
     query_integrity(token, "proceso");
+    {
+        BYTE aclbuf[64];
+        PACL acl = (PACL)aclbuf;
+        PSID low = sid_from("S-1-16-4096");
+        BOOL okacl = InitializeAcl(acl, sizeof(aclbuf), ACL_REVISION);
+        BOOL okace;
+        ACE_HEADER *ace = NULL;
+
+        SetLastError(0);
+        okace = AddMandatoryAce(acl, ACL_REVISION, 0, SYSTEM_MANDATORY_LABEL_NO_WRITE_UP, low);
+        out("TOKENPROBE AddMandatoryAce=%d err=%lu init=%d\n", okace, okace ? 0 : GetLastError(), okacl);
+        if (okace && GetAce(acl, 0, (LPVOID *)&ace))
+            out("TOKENPROBE ace tipo=%u tam=%u mascara=%lu acl_cuenta=%u\n", ace->AceType, ace->AceSize,
+                ((SYSTEM_MANDATORY_LABEL_ACE *)ace)->Mask, acl->AceCount);
+    }
     ok = GetTokenInformation(token, TokenGroups, groups, sizeof(groupsbuf), &len);
     out("TOKENPROBE TokenGroups=%d count=%lu err=%lu\n", ok, ok ? groups->GroupCount : 0, ok ? 0 : GetLastError());
     GetTokenInformation(token, TokenUser, user, sizeof(userbuf), &len);
