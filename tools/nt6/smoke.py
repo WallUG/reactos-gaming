@@ -175,14 +175,18 @@ def main():
 
     kvm = use_kvm()
     iso_sha256 = sha256(args.iso)
+    # The machine is the same one that is used for the tests on the real board:
+    # q35 with an EHCI controller and a USB keyboard and mouse. The CPU is
+    # qemu32 and not host, because the nested virtualization of WSL2 does not
+    # expose the host CPU features and the guest does not boot with it.
     command = [
         args.qemu,
         "-accel",
         "kvm" if kvm else "tcg",
         "-cpu",
-        "host" if kvm else "qemu32",
+        "qemu32",
         "-M",
-        "pc",
+        "q35",
         "-m",
         str(args.memory),
         "-smp",
@@ -193,6 +197,12 @@ def main():
         "d",
         "-drive",
         f"file={disk},format=qcow2,if=ide,index=0,media=disk,snapshot=on",
+        "-device",
+        "ich9-usb-ehci1,id=usb",
+        "-device",
+        "usb-kbd,bus=usb.0",
+        "-device",
+        "usb-mouse,bus=usb.0",
         "-display",
         "none",
         "-serial",
