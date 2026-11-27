@@ -1605,14 +1605,16 @@ MiQueryAddressState(IN PVOID Va,
                 /* Get protection state of this page */
                 Protect = MiGetPageProtection(PointerPte);
 
-                /* Check if this is an image-backed VAD */
+                /* Prototype PTE in a section-backed VAD: MiGetPageProtection
+                 * already resolved the underlying protection; treat zero
+                 * protection (decommitted/unbacked) as reserved. */
                 if ((TempPte.u.Soft.Valid == 0) &&
                     (TempPte.u.Soft.Prototype == 1) &&
                     (Vad->u.VadFlags.PrivateMemory == 0) &&
                     (Vad->ControlArea))
                 {
-                    DPRINT1("Not supported\n");
-                    ASSERT(FALSE);
+                    if (Protect == 0)
+                        State = MEM_RESERVE;
                 }
             }
         }
