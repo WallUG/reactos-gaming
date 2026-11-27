@@ -15,6 +15,7 @@
 /* GLOBALS *******************************************************************/
 
 static ULONG KdbgNextApiNumber = DbgKdContinueApi;
+static USHORT KdbgProcessor = 0;
 static CONTEXT KdbgContext;
 static EXCEPTION_RECORD64 KdbgExceptionRecord;
 static BOOLEAN KdbgFirstChanceException;
@@ -94,6 +95,7 @@ KdSendPacket(
         else if (WaitStateChange->NewState == DbgKdExceptionStateChange)
         {
             KdbgNextApiNumber = DbgKdGetContextApi;
+            KdbgProcessor = WaitStateChange->Processor;
             KdbgExceptionRecord = WaitStateChange->u.Exception.ExceptionRecord;
             KdbgFirstChanceException = WaitStateChange->u.Exception.FirstChance;
             return;
@@ -173,6 +175,7 @@ KdReceivePacket(
     {
         PDBGKD_MANIPULATE_STATE64 ManipulateState = (PDBGKD_MANIPULATE_STATE64)MessageHeader->Buffer;
         RtlZeroMemory(MessageHeader->Buffer, MessageHeader->MaximumLength);
+        ManipulateState->Processor = KdbgProcessor;
         if (KdbgNextApiNumber == DbgKdGetContextApi)
         {
             ManipulateState->ApiNumber = DbgKdGetContextApi;
