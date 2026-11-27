@@ -2437,8 +2437,8 @@ NtSetInformationThread(
     if (!NT_SUCCESS(Status))
     {
 #if DBG
-        DPRINT1("NtSetInformationThread(ThreadInformationClass: %s): Class validation failed! (Status: 0x%lx)\n",
-                PspDumpThreadInfoClassName(ThreadInformationClass), Status);
+        DPRINT("NtSetInformationThread(ThreadInformationClass: %s): Class validation failed! (Status: 0x%lx)\n",
+               PspDumpThreadInfoClassName(ThreadInformationClass), Status);
 #endif
         return Status;
     }

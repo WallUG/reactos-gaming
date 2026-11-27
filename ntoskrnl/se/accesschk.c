@@ -1119,7 +1119,7 @@ SepAccessCheckWorker(
         }
         else
         {
-            DPRINT1("The DACL has no ACEs and the caller has no previously granted access!\n");
+            DPRINT("The DACL has no ACEs and the caller has no previously granted access!\n");
             PreviouslyGrantedAccess = 0;
             Status = STATUS_ACCESS_DENIED;
         }
