@@ -154,6 +154,16 @@ else()
     add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/livecd/unattend.inf DESTINATION reactos NO_CAB FOR livecd)
 endif()
 
+if(NT6_MESA_DIR)
+    # Optional prebuilt x86 Mesa3D LLVMpipe fallback ICD (mesa_llvmpipe.dll and
+    # any companion DLLs such as libgallium_wgl.dll). Loaded by opengl32.dll
+    # only when no XDDM/WDDM hardware ICD (e.g. nvoglv32.dll) is active.
+    file(GLOB _nt6_mesa_dlls "${NT6_MESA_DIR}/*.dll")
+    foreach(_mesa_dll ${_nt6_mesa_dlls})
+        add_cd_file(FILE ${_mesa_dll} DESTINATION reactos/system32 FOR all)
+    endforeach()
+endif()
+
 # LiveImage shortcuts
 add_custom_target(livecd_links)
 function(add_livecd_shortcut name path)

@@ -277,6 +277,18 @@ custom_end:
             IsWddmIcd = TRUE;
             pDrvInfo = &DrvInfo;
         }
+        else if (SearchPathW(NULL, L"mesa_llvmpipe.dll", NULL, 0, NULL, NULL) > 0)
+        {
+            /* Software fallback ICD (Mesa3D LLVMpipe): only used when neither
+             * an XDDM nor a WDDM hardware driver (e.g. nvoglv32.dll) is active. */
+            ZeroMemory(&DrvInfo, sizeof(DrvInfo));
+            DrvInfo.Version = 2;
+            DrvInfo.DriverVersion = 1;
+            wcscpy(DrvInfo.DriverName, L"mesa_llvmpipe.dll");
+            Flags = 0;
+            IsWddmIcd = TRUE;
+            pDrvInfo = &DrvInfo;
+        }
         else
         {
             /* Driver doesn't support opengl */
