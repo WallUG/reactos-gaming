@@ -258,9 +258,13 @@ def run_qemu(iso, disk, serial_log, monitor, timeout, work_dir, memory=2048, smp
         serial_sock.unlink()
     command = [
         "qemu-system-i386",
+        # The same machine that is used for the tests on the real board: q35
+        # with an EHCI controller. The CPU is qemu32 and not host, because the
+        # nested virtualization of WSL2 does not expose the host CPU features
+        # and the guest does not boot with them.
         "-accel", "kvm" if kvm else "tcg",
-        "-cpu", "host" if kvm else "qemu32",
-        "-M", "pc",
+        "-cpu", "qemu32",
+        "-M", "q35",
         "-m", str(memory),
         "-smp", str(smp),
     ]
@@ -268,6 +272,9 @@ def run_qemu(iso, disk, serial_log, monitor, timeout, work_dir, memory=2048, smp
         command += ["-cdrom", str(iso), "-boot", "d"]
     command += [
         "-drive", f"file={disk},format=qcow2,if=ide,index=0,media=disk",
+        "-device", "ich9-usb-ehci1,id=usb",
+        "-device", "usb-kbd,bus=usb.0",
+        "-device", "usb-mouse,bus=usb.0",
         "-display", "none",
         "-chardev", f"socket,id=serial0,path={serial_sock},server=on,wait=off",
         "-serial", "chardev:serial0",
