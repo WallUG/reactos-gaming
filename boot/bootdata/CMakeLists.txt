@@ -29,6 +29,15 @@ endif()
 # el problema no es del driver de la GPU sino de lo que hay debajo.
 option(NT6_NVIDIA_DRIVER "Incluir el driver propietario de NVIDIA en la imagen" ON)
 
+#
+# Con -DNT6_CHROME_AUTORUN=ON la imagen se instala sola, sin preguntar nada, y
+# al terminar instala Google Chrome y lo abre. Sirve para probar el
+# navegador en la maquina sin tener que tocar el raton. El instalador de
+# Chrome se indica con -DNT6_CHROME_INSTALLER=<ruta al fichero>, que no se
+# guarda en el repositorio porque son 160 MB.
+option(NT6_CHROME_AUTORUN "Instalar Google Chrome y abrirlo al terminar la instalacion" OFF)
+set(NT6_CHROME_INSTALLER "" CACHE FILEPATH "Instalador de Google Chrome para la imagen")
+
 if(DLL_EXPORT_VERSION GREATER_EQUAL 0x600 AND NT6_NVIDIA_DRIVER AND
    EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/livecd/nvlddmkm.sys)
     add_registry_inf(hivesys-nvlddmkm.inf)
@@ -113,7 +122,17 @@ else()
 endif()
 
 # Unattend
-add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/bootcd/unattend.inf DESTINATION reactos NO_CAB FOR bootcd)
+if(NT6_CHROME_AUTORUN)
+    # This image installs itself without asking and then installs Google Chrome
+    # and opens it, so that the browser can be tried on the machine.
+    add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/bootcd/unattend-chrome.inf DESTINATION reactos NO_CAB FOR bootcd)
+    add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/livecd/nt6chrome.cmd DESTINATION reactos/bin NO_CAB FOR bootcd)
+    if(NT6_CHROME_INSTALLER)
+        add_cd_file(FILE ${NT6_CHROME_INSTALLER} DESTINATION reactos/bin NO_CAB FOR bootcd)
+    endif()
+else()
+    add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/bootcd/unattend.inf DESTINATION reactos NO_CAB FOR bootcd)
+endif()
 if(NT6_REGTEST)
     add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/bootcdregtest_nt6/unattend.inf DESTINATION reactos NO_CAB FOR regtest)
 else()

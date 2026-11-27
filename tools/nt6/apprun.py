@@ -70,9 +70,13 @@ def qemu_command(disk, fmt, serial_sock, monitor, memory, smp, iso=None, output=
     kvm = os.access("/dev/kvm", os.R_OK | os.W_OK)
     command = [
         "qemu-system-i386",
+        # The same machine that is used for the tests on the real board: q35
+        # with an EHCI controller. The CPU is qemu32 and not host, because the
+        # nested virtualization of WSL2 does not expose the host CPU features
+        # and the guest does not boot with them.
         "-accel", "kvm" if kvm else "tcg",
-        "-cpu", "host" if kvm else "qemu32",
-        "-M", "pc",
+        "-cpu", "qemu32",
+        "-M", "q35",
         "-m", str(memory),
         "-smp", str(smp),
     ]
@@ -80,6 +84,9 @@ def qemu_command(disk, fmt, serial_sock, monitor, memory, smp, iso=None, output=
         command += ["-cdrom", str(iso), "-boot", "d"]
     command += [
         "-drive", f"file={disk},format={fmt},if=ide,index=0,media=disk",
+        "-device", "ich9-usb-ehci1,id=usb",
+        "-device", "usb-kbd,bus=usb.0",
+        "-device", "usb-mouse,bus=usb.0",
     ]
     if output:
         command += ["-drive", f"file={output},format=raw,if=ide,index=1,media=disk"]
