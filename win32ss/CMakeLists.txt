@@ -4,8 +4,16 @@ set(USE_DIBLIB FALSE)
 # Give WIN32 subsystem its own project.
 PROJECT(WIN32SS)
 
+# The Desktop Window Manager. It is a port of the Windows MIL core and it only
+# builds in debug: the debug analysis members it uses are only defined there,
+# so a release build has to leave it out.
+option(DWM "Build the Desktop Window Manager" ON)
+
 add_subdirectory(drivers)
-add_subdirectory(dwm)
+
+if(DWM)
+    add_subdirectory(dwm)
+endif()
 
 if(USE_DIBLIB)
     add_subdirectory(gdi/diblib)
