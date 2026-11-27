@@ -247,7 +247,7 @@ BOOL UserSetCursorPos( INT x, INT y, DWORD flags, ULONG_PTR dwExtraInfo, BOOL Ho
     {
         static ULONG s_SetPosCount = 0;
         if (++s_SetPosCount <= 3 || (s_SetPosCount % 240) == 0)
-            ERR("GAMING-MOUSE SetCursorPos #%lu (%d,%d) hook %d\n", s_SetPosCount, x, y, (int)Hook);
+            TRACE("GAMING-MOUSE SetCursorPos #%lu (%d,%d) hook %d\n", s_SetPosCount, x, y, (int)Hook);
     }
 
     if (!(DesktopWindow = UserGetDesktopWindow()))

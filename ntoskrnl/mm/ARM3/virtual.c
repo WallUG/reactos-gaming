@@ -4602,7 +4602,7 @@ NtAllocateVirtualMemory(IN HANDLE ProcessHandle,
     /* Make sure the allocation isn't past the VAD area */
     if (PBaseAddress > MM_HIGHEST_VAD_ADDRESS)
     {
-        DPRINT1("Virtual allocation base above User Space\n");
+        DPRINT("Virtual allocation base above User Space\n");
         return STATUS_INVALID_PARAMETER_2;
     }
 
@@ -4781,7 +4781,7 @@ NtAllocateVirtualMemory(IN HANDLE ProcessHandle,
                                AllocationType);
         if (!NT_SUCCESS(Status))
         {
-            DPRINT1("Failed to insert the VAD!\n");
+            DPRINT("Failed to insert the VAD!\n");
             ExFreePoolWithTag(Vad, 'SdaV');
             goto FailPathNoLock;
         }

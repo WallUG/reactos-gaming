@@ -1359,37 +1359,12 @@ KiCheckForSListFault(PKTRAP_FRAME TrapFrame)
 
         /* Check if either the Next pointer or the Sequence member in the
            S-List-header has changed. If any of these has changed, we restart
-           the operation. Otherwise we only have a bogus pointer and let the
-           page fault handler deal with it. */
-        /* Traza del fallo original: sin esto, cuando la cabecera de la
-           lista esta corrupta el doble fallo se come la traza y solo queda
-           la direccion del manejador. */
-        DPRINT1("S-List fault: EIP=%p EBP=%p EAX=%p EDX=%p cabecera=%p\n",
-                (PVOID)TrapFrame->Eip, (PVOID)TrapFrame->Ebp,
-                (PVOID)TrapFrame->Eax, (PVOID)TrapFrame->Edx,
-                (PVOID)TrapFrame->Ebp);
-
-        /*
-         * Volcado de la pila: si el fallo viene de un desbordamiento (una
-         * recursion infinita), la direccion de retorno que se repite es
-         * justo el punto donde se recurre.
-         */
-        {
-            ULONG_PTR *Stack = (ULONG_PTR *)KeGetTrapFrameStackRegister(TrapFrame);
-            ULONG i;
-
-            DPRINT1("S-List fault: pila en %p:", (PVOID)Stack);
-            for (i = 0; i < 48; i++)
-            {
-                DPRINT1(" %p", (PVOID)Stack[i]);
-            }
-            DPRINT1("\n");
-        }
-
+           the operation silently (normal SMP lock-free race). Otherwise we
+           have a real bogus pointer: dump the diagnostic before faulting. */
         if ((SListHeader.LowPart != TrapFrame->Eax) ||
             (SListHeader.HighPart != TrapFrame->Edx))
         {
-            DPRINT1("*** Got an S-List-Fault ***\n");
+            DPRINT("*** Got an S-List-Fault ***\n");
             KeGetCurrentThread()->SListFaultCount++;
 
             /* Restart the operation */
@@ -1397,6 +1372,11 @@ KiCheckForSListFault(PKTRAP_FRAME TrapFrame)
 
             return TRUE;
         }
+
+        DPRINT1("S-List fault (bogus): EIP=%p EBP=%p EAX=%p EDX=%p cabecera=%p\n",
+                (PVOID)TrapFrame->Eip, (PVOID)TrapFrame->Ebp,
+                (PVOID)TrapFrame->Eax, (PVOID)TrapFrame->Edx,
+                (PVOID)TrapFrame->Ebp);
     }
 
     return FALSE;

@@ -59,8 +59,8 @@ GdiProcessDestroy(PEPROCESS Process)
      * MmDeleteProcessAddressSpace can fault). Correlate with PDETBL. */
     if (Process->Peb)
     {
-        ERR("GDIDESTROY GdiSharedHandleTable=%p\n",
-            Process->Peb->GdiSharedHandleTable);
+        TRACE("GDIDESTROY GdiSharedHandleTable=%p\n",
+              Process->Peb->GdiSharedHandleTable);
     }
 
     /* Unmap the shared GDI handle table view (mapped in GdiProcessCreate).
