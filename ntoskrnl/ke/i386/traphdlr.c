@@ -580,6 +580,8 @@ KiTrap02Handler(VOID)
     /* Handled, return from interrupt */
 }
 
+NT6_DIAG_TRAP Nt6DiagTrap[MAXIMUM_PROCESSORS];
+
 DECLSPEC_NORETURN
 VOID
 FASTCALL
@@ -587,6 +589,16 @@ KiTrap03Handler(IN PKTRAP_FRAME TrapFrame)
 {
     /* Save trap frame */
     KiEnterTrap(TrapFrame);
+
+    {
+        ULONG Cpu = KeGetCurrentProcessorNumber();
+        Nt6DiagTrap[Cpu].Count3++;
+        Nt6DiagTrap[Cpu].Eip3 = TrapFrame->Eip;
+        Nt6DiagTrap[Cpu].Cs3 = TrapFrame->SegCs;
+        Nt6DiagTrap[Cpu].Prev3 = ((TrapFrame->SegCs & MODE_MASK) == KernelMode) ?
+                                 *(PUCHAR)(TrapFrame->Eip - 1) : 0xEE;
+        Nt6DiagTrap[Cpu].Thread3 = (ULONG_PTR)KeGetCurrentThread();
+    }
 
     /* Continue with the common handler */
     KiDebugHandler(TrapFrame, BREAKPOINT_BREAK, 0, 0);
@@ -1780,6 +1792,13 @@ KiDebugServiceHandler(IN PKTRAP_FRAME TrapFrame)
 {
     /* Save trap frame */
     KiEnterTrap(TrapFrame);
+
+    {
+        ULONG Cpu = KeGetCurrentProcessorNumber();
+        Nt6DiagTrap[Cpu].Count2d++;
+        Nt6DiagTrap[Cpu].Eip2d = TrapFrame->Eip;
+        Nt6DiagTrap[Cpu].Service2d = TrapFrame->Eax;
+    }
 
     /* Increment EIP to skip the INT3 instruction */
     TrapFrame->Eip++;

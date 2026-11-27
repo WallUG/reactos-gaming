@@ -1,5 +1,19 @@
 #pragma once
 
+typedef struct _NT6_DIAG_TRAP
+{
+    ULONG Count3;
+    ULONG_PTR Eip3;
+    ULONG Cs3;
+    UCHAR Prev3;
+    ULONG_PTR Thread3;
+    ULONG Count2d;
+    ULONG_PTR Eip2d;
+    ULONG Service2d;
+} NT6_DIAG_TRAP;
+
+extern NT6_DIAG_TRAP Nt6DiagTrap[];
+
 /* INCLUDES *****************************************************************/
 
 #include "arch/ke.h"

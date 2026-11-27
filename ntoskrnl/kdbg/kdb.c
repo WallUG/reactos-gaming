@@ -1507,6 +1507,22 @@ KdbEnterDebuggerException(
 
         KdbPrintf("\nEntered debugger on embedded INT3 at 0x%04x:0x%p.\n",
                   Context->SegCs & 0xffff, KeGetContextPc(Context));
+        {
+            ULONG i;
+            KdbPrintf("NT6DIAG cpu=%lu addr=%I64x nparams=%lu info0=%I64x mode=%d first=%d thread=%p\n",
+                      KeGetCurrentProcessorNumber(), ExceptionRecord->ExceptionAddress,
+                      ExceptionRecord->NumberParameters,
+                      ExceptionRecord->ExceptionInformation[0],
+                      PreviousMode, FirstChance, KeGetCurrentThread());
+            for (i = 0; i < (ULONG)KeNumberProcessors; i++)
+            {
+                KdbPrintf("NT6DIAG cpu%lu int3: n=%lu eip=%p cs=%lx prev=%02x thread=%p | int2d: n=%lu eip=%p svc=%lu\n",
+                          i, Nt6DiagTrap[i].Count3, (PVOID)Nt6DiagTrap[i].Eip3,
+                          Nt6DiagTrap[i].Cs3, Nt6DiagTrap[i].Prev3,
+                          (PVOID)Nt6DiagTrap[i].Thread3, Nt6DiagTrap[i].Count2d,
+                          (PVOID)Nt6DiagTrap[i].Eip2d, Nt6DiagTrap[i].Service2d);
+            }
+        }
 EnterKdbg:;
     }
     else
