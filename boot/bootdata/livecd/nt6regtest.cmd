@@ -3,6 +3,15 @@ rem El marcador va al puerto de depuracion (y no a la consola) para poder
 rem saber desde el log de serie cuando arranca el script.
 dbgprint NT6REGTEST-START
 
+rem Las variables de condicion del RTL: la espera y el despertar tienen que
+rem emparejarse en el mismo evento con clave, y una espera con plazo tiene que
+rem expirar sin colgar el proceso. Este grupo es el que vigila que un proceso
+rem que se esta cerrando no se coma un assert al esperar.
+if exist "%WINDIR%\bin\kernel32_winetest.exe" (
+    dbgprint NT6SUITE kernel32_winetest sync
+    dbgprint --process --timeout 300 "%WINDIR%\bin\kernel32_winetest.exe sync"
+)
+
 if exist "%WINDIR%\bin\nt6smp_apitest.exe" (
     dbgprint NT6SUITE Nt6SmpParallelism
     dbgprint --process --timeout 180 "%WINDIR%\bin\nt6smp_apitest.exe Nt6SmpParallelism"
