@@ -270,6 +270,9 @@ KiInitMachineDependent(VOID)
                 /* Now set the kernel mask */
                 KiMXCsrMask &= MXCsrMask;
             }
+
+            /* Set CR0 features (including CR0.WP for Copy-On-Write) on EVERY CPU */
+            KiSetCR0Bits();
         }
     }
 
@@ -282,9 +285,6 @@ KiInitMachineDependent(VOID)
         /* FIXME: TODO */
         DPRINT1("ISR Time Limit not yet supported\n");
     }
-
-    /* Set CR0 features based on detected CPU */
-    KiSetCR0Bits();
 }
 
 CODE_SEG("INIT")
