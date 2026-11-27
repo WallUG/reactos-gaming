@@ -125,10 +125,17 @@ endif()
 if(NT6_CHROME_AUTORUN)
     # This image installs itself without asking and then installs Google Chrome
     # and opens it, so that the browser can be tried on the machine.
-    add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/bootcd/unattend-chrome.inf DESTINATION reactos NO_CAB FOR bootcd)
-    add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/livecd/nt6chrome.cmd DESTINATION reactos/bin NO_CAB FOR bootcd)
+    # The file has to be called unattend.inf: the live environment looks for
+    # the installer in the directory of its architecture and reads the
+    # unattended file from there.
+    add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/bootcd/unattend-chrome.inf DESTINATION reactos NO_CAB NAME_ON_CD unattend.inf FOR bootcd)
+    # The script and the installer go inside the cabinet, not loose on the CD:
+    # only what is in the cabinet is copied to the disk when the system is
+    # installed, and the unattended script runs after the installation, when
+    # the CD may not be there anymore.
+    add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/livecd/nt6chrome.cmd DESTINATION reactos/bin FOR bootcd)
     if(NT6_CHROME_INSTALLER)
-        add_cd_file(FILE ${NT6_CHROME_INSTALLER} DESTINATION reactos/bin NO_CAB FOR bootcd)
+        add_cd_file(FILE ${NT6_CHROME_INSTALLER} DESTINATION reactos/bin FOR bootcd)
     endif()
 else()
     add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/bootcd/unattend.inf DESTINATION reactos NO_CAB FOR bootcd)
@@ -138,7 +145,14 @@ if(NT6_REGTEST)
 else()
     add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/bootcdregtest/unattend.inf DESTINATION reactos NO_CAB FOR regtest)
 endif()
-add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/livecd/unattend.inf DESTINATION reactos NO_CAB FOR livecd)
+if(NT6_CHROME_AUTORUN)
+    # The live environment falls back to the system directory when it does not
+    # find the installer, so the unattended file has to be the same in both
+    # places.
+    add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/bootcd/unattend-chrome.inf DESTINATION reactos NO_CAB FOR livecd)
+else()
+    add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/livecd/unattend.inf DESTINATION reactos NO_CAB FOR livecd)
+endif()
 
 # LiveImage shortcuts
 add_custom_target(livecd_links)
