@@ -66,7 +66,7 @@ def monitor_command(path, command):
         pass
 
 
-def qemu_command(disk, fmt, serial_sock, monitor, memory, smp, iso=None, output=None):
+def qemu_command(disk, fmt, serial_sock, monitor, memory, smp, iso=None, output=None, cpu="qemu32"):
     kvm = os.access("/dev/kvm", os.R_OK | os.W_OK)
     command = [
         "qemu-system-i386",
@@ -75,7 +75,7 @@ def qemu_command(disk, fmt, serial_sock, monitor, memory, smp, iso=None, output=
         # nested virtualization of WSL2 does not expose the host CPU features
         # and the guest does not boot with them.
         "-accel", "kvm" if kvm else "tcg",
-        "-cpu", "qemu32",
+        "-cpu", cpu,
         "-M", "q35",
         "-m", str(memory),
         "-smp", str(smp),
@@ -222,7 +222,7 @@ def run_app(args):
     reader.start()
     with open(work / "qemu.log", "a", encoding="utf-8") as log:
         process = subprocess.Popen(
-            qemu_command(disk, "qcow2", serial_sock, monitor, args.memory, args.smp, output=output),
+            qemu_command(disk, "qcow2", serial_sock, monitor, args.memory, args.smp, output=output, cpu=args.cpu),
             stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
 
     started = time.monotonic()
@@ -281,6 +281,7 @@ def main():
     run.add_argument("--shot-every", type=int, default=60)
     run.add_argument("--memory", type=int, default=2048)
     run.add_argument("--smp", type=int, default=2)
+    run.add_argument("--cpu", default="qemu32")
     run.add_argument("--keep-disk", action="store_true")
     run.add_argument("--done-marker", default=DONE_MARKER)
     args = parser.parse_args()
