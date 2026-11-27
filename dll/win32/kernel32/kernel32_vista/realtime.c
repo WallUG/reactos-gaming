@@ -74,6 +74,98 @@ QueryUnbiasedInterruptTimePrecise(
 
 BOOL
 WINAPI
+QueryProcessCycleTime(
+    _In_ HANDLE ProcessHandle,
+    _Out_ PULONG64 CycleTime)
+{
+    FILETIME CreationTime, ExitTime, KernelTime, UserTime;
+    ULARGE_INTEGER Kernel, User;
+
+    if (!CycleTime)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    if (!GetProcessTimes(ProcessHandle, &CreationTime, &ExitTime, &KernelTime, &UserTime))
+        return FALSE;
+
+    Kernel.LowPart = KernelTime.dwLowDateTime;
+    Kernel.HighPart = KernelTime.dwHighDateTime;
+    User.LowPart = UserTime.dwLowDateTime;
+    User.HighPart = UserTime.dwHighDateTime;
+
+    /* Approximate cycles from 100ns CPU time units (1 GHz equivalent) */
+    *CycleTime = (Kernel.QuadPart + User.QuadPart) * 100ULL;
+    return TRUE;
+}
+
+BOOL
+WINAPI
+QueryThreadCycleTime(
+    _In_ HANDLE ThreadHandle,
+    _Out_ PULONG64 CycleTime)
+{
+    FILETIME CreationTime, ExitTime, KernelTime, UserTime;
+    ULARGE_INTEGER Kernel, User;
+
+    if (!CycleTime)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    if (!GetThreadTimes(ThreadHandle, &CreationTime, &ExitTime, &KernelTime, &UserTime))
+        return FALSE;
+
+    Kernel.LowPart = KernelTime.dwLowDateTime;
+    Kernel.HighPart = KernelTime.dwHighDateTime;
+    User.LowPart = UserTime.dwLowDateTime;
+    User.HighPart = UserTime.dwHighDateTime;
+
+    /* Approximate cycles from 100ns CPU time units (1 GHz equivalent) */
+    *CycleTime = (Kernel.QuadPart + User.QuadPart) * 100ULL;
+    return TRUE;
+}
+
+BOOL
+WINAPI
+QueryIdleProcessorCycleTime(
+    _Inout_ PULONG BufferLength,
+    _Out_opt_ PULONG64 ProcessorIdleCycleTime)
+{
+    SYSTEM_INFO SysInfo;
+    ULONG Required;
+
+    if (!BufferLength)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    GetSystemInfo(&SysInfo);
+    Required = SysInfo.dwNumberOfProcessors * sizeof(ULONG64);
+
+    if (!ProcessorIdleCycleTime)
+    {
+        *BufferLength = Required;
+        return TRUE;
+    }
+
+    if (*BufferLength < Required)
+    {
+        *BufferLength = Required;
+        SetLastError(ERROR_INSUFFICIENT_BUFFER);
+        return FALSE;
+    }
+
+    RtlZeroMemory(ProcessorIdleCycleTime, Required);
+    *BufferLength = Required;
+    return TRUE;
+}
+
+BOOL
+WINAPI
 CompareObjectHandles(
     _In_ HANDLE hFirstObjectHandle,
     _In_ HANDLE hSecondObjectHandle)

@@ -923,7 +923,7 @@
 @ stdcall QueryDosDeviceW(wstr ptr long)
 @ stdcall -version=0x600+ QueryFullProcessImageNameA(ptr long ptr ptr)
 @ stdcall -version=0x600+ QueryFullProcessImageNameW(ptr long ptr ptr)
-@ stub -version=0x600+ QueryIdleProcessorCycleTime
+@ stdcall -version=0x600+ QueryIdleProcessorCycleTime(ptr ptr) kernel32_vista.QueryIdleProcessorCycleTime
 @ stdcall QueryInformationJobObject(long long ptr long ptr)
 @ stdcall -version=0x600+ QueryInterruptTime(ptr) kernel32_vista.QueryInterruptTime
 @ stdcall -version=0x600+ QueryInterruptTimePrecise(ptr) kernel32_vista.QueryInterruptTimePrecise
@@ -931,8 +931,8 @@
 @ stdcall QueryPerformanceCounter(ptr)
 @ stdcall QueryPerformanceFrequency(ptr)
 @ stub -version=0x600+ QueryProcessAffinityUpdateMode
-@ stub -version=0x600+ QueryProcessCycleTime
-@ stub -version=0x600+ QueryThreadCycleTime
+@ stdcall -version=0x600+ QueryProcessCycleTime(ptr ptr) kernel32_vista.QueryProcessCycleTime
+@ stdcall -version=0x600+ QueryThreadCycleTime(ptr ptr) kernel32_vista.QueryThreadCycleTime
 @ stdcall -version=0x600+ QueryUnbiasedInterruptTime(ptr) kernel32_vista.QueryUnbiasedInterruptTime
 @ stdcall -version=0x600+ QueryUnbiasedInterruptTimePrecise(ptr) kernel32_vista.QueryUnbiasedInterruptTimePrecise
 @ stdcall QueueUserAPC(ptr long long)
