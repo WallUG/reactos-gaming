@@ -24,23 +24,34 @@ if not exist "%INSTALLER%" (
     dbgprint NT6CHROME-NO-INSTALLER
     goto :done
 )
-dbgprint --process --timeout 1800 "%INSTALLER%"
+rem /silent /install evita que el instalador se quede parado en la ventana
+rem "Instalacion completada" esperando a que alguien pulse Cerrar.
+dbgprint --process --timeout 1800 "%INSTALLER% /silent /install"
 dbgprint NT6CHROME-INSTALL-END
 
-if not exist "%CHROME%" (
+rem Si el lanzador devuelve el control antes de que updater.exe acabe de
+rem colocar chrome.exe, esperar hasta que aparezca.
+set /a WAIT=0
+:wait_chrome
+if exist "%CHROME%" goto :launch
+if %WAIT% GEQ 60 (
     dbgprint NT6CHROME-NOT-INSTALLED
     goto :done
 )
+set /a WAIT+=1
+ping -n 10 127.0.0.1 > nul
+goto :wait_chrome
 
 :launch
 rem El directorio de perfil tiene que estar en un sitio escribible: en el
 rem CD no lo hay, y Chrome se niega a arrancar con el perfil en solo lectura.
 if not exist "%WINDIR%\chrome-pt" mkdir "%WINDIR%\chrome-pt"
+for %%I in ("%CHROME%") do set CHROME_SHORT=%%~sI
 dbgprint NT6CHROME-LAUNCH
-start "" "%CHROME%" --no-first-run --user-data-dir="%WINDIR%\chrome-pt" https://example.com/
+start "" %CHROME_SHORT% --no-first-run --user-data-dir="%WINDIR%\chrome-pt" https://example.com/
 dbgprint NT6CHROME-LAUNCHED
 
 :done
-ping -n 60 127.0.0.1 > nul
+ping -n 180 127.0.0.1 > nul
 dbgprint --process --timeout 60 "%WINDIR%\system32\tasklist.exe"
 dbgprint NT6CHROME-RUN-DONE
