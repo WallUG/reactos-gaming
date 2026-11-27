@@ -84,6 +84,10 @@ def qemu_command(disk, fmt, serial_sock, monitor, memory, smp, iso=None, output=
         command += ["-cdrom", str(iso), "-boot", "d"]
     command += [
         "-drive", f"file={disk},format={fmt},if=ide,index=0,media=disk",
+        # q35 defaults to e1000e (PCI\VEN_8086&DEV_10D3), which has no ReactOS
+        # driver. Use e1000 (DEV_100E, nete1000.inf) so the guest has network
+        # access and does not pop up the New Hardware Wizard.
+        "-nic", "user,model=e1000",
         "-device", "ich9-usb-ehci1,id=usb",
         "-device", "usb-kbd,bus=usb.0",
         "-device", "usb-mouse,bus=usb.0",
