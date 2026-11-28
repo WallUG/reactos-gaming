@@ -52,6 +52,7 @@ BOOL WINAPI DECLSPEC_HOTPATCH SetFileInformationByHandle(HANDLE hFile,
             }
 
             return Nt6RenameFileByHandle(hFile, RenameInfo->FileName,
+                                         RenameInfo->FileNameLength,
                                          RenameInfo->ReplaceIfExists,
                                          RenameInfo->RootDirectory);
         }
@@ -74,6 +75,7 @@ BOOL WINAPI DECLSPEC_HOTPATCH SetFileInformationByHandle(HANDLE hFile,
             }
 
             return Nt6RenameFileByHandle(hFile, RenameInfoEx->FileName,
+                                         RenameInfoEx->FileNameLength,
                                          (RenameInfoEx->Flags & FILE_RENAME_FLAG_REPLACE_IF_EXISTS) ?
                                              TRUE : FALSE,
                                          RenameInfoEx->RootDirectory);

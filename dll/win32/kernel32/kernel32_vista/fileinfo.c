@@ -15,7 +15,7 @@ Nt6FileRenameInfoIsValid(
     _In_ PFILE_RENAME_INFORMATION RenameInfo,
     _In_ DWORD BufferSize)
 {
-    ULONG Available;
+    ULONG AvailableBytes;
 
     if (RenameInfo == NULL)
         return FALSE;
@@ -23,12 +23,10 @@ Nt6FileRenameInfoIsValid(
     if (BufferSize < FIELD_OFFSET(FILE_RENAME_INFORMATION, FileName))
         return FALSE;
 
-    Available = (BufferSize - FIELD_OFFSET(FILE_RENAME_INFORMATION, FileName)) / sizeof(WCHAR);
-    if (RenameInfo->FileNameLength / sizeof(WCHAR) > Available)
-        return FALSE;
-
-    /* The name has to be null terminated for the conversion */
-    if (RenameInfo->FileNameLength / sizeof(WCHAR) >= Available)
+    AvailableBytes = BufferSize - FIELD_OFFSET(FILE_RENAME_INFORMATION, FileName);
+    if (RenameInfo->FileNameLength == 0 ||
+        (RenameInfo->FileNameLength & (sizeof(WCHAR) - 1)) != 0 ||
+        RenameInfo->FileNameLength > AvailableBytes)
         return FALSE;
 
     return TRUE;
@@ -37,19 +35,31 @@ Nt6FileRenameInfoIsValid(
 BOOL
 Nt6RenameFileByHandle(
     _In_ HANDLE hFile,
-    _In_z_ PCWSTR DosPath,
+    _In_reads_bytes_(DosPathLength) PCWSTR DosPath,
+    _In_ ULONG DosPathLength,
     _In_ BOOLEAN ReplaceIfExists,
     _In_opt_ HANDLE RootDirectory)
 {
     NTSTATUS Status;
     IO_STATUS_BLOCK IoStatusBlock;
     UNICODE_STRING NtName;
+    PWSTR DosPathCopy;
     PBYTE Buffer;
     PFILE_RENAME_INFORMATION RenameInfo;
     ULONG BufferSize;
     BOOL Success = FALSE;
 
-    Status = RtlDosPathNameToNtPathName_U_WithStatus(DosPath, &NtName, NULL, NULL);
+    DosPathCopy = RtlAllocateHeap(RtlGetProcessHeap(), 0, DosPathLength + sizeof(WCHAR));
+    if (DosPathCopy == NULL)
+    {
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return FALSE;
+    }
+    RtlCopyMemory(DosPathCopy, DosPath, DosPathLength);
+    DosPathCopy[DosPathLength / sizeof(WCHAR)] = UNICODE_NULL;
+
+    Status = RtlDosPathNameToNtPathName_U_WithStatus(DosPathCopy, &NtName, NULL, NULL);
+    RtlFreeHeap(RtlGetProcessHeap(), 0, DosPathCopy);
     if (!NT_SUCCESS(Status))
     {
         SetLastError(RtlNtStatusToDosError(Status));

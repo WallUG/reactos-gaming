@@ -49,6 +49,7 @@ Nt6FileRenameInfoIsValid(
 BOOL
 Nt6RenameFileByHandle(
     _In_ HANDLE hFile,
-    _In_z_ PCWSTR DosPath,
+    _In_reads_bytes_(DosPathLength) PCWSTR DosPath,
+    _In_ ULONG DosPathLength,
     _In_ BOOLEAN ReplaceIfExists,
     _In_opt_ HANDLE RootDirectory);
