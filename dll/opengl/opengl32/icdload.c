@@ -63,6 +63,38 @@ typedef struct _OGL_D3DKMT_OPENGLINFO
 
 #define OGL_KMTQAITYPE_UMOPENGLINFO 2
 
+static BOOL IntShouldSkipSoftwareMesa(void)
+{
+    WCHAR exePath[MAX_PATH];
+    const WCHAR *baseName;
+    DWORD len;
+
+    if (GetEnvironmentVariableW(L"NT6_FORCE_MESA", NULL, 0) > 0)
+        return FALSE;
+
+    len = GetModuleFileNameW(NULL, exePath, MAX_PATH);
+    if (len == 0 || len >= MAX_PATH)
+        return FALSE;
+
+    baseName = wcsrchr(exePath, L'\\');
+    baseName = baseName ? (baseName + 1) : exePath;
+
+    /* Chromium browsers use ANGLE -> D3D11 -> wined3d -> OpenGL; putting
+     * software LLVMpipe underneath causes multi-second freezes and blank
+     * pages, whereas Chromium's native Skia CPU compositor runs directly
+     * on framebuf.dll at full speed. Real HW ICDs (e.g. nvoglv32.dll) are
+     * still loaded above before this fallback is ever reached. */
+    if (!_wcsicmp(baseName, L"chrome.exe") ||
+        !_wcsicmp(baseName, L"chromium.exe") ||
+        !_wcsicmp(baseName, L"msedge.exe") ||
+        !_wcsicmp(baseName, L"brave.exe"))
+    {
+        return TRUE;
+    }
+
+    return FALSE;
+}
+
 static BOOL IntQueryWddmOpenGlInfo(HDC hdc, pDrv_Opengl_Info pInfo, PULONG pFlags)
 {
     typedef LONG (WINAPI *PFN_OPEN_HDC)(OGL_D3DKMT_OPENADAPTERFROMHDC *);
@@ -277,7 +309,8 @@ custom_end:
             IsWddmIcd = TRUE;
             pDrvInfo = &DrvInfo;
         }
-        else if (SearchPathW(NULL, L"mesa_llvmpipe.dll", NULL, 0, NULL, NULL) > 0)
+        else if (!IntShouldSkipSoftwareMesa() &&
+                 SearchPathW(NULL, L"mesa_llvmpipe.dll", NULL, 0, NULL, NULL) > 0)
         {
             /* Software fallback ICD (Mesa3D LLVMpipe): only used when neither
              * an XDDM nor a WDDM hardware driver (e.g. nvoglv32.dll) is active.
