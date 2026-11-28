@@ -62,7 +62,7 @@ HRESULT WINAPI CDropTargetHelper::DragLeave()
 
 HRESULT WINAPI CDropTargetHelper::DragOver(POINT *ppt, DWORD dwEffect)
 {
-    FIXME ("(%p)->(%p 0x%08x)\n", this, ppt, dwEffect);
+    TRACE ("(%p)->(%p 0x%08x)\n", this, ppt, dwEffect);
     return E_NOTIMPL;
 }
 
