@@ -80,6 +80,8 @@ list(APPEND SOURCE
     CUserEventTimer.cpp
     CUserEventTimer.h
     CUserNotification.cpp
+    CFileOperation.cpp
+    CFileOperation.h
     CDefaultContextMenu.cpp
     COpenWithMenu.cpp
     CNewMenu.cpp
