@@ -35,6 +35,18 @@ KSPIN_LOCK ConnectionEndpointListLock;
  * RETURNS:
  *     Pointer to address file, NULL if none was found
  */
+static PLIST_ENTRY AddrSearchRefNext(PLIST_ENTRY Entry)
+{
+    while (Entry != &AddressFileListHead)
+    {
+        PADDRESS_FILE AddrFile = CONTAINING_RECORD(Entry, ADDRESS_FILE, ListEntry);
+        if (TryReferenceObject((volatile LONG *)&AddrFile->RefCount))
+            return Entry;
+        Entry = Entry->Flink;
+    }
+    return &AddressFileListHead;
+}
+
 PADDRESS_FILE AddrSearchFirst(
     PIP_ADDRESS Address,
     USHORT Port,
@@ -49,10 +61,7 @@ PADDRESS_FILE AddrSearchFirst(
 
     TcpipAcquireSpinLock(&AddressFileListLock, &OldIrql);
 
-    SearchContext->Next = AddressFileListHead.Flink;
-
-    if (!IsListEmpty(&AddressFileListHead))
-        ReferenceObject(CONTAINING_RECORD(SearchContext->Next, ADDRESS_FILE, ListEntry));
+    SearchContext->Next = AddrSearchRefNext(AddressFileListHead.Flink);
 
     TcpipReleaseSpinLock(&AddressFileListLock, OldIrql);
 
@@ -267,8 +276,9 @@ PADDRESS_FILE AddrSearchNext(
         /* See if this address matches the search criteria */
         if ((Current->Port    == SearchContext->Port) &&
             (Current->Protocol == SearchContext->Protocol) &&
-            (AddrReceiveMatch(IPAddress, SearchContext->Address))) {
-            /* We've found a match */
+            (AddrReceiveMatch(IPAddress, SearchContext->Address)) &&
+            TryReferenceObject((volatile LONG *)&Current->RefCount)) {
+            /* We've found a live match (already referenced) */
             Found = TRUE;
             break;
         }
@@ -277,24 +287,18 @@ PADDRESS_FILE AddrSearchNext(
 
     if (Found)
     {
-        SearchContext->Next = CurrentEntry->Flink;
-
-        if (SearchContext->Next != &AddressFileListHead)
-        {
-            /* Reference the next address file to prevent the link from disappearing behind our back */
-            ReferenceObject(CONTAINING_RECORD(SearchContext->Next, ADDRESS_FILE, ListEntry));
-        }
-
-        /* Reference the returned address file before dereferencing the starting
-         * address file because it may be that Current == StartingAddrFile */
-        ReferenceObject(Current);
+        /* Reference the next live address file to prevent the link from disappearing */
+        SearchContext->Next = AddrSearchRefNext(CurrentEntry->Flink);
     }
     else
+    {
+        SearchContext->Next = &AddressFileListHead;
         Current = NULL;
-
-    DereferenceObject(StartingAddrFile);
+    }
 
     TcpipReleaseSpinLock(&AddressFileListLock, OldIrql);
+
+    DereferenceObject(StartingAddrFile);
 
     return Current;
 }

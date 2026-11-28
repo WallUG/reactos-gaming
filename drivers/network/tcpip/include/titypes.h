@@ -17,6 +17,19 @@
     InterlockedIncrement(&((Object)->RefCount));           \
 }
 
+static __inline BOOLEAN TryReferenceObject(volatile LONG *RefCount)
+{
+    LONG Old;
+    for (;;)
+    {
+        Old = *RefCount;
+        if (Old <= 0)
+            return FALSE;
+        if (InterlockedCompareExchange((PLONG)RefCount, Old + 1, Old) == Old)
+            return TRUE;
+    }
+}
+
 /*
  * VOID DereferenceObject(
  *     PVOID Object)
