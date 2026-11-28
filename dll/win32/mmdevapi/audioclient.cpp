@@ -10,8 +10,9 @@
 
 WINE_DEFAULT_DEBUG_CHANNEL(mmdevapi);
 
-#define PERIOD_100NS        100000
-#define MIN_BUFFER_PERIODS  3
+#define PERIOD_100NS        200000
+#define MIN_BUFFER_PERIODS  4
+#define PREFILL_PERIODS     3
 #define WAVE_HEADERS        8
 
 #define VALID_STREAM_FLAGS (AUDCLNT_STREAMFLAGS_CROSSPROCESS | AUDCLNT_STREAMFLAGS_LOOPBACK | \
@@ -104,6 +105,9 @@ private:
     UINT32 m_HeldFrames;
     UINT32 m_InFlightFrames;
     UINT64 m_PlayedFrames;
+    UINT64 m_LastReportedFrames;
+    LARGE_INTEGER m_QpcFreq;
+    LARGE_INTEGER m_LastPlayQpc;
 
     BYTE *m_TempBuffer;
     UINT32 m_TempFrames;
@@ -122,11 +126,13 @@ CAudioClient::CAudioClient(IMMDevice *Device, UINT WaveId, const WAVEFORMATEXTEN
       m_Initialized(FALSE), m_Running(FALSE), m_WavePaused(FALSE), m_Flags(0), m_Format(NULL), m_SampleType(SampleInvalid),
       m_SampleBytes(0), m_WaveOut(NULL), m_WaveEvent(NULL), m_QuitEvent(NULL), m_Thread(NULL),
       m_ClientEvent(NULL), m_PeriodFrames(0), m_BufferFrames(0), m_Buffer(NULL), m_ReadFrame(0),
-      m_HeldFrames(0), m_InFlightFrames(0), m_PlayedFrames(0), m_TempBuffer(NULL), m_TempFrames(0),
+      m_HeldFrames(0), m_InFlightFrames(0), m_PlayedFrames(0), m_LastReportedFrames(0), m_TempBuffer(NULL), m_TempFrames(0),
       m_PendingFrames(0), m_BufferPending(FALSE), m_MasterVolume(1.0f), m_Mute(FALSE), m_SlotData(NULL)
 {
     m_Device->AddRef();
     ZeroMemory(m_Slots, sizeof(m_Slots));
+    QueryPerformanceFrequency(&m_QpcFreq);
+    m_LastPlayQpc.QuadPart = 0;
     InitializeCriticalSection(&m_Lock);
 }
 
@@ -492,6 +498,7 @@ STDMETHODIMP CAudioClient::Start()
     }
 
     m_Running = TRUE;
+    QueryPerformanceCounter(&m_LastPlayQpc);
     if (m_WavePaused)
     {
         waveOutRestart(m_WaveOut);
@@ -553,6 +560,8 @@ STDMETHODIMP CAudioClient::Reset()
     m_HeldFrames = 0;
     m_ReadFrame = 0;
     m_PlayedFrames = 0;
+    m_LastReportedFrames = 0;
+    m_LastPlayQpc.QuadPart = 0;
     LeaveCriticalSection(&m_Lock);
     return S_OK;
 }
@@ -714,7 +723,16 @@ STDMETHODIMP CAudioClient::ReleaseBuffer(UINT32 NumFramesWritten, DWORD dwFlags)
     m_PendingFrames = 0;
     if (m_Running)
         Pump();
+    HANDLE WakeClient = NULL;
+    if (m_Running && m_ClientEvent &&
+        (m_HeldFrames + m_InFlightFrames) < m_PeriodFrames * PREFILL_PERIODS &&
+        (m_BufferFrames - m_HeldFrames - m_InFlightFrames) >= m_PeriodFrames)
+    {
+        WakeClient = m_ClientEvent;
+    }
     LeaveCriticalSection(&m_Lock);
+    if (WakeClient)
+        SetEvent(WakeClient);
     return S_OK;
 }
 
@@ -731,22 +749,49 @@ STDMETHODIMP CAudioClient::GetFrequency(UINT64 *pu64Frequency)
 
 STDMETHODIMP CAudioClient::GetPosition(UINT64 *pu64Position, UINT64 *pu64QPCPosition)
 {
-    LARGE_INTEGER Counter, Frequency;
+    LARGE_INTEGER Counter;
+    UINT64 Frames;
 
     if (!pu64Position)
         return E_POINTER;
     if (!m_Initialized)
         return AUDCLNT_E_NOT_INITIALIZED;
 
+    QueryPerformanceCounter(&Counter);
+
     EnterCriticalSection(&m_Lock);
-    *pu64Position = m_PlayedFrames * m_Format->nBlockAlign;
+    Frames = m_PlayedFrames;
+    if (m_Running && m_InFlightFrames > 0 && m_QpcFreq.QuadPart > 0 &&
+        Counter.QuadPart > m_LastPlayQpc.QuadPart)
+    {
+        ULONGLONG DeltaQpc = (ULONGLONG)(Counter.QuadPart - m_LastPlayQpc.QuadPart);
+        ULONGLONG Freq = (ULONGLONG)m_QpcFreq.QuadPart;
+        ULONGLONG Rate = (ULONGLONG)m_Format->nSamplesPerSec;
+        UINT64 InterpFrames = (DeltaQpc / Freq) * Rate + ((DeltaQpc % Freq) * Rate) / Freq;
+        if (InterpFrames > m_InFlightFrames)
+            InterpFrames = m_InFlightFrames;
+        Frames += InterpFrames;
+    }
+    if (Frames < m_LastReportedFrames)
+        Frames = m_LastReportedFrames;
+    else
+        m_LastReportedFrames = Frames;
+    *pu64Position = Frames * m_Format->nBlockAlign;
     LeaveCriticalSection(&m_Lock);
 
     if (pu64QPCPosition)
     {
-        QueryPerformanceCounter(&Counter);
-        QueryPerformanceFrequency(&Frequency);
-        *pu64QPCPosition = Frequency.QuadPart ? (UINT64)(Counter.QuadPart * 10000000.0 / Frequency.QuadPart) : 0;
+        if (m_QpcFreq.QuadPart > 0)
+        {
+            ULONGLONG Freq = (ULONGLONG)m_QpcFreq.QuadPart;
+            ULONGLONG Sec = (ULONGLONG)Counter.QuadPart / Freq;
+            ULONGLONG Rem = (ULONGLONG)Counter.QuadPart % Freq;
+            *pu64QPCPosition = Sec * 10000000ULL + (Rem * 10000000ULL) / Freq;
+        }
+        else
+        {
+            *pu64QPCPosition = 0;
+        }
     }
     return S_OK;
 }
@@ -913,6 +958,9 @@ UINT32 CAudioClient::ProcessDoneHeaders(BOOL CountPlayed)
         Slot->Frames = 0;
     }
 
+    if (CountPlayed && Done > 0)
+        QueryPerformanceCounter(&m_LastPlayQpc);
+
     return Done;
 }
 
@@ -927,7 +975,7 @@ DWORD WINAPI CAudioClient::WorkerThread(LPVOID Context)
     for (;;)
     {
         EnterCriticalSection(&This->m_Lock);
-        Timeout = (This->m_Running && This->m_ClientEvent && !This->m_InFlightFrames) ? (PERIOD_100NS / 10000) : INFINITE;
+        Timeout = (This->m_Running && This->m_ClientEvent) ? (PERIOD_100NS / 10000) : INFINITE;
         LeaveCriticalSection(&This->m_Lock);
 
         WaitResult = WaitForMultipleObjects(2, Handles, FALSE, Timeout);
@@ -938,8 +986,13 @@ DWORD WINAPI CAudioClient::WorkerThread(LPVOID Context)
         Done = This->ProcessDoneHeaders(TRUE);
         if (This->m_Running)
             This->Pump();
-        ClientEvent = (This->m_Running && (Done || (WaitResult == WAIT_TIMEOUT && !This->m_InFlightFrames)))
-                      ? This->m_ClientEvent : NULL;
+        ClientEvent = NULL;
+        if (This->m_Running && This->m_ClientEvent &&
+            (This->m_BufferFrames - This->m_HeldFrames - This->m_InFlightFrames) >= This->m_PeriodFrames &&
+            (Done > 0 || (This->m_HeldFrames + This->m_InFlightFrames) < This->m_PeriodFrames * PREFILL_PERIODS))
+        {
+            ClientEvent = This->m_ClientEvent;
+        }
         LeaveCriticalSection(&This->m_Lock);
 
         if (ClientEvent)

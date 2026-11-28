@@ -213,7 +213,7 @@ CPortPinWaveRT::PrefillPlaybackBuffer()
 
     KeAcquireSpinLock(&m_Lock, &OldIrql);
 
-    TargetLead = m_FrameSize * 3;
+    TargetLead = m_FrameSize * 5;
     if (TargetLead > m_CommonBufferSize / 2)
     {
         TargetLead = m_CommonBufferSize / 2;
@@ -300,7 +300,7 @@ CPortPinWaveRT::PumpStream()
 
     if (!m_Capture)
     {
-        TargetLead = m_FrameSize * 3;
+        TargetLead = m_FrameSize * 5;
         if (TargetLead > m_CommonBufferSize / 2)
         {
             TargetLead = m_CommonBufferSize / 2;
@@ -1038,10 +1038,10 @@ CPortPinWaveRT::Init(
 
     m_Stream->GetHWLatency(&Latency);
 
-    RequestedSize = m_FrameSize * 8;
-    if (RequestedSize < 16384)
+    RequestedSize = m_FrameSize * 16;
+    if (RequestedSize < 32768)
     {
-        RequestedSize = 16384;
+        RequestedSize = 32768;
     }
     else if (RequestedSize > 65536)
     {
