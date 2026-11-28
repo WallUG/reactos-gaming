@@ -169,7 +169,8 @@ IntInitScreenInfo(
              pDevMode->dmPelsHeight == ModeInfoPtr->VisScreenHeight &&
              pDevMode->dmBitsPerPel == (ModeInfoPtr->BitsPerPlane *
                                         ModeInfoPtr->NumberOfPlanes) &&
-             pDevMode->dmDisplayFrequency == ModeInfoPtr->Frequency)
+             (pDevMode->dmDisplayFrequency == ModeInfoPtr->Frequency ||
+              pDevMode->dmDisplayFrequency <= 1))
          {
             SelectedMode = ModeInfoPtr;
             break;
@@ -214,7 +215,7 @@ IntInitScreenInfo(
    pGdiInfo->ulPanningVertRes = SelectedMode->VisScreenHeight;
    pGdiInfo->cBitsPixel = SelectedMode->BitsPerPlane;
    pGdiInfo->cPlanes = SelectedMode->NumberOfPlanes;
-   pGdiInfo->ulVRefresh = SelectedMode->Frequency;
+   pGdiInfo->ulVRefresh = (SelectedMode->Frequency > 1) ? SelectedMode->Frequency : 60;
    pGdiInfo->ulBltAlignment = 1;
    pGdiInfo->ulLogPixelsX = pDevMode->dmLogPixels;
    pGdiInfo->ulLogPixelsY = pDevMode->dmLogPixels;
@@ -405,7 +406,7 @@ DrvGetModes(
       pdm->dmBitsPerPel = ModeInfoPtr->NumberOfPlanes * ModeInfoPtr->BitsPerPlane;
       pdm->dmPelsWidth = ModeInfoPtr->VisScreenWidth;
       pdm->dmPelsHeight = ModeInfoPtr->VisScreenHeight;
-      pdm->dmDisplayFrequency = ModeInfoPtr->Frequency;
+      pdm->dmDisplayFrequency = (ModeInfoPtr->Frequency > 1) ? ModeInfoPtr->Frequency : 60;
       pdm->dmDisplayFlags = 0;
       pdm->dmFields = DM_BITSPERPEL | DM_PELSWIDTH | DM_PELSHEIGHT |
                       DM_DISPLAYFREQUENCY | DM_DISPLAYFLAGS;

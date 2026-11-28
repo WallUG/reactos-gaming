@@ -879,7 +879,9 @@ VBEQueryMode(
       VideoMode->ScreenStride = VBEMode->LinBytesPerScanLine;
    VideoMode->NumberOfPlanes = VBEMode->NumberOfPlanes;
    VideoMode->BitsPerPlane = VBEMode->BitsPerPixel / VBEMode->NumberOfPlanes;
-   VideoMode->Frequency = 1;
+   /* Report 60 Hz instead of 1 (hardware default): NT6+ apps, dwmapi and
+    * Chromium treat VREFRESH=1 as a literal 1 Hz monitor (1000 ms/frame). */
+   VideoMode->Frequency = 60;
 
    /* Assume 96DPI and 25.4 millimeters per inch, round to nearest */
    dpi = 96;
