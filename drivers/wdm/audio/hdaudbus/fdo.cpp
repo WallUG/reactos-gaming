@@ -370,17 +370,19 @@ Fdo_EvtDevicePrepareHardware(
         return STATUS_NO_MEMORY;
     }
 
+    PHYSICAL_ADDRESS zeroAddr;
+    zeroAddr.QuadPart = 0;
     PHYSICAL_ADDRESS maxAddr;
     maxAddr.QuadPart = fdoCtx->is64BitOK ? MAXULONG64 : MAXULONG32;
 
-    fdoCtx->posbuf = MmAllocateContiguousMemory(PAGE_SIZE, maxAddr);
+    fdoCtx->posbuf = MmAllocateContiguousMemorySpecifyCache(PAGE_SIZE, zeroAddr, maxAddr, zeroAddr, MmNonCached);
     if (!fdoCtx->posbuf) {
         return STATUS_NO_MEMORY;
     }
 
     RtlZeroMemory(fdoCtx->posbuf, PAGE_SIZE);
 
-    fdoCtx->rb = (UINT8 *)MmAllocateContiguousMemory(PAGE_SIZE, maxAddr);
+    fdoCtx->rb = (UINT8 *)MmAllocateContiguousMemorySpecifyCache(PAGE_SIZE, zeroAddr, maxAddr, zeroAddr, MmNonCached);
     if (!fdoCtx->rb) {
         return STATUS_NO_MEMORY;
     }
@@ -424,7 +426,7 @@ Fdo_EvtDevicePrepareHardware(
                     stream->spib_addr = fdoCtx->spbcap + HDA_SPB_BASE + (HDA_SPB_INTERVAL * idx) + HDA_SPB_SPIB;
                 }
 
-                stream->bdl = (PHDAC_BDLENTRY)MmAllocateContiguousMemory(BDL_SIZE, maxAddr);
+                stream->bdl = (PHDAC_BDLENTRY)MmAllocateContiguousMemorySpecifyCache(BDL_SIZE, zeroAddr, maxAddr, zeroAddr, MmNonCached);
                 if (stream->bdl) {
                     RtlZeroMemory(stream->bdl, BDL_SIZE);
                 }
@@ -522,15 +524,15 @@ Fdo_EvtDeviceReleaseHardware(
         ExFreePoolWithTag(fdoCtx->sofTplg, SKLHDAUDBUS_POOL_TAG);
 
     if (fdoCtx->posbuf)
-        MmFreeContiguousMemory(fdoCtx->posbuf);
+        MmFreeContiguousMemorySpecifyCache(fdoCtx->posbuf, PAGE_SIZE, MmNonCached);
     if (fdoCtx->rb)
-        MmFreeContiguousMemory(fdoCtx->rb);
+        MmFreeContiguousMemorySpecifyCache(fdoCtx->rb, PAGE_SIZE, MmNonCached);
 
     if (fdoCtx->streams) {
         for (UINT32 i = 0; i < fdoCtx->numStreams; i++) {
             PHDAC_STREAM stream = &fdoCtx->streams[i];
             if (stream->bdl) {
-                MmFreeContiguousMemory(stream->bdl);
+                MmFreeContiguousMemorySpecifyCache(stream->bdl, BDL_SIZE, MmNonCached);
                 stream->bdl = NULL;
             }
         }
@@ -572,10 +574,42 @@ Fdo_EvtDeviceD0Entry(
     status = STATUS_SUCCESS;
 
     if (fdoCtx->venId == VEN_INTEL) {
-        UINT32 val;
-        pci_read_cfg_dword(&fdoCtx->BusInterface, INTEL_HDA_CGCTL, &val);
-        val = val & ~INTEL_HDA_CGCTL_MISCBDCGE;
-        pci_write_cfg_dword(&fdoCtx->BusInterface, INTEL_HDA_CGCTL, val);
+        /* Force Traffic Class 0 (TC0) so HDA DMA uses the snooped coherent path */
+        update_pci_byte(&fdoCtx->BusInterface, HDA_PCIREG_TCSEL, 0x07, 0x00);
+
+        /* Disable PCIe No-Snoop (DEVC.NSNPEN, bit 11) if PCIe capability exists */
+        UINT16 pciStatus = 0;
+        pci_read_cfg_word(&fdoCtx->BusInterface, FIELD_OFFSET(PCI_COMMON_HEADER, Status), &pciStatus);
+        if (pciStatus & PCI_STATUS_CAPABILITIES_LIST) {
+            BYTE capPtr = 0;
+            pci_read_cfg_byte(&fdoCtx->BusInterface, FIELD_OFFSET(PCI_COMMON_HEADER, u.type0.CapabilitiesPtr), &capPtr);
+            capPtr &= ~0x03;
+            for (UINT32 capIter = 0; capIter < 48 && capPtr >= 0x40; capIter++) {
+                BYTE capId = 0, nextPtr = 0;
+                pci_read_cfg_byte(&fdoCtx->BusInterface, capPtr, &capId);
+                pci_read_cfg_byte(&fdoCtx->BusInterface, capPtr + 1, &nextPtr);
+                if (capId == 0x10) { /* PCI_CAPABILITY_ID_PCI_EXPRESS */
+                    UINT16 devCtl = 0;
+                    pci_read_cfg_word(&fdoCtx->BusInterface, capPtr + 0x08, &devCtl);
+                    if (devCtl & INTEL_SCH_HDA_DEVC_NOSNOOP) {
+                        UINT16 newDevCtl = (UINT16)(devCtl & ~INTEL_SCH_HDA_DEVC_NOSNOOP);
+                        pci_write_cfg_word(&fdoCtx->BusInterface, capPtr + 0x08, newDevCtl);
+                        SklHdAudBusPrint(DEBUG_LEVEL_INFO, DBG_INIT,
+                            "Cleared PCIe No-Snoop at 0x%x (0x%04x -> 0x%04x)\n",
+                            capPtr + 0x08, devCtl, newDevCtl);
+                    }
+                    break;
+                }
+                capPtr = nextPtr & ~0x03;
+            }
+        }
+
+        if (fdoCtx->ppcap) {
+            UINT32 val;
+            pci_read_cfg_dword(&fdoCtx->BusInterface, INTEL_HDA_CGCTL, &val);
+            val = val & ~INTEL_HDA_CGCTL_MISCBDCGE;
+            pci_write_cfg_dword(&fdoCtx->BusInterface, INTEL_HDA_CGCTL, val);
+        }
     }
     else if (fdoCtx->venId == VEN_AMD || fdoCtx->venId == VEN_ATI) {
         update_pci_byte(&fdoCtx->BusInterface, ATI_SB450_HDAUDIO_MISC_CNTR2_ADDR, 0x07, ATI_SB450_HDAUDIO_ENABLE_SNOOP);
@@ -593,7 +627,7 @@ Fdo_EvtDeviceD0Entry(
 
     status = StartHDAController(fdoCtx);
 
-    if (fdoCtx->venId == VEN_INTEL) {
+    if (fdoCtx->venId == VEN_INTEL && fdoCtx->ppcap) {
         UINT32 val;
         pci_read_cfg_dword(&fdoCtx->BusInterface, INTEL_HDA_CGCTL, &val);
         val = val | INTEL_HDA_CGCTL_MISCBDCGE;

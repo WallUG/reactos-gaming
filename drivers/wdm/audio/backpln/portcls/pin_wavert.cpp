@@ -35,6 +35,7 @@ public:
         m_CommonBufferPos(0),
         m_LastHwPos(0),
         m_FrameSize(0),
+        m_BlockAlign(4),
         m_IrpQueue(NULL),
         m_Capture(FALSE),
         m_SilenceByte(0),
@@ -84,6 +85,7 @@ protected:
     ULONG m_CommonBufferPos;
     ULONG m_LastHwPos;
     ULONG m_FrameSize;
+    ULONG m_BlockAlign;
 
     IIrpQueue *m_IrpQueue;
     BOOL m_Capture;
@@ -158,6 +160,54 @@ CPortPinWaveRT::QueryInterface(
     return STATUS_UNSUCCESSFUL;
 }
 
+static
+VOID
+FlushMappedBufferCache(
+    IN PVOID BaseAddress,
+    IN ULONG ByteCount)
+{
+#if defined(__GNUC__) && (defined(_M_IX86) || defined(_M_AMD64) || defined(__i386__) || defined(__x86_64__))
+    ULONG Eax = 1, Ebx = 0, Ecx = 0, Edx = 0;
+    ULONG LineSize;
+    PUCHAR Ptr;
+    PUCHAR End;
+
+    if (!BaseAddress || !ByteCount)
+    {
+        return;
+    }
+
+    __asm__ __volatile__("cpuid"
+                         : "=a"(Eax), "=b"(Ebx), "=c"(Ecx), "=d"(Edx)
+                         : "a"(Eax));
+    if (!(Edx & (1U << 19)))
+    {
+        KeMemoryBarrier();
+        return;
+    }
+
+    LineSize = ((Ebx >> 8) & 0xFF) * 8;
+    if (LineSize < 16 || LineSize > 256)
+    {
+        LineSize = 64;
+    }
+
+    KeMemoryBarrier();
+    Ptr = (PUCHAR)((ULONG_PTR)BaseAddress & ~((ULONG_PTR)LineSize - 1));
+    End = (PUCHAR)BaseAddress + ByteCount;
+    while (Ptr < End)
+    {
+        __asm__ __volatile__("clflush (%0)" :: "r"(Ptr) : "memory");
+        Ptr += LineSize;
+    }
+    KeMemoryBarrier();
+#else
+    UNREFERENCED_PARAMETER(BaseAddress);
+    UNREFERENCED_PARAMETER(ByteCount);
+    KeMemoryBarrier();
+#endif
+}
+
 VOID
 CPortPinWaveRT::UpdateFormatMetrics(
     IN PKSDATAFORMAT DataFormat)
@@ -192,6 +242,7 @@ CPortPinWaveRT::UpdateFormatMetrics(
         }
     }
 
+    m_BlockAlign = BlockAlign;
     m_FrameSize = FrameSize;
     m_AllocatorFraming.FrameSize = FrameSize;
 }
@@ -313,6 +364,12 @@ CPortPinWaveRT::PumpStream()
         HwOffset = (ULONG)(HwPos.PlayOffset % m_CommonBufferSize);
     }
 
+    /* Keep ring-buffer cursor frame-aligned so PCM sample bytes never shift */
+    if (m_BlockAlign > 1)
+    {
+        HwOffset -= (HwOffset % m_BlockAlign);
+    }
+
     OldHwPos = m_LastHwPos;
     if (HwOffset >= OldHwPos)
     {
@@ -339,9 +396,22 @@ CPortPinWaveRT::PumpStream()
             TargetLead = m_CommonBufferSize / 2;
         }
         SafetyLead = m_FrameSize;
+        if (SafetyLead < 1024)
+        {
+            SafetyLead = 1024;
+        }
         if (SafetyLead > m_CommonBufferSize / 4)
         {
             SafetyLead = m_CommonBufferSize / 4;
+        }
+        if (m_BlockAlign > 1)
+        {
+            TargetLead -= (TargetLead % m_BlockAlign);
+            SafetyLead -= (SafetyLead % m_BlockAlign);
+            if (SafetyLead < m_BlockAlign)
+            {
+                SafetyLead = m_BlockAlign;
+            }
         }
 
         if (m_CommonBufferPos >= OldHwPos)
@@ -1148,6 +1218,11 @@ CPortPinWaveRT::Init(
 
     m_MappedBuffer = MappedBuffer;
     m_CommonBuffer = (PUCHAR)MappedBuffer + m_CommonBufferOffset;
+    if (m_OwnMapping && m_CacheType != MmCached)
+    {
+        /* Evict any stale WB cache lines from all cores before UC/WC writes */
+        FlushMappedBufferCache(m_CommonBuffer, m_CommonBufferSize);
+    }
     RtlFillMemory(m_CommonBuffer, m_CommonBufferSize, m_SilenceByte);
 
     if (NT_SUCCESS(m_Stream->GetPositionRegister(&m_PosReg)) &&
@@ -1155,6 +1230,21 @@ CPortPinWaveRT::Init(
         m_PosReg.Width == 32)
     {
         m_HasPosReg = TRUE;
+    }
+
+    if (m_Format && m_Format->FormatSize >= sizeof(KSDATAFORMAT_WAVEFORMATEX))
+    {
+        PKSDATAFORMAT_WAVEFORMATEX Wf = (PKSDATAFORMAT_WAVEFORMATEX)m_Format;
+        DPRINT1("WaveRT Pin Init: %luHz %ubit %uch align=%lu buf=%lu off=%lu cache=%d posreg=%p(%u)\n",
+                Wf->WaveFormatEx.nSamplesPerSec,
+                Wf->WaveFormatEx.wBitsPerSample,
+                Wf->WaveFormatEx.nChannels,
+                m_BlockAlign,
+                m_CommonBufferSize,
+                m_CommonBufferOffset,
+                (int)m_CacheType,
+                m_HasPosReg ? m_PosReg.Register : NULL,
+                m_HasPosReg ? m_PosReg.Width : 0);
     }
 
     m_AllocatorFraming.RequirementsFlags = KSALLOCATOR_REQUIREMENTF_SYSTEM_MEMORY | KSALLOCATOR_REQUIREMENTF_PREFERENCES_ONLY;

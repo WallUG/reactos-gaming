@@ -130,7 +130,7 @@ MMixerInitializeDataFormat(
     DataFormat->DataFormat.MajorFormat = KSDATAFORMAT_TYPE_AUDIO;
     DataFormat->DataFormat.SubFormat = KSDATAFORMAT_SUBTYPE_PCM;
     DataFormat->DataFormat.Specifier = KSDATAFORMAT_SPECIFIER_WAVEFORMATEX;
-    DataFormat->DataFormat.SampleSize = 4;
+    DataFormat->DataFormat.SampleSize = WaveFormatEx->nBlockAlign ? WaveFormatEx->nBlockAlign : 4;
 
     /* Write additional fields for Extensible audio format */
     if (WaveFormatEx->wFormatTag == WAVE_FORMAT_EXTENSIBLE)
