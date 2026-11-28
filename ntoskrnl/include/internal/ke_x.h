@@ -32,8 +32,9 @@ KeGetPreviousMode(VOID)
     ASSERT(((_Thread)->SpecialApcDisable <= 0) &&                           \
            ((_Thread)->SpecialApcDisable != -32768));                       \
                                                                             \
-    /* Disable Special APCs */                                              \
+    /* Disable Special APCs and prevent compiler hoisting across entry */   \
     (_Thread)->SpecialApcDisable--;                                         \
+    KeMemoryBarrierWithoutFence();                                          \
 }
 
 #define KeEnterGuardedRegion()                                              \
@@ -52,9 +53,15 @@ KeGetPreviousMode(VOID)
     ASSERT((_Thread) == KeGetCurrentThread());                              \
     ASSERT((_Thread)->SpecialApcDisable < 0);                               \
                                                                             \
+    /* Ensure all protected memory accesses complete before enabling APCs */\
+    KeMemoryBarrierWithoutFence();                                          \
+                                                                            \
     /* Leave region and check if APCs are OK now */                         \
     if (!(++(_Thread)->SpecialApcDisable))                                  \
     {                                                                       \
+        /* Order store to SpecialApcDisable before reading ApcListHead */   \
+        KeMemoryBarrier();                                                  \
+                                                                            \
         /* Check for Kernel APCs on the list */                             \
         if (!IsListEmpty(&(_Thread)->ApcState.                              \
                          ApcListHead[KernelMode]))                          \
@@ -81,8 +88,9 @@ KeGetPreviousMode(VOID)
     ASSERT(((_Thread)->KernelApcDisable <= 0) &&                            \
            ((_Thread)->KernelApcDisable != -32768));                        \
                                                                             \
-    /* Disable Kernel APCs */                                               \
+    /* Disable Kernel APCs and prevent compiler hoisting across entry */    \
     (_Thread)->KernelApcDisable--;                                          \
+    KeMemoryBarrierWithoutFence();                                          \
 }
 
 #define KeEnterCriticalRegion()                                             \
@@ -100,12 +108,18 @@ KeGetPreviousMode(VOID)
     ASSERT((_Thread) == KeGetCurrentThread());                              \
     ASSERT((_Thread)->KernelApcDisable < 0);                                \
                                                                             \
+    /* Ensure all protected memory accesses complete before enabling APCs */\
+    KeMemoryBarrierWithoutFence();                                          \
+                                                                            \
     /* Enable Kernel APCs */                                                \
     (_Thread)->KernelApcDisable++;                                          \
                                                                             \
     /* Check if Kernel APCs are now enabled */                              \
     if (!((_Thread)->KernelApcDisable))                                     \
     {                                                                       \
+        /* Order store to KernelApcDisable before reading ApcListHead */    \
+        KeMemoryBarrier();                                                  \
+                                                                            \
         /* Check if we need to request an APC Delivery */                   \
         if (!(IsListEmpty(&(_Thread)->ApcState.ApcListHead[KernelMode])) && \
             !((_Thread)->SpecialApcDisable))                                \
