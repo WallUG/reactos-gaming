@@ -772,9 +772,28 @@ KiSetPriorityThread(IN PKTHREAD Thread,
             }
             else if (Thread->State == DeferredReady)
             {
-                /* FIXME: TODO */
-                DPRINT1("Deferred state not yet supported\n");
-                ASSERT(FALSE);
+                /* Get the PRCB that owns the deferred ready list */
+                Processor = Thread->DeferredProcessor;
+                Prcb = KiProcessorBlock[Processor];
+                KiAcquirePrcbLock(Prcb);
+
+                /* Make sure the thread is still deferred on that processor */
+                if ((Thread->State == DeferredReady) &&
+                    (Thread->DeferredProcessor == Processor))
+                {
+                    /* The thread is not on a ready queue yet, so the new
+                     * priority is picked up when the deferred ready list is
+                     * processed. Changing it outside the PRCB lock could race
+                     * with the thread being made ready. */
+                    Thread->Priority = (SCHAR)Priority;
+                    KiReleasePrcbLock(Prcb);
+                }
+                else
+                {
+                    /* The state changed under us, release the lock and retry */
+                    KiReleasePrcbLock(Prcb);
+                    continue;
+                }
             }
             else
             {
