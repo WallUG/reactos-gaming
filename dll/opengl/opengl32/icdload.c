@@ -280,7 +280,13 @@ custom_end:
         else if (SearchPathW(NULL, L"mesa_llvmpipe.dll", NULL, 0, NULL, NULL) > 0)
         {
             /* Software fallback ICD (Mesa3D LLVMpipe): only used when neither
-             * an XDDM nor a WDDM hardware driver (e.g. nvoglv32.dll) is active. */
+             * an XDDM nor a WDDM hardware driver (e.g. nvoglv32.dll) is active.
+             * Force GALLIUM_DRIVER=llvmpipe unless already set so Mesa skips
+             * Zink/Vulkan probing and never falls back to slow softpipe. */
+            if (GetEnvironmentVariableW(L"GALLIUM_DRIVER", NULL, 0) == 0)
+            {
+                SetEnvironmentVariableW(L"GALLIUM_DRIVER", L"llvmpipe");
+            }
             ZeroMemory(&DrvInfo, sizeof(DrvInfo));
             DrvInfo.Version = 2;
             DrvInfo.DriverVersion = 1;
