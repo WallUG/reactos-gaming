@@ -15,6 +15,17 @@
 
 #include <winuser.h>
 #include <wchar.h>
+#include <ws2ipdef.h>
+
+#ifndef SIO_KEEPALIVE_VALS
+#define SIO_KEEPALIVE_VALS _WSAIOW(IOC_VENDOR,4)
+#endif
+
+typedef struct _WSA_KEEPALIVE_VALS {
+    ULONG OnOff;
+    ULONG KeepAliveTime;
+    ULONG KeepAliveInterval;
+} WSA_KEEPALIVE_VALS, *PWSA_KEEPALIVE_VALS;
 
 HANDLE GlobalHeap;
 WSPUPCALLTABLE Upcalls;
@@ -27,6 +38,57 @@ ULONG SockAsyncThreadRefCount;
 HANDLE SockAsyncHelperAfdHandle;
 HANDLE SockAsyncCompletionPort = NULL;
 BOOLEAN SockAsyncSelectCalled;
+
+/*
+ * The TCP/IP transport of ReactOS only speaks IPv4. Applications that ask for
+ * an IPv6 socket (Chromium and Steam use ::1 for their local services) are
+ * served by mapping the IPv6 loopback onto the IPv4 one.
+ */
+static
+BOOL
+MsafdV6ToV4Address(_In_ const struct sockaddr_in6 *V6Address,
+                    _In_ INT V6AddressLength,
+                    _Out_ struct sockaddr_in *V4Address)
+{
+    if (!V6Address || !V4Address || V6AddressLength < (INT)sizeof(struct sockaddr_in6))
+        return FALSE;
+
+    RtlZeroMemory(V4Address, sizeof(*V4Address));
+    V4Address->sin_family = AF_INET;
+    V4Address->sin_port = V6Address->sin6_port;
+
+    /* IPv4 mapped addresses keep their IPv4 part, everything else is loopback */
+    if (V6Address->sin6_addr.s6_addr[0] == 0x00 && V6Address->sin6_addr.s6_addr[1] == 0x00 &&
+        V6Address->sin6_addr.s6_addr[2] == 0x00 && V6Address->sin6_addr.s6_addr[3] == 0x00 &&
+        V6Address->sin6_addr.s6_addr[4] == 0x00 && V6Address->sin6_addr.s6_addr[5] == 0x00 &&
+        V6Address->sin6_addr.s6_addr[6] == 0x00 && V6Address->sin6_addr.s6_addr[7] == 0x00 &&
+        V6Address->sin6_addr.s6_addr[8] == 0x00 && V6Address->sin6_addr.s6_addr[9] == 0x00 &&
+        V6Address->sin6_addr.s6_addr[10] == 0xff && V6Address->sin6_addr.s6_addr[11] == 0xff)
+    {
+        V4Address->sin_addr.s_addr =
+            ((ULONG)V6Address->sin6_addr.s6_addr[12]) |
+            ((ULONG)V6Address->sin6_addr.s6_addr[13] << 8) |
+            ((ULONG)V6Address->sin6_addr.s6_addr[14] << 16) |
+            ((ULONG)V6Address->sin6_addr.s6_addr[15] << 24);
+    }
+    else
+    {
+        V4Address->sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    }
+
+    return TRUE;
+}
+
+static
+VOID
+MsafdV4ToV6Address(_In_ const struct sockaddr_in *V4Address,
+                   _Out_ struct sockaddr_in6 *V6Address)
+{
+    RtlZeroMemory(V6Address, sizeof(*V6Address));
+    V6Address->sin6_family = AF_INET6;
+    V6Address->sin6_port = V4Address->sin_port;
+    V6Address->sin6_addr.s6_addr[15] = 1;
+}
 
 
 
@@ -153,15 +215,23 @@ WSPSocket(int AddressFamily,
     }
 
     /* Get Helper Data and Transport */
-    Status = SockGetTdiName (&AddressFamily,
-                             &SocketType,
-                             &Protocol,
-                             g,
-                             dwFlags,
-                             &TransportName,
-                             &HelperDLLContext,
-                             &HelperData,
-                             &HelperEvents);
+    {
+        INT TransportFamily = AddressFamily;
+
+        /* The transport only speaks IPv4, an IPv6 socket is emulated on top of it */
+        if (TransportFamily == AF_INET6)
+            TransportFamily = AF_INET;
+
+        Status = SockGetTdiName (&TransportFamily,
+                                 &SocketType,
+                                 &Protocol,
+                                 g,
+                                 dwFlags,
+                                 &TransportName,
+                                 &HelperDLLContext,
+                                 &HelperData,
+                                 &HelperEvents);
+    }
 
     /* Check for error */
     if (Status != NO_ERROR)
@@ -888,6 +958,21 @@ WSPBind(SOCKET Handle,
         return SOCKET_ERROR;
     }
 
+    /* An IPv6 socket is emulated on top of the IPv4 loopback */
+    if (SocketAddress->sa_family == AF_INET6)
+    {
+        struct sockaddr_in V4Address;
+
+        if (!MsafdV6ToV4Address((const struct sockaddr_in6 *)SocketAddress, SocketAddressLength, &V4Address))
+        {
+            if (lpErrno) *lpErrno = WSAEINVAL;
+            return SOCKET_ERROR;
+        }
+
+        SocketAddress = (const struct sockaddr *)&V4Address;
+        SocketAddressLength = sizeof(V4Address);
+    }
+
     /* Get Address Information */
     Socket->HelperData->WSHGetSockaddrType ((PSOCKADDR)SocketAddress,
                                             SocketAddressLength,
@@ -1491,7 +1576,10 @@ WSPAccept(
     }
     if ((SocketAddress && !SocketAddressLength) ||
         (SocketAddressLength && !SocketAddress) ||
-        (SocketAddressLength && *SocketAddressLength < sizeof(SOCKADDR)))
+        (SocketAddressLength && *SocketAddressLength <
+                                (Socket->SharedData->AddressFamily == AF_INET6 ?
+                                 (INT)sizeof(struct sockaddr_in6) :
+                                 (INT)sizeof(SOCKADDR))))
     {
        if (lpErrno) *lpErrno = WSAEFAULT;
        return INVALID_SOCKET;
@@ -1807,11 +1895,27 @@ WSPAccept(
     /* Return Address in SOCKADDR FORMAT */
     if( SocketAddress )
     {
-        RtlCopyMemory (SocketAddress,
-                       &ListenReceiveData->Address.Address[0].AddressType,
-                       sizeof(*RemoteAddress));
-        if( SocketAddressLength )
-            *SocketAddressLength = sizeof(*RemoteAddress);
+        if (Socket->SharedData->AddressFamily == AF_INET6)
+        {
+            struct sockaddr_in V4Address;
+            struct sockaddr_in6 V6Address;
+
+            RtlCopyMemory(&V4Address,
+                          &ListenReceiveData->Address.Address[0].AddressType,
+                          sizeof(V4Address));
+            MsafdV4ToV6Address(&V4Address, &V6Address);
+            RtlCopyMemory(SocketAddress, &V6Address, sizeof(V6Address));
+            if( SocketAddressLength )
+                *SocketAddressLength = sizeof(V6Address);
+        }
+        else
+        {
+            RtlCopyMemory (SocketAddress,
+                           &ListenReceiveData->Address.Address[0].AddressType,
+                           sizeof(*RemoteAddress));
+            if( SocketAddressLength )
+                *SocketAddressLength = sizeof(*RemoteAddress);
+        }
     }
 
     NtClose( SockEvent );
@@ -1929,6 +2033,21 @@ WSPConnect(SOCKET Handle,
     {
         if (lpErrno) *lpErrno = WSAENOTSOCK;
         return SOCKET_ERROR;
+    }
+
+    /* An IPv6 socket is emulated on top of the IPv4 loopback */
+    if (SocketAddress && SocketAddress->sa_family == AF_INET6)
+    {
+        struct sockaddr_in V4Address;
+
+        if (!MsafdV6ToV4Address((const struct sockaddr_in6 *)SocketAddress, SocketAddressLength, &V4Address))
+        {
+            if (lpErrno) *lpErrno = WSAEINVAL;
+            return SOCKET_ERROR;
+        }
+
+        SocketAddress = (const struct sockaddr *)&V4Address;
+        SocketAddressLength = sizeof(V4Address);
     }
 
     /* Bind us First */
@@ -2431,13 +2550,30 @@ WSPGetSockName(IN SOCKET Handle,
 
     if (NT_SUCCESS(Status))
     {
-        if (*NameLength >= Socket->SharedData->SizeOfLocalAddress)
+        if (*NameLength >= (Socket->SharedData->AddressFamily == AF_INET6 ?
+                            (INT)sizeof(struct sockaddr_in6) :
+                            Socket->SharedData->SizeOfLocalAddress))
         {
-            Name->sa_family = SocketAddress->Address[0].AddressType;
-            RtlCopyMemory (Name->sa_data,
-                           SocketAddress->Address[0].Address,
-                           SocketAddress->Address[0].AddressLength);
-            *NameLength = Socket->SharedData->SizeOfLocalAddress;
+            if (Socket->SharedData->AddressFamily == AF_INET6)
+            {
+                struct sockaddr_in V4Address;
+                struct sockaddr_in6 V6Address;
+
+                RtlCopyMemory(&V4Address,
+                              &SocketAddress->Address[0].AddressType,
+                              sizeof(V4Address));
+                MsafdV4ToV6Address(&V4Address, &V6Address);
+                RtlCopyMemory(Name, &V6Address, sizeof(V6Address));
+                *NameLength = sizeof(V6Address);
+            }
+            else
+            {
+                Name->sa_family = SocketAddress->Address[0].AddressType;
+                RtlCopyMemory (Name->sa_data,
+                               SocketAddress->Address[0].Address,
+                               SocketAddress->Address[0].AddressLength);
+                *NameLength = Socket->SharedData->SizeOfLocalAddress;
+            }
             TRACE("NameLength %d Address: %x Port %x\n",
                           *NameLength, ((struct sockaddr_in *)Name)->sin_addr.s_addr,
                           ((struct sockaddr_in *)Name)->sin_port);
@@ -2535,13 +2671,30 @@ WSPGetPeerName(IN SOCKET s,
 
     if (NT_SUCCESS(Status))
     {
-        if (*NameLength >= Socket->SharedData->SizeOfRemoteAddress)
+        if (*NameLength >= (Socket->SharedData->AddressFamily == AF_INET6 ?
+                            (INT)sizeof(struct sockaddr_in6) :
+                            Socket->SharedData->SizeOfRemoteAddress))
         {
-            Name->sa_family = SocketAddress->Address[0].AddressType;
-            RtlCopyMemory (Name->sa_data,
-                           SocketAddress->Address[0].Address,
-                           SocketAddress->Address[0].AddressLength);
-            *NameLength = Socket->SharedData->SizeOfRemoteAddress;
+            if (Socket->SharedData->AddressFamily == AF_INET6)
+            {
+                struct sockaddr_in V4Address;
+                struct sockaddr_in6 V6Address;
+
+                RtlCopyMemory(&V4Address,
+                              &SocketAddress->Address[0].AddressType,
+                              sizeof(V4Address));
+                MsafdV4ToV6Address(&V4Address, &V6Address);
+                RtlCopyMemory(Name, &V6Address, sizeof(V6Address));
+                *NameLength = sizeof(V6Address);
+            }
+            else
+            {
+                Name->sa_family = SocketAddress->Address[0].AddressType;
+                RtlCopyMemory (Name->sa_data,
+                               SocketAddress->Address[0].Address,
+                               SocketAddress->Address[0].AddressLength);
+                *NameLength = Socket->SharedData->SizeOfRemoteAddress;
+            }
             TRACE("NameLength %d Address: %x Port %x\n",
                           *NameLength, ((struct sockaddr_in *)Name)->sin_addr.s_addr,
                           ((struct sockaddr_in *)Name)->sin_port);
@@ -2672,6 +2825,18 @@ WSPIoctl(IN  SOCKET Handle,
             *(BOOL*)lpvOutBuffer = !Socket->SharedData->OobInline;
 
             cbRet = sizeof(BOOL);
+            Errno = NO_ERROR;
+            Ret = NO_ERROR;
+            break;
+        case SIO_KEEPALIVE_VALS:
+            /* The transport does not support configurable keep alive timers,
+               but the request has to be accepted or the caller fails */
+            if (cbInBuffer < sizeof(WSA_KEEPALIVE_VALS))
+            {
+                Errno = WSAEINVAL;
+                break;
+            }
+            cbRet = 0;
             Errno = NO_ERROR;
             Ret = NO_ERROR;
             break;
@@ -3324,6 +3489,13 @@ WSPSetSockOpt(
               return NO_ERROR;
 
            case SO_KEEPALIVE:
+              if (Socket->SharedData->State != SocketConnected)
+              {
+                 /* The transport can only change this on a connected socket, but
+                    the option has to be accepted or the caller fails */
+                 return NO_ERROR;
+              }
+              /* fall through */
            case SO_DONTROUTE:
               /* These go directly to the helper dll */
               goto SendToHelper;

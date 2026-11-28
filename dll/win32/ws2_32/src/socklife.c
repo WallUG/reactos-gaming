@@ -501,6 +501,9 @@ WSASocketW(IN INT af,
     DWORD CatalogId;
     PTCATALOG_ENTRY CatalogEntry;
     LPWSAPROTOCOL_INFOW ProtocolInfo;
+    LPWSAPROTOCOL_INFOW ProviderProtocolInfo;
+    WSAPROTOCOL_INFOW V6ProtocolInfo;
+    INT LookupFamily;
     DWORD OpenType;
     SOCKET Status = INVALID_SOCKET;
     DPRINT("WSASocketW: %lx, %lx, %lx, %p\n", af, type, protocol, lpProtocolInfo);
@@ -515,6 +518,10 @@ WSASocketW(IN INT af,
 
     /* Get the catalog */
     Catalog = WsProcGetTCatalog(Process);
+
+    /* The transport of ReactOS only speaks IPv4, but the provider knows how to
+       emulate IPv6 loopback, so the catalog lookup is done with IPv4 */
+    LookupFamily = (af == AF_INET6) ? AF_INET : af;
 
     /* Find a Provider for the Catalog ID */
     if (lpProtocolInfo)
@@ -535,7 +542,7 @@ WSASocketW(IN INT af,
 DoLookup:
         /* Get the Catalog Data from the Socket Info */
         ErrorCode = WsTcGetEntryFromTriplet(Catalog,
-                                            af,
+                                            LookupFamily,
                                             type,
                                             protocol,
                                             CatalogId,
@@ -548,6 +555,18 @@ DoLookup:
         /* Use the default Protocol Info if none given */
         ProtocolInfo = lpProtocolInfo ? lpProtocolInfo : &CatalogEntry->ProtocolInfo;
 
+        /* Give the provider the address family the caller asked for */
+        if (af == AF_INET6)
+        {
+            V6ProtocolInfo = *ProtocolInfo;
+            V6ProtocolInfo.iAddressFamily = AF_INET6;
+            ProviderProtocolInfo = &V6ProtocolInfo;
+        }
+        else
+        {
+            ProviderProtocolInfo = ProtocolInfo;
+        }
+
         /* Save the open type and set new one */
         OpenType = Thread->OpenType;
         Thread->OpenType = (dwFlags & WSA_FLAG_OVERLAPPED) ?
@@ -557,7 +576,7 @@ DoLookup:
         Status = CatalogEntry->Provider->Service.lpWSPSocket(af,
                                                              type,
                                                              protocol,
-                                                             ProtocolInfo,
+                                                             ProviderProtocolInfo,
                                                              g,
                                                              dwFlags,
                                                              &ErrorCode);
