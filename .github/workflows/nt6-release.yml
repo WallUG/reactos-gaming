@@ -1,0 +1,155 @@
+name: NT6 Release ISOs
+
+# Construye la imagen de ReactOS Gaming NT6 en release para x86 y la publica
+# en las Releases del repositorio.
+#
+# La imagen lleva el depurador del kernel y los mensajes de depuracion hacia
+# el puerto de serie, que es lo que hace falta para diagnosticar en la placa
+# real. La variante sin depurador no compila todavia: hay componentes que
+# dependen de la macro de depuracion para encontrar los encabezados del SDK.
+#
+# Va SIN el driver propietario de NVIDIA: con el, el motor de la GPU falla y
+# deja el spooler de impresion corrupto, y la instalacion se queda en un
+# bucle. Los demas drivers (Realtek HD Audio y NDIS 6.0) si van.
+
+on:
+  push:
+    branches:
+      - feat/nt6-integration
+      - main
+    tags:
+      - 'nt6-v*'
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: 'Publicar la imagen en las Releases'
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+env:
+  ARCH: i386
+  DLLVER: '0x600'
+
+jobs:
+  build:
+    name: Compilar x86 release
+    runs-on: ubuntu-22.04
+    steps:
+    - name: Get RosBE build specifics
+      id: get_rosbe_spec
+      run: |
+        # Print actual cpu-type option only.
+        echo -march = $(gcc -march=native -Q --help=target | grep "\-march=  " | awk '{print $NF}')
+        # Take all options/text into account.
+        echo march-sha=$(gcc -march=native -Q --help=target | sha1sum | awk '{print $1}') >> $GITHUB_OUTPUT
+        echo git-sha=$(git ls-remote https://github.com/zefklop/RosBE.git | grep unix_amd64 | awk '{print $1}') >> $GITHUB_OUTPUT
+        wget https://gist.githubusercontent.com/zefklop/b2d6a0b470c70183e93d5285a03f5899/raw/build_rosbe_ci.sh
+    - name: Get RosBE
+      id: get_rosbe
+      uses: actions/cache@v5
+      with:
+        path: RosBE-CI
+        key: RosBE-CI-${{runner.os}}-${{steps.get_rosbe_spec.outputs.march-sha}}-${{steps.get_rosbe_spec.outputs.git-sha}}-${{hashfiles('./build_rosbe_ci.sh')}}
+    - name: Compile RosBE
+      if: ${{ steps.get_rosbe.outputs.cache-hit != 'true' }}
+      run: |
+        chmod +x build_rosbe_ci.sh
+        ./build_rosbe_ci.sh ${{github.workspace}}/RosBE-CI
+    - name: Install ccache
+      run: sudo apt install ccache
+    - name: Source checkout
+      uses: actions/checkout@v6
+      with:
+        path: src
+    - name: Set up cache for ccache
+      uses: actions/cache@v5
+      with:
+        path: ccache
+        key: ccache-nt6-${{github.sha}}
+        restore-keys: |
+          ccache-nt6-
+    - name: Set ccache settings
+      run: |
+        echo "CCACHE_BASEDIR=${{github.workspace}}" >> $GITHUB_ENV
+        echo "CCACHE_DIR=${{github.workspace}}/ccache" >> $GITHUB_ENV
+        echo "CCACHE_MAXSIZE=2G" >> $GITHUB_ENV
+        echo "CCACHE_SLOPPINESS=time_macros" >> $GITHUB_ENV
+    - name: Ease ccache compiler check (GCC)
+      run: echo "CCACHE_COMPILERCHECK=string:${{steps.get_rosbe_spec.outputs.git-sha}}-${{hashfiles('./build_rosbe_ci.sh')}}" >> $GITHUB_ENV
+    - name: Configure
+      run: |
+        cat > ${{github.workspace}}/configure.sh <<'EOF'
+        cmake -S ${{github.workspace}}/src -B ${{github.workspace}}/build -G Ninja \
+          -DCMAKE_TOOLCHAIN_FILE:FILEPATH=toolchain-gcc.cmake \
+          -DARCH:STRING=${{env.ARCH}} \
+          -DCMAKE_BUILD_TYPE=Release \
+          -DDLL_EXPORT_VERSION=${{env.DLLVER}} \
+          -DNT6_PRODUCT_VERSION=ON \
+          -DNT6_NVIDIA_DRIVER=OFF \
+          -DNT6_REALTEK_HDA=ON \
+          -DNT6_REALTEK_NET=ON \
+          -DDWM=OFF \
+          -DDBG=ON \
+          -DKDBG=ON \
+          -DENABLE_CCACHE=1 \
+          -DENABLE_ROSTESTS=1 \
+          -DENABLE_ROSAPPS=1
+        EOF
+        cat ${{github.workspace}}/configure.sh | ${{github.workspace}}/RosBE-CI/RosBE.sh . 0 ${{env.ARCH}}
+    - name: Build
+      run: echo 'cmake --build ${{github.workspace}}/build -- -k0' | ${{github.workspace}}/RosBE-CI/RosBE.sh . 0 ${{env.ARCH}}
+    - name: Generate the ISO
+      run: echo 'cmake --build ${{github.workspace}}/build --target bootcd' | ${{github.workspace}}/RosBE-CI/RosBE.sh . 0 ${{env.ARCH}}
+    - name: Name the ISO and make the checksum
+      run: |
+        cd ${{github.workspace}}/build
+        cp bootcd.iso reactos-gaming-nt6-release-x86.iso
+        sha256sum reactos-gaming-nt6-release-x86.iso > reactos-gaming-nt6-release-x86.iso.sha256
+        cat reactos-gaming-nt6-release-x86.iso.sha256
+        ls -la reactos-gaming-nt6-release-x86.iso
+    - name: Print ccache statistics
+      run: ccache -s
+    - name: Upload the ISO
+      uses: actions/upload-artifact@v7
+      with:
+        name: nt6-release-x86
+        path: |
+          build/reactos-gaming-nt6-release-x86.iso
+          build/reactos-gaming-nt6-release-x86.iso.sha256
+    - name: Publish to the Releases
+      if: ${{ github.event_name != 'workflow_dispatch' || inputs.publish == true }}
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      run: |
+        set -e
+        TAG="nt6-${{ github.sha }}"
+        TITLE="ReactOS Gaming NT6 release x86 (${{ github.sha }})"
+        cat > notes.md <<'EOT'
+        ReactOS Gaming, version de producto NT 6.0, compilada en release para
+        x86 con el conjunto de exports de Vista.
+
+        La imagen `reactos-gaming-nt6-release-x86.iso` lleva el depurador del
+        kernel y escribe los mensajes de depuracion en el puerto de serie, que
+        es lo que hace falta para diagnosticar en la placa real. El puerto de
+        serie es 115200 8N1 y el prompt del depurador del kernel es `kdb:>`.
+
+        Va sin el driver propietario de NVIDIA. Con el, el motor de la GPU
+        falla en la placa real y deja el spooler de impresion corrupto, y la
+        instalacion se queda en un bucle. Los drivers de Realtek HD Audio y
+        NDIS 6.0 si van.
+        EOT
+        if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+          gh release delete "$TAG" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag
+        fi
+        gh release create "$TAG" \
+          --repo "$GITHUB_REPOSITORY" \
+          --target "$GITHUB_SHA" \
+          --title "$TITLE" \
+          --notes-file notes.md \
+          --prerelease \
+          ${{github.workspace}}/build/reactos-gaming-nt6-release-x86.iso \
+          ${{github.workspace}}/build/reactos-gaming-nt6-release-x86.iso.sha256
+        echo "Release publicada: $TAG"
