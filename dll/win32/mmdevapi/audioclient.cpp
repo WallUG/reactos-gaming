@@ -33,6 +33,7 @@ struct WAVE_SLOT
     WAVEHDR Header;
     BOOL InUse;
     UINT32 Frames;
+    DWORD PreparedBytes;
 };
 
 class CAudioClient : public IAudioClient, public IAudioRenderClient, public IAudioClock, public ISimpleAudioVolume
@@ -88,6 +89,7 @@ private:
     BOOL m_Initialized;
     BOOL m_Running;
     BOOL m_WavePaused;
+    BOOL m_HighResTimer;
     DWORD m_Flags;
     WAVEFORMATEX *m_Format;
     SAMPLE_TYPE m_SampleType;
@@ -123,7 +125,7 @@ private:
 
 CAudioClient::CAudioClient(IMMDevice *Device, UINT WaveId, const WAVEFORMATEXTENSIBLE *MixFormat)
     : m_cRefs(1), m_Device(Device), m_WaveId(WaveId), m_MixFormat(*MixFormat),
-      m_Initialized(FALSE), m_Running(FALSE), m_WavePaused(FALSE), m_Flags(0), m_Format(NULL), m_SampleType(SampleInvalid),
+      m_Initialized(FALSE), m_Running(FALSE), m_WavePaused(FALSE), m_HighResTimer(FALSE), m_Flags(0), m_Format(NULL), m_SampleType(SampleInvalid),
       m_SampleBytes(0), m_WaveOut(NULL), m_WaveEvent(NULL), m_QuitEvent(NULL), m_Thread(NULL),
       m_ClientEvent(NULL), m_PeriodFrames(0), m_BufferFrames(0), m_Buffer(NULL), m_ReadFrame(0),
       m_HeldFrames(0), m_InFlightFrames(0), m_PlayedFrames(0), m_LastReportedFrames(0), m_TempBuffer(NULL), m_TempFrames(0),
@@ -145,6 +147,12 @@ CAudioClient::~CAudioClient()
         SetEvent(m_QuitEvent);
         WaitForSingleObject(m_Thread, INFINITE);
         CloseHandle(m_Thread);
+    }
+
+    if (m_HighResTimer)
+    {
+        timeEndPeriod(1);
+        m_HighResTimer = FALSE;
     }
 
     if (m_WaveOut)
@@ -498,6 +506,11 @@ STDMETHODIMP CAudioClient::Start()
     }
 
     m_Running = TRUE;
+    if (!m_HighResTimer)
+    {
+        if (timeBeginPeriod(1) == TIMERR_NOERROR)
+            m_HighResTimer = TRUE;
+    }
     QueryPerformanceCounter(&m_LastPlayQpc);
     if (m_WavePaused)
     {
@@ -532,6 +545,11 @@ STDMETHODIMP CAudioClient::Stop()
         m_WavePaused = TRUE;
     }
     m_Running = FALSE;
+    if (m_HighResTimer)
+    {
+        timeEndPeriod(1);
+        m_HighResTimer = FALSE;
+    }
     ProcessDoneHeaders(TRUE);
     LeaveCriticalSection(&m_Lock);
     return S_OK;
@@ -919,15 +937,27 @@ VOID CAudioClient::Pump()
         if (First < Frames)
             ConvertFrames(m_Buffer, Data + (SIZE_T)First * m_Format->nChannels, Frames - First);
 
-        Slot->Header.dwBufferLength = Frames * m_Format->nChannels * sizeof(SHORT);
-        Slot->Header.dwFlags = 0;
-        if (waveOutPrepareHeader(m_WaveOut, &Slot->Header, sizeof(WAVEHDR)) != MMSYSERR_NOERROR)
-            break;
-        if (waveOutWrite(m_WaveOut, &Slot->Header, sizeof(WAVEHDR)) != MMSYSERR_NOERROR)
+        DWORD BufferBytes = Frames * m_Format->nChannels * sizeof(SHORT);
+        if ((Slot->Header.dwFlags & WHDR_PREPARED) && Slot->PreparedBytes != BufferBytes)
         {
             waveOutUnprepareHeader(m_WaveOut, &Slot->Header, sizeof(WAVEHDR));
-            break;
+            Slot->PreparedBytes = 0;
         }
+        if (!(Slot->Header.dwFlags & WHDR_PREPARED))
+        {
+            Slot->Header.dwBufferLength = BufferBytes;
+            Slot->Header.dwFlags = 0;
+            if (waveOutPrepareHeader(m_WaveOut, &Slot->Header, sizeof(WAVEHDR)) != MMSYSERR_NOERROR)
+                break;
+            Slot->PreparedBytes = BufferBytes;
+        }
+        else
+        {
+            Slot->Header.dwBufferLength = BufferBytes;
+            Slot->Header.dwFlags &= ~WHDR_DONE;
+        }
+        if (waveOutWrite(m_WaveOut, &Slot->Header, sizeof(WAVEHDR)) != MMSYSERR_NOERROR)
+            break;
 
         Slot->InUse = TRUE;
         Slot->Frames = Frames;
@@ -949,7 +979,6 @@ UINT32 CAudioClient::ProcessDoneHeaders(BOOL CountPlayed)
         if (!Slot->InUse || !(Slot->Header.dwFlags & WHDR_DONE))
             continue;
 
-        waveOutUnprepareHeader(m_WaveOut, &Slot->Header, sizeof(WAVEHDR));
         Slot->InUse = FALSE;
         m_InFlightFrames -= Slot->Frames;
         Done += Slot->Frames;

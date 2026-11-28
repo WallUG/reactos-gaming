@@ -54,6 +54,7 @@ public:
 
 protected:
     VOID UpdateFormatMetrics(IN PKSDATAFORMAT DataFormat);
+    VOID SilenceRingRange(IN ULONG StartOffset, IN ULONG ByteCount);
     VOID PrefillPlaybackBuffer();
     VOID PumpStream();
     NTSTATUS TransitionState(IN KSSTATE NewState);
@@ -196,6 +197,37 @@ CPortPinWaveRT::UpdateFormatMetrics(
 }
 
 VOID
+CPortPinWaveRT::SilenceRingRange(
+    IN ULONG StartOffset,
+    IN ULONG ByteCount)
+{
+    ULONG Offset;
+    ULONG Remaining;
+    ULONG Chunk;
+
+    if (!m_CommonBuffer || !m_CommonBufferSize || !ByteCount)
+    {
+        return;
+    }
+
+    if (ByteCount >= m_CommonBufferSize)
+    {
+        RtlFillMemory(m_CommonBuffer, m_CommonBufferSize, m_SilenceByte);
+        return;
+    }
+
+    Offset = StartOffset % m_CommonBufferSize;
+    Remaining = ByteCount;
+    while (Remaining > 0)
+    {
+        Chunk = min(Remaining, m_CommonBufferSize - Offset);
+        RtlFillMemory((PUCHAR)m_CommonBuffer + Offset, Chunk, m_SilenceByte);
+        Offset = (Offset + Chunk) % m_CommonBufferSize;
+        Remaining -= Chunk;
+    }
+}
+
+VOID
 CPortPinWaveRT::PrefillPlaybackBuffer()
 {
     ULONG TargetLead;
@@ -213,27 +245,24 @@ CPortPinWaveRT::PrefillPlaybackBuffer()
 
     KeAcquireSpinLock(&m_Lock, &OldIrql);
 
-    TargetLead = m_FrameSize * 5;
+    TargetLead = m_FrameSize * 6;
     if (TargetLead > m_CommonBufferSize / 2)
     {
         TargetLead = m_CommonBufferSize / 2;
     }
 
+    /* Only copy real queued audio; unwritten ring space is already silence. */
     ToCopy = TargetLead;
     while (ToCopy > 0)
     {
+        if (!NT_SUCCESS(m_IrpQueue->GetMapping(&Src, &SrcSize)))
+        {
+            break;
+        }
         Chunk = min(ToCopy, m_CommonBufferSize - m_CommonBufferPos);
-        if (NT_SUCCESS(m_IrpQueue->GetMapping(&Src, &SrcSize)))
-        {
-            CopyBytes = min(Chunk, SrcSize);
-            RtlCopyMemory((PUCHAR)m_CommonBuffer + m_CommonBufferPos, Src, CopyBytes);
-            m_IrpQueue->UpdateMapping(CopyBytes);
-        }
-        else
-        {
-            CopyBytes = Chunk;
-            RtlFillMemory((PUCHAR)m_CommonBuffer + m_CommonBufferPos, CopyBytes, m_SilenceByte);
-        }
+        CopyBytes = min(Chunk, SrcSize);
+        RtlCopyMemory((PUCHAR)m_CommonBuffer + m_CommonBufferPos, Src, CopyBytes);
+        m_IrpQueue->UpdateMapping(CopyBytes);
 
         m_CommonBufferPos = (m_CommonBufferPos + CopyBytes) % m_CommonBufferSize;
         ToCopy -= CopyBytes;
@@ -246,9 +275,12 @@ VOID
 CPortPinWaveRT::PumpStream()
 {
     ULONG HwOffset = 0;
+    ULONG OldHwPos;
+    ULONG OldQueued;
     ULONG Delta;
     ULONG Queued;
     ULONG TargetLead;
+    ULONG SafetyLead;
     ULONG ToCopy;
     ULONG Avail;
     ULONG Chunk;
@@ -281,13 +313,14 @@ CPortPinWaveRT::PumpStream()
         HwOffset = (ULONG)(HwPos.PlayOffset % m_CommonBufferSize);
     }
 
-    if (HwOffset >= m_LastHwPos)
+    OldHwPos = m_LastHwPos;
+    if (HwOffset >= OldHwPos)
     {
-        Delta = HwOffset - m_LastHwPos;
+        Delta = HwOffset - OldHwPos;
     }
     else
     {
-        Delta = (m_CommonBufferSize - m_LastHwPos) + HwOffset;
+        Delta = (m_CommonBufferSize - OldHwPos) + HwOffset;
     }
     m_LastHwPos = HwOffset;
     m_Position.PlayOffset += Delta;
@@ -300,42 +333,73 @@ CPortPinWaveRT::PumpStream()
 
     if (!m_Capture)
     {
-        TargetLead = m_FrameSize * 5;
+        TargetLead = m_FrameSize * 6;
         if (TargetLead > m_CommonBufferSize / 2)
         {
             TargetLead = m_CommonBufferSize / 2;
         }
-
-        if (m_CommonBufferPos >= HwOffset)
+        SafetyLead = m_FrameSize;
+        if (SafetyLead > m_CommonBufferSize / 4)
         {
-            Queued = m_CommonBufferPos - HwOffset;
+            SafetyLead = m_CommonBufferSize / 4;
+        }
+
+        if (m_CommonBufferPos >= OldHwPos)
+        {
+            OldQueued = m_CommonBufferPos - OldHwPos;
         }
         else
         {
-            Queued = (m_CommonBufferSize - HwOffset) + m_CommonBufferPos;
+            OldQueued = (m_CommonBufferSize - OldHwPos) + m_CommonBufferPos;
         }
 
-        if (Queued > m_CommonBufferSize - m_FrameSize)
+        /* Clear already-played bytes so DMA can never replay stale audio. */
+        if (Delta > 0)
         {
-            m_CommonBufferPos = (HwOffset + m_FrameSize) % m_CommonBufferSize;
-            Queued = m_FrameSize;
+            SilenceRingRange(OldHwPos, Delta);
+        }
+
+        if (OldQueued == 0 || Delta >= OldQueued || (OldQueued - Delta) > m_CommonBufferSize / 2)
+        {
+            /*
+             * Hardware reached or overtook our write cursor (or stream had no
+             * queued audio yet). Reposition safely ahead of DMA only when real
+             * data is available, otherwise keep cursor idle at HwOffset.
+             */
+            if (NT_SUCCESS(m_IrpQueue->GetMapping(&Buffer, &BufferSize)))
+            {
+                SilenceRingRange(HwOffset, SafetyLead);
+                m_CommonBufferPos = (HwOffset + SafetyLead) % m_CommonBufferSize;
+                Queued = SafetyLead;
+            }
+            else
+            {
+                m_CommonBufferPos = HwOffset;
+                Queued = 0;
+            }
+        }
+        else
+        {
+            Queued = OldQueued - Delta;
         }
 
         ToCopy = (Queued < TargetLead) ? (TargetLead - Queued) : 0;
         while (ToCopy > 0)
         {
+            if (!NT_SUCCESS(m_IrpQueue->GetMapping(&Buffer, &BufferSize)))
+            {
+                /*
+                 * Do NOT advance m_CommonBufferPos with artificial silence:
+                 * ring space beyond m_CommonBufferPos is already zeroed, so
+                 * waiting lets the next IRP append seamlessly without a gap.
+                 */
+                break;
+            }
+
             Chunk = min(ToCopy, m_CommonBufferSize - m_CommonBufferPos);
-            if (NT_SUCCESS(m_IrpQueue->GetMapping(&Buffer, &BufferSize)))
-            {
-                CopyBytes = min(Chunk, BufferSize);
-                RtlCopyMemory((PUCHAR)m_CommonBuffer + m_CommonBufferPos, Buffer, CopyBytes);
-                m_IrpQueue->UpdateMapping(CopyBytes);
-            }
-            else
-            {
-                CopyBytes = Chunk;
-                RtlFillMemory((PUCHAR)m_CommonBuffer + m_CommonBufferPos, CopyBytes, m_SilenceByte);
-            }
+            CopyBytes = min(Chunk, BufferSize);
+            RtlCopyMemory((PUCHAR)m_CommonBuffer + m_CommonBufferPos, Buffer, CopyBytes);
+            m_IrpQueue->UpdateMapping(CopyBytes);
 
             m_CommonBufferPos = (m_CommonBufferPos + CopyBytes) % m_CommonBufferSize;
             ToCopy -= CopyBytes;
@@ -444,9 +508,9 @@ CPortPinWaveRT::TransitionState(
 
     if (NewState == KSSTATE_RUN)
     {
-        DueTime.QuadPart = -10 * 10000LL;
+        DueTime.QuadPart = -5 * 10000LL;
         m_TimerActive = TRUE;
-        KeSetTimerEx(&m_Timer, DueTime, 10, &m_Dpc);
+        KeSetTimerEx(&m_Timer, DueTime, 5, &m_Dpc);
     }
     else if (NewState == KSSTATE_STOP)
     {
@@ -723,6 +787,10 @@ CPortPinWaveRT::DeviceIoControl(
             if (NT_SUCCESS(Status))
             {
                 m_Position.WriteOffset += Data;
+                if (m_State == KSSTATE_RUN && !m_Capture)
+                {
+                    KeInsertQueueDpc(&m_Dpc, NULL, NULL);
+                }
                 Status = STATUS_PENDING;
             }
         }
@@ -1038,14 +1106,14 @@ CPortPinWaveRT::Init(
 
     m_Stream->GetHWLatency(&Latency);
 
-    RequestedSize = m_FrameSize * 16;
-    if (RequestedSize < 32768)
-    {
-        RequestedSize = 32768;
-    }
-    else if (RequestedSize > 65536)
+    RequestedSize = m_FrameSize * 32;
+    if (RequestedSize < 65536)
     {
         RequestedSize = 65536;
+    }
+    else if (RequestedSize > 131072)
+    {
+        RequestedSize = 131072;
     }
     RequestedSize = (RequestedSize + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1);
 

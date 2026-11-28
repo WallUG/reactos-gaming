@@ -52,6 +52,7 @@ def main():
     parser.add_argument("--shot-every", type=int, default=60)
     parser.add_argument("--memory", type=int, default=2048)
     parser.add_argument("--smp", type=int, default=2)
+    parser.add_argument("--cpu", default="qemu32")
     parser.add_argument("--keep-disk", action="store_true")
     parser.add_argument("--done-marker", default=apprun.DONE_MARKER)
     parser.add_argument("--check-wav", action="store_true")
