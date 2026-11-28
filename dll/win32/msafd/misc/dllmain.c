@@ -3330,7 +3330,7 @@ WSPSetSockOpt(
 
            default:
               /* Obviously this is a hack */
-              ERR("MSAFD: Set unknown optname %x\n", optname);
+              TRACE("MSAFD: Set unknown optname %x\n", optname);
               return NO_ERROR;
         }
     }
