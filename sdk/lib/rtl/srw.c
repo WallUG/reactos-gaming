@@ -30,6 +30,8 @@ C_ASSERT(sizeof(RTLP_SRWLOCK_STATE) == sizeof(LONG));
 
 #define RTLP_SRWLOCK_EXCLUSIVE_OWNED 1
 #define RTLP_SRWLOCK_EXCLUSIVE_WAITER 2
+#define RTLP_SRWLOCK_SHARED_WAITER 0x8000
+#define RTLP_SRWLOCK_OWNER_MASK 0x7FFF
 
 static volatile LONG *
 RtlpSrwLockValue(IN PRTL_SRWLOCK SRWLock)
@@ -81,7 +83,8 @@ RtlAcquireSRWLockExclusive(IN OUT PRTL_SRWLOCK SRWLock)
         {
             Old = RtlpSrwLockRead(SRWLock);
             New = Old;
-            if (!Old.Owners && !(Old.ExclusiveWaiters & RTLP_SRWLOCK_EXCLUSIVE_OWNED))
+            if (!(Old.Owners & RTLP_SRWLOCK_OWNER_MASK) &&
+                !(Old.ExclusiveWaiters & RTLP_SRWLOCK_EXCLUSIVE_OWNED))
             {
                 New.ExclusiveWaiters -= RTLP_SRWLOCK_EXCLUSIVE_WAITER;
                 New.ExclusiveWaiters |= RTLP_SRWLOCK_EXCLUSIVE_OWNED;
@@ -115,11 +118,13 @@ RtlAcquireSRWLockShared(IN OUT PRTL_SRWLOCK SRWLock)
             New = Old;
             if (!Old.ExclusiveWaiters)
             {
-                New.Owners++;
+                New.Owners = (Old.Owners & RTLP_SRWLOCK_SHARED_WAITER) |
+                             ((Old.Owners & RTLP_SRWLOCK_OWNER_MASK) + 1);
                 Wait = FALSE;
             }
             else
             {
+                New.Owners |= RTLP_SRWLOCK_SHARED_WAITER;
                 Wait = TRUE;
             }
         } while (!RtlpSrwLockUpdate(SRWLock, Old, New));
@@ -136,18 +141,24 @@ NTAPI
 RtlReleaseSRWLockExclusive(IN OUT PRTL_SRWLOCK SRWLock)
 {
     RTLP_SRWLOCK_STATE Old, New;
+    BOOLEAN HasWaiters;
 
     do
     {
         Old = RtlpSrwLockRead(SRWLock);
         New = Old;
-        if (Old.Owners || !(Old.ExclusiveWaiters & RTLP_SRWLOCK_EXCLUSIVE_OWNED))
+        if ((Old.Owners & RTLP_SRWLOCK_OWNER_MASK) ||
+            !(Old.ExclusiveWaiters & RTLP_SRWLOCK_EXCLUSIVE_OWNED))
             RtlRaiseStatus(STATUS_RESOURCE_NOT_OWNED);
 
         New.ExclusiveWaiters &= ~RTLP_SRWLOCK_EXCLUSIVE_OWNED;
+        HasWaiters = (New.ExclusiveWaiters != 0) ||
+                     ((Old.Owners & RTLP_SRWLOCK_SHARED_WAITER) != 0);
+        New.Owners &= ~RTLP_SRWLOCK_SHARED_WAITER;
     } while (!RtlpSrwLockUpdate(SRWLock, Old, New));
 
-    RtlWakeAddressAll((PVOID)RtlpSrwLockValue(SRWLock));
+    if (HasWaiters)
+        RtlWakeAddressAll((PVOID)RtlpSrwLockValue(SRWLock));
 }
 
 VOID
@@ -155,18 +166,20 @@ NTAPI
 RtlReleaseSRWLockShared(IN OUT PRTL_SRWLOCK SRWLock)
 {
     RTLP_SRWLOCK_STATE Old, New;
+    USHORT OwnerCount;
 
     do
     {
         Old = RtlpSrwLockRead(SRWLock);
         New = Old;
-        if ((Old.ExclusiveWaiters & RTLP_SRWLOCK_EXCLUSIVE_OWNED) || !Old.Owners)
+        OwnerCount = Old.Owners & RTLP_SRWLOCK_OWNER_MASK;
+        if ((Old.ExclusiveWaiters & RTLP_SRWLOCK_EXCLUSIVE_OWNED) || !OwnerCount)
             RtlRaiseStatus(STATUS_RESOURCE_NOT_OWNED);
 
-        New.Owners--;
+        New.Owners = (Old.Owners & RTLP_SRWLOCK_SHARED_WAITER) | (OwnerCount - 1);
     } while (!RtlpSrwLockUpdate(SRWLock, Old, New));
 
-    if (!New.Owners && New.ExclusiveWaiters)
+    if (!(New.Owners & RTLP_SRWLOCK_OWNER_MASK) && New.ExclusiveWaiters)
         RtlWakeAddressAll((PVOID)RtlpSrwLockValue(SRWLock));
 }
 
@@ -181,7 +194,8 @@ RtlTryAcquireSRWLockExclusive(PRTL_SRWLOCK SRWLock)
     {
         Old = RtlpSrwLockRead(SRWLock);
         New = Old;
-        if (!Old.Owners && !(Old.ExclusiveWaiters & RTLP_SRWLOCK_EXCLUSIVE_OWNED))
+        if (!(Old.Owners & RTLP_SRWLOCK_OWNER_MASK) &&
+            !(Old.ExclusiveWaiters & RTLP_SRWLOCK_EXCLUSIVE_OWNED))
         {
             New.ExclusiveWaiters |= RTLP_SRWLOCK_EXCLUSIVE_OWNED;
             Acquired = TRUE;
@@ -208,7 +222,8 @@ RtlTryAcquireSRWLockShared(PRTL_SRWLOCK SRWLock)
         New = Old;
         if (!Old.ExclusiveWaiters)
         {
-            New.Owners++;
+            New.Owners = (Old.Owners & RTLP_SRWLOCK_SHARED_WAITER) |
+                         ((Old.Owners & RTLP_SRWLOCK_OWNER_MASK) + 1);
             Acquired = TRUE;
         }
         else

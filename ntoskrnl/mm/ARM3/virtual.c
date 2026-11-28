@@ -1350,9 +1350,7 @@ MmFlushVirtualMemory(IN PEPROCESS Process,
 {
     PAGED_CODE();
 
-    UNIMPLEMENTED;
-
-    // Report actual state.
+    UNIMPLEMENTED_ONCE;
     IoStatusBlock->Status = STATUS_NOT_IMPLEMENTED;
     IoStatusBlock->Information = 0;
 
