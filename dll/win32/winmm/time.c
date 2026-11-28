@@ -48,6 +48,9 @@ static    HANDLE                TIME_hKillEvent;
 static    HANDLE                TIME_hWakeEvent;
 static    BOOL                  TIME_TimeToDie = TRUE;
 static    LARGE_INTEGER         TIME_qpcFreq;
+static    LONG                  TIME_HighResRefCount = 0;
+
+LONG WINAPI NtSetTimerResolution(ULONG DesiredResolution, BOOLEAN SetResolution, PULONG CurrentResolution);
 
 /*
  * Some observations on the behavior of winmm on Windows.
@@ -422,20 +425,24 @@ MMRESULT WINAPI timeGetDevCaps(LPTIMECAPS lpCaps, UINT wSize)
  */
 MMRESULT WINAPI timeBeginPeriod(UINT wPeriod)
 {
+    ULONG CurrentResolution = 0;
+
     if (wPeriod < MMSYSTIME_MININTERVAL || wPeriod > MMSYSTIME_MAXINTERVAL)
         return TIMERR_NOCANDO;
 
-    /*  High resolution timer requested, use QPC */
-    if (wPeriod <= 5 && InterlockedCompareExchange64(&TIME_qpcFreq.QuadPart, 0, 0) == 0)
-    {
-        LARGE_INTEGER Frequency;
-        if (QueryPerformanceFrequency(&Frequency) && Frequency.QuadPart >= 1000)
-            InterlockedExchange64(&TIME_qpcFreq.QuadPart, Frequency.QuadPart / 1000);
-    }
+    /* Ask the kernel/HAL to lower the actual system timer tick resolution */
+    if (wPeriod <= 15)
+        NtSetTimerResolution((ULONG)wPeriod * 10000, TRUE, &CurrentResolution);
 
-    if (wPeriod > MMSYSTIME_MININTERVAL)
+    /* High resolution timer requested, use QPC for timeGetTime */
+    if (wPeriod <= 5)
     {
-        WARN("Stub; we set our timer resolution at minimum\n");
+        if (InterlockedIncrement(&TIME_HighResRefCount) == 1)
+        {
+            LARGE_INTEGER Frequency;
+            if (QueryPerformanceFrequency(&Frequency) && Frequency.QuadPart >= 1000)
+                InterlockedExchange64(&TIME_qpcFreq.QuadPart, Frequency.QuadPart / 1000);
+        }
     }
 
     return 0;
@@ -446,17 +453,24 @@ MMRESULT WINAPI timeBeginPeriod(UINT wPeriod)
  */
 MMRESULT WINAPI timeEndPeriod(UINT wPeriod)
 {
+    ULONG CurrentResolution = 0;
+
     if (wPeriod < MMSYSTIME_MININTERVAL || wPeriod > MMSYSTIME_MAXINTERVAL)
         return TIMERR_NOCANDO;
 
-    /*  High resolution timer no longer requested, stop using QPC */
-    if (wPeriod <= 5 && InterlockedCompareExchange64(&TIME_qpcFreq.QuadPart, 0, 0) != 0)
-        InterlockedExchange64(&TIME_qpcFreq.QuadPart, 0);
+    if (wPeriod <= 15)
+        NtSetTimerResolution((ULONG)wPeriod * 10000, FALSE, &CurrentResolution);
 
-    if (wPeriod > MMSYSTIME_MININTERVAL)
+    /* High resolution timer no longer requested, stop using QPC when last ends */
+    if (wPeriod <= 5)
     {
-        WARN("Stub; we set our timer resolution at minimum\n");
+        if (InterlockedDecrement(&TIME_HighResRefCount) <= 0)
+        {
+            InterlockedExchange(&TIME_HighResRefCount, 0);
+            InterlockedExchange64(&TIME_qpcFreq.QuadPart, 0);
+        }
     }
+
     return 0;
 }
 
