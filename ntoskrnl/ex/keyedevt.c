@@ -214,6 +214,8 @@ ExpReleaseOrWaitForKeyedEvent(
     /* Check if the wait was aborted or timed out */
     if (Status != STATUS_SUCCESS)
     {
+        BOOLEAN Matched = FALSE;
+
         /* Lock the lists to make sure no one else messes with the entry */
         KeEnterCriticalRegion();
         ExAcquirePushLockExclusive(&KeyedEvent->HashTable[HashIndex].Lock);
@@ -225,10 +227,29 @@ ExpReleaseOrWaitForKeyedEvent(
             RemoveEntryList(&CurrentThread->KeyedWaitChain);
             InitializeListHead(&CurrentThread->KeyedWaitChain);
         }
+        else
+        {
+            /*
+             * A concurrent thread already removed us from the list and
+             * signaled KeyedWaitSemaphore. We must consume that release
+             * and report STATUS_SUCCESS to preserve keyed-event rendezvous.
+             */
+            Matched = TRUE;
+        }
 
         /* Unlock the list */
         ExReleasePushLockExclusive(&KeyedEvent->HashTable[HashIndex].Lock);
         KeLeaveCriticalRegion();
+
+        if (Matched)
+        {
+            KeWaitForSingleObject(&CurrentThread->KeyedWaitSemaphore,
+                                  WrKeyedEvent,
+                                  KernelMode,
+                                  FALSE,
+                                  NULL);
+            Status = STATUS_SUCCESS;
+        }
     }
 
     /* Restore the previous KeyedWaitValue, since this is a union member */

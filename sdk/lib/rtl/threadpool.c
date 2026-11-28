@@ -1411,7 +1411,8 @@ static void CALLBACK waitqueue_thread_proc( void *param )
         {
             handles[num_handles] = bucket->update_event;
             RtlLeaveCriticalSection( &waitqueue.cs );
-            status = NtWaitForMultipleObjects( num_handles + 1, handles, TRUE, bucket->alertable, &timeout );
+            status = NtWaitForMultipleObjects( num_handles + 1, handles, WaitAny, bucket->alertable,
+                                               (timeout.QuadPart == MAXLONGLONG) ? NULL : &timeout );
             RtlEnterCriticalSection( &waitqueue.cs );
 
             if (status >= STATUS_WAIT_0 && status < STATUS_WAIT_0 + num_handles)
@@ -1439,6 +1440,28 @@ static void CALLBACK waitqueue_thread_proc( void *param )
                 }
                 else
                     WARN("wait object %p triggered while object was destroyed\n", wait);
+            }
+            else if (status == STATUS_INVALID_HANDLE)
+            {
+                /* A handle in this bucket was closed without deregistering first.
+                 * Park any invalid wait objects so the bucket cannot busy-spin. */
+                OBJECT_BASIC_INFORMATION obi;
+                DWORD i;
+                for (i = 0; i < num_handles; i++)
+                {
+                    if (NtQueryObject( handles[i], ObjectBasicInformation,
+                                       &obi, sizeof(obi), NULL ) == STATUS_INVALID_HANDLE)
+                    {
+                        wait = objects[i];
+                        if (wait->u.wait.bucket == bucket && wait->u.wait.wait_pending)
+                        {
+                            WARN("wait object %p has invalid handle %p, parking\n", wait, handles[i]);
+                            list_remove( &wait->u.wait.wait_entry );
+                            list_add_tail( &bucket->reserved, &wait->u.wait.wait_entry );
+                            wait->u.wait.wait_pending = FALSE;
+                        }
+                    }
+                }
             }
 
             /* Release temporary references to wait objects. */
@@ -3377,7 +3400,6 @@ NTSTATUS WINAPI TpQueryPoolStackInformation( TP_POOL *pool, TP_POOL_STACK_INFORM
     return STATUS_SUCCESS;
 }
 
-#ifndef __REACTOS__
 static void CALLBACK rtl_wait_callback( TP_CALLBACK_INSTANCE *instance, void *userdata, TP_WAIT *wait, TP_WAIT_RESULT result )
 {
     struct threadpool_object *object = impl_from_TP_WAIT(wait);
@@ -3420,6 +3442,9 @@ NTSTATUS WINAPI RtlRegisterWait( HANDLE *out, HANDLE handle, RTL_WAITORTIMERCALL
 
     TRACE( "out %p, handle %p, callback %p, context %p, milliseconds %lu, flags %lx\n",
             out, handle, callback, context, milliseconds, flags );
+
+    if (!out)
+        return STATUS_INVALID_PARAMETER;
 
     memset( &environment, 0, sizeof(environment) );
     environment.Version = 1;
@@ -3500,7 +3525,6 @@ NTSTATUS WINAPI RtlDeregisterWait(HANDLE WaitHandle)
 {
     return RtlDeregisterWaitEx(WaitHandle, NULL);
 }
-#endif
 
 #ifdef __REACTOS__
 VOID
