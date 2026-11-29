@@ -580,8 +580,15 @@ NTSTATUS AfdSuperAccept( PDEVICE_OBJECT DeviceObject, PIRP Irp,
     Length = Info.ReceiveDataLength + Info.LocalAddressLength +
              Info.RemoteAddressLength;
 
+    /*
+     * The accept socket is an AFD endpoint handle owned by this process and
+     * created by msafd with GENERIC_READ | GENERIC_WRITE | SYNCHRONIZE, so it
+     * cannot be referenced with FILE_ALL_ACCESS from user mode: the access
+     * check fails with STATUS_ACCESS_DENIED. Reading and writing the endpoint
+     * is all that is needed to use it as the accepted socket.
+     */
     Status = ObReferenceObjectByHandle( Info.AcceptHandle,
-                                        FILE_ALL_ACCESS,
+                                        FILE_READ_DATA | FILE_WRITE_DATA,
                                         *IoFileObjectType,
                                         Irp->RequestorMode,
                                         (PVOID *)&AcceptFileObject,
