@@ -43,6 +43,15 @@ if(DLL_EXPORT_VERSION GREATER_EQUAL 0x600 AND NT6_NVIDIA_DRIVER AND
     add_registry_inf(hivesys-nvlddmkm.inf)
     add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/livecd/nvlddmkm.sys
                DESTINATION reactos/system32/drivers NO_CAB FOR all)
+    # El ICD de OpenGL (nvoglv32.dll) es la contraparte de modo usuario del
+    # KMD: lo carga el cargador de ICD de opengl32 con el nombre que anuncia
+    # el propio miniport por el escape KMTQAITYPE_UMOPENGLINFO, y resuelve
+    # las D3DKMT por GetProcAddress sobre gdi32.dll. Sin el, el ICD de
+    # NVIDIA no llega a inicializar y las aplicaciones con OpenGL no abren.
+    if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/livecd/nvoglv32.dll)
+        add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/livecd/nvoglv32.dll
+                   DESTINATION reactos/system32 NO_CAB FOR all)
+    endif()
 endif()
 
 # Driver de funcion HD Audio de Realtek (el que trajo el usuario). Se instala
