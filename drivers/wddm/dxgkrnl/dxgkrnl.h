@@ -1127,6 +1127,10 @@ typedef struct _DXGKRNL_CONTEXT_ENTRY
     BOOLEAN FenceWaitUseless;
     /* Hay una preemption pedida al driver para este contexto. */
     BOOLEAN PreemptPending;
+    /* Cuantas veces se ha preguntado al driver si el motor responde (TDR). */
+    ULONG TdrChecks;
+    /* El motor de este contexto se ha tenido que resetear (TDR). */
+    BOOLEAN TdrHung;
     /* Los buffers de DMA que se han quedado pequenos. No se sueltan hasta
      * que se destruye el contexto, porque la GPU puede estar leyendolos. */
     DXGKRNL_RETIRED_DMA RetiredDma[WDDM_MAX_RETIRED_DMA_BUFFERS];
@@ -1231,6 +1235,68 @@ DxgkIntWvGetPrimaryInfo(
     _Out_opt_ PULONGLONG PhysicalAddress);
 
 /*
+ * TDR: la via hacia el miniport.  El 365.19 implementa las cuatro DDI
+ * (nvlddm.cpp:2975 ResetFromTimeout, :3088 RestartFromTimeout, :5667
+ * QueryEngineStatus y :5753 ResetEngine) y este repositorio no las llamaba.
+ * Estas funciones son la via; el disparador (el watchdog) es lo que falta
+ * (ver DxgWddmWaitContextFence, que hace de disparador minimo).
+ */
+NTSTATUS
+DxgWddmQueryEngineStatus(
+    _In_ ULONG NodeOrdinal,
+    _In_ ULONG EngineOrdinal,
+    _Out_ PBOOLEAN Responsive);
+
+NTSTATUS
+DxgWddmResetEngine(
+    _In_ ULONG NodeOrdinal,
+    _In_ ULONG EngineOrdinal,
+    _Out_opt_ PULONG LastAbortedFenceId);
+
+NTSTATUS
+DxgWddmResetFromTimeout(VOID);
+
+NTSTATUS
+DxgWddmRestartFromTimeout(VOID);
+
+/*
+ * TRUE si el driver ha declarado ese segmento con una base y un tamano
+ * creibles (DXGKQAITYPE_QUERYSEGMENT).  Es el criterio que se usa para
+ * decidir si el scanout puede ser una superficie de VRAM.
+ */
+BOOLEAN
+DxgWddmIsDriverSegment(
+    _In_ ULONG SegmentId);
+
+/*
+ * La presentacion por frame por el camino WDDM 1.x: SetVidPnSourceAddress
+ * (un flip, no un cambio de modo) y CommitVidPn.  Devuelve STATUS_SUCCESS
+ * solo si el driver ha aceptdo el flip.
+ */
+NTSTATUS
+DxgkIntWvPresentFrame(
+    _In_ PVOID hAllocation,
+    _In_ ULONG SegmentId,
+    _In_ ULONGLONG SegmentAddress);
+
+/*
+ * Copia de paginas del sistema a un segmento con DXGK_OPERATION_TRANSFER,
+ * que es la forma que tiene WDDM 1.x de hacer residente una asignacion en
+ * VRAM (el DXGK_OPERATION_MAP/UNMAP es de WDDM 2.0 y el driver 365.19 no lo
+ * implementa: contrato WDDM 1.3: el paginador solo acepta TRANSFER, FILL,
+ * DISCARD_CONTENT, READ/WRITE_PHYSICAL, MAP/UNMAP_APERTURE_SEGMENT,
+ * SPECIAL_LOCK_TRANSFER e INIT_CONTEXT_RESOURCE).
+ */
+NTSTATUS
+DxgkIntWvTransferPages(
+    _In_opt_ PVOID hAllocation,
+    _In_ PMDL Mdl,
+    _In_ SIZE_T OffsetInPages,
+    _In_ SIZE_T NumberOfPages,
+    _In_ ULONG DestinationSegmentId,
+    _In_ ULONGLONG DestinationSegmentAddress);
+
+/*
  * La memoria de video que usa el miniport.  El segmento 2 es el de VRAM y su
  * direccion base en el espacio de la GPU es WDDM_VRAM_GPU_BASE.
  */
@@ -1243,6 +1309,15 @@ ULONGLONG
 DxgWddmAllocVramSpace(
     _In_ SIZE_T Bytes,
     _In_ ULONG Alignment);
+
+/*
+ * El espacio de la apertura (el segmento 1, que es donde el driver puede
+ * leer la RAM).  Es compartido: lo usan las asignaciones de usuario, los
+ * buffers de DMA del contexto y la copia de paginas a la VRAM.
+ */
+ULONGLONG
+DxgWddmAllocApertureSpace(
+    _In_ SIZE_T Bytes);
 
 
 /*
@@ -1271,31 +1346,45 @@ typedef struct _WV_ARG_BUILDPAGINGBUFFER
             } Destination;
         } Fill;
         /*
-         * El Transfer segun lo que lo lee el driver de NVIDIA 365.19
-         * (desensamblado):
-         *   RVA 0x120759  lee arg[0x20]
-         *   RVA 0x1207C1  lee arg[0x24]
-         *   RVA 0x1207C6  lee arg[0x28]
-         *   RVA 0x121205  compara arg[0x1C], arg[0x20] y arg[0x24] contra
-         *                   [hAllocation+0x63], [+0x68] y [+0x6C]
-         * O sea: en +0x1C va el SegmentId del ORIGEN, en +0x20/+0x24 la
-         * direccion del origen (64 bits) y en +0x28 la direccion del destino.
-         * NO hay TransferOffset antes de TransferSize como en el WDK 8.1.
+         * El Transfer con el layout del WDK 8.1 (DXGKARG_BUILDPAGINGBUFFER).
+         * Es el layout que usa el driver de NVIDIA 365.19, porque su codigo
+         * (paginador WDDM 1.3) lee
+         * directamente estos campos:
+         *
+         *   pPaging->Transfer.hAllocation
+         *   pPaging->Transfer.TransferOffset
+         *   pPaging->Transfer.TransferSize
+         *   pPaging->Transfer.Source.SegmentId / .SegmentAddress
+         *   pPaging->Transfer.Destination.SegmentId / .SegmentAddress
+         *   pPaging->Transfer.Flags
+         *
+         * Los offsets de abajo son los de x86 con la ABI de MSVC (la que usa
+         * el driver): los PHYSICAL_ADDRESS alinean a 8, asi que el Source
+         * empieza en 0x28 y el Destination en 0x38.
+         *
+         * El Source y el Destination pueden ser un segmento (SegmentId != 0,
+         * que es el caso normal: se copia de un segmento a otro) o un MDL
+         * (SegmentId == 0), pero el MDL solo se admite en el
+         * SPECIAL_LOCK_TRANSFER (contrato WDDM 1.3: "MDL source is only
+         * expected in special lock transfer").
          */
         struct
         {
             PVOID hAllocation;                       /* 0x18 */
-            ULONG SourceSegmentId;                   /* 0x1C */
-            ULONG SourceSegmentAddressLow;           /* 0x20 */
-            ULONG SourceSegmentAddressHigh;          /* 0x24 */
-            ULONG DestinationSegmentAddressLow;      /* 0x28 */
-            ULONG DestinationSegmentAddressHigh;     /* 0x2C */
-            ULONG DestinationSegmentId;              /* 0x30 */
-            SIZE_T TransferSize;                     /* 0x30 */
-            SIZE_T TransferOffset;                   /* 0x34 */
-            ULONG OffsetInPages;                     /* 0x38 */
-            ULONG Flags;                             /* 0x3C */
-            ULONG MdlOffset;                         /* 0x40 */
+            ULONG TransferOffset;                    /* 0x1C */
+            SIZE_T TransferSize;                     /* 0x20 */
+            struct
+            {
+                ULONG SegmentId;                     /* 0x28 */
+                ULONGLONG SegmentAddress;            /* 0x30 */
+            } Source;
+            struct
+            {
+                ULONG SegmentId;                     /* 0x38 */
+                ULONGLONG SegmentAddress;            /* 0x40 */
+            } Destination;
+            ULONG Flags;                             /* 0x48 */
+            ULONG MdlOffset;                         /* 0x4C */
         } Transfer;
         struct
         {
@@ -1330,6 +1419,28 @@ typedef struct _WV_ARG_BUILDPAGINGBUFFER
 #define WV_OP_MAP_APERTURE_SEGMENT   5
 #define WV_OP_UNMAP_APERTURE_SEGMENT 6
 #define WV_OP_INIT_CONTEXT_RESOURCE  10
+
+/*
+ * Los flags del Transfer (DXGK_TRANSFERFLAGS del WDK 8.1): el driver los lee
+ * en el paginador WDDM 1.3 para saber si el comando es
+ * el principio o el final de una serie de transferencias.
+ */
+#define WV_TRANSFER_START            0x00000001
+#define WV_TRANSFER_END              0x00000002
+
+/*
+ * Los offsets del Transfer dentro de WV_ARG_BUILDPAGINGBUFFER.  El driver
+ * los lee con el layout del WDK 8.1 (contrato WDDM 1.3).
+ */
+C_ASSERT(FIELD_OFFSET(WV_ARG_BUILDPAGINGBUFFER, Transfer.TransferOffset) == 0x1C);
+C_ASSERT(FIELD_OFFSET(WV_ARG_BUILDPAGINGBUFFER, Transfer.TransferSize) == 0x20);
+C_ASSERT(FIELD_OFFSET(WV_ARG_BUILDPAGINGBUFFER, Transfer.Source.SegmentId) == 0x28);
+C_ASSERT(FIELD_OFFSET(WV_ARG_BUILDPAGINGBUFFER, Transfer.Source.SegmentAddress) == 0x30);
+C_ASSERT(FIELD_OFFSET(WV_ARG_BUILDPAGINGBUFFER, Transfer.Destination.SegmentId) == 0x38);
+C_ASSERT(FIELD_OFFSET(WV_ARG_BUILDPAGINGBUFFER, Transfer.Destination.SegmentAddress) == 0x40);
+C_ASSERT(FIELD_OFFSET(WV_ARG_BUILDPAGINGBUFFER, Transfer.Flags) == 0x48);
+C_ASSERT(FIELD_OFFSET(WV_ARG_BUILDPAGINGBUFFER, Transfer.MdlOffset) == 0x4C);
+C_ASSERT(FIELD_OFFSET(WV_ARG_BUILDPAGINGBUFFER, hSystemContext) == 0x118);
 
 
 NTSTATUS

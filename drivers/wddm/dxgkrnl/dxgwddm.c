@@ -387,7 +387,6 @@ DxgWddmDdiValid(
             (PUCHAR)Routine < Start + g_MiniportDriverObject->DriverSize);
 }
 
-static
 ULONGLONG
 DxgWddmAllocApertureSpace(
     _In_ SIZE_T Bytes)
@@ -575,6 +574,22 @@ DxgWddmGetSegmentSize(
         return 0;
 
     return g_WddmSegments[SegmentId - 1].Size;
+}
+
+/*
+ * DxgWddmIsDriverSegment: TRUE si el driver ha declarado ese segmento con
+ * una base y un tamano creibles.  Es el criterio que se usa para saber si un
+ * segmento es una superficie de VRAM real (y no una direccion provisional
+ * que se ha inventado este repositorio).
+ */
+BOOLEAN
+DxgWddmIsDriverSegment(
+    _In_ ULONG SegmentId)
+{
+    if (SegmentId == 0 || SegmentId > WDDM_MAX_SEGMENTS)
+        return FALSE;
+
+    return g_WddmSegments[SegmentId - 1].Valid ? TRUE : FALSE;
 }
 
 static
@@ -1416,6 +1431,66 @@ DxgWddmCreateAllocation(
                 }
             }
 
+            /*
+             * RESIDENCIA REAL: una asignacion de usuario que esta en RAM se
+             * puede hacer residente en la VRAM.  En WDDM 1.x eso se hace con
+             * DXGK_OPERATION_TRANSFER (contrato WDDM 1.3), que es lo que
+             * hace este repositorio con DxgkIntWvTransferPages.
+             *
+             * NO se hace por defecto: la direccion de GPU que veria el UMD
+             * cambia, y eso toca el camino que hoy funciona en la placa.  Se
+             * hace solo con el valor de registro "PromoteToVram" = 1 en la
+             * clave del driver, y si la copia falla la asignacion se queda en
+             * la apertura (el comportamiento anterior).
+             */
+            if (Entry->BackingMdl && Entry->bUserMemory)
+            {
+                ULONG Promote = 0;
+
+                if (NT_SUCCESS(DxgWddmReadDeviceRegDword(L"PromoteToVram", &Promote)) &&
+                    Promote == 1 &&
+                    !AllocInfos[Index].Flags.CpuVisible &&
+                    DxgWddmIsDriverSegment(WDDM_VRAM_SEGMENT))
+                {
+                    SIZE_T Pages = BackingBytes / PAGE_SIZE;
+                    ULONGLONG VramOff;
+                    NTSTATUS FillStatus;
+                    NTSTATUS TransferStatus;
+
+                    VramOff = DxgWddmAllocVramSpace(Entry->Size ? Entry->Size : PAGE_SIZE,
+                                                    AllocInfos[Index].Alignment);
+
+                    /* El Fill fija en el driver donde vive la asignacion. */
+                    FillStatus = DxgkIntWvFillVram(Entry->MiniportAllocation,
+                                                   WDDM_VRAM_SEGMENT,
+                                                   VramOff,
+                                                   Entry->Size ? Entry->Size : PAGE_SIZE);
+
+                    /* Y el Transfer copia las paginas del sistema. */
+                    TransferStatus = DxgkIntWvTransferPages(Entry->MiniportAllocation,
+                                                            Entry->BackingMdl,
+                                                            0,
+                                                            Pages,
+                                                            WDDM_VRAM_SEGMENT,
+                                                            VramOff);
+
+                    if (NT_SUCCESS(FillStatus) && NT_SUCCESS(TransferStatus))
+                    {
+                        DPRINT1("DxgWddm: CreateAllocation[%lu] RESIDENTE EN VRAM: desplazamiento 0x%llx en el segmento %lu, %lu paginas copiadas con TRANSFER (direccion de GPU 0x%llx)\n",
+                                Index, VramOff, (ULONG)WDDM_VRAM_SEGMENT, (ULONG)Pages,
+                                WDDM_VRAM_GPU_BASE + VramOff);
+
+                        Entry->SegmentId = WDDM_VRAM_SEGMENT;
+                        Entry->SegmentAddress = VramOff;
+                        Entry->GpuVirtualAddress = WDDM_VRAM_GPU_BASE + VramOff;
+                    }
+                    else
+                    {
+                        DPRINT1("DxgWddm: CreateAllocation[%lu] la promocion a VRAM ha fallado (fill 0x%lx, transfer 0x%lx): la asignacion se queda en la apertura\n",
+                                Index, (ULONG)FillStatus, (ULONG)TransferStatus);
+                    }
+                }
+            }
         }
         else
         {
@@ -2257,6 +2332,166 @@ DxgWddmGrowDmaBuffer(
  * (miniport WDDM 1.3), que el repo ya sabe recibir (dxgkrnlcb.c:2313).
  */
 
+/*
+ * TDR: la via hacia el miniport.
+ *
+ * El 365.19 implementa las cuatro DDI del TDR:
+ *
+ *  - DxgkDdiResetFromTimeout  (nvlddm.cpp:2975): resetea el adaptador
+ *    entero.  Solo se puede llamar con STATUS_SUCCESS.
+ *  - DxgkDdiRestartFromTimeout (nvlddm.cpp:3088): rearranca el adaptador
+ *    despues del reset.  Solo STATUS_SUCCESS.
+ *  - DxgkDdiQueryEngineStatus (nvlddm.cpp:5667): el planificador se la
+ *    llama para los motores que no estan ociosos; el driver pone a 1 el bit
+ *    Responsive si el motor esta avanzando y a 0 si esta colgado
+ *    (miniport WDDM 1.3, CNvLScheduler::queryEngineStatus).
+ *  - DxgkDdiResetEngine (nvlddm.cpp:5753): resetea un motor concreto y
+ *    devuelve en LastAbortedFenceId la cerca del ultimo paquete abortionado.
+ *
+ * El layout de los argumentos es el del WDK 8.1 (d3dkmddi.h:4911 y :4931):
+ * QueryEngineStatus = {NodeOrdinal, EngineOrdinal, EngineStatus} y
+ * ResetEngine = {NodeOrdinal, EngineOrdinal, LastAbortedFenceId}.
+ */
+typedef struct _WDDM_ARG_QUERYENGINESTATUS
+{
+    ULONG NodeOrdinal;        /* 0x00 */
+    ULONG EngineOrdinal;      /* 0x04 */
+    ULONG EngineStatus;       /* 0x08: bit 0 = Responsive */
+} WDDM_ARG_QUERYENGINESTATUS;
+
+typedef struct _WDDM_ARG_RESETENGINE
+{
+    ULONG NodeOrdinal;        /* 0x00 */
+    ULONG EngineOrdinal;      /* 0x04 */
+    ULONG LastAbortedFenceId; /* 0x08 */
+} WDDM_ARG_RESETENGINE;
+
+C_ASSERT(FIELD_OFFSET(WDDM_ARG_QUERYENGINESTATUS, EngineStatus) == 0x08);
+C_ASSERT(FIELD_OFFSET(WDDM_ARG_RESETENGINE, LastAbortedFenceId) == 0x08);
+
+/*
+ * DxgWddmQueryEngineStatus: pregunta al driver si el motor esta avanzando.
+ */
+NTSTATUS
+DxgWddmQueryEngineStatus(
+    _In_ ULONG NodeOrdinal,
+    _In_ ULONG EngineOrdinal,
+    _Out_ PBOOLEAN Responsive)
+{
+    WDDM_DDI QueryStatus = (WDDM_DDI)g_MiniportInitData.DxgkDdiQueryEngineStatus;
+    WDDM_ARG_QUERYENGINESTATUS Arg;
+    DXGKRNL_LOCKSTATE LockState;
+    NTSTATUS Status;
+
+    if (Responsive)
+        *Responsive = TRUE;
+
+    if (!DxgWddmDdiValid(QueryStatus))
+        return STATUS_NOT_SUPPORTED;
+
+    RtlZeroMemory(&Arg, sizeof(Arg));
+    Arg.NodeOrdinal = NodeOrdinal;
+    Arg.EngineOrdinal = EngineOrdinal;
+
+    DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
+    Status = QueryStatus(g_MiniportDeviceContext, &Arg);
+    DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
+
+    if (Responsive)
+        *Responsive = (Arg.EngineStatus & 1) ? TRUE : FALSE;
+
+    DPRINT1("DxgWddm: QueryEngineStatus(nodo %lu, motor %lu) -> 0x%lx, responsable %u\n",
+            NodeOrdinal, EngineOrdinal, (ULONG)Status,
+            (Arg.EngineStatus & 1) ? 1 : 0);
+
+    return Status;
+}
+
+/*
+ * DxgWddmResetEngine: resetea un motor colgado.  El driver devuelve la cerca
+ * del ultimo paquete que ha abortado, que es la que hay que dar por terminada
+ * (el driver deja el motor listo para aceptar packets nuevos).
+ */
+NTSTATUS
+DxgWddmResetEngine(
+    _In_ ULONG NodeOrdinal,
+    _In_ ULONG EngineOrdinal,
+    _Out_opt_ PULONG LastAbortedFenceId)
+{
+    WDDM_DDI Reset = (WDDM_DDI)g_MiniportInitData.DxgkDdiResetEngine;
+    WDDM_ARG_RESETENGINE Arg;
+    DXGKRNL_LOCKSTATE LockState;
+    NTSTATUS Status;
+
+    if (LastAbortedFenceId)
+        *LastAbortedFenceId = 0;
+
+    if (!DxgWddmDdiValid(Reset))
+        return STATUS_NOT_SUPPORTED;
+
+    RtlZeroMemory(&Arg, sizeof(Arg));
+    Arg.NodeOrdinal = NodeOrdinal;
+    Arg.EngineOrdinal = EngineOrdinal;
+
+    DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
+    Status = Reset(g_MiniportDeviceContext, &Arg);
+    DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
+
+    if (LastAbortedFenceId)
+        *LastAbortedFenceId = Arg.LastAbortedFenceId;
+
+    DPRINT1("DxgWddm: ResetEngine(nodo %lu, motor %lu) -> 0x%lx, ultima cerca abortada %lu\n",
+            NodeOrdinal, EngineOrdinal, (ULONG)Status, Arg.LastAbortedFenceId);
+
+    return Status;
+}
+
+/*
+ * DxgWddmResetFromTimeout: el reset del adaptador entero.  El driver solo
+ * admite STATUS_SUCCESS (nvlddm.cpp:3030), asi que un fallo se queda en la
+ * traza: no se puede hacer nada mas con el adaptador.
+ */
+NTSTATUS
+DxgWddmResetFromTimeout(VOID)
+{
+    WDDM_DDI_1 Reset = (WDDM_DDI_1)g_MiniportInitData.DxgkDdiResetFromTimeout;
+    DXGKRNL_LOCKSTATE LockState;
+    NTSTATUS Status;
+
+    if (!DxgWddmDdiValid(Reset))
+        return STATUS_NOT_SUPPORTED;
+
+    DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
+    Status = Reset(g_MiniportDeviceContext);
+    DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
+
+    DPRINT1("DxgWddm: ResetFromTimeout -> 0x%lx\n", (ULONG)Status);
+
+    return Status;
+}
+
+/*
+ * DxgWddmRestartFromTimeout: el rearranque del adaptador despues del reset.
+ */
+NTSTATUS
+DxgWddmRestartFromTimeout(VOID)
+{
+    WDDM_DDI_1 Restart = (WDDM_DDI_1)g_MiniportInitData.DxgkDdiRestartFromTimeout;
+    DXGKRNL_LOCKSTATE LockState;
+    NTSTATUS Status;
+
+    if (!DxgWddmDdiValid(Restart))
+        return STATUS_NOT_SUPPORTED;
+
+    DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
+    Status = Restart(g_MiniportDeviceContext);
+    DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
+
+    DPRINT1("DxgWddm: RestartFromTimeout -> 0x%lx\n", (ULONG)Status);
+
+    return Status;
+}
+
 static
 NTSTATUS
 DxgWddmPreemptContext(
@@ -2404,6 +2639,67 @@ DxgWddmWaitContextFence(
         Context->PreemptPending = FALSE;
         DxgWddmReleaseRetiredDma(Context);
         return STATUS_SUCCESS;
+    }
+
+    /*
+     * TDR: la preemption no ha servido y el trabajo sigue sin terminar.  Este
+     * es el punto donde un watchdog de Windows habria pedido el reset del
+     * motor.  Aqui no hay watchdog, asi que el disparador minimo es este
+     * mismo sitio: se pregunta al driver si el motor esta avanzando
+     * (DxgkDdiQueryEngineStatus, que el 365.19 implementa) y, si dice que
+     * no, se le pide el reset del motor (DxgkDdiResetEngine).
+     *
+     * Si el driver no sabe (no tiene la DDI o no contesta), no se hace nada:
+     * se mantiene el comportamiento anterior (STATUS_TIMEOUT) para no tocar
+     * lo que ya funciona.
+     */
+    if (Context->TdrChecks < WDDM_MAX_TDR_CHECKS)
+    {
+        BOOLEAN Responsive = TRUE;
+
+        Context->TdrChecks++;
+
+        Status = DxgWddmQueryEngineStatus(Context->NodeOrdinal,
+                                           Context->EngineOrdinal,
+                                           &Responsive);
+        if (NT_SUCCESS(Status) && !Responsive)
+        {
+            ULONG LastAborted = 0;
+
+            DPRINT1("DxgWddm: TDR: el motor %lu del nodo %lu no responde (cerca %lu): se pide el reset del motor\n",
+                    Context->EngineOrdinal, Context->NodeOrdinal, Fence);
+
+            Status = DxgWddmResetEngine(Context->NodeOrdinal,
+                                        Context->EngineOrdinal,
+                                        &LastAborted);
+            if (NT_SUCCESS(Status))
+            {
+                Context->TdrHung = TRUE;
+                Context->PreemptPending = FALSE;
+
+                /*
+                 * La cerca del trabajo abortionado la da el driver.  A partir
+                 * de aqui el motor esta listo paraAcceptar trabajo nuevo, asi
+                 * que el buffer de DMA se puede reutilizar.
+                 */
+                if (LastAborted)
+                    DPRINT1("DxgWddm: TDR: motor %lu reseteado, ultima cerca abortada %lu\n",
+                            Context->EngineOrdinal, LastAborted);
+                DxgWddmReleaseRetiredDma(Context);
+                return STATUS_SUCCESS;
+            }
+
+            /*
+             * El reset por motor no ha valido: se prueba el reset del
+             * adaptador entero (ResetFromTimeout + RestartFromTimeout), que
+             * es lo que hace el watchdog de Windows cuando el reset por motor
+             * no basta.
+             */
+            DPRINT1("DxgWddm: TDR: el reset del motor no ha valido (0x%lx): se pide el reset del adaptador\n",
+                    (ULONG)Status);
+            if (NT_SUCCESS(DxgWddmResetFromTimeout()))
+                DxgWddmRestartFromTimeout();
+        }
     }
 
     return STATUS_TIMEOUT;

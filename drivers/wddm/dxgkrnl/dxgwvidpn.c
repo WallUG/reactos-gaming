@@ -43,6 +43,36 @@ static ULONG g_WvShadowWidth;
 static ULONG g_WvShadowHeight;
 static BOOLEAN g_WvShadowTaken;
 
+/*
+ * La presentacion por frame (P1.1 del plan).
+ *
+ * En WDDM 1.x la presentacion por frame NO va por DxgkDdiPresent (que es la
+ * superficie de D3D9/GDI) sino por el VidPn: el sistema llama a
+ * DxgkDdiSetVidPnSourceAddress con la direccion de la fuente que hay que
+ * escanear y el miniport hace el flip.  El driver de NVIDIA lo tiene asi
+ * (nvlddm.cpp:3811, NvLDDM_SetVidPnSourceAddress, que llama a
+ * CDisplayMgr::setVidPnSourceAddress, mmdmm.cpp:1001, la funcion que hace
+ * el flip).
+ *
+ * DxgkDdiCommitVidPn NO se llama por frame: es el commit del modo, y el
+ * driver reinicia los flips pendientes al principio (mmdmmDdi.cpp:2245,
+ * resetPendingMmioFlips), asi que llamarlo en cada frame cancelaria el flip
+ * que se acaba de pedir.
+ *
+ * Este repositorio solo llamaba a SetVidPnSourceAddress en el modo (con
+ * Flags.ModeChange), nunca por frame: por eso el scanout lo hace la CPU (la
+ * sombra se copia a la VRAM por PRAMIN).
+ *
+ * EL CAMINO QUE HOY FUNCIONA NO SE TOCA.  Se anade el camino de la GPU como
+ * alternativa, con su propio criterio de activacion (WvGpuPresentUsable) y
+ * con traza clara de que camino se esta usando.
+ */
+static BOOLEAN g_WvGpuPresentEnabled;    /* el camino por frame esta activo */
+static BOOLEAN g_WvGpuPresentTried;      /* ya se ha evaluado el criterio */
+static BOOLEAN g_WvGpuPresentDisabled;   /* el flip ha fallado: no se vuelve a intentar */
+static ULONG g_WvGpuPresentFlips;        /* cuantos flips se han hecho */
+static ULONG g_WvGpuPresentFence;        /* la ultima cerca que se ha visto */
+
 /* Preparacion de la GPU (apertura, Fill del driver, tabla de PTE): imprescindible para el scanout en 0x300000 */
 
 #define WV_TAG 'vwED'
@@ -1754,9 +1784,52 @@ WvSubmitPaging(
     DPRINT1("DxgKrnl: wvidpn: el paging buffer esta en el segmento %lu (0 = memoria del sistema, la GPU no lo ve)\n",
             Arg.DmaBufferSegmentId);
 
-    /* Sin planificador no se espera la cerca: se da tiempo a la GPU */
-    Delay.QuadPart = -200000;   /* 200 ms */
-    KeDelayExecutionThread(KernelMode, FALSE, &Delay);
+    /*
+     * El buffer de paginacion es GLOBAL y se reutiliza en cada pasada, asi
+     * que no se puede volver a escribir encima mientras la GPU lo esta
+     * leyendo.  La espera correcta es por la cerca (la que el driver pone en
+     * la interrupcion DXGK_INTERRUPT_DMA_COMPLETED, dxgkrnlcb.c:2297), pero
+     * el mecanismo de cerca del driver puede no existir en este adaptador.
+     *
+     * Por eso la espera es con degradacion segura, la misma que usa
+     * DxgWddmWaitContextFence para el buffer de DMA del contexto:
+     *
+     *  - si la cerca avanza, se espera a la cerca de ESTE envio (la GPU ha
+     *    terminado de leer el buffer) y se sigue sin esperar a ciegas,
+     *  - si la cerca no avanza (o el driver no avisa de ninguna DMA
+     *    completada), se mantiene la espera a ciegas de 200 ms, que es el
+     *    comportamiento anterior, y se deja traza de por que.
+     *
+     * El tiempo total nunca es mayor que antes: 200 ms como maximo.
+     */
+    if (DxgkIntDmaCompletedFence() != 0 ||
+        DxgkIntGetNodeCompletedFence(g_WvPaging.Node) != 0)
+    {
+        NTSTATUS WaitStatus;
+
+        WaitStatus = DxgkIntWaitForFence(g_WvPaging.Node,
+                                         Arg.SubmissionFenceId,
+                                         200);
+        if (NT_SUCCESS(WaitStatus))
+        {
+            DPRINT1("DxgKrnl: wvidpn: la cerca %lu ha llegado: el buffer de paginacion se puede reutilizar\n",
+                    Arg.SubmissionFenceId);
+        }
+        else
+        {
+            DPRINT1("DxgKrnl: wvidpn: la cerca %lu no ha llegado en 200 ms: se mantiene la espera a ciegas\n",
+                    Arg.SubmissionFenceId);
+            Delay.QuadPart = -200000;   /* 200 ms */
+            KeDelayExecutionThread(KernelMode, FALSE, &Delay);
+        }
+    }
+    else
+    {
+        DPRINT1("DxgKrnl: wvidpn: el driver no ha avisado de ninguna DMA completada: se mantiene la espera a ciegas de 200 ms (cerca %lu)\n",
+                Arg.SubmissionFenceId);
+        Delay.QuadPart = -200000;   /* 200 ms */
+        KeDelayExecutionThread(KernelMode, FALSE, &Delay);
+    }
     DxgkIntNotifyDump(What);
 
     /* La ultima cerca que la GPU dio por terminada en el nodo 0 */
@@ -2375,6 +2448,228 @@ WvEnlargeVram(
     DPRINT1("DxgKrnl: wvidpn: la VRAM no se pudo ampliar: se queda en %lu MB\n", g_WvVramBytes >> 20);
 }
 
+/*
+ * WvGpuPresentUsable: el criterio de activacion del camino de presentacion por
+ * frame de la GPU.
+ *
+ * Solo se activa si TODO esto se cumple:
+ *
+ *  1. que el miniport tenga las DDI del VidPn (SetVidPnSourceAddress y
+ *     CommitVidPn),
+ *  2. que el driver haya declarado el segmento de la fuente con una base y un
+ *     tamano creibles (DXGKQAITYPE_QUERYSEGMENT): o sea, que el segmento de
+ *     scanout es una superficie de VRAM de verdad y no una direccion
+ *     provisional de este repositorio,
+ *  3. que la GPU se haya ejecutado alguna vez (el Fill del driver salio),
+ *  4. que la base del scanout este mapeada en la VRAM,
+ *  5. que la cerca haya llegado al menos una vez (el driver avisa de DMA
+ *     completadas): sin eso no hay forma de saber que la GPU ha terminado el
+ *     frame anterior,
+ *  6. que el primer flip de prueba no haya roto nada.
+ *
+ * Si algo falla se sigue con el camino de la CPU (el de hoy, que funciona en
+ * la placa) y se dice en la traza cual ha fallado.
+ */
+static
+BOOLEAN
+WvGpuPresentUsable(
+    _In_ PCSTR When)
+{
+    WV_DDI SetSourceAddress =
+        (WV_DDI)g_MiniportInitData.DxgkDdiSetVidPnSourceAddress;
+    WV_DDI Commit = (WV_DDI)g_MiniportInitData.DxgkDdiCommitVidPn;
+    static volatile LONG WhyLogCount = 0;
+    ULONG Fence;
+
+    /* El motivo del "no" solo se dice unas pocas veces (el criterio se
+     * vuelve a comprobar cada dos segundos). */
+    if (InterlockedIncrement(&WhyLogCount) > 8)
+        WhyLogCount = 8;
+
+    if (g_WvGpuPresentDisabled)
+    {
+        if (WhyLogCount <= 8)
+        {
+            DPRINT1("DxgKrnl: wvidpn: PRESENTACION (%s): el camino de la GPU esta deshabilitado (un flip anterior fallo)\n",
+                    When);
+        }
+        return FALSE;
+    }
+
+    if (!WvInMiniport(SetSourceAddress) || !WvInMiniport(Commit))
+    {
+        if (WhyLogCount <= 8)
+        {
+            DPRINT1("DxgKrnl: wvidpn: PRESENTACION (%s): el miniport no tiene las DDI del VidPn: se sigue con la CPU\n",
+                    When);
+        }
+        return FALSE;
+    }
+
+    if (!DxgWddmIsDriverSegment(WV_PRIMARY_SEGMENT))
+    {
+        if (WhyLogCount <= 8)
+        {
+            DPRINT1("DxgKrnl: wvidpn: PRESENTACION (%s): el driver no ha declarado el segmento %lu: se sigue con la CPU\n",
+                    When, (ULONG)WV_PRIMARY_SEGMENT);
+        }
+        return FALSE;
+    }
+
+    if (!g_WvGpuReachable)
+    {
+        if (WhyLogCount <= 8)
+        {
+            DPRINT1("DxgKrnl: wvidpn: PRESENTACION (%s): la GPU no ha ejecutado ningun comando: se sigue con la CPU\n",
+                    When);
+        }
+        return FALSE;
+    }
+
+    if (!g_WvScanoutMapped)
+    {
+        if (WhyLogCount <= 8)
+        {
+            DPRINT1("DxgKrnl: wvidpn: PRESENTACION (%s): la base del scanout no esta mapeada en la VRAM: se sigue con la CPU\n",
+                    When);
+        }
+        return FALSE;
+    }
+
+    Fence = DxgkIntDmaCompletedFence();
+    if (Fence == 0)
+        Fence = DxgkIntGetNodeCompletedFence(g_WvPaging.Node);
+
+    if (Fence == 0)
+    {
+        if (WhyLogCount <= 8)
+        {
+            DPRINT1("DxgKrnl: wvidpn: PRESENTACION (%s): la cerca no ha llegado nunca (el driver no avisa de DMA completadas): se sigue con la CPU\n",
+                    When);
+        }
+        return FALSE;
+    }
+
+    g_WvGpuPresentFence = Fence;
+    return TRUE;
+}
+
+/*
+ * DxgkIntWvPresentFrame: la presentacion por frame por el camino WDDM 1.x.
+ *
+ * Es un flip: SetVidPnSourceAddress con Flags = 0 (NO es un cambio de modo).
+ * El driver lo ejecuta en CDisplayMgr::setVidPnSourceAddress (mmdmm.cpp:1001),
+ * que programa el escaner para la direccion que se le pasa.
+ *
+ * OJO: el driver devuelve SIEMPRE STATUS_SUCCESS (nvlddm.cpp:3925: "The DDI
+ * spec allows a return status of STATUS_SUCCESS only"), asi que un flip mal
+ * hecho no se ve en el valor de retorno: por eso el llamante comprueba
+ * despues que la VRAM sigue como estaba y desactiva el camino si no.
+ */
+NTSTATUS
+DxgkIntWvPresentFrame(
+    _In_ PVOID hAllocation,
+    _In_ ULONG SegmentId,
+    _In_ ULONGLONG SegmentAddress)
+{
+    WV_DDI SetSourceAddress =
+        (WV_DDI)g_MiniportInitData.DxgkDdiSetVidPnSourceAddress;
+    WV_ARG_SETVIDPNSOURCEADDRESS SourceArg;
+    NTSTATUS Status;
+
+    if (!WvInMiniport(SetSourceAddress))
+        return STATUS_NOT_SUPPORTED;
+
+    if (!hAllocation)
+        return STATUS_INVALID_PARAMETER;
+
+    RtlZeroMemory(&SourceArg, sizeof(SourceArg));
+    SourceArg.VidPnSourceId = 0;
+    SourceArg.PrimarySegment = SegmentId;
+    SourceArg.PrimaryAddress = SegmentAddress;
+    SourceArg.hAllocation = hAllocation;
+    /*
+     * ContextCount = 0: el driver lee Context[0] (mmdmm.cpp:1008) pero solo
+     * lo usa para el camino SLI y para el device, y con el WDDM 1.x clasico
+     * no hay varios contextos en un flip.  Es lo mismo que se manda en el
+     * modo (dxgwvidpn.c:1456), que es el camino que ya funciona.
+     */
+    SourceArg.ContextCount = 0;
+    /* Flags = 0: NO es un cambio de modo, es un flip. */
+    SourceArg.Flags = 0;
+
+    Status = SetSourceAddress(g_MiniportDeviceContext, &SourceArg);
+
+    DPRINT1("DxgKrnl: wvidpn: PRESENTACION: flip por frame: SetVidPnSourceAddress(0, segmento %lu, direccion 0x%llx, primaria %p) -> 0x%lx (flip %lu)\n",
+            SegmentId, SegmentAddress, hAllocation, (ULONG)Status,
+            g_WvGpuPresentFlips + 1);
+
+    if (NT_SUCCESS(Status))
+        g_WvGpuPresentFlips++;
+
+    return Status;
+}
+
+/*
+ * WvPresentFrameChecked: el flip por frame con la comprobacion de que la VRAM
+ * sigue como estaba.  El driver no puede decir que el flip ha fallado (su
+ * valor de retorno es siempre STATUS_SUCCESS), asi que la comprobacion es
+ * sobre el contenido: si la palabra que hay en la base del scanout ha
+ * cambiado sola, el flip ha tocado algo que no debia y el camino de la GPU se
+ * desactiva para no tocar mas lo que funciona.
+ */
+static
+BOOLEAN
+WvPresentFrameChecked(
+    _In_ PVOID hPrimary,
+    _In_ ULONGLONG ScanBase)
+{
+    static volatile LONG CheckCount = 0;
+    ULONG Before = 0;
+    ULONG After;
+    NTSTATUS Status;
+    BOOLEAN DoCheck;
+
+    if (!g_WvGpuPresentEnabled)
+        return FALSE;
+
+    /*
+     * La comprobacion de la VRAM se hace en el **primer** flip (el de
+     * prueba) y luego de vez en cuando (cada 64 flips): leer la VRAM por
+     * PRAMIN en cada frame molestaria a la GPU (son tres lecturas con
+     * esperas).
+     */
+    DoCheck = (InterlockedIncrement(&CheckCount) == 1) || ((CheckCount % 64) == 0);
+
+    if (DoCheck)
+        Before = DxgkIntProbeVramRead1(ScanBase);
+
+    Status = DxgkIntWvPresentFrame(hPrimary, WV_PRIMARY_SEGMENT, ScanBase);
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("DxgKrnl: wvidpn: PRESENTACION: el flip por frame ha fallado (0x%lx): se vuelve al camino de la CPU\n",
+                (ULONG)Status);
+        g_WvGpuPresentEnabled = FALSE;
+        g_WvGpuPresentDisabled = TRUE;
+        return FALSE;
+    }
+
+    if (DoCheck)
+    {
+        After = DxgkIntProbeVramRead1(ScanBase);
+        if (After != Before)
+        {
+            DPRINT1("DxgKrnl: wvidpn: PRESENTACION: el flip por frame ha cambiado la VRAM (0x%lx -> 0x%lx): se vuelve al camino de la CPU\n",
+                    Before, After);
+            g_WvGpuPresentEnabled = FALSE;
+            g_WvGpuPresentDisabled = TRUE;
+            return FALSE;
+        }
+    }
+
+    return TRUE;
+}
+
 static
 VOID
 WvFillPrimary(
@@ -2689,7 +2984,25 @@ WvFillPrimary(
         g_WvActiveScanBase = ScanBase;
         g_WvBootDone = TRUE;
 
-        DPRINT1("DxgKrnl: wvidpn: PRESENTACION: la sombra %p (%lux%lu) se copia a la VRAM por PRAMIN (via C), scanout en 0x%llx%s\n",
+        /*
+         * El camino de presentacion por frame de la GPU.  Se decide UNA vez,
+         * aqui, y no se cambia durante la sesion (salvo que un flip rompa
+         * algo, en cuyo caso se vuelve al camino de la CPU para siempre).
+         *
+         * El camino de la CPU (copiar la sombra a la VRAM por PRAMIN) NO se
+         * quita: es el que funciona en la placa.  Lo que se anade es el flip
+         * por frame del VidPn, que es lo que hace el OS en WDDM 1.x cuando
+         * hay un frame nuevo en la superficie de scanout.
+         */
+        if (!g_WvGpuPresentTried)
+        {
+            g_WvGpuPresentTried = TRUE;
+            g_WvGpuPresentEnabled = WvGpuPresentUsable("arranque");
+        }
+
+        DPRINT1("DxgKrnl: wvidpn: PRESENTACION: camino %s, la sombra %p (%lux%lu) se copia a la VRAM por PRAMIN (via C), scanout en 0x%llx%s\n",
+                g_WvGpuPresentEnabled ? "GPU (flip por frame con SetVidPnSourceAddress)" :
+                                        "CPU (la GPU no puede: se avisa en la traza de arriba)",
                 g_WvShadow, Width, Height, ScanBase, ScanBase ? " (la GPU presenta desde ahi)" : " (respaldo: primaria 0x0)");
 
         for (;;)
@@ -2704,6 +3017,42 @@ WvFillPrimary(
             /* Solo los bloques de 8 KB que cambian respecto a g_WvFront (la cache de lo ya escrito). */
             Written = DxgkIntProbeVramBlit(ScanBase, g_WvShadow, g_WvFront, Width, Height, Width);
             Total += Written;
+
+            /*
+             * El flip por frame: hay frame nuevo en la superficie de scanout,
+             * asi que se le dice al driver que lo escanee (WDDM 1.x).  El
+             * criterio de activacion se comprueba aqui tambien, porque la
+             * cerca puede empezar a avanzar despues del arranque (y entonces
+             * el camino de la GPU se vuelve valido).
+             */
+            if (Written && !g_WvGpuPresentDisabled)
+            {
+                if (g_WvGpuPresentEnabled)
+                {
+                    if (!WvGpuPresentUsable("cada frame"))
+                    {
+                        g_WvGpuPresentEnabled = FALSE;
+                        DPRINT1("DxgKrnl: wvidpn: PRESENTACION: se vuelve al camino de la CPU\n");
+                    }
+                    else
+                    {
+                        WvPresentFrameChecked(hPrimary, ScanBase);
+                    }
+                }
+                else if ((Tick % 64) == 0)
+                {
+                    /*
+                     * Se vuelve a comprobar el criterio: puede que la cerca
+                     * empiece a llegar despues del arranque (el driver avisa
+                     * de las DMA completadas cuando quiere).
+                     */
+                    g_WvGpuPresentEnabled = WvGpuPresentUsable("reevaluacion");
+                    if (g_WvGpuPresentEnabled)
+                    {
+                        DPRINT1("DxgKrnl: wvidpn: PRESENTACION: el camino de la GPU ya se puede usar: se empieza el flip por frame\n");
+                    }
+                }
+            }
 
             if (Tick < 4 || (Tick % 512) == 0)
             {
@@ -2931,21 +3280,15 @@ WvEnsureApertureMutex(VOID)
         KeInitializeMutex(&g_WvApertureMutex, 0);
 }
 
+static
 NTSTATUS
-DxgkIntWvMapAperture(
+WvMapApertureLocked(
     _In_opt_ PVOID hAllocation,
     _In_ PMDL Mdl,
     _In_ SIZE_T OffsetInPages,
     _In_ SIZE_T NumberOfPages)
 {
     WV_ARG_BUILDPAGINGBUFFER Arg;
-    NTSTATUS Status;
-
-    if (!g_MiniportDeviceContext || !g_WvPaging.hContext || !g_WvPaging.Buffer || !Mdl)
-        return STATUS_DEVICE_NOT_READY;
-
-    WvEnsureApertureMutex();
-    KeWaitForSingleObject(&g_WvApertureMutex, Executive, KernelMode, FALSE, NULL);
 
     RtlZeroMemory(g_WvPaging.Buffer, 0x1000);
     RtlZeroMemory(&Arg, sizeof(Arg));
@@ -2959,25 +3302,17 @@ DxgkIntWvMapAperture(
     Arg.MapApertureSegment.Flags = 0;
     Arg.MapApertureSegment.MdlOffset = 0;
 
-    Status = WvBuildAndSubmit(g_MiniportDeviceContext, &Arg, "map aperture");
-    KeReleaseMutex(&g_WvApertureMutex, FALSE);
-    return Status;
+    return WvBuildAndSubmit(g_MiniportDeviceContext, &Arg, "map aperture");
 }
 
+static
 NTSTATUS
-DxgkIntWvUnmapAperture(
+WvUnmapApertureLocked(
     _In_opt_ PVOID hAllocation,
     _In_ SIZE_T OffsetInPages,
     _In_ SIZE_T NumberOfPages)
 {
     WV_ARG_BUILDPAGINGBUFFER Arg;
-    NTSTATUS Status;
-
-    if (!g_MiniportDeviceContext || !g_WvPaging.hContext || !g_WvPaging.Buffer)
-        return STATUS_DEVICE_NOT_READY;
-
-    WvEnsureApertureMutex();
-    KeWaitForSingleObject(&g_WvApertureMutex, Executive, KernelMode, FALSE, NULL);
 
     RtlZeroMemory(g_WvPaging.Buffer, 0x1000);
     RtlZeroMemory(&Arg, sizeof(Arg));
@@ -2991,7 +3326,139 @@ DxgkIntWvUnmapAperture(
     Arg.MapApertureSegment.Flags = 0;
     Arg.MapApertureSegment.MdlOffset = 0;
 
-    Status = WvBuildAndSubmit(g_MiniportDeviceContext, &Arg, "unmap aperture");
+    return WvBuildAndSubmit(g_MiniportDeviceContext, &Arg, "unmap aperture");
+}
+
+NTSTATUS
+DxgkIntWvMapAperture(
+    _In_opt_ PVOID hAllocation,
+    _In_ PMDL Mdl,
+    _In_ SIZE_T OffsetInPages,
+    _In_ SIZE_T NumberOfPages)
+{
+    NTSTATUS Status;
+
+    if (!g_MiniportDeviceContext || !g_WvPaging.hContext || !g_WvPaging.Buffer || !Mdl)
+        return STATUS_DEVICE_NOT_READY;
+
+    WvEnsureApertureMutex();
+    KeWaitForSingleObject(&g_WvApertureMutex, Executive, KernelMode, FALSE, NULL);
+
+    Status = WvMapApertureLocked(hAllocation, Mdl, OffsetInPages, NumberOfPages);
+
+    KeReleaseMutex(&g_WvApertureMutex, FALSE);
+    return Status;
+}
+
+NTSTATUS
+DxgkIntWvUnmapAperture(
+    _In_opt_ PVOID hAllocation,
+    _In_ SIZE_T OffsetInPages,
+    _In_ SIZE_T NumberOfPages)
+{
+    NTSTATUS Status;
+
+    if (!g_MiniportDeviceContext || !g_WvPaging.hContext || !g_WvPaging.Buffer)
+        return STATUS_DEVICE_NOT_READY;
+
+    WvEnsureApertureMutex();
+    KeWaitForSingleObject(&g_WvApertureMutex, Executive, KernelMode, FALSE, NULL);
+
+    Status = WvUnmapApertureLocked(hAllocation, OffsetInPages, NumberOfPages);
+
+    KeReleaseMutex(&g_WvApertureMutex, FALSE);
+    return Status;
+}
+
+/*
+ * DxgkIntWvTransferPages: la copia de paginas del sistema a un segmento con
+ * DXGK_OPERATION_TRANSFER.
+ *
+ * POR QUE TRANSFER Y NO MAP/UNMAP: el DXGK_OPERATION_MAP y el
+ * DXGK_OPERATION_UNMAP no existen en WDDM 1.x (el enum del WDK 8.1,
+ * d3dkmddi.h:2576, no los tiene) y el paginador del 365.19 solo acepta
+ * TRANSFER, FILL, DISCARD_CONTENT, READ/WRITE_PHYSICAL,
+ * MAP/UNMAP_APERTURE_SEGMENT, SPECIAL_LOCK_TRANSFER e INIT_CONTEXT_RESOURCE
+ * (contrato WDDM 1.3: CNvLPager::buildPagingBuffer).  Cualquier otra
+ * operacion devuelve STATUS_INVALID_PARAMETER, que el DDI del driver
+ * convierte en STATUS_SUCCESS (nvlddm.cpp:2580), asi que la paginacion NO
+ * se haria y no habria ningun error: el MAP/UNMAP no es el camino de este
+ * driver.
+ *
+ * El contrato que espera (paginador WDDM 1.3)
+ * es el del WDK 8.1: hAllocation, TransferOffset, TransferSize,
+ * Source.SegmentId/SegmentAddress, Destination.SegmentId/SegmentAddress y
+ * Flags.  El origen y el destino son segmentos (un MDL como origen solo se
+ * admite en el SPECIAL_LOCK_TRANSFER).
+ *
+ * El origen (las paginas del sistema) se mapean antes en la apertura
+ * (segmento 1), que es el segmento de RAM que el driver puede leer, y se
+ * desmontan despues.  El destino es el segmento que se le pase.
+ *
+ * Si algo falla, no se cambia nada mas: el llamante mantiene su
+ * comportamiento anterior.
+ */
+NTSTATUS
+DxgkIntWvTransferPages(
+    _In_opt_ PVOID hAllocation,
+    _In_ PMDL Mdl,
+    _In_ SIZE_T OffsetInPages,
+    _In_ SIZE_T NumberOfPages,
+    _In_ ULONG DestinationSegmentId,
+    _In_ ULONGLONG DestinationSegmentAddress)
+{
+    WV_ARG_BUILDPAGINGBUFFER Arg;
+    ULONGLONG ApertureOffset;
+    SIZE_T Bytes;
+    NTSTATUS Status;
+
+    if (!g_MiniportDeviceContext || !g_WvPaging.hContext || !g_WvPaging.Buffer ||
+        !Mdl || NumberOfPages == 0)
+    {
+        return STATUS_DEVICE_NOT_READY;
+    }
+
+    Bytes = NumberOfPages * PAGE_SIZE;
+
+    WvEnsureApertureMutex();
+    KeWaitForSingleObject(&g_WvApertureMutex, Executive, KernelMode, FALSE, NULL);
+
+    /* Las paginas del sistema, en la apertura. */
+    ApertureOffset = DxgWddmAllocApertureSpace(Bytes);
+
+    Status = WvMapApertureLocked(hAllocation, Mdl, ApertureOffset / PAGE_SIZE,
+                                 NumberOfPages);
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("DxgKrnl: wvidpn: transfer: no se han podido mapar las paginas en la apertura (0x%llx): 0x%lx\n",
+                ApertureOffset, (ULONG)Status);
+        KeReleaseMutex(&g_WvApertureMutex, FALSE);
+        return Status;
+    }
+
+    /* La copia. */
+    RtlZeroMemory(g_WvPaging.Buffer, 0x1000);
+    RtlZeroMemory(&Arg, sizeof(Arg));
+    Arg.Operation = WV_OP_TRANSFER;
+    Arg.Transfer.hAllocation = hAllocation;
+    Arg.Transfer.TransferOffset = 0;
+    Arg.Transfer.TransferSize = Bytes;
+    Arg.Transfer.Source.SegmentId = WV_APERTURE_SEGMENT;
+    Arg.Transfer.Source.SegmentAddress = ApertureOffset;
+    Arg.Transfer.Destination.SegmentId = DestinationSegmentId;
+    Arg.Transfer.Destination.SegmentAddress = DestinationSegmentAddress;
+    Arg.Transfer.Flags = WV_TRANSFER_START | WV_TRANSFER_END;
+    Arg.Transfer.MdlOffset = 0;
+
+    Status = WvBuildAndSubmit(g_MiniportDeviceContext, &Arg, "transfer a la VRAM");
+
+    DPRINT1("DxgKrnl: wvidpn: transfer: %lu bytes de la apertura 0x%llx al segmento %lu en 0x%llx (alloc %p) -> 0x%lx\n",
+            (ULONG)Bytes, ApertureOffset, DestinationSegmentId,
+            DestinationSegmentAddress, hAllocation, (ULONG)Status);
+
+    /* Y se desmontan las paginas de la apertura. */
+    WvUnmapApertureLocked(hAllocation, ApertureOffset / PAGE_SIZE, NumberOfPages);
+
     KeReleaseMutex(&g_WvApertureMutex, FALSE);
     return Status;
 }

@@ -979,8 +979,21 @@ DxgkInitializeCore(
     }
     else
     {
-        if (Bytes > sizeof(DRIVER_INITIALIZATION_DATA))
-            Bytes = sizeof(DRIVER_INITIALIZATION_DATA);
+        /*
+         * El miniport que entra por DpiInitialize entrega una struct
+         * DRIVER_INITIALIZATION_DATA COMPLETA (la del SDK de este arbol,
+         * con las tres extensiones de ReactOS al final).  No se puede
+         * recortar por la version que anuncia: el miniport display-only de
+         * ReactOS anuncia 0x1010 (WDDM 1.0) y aun asi entrega las tres
+         * extensiones, que son las que le permiten publicar su display
+         * (DxgkDdiQueryDisplayConfig) y presentar
+         * (DxgkDdiPresentDisplayOnly, DxgkDdiPresentSurface).
+         *
+         * Sin esto, el miniport display-only se registraba sin sus
+         * extensiones y el kernel decia "el miniport no publico su display
+         * (0xc000009d)": las diez suites del driver dxgkrnl se caian.
+         */
+        Bytes = sizeof(DRIVER_INITIALIZATION_DATA);
     }
 
     DPRINT1("DxgKrnl: %s Version=0x%lx AddDevice=%p StartDevice=%p\n",
