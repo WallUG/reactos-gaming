@@ -3342,7 +3342,11 @@ StartScan:
         {
             /* 64-bit binaries are not allowed to run on 32-bit ReactOS */
             DPRINT1("64-bit binary, failing\n");
-            SetLastError(ERROR_EXE_MACHINE_TYPE_MISMATCH);
+            /* Windows maps STATUS_INVALID_IMAGE_WIN_64 to ERROR_BAD_EXE_FORMAT
+             * ("%1 is not a valid Win32 application"), the same way
+             * RtlNtStatusToDosError() does. ERROR_EXE_MACHINE_TYPE_MISMATCH is
+             * only used for a processor architecture mismatch. */
+            SetLastError(ERROR_BAD_EXE_FORMAT);
             Result = FALSE;
             goto Quickie;
         }
