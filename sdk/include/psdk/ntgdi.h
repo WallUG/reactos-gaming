@@ -4265,6 +4265,13 @@ __kernel_entry
 W32KAPI
 NTSTATUS
 APIENTRY
+NtGdiDdDDISubmitCommand(
+    _In_ const D3DKMT_SUBMITCOMMAND* unnamedParam1);
+
+__kernel_entry
+W32KAPI
+NTSTATUS
+APIENTRY
 NtGdiDdDDISetContextSchedulingPriority(
     _In_ const D3DKMT_SETCONTEXTSCHEDULINGPRIORITY* unnamedParam1);
 

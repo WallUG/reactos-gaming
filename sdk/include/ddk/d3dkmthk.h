@@ -4343,6 +4343,36 @@ typedef struct _D3DKMT_RELEASEKEYEDMUTEX
     D3DKMT_ALIGN64 UINT64                   FenceValue;                 // in: New fence value to use for GPU sync object
 } D3DKMT_RELEASEKEYEDMUTEX;
 
+/*
+ * El command buffer de D3D11 (D3DKMTSubmitCommand) es una llamada de modo
+ * usuario que existe desde Windows 8 (WDDM 1.2). Su struct no es parte del
+ * contrato del miniport, asi que no va condicionada por la version de DDI
+ * que se compila: el kernel (dxgkrnl) la necesita aunque negocie WDDM 1.3.
+ */
+typedef struct _D3DKMT_SUBMITCOMMANDFLAGS
+{
+    UINT    NullRendering           :  1;  // 0x00000001
+    UINT    PresentRedirected       :  1;  // 0x00000002
+    UINT    NoKmdAccess             :  1;  // 0x00000004
+    UINT    Reserved                : 29;  // 0xFFFFFFF8
+} D3DKMT_SUBMITCOMMANDFLAGS;
+
+typedef struct _D3DKMT_SUBMITCOMMAND
+{
+    D3DKMT_ALIGN64 D3DGPU_VIRTUAL_ADDRESS Commands;
+    UINT                        CommandLength;
+    D3DKMT_SUBMITCOMMANDFLAGS   Flags;
+    D3DKMT_ALIGN64 ULONGLONG    PresentHistoryToken;                            // in: Present history token for redirected present calls
+    UINT                        BroadcastContextCount;
+    D3DKMT_HANDLE               BroadcastContext[D3DDDI_MAX_BROADCAST_CONTEXT];
+    D3DKMT_PTR(VOID*,           pPrivateDriverData);
+    UINT                        PrivateDriverDataSize;
+    UINT                        NumPrimaries;
+    D3DKMT_HANDLE               WrittenPrimaries[D3DDDI_MAX_WRITTEN_PRIMARIES];
+    UINT                        NumHistoryBuffers;
+    D3DKMT_PTR(D3DKMT_HANDLE*,  HistoryBufferArray);
+} D3DKMT_SUBMITCOMMAND;
+
 #if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WIN8)
 
 typedef struct _D3DKMT_CREATEKEYEDMUTEX2_FLAGS
@@ -4887,30 +4917,6 @@ typedef struct _D3DKMT_CREATECONTEXTVIRTUAL
     D3DKMT_CLIENTHINT           ClientHint;                     // in:  Hints which client is creating the context
     D3DKMT_HANDLE               hContext;                       // out:
 } D3DKMT_CREATECONTEXTVIRTUAL;
-
-typedef struct _D3DKMT_SUBMITCOMMANDFLAGS
-{
-    UINT    NullRendering           :  1;  // 0x00000001
-    UINT    PresentRedirected       :  1;  // 0x00000002
-    UINT    NoKmdAccess             :  1;  // 0x00000004
-    UINT    Reserved                : 29;  // 0xFFFFFFF8
-} D3DKMT_SUBMITCOMMANDFLAGS;
-
-typedef struct _D3DKMT_SUBMITCOMMAND
-{
-    D3DKMT_ALIGN64 D3DGPU_VIRTUAL_ADDRESS Commands;
-    UINT                        CommandLength;
-    D3DKMT_SUBMITCOMMANDFLAGS   Flags;
-    D3DKMT_ALIGN64 ULONGLONG    PresentHistoryToken;                            // in: Present history token for redirected present calls
-    UINT                        BroadcastContextCount;
-    D3DKMT_HANDLE               BroadcastContext[D3DDDI_MAX_BROADCAST_CONTEXT];
-    D3DKMT_PTR(VOID*,           pPrivateDriverData);
-    UINT                        PrivateDriverDataSize;
-    UINT                        NumPrimaries;
-    D3DKMT_HANDLE               WrittenPrimaries[D3DDDI_MAX_WRITTEN_PRIMARIES];
-    UINT                        NumHistoryBuffers;
-    D3DKMT_PTR(D3DKMT_HANDLE*,  HistoryBufferArray);
-} D3DKMT_SUBMITCOMMAND;
 
 #if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WDDM2_2)
 

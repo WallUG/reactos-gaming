@@ -754,3 +754,7 @@
     SVC_(GdiGetFontFileData, 5)
     SVC_(GdiGetFontFileInfo, 5)
     SVC_(GdiGetFontRealizationInfo, 2)
+// ReactOS Display Driver Model: el envio del command buffer (WDDM 1.2).
+// Va al final de la lista para no mover el numero de ninguna de las llamadas
+// que ya estaban.
+    SVC_(GdiDdDDISubmitCommand, 1)

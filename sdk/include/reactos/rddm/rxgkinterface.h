@@ -346,6 +346,18 @@ DXGADAPTER_RENDER(_In_ D3DKMT_RENDER* unnamedParam1);
 
 typedef DXGADAPTER_RENDER *PDXGADAPTER_RENDER;
 
+/*
+ * El envio del command buffer de D3D11 (WDDM 1.2). El UMD ya ha escrito el
+ * command buffer en una allocation y pasa su direccion de GPU; el kernel lo
+ * entrega al miniport por el camino WDDM 1.x (Render -> Patch ->
+ * SubmitCommand).
+ */
+typedef
+NTSTATUS
+DXGADAPTER_SUBMITCOMMAND(_In_ const D3DKMT_SUBMITCOMMAND* unnamedParam1);
+
+typedef DXGADAPTER_SUBMITCOMMAND *PDXGADAPTER_SUBMITCOMMAND;
+
 typedef
 NTSTATUS
 DXGADAPTER_SETCONTEXTSCHEDULINGPRIORITY(_In_ const D3DKMT_SETCONTEXTSCHEDULINGPRIORITY* unnamedParam1);
@@ -472,6 +484,11 @@ typedef struct _REACTOS_WIN32K_DXGKRNL_INTERFACE
      * las dos partes (el kernel y win32k) siguen hablando el mismo idioma.
      */
     PDXGADAPTER_CHECKEXCLUSIVEOWNERSHIP RxgkIntPfnCheckExclusiveOwnership;
+    /*
+     * El envio del command buffer (WDDM 1.2). Tambien al final, por el
+     * mismo motivo que el anterior.
+     */
+    PDXGADAPTER_SUBMITCOMMAND RxgkIntPfnSubmitCommand;
 } REACTOS_WIN32K_DXGKRNL_INTERFACE, *PREACTOS_WIN32K_DXGKRNL_INTERFACE;
 
 /*

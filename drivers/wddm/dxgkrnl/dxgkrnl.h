@@ -7,6 +7,7 @@
 #include <d3dkmddi.h>
 #include <reactos/rddm/rxgkinterface.h>
 #include <reactos/rddm/dxgcompositor.h>
+#include "dxgkrnlinit.h"
 
 /* Fase 1 operativa: estado global DxgKrnl + extension por FDO.
  * Sin miniport (QEMU std VGA es XDDM) todo es fallback 1x1, pero los paths
@@ -198,6 +199,26 @@ BOOLEAN
 DxgkMiniportIsWddm(VOID);
 /* Version del DDI negociada con el miniport registrado (0 si no hay). */
 extern ULONG g_MiniportDdiVersion;
+/*
+ * Contrato con el que se registro el miniport (plan NT6, seccion 3.2). Lo
+ * decide el export por el que entro:
+ *
+ *  - DxgkrnlInitContractWddm1x: entro por DxgkInitialize. El layout es el de
+ *    WDDM 1.x (DXGK_INITIALIZE_DATA) y las DDI del modelo WDDM 2.0 (device
+ *    grafico con contexto) no son parte del contrato.
+ *  - DxgkrnlInitContractWddm2x: entro por DpiInitialize. El layout es el de
+ *    WDDM 2.x (DRIVER_INITIALIZATION_DATA) y todas las DDI estan disponibles.
+ */
+extern DXGKRNL_INIT_CONTRACT g_MiniportInitContract;
+/*
+ * Cuantos bytes entrego el miniport en su struct de inicializacion. Es el
+ * tamano del layout del WDK de la generacion que anuncio, acotado por el
+ * tamano del contrato: nunca se lee mas alla de este valor.
+ */
+extern SIZE_T g_MiniportInitBytes;
+/* El miniport entro por el contrato WDDM 1.x (DxgkInitialize). */
+BOOLEAN
+DxgkMiniportIsWddm1x(VOID);
 /* Version de NDDI (el ABI del kernel) del kernel sobre el que corre dxgkrnl. */
 extern ULONG g_OsNddiVersion;
 
@@ -1031,6 +1052,28 @@ DxgIntDestroyDeviceAllocations(
 #define DXGKRNL_CONTEXT_HANDLE_TAG 0x0d560000
 #define DXGKRNL_MAX_CONTEXTS 64
 
+/*
+ * Los buffers de DMA que se han quedado pequenos y se han apartado. La GPU
+ * puede estar leyendolos todavia, asi que no se sueltan hasta que se
+ * destruye el contexto.
+ */
+#define WDDM_MAX_RETIRED_DMA_BUFFERS 4
+
+/*
+ * Cuantas veces se pregunta al driver si el motor responde antes de dejar de
+ * hacerlo.  Es el disparador minimo del TDR: sin watchdog, cada espera que
+ * se alarga es una occasion de preguntar.
+ */
+#define WDDM_MAX_TDR_CHECKS 8
+
+typedef struct _DXGKRNL_RETIRED_DMA
+{
+    PVOID Buffer;
+    PMDL Mdl;
+    ULONGLONG ApertureOffset;
+    ULONG Size;
+} DXGKRNL_RETIRED_DMA, *PDXGKRNL_RETIRED_DMA;
+
 typedef struct _DXGKRNL_CONTEXT_ENTRY
 {
     LONG InUse;
@@ -1051,7 +1094,16 @@ typedef struct _DXGKRNL_CONTEXT_ENTRY
     PVOID MiniportContext;
     ULONG NodeOrdinal;
     ULONG EngineAffinity;
+    /* El motor dentro del nodo. Lo deduce el miniport de la afinidad
+     * (miniport WDDM 1.3: el bucle busca el bit de EngineAffinity), asi
+     * que aqui se calcula igual. */
+    ULONG EngineOrdinal;
+    /* El tamano del command buffer que ve el UMD. */
     ULONG DmaBufferSize;
+    /* El tamano real del buffer de DMA del kernel. Puede ser mayor que el
+     * del UMD: el miniport pide mas sitio cuando su comando no cabe
+     * (STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER). */
+    ULONG DmaBufferKernelSize;
     ULONG DmaBufferSegmentSet;
     ULONG DmaBufferPrivateDataSize;
     ULONG AllocationListSize;
@@ -1064,6 +1116,21 @@ typedef struct _DXGKRNL_CONTEXT_ENTRY
     PMDL DmaBufferMdl;
     ULONGLONG DmaBufferApertureOffset;
     ULONG LastSubmittedFence;
+    /* El mecanismo de cerca del driver funciona para este contexto: se ha
+     * visto llegar al menos una cerca.  Si no llega ninguna, el buffer de
+     * DMA se reutiliza sin esperar (como antes) porque el driver no avisa de
+     * la finalizacion de este trabajo. */
+    BOOLEAN FenceWaitUseful;
+    /* El mecanismo de cerca no funciona para este contexto: no se espera
+     * (se mantiene el comportamiento anterior) hasta que el driver empiece
+     * a avisar de DMA completadas. */
+    BOOLEAN FenceWaitUseless;
+    /* Hay una preemption pedida al driver para este contexto. */
+    BOOLEAN PreemptPending;
+    /* Los buffers de DMA que se han quedado pequenos. No se sueltan hasta
+     * que se destruye el contexto, porque la GPU puede estar leyendolos. */
+    DXGKRNL_RETIRED_DMA RetiredDma[WDDM_MAX_RETIRED_DMA_BUFFERS];
+    ULONG RetiredDmaCount;
 } DXGKRNL_CONTEXT_ENTRY, *PDXGKRNL_CONTEXT_ENTRY;
 
 extern DXGKRNL_CONTEXT_ENTRY DxgContexts[DXGKRNL_MAX_CONTEXTS];
@@ -1145,6 +1212,10 @@ DxgWddmRender(
     _Inout_ D3DKMT_RENDER *pRender);
 
 NTSTATUS
+DxgWddmSubmitCommand(
+    _In_ const D3DKMT_SUBMITCOMMAND *pSubmitCommand);
+
+NTSTATUS
 DxgWddmPresent(
     _In_ PDXGKRNL_CONTEXT_ENTRY Context,
     _In_ const D3DKMT_PRESENT *pPresent);
@@ -1208,9 +1279,8 @@ typedef struct _WV_ARG_BUILDPAGINGBUFFER
          *   RVA 0x121205  compara arg[0x1C], arg[0x20] y arg[0x24] contra
          *                   [hAllocation+0x63], [+0x68] y [+0x6C]
          * O sea: en +0x1C va el SegmentId del ORIGEN, en +0x20/+0x24 la
-         * direccion del origen (64 bits) y en +0x28 la direccion del
-         * destino. NO hay TransferOffset antes de TransferSize como en el
-         * WDK 8.1.
+         * direccion del origen (64 bits) y en +0x28 la direccion del destino.
+         * NO hay TransferOffset antes de TransferSize como en el WDK 8.1.
          */
         struct
         {

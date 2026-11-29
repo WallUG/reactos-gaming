@@ -305,6 +305,11 @@ DxgCopyStringFromUser(
 #define DXG_MAX_ALLOCATIONS_PER_REQUEST 64
 
 /*
+ * El numero maximo de buffers de historico de una peticion de SubmitCommand.
+ */
+#define DXG_MAX_HISTORY_BUFFERS 64
+
+/*
  * Same, for the requests whose answer is written back to the caller.
  */
 #define DXG_FORWARD_INOUT(Type, Pfn) \
@@ -1471,6 +1476,110 @@ APIENTRY
 NtGdiDdDDISetContextSchedulingPriority(_In_ const D3DKMT_SETCONTEXTSCHEDULINGPRIORITY* unnamedParam1)
 {
     DXG_FORWARD_IN(D3DKMT_SETCONTEXTSCHEDULINGPRIORITY, RxgkIntPfnSetContextSchedulingPriority);
+}
+
+/*
+ * NtGdiDdDDISubmitCommand: el envio del command buffer de D3D11 (WDDM 1.2).
+ *
+ * El UMD ya ha escrito el command buffer en una allocation y pasa su
+ * direccion de GPU (Commands), el tamano y los datos privados. Los punteros
+ * embebidos (pPrivateDriverData y HistoryBufferArray) son del proceso que
+ * llama, asi que se rebotan a memoria de kernel antes de pasar la peticion
+ * al proveedor; los arrays en linea (BroadcastContext y WrittenPrimaries) van
+ * dentro de la struct y se copian con ella.
+ */
+NTSTATUS
+APIENTRY
+NtGdiDdDDISubmitCommand(_In_ const D3DKMT_SUBMITCOMMAND* unnamedParam1)
+{
+    D3DKMT_SUBMITCOMMAND Request;
+    D3DKMT_HANDLE *HistoryBuffers = NULL;
+    PVOID PrivateDriverData = NULL;
+    NTSTATUS Status;
+
+    if (!DxgEnsureInterface() || !DxgAdapterCallbacks.RxgkIntPfnSubmitCommand)
+        return STATUS_PROCEDURE_NOT_FOUND;
+
+    Status = DxgCopyFromUser(&Request, (PVOID)(ULONG_PTR)unnamedParam1, sizeof(Request));
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    if (Request.CommandLength == 0)
+        return STATUS_INVALID_PARAMETER;
+
+    if (Request.BroadcastContextCount > D3DDDI_MAX_BROADCAST_CONTEXT ||
+        Request.NumPrimaries > D3DDDI_MAX_WRITTEN_PRIMARIES ||
+        Request.NumHistoryBuffers > DXG_MAX_HISTORY_BUFFERS)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    if (Request.PrivateDriverDataSize > DXG_MAX_PRIVATE_DRIVER_DATA)
+        return STATUS_INVALID_PARAMETER;
+
+    if (Request.PrivateDriverDataSize > 0)
+    {
+        if (!Request.pPrivateDriverData)
+            return STATUS_INVALID_PARAMETER;
+
+        PrivateDriverData = ExAllocatePoolWithTag(NonPagedPool,
+                                                  Request.PrivateDriverDataSize,
+                                                  'dXaP');
+        if (!PrivateDriverData)
+            return STATUS_INSUFFICIENT_RESOURCES;
+
+        Status = DxgCopyFromUser(PrivateDriverData,
+                                 (PVOID)(ULONG_PTR)Request.pPrivateDriverData,
+                                 Request.PrivateDriverDataSize);
+        if (!NT_SUCCESS(Status))
+        {
+            ExFreePoolWithTag(PrivateDriverData, 'dXaP');
+            return Status;
+        }
+    }
+
+    if (Request.NumHistoryBuffers > 0)
+    {
+        if (!Request.HistoryBufferArray)
+        {
+            if (PrivateDriverData)
+                ExFreePoolWithTag(PrivateDriverData, 'dXaP');
+            return STATUS_INVALID_PARAMETER;
+        }
+
+        HistoryBuffers = ExAllocatePoolWithTag(NonPagedPool,
+                                                Request.NumHistoryBuffers * sizeof(D3DKMT_HANDLE),
+                                                'dXaL');
+        if (!HistoryBuffers)
+        {
+            if (PrivateDriverData)
+                ExFreePoolWithTag(PrivateDriverData, 'dXaP');
+            return STATUS_INSUFFICIENT_RESOURCES;
+        }
+
+        Status = DxgCopyFromUser(HistoryBuffers,
+                                 (PVOID)(ULONG_PTR)Request.HistoryBufferArray,
+                                 Request.NumHistoryBuffers * sizeof(D3DKMT_HANDLE));
+        if (!NT_SUCCESS(Status))
+        {
+            ExFreePoolWithTag(HistoryBuffers, 'dXaL');
+            if (PrivateDriverData)
+                ExFreePoolWithTag(PrivateDriverData, 'dXaP');
+            return Status;
+        }
+    }
+
+    Request.pPrivateDriverData = PrivateDriverData;
+    Request.HistoryBufferArray = HistoryBuffers;
+
+    Status = DxgAdapterCallbacks.RxgkIntPfnSubmitCommand(&Request);
+
+    if (HistoryBuffers)
+        ExFreePoolWithTag(HistoryBuffers, 'dXaL');
+    if (PrivateDriverData)
+        ExFreePoolWithTag(PrivateDriverData, 'dXaP');
+
+    return Status;
 }
 
 NTSTATUS

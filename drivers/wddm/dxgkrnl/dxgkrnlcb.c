@@ -2298,6 +2298,16 @@ DxgkCbNotifyInterrupt(
             DxgkIntRecordCompletedFence(InterruptData->DmaCompleted.NodeOrdinal,
                                         InterruptData->DmaCompleted.SubmissionFenceId);
             InterlockedOr(&g_NotifyDpcPending, DXGK_NOTIFY_DPC_DMA);
+            {
+                static volatile LONG DmaCompletedLogCount = 0;
+                if (InterlockedIncrement(&DmaCompletedLogCount) <= 32)
+                {
+                    DPRINT1("DxgKrnl: el miniport avisa de la cerca %lu completada (nodo %lu, motor %lu)\n",
+                            (ULONG)InterruptData->DmaCompleted.SubmissionFenceId,
+                            (ULONG)InterruptData->DmaCompleted.NodeOrdinal,
+                            (ULONG)InterruptData->DmaCompleted.EngineOrdinal);
+                }
+            }
             break;
 
         case DXGK_INTERRUPT_DMA_PREEMPTED:

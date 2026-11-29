@@ -631,6 +631,9 @@ DxgIntSyncOnDmaCompleted(
 {
     KIRQL OldIrql;
     ULONG Index;
+    ULONG Signaled = 0;
+    ULONG Woken = 0;
+    static volatile LONG FenceLogCount = 0;
 
     KeAcquireSpinLock(&g_DxgkrnlSyncLock, &OldIrql);
     for (Index = 0; Index < DXGKRNL_MAX_SYNC_OBJECTS; Index++)
@@ -650,11 +653,27 @@ DxgIntSyncOnDmaCompleted(
         if (Sync->SignalCount < (LONG)Sync->MaxCount)
             Sync->SignalCount++;
 
+        Signaled++;
+
         for (Entry = Sync->Waiters.Flink; Entry != &Sync->Waiters; Entry = Entry->Flink)
         {
             PDXGKRNL_SYNC_WAITER Waiter = CONTAINING_RECORD(Entry, DXGKRNL_SYNC_WAITER, ListEntry);
             KeSetEvent(&Waiter->Event, IO_NO_INCREMENT, FALSE);
+            Woken++;
         }
     }
     KeReleaseSpinLock(&g_DxgkrnlSyncLock, OldIrql);
+
+    /*
+     * La cadena del fence en WDDM 1.x: el miniport avisa desde su ISR con
+     * DxgkCbNotifyInterrupt (DXGK_INTERRUPT_DMA_COMPLETED) de la cerca que
+     * ha terminado, y desde su DPC con DxgkCbNotifyDpc. Aqui es donde los
+     * objetos de sincronizacion que esperan se despiertan, asi que se deja
+     * traza para poder comprobarlo en la maquina real.
+     */
+    if (InterlockedIncrement(&FenceLogCount) <= 32 || Woken)
+    {
+        DPRINT1("DxgKrnl: fence %lu completada: %lu objetos senalizados, %lu esperas despertadas\n",
+                CompletedFence, Signaled, Woken);
+    }
 }

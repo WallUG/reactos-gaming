@@ -673,3 +673,4 @@
 @ stdcall -version=0x600+ D3DKMTWaitForIdle(ptr)
 @ stdcall -version=0x600+ D3DKMTWaitForSynchronizationObject(ptr)
 @ stdcall -version=0x600+ D3DKMTWaitForVerticalBlankEvent(ptr)
+@ stdcall -version=0x600+ D3DKMTSubmitCommand(ptr)
