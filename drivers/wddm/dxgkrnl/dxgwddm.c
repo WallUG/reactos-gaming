@@ -343,6 +343,28 @@ static LONG g_WddmNextFence = 1000;
 /* La cerca de cada preemption que se le pide al driver. */
 static volatile LONG g_WddmPreemptFence = 0;
 
+/* Usuario y preemption nunca entran en el rango reservado al paginador. El
+ * CAS evita que dos hilos se repartan un valor justo en el umbral. */
+static
+ULONG
+DxgWddmAllocateUserFence(
+    _Inout_ volatile LONG *Counter,
+    _In_ ULONG FirstValue)
+{
+    LONG Current, Next;
+
+    for (;;)
+    {
+        Current = *Counter;
+        Next = Current + 1;
+        if (Next >= DXGK_PAGING_FENCE_BASE || Next <= 0)
+            Next = (LONG)FirstValue;
+
+        if (InterlockedCompareExchange(Counter, Next, Current) == Current)
+            return (ULONG)Next;
+    }
+}
+
 /* Los segmentos que declara el driver (consulta DXGKQAITYPE_QUERYSEGMENT). */
 static WDDM_SEGMENT_INFO g_WddmSegments[WDDM_MAX_SEGMENTS];
 static volatile LONG g_WddmSegmentsQueried = 0;
@@ -2510,7 +2532,7 @@ DxgWddmPreemptContext(
         return STATUS_DEVICE_BUSY;
 
     RtlZeroMemory(&PreemptArg, sizeof(PreemptArg));
-    PreemptArg.PreemptionFenceId = (ULONG)InterlockedIncrement(&g_WddmPreemptFence);
+    PreemptArg.PreemptionFenceId = DxgWddmAllocateUserFence(&g_WddmPreemptFence, 1);
     PreemptArg.NodeOrdinal = Context->NodeOrdinal;
     PreemptArg.EngineOrdinal = Context->EngineOrdinal;
     PreemptArg.Flags = 0;
@@ -2866,7 +2888,7 @@ DxgWddmDeliverCommand(
         ULONG DmaWritten = (ULONG)((PUCHAR)pRenderArg->pDmaBuffer - (PUCHAR)Context->DmaBufferKernel);
         ULONG PrivWritten = (ULONG)((PUCHAR)pRenderArg->pDmaBufferPrivateData - (PUCHAR)Context->DmaPrivateKernel);
         ULONG PatchOutUsed = (ULONG)(pRenderArg->pPatchLocationListOut - PatchOut);
-        ULONG FenceId = (ULONG)InterlockedIncrement(&g_WddmNextFence);
+        ULONG FenceId = DxgWddmAllocateUserFence(&g_WddmNextFence, 1001);
         NTSTATUS PatchStatus = STATUS_SUCCESS;
         NTSTATUS SubmitStatus = STATUS_SUCCESS;
 
@@ -3673,7 +3695,7 @@ DxgWddmPresent(
         ULONG PrivWritten = (ULONG)((PUCHAR)PresentArg.pDmaBufferPrivateData - (PUCHAR)Context->DmaPrivateKernel);
         DmaWritten = (ULONG)((PUCHAR)PresentArg.pDmaBuffer - (PUCHAR)Context->DmaBufferKernel);
         PatchOutUsed = (ULONG)(PresentArg.pPatchLocationListOut - PatchOut);
-        FenceId = (ULONG)InterlockedIncrement(&g_WddmNextFence);
+        FenceId = DxgWddmAllocateUserFence(&g_WddmNextFence, 1001);
 
         if (PrivWritten == 0 || PrivWritten > Context->DmaBufferPrivateDataSize)
             PrivWritten = Context->DmaBufferPrivateDataSize;
