@@ -144,8 +144,13 @@ DxgkIntWvInitContextResource(
     Arg.InitContextResource.GpuVirtualAddress = Entry->GpuVirtualAddress;
     Arg.hSystemContext = DxgkIntWvGetSystemContext();
 
+    /* BuildPagingBuffer recibe hAdapter como primer argumento, no el
+     * contexto de paginacion (que ya va en Arg.hSystemContext). Pasar NULL
+     * hace que el miniport opere sin su adaptador. */
+    DPRINT1("DxgKrnl: InitContextResource(hdrv=%p va=0x%I64x): llamando al miniport\n",
+            Entry->hDriverAllocation, Entry->GpuVirtualAddress);
     DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
-    Status = WvBuildAndSubmit(NULL, &Arg, "init-ctx");
+    Status = WvBuildAndSubmit(g_MiniportDeviceContext, &Arg, "init-ctx");
     DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
 
     if (!NT_SUCCESS(Status))
