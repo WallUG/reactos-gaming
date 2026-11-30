@@ -1203,6 +1203,13 @@ FailurePath:
                                              ForwardOrdinal,
                                              (PVOID*)&Thunk->u1.Function,
                                              FALSE);
+            if (ImportName &&
+                (!strncmp(ImportName, "rsaenh.", 7) ||
+                 !strncmp(ImportName, "wintrust.", 9)))
+            {
+                DPRINT1("LDR forwarder %s: target=%p status=0x%lx final=%p\n",
+                        ImportName, ForwarderHandle, Status, Thunk->u1.Function);
+            }
             /* If this fails, then error out */
             if (!NT_SUCCESS(Status)) goto FailurePath;
         }

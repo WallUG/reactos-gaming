@@ -404,7 +404,7 @@ HGLRC WINAPI wglCreateContext(HDC hdc)
 
     if(!dc_data->icd_data)
     {
-        TRACE("Calling SW implementation.\n");
+        ERR("Using OpenGL software implementation for HDC %p\n", hdc);
         dhglrc = sw_CreateContext(dc_data);
         TRACE("done\n");
     }
@@ -700,6 +700,20 @@ BOOL WINAPI wglMakeCurrent(HDC hdc, HGLRC hglrc)
         if(ctx->icd_data)
         {
             apiTable = ctx->icd_data->DrvSetContext(hdc, ctx->dhglrc, set_api_table);
+            if (apiTable)
+            {
+                ERR("ICD dispatch table %p: cEntries=%d GetString=%p TexParameteri=%p TexImage1D=%p GenTextures=%p\n",
+                    apiTable, apiTable->cEntries,
+                    apiTable->glDispatchTable.GetString,
+                    apiTable->glDispatchTable.TexParameteri,
+                    apiTable->glDispatchTable.TexImage1D,
+                    apiTable->glDispatchTable.GenTextures);
+                if (!apiTable->glDispatchTable.TexImage1D)
+                {
+                    ERR("ICD TexImage1D is NULL; DrvGetProcAddress returns %p\n",
+                        ctx->icd_data->DrvGetProcAddress("glTexImage1D"));
+                }
+            }
             if(!apiTable)
             {
                 ERR("DrvSetContext failed!\n");

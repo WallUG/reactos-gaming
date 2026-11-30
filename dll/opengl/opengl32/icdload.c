@@ -132,6 +132,8 @@ static BOOL IntQueryWddmOpenGlInfo(HDC hdc, pDrv_Opengl_Info pInfo, PULONG pFlag
         Status = pfnOpenHdc(&OpenHdc);
         if (Status >= 0)
             hAdapter = OpenHdc.hAdapter;
+        else
+            ERR("D3DKMTOpenAdapterFromHdc(%p) failed: 0x%lx\n", hdc, Status);
     }
 
     if (!hAdapter && pfnOpenGdi)
@@ -142,6 +144,8 @@ static BOOL IntQueryWddmOpenGlInfo(HDC hdc, pDrv_Opengl_Info pInfo, PULONG pFlag
         Status = pfnOpenGdi(&OpenGdi);
         if (Status >= 0)
             hAdapter = OpenGdi.hAdapter;
+        else
+            ERR("D3DKMTOpenAdapterFromGdiDisplayName failed: 0x%lx\n", Status);
     }
 
     if (!hAdapter)
@@ -155,6 +159,8 @@ static BOOL IntQueryWddmOpenGlInfo(HDC hdc, pDrv_Opengl_Info pInfo, PULONG pFlag
     Query.PrivateDriverDataSize = sizeof(OglInfo);
 
     Status = pfnQuery(&Query);
+    ERR("WDDM OpenGL query: adapter=0x%lx status=0x%lx name=%S version=0x%lx flags=0x%lx\n",
+        hAdapter, Status, OglInfo.UmdOpenGlIcdFileName, OglInfo.Version, OglInfo.Flags);
     Close.hAdapter = hAdapter;
     pfnClose(&Close);
 
