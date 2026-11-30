@@ -1709,6 +1709,18 @@ DriverEntry(
 
     DPRINT1("DxgKrnl: DriverEntry (operativo display-only, Start=3 manual, invoca miniport si hay)\n");
 
+    /* Una segunda carga del mismo servicio no debe volver a crear el dispositivo
+       de control ni rehacer los recursos: con el driver propietario en la imagen
+       el servicio DXGKrnl se registraba dos veces (al arranque y por PnP) y la
+       segunda creacion de \Device\DxgKrnl devolvia STATUS_OBJECT_NAME_COLLISION
+       (0xc0000035) y el sistema acababa en 0x7e. Si ya esta inicializado, se
+       acepta la carga y no se toca nada. */
+    if (g_DxgkrnlDriverObject)
+    {
+        DPRINT1("DxgKrnl: DriverEntry repetido, no se reinicializa\n");
+        return STATUS_SUCCESS;
+    }
+
     g_DxgkrnlDriverObject = DriverObject;
 
     /* La version de NDDI (el ABI del kernel) la publica el kernel que esta

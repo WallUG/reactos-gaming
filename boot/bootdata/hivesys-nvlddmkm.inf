@@ -26,5 +26,8 @@ HKLM,"SYSTEM\CurrentControlSet\Services\NVLDDMKM\Device0","OpenGLDriverName",0x0
 HKLM,"SYSTEM\CurrentControlSet\Services\NVLDDMKM\Device0","OpenGLFlags",0x00010001,0x00000003
 HKLM,"SYSTEM\CurrentControlSet\Services\NVLDDMKM\Device0","OpenGLVersion",0x00010001,0x00001000
 
-; dxgkrnl tiene que estar cuando el miniport busca \Device\DxgKrnl.
-HKLM,"SYSTEM\CurrentControlSet\Services\DXGKrnl","Start",0x00010001,0x00000000
+; El servicio DXGKrnl ya se registra en hivesys-dxgkrnl.inf con Start=3 (carga
+; a la demanda). Marcarlo tambien aqui como driver de arranque (Start=0) hacia
+; que se cargara dos veces: al arrancar y al enumerar el dispositivo por PnP, y
+; la segunda creacion de \Device\DxgKrnl devolvia STATUS_OBJECT_NAME_COLLISION
+; (0xc0000035) y el sistema acababa en 0x7e. No repetir el registro.
