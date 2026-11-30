@@ -24,6 +24,7 @@ get_dc_data_ex(HDC hdc, INT format, UINT size, PIXELFORMATDESCRIPTOR *descr)
     HWND hwnd = NULL;
     struct wgl_dc_data* data;
     DWORD objType = GetObjectType(hdc);
+    DWORD icd_error = 0;
     ULONG flags = 0;
     union
     {
@@ -76,12 +77,16 @@ get_dc_data_ex(HDC hdc, INT format, UINT size, PIXELFORMATDESCRIPTOR *descr)
     data->icd_data = IntGetIcdData(hdc);
     /* Get the number of available formats for this DC once and for all */
     if(data->icd_data)
+    {
         data->nb_icd_formats = data->icd_data->DrvDescribePixelFormat(hdc, format, size, descr);
+        icd_error = GetLastError();
+    }
     else
         data->nb_icd_formats = 0;
     data->nb_sw_formats = sw_DescribePixelFormat(hdc, 0, 0, NULL);
-    ERR("OpenGL formats: pid=%lu hdc=%p icd=%d software=%d\n",
-        GetCurrentProcessId(), hdc, data->nb_icd_formats, data->nb_sw_formats);
+    ERR("OpenGL formats: pid=%lu hdc=%p icd=%d software=%d error=0x%lx describe=%p\n",
+        GetCurrentProcessId(), hdc, data->nb_icd_formats, data->nb_sw_formats,
+        icd_error, data->icd_data ? data->icd_data->DrvDescribePixelFormat : NULL);
     data->next = dc_data_list;
     dc_data_list = data;
     LeaveCriticalSection(&dc_data_cs);
