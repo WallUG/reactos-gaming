@@ -189,6 +189,9 @@ DxgIntCreateAllocation(
     if (!pCreateAllocation)
         return STATUS_INVALID_PARAMETER;
 
+    DPRINT1("DxgKrnl: DxgIntCreateAllocation entrada: device=0x%lx num=%lu\n",
+            (ULONG)pCreateAllocation->hDevice,
+            (ULONG)pCreateAllocation->NumAllocations);
     Device = DxgIntFindDevice(pCreateAllocation->hDevice);
     if (!Device)
         return STATUS_INVALID_HANDLE;
