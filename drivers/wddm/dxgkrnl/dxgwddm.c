@@ -2604,25 +2604,9 @@ DxgWddmWaitContextFence(
         return STATUS_SUCCESS;
     }
 
-    if (!Context->FenceWaitUseful)
-    {
-        /*
-         * La cerca de ESTE contexto no ha llegado nunca, aunque el driver si
-         * avise de otras DMA completadas.  No se aparta el buffer: se
-         * mantiene el comportamiento anterior (el repositorio no tiene
-         * todavia el planificador que sabe si la GPU ha terminado).
-         */
-        static volatile LONG ContextNoFenceLogCount = 0;
-
-        Context->FenceWaitUseless = TRUE;
-
-        if (InterlockedIncrement(&ContextNoFenceLogCount) <= 8)
-        {
-            DPRINT1("DxgWddm: la cerca %lu del contexto %lu no ha llegado: el buffer de DMA se reutiliza sin esperar\n",
-                    (ULONG)Fence, (ULONG)Context->hContext);
-        }
-        return STATUS_SUCCESS;
-    }
+    /* No hay salida temprana para el primer timeout de un contexto. Devolver
+     * exito aqui reutilizaba el DMA y ademas impedia llegar al TDR, incluso
+     * cuando el driver si estaba completando trabajo de otros contextos. */
 
     if (!MayPreempt)
         return STATUS_TIMEOUT;

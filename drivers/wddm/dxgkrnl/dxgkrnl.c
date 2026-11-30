@@ -977,22 +977,19 @@ DxgkInitializeCore(
         if (Bytes > DXGK_WDDM1X_INIT_SIZE)
             Bytes = DXGK_WDDM1X_INIT_SIZE;
     }
-    else
+    else if (DxgkIsRddmDdiVersion(Version))
     {
         /*
-         * El miniport que entra por DpiInitialize entrega una struct
-         * DRIVER_INITIALIZATION_DATA COMPLETA (la del SDK de este arbol,
-         * con las tres extensiones de ReactOS al final).  No se puede
-         * recortar por la version que anuncia: el miniport display-only de
-         * ReactOS anuncia 0x1010 (WDDM 1.0) y aun asi entrega las tres
-         * extensiones, que son las que le permiten publicar su display
-         * (DxgkDdiQueryDisplayConfig) y presentar
-         * (DxgkDdiPresentDisplayOnly, DxgkDdiPresentSurface).
-         *
-         * Sin esto, el miniport display-only se registraba sin sus
-         * extensiones y el kernel decia "el miniport no publico su display
-         * (0xc000009d)": las diez suites del driver dxgkrnl se caian.
+         * Solo el miniport RDDM propio entrega las tres extensiones de
+         * ReactOS despues del layout WDDM 1.3, incluso cuando anuncia una
+         * version anterior. Un miniport de Windows entrega unicamente el
+         * layout de su generacion: NVIDIA 365.19, por ejemplo, entrega
+         * 0x164 bytes y leer las extensiones sobrepasaria su tabla.
          */
+        Bytes = sizeof(DRIVER_INITIALIZATION_DATA);
+    }
+    else if (Bytes > sizeof(DRIVER_INITIALIZATION_DATA))
+    {
         Bytes = sizeof(DRIVER_INITIALIZATION_DATA);
     }
 

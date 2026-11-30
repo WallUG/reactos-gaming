@@ -1719,6 +1719,13 @@ WvSubmitPaging(
                 Delay.QuadPart = -10000; /* 1 ms */
                 KeDelayExecutionThread(KernelMode, FALSE, &Delay);
             }
+            if (DxgkIntGetNodeCompletedFence(g_WvPaging.Node) < Arg.SubmissionFenceId &&
+                DxgkIntDmaCompletedFence() != 0)
+            {
+                DPRINT1("DxgKrnl: wvidpn: la cerca %lu no llega en runtime: no se reutiliza el buffer de paginacion\n",
+                        Arg.SubmissionFenceId);
+                return STATUS_TIMEOUT;
+            }
             if (DxgkIntFenceMoved(DxgkIntDmaCompletedFence()))
                 DxgkIntFenceAdvanced();
         }
@@ -1817,17 +1824,20 @@ WvSubmitPaging(
         }
         else
         {
-            DPRINT1("DxgKrnl: wvidpn: la cerca %lu no ha llegado en 200 ms: se mantiene la espera a ciegas\n",
+            /* La espera de 200 ms ya se ha agotado. No se devuelve exito:
+             * el llamador no puede volver a escribir ni desmontar el origen
+             * como si la GPU hubiera terminado. */
+            DPRINT1("DxgKrnl: wvidpn: la cerca %lu no ha llegado en 200 ms: el envio queda como fallido y el buffer no se reutiliza\n",
                     Arg.SubmissionFenceId);
-            Delay.QuadPart = -200000;   /* 200 ms */
-            KeDelayExecutionThread(KernelMode, FALSE, &Delay);
+            DxgkIntNotifyDump(What);
+            return WaitStatus;
         }
     }
     else
     {
         DPRINT1("DxgKrnl: wvidpn: el driver no ha avisado de ninguna DMA completada: se mantiene la espera a ciegas de 200 ms (cerca %lu)\n",
                 Arg.SubmissionFenceId);
-        Delay.QuadPart = -200000;   /* 200 ms */
+        Delay.QuadPart = -2000000;  /* 200 ms en unidades de 100 ns */
         KeDelayExecutionThread(KernelMode, FALSE, &Delay);
     }
     DxgkIntNotifyDump(What);
@@ -2221,7 +2231,13 @@ WvBuildAndSubmit(
                     Start = GpuFrom;
 
                 if (Start < Used)
-                    WvSubmitPaging(Context, Start, Used, PrivateUsed, What);
+                {
+                    NTSTATUS SubmitStatus;
+
+                    SubmitStatus = WvSubmitPaging(Context, Start, Used, PrivateUsed, What);
+                    if (!NT_SUCCESS(SubmitStatus))
+                        return SubmitStatus;
+                }
                 else if (!g_WvBootDone)
                     DPRINT1("DxgKrnl: wvidpn:   nada que mandar a la GPU tras las copias\n");
             }

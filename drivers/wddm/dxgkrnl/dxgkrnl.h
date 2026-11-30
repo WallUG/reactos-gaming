@@ -1425,8 +1425,8 @@ typedef struct _WV_ARG_BUILDPAGINGBUFFER
  * en el paginador WDDM 1.3 para saber si el comando es
  * el principio o el final de una serie de transferencias.
  */
-#define WV_TRANSFER_START            0x00000001
-#define WV_TRANSFER_END              0x00000002
+#define WV_TRANSFER_START            0x00000008
+#define WV_TRANSFER_END              0x00000010
 
 /*
  * Los offsets del Transfer dentro de WV_ARG_BUILDPAGINGBUFFER.  El driver
