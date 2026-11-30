@@ -262,6 +262,14 @@ ULONG
 DxgkIntGetNodeCompletedFence(
     _In_ ULONG NodeOrdinal);
 
+/* El paginador tiene un espacio de fences distinto del de los contextos de
+ * usuario. La interrupcion solo lleva el identificador, asi que el rango es
+ * lo que lo distingue de las fences de usuario y de preemption. */
+#define DXGK_PAGING_FENCE_BASE 0x40000000UL
+
+ULONG
+DxgkIntGetPagingCompletedFence(VOID);
+
 ULONG
 DxgkIntGetVsyncCount(VOID);
 

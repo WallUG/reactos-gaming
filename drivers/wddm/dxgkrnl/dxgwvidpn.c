@@ -1683,6 +1683,11 @@ WvSubmitPaging(
     Arg.DmaBufferPrivateDataSize = WV_PAGING_PRIVATE_SIZE;
     Arg.DmaBufferPrivateDataSubmissionStartOffset = 0;
     Arg.DmaBufferPrivateDataSubmissionEndOffset = PrivateEnd;
+    if (g_WvPaging.NextFence < DXGK_PAGING_FENCE_BASE ||
+        g_WvPaging.NextFence == 0xffffffffUL)
+    {
+        g_WvPaging.NextFence = DXGK_PAGING_FENCE_BASE;
+    }
     Arg.SubmissionFenceId = ++g_WvPaging.NextFence;
     Arg.Flags = 1;
     Arg.NodeOrdinal = g_WvPaging.Node;
@@ -1714,12 +1719,12 @@ WvSubmitPaging(
         {
             for (Wait = 0; Wait < 15; Wait++)
             {
-                if (DxgkIntGetNodeCompletedFence(g_WvPaging.Node) >= Arg.SubmissionFenceId)
+                if ((LONG)(DxgkIntGetPagingCompletedFence() - Arg.SubmissionFenceId) >= 0)
                     break;
                 Delay.QuadPart = -10000; /* 1 ms */
                 KeDelayExecutionThread(KernelMode, FALSE, &Delay);
             }
-            if (DxgkIntGetNodeCompletedFence(g_WvPaging.Node) < Arg.SubmissionFenceId &&
+            if ((LONG)(DxgkIntGetPagingCompletedFence() - Arg.SubmissionFenceId) < 0 &&
                 DxgkIntDmaCompletedFence() != 0)
             {
                 DPRINT1("DxgKrnl: wvidpn: la cerca %lu no llega en runtime: no se reutiliza el buffer de paginacion\n",
@@ -1810,7 +1815,7 @@ WvSubmitPaging(
      * El tiempo total nunca es mayor que antes: 200 ms como maximo.
      */
     if (DxgkIntDmaCompletedFence() != 0 ||
-        DxgkIntGetNodeCompletedFence(g_WvPaging.Node) != 0)
+        DxgkIntGetPagingCompletedFence() != 0)
     {
         NTSTATUS WaitStatus;
 
@@ -2552,9 +2557,9 @@ WvGpuPresentUsable(
         return FALSE;
     }
 
-    Fence = DxgkIntDmaCompletedFence();
-    if (Fence == 0)
-        Fence = DxgkIntGetNodeCompletedFence(g_WvPaging.Node);
+    /* Solo una cerca del paginador habilita el flip: una cerca de usuario
+     * no demuestra que el scanout este listo. */
+    Fence = DxgkIntGetPagingCompletedFence();
 
     if (Fence == 0)
     {
@@ -3472,8 +3477,17 @@ DxgkIntWvTransferPages(
             (ULONG)Bytes, ApertureOffset, DestinationSegmentId,
             DestinationSegmentAddress, hAllocation, (ULONG)Status);
 
-    /* Y se desmontan las paginas de la apertura. */
-    WvUnmapApertureLocked(hAllocation, ApertureOffset / PAGE_SIZE, NumberOfPages);
+    /* Solo se desmonta el origen cuando el envio y su fence han terminado.
+     * En un timeout puede seguir vivo en la GPU: se conserva el mapeo (y se
+     * deja traza de la fuga deliberada para no causar un uso despues de liberar). */
+    if (NT_SUCCESS(Status))
+    {
+        WvUnmapApertureLocked(hAllocation, ApertureOffset / PAGE_SIZE, NumberOfPages);
+    }
+    else
+    {
+        DPRINT1("DxgKrnl: wvidpn: transfer fallido: el origen queda mapeado porque la GPU puede seguir leyendolo\n");
+    }
 
     KeReleaseMutex(&g_WvApertureMutex, FALSE);
     return Status;

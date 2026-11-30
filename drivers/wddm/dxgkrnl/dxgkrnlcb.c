@@ -2225,6 +2225,7 @@ static volatile LONG g_NotifyCount[DXGK_NOTIFY_TYPES];
 static ULONG g_NotifyLast[DXGK_NOTIFY_TYPES][3];
 static volatile LONG g_DmaCompletedFence;
 static volatile LONG g_NodeCompletedFence[DXGK_MAX_NODES];
+static volatile LONG g_WvPagingCompletedFence;
 static volatile LONG g_DmaFaultedFence;
 static volatile NTSTATUS g_DmaFaultStatus;
 static volatile LONG g_VsyncCount;
@@ -2245,6 +2246,12 @@ DxgkIntGetNodeCompletedFence(
 }
 
 ULONG
+DxgkIntGetPagingCompletedFence(VOID)
+{
+    return (ULONG)g_WvPagingCompletedFence;
+}
+
+ULONG
 DxgkIntGetVsyncCount(VOID)
 {
     return (ULONG)g_VsyncCount;
@@ -2258,7 +2265,13 @@ DxgkIntRecordCompletedFence(
 {
     LONG Prev;
 
-    if (NodeOrdinal < DXGK_MAX_NODES)
+    if (FenceId >= DXGK_PAGING_FENCE_BASE)
+    {
+        Prev = g_WvPagingCompletedFence;
+        if ((LONG)(FenceId - (ULONG)Prev) > 0)
+            g_WvPagingCompletedFence = (LONG)FenceId;
+    }
+    else if (NodeOrdinal < DXGK_MAX_NODES)
     {
         Prev = g_NodeCompletedFence[NodeOrdinal];
         if ((LONG)(FenceId - (ULONG)Prev) > 0)
@@ -2407,7 +2420,9 @@ DxgkIntWaitForFence(
         /* Las numeraciones de paginacion y de los contextos de usuario son
          * independientes. Una cerca alta de otro productor no demuestra que
          * esta haya terminado, ni siquiera cuando usa el mismo nodo. */
-        Completed = DxgkIntGetNodeCompletedFence(NodeOrdinal);
+        Completed = (FenceId >= DXGK_PAGING_FENCE_BASE)
+                        ? DxgkIntGetPagingCompletedFence()
+                        : DxgkIntGetNodeCompletedFence(NodeOrdinal);
         if ((LONG)(Completed - FenceId) >= 0)
             return STATUS_SUCCESS;
 
@@ -2417,7 +2432,9 @@ DxgkIntWaitForFence(
 
         KeClearEvent(&g_DmaFenceEvent);
 
-        Completed = DxgkIntGetNodeCompletedFence(NodeOrdinal);
+        Completed = (FenceId >= DXGK_PAGING_FENCE_BASE)
+                        ? DxgkIntGetPagingCompletedFence()
+                        : DxgkIntGetNodeCompletedFence(NodeOrdinal);
         if ((LONG)(Completed - FenceId) >= 0)
             return STATUS_SUCCESS;
 
