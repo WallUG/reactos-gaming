@@ -159,8 +159,9 @@ static BOOL IntQueryWddmOpenGlInfo(HDC hdc, pDrv_Opengl_Info pInfo, PULONG pFlag
     Query.PrivateDriverDataSize = sizeof(OglInfo);
 
     Status = pfnQuery(&Query);
-    ERR("WDDM OpenGL query: adapter=0x%lx status=0x%lx name=%S version=0x%lx flags=0x%lx\n",
-        hAdapter, Status, OglInfo.UmdOpenGlIcdFileName, OglInfo.Version, OglInfo.Flags);
+    ERR("WDDM OpenGL query: adapter=0x%lx status=0x%lx name=%S version=0x%lx flags=0x%lx (pid=%lu)\n",
+        hAdapter, Status, OglInfo.UmdOpenGlIcdFileName, OglInfo.Version, OglInfo.Flags,
+        GetCurrentProcessId());
     Close.hAdapter = hAdapter;
     pfnClose(&Close);
 
@@ -364,7 +365,8 @@ custom_end:
         DllName[MAX_PATH - 1] = L'\0';
         Version = pDrvInfo->Version;
         DriverVersion = pDrvInfo->DriverVersion;
-        ERR("Loading WDDM OpenGL ICD: %S (Version 0x%lx, Flags 0x%lx)\n", DllName, Version, Flags);
+        ERR("Loading WDDM OpenGL ICD: %S (Version 0x%lx, Flags 0x%lx, pid=%lu)\n",
+            DllName, Version, Flags, GetCurrentProcessId());
     }
     else
     {

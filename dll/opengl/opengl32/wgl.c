@@ -79,8 +79,9 @@ get_dc_data_ex(HDC hdc, INT format, UINT size, PIXELFORMATDESCRIPTOR *descr)
         data->nb_icd_formats = data->icd_data->DrvDescribePixelFormat(hdc, format, size, descr);
     else
         data->nb_icd_formats = 0;
-    TRACE("ICD %S has %u formats for HDC %x.\n", data->icd_data ? data->icd_data->DriverName : NULL, data->nb_icd_formats, hdc);
     data->nb_sw_formats = sw_DescribePixelFormat(hdc, 0, 0, NULL);
+    ERR("OpenGL formats: pid=%lu hdc=%p icd=%d software=%d\n",
+        GetCurrentProcessId(), hdc, data->nb_icd_formats, data->nb_sw_formats);
     data->next = dc_data_list;
     dc_data_list = data;
     LeaveCriticalSection(&dc_data_cs);
@@ -404,7 +405,8 @@ HGLRC WINAPI wglCreateContext(HDC hdc)
 
     if(!dc_data->icd_data)
     {
-        ERR("Using OpenGL software implementation for HDC %p\n", hdc);
+        ERR("Using OpenGL software implementation for HDC %p (pid=%lu)\n",
+            hdc, GetCurrentProcessId());
         dhglrc = sw_CreateContext(dc_data);
         TRACE("done\n");
     }
@@ -646,6 +648,9 @@ PROC WINAPI wglGetProcAddress(LPCSTR name)
 
 void APIENTRY set_api_table(const GLCLTPROCTABLE* table)
 {
+    ERR("set_api_table pid=%lu table=%p cEntries=%d TexImage1D=%p\n",
+        GetCurrentProcessId(), table, table ? table->cEntries : -1,
+        table ? table->glDispatchTable.TexImage1D : NULL);
     IntSetCurrentDispatchTable(&table->glDispatchTable);
 }
 
@@ -699,15 +704,20 @@ BOOL WINAPI wglMakeCurrent(HDC hdc, HGLRC hglrc)
         /* Call the ICD or SW implementation */
         if(ctx->icd_data)
         {
+            ERR("Calling DrvSetContext pid=%lu hdc=%p dhglrc=%p\n",
+                GetCurrentProcessId(), hdc, ctx->dhglrc);
             apiTable = ctx->icd_data->DrvSetContext(hdc, ctx->dhglrc, set_api_table);
+            ERR("DrvSetContext returned pid=%lu table=%p\n",
+                GetCurrentProcessId(), apiTable);
             if (apiTable)
             {
-                ERR("ICD dispatch table %p: cEntries=%d GetString=%p TexParameteri=%p TexImage1D=%p GenTextures=%p\n",
+                ERR("ICD dispatch table %p: cEntries=%d GetString=%p TexParameteri=%p TexImage1D=%p GenTextures=%p (pid=%lu)\n",
                     apiTable, apiTable->cEntries,
                     apiTable->glDispatchTable.GetString,
                     apiTable->glDispatchTable.TexParameteri,
                     apiTable->glDispatchTable.TexImage1D,
-                    apiTable->glDispatchTable.GenTextures);
+                    apiTable->glDispatchTable.GenTextures,
+                    GetCurrentProcessId());
                 if (!apiTable->glDispatchTable.TexImage1D)
                 {
                     ERR("ICD TexImage1D is NULL; DrvGetProcAddress returns %p\n",
@@ -855,7 +865,8 @@ BOOL WINAPI wglSetPixelFormat(HDC hdc, INT format, const PIXELFORMATDESCRIPTOR *
 
     if(format <= dc_data->nb_icd_formats)
     {
-        TRACE("Calling ICD.\n");
+        ERR("Selecting ICD pixel format %d for HDC %p (pid=%lu)\n",
+            format, hdc, GetCurrentProcessId());
         ret = dc_data->icd_data->DrvSetPixelFormat(hdc, format);
         if(ret)
         {
@@ -868,7 +879,8 @@ BOOL WINAPI wglSetPixelFormat(HDC hdc, INT format, const PIXELFORMATDESCRIPTOR *
     sw_format = format - dc_data->nb_icd_formats;
     if(sw_format <= dc_data->nb_sw_formats)
     {
-        TRACE("Calling SW implementation.\n");
+        ERR("Selecting software pixel format %d (requested=%d, icd formats=%d, pid=%lu)\n",
+            sw_format, format, dc_data->nb_icd_formats, GetCurrentProcessId());
         ret = sw_SetPixelFormat(hdc, dc_data, sw_format);
         if(ret)
         {
