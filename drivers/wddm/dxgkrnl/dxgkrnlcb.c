@@ -214,6 +214,10 @@ DxgkCbCreateContextAllocation(
     if (!Args || Args->Size == 0)
         return STATUS_INVALID_PARAMETER;
 
+    DPRINT1("DxgKrnl: CreateContextAllocation entrada: args=%p flags=0x%lx adapter=%p device=%p context=%p drv=%p size=0x%Ix align=0x%x\n",
+            Args, (ULONG)Args->ContextAllocationFlags.Value, Args->hAdapter,
+            Args->hDevice, Args->hContext, Args->hDriverAllocation,
+            Args->Size, Args->Alignment);
     DxgkIntEnsureCallbacksInit();
 
     Entry = ExAllocatePoolWithTag(NonPagedPool, sizeof(*Entry), 'aCgK');
@@ -286,6 +290,9 @@ DxgkCbCreateContextAllocation(
     KeReleaseSpinLock(&g_DxgkrnlCtxAllocLock, OldIrql);
 
     Args->hAllocation = (HANDLE)(ULONG_PTR)OsHandle;
+    DPRINT1("DxgKrnl: CreateContextAllocation salida: os=0x%lx drv=%p seg=%lu addr=0x%I64x\n",
+            (ULONG)OsHandle, Entry->hDriverAllocation, (ULONG)Entry->SegmentId,
+            Entry->GpuVirtualAddress);
 
     return STATUS_SUCCESS;
 }

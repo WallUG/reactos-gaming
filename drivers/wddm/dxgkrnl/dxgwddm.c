@@ -1266,9 +1266,12 @@ DxgWddmCreateAllocation(
             pCreate->pAllocationInfo[Index].PrivateDriverDataSize;
     }
 
+    DPRINT1("DxgWddm: CreateAllocation: llamando CreateAlloc(num=%lu)\n",
+            (ULONG)pCreate->NumAllocations);
     DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
     Status = CreateAlloc(g_MiniportDeviceContext, &CreateArg);
     DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
+    DPRINT1("DxgWddm: CreateAllocation: CreateAlloc volvio 0x%lx\n", (ULONG)Status);
 
     /*
      * El driver de NVIDIA pide la parte del contexto que va en la memoria de
@@ -1310,6 +1313,7 @@ DxgWddmCreateAllocation(
      * las direcciones de este repositorio son provisionales).
      */
     DxgWddmQueryRealSegments();
+    DPRINT1("DxgWddm: CreateAllocation: segmentos consultados\n");
 
     for (Index = 0; Index < pCreate->NumAllocations; Index++)
     {
@@ -1562,10 +1566,14 @@ DxgWddmCreateAllocation(
              * PTEs en el VAS GPU del dispositivo y Render #1 no sufra fallo
              * MMU (RC 0x1f).
              */
+            DPRINT1("DxgWddm: CreateAllocation[%lu]: llamando FillVram(mp=%p off=0x%llx sz=0x%Ix)\n",
+                    Index, Entry->MiniportAllocation, VramOff, FillSize);
             FillStatus = DxgkIntWvFillVram(Entry->MiniportAllocation,
                                            WDDM_VRAM_SEGMENT,
                                            VramOff,
                                            FillSize);
+            DPRINT1("DxgWddm: CreateAllocation[%lu]: FillVram volvio 0x%lx\n",
+                    Index, (ULONG)FillStatus);
             if (!NT_SUCCESS(FillStatus))
             {
                 DPRINT1("DxgWddm: FillVram(mp=%p seg=2 off=0x%llx sz=0x%Ix) FALLO 0x%lx\n",
