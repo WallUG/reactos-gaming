@@ -2325,17 +2325,32 @@ DxgWddmPresent(
 
     if (!pPresent->hDestination && SrcAlloc && DxgIntCompositorIsRegistered())
     {
-        Status = DxgWddmComposeWithCompositor(SrcAlloc, &PresentArg);
-        if (Status == STATUS_NOT_FOUND)
+        if (!SrcAlloc->pMemory && !SrcAlloc->BackingMdl)
         {
-            Status = STATUS_SUCCESS;
+            static volatile LONG VramFallbackCount = 0;
+
+            /* Una allocation solo VRAM no se puede leer desde la CPU. El Blit
+             * directo sigue siendo valido; el staging GPU se implementa aparte. */
+            if (InterlockedIncrement(&VramFallbackCount) <= 4)
+            {
+                DPRINT1("DxgWddm: fuente VRAM sin backing CPU; Present directo (seg=%lu size=0x%Ix)\n",
+                        SrcAlloc->SegmentId, SrcAlloc->Size);
+            }
         }
-        else if (!NT_SUCCESS(Status))
+        else
         {
-            DPRINT1("DxgWddm: la composicion previa a Present fallo 0x%lx\n",
-                    (ULONG)Status);
-            ExFreePoolWithTag(PatchOut, WDDM_TAG);
-            return Status;
+            Status = DxgWddmComposeWithCompositor(SrcAlloc, &PresentArg);
+            if (Status == STATUS_NOT_FOUND)
+            {
+                Status = STATUS_SUCCESS;
+            }
+            else if (!NT_SUCCESS(Status))
+            {
+                DPRINT1("DxgWddm: la composicion previa a Present fallo 0x%lx\n",
+                        (ULONG)Status);
+                ExFreePoolWithTag(PatchOut, WDDM_TAG);
+                return Status;
+            }
         }
     }
 
