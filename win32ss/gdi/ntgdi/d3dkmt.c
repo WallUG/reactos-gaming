@@ -825,17 +825,13 @@ NtGdiDdDDICreateContext(_Inout_ D3DKMT_CREATECONTEXT* unnamedParam1)
     DPRINT1("DxgWin32k: CreateContext callback volvio 0x%lx\n", (ULONG)Status);
     if (NT_SUCCESS(Status))
     {
-        if (KernelPriv && UserPriv)
-            DxgCopyToUser(UserPriv, KernelPriv, Request.PrivateDriverDataSize);
         Request.pPrivateDriverData = UserPriv;
         DPRINT1("DxgWin32k: CreateContext salida: request=%p struct=0x%Ix priv=%p/%lu\n",
                 unnamedParam1, sizeof(Request), UserPriv,
                 (ULONG)Request.PrivateDriverDataSize);
-        /* Prueba A/B con nvoglv32 353.62: no escribir el CommandBuffer final
-         * en la pila del llamador. El contexto conserva todos sus datos en
-         * kernel; solo se omite ese campo en la respuesta legacy de 0x38. */
-        DxgCopyToUser(unnamedParam1, &Request, 0x38);
-        DPRINT1("DxgWin32k: CreateContext copiado a usuario (legacy 0x38)\n");
+        /* Segunda prueba A/B: no copiar la respuesta al llamador para medir si
+         * esa escritura es la que impide volver del export. */
+        DPRINT1("DxgWin32k: CreateContext sin copia de respuesta (prueba A/B)\n");
     }
 
     if (KernelPriv)
