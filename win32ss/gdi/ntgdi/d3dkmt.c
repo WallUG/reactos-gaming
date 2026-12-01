@@ -587,6 +587,7 @@ NtGdiDdDDICreateAllocation(_Inout_ D3DKMT_CREATEALLOCATION* unnamedParam1)
     ULONG i;
     NTSTATUS Status;
 
+    DPRINT1("DxgWin32k: CreateAllocation syscall\n");
     if (!DxgEnsureInterface() || !DxgAdapterCallbacks.RxgkIntPfnCreateAllocation)
         return STATUS_PROCEDURE_NOT_FOUND;
 
