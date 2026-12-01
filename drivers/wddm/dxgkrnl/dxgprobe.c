@@ -1223,8 +1223,13 @@ DxgkIntProbeCreateSurface(
         Info->Flags.Value = 0;
 
         Status = CreateAllocation(Context, &CreateArg);
-        DPRINT1("DxgKrnl: probe: CreateAllocation -> 0x%lx, handle %p, size %lu\n",
-                (ULONG)Status, Info->hAllocation, (ULONG)Info->Size);
+        /* El miniport puede limpiar estos campos al devolver. El primary se
+         * abrira despues para Present y necesita los mismos datos privados. */
+        Info->pPrivateDriverData = PrivateData;
+        Info->PrivateDriverDataSize = PrivateSize;
+        DPRINT1("DxgKrnl: probe: CreateAllocation -> 0x%lx, handle %p, size %lu, priv=%p/%lu\n",
+                (ULONG)Status, Info->hAllocation, (ULONG)Info->Size,
+                Info->pPrivateDriverData, Info->PrivateDriverDataSize);
     }
 }
 
