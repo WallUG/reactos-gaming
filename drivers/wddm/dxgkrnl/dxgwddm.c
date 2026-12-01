@@ -1430,6 +1430,17 @@ DxgWddmCreateContext(
     Context->AllocationListSize = Arg.AllocationListSize ? Arg.AllocationListSize : 256;
     Context->PatchLocationListSize = Arg.PatchLocationListSize ? Arg.PatchLocationListSize : 512;
 
+    /* Los recursos de contexto se crean dentro de DxgkDdiCreateContext, no de
+     * CreateAllocation. Inicializarlos aqui evita que el canal 3D quede con
+     * grctx sin enlazar antes del primer Render. */
+    Status = DxgkIntWvInitContextResourcesForDevice(Device->MiniportDeviceHandle,
+                                                     Context->MiniportContext);
+    if (!NT_SUCCESS(Status))
+    {
+        DxgWddmDestroyContext(Context);
+        return Status;
+    }
+
     CmdSize = (Context->DmaBufferSize + PAGE_SIZE - 1) & ~((SIZE_T)PAGE_SIZE - 1);
     AllocBytes = (Context->AllocationListSize * sizeof(D3DDDI_ALLOCATIONLIST) + PAGE_SIZE - 1) &
                  ~((SIZE_T)PAGE_SIZE - 1);

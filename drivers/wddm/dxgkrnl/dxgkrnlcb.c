@@ -137,6 +137,10 @@ DxgkIntWvInitContextResource(
     {
         return STATUS_NOT_FOUND;
     }
+    if (Entry->InitContextResourceDone)
+    {
+        return STATUS_SUCCESS;
+    }
 
     RtlZeroMemory(&Arg, sizeof(Arg));
     Arg.Operation = WV_OP_INIT_CONTEXT_RESOURCE;
@@ -161,11 +165,59 @@ DxgkIntWvInitContextResource(
     }
     else
     {
+        Entry->InitContextResourceDone = TRUE;
         DPRINT1("DxgKrnl: InitContextResource(hdrv=%p va=0x%I64x) OK\n",
                 Entry->hDriverAllocation, Entry->GpuVirtualAddress);
     }
 
     return Status;
+}
+
+/* Inicializa los recursos creados por el miniport durante CreateContext.
+ * La marca se escribe solo tras completar la operacion, para no duplicarla
+ * cuando CreateAllocation revisa despues las mismas asignaciones. */
+NTSTATUS
+DxgkIntWvInitContextResourcesForDevice(
+    _In_ HANDLE hDevice,
+    _In_ HANDLE hContext)
+{
+    PDXGK_CONTEXT_ALLOC_ENTRY Entry = NULL;
+    PLIST_ENTRY List;
+    KIRQL OldIrql;
+    HANDLE Allocation = NULL;
+    NTSTATUS Status;
+
+    for (;;)
+    {
+        KeAcquireSpinLock(&g_DxgkrnlCtxAllocLock, &OldIrql);
+        for (List = g_DxgkrnlCtxAllocs.Flink;
+             List != &g_DxgkrnlCtxAllocs;
+             List = List->Flink)
+        {
+            PDXGK_CONTEXT_ALLOC_ENTRY Candidate =
+                CONTAINING_RECORD(List, DXGK_CONTEXT_ALLOC_ENTRY, ListEntry);
+
+            if (Candidate->hDevice != hDevice || Candidate->InitContextResourceDone)
+                continue;
+            if (hContext && Candidate->hContext && Candidate->hContext != hContext)
+                continue;
+
+            Entry = Candidate;
+            Allocation = (HANDLE)(ULONG_PTR)Entry->hOsAllocation;
+            break;
+        }
+        KeReleaseSpinLock(&g_DxgkrnlCtxAllocLock, OldIrql);
+
+        if (!Allocation)
+            return STATUS_SUCCESS;
+
+        Status = DxgkIntWvInitContextResource(Allocation);
+        if (!NT_SUCCESS(Status))
+        {
+            Entry->InitContextResourceDone = FALSE;
+            return Status;
+        }
+    }
 }
 
 
@@ -215,6 +267,9 @@ DxgkCbCreateContextAllocation(
     if (!Args || Args->Size == 0)
         return STATUS_INVALID_PARAMETER;
 
+    DPRINT1("DxgKrnl: CreateContextAllocation adapter=%p device=%p context=%p drv=%p size=0x%Ix align=0x%x\n",
+            Args->hAdapter, Args->hDevice, Args->hContext,
+            Args->hDriverAllocation, Args->Size, Args->Alignment);
     DxgkIntEnsureCallbacksInit();
 
     Entry = ExAllocatePoolWithTag(NonPagedPool, sizeof(*Entry), 'aCgK');

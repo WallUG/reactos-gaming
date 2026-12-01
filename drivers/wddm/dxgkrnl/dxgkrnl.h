@@ -1288,6 +1288,11 @@ NTSTATUS
 DxgkIntWvInitContextResource(
     _In_ HANDLE hDriverAllocation);
 
+NTSTATUS
+DxgkIntWvInitContextResourcesForDevice(
+    _In_ HANDLE hDevice,
+    _In_ HANDLE hContext);
+
 
 typedef struct _DXGK_CONTEXT_ALLOC_ENTRY
 {
@@ -1311,6 +1316,7 @@ typedef struct _DXGK_CONTEXT_ALLOC_ENTRY
     UINT SegmentId;
     ULONGLONG SegmentAddress;
     ULONGLONG GpuVirtualAddress;
+    BOOLEAN InitContextResourceDone;
 } DXGK_CONTEXT_ALLOC_ENTRY, *PDXGK_CONTEXT_ALLOC_ENTRY;
 
 
