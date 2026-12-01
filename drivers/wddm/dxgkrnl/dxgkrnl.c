@@ -1040,7 +1040,7 @@ DxgkInitializeCore(
        miniport, la version que anuncia y el layout que se esta parseando.
        Es la evidencia que necesita el resto del proyecto (plan NT6, 3.2). */
     DPRINT1("DxgKrnl: handshake: contrato %s, version DDI 0x%lx, layout %s (%lu bytes entregados, %lu leidos)\n",
-            (Contract == DxgkrnlInitContractWddm1x) ? "WDDM 1.x (DxgkInitialize)" : "WDDM 2.x (DpiInitialize)",
+            (Contract == DxgkrnlInitContractWddm1x) ? "DxgkInitialize (layout acotado)" : "DpiInitialize (layout completo)",
             Version,
             (Contract == DxgkrnlInitContractWddm1x) ? "DXGK_INITIALIZE_DATA" : "DRIVER_INITIALIZATION_DATA",
             (ULONG)DxgkrnlInitLayoutSize(Version),

@@ -825,13 +825,14 @@ NtGdiDdDDICreateContext(_Inout_ D3DKMT_CREATECONTEXT* unnamedParam1)
     DPRINT1("DxgWin32k: CreateContext callback volvio 0x%lx\n", (ULONG)Status);
     if (NT_SUCCESS(Status))
     {
+        if (KernelPriv && UserPriv)
+            DxgCopyToUser(UserPriv, KernelPriv, Request.PrivateDriverDataSize);
         Request.pPrivateDriverData = UserPriv;
         DPRINT1("DxgWin32k: CreateContext salida: request=%p struct=0x%Ix priv=%p/%lu\n",
                 unnamedParam1, sizeof(Request), UserPriv,
                 (ULONG)Request.PrivateDriverDataSize);
-        /* Segunda prueba A/B: no copiar la respuesta al llamador para medir si
-         * esa escritura es la que impide volver del export. */
-        DPRINT1("DxgWin32k: CreateContext sin copia de respuesta (prueba A/B)\n");
+        DxgCopyToUser(unnamedParam1, &Request, sizeof(Request));
+        DPRINT1("DxgWin32k: CreateContext copiado a usuario\n");
     }
 
     if (KernelPriv)
