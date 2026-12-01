@@ -836,8 +836,12 @@ NtGdiDdDDICreateContext(_Inout_ D3DKMT_CREATECONTEXT* unnamedParam1)
     }
 
     if (KernelPriv)
+    {
         ExFreePoolWithTag(KernelPriv, 'dXcP');
+        DPRINT1("DxgWin32k: CreateContext privado liberado\n");
+    }
 
+    DPRINT1("DxgWin32k: CreateContext retornando 0x%lx\n", (ULONG)Status);
     return Status;
 }
 
