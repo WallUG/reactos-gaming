@@ -1986,6 +1986,20 @@ DxgWddmPresent(
         AllocList[1].PhysicalAddress = SrcAlloc->SegmentAddress;
     }
 
+    DPRINT1("DxgWddm: Present entrada src=0x%lx/%p dst=0x%lx/%p al[0]=%p al[1]=%p fl=0x%lx\n",
+            (ULONG)pPresent->hSource, SrcAlloc,
+            (ULONG)pPresent->hDestination, DstAlloc,
+            AllocList[0].hDeviceSpecificAllocation,
+            AllocList[1].hDeviceSpecificAllocation,
+            (ULONG)pPresent->Flags.Value);
+
+    if ((pPresent->hSource && !SrcAlloc) ||
+        (pPresent->hDestination && !DstAlloc))
+    {
+        DPRINT1("DxgWddm: Present rechazado: allocation de usuario no resuelta\n");
+        return STATUS_INVALID_HANDLE;
+    }
+
     PatchListSize = Context->PatchLocationListSize ? Context->PatchLocationListSize : 64;
     PatchOut = ExAllocatePoolWithTag(NonPagedPool,
                                      PatchListSize * sizeof(D3DDDI_PATCHLOCATIONLIST),
