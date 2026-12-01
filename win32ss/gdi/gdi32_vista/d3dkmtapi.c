@@ -46,7 +46,7 @@ D3DKMTNoProvider(
     { \
         NTSTATUS Status; \
 \
-        DbgPrint("D3DKMT user: %s\n", #Name); \
+        DbgPrint("D3DKMT user: %s arg=%p\n", #Name, Description); \
         Status = Syscall(Description); \
         DbgPrint("D3DKMT user: %s -> 0x%lx\n", #Name, Status); \
         if (D3DKMTNoProvider(Status)) \

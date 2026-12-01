@@ -790,6 +790,7 @@ NtGdiDdDDICreateContext(_Inout_ D3DKMT_CREATECONTEXT* unnamedParam1)
     PVOID KernelPriv = NULL;
     NTSTATUS Status;
 
+    DPRINT1("DxgWin32k: CreateContext entrada request=%p\n", unnamedParam1);
     if (!DxgEnsureInterface() || !DxgAdapterCallbacks.RxgkIntPfnCreateContext)
         return STATUS_PROCEDURE_NOT_FOUND;
 
