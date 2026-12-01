@@ -88,6 +88,16 @@ typedef struct _WDDM_ARG_CLOSEALLOCATION
     const PVOID *pOpenHandleList;
 } WDDM_ARG_CLOSEALLOCATION;
 
+typedef struct _WDDM_ARG_GETSTANDARDALLOCATION
+{
+    ULONG StandardAllocationType;
+    PVOID pData;
+    PVOID pAllocationPrivateDriverData;
+    ULONG AllocationPrivateDriverDataSize;
+    PVOID pResourcePrivateDriverData;
+    ULONG ResourcePrivateDriverDataSize;
+} WDDM_ARG_GETSTANDARDALLOCATION;
+
 typedef struct _WDDM_ARG_ESCAPE
 {
     PVOID hDevice;
@@ -204,6 +214,7 @@ C_ASSERT(FIELD_OFFSET(WDDM_ARG_PATCH, SubmissionFenceId) == 0x48);
 C_ASSERT(FIELD_OFFSET(WDDM_ARG_SUBMITCOMMAND, SubmissionFenceId) == 0x2C);
 C_ASSERT(FIELD_OFFSET(WDDM_ARG_SUBMITCOMMAND, NodeOrdinal) == 0x48);
 C_ASSERT(FIELD_OFFSET(WDDM_ARG_PRESENT, DmaBufferPhysicalAddress) == 0x58);
+C_ASSERT(sizeof(WDDM_ARG_GETSTANDARDALLOCATION) == 0x18);
 
 #define WDDM_APERTURE_SEGMENT   1
 #define WDDM_VRAM_SEGMENT       2
@@ -229,6 +240,44 @@ typedef struct _WDDM_PRIMARY_REFERENCE
 } WDDM_PRIMARY_REFERENCE;
 
 static WDDM_PRIMARY_REFERENCE g_WddmPrimaryReferences[WDDM_PRIMARY_REFERENCE_SLOTS];
+
+/* Una superficie staging real por dispositivo para VRAM -> compositor. */
+#define WDDM_STAGING_SLOTS 8
+#define WDDM_STAGING_WIDTH 1024
+#define WDDM_STAGING_HEIGHT 768
+
+typedef struct _WDDM_STAGING_SURFACE
+{
+    PVOID Device;
+    D3DKMT_HANDLE Handle;
+    ULONG Pitch;
+} WDDM_STAGING_SURFACE;
+
+static WDDM_STAGING_SURFACE g_WddmStaging[WDDM_STAGING_SLOTS];
+static KMUTEX g_WddmCompositorMutex;
+static volatile LONG g_WddmCompositorMutexState;
+
+static
+VOID
+DxgWddmLockCompositor(VOID)
+{
+    if (InterlockedCompareExchange(&g_WddmCompositorMutexState, 1, 0) == 0)
+    {
+        KeInitializeMutex(&g_WddmCompositorMutex, 0);
+        InterlockedExchange(&g_WddmCompositorMutexState, 2);
+    }
+    while (InterlockedCompareExchange(&g_WddmCompositorMutexState, 0, 0) != 2)
+        YieldProcessor();
+
+    KeWaitForSingleObject(&g_WddmCompositorMutex, Executive, KernelMode, FALSE, NULL);
+}
+
+static
+VOID
+DxgWddmUnlockCompositor(VOID)
+{
+    KeReleaseMutex(&g_WddmCompositorMutex, FALSE);
+}
 
 static
 BOOLEAN
@@ -829,6 +878,14 @@ DxgWddmDestroyDevice(
 
     {
         ULONG Index;
+
+        /* DxgIntDestroyDeviceAllocations ya destruyo el staging; solo se
+         * invalida su indice para que un device nuevo no herede el handle. */
+        for (Index = 0; Index < WDDM_STAGING_SLOTS; Index++)
+        {
+            if (g_WddmStaging[Index].Device == MiniportDeviceHandle)
+                RtlZeroMemory(&g_WddmStaging[Index], sizeof(g_WddmStaging[Index]));
+        }
 
         for (Index = 0; Index < WDDM_PRIMARY_REFERENCE_SLOTS; Index++)
         {
@@ -2055,9 +2112,147 @@ DxgWddmGetPrimaryReference(
 
 static
 NTSTATUS
+DxgWddmGetStagingSurface(
+    _In_ PDXGKRNL_DEVICE_ENTRY Device,
+    _In_ D3DKMT_HANDLE KernelDeviceHandle,
+    _Out_ D3DKMT_HANDLE *StagingHandle,
+    _Out_ PDXGKRNL_ALLOCATION_ENTRY *StagingEntry,
+    _Out_ ULONG *StagingPitch)
+{
+    WDDM_DDI GetStandard = (WDDM_DDI)g_MiniportInitData.DxgkDdiGetStandardAllocationDriverData;
+    WDDM_ARG_GETSTANDARDALLOCATION Arg;
+    D3DKMDT_STAGINGSURFACEDATA StagingData;
+    D3DKMT_CREATEALLOCATION Create;
+    D3DDDI_ALLOCATIONINFO Info;
+    PDXGKRNL_ALLOCATION_ENTRY Entry;
+    PUCHAR PrivateData = NULL;
+    PUCHAR ResourceData = NULL;
+    ULONG PrivateSize, ResourceSize;
+    ULONG Index, FreeIndex = WDDM_STAGING_SLOTS;
+    NTSTATUS Status;
+    DXGKRNL_LOCKSTATE LockState;
+
+    if (!Device || !Device->MiniportDeviceHandle || !StagingHandle ||
+        !StagingEntry || !StagingPitch || !DxgWddmDdiValid(GetStandard))
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    for (Index = 0; Index < WDDM_STAGING_SLOTS; Index++)
+    {
+        if (g_WddmStaging[Index].Device == Device->MiniportDeviceHandle)
+        {
+            Entry = DxgIntAllocationFind(g_WddmStaging[Index].Handle);
+            if (Entry)
+            {
+                *StagingHandle = g_WddmStaging[Index].Handle;
+                *StagingEntry = Entry;
+                *StagingPitch = g_WddmStaging[Index].Pitch;
+                return STATUS_SUCCESS;
+            }
+            RtlZeroMemory(&g_WddmStaging[Index], sizeof(g_WddmStaging[Index]));
+        }
+        if (!g_WddmStaging[Index].Device && FreeIndex == WDDM_STAGING_SLOTS)
+            FreeIndex = Index;
+    }
+    if (FreeIndex == WDDM_STAGING_SLOTS)
+        return STATUS_INSUFFICIENT_RESOURCES;
+
+    RtlZeroMemory(&StagingData, sizeof(StagingData));
+    StagingData.Width = WDDM_STAGING_WIDTH;
+    StagingData.Height = WDDM_STAGING_HEIGHT;
+
+    RtlZeroMemory(&Arg, sizeof(Arg));
+    Arg.StandardAllocationType = D3DKMDT_STANDARDALLOCATION_STAGINGSURFACE;
+    Arg.pData = &StagingData;
+    DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
+    Status = GetStandard(g_MiniportDeviceContext, &Arg);
+    DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    PrivateSize = Arg.AllocationPrivateDriverDataSize;
+    ResourceSize = Arg.ResourcePrivateDriverDataSize;
+    if (!PrivateSize || PrivateSize > 0x800 || ResourceSize > 0x800)
+        return STATUS_INVALID_BUFFER_SIZE;
+
+    PrivateData = ExAllocatePoolWithTag(NonPagedPool, PrivateSize + ResourceSize, WDDM_TAG);
+    if (!PrivateData)
+        return STATUS_NO_MEMORY;
+    RtlZeroMemory(PrivateData, PrivateSize + ResourceSize);
+    ResourceData = ResourceSize ? PrivateData + PrivateSize : NULL;
+
+    RtlZeroMemory(&Arg, sizeof(Arg));
+    Arg.StandardAllocationType = D3DKMDT_STANDARDALLOCATION_STAGINGSURFACE;
+    Arg.pData = &StagingData;
+    Arg.pAllocationPrivateDriverData = PrivateData;
+    Arg.AllocationPrivateDriverDataSize = PrivateSize;
+    Arg.pResourcePrivateDriverData = ResourceData;
+    Arg.ResourcePrivateDriverDataSize = ResourceSize;
+    DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
+    Status = GetStandard(g_MiniportDeviceContext, &Arg);
+    DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
+    if (!NT_SUCCESS(Status))
+        goto Cleanup;
+    if (!StagingData.Pitch)
+    {
+        Status = STATUS_DEVICE_NOT_READY;
+        goto Cleanup;
+    }
+
+    RtlZeroMemory(&Create, sizeof(Create));
+    RtlZeroMemory(&Info, sizeof(Info));
+    Create.hDevice = KernelDeviceHandle;
+    Create.pPrivateDriverData = PrivateData;
+    Create.PrivateDriverDataSize = PrivateSize;
+    Create.NumAllocations = 1;
+    Create.pAllocationInfo = &Info;
+    Info.pPrivateDriverData = PrivateData;
+    Info.PrivateDriverDataSize = PrivateSize;
+
+    Status = DxgIntCreateAllocation(&Create);
+    if (!NT_SUCCESS(Status))
+        goto Cleanup;
+
+    Entry = DxgIntAllocationFind(Info.hAllocation);
+    if (!Entry || !Entry->MiniportDeviceAllocation ||
+        (!Entry->pMemory && !Entry->BackingMdl))
+    {
+        D3DKMT_DESTROYALLOCATION Destroy;
+
+        RtlZeroMemory(&Destroy, sizeof(Destroy));
+        Destroy.hDevice = KernelDeviceHandle;
+        Destroy.hResource = Create.hResource;
+        Destroy.phAllocationList = &Info.hAllocation;
+        Destroy.AllocationCount = 1;
+        DxgIntDestroyAllocation(&Destroy);
+        Status = STATUS_DEVICE_NOT_READY;
+        goto Cleanup;
+    }
+
+    g_WddmStaging[FreeIndex].Device = Device->MiniportDeviceHandle;
+    g_WddmStaging[FreeIndex].Handle = Info.hAllocation;
+    g_WddmStaging[FreeIndex].Pitch = StagingData.Pitch;
+    *StagingHandle = Info.hAllocation;
+    *StagingEntry = Entry;
+    *StagingPitch = StagingData.Pitch;
+
+    DPRINT1("DxgWddm: staging OK h=0x%lx ref=%p mem=%p mdl=%p size=0x%Ix seg=%lu pitch=%lu\n",
+            (ULONG)Info.hAllocation, Entry->MiniportDeviceAllocation,
+            Entry->pMemory, Entry->BackingMdl, Entry->Size,
+            Entry->SegmentId, StagingData.Pitch);
+
+Cleanup:
+    ExFreePoolWithTag(PrivateData, WDDM_TAG);
+    return Status;
+}
+
+static
+NTSTATUS
 DxgWddmComposeWithCompositor(
     _In_ PDXGKRNL_ALLOCATION_ENTRY Source,
-    _In_ const WDDM_ARG_PRESENT *Present)
+    _In_ const WDDM_ARG_PRESENT *Present,
+    _In_ ULONG SourcePitch)
 {
     static volatile LONG Sequence = 0;
     static volatile LONG TraceCount = 0;
@@ -2071,8 +2266,10 @@ DxgWddmComposeWithCompositor(
     PVOID SourceAddress = Source ? Source->pMemory : NULL;
     NTSTATUS Status;
     ULONG SequenceValue;
-    SIZE_T ViewSize = DXGKRNL_REDIRECTION_PIXEL_OFFSET + 1024 * 768 * 4;
-    SIZE_T Pitch = (SIZE_T)(Present->SrcRect.right - Present->SrcRect.left) * 4;
+    ULONG Row;
+    SIZE_T ViewSize = DXGKRNL_REDIRECTION_PIXEL_OFFSET + WDDM_STAGING_WIDTH * WDDM_STAGING_HEIGHT * 4;
+    SIZE_T Pitch = SourcePitch ? SourcePitch :
+                   (SIZE_T)(Present->SrcRect.right - Present->SrcRect.left) * 4;
     SIZE_T Height = (SIZE_T)(Present->SrcRect.bottom - Present->SrcRect.top);
     ULONG SourceWidth = (ULONG)(Present->SrcRect.right - Present->SrcRect.left);
     LARGE_INTEGER Offset;
@@ -2082,8 +2279,9 @@ DxgWddmComposeWithCompositor(
                                                       NormalPagePriority);
 
     if (!SourceAddress || !SourceWidth || !Height ||
-        SourceWidth > 1024 || Height > 768 ||
-        (SIZE_T)SourceWidth * Height * 4 > Source->Size)
+        SourceWidth > WDDM_STAGING_WIDTH || Height > WDDM_STAGING_HEIGHT ||
+        Pitch < (SIZE_T)SourceWidth * 4 ||
+        (Height - 1) * Pitch + (SIZE_T)SourceWidth * 4 > Source->Size)
     {
         if (InterlockedIncrement(&RejectTraceCount) <= 8)
         {
@@ -2124,16 +2322,21 @@ DxgWddmComposeWithCompositor(
     }
 
     Pixels = (PUCHAR)Header + DXGKRNL_REDIRECTION_PIXEL_OFFSET;
-    RtlCopyMemory(Pixels, SourceAddress, Pitch * Height);
+    for (Row = 0; Row < Height; Row++)
+    {
+        RtlCopyMemory((PUCHAR)Pixels + Row * WDDM_STAGING_WIDTH * 4,
+                      (PUCHAR)SourceAddress + Row * Pitch,
+                      (SIZE_T)SourceWidth * 4);
+    }
 
     RtlZeroMemory(Header, sizeof(*Header));
     Header->Magic = DXGKRNL_REDIRECTION_MAGIC;
     Header->Size = sizeof(*Header);
     Header->Sequence = (ULONG)InterlockedIncrement(&Sequence);
-    Header->Width = 1024;
-    Header->Height = 768;
+    Header->Width = WDDM_STAGING_WIDTH;
+    Header->Height = WDDM_STAGING_HEIGHT;
     Header->BytesPerPixel = 4;
-    Header->Pitch = 1024 * 4;
+    Header->Pitch = WDDM_STAGING_WIDTH * 4;
     Header->SourceRect.Left = Present->SrcRect.left;
     Header->SourceRect.Top = Present->SrcRect.top;
     Header->SourceRect.Right = Present->SrcRect.right;
@@ -2148,10 +2351,16 @@ DxgWddmComposeWithCompositor(
     SequenceValue = Header->Sequence;
     if (NT_SUCCESS(Status))
     {
-        RtlCopyMemory(SourceAddress, Pixels, Pitch * Height);
+        for (Row = 0; Row < Height; Row++)
+        {
+            RtlCopyMemory((PUCHAR)SourceAddress + Row * Pitch,
+                          (PUCHAR)Pixels + Row * WDDM_STAGING_WIDTH * 4,
+                          (SIZE_T)SourceWidth * 4);
+        }
         KeMemoryBarrier();
     }
 
+    ZwUnmapViewOfSection(NtCurrentProcess(), Header);
     ZwClose(Section);
 
     if (InterlockedIncrement(&TraceCount) <= 8)
@@ -2166,8 +2375,9 @@ DxgWddmComposeWithCompositor(
     return Status;
 }
 
+static
 NTSTATUS
-DxgWddmPresent(
+DxgWddmPresentDirect(
     _In_ PDXGKRNL_CONTEXT_ENTRY Context,
     _In_ const D3DKMT_PRESENT *pPresent)
 {
@@ -2323,37 +2533,6 @@ DxgWddmPresent(
     PresentArg.DmaBufferSegmentId = WDDM_APERTURE_SEGMENT;
     PresentArg.DmaBufferPhysicalAddress = Context->DmaBufferApertureOffset;
 
-    if (!pPresent->hDestination && SrcAlloc && DxgIntCompositorIsRegistered())
-    {
-        if (!SrcAlloc->pMemory && !SrcAlloc->BackingMdl)
-        {
-            static volatile LONG VramFallbackCount = 0;
-
-            /* Una allocation solo VRAM no se puede leer desde la CPU. El Blit
-             * directo sigue siendo valido; el staging GPU se implementa aparte. */
-            if (InterlockedIncrement(&VramFallbackCount) <= 4)
-            {
-                DPRINT1("DxgWddm: fuente VRAM sin backing CPU; Present directo (seg=%lu size=0x%Ix)\n",
-                        SrcAlloc->SegmentId, SrcAlloc->Size);
-            }
-        }
-        else
-        {
-            Status = DxgWddmComposeWithCompositor(SrcAlloc, &PresentArg);
-            if (Status == STATUS_NOT_FOUND)
-            {
-                Status = STATUS_SUCCESS;
-            }
-            else if (!NT_SUCCESS(Status))
-            {
-                DPRINT1("DxgWddm: la composicion previa a Present fallo 0x%lx\n",
-                        (ULONG)Status);
-                ExFreePoolWithTag(PatchOut, WDDM_TAG);
-                return Status;
-            }
-        }
-    }
-
     DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
     Status = PresentDdi(Context->MiniportContext, &PresentArg);
     DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
@@ -2442,6 +2621,130 @@ DxgWddmPresent(
     }
 
     ExFreePoolWithTag(PatchOut, WDDM_TAG);
+    return Status;
+}
+
+NTSTATUS
+DxgWddmPresent(
+    _In_ PDXGKRNL_CONTEXT_ENTRY Context,
+    _In_ const D3DKMT_PRESENT *pPresent)
+{
+    PDXGKRNL_DEVICE_ENTRY Device;
+    PDXGKRNL_ALLOCATION_ENTRY Source;
+    PDXGKRNL_ALLOCATION_ENTRY StagingEntry = NULL;
+    D3DKMT_PRESENT StageRequest;
+    D3DKMT_PRESENT ComposedRequest;
+    D3DKMT_HANDLE StagingHandle = 0;
+    WDDM_ARG_PRESENT ComposeArgs;
+    RECT SourceRect;
+    ULONG StagingPitch = 0;
+    ULONG Width, Height;
+    ULONG PreviousFence, StagingFence;
+    NTSTATUS Status;
+
+    if (!Context || !pPresent || pPresent->hDestination ||
+        !DxgIntCompositorIsRegistered())
+    {
+        return DxgWddmPresentDirect(Context, pPresent);
+    }
+
+    Device = DxgIntFindDevice(Context->hDevice);
+    Source = DxgIntAllocationFind(pPresent->hSource);
+    if (!Device || !Device->MiniportDeviceHandle || !Source)
+        return DxgWddmPresentDirect(Context, pPresent);
+
+    SourceRect = pPresent->SrcRect;
+    Width = (ULONG)(SourceRect.right - SourceRect.left);
+    Height = (ULONG)(SourceRect.bottom - SourceRect.top);
+    if ((LONG)Width <= 0 || (LONG)Height <= 0)
+    {
+        LONG DstWidth = pPresent->DstRect.right - pPresent->DstRect.left;
+        LONG DstHeight = pPresent->DstRect.bottom - pPresent->DstRect.top;
+
+        if (DstWidth <= 0 || DstHeight <= 0)
+        {
+            ULONG ModeW = WDDM_STAGING_WIDTH, ModeH = WDDM_STAGING_HEIGHT;
+            DxgkIntWvGetActiveMode(&ModeW, &ModeH);
+            DstWidth = (LONG)ModeW;
+            DstHeight = (LONG)ModeH;
+        }
+        SourceRect.left = 0;
+        SourceRect.top = 0;
+        SourceRect.right = DstWidth;
+        SourceRect.bottom = DstHeight;
+        Width = (ULONG)DstWidth;
+        Height = (ULONG)DstHeight;
+    }
+    if (!Width || !Height || Width > WDDM_STAGING_WIDTH || Height > WDDM_STAGING_HEIGHT)
+        return DxgWddmPresentDirect(Context, pPresent);
+
+    DxgWddmLockCompositor();
+
+    Status = DxgWddmGetStagingSurface(Device, Context->hDevice, &StagingHandle,
+                                      &StagingEntry, &StagingPitch);
+    if (NT_SUCCESS(Status))
+    {
+        StageRequest = *pPresent;
+        StageRequest.hDestination = StagingHandle;
+        StageRequest.SrcRect = SourceRect;
+        StageRequest.DstRect.left = 0;
+        StageRequest.DstRect.top = 0;
+        StageRequest.DstRect.right = (LONG)Width;
+        StageRequest.DstRect.bottom = (LONG)Height;
+        StageRequest.SubRectCnt = 0;
+        StageRequest.pSrcSubRects = NULL;
+
+        PreviousFence = Context->LastSubmittedFence;
+        Status = DxgWddmPresentDirect(Context, &StageRequest);
+        StagingFence = Context->LastSubmittedFence;
+        if (NT_SUCCESS(Status) && StagingFence && StagingFence != PreviousFence)
+        {
+            Status = DxgkIntWaitForFence(Context->NodeOrdinal, StagingFence, 2000);
+        }
+        else if (NT_SUCCESS(Status))
+        {
+            Status = STATUS_DEVICE_NOT_READY;
+        }
+    }
+
+    if (NT_SUCCESS(Status))
+    {
+        RtlZeroMemory(&ComposeArgs, sizeof(ComposeArgs));
+        ComposeArgs.SrcRect.left = 0;
+        ComposeArgs.SrcRect.top = 0;
+        ComposeArgs.SrcRect.right = (LONG)Width;
+        ComposeArgs.SrcRect.bottom = (LONG)Height;
+        ComposeArgs.DstRect = pPresent->DstRect;
+
+        Status = DxgWddmComposeWithCompositor(StagingEntry, &ComposeArgs,
+                                              StagingPitch);
+    }
+
+    if (NT_SUCCESS(Status))
+    {
+        ComposedRequest = *pPresent;
+        ComposedRequest.hSource = StagingHandle;
+        ComposedRequest.SrcRect.left = 0;
+        ComposedRequest.SrcRect.top = 0;
+        ComposedRequest.SrcRect.right = (LONG)Width;
+        ComposedRequest.SrcRect.bottom = (LONG)Height;
+        Status = DxgWddmPresentDirect(Context, &ComposedRequest);
+    }
+
+    DxgWddmUnlockCompositor();
+
+    if (!NT_SUCCESS(Status))
+    {
+        static volatile LONG FallbackLogCount = 0;
+
+        if (InterlockedIncrement(&FallbackLogCount) <= 8)
+        {
+            DPRINT1("DxgWddm: staging/composicion -> 0x%lx; Present directo original\n",
+                    (ULONG)Status);
+        }
+        return DxgWddmPresentDirect(Context, pPresent);
+    }
+
     return Status;
 }
 
