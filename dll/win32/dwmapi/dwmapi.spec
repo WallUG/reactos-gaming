@@ -1,5 +1,5 @@
-100 stub DwmpDxGetWindowSharedSurface
-101 stub DwmpDxUpdateWindowSharedSurface
+100 stdcall DwmpDxGetWindowSharedSurface(ptr ptr ptr ptr ptr ptr ptr ptr)
+101 stdcall DwmpDxUpdateWindowSharedSurface(ptr ptr ptr ptr ptr ptr)
 102 stdcall DwmEnableComposition(long)
 103 stub -noname DwmpRestartComposition
 104 stub -noname DwmpSetColorizationColor
