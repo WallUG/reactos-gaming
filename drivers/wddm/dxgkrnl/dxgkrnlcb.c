@@ -29,20 +29,6 @@ C_ASSERT(FIELD_OFFSET(DXGKARGCB_NOTIFY_INTERRUPT_DATA, DmaCompleted.NodeOrdinal)
 #define DXGK_NOTIFY_DPC_DMA   0x00000001
 #define DXGK_NOTIFY_DPC_VSYNC 0x00000002
 
-typedef struct _DXGK_CONTEXT_ALLOC_ENTRY
-{
-    LIST_ENTRY ListEntry;
-    HANDLE hAdapter;
-    HANDLE hDevice;
-    HANDLE hContext;
-    HANDLE hDriverAllocation;
-    D3DKMT_HANDLE hOsAllocation;
-    SIZE_T Size;
-    UINT Alignment;
-    UINT SupportedSegmentSet;
-    PVOID BackingBuffer;
-    PMDL BackingMdl;
-} DXGK_CONTEXT_ALLOC_ENTRY, *PDXGK_CONTEXT_ALLOC_ENTRY;
 
 typedef struct _DXGK_MAPPED_MEMORY_ENTRY
 {
@@ -86,6 +72,135 @@ extern NTSYSAPI USHORT NTAPI RtlCaptureStackBackTrace(
  * devuelven un error, que es lo que espera el miniport cuando la
  * operacion no esta soportada.
  */
+
+
+/*
+ * Busca la asignacion de contexto por el handle que dio el driver.
+ */
+static
+PDXGK_CONTEXT_ALLOC_ENTRY
+DxgkIntFindContextAllocByDriver(
+    _In_ HANDLE hDriverAllocation)
+{
+    PLIST_ENTRY List;
+    PDXGK_CONTEXT_ALLOC_ENTRY Entry = NULL;
+    KIRQL OldIrql;
+
+    if (!hDriverAllocation)
+        return NULL;
+
+    KeAcquireSpinLock(&g_DxgkrnlCtxAllocLock, &OldIrql);
+    for (List = g_DxgkrnlCtxAllocs.Flink;
+         List != &g_DxgkrnlCtxAllocs;
+         List = List->Flink)
+    {
+        PDXGK_CONTEXT_ALLOC_ENTRY Candidate =
+            CONTAINING_RECORD(List, DXGK_CONTEXT_ALLOC_ENTRY, ListEntry);
+        if (Candidate->hDriverAllocation == hDriverAllocation)
+        {
+            Entry = Candidate;
+            break;
+        }
+    }
+    KeReleaseSpinLock(&g_DxgkrnlCtxAllocLock, OldIrql);
+
+    return Entry;
+}
+
+/*
+ * Le dice al miniport donde esta en la memoria de video la parte del contexto
+ * que el driver escribio.  Sin esto, el driver deja la direccion del contexto
+ * grafico a cero, y el motor grafico de la GPU la carga desde la direccion 0,
+ * con un fallo de PDE y GR_FAULT_DURING_CTXSW que hace fallar todos los
+ * renders siguientes.
+ *
+ * El driver NVIDIA 365.19 es WDDM 1.3: Destination.SegmentAddress lleva el
+ * desplazamiento dentro del segmento y Destination.VirtualAddress el backing
+ * de CPU, tal como define DXGKARG_BUILDPAGINGBUFFER del WDK 8.1.
+ */
+NTSTATUS
+DxgkIntWvInitContextResource(
+    _In_ HANDLE hAllocation)
+{
+    PDXGK_CONTEXT_ALLOC_ENTRY Entry;
+    WV_ARG_BUILDPAGINGBUFFER Arg;
+    DXGKRNL_LOCKSTATE LockState;
+    NTSTATUS Status;
+
+    Entry = DxgkIntFindContextAllocByOsHandle(hAllocation);
+    if (!Entry)
+    {
+        Entry = DxgkIntFindContextAllocByDriver(hAllocation);
+    }
+
+    if (!Entry)
+    {
+        return STATUS_NOT_FOUND;
+    }
+
+    RtlZeroMemory(&Arg, sizeof(Arg));
+    Arg.Operation = WV_OP_INIT_CONTEXT_RESOURCE;
+    Arg.InitContextResource.hAllocation = Entry->hDriverAllocation;
+    Arg.InitContextResource.Destination.SegmentId = Entry->SegmentId;
+    Arg.InitContextResource.Destination.SegmentAddress = Entry->SegmentAddress;
+    Arg.InitContextResource.Destination.VirtualAddress = Entry->BackingBuffer;
+    Arg.hSystemContext = DxgkIntWvGetSystemContext();
+
+    /* El primer argumento es hAdapter; hSystemContext va dentro de Arg. */
+    DPRINT1("DxgKrnl: InitContextResource(hdrv=%p segment=%lu address=0x%I64x cpu=%p): llamando al miniport\n",
+            Entry->hDriverAllocation, (ULONG)Entry->SegmentId,
+            Entry->SegmentAddress, Entry->BackingBuffer);
+    DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
+    Status = WvBuildAndSubmit(g_MiniportDeviceContext, &Arg, "init-ctx");
+    DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
+
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("DxgKrnl: InitContextResource(hdrv=%p va=0x%I64x) FALLO 0x%lx\n",
+                Entry->hDriverAllocation, Entry->GpuVirtualAddress, (ULONG)Status);
+    }
+    else
+    {
+        DPRINT1("DxgKrnl: InitContextResource(hdrv=%p va=0x%I64x) OK\n",
+                Entry->hDriverAllocation, Entry->GpuVirtualAddress);
+    }
+
+    return Status;
+}
+
+
+/*
+ * Busca la asignacion de contexto por el handle que el sistema dio (el que
+ * el driver recibe en DxgkCbCreateContextAllocation).
+ */
+PDXGK_CONTEXT_ALLOC_ENTRY
+DxgkIntFindContextAllocByOsHandle(
+    _In_ HANDLE OsAllocation)
+{
+    PLIST_ENTRY List;
+    PDXGK_CONTEXT_ALLOC_ENTRY Entry = NULL;
+    KIRQL OldIrql;
+
+    if (!OsAllocation)
+        return NULL;
+
+    KeAcquireSpinLock(&g_DxgkrnlCtxAllocLock, &OldIrql);
+    for (List = g_DxgkrnlCtxAllocs.Flink;
+         List != &g_DxgkrnlCtxAllocs;
+         List = List->Flink)
+    {
+        PDXGK_CONTEXT_ALLOC_ENTRY Candidate =
+            CONTAINING_RECORD(List, DXGK_CONTEXT_ALLOC_ENTRY, ListEntry);
+        if ((HANDLE)(ULONG_PTR)Candidate->hOsAllocation == OsAllocation)
+        {
+            Entry = Candidate;
+            break;
+        }
+    }
+    KeReleaseSpinLock(&g_DxgkrnlCtxAllocLock, OldIrql);
+
+    return Entry;
+}
 
 static
 NTSTATUS
@@ -153,11 +268,26 @@ DxgkCbCreateContextAllocation(
 
     Entry->hOsAllocation = OsHandle;
 
+    /*
+     * La parte del contexto que va en la memoria de video.  El driver la
+     * necesita con su direccion de VRAM: la escribe en el canal del motor
+     * grafico, y si no lo tiene, el motor grafico carga el contexto desde la
+     * direccion 0 y revienta con un fallo de PDE (GR_FAULT_DURING_CTXSW).
+     */
+    {
+        SIZE_T VramSize = (Args->Size < PAGE_SIZE) ? PAGE_SIZE : Args->Size;
+
+        Entry->SegmentId = WDDM_VRAM_SEGMENT;
+        Entry->SegmentAddress = DxgWddmAllocVramSpace(VramSize, Args->Alignment);
+        Entry->GpuVirtualAddress = WDDM_VRAM_GPU_BASE + Entry->SegmentAddress;
+    }
+
     KeAcquireSpinLock(&g_DxgkrnlCtxAllocLock, &OldIrql);
     InsertTailList(&g_DxgkrnlCtxAllocs, &Entry->ListEntry);
     KeReleaseSpinLock(&g_DxgkrnlCtxAllocLock, OldIrql);
 
     Args->hAllocation = (HANDLE)(ULONG_PTR)OsHandle;
+
     return STATUS_SUCCESS;
 }
 

@@ -205,13 +205,9 @@ C_ASSERT(FIELD_OFFSET(WDDM_ARG_SUBMITCOMMAND, NodeOrdinal) == 0x48);
 C_ASSERT(FIELD_OFFSET(WDDM_ARG_PRESENT, DmaBufferPhysicalAddress) == 0x58);
 
 #define WDDM_APERTURE_SEGMENT   1
-#define WDDM_VRAM_SEGMENT       2
 #define WDDM_APERTURE_GPU_BASE  0x110000000ULL
-#define WDDM_VRAM_GPU_BASE      0x050000000ULL
 #define WDDM_APERTURE_START     0x01000000ULL
 #define WDDM_APERTURE_LIMIT     0x40000000ULL
-#define WDDM_VRAM_START         0x01000000ULL
-#define WDDM_VRAM_LIMIT         0x08000000ULL
 
 static ULONGLONG g_WddmApertureCursor = WDDM_APERTURE_START;
 static ULONGLONG g_WddmVramCursor = WDDM_VRAM_START;
@@ -248,7 +244,6 @@ DxgWddmAllocApertureSpace(
     return Base;
 }
 
-static
 ULONGLONG
 DxgWddmAllocVramSpace(
     _In_ SIZE_T Bytes,
@@ -866,6 +861,24 @@ DxgWddmCreateAllocation(
     DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
     Status = CreateAlloc(g_MiniportDeviceContext, &CreateArg);
     DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
+
+    /*
+     * El driver de NVIDIA pide la parte del contexto que va en la memoria de
+     * video con DxgkCbCreateContextAllocation, desde dentro de
+     * DxgkDdiCreateAllocation.  Ahora que ya no tiene el lock del miniport, se
+     * le dice donde esta esa parte en la VRAM, que es lo que espera con la
+     * operacion INIT_CONTEXT_RESOURCE del BuildPagingBuffer.  Sin esto, el
+     * contexto grafico se queda con la direccion 0 y el motor grafico de la
+     * GPU carga desde ahi, con un fallo de PDE y GR_FAULT_DURING_CTXSW que
+     * hace fallar todos los renders con 0xc00000e8.
+     */
+    if (NT_SUCCESS(Status))
+    {
+        for (Index = 0; Index < pCreate->NumAllocations; Index++)
+        {
+            DxgkIntWvInitContextResource((HANDLE)(ULONG_PTR)pCreate->pAllocationInfo[Index].hAllocation);
+        }
+    }
 
     if (!NT_SUCCESS(Status))
     {

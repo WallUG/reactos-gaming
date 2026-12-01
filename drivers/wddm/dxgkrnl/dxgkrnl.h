@@ -1159,3 +1159,162 @@ DxgkIntWvGetPrimaryInfo(
     _Out_opt_ PULONG SegmentId,
     _Out_opt_ PULONGLONG PhysicalAddress);
 
+/*
+ * La memoria de video que usa el miniport.  El segmento 2 es el de VRAM y su
+ * direccion base en el espacio de la GPU es WDDM_VRAM_GPU_BASE.
+ */
+#define WDDM_VRAM_SEGMENT       2
+#define WDDM_VRAM_GPU_BASE      0x050000000ULL
+#define WDDM_VRAM_START         0x01000000ULL
+#define WDDM_VRAM_LIMIT         0x08000000ULL
+
+ULONGLONG
+DxgWddmAllocVramSpace(
+    _In_ SIZE_T Bytes,
+    _In_ ULONG Alignment);
+
+
+/*
+ * El argumento de DxgkDdiBuildPagingBuffer, con el layout exacto que
+ * espera el driver NVIDIA 365.19.
+ */
+typedef struct _WV_ARG_BUILDPAGINGBUFFER
+{
+    PVOID pDmaBuffer;                   /* 0x00 */
+    ULONG DmaSize;                      /* 0x04 */
+    PVOID pDmaBufferPrivateData;        /* 0x08 */
+    ULONG DmaBufferPrivateDataSize;     /* 0x0C */
+    ULONG Operation;                    /* 0x10 */
+    ULONG MultipassOffset;              /* 0x14 */
+    union                               /* 0x18 */
+    {
+        struct
+        {
+            PVOID hAllocation;
+            SIZE_T FillSize;
+            ULONG FillPattern;
+            struct
+            {
+                ULONG SegmentId;
+                ULONGLONG SegmentAddress;
+            } Destination;
+        } Fill;
+        /*
+         * El Transfer segun lo que lo lee el driver de NVIDIA 365.19
+         * (desensamblado):
+         *   RVA 0x120759  lee arg[0x20]
+         *   RVA 0x1207C1  lee arg[0x24]
+         *   RVA 0x1207C6  lee arg[0x28]
+         *   RVA 0x121205  compara arg[0x1C], arg[0x20] y arg[0x24] contra
+         *                   [hAllocation+0x63], [+0x68] y [+0x6C]
+         * O sea: en +0x1C va el SegmentId del ORIGEN, en +0x20/+0x24 la
+         * direccion del origen (64 bits) y en +0x28 la direccion del
+         * destino. NO hay TransferOffset antes de TransferSize como en el
+         * WDK 8.1.
+         */
+        struct
+        {
+            PVOID hAllocation;                       /* 0x18 */
+            ULONG SourceSegmentId;                   /* 0x1C */
+            ULONG SourceSegmentAddressLow;           /* 0x20 */
+            ULONG SourceSegmentAddressHigh;          /* 0x24 */
+            ULONG DestinationSegmentAddressLow;      /* 0x28 */
+            ULONG DestinationSegmentAddressHigh;     /* 0x2C */
+            ULONG DestinationSegmentId;              /* 0x30 */
+            SIZE_T TransferSize;                     /* 0x30 */
+            SIZE_T TransferOffset;                   /* 0x34 */
+            ULONG OffsetInPages;                     /* 0x38 */
+            ULONG Flags;                             /* 0x3C */
+            ULONG MdlOffset;                         /* 0x40 */
+        } Transfer;
+        struct
+        {
+            PVOID hDevice;
+            PVOID hAllocation;
+            ULONG SegmentId;
+            SIZE_T OffsetInPages;
+            SIZE_T NumberOfPages;
+            PMDL pMdl;
+            ULONG Flags;
+            ULONG MdlOffset;
+        } MapApertureSegment;
+        /* DXGKARG_BUILDPAGINGBUFFER.InitContextResource del WDK 8.1:
+         * SegmentAddress es el desplazamiento dentro del segmento y
+         * VirtualAddress es la direccion CPU del backing de la asignacion. */
+        struct
+        {
+            PVOID hAllocation;                       /* 0x18 */
+            struct
+            {
+                ULONG SegmentId;                     /* 0x20 */
+                union
+                {
+                    ULONGLONG SegmentAddress;        /* 0x28 */
+                    PMDL pMdl;
+                };
+                PVOID VirtualAddress;                /* 0x30 */
+            } Destination;
+        } InitContextResource;
+        ULONG Reserved[64];
+    };
+    PVOID hSystemContext;               /* 0x118 */
+} WV_ARG_BUILDPAGINGBUFFER;
+
+#define WV_OP_TRANSFER               0
+#define WV_OP_FILL                   1
+#define WV_OP_DISCARD_CONTENT        2
+#define WV_OP_MAP_APERTURE_SEGMENT   5
+#define WV_OP_UNMAP_APERTURE_SEGMENT 6
+#define WV_OP_INIT_CONTEXT_RESOURCE  10
+
+C_ASSERT(FIELD_OFFSET(WV_ARG_BUILDPAGINGBUFFER, InitContextResource.hAllocation) == 0x18);
+C_ASSERT(FIELD_OFFSET(WV_ARG_BUILDPAGINGBUFFER, InitContextResource.Destination.SegmentId) == 0x20);
+C_ASSERT(FIELD_OFFSET(WV_ARG_BUILDPAGINGBUFFER, InitContextResource.Destination.SegmentAddress) == 0x28);
+C_ASSERT(FIELD_OFFSET(WV_ARG_BUILDPAGINGBUFFER, InitContextResource.Destination.VirtualAddress) == 0x30);
+C_ASSERT(FIELD_OFFSET(WV_ARG_BUILDPAGINGBUFFER, hSystemContext) == 0x118);
+
+NTSTATUS
+WvBuildAndSubmit(
+    _In_ PVOID Context,
+    _Inout_ WV_ARG_BUILDPAGINGBUFFER *Arg,
+    _In_ PCSTR What);
+
+
+PVOID
+DxgkIntWvGetSystemContext(VOID);
+
+
+NTSTATUS
+DxgkIntWvInitContextResource(
+    _In_ HANDLE hDriverAllocation);
+
+
+typedef struct _DXGK_CONTEXT_ALLOC_ENTRY
+{
+    LIST_ENTRY ListEntry;
+    HANDLE hAdapter;
+    HANDLE hDevice;
+    HANDLE hContext;
+    HANDLE hDriverAllocation;
+    D3DKMT_HANDLE hOsAllocation;
+    SIZE_T Size;
+    UINT Alignment;
+    UINT SupportedSegmentSet;
+    PVOID BackingBuffer;
+    PMDL BackingMdl;
+    /*
+     * La parte del contexto que vive en la memoria de video.  El driver
+     * necesita la direccion de VRAM para escribir ahi el contexto grafico:
+     * sin ella, el motor grafico de la GPU carga el contexto desde la
+     * direccion 0 y falla con un fallo de PDE (GR_FAULT_DURING_CTXSW).
+     */
+    UINT SegmentId;
+    ULONGLONG SegmentAddress;
+    ULONGLONG GpuVirtualAddress;
+} DXGK_CONTEXT_ALLOC_ENTRY, *PDXGK_CONTEXT_ALLOC_ENTRY;
+
+
+PDXGK_CONTEXT_ALLOC_ENTRY
+DxgkIntFindContextAllocByOsHandle(
+    _In_ HANDLE OsAllocation);
+
