@@ -32,13 +32,6 @@ static WCHAR g_MiniportRegistryPathBuffer[512];
 ULONG g_MiniportDdiVersion = 0;
 
 /*
- * Contrato con el que se registro el miniport (lo decide el export por el
- * que entro) y cuantos bytes entrego en su struct de inicializacion.
- */
-DXGKRNL_INIT_CONTRACT g_MiniportInitContract = DxgkrnlInitContractWddm2x;
-SIZE_T g_MiniportInitBytes = 0;
-
-/*
  * Version de NDDI (el ABI del kernel) del kernel en el que este driver corre.
  * No se negocia con nadie: es la version de ABI con la que se compilo el
  * kernel, y por tanto la version de las estructuras (ETHREAD, EPROCESS,
@@ -729,296 +722,42 @@ DxgkDriverUnload(
     g_DxgkrnlDriverObject = NULL;
     g_DxgkrnlInitialized = FALSE;
     g_MiniportDdiVersion = 0;
-    g_MiniportInitContract = DxgkrnlInitContractWddm2x;
-    g_MiniportInitBytes = 0;
     RtlZeroMemory(&g_MiniportInitData, sizeof(g_MiniportInitData));
 }
 
 /*
- * El tamano del layout del WDK de la generacion que anuncia el miniport. El
- * WDK solo anade miembros al final de DRIVER_INITIALIZATION_DATA, asi que el
- * tamano de cada generacion es una constante: es lo que dice el miniport
- * cuando pone Version = DXGKDDI_INTERFACE_VERSION.
- *
- * MEDIDO sobre el KMD de NVIDIA 365.19 del arbol: el miniport rellena
- * Version + 88 DDI y hace memset de 0x164 bytes (356), que es exactamente
- * DXGK_INIT_SIZE_WDDM1_3 para la version 0x4002 que anuncia.
- */
-static
-SIZE_T
-DxgkrnlInitLayoutSize(
-    _In_ ULONG Version)
-{
-    if (Version >= DXGKDDI_INTERFACE_VERSION_WDDM2_3)
-        return DXGK_INIT_SIZE_WDDM2_3;
-    if (Version >= DXGKDDI_INTERFACE_VERSION_WDDM2_2)
-        return DXGK_INIT_SIZE_WDDM2_2;
-    if (Version >= DXGKDDI_INTERFACE_VERSION_WDDM2_1)
-        return DXGK_INIT_SIZE_WDDM2_1;
-    if (Version >= DXGKDDI_INTERFACE_VERSION_WDDM2_0)
-        return DXGK_INIT_SIZE_WDDM2_0;
-    if (Version >= DXGKDDI_INTERFACE_VERSION_WDDM1_3)
-        return DXGK_INIT_SIZE_WDDM1_3;
-    if (Version >= DXGKDDI_INTERFACE_VERSION_WIN8)
-        return DXGK_INIT_SIZE_WIN8;
-    if (Version >= DXGKDDI_INTERFACE_VERSION_WIN7)
-        return DXGK_INIT_SIZE_WIN7;
-    return DXGK_INIT_SIZE_WDDM1_0;
-}
-
-/*
- * Copia la tabla de DDI que entrego el miniport, campo a campo.
- *
- * El offset de cada campo es el del layout del WDK (los C_ASSERT de
- * dxgkrnlinit.h lo comprueban contra la struct del SDK), y solo se copian
- * los campos que caben en Bytes: asi no se lee nunca mas alla de lo que el
- * miniport entrego. Los que no caben se quedan en NULL, que es como se
- * expresa "este miniport no trae esta DDI".
- */
-#define DXGK_INIT_COPY_FIELD(Field) \
-    do { \
-        if (FIELD_OFFSET(DXGK_INITIALIZE_DATA, Field) + \
-            sizeof(g_MiniportInitData.Field) <= Bytes) \
-        { \
-            RtlCopyMemory(&g_MiniportInitData.Field, \
-                          (PUCHAR)InitData + FIELD_OFFSET(DXGK_INITIALIZE_DATA, Field), \
-                          sizeof(g_MiniportInitData.Field)); \
-        } \
-    } while (0)
-
-static
-VOID
-DxgkrnlCopyInitData(
-    _In_ PVOID InitData,
-    _In_ SIZE_T Bytes,
-    _In_ DXGKRNL_INIT_CONTRACT Contract)
-{
-    RtlZeroMemory(&g_MiniportInitData, sizeof(g_MiniportInitData));
-
-    DXGK_INIT_COPY_FIELD(Version);
-    DXGK_INIT_COPY_FIELD(DxgkDdiAddDevice);
-    DXGK_INIT_COPY_FIELD(DxgkDdiStartDevice);
-    DXGK_INIT_COPY_FIELD(DxgkDdiStopDevice);
-    DXGK_INIT_COPY_FIELD(DxgkDdiRemoveDevice);
-    DXGK_INIT_COPY_FIELD(DxgkDdiDispatchIoRequest);
-    DXGK_INIT_COPY_FIELD(DxgkDdiInterruptRoutine);
-    DXGK_INIT_COPY_FIELD(DxgkDdiDpcRoutine);
-    DXGK_INIT_COPY_FIELD(DxgkDdiQueryChildRelations);
-    DXGK_INIT_COPY_FIELD(DxgkDdiQueryChildStatus);
-    DXGK_INIT_COPY_FIELD(DxgkDdiQueryDeviceDescriptor);
-    DXGK_INIT_COPY_FIELD(DxgkDdiSetPowerState);
-    DXGK_INIT_COPY_FIELD(DxgkDdiNotifyAcpiEvent);
-    DXGK_INIT_COPY_FIELD(DxgkDdiResetDevice);
-    DXGK_INIT_COPY_FIELD(DxgkDdiUnload);
-    DXGK_INIT_COPY_FIELD(DxgkDdiQueryInterface);
-    DXGK_INIT_COPY_FIELD(DxgkDdiControlEtwLogging);
-    DXGK_INIT_COPY_FIELD(DxgkDdiQueryAdapterInfo);
-    DXGK_INIT_COPY_FIELD(DxgkDdiCreateDevice);
-    DXGK_INIT_COPY_FIELD(DxgkDdiCreateAllocation);
-    DXGK_INIT_COPY_FIELD(DxgkDdiDestroyAllocation);
-    DXGK_INIT_COPY_FIELD(DxgkDdiDescribeAllocation);
-    DXGK_INIT_COPY_FIELD(DxgkDdiGetStandardAllocationDriverData);
-    DXGK_INIT_COPY_FIELD(DxgkDdiAcquireSwizzlingRange);
-    DXGK_INIT_COPY_FIELD(DxgkDdiReleaseSwizzlingRange);
-    DXGK_INIT_COPY_FIELD(DxgkDdiPatch);
-    DXGK_INIT_COPY_FIELD(DxgkDdiSubmitCommand);
-    DXGK_INIT_COPY_FIELD(DxgkDdiPreemptCommand);
-    DXGK_INIT_COPY_FIELD(DxgkDdiBuildPagingBuffer);
-    DXGK_INIT_COPY_FIELD(DxgkDdiSetPalette);
-    DXGK_INIT_COPY_FIELD(DxgkDdiSetPointerPosition);
-    DXGK_INIT_COPY_FIELD(DxgkDdiSetPointerShape);
-    DXGK_INIT_COPY_FIELD(DxgkDdiResetFromTimeout);
-    DXGK_INIT_COPY_FIELD(DxgkDdiRestartFromTimeout);
-    DXGK_INIT_COPY_FIELD(DxgkDdiEscape);
-    DXGK_INIT_COPY_FIELD(DxgkDdiCollectDbgInfo);
-    DXGK_INIT_COPY_FIELD(DxgkDdiQueryCurrentFence);
-    DXGK_INIT_COPY_FIELD(DxgkDdiIsSupportedVidPn);
-    DXGK_INIT_COPY_FIELD(DxgkDdiRecommendFunctionalVidPn);
-    DXGK_INIT_COPY_FIELD(DxgkDdiEnumVidPnCofuncModality);
-    DXGK_INIT_COPY_FIELD(DxgkDdiSetVidPnSourceAddress);
-    DXGK_INIT_COPY_FIELD(DxgkDdiSetVidPnSourceVisibility);
-    DXGK_INIT_COPY_FIELD(DxgkDdiCommitVidPn);
-    DXGK_INIT_COPY_FIELD(DxgkDdiUpdateActiveVidPnPresentPath);
-    DXGK_INIT_COPY_FIELD(DxgkDdiRecommendMonitorModes);
-    DXGK_INIT_COPY_FIELD(DxgkDdiRecommendVidPnTopology);
-    DXGK_INIT_COPY_FIELD(DxgkDdiGetScanLine);
-    DXGK_INIT_COPY_FIELD(DxgkDdiStopCapture);
-    DXGK_INIT_COPY_FIELD(DxgkDdiControlInterrupt);
-    DXGK_INIT_COPY_FIELD(DxgkDdiCreateOverlay);
-    DXGK_INIT_COPY_FIELD(DxgkDdiDestroyDevice);
-    DXGK_INIT_COPY_FIELD(DxgkDdiOpenAllocation);
-    DXGK_INIT_COPY_FIELD(DxgkDdiCloseAllocation);
-    DXGK_INIT_COPY_FIELD(DxgkDdiRender);
-    DXGK_INIT_COPY_FIELD(DxgkDdiPresent);
-    DXGK_INIT_COPY_FIELD(DxgkDdiUpdateOverlay);
-    DXGK_INIT_COPY_FIELD(DxgkDdiFlipOverlay);
-    DXGK_INIT_COPY_FIELD(DxgkDdiDestroyOverlay);
-    DXGK_INIT_COPY_FIELD(DxgkDdiCreateContext);
-    DXGK_INIT_COPY_FIELD(DxgkDdiDestroyContext);
-    DXGK_INIT_COPY_FIELD(DxgkDdiLinkDevice);
-    DXGK_INIT_COPY_FIELD(DxgkDdiSetDisplayPrivateDriverFormat);
-    DXGK_INIT_COPY_FIELD(DxgkDdiDescribePageTable);
-    DXGK_INIT_COPY_FIELD(DxgkDdiUpdatePageTable);
-    DXGK_INIT_COPY_FIELD(DxgkDdiUpdatePageDirectory);
-    DXGK_INIT_COPY_FIELD(DxgkDdiMovePageDirectory);
-    DXGK_INIT_COPY_FIELD(DxgkDdiSubmitRender);
-    DXGK_INIT_COPY_FIELD(DxgkDdiCreateAllocation2);
-    DXGK_INIT_COPY_FIELD(DxgkDdiRenderKm);
-    DXGK_INIT_COPY_FIELD(Reserved);
-    DXGK_INIT_COPY_FIELD(DxgkDdiQueryVidPnHWCapability);
-    DXGK_INIT_COPY_FIELD(DxgkDdiSetPowerComponentFState);
-    DXGK_INIT_COPY_FIELD(DxgkDdiQueryDependentEngineGroup);
-    DXGK_INIT_COPY_FIELD(DxgkDdiQueryEngineStatus);
-    DXGK_INIT_COPY_FIELD(DxgkDdiResetEngine);
-    DXGK_INIT_COPY_FIELD(DxgkDdiStopDeviceAndReleasePostDisplayOwnership);
-    DXGK_INIT_COPY_FIELD(DxgkDdiSystemDisplayEnable);
-    DXGK_INIT_COPY_FIELD(DxgkDdiSystemDisplayWrite);
-    DXGK_INIT_COPY_FIELD(DxgkDdiCancelCommand);
-    DXGK_INIT_COPY_FIELD(DxgkDdiGetChildContainerId);
-    DXGK_INIT_COPY_FIELD(DxgkDdiPowerRuntimeControlRequest);
-    DXGK_INIT_COPY_FIELD(DxgkDdiSetVidPnSourceAddressWithMultiPlaneOverlay);
-    DXGK_INIT_COPY_FIELD(DxgkDdiNotifySurpriseRemoval);
-    DXGK_INIT_COPY_FIELD(DxgkDdiGetNodeMetadata);
-    DXGK_INIT_COPY_FIELD(DxgkDdiSetPowerPState);
-    DXGK_INIT_COPY_FIELD(DxgkDdiControlInterrupt2);
-    DXGK_INIT_COPY_FIELD(DxgkDdiCheckMultiPlaneOverlaySupport);
-    DXGK_INIT_COPY_FIELD(DxgkDdiCalibrateGpuClock);
-    DXGK_INIT_COPY_FIELD(DxgkDdiFormatHistoryBuffer);
-
-    /*
-     * Los tres ultimos campos del SDK son la extension de ReactOS (la
-     * presentacion display-only con modelo de buffers). Viven despues del
-     * layout WDDM 1.3, asi que solo se copian si el miniport entrego una
-     * struct mas larga que eso.
-     */
-    if (FIELD_OFFSET(DRIVER_INITIALIZATION_DATA, DxgkDdiPresentDisplayOnly) +
-        sizeof(g_MiniportInitData.DxgkDdiPresentDisplayOnly) <= Bytes)
-    {
-        RtlCopyMemory(&g_MiniportInitData.DxgkDdiPresentDisplayOnly,
-                      (PUCHAR)InitData + FIELD_OFFSET(DRIVER_INITIALIZATION_DATA, DxgkDdiPresentDisplayOnly),
-                      sizeof(g_MiniportInitData.DxgkDdiPresentDisplayOnly));
-        RtlCopyMemory(&g_MiniportInitData.DxgkDdiQueryDisplayConfig,
-                      (PUCHAR)InitData + FIELD_OFFSET(DRIVER_INITIALIZATION_DATA, DxgkDdiQueryDisplayConfig),
-                      sizeof(g_MiniportInitData.DxgkDdiQueryDisplayConfig));
-        RtlCopyMemory(&g_MiniportInitData.DxgkDdiPresentSurface,
-                      (PUCHAR)InitData + FIELD_OFFSET(DRIVER_INITIALIZATION_DATA, DxgkDdiPresentSurface),
-                      sizeof(g_MiniportInitData.DxgkDdiPresentSurface));
-    }
-
-    /*
-     * El contrato WDDM 1.x no tiene el modelo de "device grafico con
-     * contexto" de WDDM 2.0: no hay CreateDevice, ni CreateContext, ni
-     * Render/Present de superficie, ni OpenAllocation/CloseAllocation. Los
-     * slots existen en el layout del WDK (su offset es parte del contrato y
-     * lo rellena el miniport de NVIDIA), pero en este contrato no se usan:
-     * se ponen a NULL para que ningun camino pueda invocarlas, y el puente
-     * usa el equivalente de WDDM 1.x (el handle del adaptador).
-     */
-    if (Contract == DxgkrnlInitContractWddm1x)
-    {
-        g_MiniportInitData.DxgkDdiCreateDevice = NULL;
-        g_MiniportInitData.DxgkDdiDestroyDevice = NULL;
-        g_MiniportInitData.DxgkDdiCreateContext = NULL;
-        g_MiniportInitData.DxgkDdiDestroyContext = NULL;
-        g_MiniportInitData.DxgkDdiRender = NULL;
-        g_MiniportInitData.DxgkDdiPresent = NULL;
-        g_MiniportInitData.DxgkDdiOpenAllocation = NULL;
-        g_MiniportInitData.DxgkDdiCloseAllocation = NULL;
-    }
-}
-
-#undef DXGK_INIT_COPY_FIELD
-
-/*
- * DxgkInitializeCore: cuerpo comun de los dos entry points. Lo unico que
- * cambia entre ellos es el CONTRATO: el export por el que entra el miniport
- * decide el layout de la struct de inicializacion y que DDI forman parte del
- * contrato. El numero de version NO decide el layout: solo dice cuantos
- * bytes entrego el miniport.
+ * DpiInitialize: el puntero que el miniport recibe por el IOCTL
+ * IOCTL_VIDEO_DDI_FUNC_REGISTER. Es el mismo cuerpo que DxgkInitialize
+ * (el export que usa el modelo WDDM clasico): valida la version del
+ * miniport, guarda DRIVER_INITIALIZATION_DATA y instala los dispatches.
  */
 static
 NTSTATUS
 DxgkInitializeCore(
     _In_ PDRIVER_OBJECT DriverObject,
     _In_ PUNICODE_STRING RegistryPath,
-    _In_ PVOID DriverInitializationData,
-    _In_ DXGKRNL_INIT_CONTRACT Contract)
+    _In_ PDRIVER_INITIALIZATION_DATA DriverInitializationData,
+    _In_ BOOLEAN IsRddmMiniport)
 {
     DRIVER_INITIALIZATION_DATA PreviousInitData;
-    ULONG Version;
-    SIZE_T Bytes;
-    BOOLEAN IsRddmMiniport;
+
+    DPRINT1("DxgKrnl: DpiInitialize Version=0x%lx AddDevice=%p StartDevice=%p\n",
+           DriverInitializationData ? DriverInitializationData->Version : 0,
+           DriverInitializationData ? DriverInitializationData->DxgkDdiAddDevice : NULL,
+           DriverInitializationData ? DriverInitializationData->DxgkDdiStartDevice : NULL);
 
     if (!DriverObject || !DriverInitializationData)
         return STATUS_INVALID_PARAMETER;
 
-    /* La Version va en el offset 0 de los dos layouts (WDK). */
-    Version = *(PULONG)DriverInitializationData;
-
     /* Negociacion de DDI: se aceptan WDDM 1.0 (0x1000) y todas las
        generaciones posteriores; por debajo del minimo se rechaza. */
-    if (Version < DXGKDDI_INTERFACE_VERSION_WDDM1_0)
+    if (DriverInitializationData->Version < DXGKDDI_INTERFACE_VERSION_WDDM1_0)
     {
         DPRINT1("DxgKrnl: miniport version 0x%lx no soportada (minimo admitido 0x%lx)\n",
-                Version,
+                DriverInitializationData->Version,
                 (ULONG)DXGKDDI_INTERFACE_VERSION_WDDM1_0);
         return STATUS_NOT_SUPPORTED;
     }
-
-    /*
-     * Cuantos bytes entrego el miniport: el tamano del layout del WDK de la
-     * generacion que anuncia, acotado por el tamano del contrato. El
-     * contrato WDDM 1.x no llega mas alla del layout WDDM 1.3; el WDDM 2.x
-     * llega hasta donde llegue el SDK de este arbol.
-     */
-    Bytes = DxgkrnlInitLayoutSize(Version);
-    if (Contract == DxgkrnlInitContractWddm1x)
-    {
-        if (Bytes > DXGK_WDDM1X_INIT_SIZE)
-            Bytes = DXGK_WDDM1X_INIT_SIZE;
-    }
-    else if (DxgkIsRddmDdiVersion(Version))
-    {
-        /*
-         * Solo el miniport RDDM propio entrega las tres extensiones de
-         * ReactOS despues del layout WDDM 1.3, incluso cuando anuncia una
-         * version anterior. Un miniport de Windows entrega unicamente el
-         * layout de su generacion: NVIDIA 365.19, por ejemplo, entrega
-         * 0x164 bytes y leer las extensiones sobrepasaria su tabla.
-         */
-        Bytes = sizeof(DRIVER_INITIALIZATION_DATA);
-    }
-    else if (Bytes > sizeof(DRIVER_INITIALIZATION_DATA))
-    {
-        Bytes = sizeof(DRIVER_INITIALIZATION_DATA);
-    }
-
-    DPRINT1("DxgKrnl: %s Version=0x%lx AddDevice=%p StartDevice=%p\n",
-           (Contract == DxgkrnlInitContractWddm1x) ? "DxgkInitialize" : "DpiInitialize",
-           Version,
-           (Bytes >= FIELD_OFFSET(DXGK_INITIALIZE_DATA, DxgkDdiAddDevice) + sizeof(PVOID)) ?
-               *(PVOID *)((PUCHAR)DriverInitializationData + FIELD_OFFSET(DXGK_INITIALIZE_DATA, DxgkDdiAddDevice)) : NULL,
-           (Bytes >= FIELD_OFFSET(DXGK_INITIALIZE_DATA, DxgkDdiStartDevice) + sizeof(PVOID)) ?
-               *(PVOID *)((PUCHAR)DriverInitializationData + FIELD_OFFSET(DXGK_INITIALIZE_DATA, DxgkDdiStartDevice)) : NULL);
-
-    /*
-     * AddDevice y StartDevice tienen que venir: sin ellos el miniport no se
-     * puede ni anexar al PDO real ni arrancar. Se comprueba ANTES de tocar
-     * la tabla global, para que un registro invalido no deje a medias la
-     * tabla del miniport anterior.
-     */
-    if (!*(PVOID *)((PUCHAR)DriverInitializationData + FIELD_OFFSET(DXGK_INITIALIZE_DATA, DxgkDdiAddDevice)) ||
-        !*(PVOID *)((PUCHAR)DriverInitializationData + FIELD_OFFSET(DXGK_INITIALIZE_DATA, DxgkDdiStartDevice)))
-    {
-        DPRINT1("DxgKrnl: miniport sin AddDevice/StartDevice\n");
-        return STATUS_INVALID_PARAMETER;
-    }
-
-    /* El miniport RDDM propio es el que entra por DpiInitialize con una
-       version anterior a WIN7; el resto de los que entran por ahi son
-       miniport de Windows de verdad. */
-    IsRddmMiniport = (Contract == DxgkrnlInitContractWddm2x) &&
-                      DxgkIsRddmDdiVersion(Version);
 
     /* La otra mitad del handshake: la version de NDDI (el ABI del kernel)
        que ve este miniport. No se negocia ni se puede adaptar aqui: es la del
@@ -1033,30 +772,21 @@ DxgkInitializeCore(
        IOCTL_VIDEO_DDI_GET_OS_NDDI_VERSION, y aqui se registra en el log la
        pareja completa de la negociacion. */
     DPRINT1("DxgKrnl: handshake: miniport DDI 0x%lx sobre kernel NDDI 0x%lx\n",
-            Version,
+            DriverInitializationData->Version,
             DxgkrnlGetOsNddiVersion());
 
-    /* El contrato que se esta negociando: el export por el que entro el
-       miniport, la version que anuncia y el layout que se esta parseando.
-       Es la evidencia que necesita el resto del proyecto (plan NT6, 3.2). */
-    DPRINT1("DxgKrnl: handshake: contrato %s, version DDI 0x%lx, layout %s (%lu bytes entregados, %lu leidos)\n",
-            (Contract == DxgkrnlInitContractWddm1x) ? "DxgkInitialize (layout acotado)" : "DpiInitialize (layout completo)",
-            Version,
-            (Contract == DxgkrnlInitContractWddm1x) ? "DXGK_INITIALIZE_DATA" : "DRIVER_INITIALIZATION_DATA",
-            (ULONG)DxgkrnlInitLayoutSize(Version),
-            (ULONG)Bytes);
-
-    if (Contract == DxgkrnlInitContractWddm1x)
+    if (!DriverInitializationData->DxgkDdiAddDevice ||
+        !DriverInitializationData->DxgkDdiStartDevice)
     {
-        DPRINT1("DxgKrnl: miniport WDDM 1.x: sin DxgkDdiCreateDevice, sin CreateContext/DestroyContext,\n");
-        DPRINT1("DxgKrnl: miniport WDDM 1.x: sin Render/Present de superficie, sin OpenAllocation/CloseAllocation\n");
+        DPRINT1("DxgKrnl: miniport sin AddDevice/StartDevice\n");
+        return STATUS_INVALID_PARAMETER;
     }
 
     /* La version negociada se publica ANTES de copiar los punteros: es un
        ULONG alineado, asi que la escritura es atomica y un lector concurrente
        (el teardown, que la pone a 0) no ve nunca una version anterior a la
-       ultima negociacion. El par (version, tabla) NO es atomico: la copia
-       de abajo no lo es y DpiInitialize no toma
+       ultima negociacion. El par (version, tabla) NO es atomico: el
+       RtlCopyMemory de abajo no lo es y DpiInitialize no toma
        g_DxgkrnlMiniportLock (que si toman los consumidores del DDI para
        llamar al miniport), asi que un lector puede ver la version nueva con
        la tabla todavia a medio copiar. Hoy no es alcanzable porque aun no hay
@@ -1064,14 +794,14 @@ DxgkInitializeCore(
        version (la parte 2 de la negociacion, no E6.26, que publica el NDDI
        del kernel y ese no depende del DDI del miniport) tiene que leer
        version y tabla bajo el lock antes de elegirlo. */
-    g_MiniportDdiVersion = Version;
-    g_MiniportIsRddm = IsRddmMiniport;
+    g_MiniportDdiVersion = DriverInitializationData->Version;
+    g_MiniportIsRddm = IsRddmMiniport &&
+                      DxgkIsRddmDdiVersion(DriverInitializationData->Version);
 
     RtlCopyMemory(&PreviousInitData, &g_MiniportInitData,
                   sizeof(DRIVER_INITIALIZATION_DATA));
-    DxgkrnlCopyInitData(DriverInitializationData, Bytes, Contract);
-    g_MiniportInitContract = Contract;
-    g_MiniportInitBytes = Bytes;
+    RtlCopyMemory(&g_MiniportInitData, DriverInitializationData,
+                  sizeof(DRIVER_INITIALIZATION_DATA));
     g_DxgkrnlInitialized = TRUE;
 
     DPRINT1("DxgKrnl: version DDI negociada 0x%lx\n", g_MiniportDdiVersion);
@@ -1230,10 +960,9 @@ DxgkInitializeCore(
 
 /*
  * DxgkInitialize: exportada por dxgkrnl.sys, llamada por el miniport WDDM.
- * Este es el CONTRATO WDDM 1.x: el miniport rellena el layout WDDM 1.x
- * (DXGK_INITIALIZE_DATA) y dxgkrnl solo usa las DDI de esa generacion.
- * Instala AddDevice + dispatches PnP/Create. Mantiene Start=3 manual
- * (hivesys.inf), nunca boot driver (txtsetup.sif comentado).
+ * Fase 1: valida version, guarda DRIVER_INITIALIZATION_DATA, instala
+ * AddDevice + dispatches PnP/Create. Mantiene Start=3 manual (hivesys.inf),
+ * nunca boot driver (txtsetup.sif comentado).
  */
 NTSTATUS
 DxgkInitialize(
@@ -1247,12 +976,8 @@ DxgkInitialize(
      * MmGetSystemRoutineAddress). Un miniport WDDM espera el PDO real del
      * dispositivo PCI, asi que no vale el adaptador sintetico del camino
      * RDDM: el enganche se hace cuando el PnP cree su dispositivo.
-     *
-     * El layout que se parsea es el de WDDM 1.x, no el de WDDM 2.x: lo
-     * decide el export, no el numero de version que anuncie el miniport.
      */
-    return DxgkInitializeCore(DriverObject, RegistryPath, DriverInitializationData,
-                              DxgkrnlInitContractWddm1x);
+    return DxgkInitializeCore(DriverObject, RegistryPath, DriverInitializationData, FALSE);
 }
 
 /*
@@ -1338,14 +1063,9 @@ DxgkIsRddmDdiVersion(
 
 /*
  * DpiInitialize: el puntero que el miniport recibe por el IOCTL
- * IOCTL_VIDEO_DDI_FUNC_REGISTER. Este es el CONTRATO WDDM 2.x: el miniport
- * rellena el layout DRIVER_INITIALIZATION_DATA y dxgkrnl puede usar todas las
- * DDI, incluida la de WDDM 2.0 (CreateDevice, CreateContext, Render, Present).
- *
- * Por este export entran los dos: el miniport RDDM propio (el display-only y
- * las pruebas del handshake) y los miniport de Windows de verdad, como el de
- * NVIDIA 365.19, que anuncia WDDM 1.3 (0x4002) pero rellena el layout
- * completo.
+ * IOCTL_VIDEO_DDI_FUNC_REGISTER. Es el camino RDDM: el miniport que lo usa
+ * (el display-only propio y las pruebas del handshake) conoce el contrato
+ * del adaptador sintetico.
  */
 static
 NTSTATUS
@@ -1354,22 +1074,7 @@ DpiInitialize(
     _In_ PUNICODE_STRING RegistryPath,
     _In_ PDRIVER_INITIALIZATION_DATA DriverInitializationData)
 {
-    return DxgkInitializeCore(DriverObject, RegistryPath, DriverInitializationData,
-                              DxgkrnlInitContractWddm2x);
-}
-
-/*
- * DxgkrnlMiniportIsWddm1x: el miniport entro por el export DxgkInitialize, o
- * sea por el contrato WDDM 1.x. En ese contrato no existe el modelo de
- * "device grafico con contexto" de WDDM 2.0 (CreateDevice, CreateContext,
- * Render/Present de superficie, OpenAllocation/CloseAllocation): la unidad
- * es el adaptador.
- */
-BOOLEAN
-DxgkMiniportIsWddm1x(VOID)
-{
-    return g_DxgkrnlInitialized &&
-           (g_MiniportInitContract == DxgkrnlInitContractWddm1x);
+    return DxgkInitializeCore(DriverObject, RegistryPath, DriverInitializationData, TRUE);
 }
 
 /*

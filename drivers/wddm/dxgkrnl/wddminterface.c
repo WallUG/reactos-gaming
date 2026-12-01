@@ -1072,27 +1072,6 @@ DxgIntSetQueuedLimit(
         return STATUS_INVALID_HANDLE;
     return STATUS_SUCCESS;
 }
-
-/*
- * DxgIntSubmitCommand: el envio del command buffer de D3D11 (WDDM 1.2).
- *
- * D3DKMT_SUBMITCOMMAND no lleva hAdapter ni hContext: el comando va
- * dirigido a la allocation cuya direccion de GPU es la del command buffer,
- * y de ahi sale el contexto. De eso se encarga DxgWddmSubmitCommand.
- */
-static NTSTATUS
-DxgIntSubmitCommand(
-    const D3DKMT_SUBMITCOMMAND *pSubmitCommand)
-{
-    if (!pSubmitCommand)
-        return STATUS_INVALID_PARAMETER;
-
-    if (!DxgkMiniportIsWddm())
-        return STATUS_PROCEDURE_NOT_FOUND;
-
-    return DxgWddmSubmitCommand(pSubmitCommand);
-}
-
 /* La implementacion de DxgIntWaitForIdle esta en dxgsched.c. */
 
 static NTSTATUS
@@ -1424,6 +1403,4 @@ DxgkrnlFillWin32kInterface(
     Interface->RxgkIntPfnOpenAdapterFromGdiDisplayName = DxgIntOpenAdapterFromGdiDisplayName;
     /* El ownership exclusivo (R5). */
     Interface->RxgkIntPfnCheckExclusiveOwnership = DxgIntCheckExclusiveOwnership;
-    /* El envio del command buffer (WDDM 1.2). */
-    Interface->RxgkIntPfnSubmitCommand = DxgIntSubmitCommand;
 }

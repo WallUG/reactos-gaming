@@ -995,7 +995,7 @@ ProbeBiosSetMode(
         DPRINT1("DxgKrnl: probe C2: -> %d, eax %08lx (004f = aceptado)\n", Success, Eax);
     }
 
-    ProbeBiosPrint("\r\n\r\n  ReactOS Gaming + nvlddmkm: la BIOS de video ha fijado este modo.\r\n");
+    ProbeBiosPrint("\r\n\r\n  ReactOS + nvlddmkm: la BIOS de video ha fijado este modo.\r\n");
     ProbeBiosPrint(Attempt == 0 ? "  Experimento C1 (modo 12h).\r\n"
                                 : "  Experimento C2 (VBE 101h).\r\n");
 

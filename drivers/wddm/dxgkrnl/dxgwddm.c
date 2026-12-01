@@ -95,36 +95,6 @@ typedef struct _WDDM_ARG_ESCAPE
     ULONG PrivateDriverDataSize;
     PVOID hContext;
 } WDDM_ARG_ESCAPE;
-
-/*
- * DXGK_DRIVERCAPS: lo que devuelve el miniport en la consulta de tipo
- * DXGKQAITYPE_DRIVERCAPS (1). Solo se modelan los campos que hacen falta
- * para saber cuantos nodos tiene el adaptador y cual es el nodo de
- * paginacion. Los offsets estan fijados con C_ASSERT, con el layout del WDK
- * (la copia de d3dkmddi.h que trae el *drop* del driver lo usa asi:
- * GpuEngineTopology.NbAsymetricProcessingNodes = m_ulNodeCount).
- */
-typedef struct _WDDM_DRIVERCAPS
-{
-    ULONGLONG HighestAcceptableAddress;   /* 0x00 */
-    ULONG MaxAllocationListSlotId;         /* 0x08 */
-    ULONG ApertureSegmentCommitLimit;      /* 0x0c */
-    ULONG MaxPointerWidth;                 /* 0x10 */
-    ULONG MaxPointerHeight;                /* 0x14 */
-    ULONG PointerCaps;                     /* 0x18 */
-    ULONG InterruptMessageNumber;          /* 0x1c */
-    ULONG NumberOfSwizzlingRanges;         /* 0x20 */
-    ULONG MaxOverlays;                     /* 0x24 */
-    ULONG GammaRampCaps;                   /* 0x28 */
-    ULONG PresentationCaps;                /* 0x2c */
-    ULONG MaxQueuedFlipOnVSync;            /* 0x30 */
-    ULONG FlipCaps;                        /* 0x34 */
-    ULONG SchedulingCaps;                  /* 0x38 */
-    ULONG MemoryManagementCaps;            /* 0x3c */
-    ULONG PagingNode;                      /* 0x40 */
-    ULONG NbAsymetricProcessingNodes;      /* 0x44 */
-    ULONG Reserved[64];                    /* 0x48 */
-} WDDM_DRIVERCAPS;
 #include <poppack.h>
 
 typedef struct _WDDM_ALLOCATIONLIST
@@ -225,52 +195,8 @@ typedef struct _WDDM_ARG_PRESENT
     UINT Reserved;
 } WDDM_ARG_PRESENT;
 
-/*
- * DXGKARG_PREEMPTCOMMAND (WDDM 1.x).  El 365.19 lo lee en el binario:
- * NvLDDM_PreemptCommand (objdump 0x5d5b0) pasa a CNvLAdapter::preempt los
- * tres primeros campos del argumento: la cerca (0x00), el nodo (0x04) y el
- * motor (0x08).  El cuarto (Flags) no lo usa.
- */
-typedef struct _WDDM_ARG_PREEMPTCOMMAND
-{
-    ULONG PreemptionFenceId;   /* 0x00 */
-    ULONG NodeOrdinal;         /* 0x04 */
-    ULONG EngineOrdinal;       /* 0x08 */
-    ULONG Flags;               /* 0x0c */
-} WDDM_ARG_PREEMPTCOMMAND;
-
-/*
- * DXGK_SEGMENTDESCRIPTOR (WDDM 1.x).  El driver 365.19 lo rellena en la
- * consulta de tipo DXGKQAITYPE_QUERYSEGMENT (2) y lo copia desde
- * m_SegmentData.SegmentDesc[] (memoryCfgMgrWoI.cpp:2366).  El descriptor i
- * es el segmento i+1 (la fuente enumera los segmentos desde 1).
- */
-typedef struct _WDDM_SEGMENTDESCRIPTOR
-{
-    ULONGLONG BaseAddress;          /* 0x00: base logica de GPU del segmento */
-    ULONGLONG CpuTranslatedAddress; /* 0x08 */
-    ULONG Size;                     /* 0x10 */
-    ULONG NbOfBanks;                /* 0x14 */
-    SIZE_T *pBankRangeTable;        /* 0x18 */
-    SIZE_T CommitLimit;             /* 0x1c */
-    ULONG Flags;                    /* 0x20 */
-} WDDM_SEGMENTDESCRIPTOR;
-
 C_ASSERT(FIELD_OFFSET(WDDM_ALLOCATIONLIST, PhysicalAddress) == 0x08);
 C_ASSERT(sizeof(WDDM_ALLOCATIONLIST) == 0x10);
-C_ASSERT(FIELD_OFFSET(WDDM_ARG_PREEMPTCOMMAND, NodeOrdinal) == 0x04);
-C_ASSERT(FIELD_OFFSET(WDDM_ARG_PREEMPTCOMMAND, EngineOrdinal) == 0x08);
-C_ASSERT(FIELD_OFFSET(WDDM_SEGMENTDESCRIPTOR, Size) == 0x10);
-C_ASSERT(FIELD_OFFSET(WDDM_SEGMENTDESCRIPTOR, Flags) == 0x20);
-/*
- * En x86 (ABI de MSVC, la que usa el driver) la struct mide 0x28: los dos
- * PHYSICAL_ADDRESS (8 bytes) alinean la struct a 8, asi que despues de Flags
- * (0x20) quedan 4 bytes de relleno.  Ese es el paso con el que el driver
- * rellena el array de descriptores.
- */
-C_ASSERT(sizeof(WDDM_SEGMENTDESCRIPTOR) == 0x28);
-C_ASSERT(FIELD_OFFSET(WDDM_DRIVERCAPS, PagingNode) == 0x40);
-C_ASSERT(FIELD_OFFSET(WDDM_DRIVERCAPS, NbAsymetricProcessingNodes) == 0x44);
 C_ASSERT(FIELD_OFFSET(WDDM_ARG_RENDER, DmaBufferPhysicalAddress) == 0x38);
 C_ASSERT(FIELD_OFFSET(WDDM_ARG_PATCH, DmaBufferPhysicalAddress) == 0x08);
 C_ASSERT(FIELD_OFFSET(WDDM_ARG_PATCH, SubmissionFenceId) == 0x48);
@@ -279,120 +205,17 @@ C_ASSERT(FIELD_OFFSET(WDDM_ARG_SUBMITCOMMAND, NodeOrdinal) == 0x48);
 C_ASSERT(FIELD_OFFSET(WDDM_ARG_PRESENT, DmaBufferPhysicalAddress) == 0x58);
 
 #define WDDM_APERTURE_SEGMENT   1
+#define WDDM_VRAM_SEGMENT       2
 #define WDDM_APERTURE_GPU_BASE  0x110000000ULL
+#define WDDM_VRAM_GPU_BASE      0x050000000ULL
 #define WDDM_APERTURE_START     0x01000000ULL
 #define WDDM_APERTURE_LIMIT     0x40000000ULL
-
-/*
- * El estado que devuelve el miniport cuando su comando no cabe en el buffer
- * de DMA. No es un error: el sistema agranda el buffer y vuelve a llamar al
- * DDI (la fuente real del driver: "insufficient DMA buffer space is perfectly
- * legal", nvlddm.cpp:1779).
- */
-#define WDDM_STATUS_INSUFFICIENT_DMA_BUFFER ((NTSTATUS)0xC01E0001L)
-
-/*
- * Cuantos intentos se le dan al miniport con un buffer de DMA mas grande y
- * hasta donde llega ese buffer. Es un tope para no entrar en un bucle: si el
- * comando no cabe ni en el buffer maximo, el estado se propaga al UMD.
- */
-#define WDDM_RENDER_DMA_RETRIES  3
-#define WDDM_MAX_DMA_BUFFER_SIZE (4 * 1024 * 1024)
-
-/*
- * El tipo de la consulta de capacidades del driver (DXGKQAITYPE_DRIVERCAPS).
- * Los demas tipos que usa este puente estan en DxgWddmQuerySegmentSizes.
- */
-#define WDDM_QAITYPE_DRIVERCAPS 1
-
-/*
- * El tipo de la consulta de los descriptores de segmento
- * (DXGKQAITYPE_QUERYSEGMENT).  Devuelve la base logica de GPU de cada
- * segmento y su tamano: es la unica fuente que tiene el OS de la direccion
- * real de la VRAM.
- */
-#define WDDM_QAITYPE_QUERYSEGMENT 2
-
-/*
- * Cuanto se espera por la cerca del contexto antes de reutilizar su buffer
- * de DMA.  La primera espera es corta (el trabajo anterior tiene que estar
- * terminado casi siempre); si no lo esta, se espera mas y se preempta.
- */
-#define WDDM_DMA_FENCE_WAIT_MS      100
-#define WDDM_DMA_FENCE_WAIT_LONG_MS 2000
-
-/* Cuantos descriptores de segmento se admiten. */
-#define WDDM_MAX_SEGMENTS 32
-
-/*
- * Los segmentos del adaptador, tal y como los declara el driver.  El
- * indice es el SegmentId menos uno (el driver enumera los segmentos desde 1).
- */
-typedef struct _WDDM_SEGMENT_INFO
-{
-    ULONGLONG BaseAddress;
-    ULONGLONG Size;
-    ULONG Flags;
-    BOOLEAN Valid;
-} WDDM_SEGMENT_INFO;
+#define WDDM_VRAM_START         0x01000000ULL
+#define WDDM_VRAM_LIMIT         0x08000000ULL
 
 static ULONGLONG g_WddmApertureCursor = WDDM_APERTURE_START;
 static ULONGLONG g_WddmVramCursor = WDDM_VRAM_START;
 static LONG g_WddmNextFence = 1000;
-
-/* La cerca de cada preemption que se le pide al driver. */
-static volatile LONG g_WddmPreemptFence = 0;
-
-/* Usuario y preemption nunca entran en el rango reservado al paginador. El
- * CAS evita que dos hilos se repartan un valor justo en el umbral. */
-static
-ULONG
-DxgWddmAllocateUserFence(
-    _Inout_ volatile LONG *Counter,
-    _In_ ULONG FirstValue)
-{
-    LONG Current, Next;
-
-    for (;;)
-    {
-        Current = *Counter;
-        Next = Current + 1;
-        if (Next >= DXGK_PAGING_FENCE_BASE || Next <= 0)
-            Next = (LONG)FirstValue;
-
-        if (InterlockedCompareExchange(Counter, Next, Current) == Current)
-            return (ULONG)Next;
-    }
-}
-
-/* Los segmentos que declara el driver (consulta DXGKQAITYPE_QUERYSEGMENT). */
-static WDDM_SEGMENT_INFO g_WddmSegments[WDDM_MAX_SEGMENTS];
-static volatile LONG g_WddmSegmentsQueried = 0;
-
-/*
- * El mutex que serializa las entregas a la GPU (Render -> Patch ->
- * SubmitCommand) y la presentacion.  Sin el, dos hilos del mismo contexto
- * se pisan: ambos escriben en el mismo buffer de DMA del contexto.
- */
-static KMUTEX g_WddmDeliverMutex;
-static volatile LONG g_WddmDeliverMutexInit = 0;
-
-static
-VOID
-DxgWddmReleaseRetiredDma(
-    _Inout_ PDXGKRNL_CONTEXT_ENTRY Context);
-
-
-/*
- * La topologia de motores y nodos del adaptador, tal y como la dice el
- * miniport (DXGKQAITYPE_DRIVERCAPS). El numero de nodos lo usa el driver
- * para rechazar un contexto de un nodo que no existe (miniport WDDM 1.3),
- * asi que conviene tenerlo antes de crear el contexto y no adivinarlo.
- */
-static volatile LONG g_WddmEngineTopologyQueried = 0;
-static ULONG g_WddmNodeCount = 1;
-static ULONG g_WddmPagingNode = 0;
-static BOOLEAN g_WddmMultiEngineAware = FALSE;
 
 static
 BOOLEAN
@@ -409,6 +232,7 @@ DxgWddmDdiValid(
             (PUCHAR)Routine < Start + g_MiniportDriverObject->DriverSize);
 }
 
+static
 ULONGLONG
 DxgWddmAllocApertureSpace(
     _In_ SIZE_T Bytes)
@@ -424,6 +248,7 @@ DxgWddmAllocApertureSpace(
     return Base;
 }
 
+static
 ULONGLONG
 DxgWddmAllocVramSpace(
     _In_ SIZE_T Bytes,
@@ -439,179 +264,6 @@ DxgWddmAllocVramSpace(
 
     g_WddmVramCursor = Base + AlignedSize;
     return Base;
-}
-
-/*
- * DxgWddmEnsureDeliverMutex: el mutex que serializa las entregas.
- */
-static
-VOID
-DxgWddmEnsureDeliverMutex(VOID)
-{
-    if (InterlockedCompareExchange(&g_WddmDeliverMutexInit, 1, 0) == 0)
-        KeInitializeMutex(&g_WddmDeliverMutex, 0);
-}
-
-/*
- * DxgWddmQueryRealSegments: le pregunta al driver por los segmentos que
- * declara (DXGKQAITYPE_QUERYSEGMENT, tipo 2).
- *
- * El driver copia aqui m_SegmentData.SegmentDesc[] (memoryCfgMgrWoI.cpp:2366),
- * y el descriptor i es el segmento i+1 (la fuente enumera desde 1).  De cada
- * segmento nos interesa:
- *
- *  - BaseAddress: la base logica de GPU del segmento.  Es el valor que el
- *    driver suma al desplazamiento de una asignacion cuando calcula la
- *    direccion que va a poner en el command buffer (miniport WDDM 1.3:
- *    getPatchOffset(SegmentId, PhysicalAddress) = qwPhysVirtMapping +
- *    PhysicalAddress, con qwPhysVirtMapping en el +0 de m_SegmentInfo[]).
- *  - Size: el tamano real del segmento.  Sirve para no dar offsets fuera del
- *    segmento (el cursor de VRAM de este repositorio es propio y provisional).
- *
- * Lo que NO se hace aqui es cambiar la direccion de GPU que el repositorio
- * da al UMD: esa base (WDDM_VRAM_GPU_BASE) la invento el repositorio y
- * conectarla con la base real del driver exige medir en la placa que la
- * direccion que el driver pone en el comando parcheado es
- * BaseAddress + desplazamiento.  Queda documentado en el plan (3.4).
- */
-static
-VOID
-DxgWddmQueryRealSegments(VOID)
-{
-    WDDM_DDI QueryAdapterInfo = (WDDM_DDI)g_MiniportInitData.DxgkDdiQueryAdapterInfo;
-    WDDM_ARG_QUERYADAPTERINFO Query;
-    WDDM_QUERYSEGMENTOUT Out;
-    WDDM_SEGMENTDESCRIPTOR *Desc;
-    DXGKRNL_LOCKSTATE LockState;
-    ULONG Count, Index;
-    NTSTATUS Status;
-
-    if (InterlockedCompareExchange(&g_WddmSegmentsQueried, 1, 0) != 0)
-        return;
-
-    if (!DxgWddmDdiValid(QueryAdapterInfo))
-        return;
-
-    Desc = ExAllocatePoolWithTag(NonPagedPool,
-                                  WDDM_MAX_SEGMENTS * sizeof(WDDM_SEGMENTDESCRIPTOR),
-                                  WDDM_TAG);
-    if (!Desc)
-        return;
-
-    RtlZeroMemory(Desc, WDDM_MAX_SEGMENTS * sizeof(WDDM_SEGMENTDESCRIPTOR));
-    RtlZeroMemory(&Out, sizeof(Out));
-    RtlZeroMemory(&Query, sizeof(Query));
-    Query.Type = WDDM_QAITYPE_QUERYSEGMENT;
-    Query.pOutputData = &Out;
-    Query.OutputDataSize = sizeof(Out);
-
-    DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
-    Status = QueryAdapterInfo(g_MiniportDeviceContext, &Query);
-    DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
-
-    if (!NT_SUCCESS(Status) || Out.NbSegment == 0 || Out.NbSegment > WDDM_MAX_SEGMENTS)
-    {
-        DPRINT1("DxgWddm: la consulta de los segmentos del driver (tipo %lu) no sirve: 0x%lx, %lu segmentos\n",
-                (ULONG)Query.Type, (ULONG)Status, (ULONG)Out.NbSegment);
-        ExFreePoolWithTag(Desc, WDDM_TAG);
-        return;
-    }
-
-    Count = Out.NbSegment;
-    Out.pSegmentDescriptor = Desc;
-
-    DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
-    Status = QueryAdapterInfo(g_MiniportDeviceContext, &Query);
-    DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
-
-    if (!NT_SUCCESS(Status))
-    {
-        DPRINT1("DxgWddm: la consulta de los descriptores de segmento fallo 0x%lx\n", (ULONG)Status);
-        ExFreePoolWithTag(Desc, WDDM_TAG);
-        return;
-    }
-
-    for (Index = 0; Index < Count; Index++)
-    {
-        ULONGLONG Size = Desc[Index].Size;
-
-        /*
-         * Los descriptores se validan antes de usarlos: si el paso del
-         * array no fuera el del WDK, los valores serian basura.  Un tamano
-         * de segmento tiene que ser de megabytes y la base tiene que estar
-         * alineada y por debajo de los 4 GB.
-         */
-        if (Size < (1ULL << 20) || Size > (4ULL << 30) ||
-            (Desc[Index].BaseAddress & 0xFFF) != 0 ||
-            Desc[Index].BaseAddress > 0xFFFFFFFFULL)
-        {
-            DPRINT1("DxgWddm: el descriptor de segmento %lu del driver no es creible (base 0x%llx, tamano 0x%llx): no se usa\n",
-                    (ULONG)(Index + 1), Desc[Index].BaseAddress, Size);
-            continue;
-        }
-
-        g_WddmSegments[Index].BaseAddress = Desc[Index].BaseAddress;
-        g_WddmSegments[Index].Size = Size;
-        g_WddmSegments[Index].Flags = Desc[Index].Flags;
-        g_WddmSegments[Index].Valid = TRUE;
-
-        DPRINT1("DxgWddm: segmento %lu del driver: base de GPU 0x%llx, tamano 0x%llx, flags 0x%lx\n",
-                (ULONG)(Index + 1), Desc[Index].BaseAddress,
-                Size, (ULONG)Desc[Index].Flags);
-    }
-
-    ExFreePoolWithTag(Desc, WDDM_TAG);
-}
-
-/*
- * DxgWddmGetSegmentBase: la base logica de GPU que declara el driver para
- * un segmento, o 0 si no la ha declarado.
- */
-static
-ULONGLONG
-DxgWddmGetSegmentBase(
-    _In_ ULONG SegmentId)
-{
-    if (SegmentId == 0 || SegmentId > WDDM_MAX_SEGMENTS)
-        return 0;
-
-    if (!g_WddmSegments[SegmentId - 1].Valid)
-        return 0;
-
-    return g_WddmSegments[SegmentId - 1].BaseAddress;
-}
-
-/*
- * DxgWddmGetSegmentSize: el tamano real del segmento, o 0 si no se sabe.
- */
-static
-ULONGLONG
-DxgWddmGetSegmentSize(
-    _In_ ULONG SegmentId)
-{
-    if (SegmentId == 0 || SegmentId > WDDM_MAX_SEGMENTS)
-        return 0;
-
-    if (!g_WddmSegments[SegmentId - 1].Valid)
-        return 0;
-
-    return g_WddmSegments[SegmentId - 1].Size;
-}
-
-/*
- * DxgWddmIsDriverSegment: TRUE si el driver ha declarado ese segmento con
- * una base y un tamano creibles.  Es el criterio que se usa para saber si un
- * segmento es una superficie de VRAM real (y no una direccion provisional
- * que se ha inventado este repositorio).
- */
-BOOLEAN
-DxgWddmIsDriverSegment(
-    _In_ ULONG SegmentId)
-{
-    if (SegmentId == 0 || SegmentId > WDDM_MAX_SEGMENTS)
-        return FALSE;
-
-    return g_WddmSegments[SegmentId - 1].Valid ? TRUE : FALSE;
 }
 
 static
@@ -1128,38 +780,8 @@ DxgWddmCreateDevice(
     NTSTATUS Status;
 
     *MiniportDeviceOut = NULL;
-    if (!DxgkMiniportIsWddm())
+    if (!DxgkMiniportIsWddm() || !DxgWddmDdiValid(CreateDevice))
         return STATUS_SUCCESS;
-
-    /*
-     * Contrato WDDM 1.x: no hay DxgkDdiCreateDevice. El modelo de WDDM 2.0
-     * crea un "device grafico con contexto" por proceso, y el miniport WDDM
-     * 1.x no lo tiene: su unidad es el adaptador. Asi que el handle del
-     * miniport es el handle del adaptador (el contexto que devolvio su
-     * DxgkDdiAddDevice), no NULL: con NULL la tuberia de la GPU queda
-     * muerta en silencio (CreateAllocation, CreateContext, Render y Present
-     * se omiten uno a uno sin decir nada).
-     */
-    if (DxgkMiniportIsWddm1x())
-    {
-        *MiniportDeviceOut = g_MiniportDeviceContext;
-        DPRINT1("DxgWddm: miniport WDDM 1.x: sin DxgkDdiCreateDevice, se usa el handle del adaptador 0x%lx\n",
-                (ULONG_PTR)*MiniportDeviceOut);
-        return STATUS_SUCCESS;
-    }
-
-    /*
-     * Contrato WDDM 2.x: sin DxgkDdiCreateDevice valido el device no se puede
-     * crear. Antes esto devolvia STATUS_SUCCESS con el handle a NULL y el
-     * pipeline se quedaba muerto sin diagnostico; ahora es un error
-     * explicito, que es lo que el llamante necesita para no seguir como si
-     * nada.
-     */
-    if (!DxgWddmDdiValid(CreateDevice))
-    {
-        DPRINT1("DxgWddm: el miniport WDDM 2.x no trae DxgkDdiCreateDevice: no se puede crear el device\n");
-        return STATUS_NOT_SUPPORTED;
-    }
 
     RtlZeroMemory(&Arg, sizeof(Arg));
     Arg.hDevice = (PVOID)(ULONG_PTR)KernelDeviceHandle;
@@ -1178,17 +800,6 @@ DxgWddmCreateDevice(
                 (ULONG)KernelDeviceHandle, (ULONG)Status, *MiniportDeviceOut);
     }
 
-    if (!NT_SUCCESS(Status))
-    {
-        /*
-         * El miniport fallo al crear el device: no se puede fingir que el
-         * device existe. El error sube al llamante (wddminterface.c), que
-         * libera la entrada del device y devuelve el fallo al modo usuario.
-         */
-        DPRINT1("DxgWddm: CreateDevice fallo 0x%lx: el device no se crea y la llamada de modo usuario falla\n",
-                (ULONG)Status);
-    }
-
     return Status;
 }
 
@@ -1199,21 +810,7 @@ DxgWddmDestroyDevice(
     WDDM_DDI_1 DestroyDevice = (WDDM_DDI_1)g_MiniportInitData.DxgkDdiDestroyDevice;
     DXGKRNL_LOCKSTATE LockState;
 
-    if (!MiniportDeviceHandle || !DxgkMiniportIsWddm())
-        return;
-
-    /*
-     * Contrato WDDM 1.x: no hay DxgkDdiDestroyDevice (el device grafico con
-     * contexto es de WDDM 2.0). El handle del miniport es el del adaptador y
-     * lo destruye el propio miniport en su RemoveDevice.
-     */
-    if (DxgkMiniportIsWddm1x())
-    {
-        DPRINT1("DxgWddm: miniport WDDM 1.x: sin DxgkDdiDestroyDevice, no se hace nada\n");
-        return;
-    }
-
-    if (!DxgWddmDdiValid(DestroyDevice))
+    if (!MiniportDeviceHandle || !DxgkMiniportIsWddm() || !DxgWddmDdiValid(DestroyDevice))
         return;
 
     DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
@@ -1266,30 +863,9 @@ DxgWddmCreateAllocation(
             pCreate->pAllocationInfo[Index].PrivateDriverDataSize;
     }
 
-    DPRINT1("DxgWddm: CreateAllocation: llamando CreateAlloc(num=%lu)\n",
-            (ULONG)pCreate->NumAllocations);
     DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
     Status = CreateAlloc(g_MiniportDeviceContext, &CreateArg);
     DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
-    DPRINT1("DxgWddm: CreateAllocation: CreateAlloc volvio 0x%lx\n", (ULONG)Status);
-
-    /*
-     * El driver de NVIDIA pide la parte del contexto que va en la memoria de
-     * video con DxgkCbCreateContextAllocation, desde dentro de
-     * DxgkDdiCreateAllocation.  Ahora que ya no tiene el lock del miniport, se
-     * le dice donde esta esa parte en la VRAM, que es lo que espera con la
-     * operacion INIT_CONTEXT_RESOURCE del BuildPagingBuffer.  Sin esto, el
-     * contexto grafico se queda con la direccion 0 y el motor grafico de la
-     * GPU carga desde ahi, con un fallo de PDE y GR_FAULT_DURING_CTXSW que
-     * hace fallar todos los renders con 0xc00000e8.
-     */
-    if (NT_SUCCESS(Status))
-    {
-        for (Index = 0; Index < pCreate->NumAllocations; Index++)
-        {
-            DxgkIntWvInitContextResource((HANDLE)(ULONG_PTR)pCreate->pAllocationInfo[Index].hAllocation);
-        }
-    }
 
     if (!NT_SUCCESS(Status))
     {
@@ -1306,14 +882,6 @@ DxgWddmCreateAllocation(
     OpenInfos = ExAllocatePoolWithTag(NonPagedPool,
                                       pCreate->NumAllocations * sizeof(WDDM_OPENALLOCATIONINFO),
                                       WDDM_TAG);
-
-    /*
-     * Los segmentos que declara el driver: su base logica de GPU y su
-     * tamano.  Es la unica fuente real de donde vive la VRAM (el resto de
-     * las direcciones de este repositorio son provisionales).
-     */
-    DxgWddmQueryRealSegments();
-    DPRINT1("DxgWddm: CreateAllocation: segmentos consultados\n");
 
     for (Index = 0; Index < pCreate->NumAllocations; Index++)
     {
@@ -1456,107 +1024,17 @@ DxgWddmCreateAllocation(
                     }
                 }
             }
-
-            /*
-             * RESIDENCIA REAL: una asignacion de usuario que esta en RAM se
-             * puede hacer residente en la VRAM.  En WDDM 1.x eso se hace con
-             * DXGK_OPERATION_TRANSFER (contrato WDDM 1.3), que es lo que
-             * hace este repositorio con DxgkIntWvTransferPages.
-             *
-             * NO se hace por defecto: la direccion de GPU que veria el UMD
-             * cambia, y eso toca el camino que hoy funciona en la placa.  Se
-             * hace solo con el valor de registro "PromoteToVram" = 1 en la
-             * clave del driver, y si la copia falla la asignacion se queda en
-             * la apertura (el comportamiento anterior).
-             */
-            if (Entry->BackingMdl && Entry->bUserMemory)
-            {
-                ULONG Promote = 0;
-
-                if (NT_SUCCESS(DxgWddmReadDeviceRegDword(L"PromoteToVram", &Promote)) &&
-                    Promote == 1 &&
-                    !AllocInfos[Index].Flags.CpuVisible &&
-                    DxgWddmIsDriverSegment(WDDM_VRAM_SEGMENT))
-                {
-                    SIZE_T Pages = BackingBytes / PAGE_SIZE;
-                    ULONGLONG VramOff;
-                    NTSTATUS FillStatus;
-                    NTSTATUS TransferStatus;
-
-                    VramOff = DxgWddmAllocVramSpace(Entry->Size ? Entry->Size : PAGE_SIZE,
-                                                    AllocInfos[Index].Alignment);
-
-                    /* El Fill fija en el driver donde vive la asignacion. */
-                    FillStatus = DxgkIntWvFillVram(Entry->MiniportAllocation,
-                                                   WDDM_VRAM_SEGMENT,
-                                                   VramOff,
-                                                   Entry->Size ? Entry->Size : PAGE_SIZE);
-
-                    /* Y el Transfer copia las paginas del sistema. */
-                    TransferStatus = DxgkIntWvTransferPages(Entry->MiniportAllocation,
-                                                            Entry->BackingMdl,
-                                                            0,
-                                                            Pages,
-                                                            WDDM_VRAM_SEGMENT,
-                                                            VramOff);
-
-                    if (NT_SUCCESS(FillStatus) && NT_SUCCESS(TransferStatus))
-                    {
-                        DPRINT1("DxgWddm: CreateAllocation[%lu] RESIDENTE EN VRAM: desplazamiento 0x%llx en el segmento %lu, %lu paginas copiadas con TRANSFER (direccion de GPU 0x%llx)\n",
-                                Index, VramOff, (ULONG)WDDM_VRAM_SEGMENT, (ULONG)Pages,
-                                WDDM_VRAM_GPU_BASE + VramOff);
-
-                        Entry->SegmentId = WDDM_VRAM_SEGMENT;
-                        Entry->SegmentAddress = VramOff;
-                        Entry->GpuVirtualAddress = WDDM_VRAM_GPU_BASE + VramOff;
-                    }
-                    else
-                    {
-                        DPRINT1("DxgWddm: CreateAllocation[%lu] la promocion a VRAM ha fallado (fill 0x%lx, transfer 0x%lx): la asignacion se queda en la apertura\n",
-                                Index, (ULONG)FillStatus, (ULONG)TransferStatus);
-                    }
-                }
-            }
         }
         else
         {
             SIZE_T FillSize = Entry->Size ? Entry->Size : PAGE_SIZE;
             ULONGLONG VramOff = DxgWddmAllocVramSpace(FillSize,
                                                       AllocInfos[Index].Alignment);
-            ULONGLONG RealBase = DxgWddmGetSegmentBase(WDDM_VRAM_SEGMENT);
             NTSTATUS FillStatus;
 
             Entry->SegmentId = WDDM_VRAM_SEGMENT;
             Entry->SegmentAddress = VramOff;
             Entry->GpuVirtualAddress = WDDM_VRAM_GPU_BASE + VramOff;
-
-            /*
-             * Aqui hay que distinguir dos direcciones:
-             *
-             *  - SegmentAddress (VramOff) es el DESPLAZAMIENTO de la
-             *    asignacion dentro del segmento.  Es el valor que va en
-             *    DXGK_ALLOCATIONLIST.PhysicalAddress, y el driver le suma la
-             *    base logica del segmento para obtener la direccion de GPU
-             *    real (miniport WDDM 1.3).  Ese desplazamiento lo elige este
-             *    repositorio con su propio cursor: es PROVISIONAL, porque en
-             *    Windows el espacio del segmento lo reparte el gestor de
-             *    memoria del sistema (Dxgmms1/VidMm), que este arbol no
-             *    tiene.
-             *  - GpuVirtualAddress es lo que el UMD ve.  La base la invento
-             *    este repositorio (WDDM_VRAM_GPU_BASE): tambien es
-             *    PROVISIONAL hasta que se pueda comprobar en la placa que la
-             *    direccion que el driver pone en el comando parcheado es
-             *    (base real del segmento + desplazamiento).  La base real
-             *    que declara el driver esta en g_WddmSegments y se registra
-             *    en la traza de abajo.
-             */
-            if (InterlockedIncrement(&AllocLogCount) <= 16)
-            {
-                DPRINT1("DxgWddm: CreateAllocation[%lu] VRAM: desplazamiento 0x%llx en el segmento %lu (PROVISIONAL), base real del driver 0x%llx, tamano real 0x%llx, direccion de GPU que ve el UMD 0x%llx (PROVISIONAL)\n",
-                        Index, VramOff, (ULONG)WDDM_VRAM_SEGMENT, RealBase,
-                        DxgWddmGetSegmentSize(WDDM_VRAM_SEGMENT),
-                        Entry->GpuVirtualAddress);
-            }
 
             /*
              * Hacer residente la asignacion VRAM en nvlddmkm via
@@ -1566,14 +1044,10 @@ DxgWddmCreateAllocation(
              * PTEs en el VAS GPU del dispositivo y Render #1 no sufra fallo
              * MMU (RC 0x1f).
              */
-            DPRINT1("DxgWddm: CreateAllocation[%lu]: llamando FillVram(mp=%p off=0x%llx sz=0x%Ix)\n",
-                    Index, Entry->MiniportAllocation, VramOff, FillSize);
             FillStatus = DxgkIntWvFillVram(Entry->MiniportAllocation,
                                            WDDM_VRAM_SEGMENT,
                                            VramOff,
                                            FillSize);
-            DPRINT1("DxgWddm: CreateAllocation[%lu]: FillVram volvio 0x%lx\n",
-                    Index, (ULONG)FillStatus);
             if (!NT_SUCCESS(FillStatus))
             {
                 DPRINT1("DxgWddm: FillVram(mp=%p seg=2 off=0x%llx sz=0x%Ix) FALLO 0x%lx\n",
@@ -1611,80 +1085,65 @@ DxgWddmCreateAllocation(
         WDDM_ARG_OPENALLOCATION OpenArg;
         NTSTATUS OpenStatus;
 
-        /*
-         * Contrato WDDM 1.x: no hay DxgkDdiOpenAllocation (los handles de
-         * allocation por proceso son del modelo WDDM 2.0). En WDDM 1.x la
-         * allocation se maneja con el handle del recurso: la operacion se
-         * deja sin hacer con una traza explicita y la entrada se queda con
-         * el handle NULL, que es lo que espera el miniport de esa
-         * generacion.
-         */
-        if (DxgkMiniportIsWddm1x())
+        RtlZeroMemory(&OpenArg, sizeof(OpenArg));
+        OpenArg.NumAllocations = pCreate->NumAllocations;
+        OpenArg.pOpenAllocation = OpenInfos;
+        OpenArg.pPrivateDriverData = (PVOID)(ULONG_PTR)pCreate->pPrivateDriverData;
+        OpenArg.PrivateDriverSize = pCreate->PrivateDriverDataSize;
+        OpenArg.Flags = 1; /* Create = 1 */
+
+        DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
+        OpenStatus = OpenAlloc(Device->MiniportDeviceHandle, &OpenArg);
+        DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
+
+        if (NT_SUCCESS(OpenStatus))
         {
-            DPRINT1("DxgWddm: miniport WDDM 1.x: sin DxgkDdiOpenAllocation, no se hace nada\n");
+            for (Index = 0; Index < pCreate->NumAllocations; Index++)
+                AllocEntries[Index]->MiniportDeviceAllocation =
+                    OpenInfos[Index].hDeviceSpecificAllocation;
+
+            if (InterlockedIncrement(&OpenLogCount) <= 16)
+            {
+                DPRINT1("DxgWddm: OpenAllocation OK num=%lu h[0]=0x%lx devAlloc[0]=%p\n",
+                        (ULONG)pCreate->NumAllocations,
+                        (ULONG)pCreate->pAllocationInfo[0].hAllocation,
+                        AllocEntries[0]->MiniportDeviceAllocation);
+            }
         }
         else
         {
-            RtlZeroMemory(&OpenArg, sizeof(OpenArg));
-            OpenArg.NumAllocations = pCreate->NumAllocations;
-            OpenArg.pOpenAllocation = OpenInfos;
-            OpenArg.pPrivateDriverData = (PVOID)(ULONG_PTR)pCreate->pPrivateDriverData;
-            OpenArg.PrivateDriverSize = pCreate->PrivateDriverDataSize;
-            OpenArg.Flags = 1; /* Create = 1 */
+            static volatile LONG OpenFailLogCount = 0;
+            PUCHAR DevBytes = (PUCHAR)Device->MiniportDeviceHandle;
+            PUCHAR MpBytes = (PUCHAR)AllocEntries[0]->MiniportAllocation;
+            PULONG PrivWords = (PULONG)OpenInfos[0].pPrivateDriverData;
 
-            DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
-            OpenStatus = OpenAlloc(Device->MiniportDeviceHandle, &OpenArg);
-            DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
-
-            if (NT_SUCCESS(OpenStatus))
+            if (InterlockedIncrement(&OpenFailLogCount) <= 4)
             {
-                for (Index = 0; Index < pCreate->NumAllocations; Index++)
-                    AllocEntries[Index]->MiniportDeviceAllocation =
-                        OpenInfos[Index].hDeviceSpecificAllocation;
-
-                if (InterlockedIncrement(&OpenLogCount) <= 16)
+                DPRINT1("DxgWddm: OpenAllocation(num=%lu h[0]=0x%lx) FALLO 0x%lx priv=%p sz=0x%lx devAlloc=%p\n",
+                        (ULONG)pCreate->NumAllocations,
+                        (ULONG)pCreate->pAllocationInfo[0].hAllocation,
+                        (ULONG)OpenStatus,
+                        OpenInfos[0].pPrivateDriverData,
+                        (ULONG)OpenInfos[0].PrivateDriverDataSize,
+                        OpenInfos[0].hDeviceSpecificAllocation);
+                if (DevBytes && MpBytes)
                 {
-                    DPRINT1("DxgWddm: OpenAllocation OK num=%lu h[0]=0x%lx devAlloc[0]=%p\n",
-                            (ULONG)pCreate->NumAllocations,
-                            (ULONG)pCreate->pAllocationInfo[0].hAllocation,
-                            AllocEntries[0]->MiniportDeviceAllocation);
+                    DPRINT1("DxgWddm:   dev f4=%u 13d=%u ctxCnt=%lu | mp 1c=0x%08lx 5d..5f=%02x,%02x,%02x 8c=0x%lx\n",
+                            DevBytes[0xf4], DevBytes[0x13d], *(PULONG)(DevBytes + 0x8c),
+                            *(PULONG)(MpBytes + 0x1c), MpBytes[0x5d], MpBytes[0x5e], MpBytes[0x5f],
+                            *(PULONG)(MpBytes + 0x8c));
                 }
-            }
-            else
-            {
-                static volatile LONG OpenFailLogCount = 0;
-                PUCHAR DevBytes = (PUCHAR)Device->MiniportDeviceHandle;
-                PUCHAR MpBytes = (PUCHAR)AllocEntries[0]->MiniportAllocation;
-                PULONG PrivWords = (PULONG)OpenInfos[0].pPrivateDriverData;
-
-                if (InterlockedIncrement(&OpenFailLogCount) <= 4)
+                if (PrivWords && OpenInfos[0].PrivateDriverDataSize >= 0x30)
                 {
-                    DPRINT1("DxgWddm: OpenAllocation(num=%lu h[0]=0x%lx) FALLO 0x%lx priv=%p sz=0x%lx devAlloc=%p\n",
-                            (ULONG)pCreate->NumAllocations,
-                            (ULONG)pCreate->pAllocationInfo[0].hAllocation,
-                            (ULONG)OpenStatus,
-                            OpenInfos[0].pPrivateDriverData,
-                            (ULONG)OpenInfos[0].PrivateDriverDataSize,
-                            OpenInfos[0].hDeviceSpecificAllocation);
-                    if (DevBytes && MpBytes)
-                    {
-                        DPRINT1("DxgWddm:   dev f4=%u 13d=%u ctxCnt=%lu | mp 1c=0x%08lx 5d..5f=%02x,%02x,%02x 8c=0x%lx\n",
-                                DevBytes[0xf4], DevBytes[0x13d], *(PULONG)(DevBytes + 0x8c),
-                                *(PULONG)(MpBytes + 0x1c), MpBytes[0x5d], MpBytes[0x5e], MpBytes[0x5f],
-                                *(PULONG)(MpBytes + 0x8c));
-                    }
-                    if (PrivWords && OpenInfos[0].PrivateDriverDataSize >= 0x30)
-                    {
-                        DPRINT1("DxgWddm:   priv[0..5]=%08lx %08lx %08lx %08lx %08lx %08lx [0x28]=%08lx\n",
-                                PrivWords[0], PrivWords[1], PrivWords[2], PrivWords[3],
-                                PrivWords[4], PrivWords[5], PrivWords[10]);
-                    }
-                    DxgkIntNvLogDelta("OpenAllocation FALLO");
+                    DPRINT1("DxgWddm:   priv[0..5]=%08lx %08lx %08lx %08lx %08lx %08lx [0x28]=%08lx\n",
+                            PrivWords[0], PrivWords[1], PrivWords[2], PrivWords[3],
+                            PrivWords[4], PrivWords[5], PrivWords[10]);
                 }
-                ExFreePoolWithTag(OpenInfos, WDDM_TAG);
-                ExFreePoolWithTag(AllocInfos, WDDM_TAG);
-                return OpenStatus;
+                DxgkIntNvLogDelta("OpenAllocation FALLO");
             }
+            ExFreePoolWithTag(OpenInfos, WDDM_TAG);
+            ExFreePoolWithTag(AllocInfos, WDDM_TAG);
+            return OpenStatus;
         }
     }
 
@@ -1735,24 +1194,12 @@ DxgWddmDestroyAllocation(
             WDDM_ARG_CLOSEALLOCATION CloseArg;
             PVOID OpenHandle = Entry->MiniportDeviceAllocation;
 
-            /*
-             * Contrato WDDM 1.x: no hay DxgkDdiCloseAllocation (los handles de
-             * allocation por proceso son del modelo WDDM 2.0). La operacion
-             * se deja sin hacer con una traza explicita.
-             */
-            if (DxgkMiniportIsWddm1x())
-            {
-                DPRINT1("DxgWddm: miniport WDDM 1.x: sin DxgkDdiCloseAllocation, no se hace nada\n");
-            }
-            else
-            {
-                CloseArg.NumAllocations = 1;
-                CloseArg.pOpenHandleList = &OpenHandle;
+            CloseArg.NumAllocations = 1;
+            CloseArg.pOpenHandleList = &OpenHandle;
 
-                DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
-                CloseAlloc(Device->MiniportDeviceHandle, &CloseArg);
-                DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
-            }
+            DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
+            CloseAlloc(Device->MiniportDeviceHandle, &CloseArg);
+            DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
             Entry->MiniportDeviceAllocation = NULL;
         }
 
@@ -1897,64 +1344,6 @@ DxgWddmUnlockAllocation(
     return STATUS_SUCCESS;
 }
 
-/*
- * DxgWddmQueryEngineTopology: le pregunta al miniport cuantos nodos tiene
- * el adaptador y en cual esta el nodo de paginacion.
- *
- * El driver lo responde en la consulta de tipo DXGKQAITYPE_DRIVERCAPS (1):
- * GpuEngineTopology.NbAsymetricProcessingNodes = m_ulNodeCount y
- * MemoryManagementCaps.PagingNode = el nodo de paginacion
- * (miniport WDDM 1.3 y :1562). Con eso el repo deja de fijar el nodo y el
- * motor a ciegas.
- *
- * El valor se valida antes de usarlo: si el offset no fuera el del WDK, el
- * numero de nodos estaria fuera de rango y se seguiria con el valor por
- * defecto (un nodo), que es lo que hacia el repo hasta ahora.
- */
-static
-VOID
-DxgWddmQueryEngineTopology(VOID)
-{
-    WDDM_DDI QueryAdapterInfo = (WDDM_DDI)g_MiniportInitData.DxgkDdiQueryAdapterInfo;
-    WDDM_ARG_QUERYADAPTERINFO Query;
-    WDDM_DRIVERCAPS Caps;
-    DXGKRNL_LOCKSTATE LockState;
-    NTSTATUS Status;
-
-    if (InterlockedCompareExchange(&g_WddmEngineTopologyQueried, 1, 0) != 0)
-        return;
-
-    if (!DxgWddmDdiValid(QueryAdapterInfo))
-        return;
-
-    RtlZeroMemory(&Caps, sizeof(Caps));
-    RtlZeroMemory(&Query, sizeof(Query));
-    Query.Type = WDDM_QAITYPE_DRIVERCAPS;
-    Query.pOutputData = &Caps;
-    Query.OutputDataSize = sizeof(Caps);
-
-    DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
-    Status = QueryAdapterInfo(g_MiniportDeviceContext, &Query);
-    DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
-
-    if (!NT_SUCCESS(Status))
-    {
-        DPRINT1("DxgWddm: la consulta de las capacidades del driver (tipo %lu) fallo 0x%lx\n",
-                (ULONG)Query.Type, (ULONG)Status);
-        return;
-    }
-
-    g_WddmMultiEngineAware = (Caps.SchedulingCaps & 1) != 0;
-    g_WddmPagingNode = Caps.PagingNode;
-
-    if (Caps.NbAsymetricProcessingNodes >= 1 && Caps.NbAsymetricProcessingNodes <= 16)
-        g_WddmNodeCount = Caps.NbAsymetricProcessingNodes;
-
-    DPRINT1("DxgWddm: capacidades del driver: nodos=%lu (se usan %lu), nodo de paginacion=%lu, multi-motor=%lu\n",
-            Caps.NbAsymetricProcessingNodes, g_WddmNodeCount, g_WddmPagingNode,
-            (ULONG)g_WddmMultiEngineAware);
-}
-
 NTSTATUS
 DxgWddmCreateContext(
     _In_ PDXGKRNL_DEVICE_ENTRY Device,
@@ -1967,31 +1356,14 @@ DxgWddmCreateContext(
     NTSTATUS Status;
     SIZE_T CmdSize, AllocBytes, PatchBytes, DmaSize, PrivSize;
     PVOID UserCmd = NULL, UserAlloc = NULL, UserPatch = NULL;
-    ULONG i;
 
-    if (!DxgkMiniportIsWddm() || !Device->MiniportDeviceHandle)
+    if (!DxgkMiniportIsWddm() || !Device->MiniportDeviceHandle || !DxgWddmDdiValid(CreateContext))
         return STATUS_SUCCESS;
-
-    DxgWddmQueryEngineTopology();
-    DxgWddmQueryRealSegments();
 
     RtlZeroMemory(&Arg, sizeof(Arg));
     Arg.hContext = (PVOID)(ULONG_PTR)Context->hContext;
     Arg.NodeOrdinal = pCreateContext->NodeOrdinal;
     Arg.EngineAffinity = pCreateContext->EngineAffinity ? pCreateContext->EngineAffinity : 1;
-
-    /*
-     * El miniport rechaza un contexto de un nodo que no existe
-     * (miniport WDDM 1.3: "Invalid context node"). El UMD de WDDM 1.x no
-     * dice en que nodo quiere el contexto (su NodeOrdinal es 0), asi que el
-     * nodo se comprueba contra el numero de nodos que dice el driver.
-     */
-    if (Arg.NodeOrdinal >= g_WddmNodeCount)
-    {
-        DPRINT1("DxgWddm: el nodo %lu no existe (el driver dice %lu nodos): se usa el nodo 0\n",
-                Arg.NodeOrdinal, g_WddmNodeCount);
-        Arg.NodeOrdinal = 0;
-    }
     /*
      * D3DDDI_CREATECONTEXTFLAGS (modo usuario: bit 0 = NullRendering, bit 1 = InitialData)
      * no coincide con DXGK_CREATECONTEXTFLAGS (kernel: bit 0 = SystemContext, bit 1 = GdiContext).
@@ -2003,92 +1375,47 @@ DxgWddmCreateContext(
     Arg.pPrivateDriverData = pCreateContext->pPrivateDriverData;
     Arg.PrivateDriverDataSize = pCreateContext->PrivateDriverDataSize;
 
-    if (DxgkMiniportIsWddm1x())
-    {
-        /*
-         * Contrato WDDM 1.x: no hay DxgkDdiCreateContext. En WDDM 1.x el
-         * contexto no es un objeto del miniport: es el propio device (asi lo
-         * dice la documentacion de DxgkDdiRender: "si el driver no soporta la
-         * creacion de contexto, el subsistema reemplaza el handle del contexto
-         * por el handle del device"). El handle del miniport es el del adaptador
-         * (que en este contrato es el handle del device), asi que el contexto
-         * que se le pasa al miniport es ese mismo.
-         *
-         * El resto del contexto (tamanos por defecto, buffer de comandos, DMA
-         * buffer) se prepara igual: el contexto tiene que quedar usable, si no
-         * el camino de ejecucion se queda muerto sin llegar al miniport.
-         */
-        Arg.hContext = Device->MiniportDeviceHandle;
-        Status = STATUS_SUCCESS;
-        DPRINT1("DxgWddm: miniport WDDM 1.x: sin DxgkDdiCreateContext, el contexto es el handle del adaptador 0x%lx\n",
-                (ULONG_PTR)Arg.hContext);
-    }
-    else
-    {
-        if (!DxgWddmDdiValid(CreateContext))
-        {
-            DPRINT1("DxgWddm: el miniport WDDM 2.x no trae DxgkDdiCreateContext: no se puede crear el contexto\n");
-            return STATUS_NOT_SUPPORTED;
-        }
+    DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
+    Status = CreateContext(Device->MiniportDeviceHandle, &Arg);
+    DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
 
-        DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
-        Status = CreateContext(Device->MiniportDeviceHandle, &Arg);
-        DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
-
-        if (!NT_SUCCESS(Status))
+    if (!NT_SUCCESS(Status))
+    {
+        static volatile LONG CtxFailLogCount = 0;
+        if (InterlockedIncrement(&CtxFailLogCount) <= 4)
         {
-            static volatile LONG CtxFailLogCount = 0;
-            if (InterlockedIncrement(&CtxFailLogCount) <= 4)
+            PUCHAR DevBytes = (PUCHAR)Device->MiniportDeviceHandle;
+            PUCHAR ClientBytes = DevBytes ? *(PUCHAR *)(DevBytes + 0x3c) : NULL;
+            PULONG PrivWords = (PULONG)Arg.pPrivateDriverData;
+
+            DPRINT1("DxgWddm: CreateContext(node=%lu aff=0x%lx flags=0x%lx priv=%lu) FALLO 0x%lx\n",
+                    (ULONG)Arg.NodeOrdinal, (ULONG)Arg.EngineAffinity, (ULONG)Arg.Flags,
+                    (ULONG)Arg.PrivateDriverDataSize, (ULONG)Status);
+            if (DevBytes)
             {
-                PUCHAR DevBytes = (PUCHAR)Device->MiniportDeviceHandle;
-                PUCHAR ClientBytes = DevBytes ? *(PUCHAR *)(DevBytes + 0x3c) : NULL;
-                PULONG PrivWords = (PULONG)Arg.pPrivateDriverData;
-
-                DPRINT1("DxgWddm: CreateContext(node=%lu aff=0x%lx flags=0x%lx priv=%lu) FALLO 0x%lx\n",
-                        (ULONG)Arg.NodeOrdinal, (ULONG)Arg.EngineAffinity, (ULONG)Arg.Flags,
-                        (ULONG)Arg.PrivateDriverDataSize, (ULONG)Status);
-                if (DevBytes)
-                {
-                    DPRINT1("DxgWddm:   dev=%p 13d=%u ctxCnt=%lu client=%p client+48=0x%lx\n",
-                            DevBytes, DevBytes[0x13d], *(PULONG)(DevBytes + 0x8c),
-                            ClientBytes, ClientBytes ? *(PULONG)(ClientBytes + 0x48) : 0UL);
-                }
-                if (PrivWords && Arg.PrivateDriverDataSize >= 0x20)
-                {
-                    DPRINT1("DxgWddm:   ctxPriv[0..7]=%08lx %08lx %08lx %08lx %08lx %08lx %08lx %08lx\n",
-                            PrivWords[0], PrivWords[1], PrivWords[2], PrivWords[3],
-                            PrivWords[4], PrivWords[5], PrivWords[6], PrivWords[7]);
-                }
-                DxgkIntNvLogDelta("CreateContext FALLO");
+                DPRINT1("DxgWddm:   dev=%p 13d=%u ctxCnt=%lu client=%p client+48=0x%lx\n",
+                        DevBytes, DevBytes[0x13d], *(PULONG)(DevBytes + 0x8c),
+                        ClientBytes, ClientBytes ? *(PULONG)(ClientBytes + 0x48) : 0UL);
             }
-            return Status;
+            if (PrivWords && Arg.PrivateDriverDataSize >= 0x20)
+            {
+                DPRINT1("DxgWddm:   ctxPriv[0..7]=%08lx %08lx %08lx %08lx %08lx %08lx %08lx %08lx\n",
+                        PrivWords[0], PrivWords[1], PrivWords[2], PrivWords[3],
+                        PrivWords[4], PrivWords[5], PrivWords[6], PrivWords[7]);
+            }
+            DxgkIntNvLogDelta("CreateContext FALLO");
         }
+        return Status;
     }
 
     Context->MiniportContext = Arg.hContext;
     Context->NodeOrdinal = Arg.NodeOrdinal;
     Context->EngineAffinity = Arg.EngineAffinity;
-    /*
-     * El motor lo deduce el miniport de la afinidad: recorre los motores y
-     * se queda con el primero cuyo bit esta en EngineAffinity
-     * (miniport WDDM 1.3). Aqui se calcula igual, para no dejar el
-     * EngineOrdinal del SubmitCommand a cero a ciegas.
-     */
-    Context->EngineOrdinal = 0;
-    for (i = 0; i < 16; i++)
-    {
-        if ((Arg.EngineAffinity & (1UL << i)) != 0)
-        {
-            Context->EngineOrdinal = i;
-            break;
-        }
-    }
     Context->DmaBufferSize = Arg.DmaBufferSize ? Arg.DmaBufferSize : (64 * 1024);
     Context->DmaBufferSegmentSet = Arg.DmaBufferSegmentSet;
     Context->DmaBufferPrivateDataSize = Arg.DmaBufferPrivateDataSize ? Arg.DmaBufferPrivateDataSize : 4096;
     Context->AllocationListSize = Arg.AllocationListSize ? Arg.AllocationListSize : 256;
     Context->PatchLocationListSize = Arg.PatchLocationListSize ? Arg.PatchLocationListSize : 512;
-    Context->RetiredDmaCount = 0;
 
     CmdSize = (Context->DmaBufferSize + PAGE_SIZE - 1) & ~((SIZE_T)PAGE_SIZE - 1);
     AllocBytes = (Context->AllocationListSize * sizeof(D3DDDI_ALLOCATIONLIST) + PAGE_SIZE - 1) &
@@ -2111,7 +1438,6 @@ DxgWddmCreateContext(
 
     DmaSize = (Context->DmaBufferSize + PAGE_SIZE - 1) & ~((SIZE_T)PAGE_SIZE - 1);
     PrivSize = (Context->DmaBufferPrivateDataSize + 15) & ~((SIZE_T)15);
-    Context->DmaBufferKernelSize = (ULONG)DmaSize;
 
     if (NT_SUCCESS(Status))
     {
@@ -2162,12 +1488,11 @@ DxgWddmCreateContext(
     pCreateContext->PatchLocationListSize = Context->PatchLocationListSize;
     pCreateContext->CommandBuffer = WDDM_APERTURE_GPU_BASE + Context->DmaBufferApertureOffset;
 
-    DPRINT1("DxgWddm: CreateContext OK h=0x%lx mp=%p node=%lu motor=%lu aff=0x%lx ufl=0x%lx priv=%lu dma=%lu alloc=%lu patch=%lu aper=0x%llx nodos=%lu\n",
+    DPRINT1("DxgWddm: CreateContext OK h=0x%lx mp=%p node=%lu ufl=0x%lx priv=%lu dma=%lu alloc=%lu patch=%lu aper=0x%llx\n",
             (ULONG)Context->hContext, Context->MiniportContext, Context->NodeOrdinal,
-            Context->EngineOrdinal, (ULONG)Context->EngineAffinity,
             (ULONG)pCreateContext->Flags.Value, (ULONG)pCreateContext->PrivateDriverDataSize,
             Context->DmaBufferSize, Context->AllocationListSize, Context->PatchLocationListSize,
-            Context->DmaBufferApertureOffset, g_WddmNodeCount);
+            Context->DmaBufferApertureOffset);
 
     {
         static volatile LONG ChanDumpCount = 0;
@@ -2194,11 +1519,6 @@ DxgWddmDestroyContext(
         Context->DmaBufferMdl = NULL;
     }
 
-    /*
-     * Los buffers de DMA apartados cuando el miniport pidio uno mas grande.
-     * Se sueltan aqui, con el contexto: la GPU ya no puede estar leyendolos.
-     */
-    DxgWddmReleaseRetiredDma(Context);
     if (Context->DmaBufferKernel)
     {
         ExFreePoolWithTag(Context->DmaBufferKernel, WDDM_TAG);
@@ -2210,25 +1530,12 @@ DxgWddmDestroyContext(
         Context->DmaPrivateKernel = NULL;
     }
 
-    if (Context->MiniportContext && DxgkMiniportIsWddm())
+    if (Context->MiniportContext && DxgkMiniportIsWddm() && DxgWddmDdiValid(DestroyCtx))
     {
-        /*
-         * Contrato WDDM 1.x: no hay DxgkDdiDestroyContext (el contexto no es
-         * un objeto del miniport). Se suelta el handle, que es el del
-         * adaptador, y no se invoca ninguna DDI.
-         */
-        if (DxgkMiniportIsWddm1x())
-        {
-            DPRINT1("DxgWddm: miniport WDDM 1.x: sin DxgkDdiDestroyContext, no se hace nada\n");
-            Context->MiniportContext = NULL;
-        }
-        else if (DxgWddmDdiValid(DestroyCtx))
-        {
-            DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
-            DestroyCtx(Context->MiniportContext);
-            DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
-            Context->MiniportContext = NULL;
-        }
+        DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
+        DestroyCtx(Context->MiniportContext);
+        DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
+        Context->MiniportContext = NULL;
     }
 
     if (Context->OwnerProcessId == PsGetCurrentProcessId())
@@ -2247,843 +1554,27 @@ DxgWddmDestroyContext(
     Context->UserPatchLocationList = NULL;
 }
 
-/*
- * DxgWddmReleaseRetiredDma: suelta los buffers de DMA apartados.
- *
- * Solo se puede hacer cuando la cerca del contexto ha llegado: la cerca la
- * pone el driver cuando la GPU ha terminado el trabajo, asi que cuando ha
- * llegado, todo lo que se habia entregado antes tambien ha terminado y
- * ningun buffer apartado lo esta leyendo la GPU.
- */
-static
-VOID
-DxgWddmReleaseRetiredDma(
-    _Inout_ PDXGKRNL_CONTEXT_ENTRY Context)
-{
-    ULONG i;
-
-    for (i = 0; i < Context->RetiredDmaCount; i++)
-    {
-        SIZE_T Pages = (Context->RetiredDma[i].Size + PAGE_SIZE - 1) / PAGE_SIZE;
-
-        if (DxgkMiniportIsWddm() && Pages)
-        {
-            DxgkIntWvUnmapAperture(NULL,
-                                    (SIZE_T)(Context->RetiredDma[i].ApertureOffset / PAGE_SIZE),
-                                    Pages);
-        }
-        if (Context->RetiredDma[i].Mdl)
-            IoFreeMdl(Context->RetiredDma[i].Mdl);
-        if (Context->RetiredDma[i].Buffer)
-            ExFreePoolWithTag(Context->RetiredDma[i].Buffer, WDDM_TAG);
-        Context->RetiredDma[i].Mdl = NULL;
-        Context->RetiredDma[i].Buffer = NULL;
-    }
-
-    Context->RetiredDmaCount = 0;
-}
-
-/*
- * DxgWddmGrowDmaBuffer: el miniport ha dicho que su comando no cabe en el
- * buffer de DMA del contexto (STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER). En
- * Windows eso es legal: el sistema agranda el buffer del contexto y vuelve a
- * llamar al DDI (la fuente real del driver lo dice: "insufficient DMA buffer
- * space is perfectly legal", nvlddm.cpp:1779).
- *
- * El buffer viejo no se suelta aqui: la GPU puede estar leyendolo todavia,
- * asi que se aparta a los buffers retirados del contexto.  Se sueltan cuando
- * llega la cerca del contexto (DxgWddmReleaseRetiredDma) o cuando el
- * contexto se destruye.
- */
-static
-NTSTATUS
-DxgWddmGrowDmaBuffer(
-    _Inout_ PDXGKRNL_CONTEXT_ENTRY Context,
-    _In_ ULONG NewSize)
-{
-    PVOID Buffer;
-    PMDL Mdl;
-    SIZE_T Bytes = (NewSize + PAGE_SIZE - 1) & ~((SIZE_T)PAGE_SIZE - 1);
-    ULONGLONG AperOff;
-    PDXGKRNL_RETIRED_DMA Retired;
-
-    if (Context->RetiredDmaCount >= WDDM_MAX_RETIRED_DMA_BUFFERS)
-        return STATUS_INSUFFICIENT_RESOURCES;
-
-    Buffer = ExAllocatePoolWithTag(NonPagedPool, Bytes, WDDM_TAG);
-    if (!Buffer)
-        return STATUS_NO_MEMORY;
-    RtlZeroMemory(Buffer, Bytes);
-
-    Mdl = IoAllocateMdl(Buffer, (ULONG)Bytes, FALSE, FALSE, NULL);
-    if (!Mdl)
-    {
-        ExFreePoolWithTag(Buffer, WDDM_TAG);
-        return STATUS_NO_MEMORY;
-    }
-    MmBuildMdlForNonPagedPool(Mdl);
-
-    AperOff = DxgWddmAllocApertureSpace(Bytes);
-    DxgkIntWvMapAperture(NULL, Mdl, (SIZE_T)(AperOff / PAGE_SIZE), Bytes / PAGE_SIZE);
-
-    /* El buffer viejo pasa a la lista de retirados. */
-    Retired = &Context->RetiredDma[Context->RetiredDmaCount++];
-    Retired->Buffer = Context->DmaBufferKernel;
-    Retired->Mdl = Context->DmaBufferMdl;
-    Retired->ApertureOffset = Context->DmaBufferApertureOffset;
-    Retired->Size = Context->DmaBufferKernelSize;
-
-    Context->DmaBufferKernel = Buffer;
-    Context->DmaBufferMdl = Mdl;
-    Context->DmaBufferKernelSize = (ULONG)Bytes;
-    Context->DmaBufferApertureOffset = AperOff;
-
-    DPRINT1("DxgWddm: buffer de DMA ampliado a %lu bytes (apertura 0x%llx), retirados %lu\n",
-            (ULONG)Bytes, AperOff, Context->RetiredDmaCount);
-
-    return STATUS_SUCCESS;
-}
-
-/*
- * DxgWddmPreemptContext: le pide al driver que preempta el trabajo que tiene
- * pendiente en un nodo/motor.
- *
- * El 365.19 lo implementa (trampolin RVA 0x011779C, real 0x004D5B0, objdump
- * 0x5d5b0).  Su NvLDDM_PreemptCommand pasa a CNvLAdapter::preemptCommand los
- * tres primeros campos del argumento: la cerca de preemption (0x00), el nodo
- * (0x04) y el motor (0x08).  El driver exige (miniport WDDM 1.3):
- *
- *  - que no haya ya una preemption en ese nodo/motor,
- *  - que la cerca de preemption sea un identificador unico,
- *  - IRQL DISPATCH_LEVEL.
- *
- * Cuando la preemption se completa, el driver avisa con
- * DXGK_INTERRUPT_DMA_PREEMPTED y la cerca del trabajo interrumpido
- * (miniport WDDM 1.3), que el repo ya sabe recibir (dxgkrnlcb.c:2313).
- */
-
-/*
- * TDR: la via hacia el miniport.
- *
- * El 365.19 implementa las cuatro DDI del TDR:
- *
- *  - DxgkDdiResetFromTimeout  (nvlddm.cpp:2975): resetea el adaptador
- *    entero.  Solo se puede llamar con STATUS_SUCCESS.
- *  - DxgkDdiRestartFromTimeout (nvlddm.cpp:3088): rearranca el adaptador
- *    despues del reset.  Solo STATUS_SUCCESS.
- *  - DxgkDdiQueryEngineStatus (nvlddm.cpp:5667): el planificador se la
- *    llama para los motores que no estan ociosos; el driver pone a 1 el bit
- *    Responsive si el motor esta avanzando y a 0 si esta colgado
- *    (miniport WDDM 1.3, CNvLScheduler::queryEngineStatus).
- *  - DxgkDdiResetEngine (nvlddm.cpp:5753): resetea un motor concreto y
- *    devuelve en LastAbortedFenceId la cerca del ultimo paquete abortionado.
- *
- * El layout de los argumentos es el del WDK 8.1 (d3dkmddi.h:4911 y :4931):
- * QueryEngineStatus = {NodeOrdinal, EngineOrdinal, EngineStatus} y
- * ResetEngine = {NodeOrdinal, EngineOrdinal, LastAbortedFenceId}.
- */
-typedef struct _WDDM_ARG_QUERYENGINESTATUS
-{
-    ULONG NodeOrdinal;        /* 0x00 */
-    ULONG EngineOrdinal;      /* 0x04 */
-    ULONG EngineStatus;       /* 0x08: bit 0 = Responsive */
-} WDDM_ARG_QUERYENGINESTATUS;
-
-typedef struct _WDDM_ARG_RESETENGINE
-{
-    ULONG NodeOrdinal;        /* 0x00 */
-    ULONG EngineOrdinal;      /* 0x04 */
-    ULONG LastAbortedFenceId; /* 0x08 */
-} WDDM_ARG_RESETENGINE;
-
-C_ASSERT(FIELD_OFFSET(WDDM_ARG_QUERYENGINESTATUS, EngineStatus) == 0x08);
-C_ASSERT(FIELD_OFFSET(WDDM_ARG_RESETENGINE, LastAbortedFenceId) == 0x08);
-
-/*
- * DxgWddmQueryEngineStatus: pregunta al driver si el motor esta avanzando.
- */
-NTSTATUS
-DxgWddmQueryEngineStatus(
-    _In_ ULONG NodeOrdinal,
-    _In_ ULONG EngineOrdinal,
-    _Out_ PBOOLEAN Responsive)
-{
-    WDDM_DDI QueryStatus = (WDDM_DDI)g_MiniportInitData.DxgkDdiQueryEngineStatus;
-    WDDM_ARG_QUERYENGINESTATUS Arg;
-    DXGKRNL_LOCKSTATE LockState;
-    NTSTATUS Status;
-
-    if (Responsive)
-        *Responsive = TRUE;
-
-    if (!DxgWddmDdiValid(QueryStatus))
-        return STATUS_NOT_SUPPORTED;
-
-    RtlZeroMemory(&Arg, sizeof(Arg));
-    Arg.NodeOrdinal = NodeOrdinal;
-    Arg.EngineOrdinal = EngineOrdinal;
-
-    DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
-    Status = QueryStatus(g_MiniportDeviceContext, &Arg);
-    DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
-
-    if (Responsive)
-        *Responsive = (Arg.EngineStatus & 1) ? TRUE : FALSE;
-
-    DPRINT1("DxgWddm: QueryEngineStatus(nodo %lu, motor %lu) -> 0x%lx, responsable %u\n",
-            NodeOrdinal, EngineOrdinal, (ULONG)Status,
-            (Arg.EngineStatus & 1) ? 1 : 0);
-
-    return Status;
-}
-
-/*
- * DxgWddmResetEngine: resetea un motor colgado.  El driver devuelve la cerca
- * del ultimo paquete que ha abortado, que es la que hay que dar por terminada
- * (el driver deja el motor listo para aceptar packets nuevos).
- */
-NTSTATUS
-DxgWddmResetEngine(
-    _In_ ULONG NodeOrdinal,
-    _In_ ULONG EngineOrdinal,
-    _Out_opt_ PULONG LastAbortedFenceId)
-{
-    WDDM_DDI Reset = (WDDM_DDI)g_MiniportInitData.DxgkDdiResetEngine;
-    WDDM_ARG_RESETENGINE Arg;
-    DXGKRNL_LOCKSTATE LockState;
-    NTSTATUS Status;
-
-    if (LastAbortedFenceId)
-        *LastAbortedFenceId = 0;
-
-    if (!DxgWddmDdiValid(Reset))
-        return STATUS_NOT_SUPPORTED;
-
-    RtlZeroMemory(&Arg, sizeof(Arg));
-    Arg.NodeOrdinal = NodeOrdinal;
-    Arg.EngineOrdinal = EngineOrdinal;
-
-    DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
-    Status = Reset(g_MiniportDeviceContext, &Arg);
-    DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
-
-    if (LastAbortedFenceId)
-        *LastAbortedFenceId = Arg.LastAbortedFenceId;
-
-    DPRINT1("DxgWddm: ResetEngine(nodo %lu, motor %lu) -> 0x%lx, ultima cerca abortada %lu\n",
-            NodeOrdinal, EngineOrdinal, (ULONG)Status, Arg.LastAbortedFenceId);
-
-    return Status;
-}
-
-/*
- * DxgWddmResetFromTimeout: el reset del adaptador entero.  El driver solo
- * admite STATUS_SUCCESS (nvlddm.cpp:3030), asi que un fallo se queda en la
- * traza: no se puede hacer nada mas con el adaptador.
- */
-NTSTATUS
-DxgWddmResetFromTimeout(VOID)
-{
-    WDDM_DDI_1 Reset = (WDDM_DDI_1)g_MiniportInitData.DxgkDdiResetFromTimeout;
-    DXGKRNL_LOCKSTATE LockState;
-    NTSTATUS Status;
-
-    if (!DxgWddmDdiValid(Reset))
-        return STATUS_NOT_SUPPORTED;
-
-    DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
-    Status = Reset(g_MiniportDeviceContext);
-    DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
-
-    DPRINT1("DxgWddm: ResetFromTimeout -> 0x%lx\n", (ULONG)Status);
-
-    return Status;
-}
-
-/*
- * DxgWddmRestartFromTimeout: el rearranque del adaptador despues del reset.
- */
-NTSTATUS
-DxgWddmRestartFromTimeout(VOID)
-{
-    WDDM_DDI_1 Restart = (WDDM_DDI_1)g_MiniportInitData.DxgkDdiRestartFromTimeout;
-    DXGKRNL_LOCKSTATE LockState;
-    NTSTATUS Status;
-
-    if (!DxgWddmDdiValid(Restart))
-        return STATUS_NOT_SUPPORTED;
-
-    DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
-    Status = Restart(g_MiniportDeviceContext);
-    DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
-
-    DPRINT1("DxgWddm: RestartFromTimeout -> 0x%lx\n", (ULONG)Status);
-
-    return Status;
-}
-
-static
-NTSTATUS
-DxgWddmPreemptContext(
-    _Inout_ PDXGKRNL_CONTEXT_ENTRY Context)
-{
-    WDDM_DDI Preempt = (WDDM_DDI)g_MiniportInitData.DxgkDdiPreemptCommand;
-    WDDM_ARG_PREEMPTCOMMAND PreemptArg;
-    DXGKRNL_LOCKSTATE LockState;
-    KIRQL OldIrql;
-    NTSTATUS Status;
-
-    if (!DxgWddmDdiValid(Preempt))
-        return STATUS_NOT_SUPPORTED;
-
-    if (Context->PreemptPending)
-        return STATUS_DEVICE_BUSY;
-
-    RtlZeroMemory(&PreemptArg, sizeof(PreemptArg));
-    PreemptArg.PreemptionFenceId = DxgWddmAllocateUserFence(&g_WddmPreemptFence, 1);
-    PreemptArg.NodeOrdinal = Context->NodeOrdinal;
-    PreemptArg.EngineOrdinal = Context->EngineOrdinal;
-    PreemptArg.Flags = 0;
-
-    Context->PreemptPending = TRUE;
-
-    DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
-    KeRaiseIrql(DISPATCH_LEVEL, &OldIrql);
-    Status = Preempt(g_MiniportDeviceContext, &PreemptArg);
-    KeLowerIrql(OldIrql);
-    DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
-
-    if (!NT_SUCCESS(Status))
-        Context->PreemptPending = FALSE;
-
-    DPRINT1("DxgWddm: preemption pedida al driver: nodo %lu, motor %lu, cerca %lu -> 0x%lx\n",
-            (ULONG)Context->NodeOrdinal, (ULONG)Context->EngineOrdinal,
-            (ULONG)PreemptArg.PreemptionFenceId, (ULONG)Status);
-
-    return Status;
-}
-
-/*
- * DxgWddmWaitContextFence: espera a que la GPU termine el trabajo que este
- * contexto le entrego antes.
- *
- * El buffer de DMA del contexto es UNO SOLO: lo escribe el driver (Render) y
- * lo lee la GPU.  Si el repositorio lo pone a cero mientras la GPU lo esta
- * leyendo, el comando que la GPU ejecuta es basura.  Por eso, antes de tocar
- * ese buffer, hay que esperar a la cerca que el driver pone en la
- * interrupcion DXGK_INTERRUPT_DMA_COMPLETED (dxgkrnlcb.c:2297).
- *
- * El mecanismo de cerca del driver puede no existir en un adaptador (si el
- * driver no avisa de ninguna DMA completada, DxgkIntDmaCompletedFence() se
- * queda en 0).  En ese caso no se espera y no se cambia nada: se mantiene el
- * comportamiento anterior y se deja traza, para no romper lo que ya funciona.
- *
- * Cuando la cerca llega, se sueltan los buffers de DMA apartados: la GPU ha
- * terminado todo lo que se le entrego de este contexto.
- */
-static
-NTSTATUS
-DxgWddmWaitContextFence(
-    _Inout_ PDXGKRNL_CONTEXT_ENTRY Context,
-    _In_ ULONG TimeoutMs,
-    _In_ BOOLEAN MayPreempt)
-{
-    NTSTATUS Status;
-    ULONG Fence = Context->LastSubmittedFence;
-
-    if (Fence == 0)
-        return STATUS_SUCCESS;
-
-    if (Context->FenceWaitUseless)
-    {
-        /*
-         * Antes se comprobo que el driver no avisaba de DMA completadas (o
-         * que no avisaba de las de este contexto).  No se espera: si el
-         * driver ha empezado a avisar, se vuelve a intentarlo.
-         */
-        if (DxgkIntDmaCompletedFence() == 0)
-            return STATUS_SUCCESS;
-        Context->FenceWaitUseless = FALSE;
-    }
-
-    Status = DxgkIntWaitForFence(Context->NodeOrdinal, Fence, TimeoutMs);
-    if (NT_SUCCESS(Status))
-    {
-        Context->FenceWaitUseful = TRUE;
-        Context->PreemptPending = FALSE;
-        DxgWddmReleaseRetiredDma(Context);
-        return STATUS_SUCCESS;
-    }
-
-    if (DxgkIntDmaCompletedFence() == 0)
-    {
-        /*
-         * El driver no ha avisado de NINGUNA DMA completada: en este
-         * adaptador no hay mecanismo de cerca.  No se espera mas y no se
-         * aparta el buffer (se comporta como antes), pero queda traza.
-         */
-        static volatile LONG NoFenceLogCount = 0;
-
-        Context->FenceWaitUseless = TRUE;
-
-        if (InterlockedIncrement(&NoFenceLogCount) <= 8)
-        {
-            DPRINT1("DxgWddm: el driver no ha avisado de ninguna DMA completada: el buffer de DMA del contexto %lu se reutiliza sin esperar (cerca %lu)\n",
-                    (ULONG)Context->hContext, (ULONG)Fence);
-        }
-        return STATUS_SUCCESS;
-    }
-
-    /* No hay salida temprana para el primer timeout de un contexto. Devolver
-     * exito aqui reutilizaba el DMA y ademas impedia llegar al TDR, incluso
-     * cuando el driver si estaba completando trabajo de otros contextos. */
-
-    if (!MayPreempt)
-        return STATUS_TIMEOUT;
-
-    /*
-     * La cerca no ha llegado y el driver si avisa de las finalizaciones:
-     * la GPU sigue con el trabajo anterior.  Se le pide que lo preempta.
-     */
-    DxgWddmPreemptContext(Context);
-
-    Status = DxgkIntWaitForFence(Context->NodeOrdinal, Fence, TimeoutMs);
-    if (NT_SUCCESS(Status))
-    {
-        Context->PreemptPending = FALSE;
-        DxgWddmReleaseRetiredDma(Context);
-        return STATUS_SUCCESS;
-    }
-
-    /*
-     * TDR: la preemption no ha servido y el trabajo sigue sin terminar.  Este
-     * es el punto donde un watchdog de Windows habria pedido el reset del
-     * motor.  Aqui no hay watchdog, asi que el disparador minimo es este
-     * mismo sitio: se pregunta al driver si el motor esta avanzando
-     * (DxgkDdiQueryEngineStatus, que el 365.19 implementa) y, si dice que
-     * no, se le pide el reset del motor (DxgkDdiResetEngine).
-     *
-     * Si el driver no sabe (no tiene la DDI o no contesta), no se hace nada:
-     * se mantiene el comportamiento anterior (STATUS_TIMEOUT) para no tocar
-     * lo que ya funciona.
-     */
-    if (Context->TdrChecks < WDDM_MAX_TDR_CHECKS)
-    {
-        BOOLEAN Responsive = TRUE;
-
-        Context->TdrChecks++;
-
-        Status = DxgWddmQueryEngineStatus(Context->NodeOrdinal,
-                                           Context->EngineOrdinal,
-                                           &Responsive);
-        if (NT_SUCCESS(Status) && !Responsive)
-        {
-            ULONG LastAborted = 0;
-
-            DPRINT1("DxgWddm: TDR: el motor %lu del nodo %lu no responde (cerca %lu): se pide el reset del motor\n",
-                    Context->EngineOrdinal, Context->NodeOrdinal, Fence);
-
-            Status = DxgWddmResetEngine(Context->NodeOrdinal,
-                                        Context->EngineOrdinal,
-                                        &LastAborted);
-            if (NT_SUCCESS(Status))
-            {
-                Context->TdrHung = TRUE;
-                Context->PreemptPending = FALSE;
-
-                /*
-                 * La cerca del trabajo abortionado la da el driver.  A partir
-                 * de aqui el motor esta listo paraAcceptar trabajo nuevo, asi
-                 * que el buffer de DMA se puede reutilizar.
-                 */
-                if (LastAborted)
-                    DPRINT1("DxgWddm: TDR: motor %lu reseteado, ultima cerca abortada %lu\n",
-                            Context->EngineOrdinal, LastAborted);
-                DxgWddmReleaseRetiredDma(Context);
-                return STATUS_SUCCESS;
-            }
-
-            /*
-             * El reset por motor no ha valido: se prueba el reset del
-             * adaptador entero (ResetFromTimeout + RestartFromTimeout), que
-             * es lo que hace el watchdog de Windows cuando el reset por motor
-             * no basta.
-             */
-            DPRINT1("DxgWddm: TDR: el reset del motor no ha valido (0x%lx): se pide el reset del adaptador\n",
-                    (ULONG)Status);
-            if (NT_SUCCESS(DxgWddmResetFromTimeout()))
-                DxgWddmRestartFromTimeout();
-        }
-    }
-
-    return STATUS_TIMEOUT;
-}
-
-/*
- * DxgWddmFillAllocationList: mete una asignacion del repositorio en la lista
- * de allocations que ve el miniport (DXGK_ALLOCATIONLIST).
- *
- * Lo que el driver hace con cada entrada (miniport WDDM 1.3):
- *
- *  - hDeviceSpecificAllocation: lo resuelve con toAllocReference() y saca de
- *    ahi la asignacion del driver (de la que saca su direccion de GPU).
- *  - SegmentId: el segmento donde vive la asignacion.
- *  - PhysicalAddress: el DESPLAZAMIENTO de la asignacion DENTRO del
- *    segmento.  El driver lo suma a la base logica del segmento para
- *    obtener la direccion de GPU que pone en el command buffer
- *    (miniport WDDM 1.3: getPatchOffset(SegmentId, PhysicalAddress), que en
- *    el 365.19 es el +0 de m_SegmentInfo[] mas el desplazamiento, objdump
- *    0xd3f5d).
- *
- * Por eso aqui va el desplazamiento del segmento (Alloc->SegmentAddress) y
- * no la direccion de GPU entera: la base la pone el driver.
- */
-static
-VOID
-DxgWddmFillAllocationList(
-    _Out_ WDDM_ALLOCATIONLIST *Entry,
-    _In_ PDXGKRNL_ALLOCATION_ENTRY Alloc,
-    _In_ BOOLEAN WriteOperation)
-{
-    Entry->hDeviceSpecificAllocation =
-        Alloc->MiniportDeviceAllocation ? Alloc->MiniportDeviceAllocation
-                                         : Alloc->MiniportAllocation;
-    Entry->WriteOperation = WriteOperation ? 1 : 0;
-    Entry->SegmentId = Alloc->SegmentId;
-    Entry->PhysicalAddress = Alloc->SegmentAddress;
-}
-
-/*
- * DxgWddmDeliverCommand: la entrega del trabajo a la GPU por el camino WDDM
- * 1.x: Render (el miniport escribe sus comandos en el buffer de DMA), Patch
- * (el miniport recibe la lista de parches que ha generado) y SubmitCommand
- * (el trabajo se manda a la GPU).
- *
- * Lo usan los dos caminos de entrada del command buffer: el de D3D9
- * (DxgWddmRender, con el command buffer que el UMD escribe en el buffer del
- * contexto) y el de D3D11 (DxgWddmSubmitCommand, con el command buffer que
- * el UMD ya escribio en una allocation).
- */
-static
-NTSTATUS
-DxgWddmDeliverCommand(
-    _Inout_ PDXGKRNL_CONTEXT_ENTRY Context,
-    _Inout_ WDDM_ARG_RENDER *pRenderArg,
-    _In_opt_ WDDM_ALLOCATIONLIST *pAllocList,
-    _In_ ULONG AllocCount,
-    _In_opt_ D3DDDI_PATCHLOCATIONLIST *pPatchIn,
-    _In_ ULONG PatchCount)
-{
-    WDDM_DDI RenderDdi = (WDDM_DDI)g_MiniportInitData.DxgkDdiRender;
-    WDDM_DDI PatchDdi = (WDDM_DDI)g_MiniportInitData.DxgkDdiPatch;
-    WDDM_DDI SubmitDdi = (WDDM_DDI)g_MiniportInitData.DxgkDdiSubmitCommand;
-    D3DDDI_PATCHLOCATIONLIST *PatchOut;
-    DXGKRNL_LOCKSTATE LockState;
-    NTSTATUS Status;
-    NTSTATUS FenceStatus;
-    ULONG Attempt;
-
-    if (!DxgWddmDdiValid(RenderDdi))
-        return STATUS_DEVICE_NOT_READY;
-
-    PatchOut = ExAllocatePoolWithTag(NonPagedPool,
-                                      Context->PatchLocationListSize * sizeof(D3DDDI_PATCHLOCATIONLIST),
-                                      WDDM_TAG);
-    if (!PatchOut)
-        return STATUS_NO_MEMORY;
-
-    RtlZeroMemory(PatchOut, Context->PatchLocationListSize * sizeof(D3DDDI_PATCHLOCATIONLIST));
-
-    pRenderArg->pAllocationList = pAllocList;
-    pRenderArg->AllocationListSize = AllocCount;
-    pRenderArg->pPatchLocationListIn = pPatchIn;
-    pRenderArg->PatchLocationListInSize = PatchCount;
-    pRenderArg->PatchLocationListOutSize = Context->PatchLocationListSize;
-
-    /*
-     * Las entregas del mismo contexto no se pisan: el buffer de DMA del
-     * contexto es uno solo y lo escriben el driver (Render) y la GPU
-     * (SubmitCommand).  Con dos hilos a la vez, uno pondria a cero el buffer
-     * mientras el otro esta en mitad de la secuencia Render -> Patch ->
-     * SubmitCommand.
-     */
-    DxgWddmEnsureDeliverMutex();
-    KeWaitForSingleObject(&g_WddmDeliverMutex, Executive, KernelMode, FALSE, NULL);
-
-    /*
-     * Antes de tocar el buffer de DMA hay que estar seguro de que la GPU ya
-     * ha terminado el trabajo anterior (punto 2 del encargo).  Si la cerca
-     * no llega, se espera mas y se preempta; si tampoco, se aparta el buffer
-     * viejo (el driver pide uno mas grande y este lo deja aparte) para no
-     * pisar lo que la GPU esta leyendo.
-     */
-    FenceStatus = DxgWddmWaitContextFence(Context, WDDM_DMA_FENCE_WAIT_MS, FALSE);
-    if (FenceStatus == STATUS_TIMEOUT)
-    {
-        FenceStatus = DxgWddmWaitContextFence(Context, WDDM_DMA_FENCE_WAIT_LONG_MS, TRUE);
-        if (FenceStatus == STATUS_TIMEOUT)
-        {
-            DPRINT1("DxgWddm: la cerca %lu del contexto %lu no ha llegado: se aparta el buffer de DMA para no pisarlo\n",
-                    (ULONG)Context->LastSubmittedFence, (ULONG)Context->hContext);
-
-            Status = DxgWddmGrowDmaBuffer(Context, Context->DmaBufferKernelSize);
-            if (!NT_SUCCESS(Status))
-            {
-                DPRINT1("DxgWddm: no se pudo apartar el buffer de DMA: 0x%lx\n", (ULONG)Status);
-                KeReleaseMutex(&g_WddmDeliverMutex, FALSE);
-                ExFreePoolWithTag(PatchOut, WDDM_TAG);
-                return Status;
-            }
-        }
-    }
-
-    /*
-     * El miniport puede decir que su comando no cabe en el buffer de DMA.
-     * Eso no es un error: el buffer se agranda y se le vuelve a llamar, con
-     * un tope de intentos para no entrar en un bucle.
-     */
-    for (Attempt = 0; Attempt <= WDDM_RENDER_DMA_RETRIES; Attempt++)
-    {
-        RtlZeroMemory(Context->DmaBufferKernel, Context->DmaBufferKernelSize);
-        RtlZeroMemory(Context->DmaPrivateKernel, Context->DmaBufferPrivateDataSize);
-        RtlZeroMemory(PatchOut, Context->PatchLocationListSize * sizeof(D3DDDI_PATCHLOCATIONLIST));
-
-        pRenderArg->pDmaBuffer = Context->DmaBufferKernel;
-        pRenderArg->DmaSize = Context->DmaBufferKernelSize;
-        pRenderArg->pDmaBufferPrivateData = Context->DmaPrivateKernel;
-        pRenderArg->DmaBufferPrivateDataSize = Context->DmaBufferPrivateDataSize;
-        pRenderArg->pPatchLocationListOut = PatchOut;
-        pRenderArg->MultipassOffset = 0;
-        pRenderArg->DmaBufferSegmentId = WDDM_APERTURE_SEGMENT;
-        pRenderArg->DmaBufferPhysicalAddress = Context->DmaBufferApertureOffset;
-
-        DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
-        Status = RenderDdi(Context->MiniportContext, pRenderArg);
-        DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
-
-        if (Status != WDDM_STATUS_INSUFFICIENT_DMA_BUFFER)
-            break;
-
-        if (Attempt == WDDM_RENDER_DMA_RETRIES ||
-            Context->DmaBufferKernelSize >= WDDM_MAX_DMA_BUFFER_SIZE)
-        {
-            DPRINT1("DxgWddm: el miniport pide un buffer de DMA mas grande y no hay mas sitio (intentos %lu, buffer %lu)\n",
-                    Attempt, Context->DmaBufferKernelSize);
-            break;
-        }
-
-        {
-            ULONG NewSize = Context->DmaBufferKernelSize * 2;
-
-            if (NewSize > WDDM_MAX_DMA_BUFFER_SIZE)
-                NewSize = WDDM_MAX_DMA_BUFFER_SIZE;
-
-            DPRINT1("DxgWddm: STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER: se amplia el buffer de DMA de %lu a %lu bytes\n",
-                    Context->DmaBufferKernelSize, NewSize);
-
-            Status = DxgWddmGrowDmaBuffer(Context, NewSize);
-            if (!NT_SUCCESS(Status))
-            {
-                DPRINT1("DxgWddm: no se pudo ampliar el buffer de DMA: 0x%lx\n", (ULONG)Status);
-                break;
-            }
-        }
-    }
-
-    if (NT_SUCCESS(Status))
-    {
-        static volatile LONG RenderLogCount = 0;
-        ULONG DmaWritten = (ULONG)((PUCHAR)pRenderArg->pDmaBuffer - (PUCHAR)Context->DmaBufferKernel);
-        ULONG PrivWritten = (ULONG)((PUCHAR)pRenderArg->pDmaBufferPrivateData - (PUCHAR)Context->DmaPrivateKernel);
-        ULONG PatchOutUsed = (ULONG)(pRenderArg->pPatchLocationListOut - PatchOut);
-        ULONG FenceId = DxgWddmAllocateUserFence(&g_WddmNextFence, 1001);
-        NTSTATUS PatchStatus = STATUS_SUCCESS;
-        NTSTATUS SubmitStatus = STATUS_SUCCESS;
-
-        /* nvlddmkm escribe su cabecera privada en pDmaBufferPrivateData sin avanzar el puntero */
-        if (PrivWritten == 0 || PrivWritten > Context->DmaBufferPrivateDataSize)
-            PrivWritten = Context->DmaBufferPrivateDataSize;
-
-        if (DmaWritten > 0 && DmaWritten <= Context->DmaBufferKernelSize)
-        {
-            if (DxgWddmDdiValid(PatchDdi))
-            {
-                WDDM_ARG_PATCH PatchArg;
-                D3DDDI_PATCHLOCATIONLIST *PatchList;
-                ULONG PatchEntries;
-
-                /*
-                 * La lista de parches que se le da al miniport es la que
-                 * genero el UMD (pPatchIn): el driver la copia a su lista de
-                 * salida durante el Render (miniport WDDM 1.3) y la aplica
-                 * el mismo en el Patch (miniport WDDM 1.3), escribiendo en
-                 * el command buffer la direccion de GPU de cada asignacion.
-                 *
-                 * PatchLocationListSubmissionStart y
-                 * PatchLocationListSubmissionLength son un INDICE y un
-                 * NUMERO DE ENTRADAS, no bytes: el 365.19 multiplica el
-                 * indice por 0x18 (objdump 0xd415a, imul $0x18) y lo usa
-                 * sobre pPatchLocationList.
-                 */
-                PatchList = PatchOut;
-                PatchEntries = PatchOutUsed;
-
-                if (PatchCount > 0)
-                {
-                    ULONG Index;
-                    BOOLEAN Valid = (pAllocList != NULL && AllocCount > 0);
-
-                    /*
-                     * Cada entrada de parche busca su asignacion por el
-                     * AllocationIndex.  Si el indice se sale de la lista de
-                     * allocations, el driver leeria fuera de ella: mejor
-                     * quedarse sin parches que dejar que el driver lea de mas.
-                     */
-                    for (Index = 0; Valid && Index < PatchCount; Index++)
-                    {
-                        if (pPatchIn[Index].AllocationIndex >= AllocCount)
-                            Valid = FALSE;
-                    }
-
-                    if (Valid)
-                    {
-                        PatchList = pPatchIn;
-                        PatchEntries = PatchCount;
-                    }
-                    else
-                    {
-                        DPRINT1("DxgWddm: la lista de parches no encaja con la de allocations (parches %lu, allocations %lu): no se parchea\n",
-                                (ULONG)PatchCount, (ULONG)AllocCount);
-                        PatchList = NULL;
-                        PatchEntries = 0;
-                    }
-                }
-
-                RtlZeroMemory(&PatchArg, sizeof(PatchArg));
-                PatchArg.hContext = Context->MiniportContext;
-                PatchArg.DmaBufferSegmentId = WDDM_APERTURE_SEGMENT;
-                PatchArg.DmaBufferPhysicalAddress = Context->DmaBufferApertureOffset;
-                PatchArg.pDmaBuffer = Context->DmaBufferKernel;
-                PatchArg.DmaBufferSize = Context->DmaBufferKernelSize;
-                PatchArg.DmaBufferSubmissionStartOffset = 0;
-                PatchArg.DmaBufferSubmissionEndOffset = DmaWritten;
-                PatchArg.pDmaBufferPrivateData = Context->DmaPrivateKernel;
-                PatchArg.DmaBufferPrivateDataSize = Context->DmaBufferPrivateDataSize;
-                PatchArg.DmaBufferPrivateDataSubmissionStartOffset = 0;
-                PatchArg.DmaBufferPrivateDataSubmissionEndOffset = PrivWritten;
-                PatchArg.pAllocationList = pAllocList;
-                PatchArg.AllocationListSize = AllocCount;
-                PatchArg.pPatchLocationList = PatchList;
-                PatchArg.PatchLocationListSize = Context->PatchLocationListSize;
-                PatchArg.PatchLocationListSubmissionStart = 0;
-                PatchArg.PatchLocationListSubmissionLength = PatchEntries;
-                PatchArg.SubmissionFenceId = FenceId;
-                PatchArg.Flags = 0;
-                PatchArg.EngineOrdinal = Context->EngineOrdinal;
-
-                DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
-                Status = PatchDdi(g_MiniportDeviceContext, &PatchArg);
-                DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
-                PatchStatus = Status;
-            }
-
-            if (NT_SUCCESS(Status) && DxgWddmDdiValid(SubmitDdi))
-            {
-                WDDM_ARG_SUBMITCOMMAND SubmitArg;
-                KIRQL OldIrql;
-
-                RtlZeroMemory(&SubmitArg, sizeof(SubmitArg));
-                SubmitArg.hContext = Context->MiniportContext;
-                SubmitArg.DmaBufferSegmentId = WDDM_APERTURE_SEGMENT;
-                SubmitArg.DmaBufferPhysicalAddress = Context->DmaBufferApertureOffset;
-                SubmitArg.DmaBufferSize = Context->DmaBufferKernelSize;
-                SubmitArg.DmaBufferSubmissionStartOffset = 0;
-                SubmitArg.DmaBufferSubmissionEndOffset = DmaWritten;
-                SubmitArg.pDmaBufferPrivateData = Context->DmaPrivateKernel;
-                SubmitArg.DmaBufferPrivateDataSize = Context->DmaBufferPrivateDataSize;
-                SubmitArg.DmaBufferPrivateDataSubmissionStartOffset = 0;
-                SubmitArg.DmaBufferPrivateDataSubmissionEndOffset = PrivWritten;
-                SubmitArg.SubmissionFenceId = FenceId;
-                SubmitArg.Flags = 0;
-                SubmitArg.EngineOrdinal = Context->EngineOrdinal;
-                SubmitArg.DmaBufferVirtualAddress = WDDM_APERTURE_GPU_BASE + Context->DmaBufferApertureOffset;
-                SubmitArg.NodeOrdinal = Context->NodeOrdinal;
-
-                KeMemoryBarrier();
-                KeRaiseIrql(DISPATCH_LEVEL, &OldIrql);
-                Status = SubmitDdi(g_MiniportDeviceContext, &SubmitArg);
-                KeLowerIrql(OldIrql);
-                SubmitStatus = Status;
-
-                if (NT_SUCCESS(Status))
-                    Context->LastSubmittedFence = FenceId;
-            }
-        }
-
-        if (!NT_SUCCESS(Status) || InterlockedIncrement(&RenderLogCount) <= 16)
-        {
-            DPRINT1("DxgWddm: Render(ctx=0x%lx cmd=%lu alloc=%lu patch=%lu) dma=%lu patchOut=%lu patch=0x%lx submit=0x%lx fence=%lu nodo=%lu motor=%lu\n",
-                    (ULONG)Context->hContext, (ULONG)pRenderArg->CommandLength, AllocCount, PatchCount,
-                    DmaWritten, PatchOutUsed, (ULONG)PatchStatus, (ULONG)SubmitStatus, FenceId,
-                    Context->NodeOrdinal, Context->EngineOrdinal);
-            if (RenderLogCount <= 2 && NT_SUCCESS(SubmitStatus))
-            {
-                const ULONG *Dw = (const ULONG *)Context->DmaBufferKernel;
-                LARGE_INTEGER Delay;
-                ULONG i;
-
-                DPRINT1("DxgWddm:   dma[0..3]=%08lx %08lx %08lx %08lx\n",
-                        Dw[0], Dw[1], Dw[2], Dw[3]);
-                for (i = 0; i < min(PatchOutUsed, 4UL); i++)
-                {
-                    DPRINT1("DxgWddm:   po[%lu] al=%u drv=0x%x alOff=0x%x pOff=0x%x\n",
-                            i, PatchOut[i].AllocationIndex, PatchOut[i].DriverId,
-                            PatchOut[i].AllocationOffset, PatchOut[i].PatchOffset);
-                }
-                Delay.QuadPart = -500000LL; /* 50 ms */
-                KeDelayExecutionThread(KernelMode, FALSE, &Delay);
-                DxgkIntNvLogDelta("Render+Submit");
-                DxgkIntProbeGpuFault("Render+Submit");
-                DxgkIntProbeChannels("Render+Submit");
-            }
-        }
-    }
-
-    ExFreePoolWithTag(PatchOut, WDDM_TAG);
-    return Status;
-}
-
 NTSTATUS
 DxgWddmRender(
     _Inout_ PDXGKRNL_CONTEXT_ENTRY Context,
     _Inout_ D3DKMT_RENDER *pRender)
 {
+    WDDM_DDI RenderDdi = (WDDM_DDI)g_MiniportInitData.DxgkDdiRender;
+    WDDM_DDI PatchDdi = (WDDM_DDI)g_MiniportInitData.DxgkDdiPatch;
+    WDDM_DDI SubmitDdi = (WDDM_DDI)g_MiniportInitData.DxgkDdiSubmitCommand;
     PUCHAR CmdCopy = NULL;
     SIZE_T CmdCopyLen = 0;
     WDDM_ALLOCATIONLIST *DxgAllocList = NULL;
     D3DDDI_PATCHLOCATIONLIST *PatchIn = NULL;
+    D3DDDI_PATCHLOCATIONLIST *PatchOut = NULL;
     ULONG AllocCount = pRender->AllocationCount;
     ULONG PatchCount = pRender->PatchLocationCount;
     WDDM_ARG_RENDER RenderArg;
+    DXGKRNL_LOCKSTATE LockState;
     NTSTATUS Status = STATUS_SUCCESS;
     ULONG i;
 
-    if (!Context->MiniportContext || !Context->DmaBufferKernel)
-        return STATUS_DEVICE_NOT_READY;
-
-    /*
-     * Contrato WDDM 1.x: no hay DxgkDdiRender de superficie (el del modelo
-     * WDDM 2.0). El equivalente de WDDM 1.x es DxgkDdiRenderKm (GDI hardware
-     * acceleration), que este puente todavia no implementa: la operacion se
-     * deja sin hacer con una traza explicita, en vez de fingir que se hizo.
-     */
-    if (DxgkMiniportIsWddm1x())
-    {
-        DPRINT1("DxgWddm: miniport WDDM 1.x: sin DxgkDdiRender de superficie, no se hace nada\n");
-        return STATUS_NOT_SUPPORTED;
-    }
-
-    if (!DxgWddmDdiValid((WDDM_DDI)g_MiniportInitData.DxgkDdiRender))
+    if (!Context->MiniportContext || !Context->DmaBufferKernel || !DxgWddmDdiValid(RenderDdi))
         return STATUS_DEVICE_NOT_READY;
 
     if (pRender->CommandLength > Context->DmaBufferSize ||
@@ -3182,7 +1673,11 @@ DxgWddmRender(
             PDXGKRNL_ALLOCATION_ENTRY Alloc = DxgIntAllocationFind(TmpAl[i].hAllocation);
             if (Alloc)
             {
-                DxgWddmFillAllocationList(&DxgAllocList[i], Alloc, TmpAl[i].WriteOperation);
+                DxgAllocList[i].hDeviceSpecificAllocation =
+                    Alloc->MiniportDeviceAllocation ? Alloc->MiniportDeviceAllocation : Alloc->MiniportAllocation;
+                DxgAllocList[i].WriteOperation = TmpAl[i].WriteOperation;
+                DxgAllocList[i].SegmentId = Alloc->SegmentId;
+                DxgAllocList[i].PhysicalAddress = Alloc->SegmentAddress;
             }
         }
         ExFreePoolWithTag(TmpAl, WDDM_TAG);
@@ -3221,14 +1716,147 @@ DxgWddmRender(
             goto Cleanup;
     }
 
+    PatchOut = ExAllocatePoolWithTag(NonPagedPool,
+                                     Context->PatchLocationListSize * sizeof(D3DDDI_PATCHLOCATIONLIST),
+                                     WDDM_TAG);
+    if (!PatchOut)
+    {
+        Status = STATUS_NO_MEMORY;
+        goto Cleanup;
+    }
+    RtlZeroMemory(PatchOut, Context->PatchLocationListSize * sizeof(D3DDDI_PATCHLOCATIONLIST));
+    RtlZeroMemory(Context->DmaBufferKernel, Context->DmaBufferSize);
+    RtlZeroMemory(Context->DmaPrivateKernel, Context->DmaBufferPrivateDataSize);
+
     RtlZeroMemory(&RenderArg, sizeof(RenderArg));
     RenderArg.pCommand = CmdCopy;
     RenderArg.CommandLength = pRender->CommandLength;
+    RenderArg.pDmaBuffer = Context->DmaBufferKernel;
+    RenderArg.DmaSize = Context->DmaBufferSize;
+    RenderArg.pDmaBufferPrivateData = Context->DmaPrivateKernel;
+    RenderArg.DmaBufferPrivateDataSize = Context->DmaBufferPrivateDataSize;
+    RenderArg.pAllocationList = DxgAllocList;
+    RenderArg.AllocationListSize = AllocCount;
+    RenderArg.pPatchLocationListIn = PatchIn;
+    RenderArg.PatchLocationListInSize = PatchCount;
+    RenderArg.pPatchLocationListOut = PatchOut;
+    RenderArg.PatchLocationListOutSize = Context->PatchLocationListSize;
+    RenderArg.MultipassOffset = 0;
+    RenderArg.DmaBufferSegmentId = WDDM_APERTURE_SEGMENT;
+    RenderArg.DmaBufferPhysicalAddress = Context->DmaBufferApertureOffset;
 
-    Status = DxgWddmDeliverCommand(Context, &RenderArg, DxgAllocList, AllocCount,
-                                    PatchIn, PatchCount);
+    DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
+    Status = RenderDdi(Context->MiniportContext, &RenderArg);
+    DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
 
-    if (!NT_SUCCESS(Status))
+    if (NT_SUCCESS(Status))
+    {
+        static volatile LONG RenderLogCount = 0;
+        ULONG DmaWritten = (ULONG)((PUCHAR)RenderArg.pDmaBuffer - (PUCHAR)Context->DmaBufferKernel);
+        ULONG PrivWritten = (ULONG)((PUCHAR)RenderArg.pDmaBufferPrivateData - (PUCHAR)Context->DmaPrivateKernel);
+        ULONG PatchOutUsed = (ULONG)(RenderArg.pPatchLocationListOut - PatchOut);
+        ULONG FenceId = (ULONG)InterlockedIncrement(&g_WddmNextFence);
+        NTSTATUS PatchStatus = STATUS_SUCCESS;
+        NTSTATUS SubmitStatus = STATUS_SUCCESS;
+
+        /* nvlddmkm escribe su cabecera privada en pDmaBufferPrivateData sin avanzar el puntero */
+        if (PrivWritten == 0 || PrivWritten > Context->DmaBufferPrivateDataSize)
+            PrivWritten = Context->DmaBufferPrivateDataSize;
+
+        if (DmaWritten > 0 && DmaWritten <= Context->DmaBufferSize)
+        {
+            if (DxgWddmDdiValid(PatchDdi))
+            {
+                WDDM_ARG_PATCH PatchArg;
+
+                RtlZeroMemory(&PatchArg, sizeof(PatchArg));
+                PatchArg.hContext = Context->MiniportContext;
+                PatchArg.DmaBufferSegmentId = WDDM_APERTURE_SEGMENT;
+                PatchArg.DmaBufferPhysicalAddress = Context->DmaBufferApertureOffset;
+                PatchArg.pDmaBuffer = Context->DmaBufferKernel;
+                PatchArg.DmaBufferSize = Context->DmaBufferSize;
+                PatchArg.DmaBufferSubmissionStartOffset = 0;
+                PatchArg.DmaBufferSubmissionEndOffset = DmaWritten;
+                PatchArg.pDmaBufferPrivateData = Context->DmaPrivateKernel;
+                PatchArg.DmaBufferPrivateDataSize = Context->DmaBufferPrivateDataSize;
+                PatchArg.DmaBufferPrivateDataSubmissionStartOffset = 0;
+                PatchArg.DmaBufferPrivateDataSubmissionEndOffset = PrivWritten;
+                PatchArg.pAllocationList = DxgAllocList;
+                PatchArg.AllocationListSize = AllocCount;
+                PatchArg.pPatchLocationList = PatchOut;
+                PatchArg.PatchLocationListSize = Context->PatchLocationListSize;
+                PatchArg.PatchLocationListSubmissionStart = 0;
+                PatchArg.PatchLocationListSubmissionLength = PatchOutUsed;
+                PatchArg.SubmissionFenceId = FenceId;
+                PatchArg.Flags = 0;
+                PatchArg.EngineOrdinal = 0;
+
+                DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
+                Status = PatchDdi(g_MiniportDeviceContext, &PatchArg);
+                DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
+                PatchStatus = Status;
+            }
+
+            if (NT_SUCCESS(Status) && DxgWddmDdiValid(SubmitDdi))
+            {
+                WDDM_ARG_SUBMITCOMMAND SubmitArg;
+                KIRQL OldIrql;
+
+                RtlZeroMemory(&SubmitArg, sizeof(SubmitArg));
+                SubmitArg.hContext = Context->MiniportContext;
+                SubmitArg.DmaBufferSegmentId = WDDM_APERTURE_SEGMENT;
+                SubmitArg.DmaBufferPhysicalAddress = Context->DmaBufferApertureOffset;
+                SubmitArg.DmaBufferSize = Context->DmaBufferSize;
+                SubmitArg.DmaBufferSubmissionStartOffset = 0;
+                SubmitArg.DmaBufferSubmissionEndOffset = DmaWritten;
+                SubmitArg.pDmaBufferPrivateData = Context->DmaPrivateKernel;
+                SubmitArg.DmaBufferPrivateDataSize = Context->DmaBufferPrivateDataSize;
+                SubmitArg.DmaBufferPrivateDataSubmissionStartOffset = 0;
+                SubmitArg.DmaBufferPrivateDataSubmissionEndOffset = PrivWritten;
+                SubmitArg.SubmissionFenceId = FenceId;
+                SubmitArg.Flags = 0;
+                SubmitArg.EngineOrdinal = 0;
+                SubmitArg.DmaBufferVirtualAddress = WDDM_APERTURE_GPU_BASE + Context->DmaBufferApertureOffset;
+                SubmitArg.NodeOrdinal = Context->NodeOrdinal;
+
+                KeMemoryBarrier();
+                KeRaiseIrql(DISPATCH_LEVEL, &OldIrql);
+                Status = SubmitDdi(g_MiniportDeviceContext, &SubmitArg);
+                KeLowerIrql(OldIrql);
+                SubmitStatus = Status;
+
+                if (NT_SUCCESS(Status))
+                    Context->LastSubmittedFence = FenceId;
+            }
+        }
+
+        if (!NT_SUCCESS(Status) || InterlockedIncrement(&RenderLogCount) <= 16)
+        {
+            DPRINT1("DxgWddm: Render(ctx=0x%lx cmd=%lu alloc=%lu patch=%lu) dma=%lu patchOut=%lu patch=0x%lx submit=0x%lx fence=%lu\n",
+                    (ULONG)Context->hContext, (ULONG)pRender->CommandLength, AllocCount, PatchCount,
+                    DmaWritten, PatchOutUsed, (ULONG)PatchStatus, (ULONG)SubmitStatus, FenceId);
+            if (RenderLogCount <= 2 && NT_SUCCESS(SubmitStatus))
+            {
+                const ULONG *Dw = (const ULONG *)Context->DmaBufferKernel;
+                LARGE_INTEGER Delay;
+
+                DPRINT1("DxgWddm:   dma[0..3]=%08lx %08lx %08lx %08lx\n",
+                        Dw[0], Dw[1], Dw[2], Dw[3]);
+                for (i = 0; i < min(PatchOutUsed, 4UL); i++)
+                {
+                    DPRINT1("DxgWddm:   po[%lu] al=%u drv=0x%x alOff=0x%x pOff=0x%x\n",
+                            i, PatchOut[i].AllocationIndex, PatchOut[i].DriverId,
+                            PatchOut[i].AllocationOffset, PatchOut[i].PatchOffset);
+                }
+                Delay.QuadPart = -500000LL; /* 50 ms */
+                KeDelayExecutionThread(KernelMode, FALSE, &Delay);
+                DxgkIntNvLogDelta("Render+Submit");
+                DxgkIntProbeGpuFault("Render+Submit");
+                DxgkIntProbeChannels("Render+Submit");
+            }
+        }
+    }
+    else
     {
         static volatile LONG RenderFailLogCount = 0;
         DPRINT1("DxgWddm: DxgkDdiRender(ctx=0x%lx off=%lu cmd=%lu alloc=%lu patch=%lu fl=0x%lx) FALLO 0x%lx\n",
@@ -3274,257 +1902,10 @@ DxgWddmRender(
     }
 
 Cleanup:
+    if (PatchOut) ExFreePoolWithTag(PatchOut, WDDM_TAG);
     if (PatchIn) ExFreePoolWithTag(PatchIn, WDDM_TAG);
     if (DxgAllocList) ExFreePoolWithTag(DxgAllocList, WDDM_TAG);
     if (CmdCopy) ExFreePoolWithTag(CmdCopy, WDDM_TAG);
-    return Status;
-}
-
-/*
- * DxgWddmFindAllocationByGpuVa: la allocation que contiene una direccion de
- * GPU. El command buffer de D3D11 vive en una allocation, y su direccion de
- * GPU es lo unico que dice de que contexto es el envio (D3DKMT_SUBMITCOMMAND
- * no lleva hAdapter ni hContext).
- */
-static
-PDXGKRNL_ALLOCATION_ENTRY
-DxgWddmFindAllocationByGpuVa(
-    _In_ ULONGLONG GpuVa,
-    _Out_ PULONG pIndex)
-{
-    ULONG Index;
-
-    for (Index = 0; Index < DXGKRNL_MAX_ALLOCATIONS; Index++)
-    {
-        PDXGKRNL_ALLOCATION_ENTRY Alloc = &DxgAllocations[Index];
-
-        if (!Alloc->InUse || !Alloc->GpuVirtualAddress)
-            continue;
-
-        if (Alloc->GpuVirtualAddress == GpuVa ||
-            (GpuVa > Alloc->GpuVirtualAddress &&
-             GpuVa - Alloc->GpuVirtualAddress < Alloc->Size))
-        {
-            if (pIndex)
-                *pIndex = Index;
-            return Alloc;
-        }
-    }
-
-    return NULL;
-}
-
-/*
- * DxgWddmSubmitCommand: el envio del command buffer de D3D11 (WDDM 1.2).
- *
- * El UMD ya ha escrito el command buffer en una allocation y pasa su
- * direccion de GPU. En Windows el planificador (VidSch) lo recibe, ejecuta
- * el manejador de parches y lo entrega al miniport por el camino WDDM 1.x
- * (Render -> Patch -> SubmitCommand).
- *
- * La lista de allocations que ve el miniport se construye con lo que el
- * UMD dice en el propio SubmitCommand:
- *
- *  - la allocation donde vive el command buffer (la que se encuentra por la
- *    direccion de GPU que pasa el UMD), y
- *  - las WrittenPrimaries, que son las superficies que el comando escribe.
- *
- * Con la lista de allocations, el driver puede resolver los handles de sus
- * propias asignaciones (toAllocReference, miniport WDDM 1.3) y calcular la
- * direccion de GPU de cada una.  Lo que NO se puede todavia es la lista de
- * parches: D3DKMT_SUBMITCOMMAND no lleva ninguna, y el manejador de parches
- * (el codigo del UMD que el OS ejecuta antes del SubmitCommand en Windows)
- * no existe en este arbol.  Queda con traza y documentado en el plan
- * (3.4.4.2): sin parches, las direcciones que el comando usa son las que
- * el UMD escribio, no las que el OS resolvio.
- */
-NTSTATUS
-DxgWddmSubmitCommand(
-    _In_ const D3DKMT_SUBMITCOMMAND *pSubmit)
-{
-    PDXGKRNL_ALLOCATION_ENTRY Alloc;
-    D3DKMT_HANDLE AllocHandle = 0;
-    ULONG AllocIndex = 0;
-    PDXGKRNL_CONTEXT_ENTRY Context = NULL;
-    PVOID KernelView = NULL;
-    PUCHAR CmdCopy = NULL;
-    SIZE_T CmdCopyLen;
-    ULONG CmdOffset = 0;
-    WDDM_ARG_RENDER RenderArg;
-    WDDM_ALLOCATIONLIST *DxgAllocList = NULL;
-    ULONG DxgAllocCount = 0;
-    ULONG MaxAlloc;
-    ULONG NumPrimaries;
-    NTSTATUS Status;
-    ULONG Index;
-    static volatile LONG SubmitLogCount = 0;
-
-    if (!pSubmit)
-        return STATUS_INVALID_PARAMETER;
-
-    if (!DxgkMiniportIsWddm())
-        return STATUS_PROCEDURE_NOT_FOUND;
-
-    if (pSubmit->CommandLength == 0 || pSubmit->Commands == 0)
-        return STATUS_INVALID_PARAMETER;
-
-    Alloc = DxgWddmFindAllocationByGpuVa(pSubmit->Commands, &AllocIndex);
-    if (!Alloc)
-    {
-        DPRINT1("DxgWddm: SubmitCommand: la direccion de GPU 0x%llx no es de ninguna allocation\n",
-                pSubmit->Commands);
-        return STATUS_INVALID_PARAMETER;
-    }
-
-    AllocHandle = DXGKRNL_ALLOCATION_HANDLE_TAG | (AllocIndex + 1);
-
-    if (Alloc->OwnerProcessId != PsGetCurrentProcessId())
-        return STATUS_INVALID_HANDLE;
-
-    /* El contexto es el del device al que pertenece la allocation. */
-    for (Index = 0; Index < DXGKRNL_MAX_CONTEXTS; Index++)
-    {
-        PDXGKRNL_CONTEXT_ENTRY Candidate = &DxgContexts[Index];
-
-        if (!Candidate->InUse || Candidate->hDevice != Alloc->hDevice)
-            continue;
-
-        if (Candidate->OwnerProcessId != PsGetCurrentProcessId())
-            continue;
-
-        Context = Candidate;
-        break;
-    }
-
-    if (!Context)
-    {
-        DPRINT1("DxgWddm: SubmitCommand: la allocation 0x%lx (gpu 0x%llx) no tiene contexto\n",
-                (ULONG)AllocHandle, pSubmit->Commands);
-        return STATUS_INVALID_HANDLE;
-    }
-
-    if (!Context->MiniportContext || !Context->DmaBufferKernel)
-        return STATUS_DEVICE_NOT_READY;
-
-    /*
-     * El command buffer esta en la memoria de la allocation. Se trae a
-     * memoria del kernel para poderlo pasar al miniport (que lo lee en su
-     * propio espacio, como haria en Windows con el buffer del UMD).
-     */
-    if (!Alloc->BackingMdl)
-    {
-        DPRINT1("DxgWddm: SubmitCommand: la allocation 0x%lx no tiene paginas en CPU\n",
-                (ULONG)AllocHandle);
-        return STATUS_NOT_SUPPORTED;
-    }
-
-    /* El command buffer puede empezar dentro de la allocation, no en su
-     * principio: el desplazamiento es el mismo en el espacio de la GPU y en
-     * las paginas de la allocation. */
-    if (pSubmit->Commands < Alloc->GpuVirtualAddress)
-        return STATUS_INVALID_PARAMETER;
-
-    CmdOffset = (ULONG)(pSubmit->Commands - Alloc->GpuVirtualAddress);
-    if (CmdOffset >= Alloc->Size)
-    {
-        DPRINT1("DxgWddm: SubmitCommand: el command buffer (gpu 0x%llx) esta fuera de la allocation 0x%lx\n",
-                pSubmit->Commands, (ULONG)AllocHandle);
-        return STATUS_INVALID_PARAMETER;
-    }
-
-    CmdCopyLen = pSubmit->CommandLength;
-    if (CmdCopyLen > Alloc->Size - CmdOffset)
-    {
-        CmdCopyLen = (ULONG)(Alloc->Size - CmdOffset);
-        DPRINT1("DxgWddm: SubmitCommand: el command buffer (%lu bytes) no cabe en la allocation 0x%lx: se recorta a %lu\n",
-                (ULONG)pSubmit->CommandLength, (ULONG)AllocHandle, CmdCopyLen);
-    }
-
-    if (CmdCopyLen == 0)
-        return STATUS_INVALID_PARAMETER;
-
-    KernelView = MmMapLockedPagesSpecifyCache(Alloc->BackingMdl,
-                                               KernelMode,
-                                               Alloc->WriteCombined ? MmWriteCombined : MmCached,
-                                               NULL,
-                                               FALSE,
-                                               NormalPagePriority);
-    if (!KernelView)
-        return STATUS_INSUFFICIENT_RESOURCES;
-
-    CmdCopy = ExAllocatePoolWithTag(NonPagedPool, CmdCopyLen, WDDM_TAG);
-    if (!CmdCopy)
-    {
-        MmUnmapLockedPages(KernelView, Alloc->BackingMdl);
-        return STATUS_NO_MEMORY;
-    }
-
-    RtlCopyMemory(CmdCopy, (PUCHAR)KernelView + CmdOffset, CmdCopyLen);
-    MmUnmapLockedPages(KernelView, Alloc->BackingMdl);
-
-    /*
-     * La lista de allocations que ve el miniport: la del command buffer y las
-     * WrittenPrimaries.  El miniport la usa para resolver los handles de sus
-     * asignaciones y para saber que resources toca el comando.
-     */
-    MaxAlloc = Context->AllocationListSize ? Context->AllocationListSize : 1;
-    NumPrimaries = pSubmit->NumPrimaries;
-    if (NumPrimaries > D3DDDI_MAX_WRITTEN_PRIMARIES)
-        NumPrimaries = D3DDDI_MAX_WRITTEN_PRIMARIES;
-    if (MaxAlloc > (NumPrimaries + 1))
-        MaxAlloc = NumPrimaries + 1;
-
-    DxgAllocList = ExAllocatePoolWithTag(NonPagedPool,
-                                          MaxAlloc * sizeof(WDDM_ALLOCATIONLIST),
-                                          WDDM_TAG);
-    if (!DxgAllocList)
-    {
-        ExFreePoolWithTag(CmdCopy, WDDM_TAG);
-        return STATUS_NO_MEMORY;
-    }
-
-    RtlZeroMemory(DxgAllocList, MaxAlloc * sizeof(WDDM_ALLOCATIONLIST));
-
-    /* La allocation del command buffer: el UMD escribe en ella, no la GPU. */
-    DxgWddmFillAllocationList(&DxgAllocList[0], Alloc, FALSE);
-    DxgAllocCount = 1;
-
-    /* Las superficies que el comando escribe. */
-    for (Index = 0; Index < NumPrimaries && DxgAllocCount < MaxAlloc; Index++)
-    {
-        PDXGKRNL_ALLOCATION_ENTRY Primary =
-            DxgIntAllocationFind(pSubmit->WrittenPrimaries[Index]);
-
-        if (!Primary)
-            continue;
-
-        DxgWddmFillAllocationList(&DxgAllocList[DxgAllocCount], Primary, TRUE);
-        DxgAllocCount++;
-    }
-
-    if (InterlockedIncrement(&SubmitLogCount) <= 16)
-    {
-        DPRINT1("DxgWddm: SubmitCommand: allocations %lu de %lu declaradas (command buffer + %lu written primaries)\n",
-                (ULONG)DxgAllocCount, (ULONG)MaxAlloc, (ULONG)NumPrimaries);
-    }
-
-    RtlZeroMemory(&RenderArg, sizeof(RenderArg));
-    RenderArg.pCommand = CmdCopy;
-    RenderArg.CommandLength = (UINT)CmdCopyLen;
-
-    Status = DxgWddmDeliverCommand(Context, &RenderArg, DxgAllocList, DxgAllocCount,
-                                    NULL, 0);
-
-    if (InterlockedIncrement(&SubmitLogCount) <= 16)
-    {
-        DPRINT1("DxgWddm: SubmitCommand(gpu=0x%llx len=%lu ctx=0x%lx nodo=%lu motor=%lu alloc=%lu) -> 0x%lx\n",
-                pSubmit->Commands, (ULONG)CmdCopyLen, (ULONG)Context->hContext,
-                Context->NodeOrdinal, Context->EngineOrdinal, (ULONG)DxgAllocCount,
-                (ULONG)Status);
-    }
-
-    ExFreePoolWithTag(DxgAllocList, WDDM_TAG);
-    ExFreePoolWithTag(CmdCopy, WDDM_TAG);
     return Status;
 }
 
@@ -3550,25 +1931,8 @@ DxgWddmPresent(
     NTSTATUS SubmitStatus = STATUS_SUCCESS;
     ULONG DmaWritten = 0, PatchOutUsed = 0, FenceId = 0;
 
-    if (!Context || !Context->MiniportContext || !Context->DmaBufferKernel)
-    {
-        return STATUS_NOT_SUPPORTED;
-    }
-
-    /*
-     * Contrato WDDM 1.x: no hay DxgkDdiPresent de superficie (el del modelo
-     * WDDM 2.0). En WDDM 1.x la presentacion va por el camino del VidPn
-     * (DxgkDdiSetVidPnSourceAddress + DxgkDdiCommitVidPn), que es el que
-     * usa el puente de presentacion. Aqui la operacion se deja sin hacer con
-     * una traza explicita.
-     */
-    if (DxgkMiniportIsWddm1x())
-    {
-        DPRINT1("DxgWddm: miniport WDDM 1.x: sin DxgkDdiPresent de superficie, no se hace nada\n");
-        return STATUS_NOT_SUPPORTED;
-    }
-
-    if (!DxgWddmDdiValid(PresentDdi))
+    if (!Context || !Context->MiniportContext || !Context->DmaBufferKernel ||
+        !DxgWddmDdiValid(PresentDdi))
     {
         return STATUS_NOT_SUPPORTED;
     }
@@ -3580,7 +1944,11 @@ DxgWddmPresent(
 
     if (DstAlloc)
     {
-        DxgWddmFillAllocationList(&AllocList[0], DstAlloc, TRUE);
+        AllocList[0].hDeviceSpecificAllocation =
+            DstAlloc->MiniportDeviceAllocation ? DstAlloc->MiniportDeviceAllocation : DstAlloc->MiniportAllocation;
+        AllocList[0].WriteOperation = 1;
+        AllocList[0].SegmentId = DstAlloc->SegmentId;
+        AllocList[0].PhysicalAddress = DstAlloc->SegmentAddress;
     }
     else
     {
@@ -3600,7 +1968,10 @@ DxgWddmPresent(
     SrcAlloc = DxgIntAllocationFind(pPresent->hSource);
     if (SrcAlloc)
     {
-        DxgWddmFillAllocationList(&AllocList[1], SrcAlloc, FALSE);
+        AllocList[1].hDeviceSpecificAllocation =
+            SrcAlloc->MiniportDeviceAllocation ? SrcAlloc->MiniportDeviceAllocation : SrcAlloc->MiniportAllocation;
+        AllocList[1].SegmentId = SrcAlloc->SegmentId;
+        AllocList[1].PhysicalAddress = SrcAlloc->SegmentAddress;
     }
 
     PatchListSize = Context->PatchLocationListSize ? Context->PatchLocationListSize : 64;
@@ -3611,38 +1982,12 @@ DxgWddmPresent(
         return STATUS_NO_MEMORY;
     RtlZeroMemory(PatchOut, PatchListSize * sizeof(D3DDDI_PATCHLOCATIONLIST));
 
-    /*
-     * La presentacion usa el mismo buffer de DMA del contexto que los
-     * renders: hay que serializarla con ellos y no pisarlo mientras la GPU
-     * lo esta leyendo.
-     */
-    DxgWddmEnsureDeliverMutex();
-    KeWaitForSingleObject(&g_WddmDeliverMutex, Executive, KernelMode, FALSE, NULL);
-
-    if (DxgWddmWaitContextFence(Context, WDDM_DMA_FENCE_WAIT_MS, FALSE) == STATUS_TIMEOUT)
-    {
-        if (DxgWddmWaitContextFence(Context, WDDM_DMA_FENCE_WAIT_LONG_MS, TRUE) == STATUS_TIMEOUT)
-        {
-            DPRINT1("DxgWddm: la cerca %lu del contexto %lu no ha llegado: se aparta el buffer de DMA para no pisarlo\n",
-                    (ULONG)Context->LastSubmittedFence, (ULONG)Context->hContext);
-
-            Status = DxgWddmGrowDmaBuffer(Context, Context->DmaBufferKernelSize);
-            if (!NT_SUCCESS(Status))
-            {
-                DPRINT1("DxgWddm: no se pudo apartar el buffer de DMA: 0x%lx\n", (ULONG)Status);
-                KeReleaseMutex(&g_WddmDeliverMutex, FALSE);
-                ExFreePoolWithTag(PatchOut, WDDM_TAG);
-                return Status;
-            }
-        }
-    }
-
-    RtlZeroMemory(Context->DmaBufferKernel, Context->DmaBufferKernelSize);
+    RtlZeroMemory(Context->DmaBufferKernel, Context->DmaBufferSize);
     RtlZeroMemory(Context->DmaPrivateKernel, Context->DmaBufferPrivateDataSize);
 
     RtlZeroMemory(&PresentArg, sizeof(PresentArg));
     PresentArg.pDmaBuffer = Context->DmaBufferKernel;
-    PresentArg.DmaSize = Context->DmaBufferKernelSize;
+    PresentArg.DmaSize = Context->DmaBufferSize;
     PresentArg.pDmaBufferPrivateData = Context->DmaPrivateKernel;
     PresentArg.DmaBufferPrivateDataSize = Context->DmaBufferPrivateDataSize;
     PresentArg.pAllocationList = AllocList;
@@ -3703,12 +2048,12 @@ DxgWddmPresent(
         ULONG PrivWritten = (ULONG)((PUCHAR)PresentArg.pDmaBufferPrivateData - (PUCHAR)Context->DmaPrivateKernel);
         DmaWritten = (ULONG)((PUCHAR)PresentArg.pDmaBuffer - (PUCHAR)Context->DmaBufferKernel);
         PatchOutUsed = (ULONG)(PresentArg.pPatchLocationListOut - PatchOut);
-        FenceId = DxgWddmAllocateUserFence(&g_WddmNextFence, 1001);
+        FenceId = (ULONG)InterlockedIncrement(&g_WddmNextFence);
 
         if (PrivWritten == 0 || PrivWritten > Context->DmaBufferPrivateDataSize)
             PrivWritten = Context->DmaBufferPrivateDataSize;
 
-        if (DmaWritten > 0 && DmaWritten <= Context->DmaBufferKernelSize)
+        if (DmaWritten > 0 && DmaWritten <= Context->DmaBufferSize)
         {
             if (DxgWddmDdiValid(PatchDdi))
             {
@@ -3718,7 +2063,7 @@ DxgWddmPresent(
                 PatchArg.DmaBufferSegmentId = WDDM_APERTURE_SEGMENT;
                 PatchArg.DmaBufferPhysicalAddress = Context->DmaBufferApertureOffset;
                 PatchArg.pDmaBuffer = Context->DmaBufferKernel;
-                PatchArg.DmaBufferSize = Context->DmaBufferKernelSize;
+                PatchArg.DmaBufferSize = Context->DmaBufferSize;
                 PatchArg.DmaBufferSubmissionEndOffset = DmaWritten;
                 PatchArg.pDmaBufferPrivateData = Context->DmaPrivateKernel;
                 PatchArg.DmaBufferPrivateDataSize = Context->DmaBufferPrivateDataSize;
@@ -3747,7 +2092,7 @@ DxgWddmPresent(
                 SubmitArg.hContext = Context->MiniportContext;
                 SubmitArg.DmaBufferSegmentId = WDDM_APERTURE_SEGMENT;
                 SubmitArg.DmaBufferPhysicalAddress = Context->DmaBufferApertureOffset;
-                SubmitArg.DmaBufferSize = Context->DmaBufferKernelSize;
+                SubmitArg.DmaBufferSize = Context->DmaBufferSize;
                 SubmitArg.DmaBufferSubmissionEndOffset = DmaWritten;
                 SubmitArg.pDmaBufferPrivateData = Context->DmaPrivateKernel;
                 SubmitArg.DmaBufferPrivateDataSize = Context->DmaBufferPrivateDataSize;
@@ -3756,7 +2101,6 @@ DxgWddmPresent(
                 SubmitArg.VidPnSourceId = pPresent->VidPnSourceId;
                 SubmitArg.FlipInterval = pPresent->FlipInterval;
                 SubmitArg.Flags = 2; /* Present = 1 */
-                SubmitArg.EngineOrdinal = Context->EngineOrdinal;
                 SubmitArg.DmaBufferVirtualAddress = WDDM_APERTURE_GPU_BASE + Context->DmaBufferApertureOffset;
                 SubmitArg.NodeOrdinal = Context->NodeOrdinal;
 
@@ -3783,7 +2127,6 @@ DxgWddmPresent(
     }
 
     ExFreePoolWithTag(PatchOut, WDDM_TAG);
-    KeReleaseMutex(&g_WddmDeliverMutex, FALSE);
     return Status;
 }
 
@@ -3900,9 +2243,6 @@ DxgWddmEscape(
             return STATUS_INVALID_HANDLE;
         Arg.hDevice = Dev->MiniportDeviceHandle;
     }
-    /* hDevice es opcional en D3DKMT_ESCAPE. Si el llamador lo deja a cero,
-     * este es un escape de adaptador: no se le atribuye otro dispositivo del
-     * proceso, porque eso cambia el contrato privado con el miniport. */
 
     if (pEscape->hContext)
     {
