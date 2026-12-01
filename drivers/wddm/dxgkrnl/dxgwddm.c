@@ -217,6 +217,12 @@ static ULONGLONG g_WddmApertureCursor = WDDM_APERTURE_START;
 static ULONGLONG g_WddmVramCursor = WDDM_VRAM_START;
 static LONG g_WddmNextFence = 1000;
 
+/* Referencia del primary de arranque usada como destino de Present. */
+static PVOID g_WddmPrimaryAllocation = NULL;
+static PVOID g_WddmPrimaryReference = NULL;
+static PVOID g_WddmPrimaryDevice = NULL;
+static D3DKMT_HANDLE g_WddmPrimaryOsHandle = 0;
+
 static
 BOOLEAN
 DxgWddmDdiValid(
@@ -808,10 +814,33 @@ DxgWddmDestroyDevice(
     _In_opt_ PVOID MiniportDeviceHandle)
 {
     WDDM_DDI_1 DestroyDevice = (WDDM_DDI_1)g_MiniportInitData.DxgkDdiDestroyDevice;
+    WDDM_DDI CloseAlloc = (WDDM_DDI)g_MiniportInitData.DxgkDdiCloseAllocation;
     DXGKRNL_LOCKSTATE LockState;
 
     if (!MiniportDeviceHandle || !DxgkMiniportIsWddm() || !DxgWddmDdiValid(DestroyDevice))
         return;
+
+    if (g_WddmPrimaryDevice == MiniportDeviceHandle)
+    {
+        if (g_WddmPrimaryReference && DxgWddmDdiValid(CloseAlloc))
+        {
+            WDDM_ARG_CLOSEALLOCATION CloseArg;
+            PVOID OpenHandle = (PVOID)(ULONG_PTR)g_WddmPrimaryOsHandle;
+
+            RtlZeroMemory(&CloseArg, sizeof(CloseArg));
+            CloseArg.NumAllocations = 1;
+            CloseArg.pOpenHandleList = &OpenHandle;
+            DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
+            CloseAlloc(MiniportDeviceHandle, &CloseArg);
+            DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
+        }
+        if (g_WddmPrimaryOsHandle)
+            DxgkIntDestroyHandle(g_WddmPrimaryOsHandle);
+        g_WddmPrimaryAllocation = NULL;
+        g_WddmPrimaryReference = NULL;
+        g_WddmPrimaryDevice = NULL;
+        g_WddmPrimaryOsHandle = 0;
+    }
 
     DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
     DestroyDevice(MiniportDeviceHandle);
@@ -1921,6 +1950,77 @@ Cleanup:
     return Status;
 }
 
+static
+NTSTATUS
+DxgWddmGetPrimaryReference(
+    _In_ PDXGKRNL_DEVICE_ENTRY Device,
+    _In_ PVOID PrimaryAllocation,
+    _In_ PVOID PrimaryPrivateData,
+    _In_ ULONG PrimaryPrivateSize,
+    _Out_ PVOID *PrimaryReference)
+{
+    WDDM_DDI OpenAlloc = (WDDM_DDI)g_MiniportInitData.DxgkDdiOpenAllocation;
+    WDDM_ARG_OPENALLOCATION OpenArg;
+    WDDM_OPENALLOCATIONINFO OpenInfo;
+    DXGKRNL_LOCKSTATE LockState;
+    D3DKMT_HANDLE OsHandle;
+    NTSTATUS Status;
+    ULONG Width = 1024, Height = 768;
+
+    if (!Device || !Device->MiniportDeviceHandle || !PrimaryAllocation ||
+        !PrimaryPrivateData || !PrimaryPrivateSize ||
+        !PrimaryReference || !DxgWddmDdiValid(OpenAlloc))
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    if (g_WddmPrimaryReference)
+    {
+        if (g_WddmPrimaryDevice == Device->MiniportDeviceHandle &&
+            g_WddmPrimaryAllocation == PrimaryAllocation)
+        {
+            *PrimaryReference = g_WddmPrimaryReference;
+            return STATUS_SUCCESS;
+        }
+        return STATUS_INVALID_HANDLE;
+    }
+
+    DxgkIntWvGetActiveMode(&Width, &Height);
+    OsHandle = DxgkIntCreateHandle('LAxD', PrimaryAllocation, Width * Height * 4);
+    if (!OsHandle)
+        return STATUS_INSUFFICIENT_RESOURCES;
+
+    RtlZeroMemory(&OpenInfo, sizeof(OpenInfo));
+    OpenInfo.hAllocation = (PVOID)(ULONG_PTR)OsHandle;
+    OpenInfo.pPrivateDriverData = PrimaryPrivateData;
+    OpenInfo.PrivateDriverDataSize = PrimaryPrivateSize;
+    RtlZeroMemory(&OpenArg, sizeof(OpenArg));
+    OpenArg.NumAllocations = 1;
+    OpenArg.pOpenAllocation = &OpenInfo;
+    OpenArg.Flags = 0; /* El primary ya existe: no es un CreateAllocation. */
+
+    DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
+    Status = OpenAlloc(Device->MiniportDeviceHandle, &OpenArg);
+    DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
+    if (!NT_SUCCESS(Status) || !OpenInfo.hDeviceSpecificAllocation)
+    {
+        DPRINT1("DxgWddm: OpenAllocation(primary) FALLO 0x%lx ref=%p\n",
+                (ULONG)Status, OpenInfo.hDeviceSpecificAllocation);
+        DxgkIntDestroyHandle(OsHandle);
+        return NT_SUCCESS(Status) ? STATUS_INVALID_HANDLE : Status;
+    }
+
+    g_WddmPrimaryAllocation = PrimaryAllocation;
+    g_WddmPrimaryReference = OpenInfo.hDeviceSpecificAllocation;
+    g_WddmPrimaryDevice = Device->MiniportDeviceHandle;
+    g_WddmPrimaryOsHandle = OsHandle;
+    *PrimaryReference = g_WddmPrimaryReference;
+
+    DPRINT1("DxgWddm: OpenAllocation(primary) OK os=0x%lx ref=%p\n",
+            (ULONG)OsHandle, g_WddmPrimaryReference);
+    return STATUS_SUCCESS;
+}
+
 NTSTATUS
 DxgWddmPresent(
     _In_ PDXGKRNL_CONTEXT_ENTRY Context,
@@ -1956,25 +2056,37 @@ DxgWddmPresent(
 
     if (DstAlloc)
     {
-        AllocList[0].hDeviceSpecificAllocation =
+        AllocList[2].hDeviceSpecificAllocation =
             DstAlloc->MiniportDeviceAllocation ? DstAlloc->MiniportDeviceAllocation : DstAlloc->MiniportAllocation;
-        AllocList[0].WriteOperation = 1;
-        AllocList[0].SegmentId = DstAlloc->SegmentId;
-        AllocList[0].PhysicalAddress = DstAlloc->SegmentAddress;
+        AllocList[2].WriteOperation = 1;
+        AllocList[2].SegmentId = DstAlloc->SegmentId;
+        AllocList[2].PhysicalAddress = DstAlloc->SegmentAddress;
     }
     else
     {
         PVOID PrimaryAlloc = NULL;
+        PVOID PrimaryRef = NULL;
         ULONG PrimarySeg = 0;
         ULONGLONG PrimaryPhys = 0;
+        NTSTATUS PrimaryStatus;
 
-        if (DxgkIntWvGetPrimaryInfo(&PrimaryAlloc, &PrimarySeg, &PrimaryPhys))
-        {
-            AllocList[0].hDeviceSpecificAllocation = PrimaryAlloc;
-            AllocList[0].WriteOperation = 1;
-            AllocList[0].SegmentId = PrimarySeg;
-            AllocList[0].PhysicalAddress = PrimaryPhys;
-        }
+        PVOID PrimaryPrivateData = NULL;
+        ULONG PrimaryPrivateSize = 0;
+
+        if (!DxgkIntWvGetPrimaryInfo(&PrimaryAlloc, &PrimarySeg, &PrimaryPhys,
+                                     &PrimaryPrivateData, &PrimaryPrivateSize))
+            return STATUS_DEVICE_NOT_READY;
+
+        PrimaryStatus = DxgWddmGetPrimaryReference(DxgIntFindDevice(Context->hDevice),
+                                                   PrimaryAlloc, PrimaryPrivateData,
+                                                   PrimaryPrivateSize, &PrimaryRef);
+        if (!NT_SUCCESS(PrimaryStatus))
+            return PrimaryStatus;
+
+        AllocList[2].hDeviceSpecificAllocation = PrimaryRef;
+        AllocList[2].WriteOperation = 1;
+        AllocList[2].SegmentId = PrimarySeg;
+        AllocList[2].PhysicalAddress = PrimaryPhys;
     }
 
     SrcAlloc = DxgIntAllocationFind(pPresent->hSource);
@@ -1986,11 +2098,12 @@ DxgWddmPresent(
         AllocList[1].PhysicalAddress = SrcAlloc->SegmentAddress;
     }
 
-    DPRINT1("DxgWddm: Present entrada src=0x%lx/%p dst=0x%lx/%p al[0]=%p al[1]=%p fl=0x%lx\n",
+    DPRINT1("DxgWddm: Present entrada src=0x%lx/%p dst=0x%lx/%p al[0]=%p al[1]=%p al[2]=%p fl=0x%lx\n",
             (ULONG)pPresent->hSource, SrcAlloc,
             (ULONG)pPresent->hDestination, DstAlloc,
             AllocList[0].hDeviceSpecificAllocation,
             AllocList[1].hDeviceSpecificAllocation,
+            AllocList[2].hDeviceSpecificAllocation,
             (ULONG)pPresent->Flags.Value);
 
     if ((pPresent->hSource && !SrcAlloc) ||
@@ -2175,7 +2288,7 @@ DxgWddmGetSharedPrimaryHandle(
     if (!DxgIntFindAdapter(pGetSharedPrimary->hAdapter))
         return STATUS_INVALID_HANDLE;
 
-    if (!DxgkIntWvGetPrimaryInfo(&PrimaryAlloc, &PrimarySeg, &PrimaryPhys))
+    if (!DxgkIntWvGetPrimaryInfo(&PrimaryAlloc, &PrimarySeg, &PrimaryPhys, NULL, NULL))
     {
         pGetSharedPrimary->hSharedPrimary = 0;
         return STATUS_DEVICE_NOT_READY;

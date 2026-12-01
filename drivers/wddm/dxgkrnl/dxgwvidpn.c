@@ -34,6 +34,9 @@
 #include <reactos/rddm/rddm_private.h>
 
 static PULONG g_WvShadow;
+static PVOID g_WvPrimaryForExp;
+static PVOID g_WvPrimaryPrivateData;
+static ULONG g_WvPrimaryPrivateSize;
 /* 10.32: VA REAL de la apertura (PDE[34] del PDB, tabla 0xbd1000 en RAM): 0x1_1000_0000 + desplazamiento del segmento 1. */
 /* Contexto de presentacion (no de sistema), aparte del de paginacion. */
 static PVOID g_WvPresentContext;
@@ -1402,6 +1405,8 @@ DxgkIntWvModeset(
      */
     RtlZeroMemory(&Allocation, sizeof(Allocation));
     DxgkIntProbeCreatePrimarySurface(Context, &Allocation);
+    g_WvPrimaryPrivateData = Allocation.pPrivateDriverData;
+    g_WvPrimaryPrivateSize = Allocation.PrivateDriverDataSize;
     if (!Allocation.hAllocation)
     {
         DPRINT1("DxgKrnl: wvidpn: no hay superficie primaria: no se hace commit\n");
@@ -1681,7 +1686,6 @@ static PVOID g_WvNodeCtx[8];
 static UCHAR g_WvSavedPte[8192];
 static ULONG g_WvSavedPteBytes;
 static ULONGLONG g_WvSavedPteAddr;
-static PVOID g_WvPrimaryForExp;
 
 /* Manda a la GPU lo que el miniport escribio en [Start, End) del buffer */
 static ULONGLONG g_WvActiveScanBase = 0;
@@ -2967,7 +2971,9 @@ BOOLEAN
 DxgkIntWvGetPrimaryInfo(
     _Out_opt_ PVOID *MiniportAllocation,
     _Out_opt_ PULONG SegmentId,
-    _Out_opt_ PULONGLONG PhysicalAddress)
+    _Out_opt_ PULONGLONG PhysicalAddress,
+    _Out_opt_ PVOID *PrivateData,
+    _Out_opt_ PULONG PrivateSize)
 {
     if (!g_WvPrimaryForExp)
         return FALSE;
@@ -2978,6 +2984,10 @@ DxgkIntWvGetPrimaryInfo(
         *SegmentId = WV_PRIMARY_SEGMENT;
     if (PhysicalAddress)
         *PhysicalAddress = g_WvActiveScanBase;
+    if (PrivateData)
+        *PrivateData = g_WvPrimaryPrivateData;
+    if (PrivateSize)
+        *PrivateSize = g_WvPrimaryPrivateSize;
     return TRUE;
 }
 

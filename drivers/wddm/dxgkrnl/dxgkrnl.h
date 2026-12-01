@@ -1157,5 +1157,7 @@ BOOLEAN
 DxgkIntWvGetPrimaryInfo(
     _Out_opt_ PVOID *MiniportAllocation,
     _Out_opt_ PULONG SegmentId,
-    _Out_opt_ PULONGLONG PhysicalAddress);
+    _Out_opt_ PULONGLONG PhysicalAddress,
+    _Out_opt_ PVOID *PrivateData,
+    _Out_opt_ PULONG PrivateSize);
 
