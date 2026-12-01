@@ -1,6 +1,7 @@
 #include "dxgkrnl.h"
 #include <ntifs.h>
 #include <pseh/pseh2.h>
+#include <reactos/rddm/dxgcompositor.h>
 #include <debug.h>
 
 #define WDDM_TAG 'dwXD'
@@ -2052,6 +2053,97 @@ DxgWddmGetPrimaryReference(
     return STATUS_SUCCESS;
 }
 
+static
+NTSTATUS
+DxgWddmComposeWithCompositor(
+    _In_ PDXGKRNL_ALLOCATION_ENTRY Source,
+    _In_ const WDDM_ARG_PRESENT *Present)
+{
+    static volatile LONG Sequence = 0;
+    static volatile LONG TraceCount = 0;
+    static const WCHAR SectionName[] = L"\\BaseNamedObjects\\DxgKrnlCompositorSurface";
+    OBJECT_ATTRIBUTES Attributes;
+    UNICODE_STRING Name;
+    HANDLE Section = NULL;
+    PDXGKRNL_REDIRECTION_HEADER Header = NULL;
+    PVOID Pixels;
+    NTSTATUS Status;
+    ULONG SequenceValue;
+    SIZE_T ViewSize = DXGKRNL_REDIRECTION_PIXEL_OFFSET + 1024 * 768 * 4;
+    SIZE_T Pitch = (SIZE_T)(Present->SrcRect.right - Present->SrcRect.left) * 4;
+    SIZE_T Height = (SIZE_T)(Present->SrcRect.bottom - Present->SrcRect.top);
+    ULONG SourceWidth = (ULONG)(Present->SrcRect.right - Present->SrcRect.left);
+    LARGE_INTEGER Offset;
+
+    if (!Source || !Source->pMemory || !SourceWidth || !Height ||
+        SourceWidth > 1024 || Height > 768 ||
+        (SIZE_T)SourceWidth * Height * 4 > Source->Size)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    RtlInitUnicodeString(&Name, SectionName);
+    InitializeObjectAttributes(&Attributes, &Name,
+                               OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE,
+                               NULL, NULL);
+    Status = ZwOpenSection(&Section, SECTION_ALL_ACCESS, &Attributes);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Offset.QuadPart = 0;
+    Status = ZwMapViewOfSection(Section, NtCurrentProcess(),
+                                (PVOID *)&Header, 0, ViewSize,
+                                &Offset, &ViewSize, ViewUnmap,
+                                0, PAGE_READWRITE);
+    if (!NT_SUCCESS(Status))
+    {
+        ZwClose(Section);
+        return Status;
+    }
+
+    Pixels = (PUCHAR)Header + DXGKRNL_REDIRECTION_PIXEL_OFFSET;
+    RtlCopyMemory(Pixels, Source->pMemory, Pitch * Height);
+
+    RtlZeroMemory(Header, sizeof(*Header));
+    Header->Magic = DXGKRNL_REDIRECTION_MAGIC;
+    Header->Size = sizeof(*Header);
+    Header->Sequence = (ULONG)InterlockedIncrement(&Sequence);
+    Header->Width = 1024;
+    Header->Height = 768;
+    Header->BytesPerPixel = 4;
+    Header->Pitch = 1024 * 4;
+    Header->SourceRect.Left = Present->SrcRect.left;
+    Header->SourceRect.Top = Present->SrcRect.top;
+    Header->SourceRect.Right = Present->SrcRect.right;
+    Header->SourceRect.Bottom = Present->SrcRect.bottom;
+    Header->TargetRect.Left = Present->DstRect.left;
+    Header->TargetRect.Top = Present->DstRect.top;
+    Header->TargetRect.Right = Present->DstRect.right;
+    Header->TargetRect.Bottom = Present->DstRect.bottom;
+    KeMemoryBarrier();
+
+    Status = DxgIntCompositorHandover(DXGKRNL_COMPOSITOR_TIMEOUT);
+    SequenceValue = Header->Sequence;
+    if (NT_SUCCESS(Status))
+    {
+        RtlCopyMemory(Source->pMemory, Pixels, Pitch * Height);
+        KeMemoryBarrier();
+    }
+
+    ZwClose(Section);
+
+    if (InterlockedIncrement(&TraceCount) <= 8)
+    {
+        DPRINT1("DxgWddm: compositor seq=%lu src=%p rect=[%ld,%ld-%ld,%ld] -> 0x%lx\n",
+                SequenceValue, Source->pMemory,
+                Present->SrcRect.left, Present->SrcRect.top,
+                Present->SrcRect.right, Present->SrcRect.bottom,
+                (ULONG)Status);
+    }
+
+    return Status;
+}
+
 NTSTATUS
 DxgWddmPresent(
     _In_ PDXGKRNL_CONTEXT_ENTRY Context,
@@ -2208,6 +2300,22 @@ DxgWddmPresent(
     }
     PresentArg.DmaBufferSegmentId = WDDM_APERTURE_SEGMENT;
     PresentArg.DmaBufferPhysicalAddress = Context->DmaBufferApertureOffset;
+
+    if (!pPresent->hDestination && SrcAlloc && DxgIntCompositorIsRegistered())
+    {
+        Status = DxgWddmComposeWithCompositor(SrcAlloc, &PresentArg);
+        if (Status == STATUS_NOT_FOUND)
+        {
+            Status = STATUS_SUCCESS;
+        }
+        else if (!NT_SUCCESS(Status))
+        {
+            DPRINT1("DxgWddm: la composicion previa a Present fallo 0x%lx\n",
+                    (ULONG)Status);
+            ExFreePoolWithTag(PatchOut, WDDM_TAG);
+            return Status;
+        }
+    }
 
     DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
     Status = PresentDdi(Context->MiniportContext, &PresentArg);
