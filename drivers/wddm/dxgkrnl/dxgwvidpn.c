@@ -1510,6 +1510,11 @@ DxgkIntWvModeset(
  * Con el 2 estabamos pidiendo DISCARD_CONTENT, que por eso descartaba la
  * copia (0 bytes) y por eso usaba el destino como puntero (el crash).
  */
+#define WV_OP_TRANSFER               0
+#define WV_OP_FILL                   1
+#define WV_OP_DISCARD_CONTENT        2
+#define WV_OP_MAP_APERTURE_SEGMENT   5
+#define WV_OP_UNMAP_APERTURE_SEGMENT 6
 #define WV_STATUS_INSUFFICIENT_DMA   ((NTSTATUS)0xC01E0001L)
 #define WV_APERTURE_SEGMENT          1
 #ifndef WV_ENGINE_AFFINITY
@@ -1552,6 +1557,70 @@ typedef struct _WV_ARG_CREATECONTEXT
     ULONG DmaBufferAllocationGroup;
 } WV_ARG_CREATECONTEXT;
 
+typedef struct _WV_ARG_BUILDPAGINGBUFFER
+{
+    PVOID pDmaBuffer;                   /* 0x00 */
+    ULONG DmaSize;                      /* 0x04 */
+    PVOID pDmaBufferPrivateData;        /* 0x08 */
+    ULONG DmaBufferPrivateDataSize;     /* 0x0C */
+    ULONG Operation;                    /* 0x10 */
+    ULONG MultipassOffset;              /* 0x14 */
+    union                               /* 0x18 */
+    {
+        struct
+        {
+            PVOID hAllocation;
+            SIZE_T FillSize;
+            ULONG FillPattern;
+            struct
+            {
+                ULONG SegmentId;
+                ULONGLONG SegmentAddress;
+            } Destination;
+        } Fill;
+        /*
+         * El Transfer segun lo que lo lee el driver de NVIDIA 365.19
+         * (desensamblado):
+         *   RVA 0x120759  lee arg[0x20]
+         *   RVA 0x1207C1  lee arg[0x24]
+         *   RVA 0x1207C6  lee arg[0x28]
+         *   RVA 0x121205  compara arg[0x1C], arg[0x20] y arg[0x24] contra
+         *                   [hAllocation+0x63], [+0x68] y [+0x6C]
+         * O sea: en +0x1C va el SegmentId del ORIGEN, en +0x20/+0x24 la
+         * direccion del origen (64 bits) y en +0x28 la direccion del
+         * destino. NO hay TransferOffset antes de TransferSize como en el
+         * WDK 8.1.
+         */
+        struct
+        {
+            PVOID hAllocation;                       /* 0x18 */
+            ULONG SourceSegmentId;                   /* 0x1C */
+            ULONG SourceSegmentAddressLow;           /* 0x20 */
+            ULONG SourceSegmentAddressHigh;          /* 0x24 */
+            ULONG DestinationSegmentAddressLow;      /* 0x28 */
+            ULONG DestinationSegmentAddressHigh;     /* 0x2C */
+            ULONG DestinationSegmentId;              /* 0x30 */
+            SIZE_T TransferSize;                     /* 0x30 */
+            SIZE_T TransferOffset;                   /* 0x34 */
+            ULONG OffsetInPages;                     /* 0x38 */
+            ULONG Flags;                             /* 0x3C */
+            ULONG MdlOffset;                         /* 0x40 */
+        } Transfer;
+        struct
+        {
+            PVOID hDevice;
+            PVOID hAllocation;
+            ULONG SegmentId;
+            SIZE_T OffsetInPages;
+            SIZE_T NumberOfPages;
+            PMDL pMdl;
+            ULONG Flags;
+            ULONG MdlOffset;
+        } MapApertureSegment;
+        ULONG Reserved[64];
+    };
+    PVOID hSystemContext;               /* 0x118 */
+} WV_ARG_BUILDPAGINGBUFFER;
 
 typedef struct _WV_ARG_SUBMITCOMMAND
 {
@@ -1596,15 +1665,6 @@ typedef struct _WV_PAGING
 } WV_PAGING;
 
 static WV_PAGING g_WvPaging;
-
-/*
- * El contexto del sistema (del driver) que se le pasa al BuildPagingBuffer.
- */
-PVOID
-DxgkIntWvGetSystemContext(VOID)
-{
-    return g_WvPaging.hContext;
-}
 static PVOID g_WvNodeCtx[8];
 /*
  * Tamano que se pide al driver en el Fill de la sonda (antes 64 KB). Segun el
@@ -1947,6 +2007,7 @@ WvGpuReplayFill(
  * Llama a BuildPagingBuffer desde el principio del buffer y manda lo que
  * escriba el miniport, repitiendo mientras pida mas pasadas.
  */
+static
 NTSTATUS
 WvBuildAndSubmit(
     _In_ PVOID Context,

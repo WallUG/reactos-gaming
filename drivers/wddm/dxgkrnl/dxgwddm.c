@@ -205,9 +205,13 @@ C_ASSERT(FIELD_OFFSET(WDDM_ARG_SUBMITCOMMAND, NodeOrdinal) == 0x48);
 C_ASSERT(FIELD_OFFSET(WDDM_ARG_PRESENT, DmaBufferPhysicalAddress) == 0x58);
 
 #define WDDM_APERTURE_SEGMENT   1
+#define WDDM_VRAM_SEGMENT       2
 #define WDDM_APERTURE_GPU_BASE  0x110000000ULL
+#define WDDM_VRAM_GPU_BASE      0x050000000ULL
 #define WDDM_APERTURE_START     0x01000000ULL
 #define WDDM_APERTURE_LIMIT     0x40000000ULL
+#define WDDM_VRAM_START         0x01000000ULL
+#define WDDM_VRAM_LIMIT         0x08000000ULL
 
 static ULONGLONG g_WddmApertureCursor = WDDM_APERTURE_START;
 static ULONGLONG g_WddmVramCursor = WDDM_VRAM_START;
@@ -244,6 +248,7 @@ DxgWddmAllocApertureSpace(
     return Base;
 }
 
+static
 ULONGLONG
 DxgWddmAllocVramSpace(
     _In_ SIZE_T Bytes,
@@ -862,24 +867,6 @@ DxgWddmCreateAllocation(
     Status = CreateAlloc(g_MiniportDeviceContext, &CreateArg);
     DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
 
-    /*
-     * El driver de NVIDIA pide la parte del contexto que va en la memoria de
-     * video con DxgkCbCreateContextAllocation, desde dentro de
-     * DxgkDdiCreateAllocation.  Ahora que ya no tiene el lock del miniport, se
-     * le dice donde esta esa parte en la VRAM, que es lo que espera con la
-     * operacion INIT_CONTEXT_RESOURCE del BuildPagingBuffer.  Sin esto, el
-     * contexto grafico se queda con la direccion 0 y el motor grafico de la
-     * GPU carga desde ahi, con un fallo de PDE y GR_FAULT_DURING_CTXSW que
-     * hace fallar todos los renders con 0xc00000e8.
-     */
-    if (NT_SUCCESS(Status))
-    {
-        for (Index = 0; Index < pCreate->NumAllocations; Index++)
-        {
-            DxgkIntWvInitContextResource((HANDLE)(ULONG_PTR)pCreate->pAllocationInfo[Index].hAllocation);
-        }
-    }
-
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("DxgWddm: CreateAllocation(num=%lu priv=%lu flags=0x%lx) FALLO 0x%lx\n",
@@ -1043,29 +1030,13 @@ DxgWddmCreateAllocation(
             SIZE_T FillSize = Entry->Size ? Entry->Size : PAGE_SIZE;
             ULONGLONG VramOff = DxgWddmAllocVramSpace(FillSize,
                                                       AllocInfos[Index].Alignment);
-            NTSTATUS FillStatus;
 
             Entry->SegmentId = WDDM_VRAM_SEGMENT;
             Entry->SegmentAddress = VramOff;
             Entry->GpuVirtualAddress = WDDM_VRAM_GPU_BASE + VramOff;
 
-            /*
-             * Hacer residente la asignacion VRAM en nvlddmkm via
-             * DxgkDdiBuildPagingBuffer(DXGK_OPERATION_FILL) antes de
-             * OpenAllocation: fija CNvLAllocation->SegmentId=2 y su direccion
-             * fisica (0x12f36e) para que OpenAllocation (0x6c09fd) mapee sus
-             * PTEs en el VAS GPU del dispositivo y Render #1 no sufra fallo
-             * MMU (RC 0x1f).
-             */
-            FillStatus = DxgkIntWvFillVram(Entry->MiniportAllocation,
-                                           WDDM_VRAM_SEGMENT,
-                                           VramOff,
-                                           FillSize);
-            if (!NT_SUCCESS(FillStatus))
-            {
-                DPRINT1("DxgWddm: FillVram(mp=%p seg=2 off=0x%llx sz=0x%Ix) FALLO 0x%lx\n",
-                        Entry->MiniportAllocation, VramOff, FillSize, (ULONG)FillStatus);
-            }
+            /* FillVram se ejecuta tras OpenAllocation: para un Context Save
+             * Area, OpenAllocation asocia primero la allocation con su canal. */
         }
 
         if (InterlockedIncrement(&AllocLogCount) <= 16)
@@ -1111,9 +1082,37 @@ DxgWddmCreateAllocation(
 
         if (NT_SUCCESS(OpenStatus))
         {
+            static volatile LONG FillLogCount = 0;
+
             for (Index = 0; Index < pCreate->NumAllocations; Index++)
-                AllocEntries[Index]->MiniportDeviceAllocation =
+            {
+                PDXGKRNL_ALLOCATION_ENTRY Entry = AllocEntries[Index];
+
+                Entry->MiniportDeviceAllocation =
                     OpenInfos[Index].hDeviceSpecificAllocation;
+
+                if (Entry->SegmentId == WDDM_VRAM_SEGMENT)
+                {
+                    SIZE_T FillSize = Entry->Size ? Entry->Size : PAGE_SIZE;
+                    NTSTATUS FillStatus;
+
+                    /* WDDM 1.3: el Fill de paginacion actualiza las referencias
+                     * y despues promueve el Context Save Area. Hacerlo antes de
+                     * OpenAllocation dejaba getContextChannel()==NULL y la
+                     * promocion retornaba sin enlazar grctx. */
+                    FillStatus = DxgkIntWvFillVram(Entry->MiniportAllocation,
+                                                   WDDM_VRAM_SEGMENT,
+                                                   Entry->SegmentAddress,
+                                                   FillSize);
+                    if (!NT_SUCCESS(FillStatus) ||
+                        InterlockedIncrement(&FillLogCount) <= 16)
+                    {
+                        DPRINT1("DxgWddm: FillVram tras OpenAllocation(mp=%p off=0x%llx sz=0x%Ix) -> 0x%lx\n",
+                                Entry->MiniportAllocation, Entry->SegmentAddress,
+                                FillSize, (ULONG)FillStatus);
+                    }
+                }
+            }
 
             if (InterlockedIncrement(&OpenLogCount) <= 16)
             {
@@ -1429,17 +1428,6 @@ DxgWddmCreateContext(
     Context->DmaBufferPrivateDataSize = Arg.DmaBufferPrivateDataSize ? Arg.DmaBufferPrivateDataSize : 4096;
     Context->AllocationListSize = Arg.AllocationListSize ? Arg.AllocationListSize : 256;
     Context->PatchLocationListSize = Arg.PatchLocationListSize ? Arg.PatchLocationListSize : 512;
-
-    /* Los recursos de contexto se crean dentro de DxgkDdiCreateContext, no de
-     * CreateAllocation. Inicializarlos aqui evita que el canal 3D quede con
-     * grctx sin enlazar antes del primer Render. */
-    Status = DxgkIntWvInitContextResourcesForDevice(Device->MiniportDeviceHandle,
-                                                     Context->MiniportContext);
-    if (!NT_SUCCESS(Status))
-    {
-        DxgWddmDestroyContext(Context);
-        return Status;
-    }
 
     CmdSize = (Context->DmaBufferSize + PAGE_SIZE - 1) & ~((SIZE_T)PAGE_SIZE - 1);
     AllocBytes = (Context->AllocationListSize * sizeof(D3DDDI_ALLOCATIONLIST) + PAGE_SIZE - 1) &
