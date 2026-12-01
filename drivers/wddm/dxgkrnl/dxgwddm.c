@@ -2061,6 +2061,7 @@ DxgWddmComposeWithCompositor(
 {
     static volatile LONG Sequence = 0;
     static volatile LONG TraceCount = 0;
+    static volatile LONG RejectTraceCount = 0;
     static const WCHAR SectionName[] = L"\\BaseNamedObjects\\DxgKrnlCompositorSurface";
     OBJECT_ATTRIBUTES Attributes;
     UNICODE_STRING Name;
@@ -2084,6 +2085,18 @@ DxgWddmComposeWithCompositor(
         SourceWidth > 1024 || Height > 768 ||
         (SIZE_T)SourceWidth * Height * 4 > Source->Size)
     {
+        if (InterlockedIncrement(&RejectTraceCount) <= 8)
+        {
+            DPRINT1("DxgWddm: compositor rechaza fuente=%p mem=%p mdl=%p map=%p size=0x%Ix seg=%lu rect=[%ld,%ld-%ld,%ld] bytes=0x%Ix mdlfl=0x%lx mdlbytes=%lu\n",
+                    Source, Source ? Source->pMemory : NULL,
+                    Source ? Source->BackingMdl : NULL, SourceAddress,
+                    Source ? Source->Size : 0, Source ? Source->SegmentId : 0,
+                    Present->SrcRect.left, Present->SrcRect.top,
+                    Present->SrcRect.right, Present->SrcRect.bottom,
+                    (SIZE_T)SourceWidth * Height * 4,
+                    Source && Source->BackingMdl ? (ULONG)Source->BackingMdl->MdlFlags : 0,
+                    Source && Source->BackingMdl ? Source->BackingMdl->ByteCount : 0);
+        }
         return STATUS_INVALID_PARAMETER;
     }
 
@@ -2093,7 +2106,10 @@ DxgWddmComposeWithCompositor(
                                NULL, NULL);
     Status = ZwOpenSection(&Section, SECTION_ALL_ACCESS, &Attributes);
     if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("DxgWddm: compositor ZwOpenSection -> 0x%lx\n", (ULONG)Status);
         return Status;
+    }
 
     Offset.QuadPart = 0;
     Status = ZwMapViewOfSection(Section, NtCurrentProcess(),
@@ -2102,6 +2118,7 @@ DxgWddmComposeWithCompositor(
                                 0, PAGE_READWRITE);
     if (!NT_SUCCESS(Status))
     {
+        DPRINT1("DxgWddm: compositor ZwMapViewOfSection -> 0x%lx\n", (ULONG)Status);
         ZwClose(Section);
         return Status;
     }
