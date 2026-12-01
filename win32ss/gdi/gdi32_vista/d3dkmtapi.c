@@ -48,6 +48,7 @@ D3DKMTNoProvider(
 \
         DbgPrint("D3DKMT user: %s\n", #Name); \
         Status = Syscall(Description); \
+        DbgPrint("D3DKMT user: %s -> 0x%lx\n", #Name, Status); \
         if (D3DKMTNoProvider(Status)) \
             Status = STATUS_NOT_SUPPORTED; \
 \

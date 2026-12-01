@@ -827,6 +827,9 @@ NtGdiDdDDICreateContext(_Inout_ D3DKMT_CREATECONTEXT* unnamedParam1)
         if (KernelPriv && UserPriv)
             DxgCopyToUser(UserPriv, KernelPriv, Request.PrivateDriverDataSize);
         Request.pPrivateDriverData = UserPriv;
+        DPRINT1("DxgWin32k: CreateContext salida: request=%p struct=0x%Ix priv=%p/%lu\n",
+                unnamedParam1, sizeof(Request), UserPriv,
+                (ULONG)Request.PrivateDriverDataSize);
         DxgCopyToUser(unnamedParam1, &Request, sizeof(Request));
         DPRINT1("DxgWin32k: CreateContext copiado a usuario\n");
     }
