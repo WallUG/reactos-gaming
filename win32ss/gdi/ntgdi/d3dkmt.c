@@ -1223,6 +1223,43 @@ NtGdiDdDDIPresent(_In_ D3DKMT_PRESENT* unnamedParam1)
         Request.pSrcSubRects = KernelSubRects;
     }
 
+    if (Request.hWindow && !Request.hDestination)
+    {
+        PWND Wnd = UserGetWindowObject((HWND)(ULONG_PTR)Request.hWindow);
+        RECTL WindowRect;
+
+        if (Wnd && IntGetWindowRect(Wnd, &WindowRect))
+        {
+            ULONG Index;
+            static volatile LONG TraceCount = 0;
+
+            Request.DstRect.left += WindowRect.left;
+            Request.DstRect.top += WindowRect.top;
+            Request.DstRect.right += WindowRect.left;
+            Request.DstRect.bottom += WindowRect.top;
+
+            if (KernelSubRects)
+            {
+                for (Index = 0; Index < Request.SubRectCnt; Index++)
+                {
+                    KernelSubRects[Index].left += WindowRect.left;
+                    KernelSubRects[Index].top += WindowRect.top;
+                    KernelSubRects[Index].right += WindowRect.left;
+                    KernelSubRects[Index].bottom += WindowRect.top;
+                }
+            }
+
+            if (InterlockedIncrement(&TraceCount) <= 4)
+            {
+                DPRINT1("DxgWin32k: Present hwnd=%p origen=(%ld,%ld) dst=[%ld,%ld-%ld,%ld]\n",
+                        (PVOID)(ULONG_PTR)Request.hWindow,
+                        WindowRect.left, WindowRect.top,
+                        Request.DstRect.left, Request.DstRect.top,
+                        Request.DstRect.right, Request.DstRect.bottom);
+            }
+        }
+    }
+
 #if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WDDM2_0)
     UserPriv = (PVOID)(ULONG_PTR)Request.pPrivateDriverData;
     if (UserPriv && Request.PrivateDriverDataSize > 0)
