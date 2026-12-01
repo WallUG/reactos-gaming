@@ -1226,36 +1226,44 @@ NtGdiDdDDIPresent(_In_ D3DKMT_PRESENT* unnamedParam1)
     if (Request.hWindow && !Request.hDestination)
     {
         PWND Wnd = UserGetWindowObject((HWND)(ULONG_PTR)Request.hWindow);
-        RECTL WindowRect;
+        RECTL ClientRect;
+        static PVOID LastWindow = NULL;
+        static LONG LastLeft = 0, LastTop = 0;
+        static volatile LONG TraceCount = 0;
 
-        if (Wnd && IntGetWindowRect(Wnd, &WindowRect))
+        if (Wnd)
         {
             ULONG Index;
-            static volatile LONG TraceCount = 0;
 
-            Request.DstRect.left += WindowRect.left;
-            Request.DstRect.top += WindowRect.top;
-            Request.DstRect.right += WindowRect.left;
-            Request.DstRect.bottom += WindowRect.top;
+            ClientRect = Wnd->rcClient;
+            Request.DstRect.left += ClientRect.left;
+            Request.DstRect.top += ClientRect.top;
+            Request.DstRect.right += ClientRect.left;
+            Request.DstRect.bottom += ClientRect.top;
 
             if (KernelSubRects)
             {
                 for (Index = 0; Index < Request.SubRectCnt; Index++)
                 {
-                    KernelSubRects[Index].left += WindowRect.left;
-                    KernelSubRects[Index].top += WindowRect.top;
-                    KernelSubRects[Index].right += WindowRect.left;
-                    KernelSubRects[Index].bottom += WindowRect.top;
+                    KernelSubRects[Index].left += ClientRect.left;
+                    KernelSubRects[Index].top += ClientRect.top;
+                    KernelSubRects[Index].right += ClientRect.left;
+                    KernelSubRects[Index].bottom += ClientRect.top;
                 }
             }
 
-            if (InterlockedIncrement(&TraceCount) <= 4)
+            if (InterlockedIncrement(&TraceCount) <= 4 ||
+                LastWindow != (PVOID)(ULONG_PTR)Request.hWindow ||
+                LastLeft != ClientRect.left || LastTop != ClientRect.top)
             {
                 DPRINT1("DxgWin32k: Present hwnd=%p origen=(%ld,%ld) dst=[%ld,%ld-%ld,%ld]\n",
                         (PVOID)(ULONG_PTR)Request.hWindow,
-                        WindowRect.left, WindowRect.top,
+                        ClientRect.left, ClientRect.top,
                         Request.DstRect.left, Request.DstRect.top,
                         Request.DstRect.right, Request.DstRect.bottom);
+                LastWindow = (PVOID)(ULONG_PTR)Request.hWindow;
+                LastLeft = ClientRect.left;
+                LastTop = ClientRect.top;
             }
         }
     }
