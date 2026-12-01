@@ -1289,6 +1289,16 @@ DxgIntPresent(
     {
         PDXGKRNL_CONTEXT_ENTRY Ctx = NULL;
         ULONG Index;
+        static volatile LONG TraceCount = 0;
+        LONG Trace = InterlockedIncrement(&TraceCount);
+
+        if (Trace <= 16)
+        {
+            DPRINT1("DxgKrnl: Present interfaz hctx=0x%lx hdev=0x%lx src=0x%lx dst=0x%lx pid=%p\n",
+                    (ULONG)pPresent->hContext, (ULONG)pPresent->hDevice,
+                    (ULONG)pPresent->hSource, (ULONG)pPresent->hDestination,
+                    PsGetCurrentProcessId());
+        }
 
         if ((pPresent->hContext & 0xffff0000) == DXGKRNL_CONTEXT_HANDLE_TAG)
         {
@@ -1316,8 +1326,15 @@ DxgIntPresent(
         }
 
         if (!Ctx)
+        {
+            if (Trace <= 16)
+                DPRINT1("DxgKrnl: Present interfaz: contexto/dispositivo no resuelto\n");
             return STATUS_INVALID_HANDLE;
+        }
 
+        if (Trace <= 16)
+            DPRINT1("DxgKrnl: Present interfaz: contexto=%p miniport=%p\n",
+                    Ctx, Ctx->MiniportContext);
         return DxgWddmPresent(Ctx, pPresent);
     }
 
