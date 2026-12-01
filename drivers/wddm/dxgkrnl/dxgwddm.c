@@ -2067,6 +2067,7 @@ DxgWddmComposeWithCompositor(
     HANDLE Section = NULL;
     PDXGKRNL_REDIRECTION_HEADER Header = NULL;
     PVOID Pixels;
+    PVOID SourceAddress = Source ? Source->pMemory : NULL;
     NTSTATUS Status;
     ULONG SequenceValue;
     SIZE_T ViewSize = DXGKRNL_REDIRECTION_PIXEL_OFFSET + 1024 * 768 * 4;
@@ -2075,7 +2076,11 @@ DxgWddmComposeWithCompositor(
     ULONG SourceWidth = (ULONG)(Present->SrcRect.right - Present->SrcRect.left);
     LARGE_INTEGER Offset;
 
-    if (!Source || !Source->pMemory || !SourceWidth || !Height ||
+    if (!SourceAddress && Source && Source->BackingMdl)
+        SourceAddress = MmGetSystemAddressForMdlSafe(Source->BackingMdl,
+                                                      NormalPagePriority);
+
+    if (!SourceAddress || !SourceWidth || !Height ||
         SourceWidth > 1024 || Height > 768 ||
         (SIZE_T)SourceWidth * Height * 4 > Source->Size)
     {
@@ -2102,7 +2107,7 @@ DxgWddmComposeWithCompositor(
     }
 
     Pixels = (PUCHAR)Header + DXGKRNL_REDIRECTION_PIXEL_OFFSET;
-    RtlCopyMemory(Pixels, Source->pMemory, Pitch * Height);
+    RtlCopyMemory(Pixels, SourceAddress, Pitch * Height);
 
     RtlZeroMemory(Header, sizeof(*Header));
     Header->Magic = DXGKRNL_REDIRECTION_MAGIC;
@@ -2126,7 +2131,7 @@ DxgWddmComposeWithCompositor(
     SequenceValue = Header->Sequence;
     if (NT_SUCCESS(Status))
     {
-        RtlCopyMemory(Source->pMemory, Pixels, Pitch * Height);
+        RtlCopyMemory(SourceAddress, Pixels, Pitch * Height);
         KeMemoryBarrier();
     }
 
@@ -2135,7 +2140,7 @@ DxgWddmComposeWithCompositor(
     if (InterlockedIncrement(&TraceCount) <= 8)
     {
         DPRINT1("DxgWddm: compositor seq=%lu src=%p rect=[%ld,%ld-%ld,%ld] -> 0x%lx\n",
-                SequenceValue, Source->pMemory,
+                SequenceValue, SourceAddress,
                 Present->SrcRect.left, Present->SrcRect.top,
                 Present->SrcRect.right, Present->SrcRect.bottom,
                 (ULONG)Status);
