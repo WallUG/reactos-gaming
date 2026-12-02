@@ -3239,9 +3239,18 @@ DxgWddmPresentShadow(
     _In_ ULONG Height)
 {
     D3DKMT_PRESENT Present;
+    RECT SubRects[64];
+    ULONG SubRectCount;
 
     if (!Context || !ShadowEntry || !Width || !Height)
         return STATUS_INVALID_PARAMETER;
+
+    SubRectCount = DxgkIntWvGetShadowClipRects(SubRects,
+                                                RTL_NUMBER_OF(SubRects),
+                                                Width,
+                                                Height);
+    if (!SubRectCount)
+        return STATUS_SUCCESS;
 
     RtlZeroMemory(&Present, sizeof(Present));
     Present.Flags.Blt = 1;
@@ -3249,6 +3258,8 @@ DxgWddmPresentShadow(
     Present.SrcRect.right = (LONG)Width;
     Present.SrcRect.bottom = (LONG)Height;
     Present.DstRect = Present.SrcRect;
+    Present.SubRectCnt = SubRectCount;
+    Present.pSrcSubRects = SubRects;
 
     KeMemoryBarrier();
     return DxgWddmPresentDirectInternal(Context, &Present, ShadowEntry);
@@ -3273,7 +3284,7 @@ DxgWddmPresent(
     NTSTATUS Status;
 
     if (Context && pPresent)
-        DxgkIntWvNoteApplicationContext(Context->hContext);
+        DxgkIntWvNoteApplicationContext(Context->hContext, &pPresent->DstRect);
 
     if (!Context || !pPresent || pPresent->hDestination ||
         !DxgIntCompositorIsRegistered())

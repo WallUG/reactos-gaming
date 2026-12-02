@@ -1226,11 +1226,19 @@ DxgkIntWvDestroyPresentation(VOID);
 
 VOID
 DxgkIntWvNoteApplicationContext(
-    _In_ D3DKMT_HANDLE hContext);
+    _In_ D3DKMT_HANDLE hContext,
+    _In_ const RECT *DestinationRect);
 
 VOID
 DxgkIntWvReleaseApplicationContext(
     _In_ D3DKMT_HANDLE hContext);
+
+ULONG
+DxgkIntWvGetShadowClipRects(
+    _Out_writes_(Capacity) PRECT Rects,
+    _In_ ULONG Capacity,
+    _In_ ULONG Width,
+    _In_ ULONG Height);
 
 BOOLEAN
 DxgkIntWvGetPrimaryInfo(
