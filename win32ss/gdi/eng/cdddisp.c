@@ -126,6 +126,12 @@ CddHotplugThread(
         Mode.dmDisplayFrequency = Shadow.Frequency;
         Mode.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL | DM_DISPLAYFREQUENCY;
 
+        /* La primera generacion describe el PDEV que win32k acaba de crear:
+         * no hay que cambiarlo otra vez al mismo modo. Solo una generacion
+         * posterior representa un hotplug o un cambio de modo real. */
+        if (Generation <= 1)
+            continue;
+
         /* La sombra antigua sigue viva durante este cambio. Solo se retira
          * despues de que el nuevo PDEV tenga su propia superficie. gpmdev
          * pertenece a la sesion: un system thread no la tiene adjunta por
