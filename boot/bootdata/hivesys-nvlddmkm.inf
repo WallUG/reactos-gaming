@@ -30,6 +30,10 @@ HKLM,"SYSTEM\CurrentControlSet\Services\NVLDDMKM\Device0","OpenGLDriverName",0x0
 HKLM,"SYSTEM\CurrentControlSet\Services\NVLDDMKM\Device0","OpenGLFlags",0x00010001,0x00000003
 HKLM,"SYSTEM\CurrentControlSet\Services\NVLDDMKM\Device0","OpenGLVersion",0x00010001,0x00001000
 
+; A/B del crash en el trabajador MAKE_CURRENT_ASYNC de nvoglv32.
+; La opcion esta definida en interface/registro del miniport; no cambia el compositor.
+HKLM,"SYSTEM\CurrentControlSet\Services\NVLDDMKM\Device0","OGL_THREAD_OPTIMIZATION_GEFORCE",0x00010001,0x00000000
+
 ; El servicio DXGKrnl ya se registra en hivesys-dxgkrnl.inf con Start=3 (carga
 ; a la demanda). Marcarlo tambien aqui como driver de arranque (Start=0) hacia
 ; que se cargara dos veces: al arrancar y al enumerar el dispositivo por PnP, y
