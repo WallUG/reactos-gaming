@@ -2714,7 +2714,10 @@ DxgWddmPresent(
         ComposeArgs.SrcRect.top = 0;
         ComposeArgs.SrcRect.right = (LONG)Width;
         ComposeArgs.SrcRect.bottom = (LONG)Height;
-        ComposeArgs.DstRect = pPresent->DstRect;
+        /* La seccion contiene una ventana local. Usar aqui las coordenadas de
+         * pantalla solapa origen/destino y el memmove por filas repite pixeles.
+         * El Blit staging->primary aplica despues la posicion en el escritorio. */
+        ComposeArgs.DstRect = ComposeArgs.SrcRect;
 
         Status = DxgWddmComposeWithCompositor(StagingEntry, &ComposeArgs,
                                               StagingPitch);
