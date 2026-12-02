@@ -157,16 +157,21 @@ static
 HWND
 CreateTestWindow(VOID)
 {
+    static BOOL ClassRegistered = FALSE;
     WNDCLASSEXW Class;
     HWND Window;
 
-    ZeroMemory(&Class, sizeof(Class));
-    Class.cbSize = sizeof(Class);
-    Class.lpfnWndProc = DefWindowProcW;
-    Class.hInstance = GetModuleHandleW(NULL);
-    Class.lpszClassName = TEST_CLASS_NAME;
-    if (!RegisterClassExW(&Class))
-        return NULL;
+    if (!ClassRegistered)
+    {
+        ZeroMemory(&Class, sizeof(Class));
+        Class.cbSize = sizeof(Class);
+        Class.lpfnWndProc = DefWindowProcW;
+        Class.hInstance = GetModuleHandleW(NULL);
+        Class.lpszClassName = TEST_CLASS_NAME;
+        if (!RegisterClassExW(&Class) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS)
+            return NULL;
+        ClassRegistered = TRUE;
+    }
 
     Window = CreateWindowExW(0, TEST_CLASS_NAME, L"dwmsharetest",
                              WS_OVERLAPPEDWINDOW,
