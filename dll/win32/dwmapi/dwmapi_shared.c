@@ -332,6 +332,26 @@ DwmpDxUpdateWindowSharedSurface(
         return E_INVALIDARG;
     }
 
+    {
+        ULONG Width, Height;
+        HRESULT Status = DwmSharedGetClientSize(hwnd, &Width, &Height);
+
+        if (FAILED(Status))
+        {
+            LeaveCriticalSection(&g_SurfaceLock);
+            return Status;
+        }
+        if (prc && (prc->left < 0 || prc->top < 0 ||
+                    prc->right < prc->left || prc->bottom < prc->top ||
+                    prc->right > (LONG)Width || prc->bottom > (LONG)Height))
+        {
+            LeaveCriticalSection(&g_SurfaceLock);
+            return E_INVALIDARG;
+        }
+        Entry->Width = Width;
+        Entry->Height = Height;
+    }
+
     Entry->Header->Sequence = (ULONG)uiUpdateId;
     if (prc)
     {

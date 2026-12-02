@@ -36,9 +36,16 @@ RunChild(
     ULONG UpdateId;
     ULONG HwndValue;
     ULONG Pid;
+    ULONG ExpectedWidth = 16;
+    ULONG ExpectedHeight = 16;
 
-    if (argc != 5)
+    if (argc != 5 && argc != 7)
         return 90;
+    if (argc == 7)
+    {
+        ExpectedWidth = (ULONG)strtoul(argv[5], NULL, 10);
+        ExpectedHeight = (ULONG)strtoul(argv[6], NULL, 10);
+    }
 
     Pid = (ULONG)strtoul(argv[2], NULL, 16);
     HwndValue = (ULONG)strtoul(argv[3], NULL, 16);
@@ -60,7 +67,8 @@ RunChild(
         Header->Sequence != UpdateId ||
         Header->ComposedSequence != UpdateId || Header->ComposedCount < 1 ||
         Header->SourceRect.Left != 0 || Header->SourceRect.Top != 0 ||
-        Header->SourceRect.Right != 16 || Header->SourceRect.Bottom != 16 ||
+        Header->SourceRect.Right != (LONG)ExpectedWidth ||
+        Header->SourceRect.Bottom != (LONG)ExpectedHeight ||
         Pixels[0] != 0x11223344 || Pixels[1] != 0x55667788 ||
         Pixels[2] != 0x99aabbcc || Pixels[3] != 0xddeeff00)
     {
@@ -86,6 +94,9 @@ typedef struct _TEST_UPDATE
     HANDLE Section;
     UINT64 UpdateId;
     HRESULT Status;
+    BOOL Resize;
+    ULONG NewWidth;
+    ULONG NewHeight;
 } TEST_UPDATE, *PTEST_UPDATE;
 
 static
@@ -98,6 +109,16 @@ UpdateWorker(
     PDXGKRNL_REDIRECTION_HEADER Header;
     PULONG Pixels;
     RECT Rect = {0, 0, 16, 16};
+
+    if (Update->Resize)
+    {
+        if (!SetWindowPos(Update->Window, NULL, 0, 0,
+                          Update->NewWidth, Update->NewHeight,
+                          SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE))
+            return 4;
+        Rect.right = Update->NewWidth;
+        Rect.bottom = Update->NewHeight;
+    }
 
     Update->Section = NULL;
     Update->UpdateId = 0;
@@ -130,7 +151,9 @@ DWORD
 RunChildProcess(
     _In_ HWND Window,
     _In_ ULONG UpdateId,
-    _In_ PCSTR Executable)
+    _In_ PCSTR Executable,
+    _In_ ULONG ExpectedWidth,
+    _In_ ULONG ExpectedHeight)
 {
     STARTUPINFOA Startup;
     PROCESS_INFORMATION Process;
@@ -141,8 +164,9 @@ RunChildProcess(
     Startup.cb = sizeof(Startup);
     ZeroMemory(&Process, sizeof(Process));
     _snprintf(Command, sizeof(Command),
-              "\"%s\" --child %lx %lx %lu", Executable,
-              GetCurrentProcessId(), (ULONG)(ULONG_PTR)Window, UpdateId);
+              "\"%s\" --child %lx %lx %lu %lu %lu", Executable,
+              GetCurrentProcessId(), (ULONG)(ULONG_PTR)Window, UpdateId,
+              ExpectedWidth, ExpectedHeight);
     if (!CreateProcessA(NULL, Command, NULL, NULL, FALSE, 0, NULL, NULL,
                         &Startup, &Process))
         return 100;
@@ -185,6 +209,121 @@ CreateTestWindow(VOID)
     return Window;
 }
 
+static
+DWORD
+RunAbandon(VOID)
+{
+    HANDLE InfoSection;
+    HANDLE Ready;
+    PULONG Info;
+    HWND Window;
+    HANDLE Section = NULL;
+    UINT64 UpdateId = 0;
+    ULONG Format = TEST_FORMAT_B8G8R8A8_UNORM;
+    HRESULT Status;
+
+    if (FAILED(pDwmEnableComposition(DWM_EC_ENABLECOMPOSITION)))
+        return 30;
+    InfoSection = OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE, L"DxgKrnlAbandonInfo");
+    Ready = OpenEventW(EVENT_MODIFY_STATE, FALSE, L"DxgKrnlAbandonReady");
+    if (!InfoSection || !Ready)
+        return 31;
+    Info = MapViewOfFile(InfoSection, FILE_MAP_ALL_ACCESS, 0, 0, 0);
+    if (!Info)
+        return 32;
+
+    Window = CreateTestWindow();
+    if (!Window)
+        return 33;
+    Status = pDwmpDxGetWindowSharedSurface(Window, (LUID){0}, NULL, 0,
+                                          &Format, &Section, &UpdateId);
+    if (FAILED(Status) || !Section)
+        return 34;
+
+    Info[0] = GetCurrentProcessId();
+    Info[1] = (ULONG)(ULONG_PTR)Window;
+    MemoryBarrier();
+    SetEvent(Ready);
+
+    /* El padre terminara este proceso sin CloseHandle ni DwmEnableComposition. */
+    for (;;)
+        Sleep(INFINITE);
+}
+
+static
+DWORD
+RunAbandonTest(
+    _In_ HWND ExistingWindow,
+    _In_ PCSTR Executable)
+{
+    HANDLE InfoSection;
+    HANDLE Ready;
+    HANDLE OldSection;
+    PULONG Info;
+    STARTUPINFOA Startup;
+    PROCESS_INFORMATION Process;
+    CHAR Command[256];
+    WCHAR SectionName[96];
+    DWORD ExitCode = 0;
+    TEST_UPDATE After;
+
+    InfoSection = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE,
+                                     0, 4096, L"DxgKrnlAbandonInfo");
+    Ready = CreateEventW(NULL, TRUE, FALSE, L"DxgKrnlAbandonReady");
+    if (!InfoSection || !Ready)
+        return 40;
+    Info = MapViewOfFile(InfoSection, FILE_MAP_ALL_ACCESS, 0, 0, 0);
+    if (!Info)
+        return 41;
+    Info[0] = 0;
+    Info[1] = 0;
+
+    ZeroMemory(&Startup, sizeof(Startup));
+    Startup.cb = sizeof(Startup);
+    ZeroMemory(&Process, sizeof(Process));
+    _snprintf(Command, sizeof(Command), "\"%s\" --abandon", Executable);
+    if (!CreateProcessA(NULL, Command, NULL, NULL, FALSE, 0, NULL, NULL,
+                        &Startup, &Process))
+    {
+        return 42;
+    }
+    if (WaitForSingleObject(Ready, 10000) != WAIT_OBJECT_0)
+        return 43;
+
+    TerminateProcess(Process.hProcess, 42);
+    WaitForSingleObject(Process.hProcess, 5000);
+    CloseHandle(Process.hThread);
+    CloseHandle(Process.hProcess);
+    CloseHandle(Ready);
+
+    if (!Info[0] || !Info[1])
+        return 44;
+
+    wsprintfW(SectionName, L"DxgKrnlWindowSurface_%08lx_%08x", Info[0], Info[1]);
+    OldSection = OpenFileMappingW(FILE_MAP_READ, FALSE, SectionName);
+    if (OldSection)
+    {
+        CloseHandle(OldSection);
+        return 45;
+    }
+    if (GetLastError() != ERROR_FILE_NOT_FOUND)
+        return 46;
+
+    UnmapViewOfFile(Info);
+    CloseHandle(InfoSection);
+
+    ZeroMemory(&After, sizeof(After));
+    After.Window = ExistingWindow;
+    ExitCode = UpdateWorker(&After);
+    if (ExitCode || FAILED(After.Status))
+        return 47;
+    ExitCode = RunChildProcess(ExistingWindow, (ULONG)After.UpdateId,
+                               Executable, 16, 16);
+    if (ExitCode)
+        return 48;
+    return 0;
+}
+
 int
 main(
     _In_ int argc,
@@ -223,6 +362,8 @@ main(
     {
         return 21;
     }
+    if (argc > 1 && !strcmp(argv[1], "--abandon"))
+        return (int)RunAbandon();
 
     if (FAILED(pDwmEnableComposition(DWM_EC_ENABLECOMPOSITION)))
     {
@@ -262,7 +403,7 @@ main(
     if (FAILED(Status))
         return 7;
 
-    ExitCode = RunChildProcess(Window, (ULONG)UpdateId, argv[0]);
+    ExitCode = RunChildProcess(Window, (ULONG)UpdateId, argv[0], 16, 16);
     if (ExitCode)
     {
         wprintf(L"dwmsharetest: hijo fallo %lu\n", ExitCode);
@@ -307,11 +448,26 @@ main(
         if (ThreadExit || FAILED(Workers[Index].Status))
             return 17;
         ExitCode = RunChildProcess(Workers[Index].Window,
-                                   (ULONG)Workers[Index].UpdateId, argv[0]);
+                                   (ULONG)Workers[Index].UpdateId, argv[0], 16, 16);
         if (ExitCode)
             return 18;
     }
     DestroyWindow(Workers[1].Window);
+
+    Workers[0].Resize = TRUE;
+    Workers[0].NewWidth = 360;
+    Workers[0].NewHeight = 260;
+    ExitCode = UpdateWorker(&Workers[0]);
+    if (ExitCode || FAILED(Workers[0].Status))
+        return 50;
+    ExitCode = RunChildProcess(Window, (ULONG)Workers[0].UpdateId,
+                               argv[0], 360, 260);
+    if (ExitCode)
+        return 51;
+
+    ExitCode = RunAbandonTest(Window, argv[0]);
+    if (ExitCode)
+        return 52;
 
     if (FAILED(pDwmEnableComposition(DWM_EC_DISABLECOMPOSITION)))
         return 12;
@@ -325,6 +481,6 @@ main(
 
     DestroyWindow(Window);
     UnregisterClassW(TEST_CLASS_NAME, GetModuleHandleW(NULL));
-    wprintf(L"dwmsharetest: PASS (objeto real, contenido, handover, dos ventanas, UpdateId, doble cierre y fallback)\n");
+    wprintf(L"dwmsharetest: PASS (objeto real, contenido, handover, dos ventanas, redimensionado, terminacion anormal, UpdateId y fallback)\n");
     return 0;
 }
