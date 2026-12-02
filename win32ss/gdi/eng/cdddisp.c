@@ -23,6 +23,7 @@ static HPALETTE ghpalCdd = NULL;
 static HSURF ghsurfCdd = NULL;
 static HDEV ghdevCdd = NULL;
 static BOOLEAN gbCddHotplugStarted = FALSE;
+static PEPROCESS gCddProcess = NULL;
 
 static
 NTSTATUS
@@ -126,17 +127,29 @@ CddHotplugThread(
         Mode.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL | DM_DISPLAYFREQUENCY;
 
         /* La sombra antigua sigue viva durante este cambio. Solo se retira
-         * despues de que el nuevo PDEV tenga su propia superficie. */
-        gbCddShadowValid = FALSE;
-        if (gpmdev && gpmdev->ppdevGlobal &&
-            PDEVOBJ_bSwitchMode(gpmdev->ppdevGlobal, &Mode))
+         * despues de que el nuevo PDEV tenga su propia superficie. gpmdev
+         * pertenece a la sesion: un system thread no la tiene adjunta por
+         * defecto y no puede tocarla directamente. */
         {
-            CddShadowIoctl(IOCTL_VIDEO_DDI_RELEASE_RETIRED_SHADOW, NULL, 0);
-        }
-        else
-        {
-            DPRINT1("CDD: no se pudo cambiar al modo %lux%lu\n",
-                    Shadow.Width, Shadow.Height);
+            BOOLEAN Attached = gCddProcess != NULL;
+
+            if (Attached)
+                KeAttachProcess(&gCddProcess->Pcb);
+
+            gbCddShadowValid = FALSE;
+            if (Attached && gpmdev && gpmdev->ppdevGlobal &&
+                PDEVOBJ_bSwitchMode(gpmdev->ppdevGlobal, &Mode))
+            {
+                CddShadowIoctl(IOCTL_VIDEO_DDI_RELEASE_RETIRED_SHADOW, NULL, 0);
+            }
+            else
+            {
+                DPRINT1("CDD: no se pudo cambiar al modo %lux%lu (sesion adjunta=%u)\n",
+                        Shadow.Width, Shadow.Height, Attached ? 1 : 0);
+            }
+
+            if (Attached)
+                KeDetachProcess();
         }
     }
 }
@@ -410,6 +423,8 @@ CddEnableSurface(
         HANDLE Thread;
         NTSTATUS Status;
 
+        gCddProcess = PsGetCurrentProcess();
+        ObReferenceObject(gCddProcess);
         gbCddHotplugStarted = TRUE;
         Status = PsCreateSystemThread(&Thread,
                                       THREAD_ALL_ACCESS,
