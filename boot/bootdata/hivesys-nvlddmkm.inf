@@ -14,6 +14,10 @@ HKLM,"SYSTEM\CurrentControlSet\Services\NVLDDMKM","Start",0x00010001,0x00000003
 HKLM,"SYSTEM\CurrentControlSet\Services\NVLDDMKM","Type",0x00010001,0x00000001
 HKLM,"SYSTEM\CurrentControlSet\Services\NVLDDMKM","Tag",0x00010001,0x00000001
 
+; Prueba A/B del fallo ST_VA_UPDATE de GPU Caps. Opcion del registro del miniport;
+; no cambia el contrato WDDM ni sustituye el soporte sparse pendiente.
+HKLM,"SYSTEM\CurrentControlSet\Services\NVLDDMKM\Parameters","EnableSparseTexture",0x00010001,0x00000000
+
 ; El PnP engancha el driver al dispositivo con estos IDs. En QEMU el
 ; dispositivo de pruebas se presenta como 10de:128b (ver el HAL).
 HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#VEN_10DE&DEV_128B","Service",0x00000000,"NVLDDMKM"
