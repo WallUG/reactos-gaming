@@ -10,6 +10,7 @@
 #include <win32k.h>
 #include <immdev.h>
 #include <unaligned.h>
+#include <debug.h>
 
 DBG_DEFAULT_CHANNEL(UserWnd);
 
@@ -2603,6 +2604,15 @@ cleanup:
    }
    if (ParentWindow) UserDerefObjectCo(ParentWindow);
 
+   if (ClassName && ClassName->Buffer && !IS_INTRESOURCE(ClassName->Buffer) &&
+       ClassName->Length == sizeof(L"NVOpenGLPbuffer") - sizeof(WCHAR) &&
+       !wcsncmp(ClassName->Buffer, L"NVOpenGLPbuffer",
+                ClassName->Length / sizeof(WCHAR)))
+   {
+       DPRINT1("NtUserCreateWindowEx: NVOpenGLPbuffer ret=%p hwnd=%p\n",
+               ret, ret ? UserHMGetHandle(ret) : NULL);
+   }
+
    // See CORE-13717, not setting error on success.
    if (ret)
       EngSetLastError(ERROR_SUCCESS);
@@ -4083,13 +4093,6 @@ NtUserSetWindowLongPtr(HWND hWnd, DWORD Index, LONG_PTR NewValue, BOOL Ansi)
     ret = co_IntSetWindowLongPtr(hWnd, Index, NewValue, Ansi, sizeof(LONG_PTR), FALSE);
 
     UserLeave();
-
-    if (ClassName && ClassName->Buffer &&
-        !wcscmp(ClassName->Buffer, L"NVOpenGLPbuffer"))
-    {
-        DPRINT1("NtUserCreateWindowEx: NVOpenGLPbuffer ret=%p hwnd=%p\n",
-                ret, ret ? UserHMGetHandle(ret) : NULL);
-    }
 
     return ret;
 }
