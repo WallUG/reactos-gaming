@@ -2680,6 +2680,17 @@ DxgkIntWvScheduleModeset(
     NTSTATUS Status = STATUS_SUCCESS;
 
     WvEnsureModesetInitialized();
+
+    /* La primera creacion de PDEV puede ocurrir antes de que el worker
+     * empiece el VidPn. La sombra inicial debe existir ya para CddQueryShadow;
+     * los modos posteriores se crean al procesar cada solicitud. */
+    if (!WvAllocateShadow(Width, Height))
+    {
+        DPRINT1("DxgKrnl: wvidpn: no se pudo reservar la sombra inicial %lux%lu\n",
+                Width, Height);
+        return;
+    }
+
     KeWaitForSingleObject(&g_WvModesetMutex, Executive, KernelMode, FALSE, NULL);
     g_WvRequest.Context = Context;
     g_WvRequest.TargetId = TargetId;
