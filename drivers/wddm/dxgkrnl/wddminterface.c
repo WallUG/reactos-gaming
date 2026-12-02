@@ -1143,8 +1143,7 @@ static NTSTATUS
 DxgIntGetDisplayModeList(
     D3DKMT_GETDISPLAYMODELIST *pGetDisplayModeList)
 {
-    static const ULONG Modes[3][2] = { { 1024, 768 }, { 800, 600 }, { 640, 480 } };
-    ULONG Count = RTL_NUMBER_OF(Modes);
+    ULONG Count = DxgkIntWvGetMonitorModeCount();
     ULONG i;
 
     if (!pGetDisplayModeList)
@@ -1168,13 +1167,25 @@ DxgIntGetDisplayModeList(
     for (i = 0; i < Count; i++)
     {
         D3DKMT_DISPLAYMODE *Mode = &pGetDisplayModeList->pModeList[i];
+        ULONG ModeWidth, ModeHeight, RefreshNumerator, RefreshDenominator;
+
         RtlZeroMemory(Mode, sizeof(*Mode));
-        Mode->Width = Modes[i][0];
-        Mode->Height = Modes[i][1];
+        if (!DxgkIntWvGetMonitorMode(i,
+                                     &ModeWidth,
+                                     &ModeHeight,
+                                     &RefreshNumerator,
+                                     &RefreshDenominator))
+        {
+            return STATUS_DEVICE_DATA_ERROR;
+        }
+        Mode->Width = ModeWidth;
+        Mode->Height = ModeHeight;
         Mode->Format = D3DDDIFMT_X8R8G8B8;
-        Mode->IntegerRefreshRate = 60;
-        Mode->RefreshRate.Numerator = 60;
-        Mode->RefreshRate.Denominator = 1;
+        Mode->IntegerRefreshRate = RefreshDenominator ?
+                                   (RefreshNumerator + RefreshDenominator / 2) /
+                                   RefreshDenominator : 0;
+        Mode->RefreshRate.Numerator = RefreshNumerator;
+        Mode->RefreshRate.Denominator = RefreshDenominator;
         Mode->ScanLineOrdering = D3DDDI_VSSLO_PROGRESSIVE;
         Mode->DisplayOrientation = D3DDDI_ROTATION_IDENTITY;
     }

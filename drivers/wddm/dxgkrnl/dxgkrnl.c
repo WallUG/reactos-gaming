@@ -510,6 +510,7 @@ DxgkStartDevice(
                 { 0x5b45201d, 0xf2f2, 0x4f3b, { 0x85, 0xbb, 0x30, 0xff, 0x1f, 0x95, 0x35, 0x99 } };
             static const GUID GuidDisplayArrival =
                 { 0x1ca05180, 0xa699, 0x450a, { 0x9a, 0x0c, 0xde, 0x4f, 0xbe, 0x3d, 0xdd, 0x89 } };
+            ULONG ModeWidth = 1024, ModeHeight = 768;
 
             DPRINT1("DxgKrnl: miniport StartDevice ok: %lu fuentes, %lu hijos\n",
                     Sources, Children);
@@ -565,14 +566,20 @@ DxgkStartDevice(
              * (dxgwvidpn.c). El registro del miniport dice despues que
              * hizo con ello.
              */
-            if (g_DxgkConnectedTarget)
+            if (g_DxgkConnectedTarget &&
+                NT_SUCCESS(DxgkIntWvChooseInitialMode(DxgkIntMiniportContext(Ext),
+                                                      g_DxgkConnectedTarget,
+                                                      &ModeWidth,
+                                                      &ModeHeight)))
             {
                 DxgkIntWvScheduleModeset(DxgkIntMiniportContext(Ext),
-                                         g_DxgkConnectedTarget, 1024, 768);
+                                         g_DxgkConnectedTarget,
+                                         ModeWidth,
+                                         ModeHeight);
             }
             else
             {
-                DPRINT1("DxgKrnl: ninguna salida tiene monitor: no se fija modo\n");
+                DPRINT1("DxgKrnl: ninguna salida tiene monitor o un modo utilizable: no se fija modo\n");
             }
         }
     }

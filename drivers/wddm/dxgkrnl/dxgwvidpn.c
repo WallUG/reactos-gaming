@@ -1260,6 +1260,91 @@ WvIsSupported(
     return NT_SUCCESS(Status) && Arg.IsVidPnSupported;
 }
 
+ULONG
+DxgkIntWvGetMonitorModeCount(VOID)
+{
+    if (!g_WvMonitorModeCount)
+        WvBuildMonitorModes();
+    return g_WvMonitorModeCount;
+}
+
+BOOLEAN
+DxgkIntWvGetMonitorMode(
+    _In_ ULONG Index,
+    _Out_ PULONG Width,
+    _Out_ PULONG Height,
+    _Out_ PULONG RefreshNumerator,
+    _Out_ PULONG RefreshDenominator)
+{
+    D3DKMDT_VIDEO_SIGNAL_INFO *Signal;
+
+    if (Index >= DxgkIntWvGetMonitorModeCount() ||
+        !Width || !Height || !RefreshNumerator || !RefreshDenominator)
+    {
+        return FALSE;
+    }
+
+    Signal = &g_WvMonitorModes[Index].VideoSignalInfo;
+    *Width = Signal->ActiveSize.cx;
+    *Height = Signal->ActiveSize.cy;
+    *RefreshNumerator = Signal->VSyncFreq.Numerator;
+    *RefreshDenominator = Signal->VSyncFreq.Denominator;
+    return TRUE;
+}
+
+NTSTATUS
+DxgkIntWvChooseInitialMode(
+    _In_ PVOID Context,
+    _In_ ULONG TargetId,
+    _Out_ PULONG Width,
+    _Out_ PULONG Height)
+{
+    WV_DDI Recommend = (WV_DDI)g_MiniportInitData.DxgkDdiRecommendMonitorModes;
+    DXGKARG_RECOMMENDMONITORMODES Arg;
+    NTSTATUS Status = STATUS_NOT_SUPPORTED;
+    ULONG Index, Best = 0;
+
+    if (!Width || !Height)
+        return STATUS_INVALID_PARAMETER;
+
+    /* Empezar vacio: los modos del monitor los aporta el miniport. Si no
+     * puede recomendar ninguno, se restauran los tiempos de emergencia. */
+    g_WvMonitorModeCount = 0;
+    if (WvInMiniport(Recommend))
+    {
+        RtlZeroMemory(&Arg, sizeof(Arg));
+        Arg.VideoPresentTargetId = TargetId;
+        Arg.hMonitorSourceModeSet = (D3DKMDT_HMONITORSOURCEMODESET)&g_WvMonitorModes[0];
+        Arg.pMonitorSourceModeSetInterface = &g_WvMonitorModeInterface;
+        Status = Recommend(Context, &Arg);
+        DPRINT1("DxgKrnl: wvidpn: RecommendMonitorModes target=0x%lx -> 0x%lx, %lu modos\n",
+                TargetId, (ULONG)Status, g_WvMonitorModeCount);
+    }
+
+    if (!NT_SUCCESS(Status) || !g_WvMonitorModeCount)
+        WvBuildMonitorModes();
+    if (!g_WvMonitorModeCount)
+        return STATUS_DEVICE_NOT_READY;
+
+    for (Index = 0; Index < g_WvMonitorModeCount; Index++)
+    {
+        if (g_WvMonitorModes[Index].Preference == D3DKMDT_MP_PREFERRED)
+        {
+            Best = Index;
+            break;
+        }
+    }
+
+    *Width = g_WvMonitorModes[Best].VideoSignalInfo.ActiveSize.cx;
+    *Height = g_WvMonitorModes[Best].VideoSignalInfo.ActiveSize.cy;
+    if (!*Width || !*Height)
+        return STATUS_DEVICE_DATA_ERROR;
+
+    DPRINT1("DxgKrnl: wvidpn: modo inicial %lux%lu elegido entre %lu modos (indice %lu)\n",
+            *Width, *Height, g_WvMonitorModeCount, Best);
+    return STATUS_SUCCESS;
+}
+
 /*
  * DxgkIntWvModeset: monta el VidPn de un camino y se lo pide al miniport.
  */
@@ -1418,7 +1503,7 @@ DxgkIntWvModeset(
      * los datos privados de GetStandardAllocationDriverData).
      */
     RtlZeroMemory(&Allocation, sizeof(Allocation));
-    DxgkIntProbeCreatePrimarySurface(Context, &Allocation);
+    DxgkIntProbeCreatePrimarySurface(Context, Width, Height, &Allocation);
     g_WvPrimaryPrivateData = Allocation.pPrivateDriverData;
     g_WvPrimaryPrivateSize = Allocation.PrivateDriverDataSize;
     if (!Allocation.hAllocation)
@@ -2234,6 +2319,12 @@ WvFillPrimary(
         {
             DPRINT1("DxgKrnl: wvidpn: contexto Present sistema fallo 0x%lx; PRAMIN queda como fallback\n",
                     (ULONG)Status);
+        }
+
+        if (!g_WvShadowGpuReady && Width != 1024)
+        {
+            /* El swizzle PRAMIN solo se calibro para 1024 de ancho. */
+            g_WvShadowGpuBlocked = TRUE;
         }
     }
 

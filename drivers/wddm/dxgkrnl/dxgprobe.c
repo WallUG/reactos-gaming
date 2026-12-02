@@ -1264,11 +1264,11 @@ DxgkIntProbeCreateSurface(
         Info->PrivateDriverDataSize = PrivateSize;
         Info->Alignment = 512;
         Info->Size = Width * Height * 4;
-        Info->PreferredSegment.SegmentId0 = 0;
+        Info->PreferredSegment.SegmentId0 = 2;
         Info->PreferredSegment.Direction0 = 0;
-        Info->SupportedReadSegmentSet = 1;
-        Info->SupportedWriteSegmentSet = 1;
-        Info->EvictionSegmentSet = 1;
+        Info->SupportedReadSegmentSet = 0x2;
+        Info->SupportedWriteSegmentSet = 0x2;
+        Info->EvictionSegmentSet = 0x2;
         Info->Flags.Value = 0;
 
         Status = CreateAllocation(Context, &CreateArg);
@@ -1282,13 +1282,15 @@ DxgkIntProbeCreateSurface(
     }
 }
 
-/* La superficie primaria del modo (1024x768). */
+/* La superficie primaria del modo elegido. */
 VOID
 DxgkIntProbeCreatePrimarySurface(
     _In_ PVOID Context,
+    _In_ ULONG Width,
+    _In_ ULONG Height,
     _Out_ DXGK_ALLOCATIONINFO *Info)
 {
-    DxgkIntProbeCreateSurface(Context, 1024, 768, Info);
+    DxgkIntProbeCreateSurface(Context, Width, Height, Info);
 }
 
 static

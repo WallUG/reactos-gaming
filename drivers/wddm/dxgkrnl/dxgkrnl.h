@@ -449,6 +449,24 @@ DxgkIntWvQueryVidPnInterface(
 NTSTATUS
 DxgkIntWvQueryMonitorInterface(
     _Outptr_ const DXGK_MONITOR_INTERFACE** ppInterface);
+ULONG
+DxgkIntWvGetMonitorModeCount(VOID);
+
+BOOLEAN
+DxgkIntWvGetMonitorMode(
+    _In_ ULONG Index,
+    _Out_ PULONG Width,
+    _Out_ PULONG Height,
+    _Out_ PULONG RefreshNumerator,
+    _Out_ PULONG RefreshDenominator);
+
+NTSTATUS
+DxgkIntWvChooseInitialMode(
+    _In_ PVOID Context,
+    _In_ ULONG TargetId,
+    _Out_ PULONG Width,
+    _Out_ PULONG Height);
+
 VOID
 DxgkIntWvModeset(
     _In_ PVOID Context,
@@ -651,6 +669,8 @@ typedef struct _DXGK_HANDLE_ENTRY
 VOID
 DxgkIntProbeCreatePrimarySurface(
     _In_ PVOID Context,
+    _In_ ULONG Width,
+    _In_ ULONG Height,
     _Out_ DXGK_ALLOCATIONINFO *Info);
 
 /* Una asignacion de VRAM de Width x Height x 4 bytes (describe una primaria de ese tamano al driver). */
