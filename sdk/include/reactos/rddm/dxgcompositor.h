@@ -48,6 +48,18 @@
 #define IOCTL_DXGKRNL_COMPOSITOR_UNREGISTER \
     DXGKRNL_COMPOSITOR_IOCTL(0x12)
 
+/* Notify a completed update of a per-window shared surface. */
+#define IOCTL_DXGKRNL_COMPOSITOR_UPDATE \
+    DXGKRNL_COMPOSITOR_IOCTL(0x13)
+
+typedef struct _DXGKRNL_COMPOSITOR_UPDATE
+{
+    ULONG Size;
+    ULONG WindowHandle;
+    ULONG UpdateIdLow;
+    ULONG UpdateIdHigh;
+} DXGKRNL_COMPOSITOR_UPDATE, *PDXGKRNL_COMPOSITOR_UPDATE;
+
 /*
  * The registration: the handles of the two events. They are PVOID and not
  * HANDLE because this header is shared between user mode and kernel mode.
@@ -101,6 +113,13 @@ typedef struct _DXGKRNL_REDIRECTION_HEADER
     LONG Pitch;
     DXGKRNL_REDIRECTION_RECT SourceRect;
     DXGKRNL_REDIRECTION_RECT TargetRect;
+    /*
+     * When these are nonzero, the control section identifies a per-window
+     * section named DxgKrnlWindowSurface_%08lx_%08x. A zero pair keeps the
+     * original single-section handover as fallback.
+     */
+    ULONG WindowProcessId;
+    ULONG WindowHandle;
     /*
      * The compositor writes here the sequence of the frame it composed and
      * how many frames it has composed. The client reads them to know that

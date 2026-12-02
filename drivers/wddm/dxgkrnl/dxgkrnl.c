@@ -349,6 +349,30 @@ DxgkDispatchDeviceControl(
         return Status;
     }
 
+    if (DeviceObject == g_DxgkrnlDeviceObject &&
+        Stack->Parameters.DeviceIoControl.IoControlCode == IOCTL_DXGKRNL_COMPOSITOR_UPDATE)
+    {
+        PDXGKRNL_COMPOSITOR_UPDATE Update =
+            (PDXGKRNL_COMPOSITOR_UPDATE)Irp->AssociatedIrp.SystemBuffer;
+        ULONG Length = Stack->Parameters.DeviceIoControl.InputBufferLength;
+        NTSTATUS Status;
+
+        if (!Update || Length < sizeof(*Update) || Update->Size != sizeof(*Update))
+        {
+            Status = !Update || Length < sizeof(*Update) ?
+                     STATUS_BUFFER_TOO_SMALL : STATUS_INVALID_PARAMETER;
+        }
+        else
+        {
+            Status = DxgIntCompositorHandover(DXGKRNL_COMPOSITOR_TIMEOUT);
+        }
+
+        Irp->IoStatus.Status = Status;
+        Irp->IoStatus.Information = 0;
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+        return Status;
+    }
+
     /* Sin lower ni miniport no hay nada que atender: no fingir SUCCESS */
     if (Ext && Ext->LowerDevice)
         return DxgkForwardIrp(DeviceObject, Irp);

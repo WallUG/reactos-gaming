@@ -229,6 +229,8 @@ DwmpDxGetWindowSharedSurface(
         Header->Height = DWM_SHARED_SURFACE_HEIGHT;
         Header->BytesPerPixel = 4;
         Header->Pitch = DWM_SHARED_SURFACE_WIDTH * 4;
+        Header->WindowProcessId = GetCurrentProcessId();
+        Header->WindowHandle = (ULONG)(ULONG_PTR)hwnd;
         Header->TargetRect.Right = Width;
         Header->TargetRect.Bottom = Height;
         Header->SourceRect = Header->TargetRect;
@@ -262,6 +264,74 @@ DwmpDxGetWindowSharedSurface(
 
     return (dwFlags & DWM_REDIRECTION_FLAG_SUPPORT_PRESENT_TO_GDI_SURFACE) ?
            DWM_S_GDI_REDIRECTION_SURFACE : S_OK;
+}
+
+static
+HRESULT
+DwmSharedNotifyUpdate(
+    _In_ PDWM_SHARED_SURFACE Entry,
+    _In_ UINT64 UpdateId)
+{
+    HANDLE Section;
+    HANDLE Device;
+    PDXGKRNL_REDIRECTION_HEADER Control;
+    DXGKRNL_COMPOSITOR_UPDATE Update;
+    DWORD Returned = 0;
+    DWORD Error = ERROR_SUCCESS;
+    BOOL Success;
+
+    Section = OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE, L"DxgKrnlCompositorSurface");
+    if (!Section)
+        return HRESULT_FROM_WIN32(GetLastError());
+    Control = MapViewOfFile(Section, FILE_MAP_ALL_ACCESS, 0, 0, 0);
+    if (!Control)
+    {
+        CloseHandle(Section);
+        return HRESULT_FROM_WIN32(GetLastError());
+    }
+
+    Control->Magic = DXGKRNL_REDIRECTION_MAGIC;
+    Control->Size = sizeof(*Control);
+    Control->Sequence = (ULONG)UpdateId;
+    Control->WindowProcessId = Entry->Header->WindowProcessId;
+    Control->WindowHandle = Entry->Header->WindowHandle;
+    Control->ComposedSequence = 0;
+
+    Device = CreateFileW(L"\\\\.\\DxgKrnl", GENERIC_READ | GENERIC_WRITE,
+                         0, NULL, OPEN_EXISTING, 0, NULL);
+    if (Device == INVALID_HANDLE_VALUE)
+    {
+        UnmapViewOfFile(Control);
+        CloseHandle(Section);
+        return HRESULT_FROM_WIN32(GetLastError());
+    }
+
+    Update.Size = sizeof(Update);
+    Update.WindowHandle = (ULONG)(ULONG_PTR)Entry->Window;
+    Update.UpdateIdLow = (ULONG)UpdateId;
+    Update.UpdateIdHigh = (ULONG)(UpdateId >> 32);
+    Success = DeviceIoControl(Device, IOCTL_DXGKRNL_COMPOSITOR_UPDATE,
+                              &Update, sizeof(Update), NULL, 0, &Returned, NULL);
+    if (!Success)
+        Error = GetLastError();
+    CloseHandle(Device);
+
+    if (!Success)
+    {
+        UnmapViewOfFile(Control);
+        CloseHandle(Section);
+        return HRESULT_FROM_WIN32(Error);
+    }
+    if (Control->ComposedSequence != (ULONG)UpdateId)
+    {
+        UnmapViewOfFile(Control);
+        CloseHandle(Section);
+        return E_FAIL;
+    }
+
+    UnmapViewOfFile(Control);
+    CloseHandle(Section);
+    return S_OK;
 }
 
 HRESULT WINAPI
@@ -318,6 +388,10 @@ DwmpDxUpdateWindowSharedSurface(
         Entry->Header->SourceRect.Bottom = 0;
         Entry->Header->TargetRect = Entry->Header->SourceRect;
     }
-    LeaveCriticalSection(&g_SurfaceLock);
-    return S_OK;
+
+    {
+        HRESULT Status = DwmSharedNotifyUpdate(Entry, uiUpdateId);
+        LeaveCriticalSection(&g_SurfaceLock);
+        return Status;
+    }
 }

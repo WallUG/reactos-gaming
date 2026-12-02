@@ -58,6 +58,7 @@ RunChild(
     Pixels = (PULONG)((PUCHAR)Header + DXGKRNL_REDIRECTION_PIXEL_OFFSET);
     if (Header->Magic != DXGKRNL_REDIRECTION_MAGIC ||
         Header->Sequence != UpdateId ||
+        Header->ComposedSequence != UpdateId || Header->ComposedCount < 1 ||
         Header->SourceRect.Left != 0 || Header->SourceRect.Top != 0 ||
         Header->SourceRect.Right != 16 || Header->SourceRect.Bottom != 16 ||
         Pixels[0] != 0x11223344 || Pixels[1] != 0x55667788 ||
@@ -230,6 +231,6 @@ main(
 
     DestroyWindow(Window);
     UnregisterClassW(TEST_CLASS_NAME, GetModuleHandleW(NULL));
-    wprintf(L"dwmsharetest: PASS (objeto real, contenido, UpdateId, doble cierre y fallback)\n");
+    wprintf(L"dwmsharetest: PASS (objeto real, contenido, handover, UpdateId, doble cierre y fallback)\n");
     return 0;
 }

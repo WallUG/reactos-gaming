@@ -1,5 +1,6 @@
 #include "dxgkrnl.h"
 #include <ntifs.h>
+#include <ntstrsafe.h>
 #include <pseh/pseh2.h>
 #include <reactos/rddm/dxgcompositor.h>
 #include <debug.h>
@@ -2252,15 +2253,19 @@ NTSTATUS
 DxgWddmComposeWithCompositor(
     _In_ PDXGKRNL_ALLOCATION_ENTRY Source,
     _In_ const WDDM_ARG_PRESENT *Present,
-    _In_ ULONG SourcePitch)
+    _In_ ULONG SourcePitch,
+    _In_ ULONG_PTR Window)
 {
     static volatile LONG Sequence = 0;
     static volatile LONG TraceCount = 0;
     static volatile LONG RejectTraceCount = 0;
     static const WCHAR SectionName[] = L"\\BaseNamedObjects\\DxgKrnlCompositorSurface";
+    WCHAR WindowSectionName[96];
     OBJECT_ATTRIBUTES Attributes;
     UNICODE_STRING Name;
     HANDLE Section = NULL;
+    HANDLE WindowSection = NULL;
+    PDXGKRNL_REDIRECTION_HEADER ControlHeader = NULL;
     PDXGKRNL_REDIRECTION_HEADER Header = NULL;
     PVOID Pixels;
     PVOID SourceAddress = Source ? Source->pMemory : NULL;
@@ -2311,7 +2316,7 @@ DxgWddmComposeWithCompositor(
 
     Offset.QuadPart = 0;
     Status = ZwMapViewOfSection(Section, NtCurrentProcess(),
-                                (PVOID *)&Header, 0, ViewSize,
+                                (PVOID *)&ControlHeader, 0, ViewSize,
                                 &Offset, &ViewSize, ViewUnmap,
                                 0, PAGE_READWRITE);
     if (!NT_SUCCESS(Status))
@@ -2319,6 +2324,41 @@ DxgWddmComposeWithCompositor(
         DPRINT1("DxgWddm: compositor ZwMapViewOfSection -> 0x%lx\n", (ULONG)Status);
         ZwClose(Section);
         return Status;
+    }
+    Header = ControlHeader;
+
+    if (Window)
+    {
+        HANDLE Opened = NULL;
+
+        RtlStringCchPrintfW(WindowSectionName,
+                            RTL_NUMBER_OF(WindowSectionName),
+                            L"\\BaseNamedObjects\\DxgKrnlWindowSurface_%08lx_%08x",
+                            (ULONG)(ULONG_PTR)PsGetCurrentProcessId(),
+                            (ULONG)Window);
+        RtlInitUnicodeString(&Name, WindowSectionName);
+        InitializeObjectAttributes(&Attributes, &Name,
+                                   OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE,
+                                   NULL, NULL);
+        Status = ZwOpenSection(&Opened, SECTION_ALL_ACCESS, &Attributes);
+        if (NT_SUCCESS(Status))
+        {
+            Offset.QuadPart = 0;
+            Status = ZwMapViewOfSection(Opened, NtCurrentProcess(),
+                                        (PVOID *)&Header, 0, ViewSize,
+                                        &Offset, &ViewSize, ViewUnmap,
+                                        0, PAGE_READWRITE);
+            if (NT_SUCCESS(Status))
+                WindowSection = Opened;
+            else
+                ZwClose(Opened);
+        }
+
+        if (!WindowSection)
+        {
+            Header = ControlHeader;
+            Status = STATUS_SUCCESS;
+        }
     }
 
     Pixels = (PUCHAR)Header + DXGKRNL_REDIRECTION_PIXEL_OFFSET;
@@ -2345,10 +2385,28 @@ DxgWddmComposeWithCompositor(
     Header->TargetRect.Top = Present->DstRect.top;
     Header->TargetRect.Right = Present->DstRect.right;
     Header->TargetRect.Bottom = Present->DstRect.bottom;
+    if (WindowSection)
+    {
+        Header->WindowProcessId = (ULONG)(ULONG_PTR)PsGetCurrentProcessId();
+        Header->WindowHandle = (ULONG)Window;
+        ControlHeader->Magic = DXGKRNL_REDIRECTION_MAGIC;
+        ControlHeader->Size = sizeof(*ControlHeader);
+        ControlHeader->Sequence = Header->Sequence;
+        ControlHeader->WindowProcessId = Header->WindowProcessId;
+        ControlHeader->WindowHandle = Header->WindowHandle;
+        ControlHeader->ComposedSequence = 0;
+    }
+    else
+    {
+        Header->WindowProcessId = 0;
+        Header->WindowHandle = 0;
+    }
     KeMemoryBarrier();
 
     Status = DxgIntCompositorHandover(DXGKRNL_COMPOSITOR_TIMEOUT);
     SequenceValue = Header->Sequence;
+    if (NT_SUCCESS(Status) && Header->ComposedSequence != SequenceValue)
+        Status = STATUS_DATA_ERROR;
     if (NT_SUCCESS(Status))
     {
         for (Row = 0; Row < Height; Row++)
@@ -2360,7 +2418,12 @@ DxgWddmComposeWithCompositor(
         KeMemoryBarrier();
     }
 
-    ZwUnmapViewOfSection(NtCurrentProcess(), Header);
+    if (WindowSection)
+    {
+        ZwUnmapViewOfSection(NtCurrentProcess(), Header);
+        ZwClose(WindowSection);
+    }
+    ZwUnmapViewOfSection(NtCurrentProcess(), ControlHeader);
     ZwClose(Section);
 
     if (InterlockedIncrement(&TraceCount) <= 8)
@@ -2720,7 +2783,8 @@ DxgWddmPresent(
         ComposeArgs.DstRect = ComposeArgs.SrcRect;
 
         Status = DxgWddmComposeWithCompositor(StagingEntry, &ComposeArgs,
-                                              StagingPitch);
+                                              StagingPitch,
+                                              (ULONG_PTR)pPresent->hWindow);
     }
 
     if (NT_SUCCESS(Status))

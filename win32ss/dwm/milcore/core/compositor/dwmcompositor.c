@@ -214,11 +214,34 @@ VOID
 MilCoreCompositorComposeFrame(
     VOID)
 {
-    PDXGKRNL_REDIRECTION_HEADER Header =
+    PDXGKRNL_REDIRECTION_HEADER Control =
         (PDXGKRNL_REDIRECTION_HEADER)g_Compositor.Surface;
+    PDXGKRNL_REDIRECTION_HEADER Header = Control;
+    HANDLE WindowSection = NULL;
 
     MilCoreCompositorTrace("compositor: frame recibido (vista %p)\n",
                            (void *)g_Compositor.Surface);
+
+    if (Control && Control->WindowProcessId && Control->WindowHandle)
+    {
+        WCHAR SectionName[96];
+
+        wsprintfW(SectionName, L"DxgKrnlWindowSurface_%08lx_%08x",
+                  Control->WindowProcessId, Control->WindowHandle);
+        Header = NULL;
+        WindowSection = OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE, SectionName);
+        if (WindowSection)
+        {
+            Header = MapViewOfFile(WindowSection, FILE_MAP_ALL_ACCESS, 0, 0, 0);
+            if (!Header)
+            {
+                CloseHandle(WindowSection);
+                WindowSection = NULL;
+            }
+        }
+        if (!Header)
+            MilCoreCompositorTrace("compositor: no se pudo abrir %ls\n", SectionName);
+    }
 
     if (Header)
     {
@@ -236,12 +259,23 @@ MilCoreCompositorComposeFrame(
         /* La evidencia para el cliente: el frame que se ha compuesto. */
         Header->ComposedSequence = Header->Sequence;
         Header->ComposedCount++;
+        if (Control != Header)
+        {
+            Control->ComposedSequence = Header->ComposedSequence;
+            Control->ComposedCount = Header->ComposedCount;
+        }
     }
     else
     {
         MilCoreCompositorTrace("compositor: el frame no era valido\n");
     }
 
+    if (WindowSection)
+    {
+        if (Header)
+            UnmapViewOfFile(Header);
+        CloseHandle(WindowSection);
+    }
     SetEvent(g_Compositor.FrameComposed);
 }
 
