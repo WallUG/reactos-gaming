@@ -548,7 +548,14 @@ BOOL WINAPI wglDeleteContext(HGLRC hglrc)
     }
 
     if(context->icd_data)
+    {
+        ERR("Calling DrvDeleteContext pid=%lu tid=%lu currentDC=%p hglrc=%p dhglrc=%p\n",
+            GetCurrentProcessId(), GetCurrentThreadId(), IntGetCurrentDC(),
+            hglrc, context->dhglrc);
         context->icd_data->DrvDeleteContext(context->dhglrc);
+        ERR("DrvDeleteContext returned pid=%lu tid=%lu dhglrc=%p\n",
+            GetCurrentProcessId(), GetCurrentThreadId(), context->dhglrc);
+    }
     else
         sw_DeleteContext(context->dhglrc);
 
@@ -700,7 +707,14 @@ BOOL WINAPI wglMakeCurrent(HDC hdc, HGLRC hglrc)
         {
             /* Unset it */
             if(old_ctx->icd_data)
+            {
+                ERR("Calling DrvReleaseContext pid=%lu tid=%lu currentDC=%p hglrc=%p dhglrc=%p\n",
+                    GetCurrentProcessId(), GetCurrentThreadId(), IntGetCurrentDC(),
+                    old_ctx, old_ctx->dhglrc);
                 old_ctx->icd_data->DrvReleaseContext(old_ctx->dhglrc);
+                ERR("DrvReleaseContext returned pid=%lu tid=%lu dhglrc=%p\n",
+                    GetCurrentProcessId(), GetCurrentThreadId(), old_ctx->dhglrc);
+            }
             else
                 sw_ReleaseContext(old_ctx->dhglrc);
             InterlockedExchange(&old_ctx->thread_id, 0);
@@ -709,11 +723,11 @@ BOOL WINAPI wglMakeCurrent(HDC hdc, HGLRC hglrc)
         /* Call the ICD or SW implementation */
         if(ctx->icd_data)
         {
-            ERR("Calling DrvSetContext pid=%lu hdc=%p dhglrc=%p\n",
-                GetCurrentProcessId(), hdc, ctx->dhglrc);
+            ERR("Calling DrvSetContext pid=%lu tid=%lu hdc=%p dhglrc=%p\n",
+                GetCurrentProcessId(), GetCurrentThreadId(), hdc, ctx->dhglrc);
             apiTable = ctx->icd_data->DrvSetContext(hdc, ctx->dhglrc, set_api_table);
-            ERR("DrvSetContext returned pid=%lu table=%p\n",
-                GetCurrentProcessId(), apiTable);
+            ERR("DrvSetContext returned pid=%lu tid=%lu table=%p\n",
+                GetCurrentProcessId(), GetCurrentThreadId(), apiTable);
             if (apiTable)
             {
                 ERR("ICD dispatch table %p: cEntries=%d GetString=%p TexParameteri=%p TexImage1D=%p GenTextures=%p (pid=%lu)\n",
@@ -760,7 +774,14 @@ BOOL WINAPI wglMakeCurrent(HDC hdc, HGLRC hglrc)
     else if(old_ctx)
     {
         if(old_ctx->icd_data)
+        {
+            ERR("Calling DrvReleaseContext pid=%lu tid=%lu currentDC=%p hglrc=%p dhglrc=%p\n",
+                GetCurrentProcessId(), GetCurrentThreadId(), IntGetCurrentDC(),
+                old_ctx, old_ctx->dhglrc);
             old_ctx->icd_data->DrvReleaseContext(old_ctx->dhglrc);
+            ERR("DrvReleaseContext returned pid=%lu tid=%lu dhglrc=%p\n",
+                GetCurrentProcessId(), GetCurrentThreadId(), old_ctx->dhglrc);
+        }
         else
             sw_ReleaseContext(old_ctx->dhglrc);
         InterlockedExchange(&old_ctx->thread_id, 0);
