@@ -47,6 +47,8 @@ typedef struct _DXGKRNL_COMPOSITOR
     PKEVENT ScreenLost;
     PKEVENT ScreenGained;
     BOOLEAN Registered;
+    /* La composicion experimental queda apagada hasta que el dueño la active. */
+    BOOLEAN Enabled;
     /* El proceso del compositor: lo sabe el kernel por el proceso del IOCTL
      * de registro. Es el que dice si una fuente la tiene el compositor (y
      * se puede ceder) o cualquier otro proceso (y no se puede). */
@@ -74,6 +76,7 @@ DxgIntCompositorInitialize(
     g_Compositor.ScreenLost = NULL;
     g_Compositor.ScreenGained = NULL;
     g_Compositor.Registered = FALSE;
+    g_Compositor.Enabled = FALSE;
     g_Compositor.ProcessId = NULL;
     g_Compositor.Sequence = 0;
 }
@@ -235,6 +238,7 @@ DxgIntCompositorUnregister(
     g_Compositor.ScreenLost = NULL;
     g_Compositor.ScreenGained = NULL;
     g_Compositor.Registered = FALSE;
+    g_Compositor.Enabled = FALSE;
     g_Compositor.ProcessId = NULL;
 
     DxgIntLockRelease(&g_Compositor.Lock, &LockState);
@@ -342,7 +346,44 @@ BOOLEAN
 DxgIntCompositorIsRegistered(
     VOID)
 {
-    return g_Compositor.Registered;
+    return g_Compositor.Registered && g_Compositor.Enabled;
+}
+
+NTSTATUS
+DxgIntCompositorSetEnabled(
+    _In_ BOOLEAN Enabled)
+{
+    DXGKRNL_LOCKSTATE LockState;
+
+    DxgIntLockAcquire(&g_Compositor.Lock, &LockState);
+    if (!g_Compositor.Registered)
+    {
+        DxgIntLockRelease(&g_Compositor.Lock, &LockState);
+        return STATUS_NOT_FOUND;
+    }
+    if (PsGetCurrentProcessId() != g_Compositor.ProcessId)
+    {
+        DxgIntLockRelease(&g_Compositor.Lock, &LockState);
+        return STATUS_ACCESS_DENIED;
+    }
+
+    g_Compositor.Enabled = Enabled;
+    DPRINT1("DxgKrnl: compositor %s\n", Enabled ? "habilitado" : "deshabilitado");
+    DxgIntLockRelease(&g_Compositor.Lock, &LockState);
+    return STATUS_SUCCESS;
+}
+
+VOID
+DxgIntCompositorGetState(
+    _Out_ PDXGKRNL_COMPOSITOR_STATE State)
+{
+    DXGKRNL_LOCKSTATE LockState;
+
+    DxgIntLockAcquire(&g_Compositor.Lock, &LockState);
+    State->Registered = g_Compositor.Registered;
+    State->Enabled = g_Compositor.Enabled;
+    State->Sequence = g_Compositor.Sequence;
+    DxgIntLockRelease(&g_Compositor.Lock, &LockState);
 }
 
 /*
@@ -367,7 +408,7 @@ DxgIntCompositorHandover(
 
     DxgIntLockAcquire(&g_Compositor.Lock, &LockState);
 
-    if (!g_Compositor.Registered)
+    if (!g_Compositor.Registered || !g_Compositor.Enabled)
     {
         DxgIntLockRelease(&g_Compositor.Lock, &LockState);
         return STATUS_NOT_FOUND;
@@ -424,7 +465,7 @@ DxgIntCompositorUpdate(
     }
 
     DxgIntLockAcquire(&g_Compositor.Lock, &LockState);
-    if (!g_Compositor.Registered)
+    if (!g_Compositor.Registered || !g_Compositor.Enabled)
     {
         DxgIntLockRelease(&g_Compositor.Lock, &LockState);
         return STATUS_NOT_FOUND;

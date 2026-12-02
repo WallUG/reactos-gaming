@@ -88,6 +88,7 @@ typedef struct _MILCORE_COMPOSITOR
     PVOID Surface;
     MILCORE_COMPOSITOR_CONFIG Config;
     volatile LONG Running;
+    volatile LONG FailNext;
 } MILCORE_COMPOSITOR, *PMILCORE_COMPOSITOR;
 
 static MILCORE_COMPOSITOR g_Compositor;
@@ -254,7 +255,11 @@ MilCoreCompositorComposeFrame(
                                Header->TargetRect.Right, Header->TargetRect.Bottom);
     }
 
-    if (Header && MilCoreCompositorCompose(Header))
+    if (Header && InterlockedExchange(&g_Compositor.FailNext, 0))
+    {
+        MilCoreCompositorTrace("compositor: frame rechazado por fallo inducido\n");
+    }
+    else if (Header && MilCoreCompositorCompose(Header))
     {
         /* La evidencia para el cliente: el frame que se ha compuesto. */
         Header->ComposedSequence = Header->Sequence;
@@ -422,6 +427,38 @@ MilCoreCompositorRegister(
     }
 
     return TRUE;
+}
+
+BOOL WINAPI
+MilCoreCompositor_SetEnabled(
+    _In_ BOOL Enabled)
+{
+    DXGKRNL_COMPOSITOR_SET_STATE SetState;
+    DWORD Returned = 0;
+
+    if (!g_Compositor.Device)
+        return FALSE;
+
+    SetState.Size = sizeof(SetState);
+    SetState.Enabled = Enabled ? 1 : 0;
+    if (!DeviceIoControl(g_Compositor.Device,
+                         IOCTL_DXGKRNL_COMPOSITOR_SET_STATE,
+                         &SetState, sizeof(SetState),
+                         NULL, 0, &Returned, NULL))
+    {
+        MilCoreCompositorFail("cambiar el estado experimental");
+        return FALSE;
+    }
+    MilCoreCompositorTrace("compositor: %s\n", Enabled ? "ON" : "OFF");
+    return TRUE;
+}
+
+VOID WINAPI
+MilCoreCompositor_FailNext(
+    VOID)
+{
+    InterlockedExchange(&g_Compositor.FailNext, 1);
+    MilCoreCompositorTrace("compositor: fallo inducido en el proximo frame\n");
 }
 
 /*

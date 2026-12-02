@@ -922,6 +922,14 @@ NTSTATUS
 DxgIntCompositorUpdate(
     _In_ const DXGKRNL_COMPOSITOR_UPDATE *Update);
 
+NTSTATUS
+DxgIntCompositorSetEnabled(
+    _In_ BOOLEAN Enabled);
+
+VOID
+DxgIntCompositorGetState(
+    _Out_ PDXGKRNL_COMPOSITOR_STATE State);
+
 /*
  * El handover de la pantalla (R5).
  *

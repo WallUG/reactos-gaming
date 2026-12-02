@@ -373,6 +373,50 @@ DxgkDispatchDeviceControl(
         return Status;
     }
 
+    if (DeviceObject == g_DxgkrnlDeviceObject &&
+        Stack->Parameters.DeviceIoControl.IoControlCode == IOCTL_DXGKRNL_COMPOSITOR_SET_STATE)
+    {
+        PDXGKRNL_COMPOSITOR_SET_STATE SetState =
+            (PDXGKRNL_COMPOSITOR_SET_STATE)Irp->AssociatedIrp.SystemBuffer;
+        NTSTATUS Status;
+
+        if (!SetState || Stack->Parameters.DeviceIoControl.InputBufferLength < sizeof(*SetState) ||
+            SetState->Size != sizeof(*SetState) || SetState->Enabled > 1)
+        {
+            Status = STATUS_INVALID_PARAMETER;
+        }
+        else
+        {
+            Status = DxgIntCompositorSetEnabled(SetState->Enabled != 0);
+        }
+        Irp->IoStatus.Status = Status;
+        Irp->IoStatus.Information = 0;
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+        return Status;
+    }
+
+    if (DeviceObject == g_DxgkrnlDeviceObject &&
+        Stack->Parameters.DeviceIoControl.IoControlCode == IOCTL_DXGKRNL_COMPOSITOR_GET_STATE)
+    {
+        PDXGKRNL_COMPOSITOR_STATE State =
+            (PDXGKRNL_COMPOSITOR_STATE)Irp->AssociatedIrp.SystemBuffer;
+        ULONG Length = Stack->Parameters.DeviceIoControl.OutputBufferLength;
+
+        if (!State || Length < sizeof(*State))
+        {
+            Irp->IoStatus.Status = STATUS_BUFFER_TOO_SMALL;
+            Irp->IoStatus.Information = 0;
+            IoCompleteRequest(Irp, IO_NO_INCREMENT);
+            return STATUS_BUFFER_TOO_SMALL;
+        }
+        State->Size = sizeof(*State);
+        DxgIntCompositorGetState(State);
+        Irp->IoStatus.Status = STATUS_SUCCESS;
+        Irp->IoStatus.Information = sizeof(*State);
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+        return STATUS_SUCCESS;
+    }
+
     /* Sin lower ni miniport no hay nada que atender: no fingir SUCCESS */
     if (Ext && Ext->LowerDevice)
         return DxgkForwardIrp(DeviceObject, Irp);

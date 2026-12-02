@@ -73,16 +73,24 @@ DwmSharedPruneClosedWindows(VOID)
 BOOL
 DwmSharedCompositionIsEnabled(VOID)
 {
-    HANDLE Compositor;
+    HANDLE Device;
+    DXGKRNL_COMPOSITOR_STATE State;
+    DWORD Returned = 0;
+    BOOL Success;
 
     if (!g_CompositionRequested)
         return FALSE;
 
-    Compositor = OpenFileMappingW(FILE_MAP_READ, FALSE, L"DxgKrnlCompositorSurface");
-    if (!Compositor)
+    Device = CreateFileW(L"\\\\.\\DxgKrnl", GENERIC_READ | GENERIC_WRITE,
+                         0, NULL, OPEN_EXISTING, 0, NULL);
+    if (Device == INVALID_HANDLE_VALUE)
         return FALSE;
-    CloseHandle(Compositor);
-    return TRUE;
+
+    State.Size = sizeof(State);
+    Success = DeviceIoControl(Device, IOCTL_DXGKRNL_COMPOSITOR_GET_STATE,
+                              NULL, 0, &State, sizeof(State), &Returned, NULL);
+    CloseHandle(Device);
+    return Success && State.Registered && State.Enabled;
 }
 
 HRESULT

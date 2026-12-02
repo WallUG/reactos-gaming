@@ -69,6 +69,14 @@ VOID WINAPI
 MilCoreCompositor_Stop(
     VOID);
 
+BOOL WINAPI
+MilCoreCompositor_SetEnabled(
+    _In_ BOOL Enabled);
+
+VOID WINAPI
+MilCoreCompositor_FailNext(
+    VOID);
+
 #ifdef __cplusplus
 }
 #endif
