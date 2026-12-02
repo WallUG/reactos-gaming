@@ -7,6 +7,7 @@
  */
 
 #include <win32k.h>
+#include <debug.h>
 DBG_DEFAULT_CHANNEL(UserDce);
 
 /* GLOBALS *******************************************************************/
@@ -987,6 +988,11 @@ NtUserGetDCEx(HWND hWnd OPTIONAL, HANDLE ClipRegion, ULONG Flags)
   Ret = UserGetDCEx(Wnd, ClipRegion, Flags);
 
 Exit:
+  if (Wnd && Wnd->pcls && Wnd->pcls->lpszAnsiClassName &&
+      !strcmp(Wnd->pcls->lpszAnsiClassName, "NVOpenGLPbuffer"))
+  {
+      DPRINT1("NtUserGetDCEx: NVOpenGLPbuffer hwnd=%p ret=%p\n", hWnd, Ret);
+  }
   TRACE("Leave NtUserGetDCEx, ret=%p\n", Ret);
   UserLeave();
   return Ret;

@@ -4084,6 +4084,13 @@ NtUserSetWindowLongPtr(HWND hWnd, DWORD Index, LONG_PTR NewValue, BOOL Ansi)
 
     UserLeave();
 
+    if (ClassName && ClassName->Buffer &&
+        !wcscmp(ClassName->Buffer, L"NVOpenGLPbuffer"))
+    {
+        DPRINT1("NtUserCreateWindowEx: NVOpenGLPbuffer ret=%p hwnd=%p\n",
+                ret, ret ? UserHMGetHandle(ret) : NULL);
+    }
+
     return ret;
 }
 #endif // _WIN64
