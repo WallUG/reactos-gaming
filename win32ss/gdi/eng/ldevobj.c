@@ -271,10 +271,16 @@ LDEVOBJ_bUnloadImage(
 {
     NTSTATUS Status;
 
-    /* Make sure we have a driver info */
-    ASSERT(pldev && pldev->pGdiDriverInfo != NULL);
-    ASSERT(pldev->cRefs == 0);
+    if (!pldev)
+        return FALSE;
 
+    /* Un driver interno (CDD u otros registrados con LDEVOBJ_pLoadInternal)
+     * no tiene una imagen externa que descargar. Es valido que no exista
+     * GdiDriverInfo: no hay que confundirlo con un LDEV corrupto. */
+    if (!pldev->pGdiDriverInfo)
+        return TRUE;
+
+    ASSERT(pldev->cRefs == 0);
     TRACE("LDEVOBJ_bUnloadImage('%wZ')\n", &pldev->pGdiDriverInfo->DriverName);
 
     /* Unload the driver */
