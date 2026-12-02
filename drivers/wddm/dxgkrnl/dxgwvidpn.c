@@ -1447,7 +1447,6 @@ DxgkIntWvModeset(
     DPRINT1("DxgKrnl: wvidpn: CommitVidPn (primaria %p)...\n", Allocation.hAllocation);
     Status = Commit(Context, &CommitArg);
     DPRINT1("DxgKrnl: wvidpn: CommitVidPn -> 0x%lx\n", (ULONG)Status);
-    DxgkIntProbeHardware("tras el commit");
     if (!NT_SUCCESS(Status))
         return;
 
@@ -1479,7 +1478,6 @@ DxgkIntWvModeset(
                 (ULONG)WV_PRIMARY_SEGMENT, Allocation.hAllocation);
         Status = SetSourceAddress(Context, &SourceArg);
         DPRINT1("DxgKrnl: wvidpn: SetVidPnSourceAddress -> 0x%lx\n", (ULONG)Status);
-        DxgkIntProbeHardware("tras el source address");
     }
 
     /* 8. La fuente, visible */
@@ -1716,7 +1714,6 @@ WvSubmitPaging(
 {
     WV_DDI Submit = (WV_DDI)g_MiniportInitData.DxgkDdiSubmitCommand;
     WV_ARG_SUBMITCOMMAND Arg;
-    LARGE_INTEGER Delay;
     NTSTATUS Status;
     KIRQL OldIrql;
 
@@ -1737,290 +1734,29 @@ WvSubmitPaging(
     Arg.NodeOrdinal = g_WvPaging.Node;
     Arg.EngineOrdinal = 0;
 
-    /* El recurso, justo antes de mandarlo. */
-    if (!g_WvBootDone && g_WvPaging.Private)
-    {
-        PULONG Pr = (PULONG)g_WvPaging.Private;
-
-        DPRINT1("DxgKrnl: wvidpn:   el recurso antes del envio: %08lx %08lx %08lx %08lx %08lx %08lx %08lx %08lx\n",
-                Pr[0], Pr[1], Pr[2], Pr[3], Pr[4], Pr[5], Pr[6], Pr[7]);
-    }
-
     KeRaiseIrql(DISPATCH_LEVEL, &OldIrql);
     Status = Submit(Context, &Arg);
     KeLowerIrql(OldIrql);
     DxgWddmUnlockSubmission();
 
-    if (g_WvBootDone)
+    if (NT_SUCCESS(Status))
     {
-        ULONG Wait;
-
+        Status = DxgkIntWaitForFence(g_WvPaging.Node,
+                                     Arg.SubmissionFenceId,
+                                     2000);
         if (!NT_SUCCESS(Status))
         {
-            DPRINT1("DxgKrnl: wvidpn: SubmitCommand %s [0x%lx, 0x%lx) cerca %lu FALLO 0x%lx\n",
-                    What, Start, End, Arg.SubmissionFenceId, (ULONG)Status);
-        }
-        else
-        {
-            for (Wait = 0; Wait < 15; Wait++)
-            {
-                if (DxgkIntGetNodeCompletedFence(g_WvPaging.Node) >= Arg.SubmissionFenceId)
-                    break;
-                Delay.QuadPart = -10000; /* 1 ms */
-                KeDelayExecutionThread(KernelMode, FALSE, &Delay);
-            }
-            if (DxgkIntFenceMoved(DxgkIntDmaCompletedFence()))
-                DxgkIntFenceAdvanced();
-        }
-        return Status;
-    }
-
-    /* Y despues, por si el driver lo cambia. */
-    if (g_WvPaging.Private)
-    {
-        PULONG Pr = (PULONG)g_WvPaging.Private;
-
-        DPRINT1("DxgKrnl: wvidpn:   el recurso despues del envio: %08lx %08lx %08lx %08lx %08lx %08lx %08lx %08lx\n",
-                Pr[0], Pr[1], Pr[2], Pr[3], Pr[4], Pr[5], Pr[6], Pr[7]);
-    }
-
-    DPRINT1("DxgKrnl: wvidpn: SubmitCommand %s [0x%lx, 0x%lx) segmento %lu direccion 0x%llx cerca %lu -> 0x%lx\n",
-            What, Start, End, Arg.DmaBufferSegmentId, Arg.DmaBufferPhysicalAddress,
-            Arg.SubmissionFenceId, (ULONG)Status);
-
-    /*
-     * Todos los argumentos del SubmitCommand. El driver lee arg[0x00] como
-     * el contexto (en el log del 16 de noviembre dos envios devolvieron
-     * STATUS_INVALID_PARAMETER, que es lo que el driver carga en RVA
-     * 0xDA1CC cuando arg[0x00] es NULL). Y arg[0x38] son los Flags, de los
-     * que el driver exige el bit 0 (Paging) y el bit 6 en ese mismo camino.
-     */
-    DPRINT1("DxgKrnl: wvidpn:   arg: hContext %p, segmento %lu, fisica 0x%llx, tamano %lu, rango [0x%lx, 0x%lx), privados %p %lu [0x%lx, 0x%lx), cerca %lu, flags 0x%lx, motor %lu, nodo %lu\n",
-            Arg.hContext, Arg.DmaBufferSegmentId, Arg.DmaBufferPhysicalAddress,
-            Arg.DmaBufferSize, Arg.DmaBufferSubmissionStartOffset,
-            Arg.DmaBufferSubmissionEndOffset, Arg.pDmaBufferPrivateData,
-            Arg.DmaBufferPrivateDataSize,
-            Arg.DmaBufferPrivateDataSubmissionStartOffset,
-            Arg.DmaBufferPrivateDataSubmissionEndOffset,
-            Arg.SubmissionFenceId, Arg.Flags, Arg.EngineOrdinal, Arg.NodeOrdinal);
-
-    /*
-     * El recurso del comando. En el driver, arg[0x1C] (el
-     * pDmaBufferPrivateData) es un puntero a una estructura cuyo primer
-     * DWORD debe ser 2 (RVA 0xDA225) y cuyo +0xC tiene un vtable que
-     * debe ser 0 o 0xBAD00BAD (RVA 0x4BF94). Si no, el comando se acepta
-     * pero no se escribe en la GPU.
-     */
-    if (Arg.pDmaBufferPrivateData)
-    {
-        PULONG Res = (PULONG)Arg.pDmaBufferPrivateData;
-
-        DPRINT1("DxgKrnl: wvidpn:   el recurso %p: +0x00 %08lx (debe ser 2), +0x04 %08lx, +0x08 %08lx, +0x0c %08lx (vtable), +0x10 %08lx\n",
-                Arg.pDmaBufferPrivateData, Res[0], Res[1], Res[2], Res[3], Res[4]);
-    }
-    else
-    {
-        DPRINT1("DxgKrnl: wvidpn:   el recurso es NULL\n");
-    }
-
-    /*
-     * Lo que el driver ha escrito en el buffer de paginacion, y el registro
-     * interno del driver, se vuelcan en WvBuildAndSubmit (una vez por
-     * pasada), no en cada envio: son decenas de lineas por envio y
-     * retrasaban el arranque del escritorio.
-     */
-    /* Si la GPU tiene que leer este buffer, tiene que estar en la VRAM.
-       Con DmaBufferSegmentId = 0 es memoria del sistema y la GPU no la ve. */
-    DPRINT1("DxgKrnl: wvidpn: el paging buffer esta en el segmento %lu (0 = memoria del sistema, la GPU no lo ve)\n",
-            Arg.DmaBufferSegmentId);
-
-    /* Sin planificador no se espera la cerca: se da tiempo a la GPU */
-    Delay.QuadPart = -200000;   /* 200 ms */
-    KeDelayExecutionThread(KernelMode, FALSE, &Delay);
-    DxgkIntNotifyDump(What);
-
-    /* La ultima cerca que la GPU dio por terminada en el nodo 0 */
-    if (WvInMiniport(g_MiniportInitData.DxgkDdiQueryCurrentFence))
-    {
-        WV_DDI QueryFence = (WV_DDI)g_MiniportInitData.DxgkDdiQueryCurrentFence;
-        /*
-         * El layout que usa el driver de NVIDIA, que NO es el del WDK 8.1
-         * (CurrentFence, NodeOrdinal, EngineOrdinal en 0x00, 0x04, 0x08).
-         * El driver lee (desensamblado del DDI, objdump 0x4DABC):
-         *   RVA 0x3DACE  push [arg + 0x30]   ; el NodeOrdinal
-         *   RVA 0x3DAE0  mov [arg + 0x2C], 0xFFFFFFEE  ; la salida, si no hay cerca
-         *   RVA 0x3DAFF  push [ecx + 4]      ; la cerca, en [resultado+4]
-         * Con el layout del WDK leeriamos basura y la cerca no se veria nunca.
-         */
-        ULONG Fence[16];
-        NTSTATUS FenceStatus;
-
-        RtlZeroMemory(Fence, sizeof(Fence));
-        Fence[0x30 / 4] = g_WvPaging.Node;   /* el NodeOrdinal */
-        Fence[0x34 / 4] = 0;                 /* el EngineOrdinal */
-
-        FenceStatus = QueryFence(Context, Fence);
-
-        DPRINT1("DxgKrnl: wvidpn: QueryCurrentFence -> 0x%lx: cerca actual %08lx (enviada %lu)\n",
-                (ULONG)FenceStatus, Fence[0x2C / 4], Arg.SubmissionFenceId);
-
-        /*
-         * Si la cerca avanzo, el miniport ya dio por terminado lo anterior:
-         * se le encola su DPC para que lo recoja. Es el planificador de GPU
-         * de WDDM 1.3, aqui sobre la consulta que ya se hacia.
-         */
-        /*
-         * La consulta devuelve 0 aunque la GPU ejecuta. La interrupcion de
-         * DMA completado (tipo 1) trae la cerca terminada: se usa esa.
-         */
-        {
-            ULONG Done = DxgkIntDmaCompletedFence();
-
-            DPRINT1("DxgKrnl: wvidpn: cerca por interrupcion: %lu (consulta %08lx)\n",
-                    Done, Fence[0x2C / 4]);
-            if (Done > Fence[0x2C / 4])
-                Fence[0x2C / 4] = Done;
-        }
-
-        if (NT_SUCCESS(FenceStatus) && DxgkIntFenceMoved(Fence[0x2C / 4]))
-        {
-            DxgkIntFenceAdvanced();
+            DPRINT1("DxgKrnl: wvidpn: fence paging %s (%lu) no completo: 0x%lx\n",
+                    What, Arg.SubmissionFenceId, (ULONG)Status);
         }
     }
-
-    /* 10.33: lo que el driver anoto en su nvlog por ESTE envio (avisos, errores, DMA). */
-    DxgkIntNvLogDelta(What);
     return Status;
 }
 
 
-/* Volcado del comando REAL que se va a enviar (palabras del buffer desde 0x48). */
-static
-VOID
-WvDumpCmd(
-    _In_ PCSTR What,
-    _In_ const ULONG *W,
-    _In_ ULONG N)
-{
-    ULONG i;
-
-    DPRINT1("DxgKrnl: wvidpn: COMANDO ENVIADO [%s]: %lu palabras (%lu bytes), rango [0x48, 0x%lx)\n",
-            What, N, N * 4, 0x48 + N * 4);
-    for (i = 0; i < N; i += 8)
-    {
-        ULONG R = N - i;
-
-        DPRINT1("DxgKrnl: wvidpn:   cmd +%03lx: %08lx %08lx %08lx %08lx %08lx %08lx %08lx %08lx\n",
-                0x48 + i * 4,
-                W[i], R > 1 ? W[i + 1] : 0, R > 2 ? W[i + 2] : 0, R > 3 ? W[i + 3] : 0,
-                R > 4 ? W[i + 4] : 0, R > 5 ? W[i + 5] : 0, R > 6 ? W[i + 6] : 0, R > 7 ? W[i + 7] : 0);
-    }
-}
-
-/*
- * REPETICION DEL FILL DEL DRIVER (log del 19-nov 15:36).
- *
- * El unico comando que la GPU ha ejecutado de verdad es el Fill del
- * miniport: un blit 2D del rango [0x48, 0xEC) del buffer. Aqui se copia
- * palabra a palabra, cambiando solo el origen/destino (VA de GPU), el
- * patron y, para copiar en vez de rellenar, quitando el metodo del patron.
- * NO se manda SET_OBJECT aparte: el objeto ya queda ligado por el comando
- * de apertura del driver ([0x4040,0x4050)); mandarlo suelto mato el canario.
- */
-/* La GPU escribe en la fisica 0x300000.. (variantes E/G del log 20-nov 01:53 y 04:34): se puede mover el scanout alli. */
 static BOOLEAN g_WvGpuReachable;
-/* Interruptor: FALSE = el scanout se queda en la fisica 0x0 (comportamiento anterior). */
-/*
- * El swizzle de DxgkIntProbeVramBlit (tabla de 'Pair') se calibro con la
- * primaria en la fisica 0x0. La tabla usa los bits Y8/Y9 como bits 20/21 de
- * la direccion; con base 0x300000 esos bits cambian y los bloques con detalle
- * (iconos, barra de tareas) salen garabateados (foto del 20-nov 04:47), aunque
- * el fondo liso se vea bien. El blit es por CPU, asi que no necesita que la
- * GPU alcance la primaria: el scanout se queda en 0x0 (calibrado).
- * Para probar otra base, multiplo de 4 MB (bits 0-21 a cero): g_WvScanoutBase.
- */
 static BOOLEAN g_WvMoveScanout = TRUE;
-static BOOLEAN g_WvScanoutMapped;
 static ULONG g_WvScanoutBase = 0x300000;
-
-static
-NTSTATUS
-WvGpuReplayFillEx(
-    _In_ PVOID Context,
-    _In_ ULONG SrcVa,
-    _In_ ULONG DstVa,
-    _In_ ULONG Pattern,
-    _In_ BOOLEAN UsePattern,
-    _In_ ULONG Pitch,
-    _In_ ULONG Width,
-    _In_ ULONG Height,
-    _In_ ULONG Launch,
-    _In_ ULONG SrcHi,
-    _In_ ULONG DstHi,
-    _In_ ULONG Remap,
-    _In_ PCSTR What)
-{
-    PULONG W;
-    ULONG N = 0;
-
-    if (!g_WvPaging.Buffer || !g_WvPaging.hContext)
-        return STATUS_UNSUCCESSFUL;
-
-    RtlZeroMemory(g_WvPaging.Buffer, 0x200);
-    W = (PULONG)(g_WvPaging.Buffer + 0x48);
-
-    W[N++] = 0x20018014; W[N++] = 0x00000000;
-    W[N++] = 0x2001800b; W[N++] = 0x48000001;
-    W[N++] = 0x20048100; W[N++] = SrcHi; W[N++] = SrcVa; W[N++] = DstHi; W[N++] = DstVa;
-    if (UsePattern)
-    {
-        W[N++] = 0x200381c0; W[N++] = Pattern; W[N++] = 0; W[N++] = 0x00030004;
-    }
-    else if (Remap)
-    {
-        /* SetRemapComponents (0x1C2) de NVIDIA para copiar: DST_X = SRC_X (0x03136610). */
-        W[N++] = 0x200181c2; W[N++] = Remap;
-    }
-    W[N++] = 0x200181c3; W[N++] = Pitch;
-    W[N++] = 0x200381c6; W[N++] = 1; W[N++] = 0; W[N++] = 0;
-    W[N++] = 0x200181ca; W[N++] = Pitch;
-    W[N++] = 0x200381cd; W[N++] = 1; W[N++] = 0; W[N++] = 0;
-    W[N++] = 0x200281c4; W[N++] = Width; W[N++] = Height;
-    W[N++] = 0x200281cb; W[N++] = Width; W[N++] = Height;
-    if (Launch & 0x180)
-    {
-        /* Algun lado en PITCH: PITCH_IN / PITCH_OUT (0x410, 0x414). */
-        W[N++] = 0x20028104; W[N++] = Pitch; W[N++] = Pitch;
-    }
-    W[N++] = 0x20048100; W[N++] = SrcHi; W[N++] = SrcVa; W[N++] = DstHi; W[N++] = DstVa;
-    W[N++] = 0x20028106; W[N++] = Width; W[N++] = Height;
-    W[N++] = 0x200180c0; W[N++] = Launch;
-
-    if (g_WvPaging.Private)
-        ((PULONG)g_WvPaging.Private)[1] = 0x48 + N * 4;
-
-    DPRINT1("DxgKrnl: wvidpn: ===== GPU: Fill repetido %s: VA 0x%lx -> 0x%lx, patron 0x%08lx (%s), pitch 0x%lx, %lux%lu, %lu palabras =====\n",
-            What, SrcVa, DstVa, Pattern, UsePattern ? "si" : "no", Pitch, Width, Height, N);
-    WvDumpCmd(What, W, N);
-
-    return WvSubmitPaging(Context, 0x48, 0x48 + N * 4, 0, What);
-}
-
-static
-NTSTATUS
-WvGpuReplayFill(
-    _In_ PVOID Context,
-    _In_ ULONG SrcVa,
-    _In_ ULONG DstVa,
-    _In_ ULONG Pattern,
-    _In_ BOOLEAN UsePattern,
-    _In_ ULONG Pitch,
-    _In_ ULONG Width,
-    _In_ ULONG Height,
-    _In_ PCSTR What)
-{
-    return WvGpuReplayFillEx(Context, SrcVa, DstVa, Pattern, UsePattern, Pitch, Width, Height, 0x606, 0, 0, 0, What);
-}
 
 
 /*
@@ -2243,219 +1979,6 @@ WvBuildAndSubmit(
 }
 
 
-static VOID WvVramSet(_In_ ULONG Phys, _In_ ULONG Value, _In_ ULONG Words);
-
-/* Vuelve a escribir por PRAMIN la tabla de PTE del driver guardada (192 bytes), y la relee. */
-static
-VOID
-WvReapplyDriverTableQuiet(VOID)
-{
-    ULONG Words = g_WvSavedPteBytes / 4;
-
-    if (Words)
-        DxgkIntProbeVramWrite(g_WvSavedPteAddr, (PULONG)g_WvSavedPte, Words);
-}
-
-static
-VOID
-WvReapplyDriverTable(
-    _In_ PCSTR What)
-{
-    ULONG d, Bad = 0, Words = g_WvSavedPteBytes / 4;
-    PULONG Src = (PULONG)g_WvSavedPte;
-
-    if (!Words)
-    {
-        DPRINT1("DxgKrnl: wvidpn: tabla del driver [%s]: no hay tabla guardada\n", What);
-        return;
-    }
-    DxgkIntProbeVramWrite(g_WvSavedPteAddr, Src, Words);
-    {
-        static ULONG Back[2048];
-
-        DxgkIntProbeVramRead(g_WvSavedPteAddr, Back, Words);
-        for (d = 0; d < Words; d++)
-            if (Back[d] != Src[d])
-                Bad++;
-    }
-    DPRINT1("DxgKrnl: wvidpn: tabla del driver [%s]: %lu bytes reescritos en 0x%llx, %lu dwords distintos al releer\n",
-            What, g_WvSavedPteBytes, g_WvSavedPteAddr, Bad);
-    DxgkIntProbeVramDump("tabla reaplicada", g_WvSavedPteAddr, 4);
-    DxgkIntProbeVramDump("tabla reaplicada (ultima PTE)", g_WvSavedPteAddr + g_WvSavedPteBytes - 16, 4);
-}
-
-/*
- * EXPERIMENTO DEL FILL DEL DRIVER (19-nov): la CPU escribe 0x11111111 en la
- * fisica 0x300000; el DRIVER construye un Fill (BuildPagingBuffer,
- * WV_OP_FILL) con un patron distinto y se envia con el contexto indicado
- * (NULL = el de paginacion). Devuelve lo que la CPU lee despues.
- */
-static UCHAR g_WvDriverFillCopy[164];
-static BOOLEAN g_WvDriverFillCopyValid;
-
-static
-ULONG
-WvDriverFillExperiment(
-    _In_ PVOID Context,
-    _In_ PVOID hPrimary,
-    _In_ PCSTR What)
-{
-    WV_ARG_BUILDPAGINGBUFFER Arg;
-    ULONG Probe = 0x11111111, k;
-
-    for (k = 0; k < 16; k++)
-        DxgkIntProbeVramWrite(0x300000 + k * 4, &Probe, 1);
-    if (DxgkIntProbeVramRead1(0x300000) != Probe)
-        DPRINT1("DxgKrnl: wvidpn: [%s] OJO: la CPU no lee 0x11111111 antes del Fill\n", What);
-
-    RtlZeroMemory(g_WvPaging.Buffer, 0x1000);
-    RtlZeroMemory(&Arg, sizeof(Arg));
-    Arg.Operation = WV_OP_FILL;
-    Arg.Fill.hAllocation = hPrimary;
-    Arg.Fill.FillSize = 0x10000;
-    Arg.Fill.FillPattern = 0x00AA55AA;
-    Arg.Fill.Destination.SegmentId = WV_PRIMARY_SEGMENT;
-    Arg.Fill.Destination.SegmentAddress = 0x300000;
-
-    WvBuildAndSubmit(Context, &Arg, What);
-
-    /* Copia de los 164 bytes [0x48, 0xEC) que ha construido el driver. */
-    if (g_WvPaging.Buffer)
-    {
-        RtlCopyMemory(g_WvDriverFillCopy, g_WvPaging.Buffer + 0x48, sizeof(g_WvDriverFillCopy));
-        g_WvDriverFillCopyValid = TRUE;
-    }
-
-    return DxgkIntProbeVramRead1(0x300000);
-}
-
-
-static
-VOID
-WvVramSet(
-    _In_ ULONG Phys,
-    _In_ ULONG Value,
-    _In_ ULONG Words)
-{
-    ULONG k;
-
-    for (k = 0; k < Words; k++)
-        DxgkIntProbeVramWrite(Phys + k * 4, &Value, 1);
-}
-
-
-/* El Fill conocido (patron 00CC77CC en la fisica 0x300000): ve si el canal sigue vivo. */
-static
-ULONG
-WvCanary(
-    _In_ PVOID Context)
-{
-    ULONG V = 0x11111111;
-
-    DxgkIntProbeVramWrite(0x300000, &V, 1);
-    WvGpuReplayFill(Context, 0x50300000, 0x50300000, 0x00CC77CC, TRUE, 0x1040, 0x80, 0x80, "canario");
-    return DxgkIntProbeVramRead1(0x300000);
-}
-
-static ULONG WvDriverFillExperiment(_In_ PVOID Context, _In_ PVOID hPrimary, _In_ PCSTR What);
-
-/*
- * Devuelve el canal a la vida: si el canario no vale, reaplica la tabla
- * completa del driver (192 bytes) y manda el Fill del driver (que funciona);
- * vuelve a mirar el canario. TRUE = canal vivo.
- */
-static
-BOOLEAN
-WvReviveChannel(
-    _In_ PVOID Context,
-    _In_ PCSTR What)
-{
-    ULONG Can = WvCanary(Context);
-
-    if (Can == 0x00CC77CC)
-        return TRUE;
-    DPRINT1("DxgKrnl: wvidpn: [%s] canal muerto (canario %08lx): se reaplica la tabla y se manda el Fill del driver\n", What, Can);
-    WvReapplyDriverTable(What);
-    Can = WvCanary(Context);
-    if (Can != 0x00CC77CC && g_WvPrimaryForExp)
-    {
-        ULONG Res = WvDriverFillExperiment(Context, g_WvPrimaryForExp, "revivir con el Fill del driver");
-        WvReapplyDriverTableQuiet();   /* el Fill del driver deja la tabla pequena: vuelve la completa */
-        Can = WvCanary(Context);
-        DPRINT1("DxgKrnl: wvidpn: [%s] Fill del driver -> 0x300000 = %08lx, canario %08lx\n", What, Res, Can);
-    }
-    DPRINT1("DxgKrnl: wvidpn: [%s] canal %s (canario %08lx)\n", What, Can == 0x00CC77CC ? "REVIVIDO" : "SIGUE MUERTO", Can);
-    return Can == 0x00CC77CC;
-}
-
-
-/*
- * 10.48 (punto 1): VRAM AMPLIADA. El driver mapea min(FillSize, TotalSize de la asignacion): con la
- * primaria de 3 MB el Fill de 4 MB solo cubre 3 MB. Aqui se crea una asignacion grande (una
- * "primaria" de 4096x4096x4 = 64 MB; si el driver no la acepta, 2048x2048x4 = 16 MB), se hace el
- * Fill de ese tamano sobre ella y se comprueba con el canario que el EXTREMO de la ventana es
- * alcanzable (VA 0x50000000 + fisica). g_WvVramBytes = bytes de VRAM alcanzables desde 0x300000.
- */
-static ULONG g_WvVramBytes = WV_PROBE_VRAM_SIZE;
-
-static
-VOID
-WvEnlargeVram(
-    _In_ PVOID Context)
-{
-    static const ULONG Sides[] = { 4096, 2048 };
-    ULONG Try;
-
-    for (Try = 0; Try < RTL_NUMBER_OF(Sides); Try++)
-    {
-        DXGK_ALLOCATIONINFO Big;
-        WV_ARG_BUILDPAGINGBUFFER Arg;
-        ULONG Size = Sides[Try] * Sides[Try] * 4;
-        ULONG FarPhys = 0x300000 + Size - 0x200000;
-        ULONG Seen;
-        NTSTATUS Status;
-
-        DxgkIntProbeCreateSurface(Context, Sides[Try], Sides[Try], &Big);
-        DPRINT1("DxgKrnl: wvidpn: VRAM ampliada: asignacion de %lu MB (%lux%lu) -> handle %p, tamano que dice el driver %lu\n",
-                Size >> 20, Sides[Try], Sides[Try], Big.hAllocation, (ULONG)Big.Size);
-        if (!Big.hAllocation)
-            continue;
-
-        RtlZeroMemory(g_WvPaging.Buffer, WV_PAGING_BUFFER_SIZE);
-        RtlZeroMemory(&Arg, sizeof(Arg));
-        Arg.Operation = WV_OP_FILL;
-        Arg.Fill.hAllocation = Big.hAllocation;
-        Arg.Fill.FillSize = Size;
-        Arg.Fill.FillPattern = 0x00ABCDEF;
-        Arg.Fill.Destination.SegmentId = WV_PRIMARY_SEGMENT;
-        Arg.Fill.Destination.SegmentAddress = 0x300000;
-        Status = WvBuildAndSubmit(Context, &Arg, "relleno de la VRAM ampliada");
-        DPRINT1("DxgKrnl: wvidpn: VRAM ampliada: Fill de %lu MB -> 0x%lx, tabla guardada %lu bytes en 0x%llx\n",
-                Size >> 20, (ULONG)Status, g_WvSavedPteBytes, g_WvSavedPteAddr);
-
-        /* Canario cerca (el canal sigue vivo?) y en el extremo de la ventana (esta mapeada?). */
-        if (!WvReviveChannel(Context, "tras ampliar la VRAM"))
-            return;
-        WvReapplyDriverTableQuiet();
-        WvVramSet(FarPhys, 0x22222222, 16);
-        WvGpuReplayFill(Context, 0x50000000 + FarPhys, 0x50000000 + FarPhys, 0x00CC77CC, TRUE, 0x1040, 0x80, 0x80,
-                        "extremo de la VRAM ampliada");
-        Seen = DxgkIntProbeVramRead1(FarPhys);
-        if (Seen != 0x00CC77CC && DxgkIntProbeVramRead1(FarPhys + 0x1040) == 0x00CC77CC)
-            Seen = 0x00CC77CC;
-        DPRINT1("DxgKrnl: wvidpn: VRAM AMPLIADA: extremo 0x%lx (VA 0x%lx): %08lx (00cc77cc = MAPEADO) -> %s\n",
-                FarPhys, 0x50000000 + FarPhys, Seen, Seen == 0x00CC77CC ? "SE VEN LOS BYTES" : "NO");
-        if (Seen == 0x00CC77CC)
-        {
-            g_WvVramBytes = Size;
-            DPRINT1("DxgKrnl: wvidpn: VRAM ampliada a %lu MB (0x300000..0x%lx)\n", Size >> 20, 0x300000 + Size);
-            return;
-        }
-        WvReviveChannel(Context, "ampliacion fallida");
-    }
-    DPRINT1("DxgKrnl: wvidpn: la VRAM no se pudo ampliar: se queda en %lu MB\n", g_WvVramBytes >> 20);
-}
-
 static
 VOID
 WvFillPrimary(
@@ -2477,10 +2000,6 @@ WvFillPrimary(
         DPRINT1("DxgKrnl: wvidpn: el miniport no tiene los DDI de paginacion\n");
         return;
     }
-
-    DxgkIntNotifyDump("antes del relleno");
-    DxgkIntProbeDisplayDump("antes del relleno");
-    DxgkIntProbeVramDump("primaria antes", 0, 16);
 
     /*
      * Que DDIs de presentacion tiene el miniport. El driver de NVIDIA los
@@ -2619,13 +2138,12 @@ WvFillPrimary(
     }
 
     /*
-     * 2. Preparacion de la GPU (estado final, 10.42).
+     * 2. Preparacion de la GPU.
      *
-     * El buffer de paginacion va en la apertura (segmento 1, direccion 0). El Fill de 4 MB y el Fill
-     * del driver los construye BuildPagingBuffer del miniport: al enviarlos, la tabla de PTE del
-     * driver (192 bytes, PDE[10]) se escribe por PRAMIN y se guarda (g_WvSavedPte) para poder
-     * reaplicarla. Con eso la GPU alcanza la VRAM fisica 0x300000..0x5FFFFF y el canario
-     * (WvCanary/WvReviveChannel) puede comprobar y reanimar el canal.
+     * El buffer de paginacion va en la apertura (segmento 1, direccion 0).
+     * BuildPagingBuffer construye el mapeo y el Fill de residency de la
+     * primaria. La copia de tablas que el miniport deja en el buffer sigue
+     * siendo necesaria para que el canal alcance la primaria en 0x300000.
      */
     if (!g_WvPaging.Mdl)
     {
@@ -2668,9 +2186,8 @@ WvFillPrimary(
 
             if (NT_SUCCESS(Status))
             {
-                ULONG Res;
-
-                /* Fill de 4 MB del driver: deja la tabla de PTE del driver escrita y guardada. */
+                /* Fill de residency de la primaria. No es una prueba de
+                 * alcance: fija el segmento y las paginas que usara Present. */
                 RtlZeroMemory(g_WvPaging.Buffer, WV_PAGING_BUFFER_SIZE);
                 RtlZeroMemory(&Arg, sizeof(Arg));
                 Arg.Operation = WV_OP_FILL;
@@ -2680,25 +2197,14 @@ WvFillPrimary(
                 Arg.Fill.Destination.SegmentId = WV_PRIMARY_SEGMENT;
                 Arg.Fill.Destination.SegmentAddress = 0x300000;
 
-                DPRINT1("DxgKrnl: wvidpn: ===== GPU: Fill de 4 MB del driver en la VRAM fisica 0x300000 =====\n");
-                Status = WvBuildAndSubmit(Context, &Arg, "relleno por la GPU");
-
-                /*
-                 * Fill del driver (patron 00AA55AA, contexto de paginacion nodo 6): comprueba que la
-                 * GPU ejecuta y deja el canal enlazado al objeto de copia. Los envios van SOLO con el
-                 * contexto de paginacion: el nodo 0 (presentacion) mata nvlddmkm.
-                 */
+                Status = WvBuildAndSubmit(Context, &Arg, "residency de la primaria");
                 g_WvPrimaryForExp = hPrimary;
-                Res = WvDriverFillExperiment(Context, hPrimary, "fill del driver (paginacion)");
-                DPRINT1("DxgKrnl: wvidpn: Fill del driver: la fisica 0x300000 vale %08lx (esperado 00aa55aa; paginacion %p, nodo %lu)\n",
-                        Res, g_WvPaging.hContext, g_WvPaging.Node);
-                if (Res == 0x00AA55AA)
+                g_WvGpuReachable = NT_SUCCESS(Status);
+                if (!g_WvGpuReachable)
                 {
-                    g_WvGpuReachable = TRUE;
-                    WvEnlargeVram(Context);
+                    DPRINT1("DxgKrnl: wvidpn: residency de la primaria fallo 0x%lx; scanout en 0x0\n",
+                            (ULONG)Status);
                 }
-                else
-                    DPRINT1("DxgKrnl: wvidpn: la GPU NO ejecuta el Fill del driver: el scanout se queda en 0x0 (respaldo por CPU)\n");
             }
         }
     }
@@ -2751,51 +2257,21 @@ WvFillPrimary(
         {
             WV_ARG_SETVIDPNSOURCEADDRESS Move;
             NTSTATUS MoveStatus;
-            ULONG Seen;
 
-            /*
-             * Canario: esta mapeada la base del scanout (VA == fisica + 0x50000000)? Tabla del driver
-             * reaplicada y Fill de 128x128 (con Height=1 el Fill no tocaba el primer dword).
-             */
-            WvReapplyDriverTableQuiet();
-            WvVramSet(g_WvScanoutBase, 0x22222222, 16);
-            WvGpuReplayFill(Context, 0x50000000 + g_WvScanoutBase, 0x50000000 + g_WvScanoutBase,
-                            0x00CC77CC, TRUE, 0x1040, 0x80, 0x80, "base del scanout");
-            Seen = DxgkIntProbeVramRead1(g_WvScanoutBase);
-            if (Seen != 0x00CC77CC && DxgkIntProbeVramRead1(g_WvScanoutBase + 0x1040) == 0x00CC77CC)
-                Seen = 0x00CC77CC;
-            if (Seen != 0x00CC77CC && WvReviveChannel(Context, "antes de mover el scanout"))
+            RtlZeroMemory(&Move, sizeof(Move));
+            Move.VidPnSourceId = 0;
+            Move.PrimarySegment = WV_PRIMARY_SEGMENT;
+            Move.PrimaryAddress = g_WvScanoutBase;
+            Move.hAllocation = hPrimary;
+            Move.Flags = WV_SETVIDPNSOURCEADDRESS_MODECHANGE;
+            MoveStatus = ((WV_DDI)g_MiniportInitData.DxgkDdiSetVidPnSourceAddress)(Context, &Move);
+            DPRINT1("DxgKrnl: wvidpn: SCANOUT movido a la fisica 0x%lx (segmento %lu): SetVidPnSourceAddress -> 0x%lx\n",
+                    g_WvScanoutBase, (ULONG)WV_PRIMARY_SEGMENT, (ULONG)MoveStatus);
+            if (NT_SUCCESS(MoveStatus))
             {
-                WvReapplyDriverTableQuiet();
-                WvVramSet(g_WvScanoutBase, 0x22222222, 16);
-                WvGpuReplayFill(Context, 0x50000000 + g_WvScanoutBase, 0x50000000 + g_WvScanoutBase,
-                                0x00CC77CC, TRUE, 0x1040, 0x80, 0x80, "base del scanout (tras revivir)");
-                Seen = DxgkIntProbeVramRead1(g_WvScanoutBase);
-                if (Seen != 0x00CC77CC && DxgkIntProbeVramRead1(g_WvScanoutBase + 0x1040) == 0x00CC77CC)
-                    Seen = 0x00CC77CC;
-            }
-            g_WvScanoutMapped = (Seen == 0x00CC77CC);
-            DPRINT1("DxgKrnl: wvidpn: BASE DEL SCANOUT 0x%lx via Fill VA 0x%lx: %08lx (00cc77cc = MAPEADA, 22222222 = no) -> %s\n",
-                    g_WvScanoutBase, 0x50000000 + g_WvScanoutBase, Seen,
-                    g_WvScanoutMapped ? "se mueve" : "NO se mueve, scanout en 0x0");
-
-            if (g_WvScanoutMapped)
-            {
-                RtlZeroMemory(&Move, sizeof(Move));
-                Move.VidPnSourceId = 0;
-                Move.PrimarySegment = WV_PRIMARY_SEGMENT;
-                Move.PrimaryAddress = g_WvScanoutBase;
-                Move.hAllocation = hPrimary;
-                Move.Flags = WV_SETVIDPNSOURCEADDRESS_MODECHANGE;
-                MoveStatus = ((WV_DDI)g_MiniportInitData.DxgkDdiSetVidPnSourceAddress)(Context, &Move);
-                DPRINT1("DxgKrnl: wvidpn: SCANOUT movido a la fisica 0x%lx (segmento %lu): SetVidPnSourceAddress -> 0x%lx\n",
-                        g_WvScanoutBase, (ULONG)WV_PRIMARY_SEGMENT, (ULONG)MoveStatus);
-                if (NT_SUCCESS(MoveStatus))
-                {
-                    ScanBase = g_WvScanoutBase;
-                    /* La cache del frente ya no vale: se vuelca todo a la nueva base. */
-                    RtlFillMemory(g_WvFront, (SIZE_T)Width * Height * 4, 0xA5);
-                }
+                ScanBase = g_WvScanoutBase;
+                /* La cache del frente ya no vale: se vuelca todo a la nueva base. */
+                RtlFillMemory(g_WvFront, (SIZE_T)Width * Height * 4, 0xA5);
             }
         }
 
@@ -2928,8 +2404,6 @@ WvModesetThread(
 
     DxgkIntWvModeset(g_WvRequest.Context, g_WvRequest.TargetId,
                      g_WvRequest.Width, g_WvRequest.Height);
-    DxgkIntProbeHardware("al terminar");
-    DxgkIntNvLogDump();
     DPRINT1("DxgKrnl: wvidpn: secuencia terminada\n");
 
     PsTerminateSystemThread(STATUS_SUCCESS);

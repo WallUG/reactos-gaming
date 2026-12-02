@@ -484,7 +484,6 @@ DxgkStartDevice(
            arranque: desde aqui el ISR ya se las entrega. */
         if (!g_MiniportIsRddm)
         {
-            DxgkIntProbeHardware("antes de StartDevice");
             DxgkIntNvLogPrepare();
             DxgkIntArmInterrupt(TRUE);
         }
@@ -560,9 +559,6 @@ DxgkStartDevice(
              * del miniport y dan el dato que falta para crear la
              * superficie primaria.
              */
-            DxgkIntProbeHardware("tras StartDevice");
-            DxgkIntProbeSchedule();
-
             /*
              * Camino B, primer paso: un VidPn de un camino hacia la salida
              * con monitor y el commit, todavia sin superficie primaria
