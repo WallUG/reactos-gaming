@@ -918,6 +918,10 @@ NTSTATUS
 DxgIntCompositorHandover(
     _In_ ULONG TimeoutMs);
 
+NTSTATUS
+DxgIntCompositorUpdate(
+    _In_ const DXGKRNL_COMPOSITOR_UPDATE *Update);
+
 /*
  * El handover de la pantalla (R5).
  *

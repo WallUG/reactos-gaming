@@ -397,3 +397,79 @@ DxgIntCompositorHandover(
 
     return Status;
 }
+
+/*
+ * DxgIntCompositorUpdate: una actualizacion de dwmapi comparte el mismo lock
+ * global que el handover. El descriptor no puede cambiar de HWND mientras el
+ * compositor esta leyendolo, ni siquiera entre procesos distintos.
+ */
+NTSTATUS
+DxgIntCompositorUpdate(
+    _In_ const DXGKRNL_COMPOSITOR_UPDATE *Update)
+{
+    static const WCHAR SectionName[] = L"\\BaseNamedObjects\\DxgKrnlCompositorSurface";
+    OBJECT_ATTRIBUTES Attributes;
+    UNICODE_STRING Name;
+    DXGKRNL_LOCKSTATE LockState;
+    HANDLE Section = NULL;
+    PDXGKRNL_REDIRECTION_HEADER Control = NULL;
+    LARGE_INTEGER Offset, Timeout;
+    SIZE_T ViewSize = DXGKRNL_REDIRECTION_PIXEL_OFFSET + 1024 * 768 * 4;
+    NTSTATUS Status;
+
+    if (!Update || Update->Size != sizeof(*Update) ||
+        !Update->WindowHandle || !Update->UpdateIdLow)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    DxgIntLockAcquire(&g_Compositor.Lock, &LockState);
+    if (!g_Compositor.Registered)
+    {
+        DxgIntLockRelease(&g_Compositor.Lock, &LockState);
+        return STATUS_NOT_FOUND;
+    }
+
+    RtlInitUnicodeString(&Name, SectionName);
+    InitializeObjectAttributes(&Attributes, &Name,
+                               OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE,
+                               NULL, NULL);
+    Status = ZwOpenSection(&Section, SECTION_ALL_ACCESS, &Attributes);
+    if (NT_SUCCESS(Status))
+    {
+        Offset.QuadPart = 0;
+        Status = ZwMapViewOfSection(Section, NtCurrentProcess(),
+                                    (PVOID *)&Control, 0, ViewSize,
+                                    &Offset, &ViewSize, ViewUnmap,
+                                    0, PAGE_READWRITE);
+    }
+    if (!NT_SUCCESS(Status))
+        goto Cleanup;
+
+    Control->Magic = DXGKRNL_REDIRECTION_MAGIC;
+    Control->Size = sizeof(*Control);
+    Control->Sequence = Update->UpdateIdLow;
+    Control->WindowProcessId = (ULONG)(ULONG_PTR)PsGetCurrentProcessId();
+    Control->WindowHandle = Update->WindowHandle;
+    Control->ComposedSequence = 0;
+    KeMemoryBarrier();
+
+    KeSetEvent(g_Compositor.FrameReady, IO_NO_INCREMENT, FALSE);
+    Timeout.QuadPart = -((LONGLONG)DXGKRNL_COMPOSITOR_TIMEOUT) * 10000;
+    Status = KeWaitForSingleObject(g_Compositor.FrameComposed,
+                                   Executive, KernelMode, FALSE, &Timeout);
+    if (NT_SUCCESS(Status))
+    {
+        g_Compositor.Sequence++;
+        if (Control->ComposedSequence != Update->UpdateIdLow)
+            Status = STATUS_DATA_ERROR;
+    }
+
+Cleanup:
+    if (Control)
+        ZwUnmapViewOfSection(NtCurrentProcess(), Control);
+    if (Section)
+        ZwClose(Section);
+    DxgIntLockRelease(&g_Compositor.Lock, &LockState);
+    return Status;
+}

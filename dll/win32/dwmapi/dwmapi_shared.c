@@ -272,39 +272,16 @@ DwmSharedNotifyUpdate(
     _In_ PDWM_SHARED_SURFACE Entry,
     _In_ UINT64 UpdateId)
 {
-    HANDLE Section;
     HANDLE Device;
-    PDXGKRNL_REDIRECTION_HEADER Control;
     DXGKRNL_COMPOSITOR_UPDATE Update;
     DWORD Returned = 0;
-    DWORD Error = ERROR_SUCCESS;
+    DWORD Error;
     BOOL Success;
-
-    Section = OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE, L"DxgKrnlCompositorSurface");
-    if (!Section)
-        return HRESULT_FROM_WIN32(GetLastError());
-    Control = MapViewOfFile(Section, FILE_MAP_ALL_ACCESS, 0, 0, 0);
-    if (!Control)
-    {
-        CloseHandle(Section);
-        return HRESULT_FROM_WIN32(GetLastError());
-    }
-
-    Control->Magic = DXGKRNL_REDIRECTION_MAGIC;
-    Control->Size = sizeof(*Control);
-    Control->Sequence = (ULONG)UpdateId;
-    Control->WindowProcessId = Entry->Header->WindowProcessId;
-    Control->WindowHandle = Entry->Header->WindowHandle;
-    Control->ComposedSequence = 0;
 
     Device = CreateFileW(L"\\\\.\\DxgKrnl", GENERIC_READ | GENERIC_WRITE,
                          0, NULL, OPEN_EXISTING, 0, NULL);
     if (Device == INVALID_HANDLE_VALUE)
-    {
-        UnmapViewOfFile(Control);
-        CloseHandle(Section);
         return HRESULT_FROM_WIN32(GetLastError());
-    }
 
     Update.Size = sizeof(Update);
     Update.WindowHandle = (ULONG)(ULONG_PTR)Entry->Window;
@@ -312,26 +289,10 @@ DwmSharedNotifyUpdate(
     Update.UpdateIdHigh = (ULONG)(UpdateId >> 32);
     Success = DeviceIoControl(Device, IOCTL_DXGKRNL_COMPOSITOR_UPDATE,
                               &Update, sizeof(Update), NULL, 0, &Returned, NULL);
-    if (!Success)
-        Error = GetLastError();
+    Error = Success ? ERROR_SUCCESS : GetLastError();
     CloseHandle(Device);
 
-    if (!Success)
-    {
-        UnmapViewOfFile(Control);
-        CloseHandle(Section);
-        return HRESULT_FROM_WIN32(Error);
-    }
-    if (Control->ComposedSequence != (ULONG)UpdateId)
-    {
-        UnmapViewOfFile(Control);
-        CloseHandle(Section);
-        return E_FAIL;
-    }
-
-    UnmapViewOfFile(Control);
-    CloseHandle(Section);
-    return S_OK;
+    return Success ? S_OK : HRESULT_FROM_WIN32(Error);
 }
 
 HRESULT WINAPI

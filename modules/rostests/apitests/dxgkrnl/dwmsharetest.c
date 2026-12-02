@@ -80,6 +80,79 @@ RunChild(
     return 0;
 }
 
+typedef struct _TEST_UPDATE
+{
+    HWND Window;
+    HANDLE Section;
+    UINT64 UpdateId;
+    HRESULT Status;
+} TEST_UPDATE, *PTEST_UPDATE;
+
+static
+DWORD WINAPI
+UpdateWorker(
+    _Inout_ LPVOID Parameter)
+{
+    PTEST_UPDATE Update = Parameter;
+    ULONG Format = TEST_FORMAT_B8G8R8A8_UNORM;
+    PDXGKRNL_REDIRECTION_HEADER Header;
+    PULONG Pixels;
+    RECT Rect = {0, 0, 16, 16};
+
+    Update->Section = NULL;
+    Update->UpdateId = 0;
+    Update->Status = pDwmpDxGetWindowSharedSurface(Update->Window, (LUID){0}, NULL, 0,
+                                                   &Format, &Update->Section,
+                                                   &Update->UpdateId);
+    if (FAILED(Update->Status))
+        return 1;
+
+    Header = MapViewOfFile(Update->Section, FILE_MAP_ALL_ACCESS, 0, 0, 0);
+    if (!Header)
+        return 2;
+    Pixels = (PULONG)((PUCHAR)Header + DXGKRNL_REDIRECTION_PIXEL_OFFSET);
+    Pixels[0] = 0x11223344;
+    Pixels[1] = 0x55667788;
+    Pixels[2] = 0x99aabbcc;
+    Pixels[3] = 0xddeeff00;
+    UnmapViewOfFile(Header);
+
+    Update->Status = pDwmpDxUpdateWindowSharedSurface(Update->Window,
+                                                       Update->UpdateId,
+                                                       0, NULL, &Rect);
+    CloseHandle(Update->Section);
+    Update->Section = NULL;
+    return FAILED(Update->Status) ? 3 : 0;
+}
+
+static
+DWORD
+RunChildProcess(
+    _In_ HWND Window,
+    _In_ ULONG UpdateId,
+    _In_ PCSTR Executable)
+{
+    STARTUPINFOA Startup;
+    PROCESS_INFORMATION Process;
+    CHAR Command[256];
+    DWORD ExitCode = 1;
+
+    ZeroMemory(&Startup, sizeof(Startup));
+    Startup.cb = sizeof(Startup);
+    ZeroMemory(&Process, sizeof(Process));
+    _snprintf(Command, sizeof(Command),
+              "\"%s\" --child %lx %lx %lu", Executable,
+              GetCurrentProcessId(), (ULONG)(ULONG_PTR)Window, UpdateId);
+    if (!CreateProcessA(NULL, Command, NULL, NULL, FALSE, 0, NULL, NULL,
+                        &Startup, &Process))
+        return 100;
+    WaitForSingleObject(Process.hProcess, 10000);
+    GetExitCodeProcess(Process.hProcess, &ExitCode);
+    CloseHandle(Process.hThread);
+    CloseHandle(Process.hProcess);
+    return ExitCode;
+}
+
 static
 HWND
 CreateTestWindow(VOID)
@@ -119,10 +192,10 @@ main(
     ULONG Format = TEST_FORMAT_B8G8R8A8_UNORM;
     UINT64 UpdateId = 0, SecondUpdateId;
     HRESULT Status;
-    STARTUPINFOA Startup;
-    PROCESS_INFORMATION Process;
-    CHAR Command[256];
-    DWORD ExitCode = 1;
+    TEST_UPDATE Workers[2];
+    HANDLE Threads[2];
+    DWORD ExitCode;
+    ULONG Index;
     BOOL Enabled = FALSE;
     HMODULE DwmModule;
 
@@ -184,22 +257,7 @@ main(
     if (FAILED(Status))
         return 7;
 
-    ZeroMemory(&Startup, sizeof(Startup));
-    Startup.cb = sizeof(Startup);
-    ZeroMemory(&Process, sizeof(Process));
-    _snprintf(Command, sizeof(Command),
-              "\"%s\" --child %lx %lx %lu", argv[0],
-              GetCurrentProcessId(), (ULONG)(ULONG_PTR)Window, (ULONG)UpdateId);
-    if (!CreateProcessA(NULL, Command, NULL, NULL, FALSE, 0, NULL, NULL,
-                        &Startup, &Process))
-    {
-        wprintf(L"dwmsharetest: CreateProcess fallo %lu\n", GetLastError());
-        return 8;
-    }
-    WaitForSingleObject(Process.hProcess, 10000);
-    GetExitCodeProcess(Process.hProcess, &ExitCode);
-    CloseHandle(Process.hThread);
-    CloseHandle(Process.hProcess);
+    ExitCode = RunChildProcess(Window, (ULONG)UpdateId, argv[0]);
     if (ExitCode)
     {
         wprintf(L"dwmsharetest: hijo fallo %lu\n", ExitCode);
@@ -219,6 +277,37 @@ main(
         return 11;
 
     CloseHandle(Section);
+    Section = NULL;
+
+    ZeroMemory(Workers, sizeof(Workers));
+    Workers[0].Window = Window;
+    Workers[1].Window = CreateTestWindow();
+    if (!Workers[1].Window)
+        return 14;
+
+    for (Index = 0; Index < 2; Index++)
+    {
+        Threads[Index] = CreateThread(NULL, 0, UpdateWorker, &Workers[Index], 0, NULL);
+        if (!Threads[Index])
+            return 15;
+    }
+    if (WaitForMultipleObjects(2, Threads, TRUE, 15000) != WAIT_OBJECT_0)
+        return 16;
+    for (Index = 0; Index < 2; Index++)
+    {
+        DWORD ThreadExit = 0;
+
+        GetExitCodeThread(Threads[Index], &ThreadExit);
+        CloseHandle(Threads[Index]);
+        if (ThreadExit || FAILED(Workers[Index].Status))
+            return 17;
+        ExitCode = RunChildProcess(Workers[Index].Window,
+                                   (ULONG)Workers[Index].UpdateId, argv[0]);
+        if (ExitCode)
+            return 18;
+    }
+    DestroyWindow(Workers[1].Window);
+
     if (FAILED(pDwmEnableComposition(DWM_EC_DISABLECOMPOSITION)))
         return 12;
 
@@ -231,6 +320,6 @@ main(
 
     DestroyWindow(Window);
     UnregisterClassW(TEST_CLASS_NAME, GetModuleHandleW(NULL));
-    wprintf(L"dwmsharetest: PASS (objeto real, contenido, handover, UpdateId, doble cierre y fallback)\n");
+    wprintf(L"dwmsharetest: PASS (objeto real, contenido, handover, dos ventanas, UpdateId, doble cierre y fallback)\n");
     return 0;
 }

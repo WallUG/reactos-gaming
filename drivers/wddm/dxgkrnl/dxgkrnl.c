@@ -364,7 +364,7 @@ DxgkDispatchDeviceControl(
         }
         else
         {
-            Status = DxgIntCompositorHandover(DXGKRNL_COMPOSITOR_TIMEOUT);
+            Status = DxgIntCompositorUpdate(Update);
         }
 
         Irp->IoStatus.Status = Status;
