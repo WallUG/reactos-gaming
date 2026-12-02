@@ -1086,6 +1086,14 @@ typedef struct _PROBE_SHAREDPRIMARY
     ULONG VidPnSourceId;
 } PROBE_SHAREDPRIMARY;
 
+typedef struct _PROBE_DESTROYALLOCATION
+{
+    ULONG NumAllocations;
+    const PVOID *pAllocationList;
+    PVOID hResource;
+    ULONG Flags;
+} PROBE_DESTROYALLOCATION;
+
 typedef struct _PROBE_GETSTANDARDALLOCATION
 {
     ULONG StandardAllocationType;   /* 1 = primaria compartida */
@@ -1291,6 +1299,27 @@ DxgkIntProbeCreatePrimarySurface(
     _Out_ DXGK_ALLOCATIONINFO *Info)
 {
     DxgkIntProbeCreateSurface(Context, Width, Height, Info);
+}
+
+VOID
+DxgkIntProbeDestroyPrimarySurface(
+    _In_ PVOID Context,
+    _In_ PVOID hAllocation,
+    _In_ PVOID PrivateData)
+{
+    PROBE_DDI DestroyAllocation = (PROBE_DDI)g_MiniportInitData.DxgkDdiDestroyAllocation;
+
+    if (hAllocation && ProbeInMiniport(DestroyAllocation))
+    {
+        PROBE_DESTROYALLOCATION Arg;
+
+        RtlZeroMemory(&Arg, sizeof(Arg));
+        Arg.NumAllocations = 1;
+        Arg.pAllocationList = &hAllocation;
+        DestroyAllocation(Context, &Arg);
+    }
+    if (PrivateData)
+        ExFreePoolWithTag(PrivateData, PROBE_TAG);
 }
 
 static

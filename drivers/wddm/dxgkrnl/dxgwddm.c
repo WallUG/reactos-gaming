@@ -915,11 +915,42 @@ DxgWddmCreateDevice(
 }
 
 VOID
+DxgWddmReleasePrimaryReferences(
+    _In_ PVOID MiniportDeviceHandle)
+{
+    WDDM_DDI CloseAlloc = (WDDM_DDI)g_MiniportInitData.DxgkDdiCloseAllocation;
+    DXGKRNL_LOCKSTATE LockState;
+    ULONG Index;
+
+    for (Index = 0; Index < WDDM_PRIMARY_REFERENCE_SLOTS; Index++)
+    {
+        if (g_WddmPrimaryReferences[Index].Device != MiniportDeviceHandle)
+            continue;
+
+        if (g_WddmPrimaryReferences[Index].Reference && DxgWddmDdiValid(CloseAlloc))
+        {
+            WDDM_ARG_CLOSEALLOCATION CloseArg;
+            PVOID OpenHandle = (PVOID)(ULONG_PTR)g_WddmPrimaryReferences[Index].OsHandle;
+
+            RtlZeroMemory(&CloseArg, sizeof(CloseArg));
+            CloseArg.NumAllocations = 1;
+            CloseArg.pOpenHandleList = &OpenHandle;
+            DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
+            CloseAlloc(MiniportDeviceHandle, &CloseArg);
+            DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
+        }
+        if (g_WddmPrimaryReferences[Index].OsHandle)
+            DxgkIntDestroyHandle(g_WddmPrimaryReferences[Index].OsHandle);
+        RtlZeroMemory(&g_WddmPrimaryReferences[Index],
+                      sizeof(g_WddmPrimaryReferences[Index]));
+    }
+}
+
+VOID
 DxgWddmDestroyDevice(
     _In_opt_ PVOID MiniportDeviceHandle)
 {
     WDDM_DDI_1 DestroyDevice = (WDDM_DDI_1)g_MiniportInitData.DxgkDdiDestroyDevice;
-    WDDM_DDI CloseAlloc = (WDDM_DDI)g_MiniportInitData.DxgkDdiCloseAllocation;
     DXGKRNL_LOCKSTATE LockState;
 
     if (!MiniportDeviceHandle || !DxgkMiniportIsWddm() || !DxgWddmDdiValid(DestroyDevice))
@@ -936,28 +967,7 @@ DxgWddmDestroyDevice(
                 RtlZeroMemory(&g_WddmStaging[Index], sizeof(g_WddmStaging[Index]));
         }
 
-        for (Index = 0; Index < WDDM_PRIMARY_REFERENCE_SLOTS; Index++)
-        {
-            if (g_WddmPrimaryReferences[Index].Device != MiniportDeviceHandle)
-                continue;
-
-            if (g_WddmPrimaryReferences[Index].Reference && DxgWddmDdiValid(CloseAlloc))
-            {
-                WDDM_ARG_CLOSEALLOCATION CloseArg;
-                PVOID OpenHandle = (PVOID)(ULONG_PTR)g_WddmPrimaryReferences[Index].OsHandle;
-
-                RtlZeroMemory(&CloseArg, sizeof(CloseArg));
-                CloseArg.NumAllocations = 1;
-                CloseArg.pOpenHandleList = &OpenHandle;
-                DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
-                CloseAlloc(MiniportDeviceHandle, &CloseArg);
-                DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
-            }
-            if (g_WddmPrimaryReferences[Index].OsHandle)
-                DxgkIntDestroyHandle(g_WddmPrimaryReferences[Index].OsHandle);
-            RtlZeroMemory(&g_WddmPrimaryReferences[Index],
-                          sizeof(g_WddmPrimaryReferences[Index]));
-        }
+        DxgWddmReleasePrimaryReferences(MiniportDeviceHandle);
     }
 
     DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);

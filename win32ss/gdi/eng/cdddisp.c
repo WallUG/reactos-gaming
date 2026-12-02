@@ -22,6 +22,124 @@ static BOOLEAN gbCddShadowValid = FALSE;
 static HPALETTE ghpalCdd = NULL;
 static HSURF ghsurfCdd = NULL;
 static HDEV ghdevCdd = NULL;
+static BOOLEAN gbCddHotplugStarted = FALSE;
+
+static
+NTSTATUS
+CddShadowIoctl(
+    _In_ ULONG Code,
+    _Inout_opt_ PVOID Buffer,
+    _In_ ULONG Length)
+{
+    UNICODE_STRING DeviceName = RTL_CONSTANT_STRING(L"\\Device\\DxgKrnl");
+    PFILE_OBJECT FileObject = NULL;
+    PDEVICE_OBJECT DeviceObject = NULL;
+    IO_STATUS_BLOCK IoStatusBlock;
+    KEVENT Event;
+    PIRP Irp;
+    NTSTATUS Status;
+
+    Status = IoGetDeviceObjectPointer(&DeviceName,
+                                      FILE_READ_DATA,
+                                      &FileObject,
+                                      &DeviceObject);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    KeInitializeEvent(&Event, NotificationEvent, FALSE);
+    Irp = IoBuildDeviceIoControlRequest(Code,
+                                        DeviceObject,
+                                        Buffer,
+                                        Length,
+                                        Buffer,
+                                        Length,
+                                        FALSE,
+                                        &Event,
+                                        &IoStatusBlock);
+    if (!Irp)
+    {
+        ObDereferenceObject(FileObject);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    Irp->RequestorMode = KernelMode;
+    Status = IoCallDriver(DeviceObject, Irp);
+    if (Status == STATUS_PENDING)
+    {
+        KeWaitForSingleObject(&Event, Executive, KernelMode, FALSE, NULL);
+        Status = IoStatusBlock.Status;
+    }
+    ObDereferenceObject(FileObject);
+    return Status;
+}
+
+static
+VOID
+NTAPI
+CddHotplugThread(
+    _In_ PVOID Parameter)
+{
+    DXGKRNL_SHADOW_PRIMARY Shadow;
+    ULONG Generation = 0;
+
+    UNREFERENCED_PARAMETER(Parameter);
+
+    RtlZeroMemory(&Shadow, sizeof(Shadow));
+    if (NT_SUCCESS(CddShadowIoctl(IOCTL_VIDEO_DDI_GET_SHADOW_PRIMARY,
+                                  &Shadow,
+                                  sizeof(Shadow))))
+    {
+        Generation = Shadow.Generation;
+    }
+
+    for (;;)
+    {
+        DEVMODEW Mode;
+        NTSTATUS Status = CddShadowIoctl(IOCTL_VIDEO_DDI_WAIT_SHADOW_CHANGE,
+                                         &Generation,
+                                         sizeof(Generation));
+
+        if (Status == STATUS_TIMEOUT)
+            continue;
+        if (!NT_SUCCESS(Status))
+        {
+            LARGE_INTEGER Delay;
+            Delay.QuadPart = -10000LL * 1000;
+            KeDelayExecutionThread(KernelMode, FALSE, &Delay);
+            continue;
+        }
+
+        RtlZeroMemory(&Shadow, sizeof(Shadow));
+        if (!NT_SUCCESS(CddShadowIoctl(IOCTL_VIDEO_DDI_GET_SHADOW_PRIMARY,
+                                       &Shadow,
+                                       sizeof(Shadow))))
+        {
+            continue;
+        }
+
+        RtlZeroMemory(&Mode, sizeof(Mode));
+        Mode.dmSize = sizeof(Mode);
+        Mode.dmPelsWidth = Shadow.Width;
+        Mode.dmPelsHeight = Shadow.Height;
+        Mode.dmBitsPerPel = Shadow.BitsPerPixel;
+        Mode.dmDisplayFrequency = Shadow.Frequency;
+        Mode.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL | DM_DISPLAYFREQUENCY;
+
+        /* La sombra antigua sigue viva durante este cambio. Solo se retira
+         * despues de que el nuevo PDEV tenga su propia superficie. */
+        gbCddShadowValid = FALSE;
+        if (gpmdev && gpmdev->ppdevGlobal &&
+            PDEVOBJ_bSwitchMode(gpmdev->ppdevGlobal, &Mode))
+        {
+            CddShadowIoctl(IOCTL_VIDEO_DDI_RELEASE_RETIRED_SHADOW, NULL, 0);
+        }
+        else
+        {
+            DPRINT1("CDD: no se pudo cambiar al modo %lux%lu\n",
+                    Shadow.Width, Shadow.Height);
+        }
+    }
+}
 
 BOOL
 NTAPI
@@ -245,6 +363,10 @@ APIENTRY
 CddDisablePDEV(
     _In_ DHPDEV dhpdev)
 {
+    UNREFERENCED_PARAMETER(dhpdev);
+
+    ghdevCdd = NULL;
+    gbCddShadowValid = FALSE;
 }
 
 static
@@ -255,8 +377,13 @@ CddEnableSurface(
 {
     SIZEL sizl;
 
-    if (ghsurfCdd)
+    if (ghsurfCdd && gbCddShadowValid)
         return ghsurfCdd;
+    if (ghsurfCdd)
+    {
+        EngDeleteSurface(ghsurfCdd);
+        ghsurfCdd = NULL;
+    }
 
     sizl.cx = gCddShadow.Width;
     sizl.cy = gCddShadow.Height;
@@ -277,6 +404,26 @@ CddEnableSurface(
     }
 
     DPRINT1("CDD: GDI draws on the shadow primary, surface %p\n", ghsurfCdd);
+
+    if (!gbCddHotplugStarted)
+    {
+        HANDLE Thread;
+        NTSTATUS Status;
+
+        gbCddHotplugStarted = TRUE;
+        Status = PsCreateSystemThread(&Thread,
+                                      THREAD_ALL_ACCESS,
+                                      NULL,
+                                      NULL,
+                                      NULL,
+                                      CddHotplugThread,
+                                      NULL);
+        if (NT_SUCCESS(Status))
+            ZwClose(Thread);
+        else
+            gbCddHotplugStarted = FALSE;
+    }
+
     return ghsurfCdd;
 }
 

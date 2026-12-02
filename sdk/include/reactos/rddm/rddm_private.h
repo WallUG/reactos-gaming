@@ -35,6 +35,14 @@
 #define IOCTL_VIDEO_DDI_GET_SHADOW_PRIMARY \
 	CTL_CODE( FILE_DEVICE_VIDEO, 0x12, METHOD_NEITHER, FILE_ANY_ACCESS  )
 
+/* Espera hasta que la generacion de la sombra cambie (entrada/salida ULONG). */
+#define IOCTL_VIDEO_DDI_WAIT_SHADOW_CHANGE \
+	CTL_CODE( FILE_DEVICE_VIDEO, 0x13, METHOD_NEITHER, FILE_ANY_ACCESS  )
+
+/* Libera la sombra anterior despues de que win32k haya cambiado de PDEV. */
+#define IOCTL_VIDEO_DDI_RELEASE_RETIRED_SHADOW \
+	CTL_CODE( FILE_DEVICE_VIDEO, 0x14, METHOD_NEITHER, FILE_ANY_ACCESS  )
+
 typedef struct _DXGKRNL_SHADOW_PRIMARY
 {
     ULONG Size;
@@ -44,6 +52,7 @@ typedef struct _DXGKRNL_SHADOW_PRIMARY
     ULONG Pitch;
     ULONG BitsPerPixel;
     ULONG Frequency;
+    ULONG Generation;
     PVOID PhysicalDeviceObject;
     WCHAR DeviceDescription[128];
     WCHAR DeviceKey[256];

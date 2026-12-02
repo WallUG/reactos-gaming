@@ -481,6 +481,7 @@ DxgkIntWvScheduleModeset(
     _In_ ULONG Height);
 /* La primera salida con monitor que encontro la enumeracion (0 si ninguna) */
 extern ULONG g_DxgkConnectedTarget;
+extern ULONG g_DxgkChildCount;
 
 /* Lo que el miniport notifico desde su ISR (dxgkrnlcb.c). */
 VOID
@@ -674,6 +675,12 @@ DxgkIntProbeCreatePrimarySurface(
     _Out_ DXGK_ALLOCATIONINFO *Info);
 
 /* Una asignacion de VRAM de Width x Height x 4 bytes (describe una primaria de ese tamano al driver). */
+VOID
+DxgkIntProbeDestroyPrimarySurface(
+    _In_ PVOID Context,
+    _In_ PVOID hAllocation,
+    _In_ PVOID PrivateData);
+
 VOID
 DxgkIntProbeCreateSurface(
     _In_ PVOID Context,
@@ -1237,12 +1244,26 @@ DxgWddmPresentShadow(
     _In_ ULONG Width,
     _In_ ULONG Height);
 
+VOID
+DxgWddmReleasePrimaryReferences(
+    _In_ PVOID MiniportDeviceHandle);
+
 NTSTATUS
 DxgWddmGetSharedPrimaryHandle(
     _Inout_ D3DKMT_GETSHAREDPRIMARYHANDLE *pGetSharedPrimary);
 
 VOID
 DxgkIntWvDestroyPresentation(VOID);
+
+VOID
+DxgkIntWvRequestHotplug(VOID);
+
+NTSTATUS
+DxgkIntWvWaitShadowChange(
+    _Inout_ PULONG Generation);
+
+VOID
+DxgkIntWvReleaseRetiredShadow(VOID);
 
 VOID
 DxgkIntWvNoteApplicationContext(

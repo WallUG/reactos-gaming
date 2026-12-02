@@ -223,6 +223,48 @@ DxgkDispatchDeviceControl(
     }
 
     if (DeviceObject == g_DxgkrnlDeviceObject &&
+        Stack->Parameters.DeviceIoControl.IoControlCode == IOCTL_VIDEO_DDI_WAIT_SHADOW_CHANGE)
+    {
+        PULONG Generation = Irp->UserBuffer;
+        NTSTATUS ShadowStatus;
+
+        if (!Generation ||
+            Stack->Parameters.DeviceIoControl.OutputBufferLength < sizeof(ULONG) ||
+            Irp->RequestorMode != KernelMode ||
+            (ULONG_PTR)Generation < (ULONG_PTR)MmHighestUserAddress)
+        {
+            ShadowStatus = STATUS_INVALID_DEVICE_REQUEST;
+        }
+        else
+        {
+            ShadowStatus = DxgkIntWvWaitShadowChange(Generation);
+        }
+
+        Irp->IoStatus.Status = ShadowStatus;
+        Irp->IoStatus.Information = NT_SUCCESS(ShadowStatus) ? sizeof(ULONG) : 0;
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+        return ShadowStatus;
+    }
+
+    if (DeviceObject == g_DxgkrnlDeviceObject &&
+        Stack->Parameters.DeviceIoControl.IoControlCode == IOCTL_VIDEO_DDI_RELEASE_RETIRED_SHADOW)
+    {
+        if (Irp->RequestorMode != KernelMode)
+        {
+            Irp->IoStatus.Status = STATUS_INVALID_DEVICE_REQUEST;
+            Irp->IoStatus.Information = 0;
+            IoCompleteRequest(Irp, IO_NO_INCREMENT);
+            return STATUS_INVALID_DEVICE_REQUEST;
+        }
+
+        DxgkIntWvReleaseRetiredShadow();
+        Irp->IoStatus.Status = STATUS_SUCCESS;
+        Irp->IoStatus.Information = 0;
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+        return STATUS_SUCCESS;
+    }
+
+    if (DeviceObject == g_DxgkrnlDeviceObject &&
         Stack->Parameters.DeviceIoControl.IoControlCode == IOCTL_VIDEO_DDI_GET_OS_NDDI_VERSION)
     {
         PULONG Version = Irp->UserBuffer;

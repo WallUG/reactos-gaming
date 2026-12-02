@@ -55,6 +55,7 @@ C_ASSERT(sizeof(DXGK_EXP_CHILD_DESCRIPTOR) == 28);
 #define DXGK_EXP_MAX_CHILDREN   16
 
 ULONG g_DxgkConnectedTarget = 0;
+ULONG g_DxgkChildCount = 0;
 
 /* Un DDI solo se llama si apunta dentro de la imagen del miniport */
 static
@@ -88,6 +89,7 @@ DxgkIntSystemDisplayExperiment(
     ULONG Index;
     NTSTATUS Status;
 
+    g_DxgkChildCount = NumberOfChildren;
     DPRINT1("DxgKrnl: sysdisp: hijos %lu, Enable=%p Write=%p Relations=%p Status=%p\n",
             NumberOfChildren,
             g_MiniportInitData.DxgkDdiSystemDisplayEnable,

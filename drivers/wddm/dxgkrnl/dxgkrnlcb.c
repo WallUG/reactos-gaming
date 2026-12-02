@@ -2576,11 +2576,18 @@ DxgkCbIndicateChildStatus(
     _In_ HANDLE DeviceHandle,
     _In_ PDXGK_CHILD_STATUS ChildStatus)
 {
-    DPRINT1("DxgKrnl: CALL DxgkCbIndicateChildStatus\n");
     UNREFERENCED_PARAMETER(DeviceHandle);
-    UNREFERENCED_PARAMETER(ChildStatus);
 
-    return STATUS_NOT_SUPPORTED;
+    if (!ChildStatus)
+        return STATUS_INVALID_PARAMETER;
+
+    DPRINT1("DxgKrnl: hotplug child: tipo=%lu uid=0x%lx conectado=%u\n",
+            (ULONG)ChildStatus->Type,
+            (ULONG)ChildStatus->ChildUid,
+            ChildStatus->Type == StatusConnection ?
+                (ULONG)ChildStatus->HotPlug.Connected : 0);
+    DxgkIntWvRequestHotplug();
+    return STATUS_SUCCESS;
 }
 
 /*

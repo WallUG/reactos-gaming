@@ -58,7 +58,13 @@ static volatile LONG g_WvApplicationMutexState;
 static PULONG g_WvFront;
 static ULONG g_WvShadowWidth;
 static ULONG g_WvShadowHeight;
+static ULONG g_WvShadowFrequency = 60;
 static BOOLEAN g_WvShadowTaken;
+static KEVENT g_WvModesetEvent;
+static KEVENT g_WvShadowChangeEvent;
+static volatile LONG g_WvModesetPending;
+static volatile LONG g_WvModesetStop;
+static ULONG g_WvShadowGeneration;
 
 /* Preparacion de la GPU (apertura, Fill del driver, tabla de PTE): imprescindible para el scanout en 0x300000 */
 
@@ -1337,6 +1343,13 @@ DxgkIntWvChooseInitialMode(
 
     *Width = g_WvMonitorModes[Best].VideoSignalInfo.ActiveSize.cx;
     *Height = g_WvMonitorModes[Best].VideoSignalInfo.ActiveSize.cy;
+    if (g_WvMonitorModes[Best].VideoSignalInfo.VSyncFreq.Denominator)
+    {
+        g_WvShadowFrequency =
+            (g_WvMonitorModes[Best].VideoSignalInfo.VSyncFreq.Numerator +
+             g_WvMonitorModes[Best].VideoSignalInfo.VSyncFreq.Denominator / 2) /
+            g_WvMonitorModes[Best].VideoSignalInfo.VSyncFreq.Denominator;
+    }
     if (!*Width || !*Height)
         return STATUS_DEVICE_DATA_ERROR;
 
@@ -2381,7 +2394,12 @@ WvFillPrimary(
                     ScanBase ? " (la GPU presenta desde ahi)" : " (respaldo: primaria 0x0)");
         }
 
-        for (;;)
+        g_WvShadowGeneration++;
+        DPRINT1("DxgKrnl: wvidpn: sombra generacion %lu lista (%lux%lu)\n",
+                g_WvShadowGeneration, Width, Height);
+        KeSetEvent(&g_WvShadowChangeEvent, IO_NO_INCREMENT, FALSE);
+
+        while (!g_WvModesetPending && !g_WvModesetStop)
         {
             LARGE_INTEGER Pause;
             ULONG Written;
@@ -2473,6 +2491,114 @@ typedef struct _WV_MODESET_REQUEST
 } WV_MODESET_REQUEST;
 
 static WV_MODESET_REQUEST g_WvRequest;
+static KMUTEX g_WvModesetMutex;
+static volatile LONG g_WvModesetMutexState;
+static volatile LONG g_WvModesetHotplug;
+static volatile LONG g_WvModesetThreadStarted;
+#define WV_RETIRED_SHADOW_SLOTS 4
+static PULONG g_WvRetiredShadows[WV_RETIRED_SHADOW_SLOTS];
+
+static
+VOID
+WvEnsureModesetInitialized(VOID)
+{
+    if (InterlockedCompareExchange(&g_WvModesetMutexState, 1, 0) == 0)
+    {
+        KeInitializeEvent(&g_WvModesetEvent, NotificationEvent, FALSE);
+        KeInitializeEvent(&g_WvShadowChangeEvent, NotificationEvent, FALSE);
+        KeInitializeMutex(&g_WvModesetMutex, 0);
+        InterlockedExchange(&g_WvModesetMutexState, 2);
+    }
+    while (InterlockedCompareExchange(&g_WvModesetMutexState, 0, 0) != 2)
+        YieldProcessor();
+}
+
+static
+BOOLEAN
+WvAllocateShadow(
+    _In_ ULONG Width,
+    _In_ ULONG Height)
+{
+    ULONG Pixels = Width * Height;
+    SIZE_T BackingBytes = ((SIZE_T)Pixels * 4 + PAGE_SIZE - 1) & ~((SIZE_T)PAGE_SIZE - 1);
+    PULONG Shadow, Front;
+    ULONG Index;
+
+    if (g_WvShadow)
+        return g_WvShadowWidth == Width && g_WvShadowHeight == Height;
+
+    Shadow = ExAllocatePoolWithTag(NonPagedPool, BackingBytes, WV_TAG);
+    Front = ExAllocatePoolWithTag(NonPagedPool, BackingBytes, WV_TAG);
+    if (!Shadow || !Front)
+    {
+        if (Shadow) ExFreePoolWithTag(Shadow, WV_TAG);
+        if (Front) ExFreePoolWithTag(Front, WV_TAG);
+        return FALSE;
+    }
+
+    for (Index = 0; Index < Pixels; Index++)
+    {
+        Shadow[Index] = 0x00203060;
+        Front[Index] = 0xFFFFFFFF;
+    }
+
+    g_WvShadowWidth = Width;
+    g_WvShadowHeight = Height;
+    g_WvFront = Front;
+    g_WvShadow = Shadow;
+    g_WvShadowGpuBlocked = FALSE;
+    return TRUE;
+}
+
+static
+VOID
+WvRetireCurrentShadow(VOID)
+{
+    ULONG Index;
+
+    if (g_WvShadow)
+    {
+        for (Index = 0; Index < WV_RETIRED_SHADOW_SLOTS; Index++)
+        {
+            if (!g_WvRetiredShadows[Index])
+                break;
+        }
+        if (Index < WV_RETIRED_SHADOW_SLOTS)
+        {
+            g_WvRetiredShadows[Index] = g_WvShadow;
+        }
+        else
+        {
+            DPRINT1("DxgKrnl: wvidpn: demasiadas sombras retiradas; se conserva la actual\n");
+            return;
+        }
+        g_WvShadow = NULL;
+    }
+    if (g_WvFront)
+    {
+        ExFreePoolWithTag(g_WvFront, WV_TAG);
+        g_WvFront = NULL;
+    }
+    g_WvShadowWidth = 0;
+    g_WvShadowHeight = 0;
+}
+
+static
+VOID
+WvDestroyPrimary(VOID)
+{
+    if (!g_WvPrimaryForExp)
+        return;
+
+    DxgWddmReleasePrimaryReferences(g_WvPaging.hDevice);
+    DxgkIntProbeDestroyPrimarySurface(g_WvRequest.Context,
+                                      g_WvPrimaryForExp,
+                                      g_WvPrimaryPrivateData);
+    g_WvPrimaryForExp = NULL;
+    g_WvPrimaryPrivateData = NULL;
+    g_WvPrimaryPrivateSize = 0;
+    g_WvActiveScanBase = 0;
+}
 
 static
 VOID
@@ -2484,14 +2610,63 @@ WvModesetThread(
 
     UNREFERENCED_PARAMETER(Parameter);
 
-    /* Que termine el START del adaptador y se asiente el PnP */
+    /* Solo el primer modo espera al START. Un hotplug no vuelve a esperar. */
     Delay.QuadPart = -5LL * 10000000LL;
     KeDelayExecutionThread(KernelMode, FALSE, &Delay);
 
-    DxgkIntWvModeset(g_WvRequest.Context, g_WvRequest.TargetId,
-                     g_WvRequest.Width, g_WvRequest.Height);
-    DPRINT1("DxgKrnl: wvidpn: secuencia terminada\n");
+    for (;;)
+    {
+        WV_MODESET_REQUEST Request;
 
+        KeWaitForSingleObject(&g_WvModesetEvent, Executive, KernelMode, FALSE, NULL);
+        if (g_WvModesetStop)
+            break;
+        if (!g_WvModesetPending)
+            continue;
+
+        KeWaitForSingleObject(&g_WvModesetMutex, Executive, KernelMode, FALSE, NULL);
+        g_WvModesetPending = 0;
+        Request = g_WvRequest;
+        KeReleaseMutex(&g_WvModesetMutex, FALSE);
+
+        if (g_WvModesetHotplug)
+        {
+            g_WvModesetHotplug = 0;
+            g_DxgkConnectedTarget = 0;
+            DxgkIntSystemDisplayExperiment(g_WvRequest.Context, g_DxgkChildCount);
+            Request.TargetId = g_DxgkConnectedTarget;
+            if (Request.TargetId)
+            {
+                if (!NT_SUCCESS(DxgkIntWvChooseInitialMode(g_WvRequest.Context,
+                                                           Request.TargetId,
+                                                           &Request.Width,
+                                                           &Request.Height)))
+                {
+                    Request.TargetId = 0;
+                }
+            }
+        }
+
+        if (Request.TargetId)
+        {
+            if (!WvAllocateShadow(Request.Width, Request.Height))
+            {
+                DPRINT1("DxgKrnl: wvidpn: no se pudo reservar la sombra %lux%lu\n",
+                        Request.Width, Request.Height);
+                continue;
+            }
+            DxgkIntWvModeset(Request.Context, Request.TargetId,
+                             Request.Width, Request.Height);
+        }
+
+        /* El loop de Present termina al llegar otra solicitud. Solo entonces
+         * se drenan y destruyen los objetos del modo anterior. */
+        DxgkIntWvDestroyPresentation();
+        WvDestroyPrimary();
+        WvRetireCurrentShadow();
+    }
+
+    g_WvModesetThreadStarted = 0;
     PsTerminateSystemThread(STATUS_SUCCESS);
 }
 
@@ -2502,44 +2677,42 @@ DxgkIntWvScheduleModeset(
     _In_ ULONG Width,
     _In_ ULONG Height)
 {
-    HANDLE Thread;
-    NTSTATUS Status;
+    NTSTATUS Status = STATUS_SUCCESS;
 
-    if (!g_WvShadow)
-    {
-        ULONG Pixels = Width * Height;
-        SIZE_T BackingBytes = ((SIZE_T)Pixels * 4 + PAGE_SIZE - 1) & ~((SIZE_T)PAGE_SIZE - 1);
-        PULONG Shadow = ExAllocatePoolWithTag(NonPagedPool, BackingBytes, WV_TAG);
-        PULONG Front = ExAllocatePoolWithTag(NonPagedPool, BackingBytes, WV_TAG);
-
-        if (Shadow && Front)
-        {
-            ULONG Index;
-
-            for (Index = 0; Index < Pixels; Index++)
-            {
-                Shadow[Index] = 0x00203060;
-                Front[Index] = 0xFFFFFFFF;
-            }
-
-            g_WvShadowWidth = Width;
-            g_WvShadowHeight = Height;
-            g_WvFront = Front;
-            g_WvShadow = Shadow;
-        }
-    }
-
+    WvEnsureModesetInitialized();
+    KeWaitForSingleObject(&g_WvModesetMutex, Executive, KernelMode, FALSE, NULL);
     g_WvRequest.Context = Context;
     g_WvRequest.TargetId = TargetId;
     g_WvRequest.Width = Width;
     g_WvRequest.Height = Height;
+    g_WvModesetPending = 1;
+    KeReleaseMutex(&g_WvModesetMutex, FALSE);
 
-    Status = PsCreateSystemThread(&Thread, THREAD_ALL_ACCESS, NULL, NULL, NULL,
-                                  WvModesetThread, NULL);
-    DPRINT1("DxgKrnl: wvidpn: el modo se pedira en 5 segundos desde un hilo propio (0x%lx)\n",
-            (ULONG)Status);
-    if (NT_SUCCESS(Status))
-        ZwClose(Thread);
+    if (!g_WvModesetThreadStarted)
+    {
+        HANDLE Thread;
+
+        g_WvModesetThreadStarted = 1;
+        Status = PsCreateSystemThread(&Thread, THREAD_ALL_ACCESS, NULL, NULL, NULL,
+                                      WvModesetThread, NULL);
+        if (NT_SUCCESS(Status))
+            ZwClose(Thread);
+        else
+            g_WvModesetThreadStarted = 0;
+    }
+    KeSetEvent(&g_WvModesetEvent, IO_NO_INCREMENT, FALSE);
+    if (!NT_SUCCESS(Status))
+        DPRINT1("DxgKrnl: wvidpn: no se pudo crear el worker de modos: 0x%lx\n",
+                (ULONG)Status);
+}
+
+VOID
+DxgkIntWvRequestHotplug(VOID)
+{
+    WvEnsureModesetInitialized();
+    g_WvModesetHotplug = 1;
+    g_WvModesetPending = 1;
+    KeSetEvent(&g_WvModesetEvent, IO_NO_INCREMENT, FALSE);
 }
 
 NTSTATUS
@@ -2558,7 +2731,8 @@ DxgkIntWvGetShadow(
     Shadow->Height = g_WvShadowHeight;
     Shadow->Pitch = g_WvShadowWidth * 4;
     Shadow->BitsPerPixel = 32;
-    Shadow->Frequency = 60;
+    Shadow->Frequency = g_WvShadowFrequency;
+    Shadow->Generation = g_WvShadowGeneration;
     Shadow->PhysicalDeviceObject = g_MiniportPdo;
 
     if (!NT_SUCCESS(DxgWddmReadDeviceRegString(L"DriverDesc",
@@ -2610,6 +2784,55 @@ DxgkIntWvGetShadow(
             g_WvShadow, g_WvShadowWidth, g_WvShadowHeight,
             Shadow->PhysicalDeviceObject, Shadow->DeviceDescription);
     return STATUS_SUCCESS;
+}
+
+NTSTATUS
+DxgkIntWvWaitShadowChange(
+    _Inout_ PULONG Generation)
+{
+    LARGE_INTEGER Timeout;
+
+    if (!Generation)
+        return STATUS_INVALID_PARAMETER;
+
+    if (*Generation != g_WvShadowGeneration)
+    {
+        *Generation = g_WvShadowGeneration;
+        return STATUS_SUCCESS;
+    }
+
+    KeClearEvent(&g_WvShadowChangeEvent);
+    if (*Generation != g_WvShadowGeneration)
+    {
+        *Generation = g_WvShadowGeneration;
+        return STATUS_SUCCESS;
+    }
+
+    Timeout.QuadPart = -10000LL * 1000;
+    KeWaitForSingleObject(&g_WvShadowChangeEvent,
+                          Executive,
+                          KernelMode,
+                          FALSE,
+                          &Timeout);
+    if (*Generation == g_WvShadowGeneration)
+        return STATUS_TIMEOUT;
+
+    *Generation = g_WvShadowGeneration;
+    return STATUS_SUCCESS;
+}
+
+VOID
+DxgkIntWvReleaseRetiredShadow(VOID)
+{
+    ULONG Index;
+
+    for (Index = 0; Index < WV_RETIRED_SHADOW_SLOTS; Index++)
+    {
+        PULONG Retired = g_WvRetiredShadows[Index];
+        g_WvRetiredShadows[Index] = NULL;
+        if (Retired)
+            ExFreePoolWithTag(Retired, WV_TAG);
+    }
 }
 
 VOID

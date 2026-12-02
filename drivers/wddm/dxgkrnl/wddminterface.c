@@ -1242,6 +1242,7 @@ DxgIntPollDisplayChildren(
     if (Adapter->OwnerProcessId != PsGetCurrentProcessId())
         return STATUS_INVALID_HANDLE;
 
+    DxgkIntWvRequestHotplug();
     return STATUS_SUCCESS;
 }
 
