@@ -353,11 +353,16 @@ DxgIntDestroyDevice(
      * que queden en ellos se cancelan. */
     DxgIntDestroyDeviceSyncObjects(pDestroyDevice->hDevice);
 
+    /* Primero se drenan y destruyen los contextos; las allocations solo se
+     * liberan cuando la GPU ya no puede estar usandolas. */
+    {
+        NTSTATUS Status = DxgIntDestroyDeviceContexts(pDestroyDevice->hDevice);
+        if (!NT_SUCCESS(Status))
+            return Status;
+    }
+
     /* Las allocations y los recursos del device se van con el. */
     DxgIntDestroyDeviceAllocations(pDestroyDevice->hDevice);
-
-    /* Los contextos del device se van con el. */
-    DxgIntDestroyDeviceContexts(pDestroyDevice->hDevice);
 
     /*
      * Los overlays del device se van con el (E6.27). Si no, el slot se queda

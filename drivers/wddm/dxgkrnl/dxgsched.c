@@ -176,9 +176,29 @@ DxgIntCreateContext(
     return STATUS_INSUFFICIENT_RESOURCES;
 }
 
+static
+NTSTATUS
+DxgIntWaitContextIdle(
+    _In_ PDXGKRNL_CONTEXT_ENTRY Context)
+{
+    NTSTATUS Status;
+
+    if (!Context->LastSubmittedFence)
+        return STATUS_SUCCESS;
+
+    Status = DxgkIntWaitForFence(Context->NodeOrdinal,
+                                 Context->LastSubmittedFence, 2000);
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("DxgKrnl: DestroyContext h=0x%lx fence=%lu no completo: 0x%lx\n",
+                (ULONG)Context->hContext, Context->LastSubmittedFence,
+                (ULONG)Status);
+    }
+    return Status;
+}
+
 /*
- * DxgIntDestroyContext: el contexto se va. Si tenia la GPU, la GPU queda
- * libre y sus envios pendientes se pierden con el.
+ * DxgIntDestroyContext: el contexto se va solo cuando su trabajo termino.
  */
 NTSTATUS
 DxgIntDestroyContext(
@@ -197,6 +217,12 @@ DxgIntDestroyContext(
 
     if (Context->OwnerProcessId != PsGetCurrentProcessId())
         return STATUS_INVALID_HANDLE;
+
+    {
+        NTSTATUS WaitStatus = DxgIntWaitContextIdle(Context);
+        if (!NT_SUCCESS(WaitStatus))
+            return WaitStatus;
+    }
 
     Adapter = DxgIntFindAdapter(Context->hAdapter);
 
@@ -517,7 +543,7 @@ DxgIntWaitForIdle(
  * DxgIntDestroyDeviceContexts: los contextos de un device se van con el, y
  * con ellos los envios que tenian pendientes.
  */
-VOID
+NTSTATUS
 DxgIntDestroyDeviceContexts(
     _In_ D3DKMT_HANDLE hDevice)
 {
@@ -529,6 +555,13 @@ DxgIntDestroyDeviceContexts(
     for (Index = 0; Index < DXGKRNL_MAX_CONTEXTS; Index++)
     {
         Context = &DxgContexts[Index];
+
+        if (Context->InUse && Context->hDevice == hDevice)
+        {
+            NTSTATUS WaitStatus = DxgIntWaitContextIdle(Context);
+            if (!NT_SUCCESS(WaitStatus))
+                return WaitStatus;
+        }
 
         KeRaiseIrql(DISPATCH_LEVEL, &OldIrql);
         KeAcquireSpinLockAtDpcLevel(&g_DxgkrnlSchedLock);
@@ -551,4 +584,6 @@ DxgIntDestroyDeviceContexts(
 
         DxgWddmDestroyContext(Context);
     }
+
+    return STATUS_SUCCESS;
 }

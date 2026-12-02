@@ -1114,7 +1114,7 @@ DxgIntWaitForIdle(
 /*
  * DxgIntDestroyDeviceContexts: los contextos de un device se van con el.
  */
-VOID
+NTSTATUS
 DxgIntDestroyDeviceContexts(
     _In_ D3DKMT_HANDLE hDevice);
 
