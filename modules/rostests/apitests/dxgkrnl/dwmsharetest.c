@@ -112,12 +112,17 @@ UpdateWorker(
 
     if (Update->Resize)
     {
+        RECT Client;
+
         if (!SetWindowPos(Update->Window, NULL, 0, 0,
                           Update->NewWidth, Update->NewHeight,
                           SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE))
             return 4;
-        Rect.right = Update->NewWidth;
-        Rect.bottom = Update->NewHeight;
+        if (!GetClientRect(Update->Window, &Client))
+            return 5;
+        Rect = Client;
+        Update->NewWidth = Client.right - Client.left;
+        Update->NewHeight = Client.bottom - Client.top;
     }
 
     Update->Section = NULL;
@@ -461,7 +466,7 @@ main(
     if (ExitCode || FAILED(Workers[0].Status))
         return 50;
     ExitCode = RunChildProcess(Window, (ULONG)Workers[0].UpdateId,
-                               argv[0], 360, 260);
+                               argv[0], Workers[0].NewWidth, Workers[0].NewHeight);
     if (ExitCode)
         return 51;
 
