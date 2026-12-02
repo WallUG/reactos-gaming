@@ -34,3 +34,10 @@ add_executable(dwmtest
 set_module_type(dwmtest win32cui)
 add_importlibs(dwmtest msvcrt kernel32 user32)
 add_rostests_file(TARGET dwmtest)
+
+# Prueba entre procesos de las superficies compartidas reales de dwmapi.
+add_executable(dwmsharetest dwmsharetest.c)
+set_module_type(dwmsharetest win32cui)
+add_dependencies(dwmsharetest dwmapi)
+add_importlibs(dwmsharetest msvcrt kernel32 user32)
+add_rostests_file(TARGET dwmsharetest)

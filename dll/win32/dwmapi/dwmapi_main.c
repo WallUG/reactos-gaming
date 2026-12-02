@@ -33,79 +33,22 @@
 #include "wingdi.h"
 #include "winuser.h"
 #include "dwmapi.h"
+#include "dwmapi_shared.h"
 #include "wine/debug.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(dwmapi);
-
-/**********************************************************************
- *           DwmpDxGetWindowSharedSurface     (DWMAPI.100)
- *
- * DWM no esta disponible en esta configuracion. No se puede devolver una
- * superficie compartida, pero tampoco lanzar una excepcion: los clientes DX
- * comprueban el HRESULT para seleccionar su camino de presentacion sin DWM.
- */
-HRESULT WINAPI DwmpDxGetWindowSharedSurface(
-    PVOID Arg1, PVOID Arg2, PVOID Arg3, PVOID Arg4,
-    PVOID Arg5, PVOID Arg6, PVOID Arg7, PVOID Arg8)
-{
-    static BOOL once;
-
-    UNREFERENCED_PARAMETER(Arg1);
-    UNREFERENCED_PARAMETER(Arg2);
-    UNREFERENCED_PARAMETER(Arg3);
-    UNREFERENCED_PARAMETER(Arg4);
-    UNREFERENCED_PARAMETER(Arg5);
-    UNREFERENCED_PARAMETER(Arg6);
-    UNREFERENCED_PARAMETER(Arg7);
-    UNREFERENCED_PARAMETER(Arg8);
-
-    if (!once++)
-        TRACE("Shared surface unavailable: DWM composition is disabled\n");
-    return DWM_E_COMPOSITIONDISABLED;
-}
-
-/**********************************************************************
- *           DwmpDxUpdateWindowSharedSurface  (DWMAPI.101)
- */
-HRESULT WINAPI DwmpDxUpdateWindowSharedSurface(
-    PVOID Arg1, PVOID Arg2, PVOID Arg3, PVOID Arg4, PVOID Arg5, PVOID Arg6)
-{
-    static BOOL once;
-
-    UNREFERENCED_PARAMETER(Arg1);
-    UNREFERENCED_PARAMETER(Arg2);
-    UNREFERENCED_PARAMETER(Arg3);
-    UNREFERENCED_PARAMETER(Arg4);
-    UNREFERENCED_PARAMETER(Arg5);
-    UNREFERENCED_PARAMETER(Arg6);
-
-    if (!once++)
-        TRACE("Cannot update a shared surface while DWM composition is disabled\n");
-    return DWM_E_COMPOSITIONDISABLED;
-}
 
 /**********************************************************************
  *           DwmIsCompositionEnabled         (DWMAPI.@)
  */
 HRESULT WINAPI DwmIsCompositionEnabled(BOOL *enabled)
 {
-
-#ifdef __REACTOS__
-    RTL_OSVERSIONINFOW version;
-#else
-    RTL_OSVERSIONINFOEXW version;
-#endif
-
     TRACE("%p\n", enabled);
 
     if (!enabled)
         return E_INVALIDARG;
 
-    *enabled = FALSE;
-    version.dwOSVersionInfoSize = sizeof(version);
-    if (!RtlGetVersion(&version))
-        *enabled = (version.dwMajorVersion > 6 || (version.dwMajorVersion == 6 && version.dwMinorVersion >= 3));
-
+    *enabled = DwmSharedCompositionIsEnabled();
     return S_OK;
 }
 
@@ -114,9 +57,8 @@ HRESULT WINAPI DwmIsCompositionEnabled(BOOL *enabled)
  */
 HRESULT WINAPI DwmEnableComposition(UINT uCompositionAction)
 {
-    FIXME("(%d) stub\n", uCompositionAction);
-
-    return S_OK;
+    TRACE("(%u)\n", uCompositionAction);
+    return DwmSharedCompositionSet(uCompositionAction);
 }
 
 /**********************************************************************
