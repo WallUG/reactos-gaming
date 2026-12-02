@@ -686,6 +686,8 @@ DxgkDispatchPnp(
 
         case IRP_MN_REMOVE_DEVICE:
             DPRINT1("DxgKrnl: PnP REMOVE_DEVICE\n");
+            if (DxgkMiniportIsWddm())
+                DxgkIntWvDestroyPresentation();
             DxgkIntDisconnectInterrupt();
             if (Ext)
             {
@@ -1325,6 +1327,9 @@ DxgkDestroySyntheticAdapter(
 
     if (SameMiniport && Ext && Ext->MiniportDeviceContext)
     {
+        if (DxgkMiniportIsWddm())
+            DxgkIntWvDestroyPresentation();
+
         /*
          * El teardown se serializa con las llamadas al miniport: si una
          * presentacion esta copiando al framebuffer del miniport, este

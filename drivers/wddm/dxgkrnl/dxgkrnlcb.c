@@ -2116,7 +2116,7 @@ DxgkIntGetNodeCompletedFence(
     _In_ ULONG NodeOrdinal)
 {
     if (NodeOrdinal >= DXGK_MAX_NODES)
-        return (ULONG)g_DmaCompletedFence;
+        return 0;
     return (ULONG)g_NodeCompletedFence[NodeOrdinal];
 }
 
@@ -2268,10 +2268,9 @@ DxgkIntWaitForFence(
     for (;;)
     {
         ULONG Completed = DxgkIntGetNodeCompletedFence(NodeOrdinal);
-        ULONG GlobalCompleted = (ULONG)g_DmaCompletedFence;
         LARGE_INTEGER WaitStep;
 
-        if ((LONG)(Completed - FenceId) >= 0 || (LONG)(GlobalCompleted - FenceId) >= 0)
+        if ((LONG)(Completed - FenceId) >= 0)
             return STATUS_SUCCESS;
 
         KeQueryTickCount(&NowTick);
@@ -2281,8 +2280,7 @@ DxgkIntWaitForFence(
         KeClearEvent(&g_DmaFenceEvent);
 
         Completed = DxgkIntGetNodeCompletedFence(NodeOrdinal);
-        GlobalCompleted = (ULONG)g_DmaCompletedFence;
-        if ((LONG)(Completed - FenceId) >= 0 || (LONG)(GlobalCompleted - FenceId) >= 0)
+        if ((LONG)(Completed - FenceId) >= 0)
             return STATUS_SUCCESS;
 
         WaitStep.QuadPart = -100000LL; /* 10 ms */

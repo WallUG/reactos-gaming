@@ -41,6 +41,20 @@ static ULONG g_WvPrimaryPrivateSize;
 /* Contexto de presentacion (no de sistema), aparte del de paginacion. */
 static PVOID g_WvPresentContext;
 static ULONG g_WvPresentNode;
+static ULONG g_WvPresentDmaSize;
+static ULONG g_WvPresentPrivateSize;
+static ULONG g_WvPresentAllocationListSize;
+static ULONG g_WvPresentPatchListSize;
+static DXGKRNL_CONTEXT_ENTRY g_WvPresent;
+static DXGKRNL_ALLOCATION_ENTRY g_WvShadowAllocation;
+static BOOLEAN g_WvShadowGpuReady;
+static BOOLEAN g_WvShadowGpuBlocked;
+#define WV_APPLICATION_CONTEXT_SLOTS 16
+static D3DKMT_HANDLE g_WvApplicationContexts[WV_APPLICATION_CONTEXT_SLOTS];
+static ULONG g_WvApplicationContextCount;
+static KMUTEX g_WvApplicationMutex;
+static volatile LONG g_WvApplicationMutexState;
+static volatile LONG g_WvShadowGpuPaused;
 static PULONG g_WvFront;
 static ULONG g_WvShadowWidth;
 static ULONG g_WvShadowHeight;
@@ -1717,7 +1731,8 @@ WvSubmitPaging(
     Arg.DmaBufferPrivateDataSize = WV_PAGING_PRIVATE_SIZE;
     Arg.DmaBufferPrivateDataSubmissionStartOffset = 0;
     Arg.DmaBufferPrivateDataSubmissionEndOffset = PrivateEnd;
-    Arg.SubmissionFenceId = ++g_WvPaging.NextFence;
+    DxgWddmLockSubmission();
+    Arg.SubmissionFenceId = DxgWddmNextSubmissionFence();
     Arg.Flags = 1;
     Arg.NodeOrdinal = g_WvPaging.Node;
     Arg.EngineOrdinal = 0;
@@ -1734,6 +1749,7 @@ WvSubmitPaging(
     KeRaiseIrql(DISPATCH_LEVEL, &OldIrql);
     Status = Submit(Context, &Arg);
     KeLowerIrql(OldIrql);
+    DxgWddmUnlockSubmission();
 
     if (g_WvBootDone)
     {
@@ -2592,6 +2608,10 @@ WvFillPrimary(
             {
                 g_WvPresentContext = PArg.hContext;
                 g_WvPresentNode = PArg.NodeOrdinal;
+                g_WvPresentDmaSize = PArg.DmaBufferSize;
+                g_WvPresentPrivateSize = PArg.DmaBufferPrivateDataSize;
+                g_WvPresentAllocationListSize = PArg.AllocationListSize;
+                g_WvPresentPatchListSize = PArg.PatchLocationListSize;
                 g_WvNodeCtx[7] = PArg.hContext;     /* ranura 7 = contexto KERNEL (Flags 0, sin datos privados) */
                 break;
             }
@@ -2683,6 +2703,34 @@ WvFillPrimary(
         }
     }
 
+    /* La sombra conserva su direccion lineal para win32k. NVIDIA la registra
+     * como SHADOWSURFACE y recibe las mismas paginas para hacer el Blit. */
+    if (g_WvShadow && g_WvPresentContext && !g_WvShadowGpuReady)
+    {
+        Status = DxgWddmInitializePresentContext(&g_WvPresent,
+                                                 g_WvPaging.hDevice,
+                                                 g_WvPresentContext,
+                                                 g_WvPresentNode,
+                                                 g_WvPresentDmaSize,
+                                                 g_WvPresentPrivateSize,
+                                                 g_WvPresentAllocationListSize,
+                                                 g_WvPresentPatchListSize);
+        if (NT_SUCCESS(Status))
+        {
+            Status = DxgWddmCreateShadowSurface(&g_WvPresent,
+                                                g_WvShadow,
+                                                Width,
+                                                Height,
+                                                &g_WvShadowAllocation);
+            g_WvShadowGpuReady = NT_SUCCESS(Status);
+        }
+        else
+        {
+            DPRINT1("DxgKrnl: wvidpn: contexto Present sistema fallo 0x%lx; PRAMIN queda como fallback\n",
+                    (ULONG)Status);
+        }
+    }
+
     /*
      * 3. Presentacion (10.42, estado final).
      *
@@ -2754,27 +2802,74 @@ WvFillPrimary(
         g_WvActiveScanBase = ScanBase;
         g_WvBootDone = TRUE;
 
-        DPRINT1("DxgKrnl: wvidpn: PRESENTACION: la sombra %p (%lux%lu) se copia a la VRAM por PRAMIN (via C), scanout en 0x%llx%s\n",
-                g_WvShadow, Width, Height, ScanBase, ScanBase ? " (la GPU presenta desde ahi)" : " (respaldo: primaria 0x0)");
+        if (g_WvShadowGpuReady)
+        {
+            DPRINT1("DxgKrnl: wvidpn: PRESENTACION: sombra NVIDIA %p (%lux%lu) -> primary por DxgkDdiPresent; PRAMIN solo como fallback, scanout 0x%llx\n",
+                    g_WvShadow, Width, Height, ScanBase);
+        }
+        else
+        {
+            DPRINT1("DxgKrnl: wvidpn: PRESENTACION: la sombra %p (%lux%lu) se copia a la VRAM por PRAMIN (via C), scanout en 0x%llx%s\n",
+                    g_WvShadow, Width, Height, ScanBase,
+                    ScanBase ? " (la GPU presenta desde ahi)" : " (respaldo: primaria 0x0)");
+        }
 
         for (;;)
         {
             LARGE_INTEGER Pause;
             ULONG Written;
 
-            /* Refresco completo periodico (por si algo ensucio la VRAM). */
-            if (Tick == 8 || (Tick % 512) == 511)
+            /* El refresco periodico solo pertenece al fallback. Con la salida
+             * GPU activa no hay ningun acceso PRAMIN, ni siquiera centinelas. */
+            if (!g_WvShadowGpuPaused && !g_WvShadowGpuReady && !g_WvShadowGpuBlocked &&
+                (Tick == 8 || (Tick % 512) == 511))
+            {
                 RtlFillMemory(g_WvFront, (SIZE_T)Width * Height * 4, 0xA5);
+            }
 
-            /* Solo los bloques de 8 KB que cambian respecto a g_WvFront (la cache de lo ya escrito). */
-            Written = DxgkIntProbeVramBlit(ScanBase, g_WvShadow, g_WvFront, Width, Height, Width);
+            if (g_WvShadowGpuPaused)
+            {
+                Written = 0;
+            }
+            else if (g_WvShadowGpuReady)
+            {
+                Written = DxgkIntProbeShadowChanged(g_WvShadow, g_WvFront,
+                                                    Width, Height, Width);
+                if (Written)
+                {
+                    Status = DxgWddmPresentShadow(&g_WvPresent,
+                                                  &g_WvShadowAllocation,
+                                                  Width,
+                                                  Height);
+                    if (!NT_SUCCESS(Status))
+                    {
+                        DPRINT1("DxgKrnl: wvidpn: Present SHADOW fallo 0x%lx; GPU en estado desconocido, PRAMIN inhibido\n",
+                                (ULONG)Status);
+                        g_WvShadowGpuReady = FALSE;
+                        g_WvShadowGpuBlocked = TRUE;
+                        Written = 0;
+                    }
+                }
+            }
+            else if (!g_WvShadowGpuBlocked)
+            {
+                Written = DxgkIntProbeVramBlit(ScanBase, g_WvShadow, g_WvFront,
+                                               Width, Height, Width);
+            }
+            else
+            {
+                Written = 0;
+            }
             Total += Written;
 
             if (Tick < 4 || (Tick % 512) == 0)
             {
-                DPRINT1("DxgKrnl: wvidpn: presentacion: pasada %lu, %lu bloques ahora, %lu en total, win32k %s\n",
-                        Tick, Written, Total, g_WvShadowTaken ? "dibuja en la sombra" : "no ha pedido la sombra");
-                /* Centinela: primer y ultimo pixel de la sombra frente a lo que hay en la VRAM (layout esperado). */
+                DPRINT1("DxgKrnl: wvidpn: presentacion: pasada %lu, %lu bloques ahora, %lu en total, modo %s, win32k %s\n",
+                        Tick, Written, Total,
+                        g_WvShadowGpuPaused ? "APPAUSE" :
+                        (g_WvShadowGpuReady ? "GPU" : (g_WvShadowGpuBlocked ? "BLOQUEADO" : "PRAMIN")),
+                        g_WvShadowTaken ? "dibuja en la sombra" : "no ha pedido la sombra");
+                if (!g_WvShadowGpuReady && !g_WvShadowGpuBlocked)
                 {
                     ULONG OffFirst =
                         DxgkIntProbeExpectedOffset((ULONG)ScanBase, 0, 0, Width, Height);
@@ -2853,8 +2948,9 @@ DxgkIntWvScheduleModeset(
     if (!g_WvShadow)
     {
         ULONG Pixels = Width * Height;
-        PULONG Shadow = ExAllocatePoolWithTag(NonPagedPool, Pixels * 4, WV_TAG);
-        PULONG Front = ExAllocatePoolWithTag(NonPagedPool, Pixels * 4, WV_TAG);
+        SIZE_T BackingBytes = ((SIZE_T)Pixels * 4 + PAGE_SIZE - 1) & ~((SIZE_T)PAGE_SIZE - 1);
+        PULONG Shadow = ExAllocatePoolWithTag(NonPagedPool, BackingBytes, WV_TAG);
+        PULONG Front = ExAllocatePoolWithTag(NonPagedPool, BackingBytes, WV_TAG);
 
         if (Shadow && Front)
         {
@@ -2965,6 +3061,133 @@ DxgkIntWvGetActiveMode(
         *Width = g_WvShadowWidth ? g_WvShadowWidth : 1024;
     if (Height)
         *Height = g_WvShadowHeight ? g_WvShadowHeight : 768;
+}
+
+static
+VOID
+WvLockApplicationContexts(VOID)
+{
+    if (InterlockedCompareExchange(&g_WvApplicationMutexState, 1, 0) == 0)
+    {
+        KeInitializeMutex(&g_WvApplicationMutex, 0);
+        InterlockedExchange(&g_WvApplicationMutexState, 2);
+    }
+    while (InterlockedCompareExchange(&g_WvApplicationMutexState, 0, 0) != 2)
+        YieldProcessor();
+    KeWaitForSingleObject(&g_WvApplicationMutex, Executive, KernelMode, FALSE, NULL);
+}
+
+VOID
+DxgkIntWvNoteApplicationContext(
+    _In_ D3DKMT_HANDLE hContext)
+{
+    ULONG Index;
+
+    if (!hContext)
+        return;
+
+    WvLockApplicationContexts();
+    for (Index = 0; Index < WV_APPLICATION_CONTEXT_SLOTS; Index++)
+    {
+        if (g_WvApplicationContexts[Index] == hContext)
+        {
+            KeReleaseMutex(&g_WvApplicationMutex, FALSE);
+            return;
+        }
+    }
+
+    for (Index = 0; Index < WV_APPLICATION_CONTEXT_SLOTS; Index++)
+    {
+        if (!g_WvApplicationContexts[Index])
+            break;
+    }
+    if (Index == WV_APPLICATION_CONTEXT_SLOTS)
+    {
+        KeReleaseMutex(&g_WvApplicationMutex, FALSE);
+        return;
+    }
+
+    if (!g_WvApplicationContextCount)
+    {
+        InterlockedExchange(&g_WvShadowGpuPaused, 1);
+        if (g_WvPresent.LastSubmittedFence)
+        {
+            NTSTATUS Status = DxgkIntWaitForFence(g_WvPresent.NodeOrdinal,
+                                                  g_WvPresent.LastSubmittedFence,
+                                                  2000);
+            DPRINT1("DxgKrnl: wvidpn: primera app Present, drenado SHADOW fence=%lu -> 0x%lx\n",
+                    g_WvPresent.LastSubmittedFence, (ULONG)Status);
+        }
+        if (g_WvFront)
+            RtlFillMemory(g_WvFront, (SIZE_T)g_WvShadowWidth * g_WvShadowHeight * 4, 0xA5);
+    }
+
+    g_WvApplicationContexts[Index] = hContext;
+    g_WvApplicationContextCount++;
+    DPRINT1("DxgKrnl: wvidpn: SHADOW pausada por app ctx=0x%lx (activos %lu)\n",
+            (ULONG)hContext, g_WvApplicationContextCount);
+    KeReleaseMutex(&g_WvApplicationMutex, FALSE);
+}
+
+VOID
+DxgkIntWvReleaseApplicationContext(
+    _In_ D3DKMT_HANDLE hContext)
+{
+    ULONG Index;
+
+    if (!hContext)
+        return;
+
+    WvLockApplicationContexts();
+    for (Index = 0; Index < WV_APPLICATION_CONTEXT_SLOTS; Index++)
+    {
+        if (g_WvApplicationContexts[Index] != hContext)
+            continue;
+
+        g_WvApplicationContexts[Index] = 0;
+        if (g_WvApplicationContextCount)
+            g_WvApplicationContextCount--;
+        if (!g_WvApplicationContextCount)
+        {
+            if (g_WvFront)
+                RtlFillMemory(g_WvFront, (SIZE_T)g_WvShadowWidth * g_WvShadowHeight * 4, 0xA5);
+            InterlockedExchange(&g_WvShadowGpuPaused, 0);
+        }
+        DPRINT1("DxgKrnl: wvidpn: app ctx=0x%lx liberado, SHADOW %s\n",
+                (ULONG)hContext, g_WvApplicationContextCount ? "sigue pausada" : "reanudada");
+        break;
+    }
+    KeReleaseMutex(&g_WvApplicationMutex, FALSE);
+}
+
+VOID
+DxgkIntWvDestroyPresentation(VOID)
+{
+    NTSTATUS Status;
+
+    g_WvShadowGpuReady = FALSE;
+    g_WvShadowGpuBlocked = TRUE;
+
+    if (g_WvPresent.LastSubmittedFence)
+    {
+        Status = DxgkIntWaitForFence(g_WvPresent.NodeOrdinal,
+                                     g_WvPresent.LastSubmittedFence,
+                                     2000);
+        if (!NT_SUCCESS(Status))
+        {
+            DPRINT1("DxgKrnl: wvidpn: teardown SHADOW sin fence confirmado: 0x%lx\n",
+                    (ULONG)Status);
+            return;
+        }
+    }
+
+    DxgWddmDestroyShadowSurface(&g_WvPresent, &g_WvShadowAllocation);
+    Status = DxgWddmDestroyPresentContext(&g_WvPresent);
+    if (NT_SUCCESS(Status))
+        g_WvPresentContext = NULL;
+    else
+        DPRINT1("DxgKrnl: wvidpn: teardown contexto SHADOW fallo 0x%lx\n",
+                (ULONG)Status);
 }
 
 BOOLEAN

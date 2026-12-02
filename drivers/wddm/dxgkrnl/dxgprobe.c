@@ -745,6 +745,55 @@ DxgkIntProbeExpectedOffset(
     return (BlockY * BlocksPerRow + BlockX) * PROBE_BLOCK_BYTES + Word * 4;
 }
 
+/* Actualiza la cache de la sombra y devuelve cuantos bloques cambiaron, sin
+ * tocar registros ni VRAM. Se usa para decidir si hace falta un Present GPU. */
+ULONG
+DxgkIntProbeShadowChanged(
+    _In_reads_(Stride * Height) const ULONG *Pixels,
+    _Inout_updates_(Stride * Height) PULONG Front,
+    _In_ ULONG Width,
+    _In_ ULONG Height,
+    _In_ ULONG Stride)
+{
+    ULONG BlocksPerRow = (Width + 15) / 16;
+    ULONG BlockX, BlockY;
+    ULONG ChangedBlocks = 0;
+
+    for (BlockY = 0; BlockY * PROBE_BLOCK_ROWS < Height; BlockY++)
+    {
+        for (BlockX = 0; BlockX < BlocksPerRow; BlockX++)
+        {
+            ULONG X0 = BlockX * 16;
+            ULONG Columns = min(16, Width - X0);
+            ULONG Row;
+            BOOLEAN Changed = FALSE;
+
+            for (Row = 0; Row < PROBE_BLOCK_ROWS; Row++)
+            {
+                ULONG Y = BlockY * PROBE_BLOCK_ROWS + Row;
+
+                if (Y >= Height)
+                    break;
+
+                if (RtlCompareMemory(&Pixels[Y * Stride + X0],
+                                     &Front[Y * Stride + X0],
+                                     Columns * sizeof(ULONG)) != Columns * sizeof(ULONG))
+                {
+                    Changed = TRUE;
+                    RtlCopyMemory(&Front[Y * Stride + X0],
+                                  &Pixels[Y * Stride + X0],
+                                  Columns * sizeof(ULONG));
+                }
+            }
+
+            if (Changed)
+                ChangedBlocks++;
+        }
+    }
+
+    return ChangedBlocks;
+}
+
 /*
  * Copia Pixels (Width x Height, Stride en pixeles) a la VRAM en Physical con el layout del panel:
  * bloques de 16x128 pixeles (8 KB) en orden de filas y swizzle de 3 bits dentro del bloque.

@@ -348,6 +348,15 @@ DxgkIntProbeExpectedOffset(
     _In_ ULONG Width,
     _In_ ULONG Height);
 
+/* Compara la sombra contra la ultima imagen presentada y actualiza esa cache. */
+ULONG
+DxgkIntProbeShadowChanged(
+    _In_reads_(Stride * Height) const ULONG *Pixels,
+    _Inout_updates_(Stride * Height) PULONG Front,
+    _In_ ULONG Width,
+    _In_ ULONG Height,
+    _In_ ULONG Stride);
+
 /* Copia una imagen a la VRAM con el layout del panel (bloques de 8 KB con swizzle de 3 bits). */
 ULONG
 DxgkIntProbeVramBlit(
@@ -744,6 +753,7 @@ typedef struct _DXGKRNL_ALLOCATION_ENTRY
     ULONG Priority;
     PVOID MiniportAllocation;
     PVOID MiniportDeviceAllocation;
+    PVOID MiniportResource;
     D3DKMT_HANDLE MiniportOsHandle;
     ULONG SegmentId;
     ULONGLONG SegmentAddress;
@@ -1061,6 +1071,7 @@ typedef struct _DXGKRNL_CONTEXT_ENTRY
     ULONG SubmittedPackets;
     ULONG ExecutedPackets;
     PVOID MiniportContext;
+    PVOID MiniportDeviceHandle;
     ULONG NodeOrdinal;
     ULONG EngineAffinity;
     ULONG DmaBufferSize;
@@ -1076,6 +1087,7 @@ typedef struct _DXGKRNL_CONTEXT_ENTRY
     PMDL DmaBufferMdl;
     ULONGLONG DmaBufferApertureOffset;
     ULONG LastSubmittedFence;
+    BOOLEAN WaitForCompletion;
 } DXGKRNL_CONTEXT_ENTRY, *PDXGKRNL_CONTEXT_ENTRY;
 
 extern DXGKRNL_CONTEXT_ENTRY DxgContexts[DXGKRNL_MAX_CONTEXTS];
@@ -1162,8 +1174,63 @@ DxgWddmPresent(
     _In_ const D3DKMT_PRESENT *pPresent);
 
 NTSTATUS
+DxgWddmInitializePresentContext(
+    _Inout_ PDXGKRNL_CONTEXT_ENTRY Context,
+    _In_ PVOID MiniportDeviceHandle,
+    _In_ PVOID MiniportContext,
+    _In_ ULONG NodeOrdinal,
+    _In_ ULONG DmaBufferSize,
+    _In_ ULONG DmaBufferPrivateDataSize,
+    _In_ ULONG AllocationListSize,
+    _In_ ULONG PatchLocationListSize);
+
+NTSTATUS
+DxgWddmCreateShadowSurface(
+    _In_ PDXGKRNL_CONTEXT_ENTRY Context,
+    _In_ PVOID ShadowMemory,
+    _In_ ULONG Width,
+    _In_ ULONG Height,
+    _Inout_ PDXGKRNL_ALLOCATION_ENTRY ShadowEntry);
+
+NTSTATUS
+DxgWddmDestroyPresentContext(
+    _Inout_ PDXGKRNL_CONTEXT_ENTRY Context);
+
+VOID
+DxgWddmDestroyShadowSurface(
+    _In_ PDXGKRNL_CONTEXT_ENTRY Context,
+    _Inout_ PDXGKRNL_ALLOCATION_ENTRY ShadowEntry);
+
+VOID
+DxgWddmLockSubmission(VOID);
+
+VOID
+DxgWddmUnlockSubmission(VOID);
+
+ULONG
+DxgWddmNextSubmissionFence(VOID);
+
+NTSTATUS
+DxgWddmPresentShadow(
+    _In_ PDXGKRNL_CONTEXT_ENTRY Context,
+    _In_ PDXGKRNL_ALLOCATION_ENTRY ShadowEntry,
+    _In_ ULONG Width,
+    _In_ ULONG Height);
+
+NTSTATUS
 DxgWddmGetSharedPrimaryHandle(
     _Inout_ D3DKMT_GETSHAREDPRIMARYHANDLE *pGetSharedPrimary);
+
+VOID
+DxgkIntWvDestroyPresentation(VOID);
+
+VOID
+DxgkIntWvNoteApplicationContext(
+    _In_ D3DKMT_HANDLE hContext);
+
+VOID
+DxgkIntWvReleaseApplicationContext(
+    _In_ D3DKMT_HANDLE hContext);
 
 BOOLEAN
 DxgkIntWvGetPrimaryInfo(

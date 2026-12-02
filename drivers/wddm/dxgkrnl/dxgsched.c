@@ -130,6 +130,7 @@ DxgIntCreateContext(
         Context->SubmittedPackets = 0;
         Context->ExecutedPackets = 0;
         Context->MiniportContext = NULL;
+        Context->MiniportDeviceHandle = NULL;
         Context->NodeOrdinal = pCreateContext->NodeOrdinal;
         Context->EngineAffinity = pCreateContext->EngineAffinity;
         Context->DmaBufferSize = 0;
@@ -145,6 +146,7 @@ DxgIntCreateContext(
         Context->DmaBufferMdl = NULL;
         Context->DmaBufferApertureOffset = 0;
         Context->LastSubmittedFence = 0;
+        Context->WaitForCompletion = FALSE;
 
         KeReleaseSpinLock(&g_DxgkrnlSchedLock, OldIrql);
 
@@ -224,6 +226,7 @@ DxgIntDestroyContext(
             return WaitStatus;
     }
 
+    DxgkIntWvReleaseApplicationContext(pDestroyContext->hContext);
     Adapter = DxgIntFindAdapter(Context->hAdapter);
 
     KeRaiseIrql(DISPATCH_LEVEL, &OldIrql);
@@ -563,6 +566,7 @@ DxgIntDestroyDeviceContexts(
                 return WaitStatus;
         }
 
+        DxgkIntWvReleaseApplicationContext(Context->hContext);
         KeRaiseIrql(DISPATCH_LEVEL, &OldIrql);
         KeAcquireSpinLockAtDpcLevel(&g_DxgkrnlSchedLock);
 

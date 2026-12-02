@@ -290,6 +290,7 @@ DxgIntCreateAllocation(
             Candidate->Priority = 0;
             Candidate->MiniportAllocation = NULL;
             Candidate->MiniportDeviceAllocation = NULL;
+            Candidate->MiniportResource = NULL;
             Candidate->MiniportOsHandle = 0;
             Candidate->SegmentId = 0;
             Candidate->SegmentAddress = 0;
