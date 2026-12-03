@@ -2430,10 +2430,20 @@ WvFillPrimary(
                 if (Written)
                 {
                     WvLockScene();
-                    Status = DxgWddmPresentShadow(&g_WvPresent,
-                                                  &g_WvShadowAllocation,
-                                                  Width,
-                                                  Height);
+                    /* Repetir la decision con el mutex adquirido: ON/OFF
+                     * pudo cambiar mientras este hilo esperaba. */
+                    if (DxgIntCompositorIsRegistered())
+                    {
+                        Written = 0;
+                        Status = STATUS_SUCCESS;
+                    }
+                    else
+                    {
+                        Status = DxgWddmPresentShadow(&g_WvPresent,
+                                                      &g_WvShadowAllocation,
+                                                      Width,
+                                                      Height);
+                    }
                     KeReleaseMutex(&g_WvSceneMutex, FALSE);
                     if (!NT_SUCCESS(Status))
                     {
@@ -2694,6 +2704,16 @@ DxgkIntWvScheduleModeset(
 
     WvEnsureModesetInitialized();
 
+    /* La escena experimental tiene dimensiones fijas. No destruir el modo
+     * actual ni activar un fallback directo si el nuevo modo no coincide. */
+    if (DxgIntCompositorIsRegistered() &&
+        (Width != 1024 || Height != 768))
+    {
+        DPRINT1("DxgKrnl: wvidpn: modo %lux%lu rechazado con escena DWM fija 1024x768\n",
+                Width, Height);
+        return;
+    }
+
     /* La primera creacion de PDEV puede ocurrir antes de que el worker
      * empiece el VidPn. La sombra inicial debe existir ya para CddQueryShadow;
      * los modos posteriores se crean al procesar cada solicitud. */
@@ -2766,6 +2786,13 @@ DxgkIntWvPresentComposedScene(
         return STATUS_INVALID_PARAMETER;
 
     WvLockScene();
+    /* ON/OFF se linealiza con el Present: una escena que esperaba el mutex
+     * no puede aparecer despues de que el fallback haya sido reactivado. */
+    if (!DxgIntCompositorIsRegistered())
+    {
+        Status = STATUS_NOT_FOUND;
+        goto Cleanup;
+    }
     Status = DxgkIntWvGetShadow(&Shadow);
     if (!NT_SUCCESS(Status))
         goto Cleanup;

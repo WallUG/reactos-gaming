@@ -644,18 +644,24 @@ MilCoreCompositor_SetEnabled(
 {
     DXGKRNL_COMPOSITOR_SET_STATE SetState;
     DWORD Returned = 0;
+    LONG PreviousEnabled;
 
     if (!g_Compositor.Device)
         return FALSE;
 
     SetState.Size = sizeof(SetState);
     SetState.Enabled = Enabled ? 1 : 0;
+    PreviousEnabled = InterlockedCompareExchange(&g_Compositor.Enabled, 0, 0);
+    if (!Enabled)
+        InterlockedExchange(&g_Compositor.Enabled, 0);
     if (!DeviceIoControl(g_Compositor.Device,
                          IOCTL_DXGKRNL_COMPOSITOR_SET_STATE,
                          &SetState, sizeof(SetState),
                          NULL, 0, &Returned, NULL))
     {
         MilCoreCompositorFail("cambiar el estado experimental");
+        if (!Enabled)
+            InterlockedExchange(&g_Compositor.Enabled, PreviousEnabled);
         return FALSE;
     }
     InterlockedExchange(&g_Compositor.Enabled, Enabled ? 1 : 0);

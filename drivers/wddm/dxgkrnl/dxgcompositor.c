@@ -55,6 +55,9 @@ typedef struct _DXGKRNL_COMPOSITOR
     HANDLE ProcessId;
     /* Los frames que han pasado por el handover (solo para depurar). */
     ULONG Sequence;
+    /* Un ack cuyo handover expiro debe drenarse antes de publicar otro. */
+    BOOLEAN CompletionPending;
+    ULONG PendingSequence;
 } DXGKRNL_COMPOSITOR, *PDXGKRNL_COMPOSITOR;
 
 static DXGKRNL_COMPOSITOR g_Compositor;
@@ -79,6 +82,8 @@ DxgIntCompositorInitialize(
     g_Compositor.Enabled = FALSE;
     g_Compositor.ProcessId = NULL;
     g_Compositor.Sequence = 0;
+    g_Compositor.CompletionPending = FALSE;
+    g_Compositor.PendingSequence = 0;
 }
 
 /*
@@ -186,6 +191,8 @@ DxgIntCompositorRegister(
     g_Compositor.ScreenLost = (PKEVENT)ScreenLost;
     g_Compositor.ScreenGained = (PKEVENT)ScreenGained;
     g_Compositor.Registered = TRUE;
+    g_Compositor.CompletionPending = FALSE;
+    g_Compositor.PendingSequence = 0;
     /* El proceso del compositor: el dueno de la pantalla del escritorio. */
     g_Compositor.ProcessId = PsGetCurrentProcessId();
 
@@ -398,75 +405,53 @@ DxgIntCompositorGetState(
  * Si no hay compositor, se dice STATUS_NOT_FOUND y el que llama sigue con su
  * camino (presentar sin compositor es lo de siempre).
  */
+static
 NTSTATUS
-DxgIntCompositorHandover(
-    _In_ ULONG TimeoutMs)
+DxgIntCompositorWaitForSequence(
+    _In_ PDXGKRNL_REDIRECTION_HEADER Control,
+    _In_ ULONG Sequence,
+    _In_ PLARGE_INTEGER Deadline)
 {
-    DXGKRNL_LOCKSTATE LockState;
-    LARGE_INTEGER Timeout;
-    NTSTATUS Status;
-
-    DxgIntLockAcquire(&g_Compositor.Lock, &LockState);
-
-    if (!g_Compositor.Registered || !g_Compositor.Enabled)
+    for (;;)
     {
-        DxgIntLockRelease(&g_Compositor.Lock, &LockState);
-        return STATUS_NOT_FOUND;
+        LARGE_INTEGER Now, Timeout;
+        NTSTATUS Status;
+
+        KeQuerySystemTime(&Now);
+        if (Now.QuadPart >= Deadline->QuadPart)
+            return STATUS_IO_TIMEOUT;
+        Timeout.QuadPart = Now.QuadPart - Deadline->QuadPart;
+
+        Status = KeWaitForSingleObject(g_Compositor.FrameComposed,
+                                       Executive, KernelMode, FALSE, &Timeout);
+        if (Status != STATUS_SUCCESS)
+            return Status == STATUS_TIMEOUT ? STATUS_IO_TIMEOUT : Status;
+
+        KeMemoryBarrier();
+        if (Control->ComposedSequence == Sequence)
+            return STATUS_SUCCESS;
+        if (Control->Sequence == Sequence && !Control->ComposedSequence)
+            return STATUS_DATA_ERROR; /* Rechazo explicito del compositor. */
+        /* Un ack de una secuencia anterior no completa este frame. Seguir
+         * esperando dentro del mismo deadline sin senalar otro FrameReady. */
     }
-
-    /* "Hay frame": el compositor puede despertarse. */
-    KeSetEvent(g_Compositor.FrameReady, IO_NO_INCREMENT, FALSE);
-
-    /* "Frame compuesto": el kernel espera a que el compositor componga. */
-    Timeout.QuadPart = -((LONGLONG)TimeoutMs) * 10000;
-    Status = KeWaitForSingleObject(g_Compositor.FrameComposed,
-                                   Executive,
-                                   KernelMode,
-                                   FALSE,
-                                   &Timeout);
-
-    if (NT_SUCCESS(Status))
-    {
-        g_Compositor.Sequence++;
-    }
-    else
-    {
-        DPRINT1("DxgKrnl: el compositor no compuso el frame (0x%lx)\n", Status);
-    }
-
-    DxgIntLockRelease(&g_Compositor.Lock, &LockState);
-
-    return Status;
 }
 
-/*
- * DxgIntCompositorUpdate: una actualizacion de dwmapi comparte el mismo lock
- * global que el handover. El descriptor no puede cambiar de HWND mientras el
- * compositor esta leyendolo, ni siquiera entre procesos distintos.
- */
+static
 NTSTATUS
-DxgIntCompositorUpdate(
-    _In_ const DXGKRNL_COMPOSITOR_UPDATE *Update)
+DxgIntCompositorHandoverLocked(
+    _In_ ULONG TimeoutMs,
+    _In_opt_ PDXGKRNL_REDIRECTION_HEADER Header)
 {
     static const WCHAR SectionName[] = L"\\BaseNamedObjects\\DxgKrnlCompositorSurface";
     OBJECT_ATTRIBUTES Attributes;
     UNICODE_STRING Name;
-    DXGKRNL_LOCKSTATE LockState;
     HANDLE Section = NULL;
     PDXGKRNL_REDIRECTION_HEADER Control = NULL;
-    LARGE_INTEGER Offset, Timeout;
-    SIZE_T ViewSize = DXGKRNL_REDIRECTION_PIXEL_OFFSET + 1024 * 768 * 4;
+    LARGE_INTEGER Offset, Deadline;
+    SIZE_T ViewSize = DXGKRNL_REDIRECTION_PIXEL_OFFSET;
+    ULONG Sequence;
     NTSTATUS Status;
-
-    if (!Update || Update->Size != sizeof(*Update) || !Update->UpdateIdLow)
-        return STATUS_INVALID_PARAMETER;
-
-    DxgIntLockAcquire(&g_Compositor.Lock, &LockState);
-    if (!g_Compositor.Registered || !g_Compositor.Enabled)
-    {
-        DxgIntLockRelease(&g_Compositor.Lock, &LockState);
-        return STATUS_NOT_FOUND;
-    }
 
     RtlInitUnicodeString(&Name, SectionName);
     InitializeObjectAttributes(&Attributes, &Name,
@@ -484,30 +469,110 @@ DxgIntCompositorUpdate(
     if (!NT_SUCCESS(Status))
         goto Cleanup;
 
+    KeQuerySystemTime(&Deadline);
+    Deadline.QuadPart += (LONGLONG)TimeoutMs * 10000;
+
+    /* Tras un timeout no se publica otro frame hasta drenar el ack viejo.
+     * La cabecera global recibe el ack incluso cuando la fuente es una
+     * superficie por ventana, por lo que no conservamos una VA de usuario. */
+    if (g_Compositor.CompletionPending)
+    {
+        Status = DxgIntCompositorWaitForSequence(Control,
+                                                  g_Compositor.PendingSequence,
+                                                  &Deadline);
+        if (Status != STATUS_SUCCESS)
+            goto Cleanup;
+        g_Compositor.CompletionPending = FALSE;
+    }
+
+    Sequence = Header ? Header->Sequence :
+               (ULONG)InterlockedIncrement((volatile LONG *)&g_Compositor.Sequence);
+    if (!Sequence)
+    {
+        Status = STATUS_INVALID_PARAMETER;
+        goto Cleanup;
+    }
+
     Control->Magic = DXGKRNL_REDIRECTION_MAGIC;
     Control->Size = sizeof(*Control);
-    Control->Sequence = Update->UpdateIdLow;
-    Control->WindowProcessId = (ULONG)(ULONG_PTR)PsGetCurrentProcessId();
-    Control->WindowHandle = Update->WindowHandle;
+    Control->Sequence = Sequence;
     Control->ComposedSequence = 0;
+    Control->WindowProcessId = Header ? Header->WindowProcessId : 0;
+    Control->WindowHandle = Header ? Header->WindowHandle : 0;
+    KeClearEvent(g_Compositor.FrameComposed);
+    g_Compositor.PendingSequence = Sequence;
+    g_Compositor.CompletionPending = TRUE;
     KeMemoryBarrier();
 
     KeSetEvent(g_Compositor.FrameReady, IO_NO_INCREMENT, FALSE);
-    Timeout.QuadPart = -((LONGLONG)DXGKRNL_COMPOSITOR_TIMEOUT) * 10000;
-    Status = KeWaitForSingleObject(g_Compositor.FrameComposed,
-                                   Executive, KernelMode, FALSE, &Timeout);
-    if (NT_SUCCESS(Status))
-    {
-        g_Compositor.Sequence++;
-        if (Control->ComposedSequence != Update->UpdateIdLow)
-            Status = STATUS_DATA_ERROR;
-    }
+    Status = DxgIntCompositorWaitForSequence(Control, Sequence, &Deadline);
+    if (Status == STATUS_SUCCESS || Status == STATUS_DATA_ERROR)
+        g_Compositor.CompletionPending = FALSE;
+    else
+        DPRINT1("DxgKrnl: el compositor no compuso seq=%lu (0x%lx)\n",
+                Sequence, (ULONG)Status);
 
 Cleanup:
     if (Control)
         ZwUnmapViewOfSection(NtCurrentProcess(), Control);
     if (Section)
         ZwClose(Section);
+    return Status;
+}
+
+NTSTATUS
+DxgIntCompositorHandover(
+    _In_ ULONG TimeoutMs,
+    _In_opt_ PDXGKRNL_REDIRECTION_HEADER Header)
+{
+    DXGKRNL_LOCKSTATE LockState;
+    NTSTATUS Status;
+
+    DxgIntLockAcquire(&g_Compositor.Lock, &LockState);
+    if (!g_Compositor.Registered || !g_Compositor.Enabled)
+    {
+        DxgIntLockRelease(&g_Compositor.Lock, &LockState);
+        return STATUS_NOT_FOUND;
+    }
+    Status = DxgIntCompositorHandoverLocked(TimeoutMs, Header);
+    DxgIntLockRelease(&g_Compositor.Lock, &LockState);
+    return Status;
+}
+
+/*
+ * DxgIntCompositorUpdate: una actualizacion de dwmapi comparte el mismo lock
+ * global que el handover. El descriptor no puede cambiar de HWND mientras el
+ * compositor esta leyendolo, ni siquiera entre procesos distintos.
+ */
+NTSTATUS
+DxgIntCompositorUpdate(
+    _In_ const DXGKRNL_COMPOSITOR_UPDATE *Update)
+{
+    DXGKRNL_LOCKSTATE LockState;
+    DXGKRNL_REDIRECTION_HEADER Header;
+    NTSTATUS Status;
+
+    if (!Update || Update->Size != sizeof(*Update) || !Update->UpdateIdLow)
+        return STATUS_INVALID_PARAMETER;
+
+    DxgIntLockAcquire(&g_Compositor.Lock, &LockState);
+    if (!g_Compositor.Registered || !g_Compositor.Enabled)
+    {
+        DxgIntLockRelease(&g_Compositor.Lock, &LockState);
+        return STATUS_NOT_FOUND;
+    }
+
+    /* Solo una instantanea local: la cabecera compartida no se toca hasta
+     * que el handover haya drenado un ack pendiente de un timeout anterior. */
+    RtlZeroMemory(&Header, sizeof(Header));
+    Header.Magic = DXGKRNL_REDIRECTION_MAGIC;
+    Header.Size = sizeof(Header);
+    Header.Sequence = Update->UpdateIdLow;
+    Header.WindowProcessId = (ULONG)(ULONG_PTR)PsGetCurrentProcessId();
+    Header.WindowHandle = Update->WindowHandle;
+    Status = DxgIntCompositorHandoverLocked(DXGKRNL_COMPOSITOR_TIMEOUT,
+                                            &Header);
+
     DxgIntLockRelease(&g_Compositor.Lock, &LockState);
     return Status;
 }

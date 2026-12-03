@@ -2888,12 +2888,8 @@ DxgWddmComposeWithCompositor(
     {
         Header->WindowProcessId = (ULONG)(ULONG_PTR)PsGetCurrentProcessId();
         Header->WindowHandle = (ULONG)Window;
-        ControlHeader->Magic = DXGKRNL_REDIRECTION_MAGIC;
-        ControlHeader->Size = sizeof(*ControlHeader);
-        ControlHeader->Sequence = Header->Sequence;
-        ControlHeader->WindowProcessId = Header->WindowProcessId;
-        ControlHeader->WindowHandle = Header->WindowHandle;
-        ControlHeader->ComposedSequence = 0;
+        /* La cabecera global se publica dentro del handover, despues de
+         * drenar cualquier ack pendiente de un frame que haya expirado. */
     }
     else
     {
@@ -2902,11 +2898,11 @@ DxgWddmComposeWithCompositor(
     }
     KeMemoryBarrier();
 
-    Status = DxgIntCompositorHandover(DXGKRNL_COMPOSITOR_TIMEOUT);
+    Status = DxgIntCompositorHandover(DXGKRNL_COMPOSITOR_TIMEOUT, Header);
     SequenceValue = Header->Sequence;
-    if (NT_SUCCESS(Status) && Header->ComposedSequence != SequenceValue)
+    if (Status == STATUS_SUCCESS && Header->ComposedSequence != SequenceValue)
         Status = STATUS_DATA_ERROR;
-    if (NT_SUCCESS(Status))
+    if (Status == STATUS_SUCCESS)
     {
         for (Row = 0; Row < Height; Row++)
         {

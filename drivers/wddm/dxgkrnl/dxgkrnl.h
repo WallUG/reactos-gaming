@@ -959,7 +959,8 @@ DxgIntCompositorIsRegistered(
 
 NTSTATUS
 DxgIntCompositorHandover(
-    _In_ ULONG TimeoutMs);
+    _In_ ULONG TimeoutMs,
+    _In_opt_ PDXGKRNL_REDIRECTION_HEADER Header);
 
 NTSTATUS
 DxgIntCompositorUpdate(

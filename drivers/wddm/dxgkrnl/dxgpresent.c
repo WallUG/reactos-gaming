@@ -254,13 +254,13 @@ DxgIntPresentSurface(
      */
     if (DxgIntCompositorIsRegistered())
     {
-        Status = DxgIntCompositorHandover(DXGKRNL_COMPOSITOR_TIMEOUT);
+        Status = DxgIntCompositorHandover(DXGKRNL_COMPOSITOR_TIMEOUT, NULL);
         if (Status == STATUS_NOT_FOUND)
         {
             /* El compositor se fue entre medias: se sigue sin el. */
             DPRINT1("DxgKrnl: el compositor se desregistro durante la presentacion\n");
         }
-        else if (!NT_SUCCESS(Status))
+        else if (Status != STATUS_SUCCESS)
         {
             DPRINT1("DxgKrnl: el handover con el compositor fallo (0x%lx)\n", Status);
             DxgIntVidPnLockRelease(Adapter, &LockState);
