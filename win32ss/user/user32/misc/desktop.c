@@ -578,11 +578,6 @@ GetThreadDesktop(
 
     hDesk = NtUserGetThreadDesktop(dwThreadId,
                                    GetThreadConsoleDesktopRequest->ConsoleDesktop);
-    if (CallNo <= 8)
-    {
-        ERR("GetThreadDesktop(%lu) #%ld caller=%p desk=%p\n",
-            dwThreadId, CallNo, __builtin_return_address(0), hDesk);
-    }
     return hDesk;
 }
 

@@ -587,7 +587,6 @@ NtGdiDdDDICreateAllocation(_Inout_ D3DKMT_CREATEALLOCATION* unnamedParam1)
     ULONG i;
     NTSTATUS Status;
 
-    DPRINT1("DxgWin32k: CreateAllocation syscall\n");
     if (!DxgEnsureInterface() || !DxgAdapterCallbacks.RxgkIntPfnCreateAllocation)
         return STATUS_PROCEDURE_NOT_FOUND;
 
@@ -595,12 +594,6 @@ NtGdiDdDDICreateAllocation(_Inout_ D3DKMT_CREATEALLOCATION* unnamedParam1)
     if (!NT_SUCCESS(Status))
         return Status;
 
-    DPRINT1("DxgWin32k: CreateAllocation entrada: callback=%p num=%lu info=%p standard=%p priv=%p/%lu\n",
-            DxgAdapterCallbacks.RxgkIntPfnCreateAllocation,
-            (ULONG)Request.NumAllocations, (PVOID)(ULONG_PTR)Request.pAllocationInfo,
-            (PVOID)(ULONG_PTR)Request.pStandardAllocation,
-            (PVOID)(ULONG_PTR)Request.pPrivateDriverData,
-            (ULONG)Request.PrivateDriverDataSize);
     if (Request.NumAllocations == 0 ||
         Request.NumAllocations > DXG_MAX_ALLOCATIONS_PER_REQUEST)
     {
@@ -706,9 +699,10 @@ NtGdiDdDDICreateAllocation(_Inout_ D3DKMT_CREATEALLOCATION* unnamedParam1)
 
     Request.pAllocationInfo = AllocationInfo;
 
-    DPRINT1("DxgWin32k: CreateAllocation: buffers preparados, llamando callback\n");
     Status = DxgAdapterCallbacks.RxgkIntPfnCreateAllocation(&Request);
-    DPRINT1("DxgWin32k: CreateAllocation callback volvio 0x%lx\n", (ULONG)Status);
+    if (!NT_SUCCESS(Status))
+        DPRINT1("DxgWin32k: CreateAllocation fallo 0x%lx (num=%lu)\n",
+                (ULONG)Status, (ULONG)Request.NumAllocations);
 
     if (NT_SUCCESS(Status))
     {
@@ -790,7 +784,6 @@ NtGdiDdDDICreateContext(_Inout_ D3DKMT_CREATECONTEXT* unnamedParam1)
     PVOID KernelPriv = NULL;
     NTSTATUS Status;
 
-    DPRINT1("DxgWin32k: CreateContext entrada request=%p\n", unnamedParam1);
     if (!DxgEnsureInterface() || !DxgAdapterCallbacks.RxgkIntPfnCreateContext)
         return STATUS_PROCEDURE_NOT_FOUND;
 
@@ -822,26 +815,23 @@ NtGdiDdDDICreateContext(_Inout_ D3DKMT_CREATECONTEXT* unnamedParam1)
     }
 
     Status = DxgAdapterCallbacks.RxgkIntPfnCreateContext(&Request);
-    DPRINT1("DxgWin32k: CreateContext callback volvio 0x%lx\n", (ULONG)Status);
     if (NT_SUCCESS(Status))
     {
         if (KernelPriv && UserPriv)
             DxgCopyToUser(UserPriv, KernelPriv, Request.PrivateDriverDataSize);
         Request.pPrivateDriverData = UserPriv;
-        DPRINT1("DxgWin32k: CreateContext salida: request=%p struct=0x%Ix priv=%p/%lu\n",
-                unnamedParam1, sizeof(Request), UserPriv,
-                (ULONG)Request.PrivateDriverDataSize);
         DxgCopyToUser(unnamedParam1, &Request, sizeof(Request));
-        DPRINT1("DxgWin32k: CreateContext copiado a usuario\n");
+    }
+    else
+    {
+        DPRINT1("DxgWin32k: CreateContext fallo 0x%lx\n", (ULONG)Status);
     }
 
     if (KernelPriv)
     {
         ExFreePoolWithTag(KernelPriv, 'dXcP');
-        DPRINT1("DxgWin32k: CreateContext privado liberado\n");
     }
 
-    DPRINT1("DxgWin32k: CreateContext retornando 0x%lx\n", (ULONG)Status);
     return Status;
 }
 

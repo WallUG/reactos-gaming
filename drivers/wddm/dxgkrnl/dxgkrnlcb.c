@@ -1931,7 +1931,7 @@ DxgkIntFenceMoved(
     if ((LONG)CurrentFence == g_FenceLast)
         return FALSE;
 
-    DPRINT1("DxgKrnl: cerca avanza %ld -> %ld\n", g_FenceLast, (LONG)CurrentFence);
+    DPRINT("DxgKrnl: cerca avanza %ld -> %ld\n", g_FenceLast, (LONG)CurrentFence);
     g_FenceLast = (LONG)CurrentFence;
 
     return TRUE;
@@ -2489,7 +2489,6 @@ NTAPI
 DxgkCbGetHandleData(
     _In_ IN_CONST_PDXGKARGCB_GETHANDLEDATA Args)
 {
-    static volatile LONG LogCount = 0;
     PVOID Data = NULL;
 
     if (!Args)
@@ -2523,10 +2522,10 @@ DxgkCbGetHandleData(
     if (!Data)
         Data = DxgkIntGetHandleData(Args->hObject, NULL, NULL);
 
-    if (!Data || InterlockedIncrement(&LogCount) <= 24)
+    if (!Data)
     {
-        DPRINT1("DxgKrnl: DxgkCbGetHandleData(h=0x%lx type=%lu flags=0x%lx) -> %p\n",
-                (ULONG)Args->hObject, (ULONG)Args->Type, (ULONG)Args->Flags.Value, Data);
+        DPRINT1("DxgKrnl: DxgkCbGetHandleData(h=0x%lx type=%lu flags=0x%lx) -> NULL\n",
+                (ULONG)Args->hObject, (ULONG)Args->Type, (ULONG)Args->Flags.Value);
     }
 
     return Data;
@@ -2540,8 +2539,8 @@ DxgkCbGetHandleParent(
     PDXGKRNL_ALLOCATION_ENTRY Alloc = DxgIntAllocationFind(hAllocation);
     D3DKMT_HANDLE Parent = Alloc ? Alloc->hResource : 0;
 
-    DPRINT1("DxgKrnl: DxgkCbGetHandleParent(0x%lx) -> 0x%lx\n",
-            (ULONG)hAllocation, (ULONG)Parent);
+    DPRINT("DxgKrnl: DxgkCbGetHandleParent(0x%lx) -> 0x%lx\n",
+           (ULONG)hAllocation, (ULONG)Parent);
     return Parent;
 }
 

@@ -44,13 +44,14 @@ D3DKMTNoProvider(
     NTSTATUS WINAPI \
     Name(Type Description) \
     { \
+        static volatile LONG FailLogCount = 0; \
         NTSTATUS Status; \
 \
-        DbgPrint("D3DKMT user: %s arg=%p\n", #Name, Description); \
         Status = Syscall(Description); \
-        DbgPrint("D3DKMT user: %s -> 0x%lx\n", #Name, Status); \
         if (D3DKMTNoProvider(Status)) \
             Status = STATUS_NOT_SUPPORTED; \
+        else if (!NT_SUCCESS(Status) && InterlockedIncrement(&FailLogCount) <= 8) \
+            DbgPrint("D3DKMT user: %s -> 0x%lx\n", #Name, Status); \
 \
         return Status; \
     }

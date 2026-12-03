@@ -84,9 +84,9 @@ get_dc_data_ex(HDC hdc, INT format, UINT size, PIXELFORMATDESCRIPTOR *descr)
     else
         data->nb_icd_formats = 0;
     data->nb_sw_formats = sw_DescribePixelFormat(hdc, 0, 0, NULL);
-    ERR("OpenGL formats: pid=%lu hdc=%p icd=%d software=%d error=0x%lx describe=%p\n",
-        GetCurrentProcessId(), hdc, data->nb_icd_formats, data->nb_sw_formats,
-        icd_error, data->icd_data ? data->icd_data->DrvDescribePixelFormat : NULL);
+    TRACE("OpenGL formats: pid=%lu hdc=%p icd=%d software=%d error=0x%lx describe=%p\n",
+          GetCurrentProcessId(), hdc, data->nb_icd_formats, data->nb_sw_formats,
+          icd_error, data->icd_data ? data->icd_data->DrvDescribePixelFormat : NULL);
     data->next = dc_data_list;
     dc_data_list = data;
     LeaveCriticalSection(&dc_data_cs);
@@ -549,12 +549,10 @@ BOOL WINAPI wglDeleteContext(HGLRC hglrc)
 
     if(context->icd_data)
     {
-        ERR("Calling DrvDeleteContext pid=%lu tid=%lu currentDC=%p hglrc=%p dhglrc=%p\n",
-            GetCurrentProcessId(), GetCurrentThreadId(), IntGetCurrentDC(),
-            hglrc, context->dhglrc);
+        TRACE("Calling DrvDeleteContext pid=%lu tid=%lu currentDC=%p hglrc=%p dhglrc=%p\n",
+              GetCurrentProcessId(), GetCurrentThreadId(), IntGetCurrentDC(),
+              hglrc, context->dhglrc);
         context->icd_data->DrvDeleteContext(context->dhglrc);
-        ERR("DrvDeleteContext returned pid=%lu tid=%lu dhglrc=%p\n",
-            GetCurrentProcessId(), GetCurrentThreadId(), context->dhglrc);
     }
     else
         sw_DeleteContext(context->dhglrc);
@@ -660,9 +658,9 @@ PROC WINAPI wglGetProcAddress(LPCSTR name)
 
 void APIENTRY set_api_table(const GLCLTPROCTABLE* table)
 {
-    ERR("set_api_table pid=%lu table=%p cEntries=%d TexImage1D=%p\n",
-        GetCurrentProcessId(), table, table ? table->cEntries : -1,
-        table ? table->glDispatchTable.TexImage1D : NULL);
+    TRACE("set_api_table pid=%lu table=%p cEntries=%d TexImage1D=%p\n",
+          GetCurrentProcessId(), table, table ? table->cEntries : -1,
+          table ? table->glDispatchTable.TexImage1D : NULL);
     IntSetCurrentDispatchTable(&table->glDispatchTable);
 }
 
@@ -708,12 +706,10 @@ BOOL WINAPI wglMakeCurrent(HDC hdc, HGLRC hglrc)
             /* Unset it */
             if(old_ctx->icd_data)
             {
-                ERR("Calling DrvReleaseContext pid=%lu tid=%lu currentDC=%p hglrc=%p dhglrc=%p\n",
-                    GetCurrentProcessId(), GetCurrentThreadId(), IntGetCurrentDC(),
-                    old_ctx, old_ctx->dhglrc);
+                TRACE("Calling DrvReleaseContext pid=%lu tid=%lu currentDC=%p hglrc=%p dhglrc=%p\n",
+                      GetCurrentProcessId(), GetCurrentThreadId(), IntGetCurrentDC(),
+                      old_ctx, old_ctx->dhglrc);
                 old_ctx->icd_data->DrvReleaseContext(old_ctx->dhglrc);
-                ERR("DrvReleaseContext returned pid=%lu tid=%lu dhglrc=%p\n",
-                    GetCurrentProcessId(), GetCurrentThreadId(), old_ctx->dhglrc);
             }
             else
                 sw_ReleaseContext(old_ctx->dhglrc);
@@ -723,25 +719,13 @@ BOOL WINAPI wglMakeCurrent(HDC hdc, HGLRC hglrc)
         /* Call the ICD or SW implementation */
         if(ctx->icd_data)
         {
-            ERR("Calling DrvSetContext pid=%lu tid=%lu hdc=%p dhglrc=%p\n",
-                GetCurrentProcessId(), GetCurrentThreadId(), hdc, ctx->dhglrc);
+            TRACE("Calling DrvSetContext pid=%lu tid=%lu hdc=%p dhglrc=%p\n",
+                  GetCurrentProcessId(), GetCurrentThreadId(), hdc, ctx->dhglrc);
             apiTable = ctx->icd_data->DrvSetContext(hdc, ctx->dhglrc, set_api_table);
-            ERR("DrvSetContext returned pid=%lu tid=%lu table=%p\n",
-                GetCurrentProcessId(), GetCurrentThreadId(), apiTable);
-            if (apiTable)
+            if (apiTable && !apiTable->glDispatchTable.TexImage1D)
             {
-                ERR("ICD dispatch table %p: cEntries=%d GetString=%p TexParameteri=%p TexImage1D=%p GenTextures=%p (pid=%lu)\n",
-                    apiTable, apiTable->cEntries,
-                    apiTable->glDispatchTable.GetString,
-                    apiTable->glDispatchTable.TexParameteri,
-                    apiTable->glDispatchTable.TexImage1D,
-                    apiTable->glDispatchTable.GenTextures,
-                    GetCurrentProcessId());
-                if (!apiTable->glDispatchTable.TexImage1D)
-                {
-                    ERR("ICD TexImage1D is NULL; DrvGetProcAddress returns %p\n",
-                        ctx->icd_data->DrvGetProcAddress("glTexImage1D"));
-                }
+                ERR("ICD TexImage1D is NULL; DrvGetProcAddress returns %p\n",
+                    ctx->icd_data->DrvGetProcAddress("glTexImage1D"));
             }
             if(!apiTable)
             {
@@ -775,12 +759,10 @@ BOOL WINAPI wglMakeCurrent(HDC hdc, HGLRC hglrc)
     {
         if(old_ctx->icd_data)
         {
-            ERR("Calling DrvReleaseContext pid=%lu tid=%lu currentDC=%p hglrc=%p dhglrc=%p\n",
-                GetCurrentProcessId(), GetCurrentThreadId(), IntGetCurrentDC(),
-                old_ctx, old_ctx->dhglrc);
+            TRACE("Calling DrvReleaseContext pid=%lu tid=%lu currentDC=%p hglrc=%p dhglrc=%p\n",
+                  GetCurrentProcessId(), GetCurrentThreadId(), IntGetCurrentDC(),
+                  old_ctx, old_ctx->dhglrc);
             old_ctx->icd_data->DrvReleaseContext(old_ctx->dhglrc);
-            ERR("DrvReleaseContext returned pid=%lu tid=%lu dhglrc=%p\n",
-                GetCurrentProcessId(), GetCurrentThreadId(), old_ctx->dhglrc);
         }
         else
             sw_ReleaseContext(old_ctx->dhglrc);
@@ -891,8 +873,8 @@ BOOL WINAPI wglSetPixelFormat(HDC hdc, INT format, const PIXELFORMATDESCRIPTOR *
 
     if(format <= dc_data->nb_icd_formats)
     {
-        ERR("Selecting ICD pixel format %d for HDC %p (pid=%lu)\n",
-            format, hdc, GetCurrentProcessId());
+        TRACE("Selecting ICD pixel format %d for HDC %p (pid=%lu)\n",
+              format, hdc, GetCurrentProcessId());
         ret = dc_data->icd_data->DrvSetPixelFormat(hdc, format);
         if(ret)
         {
