@@ -3476,4 +3476,158 @@ DxgkIntWvFillVram(
     return Status;
 }
 
+/*
+ * Cursor por hardware WDDM (DxgkDdiSetPointerShape / DxgkDdiSetPointerPosition).
+ *
+ * Los structs de sdk/include/ddk/d3dkmddi.h no coinciden con el ABI de
+ * Windows x86 (pPixels / VidPnSourceId / XHot / YHot desplazados), asi que
+ * declaramos aqui el layout exacto de WDDM 1.0+ con C_ASSERT.
+ */
+#include <pshpack4.h>
+typedef struct _WV_ARG_SETPOINTERSHAPE
+{
+    ULONG Flags;          /* 0x00: bit0=Monochrome, bit1=Color, bit2=MaskedColor */
+    UINT Width;           /* 0x04 */
+    UINT Height;          /* 0x08 */
+    UINT Pitch;           /* 0x0C */
+    UINT VidPnSourceId;   /* 0x10 */
+    const VOID *pPixels;  /* 0x14 */
+    UINT XHot;            /* 0x18 */
+    UINT YHot;            /* 0x1C */
+} WV_ARG_SETPOINTERSHAPE;
+
+typedef struct _WV_ARG_SETPOINTERPOSITION
+{
+    UINT VidPnSourceId;   /* 0x00 */
+    INT X;                /* 0x04 */
+    INT Y;                /* 0x08 */
+    ULONG Flags;          /* 0x0C: bit0=Visible */
+} WV_ARG_SETPOINTERPOSITION;
+#include <poppack.h>
+
+C_ASSERT(sizeof(WV_ARG_SETPOINTERSHAPE) == 0x20);
+C_ASSERT(sizeof(WV_ARG_SETPOINTERPOSITION) == 0x10);
+
+#define WV_CURSOR_MAX_BYTES (64 * 64 * sizeof(ULONG))
+static PVOID g_WvCursorBuffer = NULL;
+static BOOLEAN g_WvCursorLoggedActive = FALSE;
+static LONG g_WvCursorShapeFailLog = 0;
+static LONG g_WvCursorPosFailLog = 0;
+
+NTSTATUS
+DxgkIntWvSetPointerShape(
+    _In_ ULONG Flags,
+    _In_ UINT Width,
+    _In_ UINT Height,
+    _In_ UINT Pitch,
+    _In_ const VOID *pPixels,
+    _In_ UINT XHot,
+    _In_ UINT YHot)
+{
+    WV_DDI SetShape;
+    WV_ARG_SETPOINTERSHAPE Arg;
+    DXGKRNL_LOCKSTATE LockState;
+    SIZE_T CopyBytes;
+    NTSTATUS Status;
+
+    if (!DxgkMiniportIsWddm() || !g_WvBootDone || !g_MiniportDeviceContext)
+        return STATUS_DEVICE_NOT_READY;
+
+    SetShape = (WV_DDI)g_MiniportInitData.DxgkDdiSetPointerShape;
+    if (!WvInMiniport(SetShape))
+        return STATUS_NOT_SUPPORTED;
+
+    if (!pPixels || Width == 0 || Height == 0 || Width > 64 || Height > 64)
+        return STATUS_INVALID_PARAMETER;
+
+    CopyBytes = (SIZE_T)Pitch * (SIZE_T)Height;
+    if (CopyBytes == 0 || CopyBytes > WV_CURSOR_MAX_BYTES)
+        return STATUS_INVALID_PARAMETER;
+
+    DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
+
+    if (!g_WvCursorBuffer)
+    {
+        g_WvCursorBuffer = ExAllocatePoolWithTag(NonPagedPool,
+                                                 WV_CURSOR_MAX_BYTES,
+                                                 WV_TAG);
+        if (!g_WvCursorBuffer)
+        {
+            DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
+            return STATUS_INSUFFICIENT_RESOURCES;
+        }
+    }
+
+    RtlCopyMemory(g_WvCursorBuffer, pPixels, CopyBytes);
+
+    RtlZeroMemory(&Arg, sizeof(Arg));
+    Arg.Flags = Flags;
+    Arg.Width = Width;
+    Arg.Height = Height;
+    Arg.Pitch = Pitch;
+    Arg.VidPnSourceId = 0;
+    Arg.pPixels = g_WvCursorBuffer;
+    Arg.XHot = XHot;
+    Arg.YHot = YHot;
+
+    Status = SetShape(g_MiniportDeviceContext, &Arg);
+
+    DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
+
+    if (NT_SUCCESS(Status))
+    {
+        if (!g_WvCursorLoggedActive)
+        {
+            g_WvCursorLoggedActive = TRUE;
+            DPRINT1("DxgKrnl: wvidpn: cursor hardware activado (%ux%u pitch=%u flags=0x%lx hot=%u,%u)\n",
+                    Width, Height, Pitch, Flags, XHot, YHot);
+        }
+    }
+    else if (InterlockedIncrement(&g_WvCursorShapeFailLog) <= 4)
+    {
+        DPRINT1("DxgKrnl: wvidpn: DxgkDdiSetPointerShape fallo 0x%lx (%ux%u pitch=%u flags=0x%lx)\n",
+                (ULONG)Status, Width, Height, Pitch, Flags);
+    }
+
+    return Status;
+}
+
+NTSTATUS
+DxgkIntWvSetPointerPosition(
+    _In_ INT X,
+    _In_ INT Y,
+    _In_ BOOLEAN Visible)
+{
+    WV_DDI SetPos;
+    WV_ARG_SETPOINTERPOSITION Arg;
+    DXGKRNL_LOCKSTATE LockState;
+    NTSTATUS Status;
+
+    if (!DxgkMiniportIsWddm() || !g_WvBootDone || !g_MiniportDeviceContext)
+        return STATUS_DEVICE_NOT_READY;
+
+    SetPos = (WV_DDI)g_MiniportInitData.DxgkDdiSetPointerPosition;
+    if (!WvInMiniport(SetPos))
+        return STATUS_NOT_SUPPORTED;
+
+    RtlZeroMemory(&Arg, sizeof(Arg));
+    Arg.VidPnSourceId = 0;
+    Arg.X = Visible ? X : 0;
+    Arg.Y = Visible ? Y : 0;
+    Arg.Flags = Visible ? 1 : 0;
+
+    DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
+    Status = SetPos(g_MiniportDeviceContext, &Arg);
+    DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
+
+    if (!NT_SUCCESS(Status) && InterlockedIncrement(&g_WvCursorPosFailLog) <= 4)
+    {
+        DPRINT1("DxgKrnl: wvidpn: DxgkDdiSetPointerPosition fallo 0x%lx (x=%d y=%d vis=%u)\n",
+                (ULONG)Status, X, Y, (UINT)Visible);
+    }
+
+    return Status;
+}
+
+
 

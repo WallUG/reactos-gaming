@@ -135,6 +135,18 @@ PWND FASTCALL UserGetAncestor(PWND Wnd, UINT Type);
 BOOL APIENTRY DefSetText(PWND Wnd, PCWSTR WindowText);
 DWORD FASTCALL IntGetWindowContextHelpId( PWND pWnd );
 VOID FASTCALL DxgWin32kOnWindowHidden(_In_ HWND hWnd);
+NTSTATUS FASTCALL DxgWin32kSetPointerShape(
+    _In_ ULONG Flags,
+    _In_ UINT Width,
+    _In_ UINT Height,
+    _In_ UINT Pitch,
+    _In_ const VOID *pPixels,
+    _In_ UINT XHot,
+    _In_ UINT YHot);
+NTSTATUS FASTCALL DxgWin32kSetPointerPosition(
+    _In_ INT X,
+    _In_ INT Y,
+    _In_ BOOLEAN Visible);
 
 /*************** MENU.C ***************/
 

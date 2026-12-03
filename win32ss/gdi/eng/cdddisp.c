@@ -25,6 +25,10 @@ static HDEV ghdevCdd = NULL;
 static BOOLEAN gbCddHotplugStarted = FALSE;
 static PEPROCESS gCddProcess = NULL;
 
+#define CDD_CURSOR_MAX_SIZE     64
+#define CDD_DXGK_POINTER_COLOR  0x2UL
+static ULONG gCddCursorBits[CDD_CURSOR_MAX_SIZE * CDD_CURSOR_MAX_SIZE];
+
 static
 NTSTATUS
 CddShadowIoctl(
@@ -384,6 +388,7 @@ CddDisablePDEV(
 {
     UNREFERENCED_PARAMETER(dhpdev);
 
+    DxgWin32kSetPointerPosition(0, 0, FALSE);
     ghdevCdd = NULL;
     gbCddShadowValid = FALSE;
 }
@@ -466,14 +471,243 @@ CddAssertMode(
     return TRUE;
 }
 
+static
+ULONG
+CddReadColorPixel(
+    _In_ const SURFOBJ *pso,
+    _In_ ULONG x,
+    _In_ ULONG y,
+    _In_opt_ XLATEOBJ *pxlo)
+{
+    const BYTE *Row;
+    ULONG Raw;
+
+    Row = (const BYTE *)pso->pvScan0 + (LONG)y * pso->lDelta;
+
+    switch (pso->iBitmapFormat)
+    {
+        case BMF_32BPP:
+            Raw = ((const ULONG *)Row)[x];
+            break;
+        case BMF_24BPP:
+            Raw = (ULONG)Row[x * 3] |
+                  ((ULONG)Row[x * 3 + 1] << 8) |
+                  ((ULONG)Row[x * 3 + 2] << 16);
+            break;
+        case BMF_16BPP:
+            Raw = ((const USHORT *)Row)[x];
+            break;
+        case BMF_8BPP:
+            Raw = Row[x];
+            break;
+        case BMF_4BPP:
+            Raw = (x & 1) ? (Row[x >> 1] & 0x0F) : ((Row[x >> 1] >> 4) & 0x0F);
+            break;
+        case BMF_1BPP:
+            Raw = (Row[x >> 3] >> (7 - (x & 7))) & 1;
+            break;
+        default:
+            return 0;
+    }
+
+    if (pxlo)
+        Raw = XLATEOBJ_iXlate(pxlo, Raw);
+
+    return Raw & 0x00FFFFFFUL;
+}
+
+static
+ULONG
+CddReadMaskBit(
+    _In_ const SURFOBJ *psoMask,
+    _In_ ULONG x,
+    _In_ ULONG y)
+{
+    const BYTE *Row = (const BYTE *)psoMask->pvScan0 + (LONG)y * psoMask->lDelta;
+    return (Row[x >> 3] >> (7 - (x & 7))) & 1;
+}
+
+static
+ULONG
+APIENTRY
+CddSetPointerShape(
+    _In_ SURFOBJ *pso,
+    _In_opt_ SURFOBJ *psoMask,
+    _In_opt_ SURFOBJ *psoColor,
+    _In_opt_ XLATEOBJ *pxlo,
+    _In_ LONG xHot,
+    _In_ LONG yHot,
+    _In_ LONG x,
+    _In_ LONG y,
+    _Inout_opt_ RECTL *prcl,
+    _In_ FLONG fl)
+{
+    ULONG Width, Height, HwSize;
+    ULONG RowY, ColX;
+    UINT HotX, HotY;
+    NTSTATUS Status;
+
+    UNREFERENCED_PARAMETER(pso);
+
+    if (!psoMask && !psoColor)
+    {
+        Status = DxgWin32kSetPointerPosition(0, 0, FALSE);
+        if (!NT_SUCCESS(Status))
+            return SPS_DECLINE;
+
+        if (prcl)
+            prcl->left = prcl->top = prcl->right = prcl->bottom = -1;
+        return SPS_ACCEPT_NOEXCLUDE;
+    }
+
+    if (psoColor)
+    {
+        if (!psoColor->pvScan0)
+            return SPS_DECLINE;
+
+        Width = (ULONG)psoColor->sizlBitmap.cx;
+        Height = (ULONG)psoColor->sizlBitmap.cy;
+
+        if (!(fl & SPS_ALPHA) && psoMask)
+        {
+            if (!psoMask->pvScan0 || psoMask->iBitmapFormat != BMF_1BPP ||
+                (ULONG)psoMask->sizlBitmap.cx < Width ||
+                (ULONG)psoMask->sizlBitmap.cy < Height)
+            {
+                return SPS_DECLINE;
+            }
+        }
+    }
+    else
+    {
+        if (!psoMask->pvScan0 || psoMask->iBitmapFormat != BMF_1BPP)
+            return SPS_DECLINE;
+
+        Width = (ULONG)psoMask->sizlBitmap.cx;
+        Height = (ULONG)psoMask->sizlBitmap.cy / 2;
+    }
+
+    if (Width == 0 || Height == 0 ||
+        Width > CDD_CURSOR_MAX_SIZE || Height > CDD_CURSOR_MAX_SIZE)
+    {
+        return SPS_DECLINE;
+    }
+
+    HwSize = (Width <= 32 && Height <= 32) ? 32 : 64;
+    RtlZeroMemory(gCddCursorBits, HwSize * HwSize * sizeof(ULONG));
+
+    if ((fl & SPS_ALPHA) && psoColor && psoColor->iBitmapFormat == BMF_32BPP)
+    {
+        for (RowY = 0; RowY < Height; RowY++)
+        {
+            const ULONG *Src = (const ULONG *)((const BYTE *)psoColor->pvScan0 +
+                                               (LONG)RowY * psoColor->lDelta);
+            RtlCopyMemory(&gCddCursorBits[RowY * HwSize], Src, Width * sizeof(ULONG));
+        }
+    }
+    else if (psoColor)
+    {
+        for (RowY = 0; RowY < Height; RowY++)
+        {
+            for (ColX = 0; ColX < Width; ColX++)
+            {
+                ULONG Rgb = CddReadColorPixel(psoColor, ColX, RowY, pxlo);
+                ULONG Pixel;
+
+                if (psoMask)
+                {
+                    ULONG AndBit = CddReadMaskBit(psoMask, ColX, RowY);
+                    if (AndBit == 0)
+                        Pixel = 0xFF000000UL | Rgb;
+                    else if (Rgb != 0)
+                        Pixel = 0xFF000000UL | Rgb;
+                    else
+                        Pixel = 0x00000000UL;
+                }
+                else
+                {
+                    Pixel = 0xFF000000UL | Rgb;
+                }
+
+                gCddCursorBits[RowY * HwSize + ColX] = Pixel;
+            }
+        }
+    }
+    else
+    {
+        for (RowY = 0; RowY < Height; RowY++)
+        {
+            for (ColX = 0; ColX < Width; ColX++)
+            {
+                ULONG AndBit = CddReadMaskBit(psoMask, ColX, RowY);
+                ULONG XorBit = CddReadMaskBit(psoMask, ColX, RowY + Height);
+                ULONG Pixel;
+
+                if (AndBit == 0)
+                    Pixel = XorBit ? 0xFFFFFFFFUL : 0xFF000000UL;
+                else
+                    Pixel = XorBit ? 0xFF000000UL : 0x00000000UL;
+
+                gCddCursorBits[RowY * HwSize + ColX] = Pixel;
+            }
+        }
+    }
+
+    HotX = (xHot >= 0 && (ULONG)xHot < HwSize) ? (UINT)xHot : 0;
+    HotY = (yHot >= 0 && (ULONG)yHot < HwSize) ? (UINT)yHot : 0;
+
+    Status = DxgWin32kSetPointerShape(CDD_DXGK_POINTER_COLOR,
+                                      HwSize,
+                                      HwSize,
+                                      HwSize * sizeof(ULONG),
+                                      gCddCursorBits,
+                                      HotX,
+                                      HotY);
+    if (!NT_SUCCESS(Status))
+        return SPS_DECLINE;
+
+    if (x != -1)
+    {
+        Status = DxgWin32kSetPointerPosition((INT)x, (INT)y, TRUE);
+        if (!NT_SUCCESS(Status))
+            return SPS_DECLINE;
+    }
+    else
+    {
+        DxgWin32kSetPointerPosition(0, 0, FALSE);
+    }
+
+    return SPS_ACCEPT_NOEXCLUDE;
+}
+
+static
+VOID
+APIENTRY
+CddMovePointer(
+    _In_ SURFOBJ *pso,
+    _In_ LONG x,
+    _In_ LONG y,
+    _Inout_opt_ RECTL *prcl)
+{
+    UNREFERENCED_PARAMETER(pso);
+    UNREFERENCED_PARAMETER(prcl);
+
+    if (x == -1)
+        DxgWin32kSetPointerPosition(0, 0, FALSE);
+    else
+        DxgWin32kSetPointerPosition((INT)x, (INT)y, TRUE);
+}
+
 static DRVFN gCddDrvFn[] =
 {
-    { INDEX_DrvEnablePDEV,     (PFN)CddEnablePDEV },
-    { INDEX_DrvCompletePDEV,   (PFN)CddCompletePDEV },
-    { INDEX_DrvDisablePDEV,    (PFN)CddDisablePDEV },
-    { INDEX_DrvEnableSurface,  (PFN)CddEnableSurface },
-    { INDEX_DrvDisableSurface, (PFN)CddDisableSurface },
-    { INDEX_DrvAssertMode,     (PFN)CddAssertMode },
+    { INDEX_DrvEnablePDEV,      (PFN)CddEnablePDEV },
+    { INDEX_DrvCompletePDEV,    (PFN)CddCompletePDEV },
+    { INDEX_DrvDisablePDEV,     (PFN)CddDisablePDEV },
+    { INDEX_DrvEnableSurface,   (PFN)CddEnableSurface },
+    { INDEX_DrvDisableSurface,  (PFN)CddDisableSurface },
+    { INDEX_DrvAssertMode,      (PFN)CddAssertMode },
+    { INDEX_DrvSetPointerShape, (PFN)CddSetPointerShape },
+    { INDEX_DrvMovePointer,     (PFN)CddMovePointer },
 };
 
 BOOL

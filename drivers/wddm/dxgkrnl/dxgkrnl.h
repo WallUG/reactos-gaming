@@ -1298,6 +1298,22 @@ VOID
 DxgkIntWvReleaseApplicationWindow(
     _In_ ULONG_PTR hWindow);
 
+NTSTATUS
+DxgkIntWvSetPointerShape(
+    _In_ ULONG Flags,
+    _In_ UINT Width,
+    _In_ UINT Height,
+    _In_ UINT Pitch,
+    _In_ const VOID *pPixels,
+    _In_ UINT XHot,
+    _In_ UINT YHot);
+
+NTSTATUS
+DxgkIntWvSetPointerPosition(
+    _In_ INT X,
+    _In_ INT Y,
+    _In_ BOOLEAN Visible);
+
 ULONG
 DxgkIntWvGetShadowClipRects(
     _Out_writes_(Capacity) PRECT Rects,

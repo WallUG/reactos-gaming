@@ -406,6 +406,28 @@ DXGADAPTER_CHECKEXCLUSIVEOWNERSHIP(VOID);
 
 typedef DXGADAPTER_CHECKEXCLUSIVEOWNERSHIP *PDXGADAPTER_CHECKEXCLUSIVEOWNERSHIP;
 
+typedef
+NTSTATUS
+DXGADAPTER_SETPOINTERSHAPE(
+    _In_ ULONG Flags,
+    _In_ UINT Width,
+    _In_ UINT Height,
+    _In_ UINT Pitch,
+    _In_ const VOID *pPixels,
+    _In_ UINT XHot,
+    _In_ UINT YHot);
+
+typedef DXGADAPTER_SETPOINTERSHAPE *PDXGADAPTER_SETPOINTERSHAPE;
+
+typedef
+NTSTATUS
+DXGADAPTER_SETPOINTERPOSITION(
+    _In_ INT X,
+    _In_ INT Y,
+    _In_ BOOLEAN Visible);
+
+typedef DXGADAPTER_SETPOINTERPOSITION *PDXGADAPTER_SETPOINTERPOSITION;
+
 /*
  * This structure is the callbacks list that exist between DXGKNRL and Win32k.
  * This private interface is undocumented and changes with every Windows update
@@ -489,6 +511,11 @@ typedef struct _REACTOS_WIN32K_DXGKRNL_INTERFACE
      * mismo motivo que el anterior.
      */
     PDXGADAPTER_SUBMITCOMMAND RxgkIntPfnSubmitCommand;
+    /*
+     * Cursor por hardware (DxgkDdiSetPointerShape / DxgkDdiSetPointerPosition).
+     */
+    PDXGADAPTER_SETPOINTERSHAPE RxgkIntPfnSetPointerShape;
+    PDXGADAPTER_SETPOINTERPOSITION RxgkIntPfnSetPointerPosition;
 } REACTOS_WIN32K_DXGKRNL_INTERFACE, *PREACTOS_WIN32K_DXGKRNL_INTERFACE;
 
 /*

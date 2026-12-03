@@ -1437,4 +1437,7 @@ DxgkrnlFillWin32kInterface(
     Interface->RxgkIntPfnOpenAdapterFromGdiDisplayName = DxgIntOpenAdapterFromGdiDisplayName;
     /* El ownership exclusivo (R5). */
     Interface->RxgkIntPfnCheckExclusiveOwnership = DxgIntCheckExclusiveOwnership;
+    /* Cursor por hardware WDDM. */
+    Interface->RxgkIntPfnSetPointerShape = DxgkIntWvSetPointerShape;
+    Interface->RxgkIntPfnSetPointerPosition = DxgkIntWvSetPointerPosition;
 }

@@ -269,6 +269,42 @@ DxgEnsureInterface(VOID)
     return DxgInterfaceConnected;
 }
 
+NTSTATUS
+FASTCALL
+DxgWin32kSetPointerShape(
+    _In_ ULONG Flags,
+    _In_ UINT Width,
+    _In_ UINT Height,
+    _In_ UINT Pitch,
+    _In_ const VOID *pPixels,
+    _In_ UINT XHot,
+    _In_ UINT YHot)
+{
+    if (!DxgEnsureInterface() || !DxgAdapterCallbacks.RxgkIntPfnSetPointerShape)
+        return STATUS_NOT_SUPPORTED;
+
+    return DxgAdapterCallbacks.RxgkIntPfnSetPointerShape(Flags,
+                                                         Width,
+                                                         Height,
+                                                         Pitch,
+                                                         pPixels,
+                                                         XHot,
+                                                         YHot);
+}
+
+NTSTATUS
+FASTCALL
+DxgWin32kSetPointerPosition(
+    _In_ INT X,
+    _In_ INT Y,
+    _In_ BOOLEAN Visible)
+{
+    if (!DxgEnsureInterface() || !DxgAdapterCallbacks.RxgkIntPfnSetPointerPosition)
+        return STATUS_NOT_SUPPORTED;
+
+    return DxgAdapterCallbacks.RxgkIntPfnSetPointerPosition(X, Y, Visible);
+}
+
 /*
  * The DDI syscalls get their arguments from the address space of the calling
  * process, but the provider (dxgkrnl) runs in kernel mode. Win32k owns that
