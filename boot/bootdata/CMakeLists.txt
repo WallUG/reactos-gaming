@@ -41,8 +41,10 @@ set(NT6_CHROME_INSTALLER "" CACHE FILEPATH "Instalador de Google Chrome para la 
 if(DLL_EXPORT_VERSION GREATER_EQUAL 0x600 AND NT6_NVIDIA_DRIVER AND
    EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/livecd/nvlddmkm.sys)
     add_registry_inf(hivesys-nvlddmkm.inf)
+    # Sin NO_CAB: asi van en reactos.cab (para copiarse al disco duro al
+    # instalar) y tambien en livecd (para el instalador grafico en vivo).
     add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/livecd/nvlddmkm.sys
-               DESTINATION reactos/system32/drivers NO_CAB FOR all)
+               DESTINATION reactos/system32/drivers FOR all)
     # El ICD de OpenGL (nvoglv32.dll) es la contraparte de modo usuario del
     # KMD: lo carga el cargador de ICD de opengl32 con el nombre que anuncia
     # el propio miniport por el escape KMTQAITYPE_UMOPENGLINFO, y resuelve
@@ -50,7 +52,7 @@ if(DLL_EXPORT_VERSION GREATER_EQUAL 0x600 AND NT6_NVIDIA_DRIVER AND
     # NVIDIA no llega a inicializar y las aplicaciones con OpenGL no abren.
     if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/livecd/nvoglv32.dll)
         add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/livecd/nvoglv32.dll
-                   DESTINATION reactos/system32 NO_CAB FOR all)
+                   DESTINATION reactos/system32 FOR all)
     endif()
 endif()
 
