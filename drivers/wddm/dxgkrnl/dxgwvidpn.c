@@ -46,6 +46,8 @@ static ULONG g_WvPresentPrivateSize;
 static ULONG g_WvPresentAllocationListSize;
 static ULONG g_WvPresentPatchListSize;
 static DXGKRNL_CONTEXT_ENTRY g_WvPresent;
+static KMUTEX g_WvSceneMutex;
+static volatile LONG g_WvSceneMutexState;
 static DXGKRNL_ALLOCATION_ENTRY g_WvShadowAllocation;
 static BOOLEAN g_WvShadowGpuReady;
 static BOOLEAN g_WvShadowGpuBlocked;
@@ -60,6 +62,7 @@ static ULONG g_WvShadowWidth;
 static ULONG g_WvShadowHeight;
 static ULONG g_WvShadowFrequency = 60;
 static BOOLEAN g_WvShadowTaken;
+static VOID WvLockScene(VOID);
 static KEVENT g_WvModesetEvent;
 static KEVENT g_WvShadowChangeEvent;
 static volatile LONG g_WvModesetPending;
@@ -2418,10 +2421,12 @@ WvFillPrimary(
                                                     Width, Height, Width);
                 if (Written)
                 {
+                    WvLockScene();
                     Status = DxgWddmPresentShadow(&g_WvPresent,
                                                   &g_WvShadowAllocation,
                                                   Width,
                                                   Height);
+                    KeReleaseMutex(&g_WvSceneMutex, FALSE);
                     if (!NT_SUCCESS(Status))
                     {
                         DPRINT1("DxgKrnl: wvidpn: Present SHADOW fallo 0x%lx; GPU en estado desconocido, PRAMIN inhibido\n",
@@ -2724,6 +2729,53 @@ DxgkIntWvRequestHotplug(VOID)
     g_WvModesetHotplug = 1;
     g_WvModesetPending = 1;
     KeSetEvent(&g_WvModesetEvent, IO_NO_INCREMENT, FALSE);
+}
+
+static
+VOID
+WvLockScene(VOID)
+{
+    if (InterlockedCompareExchange(&g_WvSceneMutexState, 1, 0) == 0)
+    {
+        KeInitializeMutex(&g_WvSceneMutex, 0);
+        InterlockedExchange(&g_WvSceneMutexState, 2);
+    }
+    while (InterlockedCompareExchange(&g_WvSceneMutexState, 0, 0) != 2)
+        YieldProcessor();
+    KeWaitForSingleObject(&g_WvSceneMutex, Executive, KernelMode, FALSE, NULL);
+}
+
+NTSTATUS
+DxgkIntWvPresentComposedScene(
+    _In_ const VOID *Pixels,
+    _In_ ULONG Width,
+    _In_ ULONG Height)
+{
+    DXGKRNL_SHADOW_PRIMARY Shadow;
+    NTSTATUS Status;
+
+    if (!Pixels || !Width || !Height)
+        return STATUS_INVALID_PARAMETER;
+
+    WvLockScene();
+    Status = DxgkIntWvGetShadow(&Shadow);
+    if (!NT_SUCCESS(Status))
+        goto Cleanup;
+    if (Shadow.Width != Width || Shadow.Height != Height ||
+        Shadow.BitsPerPixel != 32 || !g_WvShadowGpuReady)
+    {
+        Status = STATUS_DEVICE_NOT_READY;
+        goto Cleanup;
+    }
+
+    RtlCopyMemory(Shadow.Bits, Pixels, (SIZE_T)Width * Height * sizeof(ULONG));
+    KeMemoryBarrier();
+    Status = DxgWddmPresentScene(&g_WvPresent, &g_WvShadowAllocation,
+                                 Width, Height);
+
+Cleanup:
+    KeReleaseMutex(&g_WvSceneMutex, FALSE);
+    return Status;
 }
 
 NTSTATUS
@@ -3075,6 +3127,7 @@ DxgkIntWvDestroyPresentation(VOID)
 {
     NTSTATUS Status;
 
+    WvLockScene();
     g_WvShadowGpuReady = FALSE;
     g_WvShadowGpuBlocked = TRUE;
 
@@ -3087,6 +3140,7 @@ DxgkIntWvDestroyPresentation(VOID)
         {
             DPRINT1("DxgKrnl: wvidpn: teardown SHADOW sin fence confirmado: 0x%lx\n",
                     (ULONG)Status);
+            KeReleaseMutex(&g_WvSceneMutex, FALSE);
             return;
         }
     }
@@ -3098,6 +3152,7 @@ DxgkIntWvDestroyPresentation(VOID)
     else
         DPRINT1("DxgKrnl: wvidpn: teardown contexto SHADOW fallo 0x%lx\n",
                 (ULONG)Status);
+    KeReleaseMutex(&g_WvSceneMutex, FALSE);
 }
 
 BOOLEAN

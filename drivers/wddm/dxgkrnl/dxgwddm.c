@@ -3276,6 +3276,36 @@ DxgWddmPresentShadow(
 }
 
 NTSTATUS
+DxgWddmPresentScene(
+    _In_ PDXGKRNL_CONTEXT_ENTRY Context,
+    _In_ PDXGKRNL_ALLOCATION_ENTRY ShadowEntry,
+    _In_ ULONG Width,
+    _In_ ULONG Height)
+{
+    D3DKMT_PRESENT Present;
+    RECT FullRect;
+
+    if (!Context || !ShadowEntry || !Width || !Height)
+        return STATUS_INVALID_PARAMETER;
+
+    FullRect.left = 0;
+    FullRect.top = 0;
+    FullRect.right = (LONG)Width;
+    FullRect.bottom = (LONG)Height;
+
+    RtlZeroMemory(&Present, sizeof(Present));
+    Present.Flags.Blt = 1;
+    Present.FlipInterval = D3DDDI_FLIPINTERVAL_ONE;
+    Present.SrcRect = FullRect;
+    Present.DstRect = FullRect;
+    Present.SubRectCnt = 1;
+    Present.pSrcSubRects = &FullRect;
+
+    KeMemoryBarrier();
+    return DxgWddmPresentDirectInternal(Context, &Present, ShadowEntry);
+}
+
+NTSTATUS
 DxgWddmPresent(
     _In_ PDXGKRNL_CONTEXT_ENTRY Context,
     _In_ const D3DKMT_PRESENT *pPresent)
@@ -3386,7 +3416,15 @@ DxgWddmPresent(
         ComposedRequest.SrcRect.top = 0;
         ComposedRequest.SrcRect.right = (LONG)Width;
         ComposedRequest.SrcRect.bottom = (LONG)Height;
-        Status = DxgWddmPresentDirect(Context, &ComposedRequest);
+        {
+            DXGKRNL_COMPOSITOR_PRESENT PresentScene;
+
+            PresentScene.Size = sizeof(PresentScene);
+            PresentScene.Width = Width;
+            PresentScene.Height = Height;
+            PresentScene.Sequence = (ULONG)ComposedRequest.hSource;
+            Status = DxgkIntCompositorPresent(&PresentScene);
+        }
     }
 
     DxgWddmUnlockCompositor();

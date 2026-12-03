@@ -369,6 +369,12 @@ DxgkIntProbeVramBlit(
 
 struct _DXGKRNL_SHADOW_PRIMARY;
 NTSTATUS
+DxgkIntWvPresentComposedScene(
+    _In_ const VOID *Pixels,
+    _In_ ULONG Width,
+    _In_ ULONG Height);
+
+NTSTATUS
 DxgkIntWvGetShadow(
     _Out_ struct _DXGKRNL_SHADOW_PRIMARY *Shadow);
 
@@ -960,6 +966,10 @@ DxgIntCompositorUpdate(
     _In_ const DXGKRNL_COMPOSITOR_UPDATE *Update);
 
 NTSTATUS
+DxgkIntCompositorPresent(
+    _In_ const DXGKRNL_COMPOSITOR_PRESENT *Present);
+
+NTSTATUS
 DxgIntCompositorSetEnabled(
     _In_ BOOLEAN Enabled);
 
@@ -1239,6 +1249,13 @@ DxgWddmNextSubmissionFence(VOID);
 
 NTSTATUS
 DxgWddmPresentShadow(
+    _In_ PDXGKRNL_CONTEXT_ENTRY Context,
+    _In_ PDXGKRNL_ALLOCATION_ENTRY ShadowEntry,
+    _In_ ULONG Width,
+    _In_ ULONG Height);
+
+NTSTATUS
+DxgWddmPresentScene(
     _In_ PDXGKRNL_CONTEXT_ENTRY Context,
     _In_ PDXGKRNL_ALLOCATION_ENTRY ShadowEntry,
     _In_ ULONG Width,

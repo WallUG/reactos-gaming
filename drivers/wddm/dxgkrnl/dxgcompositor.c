@@ -458,11 +458,8 @@ DxgIntCompositorUpdate(
     SIZE_T ViewSize = DXGKRNL_REDIRECTION_PIXEL_OFFSET + 1024 * 768 * 4;
     NTSTATUS Status;
 
-    if (!Update || Update->Size != sizeof(*Update) ||
-        !Update->WindowHandle || !Update->UpdateIdLow)
-    {
+    if (!Update || Update->Size != sizeof(*Update) || !Update->UpdateIdLow)
         return STATUS_INVALID_PARAMETER;
-    }
 
     DxgIntLockAcquire(&g_Compositor.Lock, &LockState);
     if (!g_Compositor.Registered || !g_Compositor.Enabled)
@@ -512,5 +509,90 @@ Cleanup:
     if (Section)
         ZwClose(Section);
     DxgIntLockRelease(&g_Compositor.Lock, &LockState);
+    return Status;
+}
+
+NTSTATUS
+DxgkIntCompositorPresent(
+    _In_ const DXGKRNL_COMPOSITOR_PRESENT *Present)
+{
+    static const WCHAR SectionName[] = L"\\BaseNamedObjects\\DxgKrnlSceneSurface";
+    OBJECT_ATTRIBUTES Attributes;
+    UNICODE_STRING Name;
+    HANDLE Section = NULL;
+    PDXGKRNL_REDIRECTION_HEADER Control = NULL;
+    PVOID Pixels = NULL;
+    LARGE_INTEGER Offset;
+    SIZE_T ViewSize, PixelBytes;
+    NTSTATUS Status;
+
+    if (!Present || Present->Size != sizeof(*Present) ||
+        !Present->Width || !Present->Height || !Present->Sequence)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+    if (!g_Compositor.Registered || !g_Compositor.Enabled)
+        return STATUS_NOT_FOUND;
+
+    PixelBytes = (SIZE_T)Present->Width * Present->Height * sizeof(ULONG);
+    ViewSize = DXGKRNL_REDIRECTION_PIXEL_OFFSET + PixelBytes;
+    RtlInitUnicodeString(&Name, SectionName);
+    InitializeObjectAttributes(&Attributes, &Name,
+                               OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE,
+                               NULL, NULL);
+    Status = ZwOpenSection(&Section, SECTION_ALL_ACCESS, &Attributes);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Offset.QuadPart = 0;
+    Status = ZwMapViewOfSection(Section, NtCurrentProcess(),
+                                (PVOID *)&Control, 0, ViewSize,
+                                &Offset, &ViewSize, ViewUnmap,
+                                0, PAGE_READWRITE);
+    if (!NT_SUCCESS(Status))
+        goto Cleanup;
+
+    if (Control->Magic != DXGKRNL_REDIRECTION_MAGIC ||
+        Control->Size != sizeof(*Control) ||
+        Control->Width != Present->Width ||
+        Control->Height != Present->Height ||
+        Control->BytesPerPixel != sizeof(ULONG) ||
+        Control->Pitch != Present->Width * sizeof(ULONG))
+    {
+        Status = STATUS_INVALID_PARAMETER;
+        goto Cleanup;
+    }
+
+    Pixels = ExAllocatePoolWithTag(NonPagedPool, PixelBytes, 'dXcS');
+    if (!Pixels)
+    {
+        Status = STATUS_NO_MEMORY;
+        goto Cleanup;
+    }
+
+    _SEH2_TRY
+    {
+        RtlCopyMemory(Pixels,
+                      (const UCHAR *)Control + DXGKRNL_REDIRECTION_PIXEL_OFFSET,
+                      PixelBytes);
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = STATUS_ACCESS_VIOLATION;
+    }
+    _SEH2_END;
+
+    if (NT_SUCCESS(Status))
+        Status = DxgkIntWvPresentComposedScene(Pixels,
+                                                Present->Width,
+                                                Present->Height);
+
+Cleanup:
+    if (Control)
+        ZwUnmapViewOfSection(NtCurrentProcess(), Control);
+    if (Section)
+        ZwClose(Section);
+    if (Pixels)
+        ExFreePoolWithTag(Pixels, 'dXcS');
     return Status;
 }

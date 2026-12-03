@@ -86,7 +86,12 @@ typedef struct _MILCORE_COMPOSITOR
     HANDLE StopEvent;
     HANDLE Thread;
     PVOID Surface;
+    HANDLE SceneSection;
+    PVOID Scene;
     MILCORE_COMPOSITOR_CONFIG Config;
+    HWND WindowHandles[64];
+    RECT WindowRects[64];
+    ULONG WindowCount;
     volatile LONG Running;
     volatile LONG FailNext;
 } MILCORE_COMPOSITOR, *PMILCORE_COMPOSITOR;
@@ -94,112 +99,270 @@ typedef struct _MILCORE_COMPOSITOR
 static MILCORE_COMPOSITOR g_Compositor;
 
 /*
- * MilCoreCompositorRectIsInside: el rectangulo esta dentro de la superficie y
- * no esta vacio.
+ * El fondo GDI se obtiene del DC real del escritorio. No es una imagen de
+ * prueba: incluye las ventanas GDI existentes y sus cambios.
  */
 static
 BOOL
-MilCoreCompositorRectIsInside(
-    _In_ const DXGKRNL_REDIRECTION_RECT *Rect,
-    _In_ LONG Width,
-    _In_ LONG Height)
+MilCoreCompositorCopyDesktop(
+    _In_ PDXGKRNL_REDIRECTION_HEADER Control)
 {
-    if (Rect->Left < 0 || Rect->Top < 0)
-        return FALSE;
+    HDC ScreenDC, MemoryDC;
+    HBITMAP Bitmap, Previous;
+    BYTE *Pixels = (BYTE *)g_Compositor.Scene + DXGKRNL_REDIRECTION_PIXEL_OFFSET;
+    LONG Width = (LONG)Control->Width;
+    LONG Height = (LONG)Control->Height;
+    SIZE_T Bytes = (SIZE_T)Width * Height * 4;
 
-    if (Rect->Right > Width || Rect->Bottom > Height)
+    ScreenDC = GetDC(NULL);
+    if (!ScreenDC)
         return FALSE;
-
-    if (Rect->Right <= Rect->Left || Rect->Bottom <= Rect->Top)
+    MemoryDC = CreateCompatibleDC(ScreenDC);
+    Bitmap = CreateCompatibleBitmap(ScreenDC, Width, Height);
+    if (!MemoryDC || !Bitmap)
+    {
+        if (Bitmap) DeleteObject(Bitmap);
+        if (MemoryDC) DeleteDC(MemoryDC);
+        ReleaseDC(NULL, ScreenDC);
         return FALSE;
+    }
 
+    Previous = SelectObject(MemoryDC, Bitmap);
+    if (!BitBlt(MemoryDC, 0, 0, Width, Height, ScreenDC, 0, 0, SRCCOPY) ||
+        !GetBitmapBits(Bitmap, (LONG)Bytes, Pixels))
+    {
+        SelectObject(MemoryDC, Previous);
+        DeleteObject(Bitmap);
+        DeleteDC(MemoryDC);
+        ReleaseDC(NULL, ScreenDC);
+        return FALSE;
+    }
+
+    SelectObject(MemoryDC, Previous);
+    DeleteObject(Bitmap);
+    DeleteDC(MemoryDC);
+    ReleaseDC(NULL, ScreenDC);
     return TRUE;
 }
 
+static
+VOID
+MilCoreCompositorDrawRect(
+    _In_ PDXGKRNL_REDIRECTION_HEADER Control,
+    _In_ PDXGKRNL_REDIRECTION_HEADER Source,
+    _In_ PDXGKRNL_REDIRECTION_HEADER SourceCopy,
+    _In_ const RECT *Destination,
+    _In_ const RECT *Origin)
+{
+    LONG CopyWidth = Destination->right - Destination->left;
+    LONG CopyHeight = Destination->bottom - Destination->top;
+    LONG SourceLeft = Destination->left - Origin->left;
+    LONG SourceTop = Destination->top - Origin->top;
+    LONG Y;
+    BYTE *SourcePixels = (BYTE *)Source + DXGKRNL_REDIRECTION_PIXEL_OFFSET;
+    BYTE *TargetPixels = (BYTE *)g_Compositor.Scene + DXGKRNL_REDIRECTION_PIXEL_OFFSET;
+
+    if (CopyWidth <= 0 || CopyHeight <= 0)
+        return;
+    for (Y = 0; Y < CopyHeight; Y++)
+    {
+        SIZE_T SourceOffset = (SIZE_T)(SourceTop + Y) * SourceCopy->Pitch +
+                              (SIZE_T)SourceLeft * SourceCopy->BytesPerPixel;
+        SIZE_T TargetOffset = (SIZE_T)(Destination->top + Y) * Control->Pitch +
+                              (SIZE_T)Destination->left * Control->BytesPerPixel;
+
+        if (SourceOffset + (SIZE_T)CopyWidth * SourceCopy->BytesPerPixel >
+            (SIZE_T)SourceCopy->Width * SourceCopy->Height * SourceCopy->BytesPerPixel)
+        {
+            continue;
+        }
+        if (TargetOffset + (SIZE_T)CopyWidth * Control->BytesPerPixel >
+            (SIZE_T)Control->Width * Control->Height * Control->BytesPerPixel)
+        {
+            continue;
+        }
+        RtlCopyMemory(TargetPixels + TargetOffset,
+                      SourcePixels + SourceOffset,
+                      (SIZE_T)CopyWidth * SourceCopy->BytesPerPixel);
+    }
+}
+
+static
+VOID
+MilCoreCompositorDrawWindow(
+    _In_ PDXGKRNL_REDIRECTION_HEADER Control,
+    _In_ HWND Window,
+    _In_ PDXGKRNL_REDIRECTION_HEADER Source)
+{
+    DXGKRNL_REDIRECTION_HEADER SourceCopy;
+    RECT Client, Origin;
+    HRGN Visible, Occluder;
+    PRGNDATA Data;
+    DWORD Size;
+    ULONG Index;
+    HWND Other;
+
+    /* Copiar el descriptor una vez y validar el layout antes de calcular
+     * punteros. SourceRect es solo una pista de actualizacion parcial: la
+     * escena persistente siempre copia el cliente completo. */
+    SourceCopy = *Source;
+    if (!SourceCopy.Width || !SourceCopy.Height ||
+        SourceCopy.BytesPerPixel != 4 ||
+        SourceCopy.Pitch < SourceCopy.Width * SourceCopy.BytesPerPixel)
+    {
+        return;
+    }
+
+    if (!GetClientRect(Window, &Client))
+        return;
+    {
+        POINT TopLeft = { 0, 0 };
+        POINT BottomRight = { Client.right, Client.bottom };
+
+        if (!ClientToScreen(Window, &TopLeft) ||
+            !ClientToScreen(Window, &BottomRight))
+        {
+            return;
+        }
+        Origin.left = TopLeft.x;
+        Origin.top = TopLeft.y;
+        Origin.right = BottomRight.x;
+        Origin.bottom = BottomRight.y;
+    }
+
+    Client = Origin;
+    Client.left = max(Client.left, 0);
+    Client.top = max(Client.top, 0);
+    Client.right = min(Client.right, (LONG)Control->Width);
+    Client.bottom = min(Client.bottom, (LONG)Control->Height);
+    if (Client.left >= Client.right || Client.top >= Client.bottom)
+        return;
+
+    Visible = CreateRectRgn(Client.left, Client.top, Client.right, Client.bottom);
+    if (!Visible)
+        return;
+
+    for (Other = GetTopWindow(NULL);
+         Other && Other != Window;
+         Other = GetWindow(Other, GW_HWNDNEXT))
+    {
+        RECT Rect;
+
+        if (!IsWindowVisible(Other) || IsIconic(Other))
+            continue;
+        if (!GetWindowRect(Other, &Rect))
+            continue;
+        Occluder = CreateRectRgn(Rect.left, Rect.top, Rect.right, Rect.bottom);
+        if (Occluder)
+        {
+            CombineRgn(Visible, Visible, Occluder, RGN_DIFF);
+            DeleteObject(Occluder);
+        }
+    }
+
+    Size = GetRegionData(Visible, 0, NULL);
+    if (Size)
+    {
+        Data = HeapAlloc(GetProcessHeap(), 0, Size);
+        if (!Data)
+        {
+            DeleteObject(Visible);
+            return;
+        }
+        if (GetRegionData(Visible, Size, Data))
+        {
+            for (Index = 0; Index < Data->rdh.nCount; Index++)
+                MilCoreCompositorDrawRect(Control, Source, &SourceCopy,
+                                          ((PRECT)&Data->rdh.rcBound) + Index,
+                                          &Origin);
+        }
+        HeapFree(GetProcessHeap(), 0, Data);
+    }
+    DeleteObject(Visible);
+}
+
+static
+VOID
+MilCoreCompositorComposeOpenGL(
+    _In_ PDXGKRNL_REDIRECTION_HEADER Control)
+{
+    HWND Window;
+    ULONG NewCount = 0, Index;
+
+    for (Window = GetTopWindow(NULL);
+         Window;
+         Window = GetWindow(Window, GW_HWNDNEXT))
+    {
+        DWORD ProcessId;
+        WCHAR SectionName[96];
+        HANDLE Section;
+        PDXGKRNL_REDIRECTION_HEADER Source;
+
+        if (!IsWindowVisible(Window) || IsIconic(Window))
+            continue;
+        ProcessId = GetWindowThreadProcessId(Window, NULL);
+        wsprintfW(SectionName, L"DxgKrnlWindowSurface_%08lx_%08x",
+                  ProcessId, (ULONG)(ULONG_PTR)Window);
+        Section = OpenFileMappingW(FILE_MAP_READ, FALSE, SectionName);
+        if (!Section)
+            continue;
+        Source = MapViewOfFile(Section, FILE_MAP_READ, 0, 0, 0);
+        if (Source)
+        {
+            if (Source->Magic == DXGKRNL_REDIRECTION_MAGIC &&
+                Source->Size == sizeof(*Source) &&
+                Source->BytesPerPixel == 4)
+            {
+                MilCoreCompositorDrawWindow(Control, Window, Source);
+                if (NewCount < RTL_NUMBER_OF(g_Compositor.WindowHandles))
+                {
+                    g_Compositor.WindowHandles[NewCount] = Window;
+                    GetWindowRect(Window, &g_Compositor.WindowRects[NewCount]);
+                    NewCount++;
+                }
+            }
+            UnmapViewOfFile(Source);
+        }
+        CloseHandle(Section);
+    }
+
+    /* Cerrar una ventana debe invalidar su zona anterior: de lo contrario la
+     * ultima imagen 3D quedaria congelada en el fondo GDI. */
+    for (Index = 0; Index < g_Compositor.WindowCount; Index++)
+    {
+        if (!IsWindow(g_Compositor.WindowHandles[Index]))
+        {
+            InvalidateRect(GetDesktopWindow(), &g_Compositor.WindowRects[Index], TRUE);
+        }
+    }
+    g_Compositor.WindowCount = NewCount;
+}
+
 /*
- * MilCoreCompositorCompose: compone el frame.
- *
- * El rectangulo de origen se copia al rectangulo de destino **dentro de la
- * misma superficie** (por eso es memmove y no memcpy: pueden solaparse). No
- * hay un frame de salida aparte: la superficie que el miniport recibe es la
- * que el cliente presento, y tiene que ser la que queda compuesta.
+ * MilCoreCompositorCompose: crea una escena persistente, no una copia
+ * aislada de una ventana. El fondo GDI se repinta y las ventanas OpenGL se
+ * superponen en z-order con recorte de las zonas ocultas.
  */
 static
 BOOL
 MilCoreCompositorCompose(
-    _In_ PDXGKRNL_REDIRECTION_HEADER Header)
+    _In_ PDXGKRNL_REDIRECTION_HEADER Control)
 {
-    BYTE *Base;
-    DXGKRNL_REDIRECTION_RECT SourceRect;
-    DXGKRNL_REDIRECTION_RECT TargetRect;
-    LONG Width;
-    LONG Height;
-    LONG BytesPerPixel;
-    LONG Pitch;
-    LONG CopyWidth;
-    LONG CopyHeight;
-    LONG y;
-
-    /*
-     * El descriptor se lee **una vez**, a locales. Los pixeles no viven con
-     * el descriptor (DXGKRNL_REDIRECTION_PIXEL_OFFSET), asi que la copia no
-     * lo puede tocar; pero si lo tocara, los rectangulos del bucle serian los
-     * de un descriptor corrupto, y la copia se iria a una direccion cualquiera.
-     */
-    if (Header->Magic != DXGKRNL_REDIRECTION_MAGIC ||
-        Header->Size != sizeof(DXGKRNL_REDIRECTION_HEADER))
+    if (Control->Magic != DXGKRNL_REDIRECTION_MAGIC ||
+        Control->Size != sizeof(DXGKRNL_REDIRECTION_HEADER) ||
+        Control->Width != g_Compositor.Config.Width ||
+        Control->Height != g_Compositor.Config.Height ||
+        Control->BytesPerPixel != g_Compositor.Config.BytesPerPixel)
     {
         return FALSE;
     }
 
-    Width = (LONG)g_Compositor.Config.Width;
-    Height = (LONG)g_Compositor.Config.Height;
-    BytesPerPixel = (LONG)Header->BytesPerPixel;
-
-    if (BytesPerPixel != (LONG)g_Compositor.Config.BytesPerPixel)
+    if (!MilCoreCompositorCopyDesktop(Control))
         return FALSE;
 
-    /* La geometria del descriptor tiene que ser la de la superficie. */
-    if ((LONG)Header->Width != Width || (LONG)Header->Height != Height)
-        return FALSE;
-
-    SourceRect = Header->SourceRect;
-    TargetRect = Header->TargetRect;
-
-    if (!MilCoreCompositorRectIsInside(&SourceRect, Width, Height) ||
-        !MilCoreCompositorRectIsInside(&TargetRect, Width, Height))
-    {
-        return FALSE;
-    }
-
-    Pitch = Width * BytesPerPixel;
-    Base = (BYTE *)g_Compositor.Surface + DXGKRNL_REDIRECTION_PIXEL_OFFSET;
-
-    /* Lo que no cabe en el rectangulo de destino no se copia. */
-    CopyWidth = SourceRect.Right - SourceRect.Left;
-    if (TargetRect.Right - TargetRect.Left < CopyWidth)
-        CopyWidth = TargetRect.Right - TargetRect.Left;
-
-    CopyHeight = SourceRect.Bottom - SourceRect.Top;
-    if (TargetRect.Bottom - TargetRect.Top < CopyHeight)
-        CopyHeight = TargetRect.Bottom - TargetRect.Top;
-
-    MilCoreCompositorTrace("compositor: copiando %ldx%ld desde (%ld,%ld) a (%ld,%ld) de la vista %p\n",
-                           CopyWidth, CopyHeight,
-                           SourceRect.Left, SourceRect.Top,
-                           TargetRect.Left, TargetRect.Top,
-                           (void *)Base);
-
-    for (y = 0; y < CopyHeight; y++)
-    {
-        BYTE *Source = Base + (SourceRect.Top + y) * Pitch +
-                       SourceRect.Left * BytesPerPixel;
-        BYTE *Target = Base + (TargetRect.Top + y) * Pitch +
-                       TargetRect.Left * BytesPerPixel;
-
-        memmove(Target, Source, (SIZE_T)CopyWidth * (SIZE_T)BytesPerPixel);
-    }
-
+    MilCoreCompositorComposeOpenGL(Control);
+    Control->ComposedSequence = Control->Sequence;
+    Control->ComposedCount++;
     return TRUE;
 }
 
@@ -213,7 +376,7 @@ MilCoreCompositorCompose(
 static
 VOID
 MilCoreCompositorComposeFrame(
-    VOID)
+    _In_ BOOL PresentToScreen)
 {
     PDXGKRNL_REDIRECTION_HEADER Control =
         (PDXGKRNL_REDIRECTION_HEADER)g_Compositor.Surface;
@@ -244,30 +407,45 @@ MilCoreCompositorComposeFrame(
             MilCoreCompositorTrace("compositor: no se pudo abrir %ls\n", SectionName);
     }
 
-    if (Header)
-    {
-        MilCoreCompositorTrace("compositor: magic %lx, size %lu, seq %lu, origen (%ld,%ld)-(%ld,%ld), "
-                               "destino (%ld,%ld)-(%ld,%ld)\n",
-                               Header->Magic, Header->Size, Header->Sequence,
-                               Header->SourceRect.Left, Header->SourceRect.Top,
-                               Header->SourceRect.Right, Header->SourceRect.Bottom,
-                               Header->TargetRect.Left, Header->TargetRect.Top,
-                               Header->TargetRect.Right, Header->TargetRect.Bottom);
-    }
+    if (Header && Header != Control && Header->Sequence)
+        Control->Sequence = Header->Sequence;
+    else if (PresentToScreen)
+        Control->Sequence++;
 
     if (Header && InterlockedExchange(&g_Compositor.FailNext, 0))
     {
         MilCoreCompositorTrace("compositor: frame rechazado por fallo inducido\n");
     }
-    else if (Header && MilCoreCompositorCompose(Header))
+    else if (g_Compositor.Scene && MilCoreCompositorCompose(
+                 (PDXGKRNL_REDIRECTION_HEADER)g_Compositor.Scene))
     {
-        /* La evidencia para el cliente: el frame que se ha compuesto. */
-        Header->ComposedSequence = Header->Sequence;
-        Header->ComposedCount++;
-        if (Control != Header)
+        if (Header && Header != Control)
         {
-            Control->ComposedSequence = Header->ComposedSequence;
-            Control->ComposedCount = Header->ComposedCount;
+            Header->ComposedSequence = Control->ComposedSequence;
+            Header->ComposedCount = Control->ComposedCount;
+        }
+
+        if (PresentToScreen)
+        {
+            DXGKRNL_COMPOSITOR_PRESENT Present;
+            DWORD Returned = 0;
+
+            Present.Size = sizeof(Present);
+            Present.Width = g_Compositor.Config.Width;
+            Present.Height = g_Compositor.Config.Height;
+            Present.Sequence = Control->Sequence;
+            if (!DeviceIoControl(g_Compositor.Device,
+                                 IOCTL_DXGKRNL_COMPOSITOR_PRESENT,
+                                 &Present,
+                                 sizeof(Present),
+                                 NULL,
+                                 0,
+                                 &Returned,
+                                 NULL))
+            {
+                MilCoreCompositorTrace("compositor: no se pudo presentar la escena (error %lu)\n",
+                                       (unsigned long)GetLastError());
+            }
         }
     }
     else
@@ -341,7 +519,13 @@ MilCoreCompositorThread(
 
     for (;;)
     {
-        DWORD Wait = WaitForMultipleObjects(4, Handles, FALSE, INFINITE);
+        DWORD Wait = WaitForMultipleObjects(4, Handles, FALSE, 30);
+
+        if (Wait == WAIT_TIMEOUT)
+        {
+            MilCoreCompositorComposeFrame(TRUE);
+            continue;
+        }
 
         if (Wait == WAIT_OBJECT_0)
         {
@@ -351,7 +535,7 @@ MilCoreCompositorThread(
 
         if (Wait == WAIT_OBJECT_0 + 1)
         {
-            MilCoreCompositorComposeFrame();
+            MilCoreCompositorComposeFrame(FALSE);
             continue;
         }
 
@@ -518,6 +702,61 @@ MilCoreCompositor_Start(
         return FALSE;
     }
 
+    {
+        PDXGKRNL_REDIRECTION_HEADER Control =
+            (PDXGKRNL_REDIRECTION_HEADER)g_Compositor.Surface;
+
+        Control->Magic = DXGKRNL_REDIRECTION_MAGIC;
+        Control->Size = sizeof(*Control);
+        Control->Width = Config->Width;
+        Control->Height = Config->Height;
+        Control->BytesPerPixel = Config->BytesPerPixel;
+        Control->Pitch = Config->Width * Config->BytesPerPixel;
+        Control->TargetRect.Right = Config->Width;
+        Control->TargetRect.Bottom = Config->Height;
+        Control->SourceRect = Control->TargetRect;
+    }
+
+    /* La escena es independiente del descriptor que los clientes actualizan:
+     * secuencia, HWND y acks del handover no pueden mezclarse con sus pixels. */
+    g_Compositor.SceneSection = CreateFileMappingW(INVALID_HANDLE_VALUE,
+                                                   NULL,
+                                                   PAGE_READWRITE,
+                                                   0,
+                                                   (DWORD)SurfaceSize,
+                                                   L"DxgKrnlSceneSurface");
+    if (!g_Compositor.SceneSection)
+    {
+        MilCoreCompositorFail("crear la escena persistente");
+        MilCoreCompositor_Stop();
+        return FALSE;
+    }
+    g_Compositor.Scene = MapViewOfFile(g_Compositor.SceneSection,
+                                       FILE_MAP_ALL_ACCESS,
+                                       0,
+                                       0,
+                                       0);
+    if (!g_Compositor.Scene)
+    {
+        MilCoreCompositorFail("mapear la escena persistente");
+        MilCoreCompositor_Stop();
+        return FALSE;
+    }
+    {
+        PDXGKRNL_REDIRECTION_HEADER SceneHeader =
+            (PDXGKRNL_REDIRECTION_HEADER)g_Compositor.Scene;
+
+        SceneHeader->Magic = DXGKRNL_REDIRECTION_MAGIC;
+        SceneHeader->Size = sizeof(*SceneHeader);
+        SceneHeader->Width = Config->Width;
+        SceneHeader->Height = Config->Height;
+        SceneHeader->BytesPerPixel = Config->BytesPerPixel;
+        SceneHeader->Pitch = Config->Width * Config->BytesPerPixel;
+        SceneHeader->TargetRect.Right = Config->Width;
+        SceneHeader->TargetRect.Bottom = Config->Height;
+        SceneHeader->SourceRect = SceneHeader->TargetRect;
+    }
+
     MilCoreCompositorTrace("compositor: vista %p (seccion %p, %lux%lux%lu)\n",
                            g_Compositor.Surface, (void *)g_Compositor.Section,
                            (unsigned long)g_Compositor.Config.Width,
@@ -599,6 +838,17 @@ MilCoreCompositor_Stop(
                         NULL);
         CloseHandle(g_Compositor.Device);
         g_Compositor.Device = NULL;
+    }
+
+    if (g_Compositor.Scene)
+    {
+        UnmapViewOfFile(g_Compositor.Scene);
+        g_Compositor.Scene = NULL;
+    }
+    if (g_Compositor.SceneSection)
+    {
+        CloseHandle(g_Compositor.SceneSection);
+        g_Compositor.SceneSection = NULL;
     }
 
     if (g_Compositor.Surface)

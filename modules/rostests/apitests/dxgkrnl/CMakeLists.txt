@@ -24,7 +24,7 @@ include_directories(${REACTOS_SOURCE_DIR}/win32ss/dwm/milcore/core/compositor)
 
 target_link_libraries(dxgkrnl_apitest wine ${PSEH_LIB} dxgkrnlCompositor)
 set_module_type(dxgkrnl_apitest win32cui)
-add_importlibs(dxgkrnl_apitest advapi32 msvcrt kernel32 ntdll user32)
+add_importlibs(dxgkrnl_apitest advapi32 msvcrt kernel32 ntdll user32 gdi32)
 add_rostests_file(TARGET dxgkrnl_apitest)
 
 # Compositor minimo para validar DWM con el ICD NVIDIA.
@@ -32,7 +32,7 @@ add_executable(dwmtest
     dwmtest.c
     ${REACTOS_SOURCE_DIR}/win32ss/dwm/milcore/core/compositor/dwmcompositor.c)
 set_module_type(dwmtest win32cui)
-add_importlibs(dwmtest msvcrt kernel32 user32)
+add_importlibs(dwmtest msvcrt kernel32 user32 gdi32)
 add_rostests_file(TARGET dwmtest)
 
 # Prueba entre procesos de las superficies compartidas reales de dwmapi.

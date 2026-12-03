@@ -58,6 +58,18 @@
 #define IOCTL_DXGKRNL_COMPOSITOR_GET_STATE \
     DXGKRNL_COMPOSITOR_IOCTL(0x15)
 
+/* Present a completed scene without a second handover or another frame wait. */
+#define IOCTL_DXGKRNL_COMPOSITOR_PRESENT \
+    DXGKRNL_COMPOSITOR_IOCTL(0x16)
+
+typedef struct _DXGKRNL_COMPOSITOR_PRESENT
+{
+    ULONG Size;
+    ULONG Width;
+    ULONG Height;
+    ULONG Sequence;
+} DXGKRNL_COMPOSITOR_PRESENT, *PDXGKRNL_COMPOSITOR_PRESENT;
+
 typedef struct _DXGKRNL_COMPOSITOR_SET_STATE
 {
     ULONG Size;
