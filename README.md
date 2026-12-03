@@ -10,14 +10,32 @@
 
 ## Hitos Confirmados en Hardware Real
 
-Validado en placa física **BIOSTAR H81MHV3**, **Intel Core i3-4170 (ACPI SMP 4 hilos)**, **NVIDIA GeForce GT 710 (`10DE:128B`)**, **Realtek ALC662 HD Audio** y **Realtek RTL8136/8168 (`10EC:8136`)**:
+Validado en placa física **BIOSTAR H81MHV3**, **Intel Core i3-4170 (ACPI SMP 4 hilos)**, **Gigabyte NVIDIA GeForce GT 710 (`10DE:128B`, subsys `1458:400A`, GK208B Kepler 2.0)**, **Realtek ALC662 HD Audio** y **Realtek RTL8136/8168 (`10EC:8136`)**:
 
 - **Presentación del escritorio 100% por GPU (fin del modo híbrido):** el escritorio GDI ya no depende de copias CPU/PRAMIN; toda la presentación en pantalla se ejecuta por hardware GPU NVIDIA mediante `D3DKMDT_STANDARDALLOCATION_SHADOWSURFACE` y el motor Blit (`SHADOW NVIDIA OK`).
-- **Aplicaciones 3D abriendo y presentando por OpenGL hardware:** programas 3D reales (`GPU Caps Viewer / Tessellation`, `NvStereoUtilityOGL`) abren, renderizan y presentan directamente sobre el ICD propietario `nvoglv32.dll` en la GT 710 física con recorte GDI/OpenGL, movimiento, redimensionado y pantalla completa.
+- **Aplicaciones 3D abriendo y presentando por OpenGL hardware:** programas 3D reales (`GPU Caps Viewer / Tessellation`, `NvStereoUtilityOGL`) abren, renderizan y presentan directamente sobre el ICD propietario `nvoglv32.dll` en la GT 710 física con recorte de ventanas por región visible (`pSrcSubRects`), invalidación limpia del escritorio al ocultar/minimizar/cerrar y **cursor por hardware WDDM** (`DxgkDdiSetPointerShape` / `DxgkDdiSetPointerPosition`) visible encima de cualquier ventana 3D.
 - **Compositor DWM experimental (`win32ss/dwm/milcore`):** puertas **G2, G3 y G4 cerradas**, superficies compartidas por ventana y composición de escena persistente con z-order, clipping HRGN y arbitraje de scanout.
 - **Audio HD nativo limpio:** `hdaudbus.sys` + `RTKVHDA.sys` + `portcls` WaveRT + `wdmaud` en hardware real (Realtek ALC662) sin distorsión.
 - **Red NDIS 6.0:** shim NDIS 6.0 integrado en `ndis.sys` con soporte para `rtlh86.sys` y `e1000n6.sys`, más loopback IPv6 y AFD/Winsock extendido.
 - **Aplicaciones modernas:** **Google Chrome 158** (multipestaña SMP, YouTube y descargas), **VLC 3.x** con reproducción multimedia y **SteamCMD / Steam x32 WebUI**.
+
+---
+
+## Compatibilidad de GPUs NVIDIA (Driver WDDM 365.19 x86)
+
+El soporte WDDM de ReactOS Gaming se desarrolla y valida sobre el paquete propietario **NVIDIA GeForce 365.19 WHQL (32-bit x86, WDDM 1.x — mayo 2016)** (`nvlddmkm.sys` + `nvoglv32.dll`).
+
+> **GPU de referencia validada físicamente:** **Gigabyte NVIDIA GeForce GT 710** (chip **GK208B**, arquitectura **Kepler 2.0**, `PCI\VEN_10DE&DEV_128B&SUBSYS_400A1458&REV_A1`).
+> Actualmente `boot/bootdata/hivesys-nvlddmkm.inf` enlaza automáticamente el ID `PCI\VEN_10DE&DEV_128B`; para probar otros modelos soportados por el driver 365.19 basta añadir su `PCI\VEN_10DE&DEV_XXXX` en `CriticalDeviceDatabase`.
+
+| Familia / Arquitectura | Era | Series y modelos cubiertos por el driver 365.19 | Estado en ReactOS Gaming | Notas técnicas |
+|---|---|---|---|---|
+| **Kepler 2.0 (GK208B)** | 2014–2016 | **NVIDIA GeForce GT 710** (`10DE:128B` — modelo validado: **Gigabyte `1458:400A`**) | **Validada en HW real** | Escritorio 100% GPU (`SHADOWSURFACE`), OpenGL 3D real (`nvoglv32.dll`), recorte `pSrcSubRects` y cursor por hardware WDDM. |
+| **Kepler (GK104 / GK106 / GK107 / GK110 / GK208)** | 2012–2016 | **GeForce 600 / 700 / TITAN:** GT 630/640 (Kepler), GTX 650 / 650 Ti / 650 Ti BOOST, GTX 660 / 660 Ti, GTX 670, GTX 680, GTX 690, GT 720, GT 730 (Kepler), GT 740, GTX 760 / 760 Ti, GTX 770, GTX 780 / 780 Ti, GTX TITAN / TITAN Black / TITAN Z | **Teóricamente compatible** *(sin probar en HW real)* | Mayor probabilidad de compatibilidad directa: comparte motor de display, paginación y formato PTE con la GT 710 (GK208). |
+| **Maxwell 1.ª y 2.ª gen. (GM107 / GM200 / GM204 / GM206)** | 2014–2016 | **GeForce 700 (GM107) / 900 / TITAN X:** GTX 745, GTX 750, GTX 750 Ti, GTX 950, GTX 960, GTX 970, GTX 980, GTX 980 Ti, GTX TITAN X (Maxwell) | **Teóricamente compatible por driver** *(sin probar en HW real)* | Incluida en 365.19 x86; requiere añadir Device ID y validar comportamiento de paginación/firmware en HW real. |
+| **Fermi (GF100–GF119)** | 2010–2012 | **GeForce 400 / 500 / OEM 600–700:** GT 420 / 430 / 440, GTS 450, GTX 460 / 465 / 470 / 480, GeForce 510, GT 520 / 530 / 545, GTX 550 Ti / 555 / 560 / 560 Ti / 570 / 580 / 590, GeForce 605, GT 610 / 620 / 630 (Fermi), GT 705 / 730 (Fermi) | **Teóricamente compatible por driver** *(sin probar en HW real)* | Soportada oficialmente por 365.19 x86; arquitectura anterior a Kepler, puede requerir ajustes menores en `dxgkrnl`. |
+| **Tesla (GeForce 8 / 9 / 100 / 200 / 300)** | 2006–2009 | G80–GT218 (8800, 9800, GT 210/220/240, GTX 260–295, serie 300) | **No soportada por 365.19** | Quedaron en la rama legacy 342.xx (no están en `nvlddmkm.sys` 365.19). Fallback automático a VESA/VBE 32-bit. |
+| **Pascal y posteriores (GTX 10 / 16 / RTX 20–40+)** | 2016–actual | GP10x, TU10x, GA10x, AD10x (GTX 1050–1080 Ti, serie 16/20/30/40) | **No soportada por 365.19** | Requieren drivers ≥ 368.xx / WDDM 2.x. Fallback automático a VESA/VBE 32-bit (`vgapnp.sys` + `framebuf.dll`). |
 
 ---
 
