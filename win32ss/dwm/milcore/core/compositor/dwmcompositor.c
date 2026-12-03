@@ -294,14 +294,16 @@ MilCoreCompositorComposeOpenGL(
          Window;
          Window = GetWindow(Window, GW_HWNDNEXT))
     {
-        DWORD ProcessId;
+        DWORD ProcessId = 0;
         WCHAR SectionName[96];
         HANDLE Section;
         PDXGKRNL_REDIRECTION_HEADER Source;
 
         if (!IsWindowVisible(Window) || IsIconic(Window))
             continue;
-        ProcessId = GetWindowThreadProcessId(Window, NULL);
+        /* El valor de retorno es el thread ID. El nombre de la seccion usa
+         * el process ID recibido en el parametro de salida. */
+        GetWindowThreadProcessId(Window, &ProcessId);
         wsprintfW(SectionName, L"DxgKrnlWindowSurface_%08lx_%08x",
                   ProcessId, (ULONG)(ULONG_PTR)Window);
         Section = OpenFileMappingW(FILE_MAP_READ, FALSE, SectionName);
@@ -314,6 +316,14 @@ MilCoreCompositorComposeOpenGL(
                 Source->Size == sizeof(*Source) &&
                 Source->BytesPerPixel == 4)
             {
+                static LONG TraceCount;
+
+                if (InterlockedIncrement(&TraceCount) <= 4)
+                {
+                    MilCoreCompositorTrace("compositor: superficie %ls encontrada (%lux%lu, pitch %lu)\n",
+                                           SectionName, Source->Width,
+                                           Source->Height, Source->Pitch);
+                }
                 MilCoreCompositorDrawWindow(Control, Window, Source);
                 if (NewCount < RTL_NUMBER_OF(g_Compositor.WindowHandles))
                 {
