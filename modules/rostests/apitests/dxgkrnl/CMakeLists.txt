@@ -20,6 +20,7 @@ add_executable(dxgkrnl_apitest
 # here because the apitests are configured before the DWM tree.
 add_library(dxgkrnlCompositor STATIC
     ${REACTOS_SOURCE_DIR}/win32ss/dwm/milcore/core/compositor/dwmcompositor.c)
+add_dependencies(dxgkrnlCompositor psdk)
 include_directories(${REACTOS_SOURCE_DIR}/win32ss/dwm/milcore/core/compositor)
 
 target_link_libraries(dxgkrnl_apitest wine ${PSEH_LIB} dxgkrnlCompositor)

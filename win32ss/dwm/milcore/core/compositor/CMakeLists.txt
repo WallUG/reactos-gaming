@@ -11,3 +11,4 @@ dwmcompositor.c
 # milcore (which needs d3dx9_36), so it can be used por el servicio del DWM
 # and por las pruebas sin arrastrar el motor entero.
 add_library(milcoreCompositor STATIC ${SOURCE})
+add_dependencies(milcoreCompositor psdk)
