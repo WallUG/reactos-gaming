@@ -90,6 +90,7 @@ typedef struct _MILCORE_COMPOSITOR
     PVOID Scene;
     MILCORE_COMPOSITOR_CONFIG Config;
     volatile LONG Enabled;
+    volatile LONG SceneSequence;
     HWND WindowHandles[64];
     RECT WindowRects[64];
     ULONG WindowCount;
@@ -378,16 +379,13 @@ MilCoreCompositorCompose(
 }
 
 /*
- * MilCoreCompositorComposeFrame: el kernel ha dicho que hay frame.
- *
- * El compositor lee el descriptor de la superficie, compone y avisa de que
- * el frame esta compuesto. Si el frame no es valido, tambien avisa: el
- * kernel no puede quedarse esperando para siempre.
+ * Un FrameReady es el unico que puede cambiar la cabecera global o producir
+ * un acknowledgement. La escena periodica usa un canal completamente aparte.
  */
 static
 VOID
 MilCoreCompositorComposeFrame(
-    _In_ BOOL PresentToScreen)
+    VOID)
 {
     PDXGKRNL_REDIRECTION_HEADER Control =
         (PDXGKRNL_REDIRECTION_HEADER)g_Compositor.Surface;
@@ -395,9 +393,13 @@ MilCoreCompositorComposeFrame(
         (PDXGKRNL_REDIRECTION_HEADER)g_Compositor.Scene;
     PDXGKRNL_REDIRECTION_HEADER Header = Control;
     HANDLE WindowSection = NULL;
+    static LONG TraceCount;
 
-    MilCoreCompositorTrace("compositor: frame recibido (vista %p)\n",
-                           (void *)g_Compositor.Surface);
+    if (InterlockedIncrement(&TraceCount) <= 8)
+    {
+        MilCoreCompositorTrace("compositor: frame recibido (vista %p)\n",
+                               (void *)g_Compositor.Surface);
+    }
 
     if (Control && Control->WindowProcessId && Control->WindowHandle)
     {
@@ -422,9 +424,6 @@ MilCoreCompositorComposeFrame(
 
     if (Header && Header != Control && Header->Sequence)
         Control->Sequence = Header->Sequence;
-    else if (PresentToScreen)
-        Control->Sequence++;
-
     if (SceneControl)
         SceneControl->Sequence = Control->Sequence;
 
@@ -441,29 +440,6 @@ MilCoreCompositorComposeFrame(
             Header->ComposedSequence = SceneControl->ComposedSequence;
             Header->ComposedCount = SceneControl->ComposedCount;
         }
-
-        if (PresentToScreen)
-        {
-            DXGKRNL_COMPOSITOR_PRESENT Present;
-            DWORD Returned = 0;
-
-            Present.Size = sizeof(Present);
-            Present.Width = g_Compositor.Config.Width;
-            Present.Height = g_Compositor.Config.Height;
-            Present.Sequence = SceneControl->Sequence;
-            if (!DeviceIoControl(g_Compositor.Device,
-                                 IOCTL_DXGKRNL_COMPOSITOR_PRESENT,
-                                 &Present,
-                                 sizeof(Present),
-                                 NULL,
-                                 0,
-                                 &Returned,
-                                 NULL))
-            {
-                MilCoreCompositorTrace("compositor: no se pudo presentar la escena (error %lu)\n",
-                                       (unsigned long)GetLastError());
-            }
-        }
     }
     else
     {
@@ -476,11 +452,50 @@ MilCoreCompositorComposeFrame(
             UnmapViewOfFile(Header);
         CloseHandle(WindowSection);
     }
-    /* Solo el evento FrameReady tiene un cliente esperando este ack. Un
-     * frame periodico no debe dejar un ack antiguo que libere el siguiente
-     * handover antes de que su escena este compuesta. */
-    if (!PresentToScreen)
-        SetEvent(g_Compositor.FrameComposed);
+    SetEvent(g_Compositor.FrameComposed);
+}
+
+static
+VOID
+MilCoreCompositorComposePeriodic(
+    VOID)
+{
+    PDXGKRNL_REDIRECTION_HEADER SceneControl =
+        (PDXGKRNL_REDIRECTION_HEADER)g_Compositor.Scene;
+    DXGKRNL_COMPOSITOR_PRESENT Present;
+    DWORD Returned = 0;
+
+    if (!SceneControl)
+        return;
+
+    /* No leer ni escribir DxgKrnlCompositorSurface: el kernel puede estar
+     * esperando un ack o drenando una secuencia que ya expiro. */
+    SceneControl->Sequence =
+        (ULONG)InterlockedIncrement(&g_Compositor.SceneSequence);
+    if (!MilCoreCompositorCompose(SceneControl))
+        return;
+
+    Present.Size = sizeof(Present);
+    Present.Width = g_Compositor.Config.Width;
+    Present.Height = g_Compositor.Config.Height;
+    Present.Sequence = SceneControl->Sequence;
+    if (!DeviceIoControl(g_Compositor.Device,
+                         IOCTL_DXGKRNL_COMPOSITOR_PRESENT,
+                         &Present,
+                         sizeof(Present),
+                         NULL,
+                         0,
+                         &Returned,
+                         NULL))
+    {
+        static LONG ErrorCount;
+
+        if (InterlockedIncrement(&ErrorCount) <= 8)
+        {
+            MilCoreCompositorTrace("compositor: no se pudo presentar la escena (error %lu)\n",
+                                   (unsigned long)GetLastError());
+        }
+    }
 }
 
 /*
@@ -548,7 +563,7 @@ MilCoreCompositorThread(
              * fallback directo. No copiar ni presentar una escena que el
              * kernel rechazaria con STATUS_NOT_FOUND. */
             if (InterlockedCompareExchange(&g_Compositor.Enabled, 0, 0))
-                MilCoreCompositorComposeFrame(TRUE);
+                MilCoreCompositorComposePeriodic();
             continue;
         }
 
@@ -560,7 +575,7 @@ MilCoreCompositorThread(
 
         if (Wait == WAIT_OBJECT_0 + 1)
         {
-            MilCoreCompositorComposeFrame(FALSE);
+            MilCoreCompositorComposeFrame();
             continue;
         }
 

@@ -2878,9 +2878,17 @@ DxgkIntWvGetShadow(
 
     g_WvShadowTaken = TRUE;
 
-    DPRINT1("DxgKrnl: wvidpn: win32k recibe la sombra %p (%lux%lu) pdo=%p desc='%ls'\n",
-            g_WvShadow, g_WvShadowWidth, g_WvShadowHeight,
-            Shadow->PhysicalDeviceObject, Shadow->DeviceDescription);
+    {
+        static volatile LONG ShadowLogCount;
+        LONG LogCount = InterlockedIncrement(&ShadowLogCount);
+
+        if (LogCount <= 8 || (LogCount & 1023) == 0)
+        {
+            DPRINT1("DxgKrnl: wvidpn: win32k recibe la sombra #%ld %p (%lux%lu) pdo=%p desc='%ls'\n",
+                    LogCount, g_WvShadow, g_WvShadowWidth, g_WvShadowHeight,
+                    Shadow->PhysicalDeviceObject, Shadow->DeviceDescription);
+        }
+    }
     return STATUS_SUCCESS;
 }
 

@@ -2941,6 +2941,7 @@ DxgWddmPresentDirectInternal(
     _In_opt_ PDXGKRNL_ALLOCATION_ENTRY SourceOverride)
 {
     static volatile LONG PresentLogCount = 0;
+    static volatile LONG PresentEntryLogCount = 0;
     WDDM_DDI PresentDdi = (WDDM_DDI)g_MiniportInitData.DxgkDdiPresent;
     WDDM_DDI PatchDdi = (WDDM_DDI)g_MiniportInitData.DxgkDdiPatch;
     WDDM_DDI SubmitDdi = (WDDM_DDI)g_MiniportInitData.DxgkDdiSubmitCommand;
@@ -3025,13 +3026,21 @@ DxgWddmPresentDirectInternal(
         AllocList[1].PhysicalAddress = SrcAlloc->SegmentAddress;
     }
 
-    DPRINT1("DxgWddm: Present entrada src=0x%lx/%p dst=0x%lx/%p al[0]=%p al[1]=%p al[2]=%p fl=0x%lx\n",
-            (ULONG)pPresent->hSource, SrcAlloc,
-            (ULONG)pPresent->hDestination, DstAlloc,
-            AllocList[0].hDeviceSpecificAllocation,
-            AllocList[1].hDeviceSpecificAllocation,
-            AllocList[2].hDeviceSpecificAllocation,
-            (ULONG)pPresent->Flags.Value);
+    {
+        LONG LogCount = InterlockedIncrement(&PresentEntryLogCount);
+
+        if (LogCount <= 16 || (LogCount & 1023) == 0)
+        {
+            DPRINT1("DxgWddm: Present entrada #%ld src=0x%lx/%p dst=0x%lx/%p al[0]=%p al[1]=%p al[2]=%p fl=0x%lx\n",
+                    LogCount,
+                    (ULONG)pPresent->hSource, SrcAlloc,
+                    (ULONG)pPresent->hDestination, DstAlloc,
+                    AllocList[0].hDeviceSpecificAllocation,
+                    AllocList[1].hDeviceSpecificAllocation,
+                    AllocList[2].hDeviceSpecificAllocation,
+                    (ULONG)pPresent->Flags.Value);
+        }
+    }
 
     if ((pPresent->hSource && !SrcAlloc) ||
         (pPresent->hDestination && !DstAlloc))
