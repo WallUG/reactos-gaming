@@ -416,6 +416,38 @@ DxgkDispatchDeviceControl(
     }
 
     if (DeviceObject == g_DxgkrnlDeviceObject &&
+        Stack->Parameters.DeviceIoControl.IoControlCode == IOCTL_DXGKRNL_COMPOSITOR_PRESENT)
+    {
+        PDXGKRNL_COMPOSITOR_PRESENT Present =
+            (PDXGKRNL_COMPOSITOR_PRESENT)Irp->AssociatedIrp.SystemBuffer;
+        ULONG Length = Stack->Parameters.DeviceIoControl.InputBufferLength;
+        NTSTATUS Status;
+
+        if (!Present || Length < sizeof(*Present) || Present->Size != sizeof(*Present))
+        {
+            Status = !Present || Length < sizeof(*Present) ?
+                     STATUS_BUFFER_TOO_SMALL : STATUS_INVALID_PARAMETER;
+        }
+        else
+        {
+            Status = DxgkIntCompositorPresent(Present);
+        }
+
+        if (!NT_SUCCESS(Status))
+        {
+            DPRINT1("DxgKrnl: COMPOSITOR_PRESENT %lux%lu secuencia %lu -> 0x%lx\n",
+                    Present ? Present->Width : 0,
+                    Present ? Present->Height : 0,
+                    Present ? Present->Sequence : 0,
+                    (ULONG)Status);
+        }
+        Irp->IoStatus.Status = Status;
+        Irp->IoStatus.Information = 0;
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+        return Status;
+    }
+
+    if (DeviceObject == g_DxgkrnlDeviceObject &&
         Stack->Parameters.DeviceIoControl.IoControlCode == IOCTL_DXGKRNL_COMPOSITOR_SET_STATE)
     {
         PDXGKRNL_COMPOSITOR_SET_STATE SetState =

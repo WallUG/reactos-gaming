@@ -380,6 +380,8 @@ MilCoreCompositorComposeFrame(
 {
     PDXGKRNL_REDIRECTION_HEADER Control =
         (PDXGKRNL_REDIRECTION_HEADER)g_Compositor.Surface;
+    PDXGKRNL_REDIRECTION_HEADER SceneControl =
+        (PDXGKRNL_REDIRECTION_HEADER)g_Compositor.Scene;
     PDXGKRNL_REDIRECTION_HEADER Header = Control;
     HANDLE WindowSection = NULL;
 
@@ -412,17 +414,21 @@ MilCoreCompositorComposeFrame(
     else if (PresentToScreen)
         Control->Sequence++;
 
+    if (SceneControl)
+        SceneControl->Sequence = Control->Sequence;
+
     if (Header && InterlockedExchange(&g_Compositor.FailNext, 0))
     {
         MilCoreCompositorTrace("compositor: frame rechazado por fallo inducido\n");
     }
-    else if (g_Compositor.Scene && MilCoreCompositorCompose(
-                 (PDXGKRNL_REDIRECTION_HEADER)g_Compositor.Scene))
+    else if (SceneControl && MilCoreCompositorCompose(SceneControl))
     {
+        Control->ComposedSequence = SceneControl->ComposedSequence;
+        Control->ComposedCount = SceneControl->ComposedCount;
         if (Header && Header != Control)
         {
-            Header->ComposedSequence = Control->ComposedSequence;
-            Header->ComposedCount = Control->ComposedCount;
+            Header->ComposedSequence = SceneControl->ComposedSequence;
+            Header->ComposedCount = SceneControl->ComposedCount;
         }
 
         if (PresentToScreen)
@@ -433,7 +439,7 @@ MilCoreCompositorComposeFrame(
             Present.Size = sizeof(Present);
             Present.Width = g_Compositor.Config.Width;
             Present.Height = g_Compositor.Config.Height;
-            Present.Sequence = Control->Sequence;
+            Present.Sequence = SceneControl->Sequence;
             if (!DeviceIoControl(g_Compositor.Device,
                                  IOCTL_DXGKRNL_COMPOSITOR_PRESENT,
                                  &Present,
