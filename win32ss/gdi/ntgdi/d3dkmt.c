@@ -28,6 +28,129 @@ static volatile BOOLEAN DxgInterfaceConnected = FALSE;
  * kernel buffer of this size at most. */
 #define DXG_MAX_PRIVATE_DRIVER_DATA (1024 * 1024)
 
+#define DXG_PRESENT_WINDOW_SLOTS 16
+#define DXG_MAX_VISIBLE_SUBRECTS 64
+
+static PVOID DxgPresentWindows[DXG_PRESENT_WINDOW_SLOTS];
+static volatile LONG DxgPresentWindowCount = 0;
+
+static
+VOID
+DxgTrackPresentWindow(
+    _In_ HWND hWnd)
+{
+    ULONG Index;
+
+    if (!hWnd)
+        return;
+
+    for (Index = 0; Index < DXG_PRESENT_WINDOW_SLOTS; Index++)
+    {
+        if (DxgPresentWindows[Index] == (PVOID)hWnd)
+            return;
+    }
+
+    for (Index = 0; Index < DXG_PRESENT_WINDOW_SLOTS; Index++)
+    {
+        if (InterlockedCompareExchangePointer(&DxgPresentWindows[Index],
+                                              (PVOID)hWnd,
+                                              NULL) == NULL)
+        {
+            InterlockedIncrement(&DxgPresentWindowCount);
+            return;
+        }
+    }
+}
+
+VOID
+FASTCALL
+DxgWin32kOnWindowHidden(
+    _In_ HWND hWnd)
+{
+    ULONG Index;
+    BOOLEAN Found = FALSE;
+
+    if (!hWnd || DxgPresentWindowCount <= 0)
+        return;
+
+    for (Index = 0; Index < DXG_PRESENT_WINDOW_SLOTS; Index++)
+    {
+        if (DxgPresentWindows[Index] == (PVOID)hWnd &&
+            InterlockedCompareExchangePointer(&DxgPresentWindows[Index],
+                                              NULL,
+                                              (PVOID)hWnd) == (PVOID)hWnd)
+        {
+            InterlockedDecrement(&DxgPresentWindowCount);
+            Found = TRUE;
+        }
+    }
+
+    if (Found && DxgInterfaceConnected && DxgAdapterCallbacks.RxgkIntPfnPresent)
+    {
+        D3DKMT_PRESENT ClearReq;
+        RECT EmptyRect;
+
+        RtlZeroMemory(&ClearReq, sizeof(ClearReq));
+        RtlZeroMemory(&EmptyRect, sizeof(EmptyRect));
+        ClearReq.hWindow = hWnd;
+        ClearReq.Flags.Blt = 1;
+        ClearReq.SubRectCnt = 1;
+        ClearReq.pSrcSubRects = &EmptyRect;
+        DxgAdapterCallbacks.RxgkIntPfnPresent(&ClearReq);
+    }
+}
+
+static
+ULONG
+DxgIntersectRectList(
+    _In_reads_(VisCount) const RECTL *VisRects,
+    _In_ ULONG VisCount,
+    _In_ const RECT *ClipDst,
+    _In_reads_opt_(UserCount) const RECT *UserRects,
+    _In_ ULONG UserCount,
+    _Out_writes_(MaxOut) RECT *OutRects,
+    _In_ ULONG MaxOut)
+{
+    ULONG OutCount = 0;
+    ULONG v, u;
+
+    for (v = 0; v < VisCount && OutCount < MaxOut; v++)
+    {
+        RECT Base;
+
+        Base.left = max(VisRects[v].left, ClipDst->left);
+        Base.top = max(VisRects[v].top, ClipDst->top);
+        Base.right = min(VisRects[v].right, ClipDst->right);
+        Base.bottom = min(VisRects[v].bottom, ClipDst->bottom);
+
+        if (Base.left < 0) Base.left = 0;
+        if (Base.top < 0) Base.top = 0;
+        if (Base.right <= Base.left || Base.bottom <= Base.top)
+            continue;
+
+        if (UserRects && UserCount > 0)
+        {
+            for (u = 0; u < UserCount && OutCount < MaxOut; u++)
+            {
+                RECT Part;
+
+                Part.left = max(Base.left, UserRects[u].left);
+                Part.top = max(Base.top, UserRects[u].top);
+                Part.right = min(Base.right, UserRects[u].right);
+                Part.bottom = min(Base.bottom, UserRects[u].bottom);
+                if (Part.right > Part.left && Part.bottom > Part.top)
+                    OutRects[OutCount++] = Part;
+            }
+        }
+        else
+        {
+            OutRects[OutCount++] = Base;
+        }
+    }
+
+    return OutCount;
+}
+
 /*
  * DxStartupDxgkInt: the handshake with dxgkrnl (CORE-20027).
  *
@@ -1215,21 +1338,41 @@ NtGdiDdDDIPresent(_In_ D3DKMT_PRESENT* unnamedParam1)
 
     if (Request.hWindow && !Request.hDestination)
     {
-        PWND Wnd = UserGetWindowObject((HWND)(ULONG_PTR)Request.hWindow);
+        HWND TargetHwnd = (HWND)(ULONG_PTR)Request.hWindow;
+        PWND Wnd;
         RECTL ClientRect;
+        RECT VisibleRects[DXG_MAX_VISIBLE_SUBRECTS];
+        ULONG VisibleCount = 0;
+        BOOLEAN HaveWindowClip = FALSE;
         static PVOID LastWindow = NULL;
         static LONG LastLeft = 0, LastTop = 0;
         static volatile LONG TraceCount = 0;
 
+        RtlZeroMemory(&ClientRect, sizeof(ClientRect));
+
+        UserEnterShared();
+        Wnd = UserGetWindowObject(TargetHwnd);
         if (Wnd)
         {
             ULONG Index;
 
+            HaveWindowClip = TRUE;
             ClientRect = Wnd->rcClient;
-            Request.DstRect.left += ClientRect.left;
-            Request.DstRect.top += ClientRect.top;
-            Request.DstRect.right += ClientRect.left;
-            Request.DstRect.bottom += ClientRect.top;
+            if (Request.DstRect.right <= Request.DstRect.left ||
+                Request.DstRect.bottom <= Request.DstRect.top)
+            {
+                Request.DstRect.left = ClientRect.left;
+                Request.DstRect.top = ClientRect.top;
+                Request.DstRect.right = ClientRect.right;
+                Request.DstRect.bottom = ClientRect.bottom;
+            }
+            else
+            {
+                Request.DstRect.left += ClientRect.left;
+                Request.DstRect.top += ClientRect.top;
+                Request.DstRect.right += ClientRect.left;
+                Request.DstRect.bottom += ClientRect.top;
+            }
 
             if (KernelSubRects)
             {
@@ -1242,16 +1385,80 @@ NtGdiDdDDIPresent(_In_ D3DKMT_PRESENT* unnamedParam1)
                 }
             }
 
-            if (InterlockedIncrement(&TraceCount) <= 4 ||
-                LastWindow != (PVOID)(ULONG_PTR)Request.hWindow ||
-                LastLeft != ClientRect.left || LastTop != ClientRect.top)
+            if ((Wnd->style & WS_VISIBLE) &&
+                !(Wnd->style & WS_MINIMIZE) &&
+                ClientRect.right > ClientRect.left &&
+                ClientRect.bottom > ClientRect.top)
             {
-                DPRINT1("DxgWin32k: Present hwnd=%p origen=(%ld,%ld) dst=[%ld,%ld-%ld,%ld]\n",
-                        (PVOID)(ULONG_PTR)Request.hWindow,
-                        ClientRect.left, ClientRect.top,
-                        Request.DstRect.left, Request.DstRect.top,
-                        Request.DstRect.right, Request.DstRect.bottom);
-                LastWindow = (PVOID)(ULONG_PTR)Request.hWindow;
+                PREGION VisRgn = VIS_ComputeVisibleRegion(Wnd, TRUE, TRUE, TRUE);
+                if (VisRgn)
+                {
+                    if (VisRgn->rdh.nCount > 0 && VisRgn->Buffer)
+                    {
+                        VisibleCount = DxgIntersectRectList(VisRgn->Buffer,
+                                                            VisRgn->rdh.nCount,
+                                                            &Request.DstRect,
+                                                            KernelSubRects,
+                                                            Request.SubRectCnt,
+                                                            VisibleRects,
+                                                            DXG_MAX_VISIBLE_SUBRECTS);
+                    }
+                    REGION_Delete(VisRgn);
+                }
+            }
+        }
+        else
+        {
+            /* Ventana destruida: limpiar recorte y omitir Blit. */
+            HaveWindowClip = TRUE;
+            VisibleCount = 0;
+        }
+        UserLeave();
+
+        if (HaveWindowClip)
+        {
+            RECT *ClipSubRects;
+            ULONG AllocCount = VisibleCount ? VisibleCount : 1;
+
+            ClipSubRects = ExAllocatePoolWithTag(NonPagedPool,
+                                                 AllocCount * sizeof(RECT),
+                                                 'dXpR');
+            if (!ClipSubRects)
+            {
+                if (KernelSubRects)
+                    ExFreePoolWithTag(KernelSubRects, 'dXpR');
+                return STATUS_INSUFFICIENT_RESOURCES;
+            }
+
+            if (VisibleCount > 0)
+            {
+                RtlCopyMemory(ClipSubRects, VisibleRects, VisibleCount * sizeof(RECT));
+                DxgTrackPresentWindow(TargetHwnd);
+            }
+            else
+            {
+                /* Subrectangulo vacio: senala ventana oculta/ocluida a dxgkrnl. */
+                RtlZeroMemory(&ClipSubRects[0], sizeof(RECT));
+            }
+
+            if (KernelSubRects)
+                ExFreePoolWithTag(KernelSubRects, 'dXpR');
+            KernelSubRects = ClipSubRects;
+            Request.SubRectCnt = AllocCount;
+            Request.pSrcSubRects = KernelSubRects;
+
+            if (VisibleCount > 0 &&
+                (InterlockedIncrement(&TraceCount) <= 4 ||
+                 LastWindow != (PVOID)TargetHwnd ||
+                 LastLeft != ClientRect.left || LastTop != ClientRect.top))
+            {
+                DPRINT("DxgWin32k: Present hwnd=%p origen=(%ld,%ld) dst=[%ld,%ld-%ld,%ld] vis=%lu\n",
+                       (PVOID)TargetHwnd,
+                       ClientRect.left, ClientRect.top,
+                       Request.DstRect.left, Request.DstRect.top,
+                       Request.DstRect.right, Request.DstRect.bottom,
+                       VisibleCount);
+                LastWindow = (PVOID)TargetHwnd;
                 LastLeft = ClientRect.left;
                 LastTop = ClientRect.top;
             }

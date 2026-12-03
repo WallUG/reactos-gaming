@@ -134,6 +134,7 @@ BOOLEAN co_UserDestroyWindow(PVOID Object);
 PWND FASTCALL UserGetAncestor(PWND Wnd, UINT Type);
 BOOL APIENTRY DefSetText(PWND Wnd, PCWSTR WindowText);
 DWORD FASTCALL IntGetWindowContextHelpId( PWND pWnd );
+VOID FASTCALL DxgWin32kOnWindowHidden(_In_ HWND hWnd);
 
 /*************** MENU.C ***************/
 

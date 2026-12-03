@@ -2933,6 +2933,7 @@ BOOLEAN co_UserDestroyWindow(PVOID Object)
    }
 
    /* Hide the window */
+   DxgWin32kOnWindowHidden(hWnd);
    if (Window->style & WS_VISIBLE)
    {
       if (Window->style & WS_CHILD)

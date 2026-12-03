@@ -2296,6 +2296,13 @@ co_WinPosSetWindowPos(
       WinPos.flags |= SWP_NOZORDER|SWP_NOREDRAW;
    }
 
+   if ((WinPos.flags & SWP_HIDEWINDOW) ||
+       !(Window->style & WS_VISIBLE) ||
+       (Window->style & WS_MINIMIZE))
+   {
+       DxgWin32kOnWindowHidden(WinPos.hwnd);
+   }
+
    if (VisBefore != NULL)
    {
       REGION_Delete(VisBefore);

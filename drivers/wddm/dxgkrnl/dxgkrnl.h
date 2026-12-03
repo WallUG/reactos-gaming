@@ -1286,11 +1286,17 @@ DxgkIntWvReleaseRetiredShadow(VOID);
 VOID
 DxgkIntWvNoteApplicationContext(
     _In_ D3DKMT_HANDLE hContext,
-    _In_ const RECT *DestinationRect);
+    _In_ ULONG_PTR hWindow,
+    _In_reads_opt_(VisibleRectCount) const RECT *VisibleRects,
+    _In_ ULONG VisibleRectCount);
 
 VOID
 DxgkIntWvReleaseApplicationContext(
     _In_ D3DKMT_HANDLE hContext);
+
+VOID
+DxgkIntWvReleaseApplicationWindow(
+    _In_ ULONG_PTR hWindow);
 
 ULONG
 DxgkIntWvGetShadowClipRects(

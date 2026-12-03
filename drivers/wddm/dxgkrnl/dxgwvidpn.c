@@ -52,8 +52,14 @@ static DXGKRNL_ALLOCATION_ENTRY g_WvShadowAllocation;
 static BOOLEAN g_WvShadowGpuReady;
 static BOOLEAN g_WvShadowGpuBlocked;
 #define WV_APPLICATION_CONTEXT_SLOTS 16
-static D3DKMT_HANDLE g_WvApplicationContexts[WV_APPLICATION_CONTEXT_SLOTS];
-static RECT g_WvApplicationRects[WV_APPLICATION_CONTEXT_SLOTS];
+#define WV_APPLICATION_MAX_SUBRECTS  32
+typedef struct _WV_APP_CLIP_SLOT {
+    D3DKMT_HANDLE hContext;
+    ULONG_PTR hWindow;
+    ULONG RectCount;
+    RECT Rects[WV_APPLICATION_MAX_SUBRECTS];
+} WV_APP_CLIP_SLOT;
+static WV_APP_CLIP_SLOT g_WvApplicationSlots[WV_APPLICATION_CONTEXT_SLOTS];
 static ULONG g_WvApplicationContextCount;
 static KMUTEX g_WvApplicationMutex;
 static volatile LONG g_WvApplicationMutexState;
@@ -2966,30 +2972,122 @@ WvLockApplicationContexts(VOID)
     KeWaitForSingleObject(&g_WvApplicationMutex, Executive, KernelMode, FALSE, NULL);
 }
 
+static
+VOID
+WvInvalidateFrontRects(
+    _In_reads_(Count) const RECT *Rects,
+    _In_ ULONG Count)
+{
+    ULONG Width = g_WvShadowWidth;
+    ULONG Height = g_WvShadowHeight;
+    ULONG i;
+
+    if (!g_WvFront || !Width || !Height || !Rects || !Count)
+        return;
+
+    for (i = 0; i < Count; i++)
+    {
+        LONG Left = max(0L, Rects[i].left);
+        LONG Top = max(0L, Rects[i].top);
+        LONG Right = min((LONG)Width, Rects[i].right);
+        LONG Bottom = min((LONG)Height, Rects[i].bottom);
+        LONG y;
+
+        if (Right <= Left || Bottom <= Top)
+            continue;
+
+        for (y = Top; y < Bottom; y++)
+        {
+            RtlFillMemory(&g_WvFront[(SIZE_T)y * Width + (SIZE_T)Left],
+                          (SIZE_T)(Right - Left) * sizeof(ULONG),
+                          0xA5);
+        }
+    }
+}
+
 VOID
 DxgkIntWvNoteApplicationContext(
     _In_ D3DKMT_HANDLE hContext,
-    _In_ const RECT *DestinationRect)
+    _In_ ULONG_PTR hWindow,
+    _In_reads_opt_(VisibleRectCount) const RECT *VisibleRects,
+    _In_ ULONG VisibleRectCount)
 {
     ULONG Index;
+    ULONG SlotIdx = WV_APPLICATION_CONTEXT_SLOTS;
+    ULONG ClampedCount = 0;
+    RECT Clamped[WV_APPLICATION_MAX_SUBRECTS];
+    ULONG ModeW = g_WvShadowWidth ? g_WvShadowWidth : 1024;
+    ULONG ModeH = g_WvShadowHeight ? g_WvShadowHeight : 768;
+    ULONG i;
+    BOOLEAN NeedDrain = FALSE;
 
-    if (!hContext || !DestinationRect)
+    if (!hContext)
         return;
+
+    if (VisibleRects && VisibleRectCount > 0)
+    {
+        for (i = 0; i < VisibleRectCount && ClampedCount < WV_APPLICATION_MAX_SUBRECTS; i++)
+        {
+            RECT R;
+            R.left = max(0L, VisibleRects[i].left);
+            R.top = max(0L, VisibleRects[i].top);
+            R.right = min((LONG)ModeW, VisibleRects[i].right);
+            R.bottom = min((LONG)ModeH, VisibleRects[i].bottom);
+            if (R.right > R.left && R.bottom > R.top)
+                Clamped[ClampedCount++] = R;
+        }
+    }
 
     WvLockApplicationContexts();
     for (Index = 0; Index < WV_APPLICATION_CONTEXT_SLOTS; Index++)
     {
-        if (g_WvApplicationContexts[Index] == hContext)
+        if (g_WvApplicationSlots[Index].hContext == hContext)
         {
-            g_WvApplicationRects[Index] = *DestinationRect;
+            SlotIdx = Index;
+            break;
+        }
+    }
+
+    if (SlotIdx < WV_APPLICATION_CONTEXT_SLOTS)
+    {
+        WV_APP_CLIP_SLOT *Slot = &g_WvApplicationSlots[SlotIdx];
+
+        if (ClampedCount == 0)
+        {
+            WvInvalidateFrontRects(Slot->Rects, Slot->RectCount);
+            RtlZeroMemory(Slot, sizeof(*Slot));
+            if (g_WvApplicationContextCount)
+                g_WvApplicationContextCount--;
             KeReleaseMutex(&g_WvApplicationMutex, FALSE);
             return;
         }
+
+        if (Slot->RectCount != ClampedCount ||
+            RtlCompareMemory(Slot->Rects, Clamped, ClampedCount * sizeof(RECT)) !=
+                ClampedCount * sizeof(RECT))
+        {
+            /* Invalida la region previa para repintar zonas descubiertas o
+             * ventanas que pasaron por delante de la app 3D. */
+            WvInvalidateFrontRects(Slot->Rects, Slot->RectCount);
+            Slot->RectCount = ClampedCount;
+            RtlCopyMemory(Slot->Rects, Clamped, ClampedCount * sizeof(RECT));
+        }
+        if (hWindow)
+            Slot->hWindow = hWindow;
+
+        KeReleaseMutex(&g_WvApplicationMutex, FALSE);
+        return;
+    }
+
+    if (ClampedCount == 0)
+    {
+        KeReleaseMutex(&g_WvApplicationMutex, FALSE);
+        return;
     }
 
     for (Index = 0; Index < WV_APPLICATION_CONTEXT_SLOTS; Index++)
     {
-        if (!g_WvApplicationContexts[Index])
+        if (!g_WvApplicationSlots[Index].hContext)
             break;
     }
     if (Index == WV_APPLICATION_CONTEXT_SLOTS)
@@ -2999,23 +3097,25 @@ DxgkIntWvNoteApplicationContext(
     }
 
     if (!g_WvApplicationContextCount && g_WvPresent.LastSubmittedFence)
+        NeedDrain = TRUE;
+
+    g_WvApplicationSlots[Index].hContext = hContext;
+    g_WvApplicationSlots[Index].hWindow = hWindow;
+    g_WvApplicationSlots[Index].RectCount = ClampedCount;
+    RtlCopyMemory(g_WvApplicationSlots[Index].Rects, Clamped, ClampedCount * sizeof(RECT));
+    g_WvApplicationContextCount++;
+    DPRINT1("DxgKrnl: wvidpn: SHADOW recorta app ctx=0x%lx hwnd=%p sub=%lu (activos %lu)\n",
+            (ULONG)hContext, (PVOID)hWindow, ClampedCount, g_WvApplicationContextCount);
+    KeReleaseMutex(&g_WvApplicationMutex, FALSE);
+
+    if (NeedDrain)
     {
         NTSTATUS Status = DxgkIntWaitForFence(g_WvPresent.NodeOrdinal,
                                               g_WvPresent.LastSubmittedFence,
                                               2000);
-        DPRINT1("DxgKrnl: wvidpn: primera app Present, drenado SHADOW fence=%lu -> 0x%lx\n",
-                g_WvPresent.LastSubmittedFence, (ULONG)Status);
+        DPRINT("DxgKrnl: wvidpn: primera app Present, drenado SHADOW fence=%lu -> 0x%lx\n",
+               g_WvPresent.LastSubmittedFence, (ULONG)Status);
     }
-
-    g_WvApplicationContexts[Index] = hContext;
-    g_WvApplicationRects[Index] = *DestinationRect;
-    g_WvApplicationContextCount++;
-    DPRINT1("DxgKrnl: wvidpn: SHADOW recorta app ctx=0x%lx rect=[%ld,%ld-%ld,%ld] (activos %lu)\n",
-            (ULONG)hContext,
-            DestinationRect->left, DestinationRect->top,
-            DestinationRect->right, DestinationRect->bottom,
-            g_WvApplicationContextCount);
-    KeReleaseMutex(&g_WvApplicationMutex, FALSE);
 }
 
 VOID
@@ -3030,11 +3130,12 @@ DxgkIntWvReleaseApplicationContext(
     WvLockApplicationContexts();
     for (Index = 0; Index < WV_APPLICATION_CONTEXT_SLOTS; Index++)
     {
-        if (g_WvApplicationContexts[Index] != hContext)
+        if (g_WvApplicationSlots[Index].hContext != hContext)
             continue;
 
-        g_WvApplicationContexts[Index] = 0;
-        RtlZeroMemory(&g_WvApplicationRects[Index], sizeof(g_WvApplicationRects[Index]));
+        WvInvalidateFrontRects(g_WvApplicationSlots[Index].Rects,
+                               g_WvApplicationSlots[Index].RectCount);
+        RtlZeroMemory(&g_WvApplicationSlots[Index], sizeof(g_WvApplicationSlots[Index]));
         if (g_WvApplicationContextCount)
             g_WvApplicationContextCount--;
         if (!g_WvApplicationContextCount && g_WvFront)
@@ -3044,6 +3145,43 @@ DxgkIntWvReleaseApplicationContext(
         break;
     }
     KeReleaseMutex(&g_WvApplicationMutex, FALSE);
+}
+
+VOID
+DxgkIntWvReleaseApplicationWindow(
+    _In_ ULONG_PTR hWindow)
+{
+    ULONG Index;
+    BOOLEAN Released = FALSE;
+
+    if (!hWindow)
+        return;
+
+    WvLockApplicationContexts();
+    for (Index = 0; Index < WV_APPLICATION_CONTEXT_SLOTS; Index++)
+    {
+        if (!g_WvApplicationSlots[Index].hContext ||
+            g_WvApplicationSlots[Index].hWindow != hWindow)
+        {
+            continue;
+        }
+
+        WvInvalidateFrontRects(g_WvApplicationSlots[Index].Rects,
+                               g_WvApplicationSlots[Index].RectCount);
+        RtlZeroMemory(&g_WvApplicationSlots[Index], sizeof(g_WvApplicationSlots[Index]));
+        if (g_WvApplicationContextCount)
+            g_WvApplicationContextCount--;
+        Released = TRUE;
+    }
+    if (Released && !g_WvApplicationContextCount && g_WvFront)
+        RtlFillMemory(g_WvFront, (SIZE_T)g_WvShadowWidth * g_WvShadowHeight * 4, 0xA5);
+    KeReleaseMutex(&g_WvApplicationMutex, FALSE);
+
+    if (Released)
+    {
+        DPRINT1("DxgKrnl: wvidpn: ventana 3D hwnd=%p cerrada/oculta, area invalidada (activos %lu)\n",
+                (PVOID)hWindow, g_WvApplicationContextCount);
+    }
 }
 
 static
@@ -3124,41 +3262,48 @@ DxgkIntWvGetShadowClipRects(
     WvLockApplicationContexts();
     for (App = 0; App < WV_APPLICATION_CONTEXT_SLOTS; App++)
     {
-        if (!g_WvApplicationContexts[App])
+        ULONG Sub;
+
+        if (!g_WvApplicationSlots[App].hContext)
             continue;
 
-        Current = 0;
-        while (Current < Count)
+        for (Sub = 0; Sub < g_WvApplicationSlots[App].RectCount; Sub++)
         {
-            RECT Parts[4];
-            ULONG PartCount = WvSubtractRect(&Rects[Current],
-                                             &g_WvApplicationRects[App],
-                                             Parts);
-            ULONG Part;
+            const RECT *CutRect = &g_WvApplicationSlots[App].Rects[Sub];
 
-            if (PartCount == 1 &&
-                RtlCompareMemory(&Parts[0], &Rects[Current], sizeof(RECT)) == sizeof(RECT))
+            Current = 0;
+            while (Current < Count)
             {
+                RECT Parts[4];
+                ULONG PartCount = WvSubtractRect(&Rects[Current], CutRect, Parts);
+                ULONG Part;
+
+                if (PartCount == 1 &&
+                    RtlCompareMemory(&Parts[0], &Rects[Current], sizeof(RECT)) == sizeof(RECT))
+                {
+                    Current++;
+                    continue;
+                }
+                if (Count - 1 + PartCount > Capacity)
+                {
+                    /* Si se llena el buffer de recorte, conservar la lista
+                     * ya recortada en vez de abortar toda la presentacion. */
+                    Current++;
+                    continue;
+                }
+
+                if (PartCount == 0)
+                {
+                    Rects[Current] = Rects[Count - 1];
+                    Count--;
+                    continue;
+                }
+
+                Rects[Current] = Parts[0];
+                for (Part = 1; Part < PartCount; Part++)
+                    Rects[Count++] = Parts[Part];
                 Current++;
-                continue;
             }
-            if (Count - 1 + PartCount > Capacity)
-            {
-                KeReleaseMutex(&g_WvApplicationMutex, FALSE);
-                return 0;
-            }
-
-            if (PartCount == 0)
-            {
-                Rects[Current] = Rects[Count - 1];
-                Count--;
-                continue;
-            }
-
-            Rects[Current] = Parts[0];
-            for (Part = 1; Part < PartCount; Part++)
-                Rects[Count++] = Parts[Part];
-            Current++;
         }
     }
     KeReleaseMutex(&g_WvApplicationMutex, FALSE);

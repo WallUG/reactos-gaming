@@ -3030,52 +3030,103 @@ DxgWddmPresentDirectInternal(
     PresentArg.Color = pPresent->Color;
     PresentArg.DstRect = pPresent->DstRect;
     PresentArg.SrcRect = pPresent->SrcRect;
-    if (PresentArg.DstRect.right <= PresentArg.DstRect.left ||
-        PresentArg.DstRect.bottom <= PresentArg.DstRect.top)
     {
         ULONG ModeW = 1024, ModeH = 768;
-        DxgkIntWvGetActiveMode(&ModeW, &ModeH);
-        PresentArg.DstRect.left = 0;
-        PresentArg.DstRect.top = 0;
-        PresentArg.DstRect.right = (LONG)ModeW;
-        PresentArg.DstRect.bottom = (LONG)ModeH;
-    }
-    if (PresentArg.SrcRect.right <= PresentArg.SrcRect.left ||
-        PresentArg.SrcRect.bottom <= PresentArg.SrcRect.top)
-    {
-        PresentArg.SrcRect = PresentArg.DstRect;
-    }
-    if (pPresent->SubRectCnt > 0 && pPresent->pSrcSubRects)
-    {
-        PresentArg.SubRectCnt = pPresent->SubRectCnt;
-        PresentArg.pDstSubRects = (const RECT *)(ULONG_PTR)pPresent->pSrcSubRects;
-    }
-    else
-    {
-        DefaultSubRect = PresentArg.DstRect;
-        PresentArg.SubRectCnt = 1;
-        PresentArg.pDstSubRects = &DefaultSubRect;
-    }
-    PresentArg.FlipInterval = pPresent->FlipInterval;
-    {
-        /* Traducir D3DKMT_PRESENTFLAGS (UMD) a DXGK_PRESENTFLAGS (KMD) */
-        ULONG KmdFlags = 0;
-        if (pPresent->Flags.Blt)           KmdFlags |= 0x0001;
-        if (pPresent->Flags.ColorFill)     KmdFlags |= 0x0002;
-        if (pPresent->Flags.Flip)          KmdFlags |= 0x0004;
-        if (pPresent->Flags.FlipDoNotWait) KmdFlags |= 0x0008;
-        if (pPresent->Flags.SrcColorKey)   KmdFlags |= 0x0010;
-        if (pPresent->Flags.DstColorKey)   KmdFlags |= 0x0020;
-        if (pPresent->Flags.LinearToSrgb)  KmdFlags |= 0x0040;
-        if (pPresent->Flags.Rotate)        KmdFlags |= 0x0080;
-        PresentArg.Flags = KmdFlags;
-    }
-    PresentArg.DmaBufferSegmentId = WDDM_APERTURE_SEGMENT;
-    PresentArg.DmaBufferPhysicalAddress = Context->DmaBufferApertureOffset;
+        RECT ClampedSubRects[64];
+        ULONG ClampedCount = 0;
 
-    DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
-    Status = PresentDdi(Context->MiniportContext, &PresentArg);
-    DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
+        DxgkIntWvGetActiveMode(&ModeW, &ModeH);
+
+        if (PresentArg.DstRect.right <= PresentArg.DstRect.left ||
+            PresentArg.DstRect.bottom <= PresentArg.DstRect.top)
+        {
+            PresentArg.DstRect.left = 0;
+            PresentArg.DstRect.top = 0;
+            PresentArg.DstRect.right = (LONG)ModeW;
+            PresentArg.DstRect.bottom = (LONG)ModeH;
+        }
+        if (PresentArg.SrcRect.right <= PresentArg.SrcRect.left ||
+            PresentArg.SrcRect.bottom <= PresentArg.SrcRect.top)
+        {
+            PresentArg.SrcRect.left = 0;
+            PresentArg.SrcRect.top = 0;
+            PresentArg.SrcRect.right = PresentArg.DstRect.right - PresentArg.DstRect.left;
+            PresentArg.SrcRect.bottom = PresentArg.DstRect.bottom - PresentArg.DstRect.top;
+        }
+
+        if (pPresent->SubRectCnt > 0 && pPresent->pSrcSubRects)
+        {
+            const RECT *InRects = (const RECT *)(ULONG_PTR)pPresent->pSrcSubRects;
+            ULONG r;
+
+            for (r = 0; r < pPresent->SubRectCnt && ClampedCount < RTL_NUMBER_OF(ClampedSubRects); r++)
+            {
+                RECT C;
+                C.left = max(InRects[r].left, PresentArg.DstRect.left);
+                C.top = max(InRects[r].top, PresentArg.DstRect.top);
+                C.right = min(InRects[r].right, PresentArg.DstRect.right);
+                C.bottom = min(InRects[r].bottom, PresentArg.DstRect.bottom);
+                if (!pPresent->hDestination)
+                {
+                    if (C.left < 0) C.left = 0;
+                    if (C.top < 0) C.top = 0;
+                    if (C.right > (LONG)ModeW) C.right = (LONG)ModeW;
+                    if (C.bottom > (LONG)ModeH) C.bottom = (LONG)ModeH;
+                }
+                if (C.right > C.left && C.bottom > C.top)
+                    ClampedSubRects[ClampedCount++] = C;
+            }
+
+            if (ClampedCount == 0)
+            {
+                ExFreePoolWithTag(PatchOut, WDDM_TAG);
+                return STATUS_SUCCESS;
+            }
+
+            PresentArg.SubRectCnt = ClampedCount;
+            PresentArg.pDstSubRects = ClampedSubRects;
+        }
+        else
+        {
+            DefaultSubRect = PresentArg.DstRect;
+            if (!pPresent->hDestination)
+            {
+                if (DefaultSubRect.left < 0) DefaultSubRect.left = 0;
+                if (DefaultSubRect.top < 0) DefaultSubRect.top = 0;
+                if (DefaultSubRect.right > (LONG)ModeW) DefaultSubRect.right = (LONG)ModeW;
+                if (DefaultSubRect.bottom > (LONG)ModeH) DefaultSubRect.bottom = (LONG)ModeH;
+            }
+            if (DefaultSubRect.right <= DefaultSubRect.left ||
+                DefaultSubRect.bottom <= DefaultSubRect.top)
+            {
+                ExFreePoolWithTag(PatchOut, WDDM_TAG);
+                return STATUS_SUCCESS;
+            }
+            PresentArg.SubRectCnt = 1;
+            PresentArg.pDstSubRects = &DefaultSubRect;
+        }
+
+        PresentArg.FlipInterval = pPresent->FlipInterval;
+        {
+            /* Traducir D3DKMT_PRESENTFLAGS (UMD) a DXGK_PRESENTFLAGS (KMD) */
+            ULONG KmdFlags = 0;
+            if (pPresent->Flags.Blt)           KmdFlags |= 0x0001;
+            if (pPresent->Flags.ColorFill)     KmdFlags |= 0x0002;
+            if (pPresent->Flags.Flip)          KmdFlags |= 0x0004;
+            if (pPresent->Flags.FlipDoNotWait) KmdFlags |= 0x0008;
+            if (pPresent->Flags.SrcColorKey)   KmdFlags |= 0x0010;
+            if (pPresent->Flags.DstColorKey)   KmdFlags |= 0x0020;
+            if (pPresent->Flags.LinearToSrgb)  KmdFlags |= 0x0040;
+            if (pPresent->Flags.Rotate)        KmdFlags |= 0x0080;
+            PresentArg.Flags = KmdFlags;
+        }
+        PresentArg.DmaBufferSegmentId = WDDM_APERTURE_SEGMENT;
+        PresentArg.DmaBufferPhysicalAddress = Context->DmaBufferApertureOffset;
+
+        DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
+        Status = PresentDdi(Context->MiniportContext, &PresentArg);
+        DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
+    }
 
     if (NT_SUCCESS(Status))
     {
@@ -3213,7 +3264,7 @@ DxgWddmPresentShadow(
     _In_ ULONG Height)
 {
     D3DKMT_PRESENT Present;
-    RECT SubRects[64];
+    RECT SubRects[128];
     ULONG SubRectCount;
 
     if (!Context || !ShadowEntry || !Width || !Height)
@@ -3286,8 +3337,41 @@ DxgWddmPresent(
     ULONG PreviousFence, StagingFence;
     NTSTATUS Status;
 
-    if (Context && pPresent)
-        DxgkIntWvNoteApplicationContext(Context->hContext, &pPresent->DstRect);
+    if (Context && pPresent && !pPresent->hDestination)
+    {
+        const RECT *VisRects = NULL;
+        ULONG VisCount = 0;
+        BOOLEAN IsOccluded = FALSE;
+
+        if (pPresent->SubRectCnt > 0 && pPresent->pSrcSubRects)
+        {
+            const RECT *InRects = (const RECT *)(ULONG_PTR)pPresent->pSrcSubRects;
+
+            if (pPresent->SubRectCnt == 1 &&
+                (InRects[0].right <= InRects[0].left ||
+                 InRects[0].bottom <= InRects[0].top))
+            {
+                IsOccluded = TRUE;
+            }
+            else
+            {
+                VisRects = InRects;
+                VisCount = pPresent->SubRectCnt;
+            }
+        }
+        else
+        {
+            VisRects = &pPresent->DstRect;
+            VisCount = 1;
+        }
+
+        DxgkIntWvNoteApplicationContext(Context->hContext,
+                                        (ULONG_PTR)pPresent->hWindow,
+                                        VisRects,
+                                        VisCount);
+        if (IsOccluded)
+            return STATUS_SUCCESS;
+    }
 
     if (!Context || !pPresent || pPresent->hDestination ||
         !DxgIntCompositorIsRegistered())
