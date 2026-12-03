@@ -89,6 +89,7 @@ typedef struct _MILCORE_COMPOSITOR
     HANDLE SceneSection;
     PVOID Scene;
     MILCORE_COMPOSITOR_CONFIG Config;
+    volatile LONG Enabled;
     HWND WindowHandles[64];
     RECT WindowRects[64];
     ULONG WindowCount;
@@ -465,7 +466,11 @@ MilCoreCompositorComposeFrame(
             UnmapViewOfFile(Header);
         CloseHandle(WindowSection);
     }
-    SetEvent(g_Compositor.FrameComposed);
+    /* Solo el evento FrameReady tiene un cliente esperando este ack. Un
+     * frame periodico no debe dejar un ack antiguo que libere el siguiente
+     * handover antes de que su escena este compuesta. */
+    if (!PresentToScreen)
+        SetEvent(g_Compositor.FrameComposed);
 }
 
 /*
@@ -529,7 +534,11 @@ MilCoreCompositorThread(
 
         if (Wait == WAIT_TIMEOUT)
         {
-            MilCoreCompositorComposeFrame(TRUE);
+            /* Mientras esta OFF, el escritorio y las aplicaciones usan el
+             * fallback directo. No copiar ni presentar una escena que el
+             * kernel rechazaria con STATUS_NOT_FOUND. */
+            if (InterlockedCompareExchange(&g_Compositor.Enabled, 0, 0))
+                MilCoreCompositorComposeFrame(TRUE);
             continue;
         }
 
@@ -639,6 +648,7 @@ MilCoreCompositor_SetEnabled(
         MilCoreCompositorFail("cambiar el estado experimental");
         return FALSE;
     }
+    InterlockedExchange(&g_Compositor.Enabled, Enabled ? 1 : 0);
     MilCoreCompositorTrace("compositor: %s\n", Enabled ? "ON" : "OFF");
     return TRUE;
 }

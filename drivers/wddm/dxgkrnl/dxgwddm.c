@@ -3314,7 +3314,6 @@ DxgWddmPresent(
     PDXGKRNL_ALLOCATION_ENTRY Source;
     PDXGKRNL_ALLOCATION_ENTRY StagingEntry = NULL;
     D3DKMT_PRESENT StageRequest;
-    D3DKMT_PRESENT ComposedRequest;
     D3DKMT_HANDLE StagingHandle = 0;
     WDDM_ARG_PRESENT ComposeArgs;
     RECT SourceRect;
@@ -3410,21 +3409,20 @@ DxgWddmPresent(
 
     if (NT_SUCCESS(Status))
     {
-        ComposedRequest = *pPresent;
-        ComposedRequest.hSource = StagingHandle;
-        ComposedRequest.SrcRect.left = 0;
-        ComposedRequest.SrcRect.top = 0;
-        ComposedRequest.SrcRect.right = (LONG)Width;
-        ComposedRequest.SrcRect.bottom = (LONG)Height;
-        {
-            DXGKRNL_COMPOSITOR_PRESENT PresentScene;
+        DXGKRNL_COMPOSITOR_PRESENT PresentScene;
+        ULONG SceneWidth = WDDM_STAGING_WIDTH;
+        ULONG SceneHeight = WDDM_STAGING_HEIGHT;
 
-            PresentScene.Size = sizeof(PresentScene);
-            PresentScene.Width = Width;
-            PresentScene.Height = Height;
-            PresentScene.Sequence = (ULONG)ComposedRequest.hSource;
-            Status = DxgkIntCompositorPresent(&PresentScene);
-        }
+        /* La ventana ya se compuso dentro de una escena de escritorio. Las
+         * dimensiones de su staging no describen la seccion de escena: si se
+         * usan aqui, el modo ventana falla la validacion y vuelve al Present
+         * directo, saltandose z-order y alternando con los frames compuestos. */
+        DxgkIntWvGetActiveMode(&SceneWidth, &SceneHeight);
+        PresentScene.Size = sizeof(PresentScene);
+        PresentScene.Width = SceneWidth;
+        PresentScene.Height = SceneHeight;
+        PresentScene.Sequence = (ULONG)(ULONG_PTR)pPresent->hSource;
+        Status = DxgkIntCompositorPresent(&PresentScene);
     }
 
     DxgWddmUnlockCompositor();

@@ -2415,7 +2415,15 @@ WvFillPrimary(
                 RtlFillMemory(g_WvFront, (SIZE_T)Width * Height * 4, 0xA5);
             }
 
-            if (g_WvShadowGpuReady)
+            if (g_WvShadowGpuReady && DxgIntCompositorIsRegistered())
+            {
+                /* Con DWM activo la escena compuesta es la unica fuente de
+                 * scanout. Presentar aqui tambien la sombra GDI alterna dos
+                 * imagenes distintas y produce parpadeo. Al desactivar DWM,
+                 * el siguiente ProbeShadowChanged restaura este fallback. */
+                Written = 0;
+            }
+            else if (g_WvShadowGpuReady)
             {
                 Written = DxgkIntProbeShadowChanged(g_WvShadow, g_WvFront,
                                                     Width, Height, Width);
