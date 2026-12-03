@@ -29,6 +29,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: nt6-release-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   ARCH: i386
   DLLVER: '0x600'
