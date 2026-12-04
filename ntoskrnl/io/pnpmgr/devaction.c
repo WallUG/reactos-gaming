@@ -1782,10 +1782,33 @@ IopSendRemoveChildDevices(PDEVICE_NODE ParentDeviceNode)
     ChildDeviceNode = ParentDeviceNode->Child;
     while (ChildDeviceNode != NULL)
     {
+        PDEVICE_OBJECT ChildPdo;
+        BOOLEAN AlreadyRemoved;
+        BOOLEAN DerefOnly = FALSE;
+
         NextDeviceNode = ChildDeviceNode->Sibling;
+        ChildPdo = ChildDeviceNode->PhysicalDeviceObject;
+        AlreadyRemoved = (ChildDeviceNode->State == DeviceNodeRemoved);
+        if (!AlreadyRemoved)
+        {
+            /* The parent FDO is being removed, so its child PDOs will be deleted. */
+            ChildDeviceNode->Flags |= DNF_DEVICE_GONE;
+        }
+        else if (!(ChildDeviceNode->Flags & DNF_DEVICE_GONE))
+        {
+            ChildDeviceNode->Flags |= DNF_DEVICE_GONE;
+            DerefOnly = TRUE;
+        }
         KeReleaseSpinLock(&IopDeviceTreeLock, OldIrql);
 
-        IopSendRemoveDevice(ChildDeviceNode->PhysicalDeviceObject);
+        if (!AlreadyRemoved)
+        {
+            IopSendRemoveDevice(ChildPdo);
+        }
+        else if (DerefOnly)
+        {
+            ObDereferenceObject(ChildPdo);
+        }
 
         ChildDeviceNode = NextDeviceNode;
 
@@ -1927,6 +1950,11 @@ IopQueryRemoveChildDevices(PDEVICE_NODE ParentDeviceNode, BOOLEAN Force)
     while (ChildDeviceNode != NULL)
     {
         NextDeviceNode = ChildDeviceNode->Sibling;
+        if (ChildDeviceNode->State == DeviceNodeRemoved)
+        {
+            ChildDeviceNode = NextDeviceNode;
+            continue;
+        }
         KeReleaseSpinLock(&IopDeviceTreeLock, OldIrql);
         PiSetDevNodeState(ChildDeviceNode, DeviceNodeAwaitingQueuedRemoval);
 
