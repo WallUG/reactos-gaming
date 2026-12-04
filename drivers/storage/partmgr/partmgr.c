@@ -1150,18 +1150,27 @@ FdoHandleSurpriseRemoval(
 
     // all enumerated child devices should receive IRP_MN_REMOVE_DEVICE
     // removing only non-enumerated ones here
-    for (PSINGLE_LIST_ENTRY curEntry = FdoExtension->PartitionList.Next;
-         curEntry != NULL;
-         curEntry = curEntry->Next)
+    PSINGLE_LIST_ENTRY prevEntry = &FdoExtension->PartitionList;
+    PSINGLE_LIST_ENTRY curEntry = FdoExtension->PartitionList.Next;
+    while (curEntry != NULL)
     {
+        PSINGLE_LIST_ENTRY nextEntry = curEntry->Next;
         PPARTITION_EXTENSION partExt = CONTAINING_RECORD(curEntry,
                                                          PARTITION_EXTENSION,
                                                          ListEntry);
 
-        if (partExt->IsEnumerated)
+        if (!partExt->IsEnumerated)
         {
+            prevEntry->Next = nextEntry;
+            partExt->Attached = FALSE;
             PartitionHandleRemove(partExt, TRUE);
         }
+        else
+        {
+            prevEntry = curEntry;
+        }
+
+        curEntry = nextEntry;
     }
 
     // Send the IRP down the stack

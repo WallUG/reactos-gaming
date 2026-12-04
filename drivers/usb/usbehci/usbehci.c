@@ -1871,8 +1871,7 @@ EHCI_LinkTransferToQueue(IN PEHCI_EXTENSION EhciExtension,
         QH->sqh.HwQH.NextTD = NextTD->PhysicalAddress;
         QH->sqh.HwQH.AlternateNextTD = NextTD->HwTD.AlternateNextTD;
 
-        QH->sqh.HwQH.Token.Status = (UCHAR)~(EHCI_TOKEN_STATUS_ACTIVE |
-                                             EHCI_TOKEN_STATUS_HALTED);
+        QH->sqh.HwQH.Token.Status = 0;
 
         QH->sqh.HwQH.Token.TransferBytes = 0;
 
@@ -2513,8 +2512,7 @@ EHCI_AbortAsyncTransfer(IN PEHCI_EXTENSION EhciExtension,
         QH->sqh.HwQH.AlternateNextTD = TD->HwTD.AlternateNextTD;
 
         QH->sqh.HwQH.Token.TransferBytes = 0;
-        QH->sqh.HwQH.Token.Status = (UCHAR)~(EHCI_TOKEN_STATUS_ACTIVE |
-                                             EHCI_TOKEN_STATUS_HALTED);
+        QH->sqh.HwQH.Token.Status = 0;
 
         EhciEndpoint->HcdHeadP = TD;
     }
@@ -2563,7 +2561,7 @@ EHCI_AbortAsyncTransfer(IN PEHCI_EXTENSION EhciExtension,
         {
             QH->sqh.HwQH.CurrentTD = EhciEndpoint->DmaBufferPA;
 
-            QH->sqh.HwQH.Token.Status = (UCHAR)~EHCI_TOKEN_STATUS_ACTIVE;
+            QH->sqh.HwQH.Token.Status &= (UCHAR)~EHCI_TOKEN_STATUS_ACTIVE;
             QH->sqh.HwQH.Token.TransferBytes = 0;
 
             QH->sqh.HwQH.NextTD = NextTD;
@@ -3441,8 +3439,11 @@ EHCI_SetEndpointDataToggle(IN PVOID ehciExtension,
                            IN PVOID ehciEndpoint,
                            IN ULONG DataToggle)
 {
+    PEHCI_EXTENSION EhciExtension = ehciExtension;
     PEHCI_ENDPOINT EhciEndpoint;
     ULONG TransferType;
+    PEHCI_HCD_QH QH;
+    BOOLEAN IsScheduled;
 
     EhciEndpoint = ehciEndpoint;
 
@@ -3455,7 +3456,17 @@ EHCI_SetEndpointDataToggle(IN PVOID ehciExtension,
     if (TransferType == USBPORT_TRANSFER_TYPE_BULK ||
         TransferType == USBPORT_TRANSFER_TYPE_INTERRUPT)
     {
-        EhciEndpoint->QH->sqh.HwQH.Token.DataToggle = DataToggle;
+        QH = EhciEndpoint->QH;
+        IsScheduled = (QH->sqh.QhFlags & EHCI_QH_FLAG_IN_SCHEDULE) &&
+                      EHCI_HardwarePresent(EhciExtension, 0);
+
+        if (IsScheduled)
+            EHCI_LockQH(EhciExtension, QH, TransferType);
+
+        QH->sqh.HwQH.Token.DataToggle = DataToggle;
+
+        if (IsScheduled)
+            EHCI_UnlockQH(EhciExtension, QH);
     }
 }
 
@@ -3489,9 +3500,11 @@ EHCI_SetEndpointStatus(IN PVOID ehciExtension,
                        IN PVOID ehciEndpoint,
                        IN ULONG EndpointStatus)
 {
+    PEHCI_EXTENSION EhciExtension = ehciExtension;
     PEHCI_ENDPOINT EhciEndpoint;
     ULONG TransferType;
     PEHCI_HCD_QH QH;
+    BOOLEAN IsScheduled;
 
     EhciEndpoint = ehciEndpoint;
 
@@ -3509,7 +3522,21 @@ EHCI_SetEndpointStatus(IN PVOID ehciExtension,
             EhciEndpoint->EndpointStatus &= ~USBPORT_ENDPOINT_HALT;
 
             QH = EhciEndpoint->QH;
-            QH->sqh.HwQH.Token.Status &= (UCHAR)~EHCI_TOKEN_STATUS_HALTED;
+            IsScheduled = (QH->sqh.QhFlags & EHCI_QH_FLAG_IN_SCHEDULE) &&
+                          EHCI_HardwarePresent(EhciExtension, 0);
+
+            if (IsScheduled)
+                EHCI_LockQH(EhciExtension, QH, TransferType);
+
+            QH->sqh.HwQH.Token.ErrorCounter = 0;
+            QH->sqh.HwQH.Token.Status &= (UCHAR)~(EHCI_TOKEN_STATUS_HALTED |
+                                                  EHCI_TOKEN_STATUS_DATA_BUFFER_ERROR |
+                                                  EHCI_TOKEN_STATUS_BABBLE_DETECTED |
+                                                  EHCI_TOKEN_STATUS_TRANSACTION_ERROR |
+                                                  EHCI_TOKEN_STATUS_MISSED_MICROFRAME);
+
+            if (IsScheduled)
+                EHCI_UnlockQH(EhciExtension, QH);
 
             return;
         }

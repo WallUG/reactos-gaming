@@ -93,5 +93,6 @@ extern HRESULT STDMETHODCALLTYPE MouseKeys_Message(_In_ CSysTray * pSysTray, UIN
 #define VOLUME_TIMER_ID  3
 #define HOTPLUG_TIMER_ID 4
 #define HOTPLUG_DEVICE_TIMER_ID 5
+#define HOTPLUG_BALLOON_TIMER_ID 6
 
 #endif /* _STOBJECT_PRECOMP_H_ */

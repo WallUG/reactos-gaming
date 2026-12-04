@@ -56,7 +56,7 @@ ProcessTargetDeviceEvent(
 //                               WM_DEVICECHANGE,
 //                               DBT_DEVNODES_CHANGED,
 //                               0);
-        SendMessageW(HWND_BROADCAST, WM_DEVICECHANGE, DBT_DEVNODES_CHANGED, 0);
+        PostMessageW(HWND_BROADCAST, WM_DEVICECHANGE, DBT_DEVNODES_CHANGED, 0);
     }
     else if (UuidEqual(&PnpEvent->EventGuid, (UUID*)&GUID_DEVICE_EJECT_VETOED, &RpcStatus))
     {
@@ -78,7 +78,7 @@ ProcessTargetDeviceEvent(
 //                                WM_DEVICECHANGE,
 //                                DBT_DEVNODES_CHANGED,
 //                                0);
-        SendMessageW(HWND_BROADCAST, WM_DEVICECHANGE, DBT_DEVNODES_CHANGED, 0);
+        PostMessageW(HWND_BROADCAST, WM_DEVICECHANGE, DBT_DEVNODES_CHANGED, 0);
     }
     else if (UuidEqual(&PnpEvent->EventGuid, (UUID*)&GUID_DEVICE_SURPRISE_REMOVAL, &RpcStatus))
     {
@@ -92,7 +92,7 @@ ProcessTargetDeviceEvent(
 //                                WM_DEVICECHANGE,
 //                                DBT_DEVNODES_CHANGED,
 //                                0);
-        SendMessageW(HWND_BROADCAST, WM_DEVICECHANGE, DBT_DEVNODES_CHANGED, 0);
+        PostMessageW(HWND_BROADCAST, WM_DEVICECHANGE, DBT_DEVNODES_CHANGED, 0);
     }
     else if (UuidEqual(&PnpEvent->EventGuid, (UUID*)&GUID_DEVICE_REMOVAL_VETOED, &RpcStatus))
     {
@@ -170,7 +170,14 @@ ProcessDeviceClassChangeEvent(
 
             if ((pNotifyData->ulFlags & DEVICE_NOTIFY_SERVICE_HANDLE) == DEVICE_NOTIFY_WINDOW_HANDLE)
             {
-                SendMessageW((HANDLE)pNotifyData->hRecipient, WM_DEVICECHANGE, (WPARAM)dwEventType, (LPARAM)pEventData);
+                DWORD_PTR dwResult = 0;
+                SendMessageTimeoutW((HWND)pNotifyData->hRecipient,
+                                    WM_DEVICECHANGE,
+                                    (WPARAM)dwEventType,
+                                    (LPARAM)pEventData,
+                                    SMTO_ABORTIFHUNG | SMTO_NORMAL,
+                                    2000,
+                                    &dwResult);
             }
             else if ((pNotifyData->ulFlags & DEVICE_NOTIFY_SERVICE_HANDLE) == DEVICE_NOTIFY_SERVICE_HANDLE)
             {
@@ -201,7 +208,7 @@ ProcessDeviceInstallEvent(
 
     if (QueueDeviceInstall(PnpEvent->InstallDevice.DeviceId))
     {
-        SendMessageW(HWND_BROADCAST, WM_DEVICECHANGE, DBT_DEVNODES_CHANGED, 0);
+        PostMessageW(HWND_BROADCAST, WM_DEVICECHANGE, DBT_DEVNODES_CHANGED, 0);
     }
 }
 
