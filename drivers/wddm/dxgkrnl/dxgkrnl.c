@@ -265,6 +265,54 @@ DxgkDispatchDeviceControl(
     }
 
     if (DeviceObject == g_DxgkrnlDeviceObject &&
+        Stack->Parameters.DeviceIoControl.IoControlCode == IOCTL_VIDEO_DDI_GET_DISPLAY_MODES)
+    {
+        PDXGKRNL_DISPLAY_MODES Modes = Irp->UserBuffer;
+        ULONG Length = Stack->Parameters.DeviceIoControl.OutputBufferLength;
+        NTSTATUS ModeStatus;
+
+        if (!Modes || Length < sizeof(DXGKRNL_DISPLAY_MODES) ||
+            Irp->RequestorMode != KernelMode ||
+            (ULONG_PTR)Modes < (ULONG_PTR)MmHighestUserAddress)
+        {
+            ModeStatus = STATUS_INVALID_DEVICE_REQUEST;
+        }
+        else
+        {
+            ModeStatus = DxgkIntWvGetDisplayModes(Modes);
+        }
+
+        Irp->IoStatus.Status = ModeStatus;
+        Irp->IoStatus.Information = NT_SUCCESS(ModeStatus) ? sizeof(DXGKRNL_DISPLAY_MODES) : 0;
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+        return ModeStatus;
+    }
+
+    if (DeviceObject == g_DxgkrnlDeviceObject &&
+        Stack->Parameters.DeviceIoControl.IoControlCode == IOCTL_VIDEO_DDI_SET_DISPLAY_MODE)
+    {
+        PDXGKRNL_SET_DISPLAY_MODE Req = Irp->UserBuffer;
+        ULONG Length = Stack->Parameters.DeviceIoControl.OutputBufferLength;
+        NTSTATUS ModeStatus;
+
+        if (!Req || Length < sizeof(DXGKRNL_SET_DISPLAY_MODE) ||
+            Irp->RequestorMode != KernelMode ||
+            (ULONG_PTR)Req < (ULONG_PTR)MmHighestUserAddress)
+        {
+            ModeStatus = STATUS_INVALID_DEVICE_REQUEST;
+        }
+        else
+        {
+            ModeStatus = DxgkIntWvSetDisplayMode(Req);
+        }
+
+        Irp->IoStatus.Status = ModeStatus;
+        Irp->IoStatus.Information = NT_SUCCESS(ModeStatus) ? sizeof(DXGKRNL_SET_DISPLAY_MODE) : 0;
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+        return ModeStatus;
+    }
+
+    if (DeviceObject == g_DxgkrnlDeviceObject &&
         Stack->Parameters.DeviceIoControl.IoControlCode == IOCTL_VIDEO_DDI_GET_OS_NDDI_VERSION)
     {
         PULONG Version = Irp->UserBuffer;

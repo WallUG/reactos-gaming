@@ -43,6 +43,40 @@
 #define IOCTL_VIDEO_DDI_RELEASE_RETIRED_SHADOW \
 	CTL_CODE( FILE_DEVICE_VIDEO, 0x14, METHOD_NEITHER, FILE_ANY_ACCESS  )
 
+/* Enumera los modos soportados por el monitor conectado al adaptador WDDM. */
+#define IOCTL_VIDEO_DDI_GET_DISPLAY_MODES \
+	CTL_CODE( FILE_DEVICE_VIDEO, 0x15, METHOD_NEITHER, FILE_ANY_ACCESS  )
+
+/* Solicita un cambio de resolucion al adaptador WDDM y espera la nueva sombra. */
+#define IOCTL_VIDEO_DDI_SET_DISPLAY_MODE \
+	CTL_CODE( FILE_DEVICE_VIDEO, 0x16, METHOD_NEITHER, FILE_ANY_ACCESS  )
+
+#define DXGKRNL_MAX_DISPLAY_MODES 32
+
+typedef struct _DXGKRNL_DISPLAY_MODE_ENTRY
+{
+    ULONG Width;
+    ULONG Height;
+    ULONG BitsPerPixel;
+    ULONG Frequency;
+} DXGKRNL_DISPLAY_MODE_ENTRY, *PDXGKRNL_DISPLAY_MODE_ENTRY;
+
+typedef struct _DXGKRNL_DISPLAY_MODES
+{
+    ULONG Size;
+    ULONG Count;
+    DXGKRNL_DISPLAY_MODE_ENTRY Modes[DXGKRNL_MAX_DISPLAY_MODES];
+} DXGKRNL_DISPLAY_MODES, *PDXGKRNL_DISPLAY_MODES;
+
+typedef struct _DXGKRNL_SET_DISPLAY_MODE
+{
+    ULONG Size;
+    ULONG Width;
+    ULONG Height;
+    ULONG Frequency;
+    ULONG Generation;
+} DXGKRNL_SET_DISPLAY_MODE, *PDXGKRNL_SET_DISPLAY_MODE;
+
 typedef struct _DXGKRNL_SHADOW_PRIMARY
 {
     ULONG Size;

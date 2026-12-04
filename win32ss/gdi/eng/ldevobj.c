@@ -581,53 +581,86 @@ LDEVOBJ_bBuildDevmodeList(
         return TRUE;
     ASSERT(pGraphicsDevice->pDevModeList == NULL);
 
-    pwsz = pGraphicsDevice->pDiplayDrivers;
-
-    /* Loop through the driver names
-     * This is a REG_MULTI_SZ string */
-    for (; *pwsz; pwsz += wcslen(pwsz) + 1)
+    /* Con un adaptador WDDM activo, CDD obtiene los modos reales del monitor
+     * directamente desde dxgkrnl en lugar del driver VGA/VBE heredado. */
+    cbSize = CddGetModes(&pdm);
+    if (cbSize)
     {
-        /* Get the mode list from the driver */
-        TRACE("Trying driver: %ls\n", pwsz);
-        cbSize = LDEVOBJ_ulGetDriverModes(pwsz, pGraphicsDevice->DeviceObject, &pdm);
-        if (!cbSize)
-        {
-            WARN("Driver %ls returned no valid mode\n", pwsz);
-            continue;
-        }
-
-        /* Add space for the header */
         cbFull = cbSize + FIELD_OFFSET(DEVMODEINFO, adevmode);
-
-        /* Allocate a buffer for the DEVMODE array */
         pdminfo = ExAllocatePoolWithTag(PagedPool, cbFull, GDITAG_DEVMODE);
-        if (!pdminfo)
+        if (pdminfo)
         {
-            ERR("Could not allocate devmodeinfo\n");
+            pdminfo->cbdevmode = cbSize;
+            RtlCopyMemory(pdminfo->adevmode, pdm, cbSize);
             ExFreePoolWithTag(pdm, GDITAG_DEVMODE);
-            continue;
+
+            pdminfo->pdmiNext = pGraphicsDevice->pdevmodeInfo;
+            pGraphicsDevice->pdevmodeInfo = pdminfo;
+
+            pdmEnd = (DEVMODEW*)((PCHAR)pdminfo->adevmode + pdminfo->cbdevmode);
+            for (pdm = pdminfo->adevmode;
+                 (pdm + 1 <= pdmEnd) && (pdm->dmSize != 0);
+                 pdm = (DEVMODEW*)((PCHAR)pdm + pdm->dmSize + pdm->dmDriverExtra))
+            {
+                cModes++;
+            }
         }
-
-        pdminfo->cbdevmode = cbSize;
-        RtlCopyMemory(pdminfo->adevmode, pdm, cbSize);
-        ExFreePoolWithTag(pdm, GDITAG_DEVMODE);
-
-        /* Attach the mode info to the device */
-        pdminfo->pdmiNext = pGraphicsDevice->pdevmodeInfo;
-        pGraphicsDevice->pdevmodeInfo = pdminfo;
-
-        /* Loop all DEVMODEs */
-        pdmEnd = (DEVMODEW*)((PCHAR)pdminfo->adevmode + pdminfo->cbdevmode);
-        for (pdm = pdminfo->adevmode;
-             (pdm + 1 <= pdmEnd) && (pdm->dmSize != 0);
-             pdm = (DEVMODEW*)((PCHAR)pdm + pdm->dmSize + pdm->dmDriverExtra))
+        else
         {
-            /* Count this DEVMODE */
-            cModes++;
+            ExFreePoolWithTag(pdm, GDITAG_DEVMODE);
+        }
+    }
 
-            /* Some drivers like the VBox driver don't fill the dmDeviceName
-               with the name of the display driver. So fix that here. */
-            RtlStringCbCopyW(pdm->dmDeviceName, sizeof(pdm->dmDeviceName), pwsz);
+    if (cModes == 0)
+    {
+        pwsz = pGraphicsDevice->pDiplayDrivers;
+
+        /* Loop through the driver names
+         * This is a REG_MULTI_SZ string */
+        for (; *pwsz; pwsz += wcslen(pwsz) + 1)
+        {
+            /* Get the mode list from the driver */
+            TRACE("Trying driver: %ls\n", pwsz);
+            cbSize = LDEVOBJ_ulGetDriverModes(pwsz, pGraphicsDevice->DeviceObject, &pdm);
+            if (!cbSize)
+            {
+                WARN("Driver %ls returned no valid mode\n", pwsz);
+                continue;
+            }
+
+            /* Add space for the header */
+            cbFull = cbSize + FIELD_OFFSET(DEVMODEINFO, adevmode);
+
+            /* Allocate a buffer for the DEVMODE array */
+            pdminfo = ExAllocatePoolWithTag(PagedPool, cbFull, GDITAG_DEVMODE);
+            if (!pdminfo)
+            {
+                ERR("Could not allocate devmodeinfo\n");
+                ExFreePoolWithTag(pdm, GDITAG_DEVMODE);
+                continue;
+            }
+
+            pdminfo->cbdevmode = cbSize;
+            RtlCopyMemory(pdminfo->adevmode, pdm, cbSize);
+            ExFreePoolWithTag(pdm, GDITAG_DEVMODE);
+
+            /* Attach the mode info to the device */
+            pdminfo->pdmiNext = pGraphicsDevice->pdevmodeInfo;
+            pGraphicsDevice->pdevmodeInfo = pdminfo;
+
+            /* Loop all DEVMODEs */
+            pdmEnd = (DEVMODEW*)((PCHAR)pdminfo->adevmode + pdminfo->cbdevmode);
+            for (pdm = pdminfo->adevmode;
+                 (pdm + 1 <= pdmEnd) && (pdm->dmSize != 0);
+                 pdm = (DEVMODEW*)((PCHAR)pdm + pdm->dmSize + pdm->dmDriverExtra))
+            {
+                /* Count this DEVMODE */
+                cModes++;
+
+                /* Some drivers like the VBox driver don't fill the dmDeviceName
+                   with the name of the display driver. So fix that here. */
+                RtlStringCbCopyW(pdm->dmDeviceName, sizeof(pdm->dmDeviceName), pwsz);
+            }
         }
     }
 

@@ -368,6 +368,8 @@ DxgkIntProbeVramBlit(
     _In_ ULONG Stride);
 
 struct _DXGKRNL_SHADOW_PRIMARY;
+struct _DXGKRNL_DISPLAY_MODES;
+struct _DXGKRNL_SET_DISPLAY_MODE;
 NTSTATUS
 DxgkIntWvPresentComposedScene(
     _In_ const VOID *Pixels,
@@ -377,6 +379,14 @@ DxgkIntWvPresentComposedScene(
 NTSTATUS
 DxgkIntWvGetShadow(
     _Out_ struct _DXGKRNL_SHADOW_PRIMARY *Shadow);
+
+NTSTATUS
+DxgkIntWvGetDisplayModes(
+    _Out_ struct _DXGKRNL_DISPLAY_MODES *Modes);
+
+NTSTATUS
+DxgkIntWvSetDisplayMode(
+    _Inout_ struct _DXGKRNL_SET_DISPLAY_MODE *Request);
 
 VOID
 DxgkIntWvGetActiveMode(

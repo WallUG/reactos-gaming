@@ -741,11 +741,28 @@ PDEVOBJ_bSwitchModeUnsafe(
     PPDEVOBJ ppdevTmp;
     PSURFACE pSurface;
     BOOL retval = FALSE;
+    BOOL bCddModeChanged = FALSE;
+    ULONG ulCddWidth = 0, ulCddHeight = 0;
 
     DPRINT1("PDEVOBJ_bSwitchMode, ppdev = %p, pSurface = %p\n", ppdev, ppdev->pSurface);
 
     // Lookup the GraphicsDevice + select DEVMODE
     // pdm = LDEVOBJ_bProbeAndCaptureDevmode(ppdev, pdm);
+
+    /* Si CDD/WDDM esta activo y el modo solicitado difiere de la sombra actual,
+     * pedir a dxgkrnl el VidPn modeset real antes de crear el nuevo PDEV. */
+    if (pdm &&
+        CddQueryShadow(&ulCddWidth, &ulCddHeight, NULL, NULL) &&
+        (pdm->dmPelsWidth != ulCddWidth || pdm->dmPelsHeight != ulCddHeight))
+    {
+        if (!CddSetDisplayMode(pdm->dmPelsWidth, pdm->dmPelsHeight, pdm->dmDisplayFrequency))
+        {
+            DPRINT1("PDEVOBJ_bSwitchMode: CddSetDisplayMode(%lux%lu) failed\n",
+                    pdm->dmPelsWidth, pdm->dmPelsHeight);
+            goto leave;
+        }
+        bCddModeChanged = TRUE;
+    }
 
     /* 1. Temporarily disable the current PDEV and reset video to its default mode */
     if (!PDEVOBJ_bDisableDisplay(ppdev))
@@ -791,6 +808,9 @@ PDEVOBJ_bSwitchModeUnsafe(
 
     /* Release temp PDEV */
     PDEVOBJ_vRelease(ppdevTmp);
+
+    if (bCddModeChanged)
+        CddReleaseRetiredShadow();
 
     /* Re-initialize DirectDraw data */
     ppdev->pEDDgpl->hDev = (HDEV)ppdev;

@@ -2655,6 +2655,7 @@ WvModesetThread(
 
         KeWaitForSingleObject(&g_WvModesetMutex, Executive, KernelMode, FALSE, NULL);
         g_WvModesetPending = 0;
+        KeClearEvent(&g_WvModesetEvent);
         Request = g_WvRequest;
         KeReleaseMutex(&g_WvModesetMutex, FALSE);
 
@@ -2723,7 +2724,7 @@ DxgkIntWvScheduleModeset(
     /* La primera creacion de PDEV puede ocurrir antes de que el worker
      * empiece el VidPn. La sombra inicial debe existir ya para CddQueryShadow;
      * los modos posteriores se crean al procesar cada solicitud. */
-    if (!WvAllocateShadow(Width, Height))
+    if (!g_WvModesetThreadStarted && !WvAllocateShadow(Width, Height))
     {
         DPRINT1("DxgKrnl: wvidpn: no se pudo reservar la sombra inicial %lux%lu\n",
                 Width, Height);
@@ -2956,6 +2957,168 @@ DxgkIntWvGetActiveMode(
         *Width = g_WvShadowWidth ? g_WvShadowWidth : 1024;
     if (Height)
         *Height = g_WvShadowHeight ? g_WvShadowHeight : 768;
+}
+
+static
+VOID
+WvAddDisplayModeUnique(
+    _Inout_ PDXGKRNL_DISPLAY_MODES Modes,
+    _In_ ULONG Width,
+    _In_ ULONG Height,
+    _In_ ULONG Frequency)
+{
+    ULONG i;
+
+    if (!Width || !Height || Modes->Count >= DXGKRNL_MAX_DISPLAY_MODES)
+        return;
+
+    if (!Frequency)
+        Frequency = 60;
+
+    for (i = 0; i < Modes->Count; i++)
+    {
+        if (Modes->Modes[i].Width == Width &&
+            Modes->Modes[i].Height == Height &&
+            Modes->Modes[i].Frequency == Frequency)
+        {
+            return;
+        }
+    }
+
+    Modes->Modes[Modes->Count].Width = Width;
+    Modes->Modes[Modes->Count].Height = Height;
+    Modes->Modes[Modes->Count].BitsPerPixel = 32;
+    Modes->Modes[Modes->Count].Frequency = Frequency;
+    Modes->Count++;
+}
+
+NTSTATUS
+DxgkIntWvGetDisplayModes(
+    _Out_ struct _DXGKRNL_DISPLAY_MODES *Modes)
+{
+    ULONG Count, i;
+
+    if (!Modes)
+        return STATUS_INVALID_PARAMETER;
+
+    if (!g_WvShadow)
+        return STATUS_DEVICE_NOT_READY;
+
+    RtlZeroMemory(Modes, sizeof(*Modes));
+    Modes->Size = sizeof(*Modes);
+
+    Count = DxgkIntWvGetMonitorModeCount();
+    for (i = 0; i < Count; i++)
+    {
+        ULONG W = 0, H = 0, Num = 0, Den = 0, Freq = 60;
+
+        if (!DxgkIntWvGetMonitorMode(i, &W, &H, &Num, &Den))
+            continue;
+        if (Den)
+            Freq = (Num + Den / 2) / Den;
+        if (Freq < 50 || Freq > 240)
+            Freq = 60;
+
+        WvAddDisplayModeUnique(Modes, W, H, Freq);
+    }
+
+    /* Asegurar que el modo activo actual siempre forme parte de la lista. */
+    if (g_WvShadowWidth && g_WvShadowHeight)
+        WvAddDisplayModeUnique(Modes, g_WvShadowWidth, g_WvShadowHeight, g_WvShadowFrequency);
+
+    return Modes->Count ? STATUS_SUCCESS : STATUS_DEVICE_NOT_READY;
+}
+
+NTSTATUS
+DxgkIntWvSetDisplayMode(
+    _Inout_ struct _DXGKRNL_SET_DISPLAY_MODE *Request)
+{
+    ULONG Count, i, OldGen, Gen, MatchedFreq = 0;
+    BOOLEAN Found = FALSE;
+
+    if (!Request || Request->Size < sizeof(*Request) || !Request->Width || !Request->Height)
+        return STATUS_INVALID_PARAMETER;
+
+    if (!g_WvShadow || !g_WvModesetThreadStarted)
+        return STATUS_DEVICE_NOT_READY;
+
+    if (DxgIntCompositorIsRegistered() &&
+        (Request->Width != 1024 || Request->Height != 768))
+    {
+        DPRINT1("DxgKrnl: wvidpn: cambio de modo %lux%lu rechazado con DWM fijo 1024x768\n",
+                Request->Width, Request->Height);
+        return STATUS_NOT_SUPPORTED;
+    }
+
+    if (g_WvShadowWidth == Request->Width && g_WvShadowHeight == Request->Height)
+    {
+        Request->Generation = g_WvShadowGeneration;
+        return STATUS_SUCCESS;
+    }
+
+    Count = DxgkIntWvGetMonitorModeCount();
+    for (i = 0; i < Count; i++)
+    {
+        ULONG W = 0, H = 0, Num = 0, Den = 0;
+
+        if (DxgkIntWvGetMonitorMode(i, &W, &H, &Num, &Den) &&
+            W == Request->Width && H == Request->Height)
+        {
+            Found = TRUE;
+            if (Den)
+                MatchedFreq = (Num + Den / 2) / Den;
+            break;
+        }
+    }
+
+    if (!Found)
+    {
+        DPRINT1("DxgKrnl: wvidpn: modo solicitado %lux%lu no figura en los %lu modos del monitor\n",
+                Request->Width, Request->Height, Count);
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    WvEnsureModesetInitialized();
+
+    KeWaitForSingleObject(&g_WvModesetMutex, Executive, KernelMode, FALSE, NULL);
+    if (!g_WvRequest.Context || !g_WvRequest.TargetId)
+    {
+        KeReleaseMutex(&g_WvModesetMutex, FALSE);
+        return STATUS_DEVICE_NOT_READY;
+    }
+
+    OldGen = g_WvShadowGeneration;
+    g_WvRequest.Width = Request->Width;
+    g_WvRequest.Height = Request->Height;
+    g_WvShadowFrequency = MatchedFreq ? MatchedFreq : (Request->Frequency ? Request->Frequency : 60);
+    g_WvModesetHotplug = 0;
+    g_WvModesetPending = 1;
+    KeReleaseMutex(&g_WvModesetMutex, FALSE);
+
+    DPRINT1("DxgKrnl: wvidpn: cambio de modo solicitado por usuario -> %lux%lu@%luHz (gen=%lu)\n",
+            Request->Width, Request->Height, g_WvShadowFrequency, OldGen);
+    KeSetEvent(&g_WvModesetEvent, IO_NO_INCREMENT, FALSE);
+
+    Gen = OldGen;
+    for (i = 0; i < 8; i++)
+    {
+        NTSTATUS WaitStatus = DxgkIntWvWaitShadowChange(&Gen);
+        if (NT_SUCCESS(WaitStatus) && Gen != OldGen)
+        {
+            if (g_WvShadow && g_WvShadowWidth == Request->Width && g_WvShadowHeight == Request->Height)
+            {
+                Request->Generation = Gen;
+                return STATUS_SUCCESS;
+            }
+            return STATUS_UNSUCCESSFUL;
+        }
+        if (WaitStatus != STATUS_TIMEOUT)
+            return WaitStatus;
+    }
+
+    DPRINT1("DxgKrnl: wvidpn: timeout esperando cambio de modo %lux%lu\n",
+            Request->Width, Request->Height);
+    return STATUS_IO_TIMEOUT;
 }
 
 static

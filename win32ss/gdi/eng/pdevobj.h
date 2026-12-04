@@ -235,6 +235,22 @@ CddGetWddmDeviceInfo(
     _Out_opt_ PCWSTR *ppwszDescription,
     _Out_opt_ PCWSTR *ppwszDeviceKey);
 
+ULONG
+NTAPI
+CddGetModes(
+    _Out_ PDEVMODEW *ppdm);
+
+BOOL
+NTAPI
+CddSetDisplayMode(
+    _In_ ULONG Width,
+    _In_ ULONG Height,
+    _In_ ULONG Frequency);
+
+VOID
+NTAPI
+CddReleaseRetiredShadow(VOID);
+
 BOOL
 APIENTRY
 CddEnableDriver(

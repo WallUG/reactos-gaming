@@ -24,6 +24,8 @@ static HSURF ghsurfCdd = NULL;
 static HDEV ghdevCdd = NULL;
 static BOOLEAN gbCddHotplugStarted = FALSE;
 static PEPROCESS gCddProcess = NULL;
+static volatile LONG gCddAppliedGeneration = 0;
+static volatile LONG gCddUserModesetDepth = 0;
 
 #define CDD_CURSOR_MAX_SIZE     64
 #define CDD_DXGK_POINTER_COLOR  0x2UL
@@ -136,6 +138,17 @@ CddHotplugThread(
         if (Generation <= 1)
             continue;
 
+        /* Si el cambio lo inicio el usuario desde ChangeDisplaySettings, esperar
+         * a que termine y no duplicar PDEVOBJ_bSwitchMode. */
+        while (InterlockedCompareExchange(&gCddUserModesetDepth, 0, 0) > 0)
+        {
+            LARGE_INTEGER WaitDelay;
+            WaitDelay.QuadPart = -10000LL * 50;
+            KeDelayExecutionThread(KernelMode, FALSE, &WaitDelay);
+        }
+        if (Generation <= (ULONG)InterlockedCompareExchange(&gCddAppliedGeneration, 0, 0))
+            continue;
+
         /* La sombra antigua sigue viva durante este cambio. Solo se retira
          * despues de que el nuevo PDEV tenga su propia superficie. gpmdev
          * pertenece a la sesion: un system thread no la tiene adjunta por
@@ -150,6 +163,7 @@ CddHotplugThread(
             if (Attached && gpmdev && gpmdev->ppdevGlobal &&
                 PDEVOBJ_bSwitchMode(gpmdev->ppdevGlobal, &Mode))
             {
+                InterlockedExchange(&gCddAppliedGeneration, (LONG)Generation);
                 CddShadowIoctl(IOCTL_VIDEO_DDI_RELEASE_RETIRED_SHADOW, NULL, 0);
             }
             else
@@ -263,6 +277,123 @@ CddGetWddmDeviceInfo(
     if (ppwszDeviceKey)
         *ppwszDeviceKey = gCddShadow.DeviceKey[0] ? gCddShadow.DeviceKey : NULL;
     return TRUE;
+}
+
+ULONG
+NTAPI
+CddGetModes(
+    _Out_ PDEVMODEW *ppdm)
+{
+    DXGKRNL_DISPLAY_MODES Modes;
+    PDEVMODEW pdm;
+    ULONG i, j, cbSize;
+
+    *ppdm = NULL;
+
+    RtlZeroMemory(&Modes, sizeof(Modes));
+    Modes.Size = sizeof(Modes);
+    if (!NT_SUCCESS(CddShadowIoctl(IOCTL_VIDEO_DDI_GET_DISPLAY_MODES,
+                                   &Modes,
+                                   sizeof(Modes))) ||
+        Modes.Count == 0 ||
+        Modes.Count > DXGKRNL_MAX_DISPLAY_MODES)
+    {
+        return 0;
+    }
+
+    /* Ordenar ascendente por ancho, alto y frecuencia para la barra de
+     * resoluciones de Propiedades de pantalla. */
+    for (i = 0; i + 1 < Modes.Count; i++)
+    {
+        for (j = i + 1; j < Modes.Count; j++)
+        {
+            if (Modes.Modes[j].Width < Modes.Modes[i].Width ||
+                (Modes.Modes[j].Width == Modes.Modes[i].Width &&
+                 Modes.Modes[j].Height < Modes.Modes[i].Height) ||
+                (Modes.Modes[j].Width == Modes.Modes[i].Width &&
+                 Modes.Modes[j].Height == Modes.Modes[i].Height &&
+                 Modes.Modes[j].Frequency < Modes.Modes[i].Frequency))
+            {
+                DXGKRNL_DISPLAY_MODE_ENTRY Tmp = Modes.Modes[i];
+                Modes.Modes[i] = Modes.Modes[j];
+                Modes.Modes[j] = Tmp;
+            }
+        }
+    }
+
+    cbSize = Modes.Count * sizeof(DEVMODEW);
+    pdm = ExAllocatePoolWithTag(PagedPool, cbSize, GDITAG_DEVMODE);
+    if (!pdm)
+        return 0;
+
+    RtlZeroMemory(pdm, cbSize);
+    for (i = 0; i < Modes.Count; i++)
+    {
+        RtlStringCbCopyW(pdm[i].dmDeviceName, sizeof(pdm[i].dmDeviceName), L"cdd");
+        pdm[i].dmSpecVersion = DM_SPECVERSION;
+        pdm[i].dmDriverVersion = DM_SPECVERSION;
+        pdm[i].dmSize = sizeof(DEVMODEW);
+        pdm[i].dmDriverExtra = 0;
+        pdm[i].dmFields = DM_BITSPERPEL | DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY;
+        pdm[i].dmBitsPerPel = Modes.Modes[i].BitsPerPixel ? Modes.Modes[i].BitsPerPixel : 32;
+        pdm[i].dmPelsWidth = Modes.Modes[i].Width;
+        pdm[i].dmPelsHeight = Modes.Modes[i].Height;
+        pdm[i].dmDisplayFrequency = Modes.Modes[i].Frequency ? Modes.Modes[i].Frequency : 60;
+    }
+
+    *ppdm = pdm;
+    return cbSize;
+}
+
+BOOL
+NTAPI
+CddSetDisplayMode(
+    _In_ ULONG Width,
+    _In_ ULONG Height,
+    _In_ ULONG Frequency)
+{
+    DXGKRNL_SET_DISPLAY_MODE Req;
+    NTSTATUS Status;
+    ULONG NewW = 0, NewH = 0;
+
+    RtlZeroMemory(&Req, sizeof(Req));
+    Req.Size = sizeof(Req);
+    Req.Width = Width;
+    Req.Height = Height;
+    Req.Frequency = Frequency;
+
+    InterlockedIncrement(&gCddUserModesetDepth);
+    Status = CddShadowIoctl(IOCTL_VIDEO_DDI_SET_DISPLAY_MODE, &Req, sizeof(Req));
+    if (NT_SUCCESS(Status))
+    {
+        if (Req.Generation)
+            InterlockedExchange(&gCddAppliedGeneration, (LONG)Req.Generation);
+        gbCddShadowValid = FALSE;
+        if (!CddQueryShadow(&NewW, &NewH, NULL, NULL) ||
+            NewW != Width || NewH != Height)
+        {
+            Status = STATUS_UNSUCCESSFUL;
+        }
+    }
+    InterlockedDecrement(&gCddUserModesetDepth);
+
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("CDD: CddSetDisplayMode(%lux%lu@%lu) fallo 0x%lx\n",
+                Width, Height, Frequency, (ULONG)Status);
+        return FALSE;
+    }
+
+    DPRINT1("CDD: CddSetDisplayMode(%lux%lu@%lu) OK (gen=%lu)\n",
+            Width, Height, Frequency, Req.Generation);
+    return TRUE;
+}
+
+VOID
+NTAPI
+CddReleaseRetiredShadow(VOID)
+{
+    CddShadowIoctl(IOCTL_VIDEO_DDI_RELEASE_RETIRED_SHADOW, NULL, 0);
 }
 
 static
