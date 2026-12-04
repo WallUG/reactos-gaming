@@ -263,7 +263,8 @@ static HRESULT d3d11_create_device(IDXGIAdapter *adapter, D3D_DRIVER_TYPE driver
     IDXGIFactory_Release(factory);
     if (FAILED(hr))
     {
-        WARN("Failed to create a device, returning %#lx.\n", hr);
+        ERR("D3D11CreateDevice failed: driver_type=%#x flags=%#x levels=%u hr=%#lx.\n",
+                driver_type, flags, levels, hr);
         return hr;
     }
 

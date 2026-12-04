@@ -57,7 +57,8 @@ HRESULT WINAPI CreateDXGIFactory2(UINT flags, REFIID iid, void **factory)
 {
     TRACE("flags %#x, iid %s, factory %p.\n", flags, debugstr_guid(iid), factory);
 
-    if (flags)
+    if (flags & ~(0x0001 /* SINGLETHREADED */ | 0x0008 /* PREVENT_INTERNAL_THREADING_OPTIMIZATIONS */
+            | 0x0020 /* BGRA_SUPPORT */ | 0x0800 /* VIDEO_SUPPORT */))
         FIXME("Ignoring flags %#x.\n", flags);
 
     return dxgi_factory_create(iid, factory, TRUE);
@@ -145,7 +146,8 @@ HRESULT WINAPI DXGID3D10CreateDevice(HMODULE d3d10core, IDXGIFactory *factory, I
     TRACE("d3d10core %p, factory %p, adapter %p, flags %#x, feature_levels %p, level_count %u, device %p.\n",
             d3d10core, factory, adapter, flags, feature_levels, level_count, device);
 
-    if (flags)
+    if (flags & ~(0x0001 /* SINGLETHREADED */ | 0x0008 /* PREVENT_INTERNAL_THREADING_OPTIMIZATIONS */
+            | 0x0020 /* BGRA_SUPPORT */ | 0x0800 /* VIDEO_SUPPORT */))
         FIXME("Ignoring flags %#x.\n", flags);
 
     if (TRACE_ON(dxgi))

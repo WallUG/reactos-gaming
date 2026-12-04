@@ -21,6 +21,88 @@
 
 WINE_DEFAULT_DEBUG_CHANNEL(dxgi);
 
+#define DXGI_MAX_SHARED_RESOURCES 512
+
+struct dxgi_shared_entry
+{
+    HANDLE handle;
+    IUnknown *outer_unknown;
+};
+
+static struct dxgi_shared_entry dxgi_shared_table[DXGI_MAX_SHARED_RESOURCES];
+static UINT dxgi_shared_next_id = 1;
+
+static void dxgi_shared_unregister(IUnknown *outer_unknown)
+{
+    UINT i;
+
+    wined3d_mutex_lock();
+    for (i = 0; i < DXGI_MAX_SHARED_RESOURCES; ++i)
+    {
+        if (dxgi_shared_table[i].outer_unknown == outer_unknown)
+        {
+            dxgi_shared_table[i].handle = NULL;
+            dxgi_shared_table[i].outer_unknown = NULL;
+        }
+    }
+    wined3d_mutex_unlock();
+}
+
+static HRESULT dxgi_shared_register(HANDLE handle, IUnknown *outer_unknown)
+{
+    UINT i;
+
+    wined3d_mutex_lock();
+    for (i = 0; i < DXGI_MAX_SHARED_RESOURCES; ++i)
+    {
+        if (!dxgi_shared_table[i].outer_unknown)
+        {
+            dxgi_shared_table[i].handle = handle;
+            dxgi_shared_table[i].outer_unknown = outer_unknown;
+            wined3d_mutex_unlock();
+            return S_OK;
+        }
+    }
+    wined3d_mutex_unlock();
+    return E_OUTOFMEMORY;
+}
+
+HRESULT WINAPI DXGIOpenSharedResource(HANDLE handle, REFIID iid, void **resource)
+{
+    IUnknown *outer = NULL;
+    UINT i;
+    HRESULT hr;
+
+    TRACE("handle %p, iid %s, resource %p.\n", handle, debugstr_guid(iid), resource);
+
+    if (!handle || !iid || !resource)
+        return E_INVALIDARG;
+
+    *resource = NULL;
+
+    wined3d_mutex_lock();
+    for (i = 0; i < DXGI_MAX_SHARED_RESOURCES; ++i)
+    {
+        if (dxgi_shared_table[i].handle == handle && dxgi_shared_table[i].outer_unknown)
+        {
+            outer = dxgi_shared_table[i].outer_unknown;
+            IUnknown_AddRef(outer);
+            break;
+        }
+    }
+    wined3d_mutex_unlock();
+
+    if (!outer)
+    {
+        WARN("Shared resource handle %p not found.\n", handle);
+        return E_INVALIDARG;
+    }
+
+    hr = IUnknown_QueryInterface(outer, iid, resource);
+    IUnknown_Release(outer);
+    return hr;
+}
+
 /* Inner IUnknown methods */
 
 static inline struct dxgi_resource *impl_from_IUnknown(IUnknown *iface)
@@ -41,13 +123,20 @@ static HRESULT STDMETHODCALLTYPE dxgi_resource_inner_QueryInterface(IUnknown *if
         *out = &resource->IDXGISurface1_iface;
         return S_OK;
     }
-    else if (IsEqualGUID(riid, &IID_IDXGIResource)
+    else if (IsEqualGUID(riid, &IID_IDXGIResource1)
+            || IsEqualGUID(riid, &IID_IDXGIResource)
             || IsEqualGUID(riid, &IID_IDXGIDeviceSubObject)
             || IsEqualGUID(riid, &IID_IDXGIObject)
             || IsEqualGUID(riid, &IID_IUnknown))
     {
-        IDXGIResource_AddRef(&resource->IDXGIResource_iface);
-        *out = &resource->IDXGIResource_iface;
+        IDXGIResource1_AddRef(&resource->IDXGIResource1_iface);
+        *out = &resource->IDXGIResource1_iface;
+        return S_OK;
+    }
+    else if (IsEqualGUID(riid, &IID_IDXGIKeyedMutex))
+    {
+        IDXGIKeyedMutex_AddRef(&resource->IDXGIKeyedMutex_iface);
+        *out = &resource->IDXGIKeyedMutex_iface;
         return S_OK;
     }
 
@@ -76,6 +165,7 @@ static ULONG STDMETHODCALLTYPE dxgi_resource_inner_Release(IUnknown *iface)
 
     if (!refcount)
     {
+        dxgi_shared_unregister(resource->outer_unknown);
         wined3d_private_store_cleanup(&resource->private_store);
         free(resource);
     }
@@ -94,19 +184,19 @@ static HRESULT STDMETHODCALLTYPE dxgi_surface_QueryInterface(IDXGISurface1 *ifac
         void **object)
 {
     struct dxgi_resource *resource = impl_from_IDXGISurface1(iface);
-    return IDXGIResource_QueryInterface(&resource->IDXGIResource_iface, riid, object);
+    return IDXGIResource1_QueryInterface(&resource->IDXGIResource1_iface, riid, object);
 }
 
 static ULONG STDMETHODCALLTYPE dxgi_surface_AddRef(IDXGISurface1 *iface)
 {
     struct dxgi_resource *resource = impl_from_IDXGISurface1(iface);
-    return IDXGIResource_AddRef(&resource->IDXGIResource_iface);
+    return IDXGIResource1_AddRef(&resource->IDXGIResource1_iface);
 }
 
 static ULONG STDMETHODCALLTYPE dxgi_surface_Release(IDXGISurface1 *iface)
 {
     struct dxgi_resource *resource = impl_from_IDXGISurface1(iface);
-    return IDXGIResource_Release(&resource->IDXGIResource_iface);
+    return IDXGIResource1_Release(&resource->IDXGIResource1_iface);
 }
 
 /* IDXGIObject methods */
@@ -115,27 +205,27 @@ static HRESULT STDMETHODCALLTYPE dxgi_surface_SetPrivateData(IDXGISurface1 *ifac
         REFGUID guid, UINT data_size, const void *data)
 {
     struct dxgi_resource *resource = impl_from_IDXGISurface1(iface);
-    return IDXGIResource_SetPrivateData(&resource->IDXGIResource_iface, guid, data_size, data);
+    return IDXGIResource1_SetPrivateData(&resource->IDXGIResource1_iface, guid, data_size, data);
 }
 
 static HRESULT STDMETHODCALLTYPE dxgi_surface_SetPrivateDataInterface(IDXGISurface1 *iface,
         REFGUID guid, const IUnknown *object)
 {
     struct dxgi_resource *resource = impl_from_IDXGISurface1(iface);
-    return IDXGIResource_SetPrivateDataInterface(&resource->IDXGIResource_iface, guid, object);
+    return IDXGIResource1_SetPrivateDataInterface(&resource->IDXGIResource1_iface, guid, object);
 }
 
 static HRESULT STDMETHODCALLTYPE dxgi_surface_GetPrivateData(IDXGISurface1 *iface,
         REFGUID guid, UINT *data_size, void *data)
 {
     struct dxgi_resource *resource = impl_from_IDXGISurface1(iface);
-    return IDXGIResource_GetPrivateData(&resource->IDXGIResource_iface, guid, data_size, data);
+    return IDXGIResource1_GetPrivateData(&resource->IDXGIResource1_iface, guid, data_size, data);
 }
 
 static HRESULT STDMETHODCALLTYPE dxgi_surface_GetParent(IDXGISurface1 *iface, REFIID riid, void **parent)
 {
     struct dxgi_resource *resource = impl_from_IDXGISurface1(iface);
-    return IDXGIResource_GetParent(&resource->IDXGIResource_iface, riid, parent);
+    return IDXGIResource1_GetParent(&resource->IDXGIResource1_iface, riid, parent);
 }
 
 /* IDXGIDeviceSubObject methods */
@@ -143,7 +233,7 @@ static HRESULT STDMETHODCALLTYPE dxgi_surface_GetParent(IDXGISurface1 *iface, RE
 static HRESULT STDMETHODCALLTYPE dxgi_surface_GetDevice(IDXGISurface1 *iface, REFIID riid, void **device)
 {
     struct dxgi_resource *resource = impl_from_IDXGISurface1(iface);
-    return IDXGIResource_GetDevice(&resource->IDXGIResource_iface, riid, device);
+    return IDXGIResource1_GetDevice(&resource->IDXGIResource1_iface, riid, device);
 }
 
 /* IDXGISurface methods */
@@ -259,70 +349,70 @@ static const struct IDXGISurface1Vtbl dxgi_surface_vtbl =
     dxgi_surface_ReleaseDC,
 };
 
-static inline struct dxgi_resource *impl_from_IDXGIResource(IDXGIResource *iface)
+static inline struct dxgi_resource *impl_from_IDXGIResource1(IDXGIResource1 *iface)
 {
-    return CONTAINING_RECORD(iface, struct dxgi_resource, IDXGIResource_iface);
+    return CONTAINING_RECORD(iface, struct dxgi_resource, IDXGIResource1_iface);
 }
 
 /* IUnknown methods */
 
-static HRESULT STDMETHODCALLTYPE dxgi_resource_QueryInterface(IDXGIResource *iface, REFIID riid,
+static HRESULT STDMETHODCALLTYPE dxgi_resource_QueryInterface(IDXGIResource1 *iface, REFIID riid,
         void **object)
 {
-    struct dxgi_resource *resource = impl_from_IDXGIResource(iface);
+    struct dxgi_resource *resource = impl_from_IDXGIResource1(iface);
     TRACE("Forwarding to outer IUnknown\n");
     return IUnknown_QueryInterface(resource->outer_unknown, riid, object);
 }
 
-static ULONG STDMETHODCALLTYPE dxgi_resource_AddRef(IDXGIResource *iface)
+static ULONG STDMETHODCALLTYPE dxgi_resource_AddRef(IDXGIResource1 *iface)
 {
-    struct dxgi_resource *resource = impl_from_IDXGIResource(iface);
+    struct dxgi_resource *resource = impl_from_IDXGIResource1(iface);
     TRACE("Forwarding to outer IUnknown\n");
     return IUnknown_AddRef(resource->outer_unknown);
 }
 
-static ULONG STDMETHODCALLTYPE dxgi_resource_Release(IDXGIResource *iface)
+static ULONG STDMETHODCALLTYPE dxgi_resource_Release(IDXGIResource1 *iface)
 {
-    struct dxgi_resource *resource = impl_from_IDXGIResource(iface);
+    struct dxgi_resource *resource = impl_from_IDXGIResource1(iface);
     TRACE("Forwarding to outer IUnknown\n");
     return IUnknown_Release(resource->outer_unknown);
 }
 
 /* IDXGIObject methods */
 
-static HRESULT STDMETHODCALLTYPE dxgi_resource_SetPrivateData(IDXGIResource *iface,
+static HRESULT STDMETHODCALLTYPE dxgi_resource_SetPrivateData(IDXGIResource1 *iface,
         REFGUID guid, UINT data_size, const void *data)
 {
-    struct dxgi_resource *resource = impl_from_IDXGIResource(iface);
+    struct dxgi_resource *resource = impl_from_IDXGIResource1(iface);
 
     TRACE("iface %p, guid %s, data_size %u, data %p.\n", iface, debugstr_guid(guid), data_size, data);
 
     return dxgi_set_private_data(&resource->private_store, guid, data_size, data);
 }
 
-static HRESULT STDMETHODCALLTYPE dxgi_resource_SetPrivateDataInterface(IDXGIResource *iface,
+static HRESULT STDMETHODCALLTYPE dxgi_resource_SetPrivateDataInterface(IDXGIResource1 *iface,
         REFGUID guid, const IUnknown *object)
 {
-    struct dxgi_resource *resource = impl_from_IDXGIResource(iface);
+    struct dxgi_resource *resource = impl_from_IDXGIResource1(iface);
 
     TRACE("iface %p, guid %s, object %p.\n", iface, debugstr_guid(guid), object);
 
     return dxgi_set_private_data_interface(&resource->private_store, guid, object);
 }
 
-static HRESULT STDMETHODCALLTYPE dxgi_resource_GetPrivateData(IDXGIResource *iface,
+static HRESULT STDMETHODCALLTYPE dxgi_resource_GetPrivateData(IDXGIResource1 *iface,
         REFGUID guid, UINT *data_size, void *data)
 {
-    struct dxgi_resource *resource = impl_from_IDXGIResource(iface);
+    struct dxgi_resource *resource = impl_from_IDXGIResource1(iface);
 
     TRACE("iface %p, guid %s, data_size %p, data %p.\n", iface, debugstr_guid(guid), data_size, data);
 
     return dxgi_get_private_data(&resource->private_store, guid, data_size, data);
 }
 
-static HRESULT STDMETHODCALLTYPE dxgi_resource_GetParent(IDXGIResource *iface, REFIID riid, void **parent)
+static HRESULT STDMETHODCALLTYPE dxgi_resource_GetParent(IDXGIResource1 *iface, REFIID riid, void **parent)
 {
-    struct dxgi_resource *resource = impl_from_IDXGIResource(iface);
+    struct dxgi_resource *resource = impl_from_IDXGIResource1(iface);
 
     TRACE("iface %p, riid %s, parent %p.\n", iface, debugstr_guid(riid), parent);
 
@@ -331,9 +421,9 @@ static HRESULT STDMETHODCALLTYPE dxgi_resource_GetParent(IDXGIResource *iface, R
 
 /* IDXGIDeviceSubObject methods */
 
-static HRESULT STDMETHODCALLTYPE dxgi_resource_GetDevice(IDXGIResource *iface, REFIID riid, void **device)
+static HRESULT STDMETHODCALLTYPE dxgi_resource_GetDevice(IDXGIResource1 *iface, REFIID riid, void **device)
 {
-    struct dxgi_resource *resource = impl_from_IDXGIResource(iface);
+    struct dxgi_resource *resource = impl_from_IDXGIResource1(iface);
 
     TRACE("iface %p, riid %s, device %p.\n", iface, debugstr_guid(riid), device);
 
@@ -341,16 +431,32 @@ static HRESULT STDMETHODCALLTYPE dxgi_resource_GetDevice(IDXGIResource *iface, R
 }
 
 /* IDXGIResource methods */
-static HRESULT STDMETHODCALLTYPE dxgi_resource_GetSharedHandle(IDXGIResource *iface, HANDLE *shared_handle)
+static HRESULT STDMETHODCALLTYPE dxgi_resource_GetSharedHandle(IDXGIResource1 *iface, HANDLE *shared_handle)
 {
-    FIXME("iface %p, shared_handle %p stub!\n", iface, shared_handle);
+    struct dxgi_resource *resource = impl_from_IDXGIResource1(iface);
+    HRESULT hr;
 
-    return E_NOTIMPL;
+    TRACE("iface %p, shared_handle %p.\n", iface, shared_handle);
+
+    if (!shared_handle)
+        return E_INVALIDARG;
+
+    if (!resource->shared_handle)
+    {
+        HANDLE h = (HANDLE)(ULONG_PTR)(0x40000000 | InterlockedIncrement((LONG *)&dxgi_shared_next_id));
+        hr = dxgi_shared_register(h, resource->outer_unknown);
+        if (FAILED(hr))
+            return hr;
+        resource->shared_handle = h;
+    }
+
+    *shared_handle = resource->shared_handle;
+    return S_OK;
 }
 
-static HRESULT STDMETHODCALLTYPE dxgi_resource_GetUsage(IDXGIResource *iface, DXGI_USAGE *usage)
+static HRESULT STDMETHODCALLTYPE dxgi_resource_GetUsage(IDXGIResource1 *iface, DXGI_USAGE *usage)
 {
-    struct dxgi_resource *resource = impl_from_IDXGIResource(iface);
+    struct dxgi_resource *resource = impl_from_IDXGIResource1(iface);
     struct wined3d_resource_desc resource_desc;
 
     TRACE("iface %p, usage %p.\n", iface, usage);
@@ -381,21 +487,65 @@ static HRESULT STDMETHODCALLTYPE dxgi_resource_GetUsage(IDXGIResource *iface, DX
     return S_OK;
 }
 
-static HRESULT STDMETHODCALLTYPE dxgi_resource_SetEvictionPriority(IDXGIResource *iface, UINT eviction_priority)
+static HRESULT STDMETHODCALLTYPE dxgi_resource_SetEvictionPriority(IDXGIResource1 *iface, UINT eviction_priority)
 {
-    FIXME("iface %p, eviction_priority %u stub!\n", iface, eviction_priority);
+    TRACE("iface %p, eviction_priority %u.\n", iface, eviction_priority);
 
+    return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE dxgi_resource_GetEvictionPriority(IDXGIResource1 *iface, UINT *eviction_priority)
+{
+    TRACE("iface %p, eviction_priority %p.\n", iface, eviction_priority);
+
+    if (!eviction_priority)
+        return E_INVALIDARG;
+
+    *eviction_priority = DXGI_RESOURCE_PRIORITY_NORMAL;
+    return S_OK;
+}
+
+/* IDXGIResource1 methods */
+static HRESULT STDMETHODCALLTYPE dxgi_resource_CreateSubresourceSurface(IDXGIResource1 *iface,
+        UINT index, IDXGISurface2 **surface)
+{
+    FIXME("iface %p, index %u, surface %p stub!\n", iface, index, surface);
+
+    if (surface)
+        *surface = NULL;
     return E_NOTIMPL;
 }
 
-static HRESULT STDMETHODCALLTYPE dxgi_resource_GetEvictionPriority(IDXGIResource *iface, UINT *eviction_priority)
+static HRESULT STDMETHODCALLTYPE dxgi_resource_CreateSharedHandle(IDXGIResource1 *iface,
+        const SECURITY_ATTRIBUTES *attributes, DWORD access, const WCHAR *name, HANDLE *handle)
 {
-    FIXME("iface %p, eviction_priority %p stub!\n", iface, eviction_priority);
+    struct dxgi_resource *resource = impl_from_IDXGIResource1(iface);
+    HANDLE h;
+    HRESULT hr;
 
-    return E_NOTIMPL;
+    TRACE("iface %p, attributes %p, access %#lx, name %s, handle %p.\n",
+            iface, attributes, access, debugstr_w(name), handle);
+
+    if (!handle)
+        return E_INVALIDARG;
+
+    *handle = NULL;
+    h = CreateEventW((LPSECURITY_ATTRIBUTES)attributes, TRUE, FALSE, name);
+    if (!h)
+        return HRESULT_FROM_WIN32(GetLastError());
+
+    hr = dxgi_shared_register(h, resource->outer_unknown);
+    if (FAILED(hr))
+    {
+        CloseHandle(h);
+        return hr;
+    }
+
+    *handle = h;
+    return S_OK;
 }
 
-static const struct IDXGIResourceVtbl dxgi_resource_vtbl =
+static const struct IDXGIResource1Vtbl dxgi_resource_vtbl =
 {
     /* IUnknown methods */
     dxgi_resource_QueryInterface,
@@ -413,6 +563,110 @@ static const struct IDXGIResourceVtbl dxgi_resource_vtbl =
     dxgi_resource_GetUsage,
     dxgi_resource_SetEvictionPriority,
     dxgi_resource_GetEvictionPriority,
+    /* IDXGIResource1 methods */
+    dxgi_resource_CreateSubresourceSurface,
+    dxgi_resource_CreateSharedHandle,
+};
+
+/* IDXGIKeyedMutex methods */
+static inline struct dxgi_resource *impl_from_IDXGIKeyedMutex(IDXGIKeyedMutex *iface)
+{
+    return CONTAINING_RECORD(iface, struct dxgi_resource, IDXGIKeyedMutex_iface);
+}
+
+static HRESULT STDMETHODCALLTYPE dxgi_keyed_mutex_QueryInterface(IDXGIKeyedMutex *iface, REFIID riid, void **object)
+{
+    struct dxgi_resource *resource = impl_from_IDXGIKeyedMutex(iface);
+    return IUnknown_QueryInterface(resource->outer_unknown, riid, object);
+}
+
+static ULONG STDMETHODCALLTYPE dxgi_keyed_mutex_AddRef(IDXGIKeyedMutex *iface)
+{
+    struct dxgi_resource *resource = impl_from_IDXGIKeyedMutex(iface);
+    return IUnknown_AddRef(resource->outer_unknown);
+}
+
+static ULONG STDMETHODCALLTYPE dxgi_keyed_mutex_Release(IDXGIKeyedMutex *iface)
+{
+    struct dxgi_resource *resource = impl_from_IDXGIKeyedMutex(iface);
+    return IUnknown_Release(resource->outer_unknown);
+}
+
+static HRESULT STDMETHODCALLTYPE dxgi_keyed_mutex_SetPrivateData(IDXGIKeyedMutex *iface,
+        REFGUID guid, UINT data_size, const void *data)
+{
+    struct dxgi_resource *resource = impl_from_IDXGIKeyedMutex(iface);
+    return dxgi_set_private_data(&resource->private_store, guid, data_size, data);
+}
+
+static HRESULT STDMETHODCALLTYPE dxgi_keyed_mutex_SetPrivateDataInterface(IDXGIKeyedMutex *iface,
+        REFGUID guid, const IUnknown *object)
+{
+    struct dxgi_resource *resource = impl_from_IDXGIKeyedMutex(iface);
+    return dxgi_set_private_data_interface(&resource->private_store, guid, object);
+}
+
+static HRESULT STDMETHODCALLTYPE dxgi_keyed_mutex_GetPrivateData(IDXGIKeyedMutex *iface,
+        REFGUID guid, UINT *data_size, void *data)
+{
+    struct dxgi_resource *resource = impl_from_IDXGIKeyedMutex(iface);
+    return dxgi_get_private_data(&resource->private_store, guid, data_size, data);
+}
+
+static HRESULT STDMETHODCALLTYPE dxgi_keyed_mutex_GetParent(IDXGIKeyedMutex *iface, REFIID riid, void **parent)
+{
+    struct dxgi_resource *resource = impl_from_IDXGIKeyedMutex(iface);
+    return IDXGIDevice_QueryInterface(resource->device, riid, parent);
+}
+
+static HRESULT STDMETHODCALLTYPE dxgi_keyed_mutex_GetDevice(IDXGIKeyedMutex *iface, REFIID riid, void **device)
+{
+    struct dxgi_resource *resource = impl_from_IDXGIKeyedMutex(iface);
+    return IDXGIDevice_QueryInterface(resource->device, riid, device);
+}
+
+static HRESULT STDMETHODCALLTYPE dxgi_keyed_mutex_AcquireSync(IDXGIKeyedMutex *iface, UINT64 key, DWORD timeout)
+{
+    struct dxgi_resource *resource = impl_from_IDXGIKeyedMutex(iface);
+
+    TRACE("iface %p, key %I64u, timeout %lu.\n", iface, key, timeout);
+
+    wined3d_mutex_lock();
+    resource->keyed_mutex_key = key;
+    resource->keyed_mutex_acquired = TRUE;
+    wined3d_mutex_unlock();
+    return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE dxgi_keyed_mutex_ReleaseSync(IDXGIKeyedMutex *iface, UINT64 key)
+{
+    struct dxgi_resource *resource = impl_from_IDXGIKeyedMutex(iface);
+
+    TRACE("iface %p, key %I64u.\n", iface, key);
+
+    wined3d_mutex_lock();
+    resource->keyed_mutex_key = key;
+    resource->keyed_mutex_acquired = FALSE;
+    wined3d_mutex_unlock();
+    return S_OK;
+}
+
+static const struct IDXGIKeyedMutexVtbl dxgi_keyed_mutex_vtbl =
+{
+    /* IUnknown methods */
+    dxgi_keyed_mutex_QueryInterface,
+    dxgi_keyed_mutex_AddRef,
+    dxgi_keyed_mutex_Release,
+    /* IDXGIObject methods */
+    dxgi_keyed_mutex_SetPrivateData,
+    dxgi_keyed_mutex_SetPrivateDataInterface,
+    dxgi_keyed_mutex_GetPrivateData,
+    dxgi_keyed_mutex_GetParent,
+    /* IDXGIDeviceSubObject methods */
+    dxgi_keyed_mutex_GetDevice,
+    /* IDXGIKeyedMutex methods */
+    dxgi_keyed_mutex_AcquireSync,
+    dxgi_keyed_mutex_ReleaseSync,
 };
 
 static const struct IUnknownVtbl dxgi_resource_inner_unknown_vtbl =
@@ -436,7 +690,8 @@ HRESULT dxgi_resource_init(struct dxgi_resource *resource, IDXGIDevice *device,
     }
     else
         resource->IDXGISurface1_iface.lpVtbl = NULL;
-    resource->IDXGIResource_iface.lpVtbl = &dxgi_resource_vtbl;
+    resource->IDXGIResource1_iface.lpVtbl = &dxgi_resource_vtbl;
+    resource->IDXGIKeyedMutex_iface.lpVtbl = &dxgi_keyed_mutex_vtbl;
     resource->IUnknown_iface.lpVtbl = &dxgi_resource_inner_unknown_vtbl;
     resource->refcount = 1;
     wined3d_private_store_init(&resource->private_store);
@@ -444,6 +699,9 @@ HRESULT dxgi_resource_init(struct dxgi_resource *resource, IDXGIDevice *device,
     resource->device = device;
     resource->wined3d_resource = wined3d_resource;
     resource->dc = NULL;
+    resource->shared_handle = NULL;
+    resource->keyed_mutex_key = 0;
+    resource->keyed_mutex_acquired = FALSE;
 
     return S_OK;
 }

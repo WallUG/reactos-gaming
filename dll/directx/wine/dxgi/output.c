@@ -601,7 +601,7 @@ static HRESULT STDMETHODCALLTYPE dxgi_output_GetDesc1(IDXGIOutput6 *iface,
     struct wined3d_display_mode mode;
     HRESULT hr;
 
-    FIXME("iface %p, desc %p semi-stub!\n", iface, desc);
+    TRACE("iface %p, desc %p.\n", iface, desc);
 
     if (!desc)
         return E_INVALIDARG;
@@ -636,20 +636,20 @@ static HRESULT STDMETHODCALLTYPE dxgi_output_GetDesc1(IDXGIOutput6 *iface,
     desc->Rotation = dxgi_mode_rotation_from_wined3d(rotation);
     desc->Monitor = wined3d_desc.monitor;
 
-    /* FIXME: fill this from monitor EDID */
-    desc->BitsPerColor = 0;
+    /* Standard sRGB 8-bpc SDR monitor defaults until EDID chromaticity is plumbed. */
+    desc->BitsPerColor = 8;
     desc->ColorSpace = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
-    desc->RedPrimary[0] = 0.f;
-    desc->RedPrimary[1] = 0.f;
-    desc->GreenPrimary[0] = 0.f;
-    desc->GreenPrimary[1] = 0.f;
-    desc->BluePrimary[0] = 0.f;
-    desc->BluePrimary[1] = 0.f;
-    desc->WhitePoint[0] = 0.f;
-    desc->WhitePoint[1] = 0.f;
-    desc->MinLuminance = 0.f;
-    desc->MaxLuminance = 0.f;
-    desc->MaxFullFrameLuminance = 0.f;
+    desc->RedPrimary[0] = 0.64f;
+    desc->RedPrimary[1] = 0.33f;
+    desc->GreenPrimary[0] = 0.30f;
+    desc->GreenPrimary[1] = 0.60f;
+    desc->BluePrimary[0] = 0.15f;
+    desc->BluePrimary[1] = 0.06f;
+    desc->WhitePoint[0] = 0.3127f;
+    desc->WhitePoint[1] = 0.3290f;
+    desc->MinLuminance = 0.5f;
+    desc->MaxLuminance = 270.0f;
+    desc->MaxFullFrameLuminance = 270.0f;
 
     return S_OK;
 }

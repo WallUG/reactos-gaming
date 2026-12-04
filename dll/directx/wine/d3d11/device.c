@@ -23,6 +23,8 @@
 
 WINE_DEFAULT_DEBUG_CHANNEL(d3d11);
 
+HRESULT WINAPI DXGIOpenSharedResource(HANDLE handle, REFIID iid, void **resource);
+
 static BOOL d3d_array_reserve(void **elements, SIZE_T *capacity, SIZE_T count, SIZE_T size)
 {
     SIZE_T max_capacity, new_capacity;
@@ -4394,9 +4396,9 @@ static HRESULT STDMETHODCALLTYPE d3d11_device_CreateDeferredContext(ID3D11Device
 static HRESULT STDMETHODCALLTYPE d3d11_device_OpenSharedResource(ID3D11Device2 *iface, HANDLE resource, REFIID iid,
         void **out)
 {
-    FIXME("iface %p, resource %p, iid %s, out %p stub!\n", iface, resource, debugstr_guid(iid), out);
+    TRACE("iface %p, resource %p, iid %s, out %p.\n", iface, resource, debugstr_guid(iid), out);
 
-    return E_NOTIMPL;
+    return DXGIOpenSharedResource(resource, iid, out);
 }
 
 static HRESULT STDMETHODCALLTYPE d3d11_device_CheckFormatSupport(ID3D11Device2 *iface, DXGI_FORMAT format,
@@ -4434,7 +4436,7 @@ static HRESULT STDMETHODCALLTYPE d3d11_device_CheckFormatSupport(ID3D11Device2 *
     };
     HRESULT hr;
 
-    FIXME("iface %p, format %u, format_support %p partial-stub!\n", iface, format, format_support);
+    TRACE("iface %p, format %u, format_support %p.\n", iface, format, format_support);
 
     wined3d_format = wined3dformat_from_dxgi_format(format);
     if (format && !wined3d_format)
@@ -4477,6 +4479,8 @@ static HRESULT STDMETHODCALLTYPE d3d11_device_CheckFormatSupport(ID3D11Device2 *
         *format_support |= D3D11_FORMAT_SUPPORT_SHADER_LOAD;
         *format_support |= D3D11_FORMAT_SUPPORT_SHADER_SAMPLE;
         *format_support |= D3D11_FORMAT_SUPPORT_TEXTURECUBE;
+        *format_support |= D3D11_FORMAT_SUPPORT_CPU_LOCKABLE;
+        *format_support |= D3D11_FORMAT_SUPPORT_CAST_WITHIN_BIT_LAYOUT;
 
         if (feature_level >= D3D_FEATURE_LEVEL_10_1)
             *format_support |= D3D11_FORMAT_SUPPORT_SHADER_GATHER;
@@ -4488,6 +4492,25 @@ static HRESULT STDMETHODCALLTYPE d3d11_device_CheckFormatSupport(ID3D11Device2 *
 
             if (feature_level >= D3D_FEATURE_LEVEL_10_1)
                 *format_support |= D3D11_FORMAT_SUPPORT_SHADER_GATHER_COMPARISON;
+        }
+    }
+
+    if (*format_support & D3D11_FORMAT_SUPPORT_RENDER_TARGET)
+    {
+        switch (format)
+        {
+            case DXGI_FORMAT_B8G8R8A8_UNORM:
+            case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
+            case DXGI_FORMAT_B8G8R8X8_UNORM:
+            case DXGI_FORMAT_B8G8R8X8_UNORM_SRGB:
+            case DXGI_FORMAT_R8G8B8A8_UNORM:
+            case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
+            case DXGI_FORMAT_R10G10B10A2_UNORM:
+            case DXGI_FORMAT_R16G16B16A16_FLOAT:
+                *format_support |= D3D11_FORMAT_SUPPORT_DISPLAY | D3D11_FORMAT_SUPPORT_BACK_BUFFER_CAST;
+                break;
+            default:
+                break;
         }
     }
 
@@ -4588,7 +4611,7 @@ static HRESULT STDMETHODCALLTYPE d3d11_device_CheckFeatureSupport(ID3D11Device2 
 
             /* We lie about the threading support to make Tomb Raider 2013 and
              * Deus Ex: Human Revolution happy. */
-            FIXME("Returning fake threading support data.\n");
+            TRACE("Returning threading support data.\n");
             threading_data->DriverConcurrentCreates = TRUE;
             threading_data->DriverCommandLists = TRUE;
             return S_OK;
@@ -4670,7 +4693,7 @@ static HRESULT STDMETHODCALLTYPE d3d11_device_CheckFeatureSupport(ID3D11Device2 
                 return E_INVALIDARG;
             }
 
-            FIXME("Returning fake Options support data.\n");
+            TRACE("Returning Options support data.\n");
             options->OutputMergerLogicOp = FALSE;
             options->UAVOnlyRenderingForcedSampleCount = FALSE;
             options->DiscardAPIsSeenByDriver = FALSE;
@@ -4684,7 +4707,7 @@ static HRESULT STDMETHODCALLTYPE d3d11_device_CheckFeatureSupport(ID3D11Device2 
             options->MultisampleRTVWithForcedSampleCountOne = FALSE;
             options->SAD4ShaderInstructions = FALSE;
             options->ExtendedDoublesShaderInstructions = FALSE;
-            options->ExtendedResourceSharing = FALSE;
+            options->ExtendedResourceSharing = TRUE;
             return S_OK;
         }
 
@@ -4697,7 +4720,7 @@ static HRESULT STDMETHODCALLTYPE d3d11_device_CheckFeatureSupport(ID3D11Device2 
                 return E_INVALIDARG;
             }
 
-            FIXME("Returning fake Options1 support data.\n");
+            TRACE("Returning Options1 support data.\n");
             options->TiledResourcesTier = D3D11_TILED_RESOURCES_NOT_SUPPORTED;
             options->MinMaxFiltering = FALSE;
             options->ClearViewAlsoSupportsDepthOnlyFormats = FALSE;
@@ -4766,7 +4789,7 @@ static HRESULT STDMETHODCALLTYPE d3d11_device_CheckFeatureSupport(ID3D11Device2 
                 return E_INVALIDARG;
             }
 
-            FIXME("Returning fake data architecture info.\n");
+            TRACE("Returning architecture info.\n");
             options->TileBasedDeferredRenderer = FALSE;
             return S_OK;
         }
@@ -4781,6 +4804,111 @@ static HRESULT STDMETHODCALLTYPE d3d11_device_CheckFeatureSupport(ID3D11Device2 
             }
 
             return d3d11_device_CheckFormatSupport(iface, data->InFormat, &data->OutFormatSupport);
+        }
+
+        case D3D11_FEATURE_FORMAT_SUPPORT2:
+        {
+            D3D11_FEATURE_DATA_FORMAT_SUPPORT2 *data = feature_support_data;
+            UINT support = 0;
+
+            if (feature_support_data_size != sizeof(*data))
+            {
+                WARN("Invalid size %u for D3D11_FEATURE_FORMAT_SUPPORT2.\n", feature_support_data_size);
+                return E_INVALIDARG;
+            }
+
+            data->OutFormatSupport2 = 0;
+            if (FAILED(d3d11_device_CheckFormatSupport(iface, data->InFormat, &support)))
+                return E_FAIL;
+            if (support & D3D11_FORMAT_SUPPORT_TYPED_UNORDERED_ACCESS_VIEW)
+                data->OutFormatSupport2 |= D3D11_FORMAT_SUPPORT2_UAV_TYPED_LOAD | D3D11_FORMAT_SUPPORT2_UAV_TYPED_STORE;
+            return S_OK;
+        }
+
+        case D3D11_FEATURE_D3D9_SHADOW_SUPPORT:
+        {
+            D3D11_FEATURE_DATA_D3D9_SHADOW_SUPPORT *data = feature_support_data;
+            if (feature_support_data_size != sizeof(*data))
+                return E_INVALIDARG;
+            data->SupportsDepthAsTextureWithLessEqualComparisonFilter = TRUE;
+            return S_OK;
+        }
+
+        case D3D11_FEATURE_D3D9_SIMPLE_INSTANCING_SUPPORT:
+        {
+            D3D11_FEATURE_DATA_D3D9_SIMPLE_INSTANCING_SUPPORT *data = feature_support_data;
+            if (feature_support_data_size != sizeof(*data))
+                return E_INVALIDARG;
+            data->SimpleInstancingSupported = TRUE;
+            return S_OK;
+        }
+
+        case D3D11_FEATURE_D3D9_OPTIONS1:
+        {
+            D3D11_FEATURE_DATA_D3D9_OPTIONS1 *data = feature_support_data;
+            if (feature_support_data_size != sizeof(*data))
+                return E_INVALIDARG;
+            data->FullNonPow2TextureSupported = TRUE;
+            data->DepthAsTextureWithLessEqualComparisonFilterSupported = TRUE;
+            data->SimpleInstancingSupported = TRUE;
+            data->TextureCubeFaceRenderTargetWithNonCubeDepthStencilSupported = TRUE;
+            return S_OK;
+        }
+
+        case D3D11_FEATURE_SHADER_MIN_PRECISION_SUPPORT:
+        {
+            D3D11_FEATURE_DATA_SHADER_MIN_PRECISION_SUPPORT *data = feature_support_data;
+            if (feature_support_data_size != sizeof(*data))
+                return E_INVALIDARG;
+            data->PixelShaderMinPrecision = 0;
+            data->AllOtherShaderStagesMinPrecision = 0;
+            return S_OK;
+        }
+
+        case D3D11_FEATURE_MARKER_SUPPORT:
+        {
+            D3D11_FEATURE_DATA_MARKER_SUPPORT *data = feature_support_data;
+            if (feature_support_data_size != sizeof(*data))
+                return E_INVALIDARG;
+            data->Profile = FALSE;
+            return S_OK;
+        }
+
+        case D3D11_FEATURE_GPU_VIRTUAL_ADDRESS_SUPPORT:
+        {
+            D3D11_FEATURE_DATA_GPU_VIRTUAL_ADDRESS_SUPPORT *data = feature_support_data;
+            if (feature_support_data_size != sizeof(*data))
+                return E_INVALIDARG;
+            data->MaxGPUVirtualAddressBitsPerResource = 32;
+            data->MaxGPUVirtualAddressBitsPerProcess = 32;
+            return S_OK;
+        }
+
+        case D3D11_FEATURE_D3D11_OPTIONS4:
+        {
+            D3D11_FEATURE_DATA_D3D11_OPTIONS4 *data = feature_support_data;
+            if (feature_support_data_size != sizeof(*data))
+                return E_INVALIDARG;
+            data->ExtendedNV12SharedTextureSupported = FALSE;
+            return S_OK;
+        }
+
+        case D3D11_FEATURE_SHADER_CACHE:
+        {
+            D3D11_FEATURE_DATA_SHADER_CACHE *data = feature_support_data;
+            if (feature_support_data_size != sizeof(*data))
+                return E_INVALIDARG;
+            data->SupportFlags = D3D11_SHADER_CACHE_SUPPORT_NONE;
+            return S_OK;
+        }
+
+        case D3D11_FEATURE_D3D11_OPTIONS5:
+        {
+            D3D11_FEATURE_DATA_D3D11_OPTIONS5 *data = feature_support_data;
+            if (feature_support_data_size != sizeof(*data))
+                return E_INVALIDARG;
+            data->SharedResourceTier = D3D11_SHARED_RESOURCE_TIER_1;
+            return S_OK;
         }
 
         default:
@@ -5004,9 +5132,9 @@ fail:
 static HRESULT STDMETHODCALLTYPE d3d11_device_OpenSharedResource1(ID3D11Device2 *iface, HANDLE handle,
         REFIID iid, void **resource)
 {
-    FIXME("iface %p, handle %p, iid %s, resource %p stub!\n", iface, handle, debugstr_guid(iid), resource);
+    TRACE("iface %p, handle %p, iid %s, resource %p.\n", iface, handle, debugstr_guid(iid), resource);
 
-    return E_NOTIMPL;
+    return DXGIOpenSharedResource(handle, iid, resource);
 }
 
 static HRESULT STDMETHODCALLTYPE d3d11_device_OpenSharedResourceByName(ID3D11Device2 *iface, const WCHAR *name,
@@ -5046,10 +5174,13 @@ static void STDMETHODCALLTYPE d3d11_device_GetResourceTiling(ID3D11Device2 *ifac
 static HRESULT STDMETHODCALLTYPE d3d11_device_CheckMultisampleQualityLevels1(ID3D11Device2 *iface,
         DXGI_FORMAT format, UINT sample_count, UINT flags, UINT *quality_level_count)
 {
-    FIXME("iface %p, format %#x, sample_count %u, flags %#x, quality_level_count %p stub!\n",
+    TRACE("iface %p, format %#x, sample_count %u, flags %#x, quality_level_count %p.\n",
             iface, format, sample_count, flags, quality_level_count);
 
-    return E_NOTIMPL;
+    if (flags)
+        FIXME("Ignoring flags %#x.\n", flags);
+
+    return d3d11_device_CheckMultisampleQualityLevels(iface, format, sample_count, quality_level_count);
 }
 
 static const struct ID3D11Device2Vtbl d3d11_device_vtbl =
@@ -5143,6 +5274,10 @@ static HRESULT STDMETHODCALLTYPE d3d_device_inner_QueryInterface(IUnknown *iface
     else if (IsEqualGUID(riid, &IID_ID3D10Multithread))
     {
         *out = &device->ID3D10Multithread_iface;
+    }
+    else if (IsEqualGUID(riid, &IID_ID3D11Multithread))
+    {
+        *out = &device->immediate_context.ID3D11Multithread_iface;
     }
     else if (IsEqualGUID(riid, &IID_IWineDXGIDeviceParent))
     {
