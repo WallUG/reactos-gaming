@@ -63,11 +63,13 @@ KeQueryBasePriorityThread(IN PKTHREAD Thread)
     /* Lock the thread */
     KiAcquireThreadLock(Thread);
 
-    /* Get the Process */
-    Process = Thread->ApcStatePointer[0]->Process;
+    /* Get the owning Process (immutable after KeInitThread; avoids SMP race with ApcState swap) */
+    Process = Thread->Process;
+    if (!Process)
+        Process = Thread->ApcStatePointer[0]->Process;
 
     /* Calculate the base increment */
-    BaseIncrement = Thread->BasePriority - Process->BasePriority;
+    BaseIncrement = Thread->BasePriority - (Process ? Process->BasePriority : 0);
 
     /* If saturation occured, return the saturation increment instead */
     if (Thread->Saturation) BaseIncrement = (HIGH_PRIORITY + 1) / 2 *

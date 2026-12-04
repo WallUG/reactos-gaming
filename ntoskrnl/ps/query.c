@@ -3189,6 +3189,9 @@ NtQueryInformationThread(
             if (!NT_SUCCESS(Status))
                 break;
 
+            /* Query base priority outside SEH so kernel locks/IRQL are never unwound by user buffer SEH */
+            KPRIORITY BasePriority = KeQueryBasePriorityThread(&Thread->Tcb);
+
             /* Protect writes with SEH */
             _SEH2_TRY
             {
@@ -3198,7 +3201,7 @@ NtQueryInformationThread(
                 ThreadBasicInfo->ClientId = Thread->Cid;
                 ThreadBasicInfo->AffinityMask = Thread->Tcb.Affinity;
                 ThreadBasicInfo->Priority = Thread->Tcb.Priority;
-                ThreadBasicInfo->BasePriority = KeQueryBasePriorityThread(&Thread->Tcb);
+                ThreadBasicInfo->BasePriority = BasePriority;
             }
             _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
             {

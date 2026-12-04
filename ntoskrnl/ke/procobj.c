@@ -58,9 +58,11 @@ KiAttachProcess(IN PKTHREAD Thread,
     Thread->ApcState.KernelApcPending = FALSE;
     Thread->ApcState.UserApcPending = FALSE;
 
-    /* Update Environment Pointers if needed*/
+    /* Update Environment Pointers if needed */
     if (SavedApcState == &Thread->SavedApcState)
     {
+        /* Ensure SavedApcState.Process is visible before switching ApcStatePointer[0] */
+        KeMemoryBarrier();
         Thread->ApcStatePointer[OriginalApcEnvironment] = &Thread->
                                                           SavedApcState;
         Thread->ApcStatePointer[AttachedApcEnvironment] = &Thread->ApcState;
@@ -660,12 +662,15 @@ KeDetachProcess(VOID)
     /* Release dispatcher lock */
     KiReleaseDispatcherLockFromSynchLevel();
 
-    /* Restore the APC State */
+    /* Restore the APC State: switch ApcStatePointer[0] before clearing SavedApcState.Process
+     * so concurrent readers on other CPUs never observe a NULL Process pointer. */
     KiMoveApcState(&Thread->SavedApcState, &Thread->ApcState);
-    Thread->SavedApcState.Process = NULL;
+    KeMemoryBarrier();
     Thread->ApcStatePointer[OriginalApcEnvironment] = &Thread->ApcState;
     Thread->ApcStatePointer[AttachedApcEnvironment] = &Thread->SavedApcState;
     Thread->ApcStateIndex = OriginalApcEnvironment;
+    KeMemoryBarrier();
+    Thread->SavedApcState.Process = NULL;
 
     /* Release lock */
     KiReleaseApcLockFromSynchLevel(&ApcLock);
@@ -826,12 +831,16 @@ KeUnstackDetachProcess(IN PRKAPC_STATE ApcState)
     }
     else
     {
-        /* The ApcState parameter is useless, so use the saved data and reset it */
+        /* The ApcState parameter is useless, so use the saved data and reset it.
+         * Switch ApcStatePointer[0] before clearing SavedApcState.Process to avoid
+         * an SMP race with concurrent readers (e.g. KeQueryBasePriorityThread). */
         KiMoveApcState(&Thread->SavedApcState, &Thread->ApcState);
-        Thread->SavedApcState.Process = NULL;
-        Thread->ApcStateIndex = OriginalApcEnvironment;
+        KeMemoryBarrier();
         Thread->ApcStatePointer[OriginalApcEnvironment] = &Thread->ApcState;
         Thread->ApcStatePointer[AttachedApcEnvironment] = &Thread->SavedApcState;
+        Thread->ApcStateIndex = OriginalApcEnvironment;
+        KeMemoryBarrier();
+        Thread->SavedApcState.Process = NULL;
     }
 
     /* Release lock */
