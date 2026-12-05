@@ -805,6 +805,45 @@ static bool lie_about_fs_type() {
 
     return false;
 }
+#else // __REACTOS__
+extern PCHAR NTAPI PsGetProcessImageFileName(PEPROCESS Process);
+
+static bool lie_about_fs_type(void) {
+    static const char* const keep_btrfs[] = {
+        "usetup.exe",
+        "reactos.exe",
+        "format.com",
+        "chkdsk.exe",
+        "autochk.exe",
+        "diskpart.exe",
+        "explorer.exe",
+        "smss.exe",
+        "csrss.exe",
+        "services.exe",
+        "svchost.exe",
+        "System",
+    };
+    PEPROCESS proc = PsGetCurrentProcess();
+    const char* name;
+    ULONG i;
+
+    if (!proc)
+        return false;
+
+    name = PsGetProcessImageFileName(proc);
+    if (!name || !name[0])
+        return false;
+
+    /* Preserve real "Btrfs" name for OS setup, disk/FS utilities, and shell;
+     * report "NTFS" to regular Win32 user-mode apps (matching WinBtrfs WoW64
+     * behavior on Windows, since Btrfs exposes NTFS-equivalent attributes). */
+    for (i = 0; i < RTL_NUMBER_OF(keep_btrfs); i++) {
+        if (!_stricmp(name, keep_btrfs[i]))
+            return false;
+    }
+
+    return true;
+}
 #endif // __REACTOS__
 
 // version of RtlUTF8ToUnicodeN for Vista and below
@@ -1025,14 +1064,11 @@ static NTSTATUS __stdcall drv_query_volume_information(_In_ PDEVICE_OBJECT Devic
         {
             FILE_FS_ATTRIBUTE_INFORMATION* data = Irp->AssociatedIrp.SystemBuffer;
             bool overflow = false;
-#ifndef __REACTOS__
             static const WCHAR ntfs[] = L"NTFS";
-#endif
             static const WCHAR btrfs[] = L"Btrfs";
             const WCHAR* fs_name;
             ULONG fs_name_len, orig_fs_name_len;
 
-#ifndef __REACTOS__
             if (Irp->RequestorMode == UserMode && lie_about_fs_type()) {
                 fs_name = ntfs;
                 orig_fs_name_len = fs_name_len = sizeof(ntfs) - sizeof(WCHAR);
@@ -1040,10 +1076,6 @@ static NTSTATUS __stdcall drv_query_volume_information(_In_ PDEVICE_OBJECT Devic
                 fs_name = btrfs;
                 orig_fs_name_len = fs_name_len = sizeof(btrfs) - sizeof(WCHAR);
             }
-#else
-            fs_name = btrfs;
-            orig_fs_name_len = fs_name_len = sizeof(btrfs) - sizeof(WCHAR);
-#endif
 
             TRACE("FileFsAttributeInformation\n");
 
