@@ -76,7 +76,9 @@ static KEVENT g_WvShadowChangeEvent;
 static volatile LONG g_WvModesetPending;
 static volatile LONG g_WvModesetStop;
 static volatile LONG g_WvModesetInProgress;
+static volatile NTSTATUS g_WvModesetFailStatus = STATUS_SUCCESS;
 static ULONG g_WvShadowGeneration;
+static VOID WvEnsurePointerWorkInitialized(VOID);
 
 /* Preparacion de la GPU (apertura, Fill del driver, tabla de PTE): imprescindible para el scanout en 0x300000 */
 
@@ -1282,7 +1284,7 @@ WvInMiniport(
 }
 
 static
-VOID
+NTSTATUS
 WvFillPrimary(
     _In_ PVOID Context,
     _In_ PVOID hPrimary,
@@ -1405,7 +1407,7 @@ DxgkIntWvChooseInitialMode(
 /*
  * DxgkIntWvModeset: monta el VidPn de un camino y se lo pide al miniport.
  */
-VOID
+NTSTATUS
 DxgkIntWvModeset(
     _In_ PVOID Context,
     _In_ ULONG TargetId,
@@ -1424,12 +1426,16 @@ DxgkIntWvModeset(
     NTSTATUS Status;
     ULONG Index;
     LONG Best = -1;
+    DXGKRNL_LOCKSTATE LockState;
+    ULONG OldPrimarySize = g_WvPrimarySize;
+    PVOID OldPrivateData = g_WvPrimaryPrivateData;
+    ULONG OldPrivateSize = g_WvPrimaryPrivateSize;
 
     if (!WvInMiniport(g_MiniportInitData.DxgkDdiIsSupportedVidPn) ||
         !WvInMiniport(EnumCofunc) || !WvInMiniport(Commit))
     {
         DPRINT1("DxgKrnl: wvidpn: el miniport no tiene los DDI de VidPn\n");
-        return;
+        return STATUS_NOT_SUPPORTED;
     }
 
     if (!g_WvMonitorModeCount)
@@ -1440,7 +1446,7 @@ DxgkIntWvModeset(
     VidPn->Source = WvNewSourceSet();
     VidPn->Target = WvNewTargetSet();
     if (!VidPn->Source || !VidPn->Target)
-        return;
+        return STATUS_NO_MEMORY;
     VidPn->Source->Assigned = TRUE;
     VidPn->Target->Assigned = TRUE;
 
@@ -1495,10 +1501,12 @@ DxgkIntWvModeset(
             VidPn->Target ? VidPn->Target->Count : 0,
             VidPn->Target ? VidPn->Target->Pinned : -1);
 
+    if (!NT_SUCCESS(Status))
+        return Status;
     if (!VidPn->HasPath || !VidPn->Source || !VidPn->Target)
     {
         DPRINT1("DxgKrnl: wvidpn: el miniport dejo el VidPn sin camino o sin conjuntos\n");
-        return;
+        return STATUS_DEVICE_DATA_ERROR;
     }
 
     /* 3. Un modo de destino del tamano de la fuente, el mas cercano a 60 Hz */
@@ -1531,7 +1539,7 @@ DxgkIntWvModeset(
         {
             DPRINT1("DxgKrnl: wvidpn: el miniport no ofrece ningun modo de destino de %lux%lu\n",
                     Width, Height);
-            return;
+            return STATUS_NOT_SUPPORTED;
         }
 
         VidPn->Target->Pinned = Best;
@@ -1552,7 +1560,7 @@ DxgkIntWvModeset(
     if (!WvIsSupported(Context, "fuente y destino fijados"))
     {
         DPRINT1("DxgKrnl: wvidpn: el miniport no acepta el VidPn fijado: no se hace commit\n");
-        return;
+        return STATUS_NOT_SUPPORTED;
     }
 
     /*
@@ -1566,14 +1574,14 @@ DxgkIntWvModeset(
         DxgkIntProbeCreatePrimarySurface(Context, Width, Height, &Allocation);
         DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
     }
-    g_WvPrimarySize = (ULONG)Allocation.Size;
-    g_WvPrimaryPrivateData = Allocation.pPrivateDriverData;
-    g_WvPrimaryPrivateSize = Allocation.PrivateDriverDataSize;
     if (!Allocation.hAllocation)
     {
         DPRINT1("DxgKrnl: wvidpn: no hay superficie primaria: no se hace commit\n");
-        return;
+        return STATUS_NO_MEMORY;
     }
+    g_WvPrimarySize = (ULONG)Allocation.Size;
+    g_WvPrimaryPrivateData = Allocation.pPrivateDriverData;
+    g_WvPrimaryPrivateSize = Allocation.PrivateDriverDataSize;
 
     /*
      * 6. El commit, en el orden de Windows: primero CommitVidPn (con la
@@ -1601,7 +1609,7 @@ DxgkIntWvModeset(
     }
     DPRINT1("DxgKrnl: wvidpn: CommitVidPn -> 0x%lx\n", (ULONG)Status);
     if (!NT_SUCCESS(Status))
-        return;
+        goto FailPrimary;
 
     /*
      * 7. Donde esta la primaria. Los segmentos, segun QUERYSEGMENT3
@@ -1634,6 +1642,13 @@ DxgkIntWvModeset(
         Status = SetSourceAddress(Context, &SourceArg);
         DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
         DPRINT1("DxgKrnl: wvidpn: SetVidPnSourceAddress -> 0x%lx\n", (ULONG)Status);
+        if (!NT_SUCCESS(Status))
+            goto FailPrimary;
+    }
+    else
+    {
+        Status = STATUS_NOT_SUPPORTED;
+        goto FailPrimary;
     }
 
     /* 8. La fuente, visible */
@@ -1652,10 +1667,44 @@ DxgkIntWvModeset(
         DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
         DPRINT1("DxgKrnl: wvidpn: SetVidPnSourceVisibility -> 0x%lx. MIRA EL MONITOR: hay senal?\n",
                 (ULONG)Status);
+        if (!NT_SUCCESS(Status))
+            goto FailPrimary;
+    }
+    else
+    {
+        Status = STATUS_NOT_SUPPORTED;
+        goto FailPrimary;
     }
 
     /* 9. Contenido: la primaria de un color (rojo) a traves de la GPU */
-    WvFillPrimary(Context, Allocation.hAllocation, Width, Height, 0x00FF0000);
+    Status = WvFillPrimary(Context, Allocation.hAllocation, Width, Height, 0x00FF0000);
+    if (!NT_SUCCESS(Status))
+    {
+        if (g_WvShadowGpuReady || g_WvPresentContext)
+            (VOID)DxgkIntWvDestroyPresentation();
+        if (g_WvPrimaryForExp == Allocation.hAllocation)
+            g_WvPrimaryForExp = NULL;
+        goto FailPrimary;
+    }
+    return STATUS_SUCCESS;
+
+FailPrimary:
+    DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
+    if (g_MiniportDeviceContext && WvInMiniport(g_MiniportInitData.DxgkDdiSetVidPnSourceVisibility))
+    {
+        WV_ARG_SETVIDPNSOURCEVISIBILITY VisArg;
+        VisArg.VidPnSourceId = 0;
+        VisArg.Visible = FALSE;
+        ((WV_DDI)g_MiniportInitData.DxgkDdiSetVidPnSourceVisibility)(g_MiniportDeviceContext, &VisArg);
+    }
+    DxgWddmReleasePrimaryReferences(NULL);
+    DxgkIntProbeDestroyPrimarySurface(Context, Allocation.hAllocation,
+                                      Allocation.pPrivateDriverData);
+    DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
+    g_WvPrimarySize = OldPrimarySize;
+    g_WvPrimaryPrivateData = OldPrivateData;
+    g_WvPrimaryPrivateSize = OldPrivateSize;
+    return Status;
 }
 
 /*
@@ -2139,7 +2188,7 @@ WvBuildAndSubmit(
 
 
 static
-VOID
+NTSTATUS
 WvFillPrimary(
     _In_ PVOID Context,
     _In_ PVOID hPrimary,
@@ -2151,14 +2200,17 @@ WvFillPrimary(
     WV_DDI CreateContext = (WV_DDI)g_MiniportInitData.DxgkDdiCreateContext;
     WV_ARG_BUILDPAGINGBUFFER Arg;
     NTSTATUS Status;
+    NTSTATUS LastFailStatus = STATUS_SUCCESS;
 
     if (!WvInMiniport(CreateDevice) || !WvInMiniport(CreateContext) ||
         !WvInMiniport(g_MiniportInitData.DxgkDdiBuildPagingBuffer) ||
         !WvInMiniport(g_MiniportInitData.DxgkDdiSubmitCommand))
     {
         DPRINT1("DxgKrnl: wvidpn: el miniport no tiene los DDI de paginacion\n");
-        return;
+        return STATUS_NOT_SUPPORTED;
     }
+
+    g_WvShadowGpuBlocked = FALSE;
 
     /*
      * Que DDIs de presentacion tiene el miniport. El driver de NVIDIA los
@@ -2191,7 +2243,7 @@ WvFillPrimary(
         DPRINT1("DxgKrnl: wvidpn: CreateDevice(sistema) -> 0x%lx, dispositivo %p\n",
                 (ULONG)Status, DeviceArg.hDevice);
         if (!NT_SUCCESS(Status))
-            return;
+            return Status;
         g_WvPaging.hDevice = DeviceArg.hDevice;
     }
 
@@ -2257,7 +2309,7 @@ WvFillPrimary(
             g_WvPaging.hContext = Fallback;
         }
         else
-            return;
+            return STATUS_UNSUCCESSFUL;
     }
 
     /*
@@ -2373,8 +2425,14 @@ WvFillPrimary(
         g_WvGpuReachable = NT_SUCCESS(Status);
         if (!g_WvGpuReachable)
         {
+            LastFailStatus = Status;
             DPRINT1("DxgKrnl: wvidpn: residency de la primaria fallo 0x%lx (size=0x%lx); scanout en 0x0\n",
                     (ULONG)Status, FillSize);
+            if (Width != 1024)
+            {
+                g_WvShadowGpuBlocked = TRUE;
+                return Status;
+            }
         }
     }
 
@@ -2399,9 +2457,12 @@ WvFillPrimary(
                                                 g_WvShadowPitch,
                                                 &g_WvShadowAllocation);
             g_WvShadowGpuReady = NT_SUCCESS(Status);
+            if (!g_WvShadowGpuReady)
+                LastFailStatus = Status;
         }
         else
         {
+            LastFailStatus = Status;
             DPRINT1("DxgKrnl: wvidpn: contexto Present sistema fallo 0x%lx; PRAMIN queda como fallback\n",
                     (ULONG)Status);
         }
@@ -2412,6 +2473,17 @@ WvFillPrimary(
             g_WvShadowGpuBlocked = TRUE;
         }
     }
+    else if (!g_WvPresentContext && Width != 1024)
+    {
+        LastFailStatus = STATUS_DEVICE_NOT_READY;
+        g_WvShadowGpuBlocked = TRUE;
+    }
+
+    if (!g_WvShadow || !g_WvFront || !g_WvPaging.hContext)
+        return STATUS_INSUFFICIENT_RESOURCES;
+
+    if (!g_WvShadowGpuReady && g_WvShadowGpuBlocked)
+        return NT_SUCCESS(LastFailStatus) ? STATUS_UNSUCCESSFUL : LastFailStatus;
 
     /*
      * 3. Presentacion (10.42, estado final).
@@ -2423,7 +2495,6 @@ WvFillPrimary(
      * - Respaldo: si el scanout no se puede mover (la GPU no llega a la VRAM) el blit por CPU va a la
      *   primaria 0x0, que se ve bien.
      */
-    if (g_WvShadow && g_WvFront && g_WvPaging.hContext)
     {
         ULONG Tick = 0;
         ULONG Total = 0;
@@ -2452,6 +2523,10 @@ WvFillPrimary(
                 ScanBase = g_WvScanoutBase;
                 /* La cache del frente ya no vale: se vuelca todo a la nueva base. */
                 RtlFillMemory(g_WvFront, (SIZE_T)PitchBytes * Height, 0xA5);
+            }
+            else if (g_WvShadowGpuReady || g_WvShadowGpuBlocked)
+            {
+                return MoveStatus;
             }
         }
 
@@ -2572,6 +2647,8 @@ WvFillPrimary(
             KeDelayExecutionThread(KernelMode, FALSE, &Pause);
         }
     }
+
+    return STATUS_SUCCESS;
 }
 
 
@@ -2689,18 +2766,66 @@ WvRetireCurrentShadow(VOID)
 }
 
 static
-VOID
+NTSTATUS
+WvDrainPrimaryContexts(VOID)
+{
+    ULONG Index;
+
+    for (Index = 0; Index < DXGKRNL_MAX_CONTEXTS; Index++)
+    {
+        ULONG Fence = 0, Node = 0;
+        KIRQL OldIrql;
+        NTSTATUS Status;
+
+        KeRaiseIrql(DISPATCH_LEVEL, &OldIrql);
+        KeAcquireSpinLockAtDpcLevel(&g_DxgkrnlSchedLock);
+        if (DxgContexts[Index].InUse && DxgContexts[Index].LastSubmittedFence)
+        {
+            Fence = DxgContexts[Index].LastSubmittedFence;
+            Node = DxgContexts[Index].NodeOrdinal;
+        }
+        KeReleaseSpinLock(&g_DxgkrnlSchedLock, OldIrql);
+
+        if (!Fence)
+            continue;
+        Status = DxgkIntWaitForFence(Node, Fence, 2000);
+        if (!NT_SUCCESS(Status))
+        {
+            DPRINT1("DxgKrnl: wvidpn: primaria conservada por fence %lu pendiente: 0x%lx\n",
+                    Fence, (ULONG)Status);
+            return Status;
+        }
+    }
+    return STATUS_SUCCESS;
+}
+
+static
+NTSTATUS
 WvDestroyPrimary(VOID)
 {
     DXGKRNL_LOCKSTATE LockState;
+    NTSTATUS Status;
 
     if (!g_WvPrimaryForExp)
-        return;
+        return STATUS_SUCCESS;
 
-    /* Ocultar cursor hardware y apagar la visibilidad de la fuente VidPn antes
-     * de destruir la primaria activa: evita que DPCs de VSync/cursor del
-     * miniport accedan a una primaria recien liberada. */
+    /* Adquirir MiniportLock ANTES de drenar fences para impedir que un Present
+     * o Render concurrente envie un nuevo Submit tras el fence drenado.
+     * DxgkIntWaitForFence espera el evento de DPC y no readquiere este lock. */
     DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
+    if (!g_WvPrimaryForExp)
+    {
+        DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
+        return STATUS_SUCCESS;
+    }
+
+    Status = WvDrainPrimaryContexts();
+    if (!NT_SUCCESS(Status))
+    {
+        DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
+        return Status;
+    }
+
     if (g_MiniportDeviceContext && WvInMiniport(g_MiniportInitData.DxgkDdiSetPointerPosition))
     {
         WV_ARG_SETPOINTERPOSITION PosArg;
@@ -2716,21 +2841,19 @@ WvDestroyPrimary(VOID)
         VisArg.Visible = FALSE;
         ((WV_DDI)g_MiniportInitData.DxgkDdiSetVidPnSourceVisibility)(g_MiniportDeviceContext, &VisArg);
     }
-    DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
 
     DxgWddmReleasePrimaryReferences(NULL);
-
-    DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
     DxgkIntProbeDestroyPrimarySurface(g_WvRequest.Context,
                                       g_WvPrimaryForExp,
                                       g_WvPrimaryPrivateData);
-    DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
 
     g_WvPrimaryForExp = NULL;
     g_WvPrimarySize = 0;
     g_WvPrimaryPrivateData = NULL;
     g_WvPrimaryPrivateSize = 0;
     g_WvActiveScanBase = 0;
+    DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
+    return STATUS_SUCCESS;
 }
 
 static
@@ -2740,8 +2863,16 @@ WvModesetThread(
     _In_ PVOID Parameter)
 {
     LARGE_INTEGER Delay;
+    ULONG LastGoodTargetId = 0;
+    ULONG LastGoodWidth = 0;
+    ULONG LastGoodHeight = 0;
+    ULONG LastGoodFrequency = 60;
 
     UNREFERENCED_PARAMETER(Parameter);
+
+    /* Inicializar los buffers diferidos del cursor a PASSIVE_LEVEL antes de
+     * que cualquier llamada a IRQL elevada pueda invocarlos. */
+    WvEnsurePointerWorkInitialized();
 
     /* Solo el primer modo espera al START. Un hotplug no vuelve a esperar. */
     Delay.QuadPart = -5LL * 10000000LL;
@@ -2750,6 +2881,8 @@ WvModesetThread(
     for (;;)
     {
         WV_MODESET_REQUEST Request;
+        NTSTATUS TeardownStatus;
+        ULONG RequestedFrequency;
 
         KeWaitForSingleObject(&g_WvModesetEvent, Executive, KernelMode, FALSE, NULL);
         if (g_WvModesetStop)
@@ -2761,6 +2894,7 @@ WvModesetThread(
         g_WvModesetPending = 0;
         KeClearEvent(&g_WvModesetEvent);
         Request = g_WvRequest;
+        RequestedFrequency = g_WvShadowFrequency ? g_WvShadowFrequency : 60;
         KeReleaseMutex(&g_WvModesetMutex, FALSE);
 
         if (g_WvModesetHotplug)
@@ -2783,23 +2917,74 @@ WvModesetThread(
 
         if (Request.TargetId)
         {
+            NTSTATUS ModesetStatus;
+
             if (!WvAllocateShadow(Request.Width, Request.Height))
             {
                 DPRINT1("DxgKrnl: wvidpn: no se pudo reservar la sombra %lux%lu\n",
                         Request.Width, Request.Height);
-                InterlockedExchange(&g_WvModesetInProgress, 0);
-                continue;
+                ModesetStatus = STATUS_INSUFFICIENT_RESOURCES;
             }
-            DxgkIntWvModeset(Request.Context, Request.TargetId,
-                             Request.Width, Request.Height);
+            else
+            {
+                ModesetStatus = DxgkIntWvModeset(Request.Context, Request.TargetId,
+                                                 Request.Width, Request.Height);
+            }
+
+            if (NT_SUCCESS(ModesetStatus))
+            {
+                LastGoodTargetId = Request.TargetId;
+                LastGoodWidth = Request.Width;
+                LastGoodHeight = Request.Height;
+                LastGoodFrequency = RequestedFrequency;
+            }
+            else
+            {
+                NTSTATUS RestoreStatus = ModesetStatus;
+
+                WvRetireCurrentShadow();
+                g_WvShadowGpuBlocked = FALSE;
+
+                if (LastGoodTargetId && LastGoodWidth && LastGoodHeight)
+                {
+                    DPRINT1("DxgKrnl: wvidpn: modo nuevo %lux%lu fallo 0x%lx; restaurando %lux%lu@%luHz\n",
+                            Request.Width, Request.Height, (ULONG)ModesetStatus,
+                            LastGoodWidth, LastGoodHeight, LastGoodFrequency);
+                    g_WvShadowFrequency = LastGoodFrequency;
+                    if (WvAllocateShadow(LastGoodWidth, LastGoodHeight))
+                    {
+                        RestoreStatus = DxgkIntWvModeset(Request.Context,
+                                                         LastGoodTargetId,
+                                                         LastGoodWidth,
+                                                         LastGoodHeight);
+                    }
+                    else
+                    {
+                        RestoreStatus = STATUS_INSUFFICIENT_RESOURCES;
+                    }
+                }
+
+                if (!NT_SUCCESS(RestoreStatus))
+                {
+                    WvRetireCurrentShadow();
+                    g_WvModesetFailStatus = ModesetStatus;
+                    InterlockedExchange(&g_WvModesetInProgress, 0);
+                    KeSetEvent(&g_WvShadowChangeEvent, IO_NO_INCREMENT, FALSE);
+                    continue;
+                }
+            }
         }
 
         /* El loop de Present termina al llegar otra solicitud. Bloquear cursor
          * y DDIs de display mientras se drenan y destruyen los objetos del modo
          * anterior y hasta que el nuevo modo quede activo. */
         InterlockedExchange(&g_WvModesetInProgress, 1);
-        DxgkIntWvDestroyPresentation();
-        WvDestroyPrimary();
+        TeardownStatus = DxgkIntWvDestroyPresentation();
+        if (!NT_SUCCESS(TeardownStatus))
+            continue;
+        TeardownStatus = WvDestroyPrimary();
+        if (!NT_SUCCESS(TeardownStatus))
+            continue;
         WvRetireCurrentShadow();
     }
 
@@ -3052,7 +3237,12 @@ DxgkIntWvWaitShadowChange(
                           FALSE,
                           &Timeout);
     if (*Generation == g_WvShadowGeneration)
+    {
+        NTSTATUS FailStatus = g_WvModesetFailStatus;
+        if (!NT_SUCCESS(FailStatus))
+            return FailStatus;
         return STATUS_TIMEOUT;
+    }
 
     *Generation = g_WvShadowGeneration;
     return STATUS_SUCCESS;
@@ -3212,6 +3402,7 @@ DxgkIntWvSetDisplayMode(
     }
 
     OldGen = g_WvShadowGeneration;
+    g_WvModesetFailStatus = STATUS_SUCCESS;
     g_WvRequest.Width = Request->Width;
     g_WvRequest.Height = Request->Height;
     g_WvShadowFrequency = MatchedFreq ? MatchedFreq : (Request->Frequency ? Request->Frequency : 60);
@@ -3604,7 +3795,7 @@ DxgkIntWvGetShadowClipRects(
     return Count;
 }
 
-VOID
+NTSTATUS
 DxgkIntWvDestroyPresentation(VOID)
 {
     NTSTATUS Status;
@@ -3623,11 +3814,16 @@ DxgkIntWvDestroyPresentation(VOID)
             DPRINT1("DxgKrnl: wvidpn: teardown SHADOW sin fence confirmado: 0x%lx\n",
                     (ULONG)Status);
             KeReleaseMutex(&g_WvSceneMutex, FALSE);
-            return;
+            return Status;
         }
     }
 
-    DxgWddmDestroyShadowSurface(&g_WvPresent, &g_WvShadowAllocation);
+    Status = DxgWddmDestroyShadowSurface(&g_WvPresent, &g_WvShadowAllocation);
+    if (!NT_SUCCESS(Status))
+    {
+        KeReleaseMutex(&g_WvSceneMutex, FALSE);
+        return Status;
+    }
     Status = DxgWddmDestroyPresentContext(&g_WvPresent);
     if (NT_SUCCESS(Status))
         g_WvPresentContext = NULL;
@@ -3635,6 +3831,7 @@ DxgkIntWvDestroyPresentation(VOID)
         DPRINT1("DxgKrnl: wvidpn: teardown contexto SHADOW fallo 0x%lx\n",
                 (ULONG)Status);
     KeReleaseMutex(&g_WvSceneMutex, FALSE);
+    return Status;
 }
 
 BOOLEAN
@@ -3778,6 +3975,192 @@ static BOOLEAN g_WvCursorLoggedActive = FALSE;
 static LONG g_WvCursorShapeFailLog = 0;
 static LONG g_WvCursorPosFailLog = 0;
 
+/* Los DDIs de cursor son PASSIVE_LEVEL. CDD puede llamar desde IRQL alto:
+ * se conserva solo el ultimo estado y un worker lo aplica fuera de ese camino. */
+typedef struct _WV_POINTER_WORK
+{
+    WORK_QUEUE_ITEM Item;
+    KSPIN_LOCK Lock;
+    volatile LONG Queued;
+    volatile LONG ShapePending;
+    volatile LONG PositionPending;
+    ULONG ShapeFlags;
+    UINT ShapeWidth;
+    UINT ShapeHeight;
+    UINT ShapePitch;
+    UINT ShapeXHot;
+    UINT ShapeYHot;
+    INT PositionX;
+    INT PositionY;
+    BOOLEAN PositionVisible;
+    PVOID ShapePixels[2];
+} WV_POINTER_WORK;
+
+static WV_POINTER_WORK g_WvPointerWork;
+static volatile LONG g_WvPointerWorkState;
+
+static
+VOID
+NTAPI
+WvPointerWorkRoutine(
+    _In_opt_ PVOID Parameter)
+{
+    UNREFERENCED_PARAMETER(Parameter);
+
+    for (;;)
+    {
+        ULONG Flags = 0, Width = 0, Height = 0, Pitch = 0, XHot = 0, YHot = 0;
+        INT X = 0, Y = 0;
+        BOOLEAN Visible = FALSE, HasShape, HasPosition;
+        PVOID ShapePixels = NULL;
+        KIRQL OldIrql;
+
+        KeAcquireSpinLock(&g_WvPointerWork.Lock, &OldIrql);
+        HasShape = g_WvPointerWork.ShapePending != 0;
+        HasPosition = g_WvPointerWork.PositionPending != 0;
+        if (HasShape)
+        {
+            Flags = g_WvPointerWork.ShapeFlags;
+            Width = g_WvPointerWork.ShapeWidth;
+            Height = g_WvPointerWork.ShapeHeight;
+            Pitch = g_WvPointerWork.ShapePitch;
+            XHot = g_WvPointerWork.ShapeXHot;
+            YHot = g_WvPointerWork.ShapeYHot;
+            ShapePixels = g_WvPointerWork.ShapePixels[1];
+            g_WvPointerWork.ShapePixels[1] = g_WvPointerWork.ShapePixels[0];
+            g_WvPointerWork.ShapePixels[0] = ShapePixels;
+            ShapePixels = g_WvPointerWork.ShapePixels[1];
+            g_WvPointerWork.ShapePending = 0;
+        }
+        if (HasPosition)
+        {
+            X = g_WvPointerWork.PositionX;
+            Y = g_WvPointerWork.PositionY;
+            Visible = g_WvPointerWork.PositionVisible;
+            g_WvPointerWork.PositionPending = 0;
+        }
+        if (!HasShape && !HasPosition)
+        {
+            g_WvPointerWork.Queued = 0;
+            KeReleaseSpinLock(&g_WvPointerWork.Lock, OldIrql);
+            break;
+        }
+        KeReleaseSpinLock(&g_WvPointerWork.Lock, OldIrql);
+
+        if (HasShape)
+        {
+            (VOID)DxgkIntWvSetPointerShape(Flags, Width, Height, Pitch,
+                                           ShapePixels, XHot, YHot);
+        }
+        if (HasPosition)
+            (VOID)DxgkIntWvSetPointerPosition(X, Y, Visible);
+    }
+}
+
+static
+VOID
+WvEnsurePointerWorkInitialized(VOID)
+{
+    if (KeGetCurrentIrql() > DISPATCH_LEVEL)
+        return;
+
+    if (InterlockedCompareExchange(&g_WvPointerWorkState, 1, 0) == 0)
+    {
+        KeInitializeSpinLock(&g_WvPointerWork.Lock);
+        ExInitializeWorkItem(&g_WvPointerWork.Item, WvPointerWorkRoutine, NULL);
+        g_WvPointerWork.ShapePixels[0] = ExAllocatePoolWithTag(NonPagedPool,
+                                                               WV_CURSOR_MAX_BYTES,
+                                                               WV_TAG);
+        g_WvPointerWork.ShapePixels[1] = ExAllocatePoolWithTag(NonPagedPool,
+                                                               WV_CURSOR_MAX_BYTES,
+                                                               WV_TAG);
+        if (!g_WvPointerWork.ShapePixels[0] || !g_WvPointerWork.ShapePixels[1])
+        {
+            if (g_WvPointerWork.ShapePixels[0])
+                ExFreePoolWithTag(g_WvPointerWork.ShapePixels[0], WV_TAG);
+            if (g_WvPointerWork.ShapePixels[1])
+                ExFreePoolWithTag(g_WvPointerWork.ShapePixels[1], WV_TAG);
+            g_WvPointerWork.ShapePixels[0] = NULL;
+            g_WvPointerWork.ShapePixels[1] = NULL;
+            InterlockedExchange(&g_WvPointerWorkState, 3);
+        }
+        else
+        {
+            InterlockedExchange(&g_WvPointerWorkState, 2);
+        }
+    }
+    while (InterlockedCompareExchange(&g_WvPointerWorkState, 0, 0) == 1)
+        YieldProcessor();
+}
+
+static
+VOID
+WvQueuePointerWork(VOID)
+{
+    KIRQL OldIrql;
+
+    KeAcquireSpinLock(&g_WvPointerWork.Lock, &OldIrql);
+    if (!g_WvPointerWork.Queued)
+    {
+        g_WvPointerWork.Queued = 1;
+        ExQueueWorkItem(&g_WvPointerWork.Item, DelayedWorkQueue);
+    }
+    KeReleaseSpinLock(&g_WvPointerWork.Lock, OldIrql);
+}
+
+static
+NTSTATUS
+WvDeferPointerShape(
+    _In_ ULONG Flags,
+    _In_ UINT Width,
+    _In_ UINT Height,
+    _In_ UINT Pitch,
+    _In_ const VOID *Pixels,
+    _In_ UINT XHot,
+    _In_ UINT YHot,
+    _In_ SIZE_T CopyBytes)
+{
+    KIRQL OldIrql;
+
+    if (InterlockedCompareExchange(&g_WvPointerWorkState, 0, 0) != 2)
+        return STATUS_DEVICE_NOT_READY;
+
+    KeAcquireSpinLock(&g_WvPointerWork.Lock, &OldIrql);
+    RtlCopyMemory(g_WvPointerWork.ShapePixels[0], Pixels, CopyBytes);
+    g_WvPointerWork.ShapeFlags = Flags;
+    g_WvPointerWork.ShapeWidth = Width;
+    g_WvPointerWork.ShapeHeight = Height;
+    g_WvPointerWork.ShapePitch = Pitch;
+    g_WvPointerWork.ShapeXHot = XHot;
+    g_WvPointerWork.ShapeYHot = YHot;
+    g_WvPointerWork.ShapePending = 1;
+    KeReleaseSpinLock(&g_WvPointerWork.Lock, OldIrql);
+    WvQueuePointerWork();
+    return STATUS_PENDING;
+}
+
+static
+NTSTATUS
+WvDeferPointerPosition(
+    _In_ INT X,
+    _In_ INT Y,
+    _In_ BOOLEAN Visible)
+{
+    KIRQL OldIrql;
+
+    if (InterlockedCompareExchange(&g_WvPointerWorkState, 0, 0) != 2)
+        return STATUS_DEVICE_NOT_READY;
+
+    KeAcquireSpinLock(&g_WvPointerWork.Lock, &OldIrql);
+    g_WvPointerWork.PositionX = Visible ? X : 0;
+    g_WvPointerWork.PositionY = Visible ? Y : 0;
+    g_WvPointerWork.PositionVisible = Visible;
+    g_WvPointerWork.PositionPending = 1;
+    KeReleaseSpinLock(&g_WvPointerWork.Lock, OldIrql);
+    WvQueuePointerWork();
+    return STATUS_PENDING;
+}
+
 NTSTATUS
 DxgkIntWvSetPointerShape(
     _In_ ULONG Flags,
@@ -3809,7 +4192,21 @@ DxgkIntWvSetPointerShape(
     if (CopyBytes == 0 || CopyBytes > WV_CURSOR_MAX_BYTES)
         return STATUS_INVALID_PARAMETER;
 
+    if (KeGetCurrentIrql() > DISPATCH_LEVEL)
+        return STATUS_DEVICE_NOT_READY;
+    WvEnsurePointerWorkInitialized();
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL)
+    {
+        return WvDeferPointerShape(Flags, Width, Height, Pitch, pPixels,
+                                   XHot, YHot, CopyBytes);
+    }
+
     DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
+    if (InterlockedCompareExchange(&g_WvModesetInProgress, 0, 0) != 0)
+    {
+        DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
+        return STATUS_DEVICE_NOT_READY;
+    }
 
     if (!g_WvCursorBuffer)
     {
@@ -3876,6 +4273,12 @@ DxgkIntWvSetPointerPosition(
     if (!WvInMiniport(SetPos))
         return STATUS_NOT_SUPPORTED;
 
+    if (KeGetCurrentIrql() > DISPATCH_LEVEL)
+        return STATUS_DEVICE_NOT_READY;
+    WvEnsurePointerWorkInitialized();
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL)
+        return WvDeferPointerPosition(X, Y, Visible);
+
     RtlZeroMemory(&Arg, sizeof(Arg));
     Arg.VidPnSourceId = 0;
     Arg.X = Visible ? X : 0;
@@ -3883,6 +4286,11 @@ DxgkIntWvSetPointerPosition(
     Arg.Flags = Visible ? 1 : 0;
 
     DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
+    if (InterlockedCompareExchange(&g_WvModesetInProgress, 0, 0) != 0)
+    {
+        DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
+        return STATUS_DEVICE_NOT_READY;
+    }
     Status = SetPos(g_MiniportDeviceContext, &Arg);
     DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
 

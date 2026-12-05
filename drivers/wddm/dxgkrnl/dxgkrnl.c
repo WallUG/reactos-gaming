@@ -812,7 +812,18 @@ DxgkDispatchPnp(
         case IRP_MN_REMOVE_DEVICE:
             DPRINT1("DxgKrnl: PnP REMOVE_DEVICE\n");
             if (DxgkMiniportIsWddm())
-                DxgkIntWvDestroyPresentation();
+            {
+                Status = DxgkIntWvDestroyPresentation();
+                if (!NT_SUCCESS(Status))
+                {
+                    DPRINT1("DxgKrnl: PnP REMOVE_DEVICE abortado: teardown presentacion fallo 0x%lx\n",
+                            (ULONG)Status);
+                    Irp->IoStatus.Status = Status;
+                    Irp->IoStatus.Information = 0;
+                    IoCompleteRequest(Irp, IO_NO_INCREMENT);
+                    return Status;
+                }
+            }
             DxgkIntDisconnectInterrupt();
             if (Ext)
             {
@@ -1453,7 +1464,15 @@ DxgkDestroySyntheticAdapter(
     if (SameMiniport && Ext && Ext->MiniportDeviceContext)
     {
         if (DxgkMiniportIsWddm())
-            DxgkIntWvDestroyPresentation();
+        {
+            NTSTATUS TeardownStatus = DxgkIntWvDestroyPresentation();
+            if (!NT_SUCCESS(TeardownStatus))
+            {
+                DPRINT1("DxgKrnl: DestroySyntheticAdapter abortado: teardown presentacion fallo 0x%lx\n",
+                        (ULONG)TeardownStatus);
+                return;
+            }
+        }
 
         /*
          * El teardown se serializa con las llamadas al miniport: si una

@@ -2268,6 +2268,8 @@ DxgWddmRender(
         NTSTATUS PatchStatus = STATUS_SUCCESS;
         NTSTATUS SubmitStatus = STATUS_SUCCESS;
 
+        /* Orden global de locks: g_DxgkrnlMiniportLock -> SubmissionMutex */
+        DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
         DxgWddmLockSubmission();
         FenceId = DxgWddmNextSubmissionFence();
 
@@ -2303,9 +2305,7 @@ DxgWddmRender(
                 PatchArg.Flags = 0;
                 PatchArg.EngineOrdinal = 0;
 
-                DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
                 Status = PatchDdi(g_MiniportDeviceContext, &PatchArg);
-                DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
                 PatchStatus = Status;
             }
 
@@ -2342,6 +2342,7 @@ DxgWddmRender(
             }
         }
         DxgWddmUnlockSubmission();
+        DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
 
         if (!NT_SUCCESS(Status) && InterlockedIncrement(&RenderLogCount) <= 8)
         {
@@ -2778,27 +2779,33 @@ DxgWddmCreateShadowSurface(
 Cleanup:
     DPRINT1("DxgWddm: SHADOW NVIDIA fallo 0x%lx; PRAMIN queda como fallback\n",
             (ULONG)Status);
-    DxgWddmDestroyAllocation(&Device, ShadowEntry, NULL,
-                             ShadowEntry->MiniportResource != NULL);
-    RtlZeroMemory(ShadowEntry, sizeof(*ShadowEntry));
+    {
+        NTSTATUS DestroyStatus = DxgWddmDestroyAllocation(&Device, ShadowEntry, NULL,
+                                                          ShadowEntry->MiniportResource != NULL);
+        if (NT_SUCCESS(DestroyStatus))
+            RtlZeroMemory(ShadowEntry, sizeof(*ShadowEntry));
+    }
     return Status;
 }
 
-VOID
+NTSTATUS
 DxgWddmDestroyShadowSurface(
     _In_ PDXGKRNL_CONTEXT_ENTRY Context,
     _Inout_ PDXGKRNL_ALLOCATION_ENTRY ShadowEntry)
 {
     DXGKRNL_DEVICE_ENTRY Device;
+    NTSTATUS Status;
 
     if (!ShadowEntry)
-        return;
+        return STATUS_INVALID_PARAMETER;
 
     RtlZeroMemory(&Device, sizeof(Device));
     Device.MiniportDeviceHandle = Context ? Context->MiniportDeviceHandle : NULL;
-    DxgWddmDestroyAllocation(&Device, ShadowEntry, NULL,
-                             ShadowEntry->MiniportResource != NULL);
-    RtlZeroMemory(ShadowEntry, sizeof(*ShadowEntry));
+    Status = DxgWddmDestroyAllocation(&Device, ShadowEntry, NULL,
+                                      ShadowEntry->MiniportResource != NULL);
+    if (NT_SUCCESS(Status))
+        RtlZeroMemory(ShadowEntry, sizeof(*ShadowEntry));
+    return Status;
 }
 
 NTSTATUS
@@ -3642,7 +3649,13 @@ DxgWddmPresentDirect(
     _In_ PDXGKRNL_CONTEXT_ENTRY Context,
     _In_ const D3DKMT_PRESENT *pPresent)
 {
-    return DxgWddmPresentDirectInternal(Context, pPresent, NULL);
+    DXGKRNL_LOCKSTATE LockState;
+    NTSTATUS Status;
+
+    DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
+    Status = DxgWddmPresentDirectInternal(Context, pPresent, NULL);
+    DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
+    return Status;
 }
 
 NTSTATUS
@@ -3676,7 +3689,15 @@ DxgWddmPresentShadow(
     Present.pSrcSubRects = SubRects;
 
     KeMemoryBarrier();
-    return DxgWddmPresentDirectInternal(Context, &Present, ShadowEntry);
+    {
+        DXGKRNL_LOCKSTATE LockState;
+        NTSTATUS Status;
+
+        DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
+        Status = DxgWddmPresentDirectInternal(Context, &Present, ShadowEntry);
+        DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
+        return Status;
+    }
 }
 
 NTSTATUS
@@ -3706,7 +3727,15 @@ DxgWddmPresentScene(
     Present.pSrcSubRects = &FullRect;
 
     KeMemoryBarrier();
-    return DxgWddmPresentDirectInternal(Context, &Present, ShadowEntry);
+    {
+        DXGKRNL_LOCKSTATE LockState;
+        NTSTATUS Status;
+
+        DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
+        Status = DxgWddmPresentDirectInternal(Context, &Present, ShadowEntry);
+        DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
+        return Status;
+    }
 }
 
 NTSTATUS

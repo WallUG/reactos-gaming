@@ -1176,6 +1176,19 @@ DxgkCbMapMemory(
     if (!Length)
         return STATUS_INVALID_PARAMETER;
 
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL)
+    {
+        static volatile LONG HighIrqlLogCount;
+
+        if (InterlockedIncrement(&HighIrqlLogCount) <= 8)
+        {
+            DPRINT1("DxgKrnl: DxgkCbMapMemory a IRQL %u: phys=0x%I64x len=0x%lx io=%u user=%u cache=%u (WDK exige PASSIVE)\n",
+                    (ULONG)KeGetCurrentIrql(), TranslatedAddress.QuadPart,
+                    Length, (ULONG)InIoSpace, (ULONG)MapToUserMode,
+                    (ULONG)CacheType);
+        }
+    }
+
     DxgkIntEnsureCallbacksInit();
 
     if (MapToUserMode)

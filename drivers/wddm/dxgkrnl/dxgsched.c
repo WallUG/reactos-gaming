@@ -32,7 +32,7 @@
  * comandos es trabajo del path de hardware.
  */
 
-static KSPIN_LOCK g_DxgkrnlSchedLock;
+KSPIN_LOCK g_DxgkrnlSchedLock;
 
 /*
  * La tabla de contextos (ver dxgkrnl.h).

@@ -483,7 +483,7 @@ DxgkIntWvChooseInitialMode(
     _Out_ PULONG Width,
     _Out_ PULONG Height);
 
-VOID
+NTSTATUS
 DxgkIntWvModeset(
     _In_ PVOID Context,
     _In_ ULONG TargetId,
@@ -1140,6 +1140,7 @@ typedef struct _DXGKRNL_CONTEXT_ENTRY
 } DXGKRNL_CONTEXT_ENTRY, *PDXGKRNL_CONTEXT_ENTRY;
 
 extern DXGKRNL_CONTEXT_ENTRY DxgContexts[DXGKRNL_MAX_CONTEXTS];
+extern KSPIN_LOCK g_DxgkrnlSchedLock;
 
 /*
  * El scheduler (R3): la GPU es un recurso que solo un contexto puede tener a
@@ -1251,7 +1252,7 @@ NTSTATUS
 DxgWddmDestroyPresentContext(
     _Inout_ PDXGKRNL_CONTEXT_ENTRY Context);
 
-VOID
+NTSTATUS
 DxgWddmDestroyShadowSurface(
     _In_ PDXGKRNL_CONTEXT_ENTRY Context,
     _Inout_ PDXGKRNL_ALLOCATION_ENTRY ShadowEntry);
@@ -1287,7 +1288,7 @@ NTSTATUS
 DxgWddmGetSharedPrimaryHandle(
     _Inout_ D3DKMT_GETSHAREDPRIMARYHANDLE *pGetSharedPrimary);
 
-VOID
+NTSTATUS
 DxgkIntWvDestroyPresentation(VOID);
 
 VOID

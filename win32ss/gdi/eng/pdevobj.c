@@ -742,7 +742,7 @@ PDEVOBJ_bSwitchModeUnsafe(
     PSURFACE pSurface;
     BOOL retval = FALSE;
     BOOL bCddModeChanged = FALSE;
-    ULONG ulCddWidth = 0, ulCddHeight = 0;
+    ULONG ulCddWidth = 0, ulCddHeight = 0, ulCddFrequency = 0;
 
     DPRINT1("PDEVOBJ_bSwitchMode, ppdev = %p, pSurface = %p\n", ppdev, ppdev->pSurface);
 
@@ -752,7 +752,7 @@ PDEVOBJ_bSwitchModeUnsafe(
     /* Si CDD/WDDM esta activo y el modo solicitado difiere de la sombra actual,
      * pedir a dxgkrnl el VidPn modeset real antes de crear el nuevo PDEV. */
     if (pdm &&
-        CddQueryShadow(&ulCddWidth, &ulCddHeight, NULL, NULL) &&
+        CddQueryShadow(&ulCddWidth, &ulCddHeight, NULL, &ulCddFrequency) &&
         (pdm->dmPelsWidth != ulCddWidth || pdm->dmPelsHeight != ulCddHeight))
     {
         if (!CddSetDisplayMode(pdm->dmPelsWidth, pdm->dmPelsHeight, pdm->dmDisplayFrequency))
@@ -830,6 +830,16 @@ leave2:
     PDEVOBJ_vEnableDisplay(ppdev);
 
 leave:
+    if (!retval && bCddModeChanged)
+    {
+        /* La sombra antigua sigue viva porque no se llamo a
+         * CddReleaseRetiredShadow: restaurar el VidPn que el PDEV conserva. */
+        if (!CddSetDisplayMode(ulCddWidth, ulCddHeight, ulCddFrequency))
+        {
+            DPRINT1("PDEVOBJ_bSwitchMode: no se pudo restaurar %lux%lu@%lu\n",
+                    ulCddWidth, ulCddHeight, ulCddFrequency);
+        }
+    }
     DPRINT1("leave, ppdev = %p, pSurface = %p\n", ppdev, ppdev->pSurface);
 
     return retval;

@@ -137,7 +137,7 @@ DxgIntResourceCreate(
  * kernel) se libera y el slot vuelve a la tabla.
  */
 static
-VOID
+NTSTATUS
 DxgIntAllocationFree(
     _In_opt_ PDXGKRNL_DEVICE_ENTRY Device,
     _Inout_ PDXGKRNL_ALLOCATION_ENTRY Allocation,
@@ -146,8 +146,11 @@ DxgIntAllocationFree(
 {
     PVOID pMemory = NULL;
     KIRQL OldIrql;
+    NTSTATUS Status;
 
-    DxgWddmDestroyAllocation(Device, Allocation, MiniportResource, DestroyResource);
+    Status = DxgWddmDestroyAllocation(Device, Allocation, MiniportResource, DestroyResource);
+    if (!NT_SUCCESS(Status))
+        return Status;
 
     KeRaiseIrql(DISPATCH_LEVEL, &OldIrql);
     KeAcquireSpinLockAtDpcLevel(&g_DxgkrnlAllocLock);
@@ -162,6 +165,7 @@ DxgIntAllocationFree(
 
     if (pMemory)
         ExFreePoolWithTag(pMemory, 'dXaM');
+    return STATUS_SUCCESS;
 }
 
 /*
@@ -342,16 +346,27 @@ DxgIntCreateAllocation(
     }
     else
     {
+        BOOLEAN AllFreed = TRUE;
+
         for (Index = 0; Index < Created; Index++)
         {
             PDXGKRNL_ALLOCATION_ENTRY Allocation;
 
             Allocation = DxgIntAllocationFind(pCreateAllocation->pAllocationInfo[Index].hAllocation);
             if (Allocation)
-                DxgIntAllocationFree(Device, Allocation, Resource->MiniportResource, FALSE);
+            {
+                NTSTATUS FreeStatus = DxgIntAllocationFree(Device, Allocation, Resource->MiniportResource, FALSE);
+                if (!NT_SUCCESS(FreeStatus))
+                {
+                    AllFreed = FALSE;
+                    DPRINT1("DxgKrnl: CreateAllocation rollback fallo liberando alloc 0x%lx: 0x%lx; recurso conservado\n",
+                            (ULONG)pCreateAllocation->pAllocationInfo[Index].hAllocation,
+                            (ULONG)FreeStatus);
+                }
+            }
         }
 
-        if (bNewResource)
+        if (bNewResource && AllFreed)
         {
             KeRaiseIrql(DISPATCH_LEVEL, &OldIrql);
             KeAcquireSpinLockAtDpcLevel(&g_DxgkrnlAllocLock);
@@ -375,6 +390,7 @@ DxgIntDestroyAllocation(
     PDXGKRNL_RESOURCE_ENTRY Resource;
     ULONG Index;
     ULONG Destroyed = 0;
+    NTSTATUS Status;
 
     if (!pDestroyAllocation)
         return STATUS_INVALID_PARAMETER;
@@ -408,7 +424,10 @@ DxgIntDestroyAllocation(
                 Allocation->hResource == pDestroyAllocation->hResource &&
                 Allocation->OwnerProcessId == PsGetCurrentProcessId())
             {
-                DxgIntAllocationFree(Device, Allocation, Resource->MiniportResource, FALSE);
+                Status = DxgIntAllocationFree(Device, Allocation,
+                                              Resource->MiniportResource, FALSE);
+                if (!NT_SUCCESS(Status))
+                    return Status;
             }
         }
 
@@ -459,12 +478,14 @@ DxgIntDestroyAllocation(
             return STATUS_INVALID_HANDLE;
 
         AllocRes = Resource ? Resource : DxgIntResourceFind(Allocation->hResource);
-        DxgIntAllocationFree(Device,
-                             Allocation,
-                             AllocRes ? AllocRes->MiniportResource : NULL,
-                             (AllocRes != NULL &&
-                              Index + 1 == pDestroyAllocation->AllocationCount &&
-                              AllocRes->AllocationCount <= pDestroyAllocation->AllocationCount));
+        Status = DxgIntAllocationFree(Device,
+                                      Allocation,
+                                      AllocRes ? AllocRes->MiniportResource : NULL,
+                                      (AllocRes != NULL &&
+                                       Index + 1 == pDestroyAllocation->AllocationCount &&
+                                       AllocRes->AllocationCount <= pDestroyAllocation->AllocationCount));
+        if (!NT_SUCCESS(Status))
+            return Status;
         if (!Resource && AllocRes)
         {
             KIRQL OldIrql;
@@ -662,22 +683,44 @@ DxgIntDestroyDeviceAllocations(
 
         if (Allocation->InUse && Allocation->hDevice == hDevice)
         {
-            DxgIntAllocationFree(Device, Allocation, NULL, FALSE);
+            NTSTATUS FreeStatus = DxgIntAllocationFree(Device, Allocation, NULL, FALSE);
+            if (!NT_SUCCESS(FreeStatus))
+            {
+                DPRINT1("DxgKrnl: DestroyDeviceAllocations alloc idx=%lu fallo 0x%lx; recurso 0x%lx conservado\n",
+                        Index, (ULONG)FreeStatus, (ULONG)Allocation->hResource);
+            }
         }
     }
 
     for (Index = 0; Index < DXGKRNL_MAX_RESOURCES; Index++)
     {
         PDXGKRNL_RESOURCE_ENTRY Resource = &DxgResources[Index];
+        D3DKMT_HANDLE hResource = DXGKRNL_RESOURCE_HANDLE_TAG | (Index + 1);
+        BOOLEAN HasSurvivingAlloc = FALSE;
+        ULONG AllocIndex;
 
         KeRaiseIrql(DISPATCH_LEVEL, &OldIrql);
         KeAcquireSpinLockAtDpcLevel(&g_DxgkrnlAllocLock);
 
         if (Resource->InUse && Resource->hDevice == hDevice)
         {
-            Resource->MiniportResource = NULL;
-            Resource->hGlobalShare = 0;
-            Resource->InUse = FALSE;
+            for (AllocIndex = 0; AllocIndex < DXGKRNL_MAX_ALLOCATIONS; AllocIndex++)
+            {
+                if (DxgAllocations[AllocIndex].InUse &&
+                    DxgAllocations[AllocIndex].hDevice == hDevice &&
+                    DxgAllocations[AllocIndex].hResource == hResource)
+                {
+                    HasSurvivingAlloc = TRUE;
+                    break;
+                }
+            }
+
+            if (!HasSurvivingAlloc)
+            {
+                Resource->MiniportResource = NULL;
+                Resource->hGlobalShare = 0;
+                Resource->InUse = FALSE;
+            }
         }
 
         KeReleaseSpinLock(&g_DxgkrnlAllocLock, OldIrql);
