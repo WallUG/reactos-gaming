@@ -1496,6 +1496,15 @@ MiQueryAddressState(IN PVOID Va,
     ASSERT((Vad->StartingVpn <= ((ULONG_PTR)Va >> PAGE_SHIFT)) &&
            (Vad->EndingVpn >= ((ULONG_PTR)Va >> PAGE_SHIFT)));
 
+    /* Device physical memory VADs (e.g. MmMapLockedPagesSpecifyCache user mappings)
+     * are contiguous committed mappings across the entire VAD range. */
+    if (Vad->u.VadFlags.VadType == VadDevicePhysicalMemory)
+    {
+        *ReturnedProtect = MmProtectToValue[Vad->u.VadFlags.Protection];
+        *NextVa = (PVOID)((ULONG_PTR)(Vad->EndingVpn + 1) << PAGE_SHIFT);
+        return MEM_COMMIT;
+    }
+
     /* Only normal VADs supported */
     ASSERT(Vad->u.VadFlags.VadType == VadNone);
 

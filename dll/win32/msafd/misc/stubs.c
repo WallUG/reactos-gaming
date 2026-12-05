@@ -155,9 +155,111 @@ WSPDisconnectEx(
   IN DWORD dwFlags,
   IN DWORD reserved)
 {
-    UNIMPLEMENTED;
+    PSOCKET_INFORMATION Socket;
+    AFD_DISCONNECT_INFO DisconnectInfo;
+    IO_STATUS_BLOCK LocalIosb;
+    PIO_STATUS_BLOCK IoStatusBlock;
+    HANDLE Event = NULL;
+    PVOID ApcContext = NULL;
+    BOOLEAN CreatedEvent = FALSE;
+    NTSTATUS Status;
 
-    return FALSE;
+    if (reserved != 0 || (dwFlags & ~TF_REUSE_SOCKET))
+    {
+        SetLastError(WSAEINVAL);
+        return FALSE;
+    }
+
+    Socket = GetSocketStructure(hSocket);
+    if (!Socket)
+    {
+        SetLastError(WSAENOTSOCK);
+        return FALSE;
+    }
+
+    if (Socket->SharedData->State != SocketConnected)
+    {
+        SetLastError(WSAENOTCONN);
+        return FALSE;
+    }
+
+    DisconnectInfo.DisconnectType = AFD_DISCONNECT_SEND | AFD_DISCONNECT_RECV;
+    DisconnectInfo.Timeout.QuadPart = -1000000LL;
+    Socket->SharedData->SendShutdown = TRUE;
+    Socket->SharedData->ReceiveShutdown = TRUE;
+
+    if (lpOverlapped)
+    {
+        Event = (HANDLE)((ULONG_PTR)lpOverlapped->hEvent & ~(ULONG_PTR)1);
+        ApcContext = ((ULONG_PTR)lpOverlapped->hEvent & 1) ? NULL : lpOverlapped;
+        IoStatusBlock = (PIO_STATUS_BLOCK)lpOverlapped;
+        IoStatusBlock->Status = STATUS_PENDING;
+        IoStatusBlock->Information = 0;
+    }
+    else
+    {
+        Status = NtCreateEvent(&Event,
+                               EVENT_ALL_ACCESS,
+                               NULL,
+                               SynchronizationEvent,
+                               FALSE);
+        if (!NT_SUCCESS(Status))
+        {
+            SetLastError(TranslateNtStatusError(Status));
+            return FALSE;
+        }
+        CreatedEvent = TRUE;
+        IoStatusBlock = &LocalIosb;
+        IoStatusBlock->Status = STATUS_PENDING;
+        IoStatusBlock->Information = 0;
+    }
+
+    Status = NtDeviceIoControlFile((HANDLE)hSocket,
+                                   Event,
+                                   NULL,
+                                   ApcContext,
+                                   IoStatusBlock,
+                                   IOCTL_AFD_DISCONNECT,
+                                   &DisconnectInfo,
+                                   sizeof(DisconnectInfo),
+                                   NULL,
+                                   0);
+
+    if (lpOverlapped)
+    {
+        if (Status == STATUS_PENDING)
+        {
+            SetLastError(ERROR_IO_PENDING);
+            return FALSE;
+        }
+
+        if (!NT_SUCCESS(Status))
+        {
+            SetLastError(TranslateNtStatusError(Status));
+            return FALSE;
+        }
+
+        SetLastError(NO_ERROR);
+        return TRUE;
+    }
+
+    if (Status == STATUS_PENDING)
+    {
+        MsafdWaitForAlert(Event);
+        Status = IoStatusBlock->Status;
+    }
+
+    if (CreatedEvent)
+        NtClose(Event);
+
+    if (!NT_SUCCESS(Status))
+    {
+        SetLastError(TranslateNtStatusError(Status));
+        return FALSE;
+    }
+
+    SetLastError(NO_ERROR);
+    return TRUE;
 }
 
 VOID

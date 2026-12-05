@@ -284,8 +284,12 @@ MiCheckVirtualAddress(IN PVOID VirtualAddress,
             return NULL;
         }
 
-        /* ReactOS does not handle physical memory VADs yet */
-        ASSERT(Vad->u.VadFlags.VadType != VadDevicePhysicalMemory);
+        /* Physical memory VADs have fixed PTEs and are never demand-paged */
+        if (Vad->u.VadFlags.VadType == VadDevicePhysicalMemory)
+        {
+            *ProtectCode = MM_NOACCESS;
+            return NULL;
+        }
 
         /* Check if it's a section, or just an allocation */
         if (Vad->u.VadFlags.PrivateMemory)
