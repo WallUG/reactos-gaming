@@ -75,6 +75,7 @@ static KEVENT g_WvModesetEvent;
 static KEVENT g_WvShadowChangeEvent;
 static volatile LONG g_WvModesetPending;
 static volatile LONG g_WvModesetStop;
+static volatile LONG g_WvModesetInProgress;
 static ULONG g_WvShadowGeneration;
 
 /* Preparacion de la GPU (apertura, Fill del driver, tabla de PTE): imprescindible para el scanout en 0x300000 */
@@ -1200,6 +1201,38 @@ typedef struct _WV_ARG_SETVIDPNSOURCEVISIBILITY
 } WV_ARG_SETVIDPNSOURCEVISIBILITY;
 
 /*
+ * Cursor por hardware WDDM (DxgkDdiSetPointerShape / DxgkDdiSetPointerPosition).
+ *
+ * Los structs de sdk/include/ddk/d3dkmddi.h no coinciden con el ABI de
+ * Windows x86 (pPixels / VidPnSourceId / XHot / YHot desplazados), asi que
+ * declaramos aqui el layout exacto de WDDM 1.0+ con C_ASSERT.
+ */
+#include <pshpack4.h>
+typedef struct _WV_ARG_SETPOINTERSHAPE
+{
+    ULONG Flags;          /* 0x00: bit0=Monochrome, bit1=Color, bit2=MaskedColor */
+    UINT Width;           /* 0x04 */
+    UINT Height;          /* 0x08 */
+    UINT Pitch;           /* 0x0C */
+    UINT VidPnSourceId;   /* 0x10 */
+    const VOID *pPixels;  /* 0x14 */
+    UINT XHot;            /* 0x18 */
+    UINT YHot;            /* 0x1C */
+} WV_ARG_SETPOINTERSHAPE;
+
+typedef struct _WV_ARG_SETPOINTERPOSITION
+{
+    UINT VidPnSourceId;   /* 0x00 */
+    INT X;                /* 0x04 */
+    INT Y;                /* 0x08 */
+    ULONG Flags;          /* 0x0C: bit0=Visible */
+} WV_ARG_SETPOINTERPOSITION;
+#include <poppack.h>
+
+C_ASSERT(sizeof(WV_ARG_SETPOINTERSHAPE) == 0x20);
+C_ASSERT(sizeof(WV_ARG_SETPOINTERPOSITION) == 0x10);
+
+/*
  * Layout real de WDDM 1.x (DXGKARG_COMMITVIDPN). El miniport recibe el
  * VidPn por el handle hFunctionalVidPn y lo resuelve con
  * DxgkCbGetHandleData; MonitorConnectivityChecks no existe en ese layout
@@ -1527,7 +1560,12 @@ DxgkIntWvModeset(
      * los datos privados de GetStandardAllocationDriverData).
      */
     RtlZeroMemory(&Allocation, sizeof(Allocation));
-    DxgkIntProbeCreatePrimarySurface(Context, Width, Height, &Allocation);
+    {
+        DXGKRNL_LOCKSTATE LockState;
+        DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
+        DxgkIntProbeCreatePrimarySurface(Context, Width, Height, &Allocation);
+        DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
+    }
     g_WvPrimarySize = (ULONG)Allocation.Size;
     g_WvPrimaryPrivateData = Allocation.pPrivateDriverData;
     g_WvPrimaryPrivateSize = Allocation.PrivateDriverDataSize;
@@ -1555,7 +1593,12 @@ DxgkIntWvModeset(
     CommitArg.Flags = 0;
 
     DPRINT1("DxgKrnl: wvidpn: CommitVidPn (primaria %p)...\n", Allocation.hAllocation);
-    Status = Commit(Context, &CommitArg);
+    {
+        DXGKRNL_LOCKSTATE LockState;
+        DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
+        Status = Commit(Context, &CommitArg);
+        DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
+    }
     DPRINT1("DxgKrnl: wvidpn: CommitVidPn -> 0x%lx\n", (ULONG)Status);
     if (!NT_SUCCESS(Status))
         return;
@@ -1575,6 +1618,7 @@ DxgkIntWvModeset(
     if (WvInMiniport(SetSourceAddress))
     {
         WV_ARG_SETVIDPNSOURCEADDRESS SourceArg;
+        DXGKRNL_LOCKSTATE LockState;
 
         RtlZeroMemory(&SourceArg, sizeof(SourceArg));
         SourceArg.VidPnSourceId = 0;
@@ -1586,7 +1630,9 @@ DxgkIntWvModeset(
 
         DPRINT1("DxgKrnl: wvidpn: SetVidPnSourceAddress(0, segmento %lu, direccion 0, primaria %p)...\n",
                 (ULONG)WV_PRIMARY_SEGMENT, Allocation.hAllocation);
+        DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
         Status = SetSourceAddress(Context, &SourceArg);
+        DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
         DPRINT1("DxgKrnl: wvidpn: SetVidPnSourceAddress -> 0x%lx\n", (ULONG)Status);
     }
 
@@ -1595,12 +1641,15 @@ DxgkIntWvModeset(
     {
         WV_DDI SetVisibility = (WV_DDI)g_MiniportInitData.DxgkDdiSetVidPnSourceVisibility;
         WV_ARG_SETVIDPNSOURCEVISIBILITY VisibilityArg;
+        DXGKRNL_LOCKSTATE LockState;
 
         VisibilityArg.VidPnSourceId = 0;
         VisibilityArg.Visible = TRUE;
 
         DPRINT1("DxgKrnl: wvidpn: SetVidPnSourceVisibility(0, visible)...\n");
+        DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
         Status = SetVisibility(Context, &VisibilityArg);
+        DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
         DPRINT1("DxgKrnl: wvidpn: SetVidPnSourceVisibility -> 0x%lx. MIRA EL MONITOR: hay senal?\n",
                 (ULONG)Status);
     }
@@ -2383,6 +2432,7 @@ WvFillPrimary(
         if (g_WvMoveScanout && g_WvGpuReachable && hPrimary && WvInMiniport(g_MiniportInitData.DxgkDdiSetVidPnSourceAddress))
         {
             WV_ARG_SETVIDPNSOURCEADDRESS Move;
+            DXGKRNL_LOCKSTATE LockState;
             NTSTATUS MoveStatus;
 
             RtlZeroMemory(&Move, sizeof(Move));
@@ -2391,7 +2441,9 @@ WvFillPrimary(
             Move.PrimaryAddress = g_WvScanoutBase;
             Move.hAllocation = hPrimary;
             Move.Flags = WV_SETVIDPNSOURCEADDRESS_MODECHANGE;
+            DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
             MoveStatus = ((WV_DDI)g_MiniportInitData.DxgkDdiSetVidPnSourceAddress)(Context, &Move);
+            DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
             DPRINT1("DxgKrnl: wvidpn: SCANOUT movido a la fisica 0x%lx (segmento %lu): SetVidPnSourceAddress -> 0x%lx\n",
                     g_WvScanoutBase, (ULONG)WV_PRIMARY_SEGMENT, (ULONG)MoveStatus);
             if (NT_SUCCESS(MoveStatus))
@@ -2405,6 +2457,7 @@ WvFillPrimary(
 
         g_WvActiveScanBase = ScanBase;
         g_WvBootDone = TRUE;
+        InterlockedExchange(&g_WvModesetInProgress, 0);
 
         if (g_WvShadowGpuReady)
         {
@@ -2639,13 +2692,40 @@ static
 VOID
 WvDestroyPrimary(VOID)
 {
+    DXGKRNL_LOCKSTATE LockState;
+
     if (!g_WvPrimaryForExp)
         return;
 
+    /* Ocultar cursor hardware y apagar la visibilidad de la fuente VidPn antes
+     * de destruir la primaria activa: evita que DPCs de VSync/cursor del
+     * miniport accedan a una primaria recien liberada. */
+    DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
+    if (g_MiniportDeviceContext && WvInMiniport(g_MiniportInitData.DxgkDdiSetPointerPosition))
+    {
+        WV_ARG_SETPOINTERPOSITION PosArg;
+        RtlZeroMemory(&PosArg, sizeof(PosArg));
+        PosArg.VidPnSourceId = 0;
+        PosArg.Flags = 0;
+        ((WV_DDI)g_MiniportInitData.DxgkDdiSetPointerPosition)(g_MiniportDeviceContext, &PosArg);
+    }
+    if (g_MiniportDeviceContext && WvInMiniport(g_MiniportInitData.DxgkDdiSetVidPnSourceVisibility))
+    {
+        WV_ARG_SETVIDPNSOURCEVISIBILITY VisArg;
+        VisArg.VidPnSourceId = 0;
+        VisArg.Visible = FALSE;
+        ((WV_DDI)g_MiniportInitData.DxgkDdiSetVidPnSourceVisibility)(g_MiniportDeviceContext, &VisArg);
+    }
+    DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
+
     DxgWddmReleasePrimaryReferences(NULL);
+
+    DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
     DxgkIntProbeDestroyPrimarySurface(g_WvRequest.Context,
                                       g_WvPrimaryForExp,
                                       g_WvPrimaryPrivateData);
+    DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
+
     g_WvPrimaryForExp = NULL;
     g_WvPrimarySize = 0;
     g_WvPrimaryPrivateData = NULL;
@@ -2707,14 +2787,17 @@ WvModesetThread(
             {
                 DPRINT1("DxgKrnl: wvidpn: no se pudo reservar la sombra %lux%lu\n",
                         Request.Width, Request.Height);
+                InterlockedExchange(&g_WvModesetInProgress, 0);
                 continue;
             }
             DxgkIntWvModeset(Request.Context, Request.TargetId,
                              Request.Width, Request.Height);
         }
 
-        /* El loop de Present termina al llegar otra solicitud. Solo entonces
-         * se drenan y destruyen los objetos del modo anterior. */
+        /* El loop de Present termina al llegar otra solicitud. Bloquear cursor
+         * y DDIs de display mientras se drenan y destruyen los objetos del modo
+         * anterior y hasta que el nuevo modo quede activo. */
+        InterlockedExchange(&g_WvModesetInProgress, 1);
         DxgkIntWvDestroyPresentation();
         WvDestroyPrimary();
         WvRetireCurrentShadow();
@@ -3687,37 +3770,7 @@ DxgkIntWvFillVram(
     return Status;
 }
 
-/*
- * Cursor por hardware WDDM (DxgkDdiSetPointerShape / DxgkDdiSetPointerPosition).
- *
- * Los structs de sdk/include/ddk/d3dkmddi.h no coinciden con el ABI de
- * Windows x86 (pPixels / VidPnSourceId / XHot / YHot desplazados), asi que
- * declaramos aqui el layout exacto de WDDM 1.0+ con C_ASSERT.
- */
-#include <pshpack4.h>
-typedef struct _WV_ARG_SETPOINTERSHAPE
-{
-    ULONG Flags;          /* 0x00: bit0=Monochrome, bit1=Color, bit2=MaskedColor */
-    UINT Width;           /* 0x04 */
-    UINT Height;          /* 0x08 */
-    UINT Pitch;           /* 0x0C */
-    UINT VidPnSourceId;   /* 0x10 */
-    const VOID *pPixels;  /* 0x14 */
-    UINT XHot;            /* 0x18 */
-    UINT YHot;            /* 0x1C */
-} WV_ARG_SETPOINTERSHAPE;
-
-typedef struct _WV_ARG_SETPOINTERPOSITION
-{
-    UINT VidPnSourceId;   /* 0x00 */
-    INT X;                /* 0x04 */
-    INT Y;                /* 0x08 */
-    ULONG Flags;          /* 0x0C: bit0=Visible */
-} WV_ARG_SETPOINTERPOSITION;
-#include <poppack.h>
-
-C_ASSERT(sizeof(WV_ARG_SETPOINTERSHAPE) == 0x20);
-C_ASSERT(sizeof(WV_ARG_SETPOINTERPOSITION) == 0x10);
+/* Cursor por hardware WDDM (structs WV_ARG_SETPOINTER* definidos arriba). */
 
 #define WV_CURSOR_MAX_BYTES (64 * 64 * sizeof(ULONG))
 static PVOID g_WvCursorBuffer = NULL;
@@ -3741,7 +3794,8 @@ DxgkIntWvSetPointerShape(
     SIZE_T CopyBytes;
     NTSTATUS Status;
 
-    if (!DxgkMiniportIsWddm() || !g_WvBootDone || !g_MiniportDeviceContext)
+    if (!DxgkMiniportIsWddm() || !g_WvBootDone || !g_MiniportDeviceContext ||
+        InterlockedCompareExchange(&g_WvModesetInProgress, 0, 0) != 0)
         return STATUS_DEVICE_NOT_READY;
 
     SetShape = (WV_DDI)g_MiniportInitData.DxgkDdiSetPointerShape;
@@ -3814,7 +3868,8 @@ DxgkIntWvSetPointerPosition(
     DXGKRNL_LOCKSTATE LockState;
     NTSTATUS Status;
 
-    if (!DxgkMiniportIsWddm() || !g_WvBootDone || !g_MiniportDeviceContext)
+    if (!DxgkMiniportIsWddm() || !g_WvBootDone || !g_MiniportDeviceContext ||
+        InterlockedCompareExchange(&g_WvModesetInProgress, 0, 0) != 0)
         return STATUS_DEVICE_NOT_READY;
 
     SetPos = (WV_DDI)g_MiniportInitData.DxgkDdiSetPointerPosition;
