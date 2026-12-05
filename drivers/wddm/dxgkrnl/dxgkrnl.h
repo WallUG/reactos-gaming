@@ -1232,12 +1232,18 @@ DxgWddmInitializePresentContext(
     _In_ ULONG AllocationListSize,
     _In_ ULONG PatchLocationListSize);
 
+ULONG
+DxgWddmQueryShadowPitch(
+    _In_ ULONG Width,
+    _In_ ULONG Height);
+
 NTSTATUS
 DxgWddmCreateShadowSurface(
     _In_ PDXGKRNL_CONTEXT_ENTRY Context,
     _In_ PVOID ShadowMemory,
     _In_ ULONG Width,
     _In_ ULONG Height,
+    _In_ ULONG Pitch,
     _Inout_ PDXGKRNL_ALLOCATION_ENTRY ShadowEntry);
 
 NTSTATUS

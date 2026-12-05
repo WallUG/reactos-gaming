@@ -2215,12 +2215,75 @@ Cleanup:
     return Status;
 }
 
+ULONG
+DxgWddmQueryShadowPitch(
+    _In_ ULONG Width,
+    _In_ ULONG Height)
+{
+    WDDM_DDI GetStandard = (WDDM_DDI)g_MiniportInitData.DxgkDdiGetStandardAllocationDriverData;
+    WDDM_ARG_GETSTANDARDALLOCATION Arg;
+    D3DKMDT_SHADOWSURFACEDATA ShadowData;
+    PUCHAR PrivateData = NULL;
+    ULONG MinPitch = Width * sizeof(ULONG);
+    ULONG PrivateSize, ResourceSize;
+    NTSTATUS Status;
+    DXGKRNL_LOCKSTATE LockState;
+
+    if (!Width || !Height || !g_MiniportDeviceContext || !DxgWddmDdiValid(GetStandard))
+        return MinPitch;
+
+    RtlZeroMemory(&ShadowData, sizeof(ShadowData));
+    ShadowData.Width = Width;
+    ShadowData.Height = Height;
+    ShadowData.Format = D3DDDIFMT_X8R8G8B8;
+
+    RtlZeroMemory(&Arg, sizeof(Arg));
+    Arg.StandardAllocationType = D3DKMDT_STANDARDALLOCATION_SHADOWSURFACE;
+    Arg.pData = &ShadowData;
+    DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
+    Status = GetStandard(g_MiniportDeviceContext, &Arg);
+    DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
+    if (!NT_SUCCESS(Status))
+        return MinPitch;
+
+    if (ShadowData.Pitch >= MinPitch && (ShadowData.Pitch & 3) == 0)
+        return ShadowData.Pitch;
+
+    PrivateSize = Arg.AllocationPrivateDriverDataSize;
+    ResourceSize = Arg.ResourcePrivateDriverDataSize;
+    if (!PrivateSize || PrivateSize > 0x800 || ResourceSize > 0x800)
+        return MinPitch;
+
+    PrivateData = ExAllocatePoolWithTag(NonPagedPool, PrivateSize + ResourceSize, WDDM_TAG);
+    if (!PrivateData)
+        return MinPitch;
+    RtlZeroMemory(PrivateData, PrivateSize + ResourceSize);
+
+    RtlZeroMemory(&Arg, sizeof(Arg));
+    Arg.StandardAllocationType = D3DKMDT_STANDARDALLOCATION_SHADOWSURFACE;
+    Arg.pData = &ShadowData;
+    Arg.pAllocationPrivateDriverData = PrivateData;
+    Arg.AllocationPrivateDriverDataSize = PrivateSize;
+    Arg.pResourcePrivateDriverData = ResourceSize ? PrivateData + PrivateSize : NULL;
+    Arg.ResourcePrivateDriverDataSize = ResourceSize;
+    DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
+    Status = GetStandard(g_MiniportDeviceContext, &Arg);
+    DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
+
+    ExFreePoolWithTag(PrivateData, WDDM_TAG);
+    if (NT_SUCCESS(Status) && ShadowData.Pitch >= MinPitch && (ShadowData.Pitch & 3) == 0)
+        return ShadowData.Pitch;
+
+    return MinPitch;
+}
+
 NTSTATUS
 DxgWddmCreateShadowSurface(
     _In_ PDXGKRNL_CONTEXT_ENTRY Context,
     _In_ PVOID ShadowMemory,
     _In_ ULONG Width,
     _In_ ULONG Height,
+    _In_ ULONG Pitch,
     _Inout_ PDXGKRNL_ALLOCATION_ENTRY ShadowEntry)
 {
     WDDM_DDI GetStandard = (WDDM_DDI)g_MiniportInitData.DxgkDdiGetStandardAllocationDriverData;
@@ -2235,6 +2298,7 @@ DxgWddmCreateShadowSurface(
     WDDM_OPENALLOCATIONINFO OpenInfo;
     PUCHAR PrivateData = NULL;
     ULONG PrivateSize, ResourceSize, ShadowBytes, BackingBytes;
+    ULONG EffectivePitch;
     ULONGLONG AperOff;
     NTSTATUS Status;
     DXGKRNL_LOCKSTATE LockState;
@@ -2247,7 +2311,11 @@ DxgWddmCreateShadowSurface(
         return STATUS_INVALID_PARAMETER;
     }
 
-    ShadowBytes = Width * Height * sizeof(ULONG);
+    EffectivePitch = Pitch ? Pitch : (Width * sizeof(ULONG));
+    if (EffectivePitch < Width * sizeof(ULONG) || (EffectivePitch & 3) != 0)
+        return STATUS_INVALID_PARAMETER;
+
+    ShadowBytes = EffectivePitch * Height;
     BackingBytes = (ShadowBytes + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1);
     RtlZeroMemory(ShadowEntry, sizeof(*ShadowEntry));
     RtlZeroMemory(&Device, sizeof(Device));
@@ -2294,11 +2362,13 @@ DxgWddmCreateShadowSurface(
     if (!NT_SUCCESS(Status))
         goto Cleanup;
 
-    /* cdddisp ya recibio este pitch antes de crear el VidPn. No cambiarlo
-     * despues de publicar la superficie: la variante actual exige el layout
-     * lineal de 32 bpp con el que se inicializo win32k. */
-    if (ShadowData.Pitch != Width * sizeof(ULONG))
+    /* El miniport puede pedir un pitch alineado (> Width*4, p.ej. 1360x768).
+     * WvAllocateShadow ya consulto este mismo pitch y reservo ShadowMemory con
+     * ese stride para que win32k/cdddisp y la GPU compartan el mismo layout. */
+    if (ShadowData.Pitch != EffectivePitch)
     {
+        DPRINT1("DxgWddm: SHADOW pitch distinto al reservado (%lu vs %lu para %lux%lu)\n",
+                ShadowData.Pitch, EffectivePitch, Width, Height);
         Status = STATUS_INVALID_BUFFER_SIZE;
         goto Cleanup;
     }
@@ -2326,7 +2396,11 @@ DxgWddmCreateShadowSurface(
     if (!NT_SUCCESS(Status) || !Info.hAllocation || Info.Size < BackingBytes)
     {
         if (NT_SUCCESS(Status))
+        {
+            DPRINT1("DxgWddm: SHADOW CreateAllocation tamano insuficiente (%lu < %lu)\n",
+                    (ULONG)Info.Size, BackingBytes);
             Status = STATUS_INVALID_BUFFER_SIZE;
+        }
         goto Cleanup;
     }
 

@@ -35,6 +35,7 @@
 
 static PULONG g_WvShadow;
 static PVOID g_WvPrimaryForExp;
+static ULONG g_WvPrimarySize;
 static PVOID g_WvPrimaryPrivateData;
 static ULONG g_WvPrimaryPrivateSize;
 /* 10.32: VA REAL de la apertura (PDE[34] del PDB, tabla 0xbd1000 en RAM): 0x1_1000_0000 + desplazamiento del segmento 1. */
@@ -66,6 +67,7 @@ static volatile LONG g_WvApplicationMutexState;
 static PULONG g_WvFront;
 static ULONG g_WvShadowWidth;
 static ULONG g_WvShadowHeight;
+static ULONG g_WvShadowPitch;
 static ULONG g_WvShadowFrequency = 60;
 static BOOLEAN g_WvShadowTaken;
 static VOID WvLockScene(VOID);
@@ -1526,6 +1528,7 @@ DxgkIntWvModeset(
      */
     RtlZeroMemory(&Allocation, sizeof(Allocation));
     DxgkIntProbeCreatePrimarySurface(Context, Width, Height, &Allocation);
+    g_WvPrimarySize = (ULONG)Allocation.Size;
     g_WvPrimaryPrivateData = Allocation.pPrivateDriverData;
     g_WvPrimaryPrivateSize = Allocation.PrivateDriverDataSize;
     if (!Allocation.hAllocation)
@@ -2290,33 +2293,43 @@ WvFillPrimary(
 
             DPRINT1("DxgKrnl: wvidpn: ===== GPU: mapeo del buffer de paginacion en la apertura =====\n");
             Status = WvBuildAndSubmit(Context, &Arg, "mapeo de la apertura");
-
-            if (NT_SUCCESS(Status))
+            if (!NT_SUCCESS(Status))
             {
-                /* Fill de residency de la primaria. No es una prueba de
-                 * alcance: fija el segmento y las paginas que usara Present. */
-                RtlZeroMemory(g_WvPaging.Buffer, WV_PAGING_BUFFER_SIZE);
-                RtlZeroMemory(&Arg, sizeof(Arg));
-                Arg.Operation = WV_OP_FILL;
-                Arg.Fill.hAllocation = hPrimary;
-                Arg.Fill.FillSize = WV_PROBE_VRAM_SIZE;
-                Arg.Fill.FillPattern = 0x00ABCDEF;
-                Arg.Fill.Destination.SegmentId = WV_PRIMARY_SEGMENT;
-                Arg.Fill.Destination.SegmentAddress = 0x300000;
-
-                Status = WvBuildAndSubmit(Context, &Arg, "residency de la primaria");
-                g_WvPrimaryForExp = hPrimary;
-                g_WvGpuReachable = NT_SUCCESS(Status);
-                if (!g_WvGpuReachable)
-                {
-                    DPRINT1("DxgKrnl: wvidpn: residency de la primaria fallo 0x%lx; scanout en 0x0\n",
-                            (ULONG)Status);
-                }
+                DPRINT1("DxgKrnl: wvidpn: mapeo del buffer de paginacion fallo 0x%lx\n",
+                        (ULONG)Status);
             }
         }
     }
 
-    /* La sombra conserva su direccion lineal para win32k. NVIDIA la registra
+    /* Fill de residency de la primaria: debe ejecutarse en CADA modeset
+     * (no solo al arrancar), porque WvDestroyPrimary limpia g_WvPrimaryForExp
+     * y cada resolucion crea una nueva allocation primaria. */
+    if (g_WvPaging.Mdl && hPrimary && g_WvPrimaryForExp != hPrimary)
+    {
+        ULONG FillSize = (g_WvPrimarySize && g_WvPrimarySize <= 0x2000000)
+                             ? g_WvPrimarySize
+                             : WV_PROBE_VRAM_SIZE;
+
+        RtlZeroMemory(g_WvPaging.Buffer, WV_PAGING_BUFFER_SIZE);
+        RtlZeroMemory(&Arg, sizeof(Arg));
+        Arg.Operation = WV_OP_FILL;
+        Arg.Fill.hAllocation = hPrimary;
+        Arg.Fill.FillSize = FillSize;
+        Arg.Fill.FillPattern = 0x00ABCDEF;
+        Arg.Fill.Destination.SegmentId = WV_PRIMARY_SEGMENT;
+        Arg.Fill.Destination.SegmentAddress = 0x300000;
+
+        Status = WvBuildAndSubmit(Context, &Arg, "residency de la primaria");
+        g_WvPrimaryForExp = hPrimary;
+        g_WvGpuReachable = NT_SUCCESS(Status);
+        if (!g_WvGpuReachable)
+        {
+            DPRINT1("DxgKrnl: wvidpn: residency de la primaria fallo 0x%lx (size=0x%lx); scanout en 0x0\n",
+                    (ULONG)Status, FillSize);
+        }
+    }
+
+    /* La sombra conserva su direccion lineal para win32k. El miniport la registra
      * como SHADOWSURFACE y recibe las mismas paginas para hacer el Blit. */
     if (g_WvShadow && g_WvPresentContext && !g_WvShadowGpuReady)
     {
@@ -2334,6 +2347,7 @@ WvFillPrimary(
                                                 g_WvShadow,
                                                 Width,
                                                 Height,
+                                                g_WvShadowPitch,
                                                 &g_WvShadowAllocation);
             g_WvShadowGpuReady = NT_SUCCESS(Status);
         }
@@ -2382,9 +2396,10 @@ WvFillPrimary(
                     g_WvScanoutBase, (ULONG)WV_PRIMARY_SEGMENT, (ULONG)MoveStatus);
             if (NT_SUCCESS(MoveStatus))
             {
+                ULONG PitchBytes = g_WvShadowPitch ? g_WvShadowPitch : (Width * sizeof(ULONG));
                 ScanBase = g_WvScanoutBase;
                 /* La cache del frente ya no vale: se vuelca todo a la nueva base. */
-                RtlFillMemory(g_WvFront, (SIZE_T)Width * Height * 4, 0xA5);
+                RtlFillMemory(g_WvFront, (SIZE_T)PitchBytes * Height, 0xA5);
             }
         }
 
@@ -2412,13 +2427,15 @@ WvFillPrimary(
         {
             LARGE_INTEGER Pause;
             ULONG Written;
+            ULONG PitchBytes = g_WvShadowPitch ? g_WvShadowPitch : (Width * sizeof(ULONG));
+            ULONG StridePixels = PitchBytes / sizeof(ULONG);
 
             /* El refresco periodico solo pertenece al fallback. Con la salida
              * GPU activa no hay ningun acceso PRAMIN, ni siquiera centinelas. */
             if (!g_WvShadowGpuReady && !g_WvShadowGpuBlocked &&
                 (Tick == 8 || (Tick % 512) == 511))
             {
-                RtlFillMemory(g_WvFront, (SIZE_T)Width * Height * 4, 0xA5);
+                RtlFillMemory(g_WvFront, (SIZE_T)PitchBytes * Height, 0xA5);
             }
 
             if (g_WvShadowGpuReady && DxgIntCompositorIsRegistered())
@@ -2432,7 +2449,7 @@ WvFillPrimary(
             else if (g_WvShadowGpuReady)
             {
                 Written = DxgkIntProbeShadowChanged(g_WvShadow, g_WvFront,
-                                                    Width, Height, Width);
+                                                    Width, Height, StridePixels);
                 if (Written)
                 {
                     WvLockScene();
@@ -2464,7 +2481,7 @@ WvFillPrimary(
             else if (!g_WvShadowGpuBlocked)
             {
                 Written = DxgkIntProbeVramBlit(ScanBase, g_WvShadow, g_WvFront,
-                                               Width, Height, Width);
+                                               Width, Height, StridePixels);
             }
             else
             {
@@ -2487,7 +2504,7 @@ WvFillPrimary(
                     ULONG VFirst = DxgkIntProbeVramRead1(ScanBase + OffFirst);
                     ULONG VLast = DxgkIntProbeVramRead1(ScanBase + OffLast);
                     ULONG SFirst = g_WvShadow[0];
-                    ULONG SLast = g_WvShadow[(SIZE_T)Width * Height - 1];
+                    ULONG SLast = g_WvShadow[(SIZE_T)(Height - 1) * StridePixels + (Width - 1)];
 
                     DPRINT1("DxgKrnl: wvidpn: centinela pasada %lu: bloques %lu; primer pixel VRAM[+0x%lx]=%08lx sombra=%08lx (%s); ultimo VRAM[+0x%lx]=%08lx sombra=%08lx (%s)\n",
                             Tick, Written, OffFirst, VFirst, SFirst,
@@ -2548,8 +2565,10 @@ WvAllocateShadow(
     _In_ ULONG Width,
     _In_ ULONG Height)
 {
-    ULONG Pixels = Width * Height;
-    SIZE_T BackingBytes = ((SIZE_T)Pixels * 4 + PAGE_SIZE - 1) & ~((SIZE_T)PAGE_SIZE - 1);
+    ULONG Pitch = DxgWddmQueryShadowPitch(Width, Height);
+    ULONG StridePixels = Pitch / sizeof(ULONG);
+    ULONG TotalPixels = StridePixels * Height;
+    SIZE_T BackingBytes = ((SIZE_T)Pitch * Height + PAGE_SIZE - 1) & ~((SIZE_T)PAGE_SIZE - 1);
     PULONG Shadow, Front;
     ULONG Index;
 
@@ -2565,7 +2584,7 @@ WvAllocateShadow(
         return FALSE;
     }
 
-    for (Index = 0; Index < Pixels; Index++)
+    for (Index = 0; Index < TotalPixels; Index++)
     {
         Shadow[Index] = 0x00203060;
         Front[Index] = 0xFFFFFFFF;
@@ -2573,9 +2592,12 @@ WvAllocateShadow(
 
     g_WvShadowWidth = Width;
     g_WvShadowHeight = Height;
+    g_WvShadowPitch = Pitch;
     g_WvFront = Front;
     g_WvShadow = Shadow;
     g_WvShadowGpuBlocked = FALSE;
+    DPRINT1("DxgKrnl: wvidpn: sombra reservada %lux%lu pitch=%lu (%lu bytes)\n",
+            Width, Height, Pitch, (ULONG)BackingBytes);
     return TRUE;
 }
 
@@ -2610,6 +2632,7 @@ WvRetireCurrentShadow(VOID)
     }
     g_WvShadowWidth = 0;
     g_WvShadowHeight = 0;
+    g_WvShadowPitch = 0;
 }
 
 static
@@ -2624,6 +2647,7 @@ WvDestroyPrimary(VOID)
                                       g_WvPrimaryForExp,
                                       g_WvPrimaryPrivateData);
     g_WvPrimaryForExp = NULL;
+    g_WvPrimarySize = 0;
     g_WvPrimaryPrivateData = NULL;
     g_WvPrimaryPrivateSize = 0;
     g_WvActiveScanBase = 0;
@@ -2810,7 +2834,24 @@ DxgkIntWvPresentComposedScene(
         goto Cleanup;
     }
 
-    RtlCopyMemory(Shadow.Bits, Pixels, (SIZE_T)Width * Height * sizeof(ULONG));
+    if (Shadow.Pitch == Width * sizeof(ULONG))
+    {
+        RtlCopyMemory(Shadow.Bits, Pixels, (SIZE_T)Width * Height * sizeof(ULONG));
+    }
+    else
+    {
+        const UCHAR *SrcRow = (const UCHAR *)Pixels;
+        UCHAR *DstRow = (UCHAR *)Shadow.Bits;
+        ULONG RowBytes = Width * sizeof(ULONG);
+        ULONG Row;
+
+        for (Row = 0; Row < Height; Row++)
+        {
+            RtlCopyMemory(DstRow, SrcRow, RowBytes);
+            SrcRow += RowBytes;
+            DstRow += Shadow.Pitch;
+        }
+    }
     KeMemoryBarrier();
     Status = DxgWddmPresentScene(&g_WvPresent, &g_WvShadowAllocation,
                                  Width, Height);
@@ -2834,7 +2875,7 @@ DxgkIntWvGetShadow(
     Shadow->Bits = g_WvShadow;
     Shadow->Width = g_WvShadowWidth;
     Shadow->Height = g_WvShadowHeight;
-    Shadow->Pitch = g_WvShadowWidth * 4;
+    Shadow->Pitch = g_WvShadowPitch ? g_WvShadowPitch : (g_WvShadowWidth * 4);
     Shadow->BitsPerPixel = 32;
     Shadow->Frequency = g_WvShadowFrequency;
     Shadow->Generation = g_WvShadowGeneration;
@@ -3100,7 +3141,7 @@ DxgkIntWvSetDisplayMode(
     KeSetEvent(&g_WvModesetEvent, IO_NO_INCREMENT, FALSE);
 
     Gen = OldGen;
-    for (i = 0; i < 8; i++)
+    for (i = 0; i < 20; i++)
     {
         NTSTATUS WaitStatus = DxgkIntWvWaitShadowChange(&Gen);
         if (NT_SUCCESS(WaitStatus) && Gen != OldGen)
@@ -3143,6 +3184,7 @@ WvInvalidateFrontRects(
 {
     ULONG Width = g_WvShadowWidth;
     ULONG Height = g_WvShadowHeight;
+    ULONG Stride = g_WvShadowPitch ? (g_WvShadowPitch / sizeof(ULONG)) : Width;
     ULONG i;
 
     if (!g_WvFront || !Width || !Height || !Rects || !Count)
@@ -3161,7 +3203,7 @@ WvInvalidateFrontRects(
 
         for (y = Top; y < Bottom; y++)
         {
-            RtlFillMemory(&g_WvFront[(SIZE_T)y * Width + (SIZE_T)Left],
+            RtlFillMemory(&g_WvFront[(SIZE_T)y * Stride + (SIZE_T)Left],
                           (SIZE_T)(Right - Left) * sizeof(ULONG),
                           0xA5);
         }
@@ -3302,7 +3344,10 @@ DxgkIntWvReleaseApplicationContext(
         if (g_WvApplicationContextCount)
             g_WvApplicationContextCount--;
         if (!g_WvApplicationContextCount && g_WvFront)
-            RtlFillMemory(g_WvFront, (SIZE_T)g_WvShadowWidth * g_WvShadowHeight * 4, 0xA5);
+        {
+            ULONG PitchBytes = g_WvShadowPitch ? g_WvShadowPitch : (g_WvShadowWidth * sizeof(ULONG));
+            RtlFillMemory(g_WvFront, (SIZE_T)PitchBytes * g_WvShadowHeight, 0xA5);
+        }
         DPRINT1("DxgKrnl: wvidpn: app ctx=0x%lx liberado, SHADOW %s\n",
                 (ULONG)hContext, g_WvApplicationContextCount ? "mantiene recorte" : "sin recorte");
         break;
@@ -3337,7 +3382,10 @@ DxgkIntWvReleaseApplicationWindow(
         Released = TRUE;
     }
     if (Released && !g_WvApplicationContextCount && g_WvFront)
-        RtlFillMemory(g_WvFront, (SIZE_T)g_WvShadowWidth * g_WvShadowHeight * 4, 0xA5);
+    {
+        ULONG PitchBytes = g_WvShadowPitch ? g_WvShadowPitch : (g_WvShadowWidth * sizeof(ULONG));
+        RtlFillMemory(g_WvFront, (SIZE_T)PitchBytes * g_WvShadowHeight, 0xA5);
+    }
     KeReleaseMutex(&g_WvApplicationMutex, FALSE);
 
     if (Released)
