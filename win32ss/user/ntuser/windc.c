@@ -905,10 +905,20 @@ IntWindowFromDC(HDC hDc)
       ListEntry = ListEntry->Flink;
       if (Dce->hDC == hDc)
       {
-         if (Dce->DCXFlags & DCX_INDESTROY)
+         if (Dce->DCXFlags & (DCX_INDESTROY | DCX_DCEEMPTY))
+         {
             Ret = NULL;
-         else
+         }
+         else if (Dce->hwndCurrent)
+         {
             Ret = Dce->hwndCurrent;
+         }
+         else if (Dce->DCXFlags & DCX_DCEBUSY)
+         {
+            /* Screen DC (GetDC(NULL) / GetWindowDC(NULL)): on Windows,
+             * WindowFromDC returns the desktop window handle. */
+            Ret = IntGetDesktopWindow();
+         }
          break;
       }
   }
