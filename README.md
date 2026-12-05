@@ -12,12 +12,13 @@
 
 Validado en placa física **BIOSTAR H81MHV3**, **Intel Core i3-4170 (ACPI SMP 4 hilos)**, **Gigabyte NVIDIA GeForce GT 710 (`10DE:128B`, subsys `1458:400A`, GK208B Kepler 2.0)**, **Realtek ALC662 HD Audio** y **Realtek RTL8136/8168 (`10EC:8136`)**:
 
-- **Presentación del escritorio 100% por GPU (fin del modo híbrido):** el escritorio GDI ya no depende de copias CPU/PRAMIN; toda la presentación en pantalla se ejecuta por hardware GPU NVIDIA mediante `D3DKMDT_STANDARDALLOCATION_SHADOWSURFACE` y el motor Blit (`SHADOW NVIDIA OK`).
+- **Presentación del escritorio 100% por GPU y cambio de resolución en vivo cerrado al 100%:** el escritorio GDI ya no depende de copias CPU/PRAMIN (`D3DKMDT_STANDARDALLOCATION_SHADOWSURFACE` Blit hardware), el cambio dinámico de resolución en vivo está cerrado al 100% con rollback `LastGood`, reciclaje/coalescing de rangos VRAM/apertura y empaquetado automático de `nvlddmkm.sys` + `nvoglv32.dll` en `reactos.cab`.
 - **Aplicaciones 3D abriendo y presentando por OpenGL hardware:** programas 3D reales (`GPU Caps Viewer / Tessellation`, `NvStereoUtilityOGL`) abren, renderizan y presentan directamente sobre el ICD propietario `nvoglv32.dll` en la GT 710 física con recorte de ventanas por región visible (`pSrcSubRects`), invalidación limpia del escritorio al ocultar/minimizar/cerrar y **cursor por hardware WDDM** (`DxgkDdiSetPointerShape` / `DxgkDdiSetPointerPosition`) visible encima de cualquier ventana 3D.
-- **Compositor DWM experimental (`win32ss/dwm/milcore`):** puertas **G2, G3 y G4 cerradas**, superficies compartidas por ventana y composición de escena persistente con z-order, clipping HRGN y arbitraje de scanout.
-- **Audio HD nativo limpio:** `hdaudbus.sys` + `RTKVHDA.sys` + `portcls` WaveRT + `wdmaud` en hardware real (Realtek ALC662) sin distorsión.
-- **Red NDIS 6.0:** shim NDIS 6.0 integrado en `ndis.sys` con soporte para `rtlh86.sys` y `e1000n6.sys`, más loopback IPv6 y AFD/Winsock extendido.
-- **Aplicaciones modernas:** **Google Chrome 158** (multipestaña SMP, YouTube y descargas), **VLC 3.x** con reproducción multimedia y **SteamCMD / Steam x32 WebUI**.
+- **Cliente Steam 2026 GUI operativo en hardware real (25–60 FPS):** inicio de sesión, lista y chat de amigos, tienda/portada, noticias y biblioteca completa sin parches en los binarios (`afd.sys` >8 KB, `WSPDisconnectEx`, `uxtheme` Dark Mode Win10, `VadDevicePhysicalMemory` y fallback GDI de swapchain en WineD3D), junto a **Google Chrome 158** (multipestaña SMP, YouTube y descargas), **VLC 3.0.23** y **SteamCMD**.
+- **Btrfs listo para usuarios finales (>4 GiB) e Instalador GUI multi-partición:** el instalador gráfico permite crear y formatear varias particiones con distintos formatos (`C:` FAT32 + `D:` Btrfs) en una sola instalación; `btrfs.sys` arranca de serie (`BOOT_START`), usa **CRC32C por hardware SSE4.2** detectado por CPUID, reporta `"NTFS"` a juegos/apps Win32 normales (manteniendo `"Btrfs"` para el OS y utilidades) y elimina el `BugCheck 0xCA` al crear/formatear volúmenes.
+- **Compositor DWM experimental (`win32ss/dwm/milcore`):** puertas **G2, G3 y G4 cerradas**, superficies compartidas por ventana y composición de escena persistente NT 6.1 reducida con z-order, clipping HRGN y arbitraje de scanout.
+- **Audio HD nativo limpio y apagado PnP correcto:** `hdaudbus.sys` + `RTKVHDA.sys` + `portcls` WaveRT + `wdmaud` sin distorsión en Realtek ALC662 y apagado ACPI en post-orden (hijos antes que padres en `ntoskrnl/po/power.c`) sin assert con `HDAudBus.sys`.
+- **Red NDIS 6.0 y USB 2.0 Hot-Plug:** shim NDIS 6.0 integrado en `ndis.sys` (`rtlh86.sys` / `e1000n6.sys`), loopback IPv6, AFD >8 KB / `WSPDisconnectEx` y hot-plug USB 2.0 corregido sin deadlocks ni asserts al expulsar unidades.
 
 ---
 
@@ -43,13 +44,14 @@ El soporte WDDM de ReactOS Gaming se desarrolla y valida sobre el paquete propie
 
 | Área | Avance | Estado | Detalle |
 |------|--------|--------|---------|
-| Dual Kernel NT 5.2 / NT 6.0.6002 + SMP | 88% | Beta | Kernel `NT 6.0.6002 SP2`, ACPI SMP 4 hilos en HW real, PAT WC y API Sets. |
-| Driver WDDM NVIDIA 365.19 + Escritorio GPU | 72% | Beta | Carga completa, `DxgkDdiStartDevice`, scanout HDMI/VGA y presentación 100% GPU sin PRAMIN. |
-| OpenGL ICD Hardware (`nvoglv32.dll`) | 70% | Beta | Aplicaciones 3D abren y presentan por GPU real en GT 710; teardown P5 en refinamiento. |
-| DWM Compositor (`milcore` / `dxgcompositor`) | 55% | Experimental | G2, G3 y G4 cerradas; escena persistente y arbitraje de scanout en validación física. |
-| Audio HD (`hdaudbus` / `RTKVHDA` / WASAPI) | 85% | Usable | Reproducción limpia en Intel H81 + ALC662 real y QEMU HDA/AC97. |
-| Red NDIS 6.0 + TCP/IP + AFD | 78% | Usable | `rtlh86.sys` / `e1000n6.sys`, IPv6 loopback, DNS y descargas estables. |
-| Chrome 158 / VLC / SteamCMD | 75% | Usable | Chrome 158 multipestaña y descargas OK; cliente GUI Steam x32 (`steamwebhelper`) en progreso. |
+| Dual Kernel NT 5.2 / NT 6.0.6002 + SMP | 88% | Beta | Kernel `NT 6.0.6002 SP2`, ACPI SMP 4 hilos, apagado PnP *bottom-up*, PAT WC y API Sets. |
+| Driver WDDM NVIDIA 365.19 + Escritorio GPU | 80% | Beta | Escritorio 100% GPU sin PRAMIN, **cambio de resolución en vivo 100%**, cursor HW y reciclaje VRAM. |
+| OpenGL ICD (`nvoglv32`) + DXGI / WineD3D | 58% | Beta | Apps 3D por OpenGL hardware en GT 710; DXGI SwapChain2/3, fallback GDI y versión WDDM `31.0.x.x`. |
+| DWM Compositor (`milcore` / `dxgcompositor`) | 58% | Experimental | G2, G3 y G4 cerradas; escena NT 6.1 reducida y arbitraje de scanout. |
+| Audio HD (`hdaudbus` / `RTKVHDA` / WASAPI) | 82% | Usable | Reproducción limpia en Intel H81 + ALC662 real y apagado PnP limpio sin assert. |
+| Red NDIS 6.0 + TCP/IP + AFD | 82% | Usable | `rtlh86.sys` / `e1000n6.sys`, IPv6 loopback, envíos stream AFD >8 KB y `WSPDisconnectEx`. |
+| Almacenamiento Btrfs (>4 GiB) + USB Hot-Plug | 84% | Usable | Btrfs RW `BOOT_START`, SSE4.2 CRC32C, reporte `"NTFS"` a apps, setup GUI multi-partición y USB 2.0 hot-plug. |
+| Steam 2026 GUI / Chrome 158 / VLC / SteamCMD | 85% | Beta / Usable | **Steam 2026 GUI completo (25–60 FPS en GT 710)**, Chrome 158 multipestaña/descargas y VLC 3.0.23. |
 
 Consulta el detalle completo por módulo, línea de tiempo y matriz de compatibilidad en [wallug.github.io/reactos-gaming-docs](https://wallug.github.io/reactos-gaming-docs/).
 
