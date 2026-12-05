@@ -778,34 +778,11 @@ bool wined3d_driver_info_init(struct wined3d_driver_info *driver_info,
                 break;
 
             case 6:
-                if (os_version.dwMinorVersion == 0)
-                {
-                    driver_os_version = 7;
-                    driver_model = DRIVER_MODEL_NT6X;
-                }
-                else if (os_version.dwMinorVersion == 1)
-                {
-                    driver_os_version = 8;
-                    driver_model = DRIVER_MODEL_NT6X;
-                }
-                else if (os_version.dwMinorVersion == 2)
-                {
-                    driver_os_version = 9;
-                    driver_model = DRIVER_MODEL_NT6X;
-                }
-                else
-                {
-                    if (os_version.dwMinorVersion > 3)
-                    {
-                        FIXME("Unhandled OS version %lu.%lu, reporting Windows 8.1.\n",
-                                os_version.dwMajorVersion, os_version.dwMinorVersion);
-                    }
-                    driver_os_version = 10;
-                    driver_model = DRIVER_MODEL_NT6X;
-                }
-                break;
-
             case 10:
+                /* Wine's NT6X driver database already holds modern WDDM build
+                 * numbers (e.g. 15.3118 = 531.18). Pairing those with Vista's
+                 * 7.18 prefix produces an invalid 7.18.x.x version that trips
+                 * Chromium/CEF and game GPU driver blocklists on NT 6.0+. */
                 driver_os_version = 31;
                 driver_model = DRIVER_MODEL_NT6X;
                 break;
