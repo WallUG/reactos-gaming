@@ -67,3 +67,59 @@ BOOL WINAPI UpdatePanningFeedback(
       TRACE("Here");
     return TRUE;
 }
+
+static LONG g_PreferredAppMode = 0;
+
+VOID WINAPI RefreshImmersiveColorPolicyState(VOID)
+{
+    TRACE("()\n");
+}
+
+BOOL WINAPI ShouldAppsUseDarkMode(VOID)
+{
+    TRACE("()\n");
+    return FALSE;
+}
+
+BOOL WINAPI AllowDarkModeForWindow(HWND hWnd, BOOL bAllow)
+{
+    TRACE("(%p, %d)\n", hWnd, bAllow);
+    return (hWnd != NULL);
+}
+
+BOOL WINAPI GetIsImmersiveColorUsingHighContrast(LONG eMode)
+{
+    TRACE("(%ld)\n", eMode);
+    return FALSE;
+}
+
+LONG WINAPI SetPreferredAppMode(LONG eMode)
+{
+    LONG prev = g_PreferredAppMode;
+    TRACE("(%ld)\n", eMode);
+    g_PreferredAppMode = eMode;
+    return prev;
+}
+
+VOID WINAPI FlushMenuThemes(VOID)
+{
+    TRACE("()\n");
+}
+
+BOOL WINAPI IsDarkModeAllowedForWindow(HWND hWnd)
+{
+    TRACE("(%p)\n", hWnd);
+    return FALSE;
+}
+
+BOOL WINAPI ShouldSystemUseDarkMode(VOID)
+{
+    TRACE("()\n");
+    return FALSE;
+}
+
+BOOL WINAPI IsDarkModeAllowedForApp(VOID)
+{
+    TRACE("()\n");
+    return FALSE;
+}

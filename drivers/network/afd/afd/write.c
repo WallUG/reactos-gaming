@@ -10,6 +10,64 @@
 
 #include "afd.h"
 
+static UINT
+AfdCopyBuffersToSendWindow(
+    PAFD_FCB FCB,
+    PAFD_SEND_INFO SendReq,
+    PAFD_MAPBUF Map,
+    UINT StartOffset)
+{
+    UINT SpaceAvail;
+    UINT TotalCopied = 0;
+    UINT i;
+
+    if (FCB->Send.BytesUsed >= FCB->Send.Size)
+        return 0;
+
+    SpaceAvail = FCB->Send.Size - FCB->Send.BytesUsed;
+
+    for (i = 0; SpaceAvail > 0 && i < SendReq->BufferCount; i++)
+    {
+        UINT BufLen = SendReq->BufferArray[i].len;
+        UINT AvailInBuf, ToCopy;
+        PCHAR SrcAddr;
+
+        if (BufLen == 0)
+            continue;
+
+        if (StartOffset >= BufLen)
+        {
+            StartOffset -= BufLen;
+            continue;
+        }
+
+        AvailInBuf = BufLen - StartOffset;
+        ToCopy = MIN(AvailInBuf, SpaceAvail);
+
+        if (Map[i].Mdl != NULL)
+        {
+            SrcAddr = MmGetSystemAddressForMdlSafe(Map[i].Mdl, NormalPagePriority);
+            if (!SrcAddr)
+                break;
+        }
+        else
+        {
+            SrcAddr = SendReq->BufferArray[i].buf;
+        }
+
+        RtlCopyMemory(FCB->Send.Window + FCB->Send.BytesUsed,
+                      SrcAddr + StartOffset,
+                      ToCopy);
+
+        StartOffset = 0;
+        FCB->Send.BytesUsed += ToCopy;
+        SpaceAvail -= ToCopy;
+        TotalCopied += ToCopy;
+    }
+
+    return TotalCopied;
+}
+
 static IO_COMPLETION_ROUTINE SendComplete;
 static NTSTATUS NTAPI SendComplete
 ( PDEVICE_OBJECT DeviceObject,
@@ -22,9 +80,8 @@ static NTSTATUS NTAPI SendComplete
     PIO_STACK_LOCATION NextIrpSp;
     PAFD_SEND_INFO SendReq = NULL;
     PAFD_MAPBUF Map;
-    SIZE_T TotalBytesCopied = 0, TotalBytesProcessed = 0, SpaceAvail, i;
+    SIZE_T BytesInWindow = 0, TargetSendLength = 0;
     UINT SendLength, BytesCopied;
-    BOOLEAN HaltSendQueue;
 
     UNREFERENCED_PARAMETER(DeviceObject);
 
@@ -99,127 +156,100 @@ static NTSTATUS NTAPI SendComplete
         return STATUS_SUCCESS;
     }
 
-    RtlMoveMemory( FCB->Send.Window,
-                   FCB->Send.Window + Irp->IoStatus.Information,
-                   FCB->Send.BytesUsed - Irp->IoStatus.Information );
+    SendLength = (UINT)Irp->IoStatus.Information;
+    if (SendLength > FCB->Send.BytesUsed)
+        SendLength = FCB->Send.BytesUsed;
 
-    TotalBytesProcessed = 0;
-    SendLength = Irp->IoStatus.Information;
-    HaltSendQueue = FALSE;
-    while (!IsListEmpty(&FCB->PendingIrpList[FUNCTION_SEND]) && SendLength > 0) {
-        NextIrpEntry = RemoveHeadList(&FCB->PendingIrpList[FUNCTION_SEND]);
+    if (FCB->Send.BytesUsed > SendLength)
+    {
+        RtlMoveMemory(FCB->Send.Window,
+                      FCB->Send.Window + SendLength,
+                      FCB->Send.BytesUsed - SendLength);
+    }
+    FCB->Send.BytesUsed -= SendLength;
+
+    /* Account for completed bytes across IRPs at the head of the send queue */
+    while (!IsListEmpty(&FCB->PendingIrpList[FUNCTION_SEND]) && SendLength > 0)
+    {
+        NextIrpEntry = FCB->PendingIrpList[FUNCTION_SEND].Flink;
         NextIrp = CONTAINING_RECORD(NextIrpEntry, IRP, Tail.Overlay.ListEntry);
-        NextIrpSp = IoGetCurrentIrpStackLocation( NextIrp );
-        SendReq = GetLockedData(NextIrp, NextIrpSp);
-        Map = (PAFD_MAPBUF)(SendReq->BufferArray + SendReq->BufferCount);
 
-        TotalBytesCopied = (ULONG_PTR)NextIrp->Tail.Overlay.DriverContext[3];
-        ASSERT(TotalBytesCopied != 0);
+        BytesInWindow = (ULONG_PTR)NextIrp->Tail.Overlay.DriverContext[3];
+        if (BytesInWindow == 0)
+            break;
 
-        /* If we didn't get enough, keep waiting */
-        if (TotalBytesCopied > SendLength)
+        /* If not all staged bytes for this IRP were sent yet, keep waiting */
+        if (BytesInWindow > SendLength)
         {
-            /* Update the bytes left to copy */
-            TotalBytesCopied -= SendLength;
-            NextIrp->Tail.Overlay.DriverContext[3] = (PVOID)TotalBytesCopied;
-
-            /* Update the state variables */
-            FCB->Send.BytesUsed -= SendLength;
-            TotalBytesProcessed += SendLength;
+            NextIrp->Tail.Overlay.DriverContext[3] = (PVOID)(BytesInWindow - SendLength);
             SendLength = 0;
-
-            /* Pend the IRP */
-            InsertHeadList(&FCB->PendingIrpList[FUNCTION_SEND],
-                           &NextIrp->Tail.Overlay.ListEntry);
-            HaltSendQueue = TRUE;
             break;
         }
 
-        ASSERT(NextIrp->IoStatus.Information != 0);
+        SendLength -= (UINT)BytesInWindow;
+        NextIrp->Tail.Overlay.DriverContext[3] = (PVOID)0;
 
-        NextIrp->IoStatus.Status = Irp->IoStatus.Status;
+        /* Keep the IRP queued if it still has unstaged bytes to send */
+        TargetSendLength = (ULONG_PTR)NextIrp->Tail.Overlay.DriverContext[2];
+        if ((ULONG_PTR)NextIrp->IoStatus.Information < TargetSendLength)
+            break;
 
-        FCB->Send.BytesUsed -= TotalBytesCopied;
-        TotalBytesProcessed += TotalBytesCopied;
-        SendLength -= TotalBytesCopied;
+        RemoveEntryList(&NextIrp->Tail.Overlay.ListEntry);
+        NextIrpSp = IoGetCurrentIrpStackLocation(NextIrp);
+        SendReq = GetLockedData(NextIrp, NextIrpSp);
+
+        NextIrp->IoStatus.Status = Status;
 
         (void)IoSetCancelRoutine(NextIrp, NULL);
 
-        UnlockBuffers( SendReq->BufferArray,
-                       SendReq->BufferCount,
-                       FALSE );
+        UnlockBuffers(SendReq->BufferArray,
+                      SendReq->BufferCount,
+                      FALSE);
 
-        if (NextIrp->MdlAddress) UnlockRequest(NextIrp, NextIrpSp);
+        if (NextIrp->MdlAddress)
+            UnlockRequest(NextIrp, NextIrpSp);
 
         IoCompleteRequest(NextIrp, IO_NETWORK_INCREMENT);
     }
 
-    ASSERT(SendLength == 0);
-
-   if ( !HaltSendQueue && !IsListEmpty( &FCB->PendingIrpList[FUNCTION_SEND] ) ) {
-        NextIrpEntry = FCB->PendingIrpList[FUNCTION_SEND].Flink;
+    /* Stage remaining bytes from queued IRPs in strict FIFO order */
+    NextIrpEntry = FCB->PendingIrpList[FUNCTION_SEND].Flink;
+    while (NextIrpEntry != &FCB->PendingIrpList[FUNCTION_SEND] &&
+           FCB->Send.BytesUsed < FCB->Send.Size)
+    {
         NextIrp = CONTAINING_RECORD(NextIrpEntry, IRP, Tail.Overlay.ListEntry);
-        NextIrpSp = IoGetCurrentIrpStackLocation( NextIrp );
+        NextIrpEntry = NextIrpEntry->Flink;
+
+        TargetSendLength = (ULONG_PTR)NextIrp->Tail.Overlay.DriverContext[2];
+        if ((ULONG_PTR)NextIrp->IoStatus.Information >= TargetSendLength)
+        {
+            /* Already fully staged into Send.Window, waiting for TdiSend completion */
+            continue;
+        }
+
+        NextIrpSp = IoGetCurrentIrpStackLocation(NextIrp);
         SendReq = GetLockedData(NextIrp, NextIrpSp);
         Map = (PAFD_MAPBUF)(SendReq->BufferArray + SendReq->BufferCount);
 
-        AFD_DbgPrint(MID_TRACE,("SendReq @ %p\n", SendReq));
+        AFD_DbgPrint(MID_TRACE,("Staging NextIrp %p (copied %lu / %lu)\n",
+                                NextIrp,
+                                (ULONG)NextIrp->IoStatus.Information,
+                                (ULONG)TargetSendLength));
 
-        SpaceAvail = FCB->Send.Size - FCB->Send.BytesUsed;
-        TotalBytesCopied = 0;
+        BytesCopied = AfdCopyBuffersToSendWindow(FCB,
+                                                 SendReq,
+                                                 Map,
+                                                 (UINT)NextIrp->IoStatus.Information);
+        if (BytesCopied == 0)
+            break;
 
-        /* Count the total transfer size */
-        SendLength = 0;
-        for (i = 0; i < SendReq->BufferCount; i++)
-        {
-            SendLength += SendReq->BufferArray[i].len;
-        }
+        NextIrp->IoStatus.Information += BytesCopied;
+        NextIrp->Tail.Overlay.DriverContext[3] =
+            (PVOID)((ULONG_PTR)NextIrp->Tail.Overlay.DriverContext[3] + BytesCopied);
 
-        /* Make sure we've got the space */
-        if (SendLength > SpaceAvail)
-        {
-           /* Blocking sockets have to wait here */
-           if (SendLength <= FCB->Send.Size && !((SendReq->AfdFlags & AFD_IMMEDIATE) || (FCB->NonBlocking)))
-           {
-               FCB->PollState &= ~AFD_EVENT_SEND;
-
-               NextIrp = NULL;
-           }
-
-           /* Check if we can send anything */
-           if (SpaceAvail == 0)
-           {
-               FCB->PollState &= ~AFD_EVENT_SEND;
-
-               /* We should never be non-overlapped and get to this point */
-               ASSERT(SendReq->AfdFlags & AFD_OVERLAPPED);
-
-               NextIrp = NULL;
-           }
-        }
-
-        if (NextIrp != NULL)
-        {
-            for( i = 0; i < SendReq->BufferCount; i++ ) {
-                BytesCopied = MIN(SendReq->BufferArray[i].len, SpaceAvail);
-
-                Map[i].BufferAddress =
-                   MmMapLockedPages( Map[i].Mdl, KernelMode );
-
-                RtlCopyMemory( FCB->Send.Window + FCB->Send.BytesUsed,
-                               Map[i].BufferAddress,
-                               BytesCopied );
-
-                MmUnmapLockedPages( Map[i].BufferAddress, Map[i].Mdl );
-
-                TotalBytesCopied += BytesCopied;
-                SpaceAvail -= BytesCopied;
-                FCB->Send.BytesUsed += BytesCopied;
-            }
-
-            NextIrp->IoStatus.Information = TotalBytesCopied;
-            NextIrp->Tail.Overlay.DriverContext[3] = (PVOID)NextIrp->IoStatus.Information;
-        }
+        /* Do not copy from any subsequent IRP until this IRP is fully staged */
+        if ((ULONG_PTR)NextIrp->IoStatus.Information < TargetSendLength)
+            break;
     }
 
     if (FCB->Send.Size - FCB->Send.BytesUsed != 0 && !FCB->SendClosed &&
@@ -332,7 +362,7 @@ AfdConnectedSocketWriteData(PDEVICE_OBJECT DeviceObject, PIRP Irp,
     PFILE_OBJECT FileObject = IrpSp->FileObject;
     PAFD_FCB FCB = FileObject->FsContext;
     PAFD_SEND_INFO SendReq;
-    UINT TotalBytesCopied = 0, i, SpaceAvail = 0, BytesCopied, SendLength;
+    UINT TotalBytesCopied = 0, i, SpaceAvail = 0, SendLength;
     KPROCESSOR_MODE LockMode;
 
     UNREFERENCED_PARAMETER(DeviceObject);
@@ -464,7 +494,8 @@ AfdConnectedSocketWriteData(PDEVICE_OBJECT DeviceObject, PIRP Irp,
     AFD_DbgPrint(MID_TRACE,("FCB->Send.BytesUsed = %u\n",
                             FCB->Send.BytesUsed));
 
-    SpaceAvail = FCB->Send.Size - FCB->Send.BytesUsed;
+    SpaceAvail = (FCB->Send.Size > FCB->Send.BytesUsed) ?
+                 (FCB->Send.Size - FCB->Send.BytesUsed) : 0;
 
     AFD_DbgPrint(MID_TRACE,("We can accept %u bytes\n",
                             SpaceAvail));
@@ -476,92 +507,92 @@ AfdConnectedSocketWriteData(PDEVICE_OBJECT DeviceObject, PIRP Irp,
         SendLength += SendReq->BufferArray[i].len;
     }
 
-    /* Make sure we've got the space */
-    if (SendLength > SpaceAvail)
+    if (SendLength == 0)
     {
-        /* Blocking sockets have to wait here */
-        if (SendLength <= FCB->Send.Size && !((SendReq->AfdFlags & AFD_IMMEDIATE) || (FCB->NonBlocking)))
+        AFD_DbgPrint(MID_TRACE,("Empty send\n"));
+        UnlockBuffers(SendReq->BufferArray, SendReq->BufferCount, FALSE);
+        return UnlockAndMaybeComplete(FCB, STATUS_SUCCESS, Irp, 0);
+    }
+
+    {
+        PAFD_MAPBUF Map = (PAFD_MAPBUF)(SendReq->BufferArray + SendReq->BufferCount);
+        BOOLEAN IsPartialAllowed = (((SendReq->AfdFlags & AFD_IMMEDIATE) || FCB->NonBlocking) &&
+                                    !(SendReq->AfdFlags & AFD_OVERLAPPED));
+        BOOLEAN EarlierPendingCopy = FALSE;
+
+        if (!IsListEmpty(&FCB->PendingIrpList[FUNCTION_SEND]))
+        {
+            PIRP TailIrp = CONTAINING_RECORD(FCB->PendingIrpList[FUNCTION_SEND].Blink,
+                                             IRP,
+                                             Tail.Overlay.ListEntry);
+            if ((ULONG_PTR)TailIrp->IoStatus.Information <
+                (ULONG_PTR)TailIrp->Tail.Overlay.DriverContext[2])
+            {
+                EarlierPendingCopy = TRUE;
+            }
+        }
+
+        /* Defer if an earlier IRP still has unstaged bytes or the send window is full */
+        if (EarlierPendingCopy || SpaceAvail == 0)
         {
             FCB->PollState &= ~AFD_EVENT_SEND;
+
+            if (IsPartialAllowed)
+            {
+                UnlockBuffers(SendReq->BufferArray, SendReq->BufferCount, FALSE);
+                return UnlockAndMaybeComplete(FCB, STATUS_CANT_WAIT, Irp, 0);
+            }
+
+            Irp->IoStatus.Information = 0;
+            Irp->Tail.Overlay.DriverContext[2] = (PVOID)(ULONG_PTR)SendLength;
+            Irp->Tail.Overlay.DriverContext[3] = (PVOID)0;
             return LeaveIrpUntilLater(FCB, Irp, FUNCTION_SEND);
         }
 
-        /* Check if we can send anything */
-        if (SpaceAvail == 0)
+        Irp->IoStatus.Information = 0;
+        Irp->Tail.Overlay.DriverContext[2] = (PVOID)(ULONG_PTR)SendLength;
+        Irp->Tail.Overlay.DriverContext[3] = (PVOID)0;
+
+        Status = QueueUserModeIrp(FCB, Irp, FUNCTION_SEND);
+        if (Status != STATUS_PENDING)
+        {
+            SocketStateUnlock(FCB);
+            return Status;
+        }
+
+        TotalBytesCopied = AfdCopyBuffersToSendWindow(FCB, SendReq, Map, 0);
+        Irp->IoStatus.Information = TotalBytesCopied;
+        Irp->Tail.Overlay.DriverContext[2] =
+            (PVOID)(ULONG_PTR)(IsPartialAllowed ? TotalBytesCopied : SendLength);
+        Irp->Tail.Overlay.DriverContext[3] = (PVOID)(ULONG_PTR)TotalBytesCopied;
+
+        if (FCB->Send.BytesUsed < FCB->Send.Size &&
+            TotalBytesCopied == (ULONG_PTR)Irp->Tail.Overlay.DriverContext[2])
+        {
+            FCB->PollState |= AFD_EVENT_SEND;
+            FCB->PollStatus[FD_WRITE_BIT] = STATUS_SUCCESS;
+            PollReeval(FCB->DeviceExt, FCB->FileObject);
+        }
+        else
         {
             FCB->PollState &= ~AFD_EVENT_SEND;
-
-            /* Non-overlapped sockets will fail if we can send nothing */
-            if (!(SendReq->AfdFlags & AFD_OVERLAPPED))
-            {
-                UnlockBuffers( SendReq->BufferArray, SendReq->BufferCount, FALSE );
-                return UnlockAndMaybeComplete( FCB, STATUS_CANT_WAIT, Irp, 0 );
-            }
-            else
-            {
-                /* Overlapped sockets just pend */
-                return LeaveIrpUntilLater(FCB, Irp, FUNCTION_SEND);
-            }
         }
+
+        if (!FCB->SendIrp.InFlightRequest && FCB->Send.BytesUsed > 0)
+        {
+            TdiSend(&FCB->SendIrp.InFlightRequest,
+                    FCB->Connection.Object,
+                    0,
+                    FCB->Send.Window,
+                    FCB->Send.BytesUsed,
+                    SendComplete,
+                    FCB);
+        }
+
+        SocketStateUnlock(FCB);
+
+        return STATUS_PENDING;
     }
-
-    for ( i = 0; SpaceAvail > 0 && i < SendReq->BufferCount; i++ )
-    {
-        BytesCopied = MIN(SendReq->BufferArray[i].len, SpaceAvail);
-
-        AFD_DbgPrint(MID_TRACE,("Copying Buffer %u, %p:%u to %p\n",
-                                i,
-                                SendReq->BufferArray[i].buf,
-                                BytesCopied,
-                                FCB->Send.Window + FCB->Send.BytesUsed));
-
-        RtlCopyMemory(FCB->Send.Window + FCB->Send.BytesUsed,
-                      SendReq->BufferArray[i].buf,
-                      BytesCopied);
-
-        TotalBytesCopied += BytesCopied;
-        SpaceAvail -= BytesCopied;
-        FCB->Send.BytesUsed += BytesCopied;
-    }
-
-    Irp->IoStatus.Information = TotalBytesCopied;
-
-    if( TotalBytesCopied == 0 ) {
-        AFD_DbgPrint(MID_TRACE,("Empty send\n"));
-        UnlockBuffers( SendReq->BufferArray, SendReq->BufferCount, FALSE );
-        return UnlockAndMaybeComplete
-        ( FCB, STATUS_SUCCESS, Irp, TotalBytesCopied );
-    }
-
-    if (SpaceAvail)
-    {
-        FCB->PollState |= AFD_EVENT_SEND;
-        FCB->PollStatus[FD_WRITE_BIT] = STATUS_SUCCESS;
-        PollReeval( FCB->DeviceExt, FCB->FileObject );
-    }
-    else
-    {
-        FCB->PollState &= ~AFD_EVENT_SEND;
-    }
-
-    /* We use the IRP tail for some temporary storage here */
-    Irp->Tail.Overlay.DriverContext[3] = (PVOID)Irp->IoStatus.Information;
-
-    Status = QueueUserModeIrp(FCB, Irp, FUNCTION_SEND);
-    if (Status == STATUS_PENDING && !FCB->SendIrp.InFlightRequest)
-    {
-        TdiSend(&FCB->SendIrp.InFlightRequest,
-                FCB->Connection.Object,
-                0,
-                FCB->Send.Window,
-                FCB->Send.BytesUsed,
-                SendComplete,
-                FCB);
-    }
-
-    SocketStateUnlock(FCB);
-
-    return STATUS_PENDING;
 }
 
 NTSTATUS NTAPI

@@ -408,6 +408,9 @@ static void swapchain_blit_gdi(struct wined3d_swapchain *swapchain,
     D3DKMT_CREATEDCFROMMEMORY create_desc;
     const struct wined3d_format *format;
     unsigned int row_pitch, slice_pitch;
+    D3DDDIFORMAT ddi_format;
+    unsigned int width, height;
+    void *swizzled_bits = NULL;
     HDC src_dc, dst_dc;
     NTSTATUS status;
     HBITMAP bitmap;
@@ -417,11 +420,21 @@ static void swapchain_blit_gdi(struct wined3d_swapchain *swapchain,
     TRACE("swapchain %p, context %p, src_rect %s, dst_rect %s.\n",
             swapchain, context, wine_dbgstr_rect(src_rect), wine_dbgstr_rect(dst_rect));
 
-    if (!once++)
-        FIXME("Using GDI present.\n");
-
     format = back_buffer->resource.format;
-    if (!format->ddi_format)
+    ddi_format = format->ddi_format;
+    if (!ddi_format)
+    {
+        if (format->id == WINED3DFMT_B8G8R8A8_UNORM_SRGB)
+            ddi_format = D3DDDIFMT_A8R8G8B8;
+        else if (format->id == WINED3DFMT_R8G8B8A8_UNORM || format->id == WINED3DFMT_R8G8B8A8_UNORM_SRGB)
+            ddi_format = D3DDDIFMT_A8R8G8B8;
+    }
+
+    if (!once++)
+        FIXME("Using GDI present (format %s, ddi_format %u).\n",
+                debug_d3dformat(format->id), ddi_format);
+
+    if (!ddi_format)
     {
         WARN("Cannot create a DC for format %s.\n", debug_d3dformat(format->id));
         return;
@@ -429,11 +442,30 @@ static void swapchain_blit_gdi(struct wined3d_swapchain *swapchain,
 
     wined3d_texture_load_location(back_buffer, 0, context, WINED3D_LOCATION_SYSMEM);
     wined3d_texture_get_pitch(back_buffer, 0, &row_pitch, &slice_pitch);
+    width = wined3d_texture_get_level_width(back_buffer, 0);
+    height = wined3d_texture_get_level_height(back_buffer, 0);
 
     create_desc.pMemory = back_buffer->resource.heap_memory;
-    create_desc.Format = format->ddi_format;
-    create_desc.Width = wined3d_texture_get_level_width(back_buffer, 0);
-    create_desc.Height = wined3d_texture_get_level_height(back_buffer, 0);
+    if (format->id == WINED3DFMT_R8G8B8A8_UNORM || format->id == WINED3DFMT_R8G8B8A8_UNORM_SRGB)
+    {
+        swizzled_bits = malloc((SIZE_T)row_pitch * height);
+        if (!swizzled_bits)
+            return;
+        for (unsigned int y = 0; y < height; ++y)
+        {
+            const uint32_t *src_row = (const uint32_t *)((const BYTE *)back_buffer->resource.heap_memory + (SIZE_T)y * row_pitch);
+            uint32_t *dst_row = (uint32_t *)((BYTE *)swizzled_bits + (SIZE_T)y * row_pitch);
+            for (unsigned int x = 0; x < width; ++x)
+            {
+                uint32_t px = src_row[x];
+                dst_row[x] = (px & 0xff00ff00u) | ((px & 0x000000ffu) << 16) | ((px & 0x00ff0000u) >> 16);
+            }
+        }
+        create_desc.pMemory = swizzled_bits;
+    }
+    create_desc.Format = ddi_format;
+    create_desc.Width = width;
+    create_desc.Height = height;
     create_desc.Pitch = row_pitch;
     create_desc.hDeviceDc = CreateCompatibleDC(NULL);
     create_desc.pColorTable = NULL;
@@ -443,6 +475,7 @@ static void swapchain_blit_gdi(struct wined3d_swapchain *swapchain,
     if (status)
     {
         WARN("Failed to create DC, status %#lx.\n", status);
+        free(swizzled_bits);
         return;
     }
 
@@ -464,6 +497,7 @@ static void swapchain_blit_gdi(struct wined3d_swapchain *swapchain,
     destroy_desc.hBitmap = bitmap;
     if ((status = D3DKMTDestroyDCFromMemory(&destroy_desc)))
         ERR("Failed to destroy src dc, status %#lx.\n", status);
+    free(swizzled_bits);
 }
 
 /* A GL context is provided by the caller */
@@ -634,7 +668,16 @@ static void swapchain_gl_present(struct wined3d_swapchain *swapchain,
         }
 
         /* call wglSwapBuffers through the gl table to avoid confusing the Steam overlay */
-        gl_info->gl_ops.wgl.p_wglSwapBuffers(context_gl->dc);
+        if (!gl_info->gl_ops.wgl.p_wglSwapBuffers(context_gl->dc))
+        {
+            static unsigned int fallback_once;
+            if (!fallback_once++)
+                FIXME("wglSwapBuffers failed for hwnd %p dc %p (err %lu, pf %d), falling back to GDI present.\n",
+                        context_gl->window, context_gl->dc, GetLastError(),
+                        gl_info->gl_ops.wgl.p_wglGetPixelFormat(context_gl->dc));
+            ++gdi_presents;
+            swapchain_blit_gdi(swapchain, context, src_rect, dst_rect);
+        }
     }
 
     if (context->d3d_info->fences)
