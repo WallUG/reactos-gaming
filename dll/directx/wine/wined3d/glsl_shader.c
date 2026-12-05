@@ -513,7 +513,13 @@ void print_glsl_info_log(const struct wined3d_gl_info *gl_info, GLuint id, BOOL 
          * reported length does include the supposed terminator though, so we
          * don't care here. */
         end = &ptr[length - 1];
-        if (gl_info->quirks & WINED3D_QUIRK_INFO_LOG_SPAM)
+        GLint status = GL_TRUE;
+        if (program)
+            GL_EXTCALL(glGetProgramiv(id, GL_LINK_STATUS, &status));
+        else
+            GL_EXTCALL(glGetShaderiv(id, GL_COMPILE_STATUS, &status));
+
+        if (status == GL_TRUE || (gl_info->quirks & WINED3D_QUIRK_INFO_LOG_SPAM))
         {
             WARN("Info log received from GLSL shader #%u:\n", id);
             while ((line = wined3d_get_line(&ptr, end)))

@@ -647,6 +647,17 @@ static void swapchain_gl_present(struct wined3d_swapchain *swapchain,
             || (pixel_format->swap_method != WGL_SWAP_COPY_ARB
             && swapchain_present_is_partial_copy(swapchain, dst_rect)))
     {
+        static unsigned int gdi_reason_once;
+        if (!gdi_reason_once++)
+        {
+            RECT cr = {0};
+            GetClientRect(swapchain->win_handle, &cr);
+            FIXME("GDI present reason: backup=%d swap_method=%#x swap_effect=%#x dst=(%ld,%ld,%ld,%ld) client=(%ld,%ld,%ld,%ld) hwnd=%p.\n",
+                    context_gl->dc == wined3d_device_gl(swapchain->device)->backup_dc,
+                    pixel_format->swap_method, swapchain->state.desc.swap_effect,
+                    dst_rect->left, dst_rect->top, dst_rect->right, dst_rect->bottom,
+                    cr.left, cr.top, cr.right, cr.bottom, swapchain->win_handle);
+        }
         ++gdi_presents;
         swapchain_blit_gdi(swapchain, context, src_rect, dst_rect);
     }

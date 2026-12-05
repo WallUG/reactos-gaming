@@ -998,25 +998,6 @@ NtUserGetDCEx(HWND hWnd OPTIONAL, HANDLE ClipRegion, ULONG Flags)
   Ret = UserGetDCEx(Wnd, ClipRegion, Flags);
 
 Exit:
-  if (Wnd && Wnd->pcls)
-  {
-      WCHAR ClassNameBuffer[32];
-      ULONG ClassNameLength = sizeof(ClassNameBuffer);
-      NTSTATUS Status;
-
-      Status = RtlQueryAtomInAtomTable(gAtomTable,
-                                       Wnd->pcls->atomNVClassName,
-                                       NULL,
-                                       NULL,
-                                       ClassNameBuffer,
-                                       &ClassNameLength);
-      if (NT_SUCCESS(Status) &&
-          ClassNameLength == sizeof(L"NVOpenGLPbuffer") - sizeof(WCHAR) &&
-          !wcscmp(ClassNameBuffer, L"NVOpenGLPbuffer"))
-      {
-          DPRINT1("NtUserGetDCEx: NVOpenGLPbuffer hwnd=%p ret=%p\n", hWnd, Ret);
-      }
-  }
   TRACE("Leave NtUserGetDCEx, ret=%p\n", Ret);
   UserLeave();
   return Ret;
