@@ -225,9 +225,31 @@ C_ASSERT(sizeof(WDDM_ARG_GETSTANDARDALLOCATION) == 0x18);
 #define WDDM_APERTURE_LIMIT     0x40000000ULL
 #define WDDM_VRAM_START         0x01000000ULL
 #define WDDM_VRAM_LIMIT         0x08000000ULL
+#define WDDM_VRAM_MAX_LIMIT     0x70000000ULL
+#define WDDM_FREE_RANGE_MAX     1024
 
-static ULONGLONG g_WddmApertureCursor = WDDM_APERTURE_START;
-static ULONGLONG g_WddmVramCursor = WDDM_VRAM_START;
+typedef struct _WDDM_FREE_RANGE
+{
+    ULONGLONG Base;
+    ULONGLONG Size;
+} WDDM_FREE_RANGE;
+
+typedef struct _WDDM_RANGE_POOL
+{
+    ULONGLONG Start;
+    ULONGLONG Limit;
+    ULONGLONG Cursor;
+    ULONG FreeCount;
+    WDDM_FREE_RANGE Free[WDDM_FREE_RANGE_MAX];
+} WDDM_RANGE_POOL;
+
+static WDDM_RANGE_POOL g_WddmAperturePool = {
+    WDDM_APERTURE_START, WDDM_APERTURE_LIMIT, WDDM_APERTURE_START, 0
+};
+static WDDM_RANGE_POOL g_WddmVramPool = {
+    WDDM_VRAM_START, WDDM_VRAM_LIMIT, WDDM_VRAM_START, 0
+};
+static volatile LONG g_WddmRangeFailLog = 0;
 static LONG g_WddmNextFence = 1000;
 static KMUTEX g_WddmSubmissionMutex;
 static volatile LONG g_WddmSubmissionMutexState;
@@ -340,41 +362,212 @@ DxgWddmLockRanges(VOID)
 }
 
 static
+VOID
+DxgWddmPoolFreeLocked(
+    _Inout_ WDDM_RANGE_POOL *Pool,
+    _In_ ULONGLONG Base,
+    _In_ ULONGLONG Size)
+{
+    ULONG Pos, i;
+
+    if (!Base || !Size || Base < Pool->Start || Base + Size > Pool->Limit)
+        return;
+
+    /* Buscar posicion ordenada por Base */
+    Pos = 0;
+    while (Pos < Pool->FreeCount && Pool->Free[Pos].Base < Base)
+        Pos++;
+
+    /* Coalescer con el bloque anterior si son adyacentes */
+    if (Pos > 0 && Pool->Free[Pos - 1].Base + Pool->Free[Pos - 1].Size == Base)
+    {
+        Pool->Free[Pos - 1].Size += Size;
+        if (Pos < Pool->FreeCount &&
+            Pool->Free[Pos - 1].Base + Pool->Free[Pos - 1].Size == Pool->Free[Pos].Base)
+        {
+            Pool->Free[Pos - 1].Size += Pool->Free[Pos].Size;
+            for (i = Pos; i + 1 < Pool->FreeCount; i++)
+                Pool->Free[i] = Pool->Free[i + 1];
+            Pool->FreeCount--;
+        }
+    }
+    else if (Pos < Pool->FreeCount && Base + Size == Pool->Free[Pos].Base)
+    {
+        /* Coalescer con el bloque siguiente */
+        Pool->Free[Pos].Base = Base;
+        Pool->Free[Pos].Size += Size;
+    }
+    else if (Pool->FreeCount < WDDM_FREE_RANGE_MAX)
+    {
+        for (i = Pool->FreeCount; i > Pos; i--)
+            Pool->Free[i] = Pool->Free[i - 1];
+        Pool->Free[Pos].Base = Base;
+        Pool->Free[Pos].Size = Size;
+        Pool->FreeCount++;
+    }
+
+    /* Si el ultimo hueco libre toca el cursor, encoger el cursor */
+    while (Pool->FreeCount > 0 &&
+           Pool->Free[Pool->FreeCount - 1].Base + Pool->Free[Pool->FreeCount - 1].Size == Pool->Cursor)
+    {
+        Pool->Cursor = Pool->Free[Pool->FreeCount - 1].Base;
+        Pool->FreeCount--;
+    }
+}
+
+static
+ULONGLONG
+DxgWddmPoolAllocLocked(
+    _Inout_ WDDM_RANGE_POOL *Pool,
+    _In_ ULONGLONG AlignedSize,
+    _In_ ULONGLONG Align)
+{
+    ULONG i, j;
+    ULONGLONG Base;
+
+    if (!AlignedSize)
+        AlignedSize = Align;
+
+    /* First-fit sobre la lista libre respetando alineacion */
+    for (i = 0; i < Pool->FreeCount; i++)
+    {
+        ULONGLONG rBase = Pool->Free[i].Base;
+        ULONGLONG rEnd = rBase + Pool->Free[i].Size;
+        ULONGLONG aBase = (rBase + Align - 1) & ~(Align - 1);
+
+        if (aBase >= rBase && aBase + AlignedSize <= rEnd)
+        {
+            ULONGLONG Prefix = aBase - rBase;
+            ULONGLONG Suffix = rEnd - (aBase + AlignedSize);
+
+            if (Prefix == 0 && Suffix == 0)
+            {
+                for (j = i; j + 1 < Pool->FreeCount; j++)
+                    Pool->Free[j] = Pool->Free[j + 1];
+                Pool->FreeCount--;
+                return aBase;
+            }
+            if (Prefix > 0 && Suffix == 0)
+            {
+                Pool->Free[i].Size = Prefix;
+                return aBase;
+            }
+            if (Prefix == 0 && Suffix > 0)
+            {
+                Pool->Free[i].Base = aBase + AlignedSize;
+                Pool->Free[i].Size = Suffix;
+                return aBase;
+            }
+            if (Pool->FreeCount < WDDM_FREE_RANGE_MAX)
+            {
+                Pool->Free[i].Size = Prefix;
+                for (j = Pool->FreeCount; j > i + 1; j--)
+                    Pool->Free[j] = Pool->Free[j - 1];
+                Pool->Free[i + 1].Base = aBase + AlignedSize;
+                Pool->Free[i + 1].Size = Suffix;
+                Pool->FreeCount++;
+                return aBase;
+            }
+        }
+    }
+
+    /* Fallback: avanzar cursor */
+    Base = (Pool->Cursor + Align - 1) & ~(Align - 1);
+    if (Base < Pool->Cursor || Base + AlignedSize > Pool->Limit)
+        return 0;
+
+    if (Base > Pool->Cursor)
+        DxgWddmPoolFreeLocked(Pool, Pool->Cursor, Base - Pool->Cursor);
+
+    Pool->Cursor = Base + AlignedSize;
+    return Base;
+}
+
+static
 ULONGLONG
 DxgWddmAllocApertureSpace(
-    _In_ SIZE_T Bytes)
+    _In_ SIZE_T Bytes,
+    _Out_opt_ PULONGLONG ReservedOut)
 {
     ULONGLONG Aligned = (Bytes + PAGE_SIZE - 1) & ~((ULONGLONG)PAGE_SIZE - 1);
-    ULONGLONG Base = 0;
+    ULONGLONG Base;
+
+    if (!Aligned)
+        Aligned = PAGE_SIZE;
 
     DxgWddmLockRanges();
-    if (g_WddmApertureCursor + Aligned <= WDDM_APERTURE_LIMIT)
-    {
-        Base = g_WddmApertureCursor;
-        g_WddmApertureCursor += Aligned;
-    }
+    Base = DxgWddmPoolAllocLocked(&g_WddmAperturePool, Aligned, PAGE_SIZE);
     KeReleaseMutex(&g_WddmRangeMutex, FALSE);
+
+    if (ReservedOut)
+        *ReservedOut = Base ? Aligned : 0;
+    if (!Base && InterlockedIncrement(&g_WddmRangeFailLog) <= 8)
+    {
+        DPRINT1("DxgWddm: APERTURE agotada para 0x%llx B (cursor=0x%llx limit=0x%llx free=%lu)\n",
+                Aligned, g_WddmAperturePool.Cursor, g_WddmAperturePool.Limit, g_WddmAperturePool.FreeCount);
+    }
     return Base;
+}
+
+static
+VOID
+DxgWddmFreeApertureSpace(
+    _In_ ULONGLONG Base,
+    _In_ ULONGLONG Size)
+{
+    if (!Base || !Size)
+        return;
+
+    DxgWddmLockRanges();
+    DxgWddmPoolFreeLocked(&g_WddmAperturePool, Base, Size);
+    KeReleaseMutex(&g_WddmRangeMutex, FALSE);
 }
 
 static
 ULONGLONG
 DxgWddmAllocVramSpace(
     _In_ SIZE_T Bytes,
-    _In_ ULONG Alignment)
+    _In_ ULONG Alignment,
+    _Out_opt_ PULONGLONG ReservedOut)
 {
     ULONGLONG Align = (Alignment > PAGE_SIZE) ? Alignment : 0x20000ULL;
-    ULONGLONG AlignedSize = (Bytes + Align - 1) & ~(Align - 1);
-    ULONGLONG Base = 0;
+    ULONGLONG AlignedSize;
+    ULONGLONG Base;
+
+    /* Asegurar potencia de 2 en Align */
+    if (Align & (Align - 1))
+        Align = 0x20000ULL;
+
+    AlignedSize = (Bytes + Align - 1) & ~(Align - 1);
+    if (!AlignedSize)
+        AlignedSize = Align;
 
     DxgWddmLockRanges();
-    Base = (g_WddmVramCursor + Align - 1) & ~(Align - 1);
-    if (Base + AlignedSize > WDDM_VRAM_LIMIT)
-        Base = 0;
-    else
-        g_WddmVramCursor = Base + AlignedSize;
+    Base = DxgWddmPoolAllocLocked(&g_WddmVramPool, AlignedSize, Align);
     KeReleaseMutex(&g_WddmRangeMutex, FALSE);
+
+    if (ReservedOut)
+        *ReservedOut = Base ? AlignedSize : 0;
+    if (!Base && InterlockedIncrement(&g_WddmRangeFailLog) <= 8)
+    {
+        DPRINT1("DxgWddm: VRAM agotada para 0x%llx B align=0x%llx (cursor=0x%llx limit=0x%llx free=%lu)\n",
+                AlignedSize, Align, g_WddmVramPool.Cursor, g_WddmVramPool.Limit, g_WddmVramPool.FreeCount);
+    }
     return Base;
+}
+
+static
+VOID
+DxgWddmFreeVramSpace(
+    _In_ ULONGLONG Base,
+    _In_ ULONGLONG Size)
+{
+    if (!Base || !Size)
+        return;
+
+    DxgWddmLockRanges();
+    DxgWddmPoolFreeLocked(&g_WddmVramPool, Base, Size);
+    KeReleaseMutex(&g_WddmRangeMutex, FALSE);
 }
 
 static
@@ -624,7 +817,19 @@ DxgWddmQuerySegmentSizes(
             }
 
             if (DedicatedVram)
+            {
                 Info->DedicatedVideoMemorySize = DedicatedVram;
+                if (DedicatedVram > WDDM_VRAM_START + 0x02000000ULL)
+                {
+                    ULONGLONG NewLimit = DedicatedVram - 0x01000000ULL;
+                    if (NewLimit > WDDM_VRAM_MAX_LIMIT)
+                        NewLimit = WDDM_VRAM_MAX_LIMIT;
+                    DxgWddmLockRanges();
+                    if (NewLimit > g_WddmVramPool.Limit)
+                        g_WddmVramPool.Limit = NewLimit;
+                    KeReleaseMutex(&g_WddmRangeMutex, FALSE);
+                }
+            }
             if (SharedSys)
                 Info->SharedSystemMemorySize = SharedSys;
             break;
@@ -1097,7 +1302,8 @@ DxgWddmCreateAllocation(
                 WcMdl = MmAllocatePagesForMdlEx(Low, High, Skip, BackingBytes, MmWriteCombined, 0);
                 if (WcMdl && MmGetMdlByteCount(WcMdl) >= BackingBytes)
                 {
-                    ULONGLONG AperOff = DxgWddmAllocApertureSpace(BackingBytes);
+                    ULONGLONG AperReserved = 0;
+                    ULONGLONG AperOff = DxgWddmAllocApertureSpace(BackingBytes, &AperReserved);
                     if (!AperOff)
                     {
                         MmFreePagesFromMdl(WcMdl);
@@ -1112,6 +1318,7 @@ DxgWddmCreateAllocation(
                     Entry->bUserMemory = FALSE;
                     Entry->SegmentId = WDDM_APERTURE_SEGMENT;
                     Entry->SegmentAddress = AperOff;
+                    Entry->SegmentReservedSize = AperReserved;
                     Entry->GpuVirtualAddress = WDDM_APERTURE_GPU_BASE + AperOff;
 
                     DxgkIntWvMapAperture(Entry->MiniportAllocation,
@@ -1145,7 +1352,8 @@ DxgWddmCreateAllocation(
                                                   NULL);
                 if (Entry->BackingMdl)
                 {
-                    ULONGLONG AperOff = DxgWddmAllocApertureSpace(BackingBytes);
+                    ULONGLONG AperReserved = 0;
+                    ULONGLONG AperOff = DxgWddmAllocApertureSpace(BackingBytes, &AperReserved);
                     if (!AperOff)
                     {
                         Status = STATUS_INSUFFICIENT_RESOURCES;
@@ -1155,6 +1363,7 @@ DxgWddmCreateAllocation(
                     Entry->MdlLocked = FALSE;
                     Entry->SegmentId = WDDM_APERTURE_SEGMENT;
                     Entry->SegmentAddress = AperOff;
+                    Entry->SegmentReservedSize = AperReserved;
                     Entry->GpuVirtualAddress = WDDM_APERTURE_GPU_BASE + AperOff;
 
                     DxgkIntWvMapAperture(Entry->MiniportAllocation,
@@ -1186,7 +1395,8 @@ DxgWddmCreateAllocation(
 
                     if (LockedOk)
                     {
-                        ULONGLONG AperOff = DxgWddmAllocApertureSpace(BackingBytes);
+                        ULONGLONG AperReserved = 0;
+                        ULONGLONG AperOff = DxgWddmAllocApertureSpace(BackingBytes, &AperReserved);
                         if (!AperOff)
                         {
                             MmUnlockPages(UserMdl);
@@ -1198,6 +1408,7 @@ DxgWddmCreateAllocation(
                         Entry->MdlLocked = TRUE;
                         Entry->SegmentId = WDDM_APERTURE_SEGMENT;
                         Entry->SegmentAddress = AperOff;
+                        Entry->SegmentReservedSize = AperReserved;
                         Entry->GpuVirtualAddress = WDDM_APERTURE_GPU_BASE + AperOff;
 
                         DxgkIntWvMapAperture(Entry->MiniportAllocation,
@@ -1215,8 +1426,10 @@ DxgWddmCreateAllocation(
         else
         {
             SIZE_T FillSize = Entry->Size ? Entry->Size : PAGE_SIZE;
+            ULONGLONG VramReserved = 0;
             ULONGLONG VramOff = DxgWddmAllocVramSpace(FillSize,
-                                                      AllocInfos[Index].Alignment);
+                                                      AllocInfos[Index].Alignment,
+                                                      &VramReserved);
             if (!VramOff)
             {
                 Status = STATUS_INSUFFICIENT_RESOURCES;
@@ -1225,6 +1438,7 @@ DxgWddmCreateAllocation(
 
             Entry->SegmentId = WDDM_VRAM_SEGMENT;
             Entry->SegmentAddress = VramOff;
+            Entry->SegmentReservedSize = VramReserved;
             Entry->GpuVirtualAddress = WDDM_VRAM_GPU_BASE + VramOff;
 
             /* FillVram se ejecuta tras OpenAllocation: para un Context Save
@@ -1423,6 +1637,17 @@ DxgWddmDestroyAllocation(
         Entry->MiniportOsHandle = 0;
     }
     Entry->MiniportResource = NULL;
+
+    if (Entry->SegmentAddress && Entry->SegmentReservedSize)
+    {
+        if (Entry->SegmentId == WDDM_APERTURE_SEGMENT)
+            DxgWddmFreeApertureSpace(Entry->SegmentAddress, Entry->SegmentReservedSize);
+        else if (Entry->SegmentId == WDDM_VRAM_SEGMENT)
+            DxgWddmFreeVramSpace(Entry->SegmentAddress, Entry->SegmentReservedSize);
+        Entry->SegmentAddress = 0;
+        Entry->SegmentReservedSize = 0;
+        Entry->GpuVirtualAddress = 0;
+    }
 
     if (Entry->BackingMdl)
     {
@@ -1670,7 +1895,7 @@ DxgWddmCreateContext(
     }
     else
     {
-        ULONGLONG AperOff = DxgWddmAllocApertureSpace(DmaSize);
+        ULONGLONG AperOff = DxgWddmAllocApertureSpace(DmaSize, NULL);
         if (!AperOff)
         {
             Status = STATUS_INSUFFICIENT_RESOURCES;
@@ -1727,8 +1952,11 @@ DxgWddmDestroyContext(
     if (Context->DmaBufferMdl)
     {
         SIZE_T Pages = (Context->DmaBufferSize + PAGE_SIZE - 1) / PAGE_SIZE;
-        if (DxgkMiniportIsWddm() && Pages)
+        if (DxgkMiniportIsWddm() && Pages && Context->DmaBufferApertureOffset)
             DxgkIntWvUnmapAperture(NULL, (SIZE_T)(Context->DmaBufferApertureOffset / PAGE_SIZE), Pages);
+        if (Context->DmaBufferApertureOffset && Pages)
+            DxgWddmFreeApertureSpace(Context->DmaBufferApertureOffset, (ULONGLONG)Pages * PAGE_SIZE);
+        Context->DmaBufferApertureOffset = 0;
         IoFreeMdl(Context->DmaBufferMdl);
         Context->DmaBufferMdl = NULL;
     }
@@ -2167,7 +2395,7 @@ DxgWddmInitializePresentContext(
     }
 
     MmBuildMdlForNonPagedPool(Context->DmaBufferMdl);
-    AperOff = DxgWddmAllocApertureSpace(DmaSize);
+    AperOff = DxgWddmAllocApertureSpace(DmaSize, NULL);
     if (!AperOff)
     {
         Status = STATUS_INSUFFICIENT_RESOURCES;
@@ -2178,7 +2406,10 @@ DxgWddmInitializePresentContext(
                                   (SIZE_T)(AperOff / PAGE_SIZE),
                                   DmaSize / PAGE_SIZE);
     if (!NT_SUCCESS(Status))
+    {
+        DxgWddmFreeApertureSpace(AperOff, DmaSize);
         goto Cleanup;
+    }
 
     Context->MiniportDeviceHandle = MiniportDeviceHandle;
     Context->MiniportContext = MiniportContext;
@@ -2428,7 +2659,7 @@ DxgWddmCreateShadowSurface(
     }
     MmBuildMdlForNonPagedPool(ShadowEntry->BackingMdl);
 
-    AperOff = DxgWddmAllocApertureSpace(BackingBytes);
+    AperOff = DxgWddmAllocApertureSpace(BackingBytes, &ShadowEntry->SegmentReservedSize);
     if (!AperOff)
     {
         Status = STATUS_INSUFFICIENT_RESOURCES;
@@ -2439,7 +2670,11 @@ DxgWddmCreateShadowSurface(
                                   (SIZE_T)(AperOff / PAGE_SIZE),
                                   BackingBytes / PAGE_SIZE);
     if (!NT_SUCCESS(Status))
+    {
+        DxgWddmFreeApertureSpace(AperOff, ShadowEntry->SegmentReservedSize);
+        ShadowEntry->SegmentReservedSize = 0;
         goto Cleanup;
+    }
 
     ShadowEntry->SegmentId = WDDM_APERTURE_SEGMENT;
     ShadowEntry->SegmentAddress = AperOff;
@@ -2531,6 +2766,8 @@ DxgWddmDestroyPresentContext(
                                         Pages);
         if (!NT_SUCCESS(Status))
             return Status;
+        if (Context->DmaBufferApertureOffset && Pages)
+            DxgWddmFreeApertureSpace(Context->DmaBufferApertureOffset, (ULONGLONG)Pages * PAGE_SIZE);
         IoFreeMdl(Context->DmaBufferMdl);
         Context->DmaBufferMdl = NULL;
     }

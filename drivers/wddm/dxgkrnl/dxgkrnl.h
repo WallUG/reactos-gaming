@@ -37,7 +37,7 @@ typedef struct _DXGKRNL_FDO_EXTENSION
  * nada que no sea un device.
  */
 #define DXGKRNL_DEVICE_HANDLE_TAG 0x0d3e0000
-#define DXGKRNL_MAX_DEVICES 64
+#define DXGKRNL_MAX_DEVICES 128
 
 /*
  * El tope del modo de una fuente: el modo lo publica el miniport y un modo
@@ -150,7 +150,7 @@ typedef struct _DXGKRNL_DEVICE_ENTRY
  * objeto de sincronizacion.
  */
 #define DXGKRNL_SYNC_HANDLE_TAG 0x0d530000
-#define DXGKRNL_MAX_SYNC_OBJECTS 64
+#define DXGKRNL_MAX_SYNC_OBJECTS 256
 
 /*
  * El que espera en un objeto: cada uno tiene su propio evento, para poder
@@ -769,8 +769,8 @@ extern DXGKRNL_SYNC_OBJECT DxgSyncObjects[DXGKRNL_MAX_SYNC_OBJECTS];
  */
 #define DXGKRNL_ALLOCATION_HANDLE_TAG 0x0d540000
 #define DXGKRNL_RESOURCE_HANDLE_TAG 0x0d550000
-#define DXGKRNL_MAX_ALLOCATIONS 512
-#define DXGKRNL_MAX_RESOURCES 256
+#define DXGKRNL_MAX_ALLOCATIONS 2048
+#define DXGKRNL_MAX_RESOURCES 1024
 #define DXGKRNL_MAX_ALLOCS_PER_CREATE 64
 
 /*
@@ -800,6 +800,7 @@ typedef struct _DXGKRNL_ALLOCATION_ENTRY
     D3DKMT_HANDLE MiniportOsHandle;
     ULONG SegmentId;
     ULONGLONG SegmentAddress;
+    ULONGLONG SegmentReservedSize;
     ULONGLONG GpuVirtualAddress;
     PMDL BackingMdl;
     PVOID UserLockAddress;
@@ -1099,7 +1100,7 @@ DxgIntDestroyDeviceAllocations(
  * seis valores, y el numero mas alto es el mas importante.
  */
 #define DXGKRNL_CONTEXT_HANDLE_TAG 0x0d560000
-#define DXGKRNL_MAX_CONTEXTS 64
+#define DXGKRNL_MAX_CONTEXTS 256
 
 typedef struct _DXGKRNL_CONTEXT_ENTRY
 {

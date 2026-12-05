@@ -294,6 +294,7 @@ DxgIntCreateAllocation(
             Candidate->MiniportOsHandle = 0;
             Candidate->SegmentId = 0;
             Candidate->SegmentAddress = 0;
+            Candidate->SegmentReservedSize = 0;
             Candidate->GpuVirtualAddress = 0;
             Candidate->BackingMdl = NULL;
             Candidate->UserLockAddress = NULL;
