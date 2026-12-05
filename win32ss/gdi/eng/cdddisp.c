@@ -17,11 +17,17 @@
 #define NDEBUG
 #include <debug.h>
 
+typedef struct _CDD_PDEV
+{
+    HDEV hdev;
+    HSURF hsurf;
+    DXGKRNL_SHADOW_PRIMARY Shadow;
+} CDD_PDEV, *PCDD_PDEV;
+
 static DXGKRNL_SHADOW_PRIMARY gCddShadow;
 static BOOLEAN gbCddShadowValid = FALSE;
 static HPALETTE ghpalCdd = NULL;
-static HSURF ghsurfCdd = NULL;
-static HDEV ghdevCdd = NULL;
+static volatile LONG gCddActivePdevCount = 0;
 static BOOLEAN gbCddHotplugStarted = FALSE;
 static PEPROCESS gCddProcess = NULL;
 static volatile LONG gCddAppliedGeneration = 0;
@@ -414,6 +420,7 @@ CddEnablePDEV(
 {
     GDIINFO gdiinfo;
     DEVINFO devinfo;
+    PCDD_PDEV pCdd;
     static const LOGFONTW lfSystem =
         {16, 7, 0, 0, 700, 0, 0, 0, ANSI_CHARSET, OUT_DEFAULT_PRECIS,
          CLIP_DEFAULT_PRECIS, DEFAULT_QUALITY, VARIABLE_PITCH | FF_DONTCARE, L"System"};
@@ -425,7 +432,16 @@ CddEnablePDEV(
          CLIP_STROKE_PRECIS, PROOF_QUALITY, FIXED_PITCH | FF_DONTCARE, L"Courier"};
 
     if (!gbCddShadowValid)
+        CddQueryShadow(NULL, NULL, NULL, NULL);
+    if (!gbCddShadowValid)
         return NULL;
+
+    pCdd = ExAllocatePoolWithTag(PagedPool, sizeof(CDD_PDEV), GDITAG_PDEV);
+    if (!pCdd)
+        return NULL;
+    RtlZeroMemory(pCdd, sizeof(*pCdd));
+    pCdd->hdev = hdev;
+    pCdd->Shadow = gCddShadow;
 
     RtlZeroMemory(&gdiinfo, sizeof(gdiinfo));
     RtlZeroMemory(&devinfo, sizeof(devinfo));
@@ -434,14 +450,14 @@ CddEnablePDEV(
     gdiinfo.ulTechnology = DT_RASDISPLAY;
     gdiinfo.ulHorzSize = 320;
     gdiinfo.ulVertSize = 240;
-    gdiinfo.ulHorzRes = gCddShadow.Width;
-    gdiinfo.ulVertRes = gCddShadow.Height;
-    gdiinfo.ulPanningHorzRes = gCddShadow.Width;
-    gdiinfo.ulPanningVertRes = gCddShadow.Height;
+    gdiinfo.ulHorzRes = pCdd->Shadow.Width;
+    gdiinfo.ulVertRes = pCdd->Shadow.Height;
+    gdiinfo.ulPanningHorzRes = pCdd->Shadow.Width;
+    gdiinfo.ulPanningVertRes = pCdd->Shadow.Height;
     gdiinfo.cBitsPixel = 32;
     gdiinfo.cPlanes = 1;
     gdiinfo.ulNumColors = (ULONG)-1;
-    gdiinfo.ulVRefresh = gCddShadow.Frequency;
+    gdiinfo.ulVRefresh = pCdd->Shadow.Frequency;
     gdiinfo.ulBltAlignment = 1;
     gdiinfo.ulLogPixelsX = 96;
     gdiinfo.ulLogPixelsY = 96;
@@ -480,7 +496,10 @@ CddEnablePDEV(
         ghpalCdd = EngCreatePalette(PAL_BITFIELDS, 0, NULL,
                                     0x00FF0000, 0x0000FF00, 0x000000FF);
         if (!ghpalCdd)
+        {
+            ExFreePoolWithTag(pCdd, GDITAG_PDEV);
             return NULL;
+        }
     }
 
     devinfo.flGraphicsCaps = 0;
@@ -497,8 +516,8 @@ CddEnablePDEV(
     RtlCopyMemory(pdevcaps, &gdiinfo, min(cjCaps, sizeof(gdiinfo)));
     RtlCopyMemory(pdi, &devinfo, min(cjDevInfo, sizeof(devinfo)));
 
-    ghdevCdd = hdev;
-    return (DHPDEV)&gCddShadow;
+    InterlockedIncrement(&gCddActivePdevCount);
+    return (DHPDEV)pCdd;
 }
 
 static
@@ -508,7 +527,10 @@ CddCompletePDEV(
     _In_ DHPDEV dhpdev,
     _In_ HDEV hdev)
 {
-    ghdevCdd = hdev;
+    PCDD_PDEV pCdd = (PCDD_PDEV)dhpdev;
+
+    if (pCdd)
+        pCdd->hdev = hdev;
 }
 
 static
@@ -517,11 +539,24 @@ APIENTRY
 CddDisablePDEV(
     _In_ DHPDEV dhpdev)
 {
-    UNREFERENCED_PARAMETER(dhpdev);
+    PCDD_PDEV pCdd = (PCDD_PDEV)dhpdev;
 
-    DxgWin32kSetPointerPosition(0, 0, FALSE);
-    ghdevCdd = NULL;
-    gbCddShadowValid = FALSE;
+    if (pCdd)
+    {
+        if (pCdd->hsurf)
+        {
+            EngDeleteSurface(pCdd->hsurf);
+            pCdd->hsurf = NULL;
+        }
+        ExFreePoolWithTag(pCdd, GDITAG_PDEV);
+    }
+
+    if (InterlockedDecrement(&gCddActivePdevCount) <= 0)
+    {
+        InterlockedExchange(&gCddActivePdevCount, 0);
+        DxgWin32kSetPointerPosition(0, 0, FALSE);
+        gbCddShadowValid = FALSE;
+    }
 }
 
 static
@@ -530,35 +565,36 @@ APIENTRY
 CddEnableSurface(
     _In_ DHPDEV dhpdev)
 {
+    PCDD_PDEV pCdd = (PCDD_PDEV)dhpdev;
     SIZEL sizl;
+    HSURF hsurf;
 
-    if (ghsurfCdd && gbCddShadowValid)
-        return ghsurfCdd;
-    if (ghsurfCdd)
-    {
-        EngDeleteSurface(ghsurfCdd);
-        ghsurfCdd = NULL;
-    }
-
-    sizl.cx = gCddShadow.Width;
-    sizl.cy = gCddShadow.Height;
-
-    ghsurfCdd = (HSURF)EngCreateBitmap(sizl,
-                                       gCddShadow.Pitch,
-                                       BMF_32BPP,
-                                       BMF_TOPDOWN,
-                                       gCddShadow.Bits);
-    if (!ghsurfCdd)
+    if (!pCdd || !pCdd->Shadow.Bits || !pCdd->Shadow.Width || !pCdd->Shadow.Height)
         return NULL;
 
-    if (!EngAssociateSurface(ghsurfCdd, ghdevCdd, 0))
+    if (pCdd->hsurf)
+        return pCdd->hsurf;
+
+    sizl.cx = pCdd->Shadow.Width;
+    sizl.cy = pCdd->Shadow.Height;
+
+    hsurf = (HSURF)EngCreateBitmap(sizl,
+                                   pCdd->Shadow.Pitch,
+                                   BMF_32BPP,
+                                   BMF_TOPDOWN,
+                                   pCdd->Shadow.Bits);
+    if (!hsurf)
+        return NULL;
+
+    if (!EngAssociateSurface(hsurf, pCdd->hdev, 0))
     {
-        EngDeleteSurface(ghsurfCdd);
-        ghsurfCdd = NULL;
+        EngDeleteSurface(hsurf);
         return NULL;
     }
 
-    DPRINT1("CDD: GDI draws on the shadow primary, surface %p\n", ghsurfCdd);
+    pCdd->hsurf = hsurf;
+    DPRINT1("CDD: GDI draws on the shadow primary, surface %p (%p %lux%lu pitch=%lu)\n",
+            hsurf, pCdd->Shadow.Bits, pCdd->Shadow.Width, pCdd->Shadow.Height, pCdd->Shadow.Pitch);
 
     if (!gbCddHotplugStarted)
     {
@@ -581,7 +617,7 @@ CddEnableSurface(
             gbCddHotplugStarted = FALSE;
     }
 
-    return ghsurfCdd;
+    return hsurf;
 }
 
 static
@@ -590,6 +626,13 @@ APIENTRY
 CddDisableSurface(
     _In_ DHPDEV dhpdev)
 {
+    PCDD_PDEV pCdd = (PCDD_PDEV)dhpdev;
+
+    if (pCdd && pCdd->hsurf)
+    {
+        EngDeleteSurface(pCdd->hsurf);
+        pCdd->hsurf = NULL;
+    }
 }
 
 static
