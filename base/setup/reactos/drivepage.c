@@ -557,6 +557,14 @@ FormatDlgProcWorker(
                 /* Set the volume associated to the new create information */
                 VolCreate->Volume = PartItem->Volume;
 
+                /* Ensure secondary/existing volumes explicitly marked for
+                 * formatting are picked up by FsVolCommitOpsQueue(). */
+                if (PartItem->Volume)
+                {
+                    PartItem->Volume->FormatState = Unformatted;
+                    PartItem->Volume->New = TRUE;
+                }
+
                 /* Associate the new, or update the volume create information */
                 PartItem->VolCreate = VolCreate;
                 return TRUE;
@@ -1494,7 +1502,21 @@ DoCreatePartition(
 
     /* Update the volume associated to the create information */
     if (VolCreate)
+    {
         VolCreate->Volume = PartItem->Volume;
+        if (*VolCreate->FileSystemName)
+        {
+            WCHAR FsText[64];
+            if (PartItem->Volume)
+            {
+                PartItem->Volume->FormatState = Unformatted;
+                PartItem->Volume->New = TRUE;
+            }
+            StringCchPrintfW(FsText, ARRAYSIZE(FsText),
+                             L"New (%s)", VolCreate->FileSystemName);
+            TreeList_SetItemText(hList, *phItem, 1, FsText);
+        }
+    }
 
     /* Restore the volume create information */
     PartItem->VolCreate = VolCreate;
@@ -1901,13 +1923,14 @@ DriveDlgProc(
 
             case IDC_PARTFORMAT:
             {
+                HTLITEM hItem;
                 PPARTITEM PartItem;
                 PPARTENTRY PartEntry;
                 INT_PTR ret;
                 PARTCREATE_CTX PartCreateCtx = {0};
 
                 hList = GetDlgItem(hwndDlg, IDC_PARTITION);
-                PartItem = GetSelectedPartition(hList, NULL);
+                PartItem = GetSelectedPartition(hList, &hItem);
                 if (!PartItem)
                 {
                     /* If the button was clicked, an empty disk
@@ -1930,7 +1953,15 @@ DriveDlgProc(
                                       hwndDlg,
                                       FormatDlgProc,
                                       (LPARAM)&PartCreateCtx);
-                DBG_UNREFERENCED_PARAMETER(ret);
+                if (ret == IDOK && hItem && PartItem->VolCreate &&
+                    *PartItem->VolCreate->FileSystemName)
+                {
+                    WCHAR FsText[64];
+                    StringCchPrintfW(FsText, ARRAYSIZE(FsText),
+                                     L"Format (%s)",
+                                     PartItem->VolCreate->FileSystemName);
+                    TreeList_SetItemText(hList, hItem, 1, FsText);
+                }
                 break;
             }
 
