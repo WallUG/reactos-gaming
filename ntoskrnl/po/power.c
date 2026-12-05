@@ -327,6 +327,54 @@ PopSetSystemPowerStateTraverse(PDEVICE_NODE DeviceNode,
 #endif
 }
 
+static
+NTSTATUS
+PopTraverseDeviceTreePostOrder(
+    _In_ PDEVICE_NODE RootNode,
+    _In_ DEVICETREE_TRAVERSE_ROUTINE Action,
+    _In_ PVOID Context)
+{
+    PDEVICE_NODE Current = RootNode;
+    PDEVICE_NODE Next;
+    NTSTATUS Status = STATUS_SUCCESS;
+
+    while (Current->Child != NULL)
+        Current = Current->Child;
+
+    for (;;)
+    {
+        PDEVICE_NODE NodeToVisit = Current;
+
+        if (Current == RootNode)
+        {
+            Next = NULL;
+        }
+        else if (Current->Sibling != NULL)
+        {
+            Next = Current->Sibling;
+            while (Next->Child != NULL)
+                Next = Next->Child;
+        }
+        else
+        {
+            Next = Current->Parent;
+        }
+
+        ObReferenceObject(NodeToVisit->PhysicalDeviceObject);
+        Status = Action(NodeToVisit, Context);
+        ObDereferenceObject(NodeToVisit->PhysicalDeviceObject);
+        if (!NT_SUCCESS(Status))
+            break;
+
+        if (Next == NULL)
+            break;
+
+        Current = Next;
+    }
+
+    return Status;
+}
+
 NTSTATUS
 NTAPI
 PopSetSystemPowerState(SYSTEM_POWER_STATE PowerState, POWER_ACTION PowerAction)
@@ -358,25 +406,41 @@ PopSetSystemPowerState(SYSTEM_POWER_STATE PowerState, POWER_ACTION PowerAction)
     PowerContext.SystemPowerState = PowerState;
     PowerContext.PowerDevice = Fdo;
 
-    /* Query for system power change */
-    IopInitDeviceTreeTraverseContext(&Context,
-                                     IopRootDeviceNode,
-                                     PopQuerySystemPowerStateTraverse,
-                                     &PowerContext);
-
-    Status = IopTraverseDeviceTree(&Context);
+    /* Query for system power change (bottom-up when powering down, top-down when waking) */
+    if (PowerState != PowerSystemWorking)
+    {
+        Status = PopTraverseDeviceTreePostOrder(IopRootDeviceNode,
+                                                PopQuerySystemPowerStateTraverse,
+                                                &PowerContext);
+    }
+    else
+    {
+        IopInitDeviceTreeTraverseContext(&Context,
+                                         IopRootDeviceNode,
+                                         PopQuerySystemPowerStateTraverse,
+                                         &PowerContext);
+        Status = IopTraverseDeviceTree(&Context);
+    }
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("Query system power state failed; changing state anyway\n");
     }
 
-    /* Set system power change */
-    IopInitDeviceTreeTraverseContext(&Context,
-                                     IopRootDeviceNode,
-                                     PopSetSystemPowerStateTraverse,
-                                     &PowerContext);
-
-    IopTraverseDeviceTree(&Context);
+    /* Set system power change (children before parents when powering down) */
+    if (PowerState != PowerSystemWorking)
+    {
+        PopTraverseDeviceTreePostOrder(IopRootDeviceNode,
+                                       PopSetSystemPowerStateTraverse,
+                                       &PowerContext);
+    }
+    else
+    {
+        IopInitDeviceTreeTraverseContext(&Context,
+                                         IopRootDeviceNode,
+                                         PopSetSystemPowerStateTraverse,
+                                         &PowerContext);
+        IopTraverseDeviceTree(&Context);
+    }
 
     if (!PopAcpiPresent) return STATUS_NOT_IMPLEMENTED;
 
