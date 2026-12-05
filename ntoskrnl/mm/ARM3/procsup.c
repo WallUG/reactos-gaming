@@ -1518,8 +1518,7 @@ MmDeleteProcessAddressSpace(IN PEPROCESS Process)
         (KeIsAttachedProcess() &&
          (DiagThread->Tcb.ApcState.Process == (PKPROCESS)&Process->Pcb));
     if (!DiagInVictim && (KeGetCurrentIrql() == PASSIVE_LEVEL) &&
-        !KeIsAttachedProcess() &&
-        (DiagThread->Tcb.CombinedApcDisable == 0))
+        !KeIsExecutingDpc() && (Process->AddressSpaceInitialized == 2))
     {
         KeStackAttachProcess(&Process->Pcb, &DiagApcState);
         DiagAttached = TRUE;
@@ -1661,8 +1660,10 @@ MmDeleteProcessAddressSpace(IN PEPROCESS Process)
                 PMMPTE Sub = MiAddressToPte((PVOID)(TblVa + (vi << PAGE_SHIFT)));
                 if (Sub->u.Hard.Valid && Sub->u.Hard.Prototype)
                 {
+                    PMMPFN TablePfn = MiGetPfnEntry(Pde->u.Hard.PageFrameNumber);
                     MI_ERASE_PTE(Sub);
                     SweptProto++;
+                    MiDecrementShareCount(TablePfn, Pde->u.Hard.PageFrameNumber);
                     if (MiDecrementPageTableReferences((PVOID)(TblVa + (vi << PAGE_SHIFT))) == 0)
                     {
                         MiDeletePde(Pde, Process);
