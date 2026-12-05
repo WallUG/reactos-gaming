@@ -55,26 +55,44 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, void *reserved)
 
 HRESULT WINAPI CreateDXGIFactory2(UINT flags, REFIID iid, void **factory)
 {
+    static LONG log_count = 0;
+    HRESULT hr;
+
     TRACE("flags %#x, iid %s, factory %p.\n", flags, debugstr_guid(iid), factory);
 
     if (flags & ~(0x0001 /* DXGI_CREATE_FACTORY_DEBUG */))
         FIXME("Ignoring flags %#x.\n", flags);
 
-    return dxgi_factory_create(iid, factory, TRUE, flags);
+    hr = dxgi_factory_create(iid, factory, TRUE, flags);
+    if (FAILED(hr) || InterlockedIncrement(&log_count) <= 8)
+        FIXME("CreateDXGIFactory2(flags=%#x, iid=%s) -> %#lx.\n", flags, debugstr_guid(iid), hr);
+    return hr;
 }
 
 HRESULT WINAPI CreateDXGIFactory1(REFIID iid, void **factory)
 {
+    static LONG log_count = 0;
+    HRESULT hr;
+
     TRACE("iid %s, factory %p.\n", debugstr_guid(iid), factory);
 
-    return dxgi_factory_create(iid, factory, TRUE, 0);
+    hr = dxgi_factory_create(iid, factory, TRUE, 0);
+    if (FAILED(hr) || InterlockedIncrement(&log_count) <= 8)
+        FIXME("CreateDXGIFactory1(iid=%s) -> %#lx.\n", debugstr_guid(iid), hr);
+    return hr;
 }
 
 HRESULT WINAPI CreateDXGIFactory(REFIID iid, void **factory)
 {
+    static LONG log_count = 0;
+    HRESULT hr;
+
     TRACE("iid %s, factory %p.\n", debugstr_guid(iid), factory);
 
-    return dxgi_factory_create(iid, factory, FALSE, 0);
+    hr = dxgi_factory_create(iid, factory, FALSE, 0);
+    if (FAILED(hr) || InterlockedIncrement(&log_count) <= 8)
+        FIXME("CreateDXGIFactory(iid=%s) -> %#lx.\n", debugstr_guid(iid), hr);
+    return hr;
 }
 
 static BOOL get_layer(enum dxgi_device_layer_id id, struct dxgi_device_layer *layer)

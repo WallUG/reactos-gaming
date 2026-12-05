@@ -53,7 +53,7 @@ static HRESULT STDMETHODCALLTYPE dxgi_adapter_QueryInterface(IWineDXGIAdapter *i
         return S_OK;
     }
 
-    WARN("%s not implemented, returning E_NOINTERFACE.\n", debugstr_guid(iid));
+    ERR("Adapter QI %s not implemented, returning E_NOINTERFACE.\n", debugstr_guid(iid));
 
     *out = NULL;
     return E_NOINTERFACE;
@@ -190,6 +190,17 @@ static HRESULT dxgi_adapter_get_desc(struct dxgi_adapter *adapter, DXGI_ADAPTER_
     desc->GraphicsPreemptionGranularity = 0; /* FIXME */
     desc->ComputePreemptionGranularity = 0; /* FIXME */
 
+    {
+        static LONG desc_log = 0;
+        if (InterlockedIncrement(&desc_log) <= 6)
+        {
+            FIXME("AdapterGetDesc: vid=%#x did=%#x luid=%08lx:%08lx vram=%s hr=%#lx.\n",
+                    desc->VendorId, desc->DeviceId,
+                    desc->AdapterLuid.HighPart, desc->AdapterLuid.LowPart,
+                    wine_dbgstr_longlong(desc->DedicatedVideoMemory), hr);
+        }
+    }
+
     return hr;
 }
 
@@ -225,7 +236,7 @@ static HRESULT STDMETHODCALLTYPE dxgi_adapter_CheckInterfaceSupport(IWineDXGIAda
             || IsEqualGUID(guid, &IID_ID3D10Device)
             || IsEqualGUID(guid, &IID_ID3D10Device1)))
     {
-        WARN("Returning DXGI_ERROR_UNSUPPORTED for %s.\n", debugstr_guid(guid));
+        ERR("CheckInterfaceSupport unsupported for %s.\n", debugstr_guid(guid));
         return DXGI_ERROR_UNSUPPORTED;
     }
 
@@ -239,12 +250,26 @@ static HRESULT STDMETHODCALLTYPE dxgi_adapter_CheckInterfaceSupport(IWineDXGIAda
     wined3d_mutex_unlock();
 
     if (FAILED(hr))
+    {
+        ERR("CheckInterfaceSupport(%s) failed hr=%#lx.\n", debugstr_guid(guid), hr);
         return hr;
+    }
     if (caps.max_feature_level < WINED3D_FEATURE_LEVEL_10)
+    {
+        ERR("CheckInterfaceSupport(%s) fl=%#x < 10.\n", debugstr_guid(guid), caps.max_feature_level);
         return DXGI_ERROR_UNSUPPORTED;
+    }
 
     if (umd_version)
         *umd_version = adapter_id.driver_version;
+
+    {
+        static LONG cis_log = 0;
+        if (InterlockedIncrement(&cis_log) <= 6)
+            FIXME("CheckInterfaceSupport(%s) -> S_OK ver=%08lx:%08lx.\n",
+                    debugstr_guid(guid), adapter_id.driver_version.u.HighPart,
+                    adapter_id.driver_version.u.LowPart);
+    }
 
     return S_OK;
 }

@@ -49,7 +49,8 @@ static HRESULT STDMETHODCALLTYPE dxgi_factory_QueryInterface(IWineDXGIFactory *i
         return S_OK;
     }
 
-    WARN("%s not implemented, returning E_NOINTERFACE.\n", debugstr_guid(iid));
+    ERR("Factory QI %s not implemented (extended=%d), returning E_NOINTERFACE.\n",
+            debugstr_guid(iid), factory->extended);
 
     *out = NULL;
     return E_NOINTERFACE;
@@ -156,6 +157,11 @@ static HRESULT STDMETHODCALLTYPE dxgi_factory_EnumAdapters1(IWineDXGIFactory *if
     *adapter = (IDXGIAdapter1 *)&adapter_object->IWineDXGIAdapter_iface;
 
     TRACE("Returning adapter %p.\n", *adapter);
+    {
+        static LONG enum_log = 0;
+        if (InterlockedIncrement(&enum_log) <= 8)
+            FIXME("EnumAdapters1(idx=%u/%u) -> S_OK (%p).\n", adapter_idx, adapter_count, *adapter);
+    }
 
     return S_OK;
 }
@@ -430,6 +436,8 @@ static HRESULT STDMETHODCALLTYPE dxgi_factory_EnumAdapterByLuid(IWineDXGIFactory
         {
             hr = IDXGIAdapter1_QueryInterface(adapter1, iid, adapter);
             IDXGIAdapter1_Release(adapter1);
+            FIXME("EnumAdapterByLuid(%08lx:%08lx) matched idx=%u -> %#lx.\n",
+                    luid.HighPart, luid.LowPart, adapter_index, hr);
             return hr;
         }
 
@@ -439,7 +447,7 @@ static HRESULT STDMETHODCALLTYPE dxgi_factory_EnumAdapterByLuid(IWineDXGIFactory
     if (hr != DXGI_ERROR_NOT_FOUND)
         WARN("Failed to enumerate adapters, hr %#lx.\n", hr);
 
-    WARN("Adapter could not be found.\n");
+    ERR("EnumAdapterByLuid(%08lx:%08lx) not found.\n", luid.HighPart, luid.LowPart);
     return DXGI_ERROR_NOT_FOUND;
 }
 

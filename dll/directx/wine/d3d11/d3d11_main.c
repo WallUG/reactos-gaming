@@ -158,11 +158,18 @@ static HRESULT d3d11_create_device(IDXGIAdapter *adapter, D3D_DRIVER_TYPE driver
     IDXGIFactory *factory;
     ID3D11Device *device;
     HRESULT hr;
+    static LONG entry_log = 0;
 
     TRACE("adapter %p, driver_type %s, swrast %p, flags %#x, feature_levels %p, levels %u, sdk_version %u, "
             "device %p, obtained_feature_level %p, immediate_context %p.\n",
             adapter, debug_d3d_driver_type(driver_type), swrast, flags, feature_levels, levels, sdk_version,
             device_out, obtained_feature_level, immediate_context);
+
+    if (InterlockedIncrement(&entry_log) <= 12)
+    {
+        FIXME("D3D11CreateDevice ENTRY: adapter=%p driver_type=%#x flags=%#x levels=%u sdk=%#x.\n",
+                adapter, driver_type, flags, levels, sdk_version);
+    }
 
     if (device_out)
         *device_out = NULL;
