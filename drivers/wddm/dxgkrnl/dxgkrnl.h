@@ -1186,7 +1186,7 @@ DxgWddmCreateAllocation(
     _Inout_ D3DKMT_CREATEALLOCATION *pCreate,
     _Inout_ PDXGKRNL_ALLOCATION_ENTRY *AllocEntries);
 
-VOID
+NTSTATUS
 DxgWddmDestroyAllocation(
     _In_opt_ PDXGKRNL_DEVICE_ENTRY Device,
     _Inout_ PDXGKRNL_ALLOCATION_ENTRY Entry,

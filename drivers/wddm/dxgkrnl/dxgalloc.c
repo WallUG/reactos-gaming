@@ -297,6 +297,8 @@ DxgIntCreateAllocation(
             Candidate->SegmentReservedSize = 0;
             Candidate->GpuVirtualAddress = 0;
             Candidate->BackingMdl = NULL;
+            Candidate->PagesFromMdl = FALSE;
+            Candidate->WriteCombined = FALSE;
             Candidate->UserLockAddress = NULL;
             Candidate->Locked = FALSE;
             Candidate->PrivateDriverData = NULL;

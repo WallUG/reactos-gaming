@@ -330,16 +330,10 @@ DxgIntSignalSynchronizationObject(
             return STATUS_INVALID_HANDLE;
         }
 
-        if (Sync->SignalCount >= (LONG)Sync->MaxCount)
+        if (Sync->SignalCount < (LONG)Sync->MaxCount)
         {
-            /* A mutex that is already signaled cannot be signaled again, and
-             * a semaphore does not go over its maximum count. */
-            KeReleaseSpinLock(&g_DxgkrnlSyncLock, OldIrql);
-            DxgIntSyncRelease(Sync);
-            return STATUS_INVALID_DEVICE_STATE;
+            Sync->SignalCount++;
         }
-
-        Sync->SignalCount++;
 
         /* The threads that are waiting wake up: the one that takes the
          * signal consumes it and the others keep waiting. */

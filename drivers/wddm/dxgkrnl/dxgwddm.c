@@ -1285,35 +1285,37 @@ DxgWddmCreateAllocation(
             BOOLEAN WantWc = (!AllocInfos[Index].Flags.Cached && !Entry->bUserMemory);
 
             /*
-             * Si nvlddmkm solicita apertura NO cacheable (Flags.Cached == 0,
-             * PTE GPU 0x6 = SYS_NCOH), la GPU NO hace snoop de la cache CPU.
-             * Reservar paginas con MmWriteCombined evita que las escrituras de
-             * nvoglv32 (shaders/estado/comandos) queden atrapadas en la cache
-             * L1/L2/L3 y la GPU lea ceros de la RAM.
+             * Reservar paginas fisicas via MmAllocatePagesForMdlEx para todas
+             * las allocations de apertura respaldadas por kernel (WC y cacheadas).
+             * Asi se evita agotar o fragmentar la NonPagedPool de 32 bits bajo
+             * cargas multi-proceso (DWM + navegadores/CEF + shaders/texturas).
+             * Para Flags.Cached == 0 (PTE GPU SYS_NCOH), usar MmWriteCombined
+             * garantiza coherencia CPU->GPU sin cache snooping.
              */
-            if (WantWc && !Entry->pMemory && BackingBytes <= (64 * 1024 * 1024))
+            if (!Entry->pMemory && !Entry->bUserMemory && BackingBytes <= (128 * 1024 * 1024))
             {
                 PHYSICAL_ADDRESS Low, High, Skip;
-                PMDL WcMdl;
+                MEMORY_CACHING_TYPE CacheType = WantWc ? MmWriteCombined : MmCached;
+                PMDL PagesMdl;
 
                 Low.QuadPart = 0;
                 High.QuadPart = 0xFFFFFFFFULL;
                 Skip.QuadPart = 0;
-                WcMdl = MmAllocatePagesForMdlEx(Low, High, Skip, BackingBytes, MmWriteCombined, 0);
-                if (WcMdl && MmGetMdlByteCount(WcMdl) >= BackingBytes)
+                PagesMdl = MmAllocatePagesForMdlEx(Low, High, Skip, BackingBytes, CacheType, 0);
+                if (PagesMdl && MmGetMdlByteCount(PagesMdl) >= BackingBytes)
                 {
                     ULONGLONG AperReserved = 0;
                     ULONGLONG AperOff = DxgWddmAllocApertureSpace(BackingBytes, &AperReserved);
                     if (!AperOff)
                     {
-                        MmFreePagesFromMdl(WcMdl);
-                        ExFreePool(WcMdl);
+                        MmFreePagesFromMdl(PagesMdl);
+                        ExFreePool(PagesMdl);
                         Status = STATUS_INSUFFICIENT_RESOURCES;
                         goto AllocationFailed;
                     }
-                    Entry->BackingMdl = WcMdl;
+                    Entry->BackingMdl = PagesMdl;
                     Entry->PagesFromMdl = TRUE;
-                    Entry->WriteCombined = TRUE;
+                    Entry->WriteCombined = WantWc;
                     Entry->MdlLocked = FALSE;
                     Entry->bUserMemory = FALSE;
                     Entry->SegmentId = WDDM_APERTURE_SEGMENT;
@@ -1326,10 +1328,10 @@ DxgWddmCreateAllocation(
                                          (SIZE_T)(AperOff / PAGE_SIZE),
                                          BackingBytes / PAGE_SIZE);
                 }
-                else if (WcMdl)
+                else if (PagesMdl)
                 {
-                    MmFreePagesFromMdl(WcMdl);
-                    ExFreePool(WcMdl);
+                    MmFreePagesFromMdl(PagesMdl);
+                    ExFreePool(PagesMdl);
                 }
             }
 
@@ -1421,6 +1423,14 @@ DxgWddmCreateAllocation(
                         IoFreeMdl(UserMdl);
                     }
                 }
+            }
+
+            if (!Entry->BackingMdl && !Entry->bUserMemory)
+            {
+                DPRINT1("DxgWddm: CreateAllocation sin respaldo de apertura (sz=0x%Ix wc=%u)\n",
+                        BackingBytes, WantWc ? 1 : 0);
+                Status = STATUS_NO_MEMORY;
+                goto AllocationFailed;
             }
         }
         else
@@ -1567,7 +1577,7 @@ AllocationFailed:
     return Status;
 }
 
-VOID
+NTSTATUS
 DxgWddmDestroyAllocation(
     _In_opt_ PDXGKRNL_DEVICE_ENTRY Device,
     _Inout_ PDXGKRNL_ALLOCATION_ENTRY Entry,
@@ -1593,10 +1603,18 @@ DxgWddmDestroyAllocation(
         if (Entry->SegmentId == WDDM_APERTURE_SEGMENT && Entry->BackingMdl)
         {
             SIZE_T Pages = (Entry->Size + PAGE_SIZE - 1) / PAGE_SIZE;
+            NTSTATUS Status;
+
             if (Pages == 0) Pages = 1;
-            DxgkIntWvUnmapAperture(Entry->MiniportAllocation,
-                                   (SIZE_T)(Entry->SegmentAddress / PAGE_SIZE),
-                                   Pages);
+            Status = DxgkIntWvUnmapAperture(Entry->MiniportAllocation,
+                                            (SIZE_T)(Entry->SegmentAddress / PAGE_SIZE),
+                                            Pages);
+            if (!NT_SUCCESS(Status))
+            {
+                DPRINT1("DxgWddm: DestroyAllocation conserva MDL/allocation tras unmap fallido 0x%lx\n",
+                        (ULONG)Status);
+                return Status;
+            }
         }
 
         if (Entry->MiniportDeviceAllocation && Device && Device->MiniportDeviceHandle &&
@@ -1653,6 +1671,10 @@ DxgWddmDestroyAllocation(
     {
         if (Entry->PagesFromMdl)
         {
+            if (Entry->BackingMdl->MdlFlags & MDL_MAPPED_TO_SYSTEM_VA)
+            {
+                MmUnmapLockedPages(Entry->BackingMdl->MappedSystemVa, Entry->BackingMdl);
+            }
             MmFreePagesFromMdl(Entry->BackingMdl);
             ExFreePool(Entry->BackingMdl);
             Entry->PagesFromMdl = FALSE;
@@ -1676,6 +1698,7 @@ DxgWddmDestroyAllocation(
         Entry->PrivateDriverData = NULL;
         Entry->PrivateDriverDataSize = 0;
     }
+    return STATUS_SUCCESS;
 }
 
 NTSTATUS
@@ -1694,14 +1717,50 @@ DxgWddmLockAllocation(
         return STATUS_SUCCESS;
     }
 
-    if (!Entry->BackingMdl && !Entry->pMemory && Entry->Size > 0 && Entry->Size <= (64 * 1024 * 1024))
+    if (!Entry->BackingMdl && !Entry->pMemory && Entry->Size > 0 && Entry->Size <= (128 * 1024 * 1024))
     {
         SIZE_T AllocBytes = (Entry->Size + PAGE_SIZE - 1) & ~((SIZE_T)PAGE_SIZE - 1);
-        Entry->pMemory = ExAllocatePoolWithTag(NonPagedPool, AllocBytes, 'dXaM');
-        if (!Entry->pMemory)
-            return STATUS_NO_MEMORY;
-        RtlZeroMemory(Entry->pMemory, AllocBytes);
-        Entry->bUserMemory = FALSE;
+        PHYSICAL_ADDRESS Low, High, Skip;
+        MEMORY_CACHING_TYPE CacheType = Entry->WriteCombined ? MmWriteCombined : MmCached;
+        PMDL PagesMdl;
+
+        Low.QuadPart = 0;
+        High.QuadPart = 0xFFFFFFFFULL;
+        Skip.QuadPart = 0;
+        PagesMdl = MmAllocatePagesForMdlEx(Low, High, Skip, AllocBytes, CacheType, 0);
+        if (PagesMdl && MmGetMdlByteCount(PagesMdl) >= AllocBytes)
+        {
+            Entry->BackingMdl = PagesMdl;
+            Entry->PagesFromMdl = TRUE;
+            Entry->MdlLocked = FALSE;
+            Entry->bUserMemory = FALSE;
+        }
+        else
+        {
+            if (PagesMdl)
+            {
+                MmFreePagesFromMdl(PagesMdl);
+                ExFreePool(PagesMdl);
+            }
+            if (AllocBytes <= (64 * 1024 * 1024))
+            {
+                Entry->pMemory = ExAllocatePoolWithTag(NonPagedPool, AllocBytes, 'dXaM');
+                if (!Entry->pMemory)
+                {
+                    DPRINT1("DxgWddm: Lock sin memoria h=0x%lx seg=%lu sz=0x%Ix\n",
+                            (ULONG)pLock->hAllocation, Entry->SegmentId, AllocBytes);
+                    return STATUS_NO_MEMORY;
+                }
+                RtlZeroMemory(Entry->pMemory, AllocBytes);
+                Entry->bUserMemory = FALSE;
+            }
+            else
+            {
+                DPRINT1("DxgWddm: Lock sin paginas MDL h=0x%lx seg=%lu sz=0x%Ix\n",
+                        (ULONG)pLock->hAllocation, Entry->SegmentId, AllocBytes);
+                return STATUS_NO_MEMORY;
+            }
+        }
     }
 
     if (Entry->pMemory && !Entry->BackingMdl)
@@ -1710,12 +1769,20 @@ DxgWddmLockAllocation(
                             ((Entry->Size + PAGE_SIZE - 1) & ~((SIZE_T)PAGE_SIZE - 1));
         Entry->BackingMdl = IoAllocateMdl(Entry->pMemory, (ULONG)AllocBytes, FALSE, FALSE, NULL);
         if (!Entry->BackingMdl)
+        {
+            DPRINT1("DxgWddm: Lock sin MDL h=0x%lx seg=%lu sz=0x%Ix\n",
+                    (ULONG)pLock->hAllocation, Entry->SegmentId, AllocBytes);
             return STATUS_NO_MEMORY;
+        }
         MmBuildMdlForNonPagedPool(Entry->BackingMdl);
     }
 
     if (!Entry->BackingMdl)
+    {
+        DPRINT1("DxgWddm: Lock no soportado h=0x%lx seg=%lu sz=0x%Ix\n",
+                (ULONG)pLock->hAllocation, Entry->SegmentId, Entry->Size);
         return STATUS_NOT_SUPPORTED;
+    }
 
     if (!Entry->UserLockAddress)
     {
