@@ -49,6 +49,15 @@ FsRtlNotifyVolumeEvent(IN PFILE_OBJECT FileObject,
         return Status;
     }
 
+    /* Newly created or non-PnP volume devices (e.g. during setup partition
+     * creation) may not have a PnP DeviceNode yet; calling
+     * IoReportTargetDeviceChange* on a non-PDO triggers BugCheck 0xCA (0x2). */
+    if (!IopIsValidPhysicalDeviceObject(DeviceObject))
+    {
+        ObDereferenceObject(DeviceObject);
+        return STATUS_SUCCESS;
+    }
+
     Status = STATUS_INVALID_PARAMETER;
 
     Notification.Version = 1;

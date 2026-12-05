@@ -5971,34 +5971,15 @@ static void init_serial(bool first_time) {
 }
 #endif
 
-#if !defined(__REACTOS__) && (defined(_X86_) || defined(_AMD64_))
+#if defined(_X86_) || defined(_AMD64_)
 static void check_cpu() {
-    bool have_sse2 = false, have_sse42 = false, have_avx2 = false;
+    bool have_sse42 = false;
     int cpu_info[4];
 
-    __cpuid(cpu_info, 1);
-    have_sse42 = cpu_info[2] & (1 << 20);
-    have_sse2 = cpu_info[3] & (1 << 26);
-
-    __cpuidex(cpu_info, 7, 0);
-    have_avx2 = cpu_info[1] & (1 << 5);
-
-    if (have_avx2) {
-        // check Windows has enabled AVX2 - Windows 10 doesn't immediately
-
-        if (__readcr4() & (1 << 18)) {
-            uint32_t xcr0;
-
-#ifdef _MSC_VER
-            xcr0 = (uint32_t)_xgetbv(0);
-#else
-            __asm__("xgetbv" : "=a" (xcr0) : "c" (0) : "edx");
-#endif
-
-            if ((xcr0 & 6) != 6)
-                have_avx2 = false;
-        } else
-            have_avx2 = false;
+    __cpuid(cpu_info, 0);
+    if (cpu_info[0] >= 1) {
+        __cpuid(cpu_info, 1);
+        have_sse42 = (cpu_info[2] & (1 << 20)) != 0;
     }
 
     if (have_sse42) {
@@ -6007,19 +5988,51 @@ static void check_cpu() {
     } else
         TRACE("SSE4.2 not supported\n");
 
-    if (have_sse2) {
-        TRACE("SSE2 is supported\n");
+#ifndef __REACTOS__
+    {
+        bool have_sse2 = false, have_avx2 = false;
 
-        if (!have_avx2)
-            do_xor = do_xor_sse2;
-    } else
-        TRACE("SSE2 is not supported\n");
+        if (cpu_info[0] >= 1) {
+            __cpuid(cpu_info, 1);
+            have_sse2 = (cpu_info[3] & (1 << 26)) != 0;
+        }
 
-    if (have_avx2) {
-        TRACE("AVX2 is supported\n");
-        do_xor = do_xor_avx2;
-    } else
-        TRACE("AVX2 is not supported\n");
+        __cpuidex(cpu_info, 7, 0);
+        have_avx2 = (cpu_info[1] & (1 << 5)) != 0;
+
+        if (have_avx2) {
+            // check Windows has enabled AVX2 - Windows 10 doesn't immediately
+
+            if (__readcr4() & (1 << 18)) {
+                uint32_t xcr0;
+
+#ifdef _MSC_VER
+                xcr0 = (uint32_t)_xgetbv(0);
+#else
+                __asm__("xgetbv" : "=a" (xcr0) : "c" (0) : "edx");
+#endif
+
+                if ((xcr0 & 6) != 6)
+                    have_avx2 = false;
+            } else
+                have_avx2 = false;
+        }
+
+        if (have_sse2) {
+            TRACE("SSE2 is supported\n");
+
+            if (!have_avx2)
+                do_xor = do_xor_sse2;
+        } else
+            TRACE("SSE2 is not supported\n");
+
+        if (have_avx2) {
+            TRACE("AVX2 is supported\n");
+            do_xor = do_xor_avx2;
+        } else
+            TRACE("AVX2 is not supported\n");
+    }
+#endif
 }
 #endif
 
@@ -6332,7 +6345,7 @@ NTSTATUS __stdcall DriverEntry(_In_ PDRIVER_OBJECT DriverObject, _In_ PUNICODE_S
 
     TRACE("DriverEntry\n");
 
-#if !defined(__REACTOS__) && (defined(_X86_) || defined(_AMD64_))
+#if defined(_X86_) || defined(_AMD64_)
     check_cpu();
 #endif
 
