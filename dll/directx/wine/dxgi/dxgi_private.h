@@ -116,10 +116,11 @@ struct dxgi_factory
     struct wined3d_private_store private_store;
     struct wined3d *wined3d;
     BOOL extended;
+    UINT creation_flags;
     HWND device_window;
 };
 
-HRESULT dxgi_factory_create(REFIID riid, void **factory, BOOL extended);
+HRESULT dxgi_factory_create(REFIID riid, void **factory, BOOL extended, UINT flags);
 HWND dxgi_factory_get_device_window(struct dxgi_factory *factory);
 struct dxgi_factory *unsafe_impl_from_IDXGIFactory(IDXGIFactory *iface);
 
@@ -134,6 +135,7 @@ struct dxgi_device
     struct wined3d_device *wined3d_device;
     struct wined3d_swapchain *implicit_swapchain;
     IWineDXGIAdapter *adapter;
+    INT gpu_thread_priority;
 };
 
 HRESULT dxgi_device_init(struct dxgi_device *device, struct dxgi_device_layer *layer,

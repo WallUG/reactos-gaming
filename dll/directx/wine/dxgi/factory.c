@@ -292,7 +292,12 @@ static HRESULT STDMETHODCALLTYPE dxgi_factory_CreateSwapChainForHwnd(IWineDXGIFa
     }
 
     if (!dxgi_validate_swapchain_desc(desc))
+    {
+        ERR("Invalid swapchain desc: %ux%u fmt=%#x count=%u effect=%#x flags=%#x.\n",
+                desc->Width, desc->Height, desc->Format, desc->BufferCount,
+                desc->SwapEffect, desc->Flags);
         return DXGI_ERROR_INVALID_CALL;
+    }
 
     if (output)
         FIXME("Ignoring output %p.\n", output);
@@ -389,9 +394,11 @@ static HRESULT STDMETHODCALLTYPE dxgi_factory_CreateSwapChainForComposition(IWin
 
 static UINT STDMETHODCALLTYPE dxgi_factory_GetCreationFlags(IWineDXGIFactory *iface)
 {
-    FIXME("iface %p stub!\n", iface);
+    struct dxgi_factory *factory = impl_from_IWineDXGIFactory(iface);
 
-    return 0;
+    TRACE("iface %p -> %#x.\n", iface, factory->creation_flags);
+
+    return factory->creation_flags;
 }
 
 static HRESULT STDMETHODCALLTYPE dxgi_factory_EnumAdapterByLuid(IWineDXGIFactory *iface,
@@ -562,7 +569,7 @@ struct dxgi_factory *unsafe_impl_from_IDXGIFactory(IDXGIFactory *iface)
     return factory;
 }
 
-static HRESULT dxgi_factory_init(struct dxgi_factory *factory, BOOL extended)
+static HRESULT dxgi_factory_init(struct dxgi_factory *factory, BOOL extended, UINT flags)
 {
     factory->IWineDXGIFactory_iface.lpVtbl = &dxgi_factory_vtbl;
     factory->refcount = 1;
@@ -573,16 +580,18 @@ static HRESULT dxgi_factory_init(struct dxgi_factory *factory, BOOL extended)
     wined3d_mutex_unlock();
     if (!factory->wined3d)
     {
+        ERR("wined3d_create(0) failed.\n");
         wined3d_private_store_cleanup(&factory->private_store);
         return DXGI_ERROR_UNSUPPORTED;
     }
 
     factory->extended = extended;
+    factory->creation_flags = flags;
 
     return S_OK;
 }
 
-HRESULT dxgi_factory_create(REFIID riid, void **factory, BOOL extended)
+HRESULT dxgi_factory_create(REFIID riid, void **factory, BOOL extended, UINT flags)
 {
     struct dxgi_factory *object;
     HRESULT hr;
@@ -590,9 +599,9 @@ HRESULT dxgi_factory_create(REFIID riid, void **factory, BOOL extended)
     if (!(object = calloc(1, sizeof(*object))))
         return E_OUTOFMEMORY;
 
-    if (FAILED(hr = dxgi_factory_init(object, extended)))
+    if (FAILED(hr = dxgi_factory_init(object, extended, flags)))
     {
-        WARN("Failed to initialize factory, hr %#lx.\n", hr);
+        ERR("Failed to initialize factory, hr %#lx.\n", hr);
         free(object);
         return hr;
     }
@@ -601,6 +610,8 @@ HRESULT dxgi_factory_create(REFIID riid, void **factory, BOOL extended)
 
     hr = IWineDXGIFactory_QueryInterface(&object->IWineDXGIFactory_iface, riid, factory);
     IWineDXGIFactory_Release(&object->IWineDXGIFactory_iface);
+    if (FAILED(hr))
+        ERR("Factory QI failed for %s, hr %#lx.\n", debugstr_guid(riid), hr);
     return hr;
 }
 

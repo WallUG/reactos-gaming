@@ -137,6 +137,7 @@ HRESULT WINAPI D3D11CoreCreateDevice(IDXGIFactory *factory, IDXGIAdapter *adapte
         return E_FAIL;
     }
     d3d_device->d3d11_only = TRUE;
+    d3d_device->creation_flags = flags;
 
     return S_OK;
 }
@@ -176,7 +177,8 @@ static HRESULT d3d11_create_device(IDXGIAdapter *adapter, D3D_DRIVER_TYPE driver
         hr = IDXGIAdapter_GetParent(adapter, &IID_IDXGIFactory, (void **)&factory);
         if (FAILED(hr))
         {
-            WARN("Failed to get dxgi factory, returning %#lx.\n", hr);
+            ERR("Failed to get dxgi factory from adapter, returning %#lx.\n", hr);
+            IDXGIAdapter_Release(adapter);
             return hr;
         }
     }
@@ -185,7 +187,8 @@ static HRESULT d3d11_create_device(IDXGIAdapter *adapter, D3D_DRIVER_TYPE driver
         hr = CreateDXGIFactory1(&IID_IDXGIFactory, (void **)&factory);
         if (FAILED(hr))
         {
-            WARN("Failed to create dxgi factory, returning %#lx.\n", hr);
+            ERR("Failed to create dxgi factory (driver_type=%#x flags=%#x), returning %#lx.\n",
+                    driver_type, flags, hr);
             return hr;
         }
 
@@ -198,7 +201,7 @@ static HRESULT d3d11_create_device(IDXGIAdapter *adapter, D3D_DRIVER_TYPE driver
                 hr = IDXGIFactory_EnumAdapters(factory, 0, &adapter);
                 if (FAILED(hr))
                 {
-                    WARN("No adapters found, returning %#lx.\n", hr);
+                    ERR("No adapters found, returning %#lx.\n", hr);
                     IDXGIFactory_Release(factory);
                     return hr;
                 }
@@ -269,6 +272,9 @@ static HRESULT d3d11_create_device(IDXGIAdapter *adapter, D3D_DRIVER_TYPE driver
     }
 
     TRACE("Created ID3D11Device %p.\n", device);
+
+    FIXME("D3D11CreateDevice OK: driver_type=%#x flags=%#x fl=%#x.\n",
+            driver_type, flags, ID3D11Device_GetFeatureLevel(device));
 
     if (obtained_feature_level)
         *obtained_feature_level = ID3D11Device_GetFeatureLevel(device);

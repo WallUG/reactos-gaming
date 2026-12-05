@@ -363,14 +363,25 @@ static HRESULT STDMETHODCALLTYPE dxgi_output_FindClosestMatchingMode(IDXGIOutput
 
 static HRESULT STDMETHODCALLTYPE dxgi_output_WaitForVBlank(IDXGIOutput6 *iface)
 {
-    static BOOL once = FALSE;
+    struct dxgi_output *output = impl_from_IDXGIOutput6(iface);
+    struct wined3d_display_mode mode;
+    enum wined3d_display_rotation rotation;
+    DWORD delay_ms = 16;
 
-    if (!once++)
-        FIXME("iface %p stub!\n", iface);
-    else
-        TRACE("iface %p stub!\n", iface);
+    TRACE("iface %p.\n", iface);
 
-    return E_NOTIMPL;
+    wined3d_mutex_lock();
+    if (SUCCEEDED(wined3d_output_get_display_mode(output->wined3d_output, &mode, &rotation))
+            && mode.refresh_rate >= 24 && mode.refresh_rate <= 240)
+    {
+        delay_ms = 1000 / mode.refresh_rate;
+        if (!delay_ms)
+            delay_ms = 1;
+    }
+    wined3d_mutex_unlock();
+
+    Sleep(delay_ms);
+    return S_OK;
 }
 
 static HRESULT STDMETHODCALLTYPE dxgi_output_TakeOwnership(IDXGIOutput6 *iface, IUnknown *device, BOOL exclusive)

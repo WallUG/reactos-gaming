@@ -57,25 +57,24 @@ HRESULT WINAPI CreateDXGIFactory2(UINT flags, REFIID iid, void **factory)
 {
     TRACE("flags %#x, iid %s, factory %p.\n", flags, debugstr_guid(iid), factory);
 
-    if (flags & ~(0x0001 /* SINGLETHREADED */ | 0x0008 /* PREVENT_INTERNAL_THREADING_OPTIMIZATIONS */
-            | 0x0020 /* BGRA_SUPPORT */ | 0x0800 /* VIDEO_SUPPORT */))
+    if (flags & ~(0x0001 /* DXGI_CREATE_FACTORY_DEBUG */))
         FIXME("Ignoring flags %#x.\n", flags);
 
-    return dxgi_factory_create(iid, factory, TRUE);
+    return dxgi_factory_create(iid, factory, TRUE, flags);
 }
 
 HRESULT WINAPI CreateDXGIFactory1(REFIID iid, void **factory)
 {
     TRACE("iid %s, factory %p.\n", debugstr_guid(iid), factory);
 
-    return dxgi_factory_create(iid, factory, TRUE);
+    return dxgi_factory_create(iid, factory, TRUE, 0);
 }
 
 HRESULT WINAPI CreateDXGIFactory(REFIID iid, void **factory)
 {
     TRACE("iid %s, factory %p.\n", debugstr_guid(iid), factory);
 
-    return dxgi_factory_create(iid, factory, FALSE);
+    return dxgi_factory_create(iid, factory, FALSE, 0);
 }
 
 static BOOL get_layer(enum dxgi_device_layer_id id, struct dxgi_device_layer *layer)
@@ -196,7 +195,7 @@ HRESULT WINAPI DXGID3D10CreateDevice(HMODULE d3d10core, IDXGIFactory *factory, I
     hr = dxgi_device_init(dxgi_device, &d3d10_layer, factory, adapter, feature_levels, level_count);
     if (FAILED(hr))
     {
-        WARN("Failed to initialize device, hr %#lx.\n", hr);
+        ERR("Failed to initialize device, hr %#lx.\n", hr);
         free(dxgi_device);
         *device = NULL;
         return hr;

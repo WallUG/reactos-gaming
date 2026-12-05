@@ -254,16 +254,28 @@ static HRESULT STDMETHODCALLTYPE dxgi_device_QueryResourceResidency(IWineDXGIDev
 
 static HRESULT STDMETHODCALLTYPE dxgi_device_SetGPUThreadPriority(IWineDXGIDevice *iface, INT priority)
 {
-    FIXME("iface %p, priority %d stub!\n", iface, priority);
+    struct dxgi_device *device = impl_from_IWineDXGIDevice(iface);
 
-    return E_NOTIMPL;
+    TRACE("iface %p, priority %d.\n", iface, priority);
+
+    if (priority < -7 || priority > 7)
+        return E_INVALIDARG;
+
+    device->gpu_thread_priority = priority;
+    return S_OK;
 }
 
 static HRESULT STDMETHODCALLTYPE dxgi_device_GetGPUThreadPriority(IWineDXGIDevice *iface, INT *priority)
 {
-    FIXME("iface %p, priority %p stub!\n", iface, priority);
+    struct dxgi_device *device = impl_from_IWineDXGIDevice(iface);
 
-    return E_NOTIMPL;
+    TRACE("iface %p, priority %p.\n", iface, priority);
+
+    if (!priority)
+        return E_INVALIDARG;
+
+    *priority = device->gpu_thread_priority;
+    return S_OK;
 }
 
 static HRESULT STDMETHODCALLTYPE dxgi_device_SetMaximumFrameLatency(IWineDXGIDevice *iface, UINT max_latency)
@@ -325,7 +337,7 @@ static HRESULT STDMETHODCALLTYPE dxgi_device_EnqueueSetEvent(IWineDXGIDevice *if
 
 static void STDMETHODCALLTYPE dxgi_device_Trim(IWineDXGIDevice *iface)
 {
-    FIXME("iface %p stub!\n", iface);
+    TRACE("iface %p.\n", iface);
 }
 
 /* IWineDXGIDevice methods */
@@ -445,7 +457,7 @@ static HRESULT STDMETHODCALLTYPE dxgi_swapchain_factory_create_swapchain(IWineDX
 
     if (FAILED(hr = dxgi_get_output_from_window(&dxgi_factory->IWineDXGIFactory_iface, window, &containing_output)))
     {
-        WARN("Failed to get output from window %p, hr %#lx.\n", window, hr);
+        ERR("Failed to get output from window %p, hr %#lx.\n", window, hr);
         return hr;
     }
 
@@ -463,7 +475,7 @@ static HRESULT STDMETHODCALLTYPE dxgi_swapchain_factory_create_swapchain(IWineDX
 
     if (FAILED(hr = d3d11_swapchain_init(object, device, &wined3d_desc, desc->Flags)))
     {
-        WARN("Failed to initialise swapchain, hr %#lx.\n", hr);
+        ERR("Failed to initialise swapchain, hr %#lx.\n", hr);
         free(object);
         return hr;
     }
@@ -544,7 +556,7 @@ HRESULT dxgi_device_init(struct dxgi_device *device, struct dxgi_device_layer *l
             (const enum wined3d_feature_level *)feature_levels, level_count,
             wined3d_device_parent, &device->wined3d_device)))
     {
-        WARN("Failed to create a wined3d device, returning %#lx.\n", hr);
+        ERR("Failed to create a wined3d device, returning %#lx.\n", hr);
         IUnknown_Release(device->child_layer);
         wined3d_private_store_cleanup(&device->private_store);
         wined3d_mutex_unlock();

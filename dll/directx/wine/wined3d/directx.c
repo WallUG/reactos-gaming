@@ -3411,7 +3411,11 @@ BOOL wined3d_adapter_init(struct wined3d_adapter *adapter, unsigned int ordinal,
 
     open_adapter_desc.AdapterLuid = adapter->luid;
     if (D3DKMTOpenAdapterFromLuid(&open_adapter_desc))
+    {
+        ERR("D3DKMTOpenAdapterFromLuid failed for %08lx:%08lx.\n",
+                adapter->luid.HighPart, adapter->luid.LowPart);
         return FALSE;
+    }
     adapter->kmt_adapter = open_adapter_desc.hAdapter;
 
     display_device.cb = sizeof(display_device);
@@ -3484,7 +3488,7 @@ HRESULT wined3d_init(struct wined3d *wined3d, uint32_t flags)
 
     if (!(wined3d->adapters[0] = wined3d_adapter_create(0, flags)))
     {
-        WARN("Failed to create adapter.\n");
+        ERR("Failed to create adapter (flags=%#x).\n", flags);
         return E_FAIL;
     }
     wined3d->adapter_count = 1;
