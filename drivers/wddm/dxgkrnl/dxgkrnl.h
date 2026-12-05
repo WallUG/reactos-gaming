@@ -1274,7 +1274,7 @@ DxgWddmPresentScene(
 
 VOID
 DxgWddmReleasePrimaryReferences(
-    _In_ PVOID MiniportDeviceHandle);
+    _In_opt_ PVOID MiniportDeviceHandle);
 
 NTSTATUS
 DxgWddmGetSharedPrimaryHandle(

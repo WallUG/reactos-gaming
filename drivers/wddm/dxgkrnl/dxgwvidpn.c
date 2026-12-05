@@ -2619,7 +2619,7 @@ WvDestroyPrimary(VOID)
     if (!g_WvPrimaryForExp)
         return;
 
-    DxgWddmReleasePrimaryReferences(g_WvPaging.hDevice);
+    DxgWddmReleasePrimaryReferences(NULL);
     DxgkIntProbeDestroyPrimarySurface(g_WvRequest.Context,
                                       g_WvPrimaryForExp,
                                       g_WvPrimaryPrivateData);

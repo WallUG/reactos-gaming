@@ -916,7 +916,7 @@ DxgWddmCreateDevice(
 
 VOID
 DxgWddmReleasePrimaryReferences(
-    _In_ PVOID MiniportDeviceHandle)
+    _In_opt_ PVOID MiniportDeviceHandle)
 {
     WDDM_DDI CloseAlloc = (WDDM_DDI)g_MiniportInitData.DxgkDdiCloseAllocation;
     DXGKRNL_LOCKSTATE LockState;
@@ -924,25 +924,37 @@ DxgWddmReleasePrimaryReferences(
 
     for (Index = 0; Index < WDDM_PRIMARY_REFERENCE_SLOTS; Index++)
     {
-        if (g_WddmPrimaryReferences[Index].Device != MiniportDeviceHandle)
-            continue;
+        PVOID SlotDevice;
+        PVOID SlotRef;
+        D3DKMT_HANDLE SlotOsHandle;
 
-        if (g_WddmPrimaryReferences[Index].Reference && DxgWddmDdiValid(CloseAlloc))
+        DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
+        SlotDevice = g_WddmPrimaryReferences[Index].Device;
+        if (!SlotDevice || (MiniportDeviceHandle && SlotDevice != MiniportDeviceHandle))
+        {
+            DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
+            continue;
+        }
+
+        SlotRef = g_WddmPrimaryReferences[Index].Reference;
+        SlotOsHandle = g_WddmPrimaryReferences[Index].OsHandle;
+        RtlZeroMemory(&g_WddmPrimaryReferences[Index],
+                      sizeof(g_WddmPrimaryReferences[Index]));
+
+        if (SlotRef && DxgWddmDdiValid(CloseAlloc))
         {
             WDDM_ARG_CLOSEALLOCATION CloseArg;
-            PVOID OpenHandle = (PVOID)(ULONG_PTR)g_WddmPrimaryReferences[Index].OsHandle;
+            PVOID OpenHandle = SlotRef;
 
             RtlZeroMemory(&CloseArg, sizeof(CloseArg));
             CloseArg.NumAllocations = 1;
             CloseArg.pOpenHandleList = &OpenHandle;
-            DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
-            CloseAlloc(MiniportDeviceHandle, &CloseArg);
-            DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
+            CloseAlloc(SlotDevice, &CloseArg);
         }
-        if (g_WddmPrimaryReferences[Index].OsHandle)
-            DxgkIntDestroyHandle(g_WddmPrimaryReferences[Index].OsHandle);
-        RtlZeroMemory(&g_WddmPrimaryReferences[Index],
-                      sizeof(g_WddmPrimaryReferences[Index]));
+        DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
+
+        if (SlotOsHandle)
+            DxgkIntDestroyHandle(SlotOsHandle);
     }
 }
 
@@ -1362,12 +1374,6 @@ DxgWddmDestroyAllocation(
         Entry->Locked = FALSE;
     }
 
-    if (Entry->MiniportOsHandle)
-    {
-        DxgkIntDestroyHandle(Entry->MiniportOsHandle);
-        Entry->MiniportOsHandle = 0;
-    }
-
     if (DxgkMiniportIsWddm())
     {
         if (Entry->SegmentId == WDDM_APERTURE_SEGMENT && Entry->BackingMdl)
@@ -1410,6 +1416,11 @@ DxgWddmDestroyAllocation(
             DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
             Entry->MiniportAllocation = NULL;
         }
+    }
+    if (Entry->MiniportOsHandle)
+    {
+        DxgkIntDestroyHandle(Entry->MiniportOsHandle);
+        Entry->MiniportOsHandle = 0;
     }
     Entry->MiniportResource = NULL;
 
