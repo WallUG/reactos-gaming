@@ -5264,6 +5264,12 @@ MmFlushSegment(
 
             MmLockSectionSegment(Segment);
 
+            if (!NT_SUCCESS(WriteStatus))
+            {
+                DPRINT1("MiWritePages FAILED at 0x%I64x (%lu pages): Status 0x%08x!\n",
+                        ClusterStart.QuadPart, ClusterCount, WriteStatus);
+            }
+
             PageOffset = ClusterStart;
             for (i = 0; i < ClusterCount; i++)
             {
@@ -5274,8 +5280,6 @@ MmFlushSegment(
 
                 if (!NT_SUCCESS(WriteStatus))
                 {
-                    DPRINT1("MiWritePages FAILED at 0x%I64x (%lu pages): Status 0x%08x!\n",
-                            ClusterStart.QuadPart, ClusterCount, WriteStatus);
                     DirtyAgain = TRUE;
                 }
                 else

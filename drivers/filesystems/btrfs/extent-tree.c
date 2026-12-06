@@ -1930,6 +1930,7 @@ void insert_changed_extent_sorted(chunk* c, changed_extent* ce) {
 
 static changed_extent* get_changed_extent_item(chunk* c, uint64_t address, uint64_t size, bool no_csum) {
     LIST_ENTRY* le;
+    LIST_ENTRY* insert_after = NULL;
     changed_extent* ce;
 
     le = c->changed_extents.Blink;
@@ -1938,6 +1939,11 @@ static changed_extent* get_changed_extent_item(chunk* c, uint64_t address, uint6
 
         if (ce->address == address && ce->size == size)
             return ce;
+
+        /* Preserve FIFO order for equal addresses (e.g. delete then reallocate
+         * at the same physical address with a different size in one transaction). */
+        if (ce->address <= address && !insert_after)
+            insert_after = le;
 
         if (ce->address < address)
             break;
@@ -1961,7 +1967,7 @@ static changed_extent* get_changed_extent_item(chunk* c, uint64_t address, uint6
     InitializeListHead(&ce->refs);
     InitializeListHead(&ce->old_refs);
 
-    InsertHeadList(le, &ce->list_entry);
+    InsertHeadList(insert_after ? insert_after : le, &ce->list_entry);
 
     return ce;
 }
