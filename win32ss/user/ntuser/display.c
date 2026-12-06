@@ -594,14 +594,10 @@ UserOpenDisplaySettingsKey(
     IN PUNICODE_STRING pustrDevice,
     IN BOOL bGlobal)
 {
-    HKEY hkey;
+    HKEY hkey = NULL;
     DISPLAY_DEVICEW dispdev;
+    PGRAPHICS_DEVICE pGraphicsDevice;
     NTSTATUS Status;
-
-    /* Get device info */
-    Status = UserEnumDisplayDevices(pustrDevice, 0, &dispdev, 0);
-    if (!NT_SUCCESS(Status))
-        return Status;
 
     if (bGlobal)
     {
@@ -610,18 +606,24 @@ UserOpenDisplaySettingsKey(
 
     /*
      * Prefer the key the boot-time mode is read from (DEVICEMAP\VIDEO), so a
-     * persisted resolution is found again after a restart. For a WDDM adapter
-     * dispdev.DeviceKey points to Services\<miniport>\Device0, which usually
-     * does not exist and is never read at boot.
+     * persisted resolution is found again after a restart. This must come
+     * before UserEnumDisplayDevices: for a named device that call looks up
+     * monitor #0, which does not exist on a WDDM adapter (no monitor PDO), and
+     * failed before any key was tried. A WDDM adapter's dispdev.DeviceKey
+     * (Services\<miniport>\Device0) usually does not exist either and is never
+     * read at boot.
      */
-    {
-        PGRAPHICS_DEVICE pGraphicsDevice = EngpFindGraphicsDevice(pustrDevice, 0);
-        hkey = pGraphicsDevice ? EngpOpenDisplaySettingsKey(pGraphicsDevice) : NULL;
-    }
+    pGraphicsDevice = EngpFindGraphicsDevice(pustrDevice, 0);
+    if (pGraphicsDevice)
+        hkey = EngpOpenDisplaySettingsKey(pGraphicsDevice);
 
     if (!hkey)
     {
-        /* Open the registry key */
+        /* Fall back to the key the display device reports */
+        Status = UserEnumDisplayDevices(pustrDevice, 0, &dispdev, 0);
+        if (!NT_SUCCESS(Status))
+            return Status;
+
         Status = RegOpenKey(dispdev.DeviceKey, &hkey);
         if (!NT_SUCCESS(Status))
             return Status;
@@ -629,7 +631,7 @@ UserOpenDisplaySettingsKey(
 
     *phkey = hkey;
 
-    return Status;
+    return STATUS_SUCCESS;
 }
 
 NTSTATUS
