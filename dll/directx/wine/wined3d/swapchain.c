@@ -31,12 +31,35 @@ WINE_DECLARE_DEBUG_CHANNEL(d3d_perf);
  * read + reset from the fps meter below) */
 LONG g_gaming_draw_count = 0;
 
+static void swapchain_destroy_gdi_cache(struct wined3d_swapchain *swapchain)
+{
+    if (swapchain->gdi_dc || swapchain->gdi_bitmap)
+    {
+        D3DKMT_DESTROYDCFROMMEMORY destroy_desc;
+        destroy_desc.hDc = swapchain->gdi_dc;
+        destroy_desc.hBitmap = swapchain->gdi_bitmap;
+        D3DKMTDestroyDCFromMemory(&destroy_desc);
+        swapchain->gdi_dc = NULL;
+        swapchain->gdi_bitmap = NULL;
+        swapchain->gdi_mem = NULL;
+        swapchain->gdi_width = 0;
+        swapchain->gdi_height = 0;
+        swapchain->gdi_pitch = 0;
+        swapchain->gdi_ddi_format = 0;
+    }
+    free(swapchain->gdi_swizzle_buf);
+    swapchain->gdi_swizzle_buf = NULL;
+    swapchain->gdi_swizzle_size = 0;
+}
+
 void wined3d_swapchain_cleanup(struct wined3d_swapchain *swapchain)
 {
     HRESULT hr;
     UINT i;
 
     TRACE("Destroying swapchain %p.\n", swapchain);
+
+    swapchain_destroy_gdi_cache(swapchain);
 
     wined3d_swapchain_state_cleanup(&swapchain->state);
     wined3d_swapchain_set_gamma_ramp(swapchain, 0, &swapchain->orig_gamma);
@@ -404,16 +427,13 @@ static void swapchain_blit_gdi(struct wined3d_swapchain *swapchain,
         struct wined3d_context *context, const RECT *src_rect, const RECT *dst_rect)
 {
     struct wined3d_texture *back_buffer = swapchain->back_buffers[0];
-    D3DKMT_DESTROYDCFROMMEMORY destroy_desc;
-    D3DKMT_CREATEDCFROMMEMORY create_desc;
     const struct wined3d_format *format;
     unsigned int row_pitch, slice_pitch;
     D3DDDIFORMAT ddi_format;
     unsigned int width, height;
-    void *swizzled_bits = NULL;
-    HDC src_dc, dst_dc;
-    NTSTATUS status;
-    HBITMAP bitmap;
+    LONG src_w, src_h, dst_w, dst_h;
+    void *bits_ptr;
+    HDC dst_dc;
 
     static unsigned int once;
 
@@ -431,7 +451,7 @@ static void swapchain_blit_gdi(struct wined3d_swapchain *swapchain,
     }
 
     if (!once++)
-        FIXME("Using GDI present (format %s, ddi_format %u).\n",
+        FIXME("Using cached GDI present (format %s, ddi_format %u).\n",
                 debug_d3dformat(format->id), ddi_format);
 
     if (!ddi_format)
@@ -445,59 +465,101 @@ static void swapchain_blit_gdi(struct wined3d_swapchain *swapchain,
     width = wined3d_texture_get_level_width(back_buffer, 0);
     height = wined3d_texture_get_level_height(back_buffer, 0);
 
-    create_desc.pMemory = back_buffer->resource.heap_memory;
+    bits_ptr = back_buffer->resource.heap_memory;
     if (format->id == WINED3DFMT_R8G8B8A8_UNORM || format->id == WINED3DFMT_R8G8B8A8_UNORM_SRGB)
     {
-        swizzled_bits = malloc((SIZE_T)row_pitch * height);
-        if (!swizzled_bits)
-            return;
+        SIZE_T needed = (SIZE_T)row_pitch * height;
+        if (swapchain->gdi_swizzle_size < needed)
+        {
+            void *new_buf = realloc(swapchain->gdi_swizzle_buf, needed);
+            if (!new_buf)
+                return;
+            swapchain->gdi_swizzle_buf = new_buf;
+            swapchain->gdi_swizzle_size = needed;
+        }
         for (unsigned int y = 0; y < height; ++y)
         {
             const uint32_t *src_row = (const uint32_t *)((const BYTE *)back_buffer->resource.heap_memory + (SIZE_T)y * row_pitch);
-            uint32_t *dst_row = (uint32_t *)((BYTE *)swizzled_bits + (SIZE_T)y * row_pitch);
+            uint32_t *dst_row = (uint32_t *)((BYTE *)swapchain->gdi_swizzle_buf + (SIZE_T)y * row_pitch);
             for (unsigned int x = 0; x < width; ++x)
             {
                 uint32_t px = src_row[x];
                 dst_row[x] = (px & 0xff00ff00u) | ((px & 0x000000ffu) << 16) | ((px & 0x00ff0000u) >> 16);
             }
         }
-        create_desc.pMemory = swizzled_bits;
+        bits_ptr = swapchain->gdi_swizzle_buf;
     }
-    create_desc.Format = ddi_format;
-    create_desc.Width = width;
-    create_desc.Height = height;
-    create_desc.Pitch = row_pitch;
-    create_desc.hDeviceDc = CreateCompatibleDC(NULL);
-    create_desc.pColorTable = NULL;
 
-    status = D3DKMTCreateDCFromMemory(&create_desc);
-    DeleteDC(create_desc.hDeviceDc);
-    if (status)
+    if (!swapchain->gdi_dc
+            || swapchain->gdi_mem != bits_ptr
+            || swapchain->gdi_width != width
+            || swapchain->gdi_height != height
+            || swapchain->gdi_pitch != row_pitch
+            || swapchain->gdi_ddi_format != (unsigned int)ddi_format)
     {
-        WARN("Failed to create DC, status %#lx.\n", status);
-        free(swizzled_bits);
+        D3DKMT_CREATEDCFROMMEMORY create_desc;
+        NTSTATUS status;
+
+        if (swapchain->gdi_dc || swapchain->gdi_bitmap)
+        {
+            D3DKMT_DESTROYDCFROMMEMORY destroy_desc;
+            destroy_desc.hDc = swapchain->gdi_dc;
+            destroy_desc.hBitmap = swapchain->gdi_bitmap;
+            D3DKMTDestroyDCFromMemory(&destroy_desc);
+            swapchain->gdi_dc = NULL;
+            swapchain->gdi_bitmap = NULL;
+        }
+
+        create_desc.pMemory = bits_ptr;
+        create_desc.Format = ddi_format;
+        create_desc.Width = width;
+        create_desc.Height = height;
+        create_desc.Pitch = row_pitch;
+        create_desc.hDeviceDc = CreateCompatibleDC(NULL);
+        create_desc.pColorTable = NULL;
+
+        status = D3DKMTCreateDCFromMemory(&create_desc);
+        DeleteDC(create_desc.hDeviceDc);
+        if (status)
+        {
+            WARN("Failed to create DC, status %#lx.\n", status);
+            return;
+        }
+
+        swapchain->gdi_dc = create_desc.hDc;
+        swapchain->gdi_bitmap = create_desc.hBitmap;
+        swapchain->gdi_mem = bits_ptr;
+        swapchain->gdi_width = width;
+        swapchain->gdi_height = height;
+        swapchain->gdi_pitch = row_pitch;
+        swapchain->gdi_ddi_format = (unsigned int)ddi_format;
+    }
+
+    if (!(dst_dc = GetDCEx(swapchain->win_handle, 0, DCX_USESTYLE | DCX_CACHE)))
+    {
+        ERR("Failed to get destination DC.\n");
         return;
     }
 
-    src_dc = create_desc.hDc;
-    bitmap = create_desc.hBitmap;
+    src_w = src_rect->right - src_rect->left;
+    src_h = src_rect->bottom - src_rect->top;
+    dst_w = dst_rect->right - dst_rect->left;
+    dst_h = dst_rect->bottom - dst_rect->top;
 
-    TRACE("Created source DC %p, bitmap %p for backbuffer %p.\n", src_dc, bitmap, back_buffer);
-
-    if (!(dst_dc = GetDCEx(swapchain->win_handle, 0, DCX_USESTYLE | DCX_CACHE)))
-        ERR("Failed to get destination DC.\n");
-
-    if (!StretchBlt(dst_dc, dst_rect->left, dst_rect->top, dst_rect->right - dst_rect->left,
-            dst_rect->bottom - dst_rect->top, src_dc, src_rect->left, src_rect->top,
-            src_rect->right - src_rect->left, src_rect->bottom - src_rect->top, SRCCOPY))
-        ERR("Failed to blit.\n");
+    if (src_w == dst_w && src_h == dst_h)
+    {
+        if (!BitBlt(dst_dc, dst_rect->left, dst_rect->top, dst_w, dst_h,
+                swapchain->gdi_dc, src_rect->left, src_rect->top, SRCCOPY))
+            ERR("Failed to BitBlt.\n");
+    }
+    else
+    {
+        if (!StretchBlt(dst_dc, dst_rect->left, dst_rect->top, dst_w, dst_h,
+                swapchain->gdi_dc, src_rect->left, src_rect->top, src_w, src_h, SRCCOPY))
+            ERR("Failed to StretchBlt.\n");
+    }
 
     ReleaseDC(swapchain->win_handle, dst_dc);
-    destroy_desc.hDc = src_dc;
-    destroy_desc.hBitmap = bitmap;
-    if ((status = D3DKMTDestroyDCFromMemory(&destroy_desc)))
-        ERR("Failed to destroy src dc, status %#lx.\n", status);
-    free(swizzled_bits);
 }
 
 /* A GL context is provided by the caller */
@@ -2082,6 +2144,8 @@ HRESULT CDECL wined3d_swapchain_resize_buffers(struct wined3d_swapchain *swapcha
         UINT i;
 
         TRACE("Recreating swapchain textures.\n");
+
+        swapchain_destroy_gdi_cache(swapchain);
 
         if (FAILED(hr = swapchain_create_texture(swapchain, true, false, &new_texture)))
             return hr;

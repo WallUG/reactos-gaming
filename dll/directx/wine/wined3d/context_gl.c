@@ -1207,7 +1207,13 @@ static BOOL wined3d_context_gl_set_pixel_format(struct wined3d_context_gl *conte
         return TRUE;
 
     if (!private && WindowFromDC(dc) != context_gl->window)
+    {
+        static unsigned int wnd_mismatch_once;
+        if (!wnd_mismatch_once++)
+            FIXME("WindowFromDC(%p)=%p != window %p (cur_pid=%lu).\n",
+                    dc, WindowFromDC(dc), context_gl->window, GetCurrentProcessId());
         return FALSE;
+    }
 
     current = gl_info->gl_ops.wgl.p_wglGetPixelFormat(dc);
     if ((current == format) || (!current && context_gl->internal_format_set))
@@ -1240,9 +1246,18 @@ static BOOL wined3d_context_gl_set_pixel_format(struct wined3d_context_gl *conte
     }
     else if (!SetPixelFormat(dc, format, NULL))
     {
+        static unsigned int spf_fail_once;
+        DWORD err = GetLastError();
+        if (!spf_fail_once++)
+        {
+            DWORD win_pid = 0;
+            GetWindowThreadProcessId(context_gl->window, &win_pid);
+            FIXME("SetPixelFormat(dc=%p, fmt=%d) failed on hwnd=%p (err=%#lx, win_pid=%lu, cur_pid=%lu) -> using GPU FBO + GDI blit.\n",
+                    dc, format, context_gl->window, err, win_pid, GetCurrentProcessId());
+        }
         /* This may also happen if the dc belongs to a destroyed window. */
         WARN("Failed to set pixel format %d on device context %p, last error %#lx.\n",
-                format, dc, GetLastError());
+                format, dc, err);
         return FALSE;
     }
 

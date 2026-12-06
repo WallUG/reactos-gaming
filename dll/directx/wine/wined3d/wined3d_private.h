@@ -4068,6 +4068,15 @@ struct wined3d_swapchain
 
     struct wined3d_swapchain_state state;
     HWND win_handle;
+
+    /* Cached GDI source DC/bitmap for cross-process / backup-DC presentation */
+    HDC gdi_dc;
+    HBITMAP gdi_bitmap;
+    void *gdi_mem;
+    void *gdi_swizzle_buf;
+    SIZE_T gdi_swizzle_size;
+    unsigned int gdi_width, gdi_height, gdi_pitch;
+    unsigned int gdi_ddi_format;
 };
 
 void wined3d_swapchain_activate(struct wined3d_swapchain *swapchain, BOOL activate);
