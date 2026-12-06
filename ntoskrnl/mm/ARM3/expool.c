@@ -277,6 +277,15 @@ ExpFindInconsistentPoolBlock(
     return NULL;
 }
 
+FORCEINLINE
+KIRQL
+ExLockPool(IN PPOOL_DESCRIPTOR Descriptor);
+
+FORCEINLINE
+VOID
+ExUnlockPool(IN PPOOL_DESCRIPTOR Descriptor,
+             IN KIRQL OldIrql);
+
 BOOLEAN
 NTAPI
 ExValidatePoolBlock(
@@ -285,28 +294,52 @@ ExValidatePoolBlock(
     _In_opt_ PVOID Caller)
 {
     PPOOL_HEADER Entry, Bad;
-    ULONG Attempt;
+    POOL_TYPE BasePoolType;
+    PPOOL_DESCRIPTOR PoolDesc;
+    KIRQL CurrentIrql, OldIrql;
 
     if (!P || PAGE_ALIGN(P) == P)
         return TRUE;
 
     Entry = ((PPOOL_HEADER)P) - 1;
 
+    /* Fast lock-free check for the 99.9999% clean path. */
+    if (!ExpFindInconsistentPoolBlock(Entry))
+        return TRUE;
+
     /*
-     * The check runs without the pool lock, so another CPU splitting or
-     * coalescing blocks of the same page can make it observe a header pair
-     * mid-update (SMP false positive: the dump taken right after showed
-     * consistent headers). A real corruption is stable, so only report when
-     * it persists across a few re-reads.
+     * Another CPU splitting or coalescing blocks on the same page can make a
+     * lock-free read observe a neighbor header mid-update (and for PagedPool
+     * the owner of ExpPagedPoolMutex may even be preempted for >100 us).
+     * Re-verify under the pool lock when IRQL permits before reporting.
      */
-    for (Attempt = 0; Attempt < 4; Attempt++)
+    BasePoolType = MmDeterminePoolType(Entry) & BASE_POOL_TYPE_MASK;
+    PoolDesc = PoolVector[BasePoolType];
+    CurrentIrql = KeGetCurrentIrql();
+
+    if (PoolDesc &&
+        ((BasePoolType == NonPagedPool && CurrentIrql <= DISPATCH_LEVEL) ||
+         (BasePoolType == PagedPool && CurrentIrql <= APC_LEVEL)))
     {
+        OldIrql = ExLockPool(PoolDesc);
         Bad = ExpFindInconsistentPoolBlock(Entry);
+        if (Bad)
+            ExpDumpCorruptedPoolPage(Bad, Context, Caller);
+        ExUnlockPool(PoolDesc, OldIrql);
+
         if (!Bad)
             return TRUE;
-        KeMemoryBarrier();
-        KeStallExecutionProcessor(25);
+
+        ASSERT(FALSE);
+        return FALSE;
     }
+
+    /* Fallback if called at elevated IRQL where the pool lock cannot be taken. */
+    KeMemoryBarrier();
+    KeStallExecutionProcessor(50);
+    Bad = ExpFindInconsistentPoolBlock(Entry);
+    if (!Bad)
+        return TRUE;
 
     ExpDumpCorruptedPoolPage(Bad, Context, Caller);
     ASSERT(FALSE);
@@ -2412,29 +2445,31 @@ ExAllocatePoolWithTag(IN POOL_TYPE PoolType,
 
             //
             // We have found an entry for this allocation, so set the pool type
-            // and release the lock since we're done
+            // and tag before releasing the lock since neighbors on the same
+            // page can be inspected by other CPUs immediately after unlock.
             //
+            BlockSize = Entry->BlockSize;
             Entry->PoolType = OriginalType + 1;
+            Entry->PoolTag = Tag;
             ExpCheckPoolBlocks(Entry);
             ExUnlockPool(PoolDesc, OldIrql);
 
             //
             // Increment required counters
             //
-            InterlockedExchangeAddSizeT(&PoolDesc->TotalBytes, Entry->BlockSize * POOL_BLOCK_SIZE);
+            InterlockedExchangeAddSizeT(&PoolDesc->TotalBytes, BlockSize * POOL_BLOCK_SIZE);
             InterlockedIncrement((PLONG)&PoolDesc->RunningAllocs);
 
             //
             // Track this allocation
             //
             ExpInsertPoolTracker(Tag,
-                                 Entry->BlockSize * POOL_BLOCK_SIZE,
+                                 BlockSize * POOL_BLOCK_SIZE,
                                  OriginalType);
 
             //
             // Return the pool allocation
             //
-            Entry->PoolTag = Tag;
             (POOL_FREE_BLOCK(Entry))->Flink = NULL;
             (POOL_FREE_BLOCK(Entry))->Blink = NULL;
             return POOL_FREE_BLOCK(Entry);
@@ -2509,11 +2544,12 @@ ExAllocatePoolWithTag(IN POOL_TYPE PoolType,
     }
 
     //
-    // Setup the entry data
+    // Setup the entry data before publishing FragmentEntry on the free lists
     //
     Entry->Ulong1 = 0;
     Entry->BlockSize = i;
     Entry->PoolType = OriginalType + 1;
+    Entry->PoolTag = Tag;
 
     //
     // This page will have two entries -- one for the allocation (which we just
@@ -2526,12 +2562,13 @@ ExAllocatePoolWithTag(IN POOL_TYPE PoolType,
     FragmentEntry->Ulong1 = 0;
     FragmentEntry->BlockSize = BlockSize;
     FragmentEntry->PreviousSize = i;
+    FragmentEntry->PoolTag = 0;
 
     //
     // Increment required counters
     //
     InterlockedIncrement((PLONG)&PoolDesc->TotalPages);
-    InterlockedExchangeAddSizeT(&PoolDesc->TotalBytes, Entry->BlockSize * POOL_BLOCK_SIZE);
+    InterlockedExchangeAddSizeT(&PoolDesc->TotalBytes, i * POOL_BLOCK_SIZE);
 
     //
     // Now check if enough free bytes remained for us to have a "full" entry,
@@ -2554,7 +2591,8 @@ ExAllocatePoolWithTag(IN POOL_TYPE PoolType,
         ExpCheckPoolLinks(POOL_FREE_BLOCK(FragmentEntry));
 
         //
-        // Release the pool lock
+        // Validate the page while still holding the pool lock: once unlocked,
+        // other CPUs can immediately split or coalesce FragmentEntry.
         //
         ExpCheckPoolBlocks(Entry);
         ExUnlockPool(PoolDesc, OldIrql);
@@ -2562,7 +2600,7 @@ ExAllocatePoolWithTag(IN POOL_TYPE PoolType,
     else
     {
         //
-        // Simply do a sanity check
+        // Simply do a sanity check (page is completely private to this thread)
         //
         ExpCheckPoolBlocks(Entry);
     }
@@ -2572,14 +2610,12 @@ ExAllocatePoolWithTag(IN POOL_TYPE PoolType,
     //
     InterlockedIncrement((PLONG)&PoolDesc->RunningAllocs);
     ExpInsertPoolTracker(Tag,
-                         Entry->BlockSize * POOL_BLOCK_SIZE,
+                         i * POOL_BLOCK_SIZE,
                          OriginalType);
 
     //
-    // And return the pool allocation
+    // Return the pool allocation (do NOT call ExpCheckPoolBlocks unlocked here)
     //
-    ExpCheckPoolBlocks(Entry);
-    Entry->PoolTag = Tag;
     return POOL_FREE_BLOCK(Entry);
 }
 
