@@ -278,6 +278,48 @@ MiWritePage(PMM_SECTION_SEGMENT Segment,
     return Status;
 }
 
+#define MM_FLUSH_CLUSTER_PAGES 64
+
+static
+NTSTATUS
+NTAPI
+MiWritePages(PMM_SECTION_SEGMENT Segment,
+             LONGLONG SegOffset,
+             PPFN_NUMBER Pages,
+             ULONG PageCount)
+{
+    NTSTATUS Status;
+    IO_STATUS_BLOCK IoStatus;
+    KEVENT Event;
+    UCHAR MdlBase[sizeof(MDL) + (MM_FLUSH_CLUSTER_PAGES * sizeof(PFN_NUMBER))];
+    PMDL Mdl = (PMDL)MdlBase;
+    PFILE_OBJECT FileObject = Segment->FileObject;
+    LARGE_INTEGER FileOffset;
+
+    ASSERT(PageCount > 0 && PageCount <= MM_FLUSH_CLUSTER_PAGES);
+
+    FileOffset.QuadPart = Segment->Image.FileOffset + SegOffset;
+
+    RtlZeroMemory(MdlBase, sizeof(MDL) + (PageCount * sizeof(PFN_NUMBER)));
+    MmInitializeMdl(Mdl, NULL, PageCount << PAGE_SHIFT);
+    MmBuildMdlFromPages(Mdl, Pages);
+    Mdl->MdlFlags |= MDL_PAGES_LOCKED;
+
+    KeInitializeEvent(&Event, NotificationEvent, FALSE);
+    Status = IoSynchronousPageWrite(FileObject, Mdl, &FileOffset, &Event, &IoStatus);
+    if (Status == STATUS_PENDING)
+    {
+        KeWaitForSingleObject(&Event, Executive, KernelMode, FALSE, NULL);
+        Status = IoStatus.Status;
+    }
+    if (Mdl->MdlFlags & MDL_MAPPED_TO_SYSTEM_VA)
+    {
+        MmUnmapLockedPages(Mdl->MappedSystemVa, Mdl);
+    }
+
+    return Status;
+}
+
 
 /*
  References:
@@ -4936,8 +4978,9 @@ MmPurgeSegment(
 
     if (!Length || !Offset)
     {
-        /* We must calculate the length for ourselves */
-        /* FIXME: All of this is suboptimal */
+        /* Calculate full segment span: RtlGetElementGenericTable indexes insertion
+         * order rather than file-offset order, so out-of-order writes can leave
+         * ElemCount - 1 at an early slice while Segment->LastPage holds max + 1. */
         ULONG ElemCount = RtlNumberGenericTableElements(&Segment->PageTable);
         if (!ElemCount)
         {
@@ -4948,7 +4991,9 @@ MmPurgeSegment(
         }
 
         PCACHE_SECTION_PAGE_TABLE PageTable = RtlGetElementGenericTable(&Segment->PageTable, ElemCount - 1);
-        PurgeEnd.QuadPart = PageTable->FileOffset.QuadPart + _countof(PageTable->PageEntries) * PAGE_SIZE;
+        LONGLONG TableEnd = PageTable->FileOffset.QuadPart + _countof(PageTable->PageEntries) * PAGE_SIZE;
+        LONGLONG LastPageEnd = (LONGLONG)Segment->LastPage << PAGE_SHIFT;
+        PurgeEnd.QuadPart = (LastPageEnd > TableEnd) ? LastPageEnd : TableEnd;
     }
 
     /* Find byte offset of the page to start */
@@ -5159,7 +5204,6 @@ MmFlushSegment(
     {
         FlushStart.QuadPart = 0;
 
-        /* FIXME: All of this is suboptimal */
         ULONG ElemCount = RtlNumberGenericTableElements(&Segment->PageTable);
         if (!ElemCount)
         {
@@ -5170,7 +5214,9 @@ MmFlushSegment(
         }
 
         PCACHE_SECTION_PAGE_TABLE PageTable = RtlGetElementGenericTable(&Segment->PageTable, ElemCount - 1);
-        FlushEnd.QuadPart = PageTable->FileOffset.QuadPart + _countof(PageTable->PageEntries) * PAGE_SIZE;
+        LONGLONG TableEnd = PageTable->FileOffset.QuadPart + _countof(PageTable->PageEntries) * PAGE_SIZE;
+        LONGLONG LastPageEnd = (LONGLONG)Segment->LastPage << PAGE_SHIFT;
+        FlushEnd.QuadPart = (LastPageEnd > TableEnd) ? LastPageEnd : TableEnd;
     }
 
     /* Find byte offset of the page to start */
@@ -5180,12 +5226,76 @@ MmFlushSegment(
     {
         ULONG_PTR Entry = MmGetPageEntrySectionSegment(Segment, &FlushStart);
 
-        if (IS_DIRTY_SSE(Entry))
+        if (Entry && !IS_SWAP_FROM_SSE(Entry) && IS_WRITE_SSE(Entry) && IS_DIRTY_SSE(Entry))
         {
-            MmCheckDirtySegment(Segment, &FlushStart, FALSE, FALSE);
+            MmUnlockSectionSegment(Segment);
+            KeDelayExecutionThread(KernelMode, FALSE, &TinyTime);
+            MmLockSectionSegment(Segment);
+            continue;
+        }
 
-            if (Iosb)
-                Iosb->Information += PAGE_SIZE;
+        if (Entry && !IS_SWAP_FROM_SSE(Entry) && !IS_WRITE_SSE(Entry) && IS_DIRTY_SSE(Entry))
+        {
+            PFN_NUMBER Pages[MM_FLUSH_CLUSTER_PAGES];
+            LARGE_INTEGER ClusterStart = FlushStart;
+            LARGE_INTEGER PageOffset = FlushStart;
+            ULONG ClusterCount = 0;
+            NTSTATUS WriteStatus;
+            ULONG i;
+
+            while (ClusterCount < MM_FLUSH_CLUSTER_PAGES && PageOffset.QuadPart < FlushEnd.QuadPart)
+            {
+                ULONG_PTR CurEntry = (ClusterCount == 0) ? Entry : MmGetPageEntrySectionSegment(Segment, &PageOffset);
+                if (!CurEntry || IS_SWAP_FROM_SSE(CurEntry) || IS_WRITE_SSE(CurEntry) || !IS_DIRTY_SSE(CurEntry))
+                    break;
+
+                Pages[ClusterCount++] = PFN_FROM_SSE(CurEntry);
+
+                CurEntry = MAKE_SSE(PAGE_FROM_SSE(CurEntry), SHARE_COUNT_FROM_SSE(CurEntry) + 1);
+                CurEntry = WRITE_SSE(CurEntry);
+                MmSetPageEntrySectionSegment(Segment, &PageOffset, CurEntry);
+
+                PageOffset.QuadPart += PAGE_SIZE;
+            }
+
+            MmUnlockSectionSegment(Segment);
+
+            WriteStatus = MiWritePages(Segment, ClusterStart.QuadPart, Pages, ClusterCount);
+
+            MmLockSectionSegment(Segment);
+
+            PageOffset = ClusterStart;
+            for (i = 0; i < ClusterCount; i++)
+            {
+                ULONG_PTR CurEntry = MmGetPageEntrySectionSegment(Segment, &PageOffset);
+                BOOLEAN DirtyAgain;
+
+                ASSERT(PFN_FROM_SSE(CurEntry) == Pages[i]);
+
+                if (!NT_SUCCESS(WriteStatus))
+                {
+                    DPRINT1("MiWritePages FAILED at 0x%I64x (%lu pages): Status 0x%08x!\n",
+                            ClusterStart.QuadPart, ClusterCount, WriteStatus);
+                    DirtyAgain = TRUE;
+                }
+                else
+                {
+                    DirtyAgain = IS_DIRTY_SSE(CurEntry);
+                }
+
+                CurEntry = MAKE_SSE(Pages[i] << PAGE_SHIFT, SHARE_COUNT_FROM_SSE(CurEntry) - 1);
+                if (DirtyAgain)
+                    CurEntry = DIRTY_SSE(CurEntry);
+
+                MmSetPageEntrySectionSegment(Segment, &PageOffset, CurEntry);
+                PageOffset.QuadPart += PAGE_SIZE;
+            }
+
+            if (Iosb && NT_SUCCESS(WriteStatus))
+                Iosb->Information += (ULONG_PTR)ClusterCount << PAGE_SHIFT;
+
+            FlushStart = PageOffset;
+            continue;
         }
 
         FlushStart.QuadPart += PAGE_SIZE;

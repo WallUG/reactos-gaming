@@ -124,94 +124,134 @@ AfdSetInfo( PDEVICE_OBJECT DeviceObject, PIRP Irp,
                 FCB->OobInline = InfoReq->Information.Boolean;
                 break;
             case AFD_INFO_RECEIVE_WINDOW_SIZE:
-                if (FCB->SharedData.State == SOCKET_STATE_CONNECTED ||
-                    FCB->Flags & AFD_ENDPOINT_CONNECTIONLESS)
+                if (InfoReq->Information.Ulong == 0)
                 {
-                    /* FIXME: likely not right, check tcpip.sys for TDI_QUERY_MAX_DATAGRAM_INFO */
-                    if (InfoReq->Information.Ulong > 0 && InfoReq->Information.Ulong < 0xFFFF &&
-                        InfoReq->Information.Ulong != FCB->Recv.Size)
+                    Status = STATUS_INVALID_PARAMETER;
+                    break;
+                }
+                {
+                    ULONG NewSize = InfoReq->Information.Ulong;
+                    if (NewSize < PAGE_SIZE)
+                        NewSize = PAGE_SIZE;
+                    if (NewSize > 0x400000)
+                        NewSize = 0x400000;
+
+                    if (!FCB->Recv.Window &&
+                        FCB->SharedData.State != SOCKET_STATE_CLOSED)
                     {
-                        NewBuffer = ExAllocatePoolWithTag(PagedPool,
-                                                          InfoReq->Information.Ulong,
-                                                          TAG_AFD_DATA_BUFFER);
-
-                        if (NewBuffer)
+                        FCB->Recv.Size = NewSize;
+                        Status = STATUS_SUCCESS;
+                    }
+                    else if (FCB->SharedData.State == SOCKET_STATE_CONNECTED ||
+                             (FCB->Flags & AFD_ENDPOINT_CONNECTIONLESS))
+                    {
+                        if (NewSize != FCB->Recv.Size && !FCB->ReceiveIrp.InFlightRequest)
                         {
-                            if (FCB->Recv.Content > InfoReq->Information.Ulong)
-                                FCB->Recv.Content = InfoReq->Information.Ulong;
+                            NewBuffer = ExAllocatePoolWithTag(PagedPool,
+                                                              NewSize,
+                                                              TAG_AFD_DATA_BUFFER);
 
-                            if (FCB->Recv.Window)
+                            if (NewBuffer)
                             {
-                                RtlCopyMemory(NewBuffer,
-                                              FCB->Recv.Window,
-                                              FCB->Recv.Content);
+                                UINT Unread = FCB->Recv.Content - FCB->Recv.BytesUsed;
+                                if (Unread > NewSize)
+                                    Unread = NewSize;
 
-                                ExFreePoolWithTag(FCB->Recv.Window, TAG_AFD_DATA_BUFFER);
+                                if (FCB->Recv.Window && Unread > 0)
+                                {
+                                    RtlCopyMemory(NewBuffer,
+                                                  FCB->Recv.Window + FCB->Recv.BytesUsed,
+                                                  Unread);
+                                }
+
+                                if (FCB->Recv.Window)
+                                    ExFreePoolWithTag(FCB->Recv.Window, TAG_AFD_DATA_BUFFER);
+
+                                FCB->Recv.Content = Unread;
+                                FCB->Recv.BytesUsed = 0;
+                                FCB->Recv.Size = NewSize;
+                                FCB->Recv.Window = NewBuffer;
+
+                                Status = STATUS_SUCCESS;
                             }
-
-                            FCB->Recv.Size = InfoReq->Information.Ulong;
-                            FCB->Recv.Window = NewBuffer;
-
-                            Status = STATUS_SUCCESS;
+                            else
+                            {
+                                Status = STATUS_NO_MEMORY;
+                            }
                         }
                         else
                         {
-                            Status = STATUS_NO_MEMORY;
+                            Status = STATUS_SUCCESS;
                         }
                     }
                     else
                     {
-                        Status = STATUS_SUCCESS;
+                        Status = STATUS_INVALID_PARAMETER;
                     }
-                }
-                else
-                {
-                    Status = STATUS_INVALID_PARAMETER;
                 }
                 break;
             case AFD_INFO_SEND_WINDOW_SIZE:
-                if (FCB->SharedData.State == SOCKET_STATE_CONNECTED ||
-                    FCB->Flags & AFD_ENDPOINT_CONNECTIONLESS)
+                if (InfoReq->Information.Ulong == 0)
                 {
-                    if (InfoReq->Information.Ulong > 0 && InfoReq->Information.Ulong < 0xFFFF &&
-                        InfoReq->Information.Ulong != FCB->Send.Size)
+                    Status = STATUS_INVALID_PARAMETER;
+                    break;
+                }
+                {
+                    ULONG NewSize = InfoReq->Information.Ulong;
+                    if (NewSize < PAGE_SIZE)
+                        NewSize = PAGE_SIZE;
+                    if (NewSize > 0x400000)
+                        NewSize = 0x400000;
+
+                    if (!FCB->Send.Window &&
+                        FCB->SharedData.State != SOCKET_STATE_CLOSED)
                     {
-                        NewBuffer = ExAllocatePoolWithTag(PagedPool,
-                                                          InfoReq->Information.Ulong,
-                                                          TAG_AFD_DATA_BUFFER);
-
-                        if (NewBuffer)
+                        FCB->Send.Size = NewSize;
+                        Status = STATUS_SUCCESS;
+                    }
+                    else if (FCB->SharedData.State == SOCKET_STATE_CONNECTED ||
+                             (FCB->Flags & AFD_ENDPOINT_CONNECTIONLESS))
+                    {
+                        if (NewSize != FCB->Send.Size && !FCB->SendIrp.InFlightRequest)
                         {
-                            if (FCB->Send.BytesUsed > InfoReq->Information.Ulong)
-                                FCB->Send.BytesUsed = InfoReq->Information.Ulong;
+                            NewBuffer = ExAllocatePoolWithTag(PagedPool,
+                                                              NewSize,
+                                                              TAG_AFD_DATA_BUFFER);
 
-                            if (FCB->Send.Window)
+                            if (NewBuffer)
                             {
-                                RtlCopyMemory(NewBuffer,
-                                              FCB->Send.Window,
-                                              FCB->Send.BytesUsed);
+                                if (FCB->Send.BytesUsed > NewSize)
+                                    FCB->Send.BytesUsed = NewSize;
 
-                                ExFreePoolWithTag(FCB->Send.Window, TAG_AFD_DATA_BUFFER);
+                                if (FCB->Send.Window && FCB->Send.BytesUsed > 0)
+                                {
+                                    RtlCopyMemory(NewBuffer,
+                                                  FCB->Send.Window,
+                                                  FCB->Send.BytesUsed);
+                                }
+
+                                if (FCB->Send.Window)
+                                    ExFreePoolWithTag(FCB->Send.Window, TAG_AFD_DATA_BUFFER);
+
+                                FCB->Send.Size = NewSize;
+                                FCB->Send.Window = NewBuffer;
+
+                                Status = STATUS_SUCCESS;
                             }
-
-                            FCB->Send.Size = InfoReq->Information.Ulong;
-                            FCB->Send.Window = NewBuffer;
-
-                            Status = STATUS_SUCCESS;
+                            else
+                            {
+                                Status = STATUS_NO_MEMORY;
+                            }
                         }
                         else
                         {
-                            Status = STATUS_NO_MEMORY;
+                            Status = STATUS_SUCCESS;
                         }
                     }
                     else
                     {
-                        Status = STATUS_SUCCESS;
+                        Status = STATUS_INVALID_PARAMETER;
                     }
-                }
-                else
-                {
-                    Status = STATUS_INVALID_PARAMETER;
                 }
                 break;
             default:

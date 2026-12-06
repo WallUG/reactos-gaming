@@ -256,13 +256,32 @@ _MmSetPageEntrySectionSegment(PMM_SECTION_SEGMENT Segment,
 
         if (Offset->QuadPart == ((Segment->LastPage - 1ULL) << PAGE_SHIFT))
         {
-            /* We are unsetting the last page */
+            /* We are unsetting the last page: walk 256-page slices instead of
+             * performing a generic-table lookup for every single 4 KB page. */
+            PCACHE_SECTION_PAGE_TABLE CurSlice = PageTable;
+            LONGLONG CurSliceBase = ROUND_DOWN(Offset->QuadPart, ENTRIES_PER_ELEMENT * PAGE_SIZE);
+
             while (--Segment->LastPage)
             {
-                LARGE_INTEGER CheckOffset;
-                CheckOffset.QuadPart = (Segment->LastPage - 1) << PAGE_SHIFT;
-                ULONG_PTR Entry = MmGetPageEntrySectionSegment(Segment, &CheckOffset);
-                if ((Entry != 0) && !IS_SWAP_FROM_SSE(Entry))
+                LONGLONG CheckByteOffset = (LONGLONG)(Segment->LastPage - 1) << PAGE_SHIFT;
+                LONGLONG SliceBase = ROUND_DOWN(CheckByteOffset, ENTRIES_PER_ELEMENT * PAGE_SIZE);
+
+                if (SliceBase != CurSliceBase)
+                {
+                    LARGE_INTEGER SearchOffset;
+                    SearchOffset.QuadPart = SliceBase;
+                    CurSlice = MiSectionPageTableGet(&Segment->PageTable, &SearchOffset);
+                    CurSliceBase = SliceBase;
+                    if (!CurSlice)
+                    {
+                        Segment->LastPage = (SliceBase >> PAGE_SHIFT) + 1;
+                        continue;
+                    }
+                }
+
+                ULONG CurIndex = (ULONG)((CheckByteOffset - SliceBase) >> PAGE_SHIFT);
+                ULONG_PTR CheckEntry = CurSlice->PageEntries[CurIndex];
+                if ((CheckEntry != 0) && !IS_SWAP_FROM_SSE(CheckEntry))
                     break;
             }
         }

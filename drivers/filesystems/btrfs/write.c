@@ -2390,7 +2390,7 @@ void free_write_data_stripes(write_data_context* wtc) {
  * margin. Everything before it ends before `offset` and has no effect on
  * the callers.
  */
-static LIST_ENTRY* extents_scan_start(_In_ fcb* fcb, _In_ uint64_t offset) {
+LIST_ENTRY* extents_scan_start(_In_ fcb* fcb, _In_ uint64_t offset) {
     LIST_ENTRY* le = fcb->extents.Blink;
     LIST_ENTRY* found = NULL;
 

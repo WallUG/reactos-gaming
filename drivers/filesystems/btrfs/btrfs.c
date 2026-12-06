@@ -2523,6 +2523,7 @@ static NTSTATUS __stdcall drv_cleanup(_In_ PDEVICE_OBJECT DeviceObject, _In_ PIR
         ccb* ccb;
         file_ref* fileref;
         bool locked = true;
+        bool tree_locked = true;
 
         ccb = FileObject->FsContext2;
         fileref = ccb ? ccb->fileref : NULL;
@@ -2624,6 +2625,11 @@ static NTSTATUS __stdcall drv_cleanup(_In_ PDEVICE_OBJECT DeviceObject, _In_ PIR
                             locked = false;
                         }
 
+                        if (tree_locked) {
+                            ExReleaseResourceLite(&fcb->Vcb->tree_lock);
+                            tree_locked = false;
+                        }
+
                         CcFlushCache(FileObject->SectionObjectPointer, NULL, 0, &iosb);
 
                         if (!NT_SUCCESS(iosb.Status))
@@ -2641,15 +2647,27 @@ static NTSTATUS __stdcall drv_cleanup(_In_ PDEVICE_OBJECT DeviceObject, _In_ PIR
                     }
                 }
 
-                if (fcb->Vcb && fcb != fcb->Vcb->volume_fcb)
+                if (fcb->Vcb && fcb != fcb->Vcb->volume_fcb) {
+                    if (locked) {
+                        ExReleaseResourceLite(fcb->Header.Resource);
+                        locked = false;
+                    }
+
+                    if (tree_locked) {
+                        ExReleaseResourceLite(&fcb->Vcb->tree_lock);
+                        tree_locked = false;
+                    }
+
                     CcUninitializeCacheMap(FileObject, NULL, NULL);
+                }
             }
         }
 
         if (locked)
             ExReleaseResourceLite(fcb->Header.Resource);
 
-        ExReleaseResourceLite(&fcb->Vcb->tree_lock);
+        if (tree_locked)
+            ExReleaseResourceLite(&fcb->Vcb->tree_lock);
 
         FileObject->Flags |= FO_CLEANUP_COMPLETE;
     }
