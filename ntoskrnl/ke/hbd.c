@@ -58,6 +58,13 @@ HbdDumpLoad(VOID)
     if ((HbdTick % 5) == 0)
     {
         PLIST_ENTRY Entry;
+        for (i = 0; i < IOP_WI_STAT_SLOTS; i++)
+        {
+            if (IopWorkItemStat[i].Routine && IopWorkItemStat[i].Count > 50)
+                DPRINT1("HBD-IOWI: rutina=%p encolada=%ld veces\n",
+                        IopWorkItemStat[i].Routine, IopWorkItemStat[i].Count);
+        }
+
         ULONG n = 0;
 
         for (i = 0; i < MaximumWorkQueue; i++)
@@ -120,6 +127,119 @@ HbdDpcRoutine(
     HbdDumpLoad();
 }
 
+/*
+ * Muestreador de hilos que consumen CPU: cada 4 s recorre todos los hilos de
+ * todos los procesos, calcula cuanto tiempo de kernel y de usuario han gastado
+ * desde la muestra anterior y escribe los 8 mayores. Dice que hilo satura una
+ * CPU y si lo hace en modo kernel o usuario. Corre en un hilo de sistema para
+ * poder recorrer las listas de procesos de forma segura.
+ */
+#define HBD_MAX_TRACK 1024
+
+typedef struct _HBD_TRACK
+{
+    PVOID Thread;
+    ULONG Kernel;
+    ULONG User;
+} HBD_TRACK;
+
+static HBD_TRACK HbdTrack[HBD_MAX_TRACK];
+static ULONG HbdTrackCount;
+
+static
+VOID
+NTAPI
+HbdSamplerThread(
+    _In_ PVOID Context)
+{
+    LARGE_INTEGER Delay;
+
+    UNREFERENCED_PARAMETER(Context);
+    Delay.QuadPart = -40000000LL;
+
+    for (;;)
+    {
+        PEPROCESS Process;
+        struct
+        {
+            ULONG Delta, Dk, Du;
+            PETHREAD Thread;
+            CHAR Name[16];
+            HANDLE Pid, Tid;
+            ULONG State, Wait;
+            PVOID Start, Start32;
+        } Top[8];
+        ULONG TopCount = 0, i, NewCount = 0;
+        static HBD_TRACK NewTrack[HBD_MAX_TRACK];
+
+        KeDelayExecutionThread(KernelMode, FALSE, &Delay);
+        RtlZeroMemory(Top, sizeof(Top));
+
+        for (Process = PsGetNextProcess(NULL); Process; Process = PsGetNextProcess(Process))
+        {
+            PETHREAD Thread;
+
+            for (Thread = PsGetNextProcessThread(Process, NULL);
+                 Thread;
+                 Thread = PsGetNextProcessThread(Process, Thread))
+            {
+                ULONG Kernel = Thread->Tcb.KernelTime, User = Thread->Tcb.UserTime;
+                ULONG PrevK = Kernel, PrevU = User, Dk, Du, Delta, Pos;
+
+                for (i = 0; i < HbdTrackCount; i++)
+                {
+                    if (HbdTrack[i].Thread == Thread)
+                    {
+                        PrevK = HbdTrack[i].Kernel;
+                        PrevU = HbdTrack[i].User;
+                        break;
+                    }
+                }
+                if (NewCount < HBD_MAX_TRACK)
+                {
+                    NewTrack[NewCount].Thread = Thread;
+                    NewTrack[NewCount].Kernel = Kernel;
+                    NewTrack[NewCount].User = User;
+                    NewCount++;
+                }
+
+                Dk = Kernel - PrevK;
+                Du = User - PrevU;
+                Delta = Dk + Du;
+                if (!Delta) continue;
+
+                /* Insertar en el top ordenado */
+                for (Pos = 0; Pos < TopCount && Top[Pos].Delta >= Delta; Pos++) NOTHING;
+                if (Pos >= 8) continue;
+                if (TopCount < 8) TopCount++;
+                for (i = TopCount - 1; i > Pos; i--) Top[i] = Top[i - 1];
+                Top[Pos].Delta = Delta;
+                Top[Pos].Dk = Dk;
+                Top[Pos].Du = Du;
+                Top[Pos].Thread = Thread;
+                RtlCopyMemory(Top[Pos].Name, Process->ImageFileName, 15);
+                Top[Pos].Name[15] = 0;
+                Top[Pos].Pid = Thread->Cid.UniqueProcess;
+                Top[Pos].Tid = Thread->Cid.UniqueThread;
+                Top[Pos].State = (ULONG)Thread->Tcb.State;
+                Top[Pos].Wait = (ULONG)Thread->Tcb.WaitReason;
+                Top[Pos].Start = Thread->StartAddress;
+                Top[Pos].Start32 = Thread->Win32StartAddress;
+            }
+        }
+
+        RtlCopyMemory(HbdTrack, NewTrack, NewCount * sizeof(HBD_TRACK));
+        HbdTrackCount = NewCount;
+
+        for (i = 0; i < TopCount; i++)
+        {
+            DPRINT1("HBD-TOP%lu: %s pid=%p tid=%p kernel=%lu usuario=%lu estado=%lu espera=%lu inicio=%p inicio32=%p\n",
+                    i, Top[i].Name, Top[i].Pid, Top[i].Tid, Top[i].Dk, Top[i].Du,
+                    Top[i].State, Top[i].Wait, Top[i].Start, Top[i].Start32);
+        }
+    }
+}
+
 VOID
 NTAPI
 HbdInit(VOID)
@@ -132,6 +252,14 @@ HbdInit(VOID)
     /* First fire in 2 seconds, then periodic every 2 seconds */
     DueTime.QuadPart = -20000000LL;
     KeSetTimerEx(&HbdTimer, DueTime, 2000, &HbdDpc);
+
+    {
+        HANDLE ThreadHandle;
+
+        if (NT_SUCCESS(PsCreateSystemThread(&ThreadHandle, THREAD_ALL_ACCESS, NULL,
+                                            NULL, NULL, HbdSamplerThread, NULL)))
+            ZwClose(ThreadHandle);
+    }
 
     DPRINT1("HEARTBEAT: watchdog started (2s period)\n");
     /* Build marker: every gaming-fix kernel prints its build date here, so

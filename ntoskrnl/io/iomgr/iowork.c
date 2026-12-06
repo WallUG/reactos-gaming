@@ -32,6 +32,8 @@ IopWorkItemCallback(IN PVOID Parameter)
 
 /* PUBLIC FUNCTIONS **********************************************************/
 
+IOP_WI_STAT IopWorkItemStat[IOP_WI_STAT_SLOTS];
+
 /*
  * @implemented
  */
@@ -51,6 +53,23 @@ IoQueueWorkItem(IN PIO_WORKITEM IoWorkItem,
     /* Setup the work item */
     IoWorkItem->WorkerRoutine = WorkerRoutine;
     IoWorkItem->Context = Context;
+
+    /* Diagnostico: cuantas veces encola cada rutina (lo vuelca el heartbeat) */
+    {
+        ULONG i;
+        for (i = 0; i < IOP_WI_STAT_SLOTS; i++)
+        {
+            if (IopWorkItemStat[i].Routine == (PVOID)WorkerRoutine ||
+                (!IopWorkItemStat[i].Routine &&
+                 InterlockedCompareExchangePointer(&IopWorkItemStat[i].Routine,
+                                                   (PVOID)WorkerRoutine, NULL) == NULL) ||
+                IopWorkItemStat[i].Routine == (PVOID)WorkerRoutine)
+            {
+                InterlockedIncrement(&IopWorkItemStat[i].Count);
+                break;
+            }
+        }
+    }
 
     /* Queue the work item */
     ExQueueWorkItem(&IoWorkItem->Item, QueueType);

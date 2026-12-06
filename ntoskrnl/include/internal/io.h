@@ -306,6 +306,14 @@ typedef struct _IO_UNLOAD_SAFE_COMPLETION_CONTEXT
 //
 // I/O Wrapper around the Executive Work Item
 //
+#define IOP_WI_STAT_SLOTS 64
+typedef struct _IOP_WI_STAT
+{
+    PVOID Routine;
+    volatile LONG Count;
+} IOP_WI_STAT;
+extern IOP_WI_STAT IopWorkItemStat[IOP_WI_STAT_SLOTS];
+
 typedef struct _IO_WORKITEM
 {
     WORK_QUEUE_ITEM Item;
