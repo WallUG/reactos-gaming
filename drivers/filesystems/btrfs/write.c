@@ -2380,22 +2380,54 @@ void free_write_data_stripes(write_data_context* wtc) {
     }
 }
 
-__attribute__((nonnull(1,2,3)))
-void add_extent(_In_ fcb* fcb, _In_ LIST_ENTRY* prevextle, _In_ __drv_aliasesMem extent* newext) {
-    LIST_ENTRY* le = prevextle->Flink;
+/*
+ * fcb->extents is kept sorted by offset (removed extents stay in place with
+ * their ignore flag set). Writes arrive mostly in ascending order, so every
+ * search that started at the head cost O(number of extents) per write, which is
+ * quadratic for a multi-GB file written page by page. This returns the entry
+ * from which a forward scan for offset `offset` can start: the last live
+ * extent that begins before `offset`, backed up by one more live extent as a
+ * margin. Everything before it ends before `offset` and has no effect on
+ * the callers.
+ */
+static LIST_ENTRY* extents_scan_start(_In_ fcb* fcb, _In_ uint64_t offset) {
+    LIST_ENTRY* le = fcb->extents.Blink;
+    LIST_ENTRY* found = NULL;
 
     while (le != &fcb->extents) {
         extent* ext = CONTAINING_RECORD(le, extent, list_entry);
 
-        if (ext->offset >= newext->offset) {
-            InsertHeadList(ext->list_entry.Blink, &newext->list_entry);
-            return;
+        if (!ext->ignore) {
+            if (!found) {
+                if (ext->offset < offset)
+                    found = le;
+            } else {
+                found = le;
+                break;
+            }
         }
 
-        le = le->Flink;
+        le = le->Blink;
     }
 
-    InsertTailList(&fcb->extents, &newext->list_entry);
+    return found ? found : fcb->extents.Flink;
+}
+
+__attribute__((nonnull(1,2,3)))
+void add_extent(_In_ fcb* fcb, _In_ LIST_ENTRY* prevextle, _In_ __drv_aliasesMem extent* newext) {
+    LIST_ENTRY* le = fcb->extents.Blink;
+
+    /* Search backwards from the tail: new extents normally go at or near the end. */
+    while (le != prevextle && le != &fcb->extents) {
+        extent* ext = CONTAINING_RECORD(le, extent, list_entry);
+
+        if (ext->offset < newext->offset)
+            break;
+
+        le = le->Blink;
+    }
+
+    InsertHeadList(le, &newext->list_entry);
 }
 
 __attribute__((nonnull(1,2,6)))
@@ -2403,11 +2435,15 @@ NTSTATUS excise_extents(device_extension* Vcb, fcb* fcb, uint64_t start_data, ui
     NTSTATUS Status;
     LIST_ENTRY* le;
 
-    le = fcb->extents.Flink;
+    le = extents_scan_start(fcb, start_data);
 
     while (le != &fcb->extents) {
         LIST_ENTRY* le2 = le->Flink;
         extent* ext = CONTAINING_RECORD(le, extent, list_entry);
+
+        /* Sorted by offset: nothing from here on can overlap the range */
+        if (ext->offset >= end_data)
+            break;
 
         if (!ext->ignore) {
             EXTENT_DATA* ed = &ext->extent_data;
@@ -2775,21 +2811,19 @@ NTSTATUS add_extent_to_fcb(_In_ fcb* fcb, _In_ uint64_t offset, _In_reads_bytes_
 
     RtlCopyMemory(&ext->extent_data, ed, edsize);
 
-    le = fcb->extents.Flink;
+    /* Search backwards from the tail, see extents_scan_start */
+    le = fcb->extents.Blink;
     while (le != &fcb->extents) {
         extent* oldext = CONTAINING_RECORD(le, extent, list_entry);
 
-        if (oldext->offset >= offset) {
-            InsertHeadList(le->Blink, &ext->list_entry);
-            goto end;
-        }
+        if (oldext->offset < offset)
+            break;
 
-        le = le->Flink;
+        le = le->Blink;
     }
 
-    InsertTailList(&fcb->extents, &ext->list_entry);
+    InsertHeadList(le, &ext->list_entry);
 
-end:
     add_insert_extent_rollback(rollback, fcb, ext);
 
     return STATUS_SUCCESS;
@@ -2915,22 +2949,27 @@ static bool try_extend_data(device_extension* Vcb, fcb* fcb, uint64_t start_data
     LIST_ENTRY* le;
     extent* ext = NULL;
 
-    le = fcb->extents.Flink;
+    /*
+     * Wanted: the first live extent starting exactly at start_data, or else the
+     * last live extent starting before it. The list is sorted, so look from the
+     * tail instead of walking every extent of the file for each write.
+     */
+    le = fcb->extents.Blink;
 
     while (le != &fcb->extents) {
         extent* nextext = CONTAINING_RECORD(le, extent, list_entry);
 
-        if (!nextext->ignore) {
-            if (nextext->offset == start_data) {
+        if (!nextext->ignore && nextext->offset <= start_data) {
+            if (nextext->offset == start_data)
                 ext = nextext;
+            else {
+                if (!ext)
+                    ext = nextext;
                 break;
-            } else if (nextext->offset > start_data)
-                break;
-
-            ext = nextext;
+            }
         }
 
-        le = le->Flink;
+        le = le->Blink;
     }
 
     if (!ext)
@@ -3941,7 +3980,8 @@ NTSTATUS do_write_file(fcb* fcb, uint64_t start, uint64_t end_data, void* data, 
 
     last_cow_start = 0;
 
-    le = fcb->extents.Flink;
+    /* Extents that end before `start` are skipped below with no side effects */
+    le = extents_scan_start(fcb, start);
     while (le != &fcb->extents) {
         extent* ext = CONTAINING_RECORD(le, extent, list_entry);
 

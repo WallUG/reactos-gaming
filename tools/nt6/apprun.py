@@ -66,7 +66,7 @@ def monitor_command(path, command):
         pass
 
 
-def qemu_command(disk, fmt, serial_sock, monitor, memory, smp, iso=None, output=None, cpu="qemu32"):
+def qemu_command(disk, fmt, serial_sock, monitor, memory, smp, iso=None, output=None, cpu="qemu32", extra_disk=None):
     kvm = os.access("/dev/kvm", os.R_OK | os.W_OK)
     command = [
         "qemu-system-i386",
@@ -94,6 +94,9 @@ def qemu_command(disk, fmt, serial_sock, monitor, memory, smp, iso=None, output=
     ]
     if output:
         command += ["-drive", f"file={output},format=raw,if=ide,index=1,media=disk"]
+    if extra_disk:
+        # Segundo disco crudo (p. ej. un volumen Btrfs formateado en el host)
+        command += ["-drive", f"file={extra_disk},format=raw,if=ide,index=2,media=disk"]
     command += [
         "-display", "none",
         "-chardev", f"socket,id=serial0,path={serial_sock},server=on,wait=off",
@@ -222,7 +225,7 @@ def run_app(args):
     reader.start()
     with open(work / "qemu.log", "a", encoding="utf-8") as log:
         process = subprocess.Popen(
-            qemu_command(disk, "qcow2", serial_sock, monitor, args.memory, args.smp, output=output, cpu=args.cpu),
+            qemu_command(disk, "qcow2", serial_sock, monitor, args.memory, args.smp, output=output, cpu=args.cpu, extra_disk=args.extra_disk),
             stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
 
     started = time.monotonic()
@@ -281,6 +284,8 @@ def main():
     run.add_argument("--shot-every", type=int, default=60)
     run.add_argument("--memory", type=int, default=2048)
     run.add_argument("--smp", type=int, default=2)
+    run.add_argument("--extra-disk", type=Path, default=None,
+                     help="imagen raw adicional que se conecta como tercer disco IDE")
     run.add_argument("--cpu", default="qemu32")
     run.add_argument("--keep-disk", action="store_true")
     run.add_argument("--done-marker", default=DONE_MARKER)
