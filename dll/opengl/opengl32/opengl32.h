@@ -66,6 +66,12 @@ struct wgl_dc_data
     INT nb_sw_formats;
     void* sw_data;
 
+    /* Cross-process child proxy window (owned by current process) */
+    HWND proxy_hwnd;
+    HDC proxy_dc;
+    LONG proxy_width;
+    LONG proxy_height;
+
     /* Linked list */
     struct wgl_dc_data* next;
 };

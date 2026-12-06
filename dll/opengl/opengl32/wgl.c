@@ -13,8 +13,204 @@ WINE_DEFAULT_DEBUG_CHANNEL(wgl);
 
 static CRITICAL_SECTION dc_data_cs = {NULL, -1, 0, 0, 0, 0};
 static struct wgl_dc_data* dc_data_list = NULL;
+static BOOL proxy_class_registered = FALSE;
+static const WCHAR wgl_proxy_class_name[] = L"ReactOS_WGL_CrossProcProxy";
 
 LIST_ENTRY ContextListHead;
+
+static LRESULT CALLBACK
+wgl_proxy_wndproc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
+{
+    switch (msg)
+    {
+        case WM_NCHITTEST:
+            return HTTRANSPARENT;
+        case WM_ERASEBKGND:
+            return 1;
+        case WM_MOUSEACTIVATE:
+            return MA_NOACTIVATE;
+        default:
+            return DefWindowProcW(hwnd, msg, wParam, lParam);
+    }
+}
+
+static BOOL
+wgl_ensure_proxy_class(void)
+{
+    WNDCLASSEXW wc;
+
+    if (proxy_class_registered)
+        return TRUE;
+
+    RtlZeroMemory(&wc, sizeof(wc));
+    wc.cbSize = sizeof(wc);
+    wc.style = CS_OWNDC;
+    wc.lpfnWndProc = wgl_proxy_wndproc;
+    wc.hInstance = GetModuleHandleW(NULL);
+    wc.lpszClassName = wgl_proxy_class_name;
+
+    if (RegisterClassExW(&wc) || GetLastError() == ERROR_CLASS_ALREADY_EXISTS)
+    {
+        proxy_class_registered = TRUE;
+        return TRUE;
+    }
+
+    return FALSE;
+}
+
+static void
+wgl_destroy_proxy_locked(struct wgl_dc_data* data)
+{
+    if (data->proxy_dc)
+    {
+        if (data->proxy_hwnd && IsWindow(data->proxy_hwnd))
+            ReleaseDC(data->proxy_hwnd, data->proxy_dc);
+        data->proxy_dc = NULL;
+    }
+    if (data->proxy_hwnd)
+    {
+        if (IsWindow(data->proxy_hwnd))
+            DestroyWindow(data->proxy_hwnd);
+        data->proxy_hwnd = NULL;
+    }
+    data->proxy_width = 0;
+    data->proxy_height = 0;
+}
+
+static void
+wgl_sync_proxy_size(struct wgl_dc_data* dc_data)
+{
+    RECT rc;
+    LONG w, h;
+
+    if (!dc_data || !dc_data->proxy_hwnd || !(dc_data->flags & WGL_DC_OBJ_DC))
+        return;
+
+    if (!IsWindow(dc_data->proxy_hwnd) || !IsWindow(dc_data->owner.hwnd))
+        return;
+
+    if (!GetClientRect(dc_data->owner.hwnd, &rc))
+        return;
+
+    w = rc.right - rc.left;
+    h = rc.bottom - rc.top;
+    if (w < 1) w = 1;
+    if (h < 1) h = 1;
+
+    if (w != dc_data->proxy_width || h != dc_data->proxy_height)
+    {
+        SetWindowPos(dc_data->proxy_hwnd, NULL, 0, 0, w, h,
+                     SWP_NOACTIVATE | SWP_NOZORDER | SWP_ASYNCWINDOWPOS);
+        dc_data->proxy_width = w;
+        dc_data->proxy_height = h;
+    }
+}
+
+static HDC
+wgl_resolve_icd_dc(struct wgl_dc_data* dc_data, HDC hdc)
+{
+    if (dc_data && dc_data->proxy_dc)
+    {
+        if (dc_data->proxy_hwnd && IsWindow(dc_data->proxy_hwnd))
+        {
+            wgl_sync_proxy_size(dc_data);
+            return dc_data->proxy_dc;
+        }
+
+        EnterCriticalSection(&dc_data_cs);
+        wgl_destroy_proxy_locked(dc_data);
+        dc_data->pixelformat = 0;
+        LeaveCriticalSection(&dc_data_cs);
+    }
+    return hdc;
+}
+
+static BOOL
+wgl_try_crossproc_proxy(struct wgl_dc_data* dc_data, INT format)
+{
+    HWND parent;
+    DWORD win_pid = 0;
+    DWORD cur_pid = GetCurrentProcessId();
+    RECT rc;
+    LONG w, h;
+    HWND child;
+    HDC child_dc;
+
+    if (!dc_data || !(dc_data->flags & WGL_DC_OBJ_DC) || !dc_data->icd_data)
+        return FALSE;
+
+    parent = dc_data->owner.hwnd;
+    if (!parent || !IsWindow(parent))
+        return FALSE;
+
+    GetWindowThreadProcessId(parent, &win_pid);
+    if (!win_pid || win_pid == cur_pid)
+        return FALSE;
+
+    EnterCriticalSection(&dc_data_cs);
+    if (!wgl_ensure_proxy_class())
+    {
+        LeaveCriticalSection(&dc_data_cs);
+        return FALSE;
+    }
+    if (dc_data->proxy_hwnd)
+        wgl_destroy_proxy_locked(dc_data);
+    LeaveCriticalSection(&dc_data_cs);
+
+    if (!GetClientRect(parent, &rc))
+        return FALSE;
+
+    w = rc.right - rc.left;
+    h = rc.bottom - rc.top;
+    if (w < 1) w = 1;
+    if (h < 1) h = 1;
+
+    child = CreateWindowExW(WS_EX_NOPARENTNOTIFY | WS_EX_TRANSPARENT,
+                            wgl_proxy_class_name,
+                            NULL,
+                            WS_CHILD | WS_VISIBLE | WS_DISABLED | WS_CLIPSIBLINGS | WS_CLIPCHILDREN,
+                            0, 0, w, h,
+                            parent,
+                            NULL,
+                            GetModuleHandleW(NULL),
+                            NULL);
+    if (!child)
+    {
+        WARN("WGL cross-process proxy CreateWindowExW failed for parent=%p (err=%lu)\n",
+             parent, GetLastError());
+        return FALSE;
+    }
+
+    child_dc = GetDC(child);
+    if (!child_dc)
+    {
+        DestroyWindow(child);
+        return FALSE;
+    }
+
+    if (!dc_data->icd_data->DrvSetPixelFormat(child_dc, format))
+    {
+        WARN("WGL cross-process proxy DrvSetPixelFormat failed (child=%p fmt=%d err=0x%lx)\n",
+             child, format, GetLastError());
+        ReleaseDC(child, child_dc);
+        DestroyWindow(child);
+        return FALSE;
+    }
+
+    EnterCriticalSection(&dc_data_cs);
+    if (dc_data->proxy_hwnd)
+        wgl_destroy_proxy_locked(dc_data);
+    dc_data->proxy_hwnd = child;
+    dc_data->proxy_dc = child_dc;
+    dc_data->proxy_width = w;
+    dc_data->proxy_height = h;
+    dc_data->pixelformat = format;
+    LeaveCriticalSection(&dc_data_cs);
+
+    ERR("WGL cross-process proxy active: parent=%p (pid=%lu) -> child=%p (pid=%lu) fmt=%d %ldx%ld\n",
+        parent, win_pid, child, cur_pid, format, w, h);
+    return TRUE;
+}
 
 /* FIXME: suboptimal */
 static
@@ -57,12 +253,17 @@ get_dc_data_ex(HDC hdc, INT format, UINT size, PIXELFORMATDESCRIPTOR *descr)
     {
         if(data->owner.u == id.u)
         {
+            if (data->proxy_hwnd && !IsWindow(data->proxy_hwnd))
+            {
+                wgl_destroy_proxy_locked(data);
+                data->pixelformat = 0;
+            }
             LeaveCriticalSection(&dc_data_cs);
             return data;
         }
         data = data->next;
     }
-    data= HeapAlloc(GetProcessHeap(), 0, sizeof(*data));
+    data = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*data));
     if(!data)
     {
         LeaveCriticalSection(&dc_data_cs);
@@ -418,7 +619,7 @@ HGLRC WINAPI wglCreateContext(HDC hdc)
     else
     {
         TRACE("Calling ICD.\n");
-        dhglrc = dc_data->icd_data->DrvCreateContext(hdc);
+        dhglrc = dc_data->icd_data->DrvCreateContext(wgl_resolve_icd_dc(dc_data, hdc));
     }
 
     if(!dhglrc)
@@ -485,7 +686,7 @@ HGLRC WINAPI wglCreateLayerContext(HDC hdc, int iLayerPlane)
     }
     else
     {
-        dhglrc = dc_data->icd_data->DrvCreateLayerContext(hdc, iLayerPlane);
+        dhglrc = dc_data->icd_data->DrvCreateLayerContext(wgl_resolve_icd_dc(dc_data, hdc), iLayerPlane);
     }
 
     if(!dhglrc)
@@ -618,7 +819,7 @@ int WINAPI wglGetLayerPaletteEntries(HDC hdc, int iLayerPlane, int iStart, int c
     }
 
     if(dc_data->icd_data)
-        return dc_data->icd_data->DrvGetLayerPaletteEntries(hdc, iLayerPlane, iStart, cEntries, pcr);
+        return dc_data->icd_data->DrvGetLayerPaletteEntries(wgl_resolve_icd_dc(dc_data, hdc), iLayerPlane, iStart, cEntries, pcr);
 
     /* SW implementation doesn't support this */
     return 0;
@@ -719,9 +920,10 @@ BOOL WINAPI wglMakeCurrent(HDC hdc, HGLRC hglrc)
         /* Call the ICD or SW implementation */
         if(ctx->icd_data)
         {
-            TRACE("Calling DrvSetContext pid=%lu tid=%lu hdc=%p dhglrc=%p\n",
-                  GetCurrentProcessId(), GetCurrentThreadId(), hdc, ctx->dhglrc);
-            apiTable = ctx->icd_data->DrvSetContext(hdc, ctx->dhglrc, set_api_table);
+            HDC icd_hdc = wgl_resolve_icd_dc(dc_data, hdc);
+            TRACE("Calling DrvSetContext pid=%lu tid=%lu hdc=%p icd_hdc=%p dhglrc=%p\n",
+                  GetCurrentProcessId(), GetCurrentThreadId(), hdc, icd_hdc, ctx->dhglrc);
+            apiTable = ctx->icd_data->DrvSetContext(icd_hdc, ctx->dhglrc, set_api_table);
             if (apiTable && !apiTable->glDispatchTable.TexImage1D)
             {
                 ERR("ICD TexImage1D is NULL; DrvGetProcAddress returns %p\n",
@@ -810,7 +1012,7 @@ BOOL WINAPI wglRealizeLayerPalette(HDC hdc,
     }
 
     if(dc_data->icd_data)
-        return dc_data->icd_data->DrvRealizeLayerPalette(hdc, iLayerPlane, bRealize);
+        return dc_data->icd_data->DrvRealizeLayerPalette(wgl_resolve_icd_dc(dc_data, hdc), iLayerPlane, bRealize);
 
     /* SW implementation doesn't support this */
     return FALSE;
@@ -837,7 +1039,7 @@ int WINAPI wglSetLayerPaletteEntries(HDC hdc,
     }
 
     if(dc_data->icd_data)
-        return dc_data->icd_data->DrvSetLayerPaletteEntries(hdc, iLayerPlane, iStart, cEntries, pcr);
+        return dc_data->icd_data->DrvSetLayerPaletteEntries(wgl_resolve_icd_dc(dc_data, hdc), iLayerPlane, iStart, cEntries, pcr);
 
     /* SW implementation doesn't support this */
     return 0;
@@ -880,6 +1082,10 @@ BOOL WINAPI wglSetPixelFormat(HDC hdc, INT format, const PIXELFORMATDESCRIPTOR *
         {
             TRACE("Success!\n");
             dc_data->pixelformat = format;
+        }
+        else if (wgl_try_crossproc_proxy(dc_data, format))
+        {
+            ret = TRUE;
         }
         return ret;
     }
@@ -947,7 +1153,7 @@ BOOL WINAPI DECLSPEC_HOTPATCH wglSwapBuffers(HDC hdc)
     }
 
     if(dc_data->icd_data)
-        return dc_data->icd_data->DrvSwapBuffers(hdc);
+        return dc_data->icd_data->DrvSwapBuffers(wgl_resolve_icd_dc(dc_data, hdc));
 
     return sw_SwapBuffers(hdc, dc_data);
 }
@@ -975,4 +1181,16 @@ IntDeleteAllContexts(void)
         wglDeleteContext((HGLRC)context);
         Entry = Entry->Flink;
     }
+
+    EnterCriticalSection(&dc_data_cs);
+    {
+        struct wgl_dc_data* data = dc_data_list;
+        while (data)
+        {
+            if (data->proxy_hwnd || data->proxy_dc)
+                wgl_destroy_proxy_locked(data);
+            data = data->next;
+        }
+    }
+    LeaveCriticalSection(&dc_data_cs);
 }
