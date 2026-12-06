@@ -1373,10 +1373,12 @@ KiCheckForSListFault(PKTRAP_FRAME TrapFrame)
             return TRUE;
         }
 
-        DPRINT1("S-List fault (bogus): EIP=%p EBP=%p EAX=%p EDX=%p cabecera=%p\n",
-                (PVOID)TrapFrame->Eip, (PVOID)TrapFrame->Ebp,
-                (PVOID)TrapFrame->Eax, (PVOID)TrapFrame->Edx,
-                (PVOID)TrapFrame->Ebp);
+        /* If SListHeader did not change, the top entry in a paged lookaside
+         * list is simply paged out: return FALSE without serial output inside
+         * the trap handler so MmAccessFault can page it in cleanly. */
+        DPRINT("S-List paged-entry fault: EIP=%p EBP=%p EAX=%p EDX=%p\n",
+               (PVOID)TrapFrame->Eip, (PVOID)TrapFrame->Ebp,
+               (PVOID)TrapFrame->Eax, (PVOID)TrapFrame->Edx);
     }
 
     return FALSE;

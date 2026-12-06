@@ -74,6 +74,7 @@
 @ stdcall ExAllocatePoolWithQuota(long long)
 @ stdcall ExAllocatePoolWithQuotaTag(long long long)
 @ stdcall ExAllocatePoolWithTag(long long long)
+@ stdcall ExValidatePoolBlock(ptr str ptr)
 @ stdcall ExAllocatePoolWithTagPriority(long long long long)
 @ stdcall ExConvertExclusiveToSharedLite(ptr)
 @ stdcall ExCreateCallback(ptr ptr long long)

@@ -188,6 +188,117 @@ ExpInsertPoolHeadList(IN PLIST_ENTRY ListHead,
     ExpCheckPoolLinks(ListHead);
 }
 
+static
+VOID
+NTAPI
+ExpDumpCorruptedPoolPage(
+    _In_ PPOOL_HEADER BadEntry,
+    _In_opt_ PCSTR Reason,
+    _In_opt_ PVOID Caller)
+{
+    PPOOL_HEADER Cur = (PPOOL_HEADER)PAGE_ALIGN(BadEntry);
+    PPOOL_HEADER PageEnd = (PPOOL_HEADER)((ULONG_PTR)Cur + PAGE_SIZE);
+    ULONG Index = 0;
+
+    DPRINT1("[POOL-DIAG] Corruption on page %p (BadEntry=%p Reason=%s Caller=%p PID=%p TID=%p)\n",
+            Cur, BadEntry, Reason ? Reason : "?", Caller,
+            PsGetCurrentProcessId(), PsGetCurrentThreadId());
+
+    while (Cur < PageEnd && Index < (PAGE_SIZE / POOL_BLOCK_SIZE))
+    {
+        PULONG Payload = (PULONG)(Cur + 1);
+        ULONG Tag = Cur->PoolTag & ~PROTECTED_POOL;
+        CHAR TagChars[5];
+
+        TagChars[0] = ((Tag & 0xFF) >= 0x20 && (Tag & 0xFF) < 0x7F) ? (CHAR)(Tag & 0xFF) : '.';
+        TagChars[1] = (((Tag >> 8) & 0xFF) >= 0x20 && ((Tag >> 8) & 0xFF) < 0x7F) ? (CHAR)((Tag >> 8) & 0xFF) : '.';
+        TagChars[2] = (((Tag >> 16) & 0xFF) >= 0x20 && ((Tag >> 16) & 0xFF) < 0x7F) ? (CHAR)((Tag >> 16) & 0xFF) : '.';
+        TagChars[3] = (((Tag >> 24) & 0xFF) >= 0x20 && ((Tag >> 24) & 0xFF) < 0x7F) ? (CHAR)((Tag >> 24) & 0xFF) : '.';
+        TagChars[4] = '\0';
+
+        DPRINT1("[POOL-DIAG]  #%02lu hdr=%p body=%p Prev=%3u Size=%3u Type=0x%02x Tag=0x%08lx('%s') data=[%08lx %08lx %08lx %08lx]%s\n",
+                Index, Cur, Payload,
+                (ULONG)Cur->PreviousSize, (ULONG)Cur->BlockSize,
+                (ULONG)Cur->PoolType, (ULONG)Cur->PoolTag, TagChars,
+                ((ULONG_PTR)(Payload + 4) <= (ULONG_PTR)PageEnd) ? Payload[0] : 0,
+                ((ULONG_PTR)(Payload + 4) <= (ULONG_PTR)PageEnd) ? Payload[1] : 0,
+                ((ULONG_PTR)(Payload + 4) <= (ULONG_PTR)PageEnd) ? Payload[2] : 0,
+                ((ULONG_PTR)(Payload + 4) <= (ULONG_PTR)PageEnd) ? Payload[3] : 0,
+                (Cur == BadEntry) ? " <-- BAD" : "");
+
+        if (Cur->BlockSize == 0 || (ULONG_PTR)POOL_NEXT_BLOCK(Cur) > (ULONG_PTR)PageEnd)
+        {
+            DPRINT1("[POOL-DIAG]  stopping walk (invalid BlockSize=%u)\n", (ULONG)Cur->BlockSize);
+            break;
+        }
+
+        Cur = POOL_NEXT_BLOCK(Cur);
+        Index++;
+    }
+}
+
+BOOLEAN
+NTAPI
+ExValidatePoolBlock(
+    _In_ PVOID P,
+    _In_opt_ PCSTR Context,
+    _In_opt_ PVOID Caller)
+{
+    PPOOL_HEADER Entry, PrevEntry, NextEntry;
+
+    if (!P || PAGE_ALIGN(P) == P)
+        return TRUE;
+
+    Entry = ((PPOOL_HEADER)P) - 1;
+    if (((ULONG_PTR)Entry & (POOL_BLOCK_SIZE - 1)) != 0 || Entry->BlockSize == 0)
+    {
+        ExpDumpCorruptedPoolPage(Entry, Context, Caller);
+        ASSERT(FALSE);
+        return FALSE;
+    }
+
+    if (PAGE_ALIGN(Entry) == Entry)
+    {
+        if (Entry->PreviousSize != 0)
+        {
+            ExpDumpCorruptedPoolPage(Entry, Context, Caller);
+            ASSERT(FALSE);
+            return FALSE;
+        }
+    }
+    else
+    {
+        if (Entry->PreviousSize == 0)
+        {
+            ExpDumpCorruptedPoolPage(Entry, Context, Caller);
+            ASSERT(FALSE);
+            return FALSE;
+        }
+        PrevEntry = POOL_PREV_BLOCK(Entry);
+        if (PAGE_ALIGN(PrevEntry) != PAGE_ALIGN(Entry) ||
+            PrevEntry->BlockSize != Entry->PreviousSize)
+        {
+            ExpDumpCorruptedPoolPage(Entry, Context, Caller);
+            ASSERT(FALSE);
+            return FALSE;
+        }
+    }
+
+    NextEntry = POOL_NEXT_BLOCK(Entry);
+    if (PAGE_ALIGN(NextEntry) != NextEntry)
+    {
+        if (PAGE_ALIGN(NextEntry) != PAGE_ALIGN(Entry) ||
+            NextEntry->PreviousSize != Entry->BlockSize)
+        {
+            ExpDumpCorruptedPoolPage(NextEntry, Context, Caller);
+            ASSERT(FALSE);
+            return FALSE;
+        }
+    }
+
+    return TRUE;
+}
+
 VOID
 NTAPI
 ExpCheckPoolHeader(IN PPOOL_HEADER Entry)
@@ -282,6 +393,7 @@ ExpCheckPoolHeader(IN PPOOL_HEADER Entry)
             DPRINT1("Entry BlockSize %lu, tag %.4s. NextEntry PreviousSize %lu, tag %.4s\n",
                     Entry->BlockSize, (char *)&Entry->PoolTag,
                     NextEntry->PreviousSize, (char *)&NextEntry->PoolTag);
+            ExpDumpCorruptedPoolPage(NextEntry, "ExpCheckPoolBlocks(Next.Prev!=Size)", _ReturnAddress());
             KeBugCheckEx(BAD_POOL_HEADER,
                          5,
                          (ULONG_PTR)NextEntry,

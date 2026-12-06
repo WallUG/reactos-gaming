@@ -16,6 +16,14 @@ DBG_DEFAULT_CHANNEL(UserCallback);
 
 /* CALLBACK MEMORY MANAGEMENT ************************************************/
 
+NTKERNELAPI
+BOOLEAN
+NTAPI
+ExValidatePoolBlock(
+    _In_ PVOID P,
+    _In_opt_ PCSTR Context,
+    _In_opt_ PVOID Caller);
+
 typedef struct _INT_CALLBACK_HEADER
 {
    /* List entry in the THREADINFO structure */
@@ -64,6 +72,7 @@ IntCbFreeMemory(PVOID Data)
    ASSERT(Data);
 
    Mem = ((PINT_CALLBACK_HEADER)Data - 1);
+   ExValidatePoolBlock(Mem, "IntCbFreeMemory", _ReturnAddress());
 
    /* Remove the memory block from the thread's callback list */
    RemoveEntryList(&Mem->ListEntry);

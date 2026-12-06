@@ -232,6 +232,14 @@ apfnDelete[] =
 
 /* INTERNAL FUNCTIONS ********************************************************/
 
+NTKERNELAPI
+BOOLEAN
+NTAPI
+ExValidatePoolBlock(
+    _In_ PVOID P,
+    _In_opt_ PCSTR Context,
+    _In_opt_ PVOID Caller);
+
 static
 VOID
 NTAPI
@@ -577,6 +585,7 @@ GDIOBJ_AllocateObject(UCHAR objt, ULONG cjSize, FLONG fl)
     if (!pobj) return NULL;
 
     /* Initialize the object */
+    ExValidatePoolBlock(pobj, "GDIOBJ_AllocateObject", _ReturnAddress());
     RtlZeroMemory(pobj, cjSize);
     pobj->hHmgr = (HGDIOBJ)((ULONG_PTR)objt << 16);
     pobj->cExclusiveLock = 0;
@@ -597,6 +606,7 @@ GDIOBJ_vFreeObject(POBJ pobj)
 {
     UCHAR objt;
 
+    ExValidatePoolBlock(pobj, "GDIOBJ_vFreeObject", _ReturnAddress());
     DBG_CLEANUP_EVENT_LIST(&pobj->slhLog);
 
     /* Get the object type */
@@ -881,6 +891,7 @@ GDIOBJ_vUnlockObject(POBJ pobj)
 {
     ULONG cRefs, ulIndex;
     ASSERT(pobj->cExclusiveLock > 0);
+    ExValidatePoolBlock(pobj, "GDIOBJ_vUnlockObject", _ReturnAddress());
 
     /* Decrease lock count */
     pobj->cExclusiveLock--;
