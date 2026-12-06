@@ -14,6 +14,9 @@
 #define NDEBUG
 #include <debug.h>
 
+#define HBD_VERBOSE 0
+
+#if HBD_VERBOSE
 static KTIMER HbdTimer;
 static KDPC HbdDpc;
 static ULONG HbdTick = 0;
@@ -274,11 +277,13 @@ HbdSamplerThread(
         }
     }
 }
+#endif /* HBD_VERBOSE */
 
 VOID
 NTAPI
 HbdInit(VOID)
 {
+#if HBD_VERBOSE
     LARGE_INTEGER DueTime;
 
     KeInitializeTimer(&HbdTimer);
@@ -297,6 +302,7 @@ HbdInit(VOID)
     }
 
     DPRINT1("HEARTBEAT: watchdog started (2s period)\n");
+#endif
     /* Build marker: every gaming-fix kernel prints its build date here, so
      * serial logs always prove which binaries are actually running. */
     DPRINT1("GAMING-BUILD " __DATE__ " " __TIME__ "\n");
