@@ -237,51 +237,33 @@ ExpDumpCorruptedPoolPage(
     }
 }
 
-BOOLEAN
-NTAPI
-ExValidatePoolBlock(
-    _In_ PVOID P,
-    _In_opt_ PCSTR Context,
-    _In_opt_ PVOID Caller)
+/*
+ * Check the headers around a block without holding the pool lock. Returns
+ * the entry to report when they are inconsistent, NULL when they are fine.
+ */
+static
+PPOOL_HEADER
+ExpFindInconsistentPoolBlock(
+    _In_ PPOOL_HEADER Entry)
 {
-    PPOOL_HEADER Entry, PrevEntry, NextEntry;
+    PPOOL_HEADER PrevEntry, NextEntry;
 
-    if (!P || PAGE_ALIGN(P) == P)
-        return TRUE;
-
-    Entry = ((PPOOL_HEADER)P) - 1;
     if (((ULONG_PTR)Entry & (POOL_BLOCK_SIZE - 1)) != 0 || Entry->BlockSize == 0)
-    {
-        ExpDumpCorruptedPoolPage(Entry, Context, Caller);
-        ASSERT(FALSE);
-        return FALSE;
-    }
+        return Entry;
 
     if (PAGE_ALIGN(Entry) == Entry)
     {
         if (Entry->PreviousSize != 0)
-        {
-            ExpDumpCorruptedPoolPage(Entry, Context, Caller);
-            ASSERT(FALSE);
-            return FALSE;
-        }
+            return Entry;
     }
     else
     {
         if (Entry->PreviousSize == 0)
-        {
-            ExpDumpCorruptedPoolPage(Entry, Context, Caller);
-            ASSERT(FALSE);
-            return FALSE;
-        }
+            return Entry;
         PrevEntry = POOL_PREV_BLOCK(Entry);
         if (PAGE_ALIGN(PrevEntry) != PAGE_ALIGN(Entry) ||
             PrevEntry->BlockSize != Entry->PreviousSize)
-        {
-            ExpDumpCorruptedPoolPage(Entry, Context, Caller);
-            ASSERT(FALSE);
-            return FALSE;
-        }
+            return Entry;
     }
 
     NextEntry = POOL_NEXT_BLOCK(Entry);
@@ -289,14 +271,46 @@ ExValidatePoolBlock(
     {
         if (PAGE_ALIGN(NextEntry) != PAGE_ALIGN(Entry) ||
             NextEntry->PreviousSize != Entry->BlockSize)
-        {
-            ExpDumpCorruptedPoolPage(NextEntry, Context, Caller);
-            ASSERT(FALSE);
-            return FALSE;
-        }
+            return NextEntry;
     }
 
-    return TRUE;
+    return NULL;
+}
+
+BOOLEAN
+NTAPI
+ExValidatePoolBlock(
+    _In_ PVOID P,
+    _In_opt_ PCSTR Context,
+    _In_opt_ PVOID Caller)
+{
+    PPOOL_HEADER Entry, Bad;
+    ULONG Attempt;
+
+    if (!P || PAGE_ALIGN(P) == P)
+        return TRUE;
+
+    Entry = ((PPOOL_HEADER)P) - 1;
+
+    /*
+     * The check runs without the pool lock, so another CPU splitting or
+     * coalescing blocks of the same page can make it observe a header pair
+     * mid-update (SMP false positive: the dump taken right after showed
+     * consistent headers). A real corruption is stable, so only report when
+     * it persists across a few re-reads.
+     */
+    for (Attempt = 0; Attempt < 4; Attempt++)
+    {
+        Bad = ExpFindInconsistentPoolBlock(Entry);
+        if (!Bad)
+            return TRUE;
+        KeMemoryBarrier();
+        KeStallExecutionProcessor(25);
+    }
+
+    ExpDumpCorruptedPoolPage(Bad, Context, Caller);
+    ASSERT(FALSE);
+    return FALSE;
 }
 
 VOID
