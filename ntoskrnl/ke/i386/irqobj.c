@@ -286,31 +286,48 @@ VOID
 );
 
 #define KI_ISR_MAX_CPUS 32
-volatile LONG KiIsrCpuActive[KI_ISR_MAX_CPUS] = {0};
+volatile ULONG KiIsrCpuActiveBits[KI_ISR_MAX_CPUS][8] = {{0}};
 
 FORCEINLINE
 BOOLEAN
 KiIsrNestedSelf(IN PKINTERRUPT Interrupt)
 {
     ULONG Cpu = KeGetCurrentProcessorNumber();
+    ULONG Vec = Interrupt->Vector & 0xFF;
     if (Cpu >= KI_ISR_MAX_CPUS) return FALSE;
-    return (KiIsrCpuActive[Cpu] == (LONG)Interrupt->Vector + 1);
+    return (KiIsrCpuActiveBits[Cpu][Vec >> 5] & (1UL << (Vec & 31))) != 0;
+}
+
+FORCEINLINE
+BOOLEAN
+KiIsrPushActive(IN PKINTERRUPT Interrupt)
+{
+    ULONG Cpu = KeGetCurrentProcessorNumber();
+    ULONG Vec = Interrupt->Vector & 0xFF;
+    ULONG Mask = 1UL << (Vec & 31);
+    BOOLEAN WasSet = FALSE;
+
+    if (Cpu < KI_ISR_MAX_CPUS)
+    {
+        WasSet = (KiIsrCpuActiveBits[Cpu][Vec >> 5] & Mask) != 0;
+        KiIsrCpuActiveBits[Cpu][Vec >> 5] |= Mask;
+        _ReadWriteBarrier();
+    }
+    return WasSet;
 }
 
 FORCEINLINE
 VOID
-KiIsrMarkActive(IN PKINTERRUPT Interrupt)
+KiIsrPopActive(IN PKINTERRUPT Interrupt, IN BOOLEAN WasSet)
 {
     ULONG Cpu = KeGetCurrentProcessorNumber();
-    if (Cpu < KI_ISR_MAX_CPUS) KiIsrCpuActive[Cpu] = (LONG)Interrupt->Vector + 1;
-}
+    ULONG Vec = Interrupt->Vector & 0xFF;
 
-FORCEINLINE
-VOID
-KiIsrMarkIdle(VOID)
-{
-    ULONG Cpu = KeGetCurrentProcessorNumber();
-    if (Cpu < KI_ISR_MAX_CPUS) KiIsrCpuActive[Cpu] = 0;
+    if (Cpu < KI_ISR_MAX_CPUS && !WasSet)
+    {
+        _ReadWriteBarrier();
+        KiIsrCpuActiveBits[Cpu][Vec >> 5] &= ~(1UL << (Vec & 31));
+    }
 }
 
 VOID
@@ -365,18 +382,18 @@ KiInterruptDispatch(IN PKTRAP_FRAME TrapFrame,
                                 Interrupt->Vector,
                                 &OldIrql))
     {
+        BOOLEAN WasActive = KiIsrPushActive(Interrupt);
+
         /* Acquire interrupt lock */
         KxAcquireSpinLock(Interrupt->ActualLock);
-
-        KiIsrMarkActive(Interrupt);
 
         /* Call the ISR */
         Interrupt->ServiceRoutine(Interrupt, Interrupt->ServiceContext);
 
-        KiIsrMarkIdle();
-
         /* Release interrupt lock */
         KxReleaseSpinLock(Interrupt->ActualLock);
+
+        KiIsrPopActive(Interrupt, WasActive);
 
         /* Now call the epilogue code */
         KiExitInterrupt(TrapFrame, OldIrql, FALSE);
@@ -452,19 +469,21 @@ KiChainedDispatch(IN PKTRAP_FRAME TrapFrame,
                 OldInterruptIrql = KfRaiseIrql(Interrupt->SynchronizeIrql);
             }
 
-            /* Acquire interrupt lock */
-            KxAcquireSpinLock(Interrupt->ActualLock);
+            {
+                BOOLEAN WasActive = KiIsrPushActive(Interrupt);
 
-            KiIsrMarkActive(Interrupt);
+                /* Acquire interrupt lock */
+                KxAcquireSpinLock(Interrupt->ActualLock);
 
-            /* Call the ISR */
-            Handled = Interrupt->ServiceRoutine(Interrupt,
-                                                Interrupt->ServiceContext);
+                /* Call the ISR */
+                Handled = Interrupt->ServiceRoutine(Interrupt,
+                                                    Interrupt->ServiceContext);
 
-            KiIsrMarkIdle();
+                /* Release interrupt lock */
+                KxReleaseSpinLock(Interrupt->ActualLock);
 
-            /* Release interrupt lock */
-            KxReleaseSpinLock(Interrupt->ActualLock);
+                KiIsrPopActive(Interrupt, WasActive);
+            }
 
             /* Check if this interrupt's IRQL is higher than the current one */
             if (Interrupt->SynchronizeIrql > Interrupt->Irql)
@@ -800,24 +819,25 @@ KeSynchronizeExecution(IN OUT PKINTERRUPT Interrupt,
                        IN PVOID SynchronizeContext OPTIONAL)
 {
     BOOLEAN Success;
+    BOOLEAN WasActive;
     KIRQL OldIrql;
 
     /* Raise IRQL */
     KeRaiseIrql(Interrupt->SynchronizeIrql,
                 &OldIrql);
 
+    WasActive = KiIsrPushActive(Interrupt);
+
     /* Acquire interrupt spinlock */
     KeAcquireSpinLockAtDpcLevel(Interrupt->ActualLock);
-
-    KiIsrMarkActive(Interrupt);
 
     /* Call the routine */
     Success = SynchronizeRoutine(SynchronizeContext);
 
-    KiIsrMarkIdle();
-
     /* Release lock */
     KeReleaseSpinLockFromDpcLevel(Interrupt->ActualLock);
+
+    KiIsrPopActive(Interrupt, WasActive);
 
     /* Lower IRQL */
     KeLowerIrql(OldIrql);
