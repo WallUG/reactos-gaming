@@ -374,11 +374,10 @@ DxgWddmLockRanges(VOID)
 
 static
 VOID
-DxgWddmPoolFreeLockedEx(
+DxgWddmPoolFreeLocked(
     _Inout_ WDDM_RANGE_POOL *Pool,
     _In_ ULONGLONG Base,
-    _In_ ULONGLONG Size,
-    _In_ BOOLEAN RewindCursor)
+    _In_ ULONGLONG Size)
 {
     ULONG Pos, i;
 
@@ -418,26 +417,13 @@ DxgWddmPoolFreeLockedEx(
         Pool->FreeCount++;
     }
 
-    /* Si el ultimo hueco libre toca el cursor, encoger el cursor solo si se pide */
-    if (RewindCursor)
+    /* Si el ultimo hueco libre toca el cursor, encoger el cursor */
+    while (Pool->FreeCount > 0 &&
+           Pool->Free[Pool->FreeCount - 1].Base + Pool->Free[Pool->FreeCount - 1].Size == Pool->Cursor)
     {
-        while (Pool->FreeCount > 0 &&
-               Pool->Free[Pool->FreeCount - 1].Base + Pool->Free[Pool->FreeCount - 1].Size == Pool->Cursor)
-        {
-            Pool->Cursor = Pool->Free[Pool->FreeCount - 1].Base;
-            Pool->FreeCount--;
-        }
+        Pool->Cursor = Pool->Free[Pool->FreeCount - 1].Base;
+        Pool->FreeCount--;
     }
-}
-
-static
-VOID
-DxgWddmPoolFreeLocked(
-    _Inout_ WDDM_RANGE_POOL *Pool,
-    _In_ ULONGLONG Base,
-    _In_ ULONGLONG Size)
-{
-    DxgWddmPoolFreeLockedEx(Pool, Base, Size, TRUE);
 }
 
 static
@@ -515,42 +501,13 @@ DxgWddmAllocApertureSpace(
     _Out_opt_ PULONGLONG ReservedOut)
 {
     ULONGLONG Aligned = (Bytes + PAGE_SIZE - 1) & ~((ULONGLONG)PAGE_SIZE - 1);
-    ULONGLONG Base = 0;
-    WDDM_RANGE_POOL *Pool = &g_WddmAperturePool;
+    ULONGLONG Base;
 
     if (!Aligned)
         Aligned = PAGE_SIZE;
 
     DxgWddmLockRanges();
-    /*
-     * Avanzar primero el cursor (next-fit sobre 1 GB de apertura) antes de
-     * reutilizar rangos recien desmapeados, evitando que el TLB de un motor
-     * activo en Kepler traduzca una GPU VA reciclada hacia paginas fisicas
-     * anteriores tras un cambio de modo.
-     */
-    if (Pool->Cursor + Aligned <= Pool->Limit)
-    {
-        Base = Pool->Cursor;
-        Pool->Cursor += Aligned;
-    }
-    else
-    {
-        while (Pool->FreeCount > 0 &&
-               Pool->Free[Pool->FreeCount - 1].Base + Pool->Free[Pool->FreeCount - 1].Size == Pool->Cursor)
-        {
-            Pool->Cursor = Pool->Free[Pool->FreeCount - 1].Base;
-            Pool->FreeCount--;
-        }
-        if (Pool->Cursor + Aligned <= Pool->Limit)
-        {
-            Base = Pool->Cursor;
-            Pool->Cursor += Aligned;
-        }
-        else
-        {
-            Base = DxgWddmPoolAllocLocked(Pool, Aligned, PAGE_SIZE);
-        }
-    }
+    Base = DxgWddmPoolAllocLocked(&g_WddmAperturePool, Aligned, PAGE_SIZE);
     KeReleaseMutex(&g_WddmRangeMutex, FALSE);
 
     if (ReservedOut)
@@ -573,7 +530,7 @@ DxgWddmFreeApertureSpace(
         return;
 
     DxgWddmLockRanges();
-    DxgWddmPoolFreeLockedEx(&g_WddmAperturePool, Base, Size, FALSE);
+    DxgWddmPoolFreeLocked(&g_WddmAperturePool, Base, Size);
     KeReleaseMutex(&g_WddmRangeMutex, FALSE);
 }
 
