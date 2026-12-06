@@ -82,22 +82,21 @@ HbdDumpLoad(VOID)
              Entry = Entry->Flink, n++)
         {
             PKTHREAD T = CONTAINING_RECORD(Entry, KTHREAD, ThreadListEntry);
+            PKWAIT_BLOCK Wb = *(PKWAIT_BLOCK volatile *)&T->WaitBlockList;
+            PVOID WaitObj = (Wb && MmIsAddressValid(Wb)) ? Wb->Object : NULL;
 
-            if (T->State == Waiting && T->WaitBlockList &&
-                T->WaitBlockList->Object == (PVOID)&ExWorkerQueue[0].WorkerQueue)
+            if (T->State == Waiting && WaitObj == (PVOID)&ExWorkerQueue[0].WorkerQueue)
                 continue;
-            if (T->State == Waiting && T->WaitBlockList &&
-                T->WaitBlockList->Object == (PVOID)&ExWorkerQueue[1].WorkerQueue)
+            if (T->State == Waiting && WaitObj == (PVOID)&ExWorkerQueue[1].WorkerQueue)
                 continue;
-            if (T->State == Waiting && T->WaitBlockList &&
-                T->WaitBlockList->Object == (PVOID)&ExWorkerQueue[2].WorkerQueue)
+            if (T->State == Waiting && WaitObj == (PVOID)&ExWorkerQueue[2].WorkerQueue)
                 continue;
             if (T->State == Waiting && T->WaitReason == WrQueue)
                 continue;
 
             DPRINT1("HBD-SYS: thr=%p state=%u wait=%u obj=%p start=%p kt=%lu ut=%lu\n",
                     T, (ULONG)T->State, (ULONG)T->WaitReason,
-                    T->WaitBlockList ? T->WaitBlockList->Object : NULL,
+                    WaitObj,
                     ((PETHREAD)CONTAINING_RECORD(T, ETHREAD, Tcb))->StartAddress,
                     T->KernelTime, T->UserTime);
         }
@@ -227,9 +226,39 @@ HbdSamplerThread(
                 Top[Pos].Wait = (ULONG)Thread->Tcb.WaitReason;
                 Top[Pos].Start = Thread->StartAddress;
                 Top[Pos].Start32 = Thread->Win32StartAddress;
-                Top[Pos].Syscall = Thread->Tcb.TrapFrame ? Thread->Tcb.TrapFrame->Eax : 0;
-                Top[Pos].UserEip = (Thread->Tcb.TrapFrame && (Thread->Tcb.TrapFrame->SegCs & 3)) ?
-                                   Thread->Tcb.TrapFrame->Eip : 0;
+                Top[Pos].Syscall = 0;
+                Top[Pos].UserEip = 0;
+
+                /*
+                 * TrapFrame vive en el kernel stack del hilo. Si el hilo ya
+                 * termino (PspReapRoutine libera el stack pero deja TrapFrame
+                 * colgando) o su stack esta fuera de memoria, desreferenciarlo
+                 * provoca bugcheck 0x50. Proteger con RundownProtect + rango
+                 * de stack + MmIsAddressValid.
+                 */
+                if (ExAcquireRundownProtection(&Thread->RundownProtect))
+                {
+                    if (Thread->Tcb.State != Terminated &&
+                        Thread->Tcb.KernelStackResident)
+                    {
+                        PKTRAP_FRAME TrapFrame = *(PKTRAP_FRAME volatile *)&Thread->Tcb.TrapFrame;
+                        PVOID StackLimit = *(PVOID volatile *)&Thread->Tcb.StackLimit;
+                        PVOID InitialStack = *(PVOID volatile *)&Thread->Tcb.InitialStack;
+
+                        if (TrapFrame && InitialStack &&
+                            (ULONG_PTR)TrapFrame >= (ULONG_PTR)StackLimit &&
+                            (ULONG_PTR)TrapFrame + sizeof(KTRAP_FRAME) <= (ULONG_PTR)InitialStack &&
+                            MmIsAddressValid(TrapFrame) &&
+                            MmIsAddressValid((PUCHAR)TrapFrame + sizeof(KTRAP_FRAME) - 1))
+                        {
+                            Top[Pos].Syscall = TrapFrame->Eax;
+                            if (TrapFrame->SegCs & 3)
+                                Top[Pos].UserEip = TrapFrame->Eip;
+                        }
+                    }
+
+                    ExReleaseRundownProtection(&Thread->RundownProtect);
+                }
             }
         }
 
