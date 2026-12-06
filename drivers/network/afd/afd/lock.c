@@ -360,15 +360,27 @@ VOID UnlockHandles( PAFD_HANDLE HandleArray, UINT HandleCount ) {
 BOOLEAN SocketAcquireStateLock( PAFD_FCB FCB ) {
     if( !FCB ) return FALSE;
 
-    return !KeWaitForMutexObject(&FCB->Mutex,
-                                 Executive,
-                                 KernelMode,
-                                 FALSE,
-                                 NULL);
+    InterlockedIncrement(&FCB->LockWaiters);
+    if (KeWaitForMutexObject(&FCB->Mutex,
+                             Executive,
+                             KernelMode,
+                             FALSE,
+                             NULL) != STATUS_SUCCESS)
+    {
+        if (InterlockedDecrement(&FCB->LockWaiters) == 0 && FCB->Closing)
+            KeSetEvent(&FCB->CleanupEvent, IO_NO_INCREMENT, FALSE);
+        return FALSE;
+    }
+
+    return TRUE;
 }
 
 VOID SocketStateUnlock( PAFD_FCB FCB ) {
+    BOOLEAN Closing = FCB->Closing;
+
     KeReleaseMutex(&FCB->Mutex, FALSE);
+    if (InterlockedDecrement(&FCB->LockWaiters) == 0 && Closing)
+        KeSetEvent(&FCB->CleanupEvent, IO_NO_INCREMENT, FALSE);
 }
 
 NTSTATUS NTAPI UnlockAndMaybeComplete

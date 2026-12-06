@@ -1546,6 +1546,8 @@ uint64_t get_extent_data_ref_hash2(uint64_t root, uint64_t objid, uint64_t offse
 NTSTATUS do_read_job(PIRP Irp);
 NTSTATUS do_write_job(device_extension* Vcb, PIRP Irp);
 bool add_thread_job(device_extension* Vcb, PIRP Irp);
+void init_worker_threads(void);
+void stop_worker_threads(void);
 
 // in registry.c
 void read_registry(PUNICODE_STRING regpath, bool refresh);

@@ -83,7 +83,11 @@ uint32_t mount_clear_cache = 0;
 uint32_t mount_allow_degraded = 0;
 uint32_t mount_readonly = 0;
 uint32_t mount_no_root_dir = 0;
-uint32_t mount_nodatacow = 0;
+/* Enable NoDataCOW by default on ReactOS Gaming (still overridable via the
+ * NoDataCOW registry value) so large game downloads and random overwrites do
+ * not fragment extents or insert millions of 4 KB data checksums into the
+ * csum B-tree, while metadata B-trees retain full CoW + SSE4.2 CRC32C. */
+uint32_t mount_nodatacow = 1;
 uint32_t no_pnp = 0;
 bool log_started = false;
 UNICODE_STRING log_device, log_file, registry_path;
@@ -332,6 +336,8 @@ static void __stdcall DriverUnload(_In_ PDRIVER_OBJECT DriverObject) {
     UNICODE_STRING dosdevice_nameW;
 
     TRACE("(%p)\n", DriverObject);
+
+    stop_worker_threads();
 
     dosdevice_nameW.Buffer = (WCHAR*)dosdevice_name;
     dosdevice_nameW.Length = dosdevice_nameW.MaximumLength = sizeof(dosdevice_name) - sizeof(WCHAR);
@@ -6510,6 +6516,7 @@ NTSTATUS __stdcall DriverEntry(_In_ PDRIVER_OBJECT DriverObject, _In_ PUNICODE_S
     }
 
     init_cache();
+    init_worker_threads();
 
     InitializeListHead(&VcbList);
     ExInitializeResourceLite(&global_loading_lock);
