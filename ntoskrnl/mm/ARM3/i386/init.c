@@ -345,6 +345,33 @@ MiInitMachineDependent(IN PLOADER_PARAMETER_BLOCK LoaderBlock)
                                   (MxPfnAllocation << PAGE_SHIFT));
 
     //
+    // The system view (cache VACB views, font views, ...) sits right below
+    // session space, and the PFN database plus the initial nonpaged pool grow
+    // up towards it. Both are only known now, so size the view from the real
+    // gap instead of a fixed constant: take as much as fits, up to
+    // MI_SYSTEM_VIEW_MAX_SIZE, but never less than the historic size and
+    // always leaving a PDE-aligned safety margin below it.
+    //
+    {
+        ULONG_PTR GapStart = (ULONG_PTR)MmNonPagedPoolStart +
+                             ROUND_UP(MmSizeOfNonPagedPoolInBytes, PDE_MAPPED_VA);
+        ULONG_PTR Gap = 0, Size;
+
+        if ((ULONG_PTR)MmSessionBase > GapStart + 2 * PDE_MAPPED_VA)
+            Gap = (ULONG_PTR)MmSessionBase - GapStart - 2 * PDE_MAPPED_VA;
+
+        Size = min(Gap, (ULONG_PTR)MI_SYSTEM_VIEW_MAX_SIZE);
+        Size &= ~((ULONG_PTR)PDE_MAPPED_VA - 1);
+        if (Size > MmSystemViewSize)
+        {
+            MmSystemViewSize = Size;
+            MiSystemViewStart = (PVOID)((ULONG_PTR)MmSessionBase - MmSystemViewSize);
+        }
+        DPRINT1("System view: %lu MB at %p (gap %lu MB)\n",
+                (ULONG)(MmSystemViewSize >> 20), MiSystemViewStart, (ULONG)(Gap >> 20));
+    }
+
+    //
     // Now we actually need to get these many physical pages. Nonpaged pool
     // is actually also physically contiguous (but not the expansion)
     //

@@ -1289,6 +1289,12 @@ static BOOL wined3d_context_gl_set_gl_context(struct wined3d_context_gl *context
 
     if (backup || !wglMakeCurrent(context_gl->dc, context_gl->gl_ctx))
     {
+        static unsigned int backup_reason_once;
+        if (!backup_reason_once++)
+            FIXME("Falling back to the backup DC: %s (dc=%p window=%p fmt=%d ctx=%p err=%#lx pid=%lu).\n",
+                    backup ? "SetPixelFormat on the window DC failed" : "wglMakeCurrent on the window DC failed",
+                    context_gl->dc, context_gl->window, context_gl->pixel_format,
+                    context_gl->gl_ctx, GetLastError(), GetCurrentProcessId());
         WARN("Failed to make GL context %p current on device context %p, last error %#lx.\n",
                 context_gl->gl_ctx, context_gl->dc, GetLastError());
         context_gl->valid = 0;
@@ -1993,6 +1999,12 @@ static BOOL wined3d_context_gl_create_wgl_ctx(struct wined3d_context_gl *context
             return FALSE;
         }
 
+        {
+            static unsigned int create_backup_once;
+            if (!create_backup_once++)
+                FIXME("Context creation: SetPixelFormat %d failed on window DC %p (window %p, err %#lx), using the backup DC.\n",
+                        context_gl->pixel_format, context_gl->dc, context_gl->window, GetLastError());
+        }
         WARN("Failed to set pixel format %d on device context %p, trying backup DC.\n",
                 context_gl->pixel_format, context_gl->dc);
 
@@ -2066,11 +2078,15 @@ HRESULT wined3d_context_gl_init(struct wined3d_context_gl *context_gl, struct wi
     context_gl->window = context->swapchain->win_handle;
     if (context_gl->window == GetDesktopWindow())
     {
-        TRACE("Swapchain is created on the desktop window, trying backup device context.\n");
+        FIXME("Swapchain is created on the desktop window, using the backup device context.\n");
         context_gl->dc = NULL;
     }
     else if (!(context_gl->dc = GetDCEx(context_gl->window, 0, DCX_USESTYLE | DCX_CACHE)))
+    {
+        FIXME("GetDCEx failed for window %p (err %#lx), trying swapchain backup.\n",
+                context_gl->window, GetLastError());
         WARN("Failed to retrieve device context, trying swapchain backup.\n");
+    }
 
     if (!context_gl->dc)
     {

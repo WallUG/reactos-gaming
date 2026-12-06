@@ -50,6 +50,9 @@
 #define MI_MAX_INIT_NONPAGED_POOL_SIZE          (128 * _1MB)
 #define MI_MAX_NONPAGED_POOL_SIZE               (128 * _1MB)
 #define MI_SYSTEM_VIEW_SIZE                     (32 * _1MB)
+/* Upper bound used when the VA gap between the initial nonpaged pool and
+ * session space allows growing the system view (see MiInitMachineDependent) */
+#define MI_SYSTEM_VIEW_MAX_SIZE                 (128 * _1MB)
 #define MI_SESSION_VIEW_SIZE                    (48 * _1MB)
 #define MI_SESSION_POOL_SIZE                    (16 * _1MB)
 #define MI_SESSION_IMAGE_SIZE                   (8 * _1MB)
