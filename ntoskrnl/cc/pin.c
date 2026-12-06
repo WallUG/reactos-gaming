@@ -120,7 +120,7 @@ CcpGetAppropriateBcb(
     iBcb = ExAllocateFromNPagedLookasideList(&iBcbLookasideList);
     if (iBcb == NULL)
     {
-        CcRosReleaseVacb(SharedCacheMap, Vacb, FALSE, FALSE);
+        /* Caller still owns the VACB reference and releases it on NULL */
         return NULL;
     }
 
@@ -133,6 +133,25 @@ CcpGetAppropriateBcb(
     iBcb->PinCount = 0;
     iBcb->RefCount = 1;
     ExInitializeResourceLite(&iBcb->Lock);
+
+    /*
+     * Pin the brand new BCB before publishing it. Its lock is not visible to
+     * anyone else yet, so this never blocks, and ERESOURCEs must not be
+     * acquired while holding the BCB spinlock (DISPATCH_LEVEL).
+     */
+    if (ToPin)
+    {
+        if (BooleanFlagOn(PinFlags, PIN_EXCLUSIVE))
+        {
+            Result = ExAcquireResourceExclusiveLite(&iBcb->Lock, TRUE);
+        }
+        else
+        {
+            Result = ExAcquireSharedStarveExclusive(&iBcb->Lock, TRUE);
+        }
+        ASSERT(Result);
+        iBcb->PinCount = 1;
+    }
 
     KeAcquireSpinLock(&SharedCacheMap->BcbSpinLock, &OldIrql);
 
@@ -148,13 +167,24 @@ CcpGetAppropriateBcb(
 
         if (ToPin)
         {
+            /* Drop the pin we took on the loser before deleting it */
+            ExReleaseResourceLite(&iBcb->Lock);
+            iBcb->PinCount = 0;
+
+            /*
+             * Pin the WINNER. Acquiring the loser's lock here (as before)
+             * bumped DupBcb->PinCount without owning DupBcb->Lock, so the
+             * later CcUnpinData asserted "Owner != NULL" in
+             * ExReleaseResourceForThreadLite and left the system at
+             * DISPATCH_LEVEL (seen under CEF/Steam writes on SMP + FAT).
+             */
             if (BooleanFlagOn(PinFlags, PIN_EXCLUSIVE))
             {
-                Result = ExAcquireResourceExclusiveLite(&iBcb->Lock, BooleanFlagOn(PinFlags, PIN_WAIT));
+                Result = ExAcquireResourceExclusiveLite(&DupBcb->Lock, BooleanFlagOn(PinFlags, PIN_WAIT));
             }
             else
             {
-                Result = ExAcquireSharedStarveExclusive(&iBcb->Lock, BooleanFlagOn(PinFlags, PIN_WAIT));
+                Result = ExAcquireSharedStarveExclusive(&DupBcb->Lock, BooleanFlagOn(PinFlags, PIN_WAIT));
             }
 
             if (Result)
@@ -168,13 +198,17 @@ CcpGetAppropriateBcb(
             }
         }
 
+        /*
+         * Delete the loser (its lock is no longer owned). If we return the
+         * winner, our VACB reference is redundant; if we return NULL, the
+         * caller releases it, so don't release it twice.
+         */
         if (DupBcb != NULL)
         {
-            /* Delete the loser */
             CcRosReleaseVacb(SharedCacheMap, Vacb, FALSE, FALSE);
-            ExDeleteResourceLite(&iBcb->Lock);
-            ExFreeToNPagedLookasideList(&iBcbLookasideList, iBcb);
         }
+        ExDeleteResourceLite(&iBcb->Lock);
+        ExFreeToNPagedLookasideList(&iBcbLookasideList, iBcb);
 
         /* Return the winner - no need to update buffer address, it's
          * relative to the VACB, which is unchanged.
@@ -184,22 +218,6 @@ CcpGetAppropriateBcb(
     /* Nope, insert ourselves */
     else
     {
-        if (ToPin)
-        {
-            iBcb->PinCount++;
-
-            if (BooleanFlagOn(PinFlags, PIN_EXCLUSIVE))
-            {
-                Result = ExAcquireResourceExclusiveLite(&iBcb->Lock, BooleanFlagOn(PinFlags, PIN_WAIT));
-            }
-            else
-            {
-                Result = ExAcquireSharedStarveExclusive(&iBcb->Lock, BooleanFlagOn(PinFlags, PIN_WAIT));
-            }
-
-            ASSERT(Result);
-        }
-
         InsertTailList(&SharedCacheMap->BcbList, &iBcb->BcbEntry);
         KeReleaseSpinLock(&SharedCacheMap->BcbSpinLock, OldIrql);
     }
