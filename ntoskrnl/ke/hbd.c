@@ -168,6 +168,8 @@ HbdSamplerThread(
             HANDLE Pid, Tid;
             ULONG State, Wait;
             PVOID Start, Start32;
+            ULONG Syscall;
+            ULONG UserEip;
         } Top[8];
         ULONG TopCount = 0, i, NewCount = 0;
         static HBD_TRACK NewTrack[HBD_MAX_TRACK];
@@ -225,6 +227,9 @@ HbdSamplerThread(
                 Top[Pos].Wait = (ULONG)Thread->Tcb.WaitReason;
                 Top[Pos].Start = Thread->StartAddress;
                 Top[Pos].Start32 = Thread->Win32StartAddress;
+                Top[Pos].Syscall = Thread->Tcb.TrapFrame ? Thread->Tcb.TrapFrame->Eax : 0;
+                Top[Pos].UserEip = (Thread->Tcb.TrapFrame && (Thread->Tcb.TrapFrame->SegCs & 3)) ?
+                                   Thread->Tcb.TrapFrame->Eip : 0;
             }
         }
 
@@ -233,9 +238,10 @@ HbdSamplerThread(
 
         for (i = 0; i < TopCount; i++)
         {
-            DPRINT1("HBD-TOP%lu: %s pid=%p tid=%p kernel=%lu usuario=%lu estado=%lu espera=%lu inicio=%p inicio32=%p\n",
+            DPRINT1("HBD-TOP%lu: %s pid=%p tid=%p kernel=%lu usuario=%lu estado=%lu espera=%lu inicio=%p inicio32=%p syscall=%lx eip=%lx\n",
                     i, Top[i].Name, Top[i].Pid, Top[i].Tid, Top[i].Dk, Top[i].Du,
-                    Top[i].State, Top[i].Wait, Top[i].Start, Top[i].Start32);
+                    Top[i].State, Top[i].Wait, Top[i].Start, Top[i].Start32,
+                    Top[i].Syscall, Top[i].UserEip);
         }
     }
 }
