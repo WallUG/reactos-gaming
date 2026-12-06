@@ -399,6 +399,15 @@ EngpGetRegistryHandleFromDeviceMap(
     return hKey;
 }
 
+/* Open the settings key the boot-time mode is read from, so that mode changes
+ * persisted at run time land where EngpGetDisplayDriverParameters looks. */
+HKEY
+EngpOpenDisplaySettingsKey(
+    _In_ PGRAPHICS_DEVICE pGraphicsDevice)
+{
+    return EngpGetRegistryHandleFromDeviceMap(pGraphicsDevice);
+}
+
 NTSTATUS
 EngpGetDisplayDriverParameters(
     _In_ PGRAPHICS_DEVICE pGraphicsDevice,

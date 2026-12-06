@@ -877,6 +877,11 @@ CcRosFreeOneUnusedVacb(
 }
 
 static
+/* Bounded wait/flush when the system view space has no room for a new VACB */
+#define CC_VACB_SPACE_MAX_RETRIES     200
+#define CC_VACB_SPACE_FLUSH_TARGET    64
+#define CC_VACB_SPACE_RETRY_DELAY_MS  25
+
 NTSTATUS
 CcRosCreateVacb (
     PROS_SHARED_CACHE_MAP SharedCacheMap,
@@ -890,6 +895,7 @@ CcRosCreateVacb (
     KIRQL oldIrql;
     ULONG Refs;
     SIZE_T ViewSize = VACB_MAPPING_GRANULARITY;
+    ULONG Retries = 0;
 
     ASSERT(SharedCacheMap);
 
@@ -924,13 +930,37 @@ CcRosCreateVacb (
 
         /*
          * If no space left, try to prune one unused VACB to recover space to map our VACB.
-         * If it succeeds, retry to map, otherwise just fail.
+         * If it succeeds, retry to map.
          */
-        if (!CcRosFreeOneUnusedVacb())
+        if (CcRosFreeOneUnusedVacb())
         {
-            ExFreeToNPagedLookasideList(&VacbLookasideList, current);
-            return Status;
+            continue;
         }
+
+        /*
+         * Every VACB is dirty or referenced, so the system view space is
+         * exhausted. Failing here surfaces as STATUS_NO_MEMORY to the file
+         * system (disk write errors under heavy writes). Instead write back
+         * dirty data so the VACBs become reclaimable, and wait a bounded time
+         * for other threads to release theirs before giving up.
+         */
+        if (KeGetCurrentIrql() == PASSIVE_LEVEL && Retries < CC_VACB_SPACE_MAX_RETRIES)
+        {
+            ULONG Flushed = 0;
+            LARGE_INTEGER Delay;
+
+            Retries++;
+            CcRosFlushDirtyPages(CC_VACB_SPACE_FLUSH_TARGET, &Flushed, FALSE, FALSE);
+            if (Flushed == 0)
+            {
+                Delay.QuadPart = -(LONGLONG)CC_VACB_SPACE_RETRY_DELAY_MS * 10000;
+                KeDelayExecutionThread(KernelMode, FALSE, &Delay);
+            }
+            continue;
+        }
+
+        ExFreeToNPagedLookasideList(&VacbLookasideList, current);
+        return Status;
     }
 
 #if DBG

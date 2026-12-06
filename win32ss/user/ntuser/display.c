@@ -608,10 +608,24 @@ UserOpenDisplaySettingsKey(
         // FIXME: Need to fix the registry key somehow
     }
 
-    /* Open the registry key */
-    Status = RegOpenKey(dispdev.DeviceKey, &hkey);
-    if (!NT_SUCCESS(Status))
-        return Status;
+    /*
+     * Prefer the key the boot-time mode is read from (DEVICEMAP\VIDEO), so a
+     * persisted resolution is found again after a restart. For a WDDM adapter
+     * dispdev.DeviceKey points to Services\<miniport>\Device0, which usually
+     * does not exist and is never read at boot.
+     */
+    {
+        PGRAPHICS_DEVICE pGraphicsDevice = EngpFindGraphicsDevice(pustrDevice, 0);
+        hkey = pGraphicsDevice ? EngpOpenDisplaySettingsKey(pGraphicsDevice) : NULL;
+    }
+
+    if (!hkey)
+    {
+        /* Open the registry key */
+        Status = RegOpenKey(dispdev.DeviceKey, &hkey);
+        if (!NT_SUCCESS(Status))
+            return Status;
+    }
 
     *phkey = hkey;
 
