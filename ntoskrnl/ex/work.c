@@ -760,9 +760,12 @@ ExQueueWorkItem(IN PWORK_QUEUE_ITEM WorkItem,
         (WorkQueue->DynamicThreadCount < 16))
     {
         /* Let the balance manager know about it */
-        DPRINT1("Requesting a new thread. CurrentCount: %lu. MaxCount: %lu\n",
+        DPRINT1("Requesting a new thread. CurrentCount: %lu. MaxCount: %lu queue=%d routine=%p ctx=%p\n",
                 WorkQueue->WorkerQueue.CurrentCount,
-                WorkQueue->WorkerQueue.MaximumCount);
+                WorkQueue->WorkerQueue.MaximumCount,
+                (int)QueueType,
+                WorkItem->WorkerRoutine,
+                WorkItem->Parameter);
         KeSetEvent(&ExpThreadSetManagerEvent, 0, FALSE);
     }
 }

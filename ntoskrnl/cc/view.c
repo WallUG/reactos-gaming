@@ -951,6 +951,12 @@ CcRosCreateVacb (
 
             Retries++;
             CcRosFlushDirtyPages(CC_VACB_SPACE_FLUSH_TARGET, &Flushed, FALSE, FALSE);
+            if (Retries == 1 || (Retries % 25) == 0)
+            {
+                DPRINT1("CC-VACB: sin espacio de vistas, reintento %lu/%lu (vaciadas %lu paginas) pid=%p tid=%p\n",
+                        Retries, (ULONG)CC_VACB_SPACE_MAX_RETRIES, Flushed,
+                        PsGetCurrentProcessId(), PsGetCurrentThreadId());
+            }
             if (Flushed == 0)
             {
                 Delay.QuadPart = -(LONGLONG)CC_VACB_SPACE_RETRY_DELAY_MS * 10000;
