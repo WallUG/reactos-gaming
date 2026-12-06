@@ -1407,6 +1407,10 @@ DxgkIntWvChooseInitialMode(
 /*
  * DxgkIntWvModeset: monta el VidPn de un camino y se lo pide al miniport.
  */
+static
+NTSTATUS
+WvDestroyShadowForModeset(VOID);
+
 NTSTATUS
 DxgkIntWvModeset(
     _In_ PVOID Context,
@@ -1680,8 +1684,8 @@ DxgkIntWvModeset(
     Status = WvFillPrimary(Context, Allocation.hAllocation, Width, Height, 0x00FF0000);
     if (!NT_SUCCESS(Status))
     {
-        if (g_WvShadowGpuReady || g_WvPresentContext)
-            (VOID)DxgkIntWvDestroyPresentation();
+        if (g_WvShadowGpuReady)
+            (VOID)WvDestroyShadowForModeset();
         if (g_WvPrimaryForExp == Allocation.hAllocation)
             g_WvPrimaryForExp = NULL;
         goto FailPrimary;
@@ -1937,7 +1941,7 @@ WvSubmitPaging(
     Arg.DmaBufferPrivateDataSubmissionStartOffset = 0;
     Arg.DmaBufferPrivateDataSubmissionEndOffset = PrivateEnd;
     DxgWddmLockSubmission();
-    Arg.SubmissionFenceId = DxgWddmNextSubmissionFence();
+    Arg.SubmissionFenceId = DxgWddmNextSubmissionFence(g_WvPaging.Node);
     Arg.Flags = 1;
     Arg.NodeOrdinal = g_WvPaging.Node;
     Arg.EngineOrdinal = 0;
@@ -1945,6 +1949,8 @@ WvSubmitPaging(
     KeRaiseIrql(DISPATCH_LEVEL, &OldIrql);
     Status = Submit(Context, &Arg);
     KeLowerIrql(OldIrql);
+    if (!NT_SUCCESS(Status))
+        DxgWddmRollbackSubmissionFence(g_WvPaging.Node, Arg.SubmissionFenceId);
     DxgWddmUnlockSubmission();
 
     if (NT_SUCCESS(Status))
@@ -2440,14 +2446,16 @@ WvFillPrimary(
      * como SHADOWSURFACE y recibe las mismas paginas para hacer el Blit. */
     if (g_WvShadow && g_WvPresentContext && !g_WvShadowGpuReady)
     {
-        Status = DxgWddmInitializePresentContext(&g_WvPresent,
-                                                 g_WvPaging.hDevice,
-                                                 g_WvPresentContext,
-                                                 g_WvPresentNode,
-                                                 g_WvPresentDmaSize,
-                                                 g_WvPresentPrivateSize,
-                                                 g_WvPresentAllocationListSize,
-                                                 g_WvPresentPatchListSize);
+        Status = g_WvPresent.MiniportContext
+                     ? STATUS_SUCCESS
+                     : DxgWddmInitializePresentContext(&g_WvPresent,
+                                                       g_WvPaging.hDevice,
+                                                       g_WvPresentContext,
+                                                       g_WvPresentNode,
+                                                       g_WvPresentDmaSize,
+                                                       g_WvPresentPrivateSize,
+                                                       g_WvPresentAllocationListSize,
+                                                       g_WvPresentPatchListSize);
         if (NT_SUCCESS(Status))
         {
             Status = DxgWddmCreateShadowSurface(&g_WvPresent,
@@ -2979,7 +2987,7 @@ WvModesetThread(
          * y DDIs de display mientras se drenan y destruyen los objetos del modo
          * anterior y hasta que el nuevo modo quede activo. */
         InterlockedExchange(&g_WvModesetInProgress, 1);
-        TeardownStatus = DxgkIntWvDestroyPresentation();
+        TeardownStatus = WvDestroyShadowForModeset();
         if (!NT_SUCCESS(TeardownStatus))
             continue;
         TeardownStatus = WvDestroyPrimary();
@@ -3795,6 +3803,35 @@ DxgkIntWvGetShadowClipRects(
     return Count;
 }
 
+static
+NTSTATUS
+WvDestroyShadowForModeset(VOID)
+{
+    NTSTATUS Status;
+
+    WvLockScene();
+    g_WvShadowGpuReady = FALSE;
+    g_WvShadowGpuBlocked = TRUE;
+
+    if (g_WvPresent.LastSubmittedFence)
+    {
+        Status = DxgkIntWaitForFence(g_WvPresent.NodeOrdinal,
+                                     g_WvPresent.LastSubmittedFence,
+                                     2000);
+        if (!NT_SUCCESS(Status))
+        {
+            DPRINT1("DxgKrnl: wvidpn: teardown SHADOW sin fence confirmado: 0x%lx\n",
+                    (ULONG)Status);
+            KeReleaseMutex(&g_WvSceneMutex, FALSE);
+            return Status;
+        }
+    }
+
+    Status = DxgWddmDestroyShadowSurface(&g_WvPresent, &g_WvShadowAllocation);
+    KeReleaseMutex(&g_WvSceneMutex, FALSE);
+    return Status;
+}
+
 NTSTATUS
 DxgkIntWvDestroyPresentation(VOID)
 {
@@ -3826,7 +3863,10 @@ DxgkIntWvDestroyPresentation(VOID)
     }
     Status = DxgWddmDestroyPresentContext(&g_WvPresent);
     if (NT_SUCCESS(Status))
+    {
         g_WvPresentContext = NULL;
+        g_WvNodeCtx[7] = NULL;
+    }
     else
         DPRINT1("DxgKrnl: wvidpn: teardown contexto SHADOW fallo 0x%lx\n",
                 (ULONG)Status);

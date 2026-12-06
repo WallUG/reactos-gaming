@@ -1263,8 +1263,18 @@ DxgWddmLockSubmission(VOID);
 VOID
 DxgWddmUnlockSubmission(VOID);
 
+#ifndef DXGK_MAX_NODES
+#define DXGK_MAX_NODES 16
+#endif
+
 ULONG
-DxgWddmNextSubmissionFence(VOID);
+DxgWddmNextSubmissionFence(
+    _In_ ULONG NodeOrdinal);
+
+VOID
+DxgWddmRollbackSubmissionFence(
+    _In_ ULONG NodeOrdinal,
+    _In_ ULONG FenceId);
 
 NTSTATUS
 DxgWddmPresentShadow(

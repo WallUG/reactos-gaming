@@ -250,7 +250,7 @@ static WDDM_RANGE_POOL g_WddmVramPool = {
     WDDM_VRAM_START, WDDM_VRAM_LIMIT, WDDM_VRAM_START, 0
 };
 static volatile LONG g_WddmRangeFailLog = 0;
-static LONG g_WddmNextFence = 1000;
+static LONG g_WddmNodeFence[DXGK_MAX_NODES];
 static KMUTEX g_WddmSubmissionMutex;
 static volatile LONG g_WddmSubmissionMutexState;
 
@@ -274,9 +274,20 @@ DxgWddmUnlockSubmission(VOID)
 }
 
 ULONG
-DxgWddmNextSubmissionFence(VOID)
+DxgWddmNextSubmissionFence(
+    _In_ ULONG NodeOrdinal)
 {
-    return (ULONG)InterlockedIncrement(&g_WddmNextFence);
+    ULONG Slot = (NodeOrdinal < DXGK_MAX_NODES) ? NodeOrdinal : 0;
+    return (ULONG)InterlockedIncrement(&g_WddmNodeFence[Slot]);
+}
+
+VOID
+DxgWddmRollbackSubmissionFence(
+    _In_ ULONG NodeOrdinal,
+    _In_ ULONG FenceId)
+{
+    ULONG Slot = (NodeOrdinal < DXGK_MAX_NODES) ? NodeOrdinal : 0;
+    InterlockedCompareExchange(&g_WddmNodeFence[Slot], (LONG)(FenceId - 1), (LONG)FenceId);
 }
 
 /* Referencias del primary de arranque, independientes por dispositivo. */
@@ -2271,7 +2282,7 @@ DxgWddmRender(
         /* Orden global de locks: g_DxgkrnlMiniportLock -> SubmissionMutex */
         DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
         DxgWddmLockSubmission();
-        FenceId = DxgWddmNextSubmissionFence();
+        FenceId = 0;
 
         /* nvlddmkm escribe su cabecera privada en pDmaBufferPrivateData sin avanzar el puntero */
         if (PrivWritten == 0 || PrivWritten > Context->DmaBufferPrivateDataSize)
@@ -2279,6 +2290,9 @@ DxgWddmRender(
 
         if (DmaWritten > 0 && DmaWritten <= Context->DmaBufferSize)
         {
+            BOOLEAN Submitted = FALSE;
+
+            FenceId = DxgWddmNextSubmissionFence(Context->NodeOrdinal);
             if (DxgWddmDdiValid(PatchDdi))
             {
                 WDDM_ARG_PATCH PatchArg;
@@ -2338,8 +2352,14 @@ DxgWddmRender(
                 SubmitStatus = Status;
 
                 if (NT_SUCCESS(Status))
+                {
                     Context->LastSubmittedFence = FenceId;
+                    Submitted = TRUE;
+                }
             }
+
+            if (!Submitted)
+                DxgWddmRollbackSubmissionFence(Context->NodeOrdinal, FenceId);
         }
         DxgWddmUnlockSubmission();
         DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
@@ -3550,7 +3570,7 @@ DxgWddmPresentDirectInternal(
                 PrivWritten = Context->DmaBufferPrivateDataSize;
 
             DxgWddmLockSubmission();
-            FenceId = DxgWddmNextSubmissionFence();
+            FenceId = 0;
 
             if (!DmaWritten || DmaWritten > Context->DmaBufferSize)
             {
@@ -3560,8 +3580,15 @@ DxgWddmPresentDirectInternal(
             {
                 Status = STATUS_NOT_SUPPORTED;
             }
+            else if (!DxgWddmDdiValid(SubmitDdi))
+            {
+                Status = STATUS_NOT_SUPPORTED;
+            }
             else
             {
+                BOOLEAN Submitted = FALSE;
+
+                FenceId = DxgWddmNextSubmissionFence(Context->NodeOrdinal);
                 if (DxgWddmDdiValid(PatchDdi))
                 {
                     WDDM_ARG_PATCH PatchArg;
@@ -3590,11 +3617,7 @@ DxgWddmPresentDirectInternal(
                     PatchStatus = Status;
                 }
 
-                if (NT_SUCCESS(Status) && !DxgWddmDdiValid(SubmitDdi))
-                {
-                    Status = STATUS_NOT_SUPPORTED;
-                }
-                else if (NT_SUCCESS(Status))
+                if (NT_SUCCESS(Status))
                 {
                     WDDM_ARG_SUBMITCOMMAND SubmitArg;
                     KIRQL OldIrql;
@@ -3621,8 +3644,14 @@ DxgWddmPresentDirectInternal(
                     SubmitStatus = Status;
 
                     if (NT_SUCCESS(Status))
+                    {
                         Context->LastSubmittedFence = FenceId;
+                        Submitted = TRUE;
+                    }
                 }
+
+                if (!Submitted)
+                    DxgWddmRollbackSubmissionFence(Context->NodeOrdinal, FenceId);
             }
             DxgWddmUnlockSubmission();
         }
