@@ -204,6 +204,53 @@ DisplayPageSetDeviceDetails(HWND * hDlgCtrls, LPCGUID classGUID, LPGUID * device
 
 
 static
+VOID
+DisplayPageApplyAdapterInfo(
+    HWND hwndDlg,
+    const D3DADAPTER_IDENTIFIER9 *Identifier)
+{
+    WCHAR text[160];
+    WCHAR path[MAX_PATH];
+    const WCHAR *vendor = NULL;
+
+    if (!Identifier)
+        return;
+
+    /* Estos datos no dependen de que el INF tenga entradas completas. */
+    if (Identifier->Description[0])
+        SendDlgItemMessageW(hwndDlg, IDC_STATIC_ADAPTER_CHIP, WM_SETTEXT, 0,
+                            (LPARAM)Identifier->Description);
+
+    if (Identifier->VendorId == 0x10de)
+        vendor = L"NVIDIA Corporation";
+    else if (Identifier->VendorId == 0x1002)
+        vendor = L"Advanced Micro Devices, Inc.";
+    else if (Identifier->VendorId == 0x8086)
+        vendor = L"Intel Corporation";
+    else if (Identifier->VendorId == 0x15ad)
+        vendor = L"VMware, Inc.";
+    if (vendor)
+        SendDlgItemMessageW(hwndDlg, IDC_STATIC_ADAPTER_VENDOR, WM_SETTEXT, 0,
+                            (LPARAM)vendor);
+
+    wsprintfW(text, L"%u.%u.%u.%u",
+              HIWORD(Identifier->DriverVersion.HighPart),
+              LOWORD(Identifier->DriverVersion.HighPart),
+              HIWORD(Identifier->DriverVersion.LowPart),
+              LOWORD(Identifier->DriverVersion.LowPart));
+    SendDlgItemMessageW(hwndDlg, IDC_STATIC_ADAPTER_VERSION, WM_SETTEXT, 0,
+                        (LPARAM)text);
+
+    if (GetSystemDirectoryW(path, ARRAYSIZE(path)))
+    {
+        wcscat(path, L"\\drivers\\nvlddmkm.sys");
+        if (GetFileModifyTime(path, text, ARRAYSIZE(text)))
+            SendDlgItemMessageW(hwndDlg, IDC_STATIC_ADAPTER_DATE, WM_SETTEXT, 0,
+                                (LPARAM)text);
+    }
+}
+
+static
 BOOL
 InitializeDialog(HWND hwndDlg, PDISPLAY_DEVICEW pDispDevice)
 {
@@ -216,6 +263,7 @@ InitializeDialog(HWND hwndDlg, PDISPLAY_DEVICEW pDispDevice)
     IDirect3D9 * ppObj = NULL;
     D3DADAPTER_IDENTIFIER9 Identifier;
     HRESULT hResult;
+    BOOL haveIdentifier = FALSE;
 
     szText[0] = L'\0';
 
@@ -226,7 +274,7 @@ InitializeDialog(HWND hwndDlg, PDISPLAY_DEVICEW pDispDevice)
         hResult = IDirect3D9_GetAdapterIdentifier(ppObj, D3DADAPTER_DEFAULT , 2/*D3DENUM_WHQL_LEVEL*/, &Identifier);
         if (hResult == D3D_OK)
         {
-
+            haveIdentifier = TRUE;
             if (Identifier.WHQLLevel)
             {
                 /* adapter is WHQL certified */
@@ -277,12 +325,15 @@ InitializeDialog(HWND hwndDlg, PDISPLAY_DEVICEW pDispDevice)
     }
 
     /* retrieve current display mode */
+    ZeroMemory(&DevMode, sizeof(DevMode));
     DevMode.dmSize = sizeof(DEVMODEW);
     if (EnumDisplaySettingsW(pDispDevice->DeviceName, ENUM_CURRENT_SETTINGS, &DevMode))
     {
         szFormat[0] = L'\0';
         if (LoadStringW(hInst, IDS_FORMAT_ADAPTER_MODE, szFormat, sizeof(szFormat)/sizeof(WCHAR)))
             szFormat[(sizeof(szFormat)/sizeof(WCHAR))-1] = L'\0';
+        if (!DevMode.dmDisplayFrequency)
+            DevMode.dmDisplayFrequency = 60;
         wsprintfW(szText, szFormat, DevMode.dmPelsWidth, DevMode.dmPelsHeight, DevMode.dmBitsPerPel, DevMode.dmDisplayFrequency);
         SendDlgItemMessageW(hwndDlg, IDC_STATIC_ADAPTER_MODE, WM_SETTEXT, 0, (LPARAM)szText);
     }
@@ -304,6 +355,8 @@ InitializeDialog(HWND hwndDlg, PDISPLAY_DEVICEW pDispDevice)
     hDlgCtrls[4] = GetDlgItem(hwndDlg, IDC_STATIC_ADAPTER_DATE);
 
     DisplayPageSetDeviceDetails(hDlgCtrls, &GUID_DEVCLASS_DISPLAY, NULL);
+    if (haveIdentifier)
+        DisplayPageApplyAdapterInfo(hwndDlg, &Identifier);
     return TRUE;
 }
 
