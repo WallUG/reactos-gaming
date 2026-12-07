@@ -1085,6 +1085,63 @@ IopQueryCompatibleIds(PDEVICE_NODE DeviceNode,
     return Status;
 }
 
+static
+PWSTR
+PiGetInstalledDeviceDescription(
+    _In_ PDEVICE_NODE DeviceNode)
+{
+    OBJECT_ATTRIBUTES Attributes;
+    UNICODE_STRING KeyPath, Name;
+    HANDLE Key = NULL;
+    PWSTR Text = NULL;
+    NTSTATUS Status;
+    SIZE_T Length;
+    RTL_QUERY_REGISTRY_TABLE QueryTable[2] = { { 0 } };
+
+    if (!DeviceNode->ServiceName.Buffer)
+        return NULL;
+
+    Length = sizeof(ServicesKeyName) + DeviceNode->ServiceName.MaximumLength +
+             sizeof(L"\\Device0");
+    KeyPath.Buffer = ExAllocatePoolWithTag(PagedPool, Length, TAG_IO_DEVNODE);
+    if (!KeyPath.Buffer)
+        return NULL;
+
+    KeyPath.Length = 0;
+    KeyPath.MaximumLength = (USHORT)Length;
+    _snwprintf(KeyPath.Buffer, KeyPath.MaximumLength / sizeof(WCHAR),
+               L"%s%wZ\\Device0", ServicesKeyName, &DeviceNode->ServiceName);
+    RtlInitUnicodeString(&Name, KeyPath.Buffer);
+    InitializeObjectAttributes(&Attributes, &Name, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    Status = ZwOpenKey(&Key, KEY_QUERY_VALUE, &Attributes);
+    if (!NT_SUCCESS(Status))
+        goto Cleanup;
+
+    Text = ExAllocatePoolZero(PagedPool, 256 * sizeof(WCHAR), TAG_IO_DEVNODE);
+    if (!Text)
+        goto Cleanup;
+
+    QueryTable[0].Name = L"Device Description";
+    QueryTable[0].EntryContext = Text;
+    QueryTable[0].DefaultType = REG_SZ;
+    Status = RtlQueryRegistryValues(RTL_REGISTRY_HANDLE,
+                                    Key,
+                                    QueryTable,
+                                    NULL,
+                                    NULL);
+    if (!NT_SUCCESS(Status) || !Text[0])
+    {
+        ExFreePoolWithTag(Text, TAG_IO_DEVNODE);
+        Text = NULL;
+    }
+
+Cleanup:
+    if (Key)
+        ZwClose(Key);
+    ExFreePoolWithTag(KeyPath.Buffer, TAG_IO_DEVNODE);
+    return Text;
+}
+
 /**
  * @brief      Sets the DeviceNode's DeviceDesc and LocationInformation registry values
  */
@@ -1113,8 +1170,9 @@ PiSetDevNodeText(
     status = ZwQueryValueKey(InstanceKey, &valDeviceDesc, KeyValueBasicInformation, NULL, 0, &len);
     if (status == STATUS_OBJECT_NAME_NOT_FOUND)
     {
-        PWSTR deviceDesc = NULL;
-        status = PiIrpQueryDeviceText(DeviceNode, localeId, DeviceTextDescription, &deviceDesc);
+        PWSTR deviceDesc = PiGetInstalledDeviceDescription(DeviceNode);
+        if (!deviceDesc)
+            status = PiIrpQueryDeviceText(DeviceNode, localeId, DeviceTextDescription, &deviceDesc);
 
         if (deviceDesc && deviceDesc[0] != UNICODE_NULL)
         {
