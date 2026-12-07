@@ -3996,7 +3996,7 @@ NTSTATUS do_write_file(fcb* fcb, uint64_t start, uint64_t end_data, void* data, 
             else
                 len = ((EXTENT_DATA2*)ed->data)->num_bytes;
 
-            if (ext->offset + len <= start)
+            if (ext->offset + len <= start + written)
                 goto nextitem;
 
             if (ext->offset > start + written + length)
@@ -4030,7 +4030,8 @@ NTSTATUS do_write_file(fcb* fcb, uint64_t start, uint64_t end_data, void* data, 
                 if (ed->type == EXTENT_TYPE_REGULAR) {
                     EXTENT_DATA2* ed2 = (EXTENT_DATA2*)ed->data;
                     uint64_t writeaddr = ed2->address + ed2->offset + start + written - ext->offset;
-                    uint64_t write_len = min(len, length);
+                    uint64_t extent_left = ext->offset + len - (start + written);
+                    uint64_t write_len = min(extent_left, length);
                     chunk* c;
 
                     TRACE("doing non-COW write to %I64x\n", writeaddr);
