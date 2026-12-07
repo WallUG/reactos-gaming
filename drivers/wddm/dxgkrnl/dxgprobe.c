@@ -1271,7 +1271,10 @@ DxgkIntProbeCreateSurface(
         Info->pPrivateDriverData = PrivateData;
         Info->PrivateDriverDataSize = PrivateSize;
         Info->Alignment = 512;
-        Info->Size = Width * Height * 4;
+        /* La primaria y la sombra comparten el mismo stride alineado. Usar
+         * Width*Height*4 trunca modos cuyo pitch supera Width*4 (p.ej.
+         * 1360x768: 5504*768, no 4096*768). */
+        Info->Size = (SIZE_T)DxgWddmQueryShadowPitch(Width, Height) * Height;
         Info->PreferredSegment.SegmentId0 = 2;
         Info->PreferredSegment.Direction0 = 0;
         Info->SupportedReadSegmentSet = 0x2;
