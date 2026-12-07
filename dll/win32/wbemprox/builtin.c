@@ -37,9 +37,7 @@
 #include "iphlpapi.h"
 #include "netioapi.h"
 #include "tlhelp32.h"
-#ifndef __REACTOS__
-#include "d3d10.h"
-#endif
+#include "dxgi.h"
 #include "winternl.h"
 #include "winioctl.h"
 #include "winsvc.h"
@@ -128,10 +126,8 @@ static const WCHAR class_sounddeviceW[] =
     {'W','i','n','3','2','_','S','o','u','n','d','D','e','v','i','c','e',0};
 static const WCHAR class_systemenclosureW[] =
     {'W','i','n','3','2','_','S','y','s','t','e','m','E','n','c','l','o','s','u','r','e',0};
-#ifndef __REACTOS__
 static const WCHAR class_videocontrollerW[] =
     {'W','i','n','3','2','_','V','i','d','e','o','C','o','n','t','r','o','l','l','e','r',0};
-#endif
 static const WCHAR class_winsatW[] =
     {'W','i','n','3','2','_','W','i','n','S','A','T',0};
 
@@ -143,12 +139,10 @@ static const WCHAR prop_acceptstopW[] =
     {'A','c','c','e','p','t','S','t','o','p',0};
 static const WCHAR prop_accessmaskW[] =
     {'A','c','c','e','s','s','M','a','s','k',0};
-#ifndef __REACTOS__
 static const WCHAR prop_adapterdactypeW[] =
     {'A','d','a','p','t','e','r','D','A','C','T','y','p','e',0};
 static const WCHAR prop_adapterramW[] =
     {'A','d','a','p','t','e','r','R','A','M',0};
-#endif
 static const WCHAR prop_adaptertypeW[] =
     {'A','d','a','p','t','e','r','T','y','p','e',0};
 static const WCHAR prop_adaptertypeidW[] =
@@ -165,10 +159,8 @@ static const WCHAR prop_associatorW[] =
     {'A','s','s','o','c','i','a','t','o','r',0};
 static const WCHAR prop_attributesW[] =
     {'A','t','t','r','i','b','u','t','e','s',0};
-#ifndef __REACTOS__
 static const WCHAR prop_availabilityW[] =
     {'A','v','a','i','l','a','b','i','l','i','t','y',0};
-#endif
 static const WCHAR prop_binaryrepresentationW[] =
     {'B','i','n','a','r','y','R','e','p','r','e','s','e','n','t','a','t','i','o','n',0};
 static const WCHAR prop_bitsperpixelW[] =
@@ -207,10 +199,8 @@ static const WCHAR prop_csdversionW[] =
     {'C','S','D','V','e','r','s','i','o','n',0};
 static const WCHAR prop_csnameW[] =
     {'C','S','N','a','m','e',0};
-#ifndef __REACTOS__
 static const WCHAR prop_currentbitsperpixelW[] =
     {'C','u','r','r','e','n','t','B','i','t','s','P','e','r','P','i','x','e','l',0};
-#endif
 static const WCHAR prop_currentclockspeedW[] =
     {'C','u','r','r','e','n','t','C','l','o','c','k','S','p','e','e','d',0};
 static const WCHAR prop_currenthorizontalresW[] =
@@ -267,10 +257,8 @@ static const WCHAR prop_driverdateW[] =
     {'D','r','i','v','e','r','D','a','t','e',0};
 static const WCHAR prop_drivernameW[] =
     {'D','r','i','v','e','r','N','a','m','e',0};
-#ifndef __REACTOS__
 static const WCHAR prop_driverversionW[] =
     {'D','r','i','v','e','r','V','e','r','s','i','o','n',0};
-#endif
 static const WCHAR prop_drivetypeW[] =
     {'D','r','i','v','e','T','y','p','e',0};
 static const WCHAR prop_familyW[] =
@@ -475,7 +463,6 @@ static const WCHAR prop_versionW[] =
     {'V','e','r','s','i','o','n',0};
 static const WCHAR prop_verticalresolutionW[] =
     {'V','e','r','t','i','c','a','l','R','e','s','o','l','u','t','i','o','n',0};
-#ifndef __REACTOS__
 static const WCHAR prop_videoarchitectureW[] =
     {'V','i','d','e','o','A','r','c','h','i','t','e','c','t','u','r','e',0};
 static const WCHAR prop_videomemorytypeW[] =
@@ -484,7 +471,6 @@ static const WCHAR prop_videomodedescriptionW[] =
     {'V','i','d','e','o','M','o','d','e','D','e','s','c','r','i','p','t','i','o','n',0};
 static const WCHAR prop_videoprocessorW[] =
     {'V','i','d','e','o','P','r','o','c','e','s','s','o','r',0};
-#endif /* !__REACTOS__ */
 static const WCHAR prop_volumenameW[] =
     {'V','o','l','u','m','e','N','a','m','e',0};
 static const WCHAR prop_volumeserialnumberW[] =
@@ -838,7 +824,6 @@ static const struct column col_systemsecurity[] =
     { method_setsdW,                    CIM_FLAG_ARRAY|COL_FLAG_METHOD },
 };
 
-#ifndef __REACTOS__
 static const struct column col_videocontroller[] =
 {
     { prop_adapterdactypeW,         CIM_STRING },
@@ -864,7 +849,6 @@ static const struct column col_videocontroller[] =
     { prop_videomodedescriptionW,   CIM_STRING|COL_FLAG_DYNAMIC },
     { prop_videoprocessorW,         CIM_STRING|COL_FLAG_DYNAMIC },
 };
-#endif
 
 static const struct column col_winsat[] =
 {
@@ -4445,7 +4429,6 @@ static enum fill_status fill_systemenclosure( struct table *table, const struct 
     return status;
 }
 
-#ifndef __REACTOS__
 static WCHAR *get_pnpdeviceid( DXGI_ADAPTER_DESC *desc )
 {
     static const WCHAR fmtW[] =
@@ -4459,14 +4442,11 @@ static WCHAR *get_pnpdeviceid( DXGI_ADAPTER_DESC *desc )
     swprintf( ret, fmtW, desc->VendorId, desc->DeviceId, desc->SubSysId, desc->Revision );
     return ret;
 }
-#endif
 
 #define HW_VENDOR_AMD    0x1002
 #define HW_VENDOR_NVIDIA 0x10de
 #define HW_VENDOR_VMWARE 0x15ad
 #define HW_VENDOR_INTEL  0x8086
-
-#ifndef __REACTOS__
 
 static const WCHAR *get_installeddriver( UINT vendorid )
 {
@@ -4551,8 +4531,6 @@ done:
     return status;
 }
 
-#endif /* !__REACTOS__ */
-
 #define C(c) sizeof(c)/sizeof(c[0]), c
 #define D(d) sizeof(d)/sizeof(d[0]), 0, (BYTE *)d
 static struct table builtin_classes[] =
@@ -4593,10 +4571,8 @@ static struct table builtin_classes[] =
     { class_stdregprovW, C(col_stdregprov), D(data_stdregprov) },
     { class_systemsecurityW, C(col_systemsecurity), D(data_systemsecurity) },
     { class_systemenclosureW, C(col_systemenclosure), 0, 0, NULL, fill_systemenclosure },
-#ifndef __REACTOS__
     /* Requires dxgi.dll */
     { class_videocontrollerW, C(col_videocontroller), 0, 0, NULL, fill_videocontroller },
-#endif
     { class_winsatW, C(col_winsat), D(data_winsat) },
 };
 #undef C
