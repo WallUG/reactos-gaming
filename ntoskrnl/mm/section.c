@@ -5035,6 +5035,13 @@ MmPurgeSegment(
             return FALSE;
         }
 
+        if (IS_DIRTY_SSE(Entry))
+        {
+            /* Never silently discard a dirty page dirtied concurrently after CcFlushCache */
+            MmCheckDirtySegment(Segment, &PurgeStart, FALSE, FALSE);
+            continue;
+        }
+
         /* We can let this page go */
         MmSetPageEntrySectionSegment(Segment, &PurgeStart, 0);
         MmReleasePageMemoryConsumer(MC_USER, PFN_FROM_SSE(Entry));
@@ -5226,7 +5233,7 @@ MmFlushSegment(
     {
         ULONG_PTR Entry = MmGetPageEntrySectionSegment(Segment, &FlushStart);
 
-        if (Entry && !IS_SWAP_FROM_SSE(Entry) && IS_WRITE_SSE(Entry) && IS_DIRTY_SSE(Entry))
+        if (Entry && !IS_SWAP_FROM_SSE(Entry) && IS_WRITE_SSE(Entry))
         {
             MmUnlockSectionSegment(Segment);
             KeDelayExecutionThread(KernelMode, FALSE, &TinyTime);

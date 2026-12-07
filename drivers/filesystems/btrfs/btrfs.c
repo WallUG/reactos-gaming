@@ -2635,12 +2635,20 @@ static NTSTATUS __stdcall drv_cleanup(_In_ PDEVICE_OBJECT DeviceObject, _In_ PIR
                         if (!NT_SUCCESS(iosb.Status))
                             ERR("CcFlushCache returned %08lx\n", iosb.Status);
 
-                        if (!ExIsResourceAcquiredSharedLite(fcb->Header.PagingIoResource)) {
-                            ExAcquireResourceExclusiveLite(fcb->Header.PagingIoResource, true);
-                            ExReleaseResourceLite(fcb->Header.PagingIoResource);
+                        ExAcquireResourceExclusiveLite(fcb->Header.Resource, true);
+                        locked = true;
+
+                        if (InterlockedCompareExchange(&fileref->open_count, 0, 0) == 0) {
+                            if (!ExIsResourceAcquiredSharedLite(fcb->Header.PagingIoResource)) {
+                                ExAcquireResourceExclusiveLite(fcb->Header.PagingIoResource, true);
+                                ExReleaseResourceLite(fcb->Header.PagingIoResource);
+                            }
+
+                            CcPurgeCacheSection(FileObject->SectionObjectPointer, NULL, 0, false);
                         }
 
-                        CcPurgeCacheSection(FileObject->SectionObjectPointer, NULL, 0, false);
+                        ExReleaseResourceLite(fcb->Header.Resource);
+                        locked = false;
 
                         TRACE("flushed cache on close (FileObject = %p, fcb = %p, AllocationSize = %I64x, FileSize = %I64x, ValidDataLength = %I64x)\n",
                             FileObject, fcb, fcb->Header.AllocationSize.QuadPart, fcb->Header.FileSize.QuadPart, fcb->Header.ValidDataLength.QuadPart);
