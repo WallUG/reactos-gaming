@@ -219,8 +219,8 @@ InitializeDialog(HWND hwndDlg, PDISPLAY_DEVICEW pDispDevice)
 
     szText[0] = L'\0';
 
-    /* fix wine */
-    //ppObj = Direct3DCreate9(D3D_SDK_VERSION);
+    ZeroMemory(&Identifier, sizeof(Identifier));
+    ppObj = Direct3DCreate9(D3D_SDK_VERSION);
     if (ppObj)
     {
         hResult = IDirect3D9_GetAdapterIdentifier(ppObj, D3DADAPTER_DEFAULT , 2/*D3DENUM_WHQL_LEVEL*/, &Identifier);
