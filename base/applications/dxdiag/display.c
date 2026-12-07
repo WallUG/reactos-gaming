@@ -104,6 +104,8 @@ EnumerateDrivers(PVOID Context, HDEVINFO hList, PSP_DEVINFO_DATA pInfoData)
     SP_DEVINSTALL_PARAMS DeviceInstallParams = {0};
     SP_DRVINFO_DATA DriverInfoData;
     DWORD Result;
+    HWND *hDlgCtrls = (HWND *)Context;
+    WCHAR szVer[60];
 
     DeviceInstallParams.cbSize = sizeof(DeviceInstallParams);
     if (!SetupDiGetDeviceInstallParamsW(hList, pInfoData, &DeviceInstallParams))
@@ -119,6 +121,27 @@ EnumerateDrivers(PVOID Context, HDEVINFO hList, PSP_DEVINFO_DATA pInfoData)
     DriverInfoData.cbSize = sizeof(DriverInfoData);
     if (!SetupDiEnumDriverInfoW(hList, pInfoData, SPDIT_CLASSDRIVER, 0, &DriverInfoData))
         return;
+
+    if (DriverInfoData.DriverVersion)
+    {
+        wsprintfW(szVer, L"%u.%u.%u.%u",
+                  (UINT)((DriverInfoData.DriverVersion >> 16) & 0xffff),
+                  (UINT)(DriverInfoData.DriverVersion & 0xffff),
+                  (UINT)((DriverInfoData.DriverVersion >> 32) & 0xffff),
+                  (UINT)((DriverInfoData.DriverVersion >> 48) & 0xffff));
+        SendMessageW(hDlgCtrls[1], WM_SETTEXT, 0, (LPARAM)szVer);
+    }
+    if (DriverInfoData.DriverDate.dwLowDateTime || DriverInfoData.DriverDate.dwHighDateTime)
+    {
+        SYSTEMTIME SysTime;
+
+        if (FileTimeToSystemTime(&DriverInfoData.DriverDate, &SysTime))
+        {
+            if (GetDateFormatW(LOCALE_USER_DEFAULT, DATE_SHORTDATE, &SysTime,
+                               NULL, szVer, ARRAYSIZE(szVer)))
+                SendMessageW(hDlgCtrls[2], WM_SETTEXT, 0, (LPARAM)szVer);
+        }
+    }
 
     DriverInfoData.cbSize = sizeof(DriverInfoData);
     if (!SetupDiSetSelectedDriverW(hList, pInfoData, &DriverInfoData))
@@ -210,8 +233,6 @@ DisplayPageApplyAdapterInfo(
     const D3DADAPTER_IDENTIFIER9 *Identifier)
 {
     WCHAR text[160];
-    WCHAR path[MAX_PATH];
-    const WCHAR *vendor = NULL;
 
     if (!Identifier)
         return;
@@ -221,18 +242,6 @@ DisplayPageApplyAdapterInfo(
         SendDlgItemMessageW(hwndDlg, IDC_STATIC_ADAPTER_CHIP, WM_SETTEXT, 0,
                             (LPARAM)Identifier->Description);
 
-    if (Identifier->VendorId == 0x10de)
-        vendor = L"NVIDIA Corporation";
-    else if (Identifier->VendorId == 0x1002)
-        vendor = L"Advanced Micro Devices, Inc.";
-    else if (Identifier->VendorId == 0x8086)
-        vendor = L"Intel Corporation";
-    else if (Identifier->VendorId == 0x15ad)
-        vendor = L"VMware, Inc.";
-    if (vendor)
-        SendDlgItemMessageW(hwndDlg, IDC_STATIC_ADAPTER_VENDOR, WM_SETTEXT, 0,
-                            (LPARAM)vendor);
-
     wsprintfW(text, L"%u.%u.%u.%u",
               HIWORD(Identifier->DriverVersion.HighPart),
               LOWORD(Identifier->DriverVersion.HighPart),
@@ -241,13 +250,6 @@ DisplayPageApplyAdapterInfo(
     SendDlgItemMessageW(hwndDlg, IDC_STATIC_ADAPTER_VERSION, WM_SETTEXT, 0,
                         (LPARAM)text);
 
-    if (GetSystemDirectoryW(path, ARRAYSIZE(path)))
-    {
-        wcscat(path, L"\\drivers\\nvlddmkm.sys");
-        if (GetFileModifyTime(path, text, ARRAYSIZE(text)))
-            SendDlgItemMessageW(hwndDlg, IDC_STATIC_ADAPTER_DATE, WM_SETTEXT, 0,
-                                (LPARAM)text);
-    }
 }
 
 static
@@ -332,8 +334,6 @@ InitializeDialog(HWND hwndDlg, PDISPLAY_DEVICEW pDispDevice)
         szFormat[0] = L'\0';
         if (LoadStringW(hInst, IDS_FORMAT_ADAPTER_MODE, szFormat, sizeof(szFormat)/sizeof(WCHAR)))
             szFormat[(sizeof(szFormat)/sizeof(WCHAR))-1] = L'\0';
-        if (!DevMode.dmDisplayFrequency)
-            DevMode.dmDisplayFrequency = 60;
         wsprintfW(szText, szFormat, DevMode.dmPelsWidth, DevMode.dmPelsHeight, DevMode.dmBitsPerPel, DevMode.dmDisplayFrequency);
         SendDlgItemMessageW(hwndDlg, IDC_STATIC_ADAPTER_MODE, WM_SETTEXT, 0, (LPARAM)szText);
     }
