@@ -1182,6 +1182,7 @@ typedef struct _WV_ARG_ENUMVIDPNCOFUNCMODALITY
  */
 #define WV_MAX_BROADCAST_CONTEXT              64
 #define WV_PRIMARY_SEGMENT                    2
+#define WV_PRIMARY_ADDRESS                    0
 #define WV_SETVIDPNSOURCEADDRESS_MODECHANGE   0x1
 
 typedef struct _WV_ARG_SETVIDPNSOURCEADDRESS
@@ -1474,7 +1475,7 @@ DxgkIntWvModeset(
     SourceMode->Format.Graphics.PrimSurfSize.cy = Height;
     SourceMode->Format.Graphics.VisibleRegionSize.cx = Width;
     SourceMode->Format.Graphics.VisibleRegionSize.cy = Height;
-    SourceMode->Format.Graphics.Stride = Width * 4;
+    SourceMode->Format.Graphics.Stride = DxgWddmQueryShadowPitch(Width, Height);
     SourceMode->Format.Graphics.PixelFormat = D3DDDIFMT_X8R8G8B8;
     SourceMode->Format.Graphics.ColorBasis = D3DKMDT_CB_SRGB;
     SourceMode->Format.Graphics.PixelValueAccessMode = D3DKMDT_PVAM_DIRECT;
@@ -1611,6 +1612,30 @@ DxgkIntWvModeset(
     if (!NT_SUCCESS(Status))
         goto FailPrimary;
 
+    /* El commit puede dejar el codec activo. Mantener la fuente oculta hasta
+     * que la primaria asociada tenga todo su contenido inicializado. */
+    if (WvInMiniport(g_MiniportInitData.DxgkDdiSetVidPnSourceVisibility))
+    {
+        WV_DDI SetVisibility = (WV_DDI)g_MiniportInitData.DxgkDdiSetVidPnSourceVisibility;
+        WV_ARG_SETVIDPNSOURCEVISIBILITY VisibilityArg;
+        DXGKRNL_LOCKSTATE LockState;
+
+        VisibilityArg.VidPnSourceId = 0;
+        VisibilityArg.Visible = FALSE;
+        DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
+        Status = SetVisibility(Context, &VisibilityArg);
+        DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
+        DPRINT1("DxgKrnl: wvidpn: fuente oculta para inicializar primaria -> 0x%lx\n",
+                (ULONG)Status);
+        if (!NT_SUCCESS(Status))
+            goto FailPrimary;
+    }
+    else
+    {
+        Status = STATUS_NOT_SUPPORTED;
+        goto FailPrimary;
+    }
+
     /*
      * 7. Donde esta la primaria. Los segmentos, segun QUERYSEGMENT3
      * (descriptores de 48 bytes, WDK 8.1) y numerados desde 1:
@@ -1631,7 +1656,7 @@ DxgkIntWvModeset(
         RtlZeroMemory(&SourceArg, sizeof(SourceArg));
         SourceArg.VidPnSourceId = 0;
         SourceArg.PrimarySegment = WV_PRIMARY_SEGMENT;
-        SourceArg.PrimaryAddress = 0;
+        SourceArg.PrimaryAddress = WV_PRIMARY_ADDRESS;
         SourceArg.hAllocation = Allocation.hAllocation;
         SourceArg.ContextCount = 0;
         SourceArg.Flags = WV_SETVIDPNSOURCEADDRESS_MODECHANGE;
@@ -1651,33 +1676,9 @@ DxgkIntWvModeset(
         goto FailPrimary;
     }
 
-    /* 8. La fuente, visible */
-    if (WvInMiniport(g_MiniportInitData.DxgkDdiSetVidPnSourceVisibility))
-    {
-        WV_DDI SetVisibility = (WV_DDI)g_MiniportInitData.DxgkDdiSetVidPnSourceVisibility;
-        WV_ARG_SETVIDPNSOURCEVISIBILITY VisibilityArg;
-        DXGKRNL_LOCKSTATE LockState;
-
-        VisibilityArg.VidPnSourceId = 0;
-        VisibilityArg.Visible = TRUE;
-
-        DPRINT1("DxgKrnl: wvidpn: SetVidPnSourceVisibility(0, visible)...\n");
-        DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
-        Status = SetVisibility(Context, &VisibilityArg);
-        DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
-        DPRINT1("DxgKrnl: wvidpn: SetVidPnSourceVisibility -> 0x%lx. MIRA EL MONITOR: hay senal?\n",
-                (ULONG)Status);
-        if (!NT_SUCCESS(Status))
-            goto FailPrimary;
-    }
-    else
-    {
-        Status = STATUS_NOT_SUPPORTED;
-        goto FailPrimary;
-    }
-
-    /* 9. Contenido: la primaria de un color (rojo) a traves de la GPU */
-    Status = WvFillPrimary(Context, Allocation.hAllocation, Width, Height, 0x00FF0000);
+    /* Inicializar toda la primaria antes de hacerla visible. WvFillPrimary
+     * habilita la fuente solo despues de completar el Fill y preparar Present. */
+    Status = WvFillPrimary(Context, Allocation.hAllocation, Width, Height, 0);
     if (!NT_SUCCESS(Status))
     {
         if (g_WvShadowGpuReady || g_WvPresentContext)
@@ -1908,7 +1909,7 @@ static ULONG g_WvSavedPteBytes;
 static ULONGLONG g_WvSavedPteAddr;
 
 /* Manda a la GPU lo que el miniport escribio en [Start, End) del buffer */
-static ULONGLONG g_WvActiveScanBase = 0;
+static ULONGLONG g_WvActiveScanBase = WV_PRIMARY_ADDRESS;
 static BOOLEAN g_WvBootDone = FALSE;
 
 static
@@ -1965,8 +1966,6 @@ WvSubmitPaging(
 
 
 static BOOLEAN g_WvGpuReachable;
-static BOOLEAN g_WvMoveScanout = TRUE;
-static ULONG g_WvScanoutBase = 0x300000;
 
 
 /*
@@ -2418,9 +2417,9 @@ WvFillPrimary(
         Arg.Operation = WV_OP_FILL;
         Arg.Fill.hAllocation = hPrimary;
         Arg.Fill.FillSize = FillSize;
-        Arg.Fill.FillPattern = 0x00ABCDEF;
+        Arg.Fill.FillPattern = Color;
         Arg.Fill.Destination.SegmentId = WV_PRIMARY_SEGMENT;
-        Arg.Fill.Destination.SegmentAddress = 0x300000;
+        Arg.Fill.Destination.SegmentAddress = WV_PRIMARY_ADDRESS;
 
         Status = WvBuildAndSubmit(Context, &Arg, "residency de la primaria");
         g_WvPrimaryForExp = hPrimary;
@@ -2487,52 +2486,32 @@ WvFillPrimary(
     if (!g_WvShadowGpuReady && g_WvShadowGpuBlocked)
         return NT_SUCCESS(LastFailStatus) ? STATUS_UNSUCCESSFUL : LastFailStatus;
 
-    /*
-     * 3. Presentacion (10.42, estado final).
-     *
-     * - La GPU presenta: el scanout esta en la VRAM fisica g_WvScanoutBase (0x300000).
-     * - La CPU prepara la superficie (via C): copia la sombra a la VRAM por PRAMIN con el swizzle de
-     *   la base 0x300000; solo los bloques de 8 KB que cambian, y refresco completo en la pasada 8 y
-     *   cada 512.
-     * - Respaldo: si el scanout no se puede mover (la GPU no llega a la VRAM) el blit por CPU va a la
-     *   primaria 0x0, que se ve bien.
-     */
+    /* La primaria y el scanout comparten una unica direccion dentro del
+     * segmento. El Fill anterior ya dejo esa allocation completamente
+     * inicializada; solo ahora se permite al codec explorarla. */
     {
         ULONG Tick = 0;
         ULONG Total = 0;
-        ULONGLONG ScanBase = 0;
+        ULONGLONG ScanBase = WV_PRIMARY_ADDRESS;
+        WV_DDI SetVisibility = (WV_DDI)g_MiniportInitData.DxgkDdiSetVidPnSourceVisibility;
+        WV_ARG_SETVIDPNSOURCEVISIBILITY VisibilityArg;
+        DXGKRNL_LOCKSTATE LockState;
 
-        if (g_WvMoveScanout && g_WvGpuReachable && hPrimary && WvInMiniport(g_MiniportInitData.DxgkDdiSetVidPnSourceAddress))
-        {
-            WV_ARG_SETVIDPNSOURCEADDRESS Move;
-            DXGKRNL_LOCKSTATE LockState;
-            NTSTATUS MoveStatus;
-
-            RtlZeroMemory(&Move, sizeof(Move));
-            Move.VidPnSourceId = 0;
-            Move.PrimarySegment = WV_PRIMARY_SEGMENT;
-            Move.PrimaryAddress = g_WvScanoutBase;
-            Move.hAllocation = hPrimary;
-            Move.Flags = WV_SETVIDPNSOURCEADDRESS_MODECHANGE;
-            DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
-            MoveStatus = ((WV_DDI)g_MiniportInitData.DxgkDdiSetVidPnSourceAddress)(Context, &Move);
-            DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
-            DPRINT1("DxgKrnl: wvidpn: SCANOUT movido a la fisica 0x%lx (segmento %lu): SetVidPnSourceAddress -> 0x%lx\n",
-                    g_WvScanoutBase, (ULONG)WV_PRIMARY_SEGMENT, (ULONG)MoveStatus);
-            if (NT_SUCCESS(MoveStatus))
-            {
-                ULONG PitchBytes = g_WvShadowPitch ? g_WvShadowPitch : (Width * sizeof(ULONG));
-                ScanBase = g_WvScanoutBase;
-                /* La cache del frente ya no vale: se vuelca todo a la nueva base. */
-                RtlFillMemory(g_WvFront, (SIZE_T)PitchBytes * Height, 0xA5);
-            }
-            else if (g_WvShadowGpuReady || g_WvShadowGpuBlocked)
-            {
-                return MoveStatus;
-            }
-        }
+        if (!WvInMiniport(SetVisibility))
+            return STATUS_NOT_SUPPORTED;
 
         g_WvActiveScanBase = ScanBase;
+        RtlZeroMemory(&VisibilityArg, sizeof(VisibilityArg));
+        VisibilityArg.VidPnSourceId = 0;
+        VisibilityArg.Visible = TRUE;
+        DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
+        Status = SetVisibility(Context, &VisibilityArg);
+        DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
+        DPRINT1("DxgKrnl: wvidpn: fuente visible con primaria inicializada -> 0x%lx\n",
+                (ULONG)Status);
+        if (!NT_SUCCESS(Status))
+            return Status;
+
         g_WvBootDone = TRUE;
         InterlockedExchange(&g_WvModesetInProgress, 0);
 
@@ -2718,7 +2697,7 @@ WvAllocateShadow(
 
     for (Index = 0; Index < TotalPixels; Index++)
     {
-        Shadow[Index] = 0x00203060;
+        Shadow[Index] = 0;
         Front[Index] = 0xFFFFFFFF;
     }
 
@@ -2853,7 +2832,7 @@ WvDestroyPrimary(VOID)
     g_WvPrimarySize = 0;
     g_WvPrimaryPrivateData = NULL;
     g_WvPrimaryPrivateSize = 0;
-    g_WvActiveScanBase = 0;
+    g_WvActiveScanBase = WV_PRIMARY_ADDRESS;
     DxgIntLockRelease(&g_DxgkrnlMiniportLock, &LockState);
     return STATUS_SUCCESS;
 }
@@ -2864,7 +2843,6 @@ NTAPI
 WvModesetThread(
     _In_ PVOID Parameter)
 {
-    LARGE_INTEGER Delay;
     ULONG LastGoodTargetId = 0;
     ULONG LastGoodWidth = 0;
     ULONG LastGoodHeight = 0;
@@ -2876,9 +2854,9 @@ WvModesetThread(
      * que cualquier llamada a IRQL elevada pueda invocarlos. */
     WvEnsurePointerWorkInitialized();
 
-    /* Solo el primer modo espera al START. Un hotplug no vuelve a esperar. */
-    Delay.QuadPart = -5LL * 10000000LL;
-    KeDelayExecutionThread(KernelMode, FALSE, &Delay);
+    /* StartDevice ya ha terminado antes de programar este trabajo. No hay
+     * ninguna espera temporal: cada DDI y cada envio se sincroniza por su
+     * estado o por su fence. */
 
     for (;;)
     {
