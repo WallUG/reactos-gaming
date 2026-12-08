@@ -10,8 +10,47 @@
 #include "precomp.h"
 
 #include <d3d9.h>
+#include <d3dkmthk.h>
 
 static const GUID DISPLAY_GUID = { 0x67685559, 0x3106, 0x11D0, { 0xB9, 0x71, 0x00, 0xAA, 0x00, 0x34, 0x2F, 0x9F } };
+
+static
+BOOL
+DisplayQueryAdapterInfo(
+    D3DKMT_HANDLE Adapter,
+    KMTQUERYADAPTERINFOTYPE Type,
+    PVOID Data,
+    UINT DataSize)
+{
+    D3DKMT_QUERYADAPTERINFO Query;
+
+    ZeroMemory(&Query, sizeof(Query));
+    Query.hAdapter = Adapter;
+    Query.Type = Type;
+    Query.pPrivateDriverData = Data;
+    Query.PrivateDriverDataSize = DataSize;
+    return D3DKMTQueryAdapterInfo(&Query) == 0;
+}
+
+static
+VOID
+DisplaySetTextOrNotApplicable(
+    HWND hwndDlg,
+    INT ControlId,
+    LPCWSTR Text)
+{
+    WCHAR NotApplicable[48];
+
+    if (Text && Text[0])
+    {
+        SendDlgItemMessageW(hwndDlg, ControlId, WM_SETTEXT, 0, (LPARAM)Text);
+        return;
+    }
+
+    NotApplicable[0] = L'\0';
+    LoadStringW(hInst, IDS_NOT_APPLICABLE, NotApplicable, ARRAYSIZE(NotApplicable));
+    SendDlgItemMessageW(hwndDlg, ControlId, WM_SETTEXT, 0, (LPARAM)NotApplicable);
+}
 
 BOOL
 GetFileModifyTime(LPCWSTR pFullPath, WCHAR * szTime, int szTimeSize)
@@ -237,10 +276,14 @@ DisplayPageApplyAdapterInfo(
     if (!Identifier)
         return;
 
-    /* Estos datos no dependen de que el INF tenga entradas completas. */
-    if (Identifier->Description[0])
+    /* Description es ANSI en D3DADAPTER_IDENTIFIER9, no una cadena WCHAR. */
+    if (Identifier->Description[0] &&
+        MultiByteToWideChar(CP_ACP, 0, Identifier->Description, -1,
+                            text, ARRAYSIZE(text)) > 0)
+    {
         SendDlgItemMessageW(hwndDlg, IDC_STATIC_ADAPTER_CHIP, WM_SETTEXT, 0,
-                            (LPARAM)Identifier->Description);
+                            (LPARAM)text);
+    }
 
     wsprintfW(text, L"%u.%u.%u.%u",
               HIWORD(Identifier->DriverVersion.HighPart),
@@ -260,10 +303,12 @@ InitializeDialog(HWND hwndDlg, PDISPLAY_DEVICEW pDispDevice)
     WCHAR szFormat[30];
     HKEY hKey;
     HWND hDlgCtrls[5];
-    DWORD dwMemory;
     DEVMODEW DevMode;
     IDirect3D9 * ppObj = NULL;
     D3DADAPTER_IDENTIFIER9 Identifier;
+    D3DKMT_OPENADAPTERFROMGDIDISPLAYNAME OpenAdapter;
+    D3DKMT_CLOSEADAPTER CloseAdapter;
+    D3DKMT_HANDLE Adapter = 0;
     HRESULT hResult;
     BOOL haveIdentifier = FALSE;
 
@@ -296,34 +341,83 @@ InitializeDialog(HWND hwndDlg, PDISPLAY_DEVICEW pDispDevice)
     szText[(sizeof(szText)/sizeof(WCHAR))-1] = L'\0';
     SendDlgItemMessageW(hwndDlg, IDC_STATIC_ADAPTER_LOGO, WM_SETTEXT, 0, (LPARAM)szText);
 
-    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, &pDispDevice->DeviceKey[18], 0, KEY_READ, &hKey) != ERROR_SUCCESS)
-        return FALSE;
+    DisplaySetTextOrNotApplicable(hwndDlg, IDC_STATIC_ADAPTER_CHIP, NULL);
+    DisplaySetTextOrNotApplicable(hwndDlg, IDC_STATIC_ADAPTER_DAC, NULL);
+    DisplaySetTextOrNotApplicable(hwndDlg, IDC_STATIC_ADAPTER_MEM, NULL);
+    DisplaySetTextOrNotApplicable(hwndDlg, IDC_STATIC_ADAPTER_MINIVDD, NULL);
+    DisplaySetTextOrNotApplicable(hwndDlg, IDC_STATIC_ADAPTER_VDD, NULL);
+    DisplaySetTextOrNotApplicable(hwndDlg, IDC_STATIC_ADAPTER_DDI, NULL);
 
-    if (GetRegValue(hKey, NULL, L"HardwareInformation.ChipType", REG_BINARY, szText, sizeof(szText)))
-    {
-        /* set chip type */
-        SendDlgItemMessageW(hwndDlg, IDC_STATIC_ADAPTER_CHIP, WM_SETTEXT, 0, (LPARAM)szText);
-    }
+    ZeroMemory(&OpenAdapter, sizeof(OpenAdapter));
+    StringCchCopyW(OpenAdapter.DeviceName, ARRAYSIZE(OpenAdapter.DeviceName),
+                   pDispDevice->DeviceName);
+    if (D3DKMTOpenAdapterFromGdiDisplayName(&OpenAdapter) == 0)
+        Adapter = OpenAdapter.hAdapter;
 
-    if (GetRegValue(hKey, NULL, L"HardwareInformation.DacType", REG_BINARY, szText, sizeof(szText)))
+    if (Adapter)
     {
-        /* set DAC type */
-        SendDlgItemMessageW(hwndDlg, IDC_STATIC_ADAPTER_DAC, WM_SETTEXT, 0, (LPARAM)szText);
-    }
+        D3DKMT_ADAPTERREGISTRYINFO RegistryInfo;
+        D3DKMT_SEGMENTSIZEINFO SegmentInfo;
+        D3DKMT_UMDFILENAMEINFO UmdInfo;
+        ULONG DdiVersion;
 
-    if (GetRegValue(hKey, NULL, L"HardwareInformation.MemorySize", REG_BINARY, (LPWSTR)&dwMemory, sizeof(dwMemory)))
-    {
-        /* set chip memory size */
-        if (dwMemory > (1048576))
+        ZeroMemory(&RegistryInfo, sizeof(RegistryInfo));
+        if (DisplayQueryAdapterInfo(Adapter, KMTQAITYPE_ADAPTERREGISTRYINFO,
+                                    &RegistryInfo, sizeof(RegistryInfo)))
         {
-            /* buggy ATI driver requires that */
-            dwMemory /= 1048576;
+            DisplaySetTextOrNotApplicable(hwndDlg, IDC_STATIC_ADAPTER_CHIP,
+                                          RegistryInfo.ChipType);
+            DisplaySetTextOrNotApplicable(hwndDlg, IDC_STATIC_ADAPTER_DAC,
+                                          RegistryInfo.DacType);
         }
-        szFormat[0] = L'\0';
-        if (LoadStringW(hInst, IDS_FORMAT_ADAPTER_MEM, szFormat, sizeof(szFormat)/sizeof(WCHAR)))
-            szFormat[(sizeof(szFormat)/sizeof(WCHAR))-1] = L'\0';
-        wsprintfW(szText, szFormat, dwMemory);
-        SendDlgItemMessageW(hwndDlg, IDC_STATIC_ADAPTER_MEM, WM_SETTEXT, 0, (LPARAM)szText);
+
+        ZeroMemory(&SegmentInfo, sizeof(SegmentInfo));
+        if (DisplayQueryAdapterInfo(Adapter, KMTQAITYPE_GETSEGMENTSIZE,
+                                    &SegmentInfo, sizeof(SegmentInfo)) &&
+            SegmentInfo.DedicatedVideoMemorySize)
+        {
+            ULONGLONG MemoryMb = (SegmentInfo.DedicatedVideoMemorySize + (512 * 1024)) / (1024 * 1024);
+
+            szFormat[0] = L'\0';
+            LoadStringW(hInst, IDS_FORMAT_ADAPTER_MEM, szFormat, ARRAYSIZE(szFormat));
+            wsprintfW(szText, szFormat, (UINT)MemoryMb);
+            DisplaySetTextOrNotApplicable(hwndDlg, IDC_STATIC_ADAPTER_MEM, szText);
+        }
+
+        ZeroMemory(&UmdInfo, sizeof(UmdInfo));
+        UmdInfo.Version = KMTUMDVERSION_DX9;
+        if (DisplayQueryAdapterInfo(Adapter, KMTQAITYPE_UMDRIVERNAME,
+                                    &UmdInfo, sizeof(UmdInfo)))
+        {
+            DisplaySetTextOrNotApplicable(hwndDlg, IDC_STATIC_ADAPTER_VDD,
+                                          UmdInfo.UmdFileName);
+        }
+
+        DdiVersion = 0;
+        if (DisplayQueryAdapterInfo(Adapter, KMTQAITYPE_DRIVERVERSION,
+                                    &DdiVersion, sizeof(DdiVersion)))
+        {
+            wsprintfW(szText, L"WDDM %u.%u", DdiVersion / 1000,
+                      (DdiVersion % 1000) / 100);
+            DisplaySetTextOrNotApplicable(hwndDlg, IDC_STATIC_ADAPTER_DDI, szText);
+        }
+    }
+
+    hKey = NULL;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, &pDispDevice->DeviceKey[18], 0,
+                      KEY_READ, &hKey) == ERROR_SUCCESS)
+    {
+        if (GetRegValue(hKey, NULL, L"Service", REG_SZ, szText, sizeof(szText)) &&
+            szText[0])
+        {
+            WCHAR MiniVdd[MAX_PATH];
+
+            StringCchCopyW(MiniVdd, ARRAYSIZE(MiniVdd), szText);
+            if (!wcsstr(MiniVdd, L".sys"))
+                StringCchCatW(MiniVdd, ARRAYSIZE(MiniVdd), L".sys");
+            DisplaySetTextOrNotApplicable(hwndDlg, IDC_STATIC_ADAPTER_MINIVDD, MiniVdd);
+        }
+        RegCloseKey(hKey);
     }
 
     /* retrieve current display mode */
@@ -357,6 +451,13 @@ InitializeDialog(HWND hwndDlg, PDISPLAY_DEVICEW pDispDevice)
     DisplayPageSetDeviceDetails(hDlgCtrls, &GUID_DEVCLASS_DISPLAY, NULL);
     if (haveIdentifier)
         DisplayPageApplyAdapterInfo(hwndDlg, &Identifier);
+
+    if (Adapter)
+    {
+        ZeroMemory(&CloseAdapter, sizeof(CloseAdapter));
+        CloseAdapter.hAdapter = Adapter;
+        D3DKMTCloseAdapter(&CloseAdapter);
+    }
     return TRUE;
 }
 

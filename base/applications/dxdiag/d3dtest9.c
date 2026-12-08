@@ -11,10 +11,17 @@
 
 BOOL D3D9Test(GUID *lpDevice, HWND hWnd)
 {
+    static const D3DCOLOR Colors[] =
+    {
+        D3DCOLOR_XRGB(255, 0, 0),
+        D3DCOLOR_XRGB(0, 255, 0),
+        D3DCOLOR_XRGB(0, 0, 255)
+    };
     IDirect3D9 *d3d = NULL;
     IDirect3DDevice9 *device = NULL;
     D3DPRESENT_PARAMETERS pp;
-    HRESULT hr;
+    HRESULT hr = D3D_OK;
+    ULONG Index;
 
     UNREFERENCED_PARAMETER(lpDevice);
 
@@ -39,10 +46,18 @@ BOOL D3D9Test(GUID *lpDevice, HWND hWnd)
         return FALSE;
     }
 
-    hr = IDirect3DDevice9_Clear(device, 0, NULL, D3DCLEAR_TARGET,
-                                D3DCOLOR_XRGB(0, 128, 0), 0.0f, 0);
-    if (SUCCEEDED(hr))
-        hr = IDirect3DDevice9_Present(device, NULL, NULL, NULL, NULL);
+    for (Index = 0; Index < ARRAYSIZE(Colors) && SUCCEEDED(hr); Index++)
+    {
+        hr = IDirect3DDevice9_Clear(device, 0, NULL, D3DCLEAR_TARGET,
+                                    Colors[Index], 0.0f, 0);
+        if (SUCCEEDED(hr))
+            hr = IDirect3DDevice9_Present(device, NULL, NULL, NULL, NULL);
+        if (SUCCEEDED(hr))
+        {
+            UpdateWindow(hWnd);
+            Sleep(300);
+        }
+    }
 
     IDirect3DDevice9_Release(device);
     IDirect3D9_Release(d3d);

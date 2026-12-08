@@ -311,7 +311,9 @@ DirectSoundTest(HWND hDlg)
 
     ZeroMemory(&desc, sizeof(desc));
     desc.dwSize = sizeof(desc);
-    desc.dwFlags = DSBCAPS_PRIMARYBUFFER;
+    /* Un primary buffer no acepta formato ni tamaño arbitrarios. Para el
+     * tono se usa un secondary buffer PCM con ambos campos explícitos. */
+    desc.dwFlags = 0;
     desc.dwBufferBytes = SampleBytes;
     desc.lpwfxFormat = &format;
     hr = IDirectSound8_CreateSoundBuffer(ds, &desc, &buffer, NULL);
@@ -322,12 +324,15 @@ DirectSoundTest(HWND hDlg)
     if (FAILED(hr))
         goto Done;
 
-    for (i = 0; i < s1 / 2; i++)
+    for (i = 0; i < (s1 + s2) / 2; i++)
     {
         static const double Step = 6.28318530717958647692 / 220.0;
-        short *samples = (short *)p1;
+        short sample = (short)(12000 * sin(i * Step));
 
-        samples[i] = (short)(12000 * sin(i * Step));
+        if (i < s1 / 2)
+            ((short *)p1)[i] = sample;
+        else
+            ((short *)p2)[i - s1 / 2] = sample;
     }
     IDirectSoundBuffer_Unlock(buffer, p1, s1, p2, s2);
     p1 = p2 = NULL;
