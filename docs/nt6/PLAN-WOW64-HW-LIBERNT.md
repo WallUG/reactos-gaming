@@ -108,3 +108,36 @@ Es decir: **el sistema base amd64 existe y arranca hasta el primer proceso**, pe
 Después apareció `0x50` al destruir el primer proceso. El barrido diagnóstico añadido en `MmDeleteProcessAddressSpace` leía tablas recursivas y accedía a una dirección no mapeada. Se retiró ese barrido en `a8d17448244`; la liberación original del espacio permanece intacta.
 
 La imagen resultante arranca `smss`, `csrss` y `winlogon`, y continúa con la inicialización del escritorio y de los servicios, sin `0x71` ni `0x50`. La siguiente fase vuelve a ser la del plan de la sección 7: PEB32/TEB32 y la creación de procesos i386, antes de importar `dll/win32/wow64*` y el build anidado para `SysWOW64`.
+
+## 10. Fase 1 de WoW64: PEB32/TEB32 y detección por máquina de la imagen
+
+Commit `52866875010`. Modelo NT5 del árbol (`PspCreateProcess`/`PspCreateThread`), con LiberNT como referencia (`ntos/ps/psprocess.c` `PspCreateWow64Process`, `ntos/mm/nt/ntprocess.c` `MmCreatePeb32`/`MmCreateTeb`). El runtime de 32 bits **no** se activa: `BUILD_WOW64_ENABLED` sigue sin definirse y no hay `SysWOW64`.
+
+Qué hace:
+
+- **Detección.** `PspCreateProcess`, tras `MmCreatePeb`, pide la información de imagen de la sección (`MmGetSectionImageInformation`, nueva en `mm/ARM3/section.c`). Si la máquina es `IMAGE_FILE_MACHINE_I386`, crea `WOW64_PROCESS` (`Peb`, `Machine`) y el PEB32. Solo en `_WIN64`.
+- **PEB32.** `MmCreatePeb32` reserva una página por debajo de `MM_HIGHEST_USER_ADDRESS_WOW64` (2 GB). Copia los valores del PEB nativo, que ya incluyen las correcciones de la cabecera de la imagen. Vuelve a mapear las tablas NLS por debajo de 2 GB (zero bits 33) y apunta a ellas los dos PEB. Pone `WOW64INFO` (página, máquina nativa, máquina emulada) y detrás el array de heaps de 32 bits.
+- **TEB32.** En un proceso WoW64, `MmCreateTeb` reserva el TEB nativo más el TEB32 en el mismo bloque, por debajo de 2 GB, con el TEB32 a `ROUND_TO_PAGES(sizeof(TEB))` (0x2000). `Teb->NtTib.ExceptionList` apunta al TEB32, como en Windows. El TEB32 tiene `Self`, `ClientId`/`RealClientId`, PEB32, `CurrentLocale` y `StaticUnicodeString`, y guarda en `GdiBatchCount` la dirección del TEB nativo. Además rellena `WowTebOffset` en los dos sentidos. `MmDeleteTeb` libera el bloque entero.
+- **Consulta y liberación.** `ProcessWow64Information` devuelve la dirección del PEB32, o 0 para un proceso nativo; se retira el "two-part hack" con el centinela `1`. `PspDeleteProcess` libera `WOW64_PROCESS`.
+- **`MmCreatePeb` con imágenes PE32.** En un kernel de 64 bits, `RtlImageNtHeader` devuelve la vista de 64 bits. Para una imagen PE32 se leían mal `Subsystem`, `Win32VersionValue` y la load config. Ahora se elige la vista según `OptionalHeader.Magic`. En i386 no cambia nada.
+
+**Diseños.** Las cabeceras NDK de este árbol describen el PEB/TEB de NT 5.2 (`NTDDI_VERSION=0x05020400` en kernel y `ntdll`), pero el runtime de Wine/LiberNT usa el diseño de Windows 10/11. `sdk/include/reactos/wow64shared.h` fija lo que el runtime necesita encontrar:
+
+- `WOW64INFO` va a `0x488` del PEB32 (`sizeof(PEB32)` de Windows 11 según `win11_x64.c` de LiberNT; el runtime hace `(WOW64INFO *)(peb32 + 1)`).
+- `WowTebOffset` va a `0x180C` del TEB y a `0xFDC` del TEB32 (`sdk/include/ndk/tests/win10_x64.c` de este árbol).
+- Medido con el compilador amd64: `sizeof(TEB)` es `0x17D8`, `sizeof(TEB32)` es `0xFBC` y `sizeof(PEB32)` es `0x230` en NT 5.2. Por eso esas posiciones quedan detrás de las estructuras y no pisan ningún campo; lo comprueban `C_ASSERT`. Los campos comunes coinciden con Windows 10 (`TlsSlots` `0x1480`/`0xE10`, `GdiBatchCount` `0x1740`/`0xF70`, `DeallocationStack` del TEB32 `0xE0C`).
+- Al importar el runtime hay que traer también el `PEB32` con `ExtendedFeatureDisableMask` de `sdk/include/wine/winternl.h` de LiberNT: el de este árbol mide `0x480`.
+
+**Validado:**
+
+- `ninja ntoskrnl ntkrnlmp` en amd64 y en un build i386 aparte (`~/build-nt6-i386-check`): 0 errores.
+- `ninja bootcd` amd64: 0 fallos.
+- Arranque en QEMU x64 (`-accel kvm -cpu qemu64 -M q35 -m 2048 -smp 1`, 300 s): mismos mensajes que la referencia `/tmp/opencode/wow64-amd64-no-diag.log`. Aparecen `BOOT DRIVERS LOADED`, winlogon, `wkssvc`, `browser` y las extensiones del shell, sin `Fatal System Error`, asserts ni `kdb`. Evidencia: `/tmp/opencode/wow64-amd64-peb32.log`.
+
+**No validado todavía.** La ruta i386 en sí: ningún proceso PE32 se ha creado aún en la imagen amd64.
+
+**Pendiente (fase 2).**
+
+- Prueba que cree un proceso desde una imagen PE32 (sección `SEC_IMAGE`, `NtCreateProcess`, hilo suspendido) y lea PEB32, `WOW64INFO` y TEB32 desde fuera.
+- Pila de 32 bits del TEB32 (`StackBase`/`StackLimit`/`DeallocationStack`) y área de CPU del runtime (`TlsSlots[WOW64_TLS_CPURESERVED]`). En el modelo NT5 la crea quien llama a `NtCreateThread`.
+- `SystemSupportedProcessorArchitectures` (no existe `NtQuerySystemInformationEx`).
