@@ -247,6 +247,15 @@ DisplayPageSetDeviceDetails(HWND * hDlgCtrls, LPCGUID classGUID, LPGUID * device
             if (SetupDiGetDeviceRegistryPropertyW(hInfo, &InfoData, SPDRP_MFG, NULL, (PBYTE)szText, sizeof(szText), NULL))
                 SendMessageW(hDlgCtrls[1], WM_SETTEXT, 0, (LPARAM)szText);
 
+            /* El Mini-VDD es el servicio kernel del adaptador instalado. */
+            if (SetupDiGetDeviceRegistryPropertyW(hInfo, &InfoData, SPDRP_SERVICE,
+                                                  NULL, (PBYTE)szText, sizeof(szText), NULL))
+            {
+                if (!wcsstr(szText, L".sys"))
+                    StringCchCatW(szText, ARRAYSIZE(szText), L".sys");
+                SendMessageW(hDlgCtrls[5], WM_SETTEXT, 0, (LPARAM)szText);
+            }
+
             /* FIXME
              * we currently enumerate only the first adapter
              */
@@ -302,7 +311,7 @@ InitializeDialog(HWND hwndDlg, PDISPLAY_DEVICEW pDispDevice)
     WCHAR szText[100];
     WCHAR szFormat[30];
     HKEY hKey;
-    HWND hDlgCtrls[5];
+    HWND hDlgCtrls[6];
     DEVMODEW DevMode;
     IDirect3D9 * ppObj = NULL;
     D3DADAPTER_IDENTIFIER9 Identifier;
@@ -447,6 +456,7 @@ InitializeDialog(HWND hwndDlg, PDISPLAY_DEVICEW pDispDevice)
     hDlgCtrls[2] = GetDlgItem(hwndDlg, IDC_STATIC_ADAPTER_DRIVER);
     hDlgCtrls[3] = GetDlgItem(hwndDlg, IDC_STATIC_ADAPTER_VERSION);
     hDlgCtrls[4] = GetDlgItem(hwndDlg, IDC_STATIC_ADAPTER_DATE);
+    hDlgCtrls[5] = GetDlgItem(hwndDlg, IDC_STATIC_ADAPTER_MINIVDD);
 
     DisplayPageSetDeviceDetails(hDlgCtrls, &GUID_DEVCLASS_DISPLAY, NULL);
     if (haveIdentifier)
