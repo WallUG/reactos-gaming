@@ -243,6 +243,43 @@ DxgIntCloseAdapter(
     return STATUS_SUCCESS;
 }
 
+/* Los handles D3DKMT pertenecen al proceso que los abrio. Windows los cierra
+ * al terminar ese proceso; conservar aqui los de un juego que ha fallado
+ * agotaba la tabla y dejaba ademas estado VidPn de un propietario muerto. */
+VOID
+NTAPI
+DxgIntProcessNotify(
+    _In_ HANDLE ParentId,
+    _In_ HANDLE ProcessId,
+    _In_ BOOLEAN Create)
+{
+    ULONG Index;
+
+    UNREFERENCED_PARAMETER(ParentId);
+    if (Create)
+        return;
+
+    for (Index = 0; Index < DXGKRNL_MAX_ADAPTERS; Index++)
+    {
+        D3DKMT_CLOSEADAPTER Close;
+        NTSTATUS Status;
+
+        if (!DxgAdapters[Index].InUse ||
+            DxgAdapters[Index].OwnerProcessId != ProcessId)
+        {
+            continue;
+        }
+
+        Close.hAdapter = DXGKRNL_ADAPTER_HANDLE_TAG | (Index + 1);
+        Status = DxgIntCloseAdapter(&Close);
+        if (!NT_SUCCESS(Status))
+        {
+            DPRINT1("DxgKrnl: cierre de adaptador %lu al terminar pid %p fallo 0x%lx\n",
+                    Index, ProcessId, (ULONG)Status);
+        }
+    }
+}
+
 /*
  * DxgIntFindDevice: the entry of the table of devices of a handle, or NULL
  * when the handle is not one of ours.

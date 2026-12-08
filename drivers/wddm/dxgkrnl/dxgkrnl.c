@@ -82,6 +82,7 @@ DxgIntLockRelease(
 PDEVICE_OBJECT g_DxgkrnlDeviceObject = NULL;
 PDEVICE_OBJECT g_DxgkrnlAdapterPdo = NULL;
 PDEVICE_OBJECT g_DxgkrnlAdapterFdo = NULL;
+static BOOLEAN g_DxgProcessNotifyRegistered = FALSE;
 WCHAR g_DxgkrnlMiniportName[64] = {0};
 
 static
@@ -900,6 +901,12 @@ DxgkDriverUnload(
 
     DPRINT1("DxgKrnl: Unload\n");
 
+    if (g_DxgProcessNotifyRegistered)
+    {
+        PsSetCreateProcessNotifyRoutine(DxgIntProcessNotify, TRUE);
+        g_DxgProcessNotifyRegistered = FALSE;
+    }
+
     /* No se llama a StopDevice/RemoveDevice del miniport: al descargar
        dxgkrnl no hay forma de saber si el miniport sigue cargado y sus
        punteros DDI podrian estar colgando. */
@@ -1657,6 +1664,16 @@ DriverEntry(
     /* El compositor (R4b): su estado y su recurso. */
     DxgIntCompositorInitialize();
     DxgkIntCallbacksInit();
+
+    Status = PsSetCreateProcessNotifyRoutine(DxgIntProcessNotify, FALSE);
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("DxgKrnl: no se pudo registrar la limpieza por proceso: 0x%lx\n", Status);
+    }
+    else
+    {
+        g_DxgProcessNotifyRegistered = TRUE;
+    }
 
     /* Sin miniport aun: solo registra dispatches base para carga manual `sc start` */
     DriverObject->DriverExtension->AddDevice = DxgkAddDevice;

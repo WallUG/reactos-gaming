@@ -29,7 +29,7 @@ typedef struct _DXGKRNL_FDO_EXTENSION
  * mode.
  */
 #define DXGKRNL_ADAPTER_HANDLE_TAG 0x0d3a0000
-#define DXGKRNL_MAX_ADAPTERS 16
+#define DXGKRNL_MAX_ADAPTERS 64
 
 /*
  * El device de un adaptador es un token de una tabla de este driver tambien,
@@ -757,6 +757,13 @@ DxgIntFindAdapter(
 DXGKRNL_DEVICE_ENTRY*
 DxgIntFindDevice(
     _In_ D3DKMT_HANDLE hDevice);
+
+VOID
+NTAPI
+DxgIntProcessNotify(
+    _In_ HANDLE ParentId,
+    _In_ HANDLE ProcessId,
+    _In_ BOOLEAN Create);
 
 extern DXGKRNL_ADAPTER_ENTRY DxgAdapters[DXGKRNL_MAX_ADAPTERS];
 extern DXGKRNL_DEVICE_ENTRY DxgDevices[DXGKRNL_MAX_DEVICES];
