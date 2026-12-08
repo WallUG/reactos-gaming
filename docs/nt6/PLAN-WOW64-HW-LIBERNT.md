@@ -88,6 +88,12 @@ El orden con mejor relación coste/beneficio: primero llevar `storport` a la API
 5. Probar con un proceso i386 trivial (`cmd.exe` de 32 bits) dentro del arnés de regresión (`tools/nt6/regtest.py`, imagen `bootregtest`), ya con QEMU `-M q35`.
 6. Después: xHCI, NVMe y SD sobre amd64, donde las cabeceras de Windows 8+ ya son las nativas.
 
-## 8. Resultado de la build completa
+## 8. Resultado de la build completa (amd64)
 
-(Pendiente: se completa cuando termine `ninja -k 0` en `~/build-nt6-amd64`.)
+`ninja -k 0` terminó: **10 453 de 10 787 pasos correctos, 334 fallos**, y por eso no se generó `bootcd.iso` amd64:
+
+- 328 ficheros de `win32ss/dwm/milcore` (el DWM propio; no se investigó la causa).
+- 5 ficheros de `drivers/wddm/dxgkrnl` (`dxgkrnlcb.c`, `dxgwvidpn.c`, `dxgwddm.c`, `dxgkrnl_stubs.c`, `dxgcompositor.c`): `C_ASSERT` de tamaño de estructura negativo en `ntdef.h:893`, es decir, el driver WDDM asume el diseño de 32 bits.
+- `ntkrnlmp.exe` (kernel SMP): referencia sin resolver a `KeFlushSingleTb`, la función de TLB que se añadió para SMP i386 y que no existe en amd64.
+
+El resto del sistema (todos los `dll`, `win32k`, `base`, controladores y herramientas) **compila para amd64**. El siguiente paso real es cerrar esos tres puntos y generar el `bootcd` amd64 para ver si arranca en QEMU x64.
