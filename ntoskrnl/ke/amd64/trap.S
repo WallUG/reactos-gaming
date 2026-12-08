@@ -862,7 +862,9 @@ PUBLIC KiSystemCallEntry64
 
 GLOBAL_LABEL KiSystemCall64Again
 
-    /* Call the C-handler (will enable interrupts) */
+    /* Pasar el marco explicitamente. La intrinseca del compilador calcula una
+     * direccion incorrecta con el prologo personalizado de esta entrada. */
+    lea rcx, [rsp + MAX_SYSCALL_PARAM_SIZE]
     call KiSystemCallHandler
 
     /* The return value from KiSystemCallHandler is the address of the Nt-function */

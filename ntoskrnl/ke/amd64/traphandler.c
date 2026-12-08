@@ -135,17 +135,16 @@ NtSyscallFailure(void)
 
 PVOID
 KiSystemCallHandler(
-    VOID)
+    _Inout_ PKTRAP_FRAME TrapFrame)
 {
-    PKTRAP_FRAME TrapFrame;
     PKSERVICE_TABLE_DESCRIPTOR DescriptorTable;
     PKTHREAD Thread;
     PULONG64 KernelParams, UserParams;
     ULONG ServiceNumber, TableIndex, Count;
     ULONG64 UserRsp;
 
-    /* Get a pointer to the trap frame */
-    TrapFrame = (PKTRAP_FRAME)((PULONG64)_AddressOfReturnAddress() + 1 + MAX_SYSCALL_PARAMS);
+    /* trap.S pasa el marco explicitamente: la intrinseca del compilador no es
+     * fiable con el prologo personalizado de KiSystemCallEntry64. */
 
     /* Increase system call count */
     __addgsdword(FIELD_OFFSET(KIPCR, Prcb.KeSystemCalls), 1);
