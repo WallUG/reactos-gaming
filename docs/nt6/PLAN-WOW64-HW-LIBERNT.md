@@ -101,7 +101,10 @@ El orden con mejor relación coste/beneficio: primero llevar `storport` a la API
 
 Es decir: **el sistema base amd64 existe y arranca hasta el primer proceso**, pero todavía no ejecuta procesos de usuario. WoW64 empieza después de esto.
 
-## 9. Siguiente paso concreto
+## 9. Resultado posterior de la depuración
 
-1. Depurar ese fallo del heap inicial en amd64 (QEMU con `-s -S` + GDB, o `KDBG` por serie con `NT6_KDB_STACK=1`). Es el bloqueo actual.
-2. Cuando smss/csrss/winlogon arranquen en amd64, volver al plan de la sección 7 (PEB32/TEB32, `dll/win32/wow64*`, build i386 anidado).
+**El heap inicial ya no falla.** La primera excepción no era un fallo del heap ni del VAD: `KiSystemCallHandler` reconstruía `KTRAP_FRAME` con `_AddressOfReturnAddress()` y leía un marco inválido. La llamada devolvía el identificador de la syscall y una base nula. Se corrigió en `9ede3d61e5b`: `trap.S` pasa el marco explícitamente en `RCX`, siguiendo la solución existente en LiberNT.
+
+Después apareció `0x50` al destruir el primer proceso. El barrido diagnóstico añadido en `MmDeleteProcessAddressSpace` leía tablas recursivas y accedía a una dirección no mapeada. Se retiró ese barrido en `a8d17448244`; la liberación original del espacio permanece intacta.
+
+La imagen resultante arranca `smss`, `csrss` y `winlogon`, y continúa con la inicialización del escritorio y de los servicios, sin `0x71` ni `0x50`. La siguiente fase vuelve a ser la del plan de la sección 7: PEB32/TEB32 y la creación de procesos i386, antes de importar `dll/win32/wow64*` y el build anidado para `SysWOW64`.
