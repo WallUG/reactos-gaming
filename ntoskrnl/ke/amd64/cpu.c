@@ -638,3 +638,18 @@ KeSetDmaIoCoherency(IN ULONG Coherency)
     /* Save the coherency globally */
     KiDmaIoCoherency = Coherency;
 }
+
+/*
+ * Invalidate one translation on this processor. The multiprocessor shootdown of
+ * the i386 version (ke/i386/cpu.c) is not implemented for amd64 yet: the amd64
+ * port runs the memory manager on the boot processor only.
+ */
+VOID
+NTAPI
+KeFlushSingleTb(
+    IN PVOID VirtualAddress,
+    IN BOOLEAN AllProcessors)
+{
+    UNREFERENCED_PARAMETER(AllProcessors);
+    __invlpg(VirtualAddress);
+}

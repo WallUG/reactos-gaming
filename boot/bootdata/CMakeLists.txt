@@ -17,7 +17,8 @@ add_registry_inf(
     hivebcd.inf)
 
 # WDDM graphics kernel service: only in the builds with the Vista export set
-if(DLL_EXPORT_VERSION GREATER_EQUAL 0x600)
+# (the driver is not built for amd64 yet: its structures assume the 32-bit layout)
+if(DLL_EXPORT_VERSION GREATER_EQUAL 0x600 AND NOT ARCH STREQUAL "amd64")
     add_registry_inf(hivesys-dxgkrnl.inf)
 endif()
 
