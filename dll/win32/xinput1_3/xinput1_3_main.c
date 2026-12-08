@@ -84,6 +84,14 @@ DWORD WINAPI DECLSPEC_HOTPATCH XInputGetState(DWORD index, XINPUT_STATE* state)
     if (!warn_once++)
         FIXME("(index %u, state %p) Stub!\n", index, state);
 
+    if (index >= XUSER_MAX_COUNT || !state)
+        return ERROR_BAD_ARGUMENTS;
+    if (!controllers[index].connected)
+        return ERROR_DEVICE_NOT_CONNECTED;
+
+    /* No entrar en la versión Ex cuando ya sabemos que no hay dispositivo.
+     * Steam Overlay enlaza ambas APIs y esa llamada volvía a entrar en
+     * XInputGetState hasta agotar la pila. */
     ret = XInputGetStateEx(index, &xinput.state_ex);
     if (ret != ERROR_SUCCESS)
         return ret;
