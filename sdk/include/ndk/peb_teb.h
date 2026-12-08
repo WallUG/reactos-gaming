@@ -46,6 +46,8 @@ Author:
 #define PPEB PPEB_RENAMED
 #endif
 
+/* Declared once: this header is included again for the explicit 32/64-bit PEB/TEB */
+#if !defined(EXPLICIT_32BIT) && !defined(EXPLICIT_64BIT)
 /*
  * Since Windows Vista, the PEB holds the callbacks of the fiber local
  * storage in an array of structures instead of an array of plain pointers.
@@ -65,6 +67,7 @@ typedef struct _RTL_FLS_CALLBACK_INFO
 #define FLS_CALLBACK_ENTRY_SIZE      sizeof(PVOID)
 #define FLS_GET_CALLBACK(Peb, Index) ((Peb)->FlsCallback[Index])
 #define FLS_SET_CALLBACK(Peb, Index, Callback) ((Peb)->FlsCallback[Index] = (Callback))
+#endif
 #endif
 
 typedef struct STRUCT(_PEB)
