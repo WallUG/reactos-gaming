@@ -506,11 +506,13 @@ PspExitThread(IN NTSTATUS ExitStatus)
      * cached on this CPU, release ownership now. Otherwise a later #NM
      * would dereference this ETHREAD after it is freed. The state itself
      * is discarded; nobody can legitimately use it anymore. */
+#ifdef _M_IX86
     if (KeGetCurrentPrcb()->NpxThread == &Thread->Tcb)
     {
         KeGetCurrentPrcb()->NpxThread = NULL;
         Thread->Tcb.NpxState = NPX_STATE_NOT_LOADED;
     }
+#endif
 
     /* TEMP-DEBUG (APC-leak hunt): log APC-disable count at thread-exit
      * entry and (below) before the CombinedApcDisable==0 assert, to tell

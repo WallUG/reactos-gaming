@@ -1008,9 +1008,9 @@ KeSaveExtendedProcessorState(
     /* The copy of the state is not atomic: an interrupt in the middle of it
      * would leave a state that is a mixture of two. The interrupts are
      * disabled while the copy is made. */
-    OldIrql = KfRaiseIrql(DISPATCH_LEVEL);
+    KeRaiseIrql(DISPATCH_LEVEL, &OldIrql);
     KiSaveLegacyProcessorState(Area);
-    KfLowerIrql(OldIrql);
+    KeLowerIrql(OldIrql);
 
     /* Tell the caller which state was saved, how big it is and where it is. */
     XStateSave->XStateContext.Mask = Mask;
@@ -1101,9 +1101,9 @@ KeRestoreExtendedProcessorState(
     /* Restore the state of the processor and release the area. The restore
      * is not atomic either, so the interrupts are disabled while it is
      * made. */
-    OldIrql = KfRaiseIrql(DISPATCH_LEVEL);
+    KeRaiseIrql(DISPATCH_LEVEL, &OldIrql);
     KiRestoreLegacyProcessorState(Context->Area);
-    KfLowerIrql(OldIrql);
+    KeLowerIrql(OldIrql);
 
     ExFreePoolWithTag(Context->Buffer, TAG_XSTATE_SAVE);
 

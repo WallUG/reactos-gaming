@@ -18,6 +18,10 @@
 #include <debug.h>
 
 extern KDBG_FAULT_INFO KdbgLastFaultInfo;
+#ifndef _M_IX86
+/* Only the i386 trap handler records the last fault; keep the report code common */
+KDBG_FAULT_INFO KdbgLastFaultInfo;
+#endif
 
 /* GLOBALS *******************************************************************/
 

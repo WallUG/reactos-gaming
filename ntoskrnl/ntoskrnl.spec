@@ -42,7 +42,7 @@
 @ stdcall CcWaitForCurrentLazyWriterActivity()
 @ stdcall CcZeroData(ptr ptr ptr long)
 @ stdcall CmRegisterCallback(ptr ptr ptr)
-@ stdcall _chkstk()
+@ stdcall -arch=i386 _chkstk()
 @ stdcall -version=0x600+ CmRegisterCallbackEx(ptr ptr ptr ptr ptr ptr)
 @ stdcall CmUnRegisterCallback(long long)
 @ stdcall DbgBreakPoint()
