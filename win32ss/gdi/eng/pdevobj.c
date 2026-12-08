@@ -490,31 +490,6 @@ PDEVOBJ_Create(
 
         if (CddQueryShadow(&ulWidth, &ulHeight, &ulBitsPerPel, &ulFrequency))
         {
-            /* Los ultimos parches ya escriben DefaultSettings en la clave que
-             * LDEVOBJ vuelve a leer. No descartar ese DEVMODE al sustituirlo
-             * por el modo recomendado del monitor: reassertarlo una vez antes
-             * de crear el primer PDEV. Si falla, conservar la sombra actual. */
-            if ((pdm->dmFields & (DM_PELSWIDTH | DM_PELSHEIGHT)) ==
-                    (DM_PELSWIDTH | DM_PELSHEIGHT) &&
-                (pdm->dmPelsWidth != ulWidth || pdm->dmPelsHeight != ulHeight))
-            {
-                DPRINT1("PDEVOBJ_Create: restaurar modo persistido %lux%lu@%lu (sombra %lux%lu@%lu)\n",
-                        pdm->dmPelsWidth, pdm->dmPelsHeight, pdm->dmDisplayFrequency,
-                        ulWidth, ulHeight, ulFrequency);
-                if (!CddSetDisplayMode(pdm->dmPelsWidth,
-                                       pdm->dmPelsHeight,
-                                       pdm->dmDisplayFrequency))
-                {
-                    DPRINT1("PDEVOBJ_Create: persistido no soportado; se conserva %lux%lu\n",
-                            ulWidth, ulHeight);
-                }
-                else if (!CddQueryShadow(&ulWidth, &ulHeight,
-                                         &ulBitsPerPel, &ulFrequency))
-                {
-                    goto SkipCdd;
-                }
-            }
-
             RtlCopyMemory(&dmCdd, pdm, sizeof(DEVMODEW));
             dmCdd.dmDriverExtra = 0;
             dmCdd.dmFields |= DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL | DM_DISPLAYFREQUENCY;
@@ -528,7 +503,6 @@ PDEVOBJ_Create(
         }
     }
 
-SkipCdd:
     if (ldevtype != LDEV_DEVICE_META)
     {
         ASSERT(pGraphicsDevice);
