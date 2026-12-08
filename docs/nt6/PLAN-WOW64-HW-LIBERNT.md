@@ -88,12 +88,20 @@ El orden con mejor relación coste/beneficio: primero llevar `storport` a la API
 5. Probar con un proceso i386 trivial (`cmd.exe` de 32 bits) dentro del arnés de regresión (`tools/nt6/regtest.py`, imagen `bootregtest`), ya con QEMU `-M q35`.
 6. Después: xHCI, NVMe y SD sobre amd64, donde las cabeceras de Windows 8+ ya son las nativas.
 
-## 8. Resultado de la build completa (amd64)
+## 8. Resultado de la compilación amd64 y primer arranque
 
-`ninja -k 0` terminó: **10 453 de 10 787 pasos correctos, 334 fallos**, y por eso no se generó `bootcd.iso` amd64:
+**Build.** Con `milcore` (`-DDWM=OFF`) y `dxgkrnl` fuera de la build amd64 y con `KeFlushSingleTb` definida para amd64 (commit `26ec59ca9db`), `ninja -k 0` termina con **0 fallos** y `ninja bootcd` genera `~/build-nt6-amd64/bootcd.iso` (≈ 406 MB). Antes (con `milcore` y `dxgkrnl`): 10 453 de 10 787 pasos y 334 fallos.
 
-- 328 ficheros de `win32ss/dwm/milcore` (el DWM propio; no se investigó la causa).
-- 5 ficheros de `drivers/wddm/dxgkrnl` (`dxgkrnlcb.c`, `dxgwvidpn.c`, `dxgwddm.c`, `dxgkrnl_stubs.c`, `dxgcompositor.c`): `C_ASSERT` de tamaño de estructura negativo en `ntdef.h:893`, es decir, el driver WDDM asume el diseño de 32 bits.
-- `ntkrnlmp.exe` (kernel SMP): referencia sin resolver a `KeFlushSingleTb`, la función de TLB que se añadió para SMP i386 y que no existe en amd64.
+**Arranque en QEMU x64** (`qemu-system-x86_64 -accel kvm -cpu qemu64 -M q35 -m 2048 -smp 1 -cdrom bootcd.iso`, puerto serie a fichero):
 
-El resto del sistema (todos los `dll`, `win32k`, `base`, controladores y herramientas) **compila para amd64**. El siguiente paso real es cerrar esos tres puntos y generar el `bootcd` amd64 para ver si arranca en QEMU x64.
+- FreeLoader carga el kernel amd64, el HAL ACPI detecta `RSDT/APIC/FACP`, aparece `BOOT DRIVERS LOADED`. **El kernel arranca y llega a modo usuario.**
+- El primer proceso de usuario (smss) muere durante la inicialización de `ntdll.dll`, y el sistema acaba en `*** Fatal System Error: 0x00000071` (`SESSION5_INITIALIZATION_FAILED`, el arranque de la sesión falló) tras ≈ 640 excepciones repetidas.
+- La primera excepción (primera oportunidad, escritura) es `0xC0000005` en `ntdll!RtlpInitializeHeap+0x5b` (`movb $1, 0xa(%rsi)`: cabecera del heap inicial). La memoria del heap no está confirmada/mapeada cuando `RtlCreateHeap` la escribe. Las siguientes (`RtlPcToFileHeader+0x3b`, lectura de `Peb->Ldr` nulo) son consecuencia: el despachador de excepciones se ejecuta antes de que el cargador exista, y se repite.
+- **No se ha determinado la causa.** Candidatos, sin verificar: la asignación/confirmación de memoria de usuario en el MM amd64 (`NtAllocateVirtualMemory`/fallo de página sobre memoria confirmada), o una discrepancia de la inicialización del heap con el PEB amd64 de este árbol (`MmHeapSegmentReserve/Commit`).
+
+Es decir: **el sistema base amd64 existe y arranca hasta el primer proceso**, pero todavía no ejecuta procesos de usuario. WoW64 empieza después de esto.
+
+## 9. Siguiente paso concreto
+
+1. Depurar ese fallo del heap inicial en amd64 (QEMU con `-s -S` + GDB, o `KDBG` por serie con `NT6_KDB_STACK=1`). Es el bloqueo actual.
+2. Cuando smss/csrss/winlogon arranquen en amd64, volver al plan de la sección 7 (PEB32/TEB32, `dll/win32/wow64*`, build i386 anidado).
