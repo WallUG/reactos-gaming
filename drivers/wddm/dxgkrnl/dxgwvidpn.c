@@ -1149,9 +1149,8 @@ NTSTATUS
 DxgkIntWvQueryMonitorInterface(
     _Outptr_ const DXGK_MONITOR_INTERFACE** ppInterface)
 {
-    if (!g_WvMonitorModeCount)
-        WvBuildMonitorModes();
-
+    /* La lista se publica desde ChooseInitialMode. Crear aqui los modos de
+     * emergencia podia sobrescribirla mientras el miniport la estaba llenando. */
     *ppInterface = &g_WvMonitorInterface;
     return STATUS_SUCCESS;
 }
@@ -1316,8 +1315,6 @@ WvIsSupported(
 ULONG
 DxgkIntWvGetMonitorModeCount(VOID)
 {
-    if (!g_WvMonitorModeCount)
-        WvBuildMonitorModes();
     return g_WvMonitorModeCount;
 }
 
@@ -1345,6 +1342,113 @@ DxgkIntWvGetMonitorMode(
     return TRUE;
 }
 
+static
+NTSTATUS
+WvReadRegistryDword(
+    _In_ HANDLE Key,
+    _In_ PCWSTR ValueName,
+    _Out_ PULONG Value)
+{
+    UCHAR InfoBuffer[sizeof(KEY_VALUE_PARTIAL_INFORMATION) + sizeof(ULONG)];
+    PKEY_VALUE_PARTIAL_INFORMATION Info = (PKEY_VALUE_PARTIAL_INFORMATION)InfoBuffer;
+    UNICODE_STRING Name;
+    ULONG ResultLength = 0;
+    NTSTATUS Status;
+
+    RtlInitUnicodeString(&Name, ValueName);
+    Status = ZwQueryValueKey(Key, &Name, KeyValuePartialInformation,
+                             Info, sizeof(InfoBuffer), &ResultLength);
+    if (!NT_SUCCESS(Status))
+        return Status;
+    if (Info->Type != REG_DWORD || Info->DataLength != sizeof(ULONG))
+        return STATUS_OBJECT_TYPE_MISMATCH;
+
+    *Value = *(PULONG)Info->Data;
+    return STATUS_SUCCESS;
+}
+
+static
+HANDLE
+WvOpenDisplaySettingsKey(VOID)
+{
+    static const WCHAR DeviceMapPath[] =
+        L"\\Registry\\Machine\\HARDWARE\\DEVICEMAP\\VIDEO";
+    static const WCHAR Video0Name[] = L"\\Device\\Video0";
+    OBJECT_ATTRIBUTES Attributes;
+    UNICODE_STRING Name;
+    HANDLE DeviceMap = NULL, Settings = NULL;
+    PKEY_VALUE_PARTIAL_INFORMATION Info = NULL;
+    NTSTATUS Status;
+    ULONG InfoSize = 1024, ResultLength = 0;
+
+    RtlInitUnicodeString(&Name, DeviceMapPath);
+    InitializeObjectAttributes(&Attributes, &Name,
+                               OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE,
+                               NULL, NULL);
+    Status = ZwOpenKey(&DeviceMap, KEY_READ, &Attributes);
+    if (!NT_SUCCESS(Status))
+        return NULL;
+
+    Info = ExAllocatePoolWithTag(PagedPool, InfoSize, WV_TAG);
+    if (!Info)
+        goto Cleanup;
+    RtlZeroMemory(Info, InfoSize);
+
+    RtlInitUnicodeString(&Name, Video0Name);
+    Status = ZwQueryValueKey(DeviceMap, &Name, KeyValuePartialInformation,
+                             Info, InfoSize, &ResultLength);
+    if (!NT_SUCCESS(Status) ||
+        (Info->Type != REG_SZ && Info->Type != REG_EXPAND_SZ) ||
+        Info->DataLength < sizeof(WCHAR) ||
+        Info->DataLength >= InfoSize - FIELD_OFFSET(KEY_VALUE_PARTIAL_INFORMATION, Data))
+    {
+        goto Cleanup;
+    }
+
+    RtlInitUnicodeString(&Name, (PWSTR)Info->Data);
+    InitializeObjectAttributes(&Attributes, &Name,
+                               OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE,
+                               NULL, NULL);
+    Status = ZwOpenKey(&Settings, KEY_READ, &Attributes);
+    if (!NT_SUCCESS(Status))
+        Settings = NULL;
+
+Cleanup:
+    if (Info)
+        ExFreePoolWithTag(Info, WV_TAG);
+    ZwClose(DeviceMap);
+    return Settings;
+}
+
+static
+BOOLEAN
+WvQueryPersistedMode(
+    _Out_ PULONG Width,
+    _Out_ PULONG Height)
+{
+    HANDLE Key;
+    ULONG Selected = 0, SavedWidth = 0, SavedHeight = 0;
+    BOOLEAN Found = FALSE;
+
+    Key = WvOpenDisplaySettingsKey();
+    if (!Key)
+        return FALSE;
+
+    if (NT_SUCCESS(WvReadRegistryDword(Key, L"DefaultSettings.UserSelected", &Selected)) &&
+        Selected == 1 &&
+        NT_SUCCESS(WvReadRegistryDword(Key, L"DefaultSettings.XResolution", &SavedWidth)) &&
+        NT_SUCCESS(WvReadRegistryDword(Key, L"DefaultSettings.YResolution", &SavedHeight)) &&
+        SavedWidth && SavedHeight)
+    {
+        *Width = SavedWidth;
+        *Height = SavedHeight;
+        Found = TRUE;
+    }
+
+    ZwClose(Key);
+    return Found;
+}
+
 NTSTATUS
 DxgkIntWvChooseInitialMode(
     _In_ PVOID Context,
@@ -1356,6 +1460,7 @@ DxgkIntWvChooseInitialMode(
     DXGKARG_RECOMMENDMONITORMODES Arg;
     NTSTATUS Status = STATUS_NOT_SUPPORTED;
     ULONG Index, Best = 0;
+    ULONG SavedWidth = 0, SavedHeight = 0;
 
     if (!Width || !Height)
         return STATUS_INVALID_PARAMETER;
@@ -1386,6 +1491,25 @@ DxgkIntWvChooseInitialMode(
             Best = Index;
             break;
         }
+    }
+
+    if (WvQueryPersistedMode(&SavedWidth, &SavedHeight))
+    {
+        BOOLEAN Found = FALSE;
+
+        for (Index = 0; Index < g_WvMonitorModeCount; Index++)
+        {
+            if (g_WvMonitorModes[Index].VideoSignalInfo.ActiveSize.cx == SavedWidth &&
+                g_WvMonitorModes[Index].VideoSignalInfo.ActiveSize.cy == SavedHeight)
+            {
+                Best = Index;
+                Found = TRUE;
+                break;
+            }
+        }
+        DPRINT1("DxgKrnl: wvidpn: modo persistido %lux%lu %s\n",
+                SavedWidth, SavedHeight,
+                Found ? "validado para el arranque" : "no soportado; se usa el recomendado");
     }
 
     *Width = g_WvMonitorModes[Best].VideoSignalInfo.ActiveSize.cx;
@@ -1440,7 +1564,7 @@ DxgkIntWvModeset(
     }
 
     if (!g_WvMonitorModeCount)
-        WvBuildMonitorModes();
+        return STATUS_DEVICE_NOT_READY;
 
     /* El VidPn: fuente 0 -> la salida con monitor, sin transformar */
     RtlZeroMemory(VidPn, sizeof(*VidPn));

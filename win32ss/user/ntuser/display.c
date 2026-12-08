@@ -56,6 +56,8 @@ RegWriteDisplaySettings(HKEY hkey, PDEVMODEW pdm)
     RegWriteDWORD(hkey, L"DefaultSettings.YPanning", pdm->dmPanningHeight);
     RegWriteDWORD(hkey, L"DefaultSettings.Orientation", pdm->dmDisplayOrientation);
     RegWriteDWORD(hkey, L"DefaultSettings.FixedOutput", pdm->dmDisplayFixedOutput);
+    /* Distinguir una elección explícita del modo VGA que deja el INF. */
+    RegWriteDWORD(hkey, L"DefaultSettings.UserSelected", 1);
     RegWriteDWORD(hkey, L"Attach.RelativeX", pdm->dmPosition.x);
     RegWriteDWORD(hkey, L"Attach.RelativeY", pdm->dmPosition.y);
 //    RegWriteDWORD(hkey, L"Attach.ToDesktop, pdm->dmBitsPerPel", pdm->);
@@ -873,30 +875,6 @@ UserChangeDisplaySettings(
         goto leave;
     }
 
-    /* Shall we update the registry? */
-    if (flags & CDS_UPDATEREGISTRY)
-    {
-        /* Open the local or global settings key */
-        Status = UserOpenDisplaySettingsKey(&hkey, pustrDevice, flags & CDS_GLOBAL);
-        if (NT_SUCCESS(Status))
-        {
-            /* Store the settings */
-            RegWriteDisplaySettings(hkey, newDevMode);
-
-            /* A persisted mode is the new desktop baseline; drop the
-             * remembered one so the next fullscreen re-saves fresh. */
-            gbRestoreDesktopValid = FALSE;
-
-            /* Close the registry key */
-            ZwClose(hkey);
-        }
-        else
-        {
-            ERR("Could not open registry key\n");
-            lResult = DISP_CHANGE_NOTUPDATED;
-        }
-    }
-
     /* Check if DEVMODE matches the current mode */
     if (newDevMode->dmSize == ppdev->pdmwDev->dmSize &&
         RtlCompareMemory(newDevMode, ppdev->pdmwDev, newDevMode->dmSize) == newDevMode->dmSize &&
@@ -1036,6 +1014,25 @@ UserChangeDisplaySettings(
     }
 
 leave:
+    /* Persist only a mode that was really applied (or a valid NORESET
+     * request), never a failed modeset. */
+    if ((flags & CDS_UPDATEREGISTRY) && !(flags & CDS_TEST) &&
+        ((flags & CDS_NORESET) || lResult == DISP_CHANGE_SUCCESSFUL))
+    {
+        Status = UserOpenDisplaySettingsKey(&hkey, pustrDevice, flags & CDS_GLOBAL);
+        if (NT_SUCCESS(Status))
+        {
+            RegWriteDisplaySettings(hkey, newDevMode);
+            gbRestoreDesktopValid = FALSE;
+            ZwClose(hkey);
+        }
+        else
+        {
+            ERR("Could not open registry key\n");
+            lResult = DISP_CHANGE_NOTUPDATED;
+        }
+    }
+
     if (newDevMode && newDevMode != ppdev->pdmwDev)
         ExFreePoolWithTag(newDevMode, GDITAG_DEVMODE);
 
