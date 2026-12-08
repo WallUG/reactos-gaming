@@ -757,6 +757,24 @@ DxgWddmReadDeviceRegDword(
     return Status;
 }
 
+typedef struct _WDDM_SEGMENT_DESCRIPTOR3
+{
+    ULONG Flags;
+    ULONGLONG BaseAddress;
+    ULONGLONG CpuTranslatedAddress;
+    ULONG Size;
+    ULONG NbOfBanks;
+    ULONG_PTR BankRangeTable;
+    ULONG CommitLimit;
+    ULONG SystemMemoryEndAddress;
+    ULONG Reserved;
+} WDDM_SEGMENT_DESCRIPTOR3;
+
+C_ASSERT(sizeof(WDDM_SEGMENT_DESCRIPTOR3) == 48);
+C_ASSERT(FIELD_OFFSET(WDDM_SEGMENT_DESCRIPTOR3, Size) == 0x18);
+
+static volatile LONG g_WddmSegmentSizesState = 0;
+
 static
 NTSTATUS
 DxgWddmQuerySegmentSizes(
@@ -818,13 +836,13 @@ DxgWddmQuerySegmentSizes(
 
             for (Seg = 0; Seg < Out.NbSegment; Seg++)
             {
-                PUCHAR Desc = Buffer + Seg * 48;
-                ULONG Flags = *(PULONG)(Desc + 0x00);
-                ULONG Size32 = *(PULONG)(Desc + 0x14);
-                if (Flags & 0x1)
-                    SharedSys += Size32;
+                WDDM_SEGMENT_DESCRIPTOR3 *Desc =
+                    (WDDM_SEGMENT_DESCRIPTOR3 *)Buffer + Seg;
+
+                if (Desc->Flags & 0x1)
+                    SharedSys += Desc->Size;
                 else
-                    DedicatedVram += Size32;
+                    DedicatedVram += Desc->Size;
             }
 
             if (DedicatedVram)
@@ -849,6 +867,24 @@ DxgWddmQuerySegmentSizes(
 
     ExFreePoolWithTag(Buffer, WDDM_TAG);
     return STATUS_SUCCESS;
+}
+
+static
+VOID
+DxgWddmEnsureSegmentSizes(VOID)
+{
+    D3DKMT_SEGMENTSIZEINFO Info;
+
+    if (InterlockedCompareExchange(&g_WddmSegmentSizesState, 1, 0) == 0)
+    {
+        (VOID)DxgWddmQuerySegmentSizes(&Info);
+        InterlockedExchange(&g_WddmSegmentSizesState, 2);
+        DPRINT1("DxgWddm: memoria dedicada=0x%llx compartida=0x%llx, limite VRAM=0x%llx\n",
+                Info.DedicatedVideoMemorySize, Info.SharedSystemMemorySize,
+                g_WddmVramPool.Limit);
+    }
+    while (InterlockedCompareExchange(&g_WddmSegmentSizesState, 0, 0) == 1)
+        YieldProcessor();
 }
 
 NTSTATUS
@@ -997,6 +1033,7 @@ DxgWddmQueryAdapterInfo(
             {
                 return STATUS_BUFFER_TOO_SMALL;
             }
+            DxgWddmEnsureSegmentSizes();
             return DxgWddmQuerySegmentSizes((D3DKMT_SEGMENTSIZEINFO *)pQueryAdapterInfo->pPrivateDriverData);
         }
 
@@ -1221,6 +1258,8 @@ DxgWddmCreateAllocation(
 
     if (!DxgkMiniportIsWddm() || !DxgWddmDdiValid(CreateAlloc))
         return STATUS_SUCCESS;
+
+    DxgWddmEnsureSegmentSizes();
 
     AllocInfos = ExAllocatePoolWithTag(NonPagedPool,
                                        pCreate->NumAllocations * sizeof(DXGK_ALLOCATIONINFO),
