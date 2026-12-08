@@ -15,6 +15,10 @@
 #define MODULE_INVOLVED_IN_ARM3
 #include <mm/ARM3/miarm.h>
 
+#ifdef _WIN64
+#include <reactos/wow64shared.h>
+#endif
+
 /* GLOBALS ********************************************************************/
 
 ULONG MmProcessColorSeed = 0x12345678;
@@ -24,10 +28,18 @@ ULONG MmRotatingUniprocessorNumber = 0;
 
 /* PRIVATE FUNCTIONS **********************************************************/
 
+/*
+ * Allocate a committed, read-write, non-changeable block for a PEB or a TEB.
+ * HighestAddressLimit is the highest address the block may end at: the
+ * structures that 32-bit code reaches in a WoW64 process (the PEB32, and the
+ * TEB with the TEB32 that follows it) have to live in the 32-bit user space
+ * (MM_HIGHEST_USER_ADDRESS_WOW64, 2 GB).
+ */
+static
 NTSTATUS
-NTAPI
 MiCreatePebOrTeb(IN PEPROCESS Process,
                  IN ULONG Size,
+                 IN ULONG_PTR HighestAddressLimit,
                  OUT PULONG_PTR BaseAddress)
 {
     PMMVAD_LONG Vad;
@@ -35,9 +47,6 @@ MiCreatePebOrTeb(IN PEPROCESS Process,
     ULONG_PTR HighestAddress, RandomBase;
     ULONG AlignedSize;
     LARGE_INTEGER CurrentTime;
-#if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
-    BOOLEAN IsWow64;
-#endif
     BOOLEAN IsPeb;
 
     C_ASSERT(sizeof(TEB) != sizeof(PEB));
@@ -73,39 +82,12 @@ MiCreatePebOrTeb(IN PEPROCESS Process,
     Vad->ControlArea = NULL; // For Memory-Area hack
     Vad->FirstPrototypePte = NULL;
 
-    HighestAddress = (ULONG_PTR)MM_HIGHEST_VAD_ADDRESS;
-
-#if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
-    IsWow64 = FALSE;
-
-    if (Process->SectionBaseAddress != NULL)
-    {
-        PIMAGE_NT_HEADERS NtHeader = RtlImageNtHeader(Process->SectionBaseAddress);
-
-        if (NtHeader != NULL && NtHeader->FileHeader.Machine != IMAGE_FILE_MACHINE_AMD64)
-        {
-            IsWow64 = TRUE;
-        }
-    }
-
-    if (IsWow64)
-    {
-        /* Make sure the structure resides in the 32-bit address space */
-        HighestAddress = MM_HIGHEST_USER_ADDRESS_WOW64;
-    }
-#endif
+    ASSERT(HighestAddressLimit <= (ULONG_PTR)MM_HIGHEST_VAD_ADDRESS);
+    HighestAddress = HighestAddressLimit;
 
     /* Check if this is a PEB creation */
     if (IsPeb)
     {
-#if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
-        /* If this is a WOW64 process, allocate enough space for the 32 bit PEB */
-        if (IsWow64)
-        {
-            Size = ROUND_TO_PAGES(Size) + ROUND_TO_PAGES(sizeof(PEB32));
-        }
-#endif
-
         /* Create a random value to select one page in a 64k region */
         KeQueryTickCount(&CurrentTime);
         CurrentTime.LowPart &= (_64K / PAGE_SIZE) - 1;
@@ -124,16 +106,6 @@ MiCreatePebOrTeb(IN PEPROCESS Process,
         /* Calculate the highest allowed address */
         HighestAddress = RandomBase + AlignedSize - 1;
     }
-    else
-    {
-#if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
-        /* If this is a WOW64 process, allocate enough space for the 32 bit TEB */
-        if (IsWow64)
-        {
-            Size = ROUND_TO_PAGES(Size) + ROUND_TO_PAGES(sizeof(TEB32));
-        }
-#endif
-    }
 
     *BaseAddress = 0;
     Status = MiInsertVadEx((PMMVAD)Vad,
@@ -148,13 +120,6 @@ MiCreatePebOrTeb(IN PEPROCESS Process,
         Status = STATUS_NO_MEMORY;
         goto FailPath;
     }
-
-#if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
-    if (IsPeb && IsWow64)
-    {
-        Process->Wow64Process = UlongToPtr(1);
-    }
-#endif
 
     /* Success */
     return STATUS_SUCCESS;
@@ -179,8 +144,8 @@ MmDeleteTeb(IN PEPROCESS Process,
     /* TEB is one page */
     TebEnd = (ULONG_PTR)Teb + ROUND_TO_PAGES(sizeof(TEB)) - 1;
 
-#if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
-    /* If this is a WOW64 process, the TEB is followed by a TEB32 */
+#ifdef _WIN64
+    /* In a WoW64 process the TEB is followed by the TEB32, in the same block */
     if (Process->Wow64Process)
     {
         TebEnd += ROUND_TO_PAGES(sizeof(TEB32));
@@ -580,9 +545,14 @@ MmCreatePeb(IN PEPROCESS Process,
     SIZE_T ViewSize = 0;
     PVOID TableBase = NULL;
     PIMAGE_NT_HEADERS NtHeaders;
-    PIMAGE_LOAD_CONFIG_DIRECTORY ImageConfigData;
+    PVOID ImageConfigData;
     NTSTATUS Status;
     USHORT Characteristics;
+    USHORT OptionalMagic = 0;
+    USHORT ImageSubsystem, ImageSubsystemMajor, ImageSubsystemMinor;
+    ULONG Win32VersionValue;
+    USHORT CsdVersion = 0;
+    ULONG_PTR AffinityOverride = 0;
     SectionOffset.QuadPart = (ULONGLONG)0;
     *BasePeb = NULL;
 
@@ -615,7 +585,10 @@ MmCreatePeb(IN PEPROCESS Process,
     //
     // Allocate the PEB
     //
-    Status = MiCreatePebOrTeb(Process, sizeof(PEB), (PULONG_PTR)&Peb);
+    Status = MiCreatePebOrTeb(Process,
+                              sizeof(PEB),
+                              (ULONG_PTR)MM_HIGHEST_VAD_ADDRESS,
+                              (PULONG_PTR)&Peb);
     DPRINT("PEB at: %p\n", Peb);
     if (!NT_SUCCESS(Status))
     {
@@ -699,6 +672,7 @@ MmCreatePeb(IN PEPROCESS Process,
         //
         NtHeaders = RtlImageNtHeader(Peb->ImageBaseAddress);
         Characteristics = NtHeaders->FileHeader.Characteristics;
+        OptionalMagic = NtHeaders->OptionalHeader.Magic;
     }
     _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
     {
@@ -727,49 +701,80 @@ MmCreatePeb(IN PEPROCESS Process,
                                                            TRUE,
                                                            IMAGE_DIRECTORY_ENTRY_LOAD_CONFIG,
                                                            (PULONG)&ViewSize);
-            if (ImageConfigData)
+
+            //
+            // A 64-bit kernel also maps PE32 images (WoW64): their optional
+            // header and load configuration have the 32-bit layout, which
+            // differs from the native one after the first fields.
+            //
+            if (OptionalMagic == IMAGE_NT_OPTIONAL_HDR32_MAGIC)
             {
-                //
-                // Probe it
-                //
-                ProbeForRead(ImageConfigData,
-                             sizeof(IMAGE_LOAD_CONFIG_DIRECTORY),
-                             sizeof(ULONG));
+                PIMAGE_NT_HEADERS32 NtHeaders32 = (PIMAGE_NT_HEADERS32)NtHeaders;
+
+                ImageSubsystem = NtHeaders32->OptionalHeader.Subsystem;
+                ImageSubsystemMajor = NtHeaders32->OptionalHeader.MajorSubsystemVersion;
+                ImageSubsystemMinor = NtHeaders32->OptionalHeader.MinorSubsystemVersion;
+                Win32VersionValue = NtHeaders32->OptionalHeader.Win32VersionValue;
+
+                if (ImageConfigData)
+                {
+                    PIMAGE_LOAD_CONFIG_DIRECTORY32 Config32 = ImageConfigData;
+
+                    ProbeForRead(Config32, sizeof(IMAGE_LOAD_CONFIG_DIRECTORY32), sizeof(ULONG));
+                    CsdVersion = Config32->CSDVersion;
+                    AffinityOverride = Config32->ProcessAffinityMask;
+                }
+            }
+            else
+            {
+                ImageSubsystem = NtHeaders->OptionalHeader.Subsystem;
+                ImageSubsystemMajor = NtHeaders->OptionalHeader.MajorSubsystemVersion;
+                ImageSubsystemMinor = NtHeaders->OptionalHeader.MinorSubsystemVersion;
+                Win32VersionValue = NtHeaders->OptionalHeader.Win32VersionValue;
+
+                if (ImageConfigData)
+                {
+                    PIMAGE_LOAD_CONFIG_DIRECTORY Config = ImageConfigData;
+
+                    ProbeForRead(Config, sizeof(IMAGE_LOAD_CONFIG_DIRECTORY), sizeof(ULONG));
+                    CsdVersion = Config->CSDVersion;
+                    AffinityOverride = Config->ProcessAffinityMask;
+                }
             }
 
             //
             // Write subsystem data
             //
-            Peb->ImageSubsystem = NtHeaders->OptionalHeader.Subsystem;
-            Peb->ImageSubsystemMajorVersion = NtHeaders->OptionalHeader.MajorSubsystemVersion;
-            Peb->ImageSubsystemMinorVersion = NtHeaders->OptionalHeader.MinorSubsystemVersion;
+            Peb->ImageSubsystem = ImageSubsystem;
+            Peb->ImageSubsystemMajorVersion = ImageSubsystemMajor;
+            Peb->ImageSubsystemMinorVersion = ImageSubsystemMinor;
 
             //
             // Check for version data
             //
-            if (NtHeaders->OptionalHeader.Win32VersionValue)
+            if (Win32VersionValue)
             {
                 //
                 // Extract values and write them
                 //
-                Peb->OSMajorVersion = NtHeaders->OptionalHeader.Win32VersionValue & 0xFF;
-                Peb->OSMinorVersion = (NtHeaders->OptionalHeader.Win32VersionValue >> 8) & 0xFF;
-                Peb->OSBuildNumber = (NtHeaders->OptionalHeader.Win32VersionValue >> 16) & 0x3FFF;
-                Peb->OSPlatformId = (NtHeaders->OptionalHeader.Win32VersionValue >> 30) ^ 2;
+                Peb->OSMajorVersion = Win32VersionValue & 0xFF;
+                Peb->OSMinorVersion = (Win32VersionValue >> 8) & 0xFF;
+                Peb->OSBuildNumber = (Win32VersionValue >> 16) & 0x3FFF;
+                Peb->OSPlatformId = (Win32VersionValue >> 30) ^ 2;
 
                 /* Process CSD version override */
-                if ((ImageConfigData) && (ImageConfigData->CSDVersion))
+                if (CsdVersion)
                 {
                     /* Take the value from the image configuration directory */
-                    Peb->OSCSDVersion = ImageConfigData->CSDVersion;
+                    Peb->OSCSDVersion = CsdVersion;
                 }
             }
 
             /* Process optional process affinity mask override */
-            if ((ImageConfigData) && (ImageConfigData->ProcessAffinityMask))
+            if (AffinityOverride)
             {
                 /* Take the value from the image configuration directory */
-                Peb->ImageProcessAffinityMask = ImageConfigData->ProcessAffinityMask;
+                Peb->ImageProcessAffinityMask = AffinityOverride;
             }
 
             //
@@ -804,6 +809,123 @@ MmCreatePeb(IN PEPROCESS Process,
     return STATUS_SUCCESS;
 }
 
+#ifdef _WIN64
+/* The WOW64INFO and the 32-bit heap array share the page of the PEB32 */
+C_ASSERT(sizeof(PEB32) <= WOW64_PEB32_LAYOUT_SIZE);
+C_ASSERT(WOW64_PEB32_LAYOUT_SIZE + sizeof(WOW64INFO) < PAGE_SIZE);
+
+/*
+ * Create the PEB32 of a WoW64 process, the PEB that its 32-bit code sees.
+ * Modelled on LiberNT (ntos/mm/nt/ntprocess.c, MmCreatePeb32). It is built
+ * after the native PEB and copies its values, which already include the
+ * overrides that the image headers ask for.
+ */
+NTSTATUS
+NTAPI
+MmCreatePeb32(IN PEPROCESS Process,
+              IN USHORT Machine,
+              OUT PEB32 **BasePeb)
+{
+    PPEB NativePeb = Process->Peb;
+    PEB32 *Peb = NULL;
+    PWOW64INFO Wow64Info;
+    LARGE_INTEGER SectionOffset;
+    SIZE_T ViewSize = 0;
+    PVOID TableBase = NULL;
+    NTSTATUS Status;
+
+    *BasePeb = NULL;
+    SectionOffset.QuadPart = 0;
+
+    KeAttachProcess(&Process->Pcb);
+
+    /*
+     * The NLS tables are reached through 32-bit pointers: map a view of them
+     * below 2 GB (zero bits 33). The native PEB is switched to that view too,
+     * so both sides read the same tables.
+     */
+    Status = MmMapViewOfSection(ExpNlsSectionPointer,
+                                Process,
+                                &TableBase,
+                                33,
+                                0,
+                                &SectionOffset,
+                                &ViewSize,
+                                ViewShare,
+                                MEM_TOP_DOWN,
+                                PAGE_READONLY);
+    if (NT_SUCCESS(Status))
+    {
+        Status = MiCreatePebOrTeb(Process,
+                                  PAGE_SIZE,
+                                  MM_HIGHEST_USER_ADDRESS_WOW64,
+                                  (PULONG_PTR)&Peb);
+    }
+
+    if (!NT_SUCCESS(Status))
+    {
+        KeDetachProcess();
+        return Status;
+    }
+
+    _SEH2_TRY
+    {
+        RtlZeroMemory(Peb, PAGE_SIZE);
+
+        NativePeb->AnsiCodePageData = (PCHAR)TableBase + ExpAnsiCodePageDataOffset;
+        NativePeb->OemCodePageData = (PCHAR)TableBase + ExpOemCodePageDataOffset;
+        NativePeb->UnicodeCaseTableData = (PCHAR)TableBase + ExpUnicodeCaseTableDataOffset;
+
+        Peb->InheritedAddressSpace = NativePeb->InheritedAddressSpace;
+        Peb->BeingDebugged = NativePeb->BeingDebugged;
+        Peb->ImageUsesLargePages = NativePeb->ImageUsesLargePages;
+        Peb->Mutant = HandleToUlong(NativePeb->Mutant);
+        Peb->ImageBaseAddress = PtrToUlong(NativePeb->ImageBaseAddress);
+        Peb->AnsiCodePageData = PtrToUlong(NativePeb->AnsiCodePageData);
+        Peb->OemCodePageData = PtrToUlong(NativePeb->OemCodePageData);
+        Peb->UnicodeCaseTableData = PtrToUlong(NativePeb->UnicodeCaseTableData);
+        Peb->OSMajorVersion = NativePeb->OSMajorVersion;
+        Peb->OSMinorVersion = NativePeb->OSMinorVersion;
+        Peb->OSBuildNumber = NativePeb->OSBuildNumber;
+        Peb->OSPlatformId = NativePeb->OSPlatformId;
+        Peb->OSCSDVersion = NativePeb->OSCSDVersion;
+        Peb->NumberOfProcessors = NativePeb->NumberOfProcessors;
+        Peb->ImageProcessAffinityMask = (ULONG)NativePeb->ImageProcessAffinityMask;
+        Peb->NtGlobalFlag = NativePeb->NtGlobalFlag;
+        Peb->HeapSegmentReserve = (ULONG)NativePeb->HeapSegmentReserve;
+        Peb->HeapSegmentCommit = (ULONG)NativePeb->HeapSegmentCommit;
+        Peb->HeapDeCommitTotalFreeThreshold = (ULONG)NativePeb->HeapDeCommitTotalFreeThreshold;
+        Peb->HeapDeCommitFreeBlockThreshold = (ULONG)NativePeb->HeapDeCommitFreeBlockThreshold;
+        Peb->CriticalSectionTimeout = NativePeb->CriticalSectionTimeout;
+        Peb->MinimumStackCommit = (ULONG)NativePeb->MinimumStackCommit;
+        Peb->ImageSubsystem = NativePeb->ImageSubsystem;
+        Peb->ImageSubsystemMajorVersion = NativePeb->ImageSubsystemMajorVersion;
+        Peb->ImageSubsystemMinorVersion = NativePeb->ImageSubsystemMinorVersion;
+        Peb->SessionId = NativePeb->SessionId;
+
+        /* The runtime looks for it right after a Windows 11 PEB32 */
+        Wow64Info = (PWOW64INFO)((PUCHAR)Peb + WOW64_PEB32_LAYOUT_SIZE);
+        Wow64Info->NativeSystemPageSize = PAGE_SIZE;
+        Wow64Info->NativeMachineType = IMAGE_FILE_MACHINE_NATIVE;
+        Wow64Info->EmulatedMachineType = Machine;
+
+        /* The 32-bit heap pointers fill the rest of the page */
+        Peb->MaximumNumberOfHeaps = (PAGE_SIZE - WOW64_PEB32_LAYOUT_SIZE - sizeof(WOW64INFO)) / sizeof(ULONG);
+        Peb->ProcessHeaps = PtrToUlong(Wow64Info + 1);
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = _SEH2_GetExceptionCode();
+    }
+    _SEH2_END;
+
+    KeDetachProcess();
+
+    if (NT_SUCCESS(Status)) *BasePeb = Peb;
+    return Status;
+}
+#endif
+
 NTSTATUS
 NTAPI
 MmCreateTeb(IN PEPROCESS Process,
@@ -813,6 +935,18 @@ MmCreateTeb(IN PEPROCESS Process,
 {
     PTEB Teb;
     NTSTATUS Status = STATUS_SUCCESS;
+    ULONG TebSize = sizeof(TEB);
+    ULONG_PTR HighestAddress = (ULONG_PTR)MM_HIGHEST_VAD_ADDRESS;
+#ifdef _WIN64
+    /* A WoW64 thread has its TEB32 right after the native TEB, both below 2 GB */
+    const ULONG Teb32Offset = ROUND_TO_PAGES(sizeof(TEB));
+
+    if (Process->Wow64Process)
+    {
+        TebSize = Teb32Offset + ROUND_TO_PAGES(sizeof(TEB32));
+        HighestAddress = MM_HIGHEST_USER_ADDRESS_WOW64;
+    }
+#endif
     *BaseTeb = NULL;
 
     //
@@ -823,7 +957,7 @@ MmCreateTeb(IN PEPROCESS Process,
     //
     // Allocate the TEB
     //
-    Status = MiCreatePebOrTeb(Process, sizeof(TEB), (PULONG_PTR)&Teb);
+    Status = MiCreatePebOrTeb(Process, TebSize, HighestAddress, (PULONG_PTR)&Teb);
     if (!NT_SUCCESS(Status))
     {
         /* Cleanup and exit */
@@ -837,9 +971,9 @@ MmCreateTeb(IN PEPROCESS Process,
     _SEH2_TRY
     {
         //
-        // Initialize the PEB
+        // Initialize the TEB (and the TEB32 of a WoW64 thread)
         //
-        RtlZeroMemory(Teb, sizeof(TEB));
+        RtlZeroMemory(Teb, TebSize);
 
         //
         // Set TIB Data
@@ -891,6 +1025,56 @@ MmCreateTeb(IN PEPROCESS Process,
         //
         Teb->StaticUnicodeString.MaximumLength = sizeof(Teb->StaticUnicodeBuffer);
         Teb->StaticUnicodeString.Buffer = Teb->StaticUnicodeBuffer;
+
+#ifdef _WIN64
+        if (Process->Wow64Process)
+        {
+            PTEB32 Teb32 = (PTEB32)((PUCHAR)Teb + Teb32Offset);
+
+            /* As on Windows, ExceptionList of the native TEB of a WoW64 thread points to its TEB32 */
+            Teb->NtTib.ExceptionList = (PVOID)Teb32;
+
+            Teb32->NtTib.ExceptionList = PtrToUlong(EXCEPTION_CHAIN_END);
+            Teb32->NtTib.Self = PtrToUlong(Teb32);
+            Teb32->NtTib.Version = 30 << 8;
+            Teb32->ClientId.UniqueProcess = HandleToUlong(ClientId->UniqueProcess);
+            Teb32->ClientId.UniqueThread = HandleToUlong(ClientId->UniqueThread);
+            Teb32->RealClientId = Teb32->ClientId;
+            Teb32->ProcessEnvironmentBlock = PtrToUlong(Process->Wow64Process->Peb);
+            Teb32->CurrentLocale = PsDefaultThreadLocaleId;
+            Teb32->StaticUnicodeString.MaximumLength = sizeof(Teb32->StaticUnicodeBuffer);
+            Teb32->StaticUnicodeString.Buffer = PtrToUlong(Teb32->StaticUnicodeBuffer);
+
+            /* The TEB32 keeps the address of the native TEB in GdiBatchCount */
+            Teb32->GdiBatchCount = PtrToUlong(Teb);
+
+            /*
+             * WowTebOffset: how the runtime goes from one TEB to the other.
+             * The NT 5.2 NDK view ends before it, so it is written at its
+             * Windows 10 place, past the end of the NDK structures.
+             */
+#if (NTDDI_VERSION >= NTDDI_WIN10)
+            C_ASSERT(FIELD_OFFSET(TEB, WowTebOffset) == WOW64_TEB64_WOWTEBOFFSET_OFFSET);
+            C_ASSERT(FIELD_OFFSET(TEB32, WowTebOffset) == WOW64_TEB32_WOWTEBOFFSET_OFFSET);
+            Teb->WowTebOffset = (LONG)Teb32Offset;
+            Teb32->WowTebOffset = -(LONG)Teb32Offset;
+#else
+            C_ASSERT(WOW64_TEB64_WOWTEBOFFSET_OFFSET >= sizeof(TEB));
+            C_ASSERT(WOW64_TEB64_WOWTEBOFFSET_OFFSET + sizeof(LONG) <= ROUND_TO_PAGES(sizeof(TEB)));
+            C_ASSERT(WOW64_TEB32_WOWTEBOFFSET_OFFSET >= sizeof(TEB32));
+            C_ASSERT(WOW64_TEB32_WOWTEBOFFSET_OFFSET + sizeof(LONG) <= PAGE_SIZE);
+            *(PLONG)((PUCHAR)Teb + WOW64_TEB64_WOWTEBOFFSET_OFFSET) = (LONG)Teb32Offset;
+            *(PLONG)((PUCHAR)Teb32 + WOW64_TEB32_WOWTEBOFFSET_OFFSET) = -(LONG)Teb32Offset;
+#endif
+
+            /*
+             * The 32-bit stack (NtTib.StackBase/StackLimit, DeallocationStack)
+             * and the CPU area of the runtime (TlsSlots[WOW64_TLS_CPURESERVED])
+             * are filled when 32-bit threads are created; nothing creates them
+             * yet.
+             */
+        }
+#endif
     }
     _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
     {

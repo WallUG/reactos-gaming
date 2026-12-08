@@ -1639,6 +1639,28 @@ MmGetImageInformation (OUT PSECTION_IMAGE_INFORMATION ImageInformation)
     *ImageInformation = ((PMM_IMAGE_SECTION_OBJECT)SectionObject->Segment)->ImageInformation;
 }
 
+/*
+ * Image information of any image section, not only the one of the current
+ * process (the process manager needs it for a process it is creating).
+ */
+NTSTATUS
+NTAPI
+MmGetSectionImageInformation(IN PVOID Section,
+                             OUT PSECTION_IMAGE_INFORMATION ImageInformation)
+{
+    PSECTION SectionObject = Section;
+
+    if ((SectionObject == NULL) ||
+        !MiIsRosSectionObject(SectionObject) ||
+        (SectionObject->u.Flags.Image == 0))
+    {
+        return STATUS_SECTION_NOT_IMAGE;
+    }
+
+    *ImageInformation = ((PMM_IMAGE_SECTION_OBJECT)SectionObject->Segment)->ImageInformation;
+    return STATUS_SUCCESS;
+}
+
 static
 NTSTATUS
 MmGetFileNameForFileObject(IN PFILE_OBJECT FileObject,

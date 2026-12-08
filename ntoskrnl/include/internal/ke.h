@@ -45,9 +45,11 @@ typedef struct _KDBG_FAULT_INFO {
 
 extern KDBG_FAULT_INFO KdbgLastFaultInfo;
 
+/* Kernel side of a WoW64 process (EPROCESS::Wow64Process) */
 typedef struct _WOW64_PROCESS
 {
-  PVOID Wow64;
+    PVOID Peb;          /* the PEB32, below 2 GB */
+    USHORT Machine;     /* machine of the emulated image (IMAGE_FILE_MACHINE_I386) */
 } WOW64_PROCESS, *PWOW64_PROCESS;
 
 typedef struct _KPROFILE_SOURCE_OBJECT

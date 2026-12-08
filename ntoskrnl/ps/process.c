@@ -342,6 +342,47 @@ PsChangeQuantumTable(IN BOOLEAN Immediate,
     }
 }
 
+#ifdef _WIN64
+/*
+ * A process made from a PE32 x86 image runs under WoW64: give it the kernel
+ * side of WoW64 and its PEB32. The process is recognized by the machine of its
+ * image, as in LiberNT (ntos/ps/psprocess.c, PspCreateWow64Process). The
+ * 32-bit runtime (SysWOW64\ntdll.dll and the wow64 DLLs) is not loaded yet.
+ */
+static
+NTSTATUS
+PspCreateWow64Process(IN PEPROCESS Process,
+                      IN PVOID SectionObject)
+{
+    SECTION_IMAGE_INFORMATION ImageInformation;
+    PWOW64_PROCESS Wow64Process;
+    PEB32 *Peb32;
+    NTSTATUS Status;
+
+    /* Only image sections carry a machine */
+    Status = MmGetSectionImageInformation(SectionObject, &ImageInformation);
+    if (!NT_SUCCESS(Status)) return STATUS_SUCCESS;
+
+    if (ImageInformation.Machine != IMAGE_FILE_MACHINE_I386) return STATUS_SUCCESS;
+
+    Wow64Process = ExAllocatePoolWithTag(NonPagedPool, sizeof(*Wow64Process), TAG_PS_WOW64);
+    if (!Wow64Process) return STATUS_INSUFFICIENT_RESOURCES;
+    RtlZeroMemory(Wow64Process, sizeof(*Wow64Process));
+
+    Status = MmCreatePeb32(Process, ImageInformation.Machine, &Peb32);
+    if (!NT_SUCCESS(Status))
+    {
+        ExFreePoolWithTag(Wow64Process, TAG_PS_WOW64);
+        return Status;
+    }
+
+    Wow64Process->Peb = Peb32;
+    Wow64Process->Machine = ImageInformation.Machine;
+    Process->Wow64Process = Wow64Process;
+    return STATUS_SUCCESS;
+}
+#endif
+
 NTSTATUS
 NTAPI
 PspCreateProcess(OUT PHANDLE ProcessHandle,
@@ -766,6 +807,12 @@ PspCreateProcess(OUT PHANDLE ProcessHandle,
             //
             Status = MmCreatePeb(Process, &InitialPeb, &Process->Peb);
             if (!NT_SUCCESS(Status)) goto CleanupWithRef;
+
+#ifdef _WIN64
+            /* A PE32 x86 image also gets its PEB32 (WoW64) */
+            Status = PspCreateWow64Process(Process, SectionObject);
+            if (!NT_SUCCESS(Status)) goto CleanupWithRef;
+#endif
         }
         else
         {

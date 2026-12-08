@@ -773,6 +773,16 @@ MmCreatePeb(
     OUT PPEB *BasePeb
 );
 
+#ifdef _WIN64
+NTSTATUS
+NTAPI
+MmCreatePeb32(
+    IN PEPROCESS Process,
+    IN USHORT Machine,
+    OUT struct _PEB32 **BasePeb
+);
+#endif
+
 NTSTATUS
 NTAPI
 MmCreateTeb(
@@ -1406,6 +1416,13 @@ _MmUnlockSectionSegment(PMM_SECTION_SEGMENT Segment,
 VOID
 NTAPI
 MmGetImageInformation(
+    OUT PSECTION_IMAGE_INFORMATION ImageInformation
+);
+
+NTSTATUS
+NTAPI
+MmGetSectionImageInformation(
+    IN PVOID Section,
     OUT PSECTION_IMAGE_INFORMATION ImageInformation
 );
 
