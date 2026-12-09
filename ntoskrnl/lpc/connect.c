@@ -418,11 +418,15 @@ NtSecureConnectPort(OUT PHANDLE PortHandle,
         /* Set the section offset */
         SectionOffset.QuadPart = CapturedClientView.SectionOffset;
 
-        /* Map it */
+        /* Map it (32-bit code of a WoW64 client uses it: keep it below 2 GB) */
         Status = MmMapViewOfSection(SectionToMap,
                                     PsGetCurrentProcess(),
                                     &ClientPort->ClientSectionBase,
+#ifdef BUILD_WOW64_ENABLED
+                                    PsGetCurrentProcess()->Wow64Process ? MM_HIGHEST_USER_ADDRESS_WOW64 : 0,
+#else
                                     0,
+#endif
                                     0,
                                     &SectionOffset,
                                     &CapturedClientView.ViewSize,
