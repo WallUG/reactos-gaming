@@ -213,3 +213,38 @@ Validado sobre el árbol en `7528fc2fe4d` (`ninja bootcd` sin fallos, `/tmp/open
 - Los datos de compatibilidad (shims) no llegan a un hijo de 64 bits creado desde 32 bits: su PEB queda fuera del alcance de kernel32 de 32 bits.
 - Sin explicar: con el camino NT5 anterior, un `NtWriteVirtualMemory` a una dirección inválida acabó en bugcheck `0x1E` dentro del `ProbeForWrite` de `MiDoPoolCopy` en lugar de devolver un error; el SEH de esa función no lo capturó. Ese camino ya no se ejercita así, pero el fallo del kernel sigue ahí.
 - `BASE_STATIC_SERVER_DATA` de 32 bits es una copia del arranque; otros servicios NT6 de `ntdll` siguen como stubs fuera de las rutas probadas; banco sin sistema amd64 instalado y una sola CPU efectiva (`KeStartAllProcessors` sin implementar).
+
+## 13. Fase 4 de WoW64: GUI i386 (ventanas)
+
+Punto de partida: `wow64gui.exe` terminaba con `0xC0000142` antes de `user32!DllMain`; con GDB se vio un salto a 0 desde `NtUserProcessConnect` de user32 (`call [0x7FFE0300]`, que vale 0 en amd64).
+
+**Qué se hizo**, LiberNT consultado en cada paso:
+
+- `d5e2b20e2ff`: los stubs de win32k de `win32ksys` y `win32u` se compilan con `WOW64_I386_RUNTIME` en el build anidado y van por `Wow64SystemServiceCall` (`jmp fs:[0xC0]`), como los de ntdll; user32 y gdi32 también reciben la definición. Comprobado en el comando generado y en el desensamblado de `_NtUserProcessConnect@12`.
+- `6a53562c7a6`: el kernel exporta `PsGetProcessWow64Process`, `PsGetCurrentProcessWow64Process` y `PsGetProcessPeb32`.
+- `65f9c46976b` (win32k) y `537293434e4` (user32/gdi32): port de los commits de LiberNT `f5d11347fee`, `51f4a599cc9`, `bb1d6288ce5` y `3c68f533c85`, más su `paint.c`. Incluye:
+  - el `CLIENTINFO` del TEB32 sincronizado;
+  - la tabla de handles de GDI también en el PEB32;
+  - rutinas `ROS_*` para que la user32 de 32 bits pregunte a win32k en vez de leer `WND`/`SERVERINFO` de 64 bits;
+  - tablas de procedimientos de cliente por proceso;
+  - gdi32 con la disposición nativa de la tabla y del `DC_ATTR`.
+- `478f9f7a73f`: csrsrv convierte la conexión de USERSRV (`USERCONNECT` de 0x124 a 0x240 bytes); sin ella `DllMain` de user32 devolvía `FALSE`.
+- `d72e5e043f3`: `wow64win` pasa de tabla de stubs a thunks reales. Están adaptados de LiberNT a las firmas de esta win32k y comprobados con `C_ASSERT` contra los tipos nativos. Comprende:
+  - **Servicios de arranque:** `NtUserProcessConnect`, `NtUserInitializeClientPfnArrays` y `NtGdiInit`.
+  - **Clases, ventanas y mensajes:** clases, ventanas, `NtUserMessageCall` (con el `lParam` y `ResultInfo` convertidos), servicios de posición, DC, repintado y foco, y `NtGdiExtTextOutW`.
+  - **Callbacks:** van por el PEB nativo (procedimiento de ventana, LPK, menús, cursores, iconos, carga de librerías…).
+  - **Servicios sin thunk:** lanzan la excepción de stub en vez de devolver un valor falso.
+- `0c34bc2ebbc`: `wow64gui` comprueba texto, visibilidad y destrucción, y acepta un tiempo de espera.
+
+**Validado** (`7` commits sobre `d5e2b20e2ff`; `ninja bootcd` sin fallos; evidencia en `/tmp/opencode/wow64-gui-final/`: `resultados.txt`, `serial.log`, `ventana-wow64gui.png`; ningún `Fatal System Error`):
+
+- `wow64gui.exe 12000` y `wow64gui.exe`: llegan a `main`, `RegisterClass` da un átomo, `CreateWindow` una ventana, `GetWindowText` = `wow64 gui`, `IsWindowVisible` = 1, `DestroyWindow` = 1 e `IsWindow` = 0 después. La captura muestra la ventana de 32 bits con su marco, el título (escrito por el callback LPK), los botones y su entrada en la barra de tareas. Ningún servicio ni callback sin thunk en la ejecución.
+- Regresiones en la misma sesión: `wow64spawn` (32→32, 32→64, sin herencia: 0 fallos), `SysWOW64\cmd.exe` lanzando un programa amd64, `echo wow64-ok`, `wow64aio` y `wow64reg` (0 fallos), un programa amd64 desde el cmd nativo.
+- win32k, user32, gdi32, csrsrv y ntoskrnl compilan también en el build i386 nativo.
+
+**No funciona todavía / pendiente.**
+
+- El área de cliente queda negra: `DefWindowProc(WM_ERASEBKGND)` toma el pincel con `GetClassLongPtr`, que la user32 de 32 bits aún lee del `CLS`. LiberNT lo resuelve en `2cf324d76cd` (`GetClassLong`, `GetClassWord`, `IsIconic`, menús y barras de desplazamiento por win32k); falta portarlo con sus dependencias.
+- Bucle de mensajes: `NtUserGetMessage`, `NtUserPeekMessage`, `TranslateMessage` y `DispatchMessage` no tienen thunk todavía (estructura `MSG`); `wow64gui` no los usa.
+- GDI: solo `NtGdiInit` y `NtGdiExtTextOutW`. El resto de servicios de GDI, y la mayoría de los de USER, lanzan la excepción de stub; los callbacks de ganchos, eventos, DDE, UMPD e IMM devuelven error a win32k.
+- La sección compartida de USER y la tabla de GDI tienen que quedar por debajo de 4 GB; ahora caen ahí porque el MM coloca las vistas de abajo arriba, y el thunk y win32k lo comprueban (`STATUS_INVALID_ADDRESS` / `STATUS_NO_MEMORY`) en vez de garantizarlo.
