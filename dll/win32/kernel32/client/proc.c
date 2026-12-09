@@ -2090,12 +2090,14 @@ ProcessIdToSessionId(IN DWORD dwProcessId,
 #define RemoveFromHandle(x,y)  ((x) = (HANDLE)((ULONG_PTR)(x) & ~(y)))
 C_ASSERT(PROCESS_PRIORITY_CLASS_REALTIME == (PROCESS_PRIORITY_CLASS_HIGH + 1));
 
+#if defined(WOW64_I386_RUNTIME) || defined(_WIN64)
 #ifdef WOW64_I386_RUNTIME
 /* The creation record as wow64 passes it on (PS_CREATE_INFO32, 64-bit fields 8-aligned) */
 C_ASSERT(FIELD_OFFSET(PS_CREATE_INFO, SuccessState.UserProcessParametersNative) == 0x18);
 C_ASSERT(FIELD_OFFSET(PS_CREATE_INFO, SuccessState.PebAddressNative) == 0x28);
 C_ASSERT(FIELD_OFFSET(PS_CREATE_INFO, SuccessState.PebAddressWow64) == 0x30);
 C_ASSERT(sizeof(PS_CREATE_INFO) == 0x48);
+#endif
 
 /*
  * Under WoW64 the process is made by the kernel, with NtCreateUserProcess
@@ -2128,7 +2130,9 @@ BasepCreateUserProcess(IN LPCWSTR ApplicationPathName,
                        OUT PHANDLE ProcessHandle,
                        OUT PHANDLE ThreadHandle,
                        OUT PCLIENT_ID ClientId,
-                       OUT PPEB *RemotePeb)
+                       OUT PPEB *RemotePeb,
+                       OUT PULONGLONG RemoteNativePeb,
+                       OUT PULONG RemoteWow64Peb)
 {
     struct
     {
@@ -2152,6 +2156,8 @@ BasepCreateUserProcess(IN LPCWSTR ApplicationPathName,
     *ProcessHandle = *ThreadHandle = NULL;
     ClientId->UniqueProcess = ClientId->UniqueThread = NULL;
     *RemotePeb = NULL;
+    *RemoteNativePeb = 0;
+    *RemoteWow64Peb = 0;
 
     /* The image by its full path, and the DLL path for it (BasePushProcessParameters) */
     Size = GetFullPathNameW(ApplicationPathName, MAX_PATH + 4, FullPath, &Remaining);
@@ -2331,6 +2337,9 @@ BasepCreateUserProcess(IN LPCWSTR ApplicationPathName,
         goto Fail;
     }
 
+    *RemoteNativePeb = CreateInfo.SuccessState.PebAddressNative;
+    *RemoteWow64Peb = CreateInfo.SuccessState.PebAddressWow64;
+
     /* The PEB 32-bit code knows: the PEB32 of a 32-bit child, the native one if it is in reach */
     if (CreateInfo.SuccessState.PebAddressWow64)
         *RemotePeb = ULongToPtr(CreateInfo.SuccessState.PebAddressWow64);
@@ -2347,15 +2356,32 @@ BasepCreateUserProcess(IN LPCWSTR ApplicationPathName,
         }
         else
         {
+#ifdef _WIN64
+            ULONG RemoteAppCompatData32;
+            PVOID ShimDataField = &((PEB32 *)(*RemotePeb))->pShimData;
+            /* The mask form of ZeroBits: keep the data below 2 GB for the PEB32 */
+            ULONG_PTR ZeroBits = 0x7FFEFFFF;
+#else
+            PVOID ShimDataField = &(*RemotePeb)->pShimData;
+            ULONG_PTR ZeroBits = 0;
+#endif
             Size = AppCompatDataSize;
-            Status = NtAllocateVirtualMemory(*ProcessHandle, &RemoteAppCompatData, 0, &Size,
+            Status = NtAllocateVirtualMemory(*ProcessHandle, &RemoteAppCompatData, ZeroBits, &Size,
                                              MEM_COMMIT, PAGE_READWRITE);
             if (NT_SUCCESS(Status))
                 Status = NtWriteVirtualMemory(*ProcessHandle, RemoteAppCompatData, AppCompatData,
                                               AppCompatDataSize, NULL);
             if (NT_SUCCESS(Status))
-                Status = NtWriteVirtualMemory(*ProcessHandle, &(*RemotePeb)->pShimData,
+            {
+#ifdef _WIN64
+                RemoteAppCompatData32 = PtrToUlong(RemoteAppCompatData);
+                Status = NtWriteVirtualMemory(*ProcessHandle, ShimDataField,
+                                              &RemoteAppCompatData32, sizeof(RemoteAppCompatData32), NULL);
+#else
+                Status = NtWriteVirtualMemory(*ProcessHandle, ShimDataField,
                                               &RemoteAppCompatData, sizeof(PVOID), NULL);
+#endif
+            }
             if (!NT_SUCCESS(Status)) goto Fail;
         }
     }
@@ -2417,6 +2443,8 @@ CreateProcessInternalW(IN HANDLE hUserToken,
     PROCESS_PRIORITY_CLASS PriorityClass;
     NTSTATUS Status, AppCompatStatus, SaferStatus, IFEOStatus, ImageDbgStatus;
     PPEB Peb, RemotePeb;
+    ULONGLONG RemotePebNative;
+    ULONG RemotePebWow64;
     PTEB Teb;
     INITIAL_TEB InitialTeb;
     PVOID TibValue;
@@ -2500,6 +2528,8 @@ CreateProcessInternalW(IN HANDLE hUserToken,
     ProcessHandle = NULL;
     ThreadHandle = NULL;
     ClientId.UniqueProcess = ClientId.UniqueThread = 0;
+    RemotePebNative = 0;
+    RemotePebWow64 = 0;
     BaseAddress = (PVOID)1;
 
     /* Zero out initial SxS and Application Compatibility state */
@@ -4136,13 +4166,18 @@ StartScan:
         }
     }
 
+#if defined(WOW64_I386_RUNTIME) || defined(_WIN64)
+    /* Under WoW64, and when amd64 starts an i386 image, the kernel makes the process */
 #ifdef WOW64_I386_RUNTIME
-    /* Under WoW64 the kernel makes the process, 32-bit or 64-bit (BasepCreateUserProcess) */
     if (NtCurrentTeb()->WOW32Reserved)
+#else
+    if (ImageInformation.Machine == IMAGE_FILE_MACHINE_I386)
+#endif
     {
         OBJECT_ATTRIBUTES LocalThreadObjectAttributes;
         POBJECT_ATTRIBUTES ThreadObjectAttributes;
 
+#ifdef WOW64_I386_RUNTIME
         /* There is no NTVDM under WoW64, as on 64-bit Windows */
         if (VdmBinaryType)
         {
@@ -4151,6 +4186,7 @@ StartScan:
             Result = FALSE;
             goto Quickie;
         }
+#endif
 
         ThreadObjectAttributes = BaseFormatObjectAttributes(&LocalThreadObjectAttributes,
                                                             lpThreadAttributes,
@@ -4182,7 +4218,9 @@ StartScan:
                                         &ProcessHandle,
                                         &ThreadHandle,
                                         &ClientId,
-                                        &RemotePeb);
+                                        &RemotePeb,
+                                        &RemotePebNative,
+                                        &RemotePebWow64);
         if (HavePrivilege) RtlReleasePrivilege(PrivilegeState);
         if (!NT_SUCCESS(Status))
         {
@@ -4242,6 +4280,7 @@ StartScan:
 
     /* Load the PEB address from the hacky location where the kernel stores it */
     RemotePeb = Teb->NtTib.ArbitraryUserPointer;
+    RemotePebNative = (ULONGLONG)(ULONG_PTR)RemotePeb;
 
     /* And restore the old TIB value */
     Teb->NtTib.ArbitraryUserPointer = TibValue;
@@ -4467,7 +4506,7 @@ StartScan:
         goto Quickie;
     }
 
-#ifdef WOW64_I386_RUNTIME
+#if defined(WOW64_I386_RUNTIME) || defined(_WIN64)
 NotifyCsr:
 #endif
     /* Begin filling out the CSRSS message, first with our IDs and handles */
@@ -4475,25 +4514,26 @@ NotifyCsr:
     CreateProcessMsg->ThreadHandle = ThreadHandle;
     CreateProcessMsg->ClientId = ClientId;
 
-    /* Write the remote PEB address and clear it locally, we no longer use it */
-    CreateProcessMsg->PebAddressNative = RemotePeb;
-#ifdef _WIN64
+    /* Write both PEB addresses; a 32-bit caller cannot represent every native one */
+    CreateProcessMsg->PebAddressNative = (RemotePebNative <= MAXULONG_PTR) ?
+                                         (PPEB)(ULONG_PTR)RemotePebNative : NULL;
+#if defined(WOW64_I386_RUNTIME)
+    CreateProcessMsg->PebAddressWow64 = RemotePebWow64;
+#elif defined(_WIN64)
+    if (!RemotePebWow64 && (ImageInformation.Machine == IMAGE_FILE_MACHINE_I386))
     {
-        /* The PEB32 of a WoW64 child, none for a native one */
         ULONG_PTR Peb32 = 0;
 
-        if (ImageInformation.Machine == IMAGE_FILE_MACHINE_I386)
-        {
-            NtQueryInformationProcess(ProcessHandle,
-                                      ProcessWow64Information,
-                                      &Peb32,
-                                      sizeof(Peb32),
-                                      NULL);
-        }
-        CreateProcessMsg->PebAddressWow64 = (ULONG)Peb32;
+        NtQueryInformationProcess(ProcessHandle,
+                                  ProcessWow64Information,
+                                  &Peb32,
+                                  sizeof(Peb32),
+                                  NULL);
+        RemotePebWow64 = (ULONG)Peb32;
     }
+    CreateProcessMsg->PebAddressWow64 = RemotePebWow64;
 #else
-    CreateProcessMsg->PebAddressWow64 = (ULONG)RemotePeb;
+    CreateProcessMsg->PebAddressWow64 = RemotePebWow64 ? RemotePebWow64 : (ULONG)RemotePeb;
 #endif
     RemotePeb = NULL;
 
