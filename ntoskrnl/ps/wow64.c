@@ -390,7 +390,8 @@ PspSetupWow64Thread(IN PEPROCESS Process,
     NativeContext->ContextFlags = CONTEXT_FULL;
     NativeContext->Rip = (ULONG_PTR)PspSystemDllExitThread;
     NativeContext->Rcx = (ULONG_PTR)STATUS_INVALID_IMAGE_FORMAT;
-    NativeContext->Rsp = ALIGN_DOWN_BY(Area, 16) - 8;
+    /* The kernel takes the home space (5 slots) off it, which leaves it as after a call */
+    NativeContext->Rsp = ALIGN_DOWN_BY(Area, 16);
     NativeContext->EFlags = 0x202;
     NativeContext->SegCs = KGDT64_R3_CODE | RPL_MASK;
     NativeContext->SegDs = KGDT64_R3_DATA | RPL_MASK;
