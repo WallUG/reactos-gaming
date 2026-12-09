@@ -11,6 +11,10 @@
 #include "srv.h"
 
 #include <ndk/mmfuncs.h>
+#ifdef _WIN64
+#include <win/base.h>
+#include <win/basemsg.h>
+#endif
 
 #define NDEBUG
 #include <debug.h>
@@ -21,6 +25,10 @@ PCSR_SERVER_DLL CsrLoadedServerDll[CSR_SERVER_DLL_MAX];
 PVOID CsrSrvSharedSectionHeap = NULL;
 PVOID CsrSrvSharedSectionBase = NULL;
 PVOID *CsrSrvSharedStaticServerData = NULL;
+#ifdef _WIN64
+/* The static server data as 32-bit clients see it: 32-bit pointers, 32-bit layouts */
+PULONG CsrSrvSharedStaticServerData32 = NULL;
+#endif
 ULONG CsrSrvSharedSectionSize = 0;
 HANDLE CsrSrvSharedSection = NULL;
 
@@ -256,6 +264,15 @@ CsrLoadServerDll(IN PCHAR DllString,
             {
                 /* No, save the pointer to its shared section in our list */
                 CsrSrvSharedStaticServerData[ServerDll->ServerId] = ServerDll->SharedSection;
+
+#ifdef _WIN64
+                /* The i386 kernel32 of WoW64 reads the BASESRV data in its own layout */
+                if ((ServerDll->ServerId == BASESRV_SERVERDLL_INDEX) && CsrSrvSharedStaticServerData32)
+                {
+                    CsrSrvSharedStaticServerData32[ServerDll->ServerId] =
+                        CsrWow64CreateBaseStaticServerData(CsrSrvSharedSectionHeap, ServerDll->SharedSection);
+                }
+#endif
             }
         }
     }
@@ -326,6 +343,17 @@ CSR_API(CsrSrvClientConnect)
     /* Check if it has a Connect Callback */
     if (ServerDll->ConnectCallback)
     {
+#ifdef _WIN64
+        /* A WoW64 client gives the server its data in the 32-bit layout */
+        if (CurrentProcess->Flags & CsrProcessIsWow64)
+        {
+            Status = CsrWow64CallConnect(ServerDll,
+                                         CurrentProcess,
+                                         ClientConnect->ConnectionInfo,
+                                         &ClientConnect->ConnectionInfoSize);
+        }
+        else
+#endif
         /* Call the callback */
         Status = ServerDll->ConnectCallback(CurrentProcess,
                                             ClientConnect->ConnectionInfo,
@@ -406,6 +434,16 @@ CsrSrvCreateSharedSection(IN PCHAR ParameterValue)
                              NULL);
     if (!NT_SUCCESS(Status)) return Status;
 
+#ifdef _WIN64
+    /*
+     * Every client maps the section where it is here, 32-bit (WoW64) clients
+     * too: keep it below 2 GB, under the last megabyte, which the kernel
+     * fills top-down with the PEB32, the TEBs and the NLS tables of a WoW64
+     * process before it connects. As in LiberNT (csrsrv/server.c).
+     */
+    CsrSrvSharedSectionBase = (PVOID)ALIGN_DOWN_BY(0x80000000ULL - 0x100000ULL - CsrSrvSharedSectionSize, 0x10000);
+#endif
+
     /* Map the section */
     Status = NtMapViewOfSection(CsrSrvSharedSection,
                                 NtCurrentProcess(),
@@ -415,7 +453,11 @@ CsrSrvCreateSharedSection(IN PCHAR ParameterValue)
                                 NULL,
                                 &ViewSize,
                                 ViewUnmap,
+#ifdef _WIN64
+                                0,
+#else
                                 MEM_TOP_DOWN,
+#endif
                                 PAGE_EXECUTE_READWRITE);
     if (!NT_SUCCESS(Status))
     {
@@ -448,6 +490,14 @@ CsrSrvCreateSharedSection(IN PCHAR ParameterValue)
                                                    HEAP_ZERO_MEMORY,
                                                    CSR_SERVER_DLL_MAX * sizeof(PVOID));
     if (!CsrSrvSharedStaticServerData) return STATUS_NO_MEMORY;
+
+#ifdef _WIN64
+    /* The same list for 32-bit clients */
+    CsrSrvSharedStaticServerData32 = RtlAllocateHeap(CsrSrvSharedSectionHeap,
+                                                     HEAP_ZERO_MEMORY,
+                                                     CSR_SERVER_DLL_MAX * sizeof(ULONG));
+    if (!CsrSrvSharedStaticServerData32) return STATUS_NO_MEMORY;
+#endif
 
     /* Write the values to the PEB */
     Peb->ReadOnlySharedMemoryBase = CsrSrvSharedSectionBase;

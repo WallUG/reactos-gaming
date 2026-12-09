@@ -50,6 +50,23 @@ extern SYSTEM_BASIC_INFORMATION CsrNtSysInfo;
 extern HANDLE CsrHeap;
 extern PVOID CsrSrvSharedSectionHeap;
 extern PVOID *CsrSrvSharedStaticServerData;
+
+#ifdef _WIN64
+/* wow64.c: CSR messages of WoW64 (32-bit) clients */
+extern PULONG CsrSrvSharedStaticServerData32;
+
+BOOLEAN NTAPI CsrWow64IsWow64Process(IN HANDLE ProcessHandle);
+VOID NTAPI CsrWow64MessageToServer(IN OUT PCSR_API_MESSAGE ApiMessage);
+VOID NTAPI CsrWow64MessageToClient(IN OUT PCSR_API_MESSAGE ApiMessage);
+BOOLEAN NTAPI CsrWow64CaptureArguments(IN PCSR_THREAD CsrThread, IN PCSR_API_MESSAGE ApiMessage);
+BOOLEAN NTAPI CsrWow64IsCapturedBuffer(IN PCSR_CAPTURE_BUFFER ServerCaptureBuffer);
+VOID NTAPI CsrWow64ReleaseCapturedArguments(IN PCSR_API_MESSAGE ApiMessage);
+VOID NTAPI CsrWow64ConnectInfoToServer(IN PVOID ConnectionInfo, OUT PCSR_API_CONNECTINFO Native);
+VOID NTAPI CsrWow64ConnectInfoToClient(IN PCSR_API_CONNECTINFO Native, OUT PVOID ConnectionInfo);
+NTSTATUS NTAPI CsrWow64CallConnect(IN PCSR_SERVER_DLL ServerDll, IN PCSR_PROCESS CsrProcess,
+                                   IN OUT PVOID ConnectionInfo, IN OUT PULONG ConnectionInfoSize);
+ULONG NTAPI CsrWow64CreateBaseStaticServerData(IN PVOID Heap, IN PVOID BaseStaticServerData);
+#endif
 extern HANDLE CsrInitializationEvent;
 extern PCSR_SERVER_DLL CsrLoadedServerDll[CSR_SERVER_DLL_MAX];
 extern ULONG CsrMaxApiRequestThreads;

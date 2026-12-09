@@ -489,6 +489,11 @@ CsrCreateProcess(IN HANDLE hProcess,
         }
     }
 
+#ifdef _WIN64
+    /* A process made from a 32-bit image talks to us in the 32-bit layouts */
+    if (CsrWow64IsWow64Process(hProcess)) CsrProcess->Flags |= CsrProcessIsWow64;
+#endif
+
     /* Set the Exception Port for us */
     Status = NtSetInformationProcess(hProcess,
                                      ProcessExceptionPort,

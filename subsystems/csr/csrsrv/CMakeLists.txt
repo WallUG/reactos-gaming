@@ -11,6 +11,7 @@ list(APPEND SOURCE
     session.c
     thredsup.c
     wait.c
+    wow64.c
     srv.h)
 
 add_library(csrsrv MODULE
