@@ -1390,6 +1390,11 @@ NtInitializeRegistry(IN USHORT Flag)
     /* Initialize the hives and lazy flusher */
     CmpCmdInit(SetupBoot);
 
+#ifdef BUILD_WOW64_ENABLED
+    /* The 32-bit view of the software hive and its links to the shared keys */
+    CmpInitializeWow64Registry();
+#endif
+
     /* Save version data */
     CmpSetVersionData();
 

@@ -2202,9 +2202,10 @@ CmShutdownSystem(VOID)
     CmpUnlockRegistry();
 }
 
+static
 VOID
-NTAPI
-CmpSetVersionData(VOID)
+CmpSetVersionDataUnder(
+    _In_z_ PCWSTR SoftwarePath)
 {
     NTSTATUS Status;
     OBJECT_ATTRIBUTES ObjectAttributes;
@@ -2224,7 +2225,7 @@ CmpSetVersionData(VOID)
      * (create the intermediate subkeys if needed).
      */
 
-    RtlInitUnicodeString(&KeyName, L"\\REGISTRY\\MACHINE\\SOFTWARE");
+    RtlInitUnicodeString(&KeyName, SoftwarePath);
     InitializeObjectAttributes(&ObjectAttributes,
                                &KeyName,
                                OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE,
@@ -2415,5 +2416,212 @@ Quit:
     if (SoftwareKeyHandle != NULL)
         NtClose(SoftwareKeyHandle);
 }
+
+VOID
+NTAPI
+CmpSetVersionData(VOID)
+{
+    CmpSetVersionDataUnder(L"\\REGISTRY\\MACHINE\\SOFTWARE");
+
+#ifdef BUILD_WOW64_ENABLED
+    /* 32-bit programs read their own view of this key, which is not shared */
+    CmpSetVersionDataUnder(L"\\REGISTRY\\MACHINE\\SOFTWARE\\Wow6432Node");
+#endif
+}
+
+#ifdef BUILD_WOW64_ENABLED
+/* Creates a key (and the keys above it, under the given root) that is not a link */
+static
+NTSTATUS
+CmpCreateWow64KeyPath(
+    _Inout_z_ PWSTR Path,
+    _In_ SIZE_T RootLength)
+{
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    UNICODE_STRING KeyName;
+    HANDLE KeyHandle;
+    PWCHAR Separator;
+    NTSTATUS Status;
+
+    for (Separator = wcschr(&Path[RootLength], OBJ_NAME_PATH_SEPARATOR);
+         Separator != NULL;
+         Separator = wcschr(Separator + 1, OBJ_NAME_PATH_SEPARATOR))
+    {
+        *Separator = UNICODE_NULL;
+        RtlInitUnicodeString(&KeyName, Path);
+        InitializeObjectAttributes(&ObjectAttributes,
+                                   &KeyName,
+                                   OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE,
+                                   NULL,
+                                   NULL);
+        Status = ZwCreateKey(&KeyHandle,
+                             KEY_CREATE_SUB_KEY,
+                             &ObjectAttributes,
+                             0,
+                             NULL,
+                             REG_OPTION_NON_VOLATILE,
+                             NULL);
+        *Separator = OBJ_NAME_PATH_SEPARATOR;
+        if (!NT_SUCCESS(Status)) return Status;
+        ZwClose(KeyHandle);
+    }
+    return STATUS_SUCCESS;
+}
+
+/* Makes Wow6432Node\Name of a root a link to Name, when Name exists */
+static
+VOID
+CmpLinkWow64SharedKey(
+    _In_z_ PCWSTR Root,
+    _In_z_ PCWSTR Name)
+{
+    WCHAR Link[256];
+    WCHAR Target[256];
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    UNICODE_STRING KeyName;
+    HANDLE KeyHandle;
+
+    if (!NT_SUCCESS(RtlStringCchPrintfW(Target, RTL_NUMBER_OF(Target), L"%ls\\%ls", Root, Name)) ||
+        !NT_SUCCESS(RtlStringCchPrintfW(Link, RTL_NUMBER_OF(Link), L"%ls\\Wow6432Node\\%ls", Root, Name)))
+    {
+        return;
+    }
+
+    /* Only a key that exists is shared */
+    RtlInitUnicodeString(&KeyName, Target);
+    InitializeObjectAttributes(&ObjectAttributes,
+                               &KeyName,
+                               OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE,
+                               NULL,
+                               NULL);
+    if (!NT_SUCCESS(ZwOpenKey(&KeyHandle, KEY_READ, &ObjectAttributes))) return;
+    ZwClose(KeyHandle);
+
+    if (!NT_SUCCESS(CmpCreateWow64KeyPath(Link, wcslen(Root) + RTL_NUMBER_OF(L"\\Wow6432Node\\") - 1)))
+        return;
+
+    CmpLinkKeyToHive(Link, Target);
+}
+
+/*
+ * The 32-bit view of HKLM\SOFTWARE (Wow6432Node), which the WoW64 runtime
+ * redirects 32-bit code to. The keys that the Microsoft documentation
+ * "Registry Keys Affected by WOW64" lists as shared are links to their
+ * 64-bit counterparts; the 32-bit Classes are SOFTWARE\Classes\Wow6432Node.
+ * The links are volatile and made on every boot. As LiberNT
+ * (ntos/config/cmstartup.c, CmpCreateWow64Links).
+ */
+static
+VOID
+CmpCreateWow64Links(VOID)
+{
+    static const PCWSTR Software = L"\\REGISTRY\\MACHINE\\SOFTWARE";
+    static const PCWSTR Classes = L"\\REGISTRY\\MACHINE\\SOFTWARE\\Classes";
+    static const PCWSTR Views[] =
+    {
+        L"\\REGISTRY\\MACHINE\\SOFTWARE\\Wow6432Node",
+        L"\\REGISTRY\\MACHINE\\SOFTWARE\\Classes\\Wow6432Node",
+    };
+    static const PCWSTR SharedClasses[] =
+    {
+        L"AppID",
+        L"Protocols",
+        L"TypeLib",
+    };
+    static const PCWSTR SharedKeys[] =
+    {
+        L"Clients",
+        L"Microsoft\\COM3",
+        L"Microsoft\\Cryptography\\Calais\\Current",
+        L"Microsoft\\Cryptography\\Calais\\Readers",
+        L"Microsoft\\Cryptography\\Services",
+        L"Microsoft\\CTF\\SystemShared",
+        L"Microsoft\\CTF\\TIP",
+        L"Microsoft\\DFS",
+        L"Microsoft\\Driver Signing",
+        L"Microsoft\\EnterpriseCertificates",
+        L"Microsoft\\EventSystem",
+        L"Microsoft\\MSMQ",
+        L"Microsoft\\Non-Driver Signing",
+        L"Microsoft\\Notepad\\DefaultFonts",
+        L"Microsoft\\OLE",
+        L"Microsoft\\RAS",
+        L"Microsoft\\RPC",
+        L"Microsoft\\SystemCertificates",
+        L"Microsoft\\TermServLicensing",
+        L"Microsoft\\Transaction Server",
+        L"Microsoft\\Windows\\CurrentVersion\\App Paths",
+        L"Microsoft\\Windows\\CurrentVersion\\Control Panel\\Cursors\\Schemes",
+        L"Microsoft\\Windows\\CurrentVersion\\Explorer\\AutoplayHandlers",
+        L"Microsoft\\Windows\\CurrentVersion\\Explorer\\DriveIcons",
+        L"Microsoft\\Windows\\CurrentVersion\\Explorer\\KindMap",
+        L"Microsoft\\Windows\\CurrentVersion\\Group Policy",
+        L"Microsoft\\Windows\\CurrentVersion\\Policies",
+        L"Microsoft\\Windows\\CurrentVersion\\PreviewHandlers",
+        L"Microsoft\\Windows\\CurrentVersion\\Setup",
+        L"Microsoft\\Windows\\CurrentVersion\\Telephony\\Locations",
+        L"Microsoft\\Windows NT\\CurrentVersion\\Console",
+        L"Microsoft\\Windows NT\\CurrentVersion\\FontDpi",
+        L"Microsoft\\Windows NT\\CurrentVersion\\FontLink",
+        L"Microsoft\\Windows NT\\CurrentVersion\\FontMapper",
+        L"Microsoft\\Windows NT\\CurrentVersion\\Fonts",
+        L"Microsoft\\Windows NT\\CurrentVersion\\FontSubstitutes",
+        L"Microsoft\\Windows NT\\CurrentVersion\\Gre_Initialize",
+        L"Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options",
+        L"Microsoft\\Windows NT\\CurrentVersion\\LanguagePack",
+        L"Microsoft\\Windows NT\\CurrentVersion\\NetworkCards",
+        L"Microsoft\\Windows NT\\CurrentVersion\\Perflib",
+        L"Microsoft\\Windows NT\\CurrentVersion\\Ports",
+        L"Microsoft\\Windows NT\\CurrentVersion\\Print",
+        L"Microsoft\\Windows NT\\CurrentVersion\\ProfileList",
+        L"Microsoft\\Windows NT\\CurrentVersion\\Time Zones",
+        L"Policies",
+        L"RegisteredApplications",
+    };
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    UNICODE_STRING KeyName;
+    HANDLE KeyHandle;
+    ULONG i;
+
+    for (i = 0; i < RTL_NUMBER_OF(Views); i++)
+    {
+        RtlInitUnicodeString(&KeyName, Views[i]);
+        InitializeObjectAttributes(&ObjectAttributes,
+                                   &KeyName,
+                                   OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE,
+                                   NULL,
+                                   NULL);
+        if (!NT_SUCCESS(ZwCreateKey(&KeyHandle,
+                                    KEY_CREATE_SUB_KEY,
+                                    &ObjectAttributes,
+                                    0,
+                                    NULL,
+                                    REG_OPTION_NON_VOLATILE,
+                                    NULL)))
+        {
+            DPRINT1("CM: no WoW64 registry view %wZ\n", &KeyName);
+            return;
+        }
+        ZwClose(KeyHandle);
+    }
+
+    /* SOFTWARE\Wow6432Node\Classes is SOFTWARE\Classes\Wow6432Node */
+    CmpLinkKeyToHive(L"\\REGISTRY\\MACHINE\\SOFTWARE\\Wow6432Node\\Classes",
+                     L"\\REGISTRY\\MACHINE\\SOFTWARE\\Classes\\Wow6432Node");
+
+    for (i = 0; i < RTL_NUMBER_OF(SharedClasses); i++)
+        CmpLinkWow64SharedKey(Classes, SharedClasses[i]);
+
+    for (i = 0; i < RTL_NUMBER_OF(SharedKeys); i++)
+        CmpLinkWow64SharedKey(Software, SharedKeys[i]);
+}
+
+VOID
+NTAPI
+CmpInitializeWow64Registry(VOID)
+{
+    CmpCreateWow64Links();
+}
+#endif
 
 /* EOF */

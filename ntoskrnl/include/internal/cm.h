@@ -1405,6 +1405,14 @@ CmpSetVersionData(
     VOID
 );
 
+#ifdef BUILD_WOW64_ENABLED
+VOID
+NTAPI
+CmpInitializeWow64Registry(
+    VOID
+);
+#endif
+
 //
 // Driver List Routines
 //
