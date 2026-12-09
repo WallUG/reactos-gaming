@@ -252,6 +252,44 @@ RtlDestroyProcessParameters(IN PRTL_USER_PROCESS_PARAMETERS ProcessParameters)
  *
  * @implemented
  */
+/*
+ * The block of RtlCreateProcessParameters, normalized when the caller asks for
+ * it (RTL_USER_PROCESS_PARAMETERS_NORMALIZED), as LiberNT does
+ * (sdk/lib/rtl/ppb.c): the WoW64 layer builds the native parameters of
+ * NtCreateUserProcess with it.
+ *
+ * @implemented
+ */
+NTSTATUS NTAPI
+RtlCreateProcessParametersEx(PRTL_USER_PROCESS_PARAMETERS *ProcessParameters,
+                             PUNICODE_STRING ImagePathName,
+                             PUNICODE_STRING DllPath,
+                             PUNICODE_STRING CurrentDirectory,
+                             PUNICODE_STRING CommandLine,
+                             PWSTR Environment,
+                             PUNICODE_STRING WindowTitle,
+                             PUNICODE_STRING DesktopInfo,
+                             PUNICODE_STRING ShellInfo,
+                             PUNICODE_STRING RuntimeData,
+                             ULONG Flags)
+{
+    NTSTATUS Status;
+
+    Status = RtlCreateProcessParameters(ProcessParameters,
+                                        ImagePathName,
+                                        DllPath,
+                                        CurrentDirectory,
+                                        CommandLine,
+                                        Environment,
+                                        WindowTitle,
+                                        DesktopInfo,
+                                        ShellInfo,
+                                        RuntimeData);
+    if (NT_SUCCESS(Status) && (Flags & RTL_USER_PROCESS_PARAMETERS_NORMALIZED))
+        RtlNormalizeProcessParams(*ProcessParameters);
+    return Status;
+}
+
 PRTL_USER_PROCESS_PARAMETERS NTAPI
 RtlDeNormalizeProcessParams(PRTL_USER_PROCESS_PARAMETERS Params)
 {
