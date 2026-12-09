@@ -8,10 +8,13 @@
 
 spec2def(wow64win.dll wow64win.spec ADD_IMPORTLIB)
 
-set(_wow64win_thunk_sources gdi.c user.c)
+# generated.c: the thunks tools/nt6/gen_wow64win.py writes for the services
+# whose arguments only need widening
+set(_wow64win_thunk_sources gdi.c generated.c user.c)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
     ${REACTOS_SOURCE_DIR}/win32ss/w32ksvc32.h
     ${CMAKE_CURRENT_SOURCE_DIR}/gdi.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/generated.c
     ${CMAKE_CURRENT_SOURCE_DIR}/user.c)
 
 set(_wow64win_thunks)
@@ -55,6 +58,7 @@ message(STATUS "WoW64 win32k thunks: ${_wow64win_count}")
 add_library(wow64win MODULE
     callback.c
     gdi.c
+    generated.c
     syscall.c
     user.c
     ${CMAKE_CURRENT_BINARY_DIR}/wow64win.def)
