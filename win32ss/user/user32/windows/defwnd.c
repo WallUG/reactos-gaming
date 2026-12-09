@@ -20,7 +20,11 @@ GetSysColor(int nIndex)
 {
   if(nIndex >= 0 && nIndex < NUM_SYSCOLORS)
   {
+#ifdef WOW64_I386_RUNTIME
+    return (DWORD)NtUserCallOneParam(nIndex, ONEPARAM_ROUTINE_ROS_GETSYSCOLOR);
+#else
     return gpsi->argbSystem[nIndex];
+#endif
   }
 
   SetLastError(ERROR_INVALID_PARAMETER);
@@ -37,7 +41,11 @@ GetSysColorBrush(int nIndex)
 {
   if(nIndex >= 0 && nIndex < NUM_SYSCOLORS)
   {
+#ifdef WOW64_I386_RUNTIME
+    return (HBRUSH)NtUserCallOneParam(nIndex, ONEPARAM_ROUTINE_ROS_GETSYSCOLORBRUSH);
+#else
     return gpsi->ahbrSystem[nIndex];
+#endif
   }
 
   return NULL;
@@ -219,7 +227,7 @@ DefWndControlColor(HDC hDC, UINT ctlType)
        * look different from the window background.
        */
       if ( bk == GetSysColor(COLOR_WINDOW))
-          return gpsi->hbrGray;
+          return UserGetGrayBrush();
 
       UnrealizeObject( hb );
       return hb;
@@ -806,12 +814,27 @@ RealDefWindowProcA(HWND hWnd,
 
     Wnd = ValidateHwnd(hWnd);
 
-    if ( !Wnd &&
+#ifdef WOW64_I386_RUNTIME
+    if (!Wnd && Msg == WM_SETTEXT)
+    {
+        Result = DefSetText(hWnd, (PCWSTR)lParam, TRUE);
+        if (Result) RedrawWindow(hWnd, NULL, 0, RDW_INVALIDATE | RDW_FRAME | RDW_ERASE);
+        return Result;
+    }
+
+    if (!Wnd && Msg != WM_NCCREATE)
+    {
+        NtUserMessageCall(hWnd, Msg, wParam, lParam, (ULONG_PTR)&Result, FNID_DEFWINDOWPROC, TRUE);
+        return Result;
+    }
+#else
+    if ( !Wnd && Msg != WM_NCCREATE &&
          Msg != WM_CTLCOLORMSGBOX &&
          Msg != WM_CTLCOLORBTN    &&
          Msg != WM_CTLCOLORDLG    &&
          Msg != WM_CTLCOLORSTATIC )
        return 0;
+#endif
 
     SPY_EnterMessage(SPY_DEFWNDPROC, hWnd, Msg, wParam, lParam);
     switch (Msg)
@@ -1030,12 +1053,27 @@ RealDefWindowProcW(HWND hWnd,
 
     Wnd = ValidateHwnd(hWnd);
 
-    if ( !Wnd &&
+#ifdef WOW64_I386_RUNTIME
+    if (!Wnd && Msg == WM_SETTEXT)
+    {
+        Result = DefSetText(hWnd, (PCWSTR)lParam, FALSE);
+        if (Result) RedrawWindow(hWnd, NULL, 0, RDW_INVALIDATE | RDW_FRAME | RDW_ERASE);
+        return Result;
+    }
+
+    if (!Wnd && Msg != WM_NCCREATE)
+    {
+        NtUserMessageCall(hWnd, Msg, wParam, lParam, (ULONG_PTR)&Result, FNID_DEFWINDOWPROC, FALSE);
+        return Result;
+    }
+#else
+    if ( !Wnd && Msg != WM_NCCREATE &&
          Msg != WM_CTLCOLORMSGBOX &&
          Msg != WM_CTLCOLORBTN    &&
          Msg != WM_CTLCOLORDLG    &&
          Msg != WM_CTLCOLORSTATIC )
        return 0;
+#endif
 
     SPY_EnterMessage(SPY_DEFWNDPROC, hWnd, Msg, wParam, lParam);
     switch (Msg)
