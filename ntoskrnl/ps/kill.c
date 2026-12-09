@@ -378,7 +378,7 @@ PspDeleteProcess(IN PVOID ObjectBody)
     /* Dereference the Device Map */
     ObDereferenceDeviceMap(Process);
 
-#ifdef _WIN64
+#ifdef BUILD_WOW64_ENABLED
     /* Free the kernel side of a WoW64 process (its PEB32 goes with the address space) */
     if (Process->Wow64Process)
     {
@@ -827,6 +827,42 @@ PspExitThread(IN NTSTATUS ExitStatus)
                                     &Dummy,
                                     MEM_RELEASE);
             }
+#ifdef BUILD_WOW64_ENABLED
+            else if (CurrentProcess->Wow64Process)
+            {
+                /*
+                 * The 32-bit code of a WoW64 thread asks for it in its TEB32
+                 * (ExitThread of the i386 kernel32). Both stacks are the
+                 * thread's: the 32-bit one, and the native one wow64 runs on.
+                 */
+                PTEB32 Teb32 = PS_GET_TEB32_FROM_TEB(Teb);
+                PVOID Stack32 = NULL;
+
+                _SEH2_TRY
+                {
+                    if (Teb32->FreeStackOnTermination)
+                        Stack32 = UlongToPtr(Teb32->DeallocationStack);
+                }
+                _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+                {
+                    Stack32 = NULL;
+                }
+                _SEH2_END;
+
+                if (Stack32)
+                {
+                    Dummy = 0;
+                    ZwFreeVirtualMemory(NtCurrentProcess(), &Stack32, &Dummy, MEM_RELEASE);
+
+                    DeallocationStack = Teb->DeallocationStack;
+                    if (DeallocationStack)
+                    {
+                        Dummy = 0;
+                        ZwFreeVirtualMemory(NtCurrentProcess(), &DeallocationStack, &Dummy, MEM_RELEASE);
+                    }
+                }
+            }
+#endif
 
             /* Free the debug handle */
             if (Teb->DbgSsReserved[1]) ObCloseHandle(Teb->DbgSsReserved[1],

@@ -570,7 +570,11 @@ static const INFORMATION_CLASS_INFO PsThreadInfoClass[] =
     /* ThreadCSwitchPmu */
     IQS_NONE,
     /* ThreadWow64Context */
+#ifdef BUILD_WOW64_ENABLED
+    IQS_SAME(WOW64_I386_CONTEXT, ULONG, ICIF_QUERY | ICIF_SET),
+#else
     IQS_NONE,
+#endif
     /* ThreadGroupInformation */
     IQS_NONE,
     /* ThreadUmsInformation */

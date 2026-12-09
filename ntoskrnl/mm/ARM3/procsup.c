@@ -15,7 +15,7 @@
 #define MODULE_INVOLVED_IN_ARM3
 #include <mm/ARM3/miarm.h>
 
-#ifdef _WIN64
+#ifdef BUILD_WOW64_ENABLED
 #include <reactos/wow64shared.h>
 #endif
 
@@ -144,7 +144,7 @@ MmDeleteTeb(IN PEPROCESS Process,
     /* TEB is one page */
     TebEnd = (ULONG_PTR)Teb + ROUND_TO_PAGES(sizeof(TEB)) - 1;
 
-#ifdef _WIN64
+#ifdef BUILD_WOW64_ENABLED
     /* In a WoW64 process the TEB is followed by the TEB32, in the same block */
     if (Process->Wow64Process)
     {
@@ -809,7 +809,7 @@ MmCreatePeb(IN PEPROCESS Process,
     return STATUS_SUCCESS;
 }
 
-#ifdef _WIN64
+#ifdef BUILD_WOW64_ENABLED
 /* The WOW64INFO and the 32-bit heap array share the page of the PEB32 */
 C_ASSERT(sizeof(PEB32) <= WOW64_PEB32_LAYOUT_SIZE);
 C_ASSERT(WOW64_PEB32_LAYOUT_SIZE + sizeof(WOW64INFO) < PAGE_SIZE);
@@ -841,13 +841,13 @@ MmCreatePeb32(IN PEPROCESS Process,
 
     /*
      * The NLS tables are reached through 32-bit pointers: map a view of them
-     * below 2 GB (zero bits 33). The native PEB is switched to that view too,
-     * so both sides read the same tables.
+     * in the 32-bit address space (ZeroBits as a mask). The native PEB is
+     * switched to that view too, so both sides read the same tables.
      */
     Status = MmMapViewOfSection(ExpNlsSectionPointer,
                                 Process,
                                 &TableBase,
-                                33,
+                                MM_HIGHEST_USER_ADDRESS_WOW64,
                                 0,
                                 &SectionOffset,
                                 &ViewSize,
@@ -931,13 +931,15 @@ NTAPI
 MmCreateTeb(IN PEPROCESS Process,
             IN PCLIENT_ID ClientId,
             IN PINITIAL_TEB InitialTeb,
+            IN PINITIAL_TEB Wow64InitialTeb OPTIONAL,
+            IN PVOID Wow64CpuArea OPTIONAL,
             OUT PTEB *BaseTeb)
 {
     PTEB Teb;
     NTSTATUS Status = STATUS_SUCCESS;
     ULONG TebSize = sizeof(TEB);
     ULONG_PTR HighestAddress = (ULONG_PTR)MM_HIGHEST_VAD_ADDRESS;
-#ifdef _WIN64
+#ifdef BUILD_WOW64_ENABLED
     /* A WoW64 thread has its TEB32 right after the native TEB, both below 2 GB */
     const ULONG Teb32Offset = ROUND_TO_PAGES(sizeof(TEB));
 
@@ -1026,7 +1028,7 @@ MmCreateTeb(IN PEPROCESS Process,
         Teb->StaticUnicodeString.MaximumLength = sizeof(Teb->StaticUnicodeBuffer);
         Teb->StaticUnicodeString.Buffer = Teb->StaticUnicodeBuffer;
 
-#ifdef _WIN64
+#ifdef BUILD_WOW64_ENABLED
         if (Process->Wow64Process)
         {
             PTEB32 Teb32 = (PTEB32)((PUCHAR)Teb + Teb32Offset);
@@ -1067,12 +1069,14 @@ MmCreateTeb(IN PEPROCESS Process,
             *(PLONG)((PUCHAR)Teb32 + WOW64_TEB32_WOWTEBOFFSET_OFFSET) = -(LONG)Teb32Offset;
 #endif
 
-            /*
-             * The 32-bit stack (NtTib.StackBase/StackLimit, DeallocationStack)
-             * and the CPU area of the runtime (TlsSlots[WOW64_TLS_CPURESERVED])
-             * are filled when 32-bit threads are created; nothing creates them
-             * yet.
-             */
+            /* A thread that runs 32-bit code: its 32-bit stack and its CPU area */
+            if (Wow64InitialTeb != NULL)
+            {
+                Teb32->NtTib.StackBase = PtrToUlong(Wow64InitialTeb->StackBase);
+                Teb32->NtTib.StackLimit = PtrToUlong(Wow64InitialTeb->StackLimit);
+                Teb32->DeallocationStack = PtrToUlong(Wow64InitialTeb->AllocatedStackBase);
+            }
+            Teb->TlsSlots[WOW64_TLS_CPURESERVED] = Wow64CpuArea;
         }
 #endif
     }

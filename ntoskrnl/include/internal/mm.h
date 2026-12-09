@@ -773,7 +773,7 @@ MmCreatePeb(
     OUT PPEB *BasePeb
 );
 
-#ifdef _WIN64
+#ifdef BUILD_WOW64_ENABLED
 NTSTATUS
 NTAPI
 MmCreatePeb32(
@@ -789,6 +789,8 @@ MmCreateTeb(
     IN PEPROCESS Process,
     IN PCLIENT_ID ClientId,
     IN PINITIAL_TEB InitialTeb,
+    IN PINITIAL_TEB Wow64InitialTeb OPTIONAL,
+    IN PVOID Wow64CpuArea OPTIONAL,
     OUT PTEB* BaseTeb
 );
 

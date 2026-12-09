@@ -503,6 +503,63 @@ PsSuspendThread(
     OUT PULONG PreviousCount OPTIONAL
 );
 
+/* ps/debug.c */
+NTSTATUS
+NTAPI
+PspGetOrSetUserContextThread(
+    IN PETHREAD Thread,
+    IN OUT PCONTEXT Context,
+    IN BOOLEAN Set
+);
+
+#ifdef BUILD_WOW64_ENABLED
+/* ps/wow64.c */
+CODE_SEG("INIT")
+VOID
+NTAPI
+PspLocateWow64SystemDll(VOID);
+
+NTSTATUS
+NTAPI
+PspMapWow64SystemDll(
+    IN PEPROCESS Process,
+    IN PVOID NativeSystemDllBase
+);
+
+NTSTATUS
+NTAPI
+PspSetupWow64Thread(
+    IN PEPROCESS Process,
+    IN PCONTEXT ThreadContext,
+    IN PINITIAL_TEB InitialTeb,
+    OUT PCONTEXT NativeContext,
+    OUT PINITIAL_TEB NativeTeb,
+    OUT PINITIAL_TEB Wow64Teb,
+    OUT PVOID *CpuArea,
+    OUT PULONG Wow64StartAddress,
+    OUT PBOOLEAN IsWow64Thread
+);
+
+VOID
+NTAPI
+PspCleanupWow64Thread(
+    IN PEPROCESS Process,
+    IN PINITIAL_TEB NativeTeb,
+    IN PINITIAL_TEB Wow64Teb,
+    IN BOOLEAN NativeStackIsOurs
+);
+
+struct _WOW64_I386_CONTEXT;
+NTSTATUS
+NTAPI
+PspGetSetWow64Context(
+    IN PETHREAD Thread,
+    IN OUT struct _WOW64_I386_CONTEXT *Context,
+    IN BOOLEAN Set
+);
+#endif
+
+
 VOID
 NTAPI
 PspGetOrSetContextKernelRoutine(

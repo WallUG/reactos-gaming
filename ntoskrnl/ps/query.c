@@ -1385,7 +1385,7 @@ NtQueryInformationProcess(
             Status = PspReferenceProcessForQuery(ProcessHandle, TRUE, PreviousMode, &Process);
             if (!NT_SUCCESS(Status)) break;
 
-#ifdef _WIN64
+#ifdef BUILD_WOW64_ENABLED
             /* Make sure the process isn't dying */
             if (ExAcquireRundownProtection(&Process->RundownProtect))
             {
@@ -2970,6 +2970,45 @@ NtSetInformationThread(
             break;
         }
 
+#ifdef BUILD_WOW64_ENABLED
+        /* The 32-bit context of a thread of a WoW64 process */
+        case ThreadWow64Context:
+        {
+            WOW64_I386_CONTEXT Wow64Context;
+
+            if (ThreadInformationLength != sizeof(Wow64Context))
+            {
+                Status = STATUS_INFO_LENGTH_MISMATCH;
+                break;
+            }
+
+            _SEH2_TRY
+            {
+                Wow64Context = *(PWOW64_I386_CONTEXT)ThreadInformation;
+            }
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            {
+                Status = _SEH2_GetExceptionCode();
+            }
+            _SEH2_END;
+            if (!NT_SUCCESS(Status))
+                break;
+
+            Status = ObReferenceObjectByHandle(ThreadHandle,
+                                               THREAD_SET_CONTEXT,
+                                               PsThreadType,
+                                               PreviousMode,
+                                               (PVOID*)&Thread,
+                                               NULL);
+            if (!NT_SUCCESS(Status))
+                break;
+
+            Status = PspGetSetWow64Context(Thread, &Wow64Context, TRUE);
+            ObDereferenceObject(Thread);
+            break;
+        }
+#endif
+
         case ThreadHideFromDebugger:
         {
             /* Check buffer length */
@@ -3458,6 +3497,60 @@ NtQueryInformationThread(
             ObDereferenceObject(Thread);
             break;
         }
+
+#ifdef BUILD_WOW64_ENABLED
+        /* The 32-bit context of a thread of a WoW64 process */
+        case ThreadWow64Context:
+        {
+            WOW64_I386_CONTEXT Wow64Context;
+
+            Length = sizeof(Wow64Context);
+            if (ThreadInformationLength != Length)
+            {
+                Status = STATUS_INFO_LENGTH_MISMATCH;
+                break;
+            }
+
+            Status = ObReferenceObjectByHandle(ThreadHandle,
+                                               THREAD_GET_CONTEXT,
+                                               PsThreadType,
+                                               PreviousMode,
+                                               (PVOID*)&Thread,
+                                               NULL);
+            if (!NT_SUCCESS(Status))
+                break;
+
+            /* The caller says which parts it wants */
+            _SEH2_TRY
+            {
+                Wow64Context.ContextFlags = ((PWOW64_I386_CONTEXT)ThreadInformation)->ContextFlags;
+            }
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            {
+                Status = _SEH2_GetExceptionCode();
+            }
+            _SEH2_END;
+
+            if (NT_SUCCESS(Status))
+                Status = PspGetSetWow64Context(Thread, &Wow64Context, FALSE);
+
+            if (NT_SUCCESS(Status))
+            {
+                _SEH2_TRY
+                {
+                    *(PWOW64_I386_CONTEXT)ThreadInformation = Wow64Context;
+                }
+                _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+                {
+                    Status = _SEH2_GetExceptionCode();
+                }
+                _SEH2_END;
+            }
+
+            ObDereferenceObject(Thread);
+            break;
+        }
+#endif
 
 #if (NTDDI_VERSION >= NTDDI_VISTA)
         case ThreadHideFromDebugger:

@@ -114,6 +114,67 @@ PspDumpThreads(BOOLEAN IncludeSystem)
 /*
  * @implemented
  */
+/*
+ * Gets or sets the user-mode context of a thread with a CONTEXT the kernel
+ * holds. PsGetContextThread and PsSetContextThread work on the caller's
+ * buffer; the WoW64 code reads and writes the live 32-bit state of a thread
+ * (stopped in 32-bit code) through this one.
+ */
+NTSTATUS
+NTAPI
+PspGetOrSetUserContextThread(IN PETHREAD Thread,
+                             IN OUT PCONTEXT Context,
+                             IN BOOLEAN Set)
+{
+    GET_SET_CTX_CONTEXT GetSetContext;
+    NTSTATUS Status = STATUS_SUCCESS;
+
+    KeInitializeEvent(&GetSetContext.Event, NotificationEvent, FALSE);
+    GetSetContext.Context = *Context;
+    GetSetContext.Mode = UserMode;
+
+    if (Thread == PsGetCurrentThread())
+    {
+        GetSetContext.Apc.SystemArgument1 = Set ? UlongToPtr(1) : NULL;
+        GetSetContext.Apc.SystemArgument2 = Thread;
+
+        KeEnterGuardedRegion();
+        PspGetOrSetContextKernelRoutine(&GetSetContext.Apc,
+                                        NULL,
+                                        NULL,
+                                        &GetSetContext.Apc.SystemArgument1,
+                                        &GetSetContext.Apc.SystemArgument2);
+        KeLeaveGuardedRegion();
+    }
+    else
+    {
+        KeInitializeApc(&GetSetContext.Apc,
+                        &Thread->Tcb,
+                        OriginalApcEnvironment,
+                        PspGetOrSetContextKernelRoutine,
+                        NULL,
+                        NULL,
+                        KernelMode,
+                        NULL);
+
+        if (!KeInsertQueueApc(&GetSetContext.Apc, Set ? UlongToPtr(1) : NULL, Thread, 2))
+        {
+            Status = STATUS_UNSUCCESSFUL;
+        }
+        else
+        {
+            Status = KeWaitForSingleObject(&GetSetContext.Event,
+                                           0,
+                                           KernelMode,
+                                           FALSE,
+                                           NULL);
+        }
+    }
+
+    if (NT_SUCCESS(Status) && !Set) *Context = GetSetContext.Context;
+    return Status;
+}
+
 NTSTATUS
 NTAPI
 PsGetContextThread(IN PETHREAD Thread,

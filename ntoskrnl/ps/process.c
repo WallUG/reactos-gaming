@@ -342,17 +342,18 @@ PsChangeQuantumTable(IN BOOLEAN Immediate,
     }
 }
 
-#ifdef _WIN64
+#ifdef BUILD_WOW64_ENABLED
 /*
  * A process made from a PE32 x86 image runs under WoW64: give it the kernel
- * side of WoW64 and its PEB32. The process is recognized by the machine of its
- * image, as in LiberNT (ntos/ps/psprocess.c, PspCreateWow64Process). The
- * 32-bit runtime (SysWOW64\ntdll.dll and the wow64 DLLs) is not loaded yet.
+ * side of WoW64, its PEB32 and the i386 ntdll. The process is recognized by
+ * the machine of its image, as in LiberNT (ntos/ps/psprocess.c,
+ * PspCreateWow64Process).
  */
 static
 NTSTATUS
 PspCreateWow64Process(IN PEPROCESS Process,
-                      IN PVOID SectionObject)
+                      IN PVOID SectionObject,
+                      IN PVOID SystemDllBase)
 {
     SECTION_IMAGE_INFORMATION ImageInformation;
     PWOW64_PROCESS Wow64Process;
@@ -378,7 +379,20 @@ PspCreateWow64Process(IN PEPROCESS Process,
 
     Wow64Process->Peb = Peb32;
     Wow64Process->Machine = ImageInformation.Machine;
+    Wow64Process->StackReserve32 = (ULONG)ImageInformation.MaximumStackSize;
+    Wow64Process->StackCommit32 = (ULONG)ImageInformation.CommittedStackSize;
     Process->Wow64Process = Wow64Process;
+
+    /* Its threads start in the i386 ntdll; without one it cannot run */
+    Status = PspMapWow64SystemDll(Process, SystemDllBase);
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("WoW64: cannot map the i386 ntdll into %.16s (0x%lx)\n", Process->ImageFileName, Status);
+        Process->Wow64Process = NULL;
+        ExFreePoolWithTag(Wow64Process, TAG_PS_WOW64);
+        return Status;
+    }
+
     return STATUS_SUCCESS;
 }
 #endif
@@ -400,6 +414,7 @@ PspCreateProcess(OUT PHANDLE ProcessHandle,
     PVOID ExceptionPortObject;
     PDEBUG_OBJECT DebugObject;
     PSECTION SectionObject;
+    PVOID SystemDllBase = NULL;
     NTSTATUS Status, AccessStatus;
     ULONG_PTR DirectoryTableBase[2] = {0,0};
     KAFFINITY Affinity;
@@ -736,7 +751,7 @@ PspCreateProcess(OUT PHANDLE ProcessHandle,
 #endif
 
     /* Check if we have a section object and map the system DLL */
-    if (SectionObject) PspMapSystemDll(Process, NULL, FALSE);
+    if (SectionObject) PspMapSystemDll(Process, &SystemDllBase, FALSE);
 
     /* Create a handle for the Process */
     CidEntry.Object = Process;
@@ -808,9 +823,9 @@ PspCreateProcess(OUT PHANDLE ProcessHandle,
             Status = MmCreatePeb(Process, &InitialPeb, &Process->Peb);
             if (!NT_SUCCESS(Status)) goto CleanupWithRef;
 
-#ifdef _WIN64
+#ifdef BUILD_WOW64_ENABLED
             /* A PE32 x86 image also gets its PEB32 (WoW64) */
-            Status = PspCreateWow64Process(Process, SectionObject);
+            Status = PspCreateWow64Process(Process, SectionObject, SystemDllBase);
             if (!NT_SUCCESS(Status)) goto CleanupWithRef;
 #endif
         }

@@ -263,6 +263,11 @@ PsLocateSystemDll(VOID)
         KeBugCheckEx(PROCESS1_INITIALIZATION_FAILED, Status, 5, 0, 0);
     }
 
+#ifdef BUILD_WOW64_ENABLED
+    /* The i386 ntdll, for 32-bit processes; a system without it runs none */
+    PspLocateWow64SystemDll();
+#endif
+
     /* Return status */
     return Status;
 }

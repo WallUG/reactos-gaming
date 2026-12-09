@@ -48,8 +48,12 @@ extern KDBG_FAULT_INFO KdbgLastFaultInfo;
 /* Kernel side of a WoW64 process (EPROCESS::Wow64Process) */
 typedef struct _WOW64_PROCESS
 {
-    PVOID Peb;          /* the PEB32, below 2 GB */
-    USHORT Machine;     /* machine of the emulated image (IMAGE_FILE_MACHINE_I386) */
+    PVOID Peb;                  /* the PEB32, below 2 GB */
+    USHORT Machine;             /* machine of the emulated image (IMAGE_FILE_MACHINE_I386) */
+    ULONG Ntdll32Base;          /* the i386 ntdll mapped into the process */
+    ULONG RtlUserThreadStart32; /* its RtlUserThreadStart, where 32-bit threads start */
+    ULONG StackReserve32;       /* the 32-bit stack sizes the image asks for */
+    ULONG StackCommit32;
 } WOW64_PROCESS, *PWOW64_PROCESS;
 
 typedef struct _KPROFILE_SOURCE_OBJECT

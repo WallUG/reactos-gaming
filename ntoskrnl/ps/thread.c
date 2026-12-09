@@ -181,6 +181,15 @@ PspCreateThread(OUT PHANDLE ThreadHandle,
                 IN PKSTART_ROUTINE StartRoutine OPTIONAL,
                 IN PVOID StartContext OPTIONAL)
 {
+    /* A thread of a WoW64 process that runs 32-bit code */
+    BOOLEAN IsWow64Thread = FALSE;
+    PVOID Wow64CpuArea = NULL;
+#ifdef BUILD_WOW64_ENABLED
+    CONTEXT Wow64NativeContext;
+    INITIAL_TEB Wow64NativeTeb, Wow64InitialTeb;
+    ULONG Wow64StartAddress = 0;
+    BOOLEAN Wow64NativeStackIsOurs = FALSE;
+#endif
     HANDLE hThread;
     PEPROCESS Process;
     PETHREAD Thread;
@@ -307,10 +316,56 @@ PspCreateThread(OUT PHANDLE ThreadHandle,
     /* Now let the kernel initialize the context */
     if (ThreadContext)
     {
+#ifdef BUILD_WOW64_ENABLED
+        /*
+         * A thread of a WoW64 process that runs 32-bit code gets its two
+         * stacks and its CPU area here, and starts from the native context
+         * that hands it to wow64.
+         */
+        if (Process->Wow64Process)
+        {
+            Status = PspSetupWow64Thread(Process,
+                                         ThreadContext,
+                                         InitialTeb,
+                                         &Wow64NativeContext,
+                                         &Wow64NativeTeb,
+                                         &Wow64InitialTeb,
+                                         &Wow64CpuArea,
+                                         &Wow64StartAddress,
+                                         &IsWow64Thread);
+            if (!NT_SUCCESS(Status))
+            {
+                ExReleaseRundownProtection(&Process->RundownProtect);
+                ObDereferenceObject(Thread);
+                return Status;
+            }
+
+            if (IsWow64Thread)
+            {
+                Wow64NativeStackIsOurs = (Wow64NativeTeb.AllocatedStackBase != InitialTeb->AllocatedStackBase);
+                ThreadContext = &Wow64NativeContext;
+                InitialTeb = &Wow64NativeTeb;
+            }
+        }
+#endif
+
         /* User-mode Thread, create Teb */
-        Status = MmCreateTeb(Process, &Thread->Cid, InitialTeb, &TebBase);
+        Status = MmCreateTeb(Process,
+                             &Thread->Cid,
+                             InitialTeb,
+#ifdef BUILD_WOW64_ENABLED
+                             IsWow64Thread ? &Wow64InitialTeb : NULL,
+#else
+                             NULL,
+#endif
+                             Wow64CpuArea,
+                             &TebBase);
         if (!NT_SUCCESS(Status))
         {
+#ifdef BUILD_WOW64_ENABLED
+            if (IsWow64Thread)
+                PspCleanupWow64Thread(Process, &Wow64NativeTeb, &Wow64InitialTeb, Wow64NativeStackIsOurs);
+#endif
             /* Failed to create the TEB. Release rundown and dereference */
             ExReleaseRundownProtection(&Process->RundownProtect);
             ObDereferenceObject(Thread);
@@ -328,6 +383,11 @@ PspCreateThread(OUT PHANDLE ThreadHandle,
             Status = _SEH2_GetExceptionCode();
         }
         _SEH2_END;
+
+#ifdef BUILD_WOW64_ENABLED
+        /* For a 32-bit thread, the routine it runs is the 32-bit one */
+        if (IsWow64Thread) Thread->Win32StartAddress = ULongToPtr(Wow64StartAddress);
+#endif
 
         /* Let the kernel intialize the Thread */
         if (NT_SUCCESS(Status))
