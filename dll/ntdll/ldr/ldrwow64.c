@@ -270,8 +270,8 @@ LdrpCreateWow64NativeParameters(VOID)
     Parameters->FillAttribute = Parameters32->FillAttribute;
     Parameters->WindowFlags = Parameters32->WindowFlags;
     Parameters->ShowWindowFlags = Parameters32->ShowWindowFlags;
-    Parameters->Environment = (PWSTR)(SourceBase ? SourceBase + Parameters32->Environment
-                                                 : (ULONG_PTR)Parameters32->Environment);
+    /* The environment is a block of its own: its address is never an offset */
+    Parameters->Environment = (PWSTR)(ULONG_PTR)Parameters32->Environment;
 
     LdrpCopyString32To64(&Parameters->CurrentDirectory.DosPath, &Parameters32->CurrentDirectory.DosPath, SourceBase, Base, &Offset);
     LdrpCopyString32To64(&Parameters->DllPath, &Parameters32->DllPath, SourceBase, Base, &Offset);
