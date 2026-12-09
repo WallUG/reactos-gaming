@@ -59,6 +59,68 @@ typedef struct _CSR_WOW64_MESSAGE
 
 static const CSR_WOW64_MESSAGE CsrpWow64ClientConnect = CSR_WOW64_LAYOUT_CSR_CLIENT_CONNECT;
 static const CSR_WOW64_MESSAGE CsrpWow64ConsoleConnectInfo = CSR_WOW64_LAYOUT_CONSRV_API_CONNECTINFO;
+
+/*
+ * The connection data of USERSRV, USERSRV_API_CONNECTINFO: the USERCONNECT of
+ * win32ss/include/ntuser.h, 0x124 bytes in i386 and 0x240 in amd64 (asserted
+ * in dll/win32/wow64win). Its SHAREDINFO holds pointers and an array of
+ * FNID_NUM (31) WNDMSG, which the generator cannot flatten, so the layout is
+ * written here: the versions, psi, aheList, pDispInfo, ulSharedDelta, then
+ * the 33 WNDMSG { maxMsgs; abMsgs; } of awmControl, DefWindowMsgs and
+ * DefWindowSpecMsgs.
+ */
+#define CSR_WOW64_WNDMSG(i) \
+    { 0x30 + 0x10 * (i), 0x1c + 0x8 * (i), 0x4, CsrWow64Data }, \
+    { 0x38 + 0x10 * (i), 0x20 + 0x8 * (i), 0x4, CsrWow64Pointer }
+static const CSR_WOW64_FIELD CsrpWow64Fields_USERSRV_API_CONNECTINFO[] =
+{
+    { 0x000, 0x000, 0x00c, CsrWow64Data },
+    { 0x010, 0x00c, 0x004, CsrWow64Pointer },
+    { 0x018, 0x010, 0x004, CsrWow64Pointer },
+    { 0x020, 0x014, 0x004, CsrWow64Pointer },
+    { 0x028, 0x018, 0x004, CsrWow64Pointer },
+    CSR_WOW64_WNDMSG(0), /* siClient.awmControl[] */
+    CSR_WOW64_WNDMSG(1),
+    CSR_WOW64_WNDMSG(2),
+    CSR_WOW64_WNDMSG(3),
+    CSR_WOW64_WNDMSG(4),
+    CSR_WOW64_WNDMSG(5),
+    CSR_WOW64_WNDMSG(6),
+    CSR_WOW64_WNDMSG(7),
+    CSR_WOW64_WNDMSG(8),
+    CSR_WOW64_WNDMSG(9),
+    CSR_WOW64_WNDMSG(10),
+    CSR_WOW64_WNDMSG(11),
+    CSR_WOW64_WNDMSG(12),
+    CSR_WOW64_WNDMSG(13),
+    CSR_WOW64_WNDMSG(14),
+    CSR_WOW64_WNDMSG(15),
+    CSR_WOW64_WNDMSG(16),
+    CSR_WOW64_WNDMSG(17),
+    CSR_WOW64_WNDMSG(18),
+    CSR_WOW64_WNDMSG(19),
+    CSR_WOW64_WNDMSG(20),
+    CSR_WOW64_WNDMSG(21),
+    CSR_WOW64_WNDMSG(22),
+    CSR_WOW64_WNDMSG(23),
+    CSR_WOW64_WNDMSG(24),
+    CSR_WOW64_WNDMSG(25),
+    CSR_WOW64_WNDMSG(26),
+    CSR_WOW64_WNDMSG(27),
+    CSR_WOW64_WNDMSG(28),
+    CSR_WOW64_WNDMSG(29),
+    CSR_WOW64_WNDMSG(30),
+    CSR_WOW64_WNDMSG(31), /* siClient.DefWindowMsgs */
+    CSR_WOW64_WNDMSG(32), /* siClient.DefWindowSpecMsgs */
+};
+#undef CSR_WOW64_WNDMSG
+static const CSR_WOW64_MESSAGE CsrpWow64UserConnectInfo =
+{
+    CsrpWow64Fields_USERSRV_API_CONNECTINFO,
+    RTL_NUMBER_OF(CsrpWow64Fields_USERSRV_API_CONNECTINFO),
+    0x240,
+    0x124
+};
 static const CSR_WOW64_MESSAGE CsrpWow64BaseStaticServerData = CSR_WOW64_LAYOUT_BASE_STATIC_SERVER_DATA;
 
 /* Tag of the PreviousCaptureBuffer of a server copy of a 32-bit capture buffer */
@@ -448,6 +510,7 @@ CsrWow64CallConnect(IN PCSR_SERVER_DLL ServerDll,
     NTSTATUS Status;
 
     if (ServerDll->ServerId == CONSRV_SERVERDLL_INDEX) Layout = &CsrpWow64ConsoleConnectInfo;
+    else if (ServerDll->ServerId == USERSRV_SERVERDLL_INDEX) Layout = &CsrpWow64UserConnectInfo;
 
     if (Layout == NULL)
         return ServerDll->ConnectCallback(CsrProcess, ConnectionInfo, ConnectionInfoSize);
