@@ -668,6 +668,46 @@ CreateEnvironmentBlock(OUT LPVOID *lpEnvironment,
                                        FALSE);
         }
 
+#ifdef _WIN64
+        {
+            /*
+             * The folders of the 32-bit programs and the native ones, as on
+             * Windows x64; WoW64 gives 32-bit processes the (x86) ones as
+             * ProgramFiles. As LiberNT.
+             */
+            static const struct
+            {
+                PCWSTR ValueName;
+                PCWSTR VariableName;
+            } Wow64Variables[] =
+            {
+                { L"ProgramFilesDir (x86)", L"ProgramFiles(x86)" },
+                { L"CommonFilesDir (x86)", L"CommonProgramFiles(x86)" },
+                { L"ProgramW6432Dir", L"ProgramW6432" },
+                { L"CommonW6432Dir", L"CommonProgramW6432" },
+            };
+            ULONG i;
+
+            for (i = 0; i < ARRAYSIZE(Wow64Variables); i++)
+            {
+                Length = sizeof(szValue);
+                lError = RegQueryValueExW(hKey,
+                                          Wow64Variables[i].ValueName,
+                                          NULL,
+                                          &dwType,
+                                          (LPBYTE)szValue,
+                                          &Length);
+                if (lError == ERROR_SUCCESS)
+                {
+                    SetUserEnvironmentVariable(Environment,
+                                               (LPWSTR)Wow64Variables[i].VariableName,
+                                               szValue,
+                                               FALSE);
+                }
+            }
+        }
+#endif
+
         RegCloseKey(hKey);
     }
 

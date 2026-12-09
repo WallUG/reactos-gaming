@@ -1287,6 +1287,134 @@ HotkeyThread(LPVOID Parameter)
 }
 
 
+#ifdef _WIN64
+static
+VOID
+SetStringValues(
+    _In_ HKEY hKey,
+    _In_reads_(Count) const PCWSTR *Names,
+    _In_reads_(Count) const PCWSTR *Values,
+    _In_ ULONG Count)
+{
+    ULONG Index;
+    LONG Error;
+
+    for (Index = 0; Index < Count; Index++)
+    {
+        Error = RegSetValueExW(hKey,
+                               Names[Index],
+                               0,
+                               REG_SZ,
+                               (LPBYTE)Values[Index],
+                               (wcslen(Values[Index]) + 1) * sizeof(WCHAR));
+        if (Error != ERROR_SUCCESS)
+            DPRINT1("Warning: %S: %lu\n", Names[Index], Error);
+    }
+}
+
+/*
+ * The Program Files of the 32-bit programs (WoW64), as on Windows x64: the
+ * native key also names them ("ProgramFilesDir (x86)") and the native ones
+ * ("ProgramW6432Dir"), from which userenv makes ProgramFiles(x86) and
+ * ProgramW6432; the 32-bit view (Wow6432Node) gives 32-bit programs the
+ * (x86) folder as their ProgramFilesDir. As LiberNT (syssetup/install.c).
+ */
+static
+VOID
+InitializeWow64ProgramFilesDir(
+    _In_z_ PCWSTR NativeProgramFiles,
+    _In_z_ PCWSTR NativeCommonFiles)
+{
+    static const PCWSTR NativeNames[] =
+    {
+        L"ProgramFilesDir (x86)",
+        L"CommonFilesDir (x86)",
+        L"ProgramW6432Dir",
+        L"CommonW6432Dir",
+    };
+    static const PCWSTR Wow64Names[] =
+    {
+        L"ProgramFilesDir",
+        L"CommonFilesDir",
+        L"ProgramFilesDir (x86)",
+        L"CommonFilesDir (x86)",
+        L"ProgramW6432Dir",
+        L"CommonW6432Dir",
+    };
+    WCHAR szProgramFiles[MAX_PATH];
+    WCHAR szCommonFiles[MAX_PATH];
+    WCHAR szCommonName[MAX_PATH];
+    PCWSTR NativeValues[4];
+    PCWSTR Wow64Values[6];
+    HKEY hKey;
+    LONG Error;
+
+    if (!LoadStringW(hDllInstance, IDS_COMMONFILES, szCommonName, ARRAYSIZE(szCommonName)))
+        return;
+
+    /* "<Program Files> (x86)" and its "Common Files" */
+    if ((_snwprintf(szProgramFiles, ARRAYSIZE(szProgramFiles), L"%s (x86)", NativeProgramFiles) < 0) ||
+        (_snwprintf(szCommonFiles, ARRAYSIZE(szCommonFiles), L"%s\\%s", szProgramFiles, szCommonName) < 0))
+    {
+        return;
+    }
+    szProgramFiles[ARRAYSIZE(szProgramFiles) - 1] = UNICODE_NULL;
+    szCommonFiles[ARRAYSIZE(szCommonFiles) - 1] = UNICODE_NULL;
+
+    NativeValues[0] = szProgramFiles;
+    NativeValues[1] = szCommonFiles;
+    NativeValues[2] = NativeProgramFiles;
+    NativeValues[3] = NativeCommonFiles;
+
+    Error = RegOpenKeyExW(HKEY_LOCAL_MACHINE,
+                          L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion",
+                          0,
+                          KEY_SET_VALUE,
+                          &hKey);
+    if (Error == ERROR_SUCCESS)
+    {
+        SetStringValues(hKey, NativeNames, NativeValues, ARRAYSIZE(NativeNames));
+        RegCloseKey(hKey);
+    }
+    else
+    {
+        DPRINT1("Warning: %lu\n", Error);
+    }
+
+    Wow64Values[0] = szProgramFiles;
+    Wow64Values[1] = szCommonFiles;
+    Wow64Values[2] = szProgramFiles;
+    Wow64Values[3] = szCommonFiles;
+    Wow64Values[4] = NativeProgramFiles;
+    Wow64Values[5] = NativeCommonFiles;
+
+    Error = RegCreateKeyExW(HKEY_LOCAL_MACHINE,
+                            L"SOFTWARE\\Wow6432Node\\Microsoft\\Windows\\CurrentVersion",
+                            0,
+                            NULL,
+                            0,
+                            KEY_SET_VALUE,
+                            NULL,
+                            &hKey,
+                            NULL);
+    if (Error == ERROR_SUCCESS)
+    {
+        SetStringValues(hKey, Wow64Names, Wow64Values, ARRAYSIZE(Wow64Names));
+        RegCloseKey(hKey);
+    }
+    else
+    {
+        DPRINT1("Warning: %lu\n", Error);
+    }
+
+    // FIXME: Security!
+    if (!CreateDirectoryW(szProgramFiles, NULL) && (GetLastError() != ERROR_ALREADY_EXISTS))
+        DPRINT1("Warning: %lu\n", GetLastError());
+    if (!CreateDirectoryW(szCommonFiles, NULL) && (GetLastError() != ERROR_ALREADY_EXISTS))
+        DPRINT1("Warning: %lu\n", GetLastError());
+}
+#endif
+
 static
 BOOL
 InitializeProgramFilesDir(VOID)
@@ -1397,6 +1525,11 @@ InitializeProgramFilesDir(VOID)
             // return FALSE;
         }
     }
+
+#ifdef _WIN64
+    /* The 32-bit programs of WoW64 have their own Program Files */
+    InitializeWow64ProgramFilesDir(szProgramFilesDirPath, szCommonFilesDirPath);
+#endif
 
     return TRUE;
 }
