@@ -385,6 +385,11 @@ Enable this if the module uses typeid or dynamic_cast. You will probably need to
     add_subdirectory(sdk/tools/wpp)
     add_subdirectory(win32ss)
 
+    # The 32-bit half of WoW64, from a nested i386 build of this tree
+    if(ENABLE_WOW64)
+        include(sdk/cmake/wow64.cmake)
+    endif()
+
     # Create the registry hives
     create_registry_hives()
 

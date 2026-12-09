@@ -2233,10 +2233,20 @@ LdrpInitializeProcess(IN PCONTEXT Context,
     FullPath.MaximumLength = sizeof(StringBuffer);
     RtlInitUnicodeString(&NtSystemRoot, SharedUserData->NtSystemRoot);
     RtlAppendUnicodeStringToString(&FullPath, &NtSystemRoot);
+#ifdef WOW64_I386_RUNTIME
+    /* The i386 ntdll of WoW64 and its DLLs live in SysWOW64 */
+    RtlAppendUnicodeToString(&FullPath, L"\\SysWOW64\\");
+#else
     RtlAppendUnicodeToString(&FullPath, L"\\System32\\");
+#endif
 
     /* Open the Known DLLs directory */
+#ifdef WOW64_I386_RUNTIME
+    /* \KnownDlls holds the native DLLs; the 32-bit ones go in \KnownDlls32 */
+    RtlInitUnicodeString(&KnownDllString, L"\\KnownDlls32");
+#else
     RtlInitUnicodeString(&KnownDllString, L"\\KnownDlls");
+#endif
     InitializeObjectAttributes(&ObjectAttributes,
                                &KnownDllString,
                                OBJ_CASE_INSENSITIVE,
@@ -2855,5 +2865,34 @@ LdrpInit(PCONTEXT Context,
         RtlRaiseStatus(LoaderStatus);
     }
 }
+
+#ifdef _M_IX86
+/*
+ * Runs a thread started at RtlUserThreadStart: calls its routine and ends the
+ * thread with what the routine returns. An exception nobody handles ends the
+ * process. As in LiberNT (dll/ntdll/ldr/ldrinit.c), without the Vista
+ * kernel32 thread thunk, which this kernel32 does not have.
+ */
+VOID
+NTAPI
+RtlpUserThreadStart(
+    _In_ PTHREAD_START_ROUTINE StartAddress,
+    _In_ PVOID Parameter)
+{
+    NTSTATUS Status = STATUS_SUCCESS;
+
+    _SEH2_TRY
+    {
+        Status = (NTSTATUS)StartAddress(Parameter);
+    }
+    _SEH2_EXCEPT(RtlUnhandledExceptionFilter(_SEH2_GetExceptionInformation()))
+    {
+        NtTerminateProcess(NtCurrentProcess(), _SEH2_GetExceptionCode());
+    }
+    _SEH2_END;
+
+    RtlExitUserThread(Status);
+}
+#endif
 
 /* EOF */

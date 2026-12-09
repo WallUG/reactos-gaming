@@ -118,4 +118,16 @@ set(DLL_EXPORT_VERSION "0xA00" CACHE STRING
 "The NT version the user mode DLLs target.")
 
 option(NT6_CONTRACTS "Enable NT 6.0 contract paths for selected components" OFF)
+
+# WoW64: a 64-bit build runs 32-bit x86 programs. The 32-bit half (the i386
+# ntdll, the system DLLs and the programs of SysWOW64) comes from a nested i386
+# build of the same tree, configured by sdk/cmake/wow64.cmake.
+cmake_dependent_option(ENABLE_WOW64 "Whether to build the 32-bit WoW64 subsystem." ON
+                       "ARCH STREQUAL amd64" OFF)
+
+# Set by the nested build that wow64.cmake configures: marks this i386 tree as
+# the 32-bit guest half of an amd64 WoW64 build.
+cmake_dependent_option(WOW64_I386_RUNTIME
+                       "Whether this i386 build provides the 32-bit guest half of WoW64." OFF
+                       "ARCH STREQUAL i386" OFF)
 option(NT6_PRODUCT_VERSION "Report Windows NT 6.0.6002 as the product version" OFF)

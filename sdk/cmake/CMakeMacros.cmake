@@ -258,6 +258,8 @@ macro(dir_to_num dir var)
         set(${var} 81)
     elseif(${dir} STREQUAL reactos/Resources/Themes/Caelum)
         set(${var} 82)
+    elseif(${dir} STREQUAL reactos/SysWOW64)
+        set(${var} 83)
 
     else()
         message(FATAL_ERROR "Wrong destination: ${dir}")

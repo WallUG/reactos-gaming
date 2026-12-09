@@ -78,6 +78,12 @@ if (STACK_PROTECTOR)
     target_link_libraries(ntdll gcc_ssp_nt)
 endif()
 
+# The i386 ntdll of WoW64 (nested i386 build of an amd64 WoW64 tree)
+if(WOW64_I386_RUNTIME)
+    target_compile_definitions(ntdll PRIVATE WOW64_I386_RUNTIME)
+    target_compile_definitions(rtl_um PRIVATE WOW64_I386_RUNTIME)
+endif()
+
 add_pch(ntdll include/ntdll.h "${PCH_SKIP_SOURCE}")
 add_dependencies(ntdll ntstatus asm)
 add_cd_file(TARGET ntdll DESTINATION reactos/system32 NO_CAB FOR all)

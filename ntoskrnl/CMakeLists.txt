@@ -59,6 +59,11 @@ add_cd_file(TARGET ntoskrnl DESTINATION reactos/system32 NO_CAB FOR all)
 
 add_subdirectory(ntkrnlmp)
 
+# The i386 ntdll of WoW64 enters the 64-bit side through wow64cpu
+if(WOW64_I386_RUNTIME)
+    set_source_files_properties(ntdll.S ntdll_nt6.S PROPERTIES COMPILE_DEFINITIONS WOW64_I386_RUNTIME)
+endif()
+
 add_asm_files(ntdllsys_asm ntdll.S)
 add_library(ntdllsys ${ntdllsys_asm})
 set_target_properties(ntdllsys PROPERTIES LINKER_LANGUAGE "C")

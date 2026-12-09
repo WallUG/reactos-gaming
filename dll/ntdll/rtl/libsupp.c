@@ -1149,7 +1149,12 @@ LdrpApplyFileNameRedirection(
     if (*RedirectedDll)
     {
         UNICODE_STRING NtSystemRoot;
+#ifdef WOW64_I386_RUNTIME
+        /* The API set hosts of the i386 ntdll of WoW64 are in SysWOW64 */
+        static const UNICODE_STRING System32 = RTL_CONSTANT_STRING(L"\\SysWOW64\\");
+#else
         static const UNICODE_STRING System32 = RTL_CONSTANT_STRING(L"\\System32\\");
+#endif
         PUNICODE_STRING ResultPath = NULL;
 
         /* This is an apiset we can use */
