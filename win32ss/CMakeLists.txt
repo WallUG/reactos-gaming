@@ -272,6 +272,12 @@ if(ARCH STREQUAL "amd64")
 else()
     set_source_files_properties(sys-stubs.S PROPERTIES OBJECT_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/w32ksvc32.h)
 endif()
+# The i386 stubs of WoW64 (nested i386 build of an amd64 WoW64 tree) go to the
+# 64-bit side through wow64cpu, as those of ntdll (sdk/include/asm/syscalls.inc).
+# As in LiberNT.
+if(WOW64_I386_RUNTIME AND ARCH STREQUAL "i386")
+    set_source_files_properties(sys-stubs.S PROPERTIES COMPILE_DEFINITIONS WOW64_I386_RUNTIME)
+endif()
 add_asm_files(win32ksys_asm sys-stubs.S)
 add_library(win32ksys ${win32ksys_asm})
 set_target_properties(win32ksys PROPERTIES LINKER_LANGUAGE "C")

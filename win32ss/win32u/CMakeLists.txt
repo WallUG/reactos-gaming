@@ -2,6 +2,12 @@
 include_directories(${REACTOS_SOURCE_DIR}/win32ss)
 
 spec2def(win32u.dll win32u.spec ADD_IMPORTLIB)
+# The i386 stubs of WoW64 (nested i386 build of an amd64 WoW64 tree) go to the
+# 64-bit side through wow64cpu, as those of ntdll (sdk/include/asm/syscalls.inc).
+# As in LiberNT.
+if(WOW64_I386_RUNTIME AND ARCH STREQUAL "i386")
+    set_source_files_properties(sys-stubs.S PROPERTIES COMPILE_DEFINITIONS WOW64_I386_RUNTIME)
+endif()
 add_asm_files(win32u_asm sys-stubs.S)
 
 add_library(win32u MODULE
