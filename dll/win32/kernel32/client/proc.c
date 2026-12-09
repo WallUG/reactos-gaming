@@ -3490,8 +3490,13 @@ StartScan:
     }
 
     /* Make sure the image was compiled for this processor */
-    if ((ImageInformation.Machine < SharedUserData->ImageNumberLow) ||
-        (ImageInformation.Machine > SharedUserData->ImageNumberHigh))
+    if (
+#if defined(BUILD_WOW64_ENABLED) || defined(WOW64_I386_RUNTIME)
+        /* An i386 image runs under WoW64 (the kernel gives it a PEB32 and the i386 ntdll) */
+        (ImageInformation.Machine != IMAGE_FILE_MACHINE_I386) &&
+#endif
+        ((ImageInformation.Machine < SharedUserData->ImageNumberLow) ||
+         (ImageInformation.Machine > SharedUserData->ImageNumberHigh)))
     {
         /* It was not -- raise a hard error */
         ErrorResponse = ResponseOk;
@@ -4094,8 +4099,20 @@ StartScan:
     /* Write the remote PEB address and clear it locally, we no longer use it */
     CreateProcessMsg->PebAddressNative = RemotePeb;
 #ifdef _WIN64
-    DPRINT("TODO: WOW64 is not supported yet\n");
-    CreateProcessMsg->PebAddressWow64 = 0;
+    {
+        /* The PEB32 of a WoW64 child, none for a native one */
+        ULONG_PTR Peb32 = 0;
+
+        if (ImageInformation.Machine == IMAGE_FILE_MACHINE_I386)
+        {
+            NtQueryInformationProcess(ProcessHandle,
+                                      ProcessWow64Information,
+                                      &Peb32,
+                                      sizeof(Peb32),
+                                      NULL);
+        }
+        CreateProcessMsg->PebAddressWow64 = (ULONG)Peb32;
+    }
 #else
     CreateProcessMsg->PebAddressWow64 = (ULONG)RemotePeb;
 #endif
