@@ -1051,6 +1051,16 @@ IoInitCancelHandling(
 //
 // I/O Completion
 //
+#ifdef BUILD_WOW64_ENABLED
+BOOLEAN
+NTAPI
+IopCaptureWow64IoStatusBlock(
+    IN PFILE_OBJECT FileObject,
+    IN KPROCESSOR_MODE PreviousMode,
+    IN OUT PIO_STATUS_BLOCK *IoStatusBlock
+);
+#endif
+
 VOID
 NTAPI
 IopCompleteRequest(

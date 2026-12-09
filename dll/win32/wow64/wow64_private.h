@@ -23,6 +23,7 @@
 
 #ifdef __REACTOS__
 #include "compat.h"
+#include <reactos/wow64iosb.h>
 #endif
 #include "ntsyscalls.h"
 #include "struct32.h"
@@ -164,6 +165,10 @@ static inline IO_STATUS_BLOCK *iosb_32to64( IO_STATUS_BLOCK *io, IO_STATUS_BLOCK
 {
     if (!io32) return NULL;
     io->Pointer = io32;
+#ifdef __REACTOS__
+    /* The kernel completes an asynchronous request into io32 (reactos/wow64iosb.h) */
+    io->Information = WOW64_IOSB32_TAG;
+#endif
     return io;
 }
 

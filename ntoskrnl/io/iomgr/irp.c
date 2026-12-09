@@ -244,17 +244,11 @@ IopWriteAsyncUserIosb(PIRP Irp)
         _SEH2_TRY
         {
             /*
-             * A WoW64 thunk passes a native IO_STATUS_BLOCK whose Pointer is
-             * the 32-bit block of its caller, and copies the native block
-             * into the 32-bit one when the call returns; for a request that
-             * completes before that, writing the native block is right.
-             * A request still pending after the thunk returned would need the
-             * 32-bit block captured when the request is made, as LiberNT does
-             * (IopCaptureUserIoStatusBlock); asynchronous file I/O from
-             * 32-bit code is not handled yet. Guessing the 32-bit block here,
-             * from a native block that may be gone, is not done.
+             * A WoW64 caller's request on a file opened for asynchronous I/O
+             * took its 32-bit block when it was made (IRP_WOW64_IOSB32); any
+             * other request writes the native block it was given.
              */
-            *Irp->UserIosb = Irp->IoStatus;
+            IopWriteUserIoStatusBlock(Irp->UserIosb, &Irp->IoStatus, Irp->Flags);
         }
         _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
         {
@@ -514,7 +508,7 @@ IopCompleteRequest(IN PKAPC Apc,
             if (Irp->Flags & IRP_SYNCHRONOUS_API)
             {
                 /* Yes, this IRP was synchronous, so return the I/O Status */
-                *Irp->UserIosb = Irp->IoStatus;
+                IopWriteUserIoStatusBlock(Irp->UserIosb, &Irp->IoStatus, Irp->Flags);
 
                 /* Now check if the user gave an event */
                 if (Irp->UserEvent)

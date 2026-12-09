@@ -339,4 +339,7 @@ C_ASSERT(sizeof(WOW64_USER_PROCESS_PARAMETERS) == 0x290);
     (*(volatile LONG *)((PUCHAR)(Teb) + WOW64_TEB64_WOWTEBOFFSET_OFFSET))
 #endif
 
+/* The IO_STATUS_BLOCK32 of a WoW64 caller (asynchronous file I/O) */
+#include "wow64iosb.h"
+
 #endif /* _REACTOS_WOW64SHARED_H_ */

@@ -114,6 +114,54 @@ IopFinalizeAsynchronousIo(IN NTSTATUS SynchStatus,
     return FinalStatus;
 }
 
+#ifdef BUILD_WOW64_ENABLED
+/*
+ * A request of a WoW64 thunk on a file opened for asynchronous I/O can
+ * complete after the thunk returned, so it has to complete into the 32-bit
+ * block of the 32-bit caller (sdk/include/reactos/wow64iosb.h). Returns
+ * TRUE, with that block, for such a request. As LiberNT
+ * (IopCaptureUserIoStatusBlock).
+ */
+BOOLEAN
+NTAPI
+IopCaptureWow64IoStatusBlock(IN PFILE_OBJECT FileObject,
+                             IN KPROCESSOR_MODE PreviousMode,
+                             IN OUT PIO_STATUS_BLOCK *IoStatusBlock)
+{
+    PIO_STATUS_BLOCK32 Iosb32 = NULL;
+
+    if ((PreviousMode == KernelMode) ||
+        (FileObject->Flags & FO_SYNCHRONOUS_IO) ||
+        (PsGetCurrentProcess()->Wow64Process == NULL))
+    {
+        return FALSE;
+    }
+
+    _SEH2_TRY
+    {
+        /* The block was probed for write by the service */
+        if ((*IoStatusBlock)->Information == WOW64_IOSB32_TAG)
+        {
+            Iosb32 = (PIO_STATUS_BLOCK32)(*IoStatusBlock)->Pointer;
+            if ((Iosb32 != NULL) && ((ULONG_PTR)Iosb32 <= (ULONG_PTR)MM_HIGHEST_USER_ADDRESS_WOW64))
+                ProbeForWrite(Iosb32, sizeof(*Iosb32), sizeof(ULONG));
+            else
+                Iosb32 = NULL;
+        }
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Iosb32 = NULL;
+    }
+    _SEH2_END;
+
+    if (Iosb32 == NULL) return FALSE;
+
+    *IoStatusBlock = (PIO_STATUS_BLOCK)Iosb32;
+    return TRUE;
+}
+#endif
+
 NTSTATUS
 NTAPI
 IopPerformSynchronousRequest(IN PDEVICE_OBJECT DeviceObject,
@@ -210,6 +258,9 @@ IopDeviceFsIoControl(IN HANDLE DeviceHandle,
     PFILE_OBJECT FileObject;
     PDEVICE_OBJECT DeviceObject;
     PIRP Irp;
+#ifdef BUILD_WOW64_ENABLED
+    BOOLEAN Iosb32 = FALSE;
+#endif
     PIO_STACK_LOCATION StackPtr;
     PKEVENT EventObject = NULL;
     BOOLEAN LockedForSynch = FALSE;
@@ -473,6 +524,11 @@ IopDeviceFsIoControl(IN HANDLE DeviceHandle,
     KeClearEvent(&FileObject->Event);
 
     /* Allocate IRP */
+#ifdef BUILD_WOW64_ENABLED
+    /* A WoW64 caller's request on an asynchronous file completes into its 32-bit block */
+    Iosb32 = IopCaptureWow64IoStatusBlock(FileObject, PreviousMode, &IoStatusBlock);
+#endif
+
     Irp = IoAllocateIrp(DeviceObject->StackSize, FALSE);
     if (!Irp) return IopCleanupFailedIrp(FileObject, EventObject, NULL);
 
@@ -640,6 +696,11 @@ IopDeviceFsIoControl(IN HANDLE DeviceHandle,
     }
 
     /* Perform the call */
+#ifdef BUILD_WOW64_ENABLED
+    /* It completes into the 32-bit block of a WoW64 caller */
+    if (Iosb32) Irp->Flags |= IRP_WOW64_IOSB32;
+#endif
+
     return IopPerformSynchronousRequest(DeviceObject,
                                         Irp,
                                         FileObject,
@@ -1632,6 +1693,9 @@ NtNotifyChangeDirectoryFile(IN HANDLE FileHandle,
                             IN BOOLEAN WatchTree)
 {
     PIRP Irp;
+#ifdef BUILD_WOW64_ENABLED
+    BOOLEAN Iosb32 = FALSE;
+#endif
     PKEVENT Event = NULL;
     PDEVICE_OBJECT DeviceObject;
     PFILE_OBJECT FileObject;
@@ -1724,6 +1788,11 @@ NtNotifyChangeDirectoryFile(IN HANDLE FileHandle,
     DeviceObject = IoGetRelatedDeviceObject(FileObject);
 
     /* Allocate the IRP */
+#ifdef BUILD_WOW64_ENABLED
+    /* A WoW64 caller's request on an asynchronous file completes into its 32-bit block */
+    Iosb32 = IopCaptureWow64IoStatusBlock(FileObject, PreviousMode, &IoStatusBlock);
+#endif
+
     Irp = IoAllocateIrp(DeviceObject->StackSize, FALSE);
     if (!Irp) return IopCleanupFailedIrp(FileObject, Event, NULL);
 
@@ -1749,6 +1818,11 @@ NtNotifyChangeDirectoryFile(IN HANDLE FileHandle,
     if (WatchTree) IoStack->Flags = SL_WATCH_TREE;
 
     /* Perform the call */
+#ifdef BUILD_WOW64_ENABLED
+    /* It completes into the 32-bit block of a WoW64 caller */
+    if (Iosb32) Irp->Flags |= IRP_WOW64_IOSB32;
+#endif
+
     return IopPerformSynchronousRequest(DeviceObject,
                                         Irp,
                                         FileObject,
@@ -1777,6 +1851,9 @@ NtLockFile(IN HANDLE FileHandle,
     PFILE_OBJECT FileObject;
     PLARGE_INTEGER LocalLength = NULL;
     PIRP Irp;
+#ifdef BUILD_WOW64_ENABLED
+    BOOLEAN Iosb32 = FALSE;
+#endif
     PIO_STACK_LOCATION StackPtr;
     PDEVICE_OBJECT DeviceObject;
     PKEVENT Event = NULL;
@@ -1938,6 +2015,11 @@ NtLockFile(IN HANDLE FileHandle,
     FileObject->LockOperation = TRUE;
 
     /* Allocate the IRP */
+#ifdef BUILD_WOW64_ENABLED
+    /* A WoW64 caller's request on an asynchronous file completes into its 32-bit block */
+    Iosb32 = IopCaptureWow64IoStatusBlock(FileObject, PreviousMode, &IoStatusBlock);
+#endif
+
     Irp = IoAllocateIrp(DeviceObject->StackSize, FALSE);
     if (!Irp) return IopCleanupFailedIrp(FileObject, Event, NULL);
 
@@ -1981,6 +2063,11 @@ NtLockFile(IN HANDLE FileHandle,
     if (ExclusiveLock) StackPtr->Flags |= SL_EXCLUSIVE_LOCK;
 
     /* Perform the call */
+#ifdef BUILD_WOW64_ENABLED
+    /* It completes into the 32-bit block of a WoW64 caller */
+    if (Iosb32) Irp->Flags |= IRP_WOW64_IOSB32;
+#endif
+
     return IopPerformSynchronousRequest(DeviceObject,
                                         Irp,
                                         FileObject,
@@ -2008,6 +2095,9 @@ NtQueryDirectoryFile(IN HANDLE FileHandle,
                      IN BOOLEAN RestartScan)
 {
     PIRP Irp;
+#ifdef BUILD_WOW64_ENABLED
+    BOOLEAN Iosb32 = FALSE;
+#endif
     PDEVICE_OBJECT DeviceObject;
     PFILE_OBJECT FileObject;
     PIO_STACK_LOCATION StackPtr;
@@ -2162,6 +2252,11 @@ NtQueryDirectoryFile(IN HANDLE FileHandle,
     KeClearEvent(&FileObject->Event);
 
     /* Allocate the IRP */
+#ifdef BUILD_WOW64_ENABLED
+    /* A WoW64 caller's request on an asynchronous file completes into its 32-bit block */
+    Iosb32 = IopCaptureWow64IoStatusBlock(FileObject, PreviousMode, &IoStatusBlock);
+#endif
+
     Irp = IoAllocateIrp(DeviceObject->StackSize, TRUE);
     if (!Irp) return IopCleanupFailedIrp(FileObject, EventHandle, AuxBuffer);
 
@@ -2247,6 +2342,11 @@ NtQueryDirectoryFile(IN HANDLE FileHandle,
     Irp->Flags |= IRP_DEFER_IO_COMPLETION;
 
     /* Perform the call */
+#ifdef BUILD_WOW64_ENABLED
+    /* It completes into the 32-bit block of a WoW64 caller */
+    if (Iosb32) Irp->Flags |= IRP_WOW64_IOSB32;
+#endif
+
     return IopPerformSynchronousRequest(DeviceObject,
                                         Irp,
                                         FileObject,
@@ -2719,6 +2819,9 @@ NtReadFile(IN HANDLE FileHandle,
     NTSTATUS Status;
     PFILE_OBJECT FileObject;
     PIRP Irp;
+#ifdef BUILD_WOW64_ENABLED
+    BOOLEAN Iosb32 = FALSE;
+#endif
     PDEVICE_OBJECT DeviceObject;
     PIO_STACK_LOCATION StackPtr;
     KPROCESSOR_MODE PreviousMode = KeGetPreviousMode();
@@ -2953,6 +3056,11 @@ NtReadFile(IN HANDLE FileHandle,
     KeClearEvent(&FileObject->Event);
 
     /* Allocate the IRP */
+#ifdef BUILD_WOW64_ENABLED
+    /* A WoW64 caller's request on an asynchronous file completes into its 32-bit block */
+    Iosb32 = IopCaptureWow64IoStatusBlock(FileObject, PreviousMode, &IoStatusBlock);
+#endif
+
     Irp = IoAllocateIrp(DeviceObject->StackSize, FALSE);
     if (!Irp) return IopCleanupFailedIrp(FileObject, EventObject, NULL);
 
@@ -3050,6 +3158,11 @@ NtReadFile(IN HANDLE FileHandle,
     if (FileObject->Flags & FO_NO_INTERMEDIATE_BUFFERING) Irp->Flags |= IRP_NOCACHE;
 
     /* Perform the call */
+#ifdef BUILD_WOW64_ENABLED
+    /* It completes into the 32-bit block of a WoW64 caller */
+    if (Iosb32) Irp->Flags |= IRP_WOW64_IOSB32;
+#endif
+
     return IopPerformSynchronousRequest(DeviceObject,
                                         Irp,
                                         FileObject,
@@ -3859,6 +3972,9 @@ NtWriteFile(IN HANDLE FileHandle,
     NTSTATUS Status;
     PFILE_OBJECT FileObject;
     PIRP Irp;
+#ifdef BUILD_WOW64_ENABLED
+    BOOLEAN Iosb32 = FALSE;
+#endif
     PDEVICE_OBJECT DeviceObject;
     PIO_STACK_LOCATION StackPtr;
     KPROCESSOR_MODE PreviousMode = KeGetPreviousMode();
@@ -4106,6 +4222,11 @@ NtWriteFile(IN HANDLE FileHandle,
     KeClearEvent(&FileObject->Event);
 
     /* Allocate the IRP */
+#ifdef BUILD_WOW64_ENABLED
+    /* A WoW64 caller's request on an asynchronous file completes into its 32-bit block */
+    Iosb32 = IopCaptureWow64IoStatusBlock(FileObject, PreviousMode, &IoStatusBlock);
+#endif
+
     Irp = IoAllocateIrp(DeviceObject->StackSize, FALSE);
     if (!Irp) return IopCleanupFailedIrp(FileObject, EventObject, NULL);
 
@@ -4204,6 +4325,11 @@ NtWriteFile(IN HANDLE FileHandle,
     if (FileObject->Flags & FO_NO_INTERMEDIATE_BUFFERING) Irp->Flags |= IRP_NOCACHE;
 
     /* Perform the call */
+#ifdef BUILD_WOW64_ENABLED
+    /* It completes into the 32-bit block of a WoW64 caller */
+    if (Iosb32) Irp->Flags |= IRP_WOW64_IOSB32;
+#endif
+
     return IopPerformSynchronousRequest(DeviceObject,
                                         Irp,
                                         FileObject,
