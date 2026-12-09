@@ -18,6 +18,7 @@ EXTERN KiSystemFatalException:PROC
 EXTERN KiNpxNotAvailableFaultHandler:PROC
 EXTERN KiGeneralProtectionFaultHandler:PROC
 EXTERN KiXmmExceptionHandler:PROC
+EXTERN KiSystemCall32Handler:PROC
 EXTERN KiDeliverApc:PROC
 EXTERN KiDpcInterruptHandler:PROC
 EXTERN PsConvertToGuiThread:PROC
@@ -1001,10 +1002,50 @@ PUBLIC KiServiceExit3
 .ENDP
 
 
+/*
+ * SYSCALL executed by 32-bit code (compatibility mode, AMD processors: an
+ * Intel processor raises #UD instead). RCX holds the return address, R11 the
+ * flags, RSP is still the user stack. Build the machine frame the processor
+ * builds for an interrupt from compatibility mode and take the trap path, so
+ * that the frame is a complete KTRAP_FRAME and the return is an IRETQ back to
+ * compatibility mode.
+ */
 PUBLIC KiSystemCallEntry32
 KiSystemCallEntry32:
+    /* Interrupts are off (MSR_SYSCALL_MASK); get the kernel stack */
     swapgs
-    int 3
+    mov gs:[PcUserRsp], rsp
+    mov rsp, gs:[PcRspBase]
+
+    /* SS, RSP, RFLAGS, CS, RIP of the caller */
+    push (KGDT64_R3_DATA OR RPL_MASK)
+    push qword ptr gs:[PcUserRsp]
+    push r11
+    push (KGDT64_R3_CMCODE OR RPL_MASK)
+    push rcx
+
+    /* The trap entry swaps gs itself for a user mode frame */
+    swapgs
+    jmp KiSystemCall32Trap
+
+FUNC KiSystemCall32Trap
+    EnterTrap TF_SAVE_ALL
+
+    /* Enable interrupts */
+    sti
+
+    /* Send the call where a 32-bit system call goes (KiSystemCall32Handler) */
+    mov rcx, rbp
+    call KiSystemCall32Handler
+
+    /* Or raise the exception it returns */
+    test eax, eax
+    jz KiSystemCall32Exit
+    DispatchException eax, 0, 0, 0, 0
+
+KiSystemCall32Exit:
+    ExitTrap TF_SAVE_ALL
+ENDFUNC
 
 
 PUBLIC KiZwSystemService

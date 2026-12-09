@@ -48,6 +48,11 @@ KIDT_INIT KiInterruptInitTable[] =
 };
 
 KIDTENTRY64 KiIdt[256];
+
+NTSTATUS
+NTAPI
+KiSystemCall32Handler(
+    _Inout_ PKTRAP_FRAME TrapFrame);
 KDESCRIPTOR KiIdtDescriptor = {{0}, sizeof(KiIdt) - 1, KiIdt};
 
 
@@ -721,4 +726,61 @@ KiXmmExceptionHandler(
     }
 
     return ExceptionCode;
+}
+
+/*
+ * A SYSCALL instruction of 32-bit code (KiSystemCallEntry32). The system
+ * services of a WoW64 thread are reached through wow64cpu: the 32-bit ntdll
+ * calls TEB32->WOW32Reserved, which jumps to 64-bit code that converts the
+ * 32-bit arguments and issues the native system call. A direct 32-bit system
+ * call of the KiFastSystemCall kind (EAX = service, EDX = stack holding the
+ * return address into the stub, then the return address of the stub, then
+ * the arguments) has the same frame as that call, so it continues there: the
+ * thread returns to WOW32Reserved with ESP = EDX and wow64cpu returns to the
+ * stub with ESP = EDX + 4, as KiFastSystemCallRet would. Outside WoW64 the
+ * instruction does not exist for the thread: it gets the #UD exception an
+ * Intel processor raises.
+ */
+NTSTATUS
+NTAPI
+KiSystemCall32Handler(
+    _Inout_ PKTRAP_FRAME TrapFrame)
+{
+#ifdef BUILD_WOW64_ENABLED
+    PEPROCESS Process = PsGetCurrentProcess();
+    PTEB Teb = KeGetCurrentThread()->Teb;
+    ULONG Transition = 0;
+
+    if (Process->Wow64Process && Teb)
+    {
+        _SEH2_TRY
+        {
+            LONG Teb32Offset = WOW64_TEB_WOWTEBOFFSET(Teb);
+            PTEB32 Teb32 = (PTEB32)((PUCHAR)Teb + Teb32Offset);
+
+            if (Teb32Offset)
+            {
+                ProbeForRead(Teb32, sizeof(*Teb32), sizeof(ULONG));
+                Transition = Teb32->WOW32Reserved;
+            }
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            Transition = 0;
+        }
+        _SEH2_END;
+
+        if (Transition && (Transition <= (ULONG_PTR)MM_HIGHEST_USER_ADDRESS_WOW64))
+        {
+            /* EAX keeps the service number */
+            TrapFrame->Rip = Transition;
+            TrapFrame->Rsp = (ULONG)TrapFrame->Rdx;
+            return STATUS_SUCCESS;
+        }
+    }
+#endif
+
+    /* Point at the instruction (0F 05) and fault as on Intel */
+    TrapFrame->Rip -= 2;
+    return STATUS_ILLEGAL_INSTRUCTION;
 }
