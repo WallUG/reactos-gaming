@@ -3202,13 +3202,14 @@ NtQuerySystemInformation(
 /*
  * One record of SystemSupportedProcessorArchitectures (Windows SDK
  * SYSTEM_SUPPORTED_PROCESSOR_ARCHITECTURES_INFORMATION, which the kernel
- * headers of this tree do not carry).
+ * headers of this tree do not carry). The SDK names KernelMode and UserMode
+ * are macros of the i386 asm.h here, so these two bits are named otherwise.
  */
 typedef struct _EXP_SUPPORTED_MACHINE
 {
     ULONG Machine : 16;
-    ULONG KernelMode : 1;
-    ULONG UserMode : 1;
+    ULONG KernelModeBit : 1;
+    ULONG UserModeBit : 1;
     ULONG Native : 1;
     ULONG Process : 1;
     ULONG WoW64Container : 1;
@@ -3274,8 +3275,8 @@ ExpQuerySupportedProcessorArchitectures(
     RtlZeroMemory(Machines, sizeof(Machines));
 
     Machines[Count].Machine = IMAGE_FILE_MACHINE_NATIVE;
-    Machines[Count].KernelMode = 1;
-    Machines[Count].UserMode = 1;
+    Machines[Count].KernelModeBit = 1;
+    Machines[Count].UserModeBit = 1;
     Machines[Count].Native = 1;
     Machines[Count].Process = (ProcessMachine == IMAGE_FILE_MACHINE_NATIVE);
     Count++;
@@ -3283,7 +3284,7 @@ ExpQuerySupportedProcessorArchitectures(
 #ifdef BUILD_WOW64_ENABLED
     /* 32-bit x86 programs run under WoW64 */
     Machines[Count].Machine = IMAGE_FILE_MACHINE_I386;
-    Machines[Count].UserMode = 1;
+    Machines[Count].UserModeBit = 1;
     Machines[Count].WoW64Container = 1;
     Machines[Count].Process = (ProcessMachine == IMAGE_FILE_MACHINE_I386);
     Count++;
