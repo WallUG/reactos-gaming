@@ -174,77 +174,44 @@ Instrucciones de trabajo: `docs/nt6/CLAUDE-CODE-WOW64.md`. Referencia en cada su
 - `cmd /k %SystemRoot%\SysWOW64\cmd.exe /c echo wow64-ok`: la consola muestra `wow64-ok` y vuelve al prompt (`01-after.png`, `z05.png`); redirigido a `C:\echo.txt` contiene `wow64-ok`.
 - `tools/nt6/wow64/wow64test.c` (i386): `IsWow64Process`, `GetSystemDirectory` = `X:\reactos\SysWOW64`, `GetSystemInfo` (página 4096, máximo `0x7FFEFFFF`), cuatro hilos con TLS y códigos de salida, `VirtualAlloc/Query/Protect/Free`, fichero en C: (crear, escribir, leer, tamaño, borrar), registro (HKCU crear/escribir/leer/borrar, HKLM `ProductName`) y excepciones (violación de acceso por hardware y `RaiseException`, ambas manejadas): **0 fallos**.
 
-**No funciona todavía / pendiente.**
+**Después** (`16908455d5a`, `6cf2012bfbb`, `6fde17987dd`):
 
-- **GUI i386.** `tools/nt6/wow64/wow64gui.c` no llega a `main`: durante la inicialización de sus DLL (user32, gdi32) hay un salto a la dirección 0 y el proceso termina con `0xC0000142`; antes de eso no llega ninguna llamada a win32k (`wow64win` no registra ninguna). No se ha investigado más. Falta todo el lado gráfico: los thunks de `wow64win` (hoy cada servicio de win32k registra el fallo y devuelve `STATUS_NOT_IMPLEMENTED`), la conversión de la conexión de USERSRV, los callbacks de win32k a código de 32 bits y las estructuras compartidas de user32/gdi32 (`SERVERINFO`, tablas de handles), que en Windows se compilan para WoW64 con el diseño de 64 bits.
-- E/S de fichero asíncrona desde código de 32 bits: el IOSB de 32 bits no se captura al hacer la petición (LiberNT: `IopCaptureUserIoStatusBlock`). La E/S síncrona funciona.
-- Procesos de 64 bits creados desde código de 32 bits; `BASE_STATIC_SERVER_DATA` de 32 bits es una copia del arranque (no sigue cambios posteriores); claves `Wow6432Node` no creadas (la redirección cae en las claves compartidas); otros servicios NT6 que el runtime puede llamar siguen como stubs en `ntdll` (p. ej. `NtGetNextProcess`), aunque no están en las rutas ejercitadas.
-- Banco: no hay todavía un sistema amd64 instalado; se usa la Live con un disco FAT. amd64 no arranca procesadores secundarios (`KeStartAllProcessors` sin implementar), así que `-smp 2` corre en una sola CPU.
+- **Port de LiberNT `2cf324d76cd`:** la user32 de 32 bits pregunta a win32k por `GetClassLong`/`GetClassWord`, `IsWindowUnicode`, `GetLastActivePopup`, `IsIconic`, `GetMenu`, las barras de desplazamiento e `IsDialogMessage`. Con eso, `DefWindowProc(WM_ERASEBKGND)` obtiene el pincel de la clase.
+- **Thunks generados:** `tools/nt6/gen_wow64win.py` escribe `dll/win32/wow64win/generated.c` con 355 thunks de servicios cuyos argumentos solo hay que ensanchar, comprobados contra las exportaciones de la win32u de amd64. Esos argumentos son:
+  - handles, con extensión de signo;
+  - números y `FLOAT`;
+  - punteros a datos con la misma disposición en i386 y amd64.
 
-## 12. Fase 3 de WoW64: E/S asíncrona, Wow6432Node y procesos creados desde 32 bits
+  `--report` lista los 330 servicios que quedan fuera y por qué; `--check` comprueba que el fichero está al día. CMake no lo regenera: hay que volver a ejecutarlo si cambian `ntuser.h`, `ntgdi.h`, `w32ksvc32.h`, `win32u.spec` o los thunks escritos a mano (todo `wow64_Nt*` de `user.c` y `gdi.c` tiene prioridad).
 
-Mismo banco que la fase 2 (`tools/nt6/wow64live.py`, Live amd64 + disco FAT como C:, `-smp 2`). LiberNT consultado antes de cada subsistema; donde se ha separado de él se dice.
+**Validado** (evidencia en `/tmp/opencode/wow64-gui-gen/`):
 
-**E/S asíncrona desde código de 32 bits** (`64027930a7e`, `e018b7642e8`, prueba `146e7898a39`). Protocolo de Wine/LiberNT: el thunk marca el IOSB de 64 bits con `WOW64_IOSB32_TAG` y apunta al IOSB de 32 bits; el kernel lo captura al hacer la petición (`IopCaptureWow64IoStatusBlock`: `NtReadFile`, `NtWriteFile`, `NtDeviceIoControlFile`/`FsControl`, `NtLockFile`, `NtQueryDirectoryFile`, `NtNotifyChangeDirectoryFile`) y la finalización escribe un `IO_STATUS_BLOCK32` (`IRP_WOW64_IOSB32`). Al depurarlo apareció un triple fallo: la entrada de `SYSCALL` no guardaba `SegCs`/`SegSs` en el marco de trap; una APC de usuario que volvía por `IRETQ` cargaba un selector nulo. Ahora el marco lleva `KGDT64_R3_CODE|3`/`KGDT64_R3_DATA|3`. `wow64aio.c`: escritura y lectura solapadas, `ConnectNamedPipe` y `ReadFile` de tubería realmente pendientes, `ReadFileEx` con rutina de finalización: **0 fallos**.
+- `ninja bootcd` y el build i386 de win32k, user32 y gdi32 terminan sin errores.
+- `wow64gui.exe 12000` da el mismo resultado que antes: átomo, ventana, texto, visible y destruida.
+- `wow64spawn` y `wow64test` terminan con 0 fallos, y `SysWOW64\cmd.exe /c echo wow64-ok` funciona.
+- Ningún servicio se quedó sin thunk durante la ejecución y no hubo `Fatal System Error`.
 
-**Vista de 32 bits del registro** (`44d02dc344f`, `45049b3ea2b`, `769b7602386`, `10872a52eb4`). `SOFTWARE\Wow6432Node` en el hive (`boot/bootdata/hivewow64.inf`, generado por `tools/nt6/gen_hivewow64.py`), con los datos de versión que escribe el kernel; las claves compartidas de la documentación de Microsoft (y `Classes`) son enlaces volátiles que el kernel crea en cada arranque (`CmpCreateWow64Links`, como LiberNT). `wow64reg.c`: vista de 32 bits de `CurrentVersion`, claves compartidas, una clave creada desde 32 bits queda en `Wow6432Node`, `KEY_WOW64_64KEY`/`KEY_WOW64_32KEY`, clases: **0 fallos**. syssetup y userenv (Program Files (x86), variables `ProgramW6432`...) compilan pero **no se han probado**: necesitan un sistema instalado.
+Falta ver en una captura, con la ventana abierta, que el área de cliente ya se pinta.
 
-**Procesos creados desde código de 32 bits** (`4018fee8c07`, `5a326cb44c2`, `efbc44eb3b5`, `8e6651bdd6f`, `ca97841f703`, `eecefd3c742`, `5fc3b34fa1e`, `7528fc2fe4d`). El primer intento siguió el modelo NT5 del árbol: kernel32 de SysWOW64 escribe los parámetros por el PEB y crea el hilo con un contexto i386, y para un hijo nativo la capa wow64 le daba un PEB32 de relleno y convertía los parámetros al crear el primer hilo. Funcionaba, pero LiberNT no lo hace así y se descartó. Ahora es como LiberNT:
+**Pendiente**, por orden:
 
-- `NtCreateUserProcess` en el kernel (`ntoskrnl/ps/userproc.c`, adaptado de `ntos/ps/psuserprocess.c`). Abre la imagen con el token del llamante (`IO_FORCE_ACCESS_CHECK`), crea el proceso con `PspCreateProcess` y escribe los parámetros nativos y, para una imagen i386, también los de 32 bits por debajo de 2 GB. Después crea el primer hilo en `ntdll!RtlUserThreadStart`; en un proceso WoW64, `PspSetupWow64Thread` hace de él el hilo de 32 bits. Los atributos que este kernel no implementa devuelven `STATUS_NOT_SUPPORTED`.
-- kernel32 de SysWOW64, bajo WoW64 (`TEB->WOW32Reserved`), crea todos los procesos con `NtCreateUserProcess` (`BasepCreateUserProcess`, con la consola y los handles de `BasePushProcessParameters`); la capa wow64 convierte los parámetros (`RtlCreateProcessParametersEx`, que era un stub) y el entorno nativo. El mismo camino crea hijos de 32 y de 64 bits.
-- Diferencia con LiberNT: los handles estándar de un hijo que no hereda los duplica el kernel (`PS_ATTRIBUTE_STD_HANDLE_INFO`, como Windows). LiberNT ignora ese atributo y los escribe después desde kernel32, lo que desde 32 bits no alcanza a un hijo nativo (sus parámetros pueden estar por encima de 4 GB).
-- Correcciones al revisar el código de LiberNT: la ruta de la imagen se copia a memoria del kernel antes de usarla; las cadenas del bloque de 32 bits no pueden desbordarlo aunque se solapen en el del llamante.
-- `fa576b54ab4`: kernel32 amd64 también usa `NtCreateUserProcess` para imágenes i386. Conserva por separado el PEB nativo y el PEB32 para CSR; los datos de compatibilidad del PEB32 se escriben con el layout y el puntero de 32 bits, no con los de amd64. Las imágenes amd64 nativas conservan el camino anterior.
+1. Captura con la ventana abierta para comprobar el pincel `COLOR_WINDOW+1` del área de cliente.
+2. **Bucle de mensajes**, escrito a mano en `user.c` con `MSG32`:
+   - `NtUserGetMessage`, `NtUserPeekMessage`, `NtUserTranslateMessage` y `NtUserDispatchMessage`;
+   - `NtUserCallNextHookEx`, que tiene que convertir `lParam` según el tipo de gancho;
+   - `NtUserValidateTimerCallback`, con el puntero extendido sin signo.
 
-Validado sobre el árbol en `7528fc2fe4d` (`ninja bootcd` sin fallos, `/tmp/opencode/wow64-cup-final-build.log`; evidencia `/tmp/opencode/wow64-cup-final/`, salidas en `resultados.txt`; ningún `Fatal System Error`):
-
-- `wow64spawn.c` (i386): i386 desde i386 (`wow64test`, 0 fallos; hijo con `PROCESSOR_ARCHITECTURE=x86`, `PROCESSOR_ARCHITEW6432=AMD64`), amd64 desde i386 (`native64.c`: `sizeof(void*)=8`, no WoW64, entorno `AMD64`), y los dos sin herencia de handles con la salida estándar duplicada por el kernel: **0 fallos**.
-- `SysWOW64\cmd.exe /c C:\native64.exe hola`: el cmd de 32 bits arranca el programa de 64 bits con la salida redirigida.
-- Regresiones en la misma sesión: `SysWOW64\cmd.exe /c echo wow64-ok`, `wow64aio` y `wow64reg` (0 fallos), un programa amd64 lanzado desde el cmd nativo.
-- `ntoskrnl`, `ntdll` y `kernel32` compilan también en el build i386 (`~/build-nt6-i386-check`, `/tmp/opencode/wow64-cup-i386check.log`); de paso se arregló `ex/sysinfo.c`, que no compilaba en i386 desde `NtQuerySystemInformationEx` (`3f65af37b88`).
-- Después, con `fa576b54ab4`, `kernel32` volvió a compilar en amd64 y en el build anidado i386, y se regeneró `bootcd.iso`. En `/tmp/opencode/wow64-64to32/`, el `cmd` nativo lanzó `wow64test` (0 fallos) y `wow64spawn` (0 fallos en 32→32, 32→64 y handles sin herencia); `SysWOW64\cmd.exe /c echo wow64-ok` y un hijo amd64 directo también pasaron. Sin `Fatal System Error`. Salidas: `resultados.txt`; serie: `serial.log`.
-
-**No funciona todavía / pendiente.**
-
-- **GUI i386**: sin cambios. `wow64gui.c` sigue terminando con `0xC0000142` durante la inicialización de sus DLL (comprobado otra vez en la última ejecución). Faltan los thunks de `wow64win`, la conexión de USERSRV, los callbacks de win32k y las estructuras compartidas de user32/gdi32.
-- kernel32 **amd64** ya crea los procesos i386 con `NtCreateUserProcess`; las imágenes amd64 nativas todavía usan el camino NT5. Unificar estas últimas queda como alineación futura con LiberNT, no como bloqueo de WoW64.
-- `NtCreateUserProcess`: sin mitigaciones, protección, jobs, lista de handles, afinidad ni clase de prioridad por atributo (devuelven `STATUS_NOT_SUPPORTED`; kernel32 fija la prioridad después). Un token de otra sesión se rechaza (el kernel no mueve procesos de sesión). `InitFlags` (IFEO, manifiesto, características prohibidas) se ignoran, como en LiberNT.
-- Los datos de compatibilidad (shims) no llegan a un hijo de 64 bits creado desde 32 bits: su PEB queda fuera del alcance de kernel32 de 32 bits.
-- Sin explicar: con el camino NT5 anterior, un `NtWriteVirtualMemory` a una dirección inválida acabó en bugcheck `0x1E` dentro del `ProbeForWrite` de `MiDoPoolCopy` en lugar de devolver un error; el SEH de esa función no lo capturó. Ese camino ya no se ejercita así, pero el fallo del kernel sigue ahí.
-- `BASE_STATIC_SERVER_DATA` de 32 bits es una copia del arranque; otros servicios NT6 de `ntdll` siguen como stubs fuera de las rutas probadas; banco sin sistema amd64 instalado y una sola CPU efectiva (`KeStartAllProcessors` sin implementar).
-
-## 13. Fase 4 de WoW64: GUI i386 (ventanas)
-
-Punto de partida: `wow64gui.exe` terminaba con `0xC0000142` antes de `user32!DllMain`; con GDB se vio un salto a 0 desde `NtUserProcessConnect` de user32 (`call [0x7FFE0300]`, que vale 0 en amd64).
-
-**Qué se hizo**, LiberNT consultado en cada paso:
-
-- `d5e2b20e2ff`: los stubs de win32k de `win32ksys` y `win32u` se compilan con `WOW64_I386_RUNTIME` en el build anidado y van por `Wow64SystemServiceCall` (`jmp fs:[0xC0]`), como los de ntdll; user32 y gdi32 también reciben la definición. Comprobado en el comando generado y en el desensamblado de `_NtUserProcessConnect@12`.
-- `6a53562c7a6`: el kernel exporta `PsGetProcessWow64Process`, `PsGetCurrentProcessWow64Process` y `PsGetProcessPeb32`.
-- `65f9c46976b` (win32k) y `537293434e4` (user32/gdi32): port de los commits de LiberNT `f5d11347fee`, `51f4a599cc9`, `bb1d6288ce5` y `3c68f533c85`, más su `paint.c`. Incluye:
-  - el `CLIENTINFO` del TEB32 sincronizado;
-  - la tabla de handles de GDI también en el PEB32;
-  - rutinas `ROS_*` para que la user32 de 32 bits pregunte a win32k en vez de leer `WND`/`SERVERINFO` de 64 bits;
-  - tablas de procedimientos de cliente por proceso;
-  - gdi32 con la disposición nativa de la tabla y del `DC_ATTR`.
-- `478f9f7a73f`: csrsrv convierte la conexión de USERSRV (`USERCONNECT` de 0x124 a 0x240 bytes); sin ella `DllMain` de user32 devolvía `FALSE`.
-- `d72e5e043f3`: `wow64win` pasa de tabla de stubs a thunks reales. Están adaptados de LiberNT a las firmas de esta win32k y comprobados con `C_ASSERT` contra los tipos nativos. Comprende:
-  - **Servicios de arranque:** `NtUserProcessConnect`, `NtUserInitializeClientPfnArrays` y `NtGdiInit`.
-  - **Clases, ventanas y mensajes:** clases, ventanas, `NtUserMessageCall` (con el `lParam` y `ResultInfo` convertidos), servicios de posición, DC, repintado y foco, y `NtGdiExtTextOutW`.
-  - **Callbacks:** van por el PEB nativo (procedimiento de ventana, LPK, menús, cursores, iconos, carga de librerías…).
-  - **Servicios sin thunk:** lanzan la excepción de stub en vez de devolver un valor falso.
-- `0c34bc2ebbc`: `wow64gui` comprueba texto, visibilidad y destrucción, y acepta un tiempo de espera.
-
-**Validado** (`7` commits sobre `d5e2b20e2ff`; `ninja bootcd` sin fallos; evidencia en `/tmp/opencode/wow64-gui-final/`: `resultados.txt`, `serial.log`, `ventana-wow64gui.png`; ningún `Fatal System Error`):
-
-- `wow64gui.exe 12000` y `wow64gui.exe`: llegan a `main`, `RegisterClass` da un átomo, `CreateWindow` una ventana, `GetWindowText` = `wow64 gui`, `IsWindowVisible` = 1, `DestroyWindow` = 1 e `IsWindow` = 0 después. La captura muestra la ventana de 32 bits con su marco, el título (escrito por el callback LPK), los botones y su entrada en la barra de tareas. Ningún servicio ni callback sin thunk en la ejecución.
-- Regresiones en la misma sesión: `wow64spawn` (32→32, 32→64, sin herencia: 0 fallos), `SysWOW64\cmd.exe` lanzando un programa amd64, `echo wow64-ok`, `wow64aio` y `wow64reg` (0 fallos), un programa amd64 desde el cmd nativo.
-- win32k, user32, gdi32, csrsrv y ntoskrnl compilan también en el build i386 nativo.
-
-**No funciona todavía / pendiente.**
-
-- El área de cliente queda negra: `DefWindowProc(WM_ERASEBKGND)` toma el pincel con `GetClassLongPtr`, que la user32 de 32 bits aún lee del `CLS`. LiberNT lo resuelve en `2cf324d76cd` (`GetClassLong`, `GetClassWord`, `IsIconic`, menús y barras de desplazamiento por win32k); falta portarlo con sus dependencias.
-- Bucle de mensajes: `NtUserGetMessage`, `NtUserPeekMessage`, `TranslateMessage` y `DispatchMessage` no tienen thunk todavía (estructura `MSG`); `wow64gui` no los usa.
-- GDI: solo `NtGdiInit` y `NtGdiExtTextOutW`. El resto de servicios de GDI, y la mayoría de los de USER, lanzan la excepción de stub; los callbacks de ganchos, eventos, DDE, UMPD e IMM devuelven error a win32k.
-- La sección compartida de USER y la tabla de GDI tienen que quedar por debajo de 4 GB; ahora caen ahí porque el MM coloca las vistas de abajo arriba, y el thunk y win32k lo comprueban (`STATUS_INVALID_ADDRESS` / `STATUS_NO_MEMORY`) en vez de garantizarlo.
+   Ya generados: `NtUserPostMessage`, `NtUserPostThreadMessage`, `NtUserSetTimer`, `NtUserKillTimer` y `NtUserWaitMessage`.
+3. **GDI a mano.** LiberNT tiene 239 thunks en `gdi.c` y 338 en `user.c`, de donde portar.
+   - `NtGdiExtGetObjectW`: `BITMAP`, `DIBSECTION`, `LOGBRUSH` y `EXTLOGPEN` cambian de tamaño.
+   - `NtGdiCreateDIBSection`, que devuelve el puntero a los bits.
+   - `NtGdiHfontCreate`, `NtGdiGetOutlineTextMetricsInternalW`, `NtGdiOpenDCW` y `NtGdiPolyPatBlt`.
+   - Los de `PVOID` que son buffers planos (`GetCharWidthW`, `GetGlyphOutline`, `GetFontData`, `DoPalette`, `GradientFill`…). Se pueden admitir en el generador con una lista por servicio y parámetro.
+4. **USER a mano:**
+   - `RegisterWindowMessage`, `FindWindowEx`, `UnregisterClass` y `GetAtomName`;
+   - `SetCursorIconData`, `GetIconInfo` y `DrawIconEx`;
+   - `SystemParametersInfo` y `ThunkedMenuItemInfo`;
+   - `SetWindowsHookEx` y `SetWinEventHook`.
+5. **Callbacks** de ganchos y eventos (LiberNT, `reactos_callbacks.c`); después DDE, UMPD e IMM.
+6. **Por debajo de 4 GB:** garantizar ahí, en procesos WoW64, la sección compartida de USER, la tabla de GDI, el heap del escritorio y las vistas de DIB. Hoy solo se comprueba.
+7. **Prueba nueva** con bucle de mensajes, `WM_PAINT`, un `BUTTON` hijo, un temporizador y `PostQuitMessage`.
