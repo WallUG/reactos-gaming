@@ -331,4 +331,5 @@
     SVC_(CancelIoFileEx, 3)
     SVC_(CompareObjects, 2)
     SVC_(QuerySystemInformationEx, 6)
+    SVC_(GetNextThread, 6)
 #endif

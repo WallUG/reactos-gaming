@@ -1181,4 +1181,119 @@ NtOpenThread(OUT PHANDLE ThreadHandle,
     return Status;
 }
 
+/*
+ * The thread of a process that follows ThreadHandle (the first one without
+ * it), opened with DesiredAccess; threads the caller may not open are
+ * passed over. As in LiberNT (ntos/ps/psthread.c).
+ */
+NTSTATUS
+NTAPI
+NtGetNextThread(IN HANDLE ProcessHandle,
+                IN HANDLE ThreadHandle OPTIONAL,
+                IN ACCESS_MASK DesiredAccess,
+                IN ULONG HandleAttributes,
+                IN ULONG Flags,
+                OUT PHANDLE NewThreadHandle)
+{
+    KPROCESSOR_MODE PreviousMode = ExGetPreviousMode();
+    PETHREAD Previous = NULL;
+    PEPROCESS Process;
+    PETHREAD Thread;
+    HANDLE Handle = NULL;
+    NTSTATUS Status = STATUS_SUCCESS;
+
+    PAGED_CODE();
+
+    if (Flags != 0) return STATUS_INVALID_PARAMETER;
+
+    /* Every failure from here on leaves the caller's handle cleared */
+    if (PreviousMode != KernelMode)
+    {
+        _SEH2_TRY
+        {
+            ProbeForWriteHandle(NewThreadHandle);
+            *NewThreadHandle = NULL;
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            _SEH2_YIELD(return _SEH2_GetExceptionCode());
+        }
+        _SEH2_END;
+    }
+    else
+    {
+        *NewThreadHandle = NULL;
+    }
+
+    Status = ObReferenceObjectByHandle(ProcessHandle,
+                                       PROCESS_QUERY_INFORMATION,
+                                       PsProcessType,
+                                       PreviousMode,
+                                       (PVOID*)&Process,
+                                       NULL);
+    if (!NT_SUCCESS(Status)) return Status;
+
+    if (ThreadHandle != NULL)
+    {
+        Status = ObReferenceObjectByHandle(ThreadHandle,
+                                           0,
+                                           PsThreadType,
+                                           PreviousMode,
+                                           (PVOID*)&Previous,
+                                           NULL);
+        if (!NT_SUCCESS(Status))
+        {
+            ObDereferenceObject(Process);
+            return Status;
+        }
+
+        if (Previous->ThreadsProcess != Process)
+        {
+            ObDereferenceObject(Previous);
+            ObDereferenceObject(Process);
+            return STATUS_INVALID_PARAMETER;
+        }
+    }
+
+    /* The walk takes the reference it is given and returns one on the thread it finds */
+    for (Thread = PsGetNextProcessThread(Process, Previous);
+         Thread != NULL;
+         Thread = PsGetNextProcessThread(Process, Thread))
+    {
+        Status = ObOpenObjectByPointer(Thread,
+                                       HandleAttributes,
+                                       NULL,
+                                       DesiredAccess,
+                                       PsThreadType,
+                                       PreviousMode,
+                                       &Handle);
+        if (Status != STATUS_ACCESS_DENIED) break;
+    }
+    ObDereferenceObject(Process);
+
+    if (Thread == NULL) return STATUS_NO_MORE_ENTRIES;
+    ObDereferenceObject(Thread);
+
+    if (!NT_SUCCESS(Status)) return Status;
+
+    if (PreviousMode != KernelMode)
+    {
+        _SEH2_TRY
+        {
+            *NewThreadHandle = Handle;
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            Status = _SEH2_GetExceptionCode();
+        }
+        _SEH2_END;
+    }
+    else
+    {
+        *NewThreadHandle = Handle;
+    }
+
+    return Status;
+}
+
 /* EOF */
