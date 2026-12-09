@@ -7,6 +7,9 @@
  */
 
 #include <win32k.h>
+#ifdef _WIN64
+#include <reactos/wow64shared.h> /* WOW64_TEB_WOWTEBOFFSET */
+#endif
 #include <napi.h>
 #include <winbase_undoc.h>
 
@@ -113,6 +116,9 @@ UserDeleteW32Process(
         DbgUserDumpHandleTable();
     }
 #endif
+
+    if (ppiCurrent->ClientProcs)
+        ExFreePoolWithTag(ppiCurrent->ClientProcs, USERTAG_PROCESSINFO);
 
     /* Free the PROCESSINFO */
     ExFreePoolWithTag(ppiCurrent, USERTAG_PROCESSINFO);
@@ -452,6 +458,73 @@ UserThreadDestroy(PETHREAD Thread)
     return STATUS_SUCCESS;
 }
 
+/*
+ * The i386 user32 of a WoW64 thread reads its CLIENTINFO in the TEB32; win32k
+ * keeps the native one, so the 32-bit copy is refreshed from it. As in
+ * LiberNT (win32ss/user/ntuser/main.c).
+ */
+VOID
+UserSyncWow64ClientInfo(PTHREADINFO pti)
+{
+#ifdef _WIN64
+    PTEB Teb;
+    PTEB32 Teb32;
+    PCLIENTINFO Source;
+    PCLIENTINFO32 Destination;
+    LONG WowTebOffset;
+
+    if (!PsGetCurrentProcessWow64Process()) return;
+
+    Teb = NtCurrentTeb();
+    if (!Teb) return;
+
+    _SEH2_TRY
+    {
+        ProbeForRead(&WOW64_TEB_WOWTEBOFFSET(Teb), sizeof(LONG), sizeof(LONG));
+        WowTebOffset = WOW64_TEB_WOWTEBOFFSET(Teb);
+        if (WowTebOffset <= 0) _SEH2_LEAVE;
+
+        Source = pti->pClientInfo;
+        Teb32 = (PTEB32)((PUCHAR)Teb + WowTebOffset);
+        ProbeForWrite(Teb32, sizeof(*Teb32), sizeof(ULONG));
+        Destination = (PCLIENTINFO32)Teb32->Win32ClientInfo;
+
+        Teb32->Win32ThreadInfo = PtrToUlong(pti);
+        Destination->dwExpWinVer = Source->dwExpWinVer;
+        Destination->dwCompatFlags = Source->dwCompatFlags;
+        Destination->dwCompatFlags2 = Source->dwCompatFlags2;
+        Destination->dwTIFlags = Source->dwTIFlags;
+        Destination->pDeskInfo = PtrToUlong(Source->pDeskInfo);
+        Destination->ulClientDelta = (ULONG)Source->ulClientDelta;
+        Destination->phkCurrent = PtrToUlong(Source->phkCurrent);
+        Destination->fsHooks = Source->fsHooks;
+        Destination->CallbackWnd.hWnd = PtrToUlong(Source->CallbackWnd.hWnd);
+        Destination->CallbackWnd.pWnd = PtrToUlong(Source->CallbackWnd.pWnd);
+        Destination->CallbackWnd.pActCtx = PtrToUlong(Source->CallbackWnd.pActCtx);
+        Destination->dwHookCurrent = Source->dwHookCurrent;
+        Destination->cInDDEMLCallback = Source->cInDDEMLCallback;
+        Destination->pClientThreadInfo = PtrToUlong(Source->pClientThreadInfo);
+        Destination->dwKeyCache = Source->dwKeyCache;
+        RtlCopyMemory(Destination->afKeyState, Source->afKeyState, sizeof(Destination->afKeyState));
+        Destination->dwAsyncKeyCache = Source->dwAsyncKeyCache;
+        RtlCopyMemory(Destination->afAsyncKeyState, Source->afAsyncKeyState, sizeof(Destination->afAsyncKeyState));
+        RtlCopyMemory(Destination->afAsyncKeyStateRecentDow, Source->afAsyncKeyStateRecentDow,
+                      sizeof(Destination->afAsyncKeyStateRecentDow));
+        Destination->hKL = PtrToUlong(Source->hKL);
+        Destination->CodePage = Source->CodePage;
+        RtlCopyMemory(Destination->achDbcsCF, Source->achDbcsCF, sizeof(Destination->achDbcsCF));
+        Destination->ppi = PtrToUlong(Source->ppi);
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        ERR("UserSyncWow64ClientInfo: the TEB32 cannot be written (0x%lx)\n", _SEH2_GetExceptionCode());
+    }
+    _SEH2_END;
+#else
+    UNREFERENCED_PARAMETER(pti);
+#endif
+}
+
 NTSTATUS NTAPI
 InitThreadCallback(PETHREAD Thread)
 {
@@ -686,6 +759,7 @@ InitThreadCallback(PETHREAD Thread)
         ptiCurrent->TIF_flags |= TIF_ALLOWFOREGROUNDACTIVATE;
     }
     ptiCurrent->pClientInfo->dwTIFlags = ptiCurrent->TIF_flags;
+    UserSyncWow64ClientInfo(ptiCurrent);
 
     /* Create the default input context */
     if (IS_IMM_MODE())

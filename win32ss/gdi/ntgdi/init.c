@@ -31,6 +31,25 @@ GdiProcessCreate(PEPROCESS Process)
     Process->Peb->GdiSharedHandleTable = GDI_MapHandleTable(Process);
     Process->Peb->GdiDCAttributeList = GDI_BATCH_LIMIT;
 
+#ifdef _WIN64
+    /*
+     * The i386 gdi32 of a WoW64 process reads the same table, in its native
+     * layout, through its PEB32 (as LiberNT does).
+     */
+    {
+        PEB32 *Peb32 = PsGetProcessPeb32(Process);
+
+        if (Peb32)
+        {
+            PVOID MappedTable = Process->Peb->GdiSharedHandleTable;
+
+            if (!MappedTable || (ULONG_PTR)MappedTable > MAXULONG) return STATUS_NO_MEMORY;
+            Peb32->GdiSharedHandleTable = PtrToUlong(MappedTable);
+            Peb32->GdiDCAttributeList = GDI_BATCH_LIMIT;
+        }
+    }
+#endif
+
     /* Create pools for GDI object attributes */
     ppiCurrent->pPoolDcAttr = GdiPoolCreate(sizeof(DC_ATTR), 'acdG');
     ppiCurrent->pPoolBrushAttr = GdiPoolCreate(sizeof(BRUSH_ATTR), 'arbG');
