@@ -2090,6 +2090,288 @@ ProcessIdToSessionId(IN DWORD dwProcessId,
 #define RemoveFromHandle(x,y)  ((x) = (HANDLE)((ULONG_PTR)(x) & ~(y)))
 C_ASSERT(PROCESS_PRIORITY_CLASS_REALTIME == (PROCESS_PRIORITY_CLASS_HIGH + 1));
 
+#ifdef WOW64_I386_RUNTIME
+/* The creation record as wow64 passes it on (PS_CREATE_INFO32, 64-bit fields 8-aligned) */
+C_ASSERT(FIELD_OFFSET(PS_CREATE_INFO, SuccessState.UserProcessParametersNative) == 0x18);
+C_ASSERT(FIELD_OFFSET(PS_CREATE_INFO, SuccessState.PebAddressNative) == 0x28);
+C_ASSERT(FIELD_OFFSET(PS_CREATE_INFO, SuccessState.PebAddressWow64) == 0x30);
+C_ASSERT(sizeof(PS_CREATE_INFO) == 0x48);
+
+/*
+ * Under WoW64 the process is made by the kernel, with NtCreateUserProcess
+ * (dll/win32/wow64 passes it on): the kernel writes the parameters, the
+ * 32-bit ones too for a 32-bit image, and starts the first thread at the
+ * entry point, so the same call makes 32-bit and 64-bit processes. 32-bit
+ * code could not do it the NT 5 way for a 64-bit image: the PEB and the
+ * parameters of a native process are beyond its pointers. As LiberNT
+ * (dll/win32/kernel32/client/proc.c, BasepCreateUserProcess), with the
+ * parameters, console and standard handles of BasePushProcessParameters; the
+ * standard handles a child that does not inherit gets are duplicated by the
+ * kernel (PS_ATTRIBUTE_STD_HANDLE_INFO), where StuffStdHandle wrote them.
+ */
+static
+NTSTATUS
+BasepCreateUserProcess(IN LPCWSTR ApplicationPathName,
+                       IN LPWSTR CommandLine,
+                       IN LPVOID Environment,
+                       IN LPWSTR CurrentDirectory OPTIONAL,
+                       IN LPSTARTUPINFOW StartupInfo,
+                       IN DWORD CreationFlags,
+                       IN BOOL InheritHandles,
+                       IN ULONG ParameterFlags,
+                       IN ULONG ProcessFlags,
+                       IN HANDLE DebugHandle OPTIONAL,
+                       IN POBJECT_ATTRIBUTES ProcessObjectAttributes OPTIONAL,
+                       IN POBJECT_ATTRIBUTES ThreadObjectAttributes OPTIONAL,
+                       IN PVOID AppCompatData OPTIONAL,
+                       IN ULONG AppCompatDataSize,
+                       OUT PHANDLE ProcessHandle,
+                       OUT PHANDLE ThreadHandle,
+                       OUT PCLIENT_ID ClientId,
+                       OUT PPEB *RemotePeb)
+{
+    struct
+    {
+        SIZE_T TotalLength;
+        PS_ATTRIBUTE Attributes[4];
+    } AttributeBuffer;
+    PPS_ATTRIBUTE_LIST AttributeList = (PPS_ATTRIBUTE_LIST)&AttributeBuffer;
+    PRTL_USER_PROCESS_PARAMETERS Parent = NtCurrentPeb()->ProcessParameters;
+    PRTL_USER_PROCESS_PARAMETERS ProcessParameters = NULL;
+    UNICODE_STRING DllPath, ImageName, NtImageName, CommandLineString, CurrentDirectoryString;
+    UNICODE_STRING Desktop, Shell, Runtime, Title;
+    PS_STD_HANDLE_INFO StdHandleInfo;
+    PS_CREATE_INFO CreateInfo;
+    WCHAR FullPath[MAX_PATH + 5];
+    PWCHAR DllPathString, Remaining;
+    PVOID RemoteAppCompatData = NULL;
+    ULONG Count = 0;
+    SIZE_T Size;
+    NTSTATUS Status;
+
+    *ProcessHandle = *ThreadHandle = NULL;
+    ClientId->UniqueProcess = ClientId->UniqueThread = NULL;
+    *RemotePeb = NULL;
+
+    /* The image by its full path, and the DLL path for it (BasePushProcessParameters) */
+    Size = GetFullPathNameW(ApplicationPathName, MAX_PATH + 4, FullPath, &Remaining);
+    if ((Size) && (Size <= (MAX_PATH + 4)))
+    {
+        DllPathString = BaseComputeProcessDllPath(FullPath, Environment);
+        RtlInitUnicodeString(&ImageName, FullPath);
+    }
+    else
+    {
+        DllPathString = BaseComputeProcessDllPath((LPWSTR)ApplicationPathName, Environment);
+        RtlInitUnicodeString(&ImageName, ApplicationPathName);
+    }
+    if (!DllPathString) return STATUS_NO_MEMORY;
+
+    /* The kernel opens the image by an absolute NT path */
+    if (!RtlDosPathNameToNtPathName_U(ImageName.Buffer, &NtImageName, NULL, NULL))
+    {
+        RtlFreeHeap(RtlGetProcessHeap(), 0, DllPathString);
+        return STATUS_OBJECT_PATH_NOT_FOUND;
+    }
+
+    RtlInitUnicodeString(&DllPath, DllPathString);
+    RtlInitUnicodeString(&CommandLineString, CommandLine);
+    RtlInitUnicodeString(&CurrentDirectoryString, CurrentDirectory);
+    RtlInitUnicodeString(&Desktop, StartupInfo->lpDesktop ? StartupInfo->lpDesktop : L"");
+    RtlInitUnicodeString(&Shell, StartupInfo->lpReserved ? StartupInfo->lpReserved : L"");
+    RtlInitUnicodeString(&Title, StartupInfo->lpTitle ? StartupInfo->lpTitle : ApplicationPathName);
+    Runtime.Buffer = (LPWSTR)StartupInfo->lpReserved2;
+    Runtime.MaximumLength = Runtime.Length = StartupInfo->cbReserved2;
+
+    /* Without an environment of its own the child gets ours (RtlCreateProcessParameters) */
+    Status = RtlCreateProcessParameters(&ProcessParameters,
+                                        &ImageName,
+                                        &DllPath,
+                                        CurrentDirectory ? &CurrentDirectoryString : NULL,
+                                        &CommandLineString,
+                                        Environment,
+                                        &Title,
+                                        &Desktop,
+                                        &Shell,
+                                        &Runtime);
+    RtlFreeHeap(RtlGetProcessHeap(), 0, DllPathString);
+    if (!NT_SUCCESS(Status))
+    {
+        RtlFreeHeap(RtlGetProcessHeap(), 0, NtImageName.Buffer);
+        return Status;
+    }
+
+    if (!InheritHandles) ProcessParameters->CurrentDirectory.Handle = NULL;
+    ProcessParameters->StartingX = StartupInfo->dwX;
+    ProcessParameters->StartingY = StartupInfo->dwY;
+    ProcessParameters->CountX = StartupInfo->dwXSize;
+    ProcessParameters->CountY = StartupInfo->dwYSize;
+    ProcessParameters->CountCharsX = StartupInfo->dwXCountChars;
+    ProcessParameters->CountCharsY = StartupInfo->dwYCountChars;
+    ProcessParameters->FillAttribute = StartupInfo->dwFillAttribute;
+    ProcessParameters->WindowFlags = StartupInfo->dwFlags;
+    ProcessParameters->ShowWindowFlags = StartupInfo->wShowWindow;
+
+    if (StartupInfo->dwFlags & (STARTF_USESTDHANDLES | STARTF_USEHOTKEY | STARTF_SHELLPRIVATE))
+    {
+        ProcessParameters->StandardInput = StartupInfo->hStdInput;
+        ProcessParameters->StandardOutput = StartupInfo->hStdOutput;
+        ProcessParameters->StandardError = StartupInfo->hStdError;
+    }
+
+    /* Special values for ConDllInitialize, or our console */
+    if (CreationFlags & DETACHED_PROCESS)
+    {
+        ProcessParameters->ConsoleHandle = HANDLE_DETACHED_PROCESS;
+    }
+    else if (CreationFlags & CREATE_NEW_CONSOLE)
+    {
+        ProcessParameters->ConsoleHandle = HANDLE_CREATE_NEW_CONSOLE;
+    }
+    else if (CreationFlags & CREATE_NO_WINDOW)
+    {
+        ProcessParameters->ConsoleHandle = HANDLE_CREATE_NO_WINDOW;
+    }
+    else
+    {
+        ProcessParameters->ConsoleHandle = Parent->ConsoleHandle;
+
+        if (!(StartupInfo->dwFlags & (STARTF_USESTDHANDLES | STARTF_USEHOTKEY | STARTF_SHELLPRIVATE)))
+        {
+            /*
+             * Our standard handles: console handles mean the same in the
+             * child, the others reach it by inheritance, or else the kernel
+             * duplicates them for a console image and leaves them out of
+             * any other.
+             */
+            ProcessParameters->StandardInput = Parent->StandardInput;
+            ProcessParameters->StandardOutput = Parent->StandardOutput;
+            ProcessParameters->StandardError = Parent->StandardError;
+            if (!InheritHandles)
+            {
+                StdHandleInfo.Flags = 0;
+                StdHandleInfo.StdHandleState = PsRequestDuplicate;
+                StdHandleInfo.PseudoHandleMask =
+                    (IsConsoleHandle(Parent->StandardInput) ? PS_STD_INPUT_HANDLE : 0) |
+                    (IsConsoleHandle(Parent->StandardOutput) ? PS_STD_OUTPUT_HANDLE : 0) |
+                    (IsConsoleHandle(Parent->StandardError) ? PS_STD_ERROR_HANDLE : 0);
+                StdHandleInfo.StdHandleSubsystemType = IMAGE_SUBSYSTEM_WINDOWS_CUI;
+                AttributeList->Attributes[Count].Attribute = PS_ATTRIBUTE_STD_HANDLE_INFO;
+                AttributeList->Attributes[Count].Size = sizeof(StdHandleInfo);
+                AttributeList->Attributes[Count].ValuePtr = &StdHandleInfo;
+                AttributeList->Attributes[Count].ReturnLength = NULL;
+                Count++;
+            }
+        }
+    }
+
+    if ((CreationFlags & CREATE_NEW_PROCESS_GROUP) && !(CreationFlags & CREATE_NEW_CONSOLE))
+        ProcessParameters->ConsoleFlags = 1;
+    if (ParameterFlags & 1) ProcessParameters->Flags |= RTL_USER_PROCESS_PARAMETERS_LOCAL_DLL_PATH;
+    if (ParameterFlags & 2) ProcessParameters->Flags |= RTL_USER_PROCESS_PARAMETERS_IMAGE_KEY_MISSING;
+    if (CreationFlags & PROFILE_USER) ProcessParameters->Flags |= RTL_USER_PROCESS_PARAMETERS_PROFILE_USER;
+    if (CreationFlags & PROFILE_KERNEL) ProcessParameters->Flags |= RTL_USER_PROCESS_PARAMETERS_PROFILE_KERNEL;
+    if (CreationFlags & PROFILE_SERVER) ProcessParameters->Flags |= RTL_USER_PROCESS_PARAMETERS_PROFILE_SERVER;
+    ProcessParameters->Flags |= (Parent->Flags & RTL_USER_PROCESS_PARAMETERS_DISABLE_HEAP_CHECKS);
+
+    /* With pointers, as the WoW64 layer reads the block */
+    RtlNormalizeProcessParams(ProcessParameters);
+
+    AttributeList->Attributes[Count].Attribute = PS_ATTRIBUTE_IMAGE_NAME;
+    AttributeList->Attributes[Count].Size = NtImageName.Length;
+    AttributeList->Attributes[Count].ValuePtr = NtImageName.Buffer;
+    AttributeList->Attributes[Count].ReturnLength = NULL;
+    Count++;
+    AttributeList->Attributes[Count].Attribute = PS_ATTRIBUTE_CLIENT_ID;
+    AttributeList->Attributes[Count].Size = sizeof(*ClientId);
+    AttributeList->Attributes[Count].ValuePtr = ClientId;
+    AttributeList->Attributes[Count].ReturnLength = NULL;
+    Count++;
+    if (DebugHandle)
+    {
+        AttributeList->Attributes[Count].Attribute = PS_ATTRIBUTE_DEBUG_PORT;
+        AttributeList->Attributes[Count].Size = sizeof(DebugHandle);
+        AttributeList->Attributes[Count].Value = (ULONG_PTR)DebugHandle;
+        AttributeList->Attributes[Count].ReturnLength = NULL;
+        Count++;
+    }
+    ASSERT(Count <= RTL_NUMBER_OF(AttributeBuffer.Attributes));
+    AttributeList->TotalLength = FIELD_OFFSET(PS_ATTRIBUTE_LIST, Attributes) + Count * sizeof(PS_ATTRIBUTE);
+
+    RtlZeroMemory(&CreateInfo, sizeof(CreateInfo));
+    CreateInfo.Size = sizeof(CreateInfo);
+    CreateInfo.State = PsCreateInitialState;
+    Status = NtCreateUserProcess(ProcessHandle,
+                                 ThreadHandle,
+                                 PROCESS_ALL_ACCESS,
+                                 THREAD_ALL_ACCESS,
+                                 ProcessObjectAttributes,
+                                 ThreadObjectAttributes,
+                                 ProcessFlags,
+                                 THREAD_CREATE_FLAGS_CREATE_SUSPENDED,
+                                 ProcessParameters,
+                                 &CreateInfo,
+                                 AttributeList);
+    RtlDestroyProcessParameters(ProcessParameters);
+    RtlFreeHeap(RtlGetProcessHeap(), 0, NtImageName.Buffer);
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("NtCreateUserProcess failed: %lx (state %d)\n", Status, CreateInfo.State);
+        if ((CreateInfo.State == PsCreateFailOnSectionCreate) && (CreateInfo.FailSection.FileHandle))
+            NtClose(CreateInfo.FailSection.FileHandle);
+        *ProcessHandle = *ThreadHandle = NULL;
+        return Status;
+    }
+
+    if (CreateInfo.SuccessState.FileHandle) NtClose(CreateInfo.SuccessState.FileHandle);
+    if (CreateInfo.SuccessState.SectionHandle) NtClose(CreateInfo.SuccessState.SectionHandle);
+    if ((CreateInfo.State != PsCreateSuccess) || !(CreateInfo.SuccessState.PebAddressNative))
+    {
+        Status = STATUS_INVALID_IMAGE_FORMAT;
+        goto Fail;
+    }
+
+    /* The PEB 32-bit code knows: the PEB32 of a 32-bit child, the native one if it is in reach */
+    if (CreateInfo.SuccessState.PebAddressWow64)
+        *RemotePeb = ULongToPtr(CreateInfo.SuccessState.PebAddressWow64);
+    else if (CreateInfo.SuccessState.PebAddressNative <= MAXULONG_PTR)
+        *RemotePeb = (PPEB)(ULONG_PTR)CreateInfo.SuccessState.PebAddressNative;
+
+    /* The application compatibility data, for the PEB the image's code reads */
+    if (AppCompatData)
+    {
+        if (!CreateInfo.SuccessState.PebAddressWow64)
+        {
+            /* A native child keeps its PEB beyond our pointers */
+            DPRINT1("No application compatibility data for a 64-bit child\n");
+        }
+        else
+        {
+            Size = AppCompatDataSize;
+            Status = NtAllocateVirtualMemory(*ProcessHandle, &RemoteAppCompatData, 0, &Size,
+                                             MEM_COMMIT, PAGE_READWRITE);
+            if (NT_SUCCESS(Status))
+                Status = NtWriteVirtualMemory(*ProcessHandle, RemoteAppCompatData, AppCompatData,
+                                              AppCompatDataSize, NULL);
+            if (NT_SUCCESS(Status))
+                Status = NtWriteVirtualMemory(*ProcessHandle, &(*RemotePeb)->pShimData,
+                                              &RemoteAppCompatData, sizeof(PVOID), NULL);
+            if (!NT_SUCCESS(Status)) goto Fail;
+        }
+    }
+
+    return STATUS_SUCCESS;
+
+Fail:
+    NtTerminateProcess(*ProcessHandle, Status);
+    NtClose(*ThreadHandle);
+    NtClose(*ProcessHandle);
+    *ProcessHandle = *ThreadHandle = NULL;
+    *RemotePeb = NULL;
+    return Status;
+}
+#endif
+
 /*
  * @implemented
  */
@@ -3666,6 +3948,130 @@ StartScan:
         goto AppNameRetry;
     }
 
+    /*
+     * What does not need the process is done before it is made: the
+     * creation of a WoW64 process takes it all at once.
+     */
+    /* Check if we've already queried information on the section */
+    if (!QuerySection)
+    {
+        /* We haven't, so get some information about the executable */
+        Status = NtQuerySection(SectionHandle,
+                                SectionImageInformation,
+                                &ImageInformation,
+                                sizeof(ImageInformation),
+                                NULL);
+        if (!NT_SUCCESS(Status))
+        {
+            /* Bail out on failure */
+            DPRINT1("Failed to query section: %lx\n", Status);
+            BaseSetLastNTError(Status);
+            Result = FALSE;
+            goto Quickie;
+        }
+
+        /* If we encounter a restart, don't re-query this information again */
+        QuerySection = TRUE;
+    }
+
+    /* Do we need to apply SxS to this image? (On x86 this flag is set by PeFmtCreateSection) */
+    if (!(ImageInformation.DllCharacteristics & IMAGE_DLLCHARACTERISTICS_NO_ISOLATION))
+    {
+        /* Too bad, we don't support this yet */
+        DPRINT("Image should receive SxS Fusion Isolation\n");
+    }
+
+    /* There's some SxS flag that we need to set if fusion flags have 1 set */
+    if (FusionFlags & 1) CreateProcessMsg->Sxs.Flags |= 0x10;
+
+    /* Check if we have a current directory */
+    if (lpCurrentDirectory)
+    {
+        /* Allocate a buffer so we can keep a Unicode copy */
+        DPRINT("Current directory: %S\n", lpCurrentDirectory);
+        CurrentDirectory = RtlAllocateHeap(RtlGetProcessHeap(),
+                                           0,
+                                           (MAX_PATH * sizeof(WCHAR)) +
+                                           sizeof(UNICODE_NULL));
+        if (!CurrentDirectory)
+        {
+            /* Bail out if this failed */
+            BaseSetLastNTError(STATUS_NO_MEMORY);
+            Result = FALSE;
+            goto Quickie;
+        }
+
+        /* Get the length in Unicode */
+        Length = GetFullPathNameW(lpCurrentDirectory,
+                                  MAX_PATH,
+                                  CurrentDirectory,
+                                  &FilePart);
+        if (Length > MAX_PATH)
+        {
+            /* The directory is too long, so bail out */
+            SetLastError(ERROR_DIRECTORY);
+            Result = FALSE;
+            goto Quickie;
+        }
+
+        /* Make sure the directory is actually valid */
+        FileAttribs = GetFileAttributesW(CurrentDirectory);
+        if ((FileAttribs == INVALID_FILE_ATTRIBUTES) ||
+           !(FileAttribs & FILE_ATTRIBUTE_DIRECTORY))
+        {
+            /* It isn't, so bail out */
+            DPRINT1("Current directory is invalid\n");
+            SetLastError(ERROR_DIRECTORY);
+            Result = FALSE;
+            goto Quickie;
+        }
+    }
+
+    /* Insert quotes if needed */
+    if ((QuotesNeeded) || (CmdLineIsAppName))
+    {
+        /* Allocate our buffer, plus enough space for quotes and a NULL */
+        QuotedCmdLine = RtlAllocateHeap(RtlGetProcessHeap(),
+                                        0,
+                                        (wcslen(lpCommandLine) * sizeof(WCHAR)) +
+                                        (2 * sizeof(L'\"') + sizeof(UNICODE_NULL)));
+        if (QuotedCmdLine)
+        {
+            /* Copy the first quote */
+            wcscpy(QuotedCmdLine, L"\"");
+
+            /* Save the current null-character */
+            if (QuotesNeeded)
+            {
+                SaveChar = *NullBuffer;
+                *NullBuffer = UNICODE_NULL;
+            }
+
+            /* Copy the command line and the final quote */
+            wcscat(QuotedCmdLine, lpCommandLine);
+            wcscat(QuotedCmdLine, L"\"");
+
+            /* Copy the null-char back */
+            if (QuotesNeeded)
+            {
+                *NullBuffer = SaveChar;
+                wcscat(QuotedCmdLine, NullBuffer);
+            }
+        }
+        else
+        {
+            /* We can't put quotes around the thing, so try it anyway */
+            if (QuotesNeeded) QuotesNeeded = FALSE;
+            if (CmdLineIsAppName) CmdLineIsAppName = FALSE;
+        }
+    }
+
+    /* Use isolation if needed */
+    if (CreateProcessMsg->Sxs.Flags & 1) ParameterFlags |= 1;
+
+    /* Set the new command-line if needed */
+    if ((QuotesNeeded) || (CmdLineIsAppName)) lpCommandLine = QuotedCmdLine;
+
     /* Initialize the process object attributes */
     ObjectAttributes = BaseFormatObjectAttributes(&LocalObjectAttributes,
                                                   lpProcessAttributes,
@@ -3729,6 +4135,96 @@ StartScan:
             HavePrivilege = TRUE;
         }
     }
+
+#ifdef WOW64_I386_RUNTIME
+    /* Under WoW64 the kernel makes the process, 32-bit or 64-bit (BasepCreateUserProcess) */
+    if (NtCurrentTeb()->WOW32Reserved)
+    {
+        OBJECT_ATTRIBUTES LocalThreadObjectAttributes;
+        POBJECT_ATTRIBUTES ThreadObjectAttributes;
+
+        /* There is no NTVDM under WoW64, as on 64-bit Windows */
+        if (VdmBinaryType)
+        {
+            if (HavePrivilege) RtlReleasePrivilege(PrivilegeState);
+            SetLastError(ERROR_BAD_EXE_FORMAT);
+            Result = FALSE;
+            goto Quickie;
+        }
+
+        ThreadObjectAttributes = BaseFormatObjectAttributes(&LocalThreadObjectAttributes,
+                                                            lpThreadAttributes,
+                                                            NULL);
+        if ((hUserToken) && (lpThreadAttributes))
+        {
+            /* If the caller specified a user token, zero the security descriptor */
+            LocalThreadAttributes = *lpThreadAttributes;
+            LocalThreadAttributes.lpSecurityDescriptor = NULL;
+            ThreadObjectAttributes = BaseFormatObjectAttributes(&LocalThreadObjectAttributes,
+                                                                &LocalThreadAttributes,
+                                                                NULL);
+        }
+
+        Status = BasepCreateUserProcess(lpApplicationName,
+                                        lpCommandLine,
+                                        lpEnvironment,
+                                        CurrentDirectory,
+                                        &StartupInfo,
+                                        dwCreationFlags | NoWindow,
+                                        bInheritHandles,
+                                        ParameterFlags,
+                                        Flags,
+                                        DebugHandle,
+                                        ObjectAttributes,
+                                        ThreadObjectAttributes,
+                                        AppCompatData,
+                                        AppCompatDataSize,
+                                        &ProcessHandle,
+                                        &ThreadHandle,
+                                        &ClientId,
+                                        &RemotePeb);
+        if (HavePrivilege) RtlReleasePrivilege(PrivilegeState);
+        if (!NT_SUCCESS(Status))
+        {
+            BaseSetLastNTError(Status);
+            Result = FALSE;
+            goto Quickie;
+        }
+
+        /* Check if there is a priority class to set */
+        if (PriorityClass.PriorityClass)
+        {
+            RealTimePrivilegeState = NULL;
+            if (PriorityClass.PriorityClass == PROCESS_PRIORITY_CLASS_REALTIME)
+                RealTimePrivilegeState = BasepIsRealtimeAllowed(TRUE);
+            Status = NtSetInformationProcess(ProcessHandle,
+                                             ProcessPriorityClass,
+                                             &PriorityClass,
+                                             sizeof(PROCESS_PRIORITY_CLASS));
+            if (RealTimePrivilegeState) RtlReleasePrivilege(RealTimePrivilegeState);
+            if (!NT_SUCCESS(Status))
+            {
+                DPRINT1("Failed to set priority class: %lx\n", Status);
+                BaseSetLastNTError(Status);
+                Result = FALSE;
+                goto Quickie;
+            }
+        }
+
+        /* Check if the caller wants the default error mode */
+        if (dwCreationFlags & CREATE_DEFAULT_ERROR_MODE)
+        {
+            HardErrorMode = SEM_FAILCRITICALERRORS;
+            NtSetInformationProcess(ProcessHandle,
+                                    ProcessDefaultHardErrorMode,
+                                    &HardErrorMode,
+                                    sizeof(ULONG));
+        }
+
+        /* CSRSS, the tokens and the job, as for any other process */
+        goto NotifyCsr;
+    }
+#endif
 
     /* Save the current TIB value since kernel overwrites it to store PEB */
     TibValue = Teb->NtTib.ArbitraryUserPointer;
@@ -3849,126 +4345,6 @@ StartScan:
 
         VdmReserve = (ULONG)RegionSize;
     }
-
-    /* Check if we've already queried information on the section */
-    if (!QuerySection)
-    {
-        /* We haven't, so get some information about the executable */
-        Status = NtQuerySection(SectionHandle,
-                                SectionImageInformation,
-                                &ImageInformation,
-                                sizeof(ImageInformation),
-                                NULL);
-        if (!NT_SUCCESS(Status))
-        {
-            /* Bail out on failure */
-            DPRINT1("Failed to query section: %lx\n", Status);
-            BaseSetLastNTError(Status);
-            Result = FALSE;
-            goto Quickie;
-        }
-
-        /* If we encounter a restart, don't re-query this information again */
-        QuerySection = TRUE;
-    }
-
-    /* Do we need to apply SxS to this image? (On x86 this flag is set by PeFmtCreateSection) */
-    if (!(ImageInformation.DllCharacteristics & IMAGE_DLLCHARACTERISTICS_NO_ISOLATION))
-    {
-        /* Too bad, we don't support this yet */
-        DPRINT("Image should receive SxS Fusion Isolation\n");
-    }
-
-    /* There's some SxS flag that we need to set if fusion flags have 1 set */
-    if (FusionFlags & 1) CreateProcessMsg->Sxs.Flags |= 0x10;
-
-    /* Check if we have a current directory */
-    if (lpCurrentDirectory)
-    {
-        /* Allocate a buffer so we can keep a Unicode copy */
-        DPRINT("Current directory: %S\n", lpCurrentDirectory);
-        CurrentDirectory = RtlAllocateHeap(RtlGetProcessHeap(),
-                                           0,
-                                           (MAX_PATH * sizeof(WCHAR)) +
-                                           sizeof(UNICODE_NULL));
-        if (!CurrentDirectory)
-        {
-            /* Bail out if this failed */
-            BaseSetLastNTError(STATUS_NO_MEMORY);
-            Result = FALSE;
-            goto Quickie;
-        }
-
-        /* Get the length in Unicode */
-        Length = GetFullPathNameW(lpCurrentDirectory,
-                                  MAX_PATH,
-                                  CurrentDirectory,
-                                  &FilePart);
-        if (Length > MAX_PATH)
-        {
-            /* The directory is too long, so bail out */
-            SetLastError(ERROR_DIRECTORY);
-            Result = FALSE;
-            goto Quickie;
-        }
-
-        /* Make sure the directory is actually valid */
-        FileAttribs = GetFileAttributesW(CurrentDirectory);
-        if ((FileAttribs == INVALID_FILE_ATTRIBUTES) ||
-           !(FileAttribs & FILE_ATTRIBUTE_DIRECTORY))
-        {
-            /* It isn't, so bail out */
-            DPRINT1("Current directory is invalid\n");
-            SetLastError(ERROR_DIRECTORY);
-            Result = FALSE;
-            goto Quickie;
-        }
-    }
-
-    /* Insert quotes if needed */
-    if ((QuotesNeeded) || (CmdLineIsAppName))
-    {
-        /* Allocate our buffer, plus enough space for quotes and a NULL */
-        QuotedCmdLine = RtlAllocateHeap(RtlGetProcessHeap(),
-                                        0,
-                                        (wcslen(lpCommandLine) * sizeof(WCHAR)) +
-                                        (2 * sizeof(L'\"') + sizeof(UNICODE_NULL)));
-        if (QuotedCmdLine)
-        {
-            /* Copy the first quote */
-            wcscpy(QuotedCmdLine, L"\"");
-
-            /* Save the current null-character */
-            if (QuotesNeeded)
-            {
-                SaveChar = *NullBuffer;
-                *NullBuffer = UNICODE_NULL;
-            }
-
-            /* Copy the command line and the final quote */
-            wcscat(QuotedCmdLine, lpCommandLine);
-            wcscat(QuotedCmdLine, L"\"");
-
-            /* Copy the null-char back */
-            if (QuotesNeeded)
-            {
-                *NullBuffer = SaveChar;
-                wcscat(QuotedCmdLine, NullBuffer);
-            }
-        }
-        else
-        {
-            /* We can't put quotes around the thing, so try it anyway */
-            if (QuotesNeeded) QuotesNeeded = FALSE;
-            if (CmdLineIsAppName) CmdLineIsAppName = FALSE;
-        }
-    }
-
-    /* Use isolation if needed */
-    if (CreateProcessMsg->Sxs.Flags & 1) ParameterFlags |= 1;
-
-    /* Set the new command-line if needed */
-    if ((QuotesNeeded) || (CmdLineIsAppName)) lpCommandLine = QuotedCmdLine;
 
     /* Call the helper function in charge of RTL_USER_PROCESS_PARAMETERS */
     Result = BasePushProcessParameters(ParameterFlags,
@@ -4091,6 +4467,9 @@ StartScan:
         goto Quickie;
     }
 
+#ifdef WOW64_I386_RUNTIME
+NotifyCsr:
+#endif
     /* Begin filling out the CSRSS message, first with our IDs and handles */
     CreateProcessMsg->ProcessHandle = ProcessHandle;
     CreateProcessMsg->ThreadHandle = ThreadHandle;
