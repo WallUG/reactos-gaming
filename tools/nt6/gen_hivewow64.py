@@ -136,7 +136,8 @@ def main():
             print(f"{TARGET} is out of date", file=sys.stderr)
             return 1
         return 0
-    TARGET.write_text(data, encoding="utf-8")
+    # CRLF, as git checks the .inf files out (.gitattributes)
+    TARGET.write_text(data, encoding="utf-8", newline="\r\n")
     print(f"{TARGET}: {data.count(chr(10) + 'HKLM,')} entries")
     return 0
 
