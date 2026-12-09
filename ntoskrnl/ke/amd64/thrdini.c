@@ -282,8 +282,11 @@ KiSwapContextResume(
           ULONG_PTR Base = (ULONG_PTR)PS_GET_TEB32_FROM_TEB(NewThread->Teb);
 
           PKGDTENTRY64 CmTebEntry = KiGetGdtEntry(Pcr->GdtBase, KGDT64_R3_CMTEB);
-          CmTebEntry->LimitLow = 0xFFFF;
-          CmTebEntry->Bits.LimitHigh = 0xFFFF;
+
+          /* FS of the 32-bit code: the TEB32 page, byte granular */
+          CmTebEntry->LimitLow = PAGE_SIZE - 1;
+          CmTebEntry->Bits.LimitHigh = 0;
+          CmTebEntry->Bits.Granularity = 0;
 
           CmTebEntry->BaseLow = Base & 0xFFFF;
           CmTebEntry->Bits.BaseMiddle = (Base & 0xFF0000) >> 16;

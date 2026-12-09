@@ -266,9 +266,9 @@ PUBLIC KiReloadWow64Fs
 .PROC KiReloadWow64Fs
     .endprolog
 
-    /* Force reloading of FS */
-    push fs
-    pop fs
+    /* Load the TEB32 selector, whatever FS held: this reloads its base */
+    mov eax, (KGDT64_R3_CMTEB OR RPL_MASK)
+    mov fs, ax
 
     ret
 .ENDP
