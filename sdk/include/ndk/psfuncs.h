@@ -55,6 +55,29 @@ PsGetProcessWin32Process(
     _In_ PEPROCESS Process
 );
 
+#ifdef _WIN64
+NTKERNELAPI
+PVOID
+NTAPI
+PsGetProcessWow64Process(
+    _In_ PEPROCESS Process
+);
+
+NTKERNELAPI
+PVOID
+NTAPI
+PsGetCurrentProcessWow64Process(
+    VOID
+);
+
+NTKERNELAPI
+struct _PEB32 *
+NTAPI
+PsGetProcessPeb32(
+    _In_ PEPROCESS Process
+);
+#endif
+
 NTKERNELAPI
 NTSTATUS
 NTAPI

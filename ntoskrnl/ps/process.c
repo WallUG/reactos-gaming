@@ -1220,6 +1220,38 @@ PsGetProcessPeb(PEPROCESS Process)
     return Process->Peb;
 }
 
+#ifdef _WIN64
+/*
+ * The WoW64 state of a process, NULL for a native one; its PEB32 for the
+ * subsystems that fill it (win32k). As in LiberNT (ntos/ps/psaccessors.c).
+ */
+PVOID
+NTAPI
+PsGetProcessWow64Process(PEPROCESS Process)
+{
+    return Process->Wow64Process;
+}
+
+PVOID
+NTAPI
+PsGetCurrentProcessWow64Process(VOID)
+{
+    return PsGetCurrentProcess()->Wow64Process;
+}
+
+struct _PEB32 *
+NTAPI
+PsGetProcessPeb32(PEPROCESS Process)
+{
+#ifdef BUILD_WOW64_ENABLED
+    if (Process->Wow64Process == NULL) return NULL;
+    return (struct _PEB32 *)Process->Wow64Process->Peb;
+#else
+    return NULL;
+#endif
+}
+#endif
+
 /*
  * @implemented
  */
