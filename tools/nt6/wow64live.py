@@ -126,7 +126,10 @@ def type_text(mon, text):
 
 
 def shot(mon, out, name):
-    mon.cmd(f"screendump {out / name} -f png")
+    try:
+        mon.cmd(f"screendump {out / name} -f png")
+    except OSError:
+        pass  # QEMU is gone (reset with -no-reboot)
 
 
 def main():
@@ -147,6 +150,8 @@ def main():
     p.add_argument("--cpu", default="qemu64")
     p.add_argument("--gdb-script", type=Path)
     p.add_argument("--gdb-port", type=int, default=47231)
+    p.add_argument("--qemu-arg", action="append", default=[],
+                   help="extra QEMU argument (repeatable), e.g. --qemu-arg=-d --qemu-arg=cpu_reset")
     args = p.parse_args()
 
     out = args.out
@@ -170,6 +175,7 @@ def main():
     ]
     if args.gdb_script:
         qemu += ["-gdb", f"tcp:127.0.0.1:{args.gdb_port}"]
+    qemu += args.qemu_arg
     started = time.monotonic()
     proc = subprocess.Popen(qemu, stdout=open(out / "qemu.log", "w"), stderr=subprocess.STDOUT,
                             start_new_session=True)
