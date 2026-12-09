@@ -212,7 +212,48 @@ PspCreateProcess(
     IN HANDLE SectionHandle OPTIONAL,
     IN HANDLE DebugPort OPTIONAL,
     IN HANDLE ExceptionPort OPTIONAL,
-    IN BOOLEAN InJob
+    IN BOOLEAN InJob,
+    IN PVOID ImageSection OPTIONAL,
+    OUT PEPROCESS *CreatedProcess OPTIONAL
+);
+
+NTSTATUS
+NTAPI
+PspTerminateProcess(
+    IN PEPROCESS Process,
+    IN NTSTATUS ExitStatus
+);
+
+NTSTATUS
+NTAPI
+PspCreateThread(
+    OUT PHANDLE ThreadHandle,
+    IN ACCESS_MASK DesiredAccess,
+    IN POBJECT_ATTRIBUTES ObjectAttributes OPTIONAL,
+    IN HANDLE ProcessHandle,
+    IN PEPROCESS TargetProcess,
+    OUT PCLIENT_ID ClientId,
+    IN PCONTEXT ThreadContext,
+    IN PINITIAL_TEB InitialTeb,
+    IN BOOLEAN CreateSuspended,
+    IN PKSTART_ROUTINE StartRoutine OPTIONAL,
+    IN PVOID StartContext OPTIONAL
+);
+
+/* ps/userproc.c */
+NTSTATUS
+NTAPI
+PspAllocateUserStack(
+    IN SIZE_T Reserve,
+    IN SIZE_T Commit,
+    IN ULONG_PTR ZeroBits,
+    OUT PINITIAL_TEB InitialTeb
+);
+
+VOID
+NTAPI
+PspFreeUserStack(
+    IN PINITIAL_TEB InitialTeb
 );
 
 //
@@ -610,6 +651,7 @@ extern BOOLEAN PsImageNotifyEnabled;
 extern PKWIN32_PROCESS_CALLOUT PspW32ProcessCallout;
 extern PKWIN32_THREAD_CALLOUT PspW32ThreadCallout;
 extern PVOID PspSystemDllEntryPoint;
+extern PVOID PspRtlUserThreadStart;
 extern PVOID PspSystemDllBase;
 extern BOOLEAN PspUseJobSchedulingClasses;
 extern CHAR PspJobSchedulingClasses[PSP_JOB_SCHEDULING_CLASSES];

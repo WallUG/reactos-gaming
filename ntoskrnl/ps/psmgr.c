@@ -41,6 +41,7 @@ GENERIC_MAPPING PspThreadMapping =
 PVOID PspSystemDllBase;
 PVOID PspSystemDllSection;
 PVOID PspSystemDllEntryPoint;
+PVOID PspRtlUserThreadStart;
 
 UNICODE_STRING PsNtDllPathName =
     RTL_CONSTANT_STRING(L"\\SystemRoot\\System32\\ntdll.dll");
@@ -288,6 +289,17 @@ PspInitializeSystemDll(VOID)
         KeBugCheckEx(PROCESS1_INITIALIZATION_FAILED, Status, 7, 0, 0);
     }
 
+    /*
+     * Where the first thread of a process made by NtCreateUserProcess starts;
+     * without it that call fails, the rest of the system does not need it
+     */
+    if (!NT_SUCCESS(PspLookupSystemDllEntryPoint("RtlUserThreadStart",
+                                                 &PspRtlUserThreadStart)))
+    {
+        DPRINT1("The native ntdll has no RtlUserThreadStart\n");
+        PspRtlUserThreadStart = NULL;
+    }
+
     /* Get all the other entrypoints */
     Status = PspLookupKernelUserEntryPoints();
     if (!NT_SUCCESS(Status))
@@ -478,7 +490,9 @@ PspInitPhase0(IN PLOADER_PARAMETER_BLOCK LoaderBlock)
                               0,
                               0,
                               0,
-                              FALSE);
+                              FALSE,
+                              NULL,
+                              NULL);
     if (!NT_SUCCESS(Status)) return FALSE;
 
     /* Get a reference to it */

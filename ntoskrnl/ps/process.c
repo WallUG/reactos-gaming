@@ -407,7 +407,9 @@ PspCreateProcess(OUT PHANDLE ProcessHandle,
                  IN HANDLE SectionHandle OPTIONAL,
                  IN HANDLE DebugPort OPTIONAL,
                  IN HANDLE ExceptionPort OPTIONAL,
-                 IN BOOLEAN InJob)
+                 IN BOOLEAN InJob,
+                 IN PVOID ImageSection OPTIONAL,
+                 OUT PEPROCESS *CreatedProcess OPTIONAL)
 {
     HANDLE hProcess;
     PEPROCESS Process, Parent;
@@ -432,6 +434,8 @@ PspCreateProcess(OUT PHANDLE ProcessHandle,
     SECURITY_SUBJECT_CONTEXT SubjectContext;
     BOOLEAN NeedsPeb = FALSE;
     INITIAL_PEB InitialPeb;
+    /* An image section by handle (NtCreateProcessEx) or by pointer (NtCreateUserProcess) */
+    BOOLEAN HasImage = (SectionHandle != NULL) || (ImageSection != NULL);
 
     PAGED_CODE();
 
@@ -530,6 +534,12 @@ PspCreateProcess(OUT PHANDLE ProcessHandle,
                                            (PVOID*)&SectionObject,
                                            NULL);
         if (!NT_SUCCESS(Status)) goto CleanupWithRef;
+    }
+    else if (ImageSection)
+    {
+        /* The kernel opened the image itself (NtCreateUserProcess) */
+        SectionObject = ImageSection;
+        ObReferenceObject(SectionObject);
     }
     else
     {
@@ -684,7 +694,7 @@ PspCreateProcess(OUT PHANDLE ProcessHandle,
     Status = STATUS_SUCCESS;
 
     /* Check if this is a real user-mode process */
-    if (SectionHandle)
+    if (HasImage)
     {
         /* Initialize the address space */
         Status = MmInitializeProcessAddressSpace(Process,
@@ -815,7 +825,7 @@ PspCreateProcess(OUT PHANDLE ProcessHandle,
         //
         // Create it only if we have an image section
         //
-        if (SectionHandle)
+        if (HasImage)
         {
             //
             // Create it
@@ -943,8 +953,11 @@ PspCreateProcess(OUT PHANDLE ProcessHandle,
     /* Protect against bad user-mode pointer */
     _SEH2_TRY
     {
-        /* Hacky way of returning the PEB to the user-mode creator */
-        if ((Process->Peb) && (CurrentThread->Tcb.Teb))
+        /*
+         * Hacky way of returning the PEB to the user-mode creator; the
+         * creation record of NtCreateUserProcess gives it back instead
+         */
+        if ((Process->Peb) && (CurrentThread->Tcb.Teb) && !(ImageSection))
         {
             CurrentThread->Tcb.Teb->NtTib.ArbitraryUserPointer = Process->Peb;
         }
@@ -958,6 +971,13 @@ PspCreateProcess(OUT PHANDLE ProcessHandle,
        Status = _SEH2_GetExceptionCode();
     }
     _SEH2_END;
+
+    /* A caller that goes on with the process gets it, without its handle */
+    if ((CreatedProcess) && NT_SUCCESS(Status))
+    {
+        ObReferenceObject(Process);
+        *CreatedProcess = Process;
+    }
 
     /* Run the Notification Routines */
     PspRunCreateProcessNotifyRoutines(Process, TRUE);
@@ -1001,7 +1021,9 @@ PsCreateSystemProcess(OUT PHANDLE ProcessHandle,
                             NULL,
                             NULL,
                             NULL,
-                            FALSE);
+                            FALSE,
+                            NULL,
+                            NULL);
 }
 
 /*
@@ -1483,7 +1505,9 @@ NtCreateProcessEx(OUT PHANDLE ProcessHandle,
                                   SectionHandle,
                                   DebugPort,
                                   ExceptionPort,
-                                  InJob);
+                                  InJob,
+                                  NULL,
+                                  NULL);
     }
 
     /* Return Status */

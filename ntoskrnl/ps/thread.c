@@ -225,8 +225,11 @@ PspCreateThread(OUT PHANDLE ThreadHandle,
     }
     else
     {
-        /* System thread inside System Process, or Normal Thread with a bug */
-        if (StartRoutine)
+        /*
+         * System thread inside System Process, the first thread of a process
+         * the kernel made (NtCreateUserProcess), or Normal Thread with a bug
+         */
+        if (TargetProcess)
         {
             /* Reference the Process by Pointer */
             ObReferenceObject(TargetProcess);

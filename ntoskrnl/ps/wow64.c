@@ -232,67 +232,6 @@ PspMapWow64SystemDll(IN PEPROCESS Process,
     return STATUS_SUCCESS;
 }
 
-/*
- * Reserves a stack in the current (attached) process, commits its top and
- * puts a guard page below what is committed, as user-mode stacks are made.
- * ZeroBits keeps a 32-bit stack below 2 GB.
- */
-static
-NTSTATUS
-PspAllocateWow64Stack(IN SIZE_T Reserve,
-                      IN SIZE_T Commit,
-                      IN ULONG_PTR ZeroBits,
-                      OUT PINITIAL_TEB InitialTeb)
-{
-    PVOID Base = NULL, Top;
-    SIZE_T Size;
-    ULONG OldProtect;
-    BOOLEAN UseGuard;
-    NTSTATUS Status;
-
-    Reserve = ROUND_UP(Reserve, MM_ALLOCATION_GRANULARITY);
-    Commit = ROUND_UP(Commit, PAGE_SIZE);
-    if (Commit >= Reserve) Commit = Reserve - PAGE_SIZE;
-
-    Size = Reserve;
-    Status = ZwAllocateVirtualMemory(NtCurrentProcess(), &Base, ZeroBits, &Size, MEM_RESERVE, PAGE_READWRITE);
-    if (!NT_SUCCESS(Status)) return Status;
-
-    /* Commit the top, and one page more for the guard when there is room */
-    UseGuard = (Commit + PAGE_SIZE <= Reserve);
-    Top = (PUCHAR)Base + Reserve - Commit - (UseGuard ? PAGE_SIZE : 0);
-    Size = Commit + (UseGuard ? PAGE_SIZE : 0);
-    Status = ZwAllocateVirtualMemory(NtCurrentProcess(), &Top, 0, &Size, MEM_COMMIT, PAGE_READWRITE);
-    if (NT_SUCCESS(Status) && UseGuard)
-    {
-        Size = PAGE_SIZE;
-        Status = ZwProtectVirtualMemory(NtCurrentProcess(), &Top, &Size, PAGE_READWRITE | PAGE_GUARD, &OldProtect);
-    }
-
-    if (!NT_SUCCESS(Status))
-    {
-        Size = 0;
-        ZwFreeVirtualMemory(NtCurrentProcess(), &Base, &Size, MEM_RELEASE);
-        return Status;
-    }
-
-    RtlZeroMemory(InitialTeb, sizeof(*InitialTeb));
-    InitialTeb->StackBase = (PUCHAR)Base + Reserve;
-    InitialTeb->StackLimit = (PUCHAR)Base + Reserve - Commit;
-    InitialTeb->AllocatedStackBase = Base;
-    return STATUS_SUCCESS;
-}
-
-static
-VOID
-PspFreeWow64Stack(IN PINITIAL_TEB InitialTeb)
-{
-    SIZE_T Size = 0;
-    PVOID Base = InitialTeb->AllocatedStackBase;
-
-    if (Base) ZwFreeVirtualMemory(NtCurrentProcess(), &Base, &Size, MEM_RELEASE);
-}
-
 /* PUBLIC-TO-PS FUNCTIONS *****************************************************/
 
 /*
@@ -381,7 +320,7 @@ PspSetupWow64Thread(IN PEPROCESS Process,
     {
         /* The caller made the 32-bit stack; the native one is ours to make */
         *Wow64Teb = *InitialTeb;
-        Status = PspAllocateWow64Stack(PSP_WOW64_NATIVE_STACK_RESERVE,
+        Status = PspAllocateUserStack(PSP_WOW64_NATIVE_STACK_RESERVE,
                                        PSP_WOW64_NATIVE_STACK_COMMIT,
                                        0,
                                        NativeTeb);
@@ -400,7 +339,7 @@ PspSetupWow64Thread(IN PEPROCESS Process,
     else
     {
         /* The caller made the native stack; the 32-bit one is ours to make */
-        Status = PspAllocateWow64Stack(Wow64Process->StackReserve32 ? Wow64Process->StackReserve32 : PSP_WOW64_DEFAULT_STACK_RESERVE,
+        Status = PspAllocateUserStack(Wow64Process->StackReserve32 ? Wow64Process->StackReserve32 : PSP_WOW64_DEFAULT_STACK_RESERVE,
                                        Wow64Process->StackCommit32 ? Wow64Process->StackCommit32 : PSP_WOW64_DEFAULT_STACK_COMMIT,
                                        MM_HIGHEST_USER_ADDRESS_WOW64,
                                        Wow64Teb);
@@ -431,8 +370,8 @@ PspSetupWow64Thread(IN PEPROCESS Process,
 
     if (!NT_SUCCESS(Status))
     {
-        if (FromCompatContext) PspFreeWow64Stack(NativeTeb);
-        else PspFreeWow64Stack(Wow64Teb);
+        if (FromCompatContext) PspFreeUserStack(NativeTeb);
+        else PspFreeUserStack(Wow64Teb);
         KeUnstackDetachProcess(&ApcState);
         return Status;
     }
@@ -476,8 +415,8 @@ PspCleanupWow64Thread(IN PEPROCESS Process,
     KAPC_STATE ApcState;
 
     KeStackAttachProcess(&Process->Pcb, &ApcState);
-    if (NativeStackIsOurs) PspFreeWow64Stack(NativeTeb);
-    else PspFreeWow64Stack(Wow64Teb);
+    if (NativeStackIsOurs) PspFreeUserStack(NativeTeb);
+    else PspFreeUserStack(Wow64Teb);
     KeUnstackDetachProcess(&ApcState);
 }
 
