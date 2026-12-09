@@ -1,64 +1,78 @@
 /*
  * PROJECT:     ReactOS Gaming (NT6)
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
- * PURPOSE:     WoW64 table of the win32k system calls
+ * PURPOSE:     WoW64 layer of win32k: the table of the system calls
  *
  * wow64.dll sends the 32-bit system calls of table 1 (win32k) here. The
  * table follows w32ksvc32.h, the order in which the i386 user32, gdi32 and
- * win32u of this tree number them; the amd64 kernel numbers them after
- * w32ksvc64.h, so every entry has to call the native service by its name.
- *
- * The thunks themselves (arguments and structures converted between the two
- * layouts, and the win32k callbacks into 32-bit code) are not written yet. A
- * service without one reports its name and fails with STATUS_NOT_IMPLEMENTED;
- * it never pretends to succeed. LiberNT's wow64win targets Wine's win32u
- * interface, which is not the one of this win32k, so it is not reused here.
+ * win32u of this tree number them; CMake makes it (w32ksyscalls.h) with the
+ * thunk of each service that has one (user.c, gdi.c), as LiberNT does. A
+ * service without one says so and raises the stub exception; it never
+ * pretends to succeed.
  */
 
-#include <stdarg.h>
+#include "wow64win.h"
 
-#include "ntstatus.h"
-#define WIN32_NO_STATUS
-#include "windef.h"
-#include "winbase.h"
-#include "winnt.h"
-#include "winternl.h"
-
-static NTSTATUS wow64win_unthunked(const char *name)
+/* The table as wow64.dll reads it (SYSTEM_SERVICE_TABLE of Wine's winternl.h) */
+typedef struct _WOW64WIN_SERVICE_TABLE
 {
-    DbgPrint("wow64win: no 32-bit thunk for Nt%s yet\n", name);
-    return STATUS_NOT_IMPLEMENTED;
+    ULONG_PTR *ServiceTable;
+    ULONG_PTR *CounterTable;
+    ULONG_PTR ServiceLimit;
+    BYTE *ArgumentTable;
+} WOW64WIN_SERVICE_TABLE;
+
+#define EXCEPTION_WINE_STUB 0x80000100
+
+/*
+ * A service without its thunk cannot be called from 32-bit code: whatever it
+ * returned would be taken for its result. As LiberNT (stub_syscall), it
+ * raises the stub exception, which reaches the 32-bit caller.
+ */
+static DECLSPEC_NORETURN void wow64win_unthunked(const char *name)
+{
+    EXCEPTION_RECORD record;
+
+    DbgPrint("wow64win: no 32-bit thunk for %s\n", name);
+    record.ExceptionCode = EXCEPTION_WINE_STUB;
+    record.ExceptionFlags = EXCEPTION_NONCONTINUABLE;
+    record.ExceptionRecord = NULL;
+    record.ExceptionAddress = (PVOID)wow64win_unthunked;
+    record.NumberParameters = 2;
+    record.ExceptionInformation[0] = (ULONG_PTR)"win32u";
+    record.ExceptionInformation[1] = (ULONG_PTR)name;
+    for (;;) RtlRaiseException(&record);
 }
 
-/* w32ksvc32.h as the i386 build reads it: without its _WIN64 entries */
-#pragma push_macro("_WIN64")
-#undef _WIN64
-
-#define SVC_(name, argcount) \
-    static NTSTATUS WINAPI wow64win_##name(UINT *args) { (void)args; return wow64win_unthunked(#name); }
-#include <w32ksvc32.h>
-#undef SVC_
+#define WOW64WIN_THUNK(name, count) NTSTATUS WINAPI wow64_##name(UINT *args);
+#define WOW64WIN_UNTHUNKED(name, count) \
+    static NTSTATUS WINAPI wow64_unthunked_##name(UINT *args) { (void)args; wow64win_unthunked(#name); }
+#include "w32ksyscalls.h"
+#undef WOW64WIN_THUNK
+#undef WOW64WIN_UNTHUNKED
 
 static void * const win32_syscalls[] =
 {
-#define SVC_(name, argcount) wow64win_##name,
-#include <w32ksvc32.h>
-#undef SVC_
+#define WOW64WIN_THUNK(name, count) wow64_##name,
+#define WOW64WIN_UNTHUNKED(name, count) wow64_unthunked_##name,
+#include "w32ksyscalls.h"
+#undef WOW64WIN_THUNK
+#undef WOW64WIN_UNTHUNKED
 };
 
 static BYTE arguments[] =
 {
-#define SVC_(name, argcount) (argcount) * sizeof(ULONG),
-#include <w32ksvc32.h>
-#undef SVC_
+#define WOW64WIN_THUNK(name, count) (count) * sizeof(ULONG),
+#define WOW64WIN_UNTHUNKED(name, count) (count) * sizeof(ULONG),
+#include "w32ksyscalls.h"
+#undef WOW64WIN_THUNK
+#undef WOW64WIN_UNTHUNKED
 };
-
-#pragma pop_macro("_WIN64")
 
 #define WOW64WIN_SERVICE_COUNT (sizeof(win32_syscalls) / sizeof(win32_syscalls[0]))
 C_ASSERT(sizeof(arguments) == WOW64WIN_SERVICE_COUNT);
 
-const SYSTEM_SERVICE_TABLE sdwhwin32 =
+const WOW64WIN_SERVICE_TABLE sdwhwin32 =
 {
     (ULONG_PTR *)win32_syscalls,
     NULL,
@@ -68,6 +82,15 @@ const SYSTEM_SERVICE_TABLE sdwhwin32 =
 
 BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, void *reserved)
 {
-    if (reason == DLL_PROCESS_ATTACH) LdrDisableThreadCalloutsForDll(inst);
+    if (reason == DLL_PROCESS_ATTACH)
+    {
+        LdrDisableThreadCalloutsForDll(inst);
+
+        /*
+         * win32k calls back into user mode through the native PEB: here,
+         * on to the 32-bit user32 (callback.c). As LiberNT.
+         */
+        NtCurrentPeb()->KernelCallbackTable = Wow64UserCallbacks;
+    }
     return TRUE;
 }

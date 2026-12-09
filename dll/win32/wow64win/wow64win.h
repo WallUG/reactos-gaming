@@ -1,0 +1,273 @@
+/*
+ * PROJECT:     ReactOS Gaming (NT6)
+ * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
+ * PURPOSE:     WoW64 layer of win32k: private definitions
+ *
+ * The thunks take the arguments of a 32-bit win32k system call (an array of
+ * ULONGs, as the i386 user32/gdi32 push them), convert what has a different
+ * layout and call the native service of win32u.dll, which numbers the calls
+ * after w32ksvc64.h. The native layouts come from the headers of win32ss
+ * themselves; the 32-bit ones are written here, after LiberNT
+ * (dll/win32/wow64win/reactos_user.h), and checked against them.
+ */
+
+#pragma once
+
+#include <stdarg.h>
+
+#define WIN32_NO_STATUS
+#define _INC_WINDOWS
+#define COM_NO_WINDOWS_H
+#include <windef.h>
+#include <winbase.h>
+#include <wingdi.h>
+#include <winreg.h>
+#include <winuser.h>
+#include <imm.h>
+#include <immdev.h>
+#include <imm32_undoc.h>
+#include <ddeml.h>
+#include <undocuser.h>
+
+#define NTOS_MODE_USER
+#include <ndk/exfuncs.h>
+#include <ndk/kefuncs.h>
+#include <ndk/ldrfuncs.h>
+#include <ndk/umfuncs.h>
+#include <ndk/obfuncs.h>
+#include <ndk/rtlfuncs.h>
+#include <ntstatus.h>
+
+#include <ntusrtyp.h>
+#include <ntuser.h>
+#include <callback.h>
+#include <reactos/wow64shared.h>
+
+/* wow64.dll */
+NTSYSAPI PVOID WINAPI Wow64AllocateTemp(SIZE_T Size);
+NTSYSAPI NTSTATUS WINAPI Wow64KiUserCallbackDispatcher(ULONG Id, PVOID Args, ULONG Length, PVOID *RetPtr, ULONG *RetLength);
+
+/* Arguments of a 32-bit system call */
+static inline ULONG get_ulong(UINT **args) { return *(*args)++; }
+static inline HANDLE get_handle(UINT **args) { return LongToHandle((LONG)*(*args)++); }
+static inline PVOID get_ptr(UINT **args) { return ULongToPtr(*(*args)++); }
+
+static inline UNICODE_STRING *unicode_str_32to64(UNICODE_STRING *str, const UNICODE_STRING32 *str32)
+{
+    if (!str32) return NULL;
+    str->Length = str32->Length;
+    str->MaximumLength = str32->MaximumLength;
+    str->Buffer = ULongToPtr(str32->Buffer);
+    return str;
+}
+
+/* The last error of the 32-bit thread (TEB32->LastErrorValue) */
+static inline void set_last_error32(DWORD error)
+{
+    TEB32 *teb32 = (TEB32 *)((PUCHAR)NtCurrentTeb() + WOW64_TEB_WOWTEBOFFSET(NtCurrentTeb()));
+    teb32->LastErrorValue = error;
+}
+
+/* The 32-bit layouts (the i386 user32 of this tree) */
+typedef struct _WNDMSG32
+{
+    ULONG maxMsgs;
+    ULONG abMsgs;
+} WNDMSG32;
+
+typedef struct _SHAREDINFO32
+{
+    ULONG psi;
+    ULONG aheList;
+    ULONG pDispInfo;
+    ULONG ulSharedDelta;
+    WNDMSG32 awmControl[FNID_NUM];
+    WNDMSG32 DefWindowMsgs;
+    WNDMSG32 DefWindowSpecMsgs;
+} SHAREDINFO32;
+
+typedef struct _USERCONNECT32
+{
+    ULONG ulVersion;
+    ULONG ulCurrentVersion;
+    ULONG dwDispatchCount;
+    SHAREDINFO32 siClient;
+} USERCONNECT32;
+
+/*
+ * USERCONNECT of the i386 build (ntuser.h asserts it there) and of this one;
+ * csrsrv converts the connection data of USERSRV with these numbers
+ * (subsystems/csr/csrsrv/wow64.c).
+ */
+C_ASSERT(sizeof(USERCONNECT32) == 0x124);
+C_ASSERT(sizeof(USERCONNECT) == 0x240);
+C_ASSERT(FNID_NUM == 31);
+C_ASSERT(FIELD_OFFSET(USERCONNECT, siClient.awmControl) == 0x30);
+
+#define WOW64WIN_PFNCLIENT_COUNT       (sizeof(PFNCLIENT) / sizeof(PVOID))
+#define WOW64WIN_PFNCLIENTWORKER_COUNT (sizeof(PFNCLIENTWORKER) / sizeof(PVOID))
+
+typedef struct _PFNCLIENT32
+{
+    ULONG Functions[WOW64WIN_PFNCLIENT_COUNT];
+} PFNCLIENT32;
+
+typedef struct _PFNCLIENTWORKER32
+{
+    ULONG Functions[WOW64WIN_PFNCLIENTWORKER_COUNT];
+} PFNCLIENTWORKER32;
+
+C_ASSERT(sizeof(PFNCLIENT) == WOW64WIN_PFNCLIENT_COUNT * sizeof(PVOID));
+C_ASSERT(sizeof(PFNCLIENTWORKER) == WOW64WIN_PFNCLIENTWORKER_COUNT * sizeof(PVOID));
+
+/* 32-bit layouts of what the messages carry */
+typedef struct
+{
+    ULONG lpCreateParams;
+    ULONG hInstance;
+    ULONG hMenu;
+    ULONG hwndParent;
+    INT cy;
+    INT cx;
+    INT y;
+    INT x;
+    LONG style;
+    ULONG lpszName;
+    ULONG lpszClass;
+    DWORD dwExStyle;
+} CREATESTRUCT32;
+
+typedef struct
+{
+    ULONG hwnd;
+    ULONG hwndInsertAfter;
+    INT x;
+    INT y;
+    INT cx;
+    INT cy;
+    UINT flags;
+} WINDOWPOS32;
+
+typedef struct
+{
+    RECT rgrc[3];
+    ULONG lppos;
+} NCCALCSIZE_PARAMS32;
+
+typedef struct
+{
+    UINT CtlType;
+    UINT CtlID;
+    UINT itemID;
+    UINT itemAction;
+    UINT itemState;
+    ULONG hwndItem;
+    ULONG hDC;
+    RECT rcItem;
+    ULONG itemData;
+} DRAWITEMSTRUCT32;
+
+typedef struct
+{
+    UINT CtlType;
+    UINT CtlID;
+    UINT itemID;
+    UINT itemWidth;
+    UINT itemHeight;
+    ULONG itemData;
+} MEASUREITEMSTRUCT32;
+
+typedef struct
+{
+    UINT CtlType;
+    UINT CtlID;
+    UINT itemID;
+    ULONG hwndItem;
+    ULONG itemData;
+} DELETEITEMSTRUCT32;
+
+typedef struct
+{
+    UINT CtlType;
+    UINT CtlID;
+    ULONG hwndItem;
+    UINT itemID1;
+    ULONG itemData1;
+    UINT itemID2;
+    ULONG itemData2;
+    DWORD dwLocaleId;
+} COMPAREITEMSTRUCT32;
+
+typedef struct
+{
+    ULONG dwData;
+    DWORD cbData;
+    ULONG lpData;
+} COPYDATASTRUCT32;
+
+typedef struct
+{
+    UINT cbSize;
+    INT iContextType;
+    INT iCtrlId;
+    ULONG hItemHandle;
+    DWORD dwContextId;
+    POINT MousePos;
+} HELPINFO32;
+
+typedef struct
+{
+    ULONG hwnd;
+    UINT message;
+    ULONG wParam;
+    LONG lParam;
+    DWORD time;
+    POINT pt;
+} MSG32;
+
+typedef struct
+{
+    ULONG hmenuIn;
+    ULONG hmenuNext;
+    ULONG hwndNext;
+} MDINEXTMENU32;
+
+C_ASSERT(sizeof(CREATESTRUCT32) == 0x30);
+C_ASSERT(sizeof(WINDOWPOS32) == 0x1c);
+C_ASSERT(sizeof(NCCALCSIZE_PARAMS32) == 0x34);
+
+static inline void winpos_64to32(const WINDOWPOS *src, WINDOWPOS32 *dst)
+{
+    WINDOWPOS32 wp;
+
+    wp.hwnd = HandleToUlong(src->hwnd);
+    wp.hwndInsertAfter = HandleToUlong(src->hwndInsertAfter);
+    wp.x = src->x;
+    wp.y = src->y;
+    wp.cx = src->cx;
+    wp.cy = src->cy;
+    wp.flags = src->flags;
+    memcpy(dst, &wp, sizeof(wp));
+}
+
+static inline void winpos_32to64(WINDOWPOS *dst, const WINDOWPOS32 *src)
+{
+    dst->hwnd = LongToHandle(src->hwnd);
+    dst->hwndInsertAfter = LongToHandle(src->hwndInsertAfter);
+    dst->x = src->x;
+    dst->y = src->y;
+    dst->cx = src->cx;
+    dst->cy = src->cy;
+    dst->flags = src->flags;
+}
+
+/* The client procedures of the 32-bit user32, once it gave them (user.c) */
+extern PFNCLIENT32 Wow64ClientProcsA;
+extern PFNCLIENT32 Wow64ClientProcsW;
+extern BOOLEAN Wow64ClientProcsKnown;
+
+/* The SERVERINFO of win32k as mapped in this process (NtUserProcessConnect) */
+extern PSERVERINFO Wow64ServerInfo;
+
+/* The callbacks of win32k into user32, for the native PEB (callback.c) */
+extern PVOID Wow64UserCallbacks[USER32_CALLBACK_COUNT];
