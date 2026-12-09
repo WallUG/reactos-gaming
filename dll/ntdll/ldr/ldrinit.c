@@ -2952,7 +2952,7 @@ LdrpInit(PCONTEXT Context,
     }
 }
 
-#ifdef _M_IX86
+#if defined(_M_IX86) || defined(_WIN64)
 /*
  * Runs a thread started at RtlUserThreadStart: calls its routine and ends the
  * thread with what the routine returns. An exception nobody handles ends the
@@ -2978,6 +2978,22 @@ RtlpUserThreadStart(
     _SEH2_END;
 
     RtlExitUserThread(Status);
+}
+#endif
+
+#ifdef _WIN64
+/*
+ * Where the first thread of a process made by NtCreateUserProcess starts: the
+ * kernel builds its context (ntoskrnl/ps/userproc.c) with the image entry
+ * point and the PEB.
+ */
+VOID
+NTAPI
+RtlUserThreadStart(
+    _In_ PTHREAD_START_ROUTINE StartAddress,
+    _In_ PVOID Parameter)
+{
+    RtlpUserThreadStart(StartAddress, Parameter);
 }
 #endif
 
