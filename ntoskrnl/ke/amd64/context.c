@@ -106,7 +106,8 @@ KeContextToTrapFrame(IN PCONTEXT Context,
                 TrapFrame->SegCs = (KGDT64_R3_CMCODE | RPL_MASK);
             }
 
-            TrapFrame->SegSs = Context->SegSs;
+            /* User mode has one stack selector for both code selectors (an invalid one makes IRETQ fault in kernel mode) */
+            TrapFrame->SegSs = KGDT64_R3_DATA | RPL_MASK;
 
             /* Set valid EFLAGS */
             TrapFrame->EFlags &= EFLAGS_USER_SANITIZE;

@@ -845,6 +845,15 @@ PUBLIC KiSystemCallEntry64
     mov rax, gs:[PcUserRsp]
     mov [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_Rsp], rax
 
+    /*
+     * SYSCALL comes from 64-bit user code. Say so in the frame: the slot
+     * otherwise keeps the CS of the last interrupt (0x23 if the thread was
+     * running 32-bit WoW64 code), which a CONTEXT taken from this frame (a
+     * user APC) would bring back on an IRETQ exit. As LiberNT.
+     */
+    mov word ptr [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_SegCs], (KGDT64_R3_CODE OR RPL_MASK)
+    mov word ptr [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_SegSs], (KGDT64_R3_DATA OR RPL_MASK)
+
     /* Set sane segments */
     mov ax, (KGDT64_R3_DATA or RPL_MASK)
     mov ds, ax
