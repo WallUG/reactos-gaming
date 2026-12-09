@@ -37,7 +37,11 @@ list(APPEND SOURCE
     ldr/ldrcor.c
     ldr/ldrpe.c
     ldr/ldrutils.c
-    ldr/verifier.c)
+    ldr/ldrwow64.c
+    ldr/verifier.c
+    rtl/xstate.c
+    rtl/xstate_wow64.c
+    wow64.c)
 
 if(ARCH STREQUAL "i386")
     list(APPEND ASM_SOURCE dispatch/i386/dispatch.S)

@@ -19,7 +19,9 @@ EXTERN RtlRaiseStatus:PROC
 
 .data
 
-Wow64PrepareForException:
+/* Set by the native loader of a WoW64 process (ldrwow64.c) */
+PUBLIC LdrpWow64PrepareForException
+LdrpWow64PrepareForException:
     .quad 0
 
 .code
@@ -201,7 +203,7 @@ PUBLIC KiUserExceptionDispatcher
     cld
 
     /* Check the WOW64 callback */
-    mov rax, qword ptr Wow64PrepareForException[rip]
+    mov rax, qword ptr LdrpWow64PrepareForException[rip]
     test rax, rax
     jz .NoWow64
 

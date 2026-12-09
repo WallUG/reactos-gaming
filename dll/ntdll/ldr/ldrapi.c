@@ -856,6 +856,63 @@ LdrGetProcedureAddressEx(
 }
 
 /*
+ * Looks a routine up in the export table of a mapped image, without the
+ * loader: no reference, no forwarders, no DLL initialization. The WoW64 layer
+ * uses it on the i386 ntdll, which the native loader does not manage.
+ * From LiberNT (dll/ntdll/ldr/ldrapi.c).
+ */
+PVOID
+NTAPI
+RtlFindExportedRoutineByName(
+    _In_ PVOID BaseAddress,
+    _In_ PCSTR RoutineName)
+{
+    PIMAGE_EXPORT_DIRECTORY ExportDirectory;
+    PULONG Functions, Names;
+    PUSHORT Ordinals;
+    ULONG ExportSize, FunctionIndex;
+    LONG Low, High;
+
+    ExportDirectory = RtlImageDirectoryEntryToData(BaseAddress, TRUE, IMAGE_DIRECTORY_ENTRY_EXPORT, &ExportSize);
+    if (!ExportDirectory || ExportSize < sizeof(*ExportDirectory))
+        return NULL;
+
+    Names = (PULONG)((PUCHAR)BaseAddress + ExportDirectory->AddressOfNames);
+    Ordinals = (PUSHORT)((PUCHAR)BaseAddress + ExportDirectory->AddressOfNameOrdinals);
+    Low = 0;
+    High = ExportDirectory->NumberOfNames - 1;
+    while (Low <= High)
+    {
+        LONG Middle = Low + (High - Low) / 2;
+        PCSTR ExportName = (PCSTR)BaseAddress + Names[Middle];
+        LONG Result = strcmp(RoutineName, ExportName);
+
+        if (Result < 0)
+            High = Middle - 1;
+        else if (Result > 0)
+            Low = Middle + 1;
+        else
+        {
+            FunctionIndex = Ordinals[Middle];
+            if (FunctionIndex >= ExportDirectory->NumberOfFunctions)
+                return NULL;
+
+            Functions = (PULONG)((PUCHAR)BaseAddress + ExportDirectory->AddressOfFunctions);
+            if (!Functions[FunctionIndex])
+                return NULL;
+
+            /* A forwarder points inside the export directory */
+            RoutineName = (PCSTR)BaseAddress + Functions[FunctionIndex];
+            if ((PUCHAR)RoutineName >= (PUCHAR)ExportDirectory &&
+                (PUCHAR)RoutineName < (PUCHAR)ExportDirectory + ExportSize)
+                return NULL;
+            return (PVOID)RoutineName;
+        }
+    }
+    return NULL;
+}
+
+/*
  * @implemented
  */
 NTSTATUS

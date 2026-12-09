@@ -10,6 +10,9 @@
 /* INCLUDES *****************************************************************/
 
 #include <ntdll.h>
+#ifdef _WIN64
+#include <reactos/wow64shared.h>
+#endif
 #include <compat_undoc.h>
 #include <compatguid_undoc.h>
 
@@ -1314,6 +1317,16 @@ LdrpInitializeTls(VOID)
         LdrEntry = CONTAINING_RECORD(NextEntry, LDR_DATA_TABLE_ENTRY, InLoadOrderLinks);
         NextEntry = NextEntry->Flink;
 
+#ifdef _WIN64
+        /* The 32-bit image of a WoW64 process has its TLS set up by the i386 loader */
+        {
+            PIMAGE_NT_HEADERS NtHeaders = RtlImageNtHeader(LdrEntry->DllBase);
+
+            if (!NtHeaders || (NtHeaders->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR_MAGIC))
+                continue;
+        }
+#endif
+
         /* Get the TLS directory */
         TlsDirectory = RtlImageDirectoryEntryToData(LdrEntry->DllBase,
                                                     TRUE,
@@ -1953,9 +1966,19 @@ LdrpInitializeProcess(IN PCONTEXT Context,
     PWCHAR Current;
     ULONG ExecuteOptions = 0;
     PVOID ViewBase;
+    BOOLEAN IsWow64 = FALSE;
 
     /* Set a NULL SEH Filter */
     RtlSetUnhandledExceptionFilter(NULL);
+
+#ifdef _WIN64
+    /* A 32-bit parent wrote only the 32-bit parameters of a WoW64 process */
+    if (LdrpIsWow64Process() && (Peb->ProcessParameters == NULL))
+    {
+        Status = LdrpCreateWow64NativeParameters();
+        if (!NT_SUCCESS(Status)) return Status;
+    }
+#endif
 
     /* Get the image path */
     ImagePath = Peb->ProcessParameters->ImagePathName.Buffer;
@@ -1974,6 +1997,15 @@ LdrpInitializeProcess(IN PCONTEXT Context,
 
     /* Get the NT Headers */
     NtHeader = RtlImageNtHeader(Peb->ImageBaseAddress);
+
+#ifdef _WIN64
+    /*
+     * The image of a WoW64 process is 32-bit: the i386 ntdll loads it and
+     * its imports, the native side only brings WoW64 up. Its PE32 headers are
+     * read through their own layout below.
+     */
+    IsWow64 = LdrpIsWow64Process() && (NtHeader->FileHeader.Machine == IMAGE_FILE_MACHINE_I386);
+#endif
 
     /* Get the execution options */
     Status = LdrpInitializeExecutionOptions(&ImagePathName, Peb, &OptionsKey);
@@ -2032,11 +2064,19 @@ LdrpInitializeProcess(IN PCONTEXT Context,
     /* Reset NLS Translations */
     RtlResetRtlTranslations(&NlsTable);
 
-    /* Get the Image Config Directory */
-    LoadConfig = RtlImageDirectoryEntryToData(Peb->ImageBaseAddress,
-                                              TRUE,
-                                              IMAGE_DIRECTORY_ENTRY_LOAD_CONFIG,
-                                              &ConfigSize);
+    /* Get the Image Config Directory (a 32-bit one is for the i386 loader) */
+    if (IsWow64)
+    {
+        LoadConfig = NULL;
+        ConfigSize = 0;
+    }
+    else
+    {
+        LoadConfig = RtlImageDirectoryEntryToData(Peb->ImageBaseAddress,
+                                                  TRUE,
+                                                  IMAGE_DIRECTORY_ENTRY_LOAD_CONFIG,
+                                                  &ConfigSize);
+    }
 
     /* Setup the Heap Parameters */
     RtlZeroMemory(&HeapParameters, sizeof(HeapParameters));
@@ -2127,6 +2167,12 @@ LdrpInitializeProcess(IN PCONTEXT Context,
     RtlInitializeBitMap(&TlsBitMap,
                         Peb->TlsBitmapBits,
                         TLS_MINIMUM_AVAILABLE);
+#ifdef _WIN64
+    /* The WoW64 runtime keeps its state in the first native TLS slots */
+    if (IsWow64)
+        RtlSetBits(&TlsBitMap, 0, WOW64_TLS_MAX_NUMBER);
+    else
+#endif
     RtlSetBit(&TlsBitMap, 0);
     RtlInitializeBitMap(&TlsExpansionBitMap,
                         Peb->TlsExpansionBitmapBits,
@@ -2171,12 +2217,26 @@ LdrpInitializeProcess(IN PCONTEXT Context,
 
     /* Setup the Heap */
     RtlInitializeHeapManager();
-    Peb->ProcessHeap = RtlCreateHeap(HeapFlags,
-                                     NULL,
-                                     NtHeader->OptionalHeader.SizeOfHeapReserve,
-                                     NtHeader->OptionalHeader.SizeOfHeapCommit,
-                                     NULL,
-                                     &HeapParameters);
+    if (IsWow64)
+    {
+        PIMAGE_NT_HEADERS32 NtHeader32 = (PIMAGE_NT_HEADERS32)NtHeader;
+
+        Peb->ProcessHeap = RtlCreateHeap(HeapFlags,
+                                         NULL,
+                                         NtHeader32->OptionalHeader.SizeOfHeapReserve,
+                                         NtHeader32->OptionalHeader.SizeOfHeapCommit,
+                                         NULL,
+                                         &HeapParameters);
+    }
+    else
+    {
+        Peb->ProcessHeap = RtlCreateHeap(HeapFlags,
+                                         NULL,
+                                         NtHeader->OptionalHeader.SizeOfHeapReserve,
+                                         NtHeader->OptionalHeader.SizeOfHeapCommit,
+                                         NULL,
+                                         &HeapParameters);
+    }
 
     if (!Peb->ProcessHeap)
     {
@@ -2466,6 +2526,24 @@ LdrpInitializeProcess(IN PCONTEXT Context,
     {
         LdrpInitializeDotLocalSupport(ProcessParameters);
     }
+
+#ifdef _WIN64
+    if (IsWow64)
+    {
+        /* The native side of a WoW64 process stops here: wow64 takes over */
+        LdrpLdrDatabaseIsSetup = TRUE;
+        RtlpInitializeKeyedEvent();
+        RtlpInitializeThreadPooling();
+        InitializeListHead(&LdrpActiveTebList);
+
+        Status = LdrpInitializeWow64();
+        if (!NT_SUCCESS(Status))
+            DPRINT1("LDR: WoW64 initialization failed (0x%lx)\n", Status);
+
+        if (OptionsKey) NtClose(OptionsKey);
+        return Status;
+    }
+#endif
 
     /* Check if the Application Verifier was enabled */
     if (Peb->NtGlobalFlag & FLG_APPLICATION_VERIFIER)
@@ -2835,6 +2913,10 @@ LdrpInit(PCONTEXT Context,
         {
             /* Set the process as Initialized */
             _InterlockedIncrement(&LdrpProcessInitialized);
+#ifdef _WIN64
+            /* A thread of a WoW64 process goes on in 32-bit code; it does not come back */
+            if (LdrpWow64LdrpInitialize) LdrpWow64LdrpInitialize(Context);
+#endif
         }
     }
     else
@@ -2851,6 +2933,10 @@ LdrpInit(PCONTEXT Context,
         {
             /* This is a new thread initializing */
             LdrpInitializeThread(Context);
+#ifdef _WIN64
+            /* A thread of a WoW64 process goes on in 32-bit code; it does not come back */
+            if (LdrpWow64LdrpInitialize) LdrpWow64LdrpInitialize(Context);
+#endif
         }
     }
 
