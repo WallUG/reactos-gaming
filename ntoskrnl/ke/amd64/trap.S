@@ -388,9 +388,19 @@ FUNC KiStackFault
     /* We have an error code */
     EnterTrap (TF_HAS_ERROR_CODE OR TF_SAVE_ALL)
 
+    /* A stack fault of user code (32-bit code under WoW64 included) is its exception */
+    test word ptr [rbp + KTRAP_FRAME_SegCs], 3
+    jnz KiStackFaultUserMode
+
     /* Bugcheck */
     Fatal EXCEPTION_STACK_FAULT
     jmp $
+
+KiStackFaultUserMode:
+    /* As LiberNT: an access violation the process can handle */
+    sti
+    DispatchException STATUS_ACCESS_VIOLATION, 2, 0, -1, 0
+    ExitTrap (TF_SAVE_ALL OR TF_CHECKUSERAPC)
 ENDFUNC
 
 
