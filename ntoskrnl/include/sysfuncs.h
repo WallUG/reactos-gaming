@@ -330,4 +330,5 @@
     SVC_(OpenKeyEx, 4)
     SVC_(CancelIoFileEx, 3)
     SVC_(CompareObjects, 2)
+    SVC_(QuerySystemInformationEx, 6)
 #endif

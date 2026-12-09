@@ -2583,7 +2583,8 @@ QSI_DEF(SystemEmulationBasicInformation)
     Sbi->HighestPhysicalPageNumber = (ULONG)MmHighestPhysicalPage;
     Sbi->AllocationGranularity = MM_VIRTMEM_GRANULARITY; /* hard coded on Intel? */
     Sbi->MinimumUserModeAddress = 0x10000; /* Top of 64k */
-    Sbi->MaximumUserModeAddress = (ULONG_PTR)0xFFFFFFFF; /* FIXME */
+    /* What 32-bit code may use: 2 GB, as for an image that is not large address aware */
+    Sbi->MaximumUserModeAddress = (ULONG_PTR)MM_HIGHEST_USER_ADDRESS_WOW64;
     Sbi->ActiveProcessorsAffinityMask = KeActiveProcessors;
     Sbi->NumberOfProcessors = KeNumberProcessors;
 
@@ -3196,6 +3197,176 @@ NtQuerySystemInformation(
     _SEH2_END;
 
     return Status;
+}
+
+/*
+ * One record of SystemSupportedProcessorArchitectures (Windows SDK
+ * SYSTEM_SUPPORTED_PROCESSOR_ARCHITECTURES_INFORMATION, which the kernel
+ * headers of this tree do not carry).
+ */
+typedef struct _EXP_SUPPORTED_MACHINE
+{
+    ULONG Machine : 16;
+    ULONG KernelMode : 1;
+    ULONG UserMode : 1;
+    ULONG Native : 1;
+    ULONG Process : 1;
+    ULONG WoW64Container : 1;
+    ULONG ReservedZero0 : 11;
+} EXP_SUPPORTED_MACHINE;
+C_ASSERT(sizeof(EXP_SUPPORTED_MACHINE) == sizeof(ULONG));
+
+#define EXP_SYSTEM_SUPPORTED_PROCESSOR_ARCHITECTURES ((SYSTEM_INFORMATION_CLASS)181)
+
+/*
+ * The machines user code can run as, and which one the process the caller
+ * names runs as. The list ends with an empty record. As in LiberNT
+ * (ntos/ex/exsysinfo.c), without the emulated machines of ARM64.
+ */
+static
+NTSTATUS
+ExpQuerySupportedProcessorArchitectures(
+    _In_reads_bytes_(InputBufferLength) PVOID InputBuffer,
+    _In_ ULONG InputBufferLength,
+    _Out_writes_bytes_opt_(Length) PVOID SystemInformation,
+    _In_ ULONG Length,
+    _Out_opt_ PULONG ResultLength,
+    _In_ KPROCESSOR_MODE PreviousMode)
+{
+    EXP_SUPPORTED_MACHINE Machines[3];
+    USHORT ProcessMachine = 0;
+    HANDLE ProcessHandle;
+    PEPROCESS Process;
+    ULONG Count = 0;
+    ULONG Needed;
+    NTSTATUS Status = STATUS_SUCCESS;
+
+    if (InputBuffer == NULL || InputBufferLength != sizeof(HANDLE))
+        return STATUS_INVALID_PARAMETER;
+
+    _SEH2_TRY
+    {
+        ProcessHandle = *(PHANDLE)InputBuffer;
+    }
+    _SEH2_EXCEPT(ExSystemExceptionFilter())
+    {
+        _SEH2_YIELD(return _SEH2_GetExceptionCode());
+    }
+    _SEH2_END;
+
+    if (ProcessHandle != NULL)
+    {
+        Status = ObReferenceObjectByHandle(ProcessHandle,
+                                           PROCESS_QUERY_INFORMATION,
+                                           PsProcessType,
+                                           PreviousMode,
+                                           (PVOID*)&Process,
+                                           NULL);
+        if (!NT_SUCCESS(Status)) return Status;
+
+        ProcessMachine = IMAGE_FILE_MACHINE_NATIVE;
+#ifdef BUILD_WOW64_ENABLED
+        if (Process->Wow64Process) ProcessMachine = Process->Wow64Process->Machine;
+#endif
+        ObDereferenceObject(Process);
+    }
+
+    RtlZeroMemory(Machines, sizeof(Machines));
+
+    Machines[Count].Machine = IMAGE_FILE_MACHINE_NATIVE;
+    Machines[Count].KernelMode = 1;
+    Machines[Count].UserMode = 1;
+    Machines[Count].Native = 1;
+    Machines[Count].Process = (ProcessMachine == IMAGE_FILE_MACHINE_NATIVE);
+    Count++;
+
+#ifdef BUILD_WOW64_ENABLED
+    /* 32-bit x86 programs run under WoW64 */
+    Machines[Count].Machine = IMAGE_FILE_MACHINE_I386;
+    Machines[Count].UserMode = 1;
+    Machines[Count].WoW64Container = 1;
+    Machines[Count].Process = (ProcessMachine == IMAGE_FILE_MACHINE_I386);
+    Count++;
+#endif
+
+    ASSERT(Count < RTL_NUMBER_OF(Machines));
+    Needed = (Count + 1) * sizeof(Machines[0]);
+
+    _SEH2_TRY
+    {
+        if (ResultLength != NULL)
+        {
+            if (PreviousMode != KernelMode) ProbeForWriteUlong(ResultLength);
+            *ResultLength = Needed;
+        }
+
+        if (Length < Needed)
+        {
+            Status = STATUS_BUFFER_TOO_SMALL;
+        }
+        else
+        {
+            if (PreviousMode != KernelMode) ProbeForWrite(SystemInformation, Needed, sizeof(ULONG));
+            RtlCopyMemory(SystemInformation, Machines, Needed);
+        }
+    }
+    _SEH2_EXCEPT(ExSystemExceptionFilter())
+    {
+        Status = _SEH2_GetExceptionCode();
+    }
+    _SEH2_END;
+
+    return Status;
+}
+
+/*
+ * The same questions as NtQuerySystemInformation, asked about something the
+ * caller names. Only SystemSupportedProcessorArchitectures takes an input of
+ * its own here; the other classes are the question the plain form asks.
+ */
+__kernel_entry
+NTSTATUS
+NTAPI
+NtQuerySystemInformationEx(
+    _In_ SYSTEM_INFORMATION_CLASS SystemInformationClass,
+    _In_reads_bytes_(InputBufferLength) PVOID InputBuffer,
+    _In_ ULONG InputBufferLength,
+    _Out_writes_bytes_opt_(Length) PVOID SystemInformation,
+    _In_ ULONG Length,
+    _Out_opt_ PULONG ResultLength)
+{
+    KPROCESSOR_MODE PreviousMode = ExGetPreviousMode();
+
+    PAGED_CODE();
+
+    if (PreviousMode != KernelMode)
+    {
+        _SEH2_TRY
+        {
+            if ((InputBuffer != NULL) && (InputBufferLength != 0))
+                ProbeForRead(InputBuffer, InputBufferLength, sizeof(USHORT));
+        }
+        _SEH2_EXCEPT(ExSystemExceptionFilter())
+        {
+            _SEH2_YIELD(return _SEH2_GetExceptionCode());
+        }
+        _SEH2_END;
+    }
+
+    if (SystemInformationClass == EXP_SYSTEM_SUPPORTED_PROCESSOR_ARCHITECTURES)
+    {
+        return ExpQuerySupportedProcessorArchitectures(InputBuffer,
+                                                       InputBufferLength,
+                                                       SystemInformation,
+                                                       Length,
+                                                       ResultLength,
+                                                       PreviousMode);
+    }
+
+    return NtQuerySystemInformation(SystemInformationClass,
+                                    SystemInformation,
+                                    Length,
+                                    ResultLength);
 }
 
 __kernel_entry
