@@ -877,6 +877,42 @@ MmDeleteKernelStack(PVOID Stack,
 
 /* balance.c / pagefile.c******************************************************/
 
+/*
+ * The highest address a view or an allocation may reach for a ZeroBits
+ * argument, as Windows reads it. On a 64-bit system a value below 32 counts
+ * the leading zero bits of a 32-bit address (what a 32-bit caller means when
+ * WoW64 passes its value on), and a larger value is a mask of the bits the
+ * address may have set. On a 32-bit system it counts the leading zero bits.
+ * Returns 0 for a value that cannot be honoured.
+ */
+FORCEINLINE
+ULONG_PTR
+MiZeroBitsHighestAddress(_In_ ULONG_PTR ZeroBits)
+{
+    ULONG_PTR Highest;
+
+    if (ZeroBits == 0) return (ULONG_PTR)MM_HIGHEST_VAD_ADDRESS;
+
+#ifdef _WIN64
+    if (ZeroBits < 32)
+    {
+        Highest = (ULONG_PTR)MAXULONG >> ZeroBits;
+    }
+    else
+    {
+        ULONG Index;
+
+        BitScanReverse64(&Index, ZeroBits);
+        Highest = (Index == 63) ? MAXULONG_PTR : (((ULONG_PTR)1 << (Index + 1)) - 1);
+    }
+#else
+    if (ZeroBits > MI_MAX_ZERO_BITS) return 0;
+    Highest = MAXULONG_PTR >> ZeroBits;
+#endif
+
+    return min(Highest, (ULONG_PTR)MM_HIGHEST_VAD_ADDRESS);
+}
+
 FORCEINLINE VOID UpdateTotalCommittedPages(LONG Delta)
 {
     /*

@@ -4182,6 +4182,39 @@ MmMapViewOfSection(
             NotAtBase = TRUE;
         }
 
+        /*
+         * An image view also has to end where ZeroBits allows, which is how a
+         * 32-bit process (through WoW64) keeps its DLLs below 2 GB.
+         */
+        if (ZeroBits != 0)
+        {
+            ULONG_PTR HighestAddress = MiZeroBitsHighestAddress(ZeroBits);
+
+            if (HighestAddress == 0)
+            {
+                Status = STATUS_INVALID_PARAMETER_4;
+                goto Exit;
+            }
+
+            if ((ImageBase + ImageSize - 1) > HighestAddress)
+            {
+                if ((*BaseAddress) != NULL)
+                {
+                    Status = STATUS_CONFLICTING_ADDRESSES;
+                    goto Exit;
+                }
+
+                /* The lowest gap is the one most likely to fit under the limit */
+                ImageBase = (ULONG_PTR)MmFindGap(AddressSpace, PAGE_ROUND_UP(ImageSize), MM_VIRTMEM_GRANULARITY, FALSE);
+                if ((ImageBase == 0) || ((ImageBase + ImageSize - 1) > HighestAddress))
+                {
+                    Status = STATUS_CONFLICTING_ADDRESSES;
+                    goto Exit;
+                }
+                NotAtBase = TRUE;
+            }
+        }
+
         /* Check there is enough space to map the section at that point. */
         if (!MmIsAddressRangeFree(AddressSpace, (PVOID)ImageBase, PAGE_ROUND_UP(ImageSize)))
         {
@@ -4193,7 +4226,8 @@ MmMapViewOfSection(
             }
             /* Otherwise find a gap to map the image. */
             ImageBase = (ULONG_PTR)MmFindGap(AddressSpace, PAGE_ROUND_UP(ImageSize), MM_VIRTMEM_GRANULARITY, FALSE);
-            if (ImageBase == 0)
+            if ((ImageBase == 0) ||
+                ((ZeroBits != 0) && ((ImageBase + ImageSize - 1) > MiZeroBitsHighestAddress(ZeroBits))))
             {
                 Status = STATUS_CONFLICTING_ADDRESSES;
                 goto Exit;

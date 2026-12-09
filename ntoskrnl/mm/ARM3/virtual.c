@@ -4498,7 +4498,7 @@ NtAllocateVirtualMemory(IN HANDLE ProcessHandle,
     PAGED_CODE();
 
     /* Check for valid Zero bits */
-    if (ZeroBits > MI_MAX_ZERO_BITS)
+    if (MiZeroBitsHighestAddress(ZeroBits) == 0)
     {
         DPRINT1("Too many zero bits\n");
         return STATUS_INVALID_PARAMETER_3;
@@ -4728,14 +4728,9 @@ NtAllocateVirtualMemory(IN HANDLE ProcessHandle,
             if (ZeroBits != 0)
             {
                 //
-                // Calculate the highest address and check if it's valid
+                // Calculate the highest address (already validated above)
                 //
-                HighestAddress = MAXULONG_PTR >> ZeroBits;
-                if (HighestAddress > (ULONG_PTR)MM_HIGHEST_VAD_ADDRESS)
-                {
-                    Status = STATUS_INVALID_PARAMETER_3;
-                    goto FailPathNoLock;
-                }
+                HighestAddress = MiZeroBitsHighestAddress(ZeroBits);
             }
         }
         else

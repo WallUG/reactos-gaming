@@ -1381,7 +1381,7 @@ MiMapViewOfDataSection(
     Status = MiInsertVadEx((PMMVAD)Vad,
                            &StartAddress,
                            ViewSizeInPages * PAGE_SIZE,
-                           MAXULONG_PTR >> ZeroBits,
+                           MiZeroBitsHighestAddress(ZeroBits),
                            Granularity,
                            AllocationType);
     if (!NT_SUCCESS(Status))
@@ -3402,19 +3402,16 @@ NtMapViewOfSection(
     /* Check for invalid zero bits */
     if (ZeroBits)
     {
-        if (ZeroBits > MI_MAX_ZERO_BITS)
+        ULONG_PTR HighestAddress = MiZeroBitsHighestAddress(ZeroBits);
+
+        if (HighestAddress == 0)
         {
             DPRINT1("Invalid zero bits\n");
             return STATUS_INVALID_PARAMETER_4;
         }
 
-        if ((((ULONG_PTR)SafeBaseAddress << ZeroBits) >> ZeroBits) != (ULONG_PTR)SafeBaseAddress)
-        {
-            DPRINT1("Invalid zero bits\n");
-            return STATUS_INVALID_PARAMETER_4;
-        }
-
-        if (((((ULONG_PTR)SafeBaseAddress + SafeViewSize) << ZeroBits) >> ZeroBits) != ((ULONG_PTR)SafeBaseAddress + SafeViewSize))
+        if (((ULONG_PTR)SafeBaseAddress > HighestAddress) ||
+            (SafeViewSize && ((ULONG_PTR)SafeBaseAddress + SafeViewSize - 1 > HighestAddress)))
         {
             DPRINT1("Invalid zero bits\n");
             return STATUS_INVALID_PARAMETER_4;
