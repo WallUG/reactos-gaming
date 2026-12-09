@@ -195,6 +195,7 @@ Mismo banco que la fase 2 (`tools/nt6/wow64live.py`, Live amd64 + disco FAT como
 - kernel32 de SysWOW64, bajo WoW64 (`TEB->WOW32Reserved`), crea todos los procesos con `NtCreateUserProcess` (`BasepCreateUserProcess`, con la consola y los handles de `BasePushProcessParameters`); la capa wow64 convierte los parámetros (`RtlCreateProcessParametersEx`, que era un stub) y el entorno nativo. El mismo camino crea hijos de 32 y de 64 bits.
 - Diferencia con LiberNT: los handles estándar de un hijo que no hereda los duplica el kernel (`PS_ATTRIBUTE_STD_HANDLE_INFO`, como Windows). LiberNT ignora ese atributo y los escribe después desde kernel32, lo que desde 32 bits no alcanza a un hijo nativo (sus parámetros pueden estar por encima de 4 GB).
 - Correcciones al revisar el código de LiberNT: la ruta de la imagen se copia a memoria del kernel antes de usarla; las cadenas del bloque de 32 bits no pueden desbordarlo aunque se solapen en el del llamante.
+- `fa576b54ab4`: kernel32 amd64 también usa `NtCreateUserProcess` para imágenes i386. Conserva por separado el PEB nativo y el PEB32 para CSR; los datos de compatibilidad del PEB32 se escriben con el layout y el puntero de 32 bits, no con los de amd64. Las imágenes amd64 nativas conservan el camino anterior.
 
 Validado sobre el árbol en `7528fc2fe4d` (`ninja bootcd` sin fallos, `/tmp/opencode/wow64-cup-final-build.log`; evidencia `/tmp/opencode/wow64-cup-final/`, salidas en `resultados.txt`; ningún `Fatal System Error`):
 
@@ -202,11 +203,12 @@ Validado sobre el árbol en `7528fc2fe4d` (`ninja bootcd` sin fallos, `/tmp/open
 - `SysWOW64\cmd.exe /c C:\native64.exe hola`: el cmd de 32 bits arranca el programa de 64 bits con la salida redirigida.
 - Regresiones en la misma sesión: `SysWOW64\cmd.exe /c echo wow64-ok`, `wow64aio` y `wow64reg` (0 fallos), un programa amd64 lanzado desde el cmd nativo.
 - `ntoskrnl`, `ntdll` y `kernel32` compilan también en el build i386 (`~/build-nt6-i386-check`, `/tmp/opencode/wow64-cup-i386check.log`); de paso se arregló `ex/sysinfo.c`, que no compilaba en i386 desde `NtQuerySystemInformationEx` (`3f65af37b88`).
+- Después, con `fa576b54ab4`, `kernel32` volvió a compilar en amd64 y en el build anidado i386, y se regeneró `bootcd.iso`. En `/tmp/opencode/wow64-64to32/`, el `cmd` nativo lanzó `wow64test` (0 fallos) y `wow64spawn` (0 fallos en 32→32, 32→64 y handles sin herencia); `SysWOW64\cmd.exe /c echo wow64-ok` y un hijo amd64 directo también pasaron. Sin `Fatal System Error`. Salidas: `resultados.txt`; serie: `serial.log`.
 
 **No funciona todavía / pendiente.**
 
 - **GUI i386**: sin cambios. `wow64gui.c` sigue terminando con `0xC0000142` durante la inicialización de sus DLL (comprobado otra vez en la última ejecución). Faltan los thunks de `wow64win`, la conexión de USERSRV, los callbacks de win32k y las estructuras compartidas de user32/gdi32.
-- kernel32 **amd64** sigue creando los procesos i386 al modo NT5 (funciona; LiberNT usa `NtCreateUserProcess` también ahí). Pasarlo es el siguiente paso natural.
+- kernel32 **amd64** ya crea los procesos i386 con `NtCreateUserProcess`; las imágenes amd64 nativas todavía usan el camino NT5. Unificar estas últimas queda como alineación futura con LiberNT, no como bloqueo de WoW64.
 - `NtCreateUserProcess`: sin mitigaciones, protección, jobs, lista de handles, afinidad ni clase de prioridad por atributo (devuelven `STATUS_NOT_SUPPORTED`; kernel32 fija la prioridad después). Un token de otra sesión se rechaza (el kernel no mueve procesos de sesión). `InitFlags` (IFEO, manifiesto, características prohibidas) se ignoran, como en LiberNT.
 - Los datos de compatibilidad (shims) no llegan a un hijo de 64 bits creado desde 32 bits: su PEB queda fuera del alcance de kernel32 de 32 bits.
 - Sin explicar: con el camino NT5 anterior, un `NtWriteVirtualMemory` a una dirección inválida acabó en bugcheck `0x1E` dentro del `ProbeForWrite` de `MiDoPoolCopy` en lugar de devolver un error; el SEH de esa función no lo capturó. Ese camino ya no se ejercita así, pero el fallo del kernel sigue ahí.
