@@ -273,6 +273,14 @@ add_subdirectory(wmi)
 add_subdirectory(wmiutils)
 add_subdirectory(wmvcore)
 add_subdirectory(wmvdecod)
+
+# The 64-bit side of WoW64
+if(ENABLE_WOW64)
+    add_subdirectory(wow64)
+    add_subdirectory(wow64cpu)
+    add_subdirectory(wow64win)
+endif()
+
 add_subdirectory(ws2_32)
 add_subdirectory(ws2help)
 add_subdirectory(wshirda)

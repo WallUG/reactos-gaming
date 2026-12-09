@@ -223,6 +223,12 @@ Enable this if the module uses typeid or dynamic_cast. You will probably need to
         add_definitions(-DDBG=0)
     endif()
 
+    # One switch for the 64-bit side of WoW64: the kernel, the drivers and
+    # the user-mode code that serve 32-bit processes are built with it.
+    if(ENABLE_WOW64)
+        add_definitions(-DBUILD_WOW64_ENABLED=1)
+    endif()
+
     if(ENABLE_CCACHE)
         message(WARNING "-- Disabling precompiled headers support (ccache).")
         option(PCH "Whether to use precompiled headers" OFF)
