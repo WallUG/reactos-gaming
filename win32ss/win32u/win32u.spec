@@ -594,7 +594,7 @@
 @ stdcall NtUserUserHandleGrantAccess(ptr ptr long)
 #@ stdcall NtUserValidateHandleSecure(ptr long)
 @ stdcall NtUserValidateRect(ptr ptr)
-#@ stdcall NtUserValidateTimerCallback(ptr ptr ptr)
+@ stdcall NtUserValidateTimerCallback(ptr)
 @ stdcall NtUserVkKeyScanEx(long ptr long)
 @ stdcall NtUserWaitForInputIdle(ptr long long)
 @ stdcall NtUserWaitForMsgAndEvent(long)

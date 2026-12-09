@@ -1009,6 +1009,58 @@ NTSTATUS WINAPI wow64_NtUserEndPaint(UINT *args)
     return NtUserEndPaint(hwnd, paintstruct_32to64(&ps, ps32));
 }
 
+NTSTATUS WINAPI wow64_NtUserValidateTimerCallback(UINT *args)
+{
+    TIMERPROC proc = get_ptr(&args);
+
+    return NtUserValidateTimerCallback((LPARAM)proc);
+}
+
+NTSTATUS WINAPI wow64_NtUserGetMessage(UINT *args)
+{
+    MSG32 *msg32 = get_ptr(&args);
+    HWND hwnd = get_handle(&args);
+    UINT first = get_ulong(&args);
+    UINT last = get_ulong(&args);
+    MSG msg;
+    INT ret;
+
+    ret = NtUserGetMessage(&msg, hwnd, first, last);
+    if (ret != -1) msg_64to32(&msg, msg32);
+    return ret;
+}
+
+NTSTATUS WINAPI wow64_NtUserPeekMessage(UINT *args)
+{
+    MSG32 *msg32 = get_ptr(&args);
+    HWND hwnd = get_handle(&args);
+    UINT first = get_ulong(&args);
+    UINT last = get_ulong(&args);
+    UINT flags = get_ulong(&args);
+    MSG msg;
+
+    if (!NtUserPeekMessage(msg32 ? &msg : NULL, hwnd, first, last, flags)) return FALSE;
+    msg_64to32(&msg, msg32);
+    return TRUE;
+}
+
+NTSTATUS WINAPI wow64_NtUserTranslateMessage(UINT *args)
+{
+    const MSG32 *msg32 = get_ptr(&args);
+    UINT flags = get_ulong(&args);
+    MSG msg;
+
+    return NtUserTranslateMessage(msg_32to64(&msg, msg32), flags);
+}
+
+NTSTATUS WINAPI wow64_NtUserDispatchMessage(UINT *args)
+{
+    const MSG32 *msg32 = get_ptr(&args);
+    MSG msg;
+
+    return NtUserDispatchMessage(msg_32to64(&msg, msg32));
+}
+
 NTSTATUS WINAPI wow64_NtUserCallMsgFilter(UINT *args)
 {
     MSG32 *msg32 = get_ptr(&args);

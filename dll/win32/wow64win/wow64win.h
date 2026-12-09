@@ -225,6 +225,30 @@ typedef struct
     POINT pt;
 } MSG32;
 
+static inline MSG *msg_32to64(MSG *msg, const MSG32 *msg32)
+{
+    if (!msg32) return NULL;
+    msg->hwnd = LongToHandle(msg32->hwnd);
+    msg->message = msg32->message;
+    msg->wParam = msg32->wParam;
+    msg->lParam = msg32->lParam;
+    msg->time = msg32->time;
+    msg->pt = msg32->pt;
+    return msg;
+}
+
+static inline MSG32 *msg_64to32(const MSG *msg64, MSG32 *msg32)
+{
+    if (!msg32) return NULL;
+    msg32->hwnd = HandleToUlong(msg64->hwnd);
+    msg32->message = msg64->message;
+    msg32->wParam = (ULONG)msg64->wParam;
+    msg32->lParam = (LONG)msg64->lParam;
+    msg32->time = msg64->time;
+    msg32->pt = msg64->pt;
+    return msg32;
+}
+
 typedef struct
 {
     ULONG hmenuIn;
