@@ -17,7 +17,9 @@ set(WOW64_I386_TARGETS ${WOW64_I386_MODULES} ${WOW64_I386_AUXILIARY_MODULES} ${W
 # Walk a target's link closure to find the DLL modules it imports. ReactOS
 # links DLL imports through "lib<module>" import libraries, so those names
 # are mapped back to the module targets that provide them. Delay-loaded
-# imports ("lib<module>_delayed") are left out: they are loaded on demand.
+# imports ("lib<module>_delayed") count too: they are loaded on demand, but a
+# missing one kills the process when it is first used (user32 delay-loads
+# usp10 for the edit control).
 set_property(GLOBAL PROPERTY WOW64_I386_VISITED_TARGETS)
 set_property(GLOBAL PROPERTY WOW64_I386_LINKED_MODULES)
 
@@ -54,6 +56,7 @@ function(_wow64_collect_linked_modules _target)
 
             if(_dependency MATCHES "^lib(.+)$")
                 set(_module "${CMAKE_MATCH_1}")
+                string(REGEX REPLACE "_delayed$" "" _module "${_module}")
                 if(NOT TARGET "${_module}")
                     string(REPLACE "." "_" _module "${_module}")
                 endif()

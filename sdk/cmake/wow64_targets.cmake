@@ -7,24 +7,72 @@
 # covers the DLLs they import, so a missing dependency fails the configure
 # instead of failing at run time.
 
-# DLLs. The static import closure of the programs below, plus the DLLs the
-# console and the shell load at run time.
+# DLLs. The import closure (static and delay-loaded) of the programs below,
+# plus the DLLs the console, the shell and a GUI program load at run time.
 set(WOW64_I386_MODULES
     advapi32
     advapi32_vista
+    advpack
+    bcrypt
+    browseui
+    combase
+    comctl32
+    comdlg32
+    coml2
+    crypt32
+    cryptnet
+    cryptui
+    dbghelp
+    devmgr
     dhcpcsvc
+    fmifs
     gdi32
+    gdiplus
+    ieframe
+    imagehlp
+    imm32
     iphlpapi
     kernel32
     kernel32_vista
+    kernelbase_ros
+    libjpeg
+    libpng
+    libtiff
+    lpk
+    mbedtls
+    mlang
+    mpr
+    msimg32
     msvcrt
     netapi32
+    newdev
+    normaliz
     ntdll
     ntdll_vista
+    ole32
+    oleaut32
+    powrprof
+    propsys
     psapi
     rpcrt4
+    samlib
     secur32
+    setupapi
+    shcore
+    shdocvw
+    shell32
+    shlwapi
+    urlmon
     user32
+    userenv
+    usp10
+    uxtheme
+    version
+    windowscodecs
+    wininet
+    winmm
+    winspool
+    wintrust
     ws2_32
     ws2help
 )
