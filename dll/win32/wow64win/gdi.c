@@ -20,6 +20,24 @@ BOOL NTAPI NtGdiDeleteObjectApp(HANDLE handle);
 HFONT NTAPI NtGdiHfontCreate(const ENUMLOGFONTEXDVW *logfont, ULONG size, ULONG type /* LFTYPE */,
                              FLONG flags, PVOID client_data);
 
+HDC NTAPI NtGdiOpenDCW(PUNICODE_STRING device, DEVMODEW *devmode, PUNICODE_STRING output, ULONG type,
+                       BOOL display, HANDLE spool, PVOID umdhpdev);
+ULONG NTAPI NtGdiGetOutlineTextMetricsInternalW(HDC hdc, ULONG size, OUTLINETEXTMETRICW *otm, PVOID tmdiff);
+DWORD NTAPI NtGdiGetCharacterPlacementW(HDC hdc, PCWCH str, INT count, INT max_extent, LPGCP_RESULTSW results,
+                                        DWORD flags);
+
+/* POLYPATBLT of sdk/include/psdk/ntgdi.h */
+typedef struct
+{
+    INT nXLeft;
+    INT nYLeft;
+    INT nWidth;
+    INT nHeight;
+    HBRUSH hBrush;
+} POLYPATBLT64;
+
+BOOL NTAPI NtGdiPolyPatBlt(HDC hdc, DWORD rop, POLYPATBLT64 *poly, DWORD count, DWORD mode);
+
 /* Handle types (GDI_HANDLE_GET_TYPE and GDILoObjType of win32ss/include) */
 #define WOW64WIN_GDI_TYPE_MASK       0x007f0000
 #define WOW64WIN_GDI_TYPE_BITMAP     0x00050000
@@ -237,4 +255,177 @@ NTSTATUS WINAPI wow64_NtGdiHfontCreate(UINT *args)
     PVOID client_data = get_ptr(&args);
 
     return HandleToUlong(NtGdiHfontCreate(logfont, size, type, flags, client_data));
+}
+
+/* The DHPDEV of a user-mode driver comes back narrowed (after LiberNT) */
+NTSTATUS WINAPI wow64_NtGdiOpenDCW(UINT *args)
+{
+    UNICODE_STRING32 *device32 = get_ptr(&args);
+    DEVMODEW *devmode = get_ptr(&args);   /* same layout */
+    UNICODE_STRING32 *output32 = get_ptr(&args);
+    ULONG type = get_ulong(&args);
+    BOOL display = get_ulong(&args);
+    HANDLE spool = get_handle(&args);
+    ULONG *dhpdev32 = get_ptr(&args);
+    UNICODE_STRING device, output;
+    PVOID dhpdev = NULL;
+    HDC ret;
+
+    ret = NtGdiOpenDCW(unicode_str_32to64(&device, device32), devmode, unicode_str_32to64(&output, output32),
+                       type, display, spool, dhpdev32 ? &dhpdev : NULL);
+    if (dhpdev32) *dhpdev32 = PtrToUlong(dhpdev);
+    return HandleToUlong(ret);
+}
+
+/* The four name members are offsets from the structure, which is 16 bytes smaller in 32 bits */
+typedef struct
+{
+    UINT otmSize;
+    TEXTMETRICW otmTextMetrics;
+    BYTE otmFiller;
+    PANOSE otmPanoseNumber;
+    UINT otmfsSelection;
+    UINT otmfsType;
+    INT otmsCharSlopeRise;
+    INT otmsCharSlopeRun;
+    INT otmItalicAngle;
+    UINT otmEMSquare;
+    INT otmAscent;
+    INT otmDescent;
+    UINT otmLineGap;
+    UINT otmsCapEmHeight;
+    UINT otmsXHeight;
+    RECT otmrcFontBox;
+    INT otmMacAscent;
+    INT otmMacDescent;
+    UINT otmMacLineGap;
+    UINT otmusMinimumPPEM;
+    POINT otmptSubscriptSize;
+    POINT otmptSubscriptOffset;
+    POINT otmptSuperscriptSize;
+    POINT otmptSuperscriptOffset;
+    UINT otmsStrikeoutSize;
+    INT otmsStrikeoutPosition;
+    INT otmsUnderscoreSize;
+    INT otmsUnderscorePosition;
+    ULONG otmpFamilyName;
+    ULONG otmpFaceName;
+    ULONG otmpStyleName;
+    ULONG otmpFullName;
+} OUTLINETEXTMETRIC32;
+
+C_ASSERT(sizeof(OUTLINETEXTMETRIC32) == 216);
+C_ASSERT(FIELD_OFFSET(OUTLINETEXTMETRIC32, otmpFamilyName) == FIELD_OFFSET(OUTLINETEXTMETRICW, otmpFamilyName));
+
+static ULONG otm_offset_64to32(PSTR offset, ULONG diff)
+{
+    return offset ? PtrToUlong(offset) - diff : 0;
+}
+
+NTSTATUS WINAPI wow64_NtGdiGetOutlineTextMetricsInternalW(UINT *args)
+{
+    HDC hdc = get_handle(&args);
+    ULONG size = get_ulong(&args);
+    OUTLINETEXTMETRIC32 *otm32 = get_ptr(&args);
+    PVOID tmdiff = get_ptr(&args);   /* TMDIFF: plain */
+    const ULONG diff = sizeof(OUTLINETEXTMETRICW) - sizeof(OUTLINETEXTMETRIC32);
+    OUTLINETEXTMETRICW *otm = NULL, otm_buf;
+    OUTLINETEXTMETRIC32 out;
+    ULONG ret, size64 = 0;
+
+    if (otm32 && size)
+    {
+        if (size <= sizeof(*otm32))
+        {
+            otm = &otm_buf;
+            size64 = sizeof(otm_buf);
+        }
+        else
+        {
+            size64 = size + diff;
+            if (!(otm = Wow64AllocateTemp(size64))) return 0;
+        }
+    }
+
+    ret = NtGdiGetOutlineTextMetricsInternalW(hdc, size64, otm, tmdiff);
+    if (!ret) return 0;
+    if (otm)
+    {
+        memcpy(&out, otm, FIELD_OFFSET(OUTLINETEXTMETRIC32, otmpFamilyName));
+        if (out.otmSize >= sizeof(*otm)) out.otmSize -= diff;
+        out.otmpFamilyName = otm_offset_64to32(otm->otmpFamilyName, diff);
+        out.otmpFaceName = otm_offset_64to32(otm->otmpFaceName, diff);
+        out.otmpStyleName = otm_offset_64to32(otm->otmpStyleName, diff);
+        out.otmpFullName = otm_offset_64to32(otm->otmpFullName, diff);
+        memcpy(otm32, &out, min(size, sizeof(out)));
+        /* The names follow the structure */
+        if (ret > sizeof(*otm) && size > sizeof(out))
+            memcpy(otm32 + 1, otm + 1, min(ret - sizeof(*otm), size - sizeof(out)));
+    }
+    return ret >= sizeof(OUTLINETEXTMETRICW) ? ret - diff : ret;
+}
+
+/* POLYPATBLT carries a brush handle */
+NTSTATUS WINAPI wow64_NtGdiPolyPatBlt(UINT *args)
+{
+    HDC hdc = get_handle(&args);
+    DWORD rop = get_ulong(&args);
+    const struct { INT x, y, cx, cy; ULONG brush; } *poly32 = get_ptr(&args);
+    DWORD count = get_ulong(&args);
+    DWORD mode = get_ulong(&args);
+    POLYPATBLT64 *poly = NULL;
+    DWORD i;
+
+    if (poly32 && count)
+    {
+        if (!(poly = Wow64AllocateTemp(count * sizeof(*poly)))) return FALSE;
+        for (i = 0; i < count; i++)
+        {
+            poly[i].nXLeft = poly32[i].x;
+            poly[i].nYLeft = poly32[i].y;
+            poly[i].nWidth = poly32[i].cx;
+            poly[i].nHeight = poly32[i].cy;
+            poly[i].hBrush = LongToHandle(poly32[i].brush);
+        }
+    }
+    return NtGdiPolyPatBlt(hdc, rop, poly, count, mode);
+}
+
+/* GCP_RESULTSW holds pointers to the 32-bit arrays, written in place */
+NTSTATUS WINAPI wow64_NtGdiGetCharacterPlacementW(UINT *args)
+{
+    HDC hdc = get_handle(&args);
+    PCWCH str = get_ptr(&args);
+    INT count = get_ulong(&args);
+    INT max_extent = get_ulong(&args);
+    struct
+    {
+        DWORD lStructSize;
+        ULONG lpOutString;
+        ULONG lpOrder;
+        ULONG lpDx;
+        ULONG lpCaretPos;
+        ULONG lpClass;
+        ULONG lpGlyphs;
+        UINT nGlyphs;
+        INT nMaxFit;
+    } *results32 = get_ptr(&args);
+    DWORD flags = get_ulong(&args);
+    GCP_RESULTSW results;
+    DWORD ret;
+
+    if (!results32) return NtGdiGetCharacterPlacementW(hdc, str, count, max_extent, NULL, flags);
+    results.lStructSize = sizeof(results);
+    results.lpOutString = ULongToPtr(results32->lpOutString);
+    results.lpOrder = ULongToPtr(results32->lpOrder);
+    results.lpDx = ULongToPtr(results32->lpDx);
+    results.lpCaretPos = ULongToPtr(results32->lpCaretPos);
+    results.lpClass = ULongToPtr(results32->lpClass);
+    results.lpGlyphs = ULongToPtr(results32->lpGlyphs);
+    results.nGlyphs = results32->nGlyphs;
+    results.nMaxFit = results32->nMaxFit;
+    ret = NtGdiGetCharacterPlacementW(hdc, str, count, max_extent, &results, flags);
+    results32->nGlyphs = results.nGlyphs;
+    results32->nMaxFit = results.nMaxFit;
+    return ret;
 }

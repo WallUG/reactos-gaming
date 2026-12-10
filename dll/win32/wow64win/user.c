@@ -1545,3 +1545,605 @@ NTSTATUS WINAPI wow64_NtUserCallNextHookEx(UINT *args)
     /* A RECT (HCBT_MOVESIZE), a number or nothing: the same in both */
     return (NTSTATUS)NtUserCallNextHookEx(code, wparam, (LPARAM)lparam32, ansi);
 }
+
+/* System parameters: most are numbers or flat structures; these carry pointers or handles (after LiberNT) */
+NTSTATUS WINAPI wow64_NtUserSystemParametersInfo(UINT *args)
+{
+    UINT action = get_ulong(&args);
+    UINT val = get_ulong(&args);
+    void *ptr = get_ptr(&args);
+    UINT winini = get_ulong(&args);
+
+    switch (action)
+    {
+        case SPI_GETSERIALKEYS:
+            if (ptr)
+            {
+                struct
+                {
+                    UINT cbSize;
+                    DWORD dwFlags;
+                    ULONG lpszActivePort;
+                    ULONG lpszPort;
+                    UINT iBaudRate;
+                    UINT iPortState;
+                    UINT iActive;
+                } *keys32 = ptr;
+                SERIALKEYSW keys;
+
+                if (keys32->cbSize != sizeof(*keys32)) return FALSE;
+                memset(&keys, 0, sizeof(keys));
+                keys.cbSize = sizeof(keys);
+                if (!NtUserSystemParametersInfo(action, val, &keys, winini)) return FALSE;
+                keys32->dwFlags = keys.dwFlags;
+                keys32->lpszActivePort = PtrToUlong(keys.lpszActivePort);
+                keys32->lpszPort = PtrToUlong(keys.lpszPort);
+                keys32->iBaudRate = keys.iBaudRate;
+                keys32->iPortState = keys.iPortState;
+                keys32->iActive = keys.iActive;
+                return TRUE;
+            }
+            break;
+
+        case SPI_GETSOUNDSENTRY:
+            if (ptr)
+            {
+                struct
+                {
+                    UINT cbSize;
+                    DWORD dwFlags;
+                    DWORD iFSTextEffect;
+                    DWORD iFSTextEffectMSec;
+                    DWORD iFSTextEffectColorBits;
+                    DWORD iFSGrafEffect;
+                    DWORD iFSGrafEffectMSec;
+                    DWORD iFSGrafEffectColor;
+                    DWORD iWindowsEffect;
+                    DWORD iWindowsEffectMSec;
+                    ULONG lpszWindowsEffectDLL;
+                    DWORD iWindowsEffectOrdinal;
+                } *entry32 = ptr;
+                SOUNDSENTRYW entry;
+
+                if (entry32->cbSize != sizeof(*entry32)) return FALSE;
+                memset(&entry, 0, sizeof(entry));
+                entry.cbSize = sizeof(entry);
+                if (!NtUserSystemParametersInfo(action, val, &entry, winini)) return FALSE;
+                entry32->dwFlags = entry.dwFlags;
+                entry32->iFSTextEffect = entry.iFSTextEffect;
+                entry32->iFSTextEffectMSec = entry.iFSTextEffectMSec;
+                entry32->iFSTextEffectColorBits = entry.iFSTextEffectColorBits;
+                entry32->iFSGrafEffect = entry.iFSGrafEffect;
+                entry32->iFSGrafEffectMSec = entry.iFSGrafEffectMSec;
+                entry32->iFSGrafEffectColor = entry.iFSGrafEffectColor;
+                entry32->iWindowsEffect = entry.iWindowsEffect;
+                entry32->iWindowsEffectMSec = entry.iWindowsEffectMSec;
+                entry32->lpszWindowsEffectDLL = PtrToUlong(entry.lpszWindowsEffectDLL);
+                entry32->iWindowsEffectOrdinal = entry.iWindowsEffectOrdinal;
+                return TRUE;
+            }
+            break;
+
+        case SPI_GETHIGHCONTRAST:
+        case SPI_SETHIGHCONTRAST:
+            if (ptr)
+            {
+                struct
+                {
+                    UINT cbSize;
+                    DWORD dwFlags;
+                    ULONG lpszDefaultScheme;
+                } *info32 = ptr;
+                HIGHCONTRASTW info;
+
+                /* This win32k copies the scheme name into the caller's buffer */
+                if (info32->cbSize != sizeof(*info32)) return FALSE;
+                if (val == sizeof(*info32)) val = sizeof(info);
+                info.cbSize = sizeof(info);
+                info.dwFlags = info32->dwFlags;
+                info.lpszDefaultScheme = ULongToPtr(info32->lpszDefaultScheme);
+                if (!NtUserSystemParametersInfo(action, val, &info, winini)) return FALSE;
+                if (action == SPI_GETHIGHCONTRAST) info32->dwFlags = info.dwFlags;
+                return TRUE;
+            }
+            break;
+
+        case SPI_GETDEFAULTINPUTLANG:
+            if (ptr)
+            {
+                HKL hkl = 0;
+
+                if (!NtUserSystemParametersInfo(action, val, &hkl, winini)) return FALSE;
+                *(ULONG *)ptr = HandleToUlong(hkl);
+                return TRUE;
+            }
+            break;
+
+        case SPI_SETDESKWALLPAPER:
+            /* user32 passes a UNICODE_STRING */
+            if (ptr)
+            {
+                UNICODE_STRING str;
+
+                return NtUserSystemParametersInfo(action, val, unicode_str_32to64(&str, ptr), winini);
+            }
+            break;
+    }
+
+    return NtUserSystemParametersInfo(action, val, ptr, winini);
+}
+
+/* Menus */
+
+typedef struct
+{
+    UINT cbSize;
+    UINT fMask;
+    UINT fType;
+    UINT fState;
+    UINT wID;
+    ULONG hSubMenu;
+    ULONG hbmpChecked;
+    ULONG hbmpUnchecked;
+    ULONG dwItemData;
+    ULONG dwTypeData;
+    UINT cch;
+    ULONG hbmpItem;
+} MENUITEMINFOW32;
+
+typedef struct
+{
+    DWORD cbSize;
+    DWORD fMask;
+    DWORD dwStyle;
+    UINT cyMax;
+    ULONG hbrBack;
+    DWORD dwContextHelpID;
+    ULONG dwMenuData;
+} MENUINFO32;
+
+C_ASSERT(sizeof(MENUITEMINFOW32) == 48);
+C_ASSERT(sizeof(MENUINFO32) == 28);
+
+/*
+ * bInsert: TRUE inserts, FALSE sets, THUNKED_MENUITEMINFO_ROS_GETW reads
+ * (the WoW64 GetMenuItemInfo, LiberNT d1c23fc2f7d) and is written back.
+ */
+NTSTATUS WINAPI wow64_NtUserThunkedMenuItemInfo(UINT *args)
+{
+    HMENU menu = get_handle(&args);
+    UINT item = get_ulong(&args);
+    BOOL by_position = get_ulong(&args);
+    BOOL insert = get_ulong(&args);
+    MENUITEMINFOW32 *info32 = get_ptr(&args);
+    UNICODE_STRING32 *caption32 = get_ptr(&args);
+    UNICODE_STRING caption;
+    MENUITEMINFOW info;
+    BOOL full, ret;
+
+    if (!info32)
+        return NtUserThunkedMenuItemInfo(menu, item, by_position, insert, NULL,
+                                         unicode_str_32to64(&caption, caption32));
+
+    /* A MENUITEMINFO of Windows 98/NT4 ends before hbmpItem */
+    full = info32->cbSize >= sizeof(*info32);
+    memset(&info, 0, sizeof(info));
+    info.cbSize = sizeof(info);
+    info.fMask = info32->fMask;
+    info.fType = info32->fType;
+    info.fState = info32->fState;
+    info.wID = info32->wID;
+    info.hSubMenu = LongToHandle(info32->hSubMenu);
+    info.hbmpChecked = LongToHandle(info32->hbmpChecked);
+    info.hbmpUnchecked = LongToHandle(info32->hbmpUnchecked);
+    info.dwItemData = info32->dwItemData;
+    info.dwTypeData = ULongToPtr(info32->dwTypeData);
+    info.cch = info32->cch;
+    if (full) info.hbmpItem = LongToHandle(info32->hbmpItem);
+
+    ret = NtUserThunkedMenuItemInfo(menu, item, by_position, insert, &info,
+                                    unicode_str_32to64(&caption, caption32));
+
+    if (ret && insert == THUNKED_MENUITEMINFO_ROS_GETW)
+    {
+        info32->fType = info.fType;
+        info32->fState = info.fState;
+        info32->wID = info.wID;
+        info32->hSubMenu = HandleToUlong(info.hSubMenu);
+        info32->hbmpChecked = HandleToUlong(info.hbmpChecked);
+        info32->hbmpUnchecked = HandleToUlong(info.hbmpUnchecked);
+        info32->dwItemData = (ULONG)info.dwItemData;
+        info32->dwTypeData = PtrToUlong(info.dwTypeData);
+        info32->cch = info.cch;
+        if (full) info32->hbmpItem = HandleToUlong(info.hbmpItem);
+    }
+    return ret;
+}
+
+NTSTATUS WINAPI wow64_NtUserThunkedMenuInfo(UINT *args)
+{
+    HMENU menu = get_handle(&args);
+    const MENUINFO32 *info32 = get_ptr(&args);
+    MENUINFO info;
+
+    if (!info32) return NtUserThunkedMenuInfo(menu, NULL);
+    if (info32->cbSize != sizeof(*info32))
+    {
+        set_last_error32(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    info.cbSize = sizeof(info);
+    info.fMask = info32->fMask;
+    info.dwStyle = info32->dwStyle;
+    info.cyMax = info32->cyMax;
+    info.hbrBack = LongToHandle(info32->hbrBack);
+    info.dwContextHelpID = info32->dwContextHelpID;
+    info.dwMenuData = info32->dwMenuData;
+    return NtUserThunkedMenuInfo(menu, &info);
+}
+
+NTSTATUS WINAPI wow64_NtUserGetMenuBarInfo(UINT *args)
+{
+    HWND hwnd = get_handle(&args);
+    LONG id = get_ulong(&args);
+    LONG item = get_ulong(&args);
+    struct
+    {
+        DWORD cbSize;
+        RECT rcBar;
+        ULONG hMenu;
+        ULONG hwndMenu;
+        BOOL fBarFocused:1;
+        BOOL fFocused:1;
+    } *info32 = get_ptr(&args);
+    MENUBARINFO info;
+
+    if (!info32 || info32->cbSize != sizeof(*info32))
+    {
+        set_last_error32(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    info.cbSize = sizeof(info);
+    if (!NtUserGetMenuBarInfo(hwnd, id, item, &info)) return FALSE;
+    info32->rcBar = info.rcBar;
+    info32->hMenu = HandleToUlong(info.hMenu);
+    info32->hwndMenu = HandleToUlong(info.hwndMenu);
+    info32->fBarFocused = info.fBarFocused;
+    info32->fFocused = info.fFocused;
+    return TRUE;
+}
+
+/* Input */
+
+typedef struct
+{
+    DWORD type;
+    union
+    {
+        struct
+        {
+            LONG dx;
+            LONG dy;
+            DWORD mouseData;
+            DWORD dwFlags;
+            DWORD time;
+            ULONG dwExtraInfo;
+        } mi;
+        struct
+        {
+            WORD wVk;
+            WORD wScan;
+            DWORD dwFlags;
+            DWORD time;
+            ULONG dwExtraInfo;
+        } ki;
+        HARDWAREINPUT hi;
+    };
+} INPUT32;
+
+typedef struct
+{
+    int x;
+    int y;
+    DWORD time;
+    ULONG dwExtraInfo;
+} MOUSEMOVEPOINT32;
+
+C_ASSERT(sizeof(INPUT32) == 28);
+C_ASSERT(sizeof(MOUSEMOVEPOINT32) == 16);
+
+NTSTATUS WINAPI wow64_NtUserSendInput(UINT *args)
+{
+    UINT count = get_ulong(&args);
+    INPUT32 *inputs32 = get_ptr(&args);
+    INT size = get_ulong(&args);
+    INPUT *inputs;
+    UINT i;
+
+    if (size != sizeof(*inputs32) || !count)
+    {
+        set_last_error32(ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+    if (!inputs32)
+    {
+        set_last_error32(ERROR_NOACCESS);
+        return 0;
+    }
+    if (!(inputs = Wow64AllocateTemp(count * sizeof(*inputs))))
+    {
+        set_last_error32(ERROR_NOT_ENOUGH_MEMORY);
+        return 0;
+    }
+
+    for (i = 0; i < count; i++)
+    {
+        memset(&inputs[i], 0, sizeof(inputs[i]));
+        inputs[i].type = inputs32[i].type;
+        switch (inputs[i].type)
+        {
+            case INPUT_MOUSE:
+                inputs[i].mi.dx = inputs32[i].mi.dx;
+                inputs[i].mi.dy = inputs32[i].mi.dy;
+                inputs[i].mi.mouseData = inputs32[i].mi.mouseData;
+                inputs[i].mi.dwFlags = inputs32[i].mi.dwFlags;
+                inputs[i].mi.time = inputs32[i].mi.time;
+                inputs[i].mi.dwExtraInfo = inputs32[i].mi.dwExtraInfo;
+                break;
+            case INPUT_KEYBOARD:
+                inputs[i].ki.wVk = inputs32[i].ki.wVk;
+                inputs[i].ki.wScan = inputs32[i].ki.wScan;
+                inputs[i].ki.dwFlags = inputs32[i].ki.dwFlags;
+                inputs[i].ki.time = inputs32[i].ki.time;
+                inputs[i].ki.dwExtraInfo = inputs32[i].ki.dwExtraInfo;
+                break;
+            case INPUT_HARDWARE:
+                inputs[i].hi = inputs32[i].hi;
+                break;
+        }
+    }
+
+    return NtUserSendInput(count, inputs, sizeof(*inputs));
+}
+
+NTSTATUS WINAPI wow64_NtUserTrackMouseEvent(UINT *args)
+{
+    struct
+    {
+        DWORD cbSize;
+        DWORD dwFlags;
+        ULONG hwndTrack;
+        DWORD dwHoverTime;
+    } *info32 = get_ptr(&args);
+    TRACKMOUSEEVENT info;
+    BOOL ret;
+
+    if (!info32 || info32->cbSize != sizeof(*info32))
+    {
+        set_last_error32(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    info.cbSize = sizeof(info);
+    info.dwFlags = info32->dwFlags;
+    info.hwndTrack = LongToHandle(info32->hwndTrack);
+    info.dwHoverTime = info32->dwHoverTime;
+    ret = NtUserTrackMouseEvent(&info);
+    /* TME_QUERY fills the structure */
+    info32->dwFlags = info.dwFlags;
+    info32->hwndTrack = HandleToUlong(info.hwndTrack);
+    info32->dwHoverTime = info.dwHoverTime;
+    return ret;
+}
+
+NTSTATUS WINAPI wow64_NtUserGetMouseMovePointsEx(UINT *args)
+{
+    UINT size = get_ulong(&args);
+    MOUSEMOVEPOINT32 *in32 = get_ptr(&args);
+    MOUSEMOVEPOINT32 *out32 = get_ptr(&args);
+    int count = get_ulong(&args);
+    DWORD resolution = get_ulong(&args);
+    MOUSEMOVEPOINT in, out[64];
+    int ret, i;
+
+    if (size != sizeof(MOUSEMOVEPOINT32) || count < 0 || count > ARRAYSIZE(out))
+    {
+        set_last_error32(ERROR_INVALID_PARAMETER);
+        return -1;
+    }
+    if (!in32 || (!out32 && count))
+    {
+        set_last_error32(ERROR_NOACCESS);
+        return -1;
+    }
+
+    in.x = in32->x;
+    in.y = in32->y;
+    in.time = in32->time;
+    in.dwExtraInfo = in32->dwExtraInfo;
+    ret = NtUserGetMouseMovePointsEx(sizeof(MOUSEMOVEPOINT), &in, out32 ? out : NULL, count, resolution);
+    for (i = 0; i < ret && out32; i++)
+    {
+        out32[i].x = out[i].x;
+        out32[i].y = out[i].y;
+        out32[i].time = out[i].time;
+        out32[i].dwExtraInfo = (ULONG)out[i].dwExtraInfo;
+    }
+    return ret;
+}
+
+NTSTATUS WINAPI wow64_NtUserGetCursorInfo(UINT *args)
+{
+    struct
+    {
+        DWORD cbSize;
+        DWORD flags;
+        ULONG hCursor;
+        POINT ptScreenPos;
+    } *info32 = get_ptr(&args);
+    CURSORINFO info;
+
+    if (!info32) return NtUserGetCursorInfo(NULL);
+    info.cbSize = sizeof(info);
+    if (!NtUserGetCursorInfo(&info)) return FALSE;
+    info32->flags = info.flags;
+    info32->hCursor = HandleToUlong(info.hCursor);
+    info32->ptScreenPos = info.ptScreenPos;
+    return TRUE;
+}
+
+NTSTATUS WINAPI wow64_NtUserGetGUIThreadInfo(UINT *args)
+{
+    DWORD id = get_ulong(&args);
+    struct
+    {
+        DWORD cbSize;
+        DWORD flags;
+        ULONG hwndActive;
+        ULONG hwndFocus;
+        ULONG hwndCapture;
+        ULONG hwndMenuOwner;
+        ULONG hwndMoveSize;
+        ULONG hwndCaret;
+        RECT rcCaret;
+    } *info32 = get_ptr(&args);
+    GUITHREADINFO info;
+
+    if (!info32 || info32->cbSize != sizeof(*info32))
+    {
+        set_last_error32(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    info.cbSize = sizeof(info);
+    if (!NtUserGetGUIThreadInfo(id, &info)) return FALSE;
+    info32->flags = info.flags;
+    info32->hwndActive = HandleToUlong(info.hwndActive);
+    info32->hwndFocus = HandleToUlong(info.hwndFocus);
+    info32->hwndCapture = HandleToUlong(info.hwndCapture);
+    info32->hwndMenuOwner = HandleToUlong(info.hwndMenuOwner);
+    info32->hwndMoveSize = HandleToUlong(info.hwndMoveSize);
+    info32->hwndCaret = HandleToUlong(info.hwndCaret);
+    info32->rcCaret = info.rcCaret;
+    return TRUE;
+}
+
+NTSTATUS WINAPI wow64_NtUserGetComboBoxInfo(UINT *args)
+{
+    HWND hwnd = get_handle(&args);
+    struct
+    {
+        DWORD cbSize;
+        RECT rcItem;
+        RECT rcButton;
+        DWORD stateButton;
+        ULONG hwndCombo;
+        ULONG hwndItem;
+        ULONG hwndList;
+    } *info32 = get_ptr(&args);
+    COMBOBOXINFO info;
+
+    if (!info32 || info32->cbSize != sizeof(*info32))
+    {
+        set_last_error32(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    info.cbSize = sizeof(info);
+    if (!NtUserGetComboBoxInfo(hwnd, &info)) return FALSE;
+    info32->rcItem = info.rcItem;
+    info32->rcButton = info.rcButton;
+    info32->stateButton = info.stateButton;
+    info32->hwndCombo = HandleToUlong(info.hwndCombo);
+    info32->hwndItem = HandleToUlong(info.hwndItem);
+    info32->hwndList = HandleToUlong(info.hwndList);
+    return TRUE;
+}
+
+NTSTATUS WINAPI wow64_NtUserFlashWindowEx(UINT *args)
+{
+    struct
+    {
+        UINT cbSize;
+        ULONG hwnd;
+        DWORD dwFlags;
+        UINT uCount;
+        DWORD dwTimeout;
+    } *info32 = get_ptr(&args);
+    FLASHWINFO info;
+
+    if (!info32)
+    {
+        set_last_error32(ERROR_NOACCESS);
+        return FALSE;
+    }
+    if (info32->cbSize != sizeof(*info32))
+    {
+        set_last_error32(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    info.cbSize = sizeof(info);
+    info.hwnd = LongToHandle(info32->hwnd);
+    info.dwFlags = info32->dwFlags;
+    info.uCount = info32->uCount;
+    info.dwTimeout = info32->dwTimeout;
+    return NtUserFlashWindowEx(&info);
+}
+
+NTSTATUS WINAPI wow64_NtUserTranslateAccelerator(UINT *args)
+{
+    HWND hwnd = get_handle(&args);
+    HACCEL accel = get_handle(&args);
+    MSG32 *msg32 = get_ptr(&args);
+    MSG msg;
+
+    if (!msg32) return NtUserTranslateAccelerator(hwnd, accel, NULL);
+    return NtUserTranslateAccelerator(hwnd, accel, msg_32to64(&msg, msg32));
+}
+
+/* The handles come back narrowed; *needed counts them as win32k does */
+NTSTATUS WINAPI wow64_NtUserBuildHwndList(UINT *args)
+{
+    HDESK desktop = get_handle(&args);
+    HWND parent = get_handle(&args);
+    BOOLEAN children = (BOOLEAN)get_ulong(&args);
+    ULONG thread_id = get_ulong(&args);
+    ULONG count = get_ulong(&args);
+    ULONG *list32 = get_ptr(&args);
+    ULONG *needed = get_ptr(&args);
+    HWND *list = NULL;
+    NTSTATUS status;
+    ULONG i;
+
+    if (list32 && count && !(list = Wow64AllocateTemp(count * sizeof(*list)))) return STATUS_NO_MEMORY;
+    status = NtUserBuildHwndList(desktop, parent, children, thread_id, count, list32 ? list : NULL, needed);
+    if (NT_SUCCESS(status) && list && needed)
+    {
+        for (i = 0; i < min(*needed, count); i++) list32[i] = HandleToUlong(list[i]);
+    }
+    return status;
+}
+
+NTSTATUS WINAPI wow64_NtUserGetKeyboardLayoutList(UINT *args)
+{
+    ULONG size = get_ulong(&args);
+    ULONG *layouts32 = get_ptr(&args);
+    HKL *layouts = NULL;
+    UINT ret, i;
+
+    if (layouts32 && size && !(layouts = Wow64AllocateTemp(size * sizeof(*layouts)))) return 0;
+    ret = NtUserGetKeyboardLayoutList(size, layouts32 ? layouts : NULL);
+    for (i = 0; layouts && i < ret && i < size; i++) layouts32[i] = HandleToUlong(layouts[i]);
+    return ret;
+}
+
+NTSTATUS WINAPI wow64_NtUserDrawCaptionTemp(UINT *args)
+{
+    HWND hwnd = get_handle(&args);
+    HDC hdc = get_handle(&args);
+    LPCRECT rect = get_ptr(&args);
+    HFONT font = get_handle(&args);
+    HICON icon = get_handle(&args);
+    UNICODE_STRING32 *str32 = get_ptr(&args);
+    UINT flags = get_ulong(&args);
+    UNICODE_STRING str;
+
+    return NtUserDrawCaptionTemp(hwnd, hdc, rect, font, icon, unicode_str_32to64(&str, str32), flags);
+}
