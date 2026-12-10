@@ -26,6 +26,61 @@ ULONG NTAPI NtGdiGetOutlineTextMetricsInternalW(HDC hdc, ULONG size, OUTLINETEXT
 DWORD NTAPI NtGdiGetCharacterPlacementW(HDC hdc, PCWCH str, INT count, INT max_extent, LPGCP_RESULTSW results,
                                         DWORD flags);
 
+/* Font services whose public headers depend on the full GDI engine. */
+typedef struct
+{
+    DWORD iTechnology;
+    DWORD iUniq;
+    DWORD dwUnknown;
+} REALIZATION_INFO64;
+
+typedef struct
+{
+    DWORD size;
+    DWORD flags;
+    DWORD cache_num;
+    DWORD instance_id;
+    DWORD file_count;
+    WORD face_index;
+    WORD simulations;
+} FONT_REALIZATION_INFO64;
+
+typedef struct
+{
+    FILETIME writetime;
+    LARGE_INTEGER size;
+    WCHAR path[1];
+} FONT_FILE_INFO64;
+
+typedef struct
+{
+    SHORT emSize, emPointSize, emOrientation, emMasterHeight, emMinScale;
+    SHORT emMaxScale, emMasterUnits, emCapHeight, emXHeight;
+    SHORT emLowerCaseAscent, emLowerCaseDescent, emSlant, emSuperScript;
+    SHORT emSubScript, emSuperScriptSize, emSubScriptSize, emUnderlineOffset;
+    SHORT emUnderlineWidth, emDoubleUpperUnderlineOffset;
+    SHORT emDoubleLowerUnderlineOffset, emDoubleUpperUnderlineWidth;
+    SHORT emDoubleLowerUnderlineWidth, emStrikeOutOffset, emStrikeOutWidth;
+    WORD emKernPairs, emKernTracks;
+} EXTTEXTMETRIC64;
+
+INT NTAPI NtGdiAddFontResourceW(PCWCH files, ULONG cwc, ULONG count, FLONG flags,
+                                DWORD pid_tid, const void *dv);
+ULONG NTAPI NtGdiEnumObjects(HDC hdc, INT type, ULONG size, PVOID buffer);
+BOOL NTAPI NtGdiGetETM(HDC hdc, EXTTEXTMETRIC64 *etm);
+DWORD NTAPI NtGdiGetFontFileData(UINT collection_id, UINT file_index, PULONGLONG offset,
+                                 PVOID buffer, SIZE_T size);
+DWORD NTAPI NtGdiGetFontFileInfo(UINT collection_id, UINT file_index, FONT_FILE_INFO64 *info,
+                                 SIZE_T size, PSIZE_T actual_size);
+BOOL NTAPI NtGdiGetFontRealizationInfo(HDC hdc, FONT_REALIZATION_INFO64 *info);
+BOOL NTAPI NtGdiGetRealizationInfo(HDC hdc, REALIZATION_INFO64 *info, HFONT font);
+
+C_ASSERT(sizeof(REALIZATION_INFO64) == 12);
+C_ASSERT(sizeof(FONT_REALIZATION_INFO64) == 24);
+C_ASSERT(sizeof(EXTTEXTMETRIC64) == 52);
+C_ASSERT(sizeof(LOGBRUSH32) == 12);
+C_ASSERT(sizeof(LOGBRUSH) == 16);
+
 /* POLYPATBLT of sdk/include/psdk/ntgdi.h */
 typedef struct
 {
@@ -428,4 +483,96 @@ NTSTATUS WINAPI wow64_NtGdiGetCharacterPlacementW(UINT *args)
     results32->nGlyphs = results.nGlyphs;
     results32->nMaxFit = results.nMaxFit;
     return ret;
+}
+
+NTSTATUS WINAPI wow64_NtGdiAddFontResourceW(UINT *args)
+{
+    const WCHAR *files = get_ptr(&args);
+    ULONG cwc = get_ulong(&args);
+    ULONG count = get_ulong(&args);
+    FLONG flags = get_ulong(&args);
+    DWORD pid_tid = get_ulong(&args);
+    const void *dv = get_ptr(&args);
+
+    return NtGdiAddFontResourceW(files, cwc, count, flags, pid_tid, dv);
+}
+
+NTSTATUS WINAPI wow64_NtGdiEnumObjects(UINT *args)
+{
+    HDC hdc = get_handle(&args);
+    INT type = get_ulong(&args);
+    ULONG size = get_ulong(&args);
+    PVOID buffer = get_ptr(&args);
+    LOGBRUSH32 *brushes32 = buffer;
+    LOGBRUSH *brushes;
+    ULONG count, ret, i;
+
+    if (type != OBJ_BRUSH || !buffer || !size)
+        return NtGdiEnumObjects(hdc, type, size, buffer);
+
+    count = size / sizeof(*brushes32);
+    if (!count) return NtGdiEnumObjects(hdc, type, size, buffer);
+    if (!(brushes = Wow64AllocateTemp(count * sizeof(*brushes)))) return 0;
+
+    ret = NtGdiEnumObjects(hdc, type, count * sizeof(*brushes), brushes);
+    for (i = 0; i < ret && i < count; i++)
+    {
+        brushes32[i].lbStyle = brushes[i].lbStyle;
+        brushes32[i].lbColor = brushes[i].lbColor;
+        brushes32[i].lbHatch = (ULONG)brushes[i].lbHatch;
+    }
+    return ret;
+}
+
+NTSTATUS WINAPI wow64_NtGdiGetETM(UINT *args)
+{
+    HDC hdc = get_handle(&args);
+    EXTTEXTMETRIC64 *etm = get_ptr(&args);
+
+    return NtGdiGetETM(hdc, etm);
+}
+
+NTSTATUS WINAPI wow64_NtGdiGetFontFileData(UINT *args)
+{
+    UINT collection_id = get_ulong(&args);
+    UINT file_index = get_ulong(&args);
+    PULONGLONG offset = get_ptr(&args);
+    PVOID buffer = get_ptr(&args);
+    SIZE_T size = get_ulong(&args);
+
+    return NtGdiGetFontFileData(collection_id, file_index, offset, buffer, size);
+}
+
+NTSTATUS WINAPI wow64_NtGdiGetFontFileInfo(UINT *args)
+{
+    UINT collection_id = get_ulong(&args);
+    UINT file_index = get_ulong(&args);
+    FONT_FILE_INFO64 *info = get_ptr(&args);
+    SIZE_T size = get_ulong(&args);
+    ULONG *needed32 = get_ptr(&args);
+    SIZE_T needed = 0;
+    DWORD ret;
+
+    ret = NtGdiGetFontFileInfo(collection_id, file_index, info, size,
+                               needed32 ? &needed : NULL);
+    /* Native failures leave the caller's size untouched. */
+    if (ret && needed32) *needed32 = (ULONG)needed;
+    return ret;
+}
+
+NTSTATUS WINAPI wow64_NtGdiGetFontRealizationInfo(UINT *args)
+{
+    HDC hdc = get_handle(&args);
+    FONT_REALIZATION_INFO64 *info = get_ptr(&args);
+
+    return NtGdiGetFontRealizationInfo(hdc, info);
+}
+
+NTSTATUS WINAPI wow64_NtGdiGetRealizationInfo(UINT *args)
+{
+    HDC hdc = get_handle(&args);
+    REALIZATION_INFO64 *info = get_ptr(&args);
+    HFONT font = get_handle(&args);
+
+    return NtGdiGetRealizationInfo(hdc, info, font);
 }

@@ -2147,15 +2147,65 @@ VOID IntDeleteRegFontEntries(_In_ PCWSTR pszFileName, _In_ DWORD dwFlags)
 }
 
 static BOOL FASTCALL
+IntUnlinkFontEntriesByFileTitle(
+    _In_ PLIST_ENTRY ListHead,
+    _In_ PCWSTR pszFileTitle,
+    _Inout_ PLIST_ENTRY RemovedList)
+{
+    BOOL ret = FALSE;
+    PLIST_ENTRY CurrentEntry, NextEntry, RemovedEntry;
+    PFONT_ENTRY FontEntry, RemovedFontEntry;
+    PFONTGDI FontGDI, RemovedFontGDI;
+    BOOL bLoaded;
+
+    for (CurrentEntry = ListHead->Flink;
+         CurrentEntry != ListHead;
+         CurrentEntry = NextEntry)
+    {
+        FontEntry = CONTAINING_RECORD(CurrentEntry, FONT_ENTRY, ListEntry);
+        NextEntry = CurrentEntry->Flink;
+
+        FontGDI = FontEntry->Font;
+        ASSERT(FontGDI);
+        if (FontGDI->Filename && _wcsicmp(PathFindFileNameW(FontGDI->Filename), pszFileTitle) == 0)
+        {
+            bLoaded = FALSE;
+            for (RemovedEntry = RemovedList->Flink;
+                 RemovedEntry != RemovedList;
+                 RemovedEntry = RemovedEntry->Flink)
+            {
+                RemovedFontEntry = CONTAINING_RECORD(RemovedEntry, FONT_ENTRY, ListEntry);
+                RemovedFontGDI = RemovedFontEntry->Font;
+                if (RemovedFontGDI->SharedFace->Face->face_index == FontGDI->SharedFace->Face->face_index &&
+                    RemovedFontGDI->CharSet == FontGDI->CharSet &&
+                    _wcsicmp(RemovedFontGDI->Filename, FontGDI->Filename) == 0)
+                {
+                    bLoaded = TRUE;
+                    break;
+                }
+            }
+            if (bLoaded)
+                continue;
+
+            RemoveEntryList(&FontEntry->ListEntry);
+            InsertTailList(RemovedList, &FontEntry->ListEntry);
+            ret = TRUE;
+        }
+    }
+
+    return ret;
+}
+
+static BOOL FASTCALL
 IntGdiRemoveFontResourceSingle(
     _In_ PCUNICODE_STRING FileName,
     _In_ DWORD dwFlags)
 {
-    BOOL ret = FALSE;
+    BOOL ret;
     UNICODE_STRING PathName;
-    PLIST_ENTRY CurrentEntry, NextEntry;
+    LIST_ENTRY RemovedList;
+    PPROCESSINFO Win32Process;
     PFONT_ENTRY FontEntry;
-    PFONTGDI FontGDI;
     PWSTR pszBuffer, pszFileTitle;
     SIZE_T Length;
     NTSTATUS Status;
@@ -2189,27 +2239,34 @@ IntGdiRemoveFontResourceSingle(
         return FALSE; /* Failure */
     }
 
-    /* Delete font entries that matches PathName */
+    /* Unlink before cleanup, and use the process-private list for FR_PRIVATE. */
+    InitializeListHead(&RemovedList);
     IntLockFreeType();
-    for (CurrentEntry = g_FontListHead.Flink;
-         CurrentEntry != &g_FontListHead;
-         CurrentEntry = NextEntry)
+    if (dwFlags & FR_PRIVATE)
     {
-        FontEntry = CONTAINING_RECORD(CurrentEntry, FONT_ENTRY, ListEntry);
-        NextEntry = CurrentEntry->Flink;
-
-        FontGDI = FontEntry->Font;
-        ASSERT(FontGDI);
-        if (FontGDI->Filename && _wcsicmp(FontGDI->Filename, pszFileTitle) == 0)
-        {
-            RemoveEntryList(&FontEntry->ListEntry);
-            CleanupFontEntry(FontEntry);
-            if (dwFlags & AFRX_WRITE_REGISTRY)
-                IntDeleteRegFontEntries(pszFileTitle, dwFlags);
-            ret = TRUE;
-        }
+        Win32Process = PsGetCurrentProcessWin32Process();
+        IntLockProcessPrivateFonts(Win32Process);
+        ret = IntUnlinkFontEntriesByFileTitle(&Win32Process->PrivateFontListHead,
+                                              pszFileTitle,
+                                              &RemovedList);
+        IntUnLockProcessPrivateFonts(Win32Process);
+    }
+    else
+    {
+        ret = IntUnlinkFontEntriesByFileTitle(&g_FontListHead,
+                                              pszFileTitle,
+                                              &RemovedList);
     }
     IntUnLockFreeType();
+
+    while (!IsListEmpty(&RemovedList))
+    {
+        FontEntry = CONTAINING_RECORD(RemoveHeadList(&RemovedList), FONT_ENTRY, ListEntry);
+        CleanupFontEntry(FontEntry);
+    }
+
+    if (ret && (dwFlags & AFRX_WRITE_REGISTRY))
+        IntDeleteRegFontEntries(pszFileTitle, dwFlags);
 
     RtlFreeUnicodeString(&PathName);
     return ret;
