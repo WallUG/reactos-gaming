@@ -311,7 +311,7 @@ Falta ver en una captura, con la ventana abierta, que el área de cliente ya se 
 **Validado** (evidencia final en `/tmp/opencode/wow64-hook-final/`):
 
 - `WH_CALLWNDPROC` y `WH_CALLWNDPROCRET`: la cadena interior se ejecuta y devuelve 0x77 en amd64 nativo y en WoW64; la clase, la ventana y los demás ganchos siguen funcionando.
-- `wow64msg` da `timer=48`, botón válido y `destroyed=1`; `wow64gdi` y `wow64ui` dan 0 fallos, y Notepad amd64 se ve bien. No hay `Fatal System Error` ni servicios sin thunk en la ejecución.
+- `wow64msg` da `timer=48`, botón válido y `destroyed=1`; `wow64gdi` y `wow64ui` dan 0 fallos, y Notepad amd64 se ve bien. No hay `Fatal System Error`. El log conserva el aviso genérico `1 of 325 ReactOS syscalls have no WoW64 thunk`, pero no una llamada concreta fallida a un thunk durante estas pruebas.
 - `RtlpImageNtHeaderEx` ya no aparece tras incluir las DLL de carga diferida de GUI.
 
 **Pendiente actualizado:**
@@ -320,3 +320,18 @@ Falta ver en una captura, con la ventana abierta, que el área de cliente ya se 
 2. Los thunks restantes de `gen_wow64win.py --report`, entrada avanzada, portapapeles, estaciones/escritorios y DirectDraw/D3D/D3DKMT.
 3. `TranslateAccelerator` devuelve 0 también en amd64 nativo; es un comportamiento compartido de ReactOS, no un fallo específico de WoW64.
 4. Lo anterior: atributos de `NtCreateUserProcess` sin soportar, el bugcheck 0x1E de `MiDoPoolCopy`, la copia de `BASE_STATIC_SERVER_DATA` y el arranque de APs en amd64.
+
+## Inventario LiberNT y orden de ampliación
+
+La comparación estática completa está en [WOW64-LIBERNT-INVENTARIO.md](WOW64-LIBERNT-INVENTARIO.md).
+Separa las rutas que ya están portadas de las que solamente tienen nombres o
+stubs en LiberNT y fija este orden: contexto/depuración/APC y memoria segura;
+USER/GDI/IMM pequeños; Raw Input nativo y sus thunks; D3DKMT mínimo;
+DirectDraw/D3D heredado; shims/atributos y aplicaciones; UMPD, SMP y 16-bit como
+proyectos separados.
+
+La próxima vertical slice de bajo riesgo es endurecer la captura nativa de
+`NtGdiOpenDCW` y añadir una prueba directa en ambos modos. Después siguen los
+cinco thunks IMM con layout distinto. Raw Input y D3DKMT no deben empezarse solo
+copiando thunks: el primero sigue siendo stub nativo y el segundo no tiene las
+exportaciones `win32u` necesarias en este árbol.
