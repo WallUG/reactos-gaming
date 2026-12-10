@@ -256,6 +256,67 @@ typedef struct
     ULONG hwndNext;
 } MDINEXTMENU32;
 
+/* What the hooks carry */
+typedef struct
+{
+    ULONG lpcs;
+    ULONG hwndInsertAfter;
+} CBT_CREATEWND32;
+
+typedef struct
+{
+    BOOL fMouse;
+    ULONG hWndActive;
+} CBTACTIVATESTRUCT32;
+
+typedef struct
+{
+    POINT pt;
+    ULONG hwnd;
+    UINT wHitTestCode;
+    ULONG dwExtraInfo;
+} MOUSEHOOKSTRUCT32;
+
+typedef struct
+{
+    POINT pt;
+    DWORD mouseData;
+    DWORD flags;
+    DWORD time;
+    ULONG dwExtraInfo;
+} MSLLHOOKSTRUCT32;
+
+typedef struct
+{
+    DWORD vkCode;
+    DWORD scanCode;
+    DWORD flags;
+    DWORD time;
+    ULONG dwExtraInfo;
+} KBDLLHOOKSTRUCT32;
+
+typedef struct
+{
+    ULONG lParam;
+    ULONG wParam;
+    UINT message;
+    ULONG hwnd;
+} CWPSTRUCT32;
+
+typedef struct
+{
+    LONG lResult;
+    LONG lParam;
+    ULONG wParam;
+    UINT message;
+    ULONG hwnd;
+} CWPRETSTRUCT32;
+
+C_ASSERT(sizeof(MOUSEHOOKSTRUCT32) == 20);
+C_ASSERT(sizeof(MSLLHOOKSTRUCT32) == 24);
+C_ASSERT(sizeof(KBDLLHOOKSTRUCT32) == 20);
+C_ASSERT(sizeof(CWPSTRUCT32) == 16);
+C_ASSERT(sizeof(CWPRETSTRUCT32) == 20);
 C_ASSERT(sizeof(CREATESTRUCT32) == 0x30);
 C_ASSERT(sizeof(WINDOWPOS32) == 0x1c);
 C_ASSERT(sizeof(NCCALCSIZE_PARAMS32) == 0x34);

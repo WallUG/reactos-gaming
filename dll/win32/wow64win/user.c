@@ -1352,3 +1352,196 @@ NTSTATUS WINAPI wow64_NtUserGetIconInfo(UINT *args)
     }
     return TRUE;
 }
+
+/* Hooks */
+
+NTSTATUS WINAPI wow64_NtUserSetWindowsHookEx(UINT *args)
+{
+    HINSTANCE instance = get_ptr(&args);
+    UNICODE_STRING32 *module32 = get_ptr(&args);
+    DWORD thread_id = get_ulong(&args);
+    INT id = get_ulong(&args);
+    HOOKPROC proc = get_ptr(&args);
+    BOOL ansi = get_ulong(&args);
+    UNICODE_STRING module;
+
+    return HandleToUlong(NtUserSetWindowsHookEx(instance, unicode_str_32to64(&module, module32),
+                                                thread_id, id, proc, ansi));
+}
+
+NTSTATUS WINAPI wow64_NtUserSetWindowsHookAW(UINT *args)
+{
+    INT id = get_ulong(&args);
+    HOOKPROC proc = get_ptr(&args);
+    BOOL ansi = get_ulong(&args);
+
+    return HandleToUlong(NtUserSetWindowsHookAW(id, proc, ansi));
+}
+
+NTSTATUS WINAPI wow64_NtUserSetWinEventHook(UINT *args)
+{
+    UINT event_min = get_ulong(&args);
+    UINT event_max = get_ulong(&args);
+    HMODULE module_handle = get_ptr(&args);
+    UNICODE_STRING32 *module32 = get_ptr(&args);
+    WINEVENTPROC proc = get_ptr(&args);
+    DWORD process_id = get_ulong(&args);
+    DWORD thread_id = get_ulong(&args);
+    UINT flags = get_ulong(&args);
+    UNICODE_STRING module;
+
+    return HandleToUlong(NtUserSetWinEventHook(event_min, event_max, module_handle,
+                                               unicode_str_32to64(&module, module32),
+                                               proc, process_id, thread_id, flags));
+}
+
+static void hook_createstruct_32to64(const CREATESTRUCT32 *from, CREATESTRUCTW *to)
+{
+    to->lpCreateParams = ULongToPtr(from->lpCreateParams);
+    to->hInstance = ULongToPtr(from->hInstance);
+    to->hMenu = LongToHandle(from->hMenu);
+    to->hwndParent = LongToHandle(from->hwndParent);
+    to->cy = from->cy;
+    to->cx = from->cx;
+    to->y = from->y;
+    to->x = from->x;
+    to->style = from->style;
+    to->lpszName = ULongToPtr(from->lpszName);
+    to->lpszClass = ULongToPtr(from->lpszClass);
+    to->dwExStyle = from->dwExStyle;
+}
+
+static void hook_mouse_32to64(const MOUSEHOOKSTRUCT32 *from, MOUSEHOOKSTRUCT *to)
+{
+    to->pt = from->pt;
+    to->hwnd = LongToHandle(from->hwnd);
+    to->wHitTestCode = from->wHitTestCode;
+    to->dwExtraInfo = from->dwExtraInfo;
+}
+
+/*
+ * The next hook of the chain, from a 32-bit hook procedure. win32k tells the
+ * type of the hook being called (NOPARAM_ROUTINE_ROS_GETCURRENTHOOK) and the
+ * lParam is converted for it, the changes the next hooks may make written
+ * back. As LiberNT (80df049cf3f): the WH_CALLWNDPROC(RET) chains are not
+ * followed from 32-bit code yet (their return value is not used), and the
+ * journal and debug hooks are not called by this win32k.
+ */
+NTSTATUS WINAPI wow64_NtUserCallNextHookEx(UINT *args)
+{
+    INT code = get_ulong(&args);
+    WPARAM wparam = get_ulong(&args);
+    void *lparam32 = get_ptr(&args);
+    BOOL ansi = get_ulong(&args);
+    ULONG_PTR current = NtUserCallNoParam(NOPARAM_ROUTINE_ROS_GETCURRENTHOOK);
+    LRESULT ret;
+
+    if (!current) return 0;
+
+    switch ((INT)current + WH_MINHOOK - 1)
+    {
+        case WH_CALLWNDPROC:
+        case WH_CALLWNDPROCRET:
+        case WH_JOURNALRECORD:
+        case WH_JOURNALPLAYBACK:
+        case WH_DEBUG:
+            return 0;
+
+        case WH_MSGFILTER:
+        case WH_SYSMSGFILTER:
+        case WH_GETMESSAGE:
+        {
+            MSG msg;
+
+            if (!lparam32) break;
+            ret = NtUserCallNextHookEx(code, wparam, (LPARAM)msg_32to64(&msg, lparam32), ansi);
+            msg_64to32(&msg, lparam32);
+            return (NTSTATUS)ret;
+        }
+
+        case WH_MOUSE:
+        {
+            MOUSEHOOKSTRUCT hook;
+
+            if (!lparam32) break;
+            hook_mouse_32to64(lparam32, &hook);
+            return (NTSTATUS)NtUserCallNextHookEx(code, wparam, (LPARAM)&hook, ansi);
+        }
+
+        case WH_MOUSE_LL:
+        {
+            const MSLLHOOKSTRUCT32 *hook32 = lparam32;
+            MSLLHOOKSTRUCT hook;
+
+            if (!hook32) break;
+            hook.pt = hook32->pt;
+            hook.mouseData = hook32->mouseData;
+            hook.flags = hook32->flags;
+            hook.time = hook32->time;
+            hook.dwExtraInfo = hook32->dwExtraInfo;
+            return (NTSTATUS)NtUserCallNextHookEx(code, wparam, (LPARAM)&hook, ansi);
+        }
+
+        case WH_KEYBOARD_LL:
+        {
+            const KBDLLHOOKSTRUCT32 *hook32 = lparam32;
+            KBDLLHOOKSTRUCT hook;
+
+            if (!hook32) break;
+            hook.vkCode = hook32->vkCode;
+            hook.scanCode = hook32->scanCode;
+            hook.flags = hook32->flags;
+            hook.time = hook32->time;
+            hook.dwExtraInfo = hook32->dwExtraInfo;
+            return (NTSTATUS)NtUserCallNextHookEx(code, wparam, (LPARAM)&hook, ansi);
+        }
+
+        case WH_CBT:
+            switch (code)
+            {
+                case HCBT_CREATEWND:
+                {
+                    CBT_CREATEWND32 *cbt32 = lparam32;
+                    CREATESTRUCT32 *cs32;
+                    CBT_CREATEWNDW cbt;
+                    CREATESTRUCTW cs;
+
+                    if (!cbt32 || !(cs32 = ULongToPtr(cbt32->lpcs))) break;
+                    hook_createstruct_32to64(cs32, &cs);
+                    cbt.lpcs = &cs;
+                    cbt.hwndInsertAfter = LongToHandle(cbt32->hwndInsertAfter);
+                    ret = NtUserCallNextHookEx(code, wparam, (LPARAM)&cbt, ansi);
+                    cs32->x = cs.x;
+                    cs32->y = cs.y;
+                    cs32->cx = cs.cx;
+                    cs32->cy = cs.cy;
+                    cbt32->hwndInsertAfter = HandleToUlong(cbt.hwndInsertAfter);
+                    return (NTSTATUS)ret;
+                }
+
+                case HCBT_ACTIVATE:
+                {
+                    const CBTACTIVATESTRUCT32 *cbt32 = lparam32;
+                    CBTACTIVATESTRUCT cbt;
+
+                    if (!cbt32) break;
+                    cbt.fMouse = cbt32->fMouse;
+                    cbt.hWndActive = LongToHandle(cbt32->hWndActive);
+                    return (NTSTATUS)NtUserCallNextHookEx(code, wparam, (LPARAM)&cbt, ansi);
+                }
+
+                case HCBT_CLICKSKIPPED:
+                {
+                    MOUSEHOOKSTRUCT hook;
+
+                    if (!lparam32) break;
+                    hook_mouse_32to64(lparam32, &hook);
+                    return (NTSTATUS)NtUserCallNextHookEx(code, wparam, (LPARAM)&hook, ansi);
+                }
+            }
+            break;
+    }
+
+    /* A RECT (HCBT_MOVESIZE), a number or nothing: the same in both */
+    return (NTSTATUS)NtUserCallNextHookEx(code, wparam, (LPARAM)lparam32, ansi);
+}

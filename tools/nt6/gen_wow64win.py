@@ -159,9 +159,6 @@ EXCLUDED = {
     'NtUserSetClassLong': 'GCW_ATOM and GCLP_MENUNAME take a PUNICODE_STRING',
     'NtGdiEnumFontOpen': 'the enumeration id may be a kernel address',
     'NtGdiEnumFontClose': 'the enumeration id may be a kernel address',
-    'NtUserCallNextHookEx': 'lParam points to a hook structure that needs conversion',
-    'NtUserSetWindowsHookAW': 'the hook callbacks are not thunked yet',
-    'NtUserValidateTimerCallback': 'the timer procedure is a pointer (zero extended), not an LPARAM',
     'NtUserSetDbgTag': 'debug service, not in the win32u import library of every build',
 }
 

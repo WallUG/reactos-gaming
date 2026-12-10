@@ -744,12 +744,330 @@ static NTSTATUS WINAPI wow64_deliver_user_apc(PVOID arg, ULONG size)
     return dispatch(USER32_CALLBACK_DELIVERUSERAPC, arg, 0);
 }
 
+/*
+ * Hooks: HOOKPROC_CALLBACK_ARGUMENTS and the data after it, as the i386
+ * user32 reads them (User32CallHookProcFromKernel). After LiberNT
+ * (ros_wow64_hook_proc), with the layout of this win32k: the message data of
+ * WH_CALLWNDPROC(RET) starts at Extra, and the other hooks put theirs right
+ * after the arguments, lParam giving its offset.
+ */
+typedef struct
+{
+    INT HookId;
+    INT Code;
+    ULONG wParam;
+    LONG lParam;
+    ULONG Proc;
+    INT Mod;
+    ULONG offPfn;
+    BOOLEAN Ansi;
+    LONG Result;
+    UINT lParamSize;
+    WCHAR ModuleName[512];
+} HOOKPROC_CALLBACK_ARGUMENTS32;
+
+typedef struct
+{
+    CREATESTRUCT32 Cs;
+    ULONG WndInsertAfter;
+} HOOKPROC_CBT_CREATEWND_EXTRA_ARGUMENTS32;
+
+typedef struct
+{
+    HOOKPROC_CALLBACK_ARGUMENTS32 hpca;
+    CWPSTRUCT32 cwps;
+    ULONG Extra[4];
+} CWP_STRUCT32;
+
+typedef struct
+{
+    HOOKPROC_CALLBACK_ARGUMENTS32 hpca;
+    CWPRETSTRUCT32 cwprs;
+    ULONG Extra[4];
+} CWPR_STRUCT32;
+
+typedef struct
+{
+    ULONG hook;
+    DWORD event;
+    ULONG hwnd;
+    LONG idObject;
+    LONG idChild;
+    DWORD dwEventThread;
+    DWORD dwmsEventTime;
+    ULONG Proc;
+    LONG Mod;
+    ULONG offPfn;
+} EVENTPROC_CALLBACK_ARGUMENTS32;
+
+C_ASSERT(sizeof(HOOKPROC_CALLBACK_ARGUMENTS32) == 1064);
+C_ASSERT(sizeof(HOOKPROC_CALLBACK_ARGUMENTS) == 1096);
+C_ASSERT(sizeof(HOOKPROC_CBT_CREATEWND_EXTRA_ARGUMENTS32) == 52);
+C_ASSERT(sizeof(HOOKPROC_CBT_CREATEWND_EXTRA_ARGUMENTS) == 88);
+C_ASSERT(FIELD_OFFSET(CWP_STRUCT32, Extra) == 1080);
+C_ASSERT(FIELD_OFFSET(CWPR_STRUCT32, Extra) == 1084);
+C_ASSERT(sizeof(EVENTPROC_CALLBACK_ARGUMENTS32) == 40);
+C_ASSERT(sizeof(EVENTPROC_CALLBACK_ARGUMENTS) == 64);
+
+/* win32k passes the pointers of the creator; a class name it keeps in kernel space cannot be given */
+static void hook_createstruct_64to32(const CREATESTRUCTW *from, CREATESTRUCT32 *to)
+{
+    to->lpCreateParams = PtrToUlong(from->lpCreateParams);
+    to->hInstance = PtrToUlong(from->hInstance);
+    to->hMenu = HandleToUlong(from->hMenu);
+    to->hwndParent = HandleToUlong(from->hwndParent);
+    to->cy = from->cy;
+    to->cx = from->cx;
+    to->y = from->y;
+    to->x = from->x;
+    to->style = from->style;
+    to->lpszName = (ULONG_PTR)from->lpszName <= MAXULONG ? PtrToUlong(from->lpszName) : 0;
+    to->lpszClass = (ULONG_PTR)from->lpszClass <= MAXULONG ? PtrToUlong(from->lpszClass) : 0;
+    to->dwExStyle = from->dwExStyle;
+}
+
+static ULONG hook_mouse_64to32(const MOUSEHOOKSTRUCT *from, MOUSEHOOKSTRUCT32 *to)
+{
+    to->pt = from->pt;
+    to->hwnd = HandleToUlong(from->hwnd);
+    to->wHitTestCode = from->wHitTestCode;
+    to->dwExtraInfo = (ULONG)from->dwExtraInfo;
+    return sizeof(*to);
+}
+
+/* The data co_IntCallHookProc puts after the arguments; 0 if it is not known */
+static ULONG hook_extra_64to32(const HOOKPROC_CALLBACK_ARGUMENTS *args64, const void *extra64, ULONG size64,
+                               void *extra32)
+{
+    switch (args64->HookId)
+    {
+        case WH_CBT:
+            switch (args64->Code)
+            {
+                case HCBT_CREATEWND:
+                {
+                    const HOOKPROC_CBT_CREATEWND_EXTRA_ARGUMENTS *create64 = extra64;
+                    HOOKPROC_CBT_CREATEWND_EXTRA_ARGUMENTS32 *create32 = extra32;
+
+                    if (size64 < sizeof(*create64)) break;
+                    hook_createstruct_64to32(&create64->Cs, &create32->Cs);
+                    create32->WndInsertAfter = HandleToUlong(create64->WndInsertAfter);
+                    return sizeof(*create32);
+                }
+
+                case HCBT_MOVESIZE:
+                    if (size64 < sizeof(RECT)) break;
+                    memcpy(extra32, extra64, sizeof(RECT));
+                    return sizeof(RECT);
+
+                case HCBT_ACTIVATE:
+                {
+                    const CBTACTIVATESTRUCT *activate64 = extra64;
+                    CBTACTIVATESTRUCT32 *activate32 = extra32;
+
+                    if (size64 < sizeof(*activate64)) break;
+                    activate32->fMouse = activate64->fMouse;
+                    activate32->hWndActive = HandleToUlong(activate64->hWndActive);
+                    return sizeof(*activate32);
+                }
+
+                case HCBT_CLICKSKIPPED:
+                    if (size64 < sizeof(MOUSEHOOKSTRUCT)) break;
+                    return hook_mouse_64to32(extra64, extra32);
+            }
+            break;
+
+        case WH_MOUSE:
+            if (size64 < sizeof(MOUSEHOOKSTRUCT)) break;
+            return hook_mouse_64to32(extra64, extra32);
+
+        case WH_MOUSE_LL:
+        {
+            const MSLLHOOKSTRUCT *hook64 = extra64;
+            MSLLHOOKSTRUCT32 *hook32 = extra32;
+
+            if (size64 < sizeof(*hook64)) break;
+            hook32->pt = hook64->pt;
+            hook32->mouseData = hook64->mouseData;
+            hook32->flags = hook64->flags;
+            hook32->time = hook64->time;
+            hook32->dwExtraInfo = (ULONG)hook64->dwExtraInfo;
+            return sizeof(*hook32);
+        }
+
+        case WH_KEYBOARD_LL:
+        {
+            const KBDLLHOOKSTRUCT *hook64 = extra64;
+            KBDLLHOOKSTRUCT32 *hook32 = extra32;
+
+            if (size64 < sizeof(*hook64)) break;
+            hook32->vkCode = hook64->vkCode;
+            hook32->scanCode = hook64->scanCode;
+            hook32->flags = hook64->flags;
+            hook32->time = hook64->time;
+            hook32->dwExtraInfo = (ULONG)hook64->dwExtraInfo;
+            return sizeof(*hook32);
+        }
+
+        case WH_MSGFILTER:
+        case WH_SYSMSGFILTER:
+        case WH_GETMESSAGE:
+            if (size64 < sizeof(MSG)) break;
+            msg_64to32(extra64, extra32);
+            return sizeof(MSG32);
+    }
+    return 0;
+}
+
+/* The message data of WH_CALLWNDPROC(RET): a CREATESTRUCT keeps its pointers here */
+static ULONG hook_message_64to32(UINT message, WPARAM wparam, const void *data64, void *data32, ULONG size)
+{
+    if (!size) return 0;
+    if (message == WM_CREATE || message == WM_NCCREATE)
+    {
+        if (size < sizeof(CREATESTRUCTW)) return 0;
+        hook_createstruct_64to32(data64, data32);
+        return sizeof(CREATESTRUCT32);
+    }
+    return packed_message_64to32(message, wparam, data64, data32, size);
+}
+
+static NTSTATUS WINAPI wow64_hook_proc(PVOID arg, ULONG size)
+{
+    HOOKPROC_CALLBACK_ARGUMENTS *args64 = arg;
+    const HOOKPROC_CALLBACK_ARGUMENTS32 *ret32;
+    HOOKPROC_CALLBACK_ARGUMENTS32 *args32;
+    PVOID ret_ptr = NULL;
+    ULONG ret_len = 0, size32;
+    NTSTATUS status;
+
+    if (size < sizeof(*args64)) return bad_length();
+    if (!(args32 = Wow64AllocateTemp(size + sizeof(CWPR_STRUCT32))))
+        return NtCallbackReturn(NULL, 0, STATUS_NO_MEMORY);
+
+    memset(args32, 0, sizeof(*args32));
+    args32->HookId = args64->HookId;
+    args32->Code = args64->Code;
+    args32->wParam = (ULONG)args64->wParam;
+    args32->lParam = (LONG)args64->lParam;
+    args32->Proc = PtrToUlong(args64->Proc);
+    args32->Mod = args64->Mod;
+    args32->offPfn = (ULONG)args64->offPfn;
+    args32->Ansi = args64->Ansi;
+    args32->Result = (LONG)args64->Result;
+    args32->lParamSize = args64->lParamSize;
+    memcpy(args32->ModuleName, args64->ModuleName, sizeof(args32->ModuleName));
+    size32 = sizeof(*args32);
+
+    if (args64->HookId == WH_CALLWNDPROC)
+    {
+        const CWP_Struct *cwp64 = arg;
+        CWP_STRUCT32 *cwp32 = (CWP_STRUCT32 *)args32;
+        ULONG packed;
+
+        if (size < sizeof(*cwp64) || size - FIELD_OFFSET(CWP_Struct, Extra) < args64->lParamSize)
+            return bad_length();
+        cwp32->cwps.lParam = (ULONG)cwp64->cwps.lParam;
+        cwp32->cwps.wParam = (ULONG)cwp64->cwps.wParam;
+        cwp32->cwps.message = cwp64->cwps.message;
+        cwp32->cwps.hwnd = HandleToUlong(cwp64->cwps.hwnd);
+        memset(cwp32->Extra, 0, sizeof(cwp32->Extra));
+        packed = hook_message_64to32(cwp64->cwps.message, cwp64->cwps.wParam, cwp64->Extra,
+                                     cwp32->Extra, args64->lParamSize);
+        cwp32->hpca.lParamSize = packed;
+        size32 = sizeof(*cwp32) + packed;
+    }
+    else if (args64->HookId == WH_CALLWNDPROCRET)
+    {
+        const CWPR_Struct *cwpr64 = arg;
+        CWPR_STRUCT32 *cwpr32 = (CWPR_STRUCT32 *)args32;
+        ULONG packed;
+
+        if (size < sizeof(*cwpr64) || size - FIELD_OFFSET(CWPR_Struct, Extra) < args64->lParamSize)
+            return bad_length();
+        cwpr32->cwprs.lResult = (LONG)cwpr64->cwprs.lResult;
+        cwpr32->cwprs.lParam = (LONG)cwpr64->cwprs.lParam;
+        cwpr32->cwprs.wParam = (ULONG)cwpr64->cwprs.wParam;
+        cwpr32->cwprs.message = cwpr64->cwprs.message;
+        cwpr32->cwprs.hwnd = HandleToUlong(cwpr64->cwprs.hwnd);
+        memset(cwpr32->Extra, 0, sizeof(cwpr32->Extra));
+        packed = hook_message_64to32(cwpr64->cwprs.message, cwpr64->cwprs.wParam, cwpr64->Extra,
+                                     cwpr32->Extra, args64->lParamSize);
+        cwpr32->hpca.lParamSize = packed;
+        size32 = sizeof(*cwpr32) + packed;
+    }
+    else if (size > sizeof(*args64))
+    {
+        ULONG extra = hook_extra_64to32(args64, args64 + 1, size - sizeof(*args64), args32 + 1);
+
+        if (!extra)
+        {
+            DbgPrint("wow64win: no 32-bit form for the data of hook %d code %d\n", args64->HookId, args64->Code);
+            return NtCallbackReturn(NULL, 0, STATUS_NOT_SUPPORTED);
+        }
+        args32->lParam = sizeof(*args32);
+        size32 += extra;
+    }
+
+    status = Wow64KiUserCallbackDispatcher(USER32_CALLBACK_HOOKPROC, args32, size32, &ret_ptr, &ret_len);
+    if (!NT_SUCCESS(status)) return NtCallbackReturn(NULL, 0, status);
+    if (ret_len < sizeof(*ret32)) return bad_length();
+    ret32 = ret_ptr;
+    args64->Result = ret32->Result;
+
+    /* What win32k writes back (co_IntCallHookProc) */
+    if (args64->HookId == WH_CBT && args64->Code == HCBT_CREATEWND &&
+        size >= sizeof(*args64) + sizeof(HOOKPROC_CBT_CREATEWND_EXTRA_ARGUMENTS) &&
+        ret_len >= sizeof(*ret32) + sizeof(HOOKPROC_CBT_CREATEWND_EXTRA_ARGUMENTS32))
+    {
+        HOOKPROC_CBT_CREATEWND_EXTRA_ARGUMENTS *create64 = (HOOKPROC_CBT_CREATEWND_EXTRA_ARGUMENTS *)(args64 + 1);
+        const HOOKPROC_CBT_CREATEWND_EXTRA_ARGUMENTS32 *create32 =
+            (const HOOKPROC_CBT_CREATEWND_EXTRA_ARGUMENTS32 *)(ret32 + 1);
+
+        create64->WndInsertAfter = LongToHandle(create32->WndInsertAfter);
+        create64->Cs.x = create32->Cs.x;
+        create64->Cs.y = create32->Cs.y;
+        create64->Cs.cx = create32->Cs.cx;
+        create64->Cs.cy = create32->Cs.cy;
+    }
+    else if (args64->HookId == WH_CBT && args64->Code == HCBT_MOVESIZE &&
+             size >= sizeof(*args64) + sizeof(RECT) && ret_len >= sizeof(*ret32) + sizeof(RECT))
+    {
+        memcpy(args64 + 1, ret32 + 1, sizeof(RECT));
+    }
+    else if (args64->HookId == WH_GETMESSAGE &&
+             size >= sizeof(*args64) + sizeof(MSG) && ret_len >= sizeof(*ret32) + sizeof(MSG32))
+    {
+        msg_32to64((MSG *)(args64 + 1), (const MSG32 *)(ret32 + 1));
+    }
+
+    return NtCallbackReturn(args64, size, STATUS_SUCCESS);
+}
+
+/* Events are notifications: nothing comes back */
+static NTSTATUS WINAPI wow64_event_proc(PVOID arg, ULONG size)
+{
+    const EVENTPROC_CALLBACK_ARGUMENTS *args64 = arg;
+    EVENTPROC_CALLBACK_ARGUMENTS32 args32;
+
+    if (size != sizeof(*args64)) return bad_length();
+    args32.hook = HandleToUlong(args64->hook);
+    args32.event = args64->event;
+    args32.hwnd = HandleToUlong(args64->hwnd);
+    args32.idObject = args64->idObject;
+    args32.idChild = args64->idChild;
+    args32.dwEventThread = args64->dwEventThread;
+    args32.dwmsEventTime = args64->dwmsEventTime;
+    args32.Proc = PtrToUlong(args64->Proc);
+    args32.Mod = (LONG)args64->Mod;
+    args32.offPfn = (ULONG)args64->offPfn;
+    return dispatch(USER32_CALLBACK_EVENTPROC, &args32, sizeof(args32));
+}
+
 #define UNTHUNKED_CALLBACK(id) \
     static NTSTATUS WINAPI wow64_unthunked_##id(PVOID arg, ULONG size) \
     { (void)arg; (void)size; return unthunked(id); }
 
-UNTHUNKED_CALLBACK(USER32_CALLBACK_HOOKPROC)
-UNTHUNKED_CALLBACK(USER32_CALLBACK_EVENTPROC)
 UNTHUNKED_CALLBACK(USER32_CALLBACK_DDEPOST)
 UNTHUNKED_CALLBACK(USER32_CALLBACK_DDEGET)
 UNTHUNKED_CALLBACK(USER32_CALLBACK_SETOBM)
@@ -763,8 +1081,8 @@ PVOID Wow64UserCallbacks[USER32_CALLBACK_COUNT] =
     [USER32_CALLBACK_SENDASYNCPROC]       = wow64_send_async_proc,
     [USER32_CALLBACK_LOADSYSMENUTEMPLATE] = wow64_load_sysmenu_template,
     [USER32_CALLBACK_LOADDEFAULTCURSORS]  = wow64_load_default_cursors,
-    [USER32_CALLBACK_HOOKPROC]            = wow64_unthunked_USER32_CALLBACK_HOOKPROC,
-    [USER32_CALLBACK_EVENTPROC]           = wow64_unthunked_USER32_CALLBACK_EVENTPROC,
+    [USER32_CALLBACK_HOOKPROC]            = wow64_hook_proc,
+    [USER32_CALLBACK_EVENTPROC]           = wow64_event_proc,
     [USER32_CALLBACK_LOADMENU]            = wow64_load_menu,
     [USER32_CALLBACK_CLIENTTHREADSTARTUP] = wow64_client_thread_startup,
     [USER32_CALLBACK_CLIENTLOADLIBRARY]   = wow64_client_load_library,
