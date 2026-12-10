@@ -2310,3 +2310,85 @@ NTSTATUS WINAPI wow64_NtUserDrawCaptionTemp(UINT *args)
 
     return NtUserDrawCaptionTemp(hwnd, hdc, rect, font, icon, unicode_str_32to64(&str, str32), flags);
 }
+
+/* HIMC and HKL handles are narrowed on return. IMEINFOEX has the same tail
+   after HKL in both builds; the shared helpers also preserve its bitfield. */
+NTSTATUS WINAPI wow64_NtUserBuildHimcList(UINT *args)
+{
+    DWORD thread_id = get_ulong(&args);
+    DWORD count = get_ulong(&args);
+    ULONG *list32 = get_ptr(&args);
+    DWORD *needed = get_ptr(&args);
+    HIMC *list = NULL;
+    NTSTATUS status;
+    DWORD i;
+
+    if (list32 && count && !(list = Wow64AllocateTemp(count * sizeof(*list)))) return STATUS_NO_MEMORY;
+    status = NtUserBuildHimcList(thread_id, count, list32 ? list : NULL, needed);
+    if (NT_SUCCESS(status) && list && needed)
+    {
+        for (i = 0; i < min(*needed, count); i++) list32[i] = HandleToUlong(list[i]);
+    }
+    return status;
+}
+
+NTSTATUS WINAPI wow64_NtUserGetImeHotKey(UINT *args)
+{
+    DWORD id = get_ulong(&args);
+    UINT *modifiers = get_ptr(&args);
+    UINT *key = get_ptr(&args);
+    ULONG *hkl32 = get_ptr(&args);
+    HKL hkl = NULL;
+    BOOL ret;
+
+    ret = NtUserGetImeHotKey(id, modifiers, key, hkl32 ? &hkl : NULL);
+    if (ret && hkl32) *hkl32 = HandleToUlong(hkl);
+    return ret;
+}
+
+NTSTATUS WINAPI wow64_NtUserGetImeInfoEx(UINT *args)
+{
+    IMEINFOEX32 *info32 = get_ptr(&args);
+    IMEINFOEXCLASS search_type = (IMEINFOEXCLASS)get_ulong(&args);
+    IMEINFOEX info;
+    BOOL ret;
+
+    if (!info32) return NtUserGetImeInfoEx(NULL, search_type);
+    ime_info_ex_32to64(&info, info32);
+    ret = NtUserGetImeInfoEx(&info, search_type);
+    if (ret) ime_info_ex_64to32(info32, &info);
+    return ret;
+}
+
+NTSTATUS WINAPI wow64_NtUserSetImeInfoEx(UINT *args)
+{
+    const IMEINFOEX32 *info32 = get_ptr(&args);
+    IMEINFOEX info;
+
+    if (!info32) return NtUserSetImeInfoEx(NULL);
+    ime_info_ex_32to64(&info, info32);
+    return NtUserSetImeInfoEx(&info);
+}
+
+NTSTATUS WINAPI wow64_NtUserLoadKeyboardLayoutEx(UINT *args)
+{
+    HANDLE file = get_handle(&args);
+    DWORD offset = get_ulong(&args);
+    PVOID tables = get_ptr(&args);
+    HKL old = get_handle(&args);
+    UNICODE_STRING32 *klid32 = get_ptr(&args);
+    DWORD new_kl = get_ulong(&args);
+    UINT flags = get_ulong(&args);
+    UNICODE_STRING klid;
+
+    return HandleToUlong(NtUserLoadKeyboardLayoutEx(file, offset, tables, old,
+                                                   unicode_str_32to64(&klid, klid32),
+                                                   new_kl, flags));
+}
+
+NTSTATUS WINAPI wow64_NtUserValidateHandleSecure(UINT *args)
+{
+    HANDLE handle = get_handle(&args);
+
+    return NtUserValidateHandleSecure(handle);
+}

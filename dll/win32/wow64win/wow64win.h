@@ -68,6 +68,45 @@ static inline void set_last_error32(DWORD error)
     teb32->LastErrorValue = error;
 }
 
+/* IMEINFOEX only changes its initial HKL. Keep this layout shared with the
+   IMMLOADLAYOUT callback so both paths use exactly the same conversion. */
+typedef struct
+{
+    ULONG hkl;
+    IMEINFO ImeInfo;
+    WCHAR wszUIClass[16];
+    ULONG fdwInitConvMode;
+    INT fInitOpen;
+    INT fLoadFlag;
+    DWORD dwProdVersion;
+    DWORD dwImeWinVersion;
+    WCHAR wszImeDescription[50];
+    WCHAR wszImeFile[80];
+    ULONG Flags;
+} IMEINFOEX32;
+
+C_ASSERT(sizeof(IMEINFOEX32) == 348);
+C_ASSERT(sizeof(IMEINFOEX) - FIELD_OFFSET(IMEINFOEX, ImeInfo) ==
+         sizeof(IMEINFOEX32) - FIELD_OFFSET(IMEINFOEX32, ImeInfo));
+
+static inline void ime_info_ex_32to64(IMEINFOEX *info, const IMEINFOEX32 *info32)
+{
+    RtlZeroMemory(info, sizeof(*info));
+    info->hkl = LongToHandle(info32->hkl);
+    RtlCopyMemory((PUCHAR)info + FIELD_OFFSET(IMEINFOEX, ImeInfo),
+                  (const UCHAR *)info32 + FIELD_OFFSET(IMEINFOEX32, ImeInfo),
+                  sizeof(*info32) - FIELD_OFFSET(IMEINFOEX32, ImeInfo));
+}
+
+static inline void ime_info_ex_64to32(IMEINFOEX32 *info32, const IMEINFOEX *info)
+{
+    RtlZeroMemory(info32, sizeof(*info32));
+    info32->hkl = HandleToUlong(info->hkl);
+    RtlCopyMemory((PUCHAR)info32 + FIELD_OFFSET(IMEINFOEX32, ImeInfo),
+                  (const UCHAR *)info + FIELD_OFFSET(IMEINFOEX, ImeInfo),
+                  sizeof(*info32) - FIELD_OFFSET(IMEINFOEX32, ImeInfo));
+}
+
 /* The 32-bit layouts (the i386 user32 of this tree) */
 typedef struct _WNDMSG32
 {

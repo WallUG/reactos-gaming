@@ -1153,29 +1153,12 @@ typedef struct
 
 typedef struct
 {
-    ULONG hkl;
-    IMEINFO ImeInfo;
-    WCHAR wszUIClass[16];
-    ULONG fdwInitConvMode;
-    INT fInitOpen;
-    INT fLoadFlag;
-    DWORD dwProdVersion;
-    DWORD dwImeWinVersion;
-    WCHAR wszImeDescription[50];
-    WCHAR wszImeFile[80];
-    ULONG Flags;
-} IMEINFOEX32;
-
-typedef struct
-{
     BOOL ret;
     IMEINFOEX32 iiex;
 } IMMLOADLAYOUT_OUTPUT32;
 
 C_ASSERT(sizeof(IMMPROCESSKEY_ARGUMENTS32) == 20);
-C_ASSERT(sizeof(IMEINFOEX32) == 348);
 C_ASSERT(sizeof(IMMLOADLAYOUT_OUTPUT32) == 352);
-C_ASSERT(sizeof(IMEINFOEX) - FIELD_OFFSET(IMEINFOEX, ImeInfo) == sizeof(IMEINFOEX32) - FIELD_OFFSET(IMEINFOEX32, ImeInfo));
 
 static NTSTATUS WINAPI wow64_imm_process_key(PVOID arg, ULONG size)
 {
@@ -1216,10 +1199,7 @@ static NTSTATUS WINAPI wow64_imm_load_layout(PVOID arg, ULONG size)
     ret32 = ret_ptr;
     memset(&result, 0, sizeof(result));
     result.ret = ret32->ret;
-    result.iiex.hkl = LongToHandle(ret32->iiex.hkl);
-    /* From ImeInfo on, the same layout */
-    memcpy((PUCHAR)&result.iiex + FIELD_OFFSET(IMEINFOEX, ImeInfo), (const UCHAR *)&ret32->iiex + FIELD_OFFSET(IMEINFOEX32, ImeInfo),
-           sizeof(IMEINFOEX32) - FIELD_OFFSET(IMEINFOEX32, ImeInfo));
+    ime_info_ex_32to64(&result.iiex, &ret32->iiex);
     return NtCallbackReturn(&result, sizeof(result), STATUS_SUCCESS);
 }
 

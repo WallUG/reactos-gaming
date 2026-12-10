@@ -116,9 +116,24 @@ static int resolve_services(void)
            user.get_ime_info_ex && user.set_ime_info_ex && user.load_keyboard_layout_ex;
 }
 
+typedef struct
+{
+    HIMC target;
+    BOOL found;
+} HIMC_ENUM;
+
+static BOOL CALLBACK enum_himc(HIMC himc, LPARAM param)
+{
+    HIMC_ENUM *context = (HIMC_ENUM *)param;
+
+    if (himc == context->target) context->found = TRUE;
+    return TRUE;
+}
+
 static void check_himc_list(void)
 {
     HIMC himc, list[16];
+    HIMC_ENUM context;
     NTSTATUS status;
     DWORD count;
     UINT i;
@@ -143,6 +158,11 @@ static void check_himc_list(void)
     status = user.build_himc_list(GetCurrentThreadId(), 0, list, &count);
     check(status == STATUS_BUFFER_TOO_SMALL && count > 0,
           "BuildHimcList zero capacity status %08x count %lu", status, count);
+
+    context.target = himc;
+    context.found = FALSE;
+    check(ImmEnumInputContext(GetCurrentThreadId(), enum_himc, (LPARAM)&context) == TRUE &&
+          context.found, "ImmEnumInputContext finds the new HIMC");
     check(ImmDestroyContext(himc) == TRUE, "ImmDestroyContext");
     if (user.validate_handle_secure)
         check(user.validate_handle_secure(himc) == FALSE, "ValidateHandleSecure destroyed HIMC");
