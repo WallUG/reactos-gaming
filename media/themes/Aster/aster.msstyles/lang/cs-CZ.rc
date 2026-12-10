@@ -1,0 +1,39 @@
+LANGUAGE LANG_CZECH, SUBLANG_DEFAULT
+
+STRINGTABLE
+{
+1000, "Aster"
+1001, "Aster"
+}
+
+STRINGTABLE
+{
+2000, "Aster"
+2001, "Aster"
+}
+
+STRINGTABLE
+{
+3000, "Normální"
+3001, "Velké písmo"
+3002, "Velmi velké písmo"
+}
+
+STRINGTABLE
+{
+4000, "Normální"
+4001, "Velké písmo"
+4002, "Velmi velké písmo"
+}
+
+STRINGTABLE
+{
+5000, "Aster"
+5001, "Motiv"
+5002, "Nadace ReactOS"
+5003, "Aster, an original ReactOS visual style"
+5004, "GPL-3.0-or-later; derived from Modern (2018)"
+5005, "https://reactos.org/"
+5006, "1.0"
+5007, "Aster theme for ReactOS"
+}

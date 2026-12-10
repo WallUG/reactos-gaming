@@ -5,6 +5,40 @@ Signature = "$Windows NT$"
 
 HKCU,"Control Panel",,0x00000012
 
+; Aster default color scheme (slate surfaces, blue accent, light text)
+HKCU,"Control Panel\Colors",,0x00000012
+HKCU,"Control Panel\Colors","ActiveBorder",2,"58 64 72"
+HKCU,"Control Panel\Colors","ActiveTitle",2,"38 43 51"
+HKCU,"Control Panel\Colors","AppWorkSpace",2,"24 27 31"
+HKCU,"Control Panel\Colors","Background",2,"24 27 31"
+HKCU,"Control Panel\Colors","ButtonAlternateFace",2,"52 59 68"
+HKCU,"Control Panel\Colors","ButtonDkShadow",2,"14 17 20"
+HKCU,"Control Panel\Colors","ButtonFace",2,"45 50 58"
+HKCU,"Control Panel\Colors","ButtonHilight",2,"72 80 90"
+HKCU,"Control Panel\Colors","ButtonLight",2,"58 64 72"
+HKCU,"Control Panel\Colors","ButtonShadow",2,"30 34 40"
+HKCU,"Control Panel\Colors","ButtonText",2,"235 238 242"
+HKCU,"Control Panel\Colors","GradientActiveTitle",2,"38 43 51"
+HKCU,"Control Panel\Colors","GradientInactiveTitle",2,"58 64 72"
+HKCU,"Control Panel\Colors","GrayText",2,"150 155 160"
+HKCU,"Control Panel\Colors","Hilight",2,"42 132 220"
+HKCU,"Control Panel\Colors","HilightText",2,"255 255 255"
+HKCU,"Control Panel\Colors","HotTrackingColor",2,"96 190 255"
+HKCU,"Control Panel\Colors","InactiveBorder",2,"48 54 62"
+HKCU,"Control Panel\Colors","InactiveTitle",2,"58 64 72"
+HKCU,"Control Panel\Colors","InactiveTitleText",2,"160 165 170"
+HKCU,"Control Panel\Colors","InfoText",2,"235 238 242"
+HKCU,"Control Panel\Colors","InfoWindow",2,"43 48 55"
+HKCU,"Control Panel\Colors","Menu",2,"38 43 51"
+HKCU,"Control Panel\Colors","MenuBar",2,"38 43 51"
+HKCU,"Control Panel\Colors","MenuHilight",2,"42 132 220"
+HKCU,"Control Panel\Colors","MenuText",2,"235 238 242"
+HKCU,"Control Panel\Colors","Scrollbar",2,"48 54 62"
+HKCU,"Control Panel\Colors","TitleText",2,"245 245 245"
+HKCU,"Control Panel\Colors","Window",2,"32 36 42"
+HKCU,"Control Panel\Colors","WindowFrame",2,"58 64 72"
+HKCU,"Control Panel\Colors","WindowText",2,"235 238 242"
+
 ; Accessibility
 HKCU,"Control Panel\Accessibility",,0x00000012
 HKCU,"Control Panel\Accessibility\Keyboard Preference",,0x00000012
