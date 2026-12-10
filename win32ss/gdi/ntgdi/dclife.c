@@ -949,6 +949,11 @@ BOOL
 APIENTRY
 NtGdiDeleteObjectApp(HANDLE hobj)
 {
+#ifdef _WIN64
+    /* GDI handles are 32-bit values, sign-extended in 64-bit processes */
+    hobj = LongToHandle(HandleToLong(hobj));
+#endif
+
     if (GDI_HANDLE_IS_STOCKOBJ(hobj)) return TRUE;
 
     if (GreGetObjectOwner(hobj) != GDI_OBJ_HMGR_POWNED)
