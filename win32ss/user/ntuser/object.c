@@ -711,6 +711,18 @@ UserObjectInDestroy(HANDLE h)
   return (entry->flags & HANDLEENTRY_INDESTROY);
 }
 
+/* Destroyed or being destroyed, as the native ValidateHandle rejects it (LiberNT b82d2e11a6b) */
+BOOL
+FASTCALL
+UserObjectMarkedDestroy(HANDLE h)
+{
+  PUSER_HANDLE_ENTRY entry;
+
+  entry = handle_to_entry( gHandleTable, h );
+  if (!entry) return TRUE;
+  return (entry->flags & (HANDLEENTRY_DESTROY | HANDLEENTRY_INDESTROY)) != 0;
+}
+
 BOOL
 FASTCALL
 UserDeleteObject(HANDLE h, HANDLE_TYPE type )
