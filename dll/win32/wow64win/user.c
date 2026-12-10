@@ -1097,3 +1097,258 @@ NTSTATUS WINAPI wow64_NtUserGetClassName(UINT *args)
     if (name32) name32->Length = name.Length;
     return ret;
 }
+
+NTSTATUS WINAPI wow64_NtUserRegisterWindowMessage(UINT *args)
+{
+    UNICODE_STRING32 *name32 = get_ptr(&args);
+    UNICODE_STRING name;
+
+    return NtUserRegisterWindowMessage(unicode_str_32to64(&name, name32));
+}
+
+/* The class name may be an atom in Buffer: ULongToPtr keeps it */
+NTSTATUS WINAPI wow64_NtUserFindWindowEx(UINT *args)
+{
+    HWND parent = get_handle(&args);
+    HWND child = get_handle(&args);
+    UNICODE_STRING32 *class32 = get_ptr(&args);
+    UNICODE_STRING32 *title32 = get_ptr(&args);
+    DWORD unknown = get_ulong(&args);
+    UNICODE_STRING class, title;
+
+    return HandleToUlong(NtUserFindWindowEx(parent, child,
+                                            unicode_str_32to64(&class, class32),
+                                            unicode_str_32to64(&title, title32),
+                                            unknown));
+}
+
+/* win32k writes the name into the 32-bit buffer and leaves Length alone */
+NTSTATUS WINAPI wow64_NtUserGetAtomName(UINT *args)
+{
+    ATOM atom = get_ulong(&args);
+    UNICODE_STRING32 *name32 = get_ptr(&args);
+    UNICODE_STRING name;
+
+    return NtUserGetAtomName(atom, unicode_str_32to64(&name, name32));
+}
+
+/*
+ * The menu names are the pointers user32 gave when registering the class, for
+ * it to free them. This win32k does not return them yet (UserUnregisterClass
+ * gets NULL), so they go and come back as they are.
+ */
+NTSTATUS WINAPI wow64_NtUserUnregisterClass(UINT *args)
+{
+    UNICODE_STRING32 *name32 = get_ptr(&args);
+    HINSTANCE instance = get_ptr(&args);
+    CLSMENUNAME32 *menu_name32 = get_ptr(&args);
+    UNICODE_STRING name;
+    CLSMENUNAME menu_name;
+    BOOL ret;
+
+    if (menu_name32)
+    {
+        menu_name.pszClientAnsiMenuName = ULongToPtr(menu_name32->pszClientAnsiMenuName);
+        menu_name.pwszClientUnicodeMenuName = ULongToPtr(menu_name32->pwszClientUnicodeMenuName);
+        menu_name.pusMenuName = ULongToPtr(menu_name32->pusMenuName);
+    }
+
+    ret = NtUserUnregisterClass(unicode_str_32to64(&name, name32), instance,
+                                menu_name32 ? &menu_name : NULL);
+
+    if (ret && menu_name32)
+    {
+        menu_name32->pszClientAnsiMenuName = PtrToUlong(menu_name.pszClientAnsiMenuName);
+        menu_name32->pwszClientUnicodeMenuName = PtrToUlong(menu_name.pwszClientUnicodeMenuName);
+        menu_name32->pusMenuName = PtrToUlong(menu_name.pusMenuName);
+    }
+    return ret;
+}
+
+/* The monitors come back as handles: a 64-bit list is filled and narrowed */
+NTSTATUS WINAPI wow64_NtUserEnumDisplayMonitors(UINT *args)
+{
+    HDC hdc = get_handle(&args);
+    LPCRECT clip = get_ptr(&args);
+    ULONG *monitors32 = get_ptr(&args);
+    LPRECT rects = get_ptr(&args);   /* same layout */
+    DWORD size = get_ulong(&args);
+    HMONITOR *monitors = NULL;
+    INT ret, i;
+
+    if (monitors32 && size && !(monitors = Wow64AllocateTemp(size * sizeof(*monitors))))
+    {
+        set_last_error32(ERROR_NOT_ENOUGH_MEMORY);
+        return -1;
+    }
+
+    ret = NtUserEnumDisplayMonitors(hdc, clip, monitors32 ? monitors : NULL, rects, size);
+    if (monitors)
+    {
+        for (i = 0; i < ret && (DWORD)i < size; i++)
+            monitors32[i] = HandleToUlong(monitors[i]);
+    }
+    return ret;
+}
+
+/* DEVMODEW and the video parameters have the same layout in both */
+NTSTATUS WINAPI wow64_NtUserChangeDisplaySettings(UINT *args)
+{
+    UNICODE_STRING32 *device32 = get_ptr(&args);
+    LPDEVMODEW devmode = get_ptr(&args);
+    DWORD flags = get_ulong(&args);
+    LPVOID param = get_ptr(&args);
+    UNICODE_STRING device;
+
+    return NtUserChangeDisplaySettings(unicode_str_32to64(&device, device32), devmode, flags, param);
+}
+
+/* CURSORDATA of the i386 user32 (win32ss/include/ntuser.h), after LiberNT */
+typedef struct
+{
+    ULONG lpName;
+    ULONG lpModName;
+    USHORT rt;
+    USHORT dummy;
+    ULONG CURSORF_flags;
+    SHORT xHotspot;
+    SHORT yHotspot;
+    ULONG hbmMask;
+    ULONG hbmColor;
+    ULONG hbmAlpha;
+    RECT rcBounds;
+    ULONG hbmUserAlpha;
+    ULONG bpp;
+    ULONG cx;
+    ULONG cy;
+    UINT cpcur;
+    UINT cicur;
+    ULONG aspcur;
+    ULONG aicur;
+    ULONG ajifRate;
+    UINT iicur;
+} CURSORDATA32;
+
+C_ASSERT(sizeof(CURSORDATA32) == 0x58);
+C_ASSERT(FIELD_OFFSET(CURSORDATA32, hbmMask) == 0x14);
+C_ASSERT(FIELD_OFFSET(CURSORDATA32, aspcur) == 0x48);
+C_ASSERT(sizeof(CURSORDATA) == 0x88);
+C_ASSERT(FIELD_OFFSET(CURSORDATA, hbmMask) == 0x20);
+C_ASSERT(FIELD_OFFSET(CURSORDATA, aspcur) == 0x68);
+
+static void cursordata_32to64(CURSORDATA *data, const CURSORDATA32 *data32)
+{
+    data->lpName = ULongToPtr(data32->lpName);
+    data->lpModName = ULongToPtr(data32->lpModName);
+    data->rt = data32->rt;
+    data->dummy = data32->dummy;
+    data->CURSORF_flags = data32->CURSORF_flags;
+    data->xHotspot = data32->xHotspot;
+    data->yHotspot = data32->yHotspot;
+    data->hbmMask = LongToHandle(data32->hbmMask);
+    data->hbmColor = LongToHandle(data32->hbmColor);
+    data->hbmAlpha = LongToHandle(data32->hbmAlpha);
+    data->rcBounds = data32->rcBounds;
+    data->hbmUserAlpha = LongToHandle(data32->hbmUserAlpha);
+    data->bpp = data32->bpp;
+    data->cx = data32->cx;
+    data->cy = data32->cy;
+    data->cpcur = data32->cpcur;
+    data->cicur = data32->cicur;
+    data->aspcur = NULL;
+    data->aicur = ULongToPtr(data32->aicur);
+    data->ajifRate = ULongToPtr(data32->ajifRate);
+    data->iicur = data32->iicur;
+}
+
+/* An animated cursor (CURSORF_ACON) carries its frames as CURSORDATA too */
+NTSTATUS WINAPI wow64_NtUserSetCursorIconData(UINT *args)
+{
+    HCURSOR cursor = get_handle(&args);
+    UNICODE_STRING32 *module32 = get_ptr(&args);
+    UNICODE_STRING32 *res_name32 = get_ptr(&args);
+    const CURSORDATA32 *data32 = get_ptr(&args);
+    const CURSORDATA32 *frames32;
+    UNICODE_STRING module, res_name;
+    CURSORDATA data, *frames;
+    UINT i;
+
+    if (!data32)
+    {
+        set_last_error32(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    cursordata_32to64(&data, data32);
+    if (data.CURSORF_flags & CURSORF_ACON)
+    {
+        if (!data.cpcur || data.cpcur > 1000)
+        {
+            set_last_error32(ERROR_INVALID_PARAMETER);
+            return FALSE;
+        }
+        if (!(frames = Wow64AllocateTemp(data.cpcur * sizeof(*frames))))
+        {
+            set_last_error32(ERROR_NOT_ENOUGH_MEMORY);
+            return FALSE;
+        }
+        frames32 = ULongToPtr(data32->aspcur);
+        for (i = 0; i < data.cpcur; i++) cursordata_32to64(&frames[i], &frames32[i]);
+        data.aspcur = frames;
+    }
+
+    return NtUserSetCursorIconData(cursor,
+                                   unicode_str_32to64(&module, module32),
+                                   unicode_str_32to64(&res_name, res_name32),
+                                   &data);
+}
+
+typedef struct
+{
+    BOOL fIcon;
+    DWORD xHotspot;
+    DWORD yHotspot;
+    ULONG hbmMask;
+    ULONG hbmColor;
+} ICONINFO32;
+
+/* win32k may change Buffer (an integer resource), Length and MaximumLength */
+NTSTATUS WINAPI wow64_NtUserGetIconInfo(UINT *args)
+{
+    HICON icon = get_handle(&args);
+    ICONINFO32 *info32 = get_ptr(&args);
+    UNICODE_STRING32 *module32 = get_ptr(&args);
+    UNICODE_STRING32 *res_name32 = get_ptr(&args);
+    DWORD *bpp = get_ptr(&args);
+    BOOL internal = get_ulong(&args);
+    UNICODE_STRING module, res_name;
+    ICONINFO info;
+
+    if (!NtUserGetIconInfo(icon, info32 ? &info : NULL,
+                           unicode_str_32to64(&module, module32),
+                           unicode_str_32to64(&res_name, res_name32),
+                           bpp, internal))
+        return FALSE;
+
+    if (info32)
+    {
+        info32->fIcon = info.fIcon;
+        info32->xHotspot = info.xHotspot;
+        info32->yHotspot = info.yHotspot;
+        info32->hbmMask = HandleToUlong(info.hbmMask);
+        info32->hbmColor = HandleToUlong(info.hbmColor);
+    }
+    if (module32)
+    {
+        module32->Length = module.Length;
+        module32->MaximumLength = module.MaximumLength;
+        module32->Buffer = PtrToUlong(module.Buffer);
+    }
+    if (res_name32)
+    {
+        res_name32->Length = res_name.Length;
+        res_name32->MaximumLength = res_name.MaximumLength;
+        res_name32->Buffer = PtrToUlong(res_name.Buffer);
+    }
+    return TRUE;
+}
