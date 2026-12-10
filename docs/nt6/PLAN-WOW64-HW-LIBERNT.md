@@ -330,10 +330,10 @@ USER/GDI/IMM pequeños; Raw Input nativo y sus thunks; D3DKMT mínimo;
 DirectDraw/D3D heredado; shims/atributos y aplicaciones; UMPD, SMP y 16-bit como
 proyectos separados.
 
-La próxima vertical slice de bajo riesgo son los cinco thunks IMM con layout
-distinto. Raw Input y D3DKMT no deben empezarse solo copiando thunks: el primero
-sigue siendo stub nativo y el segundo no tiene las exportaciones `win32u`
-necesarias en este árbol.
+Tras los cinco thunks IMM, la siguiente candidata de bajo riesgo es la familia
+GDI restante no D3DKMT, empezando por fuentes y enumeración. Raw Input y D3DKMT
+no deben empezarse solo copiando thunks: el primero sigue siendo stub nativo y el
+segundo no tiene las exportaciones `win32u` necesarias en este árbol.
 
 **Primera mejora del inventario** (`0f2b8a26731`):
 
@@ -356,3 +356,22 @@ necesarias en este árbol.
 - `wow64msg` da `timer=48` y `destroyed=1`; `wow64ui` da 0 fallos. Notepad amd64
   sigue abierto con Aster en `05-after.png`, sin `Fatal System Error` ni errores
   de UXTHEME.
+
+**Segunda mejora del inventario** (`284790ff8fb` y `dba3c1185dd`):
+
+- Se añaden los cinco thunks IMM previstos y `NtUserValidateHandleSecure`, cuya
+  ausencia impedía destruir el HIMC en la prueba. `wow64win` pasa a 498 thunks.
+  La exportación nativa queda con un handle, como el prototipo real.
+- `IMEINFOEX32` y su conversión se comparten con `IMMLOADLAYOUT`: 348 bytes en
+  i386 y cola común de 344 bytes desde `ImeInfo`, comprobados con `C_ASSERT`.
+- `QIC_ROS_CLIENTIMCDATA` devuelve datos solo al proceso dueño. Como LiberNT,
+  `Imm32DestroyInputContext`, `ImmLockClientImc` e `ImmEnumInputContext` usan
+  `NtUserQueryInputContext` en vez de leer punteros nativos de la tabla compartida.
+- La prueba RED terminó con un fallo nativo por la exportación y siete en WoW64;
+  el primer GREEN dejó dos por la tabla compartida. Tras corregir esas tres rutas,
+  amd64 e i386 terminan con 0 fallos en `/tmp/opencode/wow64-ime-green2/`, incluso
+  enumeración, destrucción y validación posterior del HIMC. GDI y UI también dan
+  0 fallos, mensajes conserva `timer=48` y `destroyed=1`, y Notepad sigue abierto.
+- El entorno no ofrece una `IMEINFOEX` válida: Get/Set devuelven `FALSE` en ambos
+  modos y el round-trip positivo no se afirma como validado. El detalle RED/GREEN
+  y los límites están en [WOW64-IME-TDD.md](WOW64-IME-TDD.md).

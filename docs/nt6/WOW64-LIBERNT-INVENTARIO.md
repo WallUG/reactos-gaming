@@ -19,6 +19,12 @@ realizadas están registradas en `PLAN-WOW64-HW-LIBERNT.md`.
 - `NtGdiOpenDCW`, los cuatro atributos GDI, los callbacks DDE/IMM básicos y las
   APC de `ReadFileEx` ya existen. No deben reabrirse como si faltaran.
 
+Actualizaciones posteriores: `0f2b8a26731` deja 66 DLL i386 y `cmd.exe` al
+agregar `win32u`; `dba3c1185dd` completa los cinco thunks IMM y
+`ValidateHandleSecure`, llegando a 498 thunks (397 generados y 101 manuales) y
+243 exclusiones restantes en el informe. La evidencia IMM está en
+`WOW64-IME-TDD.md`.
+
 Las tablas, prototipos y backends no son idénticos. Los porcentajes de nombres no
 miden compatibilidad real y no justifican copiar archivos completos.
 
@@ -60,7 +66,9 @@ TODO sin wrapper real en LiberNT.
   `subsystems/win/win32k/gdi/ntgdi/dclife.c`.
 - Portar los cinco thunks IMM con layout distinto: `NtUserBuildHimcList`,
   `NtUserGetImeHotKey`, `NtUserGetImeInfoEx`, `NtUserSetImeInfoEx` y
-  `NtUserLoadKeyboardLayoutEx`. `IMEINFOEX` cambia de tamaño.
+  `NtUserLoadKeyboardLayoutEx`. `IMEINFOEX` cambia de tamaño. **Resueltos en
+  `dba3c1185dd`**, junto con la dependencia `ValidateHandleSecure` y las rutas
+  compartidas necesarias para enumerar y destruir contextos.
 - Revisar los 12 GDI no D3DKMT presentes en LiberNT: fuentes, `DescribePixelFormat`,
   `DrawStream`, `EnumFonts`, `EnumObjects`, `GetETM`, ficheros de fuente,
   `ResetDC`, `SetMagicColors` y `StartDoc`.
