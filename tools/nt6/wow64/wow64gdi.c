@@ -1,8 +1,9 @@
 /* i386 WoW64 check of USER and GDI services whose 32-bit layouts differ or
-   that only the 32-bit user32/gdi32 call: window messages and searches,
-   monitors, scroll bars, DIB sections, GetObject, drawing, fonts, palettes and
-   icons. wow64gdi [ms]: keeps the window painted for that long. */
+   that only the 32-bit user32/gdi32 call: DC opening, window messages and
+   searches, monitors, scroll bars, DIB sections, GetObject, drawing, fonts,
+   palettes and icons. wow64gdi [ms]: keeps the window painted for that long. */
 #include <windows.h>
+#include <winternl.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -80,6 +81,54 @@ static HBITMAP make_dib(HDC hdc, int side, DWORD **bits)
     return CreateDIBSection(hdc, &bmi, DIB_RGB_COLORS, (void **)bits, NULL, 0);
 }
 
+typedef HDC (WINAPI *OPEN_DC_W)(PUNICODE_STRING, DEVMODEW *, PUNICODE_STRING,
+                                ULONG, BOOL, HANDLE, PVOID);
+
+static void check_open_dc(void)
+{
+    HDC dc;
+    HMODULE win32u;
+    OPEN_DC_W open_dc;
+    UNICODE_STRING device;
+    HANDLE dhpdev = NULL;
+
+    dc = CreateDCW(L"DISPLAY", NULL, NULL, NULL);
+    check(dc != NULL, "CreateDCW DISPLAY -> %p", dc);
+    if (dc)
+    {
+        check(GetDeviceCaps(dc, TECHNOLOGY) == DT_RASDISPLAY,
+              "CreateDCW technology %d", GetDeviceCaps(dc, TECHNOLOGY));
+        check(DeleteDC(dc), "DeleteDC CreateDCW");
+    }
+
+    /* gdi32 uses the static win32ksys stubs, so win32u need not be loaded yet. */
+    win32u = LoadLibraryW(L"win32u.dll");
+    check(win32u != NULL, "LoadLibrary win32u");
+    if (!win32u) return;
+    open_dc = (OPEN_DC_W)GetProcAddress(win32u, "NtGdiOpenDCW");
+    check(open_dc != NULL, "NtGdiOpenDCW export");
+    if (!open_dc)
+    {
+        FreeLibrary(win32u);
+        return;
+    }
+
+    device.Buffer = L"DISPLAY";
+    device.Length = sizeof(L"DISPLAY") - sizeof(WCHAR);
+    device.MaximumLength = sizeof(L"DISPLAY");
+    dc = open_dc(&device, NULL, NULL, 0, TRUE, NULL, &dhpdev);
+    check(dc != NULL && dhpdev != NULL, "NtGdiOpenDCW DISPLAY -> %p dhpdev %p", dc, dhpdev);
+    if (dc) check(DeleteDC(dc), "DeleteDC NtGdiOpenDCW");
+
+    device.Buffer = (PWSTR)(ULONG_PTR)1;
+    device.Length = sizeof(WCHAR);
+    device.MaximumLength = sizeof(WCHAR);
+    dc = open_dc(&device, NULL, NULL, 0, TRUE, NULL, NULL);
+    check(dc == NULL, "NtGdiOpenDCW invalid buffer -> %p", dc);
+    if (dc) DeleteDC(dc);
+    FreeLibrary(win32u);
+}
+
 int main(int argc, char **argv)
 {
     DWORD hold = argc > 1 ? (DWORD)atoi(argv[1]) : 0;
@@ -116,6 +165,8 @@ int main(int argc, char **argv)
     BOOL red, ok;
 
     printf("wow64gdi: start\n");
+
+    check_open_dc();
 
     message = RegisterWindowMessageA("wow64gdi-message");
     check(message >= 0xC000, "RegisterWindowMessage -> %04x", message);

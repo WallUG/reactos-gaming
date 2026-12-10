@@ -73,6 +73,7 @@ set(WOW64_I386_MODULES
     winmm
     winspool
     wintrust
+    win32u
     ws2_32
     ws2help
 )
