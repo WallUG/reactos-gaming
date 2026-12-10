@@ -99,7 +99,7 @@ int main(int argc, char **argv)
     HDC alpha_dc;
     HBRUSH brush;
     LOGBRUSH lb;
-    HPEN pen, extpen;
+    HPEN pen, pen2, extpen;
     LOGPEN lp;
     BYTE penbuf[64];
     EXTLOGPEN *elp = (EXTLOGPEN *)penbuf;
@@ -128,6 +128,11 @@ int main(int argc, char **argv)
     wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
     wc.lpszClassName = "Wow64Gdi";
     check(RegisterClassA(&wc) != 0, "RegisterClass");
+    /* An error win32k sets must reach the 32-bit GetLastError */
+    SetLastError(0);
+    message = RegisterClassA(&wc);
+    x = GetLastError();
+    check(!message && x == ERROR_CLASS_ALREADY_EXISTS, "RegisterClass again: error %d", x);
 
     /* The scene the window shows, drawn into a DIB section */
     screen = GetDC(NULL);
@@ -164,6 +169,14 @@ int main(int argc, char **argv)
     SelectObject(scene_dc, pen);
     SelectObject(scene_dc, GetStockObject(NULL_BRUSH));
     Arc(scene_dc, 0, 0, SIDE, SIDE, SIDE, SIDE / 2, SIDE, SIDE / 2);
+
+    /* A second pen, used and deselected in another DC */
+    pen2 = CreatePen(PS_SOLID, 1, RGB(0, 0, 0));
+    SelectObject(alpha_dc = CreateCompatibleDC(screen), pen2);
+    MoveToEx(alpha_dc, 0, 0, NULL);
+    LineTo(alpha_dc, 4, 4);
+    SelectObject(alpha_dc, GetStockObject(BLACK_PEN));
+    DeleteDC(alpha_dc);
 
     lb.lbStyle = BS_SOLID;
     lb.lbColor = RGB(0, 128, 0);
@@ -285,8 +298,51 @@ int main(int argc, char **argv)
     found = FindWindowA("Wow64Gdi", NULL);
     check(!IsWindow(hwnd) && found != hwnd, "FindWindow after destroy -> %p", found);
 
-    check(DeleteObject(palette) && DeleteObject(font) && DeleteObject(extpen) && DeleteObject(pen) &&
-          DeleteObject(brush), "DeleteObject");
+    SetLastError(0);
+    ok = DeleteObject(palette);
+    check(ok, "DeleteObject palette (error %lu)", GetLastError());
+    ok = DeleteObject(font);
+    check(ok, "DeleteObject font (error %lu)", GetLastError());
+    ok = DeleteObject(extpen);
+    check(ok, "DeleteObject extpen (error %lu)", GetLastError());
+    ok = DeleteObject(pen2);
+    check(ok, "DeleteObject deselected pen (error %lu)", GetLastError());
+    ok = DeleteObject(brush);
+    check(ok, "DeleteObject brush (error %lu)", GetLastError());
+    /* Deleting a selected object fails on Windows: deselect it first */
+    SelectObject(scene_dc, GetStockObject(BLACK_PEN));
+    ok = DeleteObject(pen);
+    check(ok, "DeleteObject pen (error %lu)", GetLastError());
+    /*
+     * A handle whose reuse count reached 0x80 has bit 31 set: 32-bit code
+     * widens it with sign extension, and win32k must take it the same way.
+     * Reusing a slot of the handle table gets there.
+     */
+    for (count = 0, x = 0; x < 600 && !count; x++)
+    {
+        HPEN high = CreatePen(PS_SOLID, 1, RGB(0, 0, 255));
+
+        if (!high) break;
+        if ((ULONG_PTR)high & 0x80000000)
+        {
+            count = 1;
+            SelectObject(scene_dc, high);
+            MoveToEx(scene_dc, 0, SIDE - 1, NULL);
+            ok = LineTo(scene_dc, SIDE, SIDE - 1);
+            SelectObject(scene_dc, GetStockObject(BLACK_PEN));
+            GdiFlush();
+            check(ok && pixels[(SIDE - 1) * SIDE + 8] == 0x000000FF, "pen with bit 31 %p draws %06lx",
+                  high, pixels[(SIDE - 1) * SIDE + 8]);
+        }
+        ok = DeleteObject(high);
+        if (!ok)
+        {
+            check(FALSE, "DeleteObject of pen %p, try %d (error %lu)", high, x, GetLastError());
+            break;
+        }
+    }
+    check(count, "handle with bit 31 reached after %d pens", x);
+
     DeleteDC(alpha_dc);
     DeleteObject(alpha);
     DeleteDC(scene_dc);
