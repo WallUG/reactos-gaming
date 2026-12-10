@@ -3008,6 +3008,9 @@ NtUserMessageCall( HWND hWnd,
 
             NextObj = Hook->phkNext;
             ClientInfo = pti->pClientInfo;
+            /* Advance the kernel view too: recursive CallNextHookEx calls must
+             * continue with the next hook, not re-enter the current one. */
+            pti->sphkCurrent = NextObj;
             _SEH2_TRY
             {
                 ClientInfo->phkCurrent = NextObj;
@@ -3022,7 +3025,7 @@ NtUserMessageCall( HWND hWnd,
 
             NextObj->phkNext = IntGetNextHook(NextObj);
 
-            if ( Hook->HookId == WH_CALLWNDPROC)
+            if (NextObj->HookId == WH_CALLWNDPROC)
             {
                 CWPSTRUCT CWP;
                 CWP.hwnd    = hWnd;
@@ -3031,15 +3034,15 @@ NtUserMessageCall( HWND hWnd,
                 CWP.lParam  = lParam;
                 TRACE("WH_CALLWNDPROC: Hook %p NextHook %p\n", Hook, NextObj);
 
-                lResult = co_IntCallHookProc( Hook->HookId,
+                lResult = co_IntCallHookProc( NextObj->HookId,
                                               HC_ACTION,
                                               ((ClientInfo->CI_flags & CI_CURTHPRHOOK) ? 1 : 0),
                                               (LPARAM)&CWP,
-                                              Hook->Proc,
-                                              Hook->ihmod,
-                                              Hook->offPfn,
-                                              Hook->Ansi,
-                                              &Hook->ModuleName);
+                                              NextObj->Proc,
+                                              NextObj->ihmod,
+                                              NextObj->offPfn,
+                                              NextObj->Ansi,
+                                              &NextObj->ModuleName);
             }
             else
             {
@@ -3050,15 +3053,15 @@ NtUserMessageCall( HWND hWnd,
                 CWPR.lParam  = lParam;
                 CWPR.lResult = ClientInfo->dwHookData;
 
-                lResult = co_IntCallHookProc( Hook->HookId,
+                lResult = co_IntCallHookProc( NextObj->HookId,
                                               HC_ACTION,
                                               ((ClientInfo->CI_flags & CI_CURTHPRHOOK) ? 1 : 0),
                                               (LPARAM)&CWPR,
-                                              Hook->Proc,
-                                              Hook->ihmod,
-                                              Hook->offPfn,
-                                              Hook->Ansi,
-                                              &Hook->ModuleName);
+                                              NextObj->Proc,
+                                              NextObj->ihmod,
+                                              NextObj->offPfn,
+                                              NextObj->Ansi,
+                                              &NextObj->ModuleName);
             }
         }
         break;

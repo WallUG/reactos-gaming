@@ -1420,12 +1420,134 @@ static void hook_mouse_32to64(const MOUSEHOOKSTRUCT32 *from, MOUSEHOOKSTRUCT *to
 }
 
 /*
+ * The lParam of a message seen by WH_CALLWNDPROC(RET), for the next hooks:
+ * the structures that change size are rebuilt in data (win32k copies them,
+ * lParamMemorySize); numbers, strings, RECT, MINMAXINFO and STYLESTRUCT are
+ * the same. These hooks cannot change the message, so nothing comes back.
+ */
+union hook_message_data
+{
+    CREATESTRUCTW cs;
+    WINDOWPOS winpos;
+    struct
+    {
+        NCCALCSIZE_PARAMS params;
+        WINDOWPOS winpos;
+    } nccalc;
+    MEASUREITEMSTRUCT measure;
+    DRAWITEMSTRUCT draw;
+    HELPINFO help;
+    MDINEXTMENU next;
+    COPYDATASTRUCT copy;
+};
+
+static LPARAM hook_message_lparam_32to64(UINT msg, ULONG wparam, LONG lparam32, union hook_message_data *data)
+{
+    void *ptr = ULongToPtr(lparam32);
+
+    if (!lparam32) return 0;
+    switch (msg)
+    {
+        case WM_CREATE:
+        case WM_NCCREATE:
+            hook_createstruct_32to64(ptr, &data->cs);
+            return (LPARAM)&data->cs;
+
+        case WM_WINDOWPOSCHANGING:
+        case WM_WINDOWPOSCHANGED:
+            winpos_32to64(&data->winpos, ptr);
+            return (LPARAM)&data->winpos;
+
+        case WM_NCCALCSIZE:
+            if (wparam)
+            {
+                const NCCALCSIZE_PARAMS32 *ncp32 = ptr;
+
+                data->nccalc.params.rgrc[0] = ncp32->rgrc[0];
+                data->nccalc.params.rgrc[1] = ncp32->rgrc[1];
+                data->nccalc.params.rgrc[2] = ncp32->rgrc[2];
+                data->nccalc.params.lppos = NULL;
+                if (ncp32->lppos)
+                {
+                    winpos_32to64(&data->nccalc.winpos, ULongToPtr(ncp32->lppos));
+                    data->nccalc.params.lppos = &data->nccalc.winpos;
+                }
+                return (LPARAM)&data->nccalc.params;
+            }
+            break;
+
+        case WM_MEASUREITEM:
+        {
+            const MEASUREITEMSTRUCT32 *mis32 = ptr;
+
+            data->measure.CtlType = mis32->CtlType;
+            data->measure.CtlID = mis32->CtlID;
+            data->measure.itemID = mis32->itemID;
+            data->measure.itemWidth = mis32->itemWidth;
+            data->measure.itemHeight = mis32->itemHeight;
+            data->measure.itemData = mis32->itemData;
+            return (LPARAM)&data->measure;
+        }
+
+        case WM_DRAWITEM:
+        {
+            const DRAWITEMSTRUCT32 *dis32 = ptr;
+
+            data->draw.CtlType = dis32->CtlType;
+            data->draw.CtlID = dis32->CtlID;
+            data->draw.itemID = dis32->itemID;
+            data->draw.itemAction = dis32->itemAction;
+            data->draw.itemState = dis32->itemState;
+            data->draw.hwndItem = LongToHandle(dis32->hwndItem);
+            data->draw.hDC = LongToHandle(dis32->hDC);
+            data->draw.rcItem = dis32->rcItem;
+            data->draw.itemData = dis32->itemData;
+            return (LPARAM)&data->draw;
+        }
+
+        case WM_HELP:
+        {
+            const HELPINFO32 *hi32 = ptr;
+
+            data->help.cbSize = sizeof(data->help);
+            data->help.iContextType = hi32->iContextType;
+            data->help.iCtrlId = hi32->iCtrlId;
+            data->help.hItemHandle = LongToHandle(hi32->hItemHandle);
+            data->help.dwContextId = hi32->dwContextId;
+            data->help.MousePos = hi32->MousePos;
+            return (LPARAM)&data->help;
+        }
+
+        case WM_NEXTMENU:
+        {
+            const MDINEXTMENU32 *next32 = ptr;
+
+            data->next.hmenuIn = LongToHandle(next32->hmenuIn);
+            data->next.hmenuNext = LongToHandle(next32->hmenuNext);
+            data->next.hwndNext = LongToHandle(next32->hwndNext);
+            return (LPARAM)&data->next;
+        }
+
+        case WM_COPYDATA:
+        {
+            const COPYDATASTRUCT32 *cds32 = ptr;
+
+            data->copy.dwData = cds32->dwData;
+            data->copy.cbData = cds32->cbData;
+            data->copy.lpData = ULongToPtr(cds32->lpData);
+            return (LPARAM)&data->copy;
+        }
+    }
+    return (LONG)lparam32;
+}
+
+/*
  * The next hook of the chain, from a 32-bit hook procedure. win32k tells the
  * type of the hook being called (NOPARAM_ROUTINE_ROS_GETCURRENTHOOK) and the
  * lParam is converted for it, the changes the next hooks may make written
- * back. As LiberNT (80df049cf3f): the WH_CALLWNDPROC(RET) chains are not
- * followed from 32-bit code yet (their return value is not used), and the
- * journal and debug hooks are not called by this win32k.
+ * back. After LiberNT (80df049cf3f), which does not follow the
+ * WH_CALLWNDPROC(RET) chains: here they are, with the lParam of the message
+ * rebuilt. The journal and debug hooks are not called by this win32k.
  */
 NTSTATUS WINAPI wow64_NtUserCallNextHookEx(UINT *args)
 {
@@ -1441,7 +1563,48 @@ NTSTATUS WINAPI wow64_NtUserCallNextHookEx(UINT *args)
     switch ((INT)current + WH_MINHOOK - 1)
     {
         case WH_CALLWNDPROC:
+        {
+            const CWPSTRUCT32 *cwp32 = lparam32;
+            union hook_message_data data;
+            CWPSTRUCT cwp;
+
+            LRESULT result = 0;
+
+            if (!cwp32) break;
+            cwp.hwnd = LongToHandle(cwp32->hwnd);
+            cwp.message = cwp32->message;
+            cwp.wParam = cwp32->wParam;
+            cwp.lParam = hook_message_lparam_32to64(cwp32->message, cwp32->wParam, cwp32->lParam, &data);
+            NtUserMessageCall(cwp.hwnd, cwp.message, cwp.wParam, cwp.lParam,
+                              (ULONG_PTR)&result, FNID_CALLWNDPROC, ansi);
+            return (NTSTATUS)result;
+        }
+
         case WH_CALLWNDPROCRET:
+        {
+            const CWPRETSTRUCT32 *cwpr32 = lparam32;
+            union hook_message_data data;
+            CWPRETSTRUCT cwpr;
+
+            PCLIENTINFO client_info;
+            DWORD saved_data;
+            LRESULT result = 0;
+
+            if (!cwpr32) break;
+            client_info = GetWin32ClientInfo();
+            saved_data = client_info->dwHookData;
+            cwpr.lResult = cwpr32->lResult;
+            cwpr.hwnd = LongToHandle(cwpr32->hwnd);
+            cwpr.message = cwpr32->message;
+            cwpr.wParam = cwpr32->wParam;
+            cwpr.lParam = hook_message_lparam_32to64(cwpr32->message, cwpr32->wParam, cwpr32->lParam, &data);
+            client_info->dwHookData = cwpr.lResult;
+            NtUserMessageCall(cwpr.hwnd, cwpr.message, cwpr.wParam, cwpr.lParam,
+                              (ULONG_PTR)&result, FNID_CALLWNDPROCRET, ansi);
+            client_info->dwHookData = saved_data;
+            return (NTSTATUS)result;
+        }
+
         case WH_JOURNALRECORD:
         case WH_JOURNALPLAYBACK:
         case WH_DEBUG:
