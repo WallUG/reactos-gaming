@@ -303,20 +303,20 @@ Falta ver en una captura, con la ventana abierta, que el área de cliente ya se 
   - Notepad amd64 se ve bien (`/tmp/opencode/wow64-sx/09-after.png`);
   - ningún servicio sin thunk y ningún `Fatal System Error`.
 
-**Pendiente:**
+**Cuarta tanda** (`68e964de4b7`..`49fac345ff4`):
 
-1. Las cadenas `WH_CALLWNDPROC(RET)` desde 32 bits (`CallNextHookEx` devuelve 0 sin seguirlas, igual que en LiberNT).
-2. **USER a mano** que falta (`gen_wow64win.py --report` da la lista completa):
-   - `SystemParametersInfo`, `ThunkedMenuItemInfo`/`ThunkedMenuInfo`, `TranslateAccelerator` y `DrawCaptionTemp`;
-   - `GetMenuBarInfo`, `GetComboBoxInfo`, `GetCursorInfo`, `GetGUIThreadInfo`, `TrackMouseEvent` y `FlashWindowEx`;
-   - entrada: `SendInput`, `GetRawInputData`/`RegisterRawInputDevices` y `GetMouseMovePointsEx`;
-   - listas: `BuildHwndList` y `GetKeyboardLayoutList`;
-   - el portapapeles, y estaciones y escritorios (`OBJECT_ATTRIBUTES`).
-3. **GDI a mano:**
-   - `OpenDCW` y `GetOutlineTextMetricsInternalW`;
-   - `PolyPatBlt`, `PolyTextOutW` y `GetCharacterPlacementW`;
-   - impresión (`StartDoc`, `ResetDC`) y `EnumObjects`;
-   - DirectDraw/D3D/D3DKMT (LiberNT tiene 107 en `d3dkmt.c`).
-4. Callbacks de DDE, UMPD e IMM, que aún devuelven error a win32k.
-5. **Excepción de primera oportunidad sin explicar:** `RtlpImageNtHeaderEx+0x53` de la ntdll de 32 bits (0x7C9577A3), una vez por proceso GUI de 32 bits, durante el pintado no cliente. El SEH interno la recoge; falta ver con GDB quién pasa una base de módulo inválida.
-6. Lo anterior: atributos de `NtCreateUserProcess` sin soportar, el bugcheck 0x1E de `MiDoPoolCopy`, la copia de `BASE_STATIC_SERVER_DATA` y el arranque de APs en amd64.
+- `68e964de4b7`, `cd7bd49d915` y `870641ad777`: la user32 de 32 bits consulta a win32k menús, `SERVERINFO` e iconos; `SystemParametersInfo`, entrada y texto; `wow64ui` cubre esas rutas. `60e820da30d` añade los callbacks DDE, OBM, UMPD e IME, y `ae22e278406` incluye las DLL de carga diferida de GUI en `SysWOW64` y valida su cierre de imports.
+- `49fac345ff4`: la cadena `WH_CALLWNDPROC(RET)` ya sigue a `NextObj` y actualiza también `pti->sphkCurrent`, como LiberNT `d2183f32311`. El thunk usa `NtUserMessageCall` con `FNID_CALLWNDPROC`/`FNID_CALLWNDPROCRET`, como la user32 nativa, y reconstruye el `lParam` de los mensajes con estructuras que cambian de tamaño.
+
+**Validado** (evidencia final en `/tmp/opencode/wow64-hook-final/`):
+
+- `WH_CALLWNDPROC` y `WH_CALLWNDPROCRET`: la cadena interior se ejecuta y devuelve 0x77 en amd64 nativo y en WoW64; la clase, la ventana y los demás ganchos siguen funcionando.
+- `wow64msg` da `timer=48`, botón válido y `destroyed=1`; `wow64gdi` y `wow64ui` dan 0 fallos, y Notepad amd64 se ve bien. No hay `Fatal System Error` ni servicios sin thunk en la ejecución.
+- `RtlpImageNtHeaderEx` ya no aparece tras incluir las DLL de carga diferida de GUI.
+
+**Pendiente actualizado:**
+
+1. `WM_WINDOWPOSCHANGING`: `WINDOWPOS.cx` llega como 0 al gancho interior aunque `SetWindowPos` deja la ventana a 280 píxeles. Ocurre también en amd64 nativo, así que no es una conversión de WoW64. Hay que seguir la mutación del mensaje entre `co_WinPosDoWinPosChanging`, `co_WinPosDoNCCALCSize` y `co_HOOK_CallHooks`, sin tocar la cadena ya corregida.
+2. Los thunks restantes de `gen_wow64win.py --report`, entrada avanzada, portapapeles, estaciones/escritorios y DirectDraw/D3D/D3DKMT.
+3. `TranslateAccelerator` devuelve 0 también en amd64 nativo; es un comportamiento compartido de ReactOS, no un fallo específico de WoW64.
+4. Lo anterior: atributos de `NtCreateUserProcess` sin soportar, el bugcheck 0x1E de `MiDoPoolCopy`, la copia de `BASE_STATIC_SERVER_DATA` y el arranque de APs en amd64.
