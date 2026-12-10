@@ -330,8 +330,29 @@ USER/GDI/IMM pequeños; Raw Input nativo y sus thunks; D3DKMT mínimo;
 DirectDraw/D3D heredado; shims/atributos y aplicaciones; UMPD, SMP y 16-bit como
 proyectos separados.
 
-La próxima vertical slice de bajo riesgo es endurecer la captura nativa de
-`NtGdiOpenDCW` y añadir una prueba directa en ambos modos. Después siguen los
-cinco thunks IMM con layout distinto. Raw Input y D3DKMT no deben empezarse solo
-copiando thunks: el primero sigue siendo stub nativo y el segundo no tiene las
-exportaciones `win32u` necesarias en este árbol.
+La próxima vertical slice de bajo riesgo son los cinco thunks IMM con layout
+distinto. Raw Input y D3DKMT no deben empezarse solo copiando thunks: el primero
+sigue siendo stub nativo y el segundo no tiene las exportaciones `win32u`
+necesarias en este árbol.
+
+**Primera mejora del inventario** (`0f2b8a26731`):
+
+- `NtGdiOpenDCW` captura la `UNICODE_STRING` antes de sondear y copiar su buffer,
+  como LiberNT, para que otro hilo no pueda cambiar `Buffer`/`Length` entre ambas
+  operaciones. No se importaron sus cambios DCE ni otros ajenos a esta captura.
+- `SysWOW64` incluye ahora `win32u.dll`: sus stubs i386 ya usan la transición
+  `TEB32->WOW32Reserved`, pero el módulo faltaba en el manifiesto. El build valida
+  67 archivos PE32/i386 y `LoadLibrary("win32u.dll")` funciona en WoW64.
+- `wow64gdi` añade ocho comprobaciones: `CreateDCW`, tecnología y cierre; carga y
+  exportación de `win32u`; llamada directa a `NtGdiOpenDCW`, `dhpdev` y cierre; y
+  rechazo de un buffer en 0x1. Usa `LoadLibrary`, porque gdi32 enlaza los stubs
+  estáticos `win32ksys` y no garantiza que el DLL esté cargado.
+
+**Validado** (evidencia en `/tmp/opencode/wow64-opendcw-final/`):
+
+- `gdi64.exe` y `wow64gdi.exe` terminan con 0 fallos en sus 51 comprobaciones;
+  `NtGdiOpenDCW("DISPLAY")` devuelve HDC y `dhpdev`, y el buffer inválido devuelve
+  NULL en ambos modos sin bugcheck.
+- `wow64msg` da `timer=48` y `destroyed=1`; `wow64ui` da 0 fallos. Notepad amd64
+  sigue abierto con Aster en `05-after.png`, sin `Fatal System Error` ni errores
+  de UXTHEME.
