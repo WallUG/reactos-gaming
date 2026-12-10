@@ -7,20 +7,28 @@
  * sdk/include/psdk/ntgdi.h and win32ss/w32ksvc32.h: do not edit. Each service
  * here takes only handles (sign extended), numbers, FLOATs and pointers to
  * data of the same layout in i386 and amd64, and returns a number or a handle;
- * it is called with those ABI types. 355 services; the others have a thunk
+ * it is called with those ABI types. 397 services; the others have a thunk
  * written by hand (user.c, gdi.c) or raise the stub exception.
  */
 
 #include "wow64win.h"
 
+C_ASSERT(sizeof(BLENDFUNCTION) == sizeof(ULONG));
+
 LONG NTAPI NtGdiAbortDoc(HANDLE);
 LONG NTAPI NtGdiAbortPath(HANDLE);
+LONG NTAPI NtGdiAddRemoteFontToDC(HANDLE, PVOID, ULONG, PVOID);
+HANDLE NTAPI NtGdiAddFontMemResourceEx(PVOID, ULONG, PVOID, ULONG, PVOID);
+LONG NTAPI NtGdiRemoveMergeFont(HANDLE, PVOID);
+LONG NTAPI NtGdiAlphaBlend(HANDLE, LONG, LONG, LONG, LONG, HANDLE, LONG, LONG, LONG, LONG, BLENDFUNCTION, HANDLE);
 LONG NTAPI NtGdiAngleArc(HANDLE, LONG, LONG, ULONG, ULONG, ULONG);
 LONG NTAPI NtGdiAnyLinkedFonts(VOID);
 LONG NTAPI NtGdiFontIsLinked(HANDLE);
+LONG NTAPI NtGdiArcInternal(LONG, HANDLE, LONG, LONG, LONG, LONG, LONG, LONG, LONG, LONG);
 LONG NTAPI NtGdiBeginPath(HANDLE);
 LONG NTAPI NtGdiBitBlt(HANDLE, LONG, LONG, LONG, LONG, HANDLE, LONG, LONG, ULONG, ULONG, ULONG);
 LONG NTAPI NtGdiCancelDC(HANDLE);
+LONG NTAPI NtGdiCheckBitmapBits(HANDLE, HANDLE, PVOID, ULONG, ULONG, ULONG, ULONG, PVOID);
 LONG NTAPI NtGdiCloseFigure(HANDLE);
 HANDLE NTAPI NtGdiClearBitmapAttributes(HANDLE, ULONG);
 HANDLE NTAPI NtGdiClearBrushAttributes(HANDLE, ULONG);
@@ -31,13 +39,17 @@ LONG NTAPI NtGdiComputeXformCoefficients(HANDLE);
 LONG NTAPI NtGdiConvertMetafileRect(HANDLE, PVOID);
 HANDLE NTAPI NtGdiCreateBitmap(LONG, LONG, ULONG, ULONG, PVOID);
 HANDLE NTAPI NtGdiCreateClientObj(ULONG);
+HANDLE NTAPI NtGdiCreateColorSpace(PVOID);
+HANDLE NTAPI NtGdiCreateColorTransform(HANDLE, PVOID, PVOID, ULONG, PVOID, ULONG, PVOID, ULONG);
 HANDLE NTAPI NtGdiCreateCompatibleBitmap(HANDLE, LONG, LONG);
 HANDLE NTAPI NtGdiCreateCompatibleDC(HANDLE);
+HANDLE NTAPI NtGdiCreateDIBBrush(PVOID, ULONG, ULONG, LONG, LONG, PVOID);
 HANDLE NTAPI NtGdiCreateDIBitmapInternal(HANDLE, LONG, LONG, ULONG, PVOID, PVOID, ULONG, ULONG, ULONG, ULONG, HANDLE);
 HANDLE NTAPI NtGdiCreateEllipticRgn(LONG, LONG, LONG, LONG);
 HANDLE NTAPI NtGdiCreateHalftonePalette(HANDLE);
 HANDLE NTAPI NtGdiCreateHatchBrushInternal(ULONG, ULONG, LONG);
 HANDLE NTAPI NtGdiCreateMetafileDC(HANDLE);
+HANDLE NTAPI NtGdiCreatePaletteInternal(PVOID, ULONG);
 HANDLE NTAPI NtGdiCreatePatternBrushInternal(HANDLE, LONG, LONG);
 HANDLE NTAPI NtGdiCreatePen(LONG, LONG, ULONG, HANDLE);
 HANDLE NTAPI NtGdiCreateRectRgn(LONG, LONG, LONG, LONG);
@@ -55,6 +67,7 @@ HANDLE NTAPI NtGdiDdGetDxHandle(HANDLE, HANDLE, LONG);
 LONG NTAPI NtGdiDdReenableDirectDrawObject(HANDLE, PVOID);
 LONG NTAPI NtGdiDdReleaseDC(HANDLE);
 LONG NTAPI NtGdiDdResetVisrgn(HANDLE, HANDLE);
+LONG NTAPI NtGdiDdSetGammaRamp(HANDLE, HANDLE, PVOID);
 ULONG NTAPI NtGdiDdCreateSurfaceEx(HANDLE, HANDLE, ULONG);
 LONG NTAPI NtGdiDdUnattachSurface(HANDLE, HANDLE);
 ULONG NTAPI NtGdiDvpReleaseNotification(HANDLE, HANDLE);
@@ -63,6 +76,7 @@ LONG NTAPI NtGdiDeleteColorSpace(HANDLE);
 LONG NTAPI NtGdiDeleteColorTransform(HANDLE, HANDLE);
 LONG NTAPI NtGdiDeleteObjectApp(HANDLE);
 LONG NTAPI NtGdiDoBanding(HANDLE, LONG, PVOID, PVOID);
+LONG NTAPI NtGdiDoPalette(HANDLE, ULONG, ULONG, PVOID, ULONG, LONG);
 LONG NTAPI NtGdiDrawEscape(HANDLE, LONG, LONG, PVOID);
 LONG NTAPI NtGdiEllipse(HANDLE, LONG, LONG, LONG, LONG);
 LONG NTAPI NtGdiEnableEudc(LONG);
@@ -81,13 +95,17 @@ LONG NTAPI NtGdiFillPath(HANDLE);
 LONG NTAPI NtGdiFillRgn(HANDLE, HANDLE, HANDLE);
 LONG NTAPI NtGdiFlattenPath(HANDLE);
 LONG NTAPI NtGdiFlush(VOID);
+LONG NTAPI NtGdiForceUFIMapping(HANDLE, PVOID);
 LONG NTAPI NtGdiFrameRgn(HANDLE, HANDLE, HANDLE, LONG, LONG);
 LONG NTAPI NtGdiGetAndSetDCDword(HANDLE, ULONG, ULONG, PVOID);
 LONG NTAPI NtGdiGetAppClipBox(HANDLE, PVOID);
 LONG NTAPI NtGdiGetBitmapBits(HANDLE, ULONG, PVOID);
 LONG NTAPI NtGdiGetBitmapDimension(HANDLE, PVOID);
 ULONG NTAPI NtGdiGetBoundsRect(HANDLE, PVOID, ULONG);
+LONG NTAPI NtGdiGetCharABCWidthsW(HANDLE, ULONG, ULONG, PVOID, ULONG, PVOID);
 ULONG NTAPI NtGdiGetCharSet(HANDLE);
+LONG NTAPI NtGdiGetCharWidthW(HANDLE, ULONG, ULONG, PVOID, ULONG, PVOID);
+LONG NTAPI NtGdiGetCharWidthInfo(HANDLE, PVOID);
 LONG NTAPI NtGdiGetColorAdjustment(HANDLE, PVOID);
 ULONG_PTR NTAPI NtGdiGetColorSpaceforBitmap(HANDLE);
 LONG NTAPI NtGdiGetDCDword(HANDLE, ULONG, PVOID);
@@ -95,11 +113,17 @@ HANDLE NTAPI NtGdiGetDCforBitmap(HANDLE);
 HANDLE NTAPI NtGdiGetDCObject(HANDLE, LONG);
 LONG NTAPI NtGdiGetDCPoint(HANDLE, ULONG, PVOID);
 LONG NTAPI NtGdiGetDeviceCaps(HANDLE, LONG);
+LONG NTAPI NtGdiGetDeviceGammaRamp(HANDLE, PVOID);
+LONG NTAPI NtGdiGetDeviceCapsAll(HANDLE, PVOID);
 LONG NTAPI NtGdiGetDIBitsInternal(HANDLE, HANDLE, ULONG, ULONG, PVOID, PVOID, ULONG, ULONG, ULONG);
 ULONG NTAPI NtGdiGetEudcTimeStampEx(PVOID, ULONG, LONG);
+ULONG NTAPI NtGdiGetFontData(HANDLE, ULONG, ULONG, PVOID, ULONG);
+LONG NTAPI NtGdiGetFontResourceInfoInternalW(PVOID, ULONG, ULONG, ULONG, PVOID, PVOID, ULONG);
 ULONG NTAPI NtGdiGetGlyphIndicesW(HANDLE, PVOID, LONG, PVOID, ULONG);
 ULONG NTAPI NtGdiGetGlyphIndicesWInternal(HANDLE, PVOID, LONG, PVOID, ULONG, LONG);
+ULONG NTAPI NtGdiGetGlyphOutline(HANDLE, ULONG, ULONG, PVOID, ULONG, PVOID, PVOID, LONG);
 ULONG NTAPI NtGdiGetKerningPairs(HANDLE, ULONG, PVOID);
+LONG NTAPI NtGdiGetLinkedUFIs(HANDLE, PVOID, LONG);
 LONG NTAPI NtGdiGetMiterLimit(HANDLE, PVOID);
 LONG NTAPI NtGdiGetMonitorID(HANDLE, ULONG, PVOID);
 ULONG NTAPI NtGdiGetNearestColor(HANDLE, ULONG);
@@ -108,6 +132,7 @@ HANDLE NTAPI NtGdiGetObjectBitmapHandle(HANDLE, PVOID);
 LONG NTAPI NtGdiGetPath(HANDLE, PVOID, PVOID, LONG);
 ULONG NTAPI NtGdiGetPixel(HANDLE, LONG, LONG);
 LONG NTAPI NtGdiGetRandomRgn(HANDLE, HANDLE, LONG);
+LONG NTAPI NtGdiGetRasterizerCaps(PVOID, ULONG);
 ULONG NTAPI NtGdiGetRegionData(HANDLE, ULONG, PVOID);
 LONG NTAPI NtGdiGetRgnBox(HANDLE, PVOID);
 ULONG NTAPI NtGdiGetServerMetaFileBits(HANDLE, ULONG, PVOID, PVOID, PVOID, PVOID, PVOID);
@@ -123,6 +148,8 @@ LONG NTAPI NtGdiGetTextMetricsW(HANDLE, PVOID, ULONG);
 LONG NTAPI NtGdiGetTransform(HANDLE, ULONG, PVOID);
 ULONG NTAPI NtGdiGetEmbedFonts(VOID);
 ULONG NTAPI NtGdiGetFontUnicodeRanges(HANDLE, PVOID);
+LONG NTAPI NtGdiGradientFill(HANDLE, PVOID, ULONG, PVOID, ULONG, ULONG);
+LONG NTAPI NtGdiIcmBrushInfo(HANDLE, HANDLE, PVOID, PVOID, PVOID, PVOID, PVOID, ULONG);
 LONG NTAPI NtGdiInitSpool(VOID);
 LONG NTAPI NtGdiIntersectClipRect(HANDLE, LONG, LONG, LONG, LONG);
 LONG NTAPI NtGdiInvertRgn(HANDLE, HANDLE);
@@ -167,10 +194,12 @@ HANDLE NTAPI NtGdiSetBrushAttributes(HANDLE, ULONG);
 LONG NTAPI NtGdiSetBrushOrg(HANDLE, LONG, LONG, PVOID);
 LONG NTAPI NtGdiSetColorAdjustment(HANDLE, PVOID);
 LONG NTAPI NtGdiSetColorSpace(HANDLE, HANDLE);
+LONG NTAPI NtGdiSetDeviceGammaRamp(HANDLE, PVOID);
 LONG NTAPI NtGdiSetDIBitsToDeviceInternal(HANDLE, LONG, LONG, ULONG, ULONG, LONG, LONG, ULONG, ULONG, PVOID, PVOID, ULONG, ULONG, ULONG, LONG, HANDLE);
 ULONG NTAPI NtGdiSetFontEnumeration(ULONG);
 LONG NTAPI NtGdiSetFontXform(HANDLE, ULONG, ULONG);
 LONG NTAPI NtGdiSetIcmMode(HANDLE, ULONG, ULONG);
+LONG NTAPI NtGdiSetLinkedUFIs(HANDLE, PVOID, ULONG);
 LONG NTAPI NtGdiSetMetaRgn(HANDLE);
 LONG NTAPI NtGdiSetMiterLimit(HANDLE, ULONG, PVOID);
 LONG NTAPI NtGdiGetDeviceWidth(HANDLE);
@@ -193,6 +222,7 @@ LONG NTAPI NtGdiSwapBuffers(HANDLE);
 LONG NTAPI NtGdiTransformPoints(HANDLE, PVOID, PVOID, LONG, LONG);
 LONG NTAPI NtGdiTransparentBlt(HANDLE, LONG, LONG, LONG, LONG, HANDLE, LONG, LONG, LONG, LONG, ULONG);
 LONG NTAPI NtGdiUnloadPrinterDriver(PVOID, ULONG);
+LONG NTAPI NtGdiUnmapMemFont(PVOID);
 LONG NTAPI NtGdiUnrealizeObject(HANDLE);
 LONG NTAPI NtGdiUpdateColors(HANDLE);
 LONG NTAPI NtGdiWidenPath(HANDLE);
@@ -204,6 +234,7 @@ LONG NTAPI NtGdiEngMarkBandingSurface(HANDLE);
 LONG NTAPI NtGdiHT_Get8BPPFormatPalette(PVOID, ULONG, ULONG, ULONG);
 LONG NTAPI NtGdiHT_Get8BPPMaskPalette(PVOID, LONG, ULONG, ULONG, ULONG, ULONG);
 LONG NTAPI NtGdiUpdateTransform(HANDLE);
+LONG NTAPI NtGdiGetFontFamilyInfo(HANDLE, PVOID, PVOID, PVOID);
 
 NTSTATUS WINAPI wow64_NtGdiAbortDoc(UINT *args)
 {
@@ -215,6 +246,51 @@ NTSTATUS WINAPI wow64_NtGdiAbortPath(UINT *args)
 {
     HANDLE a0 = get_handle(&args);
     return (NTSTATUS)NtGdiAbortPath(a0);
+}
+
+NTSTATUS WINAPI wow64_NtGdiAddRemoteFontToDC(UINT *args)
+{
+    HANDLE a0 = get_handle(&args);
+    PVOID a1 = get_ptr(&args);
+    ULONG a2 = get_ulong(&args);
+    PVOID a3 = get_ptr(&args);
+    return (NTSTATUS)NtGdiAddRemoteFontToDC(a0, a1, a2, a3);
+}
+
+NTSTATUS WINAPI wow64_NtGdiAddFontMemResourceEx(UINT *args)
+{
+    PVOID a0 = get_ptr(&args);
+    ULONG a1 = get_ulong(&args);
+    PVOID a2 = get_ptr(&args);
+    ULONG a3 = get_ulong(&args);
+    PVOID a4 = get_ptr(&args);
+    return HandleToUlong(NtGdiAddFontMemResourceEx(a0, a1, a2, a3, a4));
+}
+
+NTSTATUS WINAPI wow64_NtGdiRemoveMergeFont(UINT *args)
+{
+    HANDLE a0 = get_handle(&args);
+    PVOID a1 = get_ptr(&args);
+    return (NTSTATUS)NtGdiRemoveMergeFont(a0, a1);
+}
+
+NTSTATUS WINAPI wow64_NtGdiAlphaBlend(UINT *args)
+{
+    HANDLE a0 = get_handle(&args);
+    LONG a1 = (LONG)get_ulong(&args);
+    LONG a2 = (LONG)get_ulong(&args);
+    LONG a3 = (LONG)get_ulong(&args);
+    LONG a4 = (LONG)get_ulong(&args);
+    HANDLE a5 = get_handle(&args);
+    LONG a6 = (LONG)get_ulong(&args);
+    LONG a7 = (LONG)get_ulong(&args);
+    LONG a8 = (LONG)get_ulong(&args);
+    LONG a9 = (LONG)get_ulong(&args);
+    ULONG b10 = get_ulong(&args);
+    BLENDFUNCTION a10;
+    HANDLE a11 = get_handle(&args);
+    memcpy(&a10, &b10, sizeof(a10));
+    return (NTSTATUS)NtGdiAlphaBlend(a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11);
 }
 
 NTSTATUS WINAPI wow64_NtGdiAngleArc(UINT *args)
@@ -238,6 +314,21 @@ NTSTATUS WINAPI wow64_NtGdiFontIsLinked(UINT *args)
 {
     HANDLE a0 = get_handle(&args);
     return (NTSTATUS)NtGdiFontIsLinked(a0);
+}
+
+NTSTATUS WINAPI wow64_NtGdiArcInternal(UINT *args)
+{
+    LONG a0 = (LONG)get_ulong(&args);
+    HANDLE a1 = get_handle(&args);
+    LONG a2 = (LONG)get_ulong(&args);
+    LONG a3 = (LONG)get_ulong(&args);
+    LONG a4 = (LONG)get_ulong(&args);
+    LONG a5 = (LONG)get_ulong(&args);
+    LONG a6 = (LONG)get_ulong(&args);
+    LONG a7 = (LONG)get_ulong(&args);
+    LONG a8 = (LONG)get_ulong(&args);
+    LONG a9 = (LONG)get_ulong(&args);
+    return (NTSTATUS)NtGdiArcInternal(a0, a1, a2, a3, a4, a5, a6, a7, a8, a9);
 }
 
 NTSTATUS WINAPI wow64_NtGdiBeginPath(UINT *args)
@@ -266,6 +357,19 @@ NTSTATUS WINAPI wow64_NtGdiCancelDC(UINT *args)
 {
     HANDLE a0 = get_handle(&args);
     return (NTSTATUS)NtGdiCancelDC(a0);
+}
+
+NTSTATUS WINAPI wow64_NtGdiCheckBitmapBits(UINT *args)
+{
+    HANDLE a0 = get_handle(&args);
+    HANDLE a1 = get_handle(&args);
+    PVOID a2 = get_ptr(&args);
+    ULONG a3 = get_ulong(&args);
+    ULONG a4 = get_ulong(&args);
+    ULONG a5 = get_ulong(&args);
+    ULONG a6 = get_ulong(&args);
+    PVOID a7 = get_ptr(&args);
+    return (NTSTATUS)NtGdiCheckBitmapBits(a0, a1, a2, a3, a4, a5, a6, a7);
 }
 
 NTSTATUS WINAPI wow64_NtGdiCloseFigure(UINT *args)
@@ -345,6 +449,25 @@ NTSTATUS WINAPI wow64_NtGdiCreateClientObj(UINT *args)
     return HandleToUlong(NtGdiCreateClientObj(a0));
 }
 
+NTSTATUS WINAPI wow64_NtGdiCreateColorSpace(UINT *args)
+{
+    PVOID a0 = get_ptr(&args);
+    return HandleToUlong(NtGdiCreateColorSpace(a0));
+}
+
+NTSTATUS WINAPI wow64_NtGdiCreateColorTransform(UINT *args)
+{
+    HANDLE a0 = get_handle(&args);
+    PVOID a1 = get_ptr(&args);
+    PVOID a2 = get_ptr(&args);
+    ULONG a3 = get_ulong(&args);
+    PVOID a4 = get_ptr(&args);
+    ULONG a5 = get_ulong(&args);
+    PVOID a6 = get_ptr(&args);
+    ULONG a7 = get_ulong(&args);
+    return HandleToUlong(NtGdiCreateColorTransform(a0, a1, a2, a3, a4, a5, a6, a7));
+}
+
 NTSTATUS WINAPI wow64_NtGdiCreateCompatibleBitmap(UINT *args)
 {
     HANDLE a0 = get_handle(&args);
@@ -357,6 +480,17 @@ NTSTATUS WINAPI wow64_NtGdiCreateCompatibleDC(UINT *args)
 {
     HANDLE a0 = get_handle(&args);
     return HandleToUlong(NtGdiCreateCompatibleDC(a0));
+}
+
+NTSTATUS WINAPI wow64_NtGdiCreateDIBBrush(UINT *args)
+{
+    PVOID a0 = get_ptr(&args);
+    ULONG a1 = get_ulong(&args);
+    ULONG a2 = get_ulong(&args);
+    LONG a3 = (LONG)get_ulong(&args);
+    LONG a4 = (LONG)get_ulong(&args);
+    PVOID a5 = get_ptr(&args);
+    return HandleToUlong(NtGdiCreateDIBBrush(a0, a1, a2, a3, a4, a5));
 }
 
 NTSTATUS WINAPI wow64_NtGdiCreateDIBitmapInternal(UINT *args)
@@ -402,6 +536,13 @@ NTSTATUS WINAPI wow64_NtGdiCreateMetafileDC(UINT *args)
 {
     HANDLE a0 = get_handle(&args);
     return HandleToUlong(NtGdiCreateMetafileDC(a0));
+}
+
+NTSTATUS WINAPI wow64_NtGdiCreatePaletteInternal(UINT *args)
+{
+    PVOID a0 = get_ptr(&args);
+    ULONG a1 = get_ulong(&args);
+    return HandleToUlong(NtGdiCreatePaletteInternal(a0, a1));
 }
 
 NTSTATUS WINAPI wow64_NtGdiCreatePatternBrushInternal(UINT *args)
@@ -532,6 +673,14 @@ NTSTATUS WINAPI wow64_NtGdiDdResetVisrgn(UINT *args)
     return (NTSTATUS)NtGdiDdResetVisrgn(a0, a1);
 }
 
+NTSTATUS WINAPI wow64_NtGdiDdSetGammaRamp(UINT *args)
+{
+    HANDLE a0 = get_handle(&args);
+    HANDLE a1 = get_handle(&args);
+    PVOID a2 = get_ptr(&args);
+    return (NTSTATUS)NtGdiDdSetGammaRamp(a0, a1, a2);
+}
+
 NTSTATUS WINAPI wow64_NtGdiDdCreateSurfaceEx(UINT *args)
 {
     HANDLE a0 = get_handle(&args);
@@ -586,6 +735,17 @@ NTSTATUS WINAPI wow64_NtGdiDoBanding(UINT *args)
     PVOID a2 = get_ptr(&args);
     PVOID a3 = get_ptr(&args);
     return (NTSTATUS)NtGdiDoBanding(a0, a1, a2, a3);
+}
+
+NTSTATUS WINAPI wow64_NtGdiDoPalette(UINT *args)
+{
+    HANDLE a0 = get_handle(&args);
+    ULONG a1 = get_ulong(&args);
+    ULONG a2 = get_ulong(&args);
+    PVOID a3 = get_ptr(&args);
+    ULONG a4 = get_ulong(&args);
+    LONG a5 = (LONG)get_ulong(&args);
+    return (NTSTATUS)NtGdiDoPalette(a0, a1, a2, a3, a4, a5);
 }
 
 NTSTATUS WINAPI wow64_NtGdiDrawEscape(UINT *args)
@@ -741,6 +901,13 @@ NTSTATUS WINAPI wow64_NtGdiFlush(UINT *args)
     return (NTSTATUS)NtGdiFlush();
 }
 
+NTSTATUS WINAPI wow64_NtGdiForceUFIMapping(UINT *args)
+{
+    HANDLE a0 = get_handle(&args);
+    PVOID a1 = get_ptr(&args);
+    return (NTSTATUS)NtGdiForceUFIMapping(a0, a1);
+}
+
 NTSTATUS WINAPI wow64_NtGdiFrameRgn(UINT *args)
 {
     HANDLE a0 = get_handle(&args);
@@ -790,10 +957,39 @@ NTSTATUS WINAPI wow64_NtGdiGetBoundsRect(UINT *args)
     return (NTSTATUS)NtGdiGetBoundsRect(a0, a1, a2);
 }
 
+NTSTATUS WINAPI wow64_NtGdiGetCharABCWidthsW(UINT *args)
+{
+    HANDLE a0 = get_handle(&args);
+    ULONG a1 = get_ulong(&args);
+    ULONG a2 = get_ulong(&args);
+    PVOID a3 = get_ptr(&args);
+    ULONG a4 = get_ulong(&args);
+    PVOID a5 = get_ptr(&args);
+    return (NTSTATUS)NtGdiGetCharABCWidthsW(a0, a1, a2, a3, a4, a5);
+}
+
 NTSTATUS WINAPI wow64_NtGdiGetCharSet(UINT *args)
 {
     HANDLE a0 = get_handle(&args);
     return (NTSTATUS)NtGdiGetCharSet(a0);
+}
+
+NTSTATUS WINAPI wow64_NtGdiGetCharWidthW(UINT *args)
+{
+    HANDLE a0 = get_handle(&args);
+    ULONG a1 = get_ulong(&args);
+    ULONG a2 = get_ulong(&args);
+    PVOID a3 = get_ptr(&args);
+    ULONG a4 = get_ulong(&args);
+    PVOID a5 = get_ptr(&args);
+    return (NTSTATUS)NtGdiGetCharWidthW(a0, a1, a2, a3, a4, a5);
+}
+
+NTSTATUS WINAPI wow64_NtGdiGetCharWidthInfo(UINT *args)
+{
+    HANDLE a0 = get_handle(&args);
+    PVOID a1 = get_ptr(&args);
+    return (NTSTATUS)NtGdiGetCharWidthInfo(a0, a1);
 }
 
 NTSTATUS WINAPI wow64_NtGdiGetColorAdjustment(UINT *args)
@@ -845,6 +1041,20 @@ NTSTATUS WINAPI wow64_NtGdiGetDeviceCaps(UINT *args)
     return (NTSTATUS)NtGdiGetDeviceCaps(a0, a1);
 }
 
+NTSTATUS WINAPI wow64_NtGdiGetDeviceGammaRamp(UINT *args)
+{
+    HANDLE a0 = get_handle(&args);
+    PVOID a1 = get_ptr(&args);
+    return (NTSTATUS)NtGdiGetDeviceGammaRamp(a0, a1);
+}
+
+NTSTATUS WINAPI wow64_NtGdiGetDeviceCapsAll(UINT *args)
+{
+    HANDLE a0 = get_handle(&args);
+    PVOID a1 = get_ptr(&args);
+    return (NTSTATUS)NtGdiGetDeviceCapsAll(a0, a1);
+}
+
 NTSTATUS WINAPI wow64_NtGdiGetDIBitsInternal(UINT *args)
 {
     HANDLE a0 = get_handle(&args);
@@ -865,6 +1075,28 @@ NTSTATUS WINAPI wow64_NtGdiGetEudcTimeStampEx(UINT *args)
     ULONG a1 = get_ulong(&args);
     LONG a2 = (LONG)get_ulong(&args);
     return (NTSTATUS)NtGdiGetEudcTimeStampEx(a0, a1, a2);
+}
+
+NTSTATUS WINAPI wow64_NtGdiGetFontData(UINT *args)
+{
+    HANDLE a0 = get_handle(&args);
+    ULONG a1 = get_ulong(&args);
+    ULONG a2 = get_ulong(&args);
+    PVOID a3 = get_ptr(&args);
+    ULONG a4 = get_ulong(&args);
+    return (NTSTATUS)NtGdiGetFontData(a0, a1, a2, a3, a4);
+}
+
+NTSTATUS WINAPI wow64_NtGdiGetFontResourceInfoInternalW(UINT *args)
+{
+    PVOID a0 = get_ptr(&args);
+    ULONG a1 = get_ulong(&args);
+    ULONG a2 = get_ulong(&args);
+    ULONG a3 = get_ulong(&args);
+    PVOID a4 = get_ptr(&args);
+    PVOID a5 = get_ptr(&args);
+    ULONG a6 = get_ulong(&args);
+    return (NTSTATUS)NtGdiGetFontResourceInfoInternalW(a0, a1, a2, a3, a4, a5, a6);
 }
 
 NTSTATUS WINAPI wow64_NtGdiGetGlyphIndicesW(UINT *args)
@@ -888,12 +1120,33 @@ NTSTATUS WINAPI wow64_NtGdiGetGlyphIndicesWInternal(UINT *args)
     return (NTSTATUS)NtGdiGetGlyphIndicesWInternal(a0, a1, a2, a3, a4, a5);
 }
 
+NTSTATUS WINAPI wow64_NtGdiGetGlyphOutline(UINT *args)
+{
+    HANDLE a0 = get_handle(&args);
+    ULONG a1 = get_ulong(&args);
+    ULONG a2 = get_ulong(&args);
+    PVOID a3 = get_ptr(&args);
+    ULONG a4 = get_ulong(&args);
+    PVOID a5 = get_ptr(&args);
+    PVOID a6 = get_ptr(&args);
+    LONG a7 = (LONG)get_ulong(&args);
+    return (NTSTATUS)NtGdiGetGlyphOutline(a0, a1, a2, a3, a4, a5, a6, a7);
+}
+
 NTSTATUS WINAPI wow64_NtGdiGetKerningPairs(UINT *args)
 {
     HANDLE a0 = get_handle(&args);
     ULONG a1 = get_ulong(&args);
     PVOID a2 = get_ptr(&args);
     return (NTSTATUS)NtGdiGetKerningPairs(a0, a1, a2);
+}
+
+NTSTATUS WINAPI wow64_NtGdiGetLinkedUFIs(UINT *args)
+{
+    HANDLE a0 = get_handle(&args);
+    PVOID a1 = get_ptr(&args);
+    LONG a2 = (LONG)get_ulong(&args);
+    return (NTSTATUS)NtGdiGetLinkedUFIs(a0, a1, a2);
 }
 
 NTSTATUS WINAPI wow64_NtGdiGetMiterLimit(UINT *args)
@@ -955,6 +1208,13 @@ NTSTATUS WINAPI wow64_NtGdiGetRandomRgn(UINT *args)
     HANDLE a1 = get_handle(&args);
     LONG a2 = (LONG)get_ulong(&args);
     return (NTSTATUS)NtGdiGetRandomRgn(a0, a1, a2);
+}
+
+NTSTATUS WINAPI wow64_NtGdiGetRasterizerCaps(UINT *args)
+{
+    PVOID a0 = get_ptr(&args);
+    ULONG a1 = get_ulong(&args);
+    return (NTSTATUS)NtGdiGetRasterizerCaps(a0, a1);
 }
 
 NTSTATUS WINAPI wow64_NtGdiGetRegionData(UINT *args)
@@ -1082,6 +1342,30 @@ NTSTATUS WINAPI wow64_NtGdiGetFontUnicodeRanges(UINT *args)
     HANDLE a0 = get_handle(&args);
     PVOID a1 = get_ptr(&args);
     return (NTSTATUS)NtGdiGetFontUnicodeRanges(a0, a1);
+}
+
+NTSTATUS WINAPI wow64_NtGdiGradientFill(UINT *args)
+{
+    HANDLE a0 = get_handle(&args);
+    PVOID a1 = get_ptr(&args);
+    ULONG a2 = get_ulong(&args);
+    PVOID a3 = get_ptr(&args);
+    ULONG a4 = get_ulong(&args);
+    ULONG a5 = get_ulong(&args);
+    return (NTSTATUS)NtGdiGradientFill(a0, a1, a2, a3, a4, a5);
+}
+
+NTSTATUS WINAPI wow64_NtGdiIcmBrushInfo(UINT *args)
+{
+    HANDLE a0 = get_handle(&args);
+    HANDLE a1 = get_handle(&args);
+    PVOID a2 = get_ptr(&args);
+    PVOID a3 = get_ptr(&args);
+    PVOID a4 = get_ptr(&args);
+    PVOID a5 = get_ptr(&args);
+    PVOID a6 = get_ptr(&args);
+    ULONG a7 = get_ulong(&args);
+    return (NTSTATUS)NtGdiIcmBrushInfo(a0, a1, a2, a3, a4, a5, a6, a7);
 }
 
 NTSTATUS WINAPI wow64_NtGdiInitSpool(UINT *args)
@@ -1455,6 +1739,13 @@ NTSTATUS WINAPI wow64_NtGdiSetColorSpace(UINT *args)
     return (NTSTATUS)NtGdiSetColorSpace(a0, a1);
 }
 
+NTSTATUS WINAPI wow64_NtGdiSetDeviceGammaRamp(UINT *args)
+{
+    HANDLE a0 = get_handle(&args);
+    PVOID a1 = get_ptr(&args);
+    return (NTSTATUS)NtGdiSetDeviceGammaRamp(a0, a1);
+}
+
 NTSTATUS WINAPI wow64_NtGdiSetDIBitsToDeviceInternal(UINT *args)
 {
     HANDLE a0 = get_handle(&args);
@@ -1496,6 +1787,14 @@ NTSTATUS WINAPI wow64_NtGdiSetIcmMode(UINT *args)
     ULONG a1 = get_ulong(&args);
     ULONG a2 = get_ulong(&args);
     return (NTSTATUS)NtGdiSetIcmMode(a0, a1, a2);
+}
+
+NTSTATUS WINAPI wow64_NtGdiSetLinkedUFIs(UINT *args)
+{
+    HANDLE a0 = get_handle(&args);
+    PVOID a1 = get_ptr(&args);
+    ULONG a2 = get_ulong(&args);
+    return (NTSTATUS)NtGdiSetLinkedUFIs(a0, a1, a2);
 }
 
 NTSTATUS WINAPI wow64_NtGdiSetMetaRgn(UINT *args)
@@ -1694,6 +1993,12 @@ NTSTATUS WINAPI wow64_NtGdiUnloadPrinterDriver(UINT *args)
     return (NTSTATUS)NtGdiUnloadPrinterDriver(a0, a1);
 }
 
+NTSTATUS WINAPI wow64_NtGdiUnmapMemFont(UINT *args)
+{
+    PVOID a0 = get_ptr(&args);
+    return (NTSTATUS)NtGdiUnmapMemFont(a0);
+}
+
 NTSTATUS WINAPI wow64_NtGdiUnrealizeObject(UINT *args)
 {
     HANDLE a0 = get_handle(&args);
@@ -1762,6 +2067,15 @@ NTSTATUS WINAPI wow64_NtUserBlockInput(UINT *args)
     return (NTSTATUS)NtUserBlockInput(a0);
 }
 
+NTSTATUS WINAPI wow64_NtUserBuildNameList(UINT *args)
+{
+    HANDLE a0 = get_handle(&args);
+    ULONG a1 = get_ulong(&args);
+    PVOID a2 = get_ptr(&args);
+    PVOID a3 = get_ptr(&args);
+    return (NTSTATUS)NtUserBuildNameList(a0, a1, a2, a3);
+}
+
 NTSTATUS WINAPI wow64_NtUserChangeClipboardChain(UINT *args)
 {
     HANDLE a0 = get_handle(&args);
@@ -1817,6 +2131,13 @@ NTSTATUS WINAPI wow64_NtUserCloseWindowStation(UINT *args)
     return (NTSTATUS)NtUserCloseWindowStation(a0);
 }
 
+NTSTATUS WINAPI wow64_NtUserConvertMemHandle(UINT *args)
+{
+    PVOID a0 = get_ptr(&args);
+    ULONG a1 = get_ulong(&args);
+    return HandleToUlong(NtUserConvertMemHandle(a0, a1));
+}
+
 NTSTATUS WINAPI wow64_NtUserCopyAcceleratorTable(UINT *args)
 {
     HANDLE a0 = get_handle(&args);
@@ -1851,6 +2172,15 @@ NTSTATUS WINAPI wow64_NtUserCreateInputContext(UINT *args)
 {
     ULONG_PTR a0 = get_ulong(&args);
     return HandleToUlong(NtUserCreateInputContext(a0));
+}
+
+NTSTATUS WINAPI wow64_NtUserCreateLocalMemHandle(UINT *args)
+{
+    HANDLE a0 = get_handle(&args);
+    PVOID a1 = get_ptr(&args);
+    ULONG a2 = get_ulong(&args);
+    PVOID a3 = get_ptr(&args);
+    return (NTSTATUS)NtUserCreateLocalMemHandle(a0, a1, a2, a3);
 }
 
 NTSTATUS WINAPI wow64_NtUserDdeInitialize(UINT *args)
@@ -1915,6 +2245,17 @@ NTSTATUS WINAPI wow64_NtUserDisableThreadIme(UINT *args)
     return (NTSTATUS)NtUserDisableThreadIme(a0);
 }
 
+NTSTATUS WINAPI wow64_NtUserDragDetect(UINT *args)
+{
+    HANDLE a0 = get_handle(&args);
+    LONG x1 = (LONG)get_ulong(&args);
+    LONG y1 = (LONG)get_ulong(&args);
+    POINT a1;
+    a1.x = x1;
+    a1.y = y1;
+    return (NTSTATUS)NtUserDragDetect(a0, a1);
+}
+
 NTSTATUS WINAPI wow64_NtUserDragObject(UINT *args)
 {
     HANDLE a0 = get_handle(&args);
@@ -1932,6 +2273,22 @@ NTSTATUS WINAPI wow64_NtUserDrawAnimatedRects(UINT *args)
     PVOID a2 = get_ptr(&args);
     PVOID a3 = get_ptr(&args);
     return (NTSTATUS)NtUserDrawAnimatedRects(a0, a1, a2, a3);
+}
+
+NTSTATUS WINAPI wow64_NtUserDrawIconEx(UINT *args)
+{
+    HANDLE a0 = get_handle(&args);
+    LONG a1 = (LONG)get_ulong(&args);
+    LONG a2 = (LONG)get_ulong(&args);
+    HANDLE a3 = get_handle(&args);
+    LONG a4 = (LONG)get_ulong(&args);
+    LONG a5 = (LONG)get_ulong(&args);
+    ULONG a6 = get_ulong(&args);
+    HANDLE a7 = get_handle(&args);
+    ULONG a8 = get_ulong(&args);
+    LONG a9 = (LONG)get_ulong(&args);
+    PVOID a10 = get_ptr(&args);
+    return (NTSTATUS)NtUserDrawIconEx(a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10);
 }
 
 NTSTATUS WINAPI wow64_NtUserDrawMenuBarTemp(UINT *args)
@@ -2154,6 +2511,16 @@ NTSTATUS WINAPI wow64_NtUserGetMenuItemRect(UINT *args)
     return (NTSTATUS)NtUserGetMenuItemRect(a0, a1, a2, a3);
 }
 
+NTSTATUS WINAPI wow64_NtUserGetObjectInformation(UINT *args)
+{
+    HANDLE a0 = get_handle(&args);
+    ULONG a1 = get_ulong(&args);
+    PVOID a2 = get_ptr(&args);
+    ULONG a3 = get_ulong(&args);
+    PVOID a4 = get_ptr(&args);
+    return (NTSTATUS)NtUserGetObjectInformation(a0, a1, a2, a3, a4);
+}
+
 NTSTATUS WINAPI wow64_NtUserGetOpenClipboardWindow(UINT *args)
 {
     (void)args;
@@ -2171,6 +2538,15 @@ NTSTATUS WINAPI wow64_NtUserGetProcessWindowStation(UINT *args)
 {
     (void)args;
     return HandleToUlong(NtUserGetProcessWindowStation());
+}
+
+NTSTATUS WINAPI wow64_NtUserGetRawInputDeviceInfo(UINT *args)
+{
+    HANDLE a0 = get_handle(&args);
+    ULONG a1 = get_ulong(&args);
+    PVOID a2 = get_ptr(&args);
+    PVOID a3 = get_ptr(&args);
+    return (NTSTATUS)NtUserGetRawInputDeviceInfo(a0, a1, a2, a3);
 }
 
 NTSTATUS WINAPI wow64_NtUserGetThreadDesktop(UINT *args)
@@ -2576,6 +2952,15 @@ NTSTATUS WINAPI wow64_NtUserSetMenuFlagRtoL(UINT *args)
 {
     HANDLE a0 = get_handle(&args);
     return (NTSTATUS)NtUserSetMenuFlagRtoL(a0);
+}
+
+NTSTATUS WINAPI wow64_NtUserSetObjectInformation(UINT *args)
+{
+    HANDLE a0 = get_handle(&args);
+    ULONG a1 = get_ulong(&args);
+    PVOID a2 = get_ptr(&args);
+    ULONG a3 = get_ulong(&args);
+    return (NTSTATUS)NtUserSetObjectInformation(a0, a1, a2, a3);
 }
 
 NTSTATUS WINAPI wow64_NtUserSetProcessWindowStation(UINT *args)
@@ -3018,4 +3403,53 @@ NTSTATUS WINAPI wow64_NtGdiUpdateTransform(UINT *args)
 {
     HANDLE a0 = get_handle(&args);
     return (NTSTATUS)NtGdiUpdateTransform(a0);
+}
+
+NTSTATUS WINAPI wow64_NtGdiGetFontFamilyInfo(UINT *args)
+{
+    HANDLE a0 = get_handle(&args);
+    PVOID a1 = get_ptr(&args);
+    PVOID a2 = get_ptr(&args);
+    PVOID a3 = get_ptr(&args);
+    return (NTSTATUS)NtGdiGetFontFamilyInfo(a0, a1, a2, a3);
+}
+
+NTSTATUS WINAPI wow64_NtUserGetMonitorInfo(UINT *args)
+{
+    HANDLE a0 = get_handle(&args);
+    PVOID a1 = get_ptr(&args);
+    return (NTSTATUS)NtUserGetMonitorInfo(a0, a1);
+}
+
+NTSTATUS WINAPI wow64_NtUserMonitorFromPoint(UINT *args)
+{
+    LONG x0 = (LONG)get_ulong(&args);
+    LONG y0 = (LONG)get_ulong(&args);
+    POINT a0;
+    ULONG a1 = get_ulong(&args);
+    a0.x = x0;
+    a0.y = y0;
+    return HandleToUlong(NtUserMonitorFromPoint(a0, a1));
+}
+
+NTSTATUS WINAPI wow64_NtUserMonitorFromRect(UINT *args)
+{
+    PVOID a0 = get_ptr(&args);
+    ULONG a1 = get_ulong(&args);
+    return HandleToUlong(NtUserMonitorFromRect(a0, a1));
+}
+
+NTSTATUS WINAPI wow64_NtUserMonitorFromWindow(UINT *args)
+{
+    HANDLE a0 = get_handle(&args);
+    ULONG a1 = get_ulong(&args);
+    return HandleToUlong(NtUserMonitorFromWindow(a0, a1));
+}
+
+NTSTATUS WINAPI wow64_NtUserSetScrollBarInfo(UINT *args)
+{
+    HANDLE a0 = get_handle(&args);
+    LONG a1 = (LONG)get_ulong(&args);
+    PVOID a2 = get_ptr(&args);
+    return (NTSTATUS)NtUserSetScrollBarInfo(a0, a1, a2);
 }

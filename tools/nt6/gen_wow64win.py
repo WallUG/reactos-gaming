@@ -12,8 +12,10 @@
 # keeps its bits (on amd64 it travels in an XMM register). This script reads
 # the prototypes of win32ss/include/ntuser.h and sdk/include/psdk/ntgdi.h,
 # keeps the services of w32ksvc32.h (the order of the i386 stubs) whose every
-# parameter and return value falls into one of those kinds, checks that the
-# parameters fill the argument count of w32ksvc32.h, and writes their thunks.
+# parameter and return value falls into one of those kinds (also an enum, a
+# POINT by value in two slots, a 4-byte structure by value, and the PVOID
+# parameters listed in PLAIN_BUFFERS), checks that the parameters fill the
+# argument count of w32ksvc32.h, and writes their thunks.
 # Anything else (PVOID buffers, structures with pointers or handles, 64-bit
 # numbers, pointers returned) is left to a thunk written by hand in user.c or
 # gdi.c, or to the stub that raises an exception; the report says why.
@@ -30,7 +32,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 SVC = ROOT / 'win32ss/w32ksvc32.h'
-PROTO_HEADERS = [ROOT / 'win32ss/include/ntuser.h', ROOT / 'sdk/include/psdk/ntgdi.h']
+PROTO_HEADERS = [ROOT / 'win32ss/include/ntuser.h', ROOT / 'sdk/include/psdk/ntgdi.h',
+                 ROOT / 'win32ss/include/ntgdibad.h']
 HANDWRITTEN = [ROOT / 'dll/win32/wow64win/user.c', ROOT / 'dll/win32/wow64win/gdi.c']
 OUTPUT = ROOT / 'dll/win32/wow64win/generated.c'
 
@@ -73,7 +76,8 @@ SAFE_POINTEES = {
     'BLENDFUNCTION', 'SBDATA', 'FINDEXISTINGCURICONPARAM', 'RAWINPUTHEADER_NONE', 'GUID',
     'IMEINFO', 'STYLESTRUCT', 'MINMAXINFO', 'TPMPARAMS', 'SIZE_T_NONE', 'RTL_ATOM', 'LUID',
     'WINDOWINFO', 'GRADIENT_RECT', 'GRADIENT_TRIANGLE', 'WCRANGE', 'KBDLLHOOKSTRUCT_NONE',
-    'ACCEL',
+    'ACCEL', 'CHWIDTHINFO', 'DEVCAPS', 'RASTERIZER_STATUS', 'LOGCOLORSPACEEXW', 'FONT_FILE_INFO',
+    'UNIVERSAL_FONT_ID', 'SETSCROLLBARINFO', 'FONTFAMILYINFO',
 }
 # Pointer typedefs to one of the safe pointees
 POINTER_TYPEDEFS = {
@@ -104,7 +108,50 @@ POINTER_TYPEDEFS = {
     'LPGLYPHSET': 'GLYPHSET', 'PSBDATA': 'SBDATA', 'LPGUID': 'GUID', 'PWINDOWINFO': 'WINDOWINFO',
     'PGLYPHSET': 'GLYPHSET', 'PDESIGNVECTOR': 'DESIGNVECTOR', 'LPTPMPARAMS': 'TPMPARAMS',
     'PPOINTFIX': 'POINTFIX', 'PLUID': 'LUID', 'PWCRANGE': 'WCRANGE', 'LPACCEL': 'ACCEL',
-    'PACCEL': 'ACCEL',
+    'PACCEL': 'ACCEL', 'LPLOGPALETTE': 'LOGPALETTE', 'PLOGPALETTE': 'LOGPALETTE',
+    'PCHWIDTHINFO': 'CHWIDTHINFO', 'PDEVCAPS': 'DEVCAPS', 'LPRASTERIZER_STATUS': 'RASTERIZER_STATUS',
+    'PLOGCOLORSPACEEXW': 'LOGCOLORSPACEEXW', 'PFONT_FILE_INFO': 'FONT_FILE_INFO',
+    'PUNIVERSAL_FONT_ID': 'UNIVERSAL_FONT_ID', 'PSETSCROLLBARINFO': 'SETSCROLLBARINFO',
+    'PFONTFAMILYINFO': 'FONTFAMILYINFO',
+}
+
+# Enumerations: an int
+ENUM_TYPES = {'ARCTYPE'}
+# Structures of 4 bytes passed by value: one slot, and a ULONG for the amd64 ABI
+STRUCT32_TYPES = {'BLENDFUNCTION'}
+
+# PVOID parameters that hold plain data (no pointer or handle inside: font
+# data, widths, outlines, palette entries, gamma ramps, gradient meshes, ICM
+# profiles and bits, packed DIBs, clipboard bytes, object information, name
+# lists) or a client pointer win32k only keeps: (service, parameter)
+PLAIN_BUFFERS = {
+    ('NtGdiAddRemoteFontToDC', 'pvBuffer'),
+    ('NtGdiAddFontMemResourceEx', 'pvBuffer'),
+    ('NtGdiCheckBitmapBits', 'pvBits'),
+    ('NtGdiCreateColorTransform', 'pvSrcProfile'),
+    ('NtGdiCreateColorTransform', 'pvDestProfile'),
+    ('NtGdiCreateColorTransform', 'pvTargetProfile'),
+    ('NtGdiCreateDIBBrush', 'pv'),
+    ('NtGdiCreateDIBBrush', 'pClient'),
+    ('NtGdiDdSetGammaRamp', 'lpGammaRamp'),
+    ('NtGdiDoPalette', 'pEntries'),
+    ('NtGdiGetCharABCWidthsW', 'pvBuf'),
+    ('NtGdiGetCharWidthW', 'pvBuf'),
+    ('NtGdiGetDeviceGammaRamp', 'lpGammaRamp'),
+    ('NtGdiSetDeviceGammaRamp', 'lpGammaRamp'),
+    ('NtGdiGetFontData', 'pvBuf'),
+    ('NtGdiGetFontResourceInfoInternalW', 'pvBuf'),
+    ('NtGdiGetGlyphOutline', 'pvBuf'),
+    ('NtGdiGradientFill', 'pMesh'),
+    ('NtGdiIcmBrushInfo', 'pvBits'),
+    ('NtGdiUnmapMemFont', 'pvView'),
+    ('NtUserBuildNameList', 'lpBuffer'),
+    ('NtUserConvertMemHandle', 'pData'),
+    ('NtUserCreateLocalMemHandle', 'pData'),
+    ('NtUserDrawIconEx', 'pDIXData'),
+    ('NtUserGetObjectInformation', 'pvInformation'),
+    ('NtUserSetObjectInformation', 'pvInformation'),
+    ('NtUserGetRawInputDeviceInfo', 'pData'),
 }
 
 # Services whose arguments look plain but are not, by what win32k does with them
@@ -204,6 +251,12 @@ def classify(typ, stars):
     """(kind, abi type) of one parameter, or (None, reason)."""
     base = typ.split()[-1] if typ.split() else typ
     if stars == 0:
+        if base == 'POINT':
+            return 'point', 'POINT'
+        if base in STRUCT32_TYPES:
+            return 'struct32', base
+        if base in ENUM_TYPES:
+            return 'int', 'LONG'
         if base in HANDLE_TYPES:
             return 'handle', 'HANDLE'
         if base in MODULE_TYPES:
@@ -285,22 +338,26 @@ def generate():
         if params is None:
             report.append((name, 'unparsed parameters'))
             continue
-        if len(params) != count:
-            report.append((name, '%d parameters for %d slots' % (len(params), count)))
-            continue
         rkind, rtype = classify_return(ret)
         if rkind is None:
             report.append((name, rtype))
             continue
         kinds = []
         for typ, stars, pname in params:
-            kind, abi = classify(typ, stars)
+            if (name, pname) in PLAIN_BUFFERS:
+                kind, abi = 'ptr', 'PVOID'
+            else:
+                kind, abi = classify(typ, stars)
             if kind is None:
                 kinds = None
                 report.append((name, abi))
                 break
             kinds.append((kind, abi, typ.split()[-1]))
         if kinds is None:
+            continue
+        slots = sum(2 if k[0] == 'point' else 1 for k in kinds)
+        if slots != count:
+            report.append((name, '%d slots for %d' % (slots, count)))
             continue
         thunks.append((name, rkind, rtype, kinds))
 
@@ -319,6 +376,9 @@ def generate():
     out.append(' */')
     out.append('')
     out.append('#include "wow64win.h"')
+    out.append('')
+    for t in sorted(STRUCT32_TYPES):
+        out.append('C_ASSERT(sizeof(%s) == sizeof(ULONG));' % t)
     out.append('')
     # ntgdi.h needs the engine headers: the NtGdi services are declared here
     # with the ABI types; the NtUser ones keep their prototypes of ntuser.h
@@ -346,13 +406,23 @@ def generate():
             elif kind == 'float':
                 out.append('    ULONG b%d = get_ulong(&args);' % i)
                 out.append('    FLOAT a%d;' % i)
+            elif kind == 'struct32':
+                out.append('    ULONG b%d = get_ulong(&args);' % i)
+                out.append('    %s a%d;' % (abi, i))
+            elif kind == 'point':
+                out.append('    LONG x%d = (LONG)get_ulong(&args);' % i)
+                out.append('    LONG y%d = (LONG)get_ulong(&args);' % i)
+                out.append('    POINT a%d;' % i)
             if kind == 'ptr' and decl in PROC_TYPES:
                 values.append('(%s)a%d' % (decl, i))
             else:
                 values.append('a%d' % i)
         for i, (kind, abi, decl) in enumerate(kinds):
-            if kind == 'float':
+            if kind in ('float', 'struct32'):
                 out.append('    memcpy(&a%d, &b%d, sizeof(a%d));' % (i, i, i))
+            elif kind == 'point':
+                out.append('    a%d.x = x%d;' % (i, i))
+                out.append('    a%d.y = y%d;' % (i, i))
         call = '%s(%s)' % (name, ', '.join(values))
         if not kinds:
             out.append('    (void)args;')
