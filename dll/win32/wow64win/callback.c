@@ -94,13 +94,6 @@ static NTSTATUS dispatch(ULONG id, PVOID args, ULONG length)
     return NtCallbackReturn(ret_ptr, ret_len, status);
 }
 
-/* A callback the 32-bit side cannot take yet: said, and failed */
-static NTSTATUS unthunked(ULONG id)
-{
-    DbgPrint("wow64win: no 32-bit thunk for the win32k callback %lu yet\n", id);
-    return NtCallbackReturn(NULL, 0, STATUS_NOT_IMPLEMENTED);
-}
-
 /*
  * The procedure a window of this process is called with, as 32-bit code
  * knows it. win32k gives the procedures of this process (the 32-bit user32
@@ -1064,16 +1057,171 @@ static NTSTATUS WINAPI wow64_event_proc(PVOID arg, ULONG size)
     return dispatch(USER32_CALLBACK_EVENTPROC, &args32, sizeof(args32));
 }
 
-#define UNTHUNKED_CALLBACK(id) \
-    static NTSTATUS WINAPI wow64_unthunked_##id(PVOID arg, ULONG size) \
-    { (void)arg; (void)size; return unthunked(id); }
+/* DDE: the message of DDEPOSTGET_CALLBACK_ARGUMENTS and its data, both ways (after LiberNT) */
+typedef struct
+{
+    INT Type;
+    MSG Msg;
+    INT size;
+    PVOID pvData;
+    BYTE buffer[1];
+} DDEPOSTGET_ARGUMENTS64;
 
-UNTHUNKED_CALLBACK(USER32_CALLBACK_DDEPOST)
-UNTHUNKED_CALLBACK(USER32_CALLBACK_DDEGET)
-UNTHUNKED_CALLBACK(USER32_CALLBACK_SETOBM)
-UNTHUNKED_CALLBACK(USER32_CALLBACK_UMPD)
-UNTHUNKED_CALLBACK(USER32_CALLBACK_IMMPROCESSKEY)
-UNTHUNKED_CALLBACK(USER32_CALLBACK_IMMLOADLAYOUT)
+typedef struct
+{
+    INT Type;
+    MSG32 Msg;
+    INT size;
+    ULONG pvData;
+    BYTE buffer[1];
+} DDEPOSTGET_ARGUMENTS32;
+
+C_ASSERT(sizeof(DDEPOSTGET_ARGUMENTS64) == sizeof(DDEPOSTGET_CALLBACK_ARGUMENTS));
+C_ASSERT(FIELD_OFFSET(DDEPOSTGET_ARGUMENTS64, buffer) == FIELD_OFFSET(DDEPOSTGET_CALLBACK_ARGUMENTS, buffer));
+C_ASSERT(sizeof(DDEPOSTGET_ARGUMENTS32) == 44);
+
+static NTSTATUS dde_callback(ULONG id, PVOID arg, ULONG size)
+{
+    DDEPOSTGET_ARGUMENTS64 *args64 = arg;
+    DDEPOSTGET_ARGUMENTS32 *args32;
+    const DDEPOSTGET_ARGUMENTS32 *ret32;
+    ULONG data_size, len32, ret_len = 0;
+    PVOID ret_ptr = NULL;
+    NTSTATUS status;
+
+    if (size < sizeof(*args64)) return bad_length();
+    data_size = args64->size > 0 ? args64->size : 0;
+    if (data_size > size - FIELD_OFFSET(DDEPOSTGET_ARGUMENTS64, buffer)) return bad_length();
+    len32 = sizeof(*args32) + data_size;
+    if (!(args32 = Wow64AllocateTemp(len32))) return NtCallbackReturn(NULL, 0, STATUS_NO_MEMORY);
+    memset(args32, 0, len32);
+    args32->Type = args64->Type;
+    msg_64to32(&args64->Msg, &args32->Msg);
+    args32->size = args64->size;
+    args32->pvData = PtrToUlong(args64->pvData);
+    if (data_size) memcpy(args32->buffer, args64->buffer, data_size);
+
+    status = Wow64KiUserCallbackDispatcher(id, args32, len32, &ret_ptr, &ret_len);
+    if (!NT_SUCCESS(status)) return NtCallbackReturn(NULL, 0, status);
+    if (ret_len < sizeof(*ret32)) return bad_length();
+    ret32 = ret_ptr;
+    args64->Type = ret32->Type;
+    msg_32to64(&args64->Msg, &ret32->Msg);
+    args64->size = ret32->size;
+    args64->pvData = ULongToPtr(ret32->pvData);
+    if (data_size && ret_len >= sizeof(*ret32) + data_size) memcpy(args64->buffer, ret32->buffer, data_size);
+    return NtCallbackReturn(args64, size, STATUS_SUCCESS);
+}
+
+static NTSTATUS WINAPI wow64_dde_post(PVOID arg, ULONG size)
+{
+    return dde_callback(USER32_CALLBACK_DDEPOST, arg, size);
+}
+
+static NTSTATUS WINAPI wow64_dde_get(PVOID arg, ULONG size)
+{
+    return dde_callback(USER32_CALLBACK_DDEGET, arg, size);
+}
+
+/* The OEM bitmap metrics: plain INTs */
+static NTSTATUS WINAPI wow64_set_obm(PVOID arg, ULONG size)
+{
+    if (size != sizeof(SETOBM_CALLBACK_ARGUMENTS)) return bad_length();
+    return dispatch(USER32_CALLBACK_SETOBM, arg, size);
+}
+
+/*
+ * User-mode printer drivers are 64-bit: as on Windows, a 32-bit process does
+ * not load them (Windows uses splwow64). As LiberNT.
+ */
+static NTSTATUS WINAPI wow64_umpd(PVOID arg, ULONG size)
+{
+    UNREFERENCED_PARAMETER(arg);
+    UNREFERENCED_PARAMETER(size);
+    return NtCallbackReturn(NULL, 0, STATUS_NOT_SUPPORTED);
+}
+
+/* IME */
+typedef struct
+{
+    ULONG hWnd;
+    ULONG hKL;
+    UINT vKey;
+    LONG lParam;
+    DWORD dwHotKeyID;
+} IMMPROCESSKEY_ARGUMENTS32;
+
+typedef struct
+{
+    ULONG hkl;
+    IMEINFO ImeInfo;
+    WCHAR wszUIClass[16];
+    ULONG fdwInitConvMode;
+    INT fInitOpen;
+    INT fLoadFlag;
+    DWORD dwProdVersion;
+    DWORD dwImeWinVersion;
+    WCHAR wszImeDescription[50];
+    WCHAR wszImeFile[80];
+    ULONG Flags;
+} IMEINFOEX32;
+
+typedef struct
+{
+    BOOL ret;
+    IMEINFOEX32 iiex;
+} IMMLOADLAYOUT_OUTPUT32;
+
+C_ASSERT(sizeof(IMMPROCESSKEY_ARGUMENTS32) == 20);
+C_ASSERT(sizeof(IMEINFOEX32) == 348);
+C_ASSERT(sizeof(IMMLOADLAYOUT_OUTPUT32) == 352);
+C_ASSERT(sizeof(IMEINFOEX) - FIELD_OFFSET(IMEINFOEX, ImeInfo) == sizeof(IMEINFOEX32) - FIELD_OFFSET(IMEINFOEX32, ImeInfo));
+
+static NTSTATUS WINAPI wow64_imm_process_key(PVOID arg, ULONG size)
+{
+    const IMMPROCESSKEY_CALLBACK_ARGUMENTS *args64 = arg;
+    IMMPROCESSKEY_ARGUMENTS32 args32;
+    PVOID ret_ptr = NULL;
+    ULONG ret_len = 0;
+    DWORD result;
+    NTSTATUS status;
+
+    if (size != sizeof(*args64)) return bad_length();
+    args32.hWnd = HandleToUlong(args64->hWnd);
+    args32.hKL = HandleToUlong(args64->hKL);
+    args32.vKey = args64->vKey;
+    args32.lParam = (LONG)args64->lParam;
+    args32.dwHotKeyID = args64->dwHotKeyID;
+    status = Wow64KiUserCallbackDispatcher(USER32_CALLBACK_IMMPROCESSKEY, &args32, sizeof(args32), &ret_ptr, &ret_len);
+    if (!NT_SUCCESS(status)) return NtCallbackReturn(NULL, 0, status);
+    if (ret_len != sizeof(result)) return bad_length();
+    result = *(DWORD *)ret_ptr;
+    return NtCallbackReturn(&result, sizeof(result), STATUS_SUCCESS);
+}
+
+static NTSTATUS WINAPI wow64_imm_load_layout(PVOID arg, ULONG size)
+{
+    const IMMLOADLAYOUT_CALLBACK_ARGUMENTS *args64 = arg;
+    const IMMLOADLAYOUT_OUTPUT32 *ret32;
+    IMMLOADLAYOUT_CALLBACK_OUTPUT result;
+    ULONG layout32, ret_len = 0;
+    PVOID ret_ptr = NULL;
+    NTSTATUS status;
+
+    if (size != sizeof(*args64)) return bad_length();
+    layout32 = HandleToUlong(args64->hKL);
+    status = Wow64KiUserCallbackDispatcher(USER32_CALLBACK_IMMLOADLAYOUT, &layout32, sizeof(layout32), &ret_ptr, &ret_len);
+    if (!NT_SUCCESS(status)) return NtCallbackReturn(NULL, 0, status);
+    if (ret_len != sizeof(*ret32)) return bad_length();
+    ret32 = ret_ptr;
+    memset(&result, 0, sizeof(result));
+    result.ret = ret32->ret;
+    result.iiex.hkl = LongToHandle(ret32->iiex.hkl);
+    /* From ImeInfo on, the same layout */
+    memcpy((PUCHAR)&result.iiex + FIELD_OFFSET(IMEINFOEX, ImeInfo), (const UCHAR *)&ret32->iiex + FIELD_OFFSET(IMEINFOEX32, ImeInfo),
+           sizeof(IMEINFOEX32) - FIELD_OFFSET(IMEINFOEX32, ImeInfo));
+    return NtCallbackReturn(&result, sizeof(result), STATUS_SUCCESS);
+}
 
 PVOID Wow64UserCallbacks[USER32_CALLBACK_COUNT] =
 {
@@ -1090,11 +1238,11 @@ PVOID Wow64UserCallbacks[USER32_CALLBACK_COUNT] =
     [USER32_CALLBACK_COPYIMAGE]           = wow64_copy_image,
     [USER32_CALLBACK_SETWNDICONS]         = wow64_set_wnd_icons,
     [USER32_CALLBACK_DELIVERUSERAPC]      = wow64_deliver_user_apc,
-    [USER32_CALLBACK_DDEPOST]             = wow64_unthunked_USER32_CALLBACK_DDEPOST,
-    [USER32_CALLBACK_DDEGET]              = wow64_unthunked_USER32_CALLBACK_DDEGET,
-    [USER32_CALLBACK_SETOBM]              = wow64_unthunked_USER32_CALLBACK_SETOBM,
+    [USER32_CALLBACK_DDEPOST]             = wow64_dde_post,
+    [USER32_CALLBACK_DDEGET]              = wow64_dde_get,
+    [USER32_CALLBACK_SETOBM]              = wow64_set_obm,
     [USER32_CALLBACK_LPK]                 = wow64_lpk,
-    [USER32_CALLBACK_UMPD]                = wow64_unthunked_USER32_CALLBACK_UMPD,
-    [USER32_CALLBACK_IMMPROCESSKEY]       = wow64_unthunked_USER32_CALLBACK_IMMPROCESSKEY,
-    [USER32_CALLBACK_IMMLOADLAYOUT]       = wow64_unthunked_USER32_CALLBACK_IMMLOADLAYOUT,
+    [USER32_CALLBACK_UMPD]                = wow64_umpd,
+    [USER32_CALLBACK_IMMPROCESSKEY]       = wow64_imm_process_key,
+    [USER32_CALLBACK_IMMLOADLAYOUT]       = wow64_imm_load_layout,
 };
