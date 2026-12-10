@@ -68,6 +68,7 @@ NtUserCallNoParam(DWORD Routine)
         case NOPARAM_ROUTINE_GETMSESSAGEPOS:
         case NOPARAM_ROUTINE_GETIMESHOWSTATUS:
         case NOPARAM_ROUTINE_ISCONSOLEMODE:
+        case NOPARAM_ROUTINE_ROS_GETCURRENTHOOK:
             UserEnterShared();
             break;
         default:
@@ -134,6 +135,20 @@ NtUserCallNoParam(DWORD Routine)
         case NOPARAM_ROUTINE_ISCONSOLEMODE:
             Result = (ScreenDeviceContext == NULL);
             break;
+
+        /*
+         * ReactOS only: the type of the hook being called (1 for WH_MINHOOK),
+         * for CallNextHookEx of the 32-bit user32 under WoW64, which cannot
+         * read the current hook from its TEB. As LiberNT (80df049cf3f).
+         */
+        case NOPARAM_ROUTINE_ROS_GETCURRENTHOOK:
+        {
+            PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
+
+            if (pti && pti->sphkCurrent)
+                Result = pti->sphkCurrent->HookId - WH_MINHOOK + 1;
+            break;
+        }
 
         case NOPARAM_ROUTINE_UPDATEPERUSERIMMENABLING:
             if (UserIsIMMEnabled())

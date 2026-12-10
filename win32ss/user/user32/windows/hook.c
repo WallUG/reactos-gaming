@@ -210,6 +210,10 @@ CallNextHookEx(
   WPARAM wParam,
   LPARAM lParam)
 {
+#ifdef WOW64_I386_RUNTIME
+  /* The current hook is not in the 32-bit TEB: wow64win asks win32k for it */
+  return NtUserCallNextHookEx(Code, wParam, lParam, FALSE);
+#else
   PCLIENTINFO ClientInfo;
   DWORD Flags, Save;
   PHOOK pHook, phkNext;
@@ -268,6 +272,7 @@ CallNextHookEx(
      lResult = NtUserCallNextHookEx(Code, wParam, lParam, pHook->Ansi);
 
   return lResult;
+#endif
 }
 
 
