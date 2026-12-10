@@ -3287,7 +3287,7 @@ IntMapDesktopView(IN PDESKTOP pdesk)
     Status = MmMapViewOfSection(pdesk->hsectionDesktop,
                                 PsGetCurrentProcess(),
                                 &UserBase,
-                                0,
+                                W32kUserZeroBits(PsGetCurrentProcess()),
                                 0,
                                 &Offset,
                                 &ViewSize,

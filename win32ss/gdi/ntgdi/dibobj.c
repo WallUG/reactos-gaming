@@ -1974,7 +1974,7 @@ DIB_CreateDIBSection(
         Status = ZwMapViewOfSection(section,
                                     NtCurrentProcess(),
                                     &mapBits,
-                                    0,
+                                    W32kUserZeroBits(PsGetCurrentProcess()),
                                     0,
                                     &SectionOffset,
                                     &mapSize,

@@ -1581,7 +1581,7 @@ GDI_MapHandleTable(PEPROCESS pProcess)
     Status = MmMapViewOfSection(gpvGdiHdlTblSection,
                                 pProcess,
                                 &pvMappedView,
-                                0,
+                                W32kUserZeroBits(pProcess),
                                 0,
                                 &liOffset,
                                 &cjViewSize,
