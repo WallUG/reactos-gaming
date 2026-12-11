@@ -679,9 +679,16 @@ typedef struct _DXGK_HANDLE_ENTRY
     ULONG Tag;
     PVOID Data;
     ULONG Length;
+    D3DKMT_HANDLE Handle;
 } DXGK_HANDLE_ENTRY, *PDXGK_HANDLE_ENTRY;
 
 #define DXGK_HANDLE_MAGIC 0x484B4744  /* 'DGKH' */
+/*
+ * Los handles que se dan al miniport (DxgkIntCreateHandle) son, como los de
+ * adaptadores y devices, una etiqueta en la mitad alta y un indice + 1 en la
+ * baja: la direccion de la entrada no cabe en un D3DKMT_HANDLE en amd64.
+ */
+#define DXGKRNL_OS_HANDLE_TAG 0x0d4f0000
 
 VOID
 DxgkIntProbeCreatePrimarySurface(

@@ -2431,14 +2431,37 @@ DxgkIntEnsureCallbacksInit(VOID)
         DxgkIntCallbacksInit();
 }
 
+/* La entrada de un handle, con g_DxgkrnlHandleLock tomado */
+static
+PDXGK_HANDLE_ENTRY
+DxgkIntFindHandleLocked(
+    _In_ D3DKMT_HANDLE Handle)
+{
+    PLIST_ENTRY List;
+
+    for (List = g_DxgkrnlHandles.Flink;
+         List && (List != &g_DxgkrnlHandles);
+         List = List->Flink)
+    {
+        PDXGK_HANDLE_ENTRY Entry = CONTAINING_RECORD(List, DXGK_HANDLE_ENTRY, ListEntry);
+
+        if (Entry->Handle == Handle)
+            return Entry;
+    }
+    return NULL;
+}
+
 D3DKMT_HANDLE
 DxgkIntCreateHandle(
     _In_ ULONG Tag,
     _In_ PVOID Data,
     _In_ ULONG Length)
 {
+    static ULONG s_NextIndex;
     PDXGK_HANDLE_ENTRY Entry;
+    D3DKMT_HANDLE Handle = 0;
     KIRQL OldIrql;
+    ULONG Try;
 
     DxgkIntEnsureCallbacksInit();
 
@@ -2451,19 +2474,37 @@ DxgkIntCreateHandle(
     Entry->Data = Data;
     Entry->Length = Length;
 
+    /* El siguiente indice libre: rota y salta los que siguen vivos */
     KeAcquireSpinLock(&g_DxgkrnlHandleLock, &OldIrql);
-    InsertTailList(&g_DxgkrnlHandles, &Entry->ListEntry);
+    for (Try = 0; Try < 0xFFFF; Try++)
+    {
+        s_NextIndex = (s_NextIndex % 0xFFFF) + 1;
+        if (!DxgkIntFindHandleLocked(DXGKRNL_OS_HANDLE_TAG | s_NextIndex))
+        {
+            Handle = DXGKRNL_OS_HANDLE_TAG | s_NextIndex;
+            break;
+        }
+    }
+    if (Handle)
+    {
+        Entry->Handle = Handle;
+        InsertTailList(&g_DxgkrnlHandles, &Entry->ListEntry);
+    }
     KeReleaseSpinLock(&g_DxgkrnlHandleLock, OldIrql);
 
-    return (D3DKMT_HANDLE)Entry;
+    if (!Handle)
+    {
+        DPRINT1("DxgKrnl: no quedan handles del SO libres\n");
+        ExFreePoolWithTag(Entry, 'vHgK');
+    }
+    return Handle;
 }
 
 BOOLEAN
 DxgkIntDestroyHandle(
     _In_ D3DKMT_HANDLE Handle)
 {
-    PLIST_ENTRY List;
-    PDXGK_HANDLE_ENTRY Entry = NULL;
+    PDXGK_HANDLE_ENTRY Entry;
     KIRQL OldIrql;
 
     if (!Handle)
@@ -2472,18 +2513,9 @@ DxgkIntDestroyHandle(
     DxgkIntEnsureCallbacksInit();
 
     KeAcquireSpinLock(&g_DxgkrnlHandleLock, &OldIrql);
-    for (List = g_DxgkrnlHandles.Flink;
-         List && (List != &g_DxgkrnlHandles);
-         List = List->Flink)
-    {
-        PDXGK_HANDLE_ENTRY Candidate = CONTAINING_RECORD(List, DXGK_HANDLE_ENTRY, ListEntry);
-        if ((D3DKMT_HANDLE)Candidate == Handle)
-        {
-            RemoveEntryList(&Candidate->ListEntry);
-            Entry = Candidate;
-            break;
-        }
-    }
+    Entry = DxgkIntFindHandleLocked(Handle);
+    if (Entry)
+        RemoveEntryList(&Entry->ListEntry);
     KeReleaseSpinLock(&g_DxgkrnlHandleLock, OldIrql);
 
     if (!Entry)
@@ -2500,7 +2532,6 @@ DxgkIntGetHandleData(
     _Out_ PULONG Tag,
     _Out_ PULONG Length)
 {
-    PLIST_ENTRY List;
     PDXGK_HANDLE_ENTRY Entry;
     PVOID Data = NULL;
     KIRQL OldIrql;
@@ -2509,20 +2540,14 @@ DxgkIntGetHandleData(
         return NULL;
 
     KeAcquireSpinLock(&g_DxgkrnlHandleLock, &OldIrql);
-    for (List = g_DxgkrnlHandles.Flink;
-         List && (List != &g_DxgkrnlHandles);
-         List = List->Flink)
+    Entry = DxgkIntFindHandleLocked(Handle);
+    if (Entry)
     {
-        Entry = CONTAINING_RECORD(List, DXGK_HANDLE_ENTRY, ListEntry);
-        if ((D3DKMT_HANDLE)Entry == Handle)
-        {
-            if (Tag)
-                *Tag = Entry->Tag;
-            if (Length)
-                *Length = Entry->Length;
-            Data = Entry->Data;
-            break;
-        }
+        if (Tag)
+            *Tag = Entry->Tag;
+        if (Length)
+            *Length = Entry->Length;
+        Data = Entry->Data;
     }
     KeReleaseSpinLock(&g_DxgkrnlHandleLock, OldIrql);
 
