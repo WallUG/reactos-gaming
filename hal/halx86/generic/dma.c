@@ -86,6 +86,7 @@ static PADAPTER_OBJECT HalpEisaAdapter[8];
 static BOOLEAN HalpEisaDma;
 #ifndef _MINIHAL_
 static PADAPTER_OBJECT HalpMasterAdapter;
+static PADAPTER_OBJECT HalpMasterAdapter32;
 #endif
 
 static const ULONG_PTR HalpEisaPortPage[8] = {
@@ -212,7 +213,8 @@ HalpInitDma(VOID)
     InitializeListHead(&HalpDmaAdapterList);
     KeInitializeSpinLock(&HalpDmaAdapterListLock);
     KeInitializeEvent(&HalpDmaLock, NotificationEvent, TRUE);
-    HalpMasterAdapter = HalpDmaAllocateMasterAdapter();
+    HalpMasterAdapter = HalpDmaAllocateMasterAdapter(FALSE);
+    HalpMasterAdapter32 = HalpDmaAllocateMasterAdapter(TRUE);
 
     /*
      * Setup the HalDispatchTable callback for creating PnP DMA adapters. It's
@@ -348,7 +350,7 @@ HalpGrowMapBuffers(IN PADAPTER_OBJECT AdapterObject,
                 PreviousEntry = CurrentEntry - 1;
                 if ((PreviousEntry->PhysicalAddress.LowPart + PAGE_SIZE) == PhysicalAddress.LowPart)
                 {
-                    if (!HalpEisaDma)
+                    if (!HalpEisaDma && !AdapterObject->Dma32BitAddresses)
                     {
                         if ((PreviousEntry->PhysicalAddress.LowPart ^ PhysicalAddress.LowPart) & 0xFFFF0000)
                         {
@@ -393,7 +395,7 @@ HalpGrowMapBuffers(IN PADAPTER_OBJECT AdapterObject,
  */
 PADAPTER_OBJECT
 NTAPI
-HalpDmaAllocateMasterAdapter(VOID)
+HalpDmaAllocateMasterAdapter(IN BOOLEAN Dma32BitAddresses)
 {
     PADAPTER_OBJECT MasterAdapter;
     ULONG Size, SizeOfBitmap;
@@ -408,6 +410,8 @@ HalpDmaAllocateMasterAdapter(VOID)
 
     RtlZeroMemory(MasterAdapter, Size);
 
+    MasterAdapter->MasterDevice = Dma32BitAddresses;
+    MasterAdapter->Dma32BitAddresses = Dma32BitAddresses;
     KeInitializeSpinLock(&MasterAdapter->SpinLock);
     InitializeListHead(&MasterAdapter->AdapterQueue);
 
@@ -433,6 +437,7 @@ HalpDmaAllocateMasterAdapter(VOID)
                   SizeOfBitmap * sizeof(ROS_MAP_REGISTER_ENTRY));
     if (!HalpGrowMapBuffers(MasterAdapter, 0x10000))
     {
+        ExFreePool(MasterAdapter->MapRegisterBase);
         ExFreePool(MasterAdapter);
         return NULL;
     }
@@ -496,7 +501,6 @@ HalpDmaAllocateChildAdapter(IN ULONG NumberOfMapRegisters,
     AdapterObject->Dma32BitAddresses = DeviceDescription->Dma32BitAddresses;
     AdapterObject->Dma64BitAddresses = DeviceDescription->Dma64BitAddresses;
     AdapterObject->ChannelNumber = 0xFF;
-    AdapterObject->MasterAdapter = HalpMasterAdapter;
     KeInitializeDeviceQueue(&AdapterObject->ChannelWaitQueue);
 
     return AdapterObject;
@@ -640,6 +644,49 @@ HalpDmaInitializeEisaAdapter(IN PADAPTER_OBJECT AdapterObject,
 }
 
 #ifndef _MINIHAL_
+static
+ULONGLONG
+HalpGetDeviceMaximumPhysicalAddress(IN PDEVICE_DESCRIPTION DeviceDescription)
+{
+    BOOLEAN Dma32BitAddresses = DeviceDescription->Dma32BitAddresses;
+    BOOLEAN Dma64BitAddresses = DeviceDescription->Dma64BitAddresses;
+
+    if (DeviceDescription->Master)
+    {
+        if (Dma64BitAddresses)
+            return 0xFFFFFFFFFFFFFFFFULL;
+        if (Dma32BitAddresses)
+            return 0xFFFFFFFF;
+    }
+    return 0xFFFFFF;
+}
+
+static
+ULONGLONG
+HalpGetHighestPhysicalAddress(VOID)
+{
+    static ULONGLONG HighestAddress;
+    PPHYSICAL_MEMORY_RANGE Ranges;
+    ULONG i;
+
+    if (HighestAddress)
+        return HighestAddress;
+
+    Ranges = MmGetPhysicalMemoryRanges();
+    if (!Ranges)
+        return 0xFFFFFFFFFFFFFFFFULL;
+
+    for (i = 0; Ranges[i].NumberOfBytes.QuadPart != 0; i++)
+    {
+        ULONGLONG End = Ranges[i].BaseAddress.QuadPart + Ranges[i].NumberOfBytes.QuadPart - 1;
+
+        if (End > HighestAddress)
+            HighestAddress = End;
+    }
+    ExFreePool(Ranges);
+    return HighestAddress;
+}
+
 /**
  * @name HalGetAdapter
  *
@@ -661,6 +708,7 @@ HalGetAdapter(IN PDEVICE_DESCRIPTION DeviceDescription,
               OUT PULONG NumberOfMapRegisters)
 {
     PADAPTER_OBJECT AdapterObject = NULL;
+    PADAPTER_OBJECT MasterAdapter;
     BOOLEAN EisaAdapter;
     ULONG MapRegisters;
     ULONG MaximumLength;
@@ -712,7 +760,8 @@ HalGetAdapter(IN PDEVICE_DESCRIPTION DeviceDescription,
     MaximumLength = DeviceDescription->MaximumLength & MAXLONG;
     if ((DeviceDescription->ScatterGather) &&
         ((DeviceDescription->InterfaceType == Eisa) ||
-         (DeviceDescription->InterfaceType == PCIBus)))
+         (DeviceDescription->InterfaceType == PCIBus)) &&
+        (HalpGetDeviceMaximumPhysicalAddress(DeviceDescription) >= HalpGetHighestPhysicalAddress()))
     {
         MapRegisters = 0;
     }
@@ -729,6 +778,18 @@ HalGetAdapter(IN PDEVICE_DESCRIPTION DeviceDescription,
          */
         MapRegisters = BYTES_TO_PAGES(MaximumLength) + 1;
         if (MapRegisters > 16) MapRegisters = 16;
+    }
+
+    if (HalpGetDeviceMaximumPhysicalAddress(DeviceDescription) >= 0xFFFFFFFF)
+        MasterAdapter = HalpMasterAdapter32;
+    else
+        MasterAdapter = HalpMasterAdapter;
+
+    if ((MapRegisters > 0) && !(MasterAdapter))
+    {
+        DPRINT1("HalGetAdapter: no map buffers for a device limited to %I64x\n",
+                HalpGetDeviceMaximumPhysicalAddress(DeviceDescription));
+        return NULL;
     }
 
     /*
@@ -763,6 +824,8 @@ HalGetAdapter(IN PDEVICE_DESCRIPTION DeviceDescription,
             KeSetEvent(&HalpDmaLock, 0, 0);
             return NULL;
         }
+
+        AdapterObject->MasterAdapter = MasterAdapter;
 
         if (EisaAdapter)
         {
