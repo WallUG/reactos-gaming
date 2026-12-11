@@ -150,7 +150,12 @@ RtlAssert(
     #define TRACE__(ch, ...)   __noop
     #define INFO__(ch, ...)    __noop
 #else
+#ifdef DPRINT1_IN_RELEASE
+    /* A component built with its DPRINT1 kept in release builds (NT6_USB_TRACE) */
+    #define DPRINT1(fmt, ...) DbgPrint("(%s:%d) " fmt, __RELFILE__, __LINE__, ##__VA_ARGS__)
+#else
     #define DPRINT1(...) do { if(0) { DbgPrint(__VA_ARGS__); } } while(0)
+#endif
     #define DPRINT(...) do { if(0) { DbgPrint(__VA_ARGS__); } } while(0)
 
     #define ERR_(ch, ...) do { if(0) { DbgPrint(__VA_ARGS__); } } while(0)

@@ -131,3 +131,4 @@ cmake_dependent_option(WOW64_I386_RUNTIME
                        "Whether this i386 build provides the 32-bit guest half of WoW64." OFF
                        "ARCH STREQUAL i386" OFF)
 option(NT6_PRODUCT_VERSION "Report Windows NT 6.0.6002 as the product version" OFF)
+option(NT6_USB_TRACE "Keep the DPRINT1 of the USB and HID drivers in release builds" OFF)
