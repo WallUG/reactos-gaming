@@ -398,8 +398,13 @@ void * WINAPI __wine_get_unix_opcode(void)
  */
 BOOLEAN WINAPI BTCpuIsProcessorFeaturePresent( UINT feature )
 {
-    /* assume CPU features are the same for 32- and 64-bit */
-    return RtlIsProcessorFeaturePresent( feature );
+    /* assume CPU features are the same for 32- and 64-bit. Read from the shared
+       user data, as RtlIsProcessorFeaturePresent does: ntdll exports that one
+       only from Windows 10 on */
+    const BOOLEAN *features = (const BOOLEAN *)((const char *)0x7ffe0000 + 0x274); /* KUSER_SHARED_DATA.ProcessorFeatures */
+
+    if (feature >= 64 /* PROCESSOR_FEATURE_MAX */) return FALSE;
+    return features[feature] != 0;
 }
 
 

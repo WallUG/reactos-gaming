@@ -845,6 +845,7 @@ NTSTATUS WINAPI wow64_NtQuerySystemInformation( UINT *args )
  */
 NTSTATUS WINAPI wow64_NtQuerySystemInformationEx( UINT *args )
 {
+#if DLL_EXPORT_VERSION >= 0x601
     SYSTEM_INFORMATION_CLASS class = get_ulong( &args );
     void *query = get_ptr( &args );
     ULONG query_len = get_ulong( &args );
@@ -937,6 +938,10 @@ NTSTATUS WINAPI wow64_NtQuerySystemInformationEx( UINT *args )
 #endif
         return STATUS_INVALID_INFO_CLASS;
     }
+#else
+    /* ntdll exports it from Windows 7 on: no 32-bit ntdll of this build calls it */
+    return STATUS_NOT_IMPLEMENTED;
+#endif
 }
 
 

@@ -1159,9 +1159,14 @@ NTSTATUS WINAPI wow64_NtFreeUserPhysicalPages( UINT *args )
  */
 NTSTATUS WINAPI wow64_NtGetCurrentProcessorNumberEx( UINT *args )
 {
+#if DLL_EXPORT_VERSION >= 0xA00
     PROCESSOR_NUMBER *proc_number = get_ptr( &args );
 
     return NtGetCurrentProcessorNumberEx( proc_number );
+#else
+    /* ntdll exports it from Windows 10 on: no 32-bit ntdll of this build calls it */
+    return STATUS_NOT_IMPLEMENTED;
+#endif
 }
 
 
@@ -1839,6 +1844,7 @@ NTSTATUS WINAPI wow64_NtQueryQuotaInformationFile( UINT *args )
  */
 NTSTATUS WINAPI wow64_NtQueryWnfStateData( UINT *args )
 {
+#if DLL_EXPORT_VERSION >= 0x602
     WNF_STATE_NAME *name = get_ptr( &args );
     WNF_TYPE_ID *type_id = get_ptr( &args );
     void *scope = get_ptr( &args );
@@ -1847,6 +1853,10 @@ NTSTATUS WINAPI wow64_NtQueryWnfStateData( UINT *args )
     ULONG *size = get_ptr( &args );
 
     return NtQueryWnfStateData( name, type_id, scope, change_stamp, buffer, size );
+#else
+    /* ntdll exports it from Windows 8 on: no 32-bit ntdll of this build calls it */
+    return STATUS_NOT_IMPLEMENTED;
+#endif
 }
 
 
