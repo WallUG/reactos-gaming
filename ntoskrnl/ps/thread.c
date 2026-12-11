@@ -111,6 +111,69 @@ PspUserThreadStartup(IN PKSTART_ROUTINE StartRoutine,
     }
 }
 
+VOID
+FASTCALL
+KeRosDumpStackFrameArray(IN PULONG_PTR Frames,
+                         IN ULONG FrameCount);
+
+/*
+ * The thread and the stack of an exception no system thread handled, printed
+ * with DbgPrint so that a free build shows them too (on the screen with
+ * /DEBUGPORT=SCREEN): the bugcheck alone only names the faulting address,
+ * which for a driver calling memset of the kernel is ntoskrnl.
+ */
+static
+VOID
+PspDumpSystemThreadException(
+    _In_ PEXCEPTION_POINTERS ExceptionPointers)
+{
+    PEXCEPTION_RECORD Record = ExceptionPointers->ExceptionRecord;
+    ULONG_PTR Frames[16];
+    ULONG Count = 0;
+
+    DbgPrint("PS: unhandled exception %08lx at %p in a system thread, info %p %p\n",
+             Record->ExceptionCode, Record->ExceptionAddress,
+             (PVOID)Record->ExceptionInformation[0], (PVOID)Record->ExceptionInformation[1]);
+
+    /* The start routine of the thread */
+    Frames[0] = (ULONG_PTR)PsGetCurrentThread()->StartAddress;
+    DbgPrint("PS: thread start ");
+    KeRosDumpStackFrameArray(Frames, 1);
+
+#ifdef _M_AMD64
+    {
+        CONTEXT Context = *ExceptionPointers->ContextRecord;
+
+        /* The stack of the exception, unwound from its context, in kernel space only */
+        while (Count < RTL_NUMBER_OF(Frames) && Context.Rip >= (ULONG64)MmSystemRangeStart)
+        {
+            ULONG64 ImageBase, EstablisherFrame;
+            PRUNTIME_FUNCTION Function;
+            PVOID HandlerData;
+
+            Frames[Count++] = Context.Rip;
+            if (!MmIsAddressValid((PVOID)Context.Rsp)) break;
+            Function = RtlLookupFunctionEntry(Context.Rip, &ImageBase, NULL);
+            if (!Function)
+            {
+                /* Only the faulting function may be a leaf, its return address on top of the stack */
+                if (Count > 1) break;
+                Context.Rip = *(PULONG64)Context.Rsp;
+                Context.Rsp += sizeof(ULONG64);
+                continue;
+            }
+            RtlVirtualUnwind(UNW_FLAG_NHANDLER, ImageBase, Context.Rip, Function, &Context,
+                             &HandlerData, &EstablisherFrame, NULL);
+        }
+    }
+#else
+    Frames[Count++] = (ULONG_PTR)Record->ExceptionAddress;
+#endif
+    DbgPrint("PS: stack of the exception:\n");
+    KeRosDumpStackFrameArray(Frames, Count);
+}
+
+
 LONG
 PspUnhandledExceptionInSystemThread(PEXCEPTION_POINTERS ExceptionPointers)
 {
@@ -124,6 +187,8 @@ PspUnhandledExceptionInSystemThread(PEXCEPTION_POINTERS ExceptionPointers)
             ExceptionPointers->ExceptionRecord->ExceptionInformation[1],
             ExceptionPointers->ExceptionRecord->ExceptionInformation[2],
             ExceptionPointers->ExceptionRecord->ExceptionInformation[3]);
+
+    PspDumpSystemThreadException(ExceptionPointers);
 
     /* Bugcheck the system */
     KeBugCheckEx(SYSTEM_THREAD_EXCEPTION_NOT_HANDLED,
