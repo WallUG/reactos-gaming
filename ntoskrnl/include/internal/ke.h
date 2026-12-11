@@ -878,6 +878,20 @@ FASTCALL
 KeInvalidAccessAllowed(IN PVOID TrapInformation OPTIONAL);
 
 VOID
+FASTCALL
+KeRosDumpStackFrameArray(
+    IN PULONG_PTR Frames,
+    IN ULONG FrameCount
+);
+
+VOID
+NTAPI
+KeRosDumpException(
+    _In_ PEXCEPTION_RECORD Record,
+    _In_ PCONTEXT ContextRecord
+);
+
+VOID
 NTAPI
 KeRosDumpStackFrames(
     PULONG_PTR Frame,

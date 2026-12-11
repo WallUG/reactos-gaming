@@ -263,6 +263,64 @@ KeRosDumpStackFrameArray(IN PULONG_PTR Frames,
     }
 }
 
+/*
+ * An exception about to bring the system down and its stack, as
+ * <module: offset> lines, with DbgPrint so that a free build shows them too
+ * (on the screen with /DEBUGPORT=SCREEN).
+ */
+VOID
+NTAPI
+KeRosDumpException(
+    _In_ PEXCEPTION_RECORD Record,
+    _In_ PCONTEXT ContextRecord)
+{
+    static LONG Dumped;
+    ULONG_PTR Frames[16];
+    ULONG Count = 0;
+
+    /* Only the first one: the breakpoint of the bug check comes back here */
+    if (Record->ExceptionCode == STATUS_BREAKPOINT || InterlockedExchange(&Dumped, 1))
+        return;
+
+    DbgPrint("KE: exception %08lx, info %p %p, at ",
+             Record->ExceptionCode,
+             (PVOID)Record->ExceptionInformation[0], (PVOID)Record->ExceptionInformation[1]);
+    Frames[0] = (ULONG_PTR)Record->ExceptionAddress;
+    KeRosDumpStackFrameArray(Frames, 1);
+
+#ifdef _M_AMD64
+    {
+        CONTEXT Context = *ContextRecord;
+
+        /* The stack of the exception, unwound from its context, in kernel space only */
+        while (Count < RTL_NUMBER_OF(Frames) && Context.Rip >= (ULONG64)MmSystemRangeStart)
+        {
+            ULONG64 ImageBase, EstablisherFrame;
+            PRUNTIME_FUNCTION Function;
+            PVOID HandlerData;
+
+            Frames[Count++] = Context.Rip;
+            if (!MmIsAddressValid((PVOID)Context.Rsp)) break;
+            Function = RtlLookupFunctionEntry(Context.Rip, &ImageBase, NULL);
+            if (!Function)
+            {
+                /* Only the faulting function may be a leaf, its return address on top of the stack */
+                if (Count > 1) break;
+                Context.Rip = *(PULONG64)Context.Rsp;
+                Context.Rsp += sizeof(ULONG64);
+                continue;
+            }
+            RtlVirtualUnwind(UNW_FLAG_NHANDLER, ImageBase, Context.Rip, Function, &Context,
+                             &HandlerData, &EstablisherFrame, NULL);
+        }
+        DbgPrint("KE: stack of the exception:\n");
+        KeRosDumpStackFrameArray(Frames, Count);
+    }
+#else
+    UNREFERENCED_PARAMETER(ContextRecord);
+#endif
+}
+
 VOID
 NTAPI
 KeRosDumpStackFrames(IN PULONG_PTR Frame OPTIONAL,
