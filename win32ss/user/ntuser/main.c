@@ -517,7 +517,7 @@ UserSyncWow64ClientInfo(PTHREADINFO pti)
     }
     _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
     {
-        ERR("UserSyncWow64ClientInfo: the TEB32 cannot be written (0x%lx)\n", _SEH2_GetExceptionCode());
+        DPRINT1("UserSyncWow64ClientInfo: the TEB32 cannot be written (0x%lx)\n", _SEH2_GetExceptionCode());
     }
     _SEH2_END;
 #else
