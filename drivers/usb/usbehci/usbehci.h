@@ -83,7 +83,6 @@ C_ASSERT(sizeof(EHCI_HCD_TD) == 0x100);
 #define EHCI_QH_FLAG_STATIC_FAST  0x08
 #define EHCI_QH_FLAG_UPDATING     0x10
 #define EHCI_QH_FLAG_NUKED        0x20
-#define EHCI_QH_FLAG_RECLAIM      0x40
 
 typedef struct _EHCI_STATIC_QH {
   /* Hardware part */
@@ -118,12 +117,10 @@ C_ASSERT(sizeof(EHCI_STATIC_QH) == 0xA0);
 
 typedef struct _EHCI_HCD_QH {
   EHCI_STATIC_QH sqh;
-  ULONG ReclaimGeneration;
-  ULONG TransferType;
 #ifdef _WIN64
-  ULONG Pad[21];
+  ULONG Pad[23];
 #else
-  ULONG Pad[22];
+  ULONG Pad[24];
 #endif
 } EHCI_HCD_QH, *PEHCI_HCD_QH;
 
@@ -134,7 +131,6 @@ typedef struct _EHCI_ENDPOINT {
   ULONG Reserved;
   ULONG EndpointStatus;
   ULONG EndpointState;
-  ULONG RequestedState;
   USBPORT_ENDPOINT_PROPERTIES EndpointProperties;
   PVOID DmaBufferVA;
   ULONG DmaBufferPA;
@@ -148,7 +144,6 @@ typedef struct _EHCI_ENDPOINT {
   LIST_ENTRY ListTDs;
   const EHCI_PERIOD * PeriodTable;
   PEHCI_STATIC_QH StaticQH;
-  ULONG NextDataToggle;
 } EHCI_ENDPOINT, *PEHCI_ENDPOINT;
 
 /* EHCI Transfer follows USBPORT Transfer */
@@ -172,16 +167,13 @@ typedef struct _EHCI_HC_RESOURCES {
 
 #define EHCI_FLAGS_CONTROLLER_SUSPEND 0x01
 #define EHCI_FLAGS_IDLE_SUPPORT       0x20
-#define EHCI_FLAGS_INTEGRATED_TT      0x40
 
 /* EHCI Extension follows USBPORT Extension */
 typedef struct _EHCI_EXTENSION {
   ULONG Reserved;
   ULONG Flags;
-  PHYSICAL_ADDRESS RegisterBase;
   PEHCI_HC_CAPABILITY_REGISTERS CapabilityRegisters;
   PEHCI_HW_REGISTERS OperationalRegs;
-  EHCI_HC_STRUCTURAL_PARAMS StructuralParameters;
   UCHAR FrameLengthAdjustment;
   BOOLEAN IsStarted;
   USHORT HcSystemErrors;
@@ -204,8 +196,6 @@ typedef struct _EHCI_EXTENSION {
   ULONG SuspendPortBits;
   ULONG ResetPortBits;
   ULONG FinishResetPortBits;
-  /* Cached per-port connect state (bit per port) */
-  ULONG LastConnectStatusBits;
   /* Transfers */
   ULONG PendingTransfers;
   /* Lock Queue */
@@ -217,14 +207,6 @@ typedef struct _EHCI_EXTENSION {
   ULONG BackupAsynclistaddr;
   ULONG BackupCtrlDSSegment;
   ULONG BackupUSBCmd;
-  /* Serialized by USBPORT's MiniportSpinLock; no hardware-visible pointers. */
-  ULONG AsyncReclaimRequested;
-  ULONG AsyncReclaimIssued;
-  ULONG AsyncReclaimCompleted;
-  ULONG AsyncReclaimState;
-  ULONGLONG AsyncReclaimDeadline;
-  BOOLEAN AsyncReclaimRestoreEnable;
-  BOOLEAN AsyncReclaimFailed;
 } EHCI_EXTENSION, *PEHCI_EXTENSION;
 
 /* debug.c */
@@ -351,24 +333,5 @@ VOID
 NTAPI
 EHCI_RH_EnableIrq(
   IN PVOID ohciExtension);
-
-VOID
-NTAPI
-EHCI_TakePortControl(
-  IN PVOID EhciExtension);
-
-BOOLEAN
-NTAPI
-EHCI_QueryCompanionPortInfo(
-  IN PVOID EhciExtension,
-  IN USHORT Port,
-  OUT PUSBPORT_COMPANION_PORT_INFO PortInfo);
-
-BOOLEAN
-NTAPI
-EHCI_QueryPortAttributes(
-  IN PVOID EhciExtension,
-  IN USHORT Port,
-  OUT PULONG Attributes);
 
 #endif /* USBEHCI_H__ */

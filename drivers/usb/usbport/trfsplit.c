@@ -153,7 +153,9 @@ USBPORT_SplitBulkInterruptTransfer(IN PDEVICE_OBJECT FdoDevice,
 
     if (!NeedSplits)
     {
-        return;
+        DPRINT1("USBPORT_SplitBulkInterruptTransfer: DbgBreakPoint \n");
+        DbgBreakPoint();
+        goto Exit;
     }
 
     for (ix = 0; ix < NeedSplits; ++ix)
@@ -164,13 +166,15 @@ USBPORT_SplitBulkInterruptTransfer(IN PDEVICE_OBJECT FdoDevice,
 
         if (!SplitTransfer)
         {
-            DPRINT1("USBPORT_SplitBulkInterruptTransfer: allocation failed\n");
+            DPRINT1("USBPORT_SplitBulkInterruptTransfer: DbgBreakPoint \n");
+            DbgBreakPoint();
             goto Exit;
         }
 
         RtlCopyMemory(SplitTransfer, Transfer, Transfer->FullTransferLength);
 
-        USBPORT_InitializeMiniportTransfer(SplitTransfer);
+        SplitTransfer->MiniportTransfer = (PVOID)((ULONG_PTR)SplitTransfer +
+                                          SplitTransfer->PortTransferLength);
 
         InsertTailList(&tmplist, &SplitTransfer->TransferLink);
     }
