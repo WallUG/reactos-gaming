@@ -354,11 +354,39 @@ DxgkCbCompletePStateTransition(
  * DxgkIntBuildMiniportInterface: rellena la DXGKRNL_INTERFACE que se le
  * pasa al miniport en su StartDevice.
  *
- * Size es el tamano de la tabla tal y como la ve el miniport. La tabla de
- * este arbol esta compilada para una generacion de DDI concreta
- * (DXGKDDI_INTERFACE_VERSION), asi que el tamano que se anuncia es el de esa
- * tabla: el miniport solo usa los campos que su Version conoce.
+ * Size es el prefijo de la tabla que corresponde a la generacion que pide el
+ * miniport, como hace el dxgkrnl nativo y LiberNT
+ * (DxgkpSelectInterfaceAdvertisement): termina en el ultimo callback de esa
+ * generacion. La tabla esta compilada para WDDM 1.3
+ * (DXGKDDI_INTERFACE_VERSION 0x4002), asi que una version posterior se
+ * queda en ese prefijo.
  */
+#define DXGK_INTERFACE_END(Field) \
+    ((ULONG)RTL_SIZEOF_THROUGH_FIELD(DXGKRNL_INTERFACE, Field))
+
+#ifdef _WIN64
+C_ASSERT(DXGK_INTERFACE_END(DxgkCbExcludeAdapterAccess) == 0xB8);
+C_ASSERT(DXGK_INTERFACE_END(DxgkCbCompleteFStateTransition) == 0x100);
+C_ASSERT(DXGK_INTERFACE_END(DxgkCbCompletePStateTransition) == 0x108);
+#else
+C_ASSERT(DXGK_INTERFACE_END(DxgkCbExcludeAdapterAccess) == 0x60);
+C_ASSERT(DXGK_INTERFACE_END(DxgkCbCompleteFStateTransition) == 0x84);
+C_ASSERT(DXGK_INTERFACE_END(DxgkCbCompletePStateTransition) == 0x88);
+#endif
+C_ASSERT(sizeof(DXGKRNL_INTERFACE) == DXGK_INTERFACE_END(DxgkCbCompletePStateTransition));
+
+static
+ULONG
+DxgkIntGetInterfacePrefixSize(
+    _In_ ULONG Version)
+{
+    if (Version <= DXGKDDI_INTERFACE_VERSION_WIN7)
+        return DXGK_INTERFACE_END(DxgkCbExcludeAdapterAccess);
+    if (Version <= DXGKDDI_INTERFACE_VERSION_WIN8)
+        return DXGK_INTERFACE_END(DxgkCbCompleteFStateTransition);
+    return DXGK_INTERFACE_END(DxgkCbCompletePStateTransition);
+}
+
 VOID
 DxgkIntBuildMiniportInterface(
     _Out_ PDXGKRNL_INTERFACE Interface,
@@ -370,7 +398,7 @@ DxgkIntBuildMiniportInterface(
 
     RtlZeroMemory(Interface, sizeof(*Interface));
 
-    Interface->Size = sizeof(DXGKRNL_INTERFACE);
+    Interface->Size = DxgkIntGetInterfacePrefixSize(Version);
     Interface->Version = Version;
     Interface->DeviceHandle = DeviceHandle;
 
