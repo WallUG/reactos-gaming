@@ -32,6 +32,8 @@
 #include "dxgkrnl.h"
 #include <debug.h>
 
+#ifdef _M_IX86
+
 #define NVLOG_IMAGE_SIZE       0x00A7F000
 #define NVLOG_IMAGE_TIMESTAMP  0x57311C77
 #define NVLOG_OBJECT_RVA       0x00659C08
@@ -243,3 +245,29 @@ DxgkIntNvLogDelta(
         }
     }
 }
+
+#else /* !_M_IX86 */
+
+/*
+ * Los desplazamientos y la anchura de los punteros de arriba son los del
+ * binario x86; el registro del nvlddmkm x64 esta sin medir, asi que aqui no
+ * se toca.
+ */
+VOID
+DxgkIntNvLogPrepare(VOID)
+{
+}
+
+VOID
+DxgkIntNvLogDump(VOID)
+{
+}
+
+VOID
+DxgkIntNvLogDelta(
+    _In_ PCSTR Stage)
+{
+    UNREFERENCED_PARAMETER(Stage);
+}
+
+#endif /* !_M_IX86 */
