@@ -90,8 +90,13 @@ static VOID WvEnsurePointerWorkInitialized(VOID);
 #define WV_STATUS_NO_MORE_ELEMENTS       ((NTSTATUS)0x401E034CL)
 
 C_ASSERT(sizeof(D3DKMDT_VIDPN_SOURCE_MODE) == 40);
+#if defined(_AMD64_)
+C_ASSERT(sizeof(D3DKMDT_VIDEO_SIGNAL_INFO) == 56);
+C_ASSERT(sizeof(D3DKMDT_VIDPN_TARGET_MODE) == 72);
+#else
 C_ASSERT(sizeof(D3DKMDT_VIDEO_SIGNAL_INFO) == 44);
 C_ASSERT(sizeof(D3DKMDT_VIDPN_TARGET_MODE) == 52);
+#endif
 
 #define WV_MAX_SOURCE_MODES   32
 #define WV_MAX_TARGET_MODES   128
@@ -1159,7 +1164,9 @@ DxgkIntWvQueryMonitorInterface(
 
 typedef NTSTATUS (NTAPI *WV_DDI)(PVOID Context, PVOID Argument);
 
+#if !defined(_AMD64_)
 #include <pshpack4.h>
+#endif
 typedef struct _WV_ARG_ISSUPPORTEDVIDPN
 {
     PVOID hDesiredVidPn;
@@ -1209,7 +1216,9 @@ typedef struct _WV_ARG_SETVIDPNSOURCEVISIBILITY
  * Windows x86 (pPixels / VidPnSourceId / XHot / YHot desplazados), asi que
  * declaramos aqui el layout exacto de WDDM 1.0+ con C_ASSERT.
  */
+#if !defined(_AMD64_)
 #include <pshpack4.h>
+#endif
 typedef struct _WV_ARG_SETPOINTERSHAPE
 {
     ULONG Flags;          /* 0x00: bit0=Monochrome, bit1=Color, bit2=MaskedColor */
@@ -1229,9 +1238,15 @@ typedef struct _WV_ARG_SETPOINTERPOSITION
     INT Y;                /* 0x08 */
     ULONG Flags;          /* 0x0C: bit0=Visible */
 } WV_ARG_SETPOINTERPOSITION;
+#if !defined(_AMD64_)
 #include <poppack.h>
+#endif
 
+#if defined(_AMD64_)
+C_ASSERT(sizeof(WV_ARG_SETPOINTERSHAPE) == 0x28);
+#else
 C_ASSERT(sizeof(WV_ARG_SETPOINTERSHAPE) == 0x20);
+#endif
 C_ASSERT(sizeof(WV_ARG_SETPOINTERPOSITION) == 0x10);
 
 /*
@@ -1261,12 +1276,27 @@ typedef struct _WV_ARG_COMMITVIDPN
     PVOID hPrimaryAllocation;      /* 0x0C */
     ULONG Flags;                   /* 0x10 */
 } WV_ARG_COMMITVIDPN;
+#if !defined(_AMD64_)
 #include <poppack.h>
+#endif
 
+#if defined(_AMD64_)
 C_ASSERT(FIELD_OFFSET(WV_ARG_SETVIDPNSOURCEADDRESS, PrimaryAddress) == 0x08);
 C_ASSERT(FIELD_OFFSET(WV_ARG_SETVIDPNSOURCEADDRESS, hAllocation) == 0x10);
+C_ASSERT(FIELD_OFFSET(WV_ARG_SETVIDPNSOURCEADDRESS, Context) == 0x20);
+C_ASSERT(FIELD_OFFSET(WV_ARG_SETVIDPNSOURCEADDRESS, Flags) == 0x228);
+C_ASSERT(sizeof(WV_ARG_SETVIDPNSOURCEADDRESS) == 0x230);
+C_ASSERT(FIELD_OFFSET(WV_ARG_COMMITVIDPN, hPrimaryAllocation) == 0x10);
+C_ASSERT(sizeof(WV_ARG_COMMITVIDPN) == 0x20);
+#else
+C_ASSERT(FIELD_OFFSET(WV_ARG_SETVIDPNSOURCEADDRESS, PrimaryAddress) == 0x08);
+C_ASSERT(FIELD_OFFSET(WV_ARG_SETVIDPNSOURCEADDRESS, hAllocation) == 0x10);
+C_ASSERT(FIELD_OFFSET(WV_ARG_SETVIDPNSOURCEADDRESS, Context) == 0x18);
 C_ASSERT(FIELD_OFFSET(WV_ARG_SETVIDPNSOURCEADDRESS, Flags) == 0x11C);
+C_ASSERT(sizeof(WV_ARG_SETVIDPNSOURCEADDRESS) == 0x124);
 C_ASSERT(FIELD_OFFSET(WV_ARG_COMMITVIDPN, hPrimaryAllocation) == 0x0C);
+C_ASSERT(sizeof(WV_ARG_COMMITVIDPN) == 0x14);
+#endif
 
 static
 BOOLEAN
@@ -1993,12 +2023,23 @@ typedef struct _WV_ARG_SUBMITCOMMAND
     ULONG NodeOrdinal;                          /* 0x48 */
 } WV_ARG_SUBMITCOMMAND;
 
+#if defined(_AMD64_)
+C_ASSERT(FIELD_OFFSET(WV_ARG_BUILDPAGINGBUFFER, Fill.Destination.SegmentAddress) == 0x48);
+C_ASSERT(FIELD_OFFSET(WV_ARG_BUILDPAGINGBUFFER, MapApertureSegment.MdlOffset) == 0x5C);
+C_ASSERT(FIELD_OFFSET(WV_ARG_BUILDPAGINGBUFFER, hSystemContext) == 0x128);
+C_ASSERT(FIELD_OFFSET(WV_ARG_SUBMITCOMMAND, SubmissionFenceId) == 0x3C);
+C_ASSERT(FIELD_OFFSET(WV_ARG_SUBMITCOMMAND, Flags) == 0x48);
+C_ASSERT(FIELD_OFFSET(WV_ARG_SUBMITCOMMAND, NodeOrdinal) == 0x58);
+C_ASSERT(sizeof(WV_ARG_SUBMITCOMMAND) == 0x60);
+#else
 C_ASSERT(FIELD_OFFSET(WV_ARG_BUILDPAGINGBUFFER, Fill.Destination.SegmentAddress) == 0x30);
 C_ASSERT(FIELD_OFFSET(WV_ARG_BUILDPAGINGBUFFER, MapApertureSegment.MdlOffset) == 0x34);
 C_ASSERT(FIELD_OFFSET(WV_ARG_BUILDPAGINGBUFFER, hSystemContext) == 0x118);
 C_ASSERT(FIELD_OFFSET(WV_ARG_SUBMITCOMMAND, SubmissionFenceId) == 0x2C);
 C_ASSERT(FIELD_OFFSET(WV_ARG_SUBMITCOMMAND, Flags) == 0x38);
 C_ASSERT(FIELD_OFFSET(WV_ARG_SUBMITCOMMAND, NodeOrdinal) == 0x48);
+C_ASSERT(sizeof(WV_ARG_SUBMITCOMMAND) == 0x50);
+#endif
 
 typedef struct _WV_PAGING
 {

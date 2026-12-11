@@ -20,7 +20,11 @@
 #include <ntifs.h>
 #include <debug.h>
 
+#if defined(_AMD64_)
+C_ASSERT(FIELD_OFFSET(DXGKARGCB_CREATECONTEXTALLOCATION, hAllocation) == 0x48);
+#else
 C_ASSERT(FIELD_OFFSET(DXGKARGCB_CREATECONTEXTALLOCATION, hAllocation) == 0x30);
+#endif
 C_ASSERT(FIELD_OFFSET(DXGKARGCB_NOTIFY_INTERRUPT_DATA, DmaCompleted.SubmissionFenceId) == 0x08);
 C_ASSERT(FIELD_OFFSET(DXGKARGCB_NOTIFY_INTERRUPT_DATA, DmaCompleted.NodeOrdinal) == 0x0C);
 
@@ -557,7 +561,11 @@ typedef struct _DXGK_WDK_RESOURCE_LIST {
 #include <poppack.h>
 
 /* El layout que espera el miniport (comprobado contra el WDK de Windows) */
+#if defined(_AMD64_)
+C_ASSERT(sizeof(DXGK_WDK_PARTIAL_DESCRIPTOR) == 20);
+#else
 C_ASSERT(sizeof(DXGK_WDK_PARTIAL_DESCRIPTOR) == 16);
+#endif
 C_ASSERT(FIELD_OFFSET(DXGK_WDK_PARTIAL_DESCRIPTOR, u.Memory.Start) == 4);
 C_ASSERT(FIELD_OFFSET(DXGK_WDK_PARTIAL_DESCRIPTOR, u.Memory.Length) == 12);
 C_ASSERT(FIELD_OFFSET(DXGK_WDK_PARTIAL_DESCRIPTOR, u.Interrupt.Affinity) == 12);

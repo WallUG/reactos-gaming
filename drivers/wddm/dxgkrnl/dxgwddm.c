@@ -10,7 +10,9 @@
 typedef NTSTATUS (NTAPI *WDDM_DDI)(PVOID Context, PVOID Argument);
 typedef NTSTATUS (NTAPI *WDDM_DDI_1)(PVOID Handle);
 
+#if !defined(_AMD64_)
 #include <pshpack4.h>
+#endif
 typedef struct _WDDM_ARG_QUERYADAPTERINFO
 {
     ULONG Type;
@@ -107,7 +109,9 @@ typedef struct _WDDM_ARG_ESCAPE
     ULONG PrivateDriverDataSize;
     PVOID hContext;
 } WDDM_ARG_ESCAPE;
+#if !defined(_AMD64_)
 #include <poppack.h>
+#endif
 
 typedef struct _WDDM_ALLOCATIONLIST
 {
@@ -207,6 +211,17 @@ typedef struct _WDDM_ARG_PRESENT
     UINT Reserved;
 } WDDM_ARG_PRESENT;
 
+#if defined(_AMD64_)
+C_ASSERT(FIELD_OFFSET(WDDM_ALLOCATIONLIST, PhysicalAddress) == 0x10);
+C_ASSERT(sizeof(WDDM_ALLOCATIONLIST) == 0x18);
+C_ASSERT(FIELD_OFFSET(WDDM_ARG_RENDER, DmaBufferPhysicalAddress) == 0x68);
+C_ASSERT(FIELD_OFFSET(WDDM_ARG_PATCH, DmaBufferPhysicalAddress) == 0x10);
+C_ASSERT(FIELD_OFFSET(WDDM_ARG_PATCH, SubmissionFenceId) == 0x6C);
+C_ASSERT(FIELD_OFFSET(WDDM_ARG_SUBMITCOMMAND, SubmissionFenceId) == 0x3C);
+C_ASSERT(FIELD_OFFSET(WDDM_ARG_SUBMITCOMMAND, NodeOrdinal) == 0x58);
+C_ASSERT(FIELD_OFFSET(WDDM_ARG_PRESENT, DmaBufferPhysicalAddress) == 0x78);
+C_ASSERT(sizeof(WDDM_ARG_GETSTANDARDALLOCATION) == 0x30);
+#else
 C_ASSERT(FIELD_OFFSET(WDDM_ALLOCATIONLIST, PhysicalAddress) == 0x08);
 C_ASSERT(sizeof(WDDM_ALLOCATIONLIST) == 0x10);
 C_ASSERT(FIELD_OFFSET(WDDM_ARG_RENDER, DmaBufferPhysicalAddress) == 0x38);
@@ -216,6 +231,7 @@ C_ASSERT(FIELD_OFFSET(WDDM_ARG_SUBMITCOMMAND, SubmissionFenceId) == 0x2C);
 C_ASSERT(FIELD_OFFSET(WDDM_ARG_SUBMITCOMMAND, NodeOrdinal) == 0x48);
 C_ASSERT(FIELD_OFFSET(WDDM_ARG_PRESENT, DmaBufferPhysicalAddress) == 0x58);
 C_ASSERT(sizeof(WDDM_ARG_GETSTANDARDALLOCATION) == 0x18);
+#endif
 
 #define WDDM_APERTURE_SEGMENT   1
 #define WDDM_VRAM_SEGMENT       2
@@ -762,15 +778,19 @@ typedef struct _WDDM_SEGMENT_DESCRIPTOR3
     ULONG Flags;
     ULONGLONG BaseAddress;
     ULONGLONG CpuTranslatedAddress;
-    ULONG Size;
+    SIZE_T Size;
     ULONG NbOfBanks;
-    ULONG_PTR BankRangeTable;
-    ULONG CommitLimit;
-    ULONG SystemMemoryEndAddress;
-    ULONG Reserved;
+    SIZE_T *BankRangeTable;
+    SIZE_T CommitLimit;
+    SIZE_T SystemMemoryEndAddress;
+    SIZE_T Reserved;
 } WDDM_SEGMENT_DESCRIPTOR3;
 
+#if defined(_AMD64_)
+C_ASSERT(sizeof(WDDM_SEGMENT_DESCRIPTOR3) == 72);
+#else
 C_ASSERT(sizeof(WDDM_SEGMENT_DESCRIPTOR3) == 48);
+#endif
 C_ASSERT(FIELD_OFFSET(WDDM_SEGMENT_DESCRIPTOR3, Size) == 0x18);
 
 static volatile LONG g_WddmSegmentSizesState = 0;

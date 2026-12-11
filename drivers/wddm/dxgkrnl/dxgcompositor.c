@@ -63,7 +63,11 @@ typedef struct _DXGKRNL_COMPOSITOR
 static DXGKRNL_COMPOSITOR g_Compositor;
 
 /* El registro tiene que medir lo mismo en user mode y en kernel mode. */
+#if defined(_AMD64_)
+C_ASSERT(sizeof(DXGKRNL_COMPOSITOR_REGISTRATION) == 40);
+#else
 C_ASSERT(sizeof(DXGKRNL_COMPOSITOR_REGISTRATION) == 20);
+#endif
 
 /*
  * DxgIntCompositorInitialize: el estado del compositor. Lo llama el
