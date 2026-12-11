@@ -502,8 +502,16 @@ DxgkIntPciBusSlot(
     14  PartialList.Revision
     16  PartialList.Count
     20  PartialList.PartialDescriptors
-   Cada descriptor parcial mide 16 bytes. */
+   Cada descriptor parcial mide 16 bytes en i386 y 20 en amd64, donde el
+   KAFFINITY de la interrupcion ocupa 8 (la lista esta empaquetada a 4).
+   Con 16 en amd64 solo el primer descriptor se leia bien: los demas
+   llegaban al miniport como CmResourceTypeNull y nvlddmkm fallaba el
+   StartDevice con STATUS_INSUFFICIENT_RESOURCES. */
+#ifdef _WIN64
+#define DXGK_ROS_DESC_SIZE        20
+#else
 #define DXGK_ROS_DESC_SIZE        16
+#endif
 #define DXGK_ROS_FULL_OFFSET       4
 #define DXGK_ROS_PARTIAL_COUNT    12
 #define DXGK_ROS_PARTIAL_DESC     16
@@ -598,6 +606,8 @@ C_ASSERT(FIELD_OFFSET(DXGK_WDK_PARTIAL_DESCRIPTOR, u.Memory.Start) == 4);
 C_ASSERT(FIELD_OFFSET(DXGK_WDK_PARTIAL_DESCRIPTOR, u.Memory.Length) == 12);
 C_ASSERT(FIELD_OFFSET(DXGK_WDK_PARTIAL_DESCRIPTOR, u.Interrupt.Affinity) == 12);
 C_ASSERT(FIELD_OFFSET(DXGK_WDK_RESOURCE_LIST, List) == 4);
+/* La lista del kernel tiene el mismo tamano de descriptor */
+C_ASSERT(sizeof(CM_PARTIAL_RESOURCE_DESCRIPTOR) == DXGK_ROS_DESC_SIZE);
 C_ASSERT(FIELD_OFFSET(DXGK_WDK_RESOURCE_LIST, List[0].PartialResourceList.Count) == 0x10);
 C_ASSERT(FIELD_OFFSET(DXGK_WDK_RESOURCE_LIST,
                       List[0].PartialResourceList.PartialDescriptors) == 0x14);
