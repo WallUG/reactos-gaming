@@ -74,12 +74,14 @@ DWORD NTAPI NtGdiGetFontFileInfo(UINT collection_id, UINT file_index, FONT_FILE_
                                  SIZE_T size, PSIZE_T actual_size);
 BOOL NTAPI NtGdiGetFontRealizationInfo(HDC hdc, FONT_REALIZATION_INFO64 *info);
 BOOL NTAPI NtGdiGetRealizationInfo(HDC hdc, REALIZATION_INFO64 *info, HFONT font);
+INT NTAPI NtGdiDescribePixelFormat(HDC hdc, INT ipfd, UINT cjpfd, PIXELFORMATDESCRIPTOR *ppfd);
 
 C_ASSERT(sizeof(REALIZATION_INFO64) == 12);
 C_ASSERT(sizeof(FONT_REALIZATION_INFO64) == 24);
 C_ASSERT(sizeof(EXTTEXTMETRIC64) == 52);
 C_ASSERT(sizeof(LOGBRUSH32) == 12);
 C_ASSERT(sizeof(LOGBRUSH) == 16);
+C_ASSERT(sizeof(PIXELFORMATDESCRIPTOR) == 40);
 
 /* POLYPATBLT of sdk/include/psdk/ntgdi.h */
 typedef struct
@@ -575,4 +577,16 @@ NTSTATUS WINAPI wow64_NtGdiGetRealizationInfo(UINT *args)
     HFONT font = get_handle(&args);
 
     return NtGdiGetRealizationInfo(hdc, info, font);
+}
+
+/* PIXELFORMATDESCRIPTOR (wingdi.h) is flat: the kernel writes it directly into
+   the caller's buffer, so the 32-bit pointer is passed as it is. */
+NTSTATUS WINAPI wow64_NtGdiDescribePixelFormat(UINT *args)
+{
+    HDC hdc = get_handle(&args);
+    INT format = get_ulong(&args);
+    UINT size = get_ulong(&args);
+    PIXELFORMATDESCRIPTOR *descr = get_ptr(&args);
+
+    return NtGdiDescribePixelFormat(hdc, format, size, descr);
 }
