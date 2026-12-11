@@ -210,17 +210,38 @@ HalGetBusDataByOffset(IN BUS_DATA_TYPE BusDataType,
              (HalpPCIConfigInitialized) &&
              ((BusNumber >= HalpMinPciBus) && (BusNumber <= HalpMaxPciBus)))
     {
+        ULONG Status;
+
         /* Setup fake PCI Bus handler */
         RtlCopyMemory(&BusHandler, &HalpFakePciBusHandler, sizeof(BUS_HANDLER));
         BusHandler.BusNumber = BusNumber;
 
         /* Call PCI function */
-        return HalpGetPCIData(&BusHandler,
-                              &BusHandler,
-                              SlotNumber,
-                              Buffer,
-                              Offset,
-                              Length);
+        Status = HalpGetPCIData(&BusHandler,
+                                &BusHandler,
+                                SlotNumber,
+                                Buffer,
+                                Offset,
+                                Length);
+
+        /*
+         * Modo de prueba, como el HAL legacy de i386 (legacy/bussupp.c): el
+         * dispositivo de pruebas de QEMU (pci-testdev, 1b36:0005) se presenta
+         * como una NVIDIA GeForce GT 710 (10de:128b), para depurar el miniport
+         * propietario sin la GPU (tools/nt6/bench-nvidia.py). Solo ese
+         * dispositivo: el resto de 1b36 (qemu-xhci, puertos PCIe) es real.
+         */
+        if (Status >= 4 && Offset == 0)
+        {
+            PUSHORT Config = (PUSHORT)Buffer;
+
+            if (Config[0] == 0x1B36 && Config[1] == 0x0005)
+            {
+                Config[0] = 0x10DE;
+                Config[1] = 0x128B;
+            }
+        }
+        return Status;
     }
 
     /* Invalid bus */

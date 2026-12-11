@@ -198,7 +198,13 @@ def main():
         proc.kill()
         raise SystemExit("no QEMU monitor")
     if args.boot_keys:
-        time.sleep(args.boot_keys_delay)
+        if not args.usb_boot:
+            # The CD boot sector waits for a key first (see the enters below)
+            time.sleep(2)
+            mon.cmd("sendkey ret")
+            time.sleep(max(args.boot_keys_delay - 2, 0))
+        else:
+            time.sleep(args.boot_keys_delay)
         shot(mon, out, "00-menu.png")
         for key in args.boot_keys.split(","):
             mon.cmd(f"sendkey {key}")
