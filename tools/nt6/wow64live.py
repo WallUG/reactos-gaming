@@ -150,6 +150,13 @@ def main():
     p.add_argument("--cpu", default="qemu64")
     p.add_argument("--gdb-script", type=Path)
     p.add_argument("--gdb-port", type=int, default=47231)
+    p.add_argument("--boot-keys", default="",
+                   help="keys for the freeldr menu, comma separated (e.g. home,down,down,ret: the third entry)")
+    p.add_argument("--boot-keys-delay", type=float, default=6,
+                   help="seconds after start before the boot keys, while the menu waits")
+    p.add_argument("--usb-boot", action="store_true",
+                   help="boot the ISO as a USB stick on an xHCI controller (as a dd-written hybrid ISO "
+                        "on a real PC), not from the CD drive")
     p.add_argument("--qemu-arg", action="append", default=[],
                    help="extra QEMU argument (repeatable), e.g. --qemu-arg=-d --qemu-arg=cpu_reset")
     args = p.parse_args()
@@ -168,11 +175,18 @@ def main():
     qemu = [
         "qemu-system-x86_64", "-accel", "kvm" if kvm else "tcg", "-cpu", args.cpu,
         "-M", "q35", "-m", str(args.memory), "-smp", str(args.smp),
-        "-cdrom", str(args.iso), "-boot", "d", "-vga", "std", "-display", "none",
+        "-vga", "std", "-display", "none",
         "-drive", f"file={disk},format=raw,if=ide,index=0,media=disk",
         "-serial", f"file:{serial}", "-monitor", f"unix:{monsock},server,nowait",
         "-no-reboot",
     ]
+    if args.usb_boot:
+        # A snapshot keeps the ISO itself read-only for the guest
+        qemu += ["-device", "qemu-xhci,id=xhci",
+                 "-drive", f"file={args.iso},format=raw,if=none,id=usbstick,snapshot=on",
+                 "-device", "usb-storage,bus=xhci.0,drive=usbstick,bootindex=0"]
+    else:
+        qemu += ["-cdrom", str(args.iso), "-boot", "d"]
     if args.gdb_script:
         qemu += ["-gdb", f"tcp:127.0.0.1:{args.gdb_port}"]
     qemu += args.qemu_arg
@@ -183,6 +197,12 @@ def main():
     if not mon.connect():
         proc.kill()
         raise SystemExit("no QEMU monitor")
+    if args.boot_keys:
+        time.sleep(args.boot_keys_delay)
+        shot(mon, out, "00-menu.png")
+        for key in args.boot_keys.split(","):
+            mon.cmd(f"sendkey {key}")
+            time.sleep(0.4)
 
     def serial_text():
         try:
