@@ -939,6 +939,48 @@ DxgkDriverUnload(
 }
 
 /*
+ * Prefijo de DRIVER_INITIALIZATION_DATA que corresponde a la generacion
+ * que anuncia el miniport. El WDK solo anade miembros al final, y una tabla
+ * de Windows no lleva las extensiones RDDM de este arbol: copiar sizeof
+ * completo leeria mas alla del buffer del miniport (nvlddmkm x64 hace
+ * memset de 0x2C8 bytes). Como LiberNT (DxgkpFullInitDataPrefixSize), las
+ * versiones posteriores a la ultima cola declarada aqui (WDDM 1.3 con
+ * DXGKDDI_INTERFACE_VERSION 0x4002) se quedan en esa cola.
+ */
+#define DXGK_INIT_DATA_END(Field) \
+    ((ULONG)RTL_SIZEOF_THROUGH_FIELD(DRIVER_INITIALIZATION_DATA, Field))
+
+static
+ULONG
+DxgkIntGetInitDataPrefixSize(
+    _In_ ULONG Version)
+{
+    if (Version < DXGKDDI_INTERFACE_VERSION_WIN7)
+        return DXGK_INIT_DATA_END(DxgkDdiSetDisplayPrivateDriverFormat);
+    if (Version < DXGKDDI_INTERFACE_VERSION_WIN8)
+        return DXGK_INIT_DATA_END(DxgkDdiQueryVidPnHWCapability);
+    if (Version < DXGKDDI_INTERFACE_VERSION_WDDM1_3)
+        return DXGK_INIT_DATA_END(DxgkDdiNotifySurpriseRemoval);
+    return DXGK_INIT_DATA_END(DxgkDdiFormatHistoryBuffer);
+}
+
+/* Medidos sobre los miniports de Windows (DRIVER_INITIALIZATION_DATA del WDK) */
+#ifdef _WIN64
+C_ASSERT(DXGK_INIT_DATA_END(DxgkDdiSetDisplayPrivateDriverFormat) == 0x1F0);
+C_ASSERT(DXGK_INIT_DATA_END(DxgkDdiQueryVidPnHWCapability) == 0x238);
+C_ASSERT(DXGK_INIT_DATA_END(DxgkDdiNotifySurpriseRemoval) == 0x298);
+C_ASSERT(DXGK_INIT_DATA_END(DxgkDdiFormatHistoryBuffer) == 0x2C8);
+#else
+C_ASSERT(DXGK_INIT_DATA_END(DxgkDdiSetDisplayPrivateDriverFormat) == 0x0F8);
+C_ASSERT(DXGK_INIT_DATA_END(DxgkDdiQueryVidPnHWCapability) == 0x11C);
+C_ASSERT(DXGK_INIT_DATA_END(DxgkDdiNotifySurpriseRemoval) == 0x14C);
+C_ASSERT(DXGK_INIT_DATA_END(DxgkDdiFormatHistoryBuffer) == 0x164);
+#endif
+/* Las extensiones RDDM van despues de la ultima cola de Windows */
+C_ASSERT(FIELD_OFFSET(DRIVER_INITIALIZATION_DATA, DxgkDdiPresentDisplayOnly) >=
+         DXGK_INIT_DATA_END(DxgkDdiFormatHistoryBuffer));
+
+/*
  * DpiInitialize: el puntero que el miniport recibe por el IOCTL
  * IOCTL_VIDEO_DDI_FUNC_REGISTER. Es el mismo cuerpo que DxgkInitialize
  * (el export que usa el modelo WDDM clasico): valida la version del
@@ -1013,8 +1055,19 @@ DxgkInitializeCore(
 
     RtlCopyMemory(&PreviousInitData, &g_MiniportInitData,
                   sizeof(DRIVER_INITIALIZATION_DATA));
-    RtlCopyMemory(&g_MiniportInitData, DriverInitializationData,
-                  sizeof(DRIVER_INITIALIZATION_DATA));
+    if (g_MiniportIsRddm)
+    {
+        /* El RDDM de este arbol rellena la tabla completa, extensiones incluidas */
+        RtlCopyMemory(&g_MiniportInitData, DriverInitializationData,
+                      sizeof(DRIVER_INITIALIZATION_DATA));
+    }
+    else
+    {
+        /* Un miniport de Windows solo garantiza el prefijo de su version */
+        RtlZeroMemory(&g_MiniportInitData, sizeof(g_MiniportInitData));
+        RtlCopyMemory(&g_MiniportInitData, DriverInitializationData,
+                      DxgkIntGetInitDataPrefixSize(DriverInitializationData->Version));
+    }
     g_DxgkrnlInitialized = TRUE;
 
     DPRINT1("DxgKrnl: version DDI negociada 0x%lx\n", g_MiniportDdiVersion);
