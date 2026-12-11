@@ -330,10 +330,10 @@ USER/GDI/IMM pequeños; Raw Input nativo y sus thunks; D3DKMT mínimo;
 DirectDraw/D3D heredado; shims/atributos y aplicaciones; UMPD, SMP y 16-bit como
 proyectos separados.
 
-Tras los cinco thunks IMM, la siguiente candidata de bajo riesgo es la familia
-GDI restante no D3DKMT, empezando por fuentes y enumeración. Raw Input y D3DKMT
-no deben empezarse solo copiando thunks: el primero sigue siendo stub nativo y el
-segundo no tiene las exportaciones `win32u` necesarias en este árbol.
+Tras fuentes y enumeración, la siguiente candidata es revisar el GDI restante no
+D3DKMT, empezando por `NtGdiDescribePixelFormat`. Raw Input y D3DKMT no deben
+empezarse solo copiando thunks: el primero sigue siendo stub nativo y el segundo
+no tiene las exportaciones `win32u` necesarias en este árbol.
 
 **Primera mejora del inventario** (`0f2b8a26731`):
 
@@ -375,3 +375,23 @@ segundo no tiene las exportaciones `win32u` necesarias en este árbol.
 - El entorno no ofrece una `IMEINFOEX` válida: Get/Set devuelven `FALSE` en ambos
   modos y el round-trip positivo no se afirma como validado. El detalle RED/GREEN
   y los límites están en [WOW64-IME-TDD.md](WOW64-IME-TDD.md).
+
+**Tercera mejora del inventario** (`3a80e6aca4b` y `46441a7e1a8`):
+
+- Se añaden siete thunks de fuentes: `AddFontResourceW`, `EnumObjects`, `GetETM`,
+  `GetFontFileData`, `GetFontFileInfo`, `GetFontRealizationInfo` y
+  `GetRealizationInfo`. `wow64win` llega a 505 thunks y quedan 236 exclusiones.
+- `EnumFonts` no es syscall aquí: `EnumFontsA/W` ya delega en
+  `EnumFontFamiliesA/W`; no se añadió un thunk ficticio. Los cinco stubs nativos
+  conservan su resultado y no se anuncian como funcionalidad terminada.
+- `LOGBRUSH` convierte el hatch y `GetFontFileInfo` solo escribe `PSIZE_T` al
+  tener éxito, dejando intacto el valor del invitado cuando el servicio falla.
+- La prueba RED demostró que el borrado `FR_PRIVATE` también fallaba en amd64:
+  win32k buscaba en la lista global. Se adaptó LiberNT para desenlazar antes de
+  liberar y usar `PrivateFontListHead` para fuentes privadas.
+- GREEN en `/tmp/opencode/wow64-font-green/`: `font64` y `wow64font` dan 0 fallos,
+  alta y borrado privado pasan, `GdiRealizationInfo` devuelve tecnología 3 y
+  `EnumFontsA` enumera 32 fuentes en ambos. GDI, IME y UI dan 0 fallos, mensajes
+  conserva `timer=48` y `destroyed=1`, y Notepad sigue abierto en `07-after.png`.
+- Los detalles y los límites de cobertura de los stubs están en
+  [WOW64-FONT-TDD.md](WOW64-FONT-TDD.md).
