@@ -136,6 +136,8 @@ endif()
 if(NT6_PRODUCT_VERSION)
     # The NT 6.0 kernel only accepts a loader that reports the same major
     # version, so the live boot entries have to request the Vista boot type.
+    # Written at configure time: rerun CMake when bootcd.ini changes
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/bootcd.ini)
     file(READ ${CMAKE_CURRENT_SOURCE_DIR}/bootcd.ini _bootcd_ini)
     string(REPLACE "BootType=Windows2003" "BootType=WindowsVista" _bootcd_ini "${_bootcd_ini}")
     file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/bootcd_nt6.ini "${_bootcd_ini}")
