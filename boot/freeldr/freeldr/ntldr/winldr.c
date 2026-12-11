@@ -1175,6 +1175,34 @@ NtLdrNormalizeOptions(
     *NewOptions = ANSI_NULL;
 }
 
+/*
+ * Whether BootPath is the ISO 9660 tree of a CD image lying on a hard disk,
+ * as when the ISO is written raw to a USB stick. The kernel mounts ISO 9660
+ * only on CD-ROMs, so booting such a tree from its disk stops with
+ * INACCESSIBLE_BOOT_DEVICE.
+ */
+static
+BOOLEAN
+WinLdrIsCdImageOnDisk(
+    _In_ PCSTR BootPath)
+{
+    CHAR KernelPath[MAX_PATH];
+    PCWSTR ServiceName;
+    BOOLEAN OnDisk;
+    ULONG FileId;
+
+    if (!_strnicmp(BootPath, "ramdisk(", 8) || strstr(BootPath, "cdrom("))
+        return FALSE;
+
+    RtlStringCbPrintfA(KernelPath, sizeof(KernelPath), "%ssystem32\\ntoskrnl.exe", BootPath);
+    if (ArcOpen(KernelPath, OpenReadOnly, &FileId) != ESUCCESS)
+        return FALSE;
+    ServiceName = FsGetServiceName(FileId);
+    OnDisk = (ServiceName && !_wcsicmp(ServiceName, L"cdfs"));
+    ArcClose(FileId);
+    return OnDisk;
+}
+
 ARC_STATUS
 LoadAndBootWindows(
     IN ULONG Argc,
@@ -1319,6 +1347,21 @@ LoadAndBootWindows(
             RtlStringCbCatA(BootOptions, sizeof(BootOptions), " /KERNEL=");
             RtlStringCbCatA(BootOptions, sizeof(BootOptions), ArgValue);
         }
+    }
+
+    /*
+     * A live or setup medium (/MININT) written raw to a USB stick: load its
+     * boot partition as a RAM disk seen as a CD, as the RamDisk entries do and
+     * as the live entry of LiberNT always does.
+     */
+    if (NtLdrGetOption(BootOptions, "MININT") &&
+        !NtLdrGetOption(BootOptions, "RDPATH=") &&
+        WinLdrIsCdImageOnDisk(BootPath))
+    {
+        RtlStringCbCopyA(FilePath, sizeof(FilePath), BootPath + strcspn(BootPath, "\\"));
+        RtlStringCbPrintfA(BootPath, sizeof(BootPath), "ramdisk(0)%s", FilePath);
+        RtlStringCbCatA(BootOptions, sizeof(BootOptions), " /RDPATH= /RDEXPORTASCD");
+        WARN("CD image on a disk: booting '%s' from a RAM disk\n", BootPath);
     }
 
     /* Append boot-time options */
