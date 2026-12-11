@@ -22,9 +22,9 @@ if(ENABLE_WOW64)
     add_registry_inf(hivewow64.inf)
 endif()
 
-# WDDM graphics kernel service: only in the builds with the Vista export set
-# (the driver is not built for amd64 yet: its structures assume the 32-bit layout)
-if(DLL_EXPORT_VERSION GREATER_EQUAL 0x600 AND NOT ARCH STREQUAL "amd64")
+# WDDM graphics kernel service: only in the builds with the Vista export set,
+# for i386 and amd64 (dxgkrnl and wddm_dod build for both)
+if(DLL_EXPORT_VERSION GREATER_EQUAL 0x600)
     add_registry_inf(hivesys-dxgkrnl.inf)
 endif()
 
