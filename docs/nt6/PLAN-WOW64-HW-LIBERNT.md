@@ -395,3 +395,17 @@ no tiene las exportaciones `win32u` necesarias en este árbol.
   conserva `timer=48` y `destroyed=1`, y Notepad sigue abierto en `07-after.png`.
 - Los detalles y los límites de cobertura de los stubs están en
   [WOW64-FONT-TDD.md](WOW64-FONT-TDD.md).
+
+**Cuarta mejora del inventario** (`c661fd4beba` y `0c101cdca8e`):
+
+- Se añade el thunk de `NtGdiDescribePixelFormat`. `wow64win` llega a 506 thunks
+  y quedan 235 exclusiones.
+- `PIXELFORMATDESCRIPTOR` es plano y mide 40 bytes en ambas arquitecturas
+  (`C_ASSERT`); el thunk solo ensancha HDC, enteros y puntero.
+- RED en `/tmp/opencode/wow64-pf-red/`: i386 devuelve `0x80000100` en cinco
+  comprobaciones; amd64 tiene 0 fallos. GREEN en
+  `/tmp/opencode/wow64-pf-green/`: ambos dan 0 fallos, las regresiones de
+  fuentes, GDI, IME, mensajes y UI pasan y Notepad sigue abierto.
+- Límite: el display de QEMU no anuncia ningún formato de píxel (máximo 0), así
+  que no se ejercitó la conversión de un descriptor real. Detalle en
+  [WOW64-PF-TDD.md](WOW64-PF-TDD.md).

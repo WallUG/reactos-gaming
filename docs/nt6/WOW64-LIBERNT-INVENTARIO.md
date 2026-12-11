@@ -21,9 +21,10 @@ realizadas están registradas en `PLAN-WOW64-HW-LIBERNT.md`.
 
 Actualizaciones posteriores: `0f2b8a26731` deja 66 DLL i386 y `cmd.exe` al
 agregar `win32u`; `dba3c1185dd` completa los cinco thunks IMM y
-`ValidateHandleSecure`; `46441a7e1a8` añade los siete servicios de fuentes. Hay
-505 thunks (397 generados y 108 manuales) y 236 exclusiones restantes. La
-evidencia está en `WOW64-IME-TDD.md` y `WOW64-FONT-TDD.md`.
+`ValidateHandleSecure`; `46441a7e1a8` añade los siete servicios de fuentes;
+`0c101cdca8e` añade `DescribePixelFormat`. Hay 506 thunks (397 generados y 109
+manuales) y 235 exclusiones restantes. La evidencia está en `WOW64-IME-TDD.md`,
+`WOW64-FONT-TDD.md` y `WOW64-PF-TDD.md`.
 
 Las tablas, prototipos y backends no son idénticos. Los porcentajes de nombres no
 miden compatibilidad real y no justifican copiar archivos completos.
@@ -72,8 +73,9 @@ TODO sin wrapper real en LiberNT.
 - Revisar los 12 GDI no D3DKMT presentes en LiberNT: fuentes, `DescribePixelFormat`,
   `DrawStream`, `EnumFonts`, `EnumObjects`, `GetETM`, ficheros de fuente,
   `ResetDC`, `SetMagicColors` y `StartDoc`. **Fuentes resueltos en `46441a7e1a8`**;
-  `EnumFonts` no es syscall y ya usa la ruta de familias. Quedan por revisar
-  `DescribePixelFormat`, `DrawStream`, `ResetDC`, `SetMagicColors` y `StartDoc`.
+  `EnumFonts` no es syscall y ya usa la ruta de familias. **`DescribePixelFormat`
+  resuelto en `0c101cdca8e`**; quedan por revisar `DrawStream`, `ResetDC`,
+  `SetMagicColors` y `StartDoc`.
 - Continuar con portapapeles y estaciones/escritorios usando
   `OBJECT_ATTRIBUTES32`, no punteros nativos reinterpretados.
 
