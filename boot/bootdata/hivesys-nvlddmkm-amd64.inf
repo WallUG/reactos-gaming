@@ -1,0 +1,34 @@
+[Version]
+Signature = "$Windows NT$"
+
+[AddReg]
+
+; Driver propietario NVIDIA 365.19 x64 para la GeForce GT 710. Los binarios
+; viven en livecd/amd64 y son PE32+; el paquete i386 no se instala en amd64.
+HKLM,"SYSTEM\CurrentControlSet\Services\NVLDDMKM","DisplayName",0x00000000,"NVIDIA GeForce GT 710"
+HKLM,"SYSTEM\CurrentControlSet\Services\NVLDDMKM","ErrorControl",0x00010001,0x00000000
+HKLM,"SYSTEM\CurrentControlSet\Services\NVLDDMKM","Group",0x00000000,"Video"
+HKLM,"SYSTEM\CurrentControlSet\Services\NVLDDMKM","ImagePath",0x00020000,"System32\drivers\nvlddmkm.sys"
+HKLM,"SYSTEM\CurrentControlSet\Services\NVLDDMKM","Start",0x00010001,0x00000003
+HKLM,"SYSTEM\CurrentControlSet\Services\NVLDDMKM","Type",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\NVLDDMKM","Tag",0x00010001,0x00000001
+
+; Opciones del miniport compartidas con el paquete i386.
+HKLM,"SYSTEM\CurrentControlSet\Services\NVLDDMKM","OGL_THREAD_OPTIMIZATION_GEFORCE",0x00010001,0x00000000
+HKLM,"SYSTEM\CurrentControlSet\Services\NVLDDMKM\Parameters","EnableSparseTexture",0x00010001,0x00000000
+
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#VEN_10DE&DEV_128B","Service",0x00000000,"NVLDDMKM"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#VEN_10DE&DEV_128B","ClassGUID",0x00000000,"{4D36E968-E325-11CE-BFC1-08002BE10318}"
+
+; Nombres nativos de 64 bits del INF oficial nv_dispi.inf de NVIDIA 365.19.
+; Las entradas WoW conservan los nombres i386 sin cambiar el alcance WoW64.
+HKLM,"SYSTEM\CurrentControlSet\Services\NVLDDMKM\Device0","Device Description",0x00000000,"NVIDIA GeForce GT 710"
+HKLM,"SYSTEM\CurrentControlSet\Services\NVLDDMKM\Device0","InstalledDisplayDrivers",0x00010000,"nvd3dumx","nvwgf2umx","nvwgf2umx","nvd3dum","nvwgf2um","nvwgf2um"
+HKLM,"SYSTEM\CurrentControlSet\Services\NVLDDMKM\Device0","UserModeDriverName",0x00010000,"nvd3dumx.dll","nvwgf2umx.dll","nvwgf2umx.dll"
+HKLM,"SYSTEM\CurrentControlSet\Services\NVLDDMKM\Device0","UserModeDriverNameWoW",0x00010000,"nvd3dum.dll","nvwgf2um.dll","nvwgf2um.dll"
+HKLM,"SYSTEM\CurrentControlSet\Services\NVLDDMKM\Device0","OpenGLDriverName",0x00010000,"nvoglv64.dll"
+HKLM,"SYSTEM\CurrentControlSet\Services\NVLDDMKM\Device0","OpenGLDriverNameWoW",0x00010000,"nvoglv32.dll"
+HKLM,"SYSTEM\CurrentControlSet\Services\NVLDDMKM\Device0","OpenGLFlags",0x00010001,0x00000003
+HKLM,"SYSTEM\CurrentControlSet\Services\NVLDDMKM\Device0","OpenGLVersion",0x00010001,0x00001000
+
+; DXGKrnl se registra una unica vez en hivesys-dxgkrnl.inf con Start=3.

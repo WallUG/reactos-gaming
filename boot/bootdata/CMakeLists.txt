@@ -45,21 +45,31 @@ option(NT6_NVIDIA_DRIVER "Incluir el driver propietario de NVIDIA en la imagen" 
 option(NT6_CHROME_AUTORUN "Instalar Google Chrome y abrirlo al terminar la instalacion" OFF)
 set(NT6_CHROME_INSTALLER "" CACHE FILEPATH "Instalador de Google Chrome para la imagen")
 
-if(DLL_EXPORT_VERSION GREATER_EQUAL 0x600 AND NT6_NVIDIA_DRIVER AND
-   EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/livecd/nvlddmkm.sys)
-    add_registry_inf(hivesys-nvlddmkm.inf)
-    # Sin NO_CAB: asi van en reactos.cab (para copiarse al disco duro al
-    # instalar) y tambien en livecd (para el instalador grafico en vivo).
-    add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/livecd/nvlddmkm.sys
-               DESTINATION reactos/system32/drivers FOR all)
-    # El ICD de OpenGL (nvoglv32.dll) es la contraparte de modo usuario del
-    # KMD: lo carga el cargador de ICD de opengl32 con el nombre que anuncia
-    # el propio miniport por el escape KMTQAITYPE_UMOPENGLINFO, y resuelve
-    # las D3DKMT por GetProcAddress sobre gdi32.dll. Sin el, el ICD de
-    # NVIDIA no llega a inicializar y las aplicaciones con OpenGL no abren.
-    if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/livecd/nvoglv32.dll)
-        add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/livecd/nvoglv32.dll
-                   DESTINATION reactos/system32 FOR all)
+if(DLL_EXPORT_VERSION GREATER_EQUAL 0x600 AND NT6_NVIDIA_DRIVER)
+    if(ARCH STREQUAL "amd64")
+        set(_nt6_nvdir ${CMAKE_CURRENT_SOURCE_DIR}/livecd/amd64)
+        set(_nt6_nvinf hivesys-nvlddmkm-amd64.inf)
+        set(_nt6_nvumd nvoglv64.dll nvd3dumx.dll nvwgf2umx.dll nvapi64.dll)
+    else()
+        set(_nt6_nvdir ${CMAKE_CURRENT_SOURCE_DIR}/livecd)
+        set(_nt6_nvinf hivesys-nvlddmkm.inf)
+        set(_nt6_nvumd nvoglv32.dll)
+    endif()
+
+    if(EXISTS ${_nt6_nvdir}/nvlddmkm.sys)
+        add_registry_inf(${_nt6_nvinf})
+        # Sin NO_CAB: asi van en reactos.cab (para copiarse al disco duro al
+        # instalar) y tambien en livecd (para el instalador grafico en vivo).
+        add_cd_file(FILE ${_nt6_nvdir}/nvlddmkm.sys
+                   DESTINATION reactos/system32/drivers FOR all)
+        # Los UMD nativos tienen que ser de la misma arquitectura que el
+        # proceso. El KMD i386 nunca se empaqueta en una imagen amd64.
+        foreach(_nt6_nvdll IN LISTS _nt6_nvumd)
+            if(EXISTS ${_nt6_nvdir}/${_nt6_nvdll})
+                add_cd_file(FILE ${_nt6_nvdir}/${_nt6_nvdll}
+                           DESTINATION reactos/system32 FOR all)
+            endif()
+        endforeach()
     endif()
 endif()
 
