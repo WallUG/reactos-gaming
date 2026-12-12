@@ -1057,7 +1057,15 @@ ProbeBiosSetMode(
  */
 typedef NTSTATUS (NTAPI *PROBE_DDI)(PVOID Context, PVOID Argument);
 
+/*
+ * Empaquetadas a 4 solo en x86. En amd64 los argumentos de Windows tienen
+ * alineacion natural: con pshpack4, pData de GETSTANDARDALLOCATION quedaba
+ * en +4 en vez de +8 y nvlddmkm x64 leia la mitad alta de un puntero
+ * (0xFFFFF880) y paraba con 0x7E en el hilo de modeset.
+ */
+#if !defined(_AMD64_)
 #include <pshpack4.h>
+#endif
 typedef struct _PROBE_QUERYADAPTERINFO
 {
     ULONG Type;                 /* 1 capacidades, 2/4/5 segmentos */
@@ -1103,7 +1111,22 @@ typedef struct _PROBE_GETSTANDARDALLOCATION
     PVOID pResourcePrivateDriverData;
     ULONG ResourcePrivateDriverDataSize;
 } PROBE_GETSTANDARDALLOCATION;
+#if !defined(_AMD64_)
 #include <poppack.h>
+#endif
+
+/* Los offsets del WDK de Windows */
+#if defined(_AMD64_)
+C_ASSERT(FIELD_OFFSET(PROBE_GETSTANDARDALLOCATION, pData) == 0x08);
+C_ASSERT(FIELD_OFFSET(PROBE_GETSTANDARDALLOCATION, pAllocationPrivateDriverData) == 0x10);
+C_ASSERT(FIELD_OFFSET(PROBE_GETSTANDARDALLOCATION, AllocationPrivateDriverDataSize) == 0x18);
+C_ASSERT(FIELD_OFFSET(PROBE_GETSTANDARDALLOCATION, pResourcePrivateDriverData) == 0x20);
+C_ASSERT(FIELD_OFFSET(PROBE_QUERYADAPTERINFO, pInputData) == 0x08);
+C_ASSERT(FIELD_OFFSET(PROBE_DESTROYALLOCATION, pAllocationList) == 0x08);
+#else
+C_ASSERT(FIELD_OFFSET(PROBE_GETSTANDARDALLOCATION, pData) == 0x04);
+C_ASSERT(FIELD_OFFSET(PROBE_GETSTANDARDALLOCATION, pResourcePrivateDriverData) == 0x10);
+#endif
 
 static
 BOOLEAN
