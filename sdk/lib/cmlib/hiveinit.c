@@ -1210,6 +1210,9 @@ HvLoadHive(
         return Status;
     }
 
+    /* The bins and the base block of the hive are copies */
+    Hive->Free(HiveData, FileSize);
+
     /*
      * If we have done some sort of recovery against
      * the hive we were going to load it from file,
