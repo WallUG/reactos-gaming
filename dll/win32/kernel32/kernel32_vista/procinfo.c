@@ -13,8 +13,9 @@ typedef struct _PROCESS_PROTECTION_LEVEL_INFORMATION
     DWORD ProtectionLevel;
 } PROCESS_PROTECTION_LEVEL_INFORMATION;
 
-#define PROCESS_MACHINE_ATTRIBUTE_KERNEL_ENABLED 0x00000001
-#define PROCESS_MACHINE_ATTRIBUTE_USER_ENABLED   0x00000002
+#define PROCESS_MACHINE_ATTRIBUTE_USER_ENABLED    0x00000001
+#define PROCESS_MACHINE_ATTRIBUTE_KERNEL_ENABLED  0x00000002
+#define PROCESS_MACHINE_ATTRIBUTE_WOW64_CONTAINER 0x00000004
 
 VOID
 WINAPI
@@ -47,6 +48,21 @@ BasepCheckProcessHandle(
         return FALSE;
     }
     return TRUE;
+}
+
+/* The address of the 32-bit PEB of a WoW64 process, 0 for the native ones */
+static
+NTSTATUS
+BasepQueryWow64Process(
+    _In_ HANDLE hProcess,
+    _Out_ PULONG_PTR Wow64)
+{
+    *Wow64 = 0;
+    return NtQueryInformationProcess(hProcess,
+                                     ProcessWow64Information,
+                                     Wow64,
+                                     sizeof(*Wow64),
+                                     NULL);
 }
 
 BOOL
@@ -99,16 +115,35 @@ GetProcessInformation(
         case ProcessMachineTypeInfo:
         {
             PPROCESS_MACHINE_INFORMATION Info = ProcessInformation;
+            ULONG_PTR Wow64;
+            BOOLEAN Is64BitSystem = TRUE;
 
             if (ProcessInformationSize != sizeof(*Info))
                 break;
-            if (!BasepCheckProcessHandle(hProcess))
-                return FALSE;
 
-            Info->ProcessMachine = IMAGE_FILE_MACHINE_I386;
+#ifndef _WIN64
+            /* The system is a 64-bit one if this process runs in WoW64 */
+            Is64BitSystem = NT_SUCCESS(BasepQueryWow64Process(NtCurrentProcess(), &Wow64)) && Wow64;
+#endif
+            Status = BasepQueryWow64Process(hProcess, &Wow64);
+            if (!NT_SUCCESS(Status))
+            {
+                BaseSetLastNTError(Status);
+                return FALSE;
+            }
+
             Info->Res0 = 0;
-            Info->MachineAttributes = PROCESS_MACHINE_ATTRIBUTE_KERNEL_ENABLED |
-                                      PROCESS_MACHINE_ATTRIBUTE_USER_ENABLED;
+            Info->MachineAttributes = PROCESS_MACHINE_ATTRIBUTE_USER_ENABLED;
+            if (Wow64)
+            {
+                Info->ProcessMachine = IMAGE_FILE_MACHINE_I386;
+                Info->MachineAttributes |= PROCESS_MACHINE_ATTRIBUTE_WOW64_CONTAINER;
+            }
+            else
+            {
+                Info->ProcessMachine = Is64BitSystem ? IMAGE_FILE_MACHINE_AMD64 : IMAGE_FILE_MACHINE_I386;
+                Info->MachineAttributes |= PROCESS_MACHINE_ATTRIBUTE_KERNEL_ENABLED;
+            }
             return TRUE;
         }
 
