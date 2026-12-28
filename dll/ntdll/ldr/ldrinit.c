@@ -698,6 +698,20 @@ LdrpRunInitializeRoutines(IN PCONTEXT Context OPTIONAL)
     /* Check the Loader Lock */
     LdrpEnsureLoaderLockIsHeld();
 
+    /*
+     * The DLLs that arrive after the start need their static TLS before DllMain,
+     * whether LdrLoadDll brought them or a forwarder in LdrGetProcedureAddress.
+     */
+    if (!Context && LdrpLdrDatabaseIsSetup)
+    {
+        Status = LdrpInitializeTls();
+        if (!NT_SUCCESS(Status))
+        {
+            DPRINT1("LDR: Failed to initialize static TLS, Status=0x%08lx\n", Status);
+            return Status;
+        }
+    }
+
      /* Get the number of entries to call */
     if ((Count = LdrpClearLoadInProgress()))
     {
