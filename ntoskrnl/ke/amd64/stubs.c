@@ -169,28 +169,31 @@ NTAPI
 KiSwapProcess(IN PKPROCESS NewProcess,
               IN PKPROCESS OldProcess)
 {
-    PKIPCR Pcr = (PKIPCR)KeGetPcr();
-
 #ifdef CONFIG_SMP
-    /* Update active processor mask */
-    InterlockedXor64((PLONG64)&NewProcess->ActiveProcessors, Pcr->Prcb.SetMember);
-    InterlockedXor64((PLONG64)&OldProcess->ActiveProcessors, Pcr->Prcb.SetMember);
+    ULONG64 SetMember = KeGetCurrentPrcb()->SetMember;
+
+    /* Join the new process before loading its tables, and leave the old one only after */
+    if (NewProcess != OldProcess)
+        InterlockedXor64((PLONG64)&NewProcess->ActiveProcessors, SetMember);
 #endif
 
     /* Update CR3 */
     __writecr3(NewProcess->DirectoryTableBase);
 
-    /* Update IOPM offset */
-    Pcr->TssBase->IoMapBase = NewProcess->IopmOffset;
+#ifdef CONFIG_SMP
+    if (NewProcess != OldProcess)
+        InterlockedXor64((PLONG64)&OldProcess->ActiveProcessors, SetMember);
+#endif
+
+    /* There is no I/O permission map to change: no process has access to the ports on amd64 */
 }
 
 NTSTATUS
 NTAPI
 NtSetLdtEntries(ULONG Selector1, LDT_ENTRY LdtEntry1, ULONG Selector2, LDT_ENTRY LdtEntry2)
 {
-    UNIMPLEMENTED;
-    __debugbreak();
-    return STATUS_UNSUCCESSFUL;
+    /* Not supported */
+    return STATUS_NOT_IMPLEMENTED;
 }
 
 NTSTATUS
