@@ -1000,6 +1000,12 @@ CmpDelayDerefKeyControlBlock(
 
 VOID
 NTAPI
+CmpDrainDelayDerefKCBs(
+    VOID
+);
+
+VOID
+NTAPI
 CmpAddToDelayedClose(
     IN PCM_KEY_CONTROL_BLOCK Kcb,
     IN BOOLEAN LockHeldExclusively

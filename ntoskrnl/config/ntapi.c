@@ -2042,6 +2042,9 @@ NtUnloadKey2(IN POBJECT_ATTRIBUTES TargetKey,
     CmpLockRegistryExclusive();
     ExAcquirePushLockExclusive(&CmpLoadHiveLock);
 
+    /* The keys that were just closed may still hold their KCBs. They are not open. */
+    CmpDrainDelayDerefKCBs();
+
     /* Check if it's being deleted already */
     if (KeyBody->KeyControlBlock->Delete)
     {
