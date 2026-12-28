@@ -5837,6 +5837,20 @@ BOOL WINAPI CryptUnprotectData( DATA_BLOB* pDataIn, LPWSTR* ppszDataDescr,
  DATA_BLOB* pOptionalEntropy, PVOID pvReserved,
  CRYPTPROTECT_PROMPTSTRUCT* pPromptStruct, DWORD dwFlags, DATA_BLOB* pDataOut );
 
+BOOL
+WINAPI
+CryptProtectMemory(
+  _Inout_ LPVOID pDataIn,
+  _In_ DWORD cbDataIn,
+  _In_ DWORD dwFlags);
+
+BOOL
+WINAPI
+CryptUnprotectMemory(
+  _Inout_ LPVOID pDataIn,
+  _In_ DWORD cbDataIn,
+  _In_ DWORD dwFlags);
+
 DWORD
 WINAPI
 CertGetNameStringA(
