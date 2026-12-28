@@ -223,6 +223,7 @@ list(APPEND WOW64_I386_MODULES
     dinput8
     dnsapi
     dsound
+    dssenh
     dwmapi
     dwrite
     dxcore

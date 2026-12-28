@@ -77,6 +77,7 @@ AddReg=Classes
 11,,dpvoice.dll,1
 11,,dsdmo.dll,1
 11,,dsound.dll,1
+11,,dssenh.dll,1
 11,,dswave.dll,1
 11,,dxdiagn.dll,1
 11,,evr.dll,1
