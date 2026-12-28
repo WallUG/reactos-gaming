@@ -49,6 +49,25 @@ hilos escribiendo en el registro:
 GREEN con una, dos y cuatro CPU: registro, memoria, toolhelp, session, slist,
 vista y fat, 0 fallos.
 
+## Relevo de hilos entre procesadores
+
+Quien cambia a un hilo espera a que su procesador anterior salga de su pila
+(`SwapBusy`). Con tres o mas procesadores, A podia pasar de T1 a T2 mientras B
+pasaba de T2 a T1, y los dos esperaban para siempre. Prueba:
+`tools/nt6/smp/relevo.c`; RED en i386 con 4 procesadores, una de cada tres o
+cuatro ejecuciones.
+
+Como en LiberNT (`Running` y `ReadyTransition`), un hilo que aun no ha salido
+no se mueve: quien lo prepara deja una nota y su procesador lo coloca al
+terminar. Aqui la nota es un tercer valor de `SwapBusy` y no hace falta el
+cerrojo del PRCB. GREEN en 7 de 7 ejecuciones i386, y en amd64 y WoW64.
+
+## Vaciado de la TLB en i386
+
+`ActiveProcessors` se mantiene en cada cambio de proceso y los vaciados de
+direcciones de usuario solo interrumpen a los procesadores de esa mascara. Con
+2 procesadores, cambiar la proteccion de 256 paginas pasa de 8186 a 24 us.
+
 ## Cache de la memoria
 
 Las paginas libres se marcaban sin cache y se ponian a cero a unos 100 MB/s. Un
