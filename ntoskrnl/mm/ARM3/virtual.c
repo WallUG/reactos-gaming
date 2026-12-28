@@ -364,12 +364,15 @@ MiDeleteSystemPageableVm(IN PMMPTE PointerPte,
     return ActualPages;
 }
 
-VOID
-NTAPI
-MiDeletePte(IN PMMPTE PointerPte,
-            IN PVOID VirtualAddress,
-            IN PEPROCESS CurrentProcess,
-            IN PMMPTE PrototypePte)
+/* Deletes a PTE and what it holds. The caller has to flush the address from the
+   TBs before it releases the PFN lock, unless this returns FALSE. */
+static
+BOOLEAN
+MiDeletePteWithoutFlush(
+    _In_ PMMPTE PointerPte,
+    _In_ PVOID VirtualAddress,
+    _In_ PEPROCESS CurrentProcess,
+    _In_opt_ PMMPTE PrototypePte)
 {
     PMMPFN Pfn1;
     MMPTE TempPte;
@@ -434,7 +437,7 @@ MiDeletePte(IN PMMPTE PointerPte,
                 /* This will put it back in free list and clean properly up */
                 MiDecrementReferenceCount(Pfn1, PageFrameIndex);
             }
-            return;
+            return FALSE;
         }
     }
 
@@ -521,9 +524,22 @@ MiDeletePte(IN PMMPTE PointerPte,
         //CurrentProcess->NumberOfPrivatePages--;
     }
 
+    return TRUE;
+}
+
+VOID
+NTAPI
+MiDeletePte(IN PMMPTE PointerPte,
+            IN PVOID VirtualAddress,
+            IN PEPROCESS CurrentProcess,
+            IN PMMPTE PrototypePte)
+{
+    if (!MiDeletePteWithoutFlush(PointerPte, VirtualAddress, CurrentProcess, PrototypePte))
+        return;
+
     /* Flush the TLB */
 #ifdef CONFIG_SMP
-    KeFlushEntireTb(TRUE, TRUE);
+    KeFlushSingleTb(VirtualAddress, TRUE);
 #else
     KeFlushCurrentTb();
 #endif
@@ -548,6 +564,7 @@ MiDeleteVirtualAddresses(
     PEPROCESS CurrentProcess;
     KIRQL OldIrql;
     BOOLEAN AddressGap = FALSE;
+    BOOLEAN FlushTb;
     PSUBSECTION Subsection;
 
     /* We should never get RosMm memory areas here */
@@ -661,6 +678,7 @@ MiDeleteVirtualAddresses(
 
         /* Lock the PFN Database while we delete the PTEs */
         OldIrql = MiAcquirePfnLock();
+        FlushTb = FALSE;
         PointerPte = MiAddressToPte(Va);
         do
         {
@@ -704,10 +722,13 @@ MiDeleteVirtualAddresses(
                     else
                     {
                         /* Delete the PTE proper */
-                        MiDeletePte(PointerPte,
-                                    (PVOID)Va,
-                                    CurrentProcess,
-                                    PrototypePte);
+                        if (MiDeletePteWithoutFlush(PointerPte,
+                                                    (PVOID)Va,
+                                                    CurrentProcess,
+                                                    PrototypePte))
+                        {
+                            FlushTb = TRUE;
+                        }
                     }
                 }
                 else
@@ -722,6 +743,7 @@ MiDeleteVirtualAddresses(
 
                     /* Delete the PDE proper */
                     MiDeletePde(PointerPde, CurrentProcess);
+                    FlushTb = TRUE;
 
                     /* Continue with the next PDE */
                     Va = (ULONG_PTR)MiPdeToAddress(PointerPde + 1);
@@ -739,6 +761,17 @@ MiDeleteVirtualAddresses(
             PointerPte++;
             PrototypePte++;
         } while ((Va & (PDE_MAPPED_VA - 1)) && (Va <= EndingAddress));
+
+        /* Flush once for all the pages that were freed. Nobody can take them
+           before the lock is released. */
+        if (FlushTb)
+        {
+#ifdef CONFIG_SMP
+            MiFlushProcessTb();
+#else
+            KeFlushCurrentTb();
+#endif
+        }
 
         /* Release the lock */
         MiReleasePfnLock(OldIrql);
@@ -2400,7 +2433,7 @@ MiProtectVirtualMemory(IN PEPROCESS Process,
                     // FIXME: remove the page from the WS
                     MI_WRITE_INVALID_PTE(PointerPte, PteContents);
 #ifdef CONFIG_SMP
-                    KeFlushEntireTb(TRUE, TRUE);
+                    MiFlushProcessTb();
 #else
                     KeInvalidateTlbEntry(MiPteToAddress(PointerPte));
 #endif
@@ -2597,7 +2630,7 @@ MiProcessValidPteList(IN PMMPTE *ValidPteList,
     // and then release the PFN lock
     //
 #ifdef CONFIG_SMP
-    KeFlushEntireTb(TRUE, TRUE);
+    MiFlushProcessTb();
 #else
     KeFlushCurrentTb();
 #endif

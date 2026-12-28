@@ -369,7 +369,7 @@ MiUnmapLockedPagesInUserSpace(
     }
 
 #ifdef CONFIG_SMP
-    KeFlushEntireTb(TRUE, TRUE);
+    MiFlushProcessTb();
 #else
     KeFlushProcessTb();
 #endif
