@@ -442,12 +442,6 @@ static void test_HeapCreate(void)
 
     /* threshold between failure and success varies, and w7pro64 has a much larger overhead. */
 
-#ifdef __REACTOS__
-    if (is_reactos()) {
-        ok(FALSE, "FIXME: The rest of this test crashes on ReactOS Gaming!\n");
-        return;
-    }
-#endif
     ptr = HeapAlloc( heap, 0, alloc_size - (0x400 + 0x100 * sizeof(void *)) );
     ok( !!ptr, "HeapAlloc failed, error %lu\n", GetLastError() );
     size = HeapSize( heap, 0, ptr );
@@ -4055,12 +4049,6 @@ START_TEST(heap)
     int argc;
     char **argv;
 
-#if defined(__REACTOS__) && defined(SKIPBADHEAP_K32_WINETEST)
-    if (is_reactos()) {
-        ok(FALSE, "FIXME: These tests are too rough on ReactOS Gaming heap manager on x64. It will eventually finish but it takes over an hour to complete the test suite with it which isn't acceptable.\n");
-        return;
-    }
-#endif
     load_functions();
 
     argc = winetest_get_mainargs( &argv );
