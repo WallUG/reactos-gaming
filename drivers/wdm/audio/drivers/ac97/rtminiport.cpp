@@ -13,7 +13,7 @@
 #include "rtminiport.h"
 #include "rtstream.h"
 
-#if (NTDDI_VERSION >= NTDDI_VISTA)
+#if AC97_USE_WAVERT
 
 #ifdef _MSC_VER
 #pragma code_seg("PAGE")

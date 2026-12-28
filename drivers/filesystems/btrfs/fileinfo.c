@@ -4532,6 +4532,9 @@ static NTSTATUS fill_in_file_standard_link_information(FILE_STANDARD_LINK_INFORM
     return STATUS_SUCCESS;
 }
 
+#endif // __REACTOS__
+
+#if (NTDDI_VERSION >= NTDDI_VISTA)
 static NTSTATUS fill_in_hard_link_information(FILE_LINKS_INFORMATION* fli, file_ref* fileref, PIRP Irp, LONG* length) {
     NTSTATUS Status;
     LIST_ENTRY* le;
@@ -4701,6 +4704,9 @@ end:
     return Status;
 }
 
+#endif
+
+#ifndef __REACTOS__
 static NTSTATUS fill_in_hard_link_full_id_information(FILE_LINKS_FULL_ID_INFORMATION* flfii, file_ref* fileref, PIRP Irp, LONG* length) {
     NTSTATUS Status;
     LIST_ENTRY* le;
@@ -5291,6 +5297,9 @@ static NTSTATUS query_info(device_extension* Vcb, PFILE_OBJECT FileObject, PIRP 
             break;
         }
 
+#endif
+
+#if (NTDDI_VERSION >= NTDDI_WIN8)
         case FileStandardLinkInformation:
         {
             FILE_STANDARD_LINK_INFORMATION* fsli = Irp->AssociatedIrp.SystemBuffer;

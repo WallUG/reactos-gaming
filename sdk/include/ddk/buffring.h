@@ -1,13 +1,15 @@
 #ifndef __BUFFRING_H__
 #define __BUFFRING_H__
 
+#include "rxversion.h"
+
 #define RX_REQUEST_PREPARED_FOR_HANDLING 0x10000000
 
 typedef struct _CHANGE_BUFFERING_STATE_REQUEST_
 {
     LIST_ENTRY ListEntry;
     ULONG Flags;
-#if (_WIN32_WINNT < 0x0600)
+#if (RDBSS_INTERFACE_VERSION < 0x0600)
     PSRV_CALL pSrvCall;
 #endif
     PSRV_OPEN SrvOpen;
@@ -36,7 +38,7 @@ typedef struct _RX_BUFFERING_MANAGER_
     LIST_ENTRY SrvOpenLists[1];
 } RX_BUFFERING_MANAGER, *PRX_BUFFERING_MANAGER;
 
-#if (_WIN32_WINNT >= 0x0600)
+#if (RDBSS_INTERFACE_VERSION >= 0x0600)
 #define RxAcquireBufferingManagerMutex(BufMan) ExAcquireFastMutex(&(BufMan)->Mutex)
 #else
 #define RxAcquireBufferingManagerMutex(BufMan)          \

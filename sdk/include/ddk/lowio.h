@@ -1,6 +1,7 @@
 #ifndef _RXLOWIO_
 #define _RXLOWIO_
 
+#include "rxversion.h"
 #include "mrx.h"
 
 extern FAST_MUTEX RxLowIoPagingIoSyncMutex;
@@ -20,7 +21,7 @@ typedef struct _LOWIO_PER_FCB_INFO
     LIST_ENTRY PagingIoWritesOutstanding;
 } LOWIO_PER_FCB_INFO, *PLOWIO_PER_FCB_INFO;
 
-#if (_WIN32_WINNT >= 0x0600)
+#if (RDBSS_INTERFACE_VERSION >= 0x0600)
 NTSTATUS
 NTAPI
 RxLowIoPopulateFsctlInfo(
@@ -33,7 +34,7 @@ RxLowIoPopulateFsctlInfo(
     _In_ PRX_CONTEXT RxContext);
 #endif
 
-#if (_WIN32_WINNT >= 0x0600)
+#if (RDBSS_INTERFACE_VERSION >= 0x0600)
 NTSTATUS
 NTAPI
 RxLowIoSubmit(
@@ -54,7 +55,7 @@ NTAPI
 RxLowIoCompletion(
     _In_ PRX_CONTEXT RxContext);
 
-#if (_WIN32_WINNT >= 0x0600)
+#if (RDBSS_INTERFACE_VERSION >= 0x0600)
 VOID
 NTAPI
 RxInitializeLowIoContext(

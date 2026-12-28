@@ -1,6 +1,8 @@
 #ifndef _RXPREFIX_
 #define _RXPREFIX_
 
+#include "rxversion.h"
+
 typedef struct _RX_CONNECTION_ID
 {
     union
@@ -78,7 +80,7 @@ typedef struct _RX_PREFIX_TABLE {
     LIST_ENTRY HashBuckets[RX_PREFIX_TABLE_DEFAULT_LENGTH];
 } RX_PREFIX_TABLE, *PRX_PREFIX_TABLE;
 
-#if (_WIN32_WINNT < 0x0600)
+#if (RDBSS_INTERFACE_VERSION < 0x0600)
 #define RxAcquirePrefixTableLockShared(T, W) RxpAcquirePrefixTableLockShared((T),(W),TRUE)
 #define RxAcquirePrefixTableLockExclusive(T, W) RxpAcquirePrefixTableLockExclusive((T), (W), TRUE)
 #define RxReleasePrefixTableLock(T) RxpReleasePrefixTableLock((T), TRUE)
