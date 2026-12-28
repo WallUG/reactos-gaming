@@ -5,8 +5,11 @@ list(APPEND SOURCE
     hid.c
     precomp.h)
 
-include_directories(
-    ${REACTOS_SOURCE_DIR}/sdk/lib/drivers/hidparser)
+if(NT6_HID_LIBERNT)
+    add_definitions(-DNT6_HID_LIBERNT)
+else()
+    include_directories(${REACTOS_SOURCE_DIR}/sdk/lib/drivers/hidparser)
+endif()
 
 add_library(hid MODULE
     ${SOURCE}

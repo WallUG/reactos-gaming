@@ -156,6 +156,7 @@ set(_wow64_i386_env ${CMAKE_COMMAND} -E env "PATH=${_wow64_i386_toolchain_dir}:$
 # halves describe the same system.
 get_filename_component(_wow64_toolchain "${CMAKE_TOOLCHAIN_FILE}" ABSOLUTE BASE_DIR "${REACTOS_SOURCE_DIR}")
 set(_wow64_i386_cmake_args
+    -DNT6_HID_LIBERNT=${NT6_HID_LIBERNT}
     -DARCH:STRING=i386
     -DENABLE_WOW64:BOOL=OFF
     -DWOW64_I386_RUNTIME:BOOL=ON

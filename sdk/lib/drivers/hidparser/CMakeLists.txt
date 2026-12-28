@@ -1,4 +1,10 @@
 
+# The driver and hid.dll share the preparsed data, so both use the same parser
+if(NT6_HID_LIBERNT)
+    add_subdirectory(libernt)
+    return()
+endif()
+
 add_definitions(-DUNICODE -D_UNICODE)
 
 list(APPEND SOURCE
