@@ -32,10 +32,37 @@
 #include "winternl.h"
 #include "winuser.h"
 #include "wincrypt.h"
+#ifdef __REACTOS__
+#include "sddl.h"
+#include "userenv.h"
+#endif
 #include "wine/debug.h"
 #include "crypt32_private.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(crypt);
+
+static const void *cert_find_context_by_context(HCERTSTORE store, const void *context)
+{
+    BYTE hash[20];
+    DWORD size = sizeof(hash);
+    CRYPT_HASH_BLOB blob = { sizeof(hash), hash };
+    const CERT_CONTEXT *cert = context;
+
+    if (!CertGetCertificateContextProperty(cert, CERT_HASH_PROP_ID, hash, &size))
+        return NULL;
+
+    return CertFindCertificateInStore(store, cert->dwCertEncodingType, 0, CERT_FIND_SHA1_HASH, &blob, NULL);
+}
+
+static const void *crl_find_context_by_context(HCERTSTORE store, const void *context)
+{
+    return CertFindCRLInStore(store, 0, 0, CRL_FIND_EXISTING, context, NULL);
+}
+
+static const void *ctl_find_context_by_context(HCERTSTORE store, const void *context)
+{
+    return CertFindCTLInStore(store, 0, 0, CTL_FIND_EXISTING, context, NULL);
+}
 
 static const WINE_CONTEXT_INTERFACE gCertInterface = {
     (CreateContextFunc)CertCreateCertificateContext,
@@ -46,7 +73,10 @@ static const WINE_CONTEXT_INTERFACE gCertInterface = {
     (GetContextPropertyFunc)CertGetCertificateContextProperty,
     (SetContextPropertyFunc)CertSetCertificateContextProperty,
     (SerializeElementFunc)CertSerializeCertificateStoreElement,
-    (DeleteContextFunc)CertDeleteCertificateFromStore,
+    (DeleteContextFromStoreFunc)CertDeleteCertificateFromStore,
+    cert_find_context_by_context,
+    (DuplicateContextFunc)CertDuplicateCertificateContext,
+    (FreeContextFunc)CertFreeCertificateContext,
 };
 const WINE_CONTEXT_INTERFACE *pCertInterface = &gCertInterface;
 
@@ -59,7 +89,10 @@ static const WINE_CONTEXT_INTERFACE gCRLInterface = {
     (GetContextPropertyFunc)CertGetCRLContextProperty,
     (SetContextPropertyFunc)CertSetCRLContextProperty,
     (SerializeElementFunc)CertSerializeCRLStoreElement,
-    (DeleteContextFunc)CertDeleteCRLFromStore,
+    (DeleteContextFromStoreFunc)CertDeleteCRLFromStore,
+    crl_find_context_by_context,
+    (DuplicateContextFunc)CertDuplicateCRLContext,
+    (FreeContextFunc)CertFreeCRLContext,
 };
 const WINE_CONTEXT_INTERFACE *pCRLInterface = &gCRLInterface;
 
@@ -72,7 +105,10 @@ static const WINE_CONTEXT_INTERFACE gCTLInterface = {
     (GetContextPropertyFunc)CertGetCTLContextProperty,
     (SetContextPropertyFunc)CertSetCTLContextProperty,
     (SerializeElementFunc)CertSerializeCTLStoreElement,
-    (DeleteContextFunc)CertDeleteCTLFromStore,
+    (DeleteContextFromStoreFunc)CertDeleteCTLFromStore,
+    ctl_find_context_by_context,
+    (DuplicateContextFunc)CertDuplicateCTLContext,
+    (FreeContextFunc)CertFreeCTLContext,
 };
 const WINE_CONTEXT_INTERFACE *pCTLInterface = &gCTLInterface;
 
@@ -109,35 +145,62 @@ BOOL WINAPI I_CertUpdateStore(HCERTSTORE store1, HCERTSTORE store2, DWORD unk0,
     static BOOL warned = FALSE;
     const WINE_CONTEXT_INTERFACE * const interfaces[] = { pCertInterface,
      pCRLInterface, pCTLInterface };
+#ifdef __REACTOS__
+    const store_vtbl_t *vtbl = ((WINECRYPT_CERTSTORE *)store1)->vtbl;
+    const CONTEXT_FUNCS * const funcs[] = { &vtbl->certs, &vtbl->crls, &vtbl->ctls };
+#endif
     DWORD i;
 
     TRACE("(%p, %p, %08lx, %08lx)\n", store1, store2, unk0, unk1);
+#ifdef __REACTOS__
+    if ((unk0 || unk1) && !warned)
+#else
     if (!warned)
+#endif
     {
         FIXME("semi-stub\n");
         warned = TRUE;
     }
 
-    /* Poor-man's resync:  empty first store, then add everything from second
-     * store to it.
-     */
     for (i = 0; i < ARRAY_SIZE(interfaces); i++)
     {
-        const void *context;
+        const void *context, *context2;
 
-        do {
-            context = interfaces[i]->enumContextsInStore(store1, NULL);
-            if (context)
-                interfaces[i]->deleteFromStore(context);
-        } while (context);
-        do {
-            context = interfaces[i]->enumContextsInStore(store2, context);
-            if (context)
-                interfaces[i]->addContextToStore(store1, context,
-                 CERT_STORE_ADD_ALWAYS, NULL);
-        } while (context);
+        context = NULL;
+        while ((context = interfaces[i]->enumContextsInStore(store1, context)))
+        {
+            if ((context2 = interfaces[i]->findContextByContext(store2, context)))
+            {
+                interfaces[i]->freeContext(context2);
+                continue;
+            }
+#ifdef __REACTOS__
+            /* Enumerating a provider store makes the contexts of its memory store say that they
+             * are of the provider store, and that one can be read-only. This is the memory store */
+            funcs[i]->delete(store1, context_from_ptr(context));
+#else
+            context2 = interfaces[i]->duplicateContext(context);
+            interfaces[i]->deleteFromStore(context2);
+#endif
+        }
+        context = NULL;
+        while ((context = interfaces[i]->enumContextsInStore(store2, context)))
+            interfaces[i]->addContextToStore(store1, context, CERT_STORE_ADD_REPLACE_EXISTING, NULL);
     }
     return TRUE;
+}
+
+static void memstore_free_context(context_t *context)
+{
+    WINE_MEMSTORE *store = (WINE_MEMSTORE *)context->store;
+
+    TRACE(".\n");
+
+    EnterCriticalSection(&store->cs);
+    list_remove(&context->u.entry);
+    LeaveCriticalSection(&store->cs);
+
+    Context_Free(context);
 }
 
 static BOOL MemStore_addContext(WINE_MEMSTORE *store, struct list *list, context_t *orig_context,
@@ -152,13 +215,8 @@ static BOOL MemStore_addContext(WINE_MEMSTORE *store, struct list *list, context
     TRACE("adding %p\n", context);
     EnterCriticalSection(&store->cs);
     if (existing) {
-        context->u.entry.prev = existing->u.entry.prev;
-        context->u.entry.next = existing->u.entry.next;
-        context->u.entry.prev->next = &context->u.entry;
-        context->u.entry.next->prev = &context->u.entry;
-        list_init(&existing->u.entry);
-        if(!existing->ref)
-            Context_Release(existing);
+        list_add_before(&existing->u.entry, &context->u.entry);
+        existing->deleted_from_store = TRUE;
     }else {
         list_add_head(list, &context->u.entry);
     }
@@ -181,34 +239,39 @@ static context_t *MemStore_enumContext(WINE_MEMSTORE *store, struct list *list, 
         next = list_next(list, &prev->u.entry);
         Context_Release(prev);
     }else {
-        next = list_next(list, list);
+        next = list_head(list);
     }
+
+    while (next)
+    {
+        ret = LIST_ENTRY(next, context_t, u.entry);
+        if (!ret->deleted_from_store)
+            break;
+        next = list_next(list, next);
+    }
+    if (!next)
+        ret = NULL;
     LeaveCriticalSection(&store->cs);
 
-    if (!next) {
+    if (!ret) {
         SetLastError(CRYPT_E_NOT_FOUND);
         return NULL;
     }
 
-    ret = LIST_ENTRY(next, context_t, u.entry);
     Context_AddRef(ret);
     return ret;
 }
 
 static BOOL MemStore_deleteContext(WINE_MEMSTORE *store, context_t *context)
 {
-    BOOL in_list = FALSE;
-
     EnterCriticalSection(&store->cs);
-    if (!list_empty(&context->u.entry)) {
-        list_remove(&context->u.entry);
-        list_init(&context->u.entry);
-        in_list = TRUE;
+    if (!context->deleted_from_store)
+    {
+        context->deleted_from_store = TRUE;
+        if (!context->ref)
+            memstore_free_context(context);
     }
     LeaveCriticalSection(&store->cs);
-
-    if(in_list && !context->ref)
-        Context_Free(context);
     return TRUE;
 }
 
@@ -219,16 +282,15 @@ static void free_contexts(struct list *list)
     LIST_FOR_EACH_ENTRY_SAFE(context, next, list, context_t, u.entry)
     {
         TRACE("freeing %p\n", context);
-        list_remove(&context->u.entry);
-        Context_Free(context);
+        memstore_free_context(context);
     }
 }
 
 static void MemStore_releaseContext(WINECRYPT_CERTSTORE *store, context_t *context)
 {
-    /* Free the context only if it's not in a list. Otherwise it may be reused later. */
-    if(list_empty(&context->u.entry))
-        Context_Free(context);
+    /* Free the context only if it is deleted from store. Otherwise it may be reused later. */
+    if (context->deleted_from_store)
+        memstore_free_context(context);
 }
 
 static BOOL MemStore_addCert(WINECRYPT_CERTSTORE *store, context_t *cert,
@@ -325,12 +387,12 @@ static DWORD MemStore_release(WINECRYPT_CERTSTORE *cert_store, DWORD flags)
     WINE_MEMSTORE *store = (WINE_MEMSTORE*)cert_store;
     LONG ref;
 
-    if(flags & ~CERT_CLOSE_STORE_CHECK_FLAG)
+    if(flags & ~(CERT_CLOSE_STORE_CHECK_FLAG | CERT_CLOSE_STORE_FORCE_FLAG))
         FIXME("Unimplemented flags %lx\n", flags);
 
     ref = InterlockedDecrement(&store->hdr.ref);
     TRACE("(%p) ref=%ld\n", store, ref);
-    if(ref)
+    if(ref && !(flags & CERT_CLOSE_STORE_FORCE_FLAG))
         return (flags & CERT_CLOSE_STORE_CHECK_FLAG) ? CRYPT_E_PENDING_CLOSE : ERROR_SUCCESS;
 
     free_contexts(&store->certs);
@@ -401,6 +463,78 @@ static WINECRYPT_CERTSTORE *CRYPT_MemOpenStore(HCRYPTPROV hCryptProv,
     return (WINECRYPT_CERTSTORE*)store;
 }
 
+#ifdef __REACTOS__
+static LPWSTR CRYPT_ServiceStoreBase(LPCWSTR service, DWORD length)
+{
+    static const WCHAR prefix[] = L"Software\\Microsoft\\Cryptography\\Services\\";
+    static const WCHAR suffix[] = L"\\SystemCertificates";
+    LPWSTR base = CryptMemAlloc(sizeof(prefix) + length * sizeof(WCHAR) + sizeof(suffix));
+
+    if (base)
+    {
+        memcpy(base, prefix, sizeof(prefix) - sizeof(WCHAR));
+        memcpy(base + ARRAY_SIZE(prefix) - 1, service, length * sizeof(WCHAR));
+        memcpy(base + ARRAY_SIZE(prefix) - 1 + length, suffix, sizeof(suffix));
+    }
+    else
+        SetLastError(ERROR_OUTOFMEMORY);
+    return base;
+}
+
+/* Outside a service, Windows 11 keeps the stores of the current service under the SID of the caller */
+static LPWSTR CRYPT_CurrentServiceStoreBase(void)
+{
+    BYTE buffer[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
+    TOKEN_USER *user = (TOKEN_USER *)buffer;
+    LPWSTR sid, base = NULL;
+    HANDLE token;
+    DWORD size;
+
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))
+        return NULL;
+    if (GetTokenInformation(token, TokenUser, user, sizeof(buffer), &size) &&
+        ConvertSidToStringSidW(user->User.Sid, &sid))
+    {
+        base = CRYPT_ServiceStoreBase(sid, lstrlenW(sid));
+        LocalFree(sid);
+    }
+    CloseHandle(token);
+    return base;
+}
+#endif
+
+#ifdef __REACTOS__
+/* The current user "My" store keeps its contexts in files of the roaming profile */
+static LPWSTR CRYPT_RoamingStoreDirectory(LPCWSTR storeName)
+{
+    /* FIXME: assumes the default roaming application data folder of the profile, a redirected one is not followed */
+    static const WCHAR suffix[] = L"\\AppData\\Roaming\\Microsoft\\SystemCertificates\\";
+    HANDLE token;
+    DWORD len = 0;
+    LPWSTR dir = NULL;
+
+    if (!OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &token) &&
+        !OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))
+        return NULL;
+    if (!GetUserProfileDirectoryW(token, NULL, &len) && GetLastError() == ERROR_INSUFFICIENT_BUFFER &&
+        (dir = CryptMemAlloc((len + ARRAY_SIZE(suffix) + lstrlenW(storeName)) * sizeof(WCHAR))))
+    {
+        if (GetUserProfileDirectoryW(token, dir, &len))
+        {
+            lstrcatW(dir, suffix);
+            lstrcatW(dir, storeName);
+        }
+        else
+        {
+            CryptMemFree(dir);
+            dir = NULL;
+        }
+    }
+    CloseHandle(token);
+    return dir;
+}
+#endif
+
 static WINECRYPT_CERTSTORE *CRYPT_SysRegOpenStoreW(HCRYPTPROV hCryptProv,
  DWORD dwFlags, const void *pvPara)
 {
@@ -409,6 +543,9 @@ static WINECRYPT_CERTSTORE *CRYPT_SysRegOpenStoreW(HCRYPTPROV hCryptProv,
     WINECRYPT_CERTSTORE *store = NULL;
     HKEY root;
     LPCWSTR base;
+#ifdef __REACTOS__
+    LPWSTR allocated_base = NULL;
+#endif
 
     TRACE("(%Id, %08lx, %s)\n", hCryptProv, dwFlags,
      debugstr_w(pvPara));
@@ -418,6 +555,16 @@ static WINECRYPT_CERTSTORE *CRYPT_SysRegOpenStoreW(HCRYPTPROV hCryptProv,
         SetLastError(E_INVALIDARG);
         return NULL;
     }
+#ifdef __REACTOS__
+    /* Windows 11 fails opening a system store with an empty name with
+     * ERROR_INVALID_PARAMETER, verified by black-box CertOpenStore().
+     */
+    if (!*storeName)
+    {
+        SetLastError(E_INVALIDARG);
+        return NULL;
+    }
+#endif
 
     switch (dwFlags & CERT_SYSTEM_STORE_LOCATION_MASK)
     {
@@ -436,16 +583,42 @@ static WINECRYPT_CERTSTORE *CRYPT_SysRegOpenStoreW(HCRYPTPROV hCryptProv,
         /* hklm\Software\Microsoft\Cryptography\Services\servicename\
          * SystemCertificates
          */
+#ifdef __REACTOS__
+        root = HKEY_LOCAL_MACHINE;
+        if (!(allocated_base = CRYPT_CurrentServiceStoreBase()))
+            return NULL;
+        base = allocated_base;
+        break;
+#else
         FIXME("CERT_SYSTEM_STORE_CURRENT_SERVICE, %s: stub\n",
          debugstr_w(storeName));
         return NULL;
+#endif
     case CERT_SYSTEM_STORE_SERVICES:
         /* hklm\Software\Microsoft\Cryptography\Services\servicename\
          * SystemCertificates
          */
+#ifdef __REACTOS__
+    {
+        LPCWSTR separator = wcschr(storeName, '\\');
+
+        if (!separator || separator == storeName || !separator[1])
+        {
+            SetLastError(E_INVALIDARG);
+            return NULL;
+        }
+        root = HKEY_LOCAL_MACHINE;
+        if (!(allocated_base = CRYPT_ServiceStoreBase(storeName, separator - storeName)))
+            return NULL;
+        base = allocated_base;
+        storeName = separator + 1;
+        break;
+    }
+#else
         FIXME("CERT_SYSTEM_STORE_SERVICES, %s: stub\n",
          debugstr_w(storeName));
         return NULL;
+#endif
     case CERT_SYSTEM_STORE_USERS:
         /* hku\user sid\Software\Microsoft\SystemCertificates */
         FIXME("CERT_SYSTEM_STORE_USERS, %s: stub\n",
@@ -461,9 +634,15 @@ static WINECRYPT_CERTSTORE *CRYPT_SysRegOpenStoreW(HCRYPTPROV hCryptProv,
         break;
     case CERT_SYSTEM_STORE_LOCAL_MACHINE_ENTERPRISE:
         /* hklm\Software\Microsoft\EnterpriseCertificates */
+#ifdef __REACTOS__
+        root = HKEY_LOCAL_MACHINE;
+        base = L"Software\\Microsoft\\EnterpriseCertificates";
+        break;
+#else
         FIXME("CERT_SYSTEM_STORE_LOCAL_MACHINE_ENTERPRISE, %s: stub\n",
          debugstr_w(storeName));
         return NULL;
+#endif
     default:
         SetLastError(E_INVALIDARG);
         return NULL;
@@ -494,15 +673,40 @@ static WINECRYPT_CERTSTORE *CRYPT_SysRegOpenStoreW(HCRYPTPROV hCryptProv,
                 rc = ERROR_FILE_EXISTS;
             }
         }
+        if (rc == ERROR_ACCESS_DENIED && sam != KEY_READ && (dwFlags & CERT_STORE_OPEN_EXISTING_FLAG) &&
+            !(dwFlags & (CERT_STORE_CREATE_NEW_FLAG | CERT_STORE_DELETE_FLAG)))
+            rc = RegOpenKeyExW(root, storePath, 0, KEY_READ, &key);
         if (!rc)
         {
+#ifdef __REACTOS__
+            CERT_REGISTRY_STORE_ROAMING_PARA roaming = { key, NULL };
+            DWORD reg_flags = dwFlags & ~CERT_SYSTEM_STORE_LOCATION_MASK;
+
+            if ((dwFlags & CERT_SYSTEM_STORE_LOCATION_MASK) == CERT_SYSTEM_STORE_CURRENT_USER &&
+                !lstrcmpiW(storeName, L"My"))
+                roaming.pwszStoreDirectory = CRYPT_RoamingStoreDirectory(L"My");
+            if (roaming.pwszStoreDirectory)
+                store = CRYPT_RegOpenStore(hCryptProv, reg_flags | CERT_REGISTRY_STORE_ROAMING_FLAG, &roaming);
+            else
+                store = CRYPT_RegOpenStore(hCryptProv, reg_flags, key);
+            CryptMemFree(roaming.pwszStoreDirectory);
+#else
             store = CRYPT_RegOpenStore(hCryptProv, dwFlags, key);
+#endif
             RegCloseKey(key);
+#ifdef __REACTOS__
+            /* Deleting a system store removes its own key too, not only what it holds */
+            if ((dwFlags & CERT_STORE_DELETE_FLAG) && !GetLastError())
+                SetLastError(RegDeleteTreeW(root, storePath));
+#endif
         }
         else
             SetLastError(rc);
         CryptMemFree(storePath);
     }
+#ifdef __REACTOS__
+    CryptMemFree(allocated_base);
+#endif
     return store;
 }
 
@@ -534,6 +738,66 @@ static WINECRYPT_CERTSTORE *CRYPT_SysRegOpenStoreA(HCRYPTPROV hCryptProv,
     }
     return ret;
 }
+
+#ifdef __REACTOS__
+/* Registry physical stores of a logical system store other than .Default and .LocalMachine */
+static const struct
+{
+    LPCWSTR logical_name;
+    DWORD location;
+    DWORD phys_location;
+    LPCWSTR phys_name;
+} physical_store_table[] =
+{
+    { L"Root", CERT_SYSTEM_STORE_LOCAL_MACHINE, 0, L"AuthRoot" },
+    { L"Root", CERT_SYSTEM_STORE_LOCAL_MACHINE, CERT_SYSTEM_STORE_LOCAL_MACHINE_GROUP_POLICY, NULL },
+    { L"Root", CERT_SYSTEM_STORE_LOCAL_MACHINE, CERT_SYSTEM_STORE_LOCAL_MACHINE_ENTERPRISE, NULL },
+};
+
+/* A physical store missing from the registry is empty, so it is never created */
+static void CRYPT_AddPhysicalStoresToCollection(HCERTSTORE collection,
+ DWORD dwFlags, LPCWSTR storeName)
+{
+    DWORD location = dwFlags & CERT_SYSTEM_STORE_LOCATION_MASK;
+    DWORD phys_flags;
+    unsigned int i;
+
+    if (!collection || (dwFlags & CERT_STORE_DELETE_FLAG))
+        return;
+
+    phys_flags = (dwFlags & ~(CERT_SYSTEM_STORE_LOCATION_MASK |
+      CERT_STORE_CREATE_NEW_FLAG | CERT_STORE_DELETE_FLAG)) |
+      CERT_STORE_OPEN_EXISTING_FLAG;
+
+    for (i = 0; i < ARRAY_SIZE(physical_store_table); i++)
+    {
+        DWORD flags;
+        LPCWSTR name;
+        HCERTSTORE physStore;
+
+        if (physical_store_table[i].location != location)
+            continue;
+        if (lstrcmpiW(storeName, physical_store_table[i].logical_name))
+            continue;
+
+        flags = phys_flags | (physical_store_table[i].phys_location ?
+         physical_store_table[i].phys_location : location);
+        name = physical_store_table[i].phys_name ?
+         physical_store_table[i].phys_name : storeName;
+
+        physStore = CertOpenStore(CERT_STORE_PROV_SYSTEM_REGISTRY_W, 0, 0,
+         flags, name);
+        if (!physStore)
+        {
+            TRACE("physical store %s of %s is not present, treating as empty\n",
+             debugstr_w(name), debugstr_w(storeName));
+            continue;
+        }
+        CertAddStoreToCollection(collection, physStore, 0, 0);
+        CertCloseStore(physStore, 0);
+    }
+}
+#endif
 
 static WINECRYPT_CERTSTORE *CRYPT_SysOpenStoreW(HCRYPTPROV hCryptProv,
  DWORD dwFlags, const void *pvPara)
@@ -581,6 +845,9 @@ static WINECRYPT_CERTSTORE *CRYPT_SysOpenStoreW(HCRYPTPROV hCryptProv,
              dwFlags & CERT_STORE_READONLY_FLAG ? 0 :
              CERT_PHYSICAL_STORE_ADD_ENABLE_FLAG, 0);
             CertCloseStore(regStore, 0);
+#ifdef __REACTOS__
+            CRYPT_AddPhysicalStoresToCollection(store, dwFlags, pvPara);
+#endif
             /* CERT_SYSTEM_STORE_CURRENT_USER returns both the HKCU and HKLM
              * stores.
              */
@@ -589,8 +856,15 @@ static WINECRYPT_CERTSTORE *CRYPT_SysOpenStoreW(HCRYPTPROV hCryptProv,
             {
                 dwFlags &= ~CERT_SYSTEM_STORE_CURRENT_USER;
                 dwFlags |= CERT_SYSTEM_STORE_LOCAL_MACHINE;
+#ifdef __REACTOS__
+                /* .LocalMachine is the whole logical machine store, AuthRoot included */
+                dwFlags |= CERT_STORE_READONLY_FLAG;
+                regStore = CertOpenStore(CERT_STORE_PROV_SYSTEM_W, 0,
+                 0, dwFlags, pvPara);
+#else
                 regStore = CertOpenStore(CERT_STORE_PROV_SYSTEM_REGISTRY_W, 0,
                  0, dwFlags, pvPara);
+#endif
                 if (regStore)
                 {
                     CertAddStoreToCollection(store, regStore,
@@ -904,7 +1178,7 @@ HCERTSTORE WINAPI CertOpenSystemStoreA(HCRYPTPROV_LEGACY hProv,
         return 0;
     }
     return CertOpenStore(CERT_STORE_PROV_SYSTEM_A, 0, hProv,
-     CERT_SYSTEM_STORE_CURRENT_USER, szSubSystemProtocol);
+     CERT_SYSTEM_STORE_CURRENT_USER | CERT_STORE_NO_CRYPT_RELEASE_FLAG, szSubSystemProtocol);
 }
 
 HCERTSTORE WINAPI CertOpenSystemStoreW(HCRYPTPROV_LEGACY hProv,
@@ -916,7 +1190,7 @@ HCERTSTORE WINAPI CertOpenSystemStoreW(HCRYPTPROV_LEGACY hProv,
         return 0;
     }
     return CertOpenStore(CERT_STORE_PROV_SYSTEM_W, 0, hProv,
-     CERT_SYSTEM_STORE_CURRENT_USER, szSubSystemProtocol);
+     CERT_SYSTEM_STORE_CURRENT_USER | CERT_STORE_NO_CRYPT_RELEASE_FLAG, szSubSystemProtocol);
 }
 
 PCCERT_CONTEXT WINAPI CertEnumCertificatesInStore(HCERTSTORE hCertStore, PCCERT_CONTEXT pPrev)
@@ -934,9 +1208,10 @@ PCCERT_CONTEXT WINAPI CertEnumCertificatesInStore(HCERTSTORE hCertStore, PCCERT_
     return ret ? &ret->ctx : NULL;
 }
 
-BOOL WINAPI CertDeleteCertificateFromStore(PCCERT_CONTEXT pCertContext)
+BOOL CRYPT_DeleteCertificateFromStore(PCCERT_CONTEXT pCertContext)
 {
     WINECRYPT_CERTSTORE *hcs;
+    BOOL ret;
 
     TRACE("(%p)\n", pCertContext);
 
@@ -948,7 +1223,20 @@ BOOL WINAPI CertDeleteCertificateFromStore(PCCERT_CONTEXT pCertContext)
     if (hcs->dwMagic != WINE_CRYPTCERTSTORE_MAGIC)
         return FALSE;
 
-    return hcs->vtbl->certs.delete(hcs, &cert_from_ptr(pCertContext)->base);
+    ret = hcs->vtbl->certs.delete(hcs, &cert_from_ptr(pCertContext)->base);
+    if (ret) CertControlStore(hcs, CERT_STORE_CTRL_COMMIT_FORCE_FLAG, CERT_STORE_CTRL_COMMIT, NULL);
+    return ret;
+}
+
+BOOL WINAPI CertDeleteCertificateFromStore(PCCERT_CONTEXT pCertContext)
+{
+    BOOL ret;
+
+    TRACE("(%p)\n", pCertContext);
+
+    ret = CRYPT_DeleteCertificateFromStore(pCertContext);
+    CertFreeCertificateContext(pCertContext);
+    return ret;
 }
 
 BOOL WINAPI CertAddCRLContextToStore(HCERTSTORE hCertStore,
@@ -1057,8 +1345,12 @@ BOOL WINAPI CertAddCRLContextToStore(HCERTSTORE hCertStore,
             context_t *ret_context;
             ret = store->vtbl->crls.addContext(store, context_from_ptr(toAdd),
              existing ? context_from_ptr(existing) : NULL, ppStoreContext ? &ret_context : NULL, FALSE);
-            if (ret && ppStoreContext)
-                *ppStoreContext = context_ptr(ret_context);
+            if (ret)
+            {
+                CertControlStore(store, CERT_STORE_CTRL_COMMIT_FORCE_FLAG, CERT_STORE_CTRL_COMMIT, NULL);
+                if (ppStoreContext)
+                    *ppStoreContext = context_ptr(ret_context);
+            }
         }else if (ppStoreContext) {
             *ppStoreContext = CertDuplicateCRLContext(toAdd);
         }
@@ -1088,7 +1380,10 @@ BOOL WINAPI CertDeleteCRLFromStore(PCCRL_CONTEXT pCrlContext)
 
     ret = hcs->vtbl->crls.delete(hcs, &crl_from_ptr(pCrlContext)->base);
     if (ret)
+    {
+        CertControlStore(hcs, CERT_STORE_CTRL_COMMIT_FORCE_FLAG, CERT_STORE_CTRL_COMMIT, NULL);
         ret = CertFreeCRLContext(pCrlContext);
+    }
     return ret;
 }
 
@@ -1264,6 +1559,10 @@ static LONG CRYPT_OpenParentStore(DWORD dwFlags,
 {
     HKEY root;
     LPCWSTR base;
+#ifdef __REACTOS__
+    LPWSTR allocated_base = NULL;
+    LONG rc;
+#endif
 
     TRACE("(%08lx, %p)\n", dwFlags, pvSystemStoreLocationPara);
 
@@ -1281,8 +1580,16 @@ static LONG CRYPT_OpenParentStore(DWORD dwFlags,
         /* hklm\Software\Microsoft\Cryptography\Services\servicename\
          * SystemCertificates
          */
+#ifdef __REACTOS__
+        root = HKEY_LOCAL_MACHINE;
+        if (!(allocated_base = CRYPT_CurrentServiceStoreBase()))
+            return GetLastError();
+        base = allocated_base;
+        break;
+#else
         FIXME("CERT_SYSTEM_STORE_CURRENT_SERVICE\n");
         return ERROR_FILE_NOT_FOUND;
+#endif
     case CERT_SYSTEM_STORE_SERVICES:
         /* hklm\Software\Microsoft\Cryptography\Services\servicename\
          * SystemCertificates
@@ -1303,14 +1610,47 @@ static LONG CRYPT_OpenParentStore(DWORD dwFlags,
         break;
     case CERT_SYSTEM_STORE_LOCAL_MACHINE_ENTERPRISE:
         /* hklm\Software\Microsoft\EnterpriseCertificates */
+#ifdef __REACTOS__
+        root = HKEY_LOCAL_MACHINE;
+        base = L"Software\\Microsoft\\EnterpriseCertificates";
+        break;
+#else
         FIXME("CERT_SYSTEM_STORE_LOCAL_MACHINE_ENTERPRISE\n");
         return ERROR_FILE_NOT_FOUND;
+#endif
     default:
         return ERROR_FILE_NOT_FOUND;
     }
 
+#ifdef __REACTOS__
+    rc = RegOpenKeyExW(root, base, 0, KEY_READ, key);
+    CryptMemFree(allocated_base);
+    return rc;
+#else
     return RegOpenKeyExW(root, base, 0, KEY_READ, key);
+#endif
 }
+
+#ifdef __REACTOS__
+static const LPCWSTR CRYPT_CurrentUserSystemStores[] =
+{
+    L"My", L"Root", L"Trust", L"CA", L"UserDS", L"TrustedPublisher",
+    L"Disallowed", L"AuthRoot", L"TrustedPeople", L"ClientAuthIssuer"
+};
+
+static const LPCWSTR CRYPT_LocalMachineSystemStores[] =
+{
+    L"My", L"Root", L"Trust", L"CA", L"TrustedPublisher", L"Disallowed",
+    L"AuthRoot", L"TrustedPeople", L"ClientAuthIssuer", L"FlightRoot",
+    L"TestSignRoot"
+};
+
+static const LPCWSTR CRYPT_ServiceSystemStores[] =
+{
+    L"My", L"Root", L"Trust", L"CA", L"TrustedPublisher", L"Disallowed",
+    L"AuthRoot", L"TrustedPeople", L"ClientAuthIssuer"
+};
+#endif
 
 BOOL WINAPI CertEnumSystemStore(DWORD dwFlags, void *pvSystemStoreLocationPara,
     void *pvArg, PFN_CERT_ENUM_SYSTEM_STORE pfnEnum)
@@ -1319,10 +1659,37 @@ BOOL WINAPI CertEnumSystemStore(DWORD dwFlags, void *pvSystemStoreLocationPara,
     LONG rc;
     HKEY key;
     CERT_SYSTEM_STORE_INFO info = { sizeof(info) };
+#ifdef __REACTOS__
+    const LPCWSTR *predefined = NULL;
+    DWORD predefinedCount = 0, i;
+#endif
 
     TRACE("(%08lx, %p, %p, %p)\n", dwFlags, pvSystemStoreLocationPara, pvArg,
         pfnEnum);
 
+#ifdef __REACTOS__
+    switch (dwFlags & CERT_SYSTEM_STORE_LOCATION_MASK)
+    {
+    case CERT_SYSTEM_STORE_CURRENT_USER:
+        predefined = CRYPT_CurrentUserSystemStores;
+        predefinedCount = ARRAY_SIZE(CRYPT_CurrentUserSystemStores);
+        break;
+    case CERT_SYSTEM_STORE_LOCAL_MACHINE:
+        predefined = CRYPT_LocalMachineSystemStores;
+        predefinedCount = ARRAY_SIZE(CRYPT_LocalMachineSystemStores);
+        break;
+    case CERT_SYSTEM_STORE_CURRENT_SERVICE:
+        predefined = CRYPT_ServiceSystemStores;
+        predefinedCount = ARRAY_SIZE(CRYPT_ServiceSystemStores);
+        break;
+    }
+    ret = TRUE;
+    for (i = 0; ret && i < predefinedCount; i++)
+        ret = pfnEnum(predefined[i], dwFlags, &info, NULL, pvArg);
+    if (!ret)
+        return FALSE;
+    ret = predefinedCount != 0;
+#endif
     rc = CRYPT_OpenParentStore(dwFlags, pvArg, &key);
     if (!rc)
     {
@@ -1335,20 +1702,42 @@ BOOL WINAPI CertEnumSystemStore(DWORD dwFlags, void *pvSystemStoreLocationPara,
 
             rc = RegEnumKeyExW(key, index++, name, &size, NULL, NULL, NULL,
                 NULL);
+#ifdef __REACTOS__
+            if (!rc)
+            {
+                for (i = 0; i < predefinedCount; i++)
+                {
+                    if (!wcsicmp(name, predefined[i]))
+                        break;
+                }
+                if (i == predefinedCount)
+                    ret = pfnEnum(name, dwFlags, &info, NULL, pvArg);
+            }
+#else
             if (!rc)
                 ret = pfnEnum(name, dwFlags, &info, NULL, pvArg);
+#endif
         } while (ret && !rc);
         if (ret && rc != ERROR_NO_MORE_ITEMS)
             SetLastError(rc);
+#ifdef __REACTOS__
+        RegCloseKey(key);
+#endif
     }
+#ifdef __REACTOS__
+    else if (!predefinedCount)
+#else
     else
+#endif
         SetLastError(rc);
+#ifndef __REACTOS__
     /* Include root store for the local machine location (it isn't in the
      * registry)
      */
     if (ret && (dwFlags & CERT_SYSTEM_STORE_LOCATION_MASK) ==
      CERT_SYSTEM_STORE_LOCAL_MACHINE)
         ret = pfnEnum(L"Root", dwFlags, &info, NULL, pvArg);
+#endif
     return ret;
 }
 
@@ -1421,6 +1810,9 @@ BOOL WINAPI CertUnregisterSystemStore(const void *pvSystemStore, DWORD dwFlags)
     hstore = CertOpenStore(CERT_STORE_PROV_SYSTEM_REGISTRY_W, 0, 0, dwFlags | CERT_STORE_OPEN_EXISTING_FLAG, pvSystemStore);
     if (hstore == NULL)
         return FALSE;
+#ifdef __REACTOS__
+    CertCloseStore(hstore, 0);
+#endif
 
     hstore = CertOpenStore(CERT_STORE_PROV_SYSTEM_REGISTRY_W, 0, 0, dwFlags | CERT_STORE_DELETE_FLAG, pvSystemStore);
     if (hstore == NULL && GetLastError() == 0)
@@ -1450,11 +1842,19 @@ static BOOL EmptyStore_add(WINECRYPT_CERTSTORE *store, context_t *context,
 {
     TRACE("(%p, %p, %p, %p)\n", store, context, replace, ret_context);
 
+#ifdef __REACTOS__
+    if(ret_context) {
+        *ret_context = context->vtbl->clone(context, store, use_link);
+        if(!*ret_context)
+            return FALSE;
+    }
+#else
     /* FIXME: We should clone the context */
     if(ret_context) {
         Context_AddRef(context);
         *ret_context = context;
     }
+#endif
 
     return TRUE;
 }
