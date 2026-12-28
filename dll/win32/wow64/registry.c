@@ -547,8 +547,23 @@ NTSTATUS WINAPI wow64_NtNotifyChangeMultipleKeys( UINT *args )
     struct object_attr64 attr;
     IO_STATUS_BLOCK io;
     NTSTATUS status;
+#ifdef __REACTOS__
+    OBJECT_ATTRIBUTES opened, *second = objattr_32to64( &attr, attr32 );
+    UNICODE_STRING empty = { 0 };
+    HANDLE second_key = 0;
 
+    /* The name of the second key is redirected like that of any other. The kernel opens it again from here */
+    if (count == 1 && second)
+    {
+        if ((status = wow64_open_key( &second_key, KEY_NOTIFY, second, 0, NULL ))) return status;
+        InitializeObjectAttributes( &opened, &empty, OBJ_CASE_INSENSITIVE, second_key, NULL );
+        second = &opened;
+    }
+    status = NtNotifyChangeMultipleKeys( handle, count, second, event, apc_32to64( apc ), apc_param_32to64( apc, apc_param ), iosb_32to64( &io, io32 ), filter, subtree, buffer, len, async );
+    if (second_key) NtClose( second_key );
+#else
     status = NtNotifyChangeMultipleKeys( handle, count, objattr_32to64( &attr, attr32 ), event, apc_32to64( apc ), apc_param_32to64( apc, apc_param ), iosb_32to64( &io, io32 ), filter, subtree, buffer, len, async );
+#endif
     put_iosb( io32, &io );
     return status;
 }
