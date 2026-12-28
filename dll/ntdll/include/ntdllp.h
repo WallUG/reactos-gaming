@@ -39,6 +39,7 @@ typedef struct _LDRP_TEB_LIST_ENTRY
 {
     LIST_ENTRY TebLinks;
     PTEB Teb;
+    CLIENT_ID ClientId;
 } LDRP_TEB_LIST_ENTRY, *PLDRP_TEB_LIST_ENTRY;
 
 typedef

@@ -510,12 +510,27 @@ LdrpInitSecurityCookie(PLDR_DATA_TABLE_ENTRY LdrEntry)
     return Cookie;
 }
 
+/* Registers the current thread for the TLS of the DLLs that are loaded later */
+static
+VOID
+LdrpInsertActiveTeb(VOID)
+{
+    PLDRP_TEB_LIST_ENTRY TebEntry;
+
+    TebEntry = RtlAllocateHeap(RtlGetProcessHeap(), 0, sizeof(*TebEntry));
+    if (!TebEntry)
+        return;
+
+    TebEntry->Teb = NtCurrentTeb();
+    TebEntry->ClientId = NtCurrentTeb()->ClientId;
+    InsertTailList(&LdrpActiveTebList, &TebEntry->TebLinks);
+}
+
 VOID
 NTAPI
 LdrpInitializeThread(IN PCONTEXT Context)
 {
     PPEB Peb = NtCurrentPeb();
-    PLDRP_TEB_LIST_ENTRY TebEntry;
     PLDR_DATA_TABLE_ENTRY LdrEntry;
     PLIST_ENTRY NextEntry, ListHead;
     RTL_CALLER_ALLOCATED_ACTIVATION_CONTEXT_STACK_FRAME_EXTENDED ActCtx;
@@ -545,10 +560,7 @@ LdrpInitializeThread(IN PCONTEXT Context)
     LdrpAllocateTls(NtCurrentTeb());
 
     /* Add thread to active TEB list */
-    ListHead = &LdrpActiveTebList;
-    TebEntry = RtlAllocateHeap(RtlGetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(LDRP_TEB_LIST_ENTRY));
-    TebEntry->Teb = NtCurrentTeb();
-    InsertTailList(&LdrpActiveTebList, &TebEntry->TebLinks);
+    LdrpInsertActiveTeb();
 
     /* Start at the beginning */
     ListHead = &Peb->Ldr->InMemoryOrderModuleList;
@@ -1121,6 +1133,7 @@ LdrShutdownThread(VOID)
         if (TebEntry->Teb == Teb)
         {
             RemoveEntryList(NextEntry);
+            RtlFreeHeap(RtlGetProcessHeap(), 0, TebEntry);
             break;
         }
         NextEntry = NextEntry->Blink;
@@ -1277,6 +1290,40 @@ LdrShutdownThread(VOID)
     return STATUS_SUCCESS;
 }
 
+/*
+ * TRUE if the thread of the entry has not finished. One that ends through
+ * TerminateThread never runs LdrShutdownThread: its entry stays in the list with
+ * a TEB that no longer exists, or that is already the one of another thread.
+ */
+static
+BOOLEAN
+LdrpIsThreadAlive(
+    _In_ PLDRP_TEB_LIST_ENTRY TebEntry)
+{
+    OBJECT_ATTRIBUTES ObjectAttributes = RTL_CONSTANT_OBJECT_ATTRIBUTES(NULL, 0);
+    THREAD_BASIC_INFORMATION BasicInfo;
+    HANDLE ThreadHandle;
+    NTSTATUS Status;
+
+    Status = NtOpenThread(&ThreadHandle,
+                          THREAD_QUERY_INFORMATION,
+                          &ObjectAttributes,
+                          &TebEntry->ClientId);
+    if (!NT_SUCCESS(Status))
+        return FALSE;
+
+    Status = NtQueryInformationThread(ThreadHandle,
+                                      ThreadBasicInformation,
+                                      &BasicInfo,
+                                      sizeof(BasicInfo),
+                                      NULL);
+    NtClose(ThreadHandle);
+
+    return NT_SUCCESS(Status) &&
+           BasicInfo.ExitStatus == STATUS_PENDING &&
+           BasicInfo.TebBaseAddress == TebEntry->Teb;
+}
+
 NTSTATUS
 NTAPI
 LdrpInitializeTls(VOID)
@@ -1365,13 +1412,30 @@ LdrpInitializeTls(VOID)
         while (NextEntry != ListHead)
         {
             TebEntry = CONTAINING_RECORD(NextEntry, LDRP_TEB_LIST_ENTRY, TebLinks);
-            if (TebEntry->Teb != NtCurrentTeb())
+            NextEntry = NextEntry->Blink;
+            if (TebEntry->ClientId.UniqueThread == NtCurrentTeb()->ClientId.UniqueThread)
+                continue;
+
+            /* Forget the threads that ended without telling the loader */
+            if (!LdrpIsThreadAlive(TebEntry))
+            {
+                RemoveEntryList(&TebEntry->TebLinks);
+                RtlFreeHeap(RtlGetProcessHeap(), 0, TebEntry);
+                continue;
+            }
+
+            _SEH2_TRY
             {
                 Status = LdrpAllocateTls(TebEntry->Teb);
-                if (Status != STATUS_SUCCESS)
-                    return Status;
             }
-            NextEntry = NextEntry->Blink;
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            {
+                /* Terminated right now: it does not need its TLS any more */
+                Status = STATUS_SUCCESS;
+            }
+            _SEH2_END;
+            if (Status != STATUS_SUCCESS)
+                return Status;
         }
 	}
 
@@ -1419,9 +1483,11 @@ LdrpAllocateTls(PTEB Teb)
 
         if (!OldTlsVector || ((TlsData->TlsDirectory.Characteristics + 1) > (ULONG)Teb->UserReserved[0]))
         {
+            /* The variables that start as zero follow the ones of the template */
             TlsVector[TlsData->TlsDirectory.Characteristics] = RtlAllocateHeap(RtlGetProcessHeap(),
-                                                                               0,
-                                                                               TlsDataSize);
+                                                                               HEAP_ZERO_MEMORY,
+                                                                               TlsDataSize +
+                                                                               TlsData->TlsDirectory.SizeOfZeroFill);
             if (!TlsVector[TlsData->TlsDirectory.Characteristics])
             {
                 /* Out of memory */
@@ -2521,6 +2587,7 @@ LdrpInitializeProcess(IN PCONTEXT Context,
         RtlpInitializeKeyedEvent();
         RtlpInitializeThreadPooling();
         InitializeListHead(&LdrpActiveTebList);
+        LdrpInsertActiveTeb();
 
         Status = LdrpInitializeWow64();
         if (!NT_SUCCESS(Status))
@@ -2653,6 +2720,7 @@ LdrpInitializeProcess(IN PCONTEXT Context,
 
     /* Initialize Active TEB List */
     InitializeListHead(&LdrpActiveTebList);
+    LdrpInsertActiveTeb();
 
     /* Initialize TLS */
     Status = LdrpInitializeTls();
