@@ -1,7 +1,8 @@
 
 include_directories(${REACTOS_SOURCE_DIR}/win32ss)
 
-spec2def(win32u.dll win32u.spec ADD_IMPORTLIB)
+# With the option, the D3DKMT services too: the WoW64 thunks import them from here
+wddm_spec2def(win32u.dll win32u.spec win32u_wddm.spec)
 # The i386 stubs of WoW64 (nested i386 build of an amd64 WoW64 tree) go to the
 # 64-bit side through wow64cpu, as those of ntdll (sdk/include/asm/syscalls.inc).
 # As in LiberNT.

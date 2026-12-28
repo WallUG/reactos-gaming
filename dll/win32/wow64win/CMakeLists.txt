@@ -11,6 +11,13 @@ spec2def(wow64win.dll wow64win.spec ADD_IMPORTLIB)
 # generated.c: the thunks tools/nt6/gen_wow64win.py writes for the services
 # whose arguments only need widening
 set(_wow64win_thunk_sources gdi.c generated.c user.c)
+if(NT6_WDDM_LIBERNT)
+    list(APPEND _wow64win_thunk_sources wddm/d3dkmt.c wddm/d3dkmt_wine.c)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+        ${REACTOS_SOURCE_DIR}/win32ss/w32ksvcwddm.h
+        ${CMAKE_CURRENT_SOURCE_DIR}/wddm/d3dkmt.c
+        ${CMAKE_CURRENT_SOURCE_DIR}/wddm/d3dkmt_wine.c)
+endif()
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
     ${REACTOS_SOURCE_DIR}/win32ss/w32ksvc32.h
     ${CMAKE_CURRENT_SOURCE_DIR}/gdi.c
@@ -19,7 +26,7 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
 
 set(_wow64win_thunks)
 foreach(_source ${_wow64win_thunk_sources})
-    file(STRINGS ${CMAKE_CURRENT_SOURCE_DIR}/${_source} _lines REGEX "^NTSTATUS WINAPI wow64_Nt(User|Gdi)[A-Za-z0-9_]+\\(")
+    file(STRINGS ${CMAKE_CURRENT_SOURCE_DIR}/${_source} _lines REGEX "^NTSTATUS WINAPI wow64_Nt(User|Gdi|Dxgk)[A-Za-z0-9_]+\\(")
     foreach(_line ${_lines})
         string(REGEX MATCH "wow64_(Nt[A-Za-z0-9_]+)" _match "${_line}")
         list(APPEND _wow64win_thunks ${CMAKE_MATCH_1})
@@ -31,6 +38,10 @@ set(_wow64win_table "/* Generated from win32ss/w32ksvc32.h by dll/win32/wow64win
 set(_wow64win_skip FALSE)
 set(_wow64win_count 0)
 file(STRINGS ${REACTOS_SOURCE_DIR}/win32ss/w32ksvc32.h _lines)
+if(NT6_WDDM_LIBERNT)
+    file(STRINGS ${REACTOS_SOURCE_DIR}/win32ss/w32ksvcwddm.h _wddm_lines)
+    list(APPEND _lines ${_wddm_lines})
+endif()
 foreach(_line ${_lines})
     string(STRIP "${_line}" _line)
     if(_line STREQUAL "#ifdef _WIN64")
@@ -70,4 +81,8 @@ target_include_directories(wow64win PRIVATE
 # The native services are those of win32u.dll; the callbacks go through wow64.dll
 add_importlibs(wow64win win32u wow64 ntdll)
 add_dependencies(wow64win psdk)
+if(NT6_WDDM_LIBERNT)
+    add_subdirectory(wddm)
+    target_link_libraries(wow64win wow64win_wddm)
+endif()
 add_cd_file(TARGET wow64win DESTINATION reactos/system32 FOR all)

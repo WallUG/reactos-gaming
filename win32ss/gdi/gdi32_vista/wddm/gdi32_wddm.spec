@@ -1,0 +1,195 @@
+@ stdcall D3DKMTAdjustFullscreenGamma(ptr) NtGdiDdDDIAdjustFullscreenGamma
+@ stdcall D3DKMTCheckExclusiveOwnership() NtGdiDdDDICheckExclusiveOwnership
+@ stdcall D3DKMTCheckMonitorPowerState(ptr) NtGdiDdDDICheckMonitorPowerState
+@ stdcall D3DKMTCheckOcclusion(ptr) NtGdiDdDDICheckOcclusion
+@ stdcall D3DKMTCloseAdapter(ptr)
+@ stdcall D3DKMTConfigureSharedResource(ptr) NtGdiDdDDIConfigureSharedResource
+@ stdcall D3DKMTConnectDoorbell(ptr) NtDxgkConnectDoorbell
+@ stdcall D3DKMTCreateAllocation(ptr)
+@ stdcall D3DKMTCreateContext(ptr) NtGdiDdDDICreateContext
+@ stdcall D3DKMTCreateDCFromMemory(ptr)
+@ stdcall D3DKMTCreateDevice(ptr)
+@ stdcall D3DKMTCreateDoorbell(ptr) NtDxgkCreateDoorbell
+@ stdcall D3DKMTCreateHwContext(ptr) NtGdiDdDDICreateHwContext
+@ stdcall D3DKMTCreateNativeFence(ptr) NtDxgkCreateNativeFence
+@ stdcall D3DKMTCreateOverlay(ptr) NtGdiDdDDICreateOverlay
+@ stdcall D3DKMTCreateProtectedSession(ptr) NtGdiDdDDICreateProtectedSession
+@ stdcall D3DKMTCreateSynchronizationObject(ptr)
+@ stdcall D3DKMTDestroyAllocation(ptr) NtGdiDdDDIDestroyAllocation
+@ stdcall D3DKMTDestroyContext(ptr) NtGdiDdDDIDestroyContext
+@ stdcall D3DKMTDestroyDCFromMemory(ptr)
+@ stdcall D3DKMTDestroyDevice(ptr)
+@ stdcall D3DKMTDestroyDoorbell(ptr) NtDxgkDestroyDoorbell
+@ stdcall D3DKMTDestroyHwContext(ptr) NtGdiDdDDIDestroyHwContext
+@ stdcall D3DKMTDestroyOverlay(ptr) NtGdiDdDDIDestroyOverlay
+@ stdcall D3DKMTDestroyProtectedSession(ptr) NtGdiDdDDIDestroyProtectedSession
+@ stdcall D3DKMTDestroySynchronizationObject(ptr) NtGdiDdDDIDestroySynchronizationObject
+@ stdcall D3DKMTEscape(ptr) NtGdiDdDDIEscape
+@ stdcall D3DKMTFlipOverlay(ptr) NtGdiDdDDIFlipOverlay
+@ stdcall D3DKMTFlushHeapTransitions(ptr) NtGdiDdDDIFlushHeapTransitions
+@ stdcall D3DKMTGetContextSchedulingPriority(ptr) NtGdiDdDDIGetContextSchedulingPriority
+@ stdcall D3DKMTGetDeviceState(ptr) NtGdiDdDDIGetDeviceState
+@ stdcall D3DKMTGetDisplayModeList(ptr) NtGdiDdDDIGetDisplayModeList
+@ stdcall D3DKMTGetMultisampleMethodList(ptr) NtGdiDdDDIGetMultisampleMethodList
+@ stdcall D3DKMTGetNativeFenceLogDetail(ptr) NtDxgkGetNativeFenceLogDetail
+@ stdcall D3DKMTGetPostCompositionCaps(ptr) NtGdiDdDDIGetPostCompositionCaps
+@ stdcall D3DKMTGetPresentHistory(ptr) NtGdiDdDDIGetPresentHistory
+@ stdcall D3DKMTGetProcessDeviceRemovalSupport(ptr) NtGdiDdDDIGetProcessDeviceRemovalSupport
+@ stdcall D3DKMTGetProcessSchedulingPriorityClass(ptr ptr) NtGdiDdDDIGetProcessSchedulingPriorityClass
+@ stdcall D3DKMTGetRuntimeData(ptr) NtGdiDdDDIGetRuntimeData
+@ stdcall D3DKMTGetScanLine(ptr) NtGdiDdDDIGetScanLine
+@ stdcall D3DKMTGetSharedPrimaryHandle(ptr) NtGdiDdDDIGetSharedPrimaryHandle
+@ stdcall D3DKMTInvalidateActiveVidPn(ptr) NtGdiDdDDIInvalidateActiveVidPn
+@ stdcall D3DKMTLock(ptr) NtGdiDdDDILock
+@ stdcall D3DKMTMarkDeviceAsError(ptr) NtGdiDdDDIMarkDeviceAsError
+@ stdcall D3DKMTNotifyWorkSubmission(ptr) NtDxgkNotifyWorkSubmission
+@ stdcall D3DKMTOpenAdapterFromDeviceName(ptr)
+@ stdcall D3DKMTOpenAdapterFromGdiDisplayName(ptr)
+@ stdcall D3DKMTOpenAdapterFromHdc(ptr)
+@ stdcall D3DKMTOpenKeyedMutexFromNtHandle(ptr) NtGdiDdDDIOpenKeyedMutexFromNtHandle
+@ stdcall D3DKMTOpenNativeFenceFromNtHandle(ptr) NtDxgkOpenNativeFenceFromNtHandle
+@ stdcall D3DKMTOpenProtectedSessionFromNtHandle(ptr) NtGdiDdDDIOpenProtectedSessionFromNtHandle
+@ stdcall D3DKMTOpenResource(ptr)
+@ stdcall D3DKMTOutputDuplPresentToHwQueue(ptr) NtDxgkOutputDuplPresentToHwQueue
+@ stdcall D3DKMTPollDisplayChildren(ptr) NtGdiDdDDIPollDisplayChildren
+@ stdcall D3DKMTPresent(ptr) NtGdiDdDDIPresent
+@ stdcall D3DKMTPresentRedirected(ptr) NtGdiDdDDIPresentRedirected
+@ stdcall D3DKMTQueryAdapterInfo(ptr) NtGdiDdDDIQueryAdapterInfo
+@ stdcall D3DKMTQueryAllocationResidency(ptr) NtGdiDdDDIQueryAllocationResidency
+@ stdcall D3DKMTQueryFSEBlock(ptr) NtGdiDdDDIQueryFSEBlock
+@ stdcall D3DKMTQueryProcessOfferInfo(ptr) NtGdiDdDDIQueryProcessOfferInfo
+@ stdcall D3DKMTQueryProtectedSessionInfoFromNtHandle(ptr) NtGdiDdDDIQueryProtectedSessionInfoFromNtHandle
+@ stdcall D3DKMTQueryProtectedSessionStatus(ptr) NtGdiDdDDIQueryProtectedSessionStatus
+@ stdcall D3DKMTQueryRemoteVidPnSourceFromGdiDisplayName(ptr) NtGdiDdDDIQueryRemoteVidPnSourceFromGdiDisplayName
+@ stdcall D3DKMTQueryResourceInfo(ptr) NtGdiDdDDIQueryResourceInfo
+@ stdcall D3DKMTQueryStatistics(ptr) NtGdiDdDDIQueryStatistics
+@ stdcall D3DKMTReleaseProcessVidPnSourceOwners(ptr) NtGdiDdDDIReleaseProcessVidPnSourceOwners
+@ stdcall D3DKMTRegisterVailProcess(ptr) NtDxgkRegisterVailProcess
+@ stdcall D3DKMTRender(ptr) NtGdiDdDDIRender
+@ stdcall D3DKMTSetAllocationPriority(ptr) NtGdiDdDDISetAllocationPriority
+@ stdcall D3DKMTSetContextSchedulingPriority(ptr) NtGdiDdDDISetContextSchedulingPriority
+@ stdcall D3DKMTSetDisplayMode(ptr) NtGdiDdDDISetDisplayMode
+@ stdcall D3DKMTSetDisplayPrivateDriverFormat(ptr) NtGdiDdDDISetDisplayPrivateDriverFormat
+@ stdcall D3DKMTSetFSEBlock(ptr) NtGdiDdDDISetFSEBlock
+@ stdcall D3DKMTSetGammaRamp(ptr) NtGdiDdDDISetGammaRamp
+@ stdcall D3DKMTSetHwProtectionTeardownRecovery(ptr) NtGdiDdDDISetHwProtectionTeardownRecovery
+@ stdcall D3DKMTSetMonitorColorSpaceTransform(ptr) NtGdiDdDDISetMonitorColorSpaceTransform
+@ stdcall D3DKMTSetProcessSchedulingPriorityClass(ptr long) NtGdiDdDDISetProcessSchedulingPriorityClass
+@ stdcall D3DKMTSetQueuedLimit(ptr) NtGdiDdDDISetQueuedLimit
+@ stdcall D3DKMTSetVidPnSourceHwProtection(ptr) NtGdiDdDDISetVidPnSourceHwProtection
+@ stdcall D3DKMTSetVidPnSourceOwner(ptr)
+@ stdcall D3DKMTSharedPrimaryLockNotification(ptr) NtGdiDdDDISharedPrimaryLockNotification
+@ stdcall D3DKMTSharedPrimaryUnLockNotification(ptr) NtGdiDdDDISharedPrimaryUnLockNotification
+@ stdcall D3DKMTSignalSynchronizationObject(ptr)
+@ stdcall D3DKMTTrimProcessCommitment(ptr) NtGdiDdDDITrimProcessCommitment
+@ stdcall D3DKMTUnlock(ptr) NtGdiDdDDIUnlock
+@ stdcall D3DKMTUpdateOverlay(ptr) NtGdiDdDDIUpdateOverlay
+@ stdcall D3DKMTWaitForIdle(ptr) NtGdiDdDDIWaitForIdle
+@ stdcall D3DKMTWaitForSynchronizationObject(ptr)
+@ stdcall D3DKMTWaitForVerticalBlankEvent(ptr) NtGdiDdDDIWaitForVerticalBlankEvent
+@ stdcall D3DKMTCreateSynchronizationObject2(ptr) NtGdiDdDDICreateSynchronizationObject
+@ stdcall D3DKMTWaitForSynchronizationObject2(ptr) NtGdiDdDDIWaitForSynchronizationObject
+@ stdcall D3DKMTSignalSynchronizationObject2(ptr) NtGdiDdDDISignalSynchronizationObject
+@ stdcall D3DKMTMakeResident(ptr) NtGdiDdDDIMakeResident
+@ stdcall D3DKMTEvict(ptr) NtGdiDdDDIEvict
+@ stdcall D3DKMTQueryVideoMemoryInfo(ptr)
+@ stdcall D3DKMTCreatePagingQueue(ptr) NtGdiDdDDICreatePagingQueue
+@ stdcall D3DKMTDestroyPagingQueue(ptr) NtGdiDdDDIDestroyPagingQueue
+@ stdcall D3DKMTOfferAllocations(ptr) NtGdiDdDDIOfferAllocations
+@ stdcall D3DKMTReclaimAllocations(ptr) NtGdiDdDDIReclaimAllocations
+@ stdcall D3DKMTReclaimAllocations2(ptr) NtGdiDdDDIReclaimAllocations2
+@ stdcall D3DKMTReserveGpuVirtualAddress(ptr) NtGdiDdDDIReserveGpuVirtualAddress
+@ stdcall D3DKMTMapGpuVirtualAddress(ptr) NtGdiDdDDIMapGpuVirtualAddress
+@ stdcall D3DKMTFreeGpuVirtualAddress(ptr) NtGdiDdDDIFreeGpuVirtualAddress
+@ stdcall D3DKMTUpdateGpuVirtualAddress(ptr) NtGdiDdDDIUpdateGpuVirtualAddress
+@ stdcall D3DKMTGetResourcePresentPrivateDriverData(ptr) NtGdiDdDDIGetResourcePresentPrivateDriverData
+@ stdcall D3DKMTWaitForSynchronizationObjectFromCpu(ptr) NtGdiDdDDIWaitForSynchronizationObjectFromCpu
+@ stdcall D3DKMTSignalSynchronizationObjectFromCpu(ptr) NtGdiDdDDISignalSynchronizationObjectFromCpu
+@ stdcall D3DKMTSetVidPnSourceOwner1(ptr)
+@ stdcall D3DKMTWaitForVerticalBlankEvent2(ptr) NtGdiDdDDIWaitForVerticalBlankEvent2
+@ stdcall D3DKMTCheckVidPnExclusiveOwnership(ptr)
+@ stdcall D3DKMTEnumAdapters(ptr) NtGdiDdDDIEnumAdapters
+@ stdcall D3DKMTOpenAdapterFromLuid(ptr)
+@ stdcall D3DKMTCreateAllocation2(ptr) NtGdiDdDDICreateAllocation
+@ stdcall D3DKMTOpenResource2(ptr) NtGdiDdDDIOpenResource
+@ stdcall D3DKMTOpenSynchronizationObject(ptr) NtGdiDdDDIOpenSynchronizationObject
+@ stdcall D3DKMTCreateKeyedMutex(ptr) NtGdiDdDDICreateKeyedMutex
+@ stdcall D3DKMTOpenKeyedMutex(ptr) NtGdiDdDDIOpenKeyedMutex
+@ stdcall D3DKMTDestroyKeyedMutex(ptr) NtGdiDdDDIDestroyKeyedMutex
+@ stdcall D3DKMTAcquireKeyedMutex(ptr) NtGdiDdDDIAcquireKeyedMutex
+@ stdcall D3DKMTReleaseKeyedMutex(ptr) NtGdiDdDDIReleaseKeyedMutex
+@ stdcall D3DKMTGetOverlayState(ptr) NtGdiDdDDIGetOverlayState
+@ stdcall D3DKMTCheckSharedResourceAccess(ptr) NtGdiDdDDICheckSharedResourceAccess
+@ stdcall D3DKMTEnumAdapters2(ptr) NtGdiDdDDIEnumAdapters2
+@ stdcall D3DKMTDestroyAllocation2(ptr) NtGdiDdDDIDestroyAllocation2
+@ stdcall D3DKMTLock2(ptr) NtGdiDdDDILock2
+@ stdcall D3DKMTUnlock2(ptr) NtGdiDdDDIUnlock2
+@ stdcall D3DKMTCreateHwQueue(ptr) NtGdiDdDDICreateHwQueue
+@ stdcall D3DKMTDestroyHwQueue(ptr) NtGdiDdDDIDestroyHwQueue
+@ stdcall D3DKMTSubmitCommandToHwQueue(ptr) NtGdiDdDDISubmitCommandToHwQueue
+@ stdcall D3DKMTSubmitWaitForSyncObjectsToHwQueue(ptr) NtGdiDdDDISubmitWaitForSyncObjectsToHwQueue
+@ stdcall D3DKMTSubmitSignalSyncObjectsToHwQueue(ptr) NtGdiDdDDISubmitSignalSyncObjectsToHwQueue
+@ stdcall D3DKMTSubmitPresentBltToHwQueue(ptr) NtDxgkSubmitPresentBltToHwQueue
+@ stdcall D3DKMTSubmitPresentToHwQueue(ptr) NtDxgkSubmitPresentToHwQueue
+@ stdcall D3DKMTSubmitCommand(ptr) NtGdiDdDDISubmitCommand
+@ stdcall D3DKMTGetAllocationPriority(ptr) NtGdiDdDDIGetAllocationPriority
+@ stdcall D3DKMTUpdateAllocationProperty(ptr) NtGdiDdDDIUpdateAllocationProperty
+@ stdcall D3DKMTChangeVideoMemoryReservation(ptr) NtGdiDdDDIChangeVideoMemoryReservation
+@ stdcall D3DKMTSetStablePowerState(ptr) NtGdiDdDDISetStablePowerState
+@ stdcall D3DKMTQueryClockCalibration(ptr) NtGdiDdDDIQueryClockCalibration
+@ stdcall D3DKMTSetContextInProcessSchedulingPriority(ptr) NtGdiDdDDISetContextInProcessSchedulingPriority
+@ stdcall D3DKMTGetContextInProcessSchedulingPriority(ptr) NtGdiDdDDIGetContextInProcessSchedulingPriority
+@ stdcall D3DKMTRegisterTrimNotification(ptr) NtGdiDdDDIRegisterTrimNotification
+@ stdcall D3DKMTUnregisterTrimNotification(ptr) NtGdiDdDDIUnregisterTrimNotification
+@ stdcall D3DKMTInvalidateCache(ptr) NtGdiDdDDIInvalidateCache
+@ stdcall D3DKMTGetSharedResourceAdapterLuid(ptr) NtGdiDdDDIGetSharedResourceAdapterLuid
+@ stdcall D3DKMTOpenResourceFromNtHandle(ptr) NtGdiDdDDIOpenResourceFromNtHandle
+@ stdcall D3DKMTQueryResourceInfoFromNtHandle(ptr) NtGdiDdDDIQueryResourceInfoFromNtHandle
+@ stdcall D3DKMTOpenSyncObjectFromNtHandle(ptr) NtGdiDdDDIOpenSyncObjectFromNtHandle
+@ stdcall D3DKMTOpenSyncObjectFromNtHandle2(ptr) NtGdiDdDDIOpenSyncObjectFromNtHandle2
+@ stdcall D3DKMTOpenSyncObjectNtHandleFromName(ptr) NtGdiDdDDIOpenSyncObjectNtHandleFromName
+@ stdcall D3DKMTOpenNtHandleFromName(ptr) NtGdiDdDDIOpenNtHandleFromName
+@ stdcall D3DKMTCreateOutputDupl(ptr) NtGdiDdDDICreateOutputDupl
+@ stdcall D3DKMTDestroyOutputDupl(ptr) NtGdiDdDDIDestroyOutputDupl
+@ stdcall D3DKMTOutputDuplGetFrameInfo(ptr) NtGdiDdDDIOutputDuplGetFrameInfo
+@ stdcall D3DKMTOutputDuplGetMetaData(ptr) NtGdiDdDDIOutputDuplGetMetaData
+@ stdcall D3DKMTOutputDuplGetPointerShapeData(ptr) NtGdiDdDDIOutputDuplGetPointerShapeData
+@ stdcall D3DKMTOutputDuplPresent(ptr) NtGdiDdDDIOutputDuplPresent
+@ stdcall D3DKMTOutputDuplReleaseFrame(ptr) NtGdiDdDDIOutputDuplReleaseFrame
+@ stdcall D3DKMTPresentMultiPlaneOverlay(ptr) NtGdiDdDDIPresentMultiPlaneOverlay
+@ stdcall D3DKMTCheckMultiPlaneOverlaySupport(ptr) NtGdiDdDDICheckMultiPlaneOverlaySupport
+@ stdcall D3DKMTEnumAdapters3(ptr) NtDxgkEnumAdapters3
+@ stdcall D3DKMTAcquireKeyedMutex2(ptr) NtGdiDdDDIAcquireKeyedMutex2
+@ stdcall D3DKMTCreateKeyedMutex2(ptr) NtGdiDdDDICreateKeyedMutex2
+@ stdcall D3DKMTOpenKeyedMutex2(ptr) NtGdiDdDDIOpenKeyedMutex2
+@ stdcall D3DKMTReleaseKeyedMutex2(ptr) NtGdiDdDDIReleaseKeyedMutex2
+@ stdcall D3DKMTCancelPresents(ptr) NtDxgkCancelPresents
+@ stdcall D3DKMTCreateContextVirtual(ptr) NtGdiDdDDICreateContextVirtual
+@ stdcall D3DKMTGetDWMVerticalBlankEvent(ptr) NtGdiDdDDIGetDWMVerticalBlankEvent
+@ stdcall D3DKMTGetMultiPlaneOverlayCaps(ptr) NtGdiDdDDIGetMultiPlaneOverlayCaps
+@ stdcall D3DKMTQueryVidPnExclusiveOwnership(ptr) NtGdiDdDDIQueryVidPnExclusiveOwnership
+@ stdcall D3DKMTSetSyncRefreshCountWaitTarget(ptr) NtGdiDdDDISetSyncRefreshCountWaitTarget
+@ stdcall D3DKMTSetVidPnSourceOwner2(ptr) NtGdiDdDDISetVidPnSourceOwner
+@ stdcall D3DKMTSignalSynchronizationObjectFromGpu(ptr) NtGdiDdDDISignalSynchronizationObjectFromGpu
+@ stdcall D3DKMTWaitForSynchronizationObjectFromGpu(ptr) NtGdiDdDDIWaitForSynchronizationObjectFromGpu
+@ stdcall D3DKMTSignalSynchronizationObjectFromGpu2(ptr) NtGdiDdDDISignalSynchronizationObjectFromGpu2
+@ stdcall D3DKMTIsFeatureEnabled(ptr) NtDxgkIsFeatureEnabled
+@ stdcall D3DKMTCheckMultiPlaneOverlaySupport2(ptr) NtGdiDdDDICheckMultiPlaneOverlaySupport2
+@ stdcall D3DKMTCheckMultiPlaneOverlaySupport3(ptr) NtGdiDdDDICheckMultiPlaneOverlaySupport3
+@ stdcall D3DKMTPresentMultiPlaneOverlay2(ptr) NtGdiDdDDIPresentMultiPlaneOverlay2
+@ stdcall D3DKMTPresentMultiPlaneOverlay3(ptr) NtGdiDdDDIPresentMultiPlaneOverlay3
+@ stdcall D3DKMTGetPresentQueueEvent(long ptr) NtGdiDdDDIGetPresentQueueEvent
+@ stdcall D3DKMTShareObjects(long ptr ptr long ptr) NtGdiDdDDIShareObjects
+@ stdcall D3DKMTAbandonSwapChain(ptr) NtGdiDdDDIAbandonSwapChain
+@ stdcall D3DKMTAcquireSwapChain(ptr) NtGdiDdDDIAcquireSwapChain
+@ stdcall D3DKMTAddSurfaceToSwapChain(ptr) NtGdiDdDDIAddSurfaceToSwapChain
+@ stdcall D3DKMTCreateBundleObject(ptr) NtGdiDdDDICreateBundleObject
+@ stdcall D3DKMTCreateSwapChain(ptr) NtGdiDdDDICreateSwapChain
+@ stdcall D3DKMTExtractBundleObject(ptr) NtGdiDdDDIExtractBundleObject
+@ stdcall D3DKMTGetSetSwapChainMetadata(ptr) NtGdiDdDDIGetSetSwapChainMetadata
+@ stdcall D3DKMTOpenSwapChain(ptr) NtGdiDdDDIOpenSwapChain
+@ stdcall D3DKMTReleaseSwapChain(ptr) NtGdiDdDDIReleaseSwapChain
+@ stdcall D3DKMTRemoveSurfaceFromSwapChain(ptr) NtGdiDdDDIRemoveSurfaceFromSwapChain
+@ stdcall D3DKMTSetDodIndirectSwapchain(ptr) NtGdiDdDDISetDodIndirectSwapchain
+@ stdcall D3DKMTUnOrderedPresentSwapChain(ptr) NtGdiDdDDIUnOrderedPresentSwapChain
+1004 stdcall -noname DrvQueryAdapterPopulationUniqueness()

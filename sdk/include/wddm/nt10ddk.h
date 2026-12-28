@@ -19,6 +19,10 @@ extern "C" {
 /* This kernel has no pool without execution: the type of NT 6.2 is an alias */
 #define NonPagedPoolNx NonPagedPool
 
+#ifndef PROCESS_QUERY_LIMITED_INFORMATION
+#define PROCESS_QUERY_LIMITED_INFORMATION 0x1000
+#endif
+
 typedef struct _KPROCESS *PRKPROCESS;
 
 NTKERNELAPI

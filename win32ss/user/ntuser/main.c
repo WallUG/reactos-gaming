@@ -1151,6 +1151,9 @@ DriverEntry(
     NT_ROF(InitPDEVImpl());
     NT_ROF(InitLDEVImpl());
     NT_ROF(InitDeviceImpl());
+#ifdef NT6_WDDM_LIBERNT
+    EngpRegisterAdapterNotification(DriverObject);
+#endif
     NT_ROF(InitDcImpl());
     USERLOCK_AND_ROF(InitUserImpl());
     NT_ROF(InitWindowStationImpl());

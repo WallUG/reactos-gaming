@@ -4,4 +4,7 @@ add_subdirectory(font)
 add_subdirectory(miniport)
 add_subdirectory(videoprt)
 add_subdirectory(watchdog)
+if(NT6_WDDM_LIBERNT)
+    add_subdirectory(wddm)
+endif()
 

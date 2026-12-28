@@ -752,3 +752,7 @@
 // Va al final de la lista para no mover el numero de ninguna de las llamadas
 // que ya estaban.
     SVC_(GdiDdDDISubmitCommand, 1)
+
+#ifdef NT6_WDDM_LIBERNT
+#include "w32ksvcwddm.h"
+#endif

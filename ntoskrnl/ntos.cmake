@@ -31,7 +31,6 @@ if(NT6_WDDM_LIBERNT)
         ${REACTOS_SOURCE_DIR}/ntoskrnl/inbv/inbvgop.c
         ${REACTOS_SOURCE_DIR}/ntoskrnl/nt10/ntosnt10.c)
     set(NTOS_NT10_LIB ntoskrnl_nt10)
-    add_definitions(-DNT6_WDDM_LIBERNT=1)
 endif()
 file(RELATIVE_PATH NTOSKRNL_SPEC ${CMAKE_CURRENT_SOURCE_DIR} ${_ntos_spec})
 

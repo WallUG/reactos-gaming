@@ -5,6 +5,13 @@
  * PROGRAMMER:      Timo Kreuzer
  */
 
+#ifdef NT6_WDDM_LIBERNT
+/* These take the structures of WDDM 3.2, which this file does not see */
+#define SVC_(name, argcount) NTSTATUS NTAPI Nt##name();
+#include "w32ksvcwddm.h"
+#undef SVC_
+#endif
+
 #define SVC_(name, argcount) (ULONG_PTR)Nt##name,
 ULONG_PTR Win32kSSDT[] = {
 #ifdef _WIN64
