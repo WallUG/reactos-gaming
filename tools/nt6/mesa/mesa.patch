@@ -1,0 +1,32 @@
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -184,10 +184,10 @@
+ add_custom_target(mesa_generated DEPENDS ${MESA_GENERATED_OUTPUTS})
+ set(mesa_driver_type SHARED)
+ if(MESA_SWCORE)
+-    if(NOT MESA_LIBERNT_SDK OR NOT MESA_LIBERNT_SOURCE_DIR OR NOT MESA_LAVAPIPE OR
++    if(NOT MESA_LIBERNT_SOURCE_DIR OR NOT MESA_LAVAPIPE OR
+        NOT MESA_LLVMPIPE OR NOT MESA_WGL_DLL_NAME STREQUAL "mesa_llvmpipe" OR
+        MESA_CROCUS OR MESA_V3D OR MESA_IMAGINATION OR MESA_ZINK OR MESA_DOZEN OR MESA_D3D12)
+-        message(FATAL_ERROR "MESA_SWCORE requires the software-only LiberNT SDK profile with Lavapipe")
++        message(FATAL_ERROR "MESA_SWCORE requires the software-only profile with Lavapipe")
+     endif()
+     set(mesa_driver_type OBJECT)
+ endif()
+@@ -219,6 +219,16 @@
+ if(MESA_DOZEN)
+     include(cmake/DozenTargets.cmake)
+ endif()
++# The presentation code for the compositor of LiberNT needs its win32k; the
++# standard Windows paths are the ones that work on other systems.
++if(NOT MESA_LIBERNT_SDK)
++    foreach(_mesa_presenter wgl vulkan_runtime_wsi mesa_gallium)
++        if(TARGET ${_mesa_presenter})
++            target_compile_options(${_mesa_presenter} PRIVATE -U__LIBERNT__
++                "-idirafter${MESA_LIBERNT_SOURCE_DIR}/sdk/include/ddk")
++        endif()
++    endforeach()
++endif()
+ if(MESA_SWCORE)
+     include(cmake/SoftwareCore.cmake)
+     return()

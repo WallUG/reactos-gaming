@@ -11,13 +11,21 @@ add_subdirectory(softgpu)
 add_registry_inf(softgpu/basicrender_reg.inf)
 
 # The user mode half of BasicRender: Mesa llvmpipe as a Direct3D 10/11 and 12
-# driver, compiled from the Mesa submodule of LiberNT. The files of its release
-# package do not work here, they only start on LiberNT.
-if(NT6_BASICRENDER_DIR)
+# driver, compiled from the Mesa submodule of LiberNT with tools/nt6/mesa/build.sh.
+# The files of its release package do not work here, they only start on LiberNT.
+function(add_basicrender_files _arch _destination)
     foreach(_file softgpud3d.dll softgpud3d12.dll mesa_swcore.dll)
-        if(NOT EXISTS ${NT6_BASICRENDER_DIR}/${_file})
-            message(FATAL_ERROR "NT6_BASICRENDER_DIR: no ${_file} in ${NT6_BASICRENDER_DIR}")
+        set(_path ${NT6_BASICRENDER_DIR}/${_arch}/${_file})
+        if(NOT EXISTS ${_path})
+            message(FATAL_ERROR "NT6_BASICRENDER_DIR: ${_path} is missing")
         endif()
-        add_cd_file(FILE ${NT6_BASICRENDER_DIR}/${_file} DESTINATION reactos/system32 FOR all)
+        add_cd_file(FILE ${_path} DESTINATION ${_destination} FOR all)
     endforeach()
+endfunction()
+
+if(NT6_BASICRENDER_DIR)
+    add_basicrender_files(${ARCH} reactos/system32)
+    if(ENABLE_WOW64)
+        add_basicrender_files(i386 reactos/SysWOW64)
+    endif()
 endif()
