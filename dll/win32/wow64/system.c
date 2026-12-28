@@ -287,6 +287,21 @@ NTSTATUS WINAPI wow64_NtDisplayString( UINT *args )
 }
 
 
+#ifdef __REACTOS__
+/**********************************************************************
+ *           wow64_NtDrawText
+ */
+NTSTATUS WINAPI wow64_NtDrawText( UINT *args )
+{
+    const UNICODE_STRING32 *str32 = get_ptr( &args );
+
+    UNICODE_STRING str;
+
+    return NtDrawText( unicode_str_32to64( &str, str32 ));
+}
+#endif
+
+
 /**********************************************************************
  *           wow64_NtInitiatePowerAction
  */

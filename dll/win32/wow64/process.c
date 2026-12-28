@@ -1212,7 +1212,11 @@ NTSTATUS WINAPI wow64_NtQueryInformationProcess( UINT *args )
             VM_COUNTERS_EX2 info;
             VM_COUNTERS_EX2_32 info32;
 
-            if (!(status = NtQueryInformationProcess( handle, class, ptr ? &info : NULL, sizeof(info), NULL )))
+            /* The kernel of NT 6 does not know VM_COUNTERS_EX2: ask for it only if the caller does */
+            memset( &info, 0, sizeof(info) );
+            if (!(status = NtQueryInformationProcess( handle, class, ptr ? &info : NULL,
+                                                      len == sizeof(VM_COUNTERS_EX2_32) ? sizeof(VM_COUNTERS_EX2)
+                                                                                        : sizeof(VM_COUNTERS_EX), NULL )))
             {
                 put_vm_counters( &info32.CountersEx, &info.CountersEx, sizeof(info32.CountersEx) );
                 info32.PrivateWorkingSetSize = info.PrivateWorkingSetSize;

@@ -806,6 +806,7 @@ NTSTATUS WINAPI wow64_NtRemoveIoCompletionEx( UINT *args )
     info = Wow64AllocateTemp( count * sizeof(*info) );
 
     status = NtRemoveIoCompletionEx( handle, info, count, written, timeout, alertable );
+    if (!NT_SUCCESS( status )) return status;  /* *written may not have been set */
     for (i = 0; i < *written; i++)
     {
         info32[i].CompletionKey             = info[i].CompletionKey;

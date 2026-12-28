@@ -62,6 +62,7 @@
     ROS_SYSCALL_ENTRY( NtDeletePrivateNamespace ) \
     ROS_SYSCALL_ENTRY( NtDeleteWnfStateData ) \
     ROS_SYSCALL_ENTRY( NtDeleteWnfStateName ) \
+    ROS_SYSCALL_ENTRY( NtDrawText ) \
     ROS_SYSCALL_ENTRY( NtEnumerateBootEntries ) \
     ROS_SYSCALL_ENTRY( NtEnumerateDriverEntries ) \
     ROS_SYSCALL_ENTRY( NtEnumerateSystemEnvironmentValuesEx ) \
