@@ -115,6 +115,7 @@ extern void func_RtlIntSafe(void);
 extern void func_RtlIsNameInExpression(void);
 extern void func_RtlIsNameLegalDOS8Dot3(void);
 extern void func_RtlLocale(void);
+extern void func_RtlLookupFunctionEntryIndirect(void);
 extern void func_RtlMemIoResource(void);
 extern void func_RtlMemoryStream(void);
 extern void func_RtlMultipleAllocateHeap(void);
@@ -126,6 +127,7 @@ extern void func_RtlQueryEnvironmentVariable_U(void);
 extern void func_RtlQueryTimeZoneInformation(void);
 extern void func_RtlReAllocateHeap(void);
 extern void func_RtlRemovePrivileges(void);
+extern void func_RtlRestoreContextConsolidate(void);
 extern void func_RtlUnhandledExceptionFilter(void);
 extern void func_RtlUnicodeStringToAnsiString(void);
 extern void func_RtlUnicodeStringToCountedOemString(void);
@@ -134,6 +136,8 @@ extern void func_RtlUnwind(void);
 extern void func_RtlUpcaseUnicodeStringToCountedOemString(void);
 extern void func_RtlValidateUnicodeString(void);
 extern void func_RtlVirtualUnwind(void);
+extern void func_RtlVirtualUnwindFragment(void);
+extern void func_RtlVirtualUnwindTailJump(void);
 extern void func_RtlxUnicodeStringToAnsiSize(void);
 extern void func_RtlxUnicodeStringToOemSize(void);
 extern void func_SehHandlerLocals(void);
@@ -286,7 +290,11 @@ const struct test winetest_testlist[] =
 #endif
 #ifdef _M_AMD64
     { "RtlCaptureContext",              func_RtlCaptureContext },
+    { "RtlLookupFunctionEntryIndirect", func_RtlLookupFunctionEntryIndirect },
+    { "RtlRestoreContextConsolidate",   func_RtlRestoreContextConsolidate },
     { "RtlVirtualUnwind",               func_RtlVirtualUnwind },
+    { "RtlVirtualUnwindFragment",       func_RtlVirtualUnwindFragment },
+    { "RtlVirtualUnwindTailJump",       func_RtlVirtualUnwindTailJump },
 #endif
 
     { 0, 0 }
