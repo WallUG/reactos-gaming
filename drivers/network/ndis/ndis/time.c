@@ -166,6 +166,8 @@ MiniTimerDpcFunction(PKDPC Dpc,
                      PVOID SystemArgument2)
 {
   PNDIS_MINIPORT_TIMER Timer = DeferredContext;
+  PLOGICAL_ADAPTER Adapter = CONTAINING_RECORD(Timer->Miniport, LOGICAL_ADAPTER, NdisMiniportBlock);
+  BOOLEAN Entered;
 
 #if 0
   /* Only dequeue if the timer has a period of 0 */
@@ -178,10 +180,12 @@ MiniTimerDpcFunction(PKDPC Dpc,
   }
 #endif
 
+  Entered = MiniEnter(Adapter);
   Timer->MiniportTimerFunction(Dpc,
                                Timer->MiniportTimerContext,
                                SystemArgument1,
                                SystemArgument2);
+  MiniLeave(Adapter, Entered);
 }
 
 /*

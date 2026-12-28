@@ -171,6 +171,87 @@ MiniIsBusy(
     return Busy;
 }
 
+/*
+ * Serialized miniports
+ *
+ * A miniport that does not ask for NDIS_ATTRIBUTE_DESERIALIZE relies on NDIS to
+ * call it from one processor at a time. DISPATCH_LEVEL was enough for that with
+ * one processor. The lock is let go while a protocol runs, as Windows does: the
+ * protocol may take its own locks, and another processor may hold them while it
+ * sends.
+ */
+
+/* Before calling a miniport, at DISPATCH_LEVEL */
+BOOLEAN
+MiniEnter(
+    PLOGICAL_ADAPTER    Adapter)
+{
+    ULONG Processor = KeGetCurrentProcessorNumber() + 1;
+
+    ASSERT(KeGetCurrentIrql() == DISPATCH_LEVEL);
+
+    if (Adapter->Ndis6.IsNdis6 || (Adapter->NdisMiniportBlock.Flags & NDIS_ATTRIBUTE_DESERIALIZE))
+        return FALSE;
+
+    if (Adapter->SerialOwner != Processor)
+    {
+        KeAcquireSpinLockAtDpcLevel(&Adapter->SerialLock);
+        Adapter->SerialOwner = Processor;
+    }
+    Adapter->SerialDepth++;
+    return TRUE;
+}
+
+VOID
+MiniLeave(
+    PLOGICAL_ADAPTER    Adapter,
+    BOOLEAN             Entered)
+{
+    if (!Entered)
+        return;
+
+    ASSERT(Adapter->SerialOwner == KeGetCurrentProcessorNumber() + 1);
+    if (--Adapter->SerialDepth == 0)
+    {
+        Adapter->SerialOwner = 0;
+        KeReleaseSpinLockFromDpcLevel(&Adapter->SerialLock);
+    }
+}
+
+/* Before calling a protocol, and after. The miniport may call NDIS from a
+ * thread of its own too, without holding anything. */
+ULONG
+MiniSuspend(
+    PLOGICAL_ADAPTER    Adapter)
+{
+    ULONG Depth;
+
+    if (KeGetCurrentIrql() < DISPATCH_LEVEL ||
+        Adapter->SerialOwner != KeGetCurrentProcessorNumber() + 1)
+    {
+        return 0;
+    }
+
+    Depth = Adapter->SerialDepth;
+    Adapter->SerialDepth = 0;
+    Adapter->SerialOwner = 0;
+    KeReleaseSpinLockFromDpcLevel(&Adapter->SerialLock);
+    return Depth;
+}
+
+VOID
+MiniResume(
+    PLOGICAL_ADAPTER    Adapter,
+    ULONG               Depth)
+{
+    if (!Depth)
+        return;
+
+    KeAcquireSpinLockAtDpcLevel(&Adapter->SerialLock);
+    Adapter->SerialOwner = KeGetCurrentProcessorNumber() + 1;
+    Adapter->SerialDepth = Depth;
+}
+
 VOID
 MiniIndicateData(
     PLOGICAL_ADAPTER    Adapter,
@@ -195,6 +276,7 @@ MiniIndicateData(
   KIRQL OldIrql;
   PLIST_ENTRY CurrentEntry;
   PADAPTER_BINDING AdapterBinding;
+  ULONG Depth;
 
   NDIS_DbgPrint(DEBUG_MINIPORT, ("Called. Adapter (0x%X)  HeaderBuffer (0x%X)  "
       "HeaderBufferSize (0x%X)  LookaheadBuffer (0x%X)  LookaheadBufferSize (0x%X).\n",
@@ -205,6 +287,7 @@ MiniIndicateData(
 #endif
 
   NDIS_DbgPrint(MAX_TRACE, ("acquiring miniport block lock\n"));
+  Depth = MiniSuspend(Adapter);
   KeAcquireSpinLock(&Adapter->NdisMiniportBlock.Lock, &OldIrql);
     {
       CurrentEntry = Adapter->ProtocolListHead.Flink;
@@ -246,6 +329,7 @@ MiniIndicateData(
         }
     }
   KeReleaseSpinLock(&Adapter->NdisMiniportBlock.Lock, OldIrql);
+  MiniResume(Adapter, Depth);
 
   NDIS_DbgPrint(MAX_TRACE, ("Leaving.\n"));
 }
@@ -267,6 +351,7 @@ NdisReturnPackets(
 {
     UINT i;
     PLOGICAL_ADAPTER Adapter;
+    BOOLEAN Entered;
     KIRQL OldIrql;
 
     NDIS_DbgPrint(MID_TRACE, ("Returning %d packets\n", NumberOfPackets));
@@ -281,9 +366,11 @@ NdisReturnPackets(
             NDIS_DbgPrint(MAX_TRACE, ("Freeing packet %d (adapter = 0x%p)\n", i, Adapter));
 
             KeRaiseIrql(DISPATCH_LEVEL, &OldIrql);
+            Entered = MiniEnter(Adapter);
             Adapter->NdisMiniportBlock.DriverHandle->MiniportCharacteristics.ReturnPacketHandler(
                   Adapter->NdisMiniportBlock.MiniportAdapterContext,
                   PacketsToReturn[i]);
+            MiniLeave(Adapter, Entered);
             KeLowerIrql(OldIrql);
         }
     }
@@ -306,9 +393,11 @@ MiniIndicateReceivePacket(
     PLOGICAL_ADAPTER Adapter = MiniportAdapterHandle;
     PLIST_ENTRY CurrentEntry;
     PADAPTER_BINDING AdapterBinding;
+    ULONG Depth;
     KIRQL OldIrql;
     UINT i;
 
+    Depth = MiniSuspend(Adapter);
     KeAcquireSpinLock(&Adapter->NdisMiniportBlock.Lock, &OldIrql);
 
     CurrentEntry = Adapter->ProtocolListHead.Flink;
@@ -352,6 +441,7 @@ MiniIndicateReceivePacket(
                 {
                     NDIS_DbgPrint(MIN_TRACE, ("Failed to allocate lookahead buffer!\n"));
                     KeReleaseSpinLock(&Adapter->NdisMiniportBlock.Lock, OldIrql);
+                    MiniResume(Adapter, Depth);
                     return;
                 }
 
@@ -429,6 +519,7 @@ MiniIndicateReceivePacket(
     }
 
     KeReleaseSpinLock(&Adapter->NdisMiniportBlock.Lock, OldIrql);
+    MiniResume(Adapter, Depth);
 }
 
 VOID NTAPI
@@ -440,6 +531,7 @@ MiniResetComplete(
     PLOGICAL_ADAPTER Adapter = MiniportAdapterHandle;
     PLIST_ENTRY CurrentEntry;
     PADAPTER_BINDING AdapterBinding;
+    ULONG Depth;
     KIRQL OldIrql;
 
     if (AddressingReset)
@@ -448,6 +540,7 @@ MiniResetComplete(
     NdisMIndicateStatus(Adapter, NDIS_STATUS_RESET_END, NULL, 0);
     NdisMIndicateStatusComplete(Adapter);
 
+    Depth = MiniSuspend(Adapter);
     KeAcquireSpinLock(&Adapter->NdisMiniportBlock.Lock, &OldIrql);
 
     if (Adapter->NdisMiniportBlock.ResetStatus != NDIS_STATUS_PENDING)
@@ -475,6 +568,7 @@ MiniResetComplete(
     }
 
     KeReleaseSpinLock(&Adapter->NdisMiniportBlock.Lock, OldIrql);
+    MiniResume(Adapter, Depth);
 }
 
 VOID NTAPI
@@ -485,11 +579,13 @@ MiniRequestComplete(
     PLOGICAL_ADAPTER Adapter = (PLOGICAL_ADAPTER)MiniportAdapterHandle;
     PNDIS_REQUEST Request;
     PNDIS_REQUEST_MAC_BLOCK MacBlock;
+    ULONG Depth;
     KIRQL OldIrql;
 
     NDIS_DbgPrint(DEBUG_MINIPORT, ("Called.\n"));
 
     KeRaiseIrql(DISPATCH_LEVEL, &OldIrql);
+    Depth = MiniSuspend(Adapter);
 
     KeAcquireSpinLockAtDpcLevel(&Adapter->NdisMiniportBlock.Lock);
     Request = Adapter->NdisMiniportBlock.PendingRequest;
@@ -521,6 +617,7 @@ MiniRequestComplete(
     KeAcquireSpinLockAtDpcLevel(&Adapter->NdisMiniportBlock.Lock);
     Adapter->NdisMiniportBlock.PendingRequest = NULL;
     KeReleaseSpinLockFromDpcLevel(&Adapter->NdisMiniportBlock.Lock);
+    MiniResume(Adapter, Depth);
     KeLowerIrql(OldIrql);
 
     MiniWorkItemComplete(Adapter, NdisWorkItemRequest);
@@ -542,6 +639,7 @@ MiniSendComplete(
 {
     PLOGICAL_ADAPTER Adapter = MiniportAdapterHandle;
     PADAPTER_BINDING AdapterBinding;
+    ULONG Depth;
     KIRQL OldIrql;
     PSCATTER_GATHER_LIST SGList;
 
@@ -550,6 +648,7 @@ MiniSendComplete(
     AdapterBinding = (PADAPTER_BINDING)Packet->Reserved[1];
 
     KeRaiseIrql(DISPATCH_LEVEL, &OldIrql);
+    Depth = MiniSuspend(Adapter);
 
     if (Adapter->NdisMiniportBlock.ScatterGatherListSize != 0)
     {
@@ -573,6 +672,7 @@ MiniSendComplete(
         Packet,
         Status);
 
+    MiniResume(Adapter, Depth);
     KeLowerIrql(OldIrql);
 
     MiniWorkItemComplete(Adapter, NdisWorkItemSend);
@@ -596,6 +696,7 @@ MiniTransferDataComplete(
     IN  UINT            BytesTransferred)
 {
     PADAPTER_BINDING AdapterBinding;
+    ULONG Depth;
     KIRQL OldIrql;
 
     NDIS_DbgPrint(DEBUG_MINIPORT, ("Called.\n"));
@@ -603,11 +704,13 @@ MiniTransferDataComplete(
     AdapterBinding = (PADAPTER_BINDING)Packet->Reserved[1];
 
     KeRaiseIrql(DISPATCH_LEVEL, &OldIrql);
+    Depth = MiniSuspend(MiniportAdapterHandle);
     (*AdapterBinding->ProtocolBinding->Chars.TransferDataCompleteHandler)(
         AdapterBinding->NdisOpenBlock.ProtocolBindingContext,
         Packet,
         Status,
         BytesTransferred);
+    MiniResume(MiniportAdapterHandle, Depth);
     KeLowerIrql(OldIrql);
 }
 
@@ -872,15 +975,17 @@ MiniCheckForHang( PLOGICAL_ADAPTER Adapter )
  *     FALSE if the miniport is not hung
  */
 {
-   BOOLEAN Ret = FALSE;
+   BOOLEAN Ret = FALSE, Entered;
    KIRQL OldIrql;
 
    KeRaiseIrql(DISPATCH_LEVEL, &OldIrql);
+   Entered = MiniEnter(Adapter);
    if (Adapter->Ndis6.IsNdis6)
        Ret = Ndis6CheckForHang(Adapter);
    else if (Adapter->NdisMiniportBlock.DriverHandle->MiniportCharacteristics.CheckForHangHandler)
        Ret = (*Adapter->NdisMiniportBlock.DriverHandle->MiniportCharacteristics.CheckForHangHandler)(
          Adapter->NdisMiniportBlock.MiniportAdapterContext);
+   MiniLeave(Adapter, Entered);
    KeLowerIrql(OldIrql);
 
    return Ret;
@@ -906,13 +1011,19 @@ MiniCallResetHandler(
     PLOGICAL_ADAPTER Adapter,
     PBOOLEAN AddressingReset)
 {
+   NDIS_STATUS Status;
+   BOOLEAN Entered;
+
    /* MiniportResetEx (NDIS 6) takes its arguments the other way round */
    if (Adapter->Ndis6.IsNdis6)
        return Ndis6Reset(Adapter, AddressingReset);
 
-   return (*Adapter->NdisMiniportBlock.DriverHandle->MiniportCharacteristics.ResetHandler)(
+   Entered = MiniEnter(Adapter);
+   Status = (*Adapter->NdisMiniportBlock.DriverHandle->MiniportCharacteristics.ResetHandler)(
             AddressingReset,
             Adapter->NdisMiniportBlock.MiniportAdapterContext);
+   MiniLeave(Adapter, Entered);
+   return Status;
 }
 
 NDIS_STATUS
@@ -992,6 +1103,47 @@ MiniWorkItemComplete(
         IoQueueWorkItem(IoWorkItem, MiniportWorker, DelayedWorkQueue, IoWorkItem);
 }
 
+static
+VOID
+MiniInsertWorkItem(
+    PLOGICAL_ADAPTER     Adapter,
+    NDIS_WORK_ITEM_TYPE  WorkItemType,
+    PVOID                WorkItemContext,
+    BOOLEAN              Top)
+/*
+ * FUNCTION: Puts a work item in the queue of the adapter, whose lock is held
+ */
+{
+    PNDIS_MINIPORT_WORK_ITEM MiniportWorkItem;
+
+    MiniportWorkItem = ExAllocatePool(NonPagedPool, sizeof(NDIS_MINIPORT_WORK_ITEM));
+    if (!MiniportWorkItem)
+    {
+        NDIS_DbgPrint(MIN_TRACE, ("Insufficient resources.\n"));
+        return;
+    }
+
+    MiniportWorkItem->WorkItemType    = WorkItemType;
+    MiniportWorkItem->WorkItemContext = WorkItemContext;
+    MiniportWorkItem->Link.Next       = NULL;
+
+    if (!Adapter->WorkQueueHead)
+    {
+        Adapter->WorkQueueHead = MiniportWorkItem;
+        Adapter->WorkQueueTail = MiniportWorkItem;
+    }
+    else if (Top)
+    {
+        MiniportWorkItem->Link.Next = (PSINGLE_LIST_ENTRY)Adapter->WorkQueueHead;
+        Adapter->WorkQueueHead = MiniportWorkItem;
+    }
+    else
+    {
+        Adapter->WorkQueueTail->Link.Next = (PSINGLE_LIST_ENTRY)MiniportWorkItem;
+        Adapter->WorkQueueTail = MiniportWorkItem;
+    }
+}
+
 VOID
 FASTCALL
 MiniQueueWorkItem(
@@ -1009,7 +1161,6 @@ MiniQueueWorkItem(
  *     Status of operation
  */
 {
-    PNDIS_MINIPORT_WORK_ITEM MiniportWorkItem;
     KIRQL OldIrql;
 
     NDIS_DbgPrint(MAX_TRACE, ("Called.\n"));
@@ -1021,8 +1172,16 @@ MiniQueueWorkItem(
     {
         if (WorkItemType == NdisWorkItemSend)
         {
-            NDIS_DbgPrint(MIN_TRACE, ("Requeuing failed packet (%x).\n", WorkItemContext));
-            Adapter->NdisMiniportBlock.FirstPendingPacket = WorkItemContext;
+            NDIS_DbgPrint(MID_TRACE, ("Requeuing failed packet (%x).\n", WorkItemContext));
+            if (Adapter->NdisMiniportBlock.FirstPendingPacket)
+            {
+                /* Another processor was sending too: that one goes first */
+                MiniInsertWorkItem(Adapter, WorkItemType, WorkItemContext, TRUE);
+            }
+            else
+            {
+                Adapter->NdisMiniportBlock.FirstPendingPacket = WorkItemContext;
+            }
         }
         else
         {
@@ -1032,32 +1191,35 @@ MiniQueueWorkItem(
     }
     else
     {
-        MiniportWorkItem = ExAllocatePool(NonPagedPool, sizeof(NDIS_MINIPORT_WORK_ITEM));
-        if (!MiniportWorkItem)
-        {
-            KeReleaseSpinLock(&Adapter->NdisMiniportBlock.Lock, OldIrql);
-            NDIS_DbgPrint(MIN_TRACE, ("Insufficient resources.\n"));
-            return;
-        }
-
-        MiniportWorkItem->WorkItemType    = WorkItemType;
-        MiniportWorkItem->WorkItemContext = WorkItemContext;
-
-        /* safe due to adapter lock held */
-        MiniportWorkItem->Link.Next = NULL;
-        if (!Adapter->WorkQueueHead)
-        {
-            Adapter->WorkQueueHead = MiniportWorkItem;
-            Adapter->WorkQueueTail = MiniportWorkItem;
-        }
-        else
-        {
-            Adapter->WorkQueueTail->Link.Next = (PSINGLE_LIST_ENTRY)MiniportWorkItem;
-            Adapter->WorkQueueTail = MiniportWorkItem;
-        }
+        MiniInsertWorkItem(Adapter, WorkItemType, WorkItemContext, FALSE);
     }
 
     KeReleaseSpinLock(&Adapter->NdisMiniportBlock.Lock, OldIrql);
+}
+
+BOOLEAN
+MiniQueueSendIfBusy(
+    PLOGICAL_ADAPTER    Adapter,
+    PNDIS_PACKET        Packet)
+/*
+ * FUNCTION: Queues a packet behind the ones that wait to be sent, if there are any
+ * NOTES:
+ *     It looks and queues in one step. The completion of a packet that was sent
+ *     sends the next of the queue: if the queue empties between both, nothing
+ *     would send this one, nor the ones that come after it.
+ */
+{
+    BOOLEAN Busy;
+    KIRQL OldIrql;
+
+    KeAcquireSpinLock(&Adapter->NdisMiniportBlock.Lock, &OldIrql);
+    Busy = (Adapter->NdisMiniportBlock.FirstPendingPacket != NULL ||
+            MiniGetFirstWorkItem(Adapter, NdisWorkItemSend) != NULL);
+    if (Busy)
+        MiniInsertWorkItem(Adapter, NdisWorkItemSend, Packet, FALSE);
+    KeReleaseSpinLock(&Adapter->NdisMiniportBlock.Lock, OldIrql);
+
+    return Busy;
 }
 
 NDIS_STATUS
@@ -1150,6 +1312,7 @@ MiniDoRequestInternal(
     BOOLEAN FromWorker)
 {
     NDIS_STATUS Status;
+    BOOLEAN Entered;
     KIRQL OldIrql;
     NDIS_DbgPrint(DEBUG_MINIPORT, ("Called.\n"));
 
@@ -1183,6 +1346,8 @@ MiniDoRequestInternal(
         Adapter->NdisMiniportBlock.PendingRequest = NdisRequest;
         KeReleaseSpinLockFromDpcLevel(&Adapter->NdisMiniportBlock.Lock);
     }
+
+    Entered = MiniEnter(Adapter);
 
     if (!Adapter->NdisMiniportBlock.DriverHandle->MiniportCharacteristics.CoRequestHandler)
     {
@@ -1220,6 +1385,8 @@ MiniDoRequestInternal(
             NULL,
             NdisRequest);
     }
+
+    MiniLeave(Adapter, Entered);
 
     if (Status != NDIS_STATUS_PENDING && !FromWorker) {
         KeAcquireSpinLockAtDpcLevel(&Adapter->NdisMiniportBlock.Lock);
@@ -1338,7 +1505,7 @@ MiniportWorker(IN PDEVICE_OBJECT DeviceObject, IN PVOID Context)
   NDIS_STATUS NdisStatus;
   PVOID WorkItemContext;
   NDIS_WORK_ITEM_TYPE WorkItemType;
-  BOOLEAN AddressingReset;
+  BOOLEAN AddressingReset, Entered;
 
   IoFreeWorkItem((PIO_WORKITEM)Context);
 
@@ -1372,18 +1539,20 @@ MiniportWorker(IN PDEVICE_OBJECT DeviceObject, IN PVOID Context)
                 {
                     /* SendPackets is called at DISPATCH_LEVEL for all serialized miniports */
                     KeRaiseIrql(DISPATCH_LEVEL, &RaiseOldIrql);
+                    Entered = MiniEnter(Adapter);
                     {
                       NDIS_DbgPrint(MAX_TRACE, ("Calling miniport's SendPackets handler\n"));
                       (*Adapter->NdisMiniportBlock.DriverHandle->MiniportCharacteristics.SendPacketsHandler)(
                        Adapter->NdisMiniportBlock.MiniportAdapterContext, (PPNDIS_PACKET)&WorkItemContext, 1);
                     }
-                    KeLowerIrql(RaiseOldIrql);
 
                     NdisStatus = NDIS_GET_PACKET_STATUS((PNDIS_PACKET)WorkItemContext);
-                    if( NdisStatus == NDIS_STATUS_RESOURCES ) {
+                    if( NdisStatus == NDIS_STATUS_RESOURCES )
                         MiniQueueWorkItem(Adapter, WorkItemType, WorkItemContext, TRUE);
+                    MiniLeave(Adapter, Entered);
+                    KeLowerIrql(RaiseOldIrql);
+                    if( NdisStatus == NDIS_STATUS_RESOURCES )
                         break;
-                    }
                 }
               }
             else
@@ -1400,16 +1569,18 @@ MiniportWorker(IN PDEVICE_OBJECT DeviceObject, IN PVOID Context)
                 {
                   /* Send is called at DISPATCH_LEVEL for all serialized miniports */
                   KeRaiseIrql(DISPATCH_LEVEL, &RaiseOldIrql);
+                  Entered = MiniEnter(Adapter);
                   NDIS_DbgPrint(MAX_TRACE, ("Calling miniport's Send handler\n"));
                   NdisStatus = (*Adapter->NdisMiniportBlock.DriverHandle->MiniportCharacteristics.SendHandler)(
                                 Adapter->NdisMiniportBlock.MiniportAdapterContext, (PNDIS_PACKET)WorkItemContext,
                                 ((PNDIS_PACKET)WorkItemContext)->Private.Flags);
                   NDIS_DbgPrint(MAX_TRACE, ("back from miniport's send handler\n"));
-                  KeLowerIrql(RaiseOldIrql);
-                  if( NdisStatus == NDIS_STATUS_RESOURCES ) {
+                  if( NdisStatus == NDIS_STATUS_RESOURCES )
                       MiniQueueWorkItem(Adapter, WorkItemType, WorkItemContext, TRUE);
+                  MiniLeave(Adapter, Entered);
+                  KeLowerIrql(RaiseOldIrql);
+                  if( NdisStatus == NDIS_STATUS_RESOURCES )
                       break;
-                  }
                 }
               }
 
@@ -1498,8 +1669,10 @@ MiniStatus(
     PLOGICAL_ADAPTER Adapter = MiniportHandle;
     PLIST_ENTRY CurrentEntry;
     PADAPTER_BINDING AdapterBinding;
+    ULONG Depth;
     KIRQL OldIrql;
 
+    Depth = MiniSuspend(Adapter);
     KeAcquireSpinLock(&Adapter->NdisMiniportBlock.Lock, &OldIrql);
 
     CurrentEntry = Adapter->ProtocolListHead.Flink;
@@ -1518,6 +1691,7 @@ MiniStatus(
     }
 
     KeReleaseSpinLock(&Adapter->NdisMiniportBlock.Lock, OldIrql);
+    MiniResume(Adapter, Depth);
 }
 
 VOID
@@ -1528,8 +1702,10 @@ MiniStatusComplete(
     PLOGICAL_ADAPTER Adapter = MiniportAdapterHandle;
     PLIST_ENTRY CurrentEntry;
     PADAPTER_BINDING AdapterBinding;
+    ULONG Depth;
     KIRQL OldIrql;
 
+    Depth = MiniSuspend(Adapter);
     KeAcquireSpinLock(&Adapter->NdisMiniportBlock.Lock, &OldIrql);
 
     CurrentEntry = Adapter->ProtocolListHead.Flink;
@@ -1545,6 +1721,7 @@ MiniStatusComplete(
     }
 
     KeReleaseSpinLock(&Adapter->NdisMiniportBlock.Lock, OldIrql);
+    MiniResume(Adapter, Depth);
 }
 
 /*
@@ -2936,6 +3113,7 @@ NdisIAddDevice(
 
   Adapter = (PLOGICAL_ADAPTER)DeviceObject->DeviceExtension;
   KeInitializeSpinLock(&Adapter->NdisMiniportBlock.Lock);
+  KeInitializeSpinLock(&Adapter->SerialLock);
   InitializeListHead(&Adapter->ProtocolListHead);
   InitializeListHead(&Adapter->ListEntry);
   InitializeListHead(&Adapter->MiniportListEntry);

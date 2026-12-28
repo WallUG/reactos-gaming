@@ -102,6 +102,10 @@ typedef struct _LOGICAL_ADAPTER
     BUS_INTERFACE_STANDARD     BusInterface;
     BOOLEAN                    BusInterfaceQueried;
     NDIS6_ADAPTER              Ndis6;                   /* NDIS 6 miniport adapter */
+    KSPIN_LOCK                 SerialLock;              /* Held while a serialized miniport runs */
+    volatile ULONG             SerialOwner;             /* Processor that holds it, plus one */
+    ULONG                      SerialDepth;             /* Times that processor entered */
+    volatile LONG              DpcRuns;                 /* Interrupt DPCs that wait to be served */
 } LOGICAL_ADAPTER, *PLOGICAL_ADAPTER;
 
 #define GET_LOGICAL_ADAPTER(Handle)((PLOGICAL_ADAPTER)Handle)
@@ -118,6 +122,29 @@ MiniDisplayPacket(
     PNDIS_PACKET Packet,
     PCSTR Reason);
 #endif /* DBG */
+
+BOOLEAN
+MiniEnter(
+    PLOGICAL_ADAPTER    Adapter);
+
+VOID
+MiniLeave(
+    PLOGICAL_ADAPTER    Adapter,
+    BOOLEAN             Entered);
+
+ULONG
+MiniSuspend(
+    PLOGICAL_ADAPTER    Adapter);
+
+VOID
+MiniResume(
+    PLOGICAL_ADAPTER    Adapter,
+    ULONG               Depth);
+
+BOOLEAN
+MiniQueueSendIfBusy(
+    PLOGICAL_ADAPTER    Adapter,
+    PNDIS_PACKET        Packet);
 
 VOID
 MiniIndicateData(
