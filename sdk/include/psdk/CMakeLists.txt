@@ -174,6 +174,8 @@ list(APPEND SOURCE
     servprov.idl
 #   sesprp.idl
     shdeprecated.idl
+    portabledevicetypes.idl
+    sensorsapi.idl
     shldisp.idl
     shobjidl.idl
     shtypes.idl
