@@ -294,6 +294,14 @@ VOID
 FASTCALL
 KiDeferredReadyThread(IN PKTHREAD Thread);
 
+PLIST_ENTRY
+NTAPI
+KiRemoveQueue(
+    _Inout_ PKQUEUE Queue,
+    _In_ KPROCESSOR_MODE WaitMode,
+    _In_ BOOLEAN Alertable,
+    _In_opt_ PLARGE_INTEGER Timeout);
+
 PKTHREAD
 FASTCALL
 KiIdleSchedule(

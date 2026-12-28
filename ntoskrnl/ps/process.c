@@ -1592,6 +1592,23 @@ NtCreateProcess(OUT PHANDLE ProcessHandle,
 }
 
 /*
+ * After it returns, the writes that the other threads of the process had made
+ * are visible to the caller: the interrupt of the TB flush serializes the other
+ * processors.
+ */
+NTSTATUS
+NTAPI
+NtFlushProcessWriteBuffers(VOID)
+{
+    PAGED_CODE();
+
+    KeMemoryBarrier();
+    if (KeNumberProcessors > 1)
+        KeFlushEntireTb(FALSE, TRUE);
+    return STATUS_SUCCESS;
+}
+
+/*
  * @implemented
  */
 NTSTATUS

@@ -4158,6 +4158,16 @@ typedef struct _IOP_CANCEL_EX_APC
 } IOP_CANCEL_EX_APC, *PIOP_CANCEL_EX_APC;
 
 static
+BOOLEAN
+IopIsSynchronousIrp(IN PIRP Irp)
+{
+    PFILE_OBJECT FileObject = Irp->Tail.Overlay.OriginalFileObject;
+
+    return (Irp->Flags & IRP_SYNCHRONOUS_API) ||
+           (FileObject && (FileObject->Flags & FO_SYNCHRONOUS_IO));
+}
+
+static
 LONG
 IopCancelThreadIrpsForFile(IN PETHREAD Thread,
                            IN PFILE_OBJECT FileObject,
@@ -4173,7 +4183,9 @@ IopCancelThreadIrpsForFile(IN PETHREAD Thread,
     for (NextEntry = ListHead->Flink; NextEntry != ListHead; NextEntry = NextEntry->Flink)
     {
         Irp = CONTAINING_RECORD(NextEntry, IRP, ThreadListEntry);
-        if (Irp->Tail.Overlay.OriginalFileObject == FileObject &&
+        /* Without a file, the request that the thread waits for */
+        if ((FileObject ? (Irp->Tail.Overlay.OriginalFileObject == FileObject) :
+                          IopIsSynchronousIrp(Irp)) &&
             (!IoRequestToCancel || Irp->UserIosb == IoRequestToCancel))
         {
             IoCancelIrp(Irp);
@@ -4334,6 +4346,108 @@ NtCancelIoFileEx(IN HANDLE FileHandle,
     {
     }
     _SEH2_END;
+
+    return Status;
+}
+
+/*
+ * Cancels the synchronous request that a thread is waiting for. Like
+ * NtCancelIoFileEx, a kernel APC walks the IRPs of the thread in its context.
+ */
+NTSTATUS
+NTAPI
+NtCancelSynchronousIoFile(IN HANDLE ThreadHandle,
+                          IN PIO_STATUS_BLOCK IoRequestToCancel OPTIONAL,
+                          OUT PIO_STATUS_BLOCK IoStatusBlock)
+{
+    KPROCESSOR_MODE PreviousMode = KeGetPreviousMode();
+    PIOP_CANCEL_EX_CONTEXT Context;
+    PIOP_CANCEL_EX_APC Entry;
+    PETHREAD Thread;
+    NTSTATUS Status;
+    PAGED_CODE();
+
+    if (PreviousMode != KernelMode)
+    {
+        _SEH2_TRY
+        {
+            ProbeForWriteIoStatusBlock(IoStatusBlock);
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            _SEH2_YIELD(return _SEH2_GetExceptionCode());
+        }
+        _SEH2_END;
+    }
+
+    Status = ObReferenceObjectByHandle(ThreadHandle,
+                                       THREAD_TERMINATE,
+                                       PsThreadType,
+                                       PreviousMode,
+                                       (PVOID*)&Thread,
+                                       NULL);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    if (PsGetThreadProcess(Thread) != PsGetCurrentProcess())
+    {
+        ObDereferenceObject(Thread);
+        return STATUS_ACCESS_DENIED;
+    }
+
+    Status = STATUS_NOT_FOUND;
+    if (Thread != PsGetCurrentThread())
+    {
+        Context = ExAllocatePoolWithTag(NonPagedPool, sizeof(*Context), TAG_IO);
+        Entry = ExAllocatePoolWithTag(NonPagedPool, sizeof(*Entry), TAG_IO);
+        if (!Context || !Entry)
+        {
+            if (Context) ExFreePoolWithTag(Context, TAG_IO);
+            if (Entry) ExFreePoolWithTag(Entry, TAG_IO);
+            ObDereferenceObject(Thread);
+            return STATUS_INSUFFICIENT_RESOURCES;
+        }
+
+        Context->FileObject = NULL;
+        Context->IoRequestToCancel = IoRequestToCancel;
+        Context->Pending = 1;
+        Context->Found = 0;
+        KeInitializeEvent(&Context->Event, NotificationEvent, FALSE);
+
+        Entry->Context = Context;
+        KeInitializeApc(&Entry->Apc,
+                        &Thread->Tcb,
+                        OriginalApcEnvironment,
+                        IopCancelIoExKernelRoutine,
+                        IopCancelIoExRundownRoutine,
+                        NULL,
+                        KernelMode,
+                        NULL);
+
+        if (KeInsertQueueApc(&Entry->Apc, NULL, NULL, IO_NO_INCREMENT))
+            KeWaitForSingleObject(&Context->Event, Executive, KernelMode, FALSE, NULL);
+        else
+            ExFreePoolWithTag(Entry, TAG_IO);
+
+        if (Context->Found)
+            Status = STATUS_SUCCESS;
+        ExFreePoolWithTag(Context, TAG_IO);
+    }
+    ObDereferenceObject(Thread);
+
+    if (NT_SUCCESS(Status))
+    {
+        _SEH2_TRY
+        {
+            IoStatusBlock->Status = Status;
+            IoStatusBlock->Information = 0;
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            Status = _SEH2_GetExceptionCode();
+        }
+        _SEH2_END;
+    }
 
     return Status;
 }

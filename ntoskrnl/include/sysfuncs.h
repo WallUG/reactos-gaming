@@ -333,4 +333,7 @@
     SVC_(QuerySystemInformationEx, 6)
     SVC_(GetNextThread, 6)
     SVC_(CreateUserProcess, 11)
+    SVC_(FlushProcessWriteBuffers, 0)
+    SVC_(CancelSynchronousIoFile, 3)
+    SVC_(RemoveIoCompletionEx, 6)
 #endif

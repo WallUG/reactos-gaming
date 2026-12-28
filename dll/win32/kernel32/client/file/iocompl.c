@@ -10,6 +10,7 @@
  */
 
 #include <k32.h>
+#include <ndk/nt6funcs.h>
 #define NDEBUG
 #include <debug.h>
 
@@ -184,48 +185,6 @@ GetQueuedCompletionStatus(IN HANDLE CompletionHandle,
     return TRUE;
 }
 
-static
-NTSTATUS
-BasepRemoveIoCompletionAlertable(IN HANDLE CompletionHandle,
-                                 OUT PVOID *CompletionKey,
-                                 OUT PVOID *ApcContext,
-                                 OUT PIO_STATUS_BLOCK IoStatus,
-                                 IN DWORD dwMilliseconds)
-{
-    NTSTATUS Status;
-    LARGE_INTEGER Time;
-    DWORD Start, Elapsed, Slice;
-
-    Start = GetTickCount();
-    Slice = 0;
-    for (;;)
-    {
-        Time.QuadPart = -(LONGLONG)Slice * 10000;
-        Status = NtRemoveIoCompletion(CompletionHandle,
-                                      CompletionKey,
-                                      ApcContext,
-                                      IoStatus,
-                                      &Time);
-        if (Status != STATUS_TIMEOUT)
-            return Status;
-
-        Time.QuadPart = 0;
-        Status = NtDelayExecution(TRUE, &Time);
-        if (Status == STATUS_USER_APC || Status == STATUS_ALERTED)
-            return STATUS_USER_APC;
-
-        Slice = 10;
-        if (dwMilliseconds != INFINITE)
-        {
-            Elapsed = GetTickCount() - Start;
-            if (Elapsed >= dwMilliseconds)
-                return STATUS_TIMEOUT;
-            if (dwMilliseconds - Elapsed < Slice)
-                Slice = dwMilliseconds - Elapsed;
-        }
-    }
-}
-
 /*
  * @implemented
  */
@@ -238,74 +197,33 @@ GetQueuedCompletionStatusEx(IN HANDLE CompletionPort,
                             IN DWORD dwMilliseconds,
                             IN BOOL fAlertable)
 {
-    NTSTATUS Status;
-    IO_STATUS_BLOCK IoStatus;
-    PVOID CompletionKey, ApcContext;
     LARGE_INTEGER Time;
     PLARGE_INTEGER TimePtr;
-    ULONG Removed;
+    NTSTATUS Status;
 
-    if (!lpCompletionPortEntries || !ulCount || !ulNumEntriesRemoved)
+    C_ASSERT(sizeof(OVERLAPPED_ENTRY) == sizeof(FILE_IO_COMPLETION_INFORMATION));
+
+    TimePtr = BaseFormatTimeOut(&Time, dwMilliseconds);
+    do
     {
-        SetLastError(ERROR_INVALID_PARAMETER);
-        return FALSE;
-    }
+        Status = NtRemoveIoCompletionEx(CompletionPort,
+                                        (PFILE_IO_COMPLETION_INFORMATION)lpCompletionPortEntries,
+                                        ulCount,
+                                        ulNumEntriesRemoved,
+                                        TimePtr,
+                                        (BOOLEAN)!!fAlertable);
+    } while (fAlertable && (Status == STATUS_ALERTED));
 
-    *ulNumEntriesRemoved = 0;
+    if (NT_SUCCESS(Status) && (Status != STATUS_TIMEOUT) && (Status != STATUS_USER_APC))
+        return TRUE;
 
-    if (fAlertable)
-    {
-        Status = BasepRemoveIoCompletionAlertable(CompletionPort,
-                                                  &CompletionKey,
-                                                  &ApcContext,
-                                                  &IoStatus,
-                                                  dwMilliseconds);
-    }
+    if (Status == STATUS_TIMEOUT)
+        SetLastError(WAIT_TIMEOUT);
+    else if (Status == STATUS_USER_APC)
+        SetLastError(WAIT_IO_COMPLETION);
     else
-    {
-        TimePtr = BaseFormatTimeOut(&Time, dwMilliseconds);
-        Status = NtRemoveIoCompletion(CompletionPort,
-                                      &CompletionKey,
-                                      &ApcContext,
-                                      &IoStatus,
-                                      TimePtr);
-    }
-
-    if (!NT_SUCCESS(Status) || Status == STATUS_TIMEOUT || Status == STATUS_USER_APC)
-    {
-        if (Status == STATUS_TIMEOUT)
-            SetLastError(WAIT_TIMEOUT);
-        else if (Status == STATUS_USER_APC)
-            SetLastError(WAIT_IO_COMPLETION);
-        else
-            BaseSetLastNTError(Status);
-        return FALSE;
-    }
-
-    Removed = 0;
-    for (;;)
-    {
-        lpCompletionPortEntries[Removed].lpCompletionKey = (ULONG_PTR)CompletionKey;
-        lpCompletionPortEntries[Removed].lpOverlapped = (LPOVERLAPPED)ApcContext;
-        lpCompletionPortEntries[Removed].Internal = (ULONG_PTR)IoStatus.Status;
-        lpCompletionPortEntries[Removed].dwNumberOfBytesTransferred = (DWORD)IoStatus.Information;
-        Removed++;
-
-        if (Removed == ulCount)
-            break;
-
-        Time.QuadPart = 0;
-        Status = NtRemoveIoCompletion(CompletionPort,
-                                      &CompletionKey,
-                                      &ApcContext,
-                                      &IoStatus,
-                                      &Time);
-        if (!NT_SUCCESS(Status) || Status == STATUS_TIMEOUT)
-            break;
-    }
-
-    *ulNumEntriesRemoved = Removed;
-    return TRUE;
+        BaseSetLastNTError(Status);
+    return FALSE;
 }
 
 /*

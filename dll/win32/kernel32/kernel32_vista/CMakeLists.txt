@@ -26,6 +26,8 @@ list(APPEND SOURCE
     IsValidLocaleName.c
     LCIDToLocaleName.c
     LocaleNameToLCID.c
+    nt6proc.c
+    nt6sync.c
     package.c
     powerreq.c
     procattr.c
