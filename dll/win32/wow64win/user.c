@@ -2069,6 +2069,226 @@ NTSTATUS WINAPI wow64_NtUserSendInput(UINT *args)
     return NtUserSendInput(count, inputs, sizeof(*inputs));
 }
 
+typedef struct
+{
+    DWORD dwType;
+    DWORD dwSize;
+    ULONG hDevice;
+    ULONG wParam;
+} RAWINPUTHEADER32;
+
+typedef struct
+{
+    USHORT usUsagePage;
+    USHORT usUsage;
+    DWORD dwFlags;
+    ULONG hwndTarget;
+} RAWINPUTDEVICE32;
+
+typedef struct
+{
+    ULONG hDevice;
+    DWORD dwType;
+} RAWINPUTDEVICELIST32;
+
+C_ASSERT(sizeof(RAWINPUTHEADER32) == 16);
+C_ASSERT(sizeof(RAWINPUTDEVICE32) == 12);
+C_ASSERT(sizeof(RAWINPUTDEVICELIST32) == 8);
+
+NTSTATUS WINAPI wow64_NtUserRegisterRawInputDevices(UINT *args)
+{
+    const RAWINPUTDEVICE32 *devices32 = get_ptr(&args);
+    UINT count = get_ulong(&args);
+    UINT size = get_ulong(&args);
+    RAWINPUTDEVICE *devices;
+    UINT i;
+
+    if (size != sizeof(*devices32))
+    {
+        set_last_error32(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    if (count && !devices32)
+    {
+        set_last_error32(ERROR_NOACCESS);
+        return FALSE;
+    }
+    if (!(devices = Wow64AllocateTemp((SIZE_T)count * sizeof(*devices))))
+    {
+        set_last_error32(ERROR_NOT_ENOUGH_MEMORY);
+        return FALSE;
+    }
+
+    for (i = 0; i < count; i++)
+    {
+        devices[i].usUsagePage = devices32[i].usUsagePage;
+        devices[i].usUsage = devices32[i].usUsage;
+        devices[i].dwFlags = devices32[i].dwFlags;
+        devices[i].hwndTarget = LongToHandle(devices32[i].hwndTarget);
+    }
+    return NtUserRegisterRawInputDevices(devices, count, sizeof(*devices));
+}
+
+/* The two lists: the caller may say that its buffer has room for any number of
+   entries, so the temporary one is limited to those that exist, with a margin
+   for the ones that appear in between */
+#define RAW_LIST_MARGIN 16
+
+NTSTATUS WINAPI wow64_NtUserGetRegisteredRawInputDevices(UINT *args)
+{
+    RAWINPUTDEVICE32 *devices32 = get_ptr(&args);
+    UINT *count = get_ptr(&args);
+    UINT size = get_ulong(&args);
+    RAWINPUTDEVICE *devices;
+    UINT i, ret, room = 0;
+
+    if (size != sizeof(*devices32) || !count)
+    {
+        set_last_error32(ERROR_INVALID_PARAMETER);
+        return ~0u;
+    }
+    if (!devices32 || !*count) return NtUserGetRegisteredRawInputDevices((RAWINPUTDEVICE *)devices32, count, sizeof(*devices));
+
+    if (NtUserGetRegisteredRawInputDevices(NULL, &room, sizeof(*devices)) == ~0u) return ~0u;
+    room = min(*count, room + RAW_LIST_MARGIN);
+    if (!(devices = Wow64AllocateTemp((SIZE_T)room * sizeof(*devices))))
+    {
+        set_last_error32(ERROR_NOT_ENOUGH_MEMORY);
+        return ~0u;
+    }
+
+    ret = NtUserGetRegisteredRawInputDevices(devices, &room, sizeof(*devices));
+    if (ret == ~0u)
+    {
+        *count = room;
+        return ret;
+    }
+    for (i = 0; i < ret; i++)
+    {
+        devices32[i].usUsagePage = devices[i].usUsagePage;
+        devices32[i].usUsage = devices[i].usUsage;
+        devices32[i].dwFlags = devices[i].dwFlags;
+        devices32[i].hwndTarget = HandleToUlong(devices[i].hwndTarget);
+    }
+    return ret;
+}
+
+NTSTATUS WINAPI wow64_NtUserGetRawInputDeviceList(UINT *args)
+{
+    RAWINPUTDEVICELIST32 *devices32 = get_ptr(&args);
+    UINT *count = get_ptr(&args);
+    UINT size = get_ulong(&args);
+    RAWINPUTDEVICELIST *devices;
+    UINT i, ret, room = 0;
+
+    if (size != sizeof(*devices32))
+    {
+        set_last_error32(ERROR_INVALID_PARAMETER);
+        return ~0u;
+    }
+    if (!count)
+    {
+        set_last_error32(ERROR_NOACCESS);
+        return ~0u;
+    }
+    if (!devices32) return NtUserGetRawInputDeviceList(NULL, count, sizeof(*devices));
+
+    if (NtUserGetRawInputDeviceList(NULL, &room, sizeof(*devices)) == ~0u) return ~0u;
+    room = min(*count, room + RAW_LIST_MARGIN);
+    if (!(devices = Wow64AllocateTemp((SIZE_T)max(room, 1) * sizeof(*devices))))
+    {
+        set_last_error32(ERROR_NOT_ENOUGH_MEMORY);
+        return ~0u;
+    }
+
+    ret = NtUserGetRawInputDeviceList(devices, &room, sizeof(*devices));
+    if (ret == ~0u)
+    {
+        *count = room;
+        return ret;
+    }
+    for (i = 0; i < ret; i++)
+    {
+        devices32[i].hDevice = HandleToUlong(devices[i].hDevice);
+        devices32[i].dwType = devices[i].dwType;
+    }
+    return ret;
+}
+
+NTSTATUS WINAPI wow64_NtUserGetRawInputData(UINT *args)
+{
+    HRAWINPUT handle = get_handle(&args);
+    UINT command = get_ulong(&args);
+    RAWINPUTHEADER32 *data32 = get_ptr(&args);
+    UINT *size32 = get_ptr(&args);
+    UINT header_size = get_ulong(&args);
+    RAWINPUT input, *data = &input;
+    UINT ret, size = sizeof(input);
+
+    if (header_size != sizeof(*data32) || (command != RID_INPUT && command != RID_HEADER))
+    {
+        set_last_error32(ERROR_INVALID_PARAMETER);
+        return ~0u;
+    }
+    if (!size32)
+    {
+        set_last_error32(ERROR_NOACCESS);
+        return ~0u;
+    }
+
+    /* The mouse and the keyboard fit in a RAWINPUT; only the reports of the
+       other devices may be longer and need their size first */
+    ret = NtUserGetRawInputData(handle, command, data32 ? data : NULL, &size, sizeof(data->header));
+    if (ret == ~0u)
+    {
+        if (!data32 || NtUserGetRawInputData(handle, command, NULL, &size, sizeof(data->header)) == ~0u || size <= sizeof(input))
+            return ~0u;
+        if (!(data = Wow64AllocateTemp(size)))
+        {
+            set_last_error32(ERROR_NOT_ENOUGH_MEMORY);
+            return ~0u;
+        }
+        ret = NtUserGetRawInputData(handle, command, data, &size, sizeof(data->header));
+        if (ret == ~0u) return ret;
+    }
+
+    if (!data32)
+    {
+        *size32 = size - sizeof(data->header) + sizeof(*data32);
+        return ret;
+    }
+
+    size = ret - sizeof(data->header);
+    if (*size32 < sizeof(*data32) + size)
+    {
+        set_last_error32(ERROR_INSUFFICIENT_BUFFER);
+        return ~0u;
+    }
+    data32->dwType = data->header.dwType;
+    data32->dwSize = data->header.dwSize - sizeof(data->header) + sizeof(*data32);
+    data32->hDevice = HandleToUlong(data->header.hDevice);
+    data32->wParam = data->header.wParam;
+    memcpy(data32 + 1, &data->data, size);
+    return sizeof(*data32) + size;
+}
+
+NTSTATUS WINAPI wow64_NtUserGetRawInputBuffer(UINT *args)
+{
+    RAWINPUT *data = get_ptr(&args);
+    UINT *size = get_ptr(&args);
+    UINT header_size = get_ulong(&args);
+
+    if (header_size != sizeof(RAWINPUTHEADER32))
+    {
+        set_last_error32(ERROR_INVALID_PARAMETER);
+        return ~0u;
+    }
+
+    /* This one gives a 32-bit program the 64-bit structure, unlike
+       NtUserGetRawInputData: that is the documented behavior */
+    return NtUserGetRawInputBuffer(data, size, sizeof(RAWINPUTHEADER));
+}
+
 NTSTATUS WINAPI wow64_NtUserTrackMouseEvent(UINT *args)
 {
     struct

@@ -199,6 +199,8 @@ RawInputThreadMain(VOID)
             {
                 ++cMaxWaitObjects;
                 TRACE("Mouse connected!\n");
+                RawInputInitMouse(ghMouseDevice, pMouDevice);
+                RawInputUpdateDevices();
             }
         }
         if (!ghKeyboardDevice)
@@ -222,6 +224,7 @@ RawInputThreadMain(VOID)
                 // Register the debug hotkeys.
                 SetDebugHotKeys();
                 UserLeave();
+                RawInputUpdateDevices();
             }
         }
 
@@ -755,6 +758,9 @@ NtUserSendInput(
         EngSetLastError(ERROR_ACCESS_DENIED);
         goto cleanup;
     }
+
+    /* It counts as activity of the user, for GetLastInputInfo and the screen saver */
+    IntLastInputTick(TRUE);
 
     while (nInputs--)
     {

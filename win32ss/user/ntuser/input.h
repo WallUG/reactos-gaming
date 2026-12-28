@@ -81,6 +81,25 @@ WORD FASTCALL UserGetMouseButtonsState(VOID);
 VOID NTAPI UserProcessMouseInput(PMOUSE_INPUT_DATA pMouseInputData);
 BOOL NTAPI UserSendMouseInput(MOUSEINPUT *pMouseInput, BOOL bInjected);
 
+/* Raw input */
+struct _USER_MESSAGE;
+VOID NTAPI RawInputInitMouse(HANDLE hMouseDevice, PFILE_OBJECT MouseFile);
+VOID NTAPI RawInputUpdateDevices(VOID);
+VOID NTAPI RawInputProcessKeyboard(
+    WORD wScanCode,
+    WORD wVk,
+    DWORD dwFlags,
+    UINT uMsg,
+    ULONG_PTR dwExtraInfo,
+    BOOL bInjected,
+    DWORD dwTime);
+VOID NTAPI RawInputProcessMouseData(PMOUSE_INPUT_DATA pMouseInputData);
+VOID NTAPI RawInputProcessMouseInput(const MOUSEINPUT *pMouseInput);
+BOOL FASTCALL RawInputIsNoLegacy(PPROCESSINFO ppi, DWORD dwType);
+VOID FASTCALL RawInputSetThreadData(PTHREADINFO pti, struct _USER_MESSAGE *Message, BOOL bRemove);
+VOID FASTCALL RawInputCleanupThread(PTHREADINFO pti);
+VOID FASTCALL RawInputCleanupProcess(PPROCESSINFO ppi);
+
 /* IMM */
 UINT FASTCALL IntImmProcessKey(
     _In_ PUSER_MESSAGE_QUEUE MessageQueue,

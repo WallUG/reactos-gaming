@@ -1121,4 +1121,146 @@ mouse_event(
     NtUserSendInput(1, &Input, sizeof(INPUT));
 }
 
+/*
+ * @implemented
+ */
+BOOL
+WINAPI
+DECLSPEC_HOTPATCH
+RegisterRawInputDevices(
+    PCRAWINPUTDEVICE pRawInputDevices,
+    UINT uiNumDevices,
+    UINT cbSize)
+{
+    return NtUserRegisterRawInputDevices(pRawInputDevices, uiNumDevices, cbSize);
+}
+
+/*
+ * @implemented
+ */
+UINT
+WINAPI
+DECLSPEC_HOTPATCH
+GetRegisteredRawInputDevices(
+    PRAWINPUTDEVICE pRawInputDevices,
+    PUINT puiNumDevices,
+    UINT cbSize)
+{
+    return NtUserGetRegisteredRawInputDevices(pRawInputDevices, puiNumDevices, cbSize);
+}
+
+/*
+ * @implemented
+ */
+UINT
+WINAPI
+GetRawInputDeviceList(
+    PRAWINPUTDEVICELIST pRawInputDeviceList,
+    PUINT puiNumDevices,
+    UINT cbSize)
+{
+    return NtUserGetRawInputDeviceList(pRawInputDeviceList, puiNumDevices, cbSize);
+}
+
+/*
+ * @implemented
+ */
+UINT
+WINAPI
+GetRawInputDeviceInfoW(
+    HANDLE hDevice,
+    UINT uiCommand,
+    LPVOID pData,
+    PUINT pcbSize)
+{
+    return NtUserGetRawInputDeviceInfo(hDevice, uiCommand, pData, pcbSize);
+}
+
+/*
+ * @implemented
+ */
+UINT
+WINAPI
+GetRawInputDeviceInfoA(
+    HANDLE hDevice,
+    UINT uiCommand,
+    LPVOID pData,
+    PUINT pcbSize)
+{
+    PWSTR pszName = NULL;
+    UINT Ret, cchName;
+
+    if (uiCommand != RIDI_DEVICENAME)
+        return NtUserGetRawInputDeviceInfo(hDevice, uiCommand, pData, pcbSize);
+
+    /* The size of the name is in characters */
+    if (!pcbSize)
+    {
+        SetLastError(ERROR_NOACCESS);
+        return (UINT)-1;
+    }
+
+    cchName = *pcbSize;
+    if (pData && cchName)
+    {
+        pszName = HeapAlloc(GetProcessHeap(), 0, cchName * sizeof(WCHAR));
+        if (!pszName)
+        {
+            SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+            return (UINT)-1;
+        }
+    }
+
+    Ret = NtUserGetRawInputDeviceInfo(hDevice, uiCommand, pszName, &cchName);
+    if (pszName && Ret != (UINT)-1)
+        WideCharToMultiByte(CP_ACP, 0, pszName, -1, pData, *pcbSize, NULL, NULL);
+    *pcbSize = cchName;
+
+    if (pszName)
+        HeapFree(GetProcessHeap(), 0, pszName);
+    return Ret;
+}
+
+/*
+ * @implemented
+ */
+UINT
+WINAPI
+GetRawInputData(
+    HRAWINPUT hRawInput,
+    UINT uiCommand,
+    LPVOID pData,
+    PUINT pcbSize,
+    UINT cbSizeHeader)
+{
+    return NtUserGetRawInputData(hRawInput, uiCommand, pData, pcbSize, cbSizeHeader);
+}
+
+/*
+ * @implemented
+ */
+UINT
+WINAPI
+DECLSPEC_HOTPATCH
+GetRawInputBuffer(
+    PRAWINPUT pData,
+    PUINT pcbSize,
+    UINT cbSizeHeader)
+{
+    return NtUserGetRawInputBuffer(pData, pcbSize, cbSizeHeader);
+}
+
+/*
+ * @implemented
+ */
+LRESULT
+WINAPI
+DefRawInputProc(
+    PRAWINPUT* paRawInput,
+    INT nInput,
+    UINT cbSizeHeader)
+{
+    return (cbSizeHeader == sizeof(RAWINPUTHEADER)) ? 0 : -1;
+}
+
 /* EOF */

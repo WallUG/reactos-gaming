@@ -41,6 +41,8 @@ UserProcessMouseInput(PMOUSE_INPUT_DATA mid)
 {
     MOUSEINPUT mi;
 
+    RawInputProcessMouseData(mid);
+
     /* Convert MOUSE_INPUT_DATA to MOUSEINPUT. First init all fields. */
     mi.dx = mid->LastX;
     mi.dy = mid->LastY;
@@ -123,6 +125,11 @@ UserProcessMouseInput(PMOUSE_INPUT_DATA mid)
         mi.mouseData = mid->ButtonData;
         mi.dwFlags |= MOUSEEVENTF_WHEEL;
     }
+    else if (mid->ButtonFlags & MOUSE_HWHEEL)
+    {
+        mi.mouseData = mid->ButtonData;
+        mi.dwFlags |= MOUSEEVENTF_HWHEEL;
+    }
 
     /* If something has changed, send input to user */
     if (mi.dwFlags)
@@ -179,6 +186,9 @@ UserSendMouseInput(MOUSEINPUT *pmi, BOOL bInjected)
     dwFlags = IntFixMouseInputButtons(pmi->dwFlags);
 
     gppiInputProvider = ((PTHREADINFO)PsGetCurrentThreadWin32Thread())->ppi;
+
+    if (bInjected)
+        RawInputProcessMouseInput(pmi);
 
     if (pmi->dwFlags & MOUSEEVENTF_MOVE)
     {
@@ -343,6 +353,12 @@ UserSendMouseInput(MOUSEINPUT *pmi, BOOL bInjected)
     if (dwFlags & MOUSEEVENTF_WHEEL)
     {
         Msg.message = WM_MOUSEWHEEL;
+        Msg.wParam = MAKEWPARAM(pCurInfo->ButtonsDown, pmi->mouseData);
+        co_MsqInsertMouseMessage(&Msg, bInjected, pmi->dwExtraInfo, TRUE);
+    }
+    if (dwFlags & MOUSEEVENTF_HWHEEL)
+    {
+        Msg.message = WM_MOUSEHWHEEL;
         Msg.wParam = MAKEWPARAM(pCurInfo->ButtonsDown, pmi->mouseData);
         co_MsqInsertMouseMessage(&Msg, bInjected, pmi->dwExtraInfo, TRUE);
     }

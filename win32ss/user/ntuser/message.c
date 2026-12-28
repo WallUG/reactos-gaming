@@ -629,6 +629,7 @@ GetWakeMask(UINT first, UINT last )
         if ((first <= WM_KEYLAST) && (last >= WM_KEYFIRST)) mask |= QS_KEY;
         if ( ((first <= WM_MOUSELAST) && (last >= WM_MOUSEFIRST)) ||
              ((first <= WM_NCMOUSELAST) && (last >= WM_NCMOUSEFIRST)) ) mask |= QS_MOUSE;
+        if ((first <= WM_INPUT) && (last >= WM_INPUT)) mask |= QS_RAWINPUT;
         if ((first <= WM_TIMER) && (last >= WM_TIMER)) mask |= QS_TIMER;
         if ((first <= WM_SYSTIMER) && (last >= WM_SYSTIMER)) mask |= QS_TIMER;
         if ((first <= WM_PAINT) && (last >= WM_PAINT)) mask |= QS_PAINT;
@@ -1071,7 +1072,8 @@ co_IntPeekMessage( PMSG Msg,
 
         /* Now check for normal messages. */
         if (( (ProcessMask & QS_POSTMESSAGE) ||
-              (ProcessMask & QS_HOTKEY) ) &&
+              (ProcessMask & QS_HOTKEY) ||
+              (ProcessMask & QS_RAWINPUT) ) &&
             MsqPeekMessage( pti,
                             RemoveMessages,
                             Window,

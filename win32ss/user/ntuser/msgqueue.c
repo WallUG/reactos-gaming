@@ -436,6 +436,7 @@ MsqWakeQueue(PTHREADINFO pti, DWORD MessageBits, BOOL KeyEvent)
    if (MessageBits & QS_SENDMESSAGE) pti->nCntsQBits[QSRosSendMessage]++;
    if (MessageBits & QS_HOTKEY)      pti->nCntsQBits[QSRosHotKey]++;
    if (MessageBits & QS_EVENT)       pti->nCntsQBits[QSRosEvent]++;
+   if (MessageBits & QS_RAWINPUT)    pti->nCntsQBits[QSRosRawInput]++;
 
    if (KeyEvent)
       KeSetEvent(pti->pEventQueueServer, IO_NO_INCREMENT, FALSE);
@@ -491,6 +492,10 @@ ClearMsgBitsMask(PTHREADINFO pti, UINT MessageBits)
    if (MessageBits & QS_EVENT)
    {
       if (--pti->nCntsQBits[QSRosEvent] == 0) ClrMask |= QS_EVENT;
+   }
+   if (MessageBits & QS_RAWINPUT)
+   {
+      if (--pti->nCntsQBits[QSRosRawInput] == 0) ClrMask |= QS_RAWINPUT;
    }
 
    pti->pcti->fsWakeBits &= ~ClrMask;
@@ -594,6 +599,7 @@ co_MsqInsertMouseMessage(MSG* Msg, DWORD flags, ULONG_PTR dwExtraInfo, BOOL Hook
    switch (Msg->message)
    {
       case WM_MOUSEWHEEL:
+      case WM_MOUSEHWHEEL:
          MouseHookData.mouseData = MAKELONG(0, GET_WHEEL_DELTA_WPARAM(Msg->wParam));
          break;
       case WM_XBUTTONDOWN:
@@ -695,12 +701,15 @@ co_MsqInsertMouseMessage(MSG* Msg, DWORD flags, ULONG_PTR dwExtraInfo, BOOL Hook
            gpqCursor = MessageQueue;
 
            /* Mouse move is a special case */
-           MessageQueue->QF_flags |= QF_MOUSEMOVED;
-           gdwMouseMoveExtraInfo = dwExtraInfo;
-           gdwMouseMoveTimeStamp = Msg->time;
-           MsqWakeQueue(pti, QS_MOUSEMOVE, TRUE);
+           if (!RawInputIsNoLegacy(pti->ppi, RIM_TYPEMOUSE))
+           {
+               MessageQueue->QF_flags |= QF_MOUSEMOVED;
+               gdwMouseMoveExtraInfo = dwExtraInfo;
+               gdwMouseMoveTimeStamp = Msg->time;
+               MsqWakeQueue(pti, QS_MOUSEMOVE, TRUE);
+           }
        }
-       else
+       else if (!RawInputIsNoLegacy(pti->ppi, RIM_TYPEMOUSE))
        {
            if (!IntGetCaptureWindow())
            {
@@ -754,6 +763,12 @@ MsqDestroyMessage(PUSER_MESSAGE Message)
       return;
    }
    RemoveEntryList(&Message->ListEntry);
+   if (Message->RawInput)
+   {
+      Message->pti->cRawInputPending--;
+      ExFreePoolWithTag(Message->RawInput, USERTAG_HIDDATA);
+      Message->RawInput = NULL;
+   }
    Message->pti = NULL;
    ExFreeToPagedLookasideList(pgMessageLookasideList, Message);
    PostMsgCount--;
@@ -1377,6 +1392,33 @@ MsqPostMessage(PTHREADINFO pti,
    TRACE("Post Message %d\n", PostMsgCount);
 }
 
+/* On success the message owns RawInput */
+BOOL FASTCALL
+MsqPostRawInputMessage(PTHREADINFO pti,
+                       MSG* Msg,
+                       PRAWINPUT RawInput,
+                       LONG_PTR ExtraInfo)
+{
+   PUSER_MESSAGE Message;
+
+   if ((pti->TIF_flags & TIF_INCLEANUP) || (pti->MessageQueue->QF_flags & QF_INDESTROY))
+      return FALSE;
+
+   Message = MsqCreateMessage(Msg);
+   if (!Message)
+      return FALSE;
+
+   Message->ExtraInfo = ExtraInfo;
+   Message->QS_Flags = QS_RAWINPUT;
+   Message->pti = pti;
+   Message->RawInput = RawInput;
+   pti->cRawInputPending++;
+
+   InsertTailList(&pti->PostedMessagesListHead, &Message->ListEntry);
+   MsqWakeQueue(pti, QS_RAWINPUT, TRUE);
+   return TRUE;
+}
+
 VOID FASTCALL
 MsqPostQuitMessage(PTHREADINFO pti, ULONG ExitCode)
 {
@@ -1550,7 +1592,7 @@ BOOL co_IntProcessMouseMessage(MSG* msg, BOOL* RemoveMessages, BOOL* NotForUs, L
     message = msg->message;
 
     /* Note: windows has no concept of a non-client wheel message */
-    if (message != WM_MOUSEWHEEL)
+    if (message != WM_MOUSEWHEEL && message != WM_MOUSEHWHEEL)
     {
         if (hittest != HTCLIENT)
         {
@@ -2082,6 +2124,10 @@ MsqPeekMessage(IN PTHREADINFO pti,
    {
       CurrentMessage = CONTAINING_RECORD(ListHead, USER_MESSAGE, ListEntry);
       ListHead = ListHead->Flink;
+
+      /* Called for raw input or events only: the range of messages does not bring in the others */
+      if (!(QSflags & QS_POSTMESSAGE) && !(CurrentMessage->QS_Flags & QSflags))
+         continue;
 /*
  MSDN:
  1: any window that belongs to the current thread, and any messages on the current thread's message queue whose hwnd value is NULL.
@@ -2098,6 +2144,9 @@ MsqPeekMessage(IN PTHREADINFO pti,
          *ExtraInfo = CurrentMessage->ExtraInfo;
          QS_Flags   = CurrentMessage->QS_Flags;
          if (dwQEvent) *dwQEvent = CurrentMessage->dwQEvent;
+
+         if (CurrentMessage->RawInput)
+            RawInputSetThreadData(pti, CurrentMessage, Remove);
 
          if (Remove)
          {
