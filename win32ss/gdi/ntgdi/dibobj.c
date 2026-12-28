@@ -464,6 +464,204 @@ done:
     return Mask;
 }
 
+/* Memory that IntCopyUserDIB takes for the rows that it copies at a time */
+#define DIB_BAND_SIZE (64 * 1024)
+
+/* The DIBs that IntCopyUserDIB takes; IsPlainDIB of gdi32 has to agree */
+static
+BOOL
+IntIsPlainDIB(
+    _In_ const BITMAPINFO *pbmi,
+    _In_ ULONG iUsage)
+{
+    const BITMAPINFOHEADER *pbmih = &pbmi->bmiHeader;
+
+    return (iUsage == DIB_RGB_COLORS) &&
+           (pbmih->biSize >= sizeof(BITMAPINFOHEADER)) &&
+           ((pbmih->biCompression == BI_RGB) || (pbmih->biCompression == BI_BITFIELDS)) &&
+           ((pbmih->biBitCount == 16) || (pbmih->biBitCount == 24) || (pbmih->biBitCount == 32));
+}
+
+/* Copy rows, or cjCopy bytes from cjOffset of each, that may not be all there */
+static
+BOOL
+IntCopyUserRows(
+    _Out_ PBYTE pjTo,
+    _In_ const BYTE *pjRow,
+    _In_ LONG cRows,
+    _In_ ULONG cjRow,
+    _In_ ULONG cjOffset,
+    _In_ ULONG cjCopy)
+{
+    BOOL bResult = TRUE;
+    LONG i;
+
+    _SEH2_TRY
+    {
+        if (cjCopy == cjRow)
+        {
+            RtlCopyMemory(pjTo, pjRow, (SIZE_T)cRows * cjRow);
+        }
+        else
+        {
+            for (i = 0; i < cRows; i++, pjTo += cjRow, pjRow += cjRow)
+                RtlCopyMemory(pjTo + cjOffset, pjRow + cjOffset, cjCopy);
+        }
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        bResult = FALSE;
+    }
+    _SEH2_END;
+
+    return bResult;
+}
+
+/*
+ * Copy a part of a DIB to a device context, without changing its size, straight
+ * from the memory of the program. The rows go through a small buffer that fits in
+ * the cache of the processor, so a frame of a game is only read and written once.
+ *
+ * ySrc counts from the top row of the picture. prclDst is in device coordinates.
+ * The rows that cannot be read are black: some programs give fewer bits than they
+ * say. Returns FALSE if the DIB needs one of the general paths; nothing is drawn.
+ */
+static
+BOOL
+IntCopyUserDIB(
+    _Inout_ PDC pdc,
+    _In_ const RECTL *prclDst,
+    _In_ const BITMAPINFO *pbmi,
+    _In_reads_bytes_(cjBits) const BYTE *pjBits,
+    _In_ ULONG cjBits,
+    _In_ LONG xSrc,
+    _In_ LONG ySrc)
+{
+    const BITMAPINFOHEADER *pbmih = &pbmi->bmiHeader;
+    LONG cx = prclDst->right - prclDst->left, cy = prclDst->bottom - prclDst->top;
+    LONG cyDib, cRows, cBandRows, iRow, iMemory, i;
+    ULONG cjRow, cjCopy, cjOffset;
+    const BYTE *pjRow;
+    BOOL bTopDown, bResult = FALSE;
+    HBITMAP hbmBand = NULL;
+    PSURFACE psurfBand = NULL, psurfDst;
+    PPALETTE ppalDIB = NULL;
+    EXLATEOBJ exlo;
+    PBYTE pjBand, pjTo;
+    RECTL rclBand;
+    POINTL ptlSrc;
+
+    if ((pbmih->biWidth <= 0) || (pbmih->biWidth > 0xFFFF) ||
+        (pbmih->biHeight == 0) || (pbmih->biHeight > 0xFFFF) || (pbmih->biHeight < -0xFFFF))
+    {
+        return FALSE;
+    }
+
+    bTopDown = (pbmih->biHeight < 0);
+    cyDib = abs(pbmih->biHeight);
+    if ((cx <= 0) || (cy <= 0) ||
+        (xSrc < 0) || (xSrc > pbmih->biWidth) || (cx > pbmih->biWidth - xSrc) ||
+        (ySrc < 0) || (ySrc > cyDib) || (cy > cyDib - ySrc))
+    {
+        return FALSE;
+    }
+
+    cjRow = WIDTH_BYTES_ALIGN32(pbmih->biWidth, pbmih->biBitCount);
+    if ((ULONGLONG)cjRow * cyDib > cjBits)
+        return FALSE;
+
+    _SEH2_TRY
+    {
+        ProbeForRead(pjBits, (SIZE_T)cjRow * cyDib, 1);
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        _SEH2_YIELD(return FALSE);
+    }
+    _SEH2_END;
+
+    cBandRows = min(max(DIB_BAND_SIZE / cjRow, 1), (ULONG)cy);
+    pjBand = ExAllocatePoolWithTag(PagedPool, cjRow * cBandRows, TAG_DIB);
+    if (!pjBand)
+        return FALSE;
+
+    hbmBand = GreCreateBitmapEx(pbmih->biWidth,
+                                cBandRows,
+                                0,
+                                BitmapFormat(pbmih->biBitCount, pbmih->biCompression),
+                                bTopDown ? BMF_TOPDOWN : 0,
+                                cjRow * cBandRows,
+                                pjBand,
+                                0);
+    if (hbmBand)
+        psurfBand = SURFACE_ShareLockSurface(hbmBand);
+    ppalDIB = CreateDIBPalette(pbmi, pdc, DIB_RGB_COLORS);
+    if (!psurfBand || !ppalDIB)
+        goto Cleanup;
+
+    /* Only the columns that are drawn, unless they are all of them */
+    cjOffset = xSrc * (pbmih->biBitCount / 8);
+    cjCopy = (cx == pbmih->biWidth) ? cjRow : cx * (pbmih->biBitCount / 8);
+
+    for (iRow = 0; iRow < cy; iRow += cRows)
+    {
+        cRows = min(cBandRows, cy - iRow);
+
+        /* Rows of a bottom-up DIB are the other way round, also in the buffer */
+        iMemory = bTopDown ? (ySrc + iRow) : (cyDib - ySrc - iRow - cRows);
+        pjRow = pjBits + (SIZE_T)iMemory * cjRow;
+        pjTo = pjBand + (bTopDown ? 0 : (SIZE_T)(cBandRows - cRows) * cjRow);
+
+        if (!IntCopyUserRows(pjTo, pjRow, cRows, cjRow, cjOffset, cjCopy))
+        {
+            RtlZeroMemory(pjTo, (SIZE_T)cRows * cjRow);
+            for (i = 0; i < cRows; i++)
+                IntCopyUserRows(pjTo + (SIZE_T)i * cjRow, pjRow + (SIZE_T)i * cjRow, 1, cjRow, cjOffset, cjCopy);
+        }
+
+        rclBand.left = prclDst->left;
+        rclBand.right = prclDst->right;
+        rclBand.top = prclDst->top + iRow;
+        rclBand.bottom = rclBand.top + cRows;
+        ptlSrc.x = xSrc;
+        ptlSrc.y = 0;
+
+        DC_vPrepareDCsForBlit(pdc, &rclBand, NULL, NULL);
+        psurfDst = pdc->dclevel.pSurface;
+        if (psurfDst)
+        {
+            EXLATEOBJ_vInitialize(&exlo,
+                                  ppalDIB,
+                                  psurfDst->ppal,
+                                  RGB(0xff, 0xff, 0xff),
+                                  pdc->pdcattr->crBackgroundClr,
+                                  pdc->pdcattr->crForegroundClr);
+            IntEngBitBlt(&psurfDst->SurfObj,
+                         &psurfBand->SurfObj,
+                         NULL,
+                         (CLIPOBJ *)&pdc->co,
+                         &exlo.xlo,
+                         &rclBand,
+                         &ptlSrc,
+                         NULL,
+                         NULL,
+                         NULL,
+                         ROP4_FROM_INDEX(R3_OPINDEX_SRCCOPY));
+            EXLATEOBJ_vCleanup(&exlo);
+        }
+        DC_vFinishBlit(pdc, NULL);
+    }
+    bResult = TRUE;
+
+Cleanup:
+    if (ppalDIB) PALETTE_ShareUnlockPalette(ppalDIB);
+    if (psurfBand) SURFACE_ShareUnlockSurface(psurfBand);
+    if (hbmBand) GreDeleteObject(hbmBand);
+    ExFreePoolWithTag(pjBand, TAG_DIB);
+
+    return bResult;
+}
+
 W32KAPI
 INT
 APIENTRY
@@ -569,6 +767,16 @@ NtGdiSetDIBitsToDeviceInternal(
     if (pDC->fs & (DC_ACCUM_APP|DC_ACCUM_WMGR))
     {
        IntUpdateBoundsRect(pDC, &rcDest);
+    }
+
+    /* The whole height of an uncompressed DIB: gdi32 does not copy the bits of these */
+    if (IntIsPlainDIB(bmi, ColorUse) && (StartScan == 0) && (YSrc == 0) &&
+        (Height == ScanLines) && (Height == abs(bmi->bmiHeader.biHeight)) &&
+        (XSrc >= 0) && (Width <= (ULONG)bmi->bmiHeader.biWidth) &&
+        ((ULONG)XSrc <= bmi->bmiHeader.biWidth - Width))
+    {
+        ret = IntCopyUserDIB(pDC, &rcDest, bmi, Bits, cjMaxBits, XSrc, 0) ? ScanLines : 0;
+        goto Exit;
     }
 
     ptSource.x = XSrc;
@@ -1228,9 +1436,9 @@ NtGdiStretchDIBitsInternal(
     IN UINT cjMaxBits,
     IN HANDLE hcmXform)
 {
-    SIZEL sizel;
     RECTL rcSrc, rcDst;
     PDC pdc;
+    BOOL bSameSize;
     HBITMAP hbmTmp = 0;
     PSURFACE psurfTmp = 0, psurfDst = 0;
     PPALETTE ppalDIB = 0;
@@ -1301,6 +1509,7 @@ NtGdiStretchDIBitsInternal(
 
     if (!(pdc = DC_LockDc(hdc)))
     {
+        ExFreePoolWithTag(pbmiSafe, 'imBG');
         EngSetLastError(ERROR_INVALID_HANDLE);
         return 0;
     }
@@ -1309,14 +1518,35 @@ NtGdiStretchDIBitsInternal(
     if (!pdc->dclevel.pSurface)
     {
         DC_UnlockDc(pdc);
+        ExFreePoolWithTag(pbmiSafe, 'imBG');
         // CHECKME
         return TRUE;
     }
 
-    /* Transform dest size */
-    sizel.cx = cxDst;
-    sizel.cy = cyDst;
-    IntLPtoDP(pdc, (POINTL*)&sizel, 1);
+    /* Transform the destination: with a scale, equal sizes are not a plain copy */
+    rcDst.left = xDst;
+    rcDst.top = yDst;
+    rcDst.right = xDst + cxDst;
+    rcDst.bottom = yDst + cyDst;
+    IntLPtoDP(pdc, (POINTL*)&rcDst, 2);
+    bSameSize = (cxSrc == cxDst) && (cySrc == cyDst) &&
+                (abs(rcDst.right - rcDst.left) == abs(cxSrc)) &&
+                (abs(rcDst.bottom - rcDst.top) == abs(cySrc));
+
+    if (bSameSize && pjInit && (dwRop == SRCCOPY) && IntIsPlainDIB(pbmiSafe, dwUsage))
+    {
+        RECTL_vOffsetRect(&rcDst, pdc->ptlDCOrig.x, pdc->ptlDCOrig.y);
+        if (IntCopyUserDIB(pdc, &rcDst, pbmiSafe, pjInit, cjMaxBits, xSrc,
+                           abs(pbmiSafe->bmiHeader.biHeight) - cySrc - ySrc))
+        {
+            if (pdc->fs & (DC_ACCUM_APP|DC_ACCUM_WMGR))
+                IntUpdateBoundsRect(pdc, &rcDst);
+            DC_UnlockDc(pdc);
+            LinesCopied = abs(pbmiSafe->bmiHeader.biHeight);
+            ExFreePoolWithTag(pbmiSafe, 'imBG');
+            return LinesCopied;
+        }
+    }
     DC_UnlockDc(pdc);
 
     if (pjInit && (cjMaxBits > 0))
@@ -1324,6 +1554,7 @@ NtGdiStretchDIBitsInternal(
         pvBits = ExAllocatePoolWithTag(PagedPool, cjMaxBits, TAG_DIB);
         if (!pvBits)
         {
+            ExFreePoolWithTag(pbmiSafe, 'imBG');
             return 0;
         }
 
@@ -1335,6 +1566,7 @@ NtGdiStretchDIBitsInternal(
         _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
         {
             ExFreePoolWithTag(pvBits, TAG_DIB);
+            ExFreePoolWithTag(pbmiSafe, 'imBG');
             return 0;
         }
         _SEH2_END;
@@ -1387,7 +1619,7 @@ NtGdiStretchDIBitsInternal(
 
         /* Origin for DIBitmap may be bottom left (positive biHeight) or top
            left (negative biHeight) */
-        if (cxSrc == cxDst && cySrc == cyDst)
+        if (bSameSize)
         {
             NtGdiBitBlt(hdc, xDst, yDst, cxDst, cyDst,
                         hdcMem, xSrc, abs(pbmiSafe->bmiHeader.biHeight) - cySrc - ySrc,
