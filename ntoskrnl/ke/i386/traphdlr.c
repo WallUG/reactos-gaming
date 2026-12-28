@@ -1732,7 +1732,7 @@ KiCallbackReturnHandler(IN PKTRAP_FRAME TrapFrame)
     NTSTATUS Status;
 
     /* Save the SEH chain, NtCallbackReturn will restore this */
-    TrapFrame->ExceptionList = KeGetPcr()->NtTib.ExceptionList;
+    TrapFrame->ExceptionList = KiTrapGetExceptionList();
 
     /* Set thread fields */
     Thread = KeGetCurrentThread();

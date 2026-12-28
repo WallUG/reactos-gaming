@@ -399,7 +399,6 @@ NtCallbackReturn(
     PKTRAP_FRAME CallbackTrapFrame, TrapFrame;
     PFX_SAVE_AREA FxSaveArea, CbFxSaveArea;
     ULONG Size;
-    PKPCR Pcr;
     PKTSS Tss;
 
     /* Get the current thread and make sure we have a callback stack */
@@ -413,9 +412,9 @@ NtCallbackReturn(
     /* Get the trap frame */
     CallbackTrapFrame = CurrentThread->TrapFrame;
 
-    /* Restore the exception list */
-    Pcr = KeGetPcr();
-    Pcr->NtTib.ExceptionList = CallbackTrapFrame->ExceptionList;
+    /* Restore the exception list. The thread can move to another processor
+     * here, so don't keep a pointer to the PCR */
+    KiTrapSetExceptionList(CallbackTrapFrame->ExceptionList);
 
     /* Store the results in the callback stack */
     *((PVOID*)CalloutFrame->Result) = Result;
@@ -470,8 +469,8 @@ NtCallbackReturn(
         TrapFrame->Dr7 = CallbackTrapFrame->Dr7;
     }
 
-    /* Get TSS */
-    Tss = Pcr->TSS;
+    /* Get TSS, with interrupts disabled */
+    Tss = KeGetPcr()->TSS;
 
     /* Check for V86 mode */
     if (TrapFrame->EFlags & EFLAGS_V86_MASK)

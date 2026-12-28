@@ -417,8 +417,9 @@ FORCEINLINE
 PRKTHREAD
 KeGetCurrentThread(VOID)
 {
-    /* Return the current thread */
-    return ((PKIPCR)KeGetPcr())->PrcbData.CurrentThread;
+    /* Read it with one instruction. Getting the PCR first and the thread later
+     * returns the thread of another processor if this one moves in between */
+    return (PRKTHREAD)__readfsdword(FIELD_OFFSET(KIPCR, PrcbData.CurrentThread));
 }
 
 FORCEINLINE
