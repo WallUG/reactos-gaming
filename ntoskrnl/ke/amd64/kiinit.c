@@ -580,6 +580,7 @@ KiSystemStartup(IN PLOADER_PARAMETER_BLOCK LoaderBlock)
 
     /* Initialize extended state management */
     KiInitializeXStateConfiguration(Cpu);
+    if (Cpu == 0) KiInitializeMxCsrMask();
 
     /* Calculate the initial stack pointer */
     InitialStack = ALIGN_DOWN_BY(LoaderBlock->KernelStack - KeXStateLength, 64);

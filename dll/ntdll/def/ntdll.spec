@@ -1314,7 +1314,7 @@
 @ stdcall -version=0x600+ RtlInitializeExtendedContext(ptr long ptr)
 @ stdcall -version=0x600+ RtlInitializeExtendedContext2(ptr long ptr int64)
 @ stdcall -version=0x600+ RtlCopyExtendedContext(ptr long ptr)
-@ stdcall -version=0xA00+ RtlCopyContext(ptr long ptr)
+@ stdcall -version=0x600+ RtlCopyContext(ptr long ptr)
 @ stdcall RtlLocateExtendedFeature(ptr long ptr)
 @ stdcall RtlLocateExtendedFeature2(ptr long ptr ptr)
 @ stdcall -version=0x600+ RtlLocateLegacyContext(ptr ptr)

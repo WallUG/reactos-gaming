@@ -902,6 +902,9 @@ RtlpUnwindInternal(
     /* Copy the context */
     UnwindContext = *ContextRecord;
 
+    /* The extended state follows the original, not this copy */
+    UnwindContext.ContextFlags &= ~(CONTEXT_XSTATE & ~CONTEXT_AMD64);
+
     /* Set up the constant fields of the dispatcher context */
     DispatcherContext.ContextRecord =
         (HandlerType == UNW_FLAG_UHANDLER) ? ContextRecord : &UnwindContext;

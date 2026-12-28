@@ -194,6 +194,9 @@ EXTERN ZwRaiseException:PROC
  */
 EXTERN RtlRaiseException:PROC
 
+/* CONTEXT_EX is 24 bytes long, and the exception record that follows it is aligned to 16 */
+#define CONTEXT_EX_SIZE 32
+
 /*
     VOID
     KiUserExceptionDispatcher(
@@ -202,9 +205,11 @@ EXTERN RtlRaiseException:PROC
 
     This function is called with the following stack layout:
         CONTEXT ContextRecord  <- RSP, RCX
+        CONTEXT_EX ContextEx, aligned to 16 bytes
         EXCEPTION_RECORD ExceptionRecord <- RDX
         ULONG64 Alignment
         MACHINE_FRAME MachineFrame
+        The extended state (YMM registers), if ContextRecord has CONTEXT_XSTATE
  */
 PUBLIC KiUserExceptionDispatcher
 .PROC KiUserExceptionDispatcher
@@ -213,8 +218,8 @@ PUBLIC KiUserExceptionDispatcher
     /* The frame ends with a MACHINE_FRAME. */
     .PUSHFRAME
 
-    /* This is for the alignment, EXCEPTION_RECORD and CONTEXT */
-    .ALLOCSTACK 8 + EXCEPTION_RECORD_LENGTH + CONTEXT_FRAME_LENGTH
+    /* This is for the alignment, EXCEPTION_RECORD, CONTEXT_EX and CONTEXT */
+    .ALLOCSTACK 8 + EXCEPTION_RECORD_LENGTH + CONTEXT_EX_SIZE + CONTEXT_FRAME_LENGTH
     .ENDPROLOG
 
     /* Clear direction flag */
@@ -226,14 +231,14 @@ PUBLIC KiUserExceptionDispatcher
     jz .NoWow64
 
     /* Prepare for WOW64 exception dispatching */
-    lea rcx, [rsp + CONTEXT_FRAME_LENGTH] /* ExceptionRecord */
+    lea rcx, [rsp + CONTEXT_FRAME_LENGTH + CONTEXT_EX_SIZE] /* ExceptionRecord */
     lea rdx, [rsp] /* ContextRecord */
     call rax
 
 .NoWow64:
 
     /* Dispatch the exception */
-    lea rcx, [rsp + CONTEXT_FRAME_LENGTH] /* ExceptionRecord */
+    lea rcx, [rsp + CONTEXT_FRAME_LENGTH + CONTEXT_EX_SIZE] /* ExceptionRecord */
     lea rdx, [rsp] /* ContextRecord */
     call RtlDispatchException
 
@@ -252,13 +257,13 @@ PUBLIC KiUserExceptionDispatcher
 RaiseException:
 
     /* Raise the exception */
-    lea rcx, [rsp + CONTEXT_FRAME_LENGTH] /* ExceptionRecord */
+    lea rcx, [rsp + CONTEXT_FRAME_LENGTH + CONTEXT_EX_SIZE] /* ExceptionRecord */
     lea rdx, [rsp] /* ContextRecord */
     xor r8, r8
     call ZwRaiseException
 
 Exit:
-    lea rcx, [rsp + CONTEXT_FRAME_LENGTH] /* ExceptionRecord */
+    lea rcx, [rsp + CONTEXT_FRAME_LENGTH + CONTEXT_EX_SIZE] /* ExceptionRecord */
     mov rdx, rax
     call KiUserExceptionDispatcherNested
     ret

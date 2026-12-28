@@ -1,8 +1,11 @@
 /*
  * PROJECT:     ReactOS Kernel
- * LICENSE:     MIT (https://spdx.org/licenses/MIT)
+ * LICENSE:     MIT (https://spdx.org/licenses/MIT); the state of user mode,
+ *              GPL-3.0-or-later (https://spdx.org/licenses/GPL-3.0-or-later)
  * PURPOSE:     Extended processor state management
  * COPYRIGHT:   Copyright 2025 Timo Kreuzer <timo.kreuzer@reactos.org>
+ *              Copyright 2026 Ahmed ARIF <arif.ing@outlook.com> (LiberNT, the state
+ *              of user mode)
  */
 
 #include <ntoskrnl.h>
@@ -138,10 +141,10 @@ KiGetXStateConfiguration(
             if (ExtStateComponent.Ecx.Bits.Aligned)
             {
                 XStateConfig->AlignedFeatures |= ComponentBit;
-                NextSupervisorOffset = ALIGN_UP(NextSupervisorOffset, 64);
+                NextSupervisorOffset = ALIGN_UP_BY(NextSupervisorOffset, 64);
                 if ((ComponentBit & SupportedUserMask) != 0)
                 {
-                    NextUserOffset = ALIGN_UP(NextUserOffset, 64);
+                    NextUserOffset = ALIGN_UP_BY(NextUserOffset, 64);
                 }
             }
 
@@ -306,4 +309,272 @@ KiInitializeXStateConfiguration(
             SharedUserData->XState.AllFeatureSize = ExtStateSubLeaf.Ebx.XSaveAreaSize;
         }
     }
+}
+
+/* THE STATE OF USER MODE ****************************************************/
+
+/*
+ * The registers beyond the SSE ones are not in the trap frame: the kernel does
+ * not use them, so those of the current thread are in the processor. These
+ * functions copy them from and to the area that follows a CONTEXT with
+ * CONTEXT_XSTATE. From LiberNT.
+ */
+
+static
+BOOLEAN
+KiIsUserXStateCompacted(
+    _In_ ULONG64 Layout)
+{
+    return SharedUserData->XState.CompactionEnabled && (Layout & XSTATE_COMPACTION_ENABLE_MASK);
+}
+
+static
+ULONG
+KiGetXStateStandardOffset(
+    _In_ ULONG Feature)
+{
+    CPUID_EXTENDED_STATE_SIZE_OFFSET_REGS Component;
+
+    __cpuidex(Component.AsInt32, CPUID_EXTENDED_STATE, Feature);
+    return Component.Offset;
+}
+
+static
+ULONG
+KiGetUserXStateFeatureOffset(
+    _In_ ULONG64 Layout,
+    _In_ ULONG Feature)
+{
+    ULONG Offset = sizeof(XSAVE_AREA_HEADER);
+    ULONG Index;
+
+    if (!KiIsUserXStateCompacted(Layout))
+        return KiGetXStateStandardOffset(Feature) - sizeof(XSAVE_FORMAT);
+
+    for (Index = 2; Index < Feature; Index++)
+    {
+        if (Layout & (1ULL << Index))
+            Offset += SharedUserData->XState.Features[Index].Size;
+        if (SharedUserData->XState.AlignedFeatures & (1ULL << (Index + 1)))
+            Offset = ALIGN_UP_BY(Offset, 64);
+    }
+    return Offset;
+}
+
+static
+PXSAVE_AREA
+KiGetXStateScratchArea(
+    _In_ PVOID Scratch)
+{
+    return (PXSAVE_AREA)ALIGN_UP_POINTER_BY(Scratch, 64);
+}
+
+ULONG64
+NTAPI
+KiGetUserXStateFeatures(VOID)
+{
+    return SharedUserData->XState.EnabledFeatures & ~(ULONG64)XSTATE_MASK_LEGACY;
+}
+
+ULONG
+NTAPI
+KiGetUserXStateLength(
+    _In_ ULONG64 Layout,
+    _In_ ULONG64 Features)
+{
+    ULONG Length = sizeof(XSAVE_AREA_HEADER);
+    ULONG Index, End;
+
+    for (Index = 2; Index < MAXIMUM_XSTATE_FEATURES; Index++)
+    {
+        if (!(Features & (1ULL << Index)))
+            continue;
+        End = KiGetUserXStateFeatureOffset(Layout, Index) + SharedUserData->XState.Features[Index].Size;
+        if (End > Length)
+            Length = End;
+    }
+    return Length;
+}
+
+ULONG
+NTAPI
+KiGetUserXStateMaximumLength(VOID)
+{
+    ULONG64 Features = KiGetUserXStateFeatures();
+
+    return KiGetUserXStateLength(Features | XSTATE_COMPACTION_ENABLE_MASK, Features);
+}
+
+ULONG
+NTAPI
+KiGetUserXStateScratchSize(VOID)
+{
+    ULONG64 Features = KiGetUserXStateFeatures();
+    ULONG Length = sizeof(XSAVE_AREA);
+    ULONG Index, End;
+
+    for (Index = 2; Index < MAXIMUM_XSTATE_FEATURES; Index++)
+    {
+        if (!(Features & (1ULL << Index)))
+            continue;
+        End = KiGetXStateStandardOffset(Index) + SharedUserData->XState.Features[Index].Size;
+        if (End > Length)
+            Length = End;
+    }
+    return Length + 63;
+}
+
+ULONG64
+NTAPI
+KiGetUserXStateSetFeatures(
+    _In_ PXSAVE_AREA_HEADER Header)
+{
+    if (KiIsUserXStateCompacted(Header->CompactionMask))
+        return Header->CompactionMask & KiGetUserXStateFeatures();
+    return KiGetUserXStateFeatures();
+}
+
+NTSTATUS
+NTAPI
+KiSaveUserXState(
+    _Inout_updates_bytes_(Length) PUCHAR XState,
+    _In_ ULONG Length,
+    _Out_ PVOID Scratch)
+{
+    PXSAVE_AREA_HEADER Header = (PXSAVE_AREA_HEADER)XState;
+    PXSAVE_AREA SaveArea = KiGetXStateScratchArea(Scratch);
+    ULONG64 Features, Layout;
+    ULONG Index;
+
+    if (SharedUserData->XState.CompactionEnabled)
+    {
+        Features = Header->CompactionMask & KiGetUserXStateFeatures();
+        Layout = Features | XSTATE_COMPACTION_ENABLE_MASK;
+    }
+    else if (Header->Mask)
+    {
+        Features = Header->Mask & KiGetUserXStateFeatures();
+        Layout = 0;
+    }
+    else
+    {
+        Features = KiGetUserXStateFeatures();
+        Layout = 0;
+        for (Index = 2; Index < MAXIMUM_XSTATE_FEATURES; Index++)
+        {
+            if ((Features & (1ULL << Index)) &&
+                (KiGetUserXStateFeatureOffset(Layout, Index) +
+                 SharedUserData->XState.Features[Index].Size > Length))
+            {
+                Features &= ~(1ULL << Index);
+            }
+        }
+    }
+
+    RtlZeroMemory(SaveArea, sizeof(XSAVE_AREA));
+    if (Features)
+        _xsave64(SaveArea, Features);
+
+    Header->Mask = SaveArea->Header.Mask & Features;
+    Header->CompactionMask = Layout;
+    RtlZeroMemory(Header->Reserved2, sizeof(Header->Reserved2));
+
+    if (Length < KiGetUserXStateLength(Layout, Header->Mask))
+        return STATUS_BUFFER_OVERFLOW;
+
+    for (Index = 2; Index < MAXIMUM_XSTATE_FEATURES; Index++)
+    {
+        if (!(Header->Mask & (1ULL << Index)))
+            continue;
+        RtlCopyMemory(XState + KiGetUserXStateFeatureOffset(Layout, Index),
+                      (PUCHAR)SaveArea + KiGetXStateStandardOffset(Index),
+                      SharedUserData->XState.Features[Index].Size);
+    }
+    return STATUS_SUCCESS;
+}
+
+VOID
+NTAPI
+KiRestoreUserXState(
+    _In_ PUCHAR XState,
+    _Out_ PVOID Scratch)
+{
+    PXSAVE_AREA_HEADER Header = (PXSAVE_AREA_HEADER)XState;
+    PXSAVE_AREA SaveArea = KiGetXStateScratchArea(Scratch);
+    ULONG64 Features, Loaded;
+    ULONG Index;
+
+    Features = KiGetUserXStateSetFeatures(Header);
+    if (!Features)
+        return;
+    Loaded = Header->Mask & Features;
+
+    RtlZeroMemory(SaveArea, sizeof(XSAVE_AREA));
+    _xsave64(SaveArea, Features);
+
+    for (Index = 2; Index < MAXIMUM_XSTATE_FEATURES; Index++)
+    {
+        if (!(Loaded & (1ULL << Index)))
+            continue;
+        RtlCopyMemory((PUCHAR)SaveArea + KiGetXStateStandardOffset(Index),
+                      XState + KiGetUserXStateFeatureOffset(Header->CompactionMask, Index),
+                      SharedUserData->XState.Features[Index].Size);
+    }
+
+    SaveArea->Header.Mask = (SaveArea->Header.Mask & ~Features) | Loaded;
+    SaveArea->Header.CompactionMask = 0;
+    _xrstor64(SaveArea, Features);
+}
+
+VOID
+NTAPI
+KiCaptureUserLegacyFloatingState(
+    _Out_ PXSAVE_FORMAT FltSave)
+{
+    XSAVE_FORMAT Area;
+
+    _fxsave64(&Area);
+    FltSave->ControlWord = Area.ControlWord;
+    FltSave->StatusWord = Area.StatusWord;
+    FltSave->TagWord = Area.TagWord;
+    FltSave->ErrorOpcode = Area.ErrorOpcode;
+    FltSave->ErrorOffset = Area.ErrorOffset;
+    FltSave->ErrorSelector = Area.ErrorSelector;
+    FltSave->DataOffset = Area.DataOffset;
+    FltSave->DataSelector = Area.DataSelector;
+    FltSave->MxCsr_Mask = Area.MxCsr_Mask;
+    RtlCopyMemory(FltSave->FloatRegisters, Area.FloatRegisters, sizeof(Area.FloatRegisters));
+}
+
+VOID
+NTAPI
+KiRestoreUserLegacyFloatingState(
+    _In_ PXSAVE_FORMAT FltSave)
+{
+    XSAVE_FORMAT Area;
+
+    _fxsave64(&Area);
+    Area.ControlWord = FltSave->ControlWord;
+    Area.StatusWord = FltSave->StatusWord;
+    Area.TagWord = FltSave->TagWord;
+    Area.ErrorOpcode = FltSave->ErrorOpcode;
+    Area.ErrorOffset = FltSave->ErrorOffset;
+    Area.ErrorSelector = FltSave->ErrorSelector;
+    Area.DataOffset = FltSave->DataOffset;
+    Area.DataSelector = FltSave->DataSelector;
+    RtlCopyMemory(Area.FloatRegisters, FltSave->FloatRegisters, sizeof(Area.FloatRegisters));
+    _fxrstor64(&Area);
+}
+
+ULONG KiMxCsrMask;
+
+VOID
+NTAPI
+KiInitializeMxCsrMask(VOID)
+{
+    XSAVE_FORMAT Area;
+
+    RtlZeroMemory(&Area, sizeof(Area));
+    _fxsave64(&Area);
+    KiMxCsrMask = Area.MxCsr_Mask ? Area.MxCsr_Mask : 0xFFBF;
 }

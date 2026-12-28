@@ -167,7 +167,9 @@ static void copy_context_64to32( I386_CONTEXT *ctx32, DWORD flags, AMD64_CONTEXT
     {
         *(XSAVE_FORMAT *)ctx32->ExtendedRegisters = ctx64->FltSave;
     }
+#ifndef __REACTOS__ /* wow64 copies it from one context to the other (call_user_exception_dispatcher) */
     /* FIXME: xstate */
+#endif
 }
 
 
@@ -220,6 +222,12 @@ __ASM_GLOBAL_FUNC( syscall_32to64,
                    "ljmp *(%r14)\n"
                    ".Lsyscall_32to64_return:\n\t"
                    "movq %rsp,%r14\n\t"
+#ifdef __REACTOS__
+                   "btrl $1,-4(%r13)\n\t"      /* cpu->Flags & WOW64_CPURESERVED_FLAG_RESET_FLOATING */
+                   "jnc 1f\n\t"
+                   "fxrstor 0xcc(%r13)\n"      /* context->ExtendedRegisters */
+                   "1:\t"
+#endif
                    "movl 0xa8(%r13),%edx\n\t"   /* context->Edx */
                    "movl 0xac(%r13),%ecx\n\t"   /* context->Ecx */
                    "movl 0xc8(%r13),%eax\n\t"   /* context->SegSs */

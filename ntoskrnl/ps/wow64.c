@@ -498,7 +498,7 @@ PspFpuSaveToFxSave(IN WOW64_I386_FLOATING_SAVE_AREA *FpuSave,
     }
 }
 
-/* Copies the parts ContextFlags names from Source to Target */
+/* Copies the parts ContextFlags names from Source to Target, but for the x87 and SSE registers */
 static
 VOID
 PspMergeWow64Context(OUT PWOW64_I386_CONTEXT Target,
@@ -532,8 +532,6 @@ PspMergeWow64Context(OUT PWOW64_I386_CONTEXT Target,
         Target->SegEs = PSP_WOW64_DATA_SELECTOR;
         Target->SegDs = PSP_WOW64_DATA_SELECTOR;
     }
-    if ((Flags & WOW64_I386_CONTEXT_FLOATING_POINT) == WOW64_I386_CONTEXT_FLOATING_POINT)
-        Target->FloatSave = Source->FloatSave;
     if ((Flags & WOW64_I386_CONTEXT_DEBUG_REGISTERS) == WOW64_I386_CONTEXT_DEBUG_REGISTERS)
     {
         Target->Dr0 = Source->Dr0;
@@ -543,8 +541,26 @@ PspMergeWow64Context(OUT PWOW64_I386_CONTEXT Target,
         Target->Dr6 = Source->Dr6;
         Target->Dr7 = Source->Dr7;
     }
+}
+
+/*
+ * The same for the x87 and SSE registers. As on i386, FloatSave has the last
+ * word on the x87 ones when both parts are there.
+ */
+static
+VOID
+PspMergeWow64Floating(IN OUT PXSAVE_FORMAT Target,
+                      IN PWOW64_I386_CONTEXT Source)
+{
+    ULONG Flags = Source->ContextFlags;
+
     if ((Flags & WOW64_I386_CONTEXT_EXTENDED_REGISTERS) == WOW64_I386_CONTEXT_EXTENDED_REGISTERS)
-        RtlCopyMemory(Target->ExtendedRegisters, Source->ExtendedRegisters, sizeof(Target->ExtendedRegisters));
+        RtlCopyMemory(Target, Source->ExtendedRegisters, sizeof(Source->ExtendedRegisters));
+    if ((Flags & WOW64_I386_CONTEXT_FLOATING_POINT) == WOW64_I386_CONTEXT_FLOATING_POINT)
+        PspFpuSaveToFxSave(&Source->FloatSave, Target);
+
+    /* A reserved bit makes FXRSTOR fault */
+    Target->MxCsr &= KiMxCsrMask;
 }
 
 /*
@@ -567,7 +583,7 @@ PspCopyLiveWow64Context(IN PETHREAD Thread,
 
     RtlZeroMemory(&Native, sizeof(Native));
     Native.ContextFlags = CONTEXT_ALL;
-    Status = PspGetOrSetUserContextThread(Thread, &Native, FALSE);
+    Status = PspGetOrSetUserContextThread(Thread, &Native, NULL, FALSE);
     if (!NT_SUCCESS(Status)) return Status;
     if (Native.SegCs != PSP_WOW64_CODE_SELECTOR) return STATUS_NOT_FOUND;
 
@@ -630,8 +646,6 @@ PspCopyLiveWow64Context(IN PETHREAD Thread,
         Native.Rcx = Context->Ecx;
         Native.Rax = Context->Eax;
     }
-    if ((Flags & WOW64_I386_CONTEXT_FLOATING_POINT) == WOW64_I386_CONTEXT_FLOATING_POINT)
-        PspFpuSaveToFxSave(&Context->FloatSave, &Native.FltSave);
     if ((Flags & WOW64_I386_CONTEXT_DEBUG_REGISTERS) == WOW64_I386_CONTEXT_DEBUG_REGISTERS)
     {
         Native.Dr0 = Context->Dr0;
@@ -641,21 +655,30 @@ PspCopyLiveWow64Context(IN PETHREAD Thread,
         Native.Dr6 = Context->Dr6;
         Native.Dr7 = Context->Dr7;
     }
-    if ((Flags & WOW64_I386_CONTEXT_EXTENDED_REGISTERS) == WOW64_I386_CONTEXT_EXTENDED_REGISTERS)
-        RtlCopyMemory(&Native.FltSave, Context->ExtendedRegisters, sizeof(Context->ExtendedRegisters));
+    PspMergeWow64Floating(&Native.FltSave, Context);
+    Native.MxCsr = Native.FltSave.MxCsr;
 
     /* It stays in 32-bit code */
     Native.SegCs = PSP_WOW64_CODE_SELECTOR;
     Native.SegSs = PSP_WOW64_DATA_SELECTOR;
     Native.ContextFlags = CONTEXT_ALL;
-    return PspGetOrSetUserContextThread(Thread, &Native, TRUE);
+    return PspGetOrSetUserContextThread(Thread, &Native, NULL, TRUE);
 }
 
-/* ThreadWow64Context: the 32-bit context of a thread of a WoW64 process */
+/*
+ * ThreadWow64Context: the 32-bit context of a thread of a WoW64 process.
+ *
+ * The 64-bit code a system call runs in does not use the x87 registers, nor
+ * the upper halves of the YMM ones, and the SSE ones it does use are those a
+ * 32-bit function does not keep either. So what the 32-bit code left in them
+ * is still in the processor, and the CPU area only has the ones to go back
+ * with, when RESET_FLOATING says so (see wow64cpu).
+ */
 NTSTATUS
 NTAPI
 PspGetSetWow64Context(IN PETHREAD Thread,
                       IN OUT PWOW64_I386_CONTEXT Context,
+                      IN PVOID XState OPTIONAL,
                       IN BOOLEAN Set)
 {
     PEPROCESS Process = THREAD_TO_PROCESS(Thread);
@@ -663,15 +686,36 @@ PspGetSetWow64Context(IN PETHREAD Thread,
     PWOW64_CPU_INIT CpuArea;
     KAPC_STATE ApcState;
     ULONG Flags = Context->ContextFlags;
+    BOOLEAN Floating;
+    CONTEXT Native;
     NTSTATUS Status;
 
     PAGED_CODE();
 
     if ((Process->Wow64Process == NULL) || (Teb == NULL)) return STATUS_INVALID_PARAMETER;
 
+    if (XState != NULL)
+    {
+        /* Only the extended state */
+        RtlZeroMemory(&Native, sizeof(Native));
+        Native.ContextFlags = CONTEXT_AMD64;
+        Status = PspGetOrSetUserContextThread(Thread, &Native, XState, Set);
+        if (!NT_SUCCESS(Status)) return Status;
+    }
+
     Status = PspCopyLiveWow64Context(Thread, Context, Set);
     if (Status != STATUS_NOT_FOUND) return Status;
     Status = STATUS_SUCCESS;
+
+    Floating = (((Flags & WOW64_I386_CONTEXT_FLOATING_POINT) == WOW64_I386_CONTEXT_FLOATING_POINT) ||
+                ((Flags & WOW64_I386_CONTEXT_EXTENDED_REGISTERS) == WOW64_I386_CONTEXT_EXTENDED_REGISTERS));
+    if (Floating)
+    {
+        RtlZeroMemory(&Native, sizeof(Native));
+        Native.ContextFlags = CONTEXT_FLOATING_POINT;
+        Status = PspGetOrSetUserContextThread(Thread, &Native, NULL, FALSE);
+        if (!NT_SUCCESS(Status)) return Status;
+    }
 
     KeStackAttachProcess(&Process->Pcb, &ApcState);
     _SEH2_TRY
@@ -686,6 +730,14 @@ PspGetSetWow64Context(IN PETHREAD Thread,
         else if (Set)
         {
             ProbeForWrite(CpuArea, FIELD_OFFSET(WOW64_CPU_INIT, ContextEx), sizeof(USHORT));
+            if (Floating)
+            {
+                if (CpuArea->Cpu.Flags & WOW64_CPURESERVED_FLAG_RESET_FLOATING)
+                    RtlCopyMemory(&Native.FltSave, CpuArea->Context.ExtendedRegisters, sizeof(Native.FltSave));
+                PspMergeWow64Floating(&Native.FltSave, Context);
+                RtlCopyMemory(CpuArea->Context.ExtendedRegisters, &Native.FltSave, sizeof(Native.FltSave));
+                CpuArea->Cpu.Flags |= WOW64_CPURESERVED_FLAG_RESET_FLOATING;
+            }
             PspMergeWow64Context(&CpuArea->Context, Context);
             /* Return to 32-bit code with every register of the new context */
             CpuArea->Cpu.Flags |= WOW64_CPURESERVED_FLAG_RESET_STATE;
@@ -694,6 +746,14 @@ PspGetSetWow64Context(IN PETHREAD Thread,
         {
             *Context = CpuArea->Context;
             Context->ContextFlags = Flags;
+            if (Floating)
+            {
+                if (CpuArea->Cpu.Flags & WOW64_CPURESERVED_FLAG_RESET_FLOATING)
+                    RtlCopyMemory(&Native.FltSave, CpuArea->Context.ExtendedRegisters, sizeof(Native.FltSave));
+                else
+                    RtlCopyMemory(Context->ExtendedRegisters, &Native.FltSave, sizeof(Native.FltSave));
+                PspFxSaveToFpuSave(&Native.FltSave, &Context->FloatSave);
+            }
         }
     }
     _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)

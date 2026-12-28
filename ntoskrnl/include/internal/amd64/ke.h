@@ -545,6 +545,65 @@ NTAPI
 KiInitializeXStateConfiguration(
     _In_ ULONG Processor);
 
+extern ULONG KiMxCsrMask;
+
+VOID
+NTAPI
+KiInitializeMxCsrMask(VOID);
+
+ULONG64
+NTAPI
+KiGetUserXStateFeatures(VOID);
+
+ULONG
+NTAPI
+KiGetUserXStateLength(
+    _In_ ULONG64 Layout,
+    _In_ ULONG64 Features);
+
+ULONG
+NTAPI
+KiGetUserXStateMaximumLength(VOID);
+
+ULONG
+NTAPI
+KiGetUserXStateScratchSize(VOID);
+
+ULONG64
+NTAPI
+KiGetUserXStateSetFeatures(
+    _In_ PXSAVE_AREA_HEADER Header);
+
+NTSTATUS
+NTAPI
+KiSaveUserXState(
+    _Inout_updates_bytes_(Length) PUCHAR XState,
+    _In_ ULONG Length,
+    _Out_ PVOID Scratch);
+
+VOID
+NTAPI
+KiRestoreUserXState(
+    _In_ PUCHAR XState,
+    _Out_ PVOID Scratch);
+
+NTSTATUS
+NTAPI
+KiContinueExtendedState(
+    _In_ PCONTEXT SourceContext,
+    _In_ ULONG ContextFlags,
+    _In_ KPROCESSOR_MODE PreviousMode);
+
+VOID
+NTAPI
+KiCaptureUserLegacyFloatingState(
+    _Out_ PXSAVE_FORMAT FltSave);
+
+VOID
+NTAPI
+KiRestoreUserLegacyFloatingState(
+    _In_ PXSAVE_FORMAT FltSave);
+
 #ifdef __cplusplus
 } // extern "C"
 #endif

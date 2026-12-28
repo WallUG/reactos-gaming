@@ -142,7 +142,26 @@ typedef struct _GET_SET_CTX_CONTEXT
     KEVENT Event;
     KPROCESSOR_MODE Mode;
     CONTEXT Context;
+#ifdef _M_AMD64
+    PVOID XState; // Extended state that goes with the context, or NULL
+#endif
 } GET_SET_CTX_CONTEXT, *PGET_SET_CTX_CONTEXT;
+
+#ifdef _M_AMD64
+NTSTATUS
+NTAPI
+PspCaptureXStateContext(
+    _In_ PCONTEXT_EX ContextEx,
+    _In_ KPROCESSOR_MODE PreviousMode,
+    _In_ BOOLEAN SetContext,
+    _Out_ PVOID *XState);
+
+NTSTATUS
+NTAPI
+PspCompleteXStateContext(
+    _In_opt_ PVOID XState,
+    _In_ BOOLEAN CopyOut);
+#endif
 
 //
 // Initialization Functions
@@ -564,6 +583,7 @@ NTAPI
 PspGetOrSetUserContextThread(
     IN PETHREAD Thread,
     IN OUT PCONTEXT Context,
+    IN PVOID XState OPTIONAL,
     IN BOOLEAN Set
 );
 
@@ -610,6 +630,7 @@ NTAPI
 PspGetSetWow64Context(
     IN PETHREAD Thread,
     IN OUT struct _WOW64_I386_CONTEXT *Context,
+    IN PVOID XState OPTIONAL,
     IN BOOLEAN Set
 );
 #endif

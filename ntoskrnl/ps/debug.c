@@ -124,6 +124,7 @@ NTSTATUS
 NTAPI
 PspGetOrSetUserContextThread(IN PETHREAD Thread,
                              IN OUT PCONTEXT Context,
+                             IN PVOID XState OPTIONAL,
                              IN BOOLEAN Set)
 {
     GET_SET_CTX_CONTEXT GetSetContext;
@@ -132,6 +133,9 @@ PspGetOrSetUserContextThread(IN PETHREAD Thread,
     KeInitializeEvent(&GetSetContext.Event, NotificationEvent, FALSE);
     GetSetContext.Context = *Context;
     GetSetContext.Mode = UserMode;
+#ifdef _M_AMD64
+    GetSetContext.XState = XState;
+#endif
 
     if (Thread == PsGetCurrentThread())
     {
@@ -184,6 +188,9 @@ PsGetContextThread(IN PETHREAD Thread,
     GET_SET_CTX_CONTEXT GetSetContext;
     ULONG Size = 0, Flags = 0;
     NTSTATUS Status;
+#ifdef _M_AMD64
+    NTSTATUS XStateStatus;
+#endif
 
     /* Enter SEH */
     _SEH2_TRY
@@ -217,6 +224,19 @@ PsGetContextThread(IN PETHREAD Thread,
         _SEH2_YIELD(return _SEH2_GetExceptionCode());
     }
     _SEH2_END;
+
+#ifdef _M_AMD64
+    /* The extended state goes in its own area, which CONTEXT_EX says after the context */
+    GetSetContext.XState = NULL;
+    if ((Flags & CONTEXT_XSTATE) == CONTEXT_XSTATE)
+    {
+        Status = PspCaptureXStateContext((PCONTEXT_EX)(ThreadContext + 1),
+                                         PreviousMode,
+                                         FALSE,
+                                         &GetSetContext.XState);
+        if (!NT_SUCCESS(Status)) return Status;
+    }
+#endif
 
     /* Initialize the wait event */
     KeInitializeEvent(&GetSetContext.Event, NotificationEvent, FALSE);
@@ -277,6 +297,15 @@ PsGetContextThread(IN PETHREAD Thread,
                                            NULL);
         }
     }
+
+#ifdef _M_AMD64
+    if (GetSetContext.XState != NULL)
+    {
+        /* An area too small for what the thread uses still gets the rest of the context */
+        XStateStatus = PspCompleteXStateContext(GetSetContext.XState, NT_SUCCESS(Status));
+        if (NT_SUCCESS(Status)) Status = XStateStatus;
+    }
+#endif
 
     _SEH2_TRY
     {
@@ -343,6 +372,19 @@ PsSetContextThread(IN PETHREAD Thread,
     }
     _SEH2_END;
 
+#ifdef _M_AMD64
+    /* The extended state goes in its own area, which CONTEXT_EX says after the context */
+    GetSetContext.XState = NULL;
+    if ((Flags & CONTEXT_XSTATE) == CONTEXT_XSTATE)
+    {
+        Status = PspCaptureXStateContext((PCONTEXT_EX)(ThreadContext + 1),
+                                         PreviousMode,
+                                         TRUE,
+                                         &GetSetContext.XState);
+        if (!NT_SUCCESS(Status)) return Status;
+    }
+#endif
+
     /* Initialize the wait event */
     KeInitializeEvent(&GetSetContext.Event, NotificationEvent, FALSE);
 
@@ -401,6 +443,10 @@ PsSetContextThread(IN PETHREAD Thread,
                                            NULL);
         }
     }
+
+#ifdef _M_AMD64
+    PspCompleteXStateContext(GetSetContext.XState, FALSE);
+#endif
 
     /* Return status */
     return Status;

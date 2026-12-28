@@ -2975,6 +2975,7 @@ NtSetInformationThread(
         case ThreadWow64Context:
         {
             WOW64_I386_CONTEXT Wow64Context;
+            PVOID XState = NULL;
 
             if (ThreadInformationLength != sizeof(Wow64Context))
             {
@@ -3003,7 +3004,18 @@ NtSetInformationThread(
             if (!NT_SUCCESS(Status))
                 break;
 
-            Status = PspGetSetWow64Context(Thread, &Wow64Context, TRUE);
+            /* The extended state (YMM registers) is where the CONTEXT_EX after the context says */
+            if ((Wow64Context.ContextFlags & WOW64_I386_CONTEXT_XSTATE) == WOW64_I386_CONTEXT_XSTATE)
+            {
+                Status = PspCaptureXStateContext((PCONTEXT_EX)((PWOW64_I386_CONTEXT)ThreadInformation + 1),
+                                                 PreviousMode,
+                                                 TRUE,
+                                                 &XState);
+            }
+
+            if (NT_SUCCESS(Status))
+                Status = PspGetSetWow64Context(Thread, &Wow64Context, XState, TRUE);
+            PspCompleteXStateContext(XState, FALSE);
             ObDereferenceObject(Thread);
             break;
         }
@@ -3503,6 +3515,8 @@ NtQueryInformationThread(
         case ThreadWow64Context:
         {
             WOW64_I386_CONTEXT Wow64Context;
+            NTSTATUS XStateStatus = STATUS_SUCCESS;
+            PVOID XState = NULL;
 
             Length = sizeof(Wow64Context);
             if (ThreadInformationLength != Length)
@@ -3531,8 +3545,20 @@ NtQueryInformationThread(
             }
             _SEH2_END;
 
+            if (NT_SUCCESS(Status) &&
+                ((Wow64Context.ContextFlags & WOW64_I386_CONTEXT_XSTATE) == WOW64_I386_CONTEXT_XSTATE))
+            {
+                Status = PspCaptureXStateContext((PCONTEXT_EX)((PWOW64_I386_CONTEXT)ThreadInformation + 1),
+                                                 PreviousMode,
+                                                 FALSE,
+                                                 &XState);
+            }
+
             if (NT_SUCCESS(Status))
-                Status = PspGetSetWow64Context(Thread, &Wow64Context, FALSE);
+                Status = PspGetSetWow64Context(Thread, &Wow64Context, XState, FALSE);
+
+            /* An area too small for what the thread uses still gets the rest of the context */
+            XStateStatus = PspCompleteXStateContext(XState, NT_SUCCESS(Status));
 
             if (NT_SUCCESS(Status))
             {
@@ -3546,6 +3572,7 @@ NtQueryInformationThread(
                 }
                 _SEH2_END;
             }
+            if (NT_SUCCESS(Status)) Status = XStateStatus;
 
             ObDereferenceObject(Thread);
             break;

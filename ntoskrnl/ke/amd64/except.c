@@ -107,6 +107,12 @@ KiDispatchExceptionToUser(
     EXCEPTION_RECORD LocalExceptRecord;
     ULONG64 UserRsp;
     PKUSER_EXCEPTION_STACK UserStack;
+    PCONTEXT_EX ContextEx;
+    PXSAVE_AREA_HEADER Header;
+    PUCHAR XState = NULL;
+    ULONG64 Features, Layout = 0;
+    ULONG XStateLength = 0;
+    BOOLEAN Success = TRUE;
 
     /* Make sure we have a valid SS */
     if (TrapFrame->SegSs != (KGDT64_R3_DATA | RPL_MASK))
@@ -118,8 +124,16 @@ KiDispatchExceptionToUser(
         ExceptionRecord = &LocalExceptRecord;
     }
 
-    /* Get new stack pointer and align it to 16 bytes */
-    UserRsp = (Context->Rsp - sizeof(KUSER_EXCEPTION_STACK)) & ~15;
+    /* The extended state (the upper halves of the YMM registers) goes after the frame, as in LiberNT */
+    Features = KiGetUserXStateFeatures();
+    if (Features)
+    {
+        if (SharedUserData->XState.CompactionEnabled) Layout = Features | XSTATE_COMPACTION_ENABLE_MASK;
+        XStateLength = KiGetUserXStateLength(Layout, Features);
+    }
+
+    /* Get new stack pointer and align it to 64 bytes, which the extended state wants */
+    UserRsp = (Context->Rsp - sizeof(KUSER_EXCEPTION_STACK) - XStateLength) & ~63;
 
     /* Get pointer to the usermode context, exception record and machine frame */
     UserStack = (PKUSER_EXCEPTION_STACK)UserRsp;
@@ -127,16 +141,49 @@ KiDispatchExceptionToUser(
     /* Enable interrupts */
     _enable();
 
+    if (XStateLength)
+    {
+        XState = ExAllocatePoolWithTag(NonPagedPool,
+                                       XStateLength + KiGetUserXStateScratchSize(),
+                                       TAG_XSTATE_SAVE);
+        if (XState)
+        {
+            Header = (PXSAVE_AREA_HEADER)XState;
+            RtlZeroMemory(XState, XStateLength);
+            Header->Mask = Features;
+            Header->CompactionMask = Layout;
+            KiSaveUserXState(XState, XStateLength, XState + XStateLength);
+        }
+        else
+        {
+            XStateLength = 0;
+        }
+    }
+
     /* Set up the user-stack */
     _SEH2_TRY
     {
         /* Probe the user stack frame and zero it out */
-        ProbeForWrite(UserStack, sizeof(*UserStack), TYPE_ALIGNMENT(KUSER_EXCEPTION_STACK));
+        ProbeForWrite(UserStack, sizeof(*UserStack) + XStateLength, TYPE_ALIGNMENT(KUSER_EXCEPTION_STACK));
         RtlZeroMemory(UserStack, sizeof(*UserStack));
 
         /* Copy Context and ExceptionFrame */
         UserStack->Context = *Context;
         UserStack->ExceptionRecord = *ExceptionRecord;
+
+        /* Say where each part of the context is */
+        ContextEx = (PCONTEXT_EX)UserStack->ContextEx;
+        ContextEx->Legacy.Offset = -(LONG)sizeof(CONTEXT);
+        ContextEx->Legacy.Length = sizeof(CONTEXT);
+        ContextEx->XState.Offset = (LONG)((ULONG_PTR)(UserStack + 1) - (ULONG_PTR)ContextEx);
+        ContextEx->XState.Length = XStateLength;
+        ContextEx->All.Offset = -(LONG)sizeof(CONTEXT);
+        ContextEx->All.Length = sizeof(CONTEXT) + ContextEx->XState.Offset + XStateLength;
+        if (XStateLength)
+        {
+            RtlCopyMemory(UserStack + 1, XState, XStateLength);
+            UserStack->Context.ContextFlags |= CONTEXT_XSTATE;
+        }
 
         /* Setup the machine frame */
         UserStack->MachineFrame.Rip = Context->Rip;
@@ -151,10 +198,17 @@ KiDispatchExceptionToUser(
         // FIXME: handle stack overflow
 
         /* Nothing we can do here */
+        Success = FALSE;
+    }
+    _SEH2_END;
+
+    if (XState) ExFreePoolWithTag(XState, TAG_XSTATE_SAVE);
+
+    if (!Success)
+    {
         _disable();
         return FALSE;
     }
-    _SEH2_END;
 
     /* Now set the two params for the user-mode dispatcher */
     TrapFrame->Rcx = (ULONG64)&UserStack->ExceptionRecord;
@@ -171,6 +225,9 @@ KiDispatchExceptionToUser(
     TrapFrame->SegGs = KGDT64_R3_DATA | RPL_MASK;
     TrapFrame->SegSs = KGDT64_R3_DATA | RPL_MASK;
 
+    /* The dispatcher runs without the alignment checks and the single steps of the code that failed */
+    TrapFrame->EFlags &= ~(EFLAGS_ALIGN_CHECK | EFLAGS_TF);
+
     /* Set RIP to the User-mode Dispatcher */
     TrapFrame->Rip = (ULONG64)KeUserExceptionDispatcher;
 
@@ -178,6 +235,78 @@ KiDispatchExceptionToUser(
 
     /* Exit to usermode */
     return TRUE;
+}
+
+/*
+ * Loads the extended state that follows a CONTEXT with CONTEXT_XSTATE. It is
+ * the part of a context that can be wrong, so it goes before the frames are
+ * changed. From LiberNT.
+ */
+NTSTATUS
+NTAPI
+KiContinueExtendedState(
+    _In_ PCONTEXT SourceContext,
+    _In_ ULONG ContextFlags,
+    _In_ KPROCESSOR_MODE PreviousMode)
+{
+    PCONTEXT_EX ContextEx;
+    PXSAVE_AREA_HEADER Header;
+    PUCHAR UserXState = NULL, XState;
+    ULONG Length = 0;
+    NTSTATUS Status = STATUS_SUCCESS;
+
+    if ((ContextFlags & CONTEXT_XSTATE) != CONTEXT_XSTATE || !KiGetUserXStateFeatures())
+        return STATUS_SUCCESS;
+
+    ContextEx = (PCONTEXT_EX)(SourceContext + 1);
+
+    _SEH2_TRY
+    {
+        if (PreviousMode != KernelMode)
+            ProbeForRead(ContextEx, sizeof(*ContextEx), sizeof(ULONG));
+
+        Length = ContextEx->XState.Length;
+        UserXState = (PUCHAR)ContextEx + ContextEx->XState.Offset;
+
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        _SEH2_YIELD(return _SEH2_GetExceptionCode());
+    }
+    _SEH2_END;
+
+    if (Length < sizeof(XSAVE_AREA_HEADER))
+        return STATUS_INVALID_PARAMETER;
+
+    /* No more than this is used, however large the area is */
+    Length = min(Length, KiGetUserXStateMaximumLength());
+
+    XState = ExAllocatePoolWithTag(NonPagedPool, Length + KiGetUserXStateScratchSize(), TAG_XSTATE_SAVE);
+    if (!XState)
+        return STATUS_INSUFFICIENT_RESOURCES;
+
+    _SEH2_TRY
+    {
+        if (PreviousMode != KernelMode) ProbeForRead(UserXState, Length, sizeof(ULONG));
+        RtlCopyMemory(XState, UserXState, Length);
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = _SEH2_GetExceptionCode();
+    }
+    _SEH2_END;
+
+    if (NT_SUCCESS(Status))
+    {
+        Header = (PXSAVE_AREA_HEADER)XState;
+        if (Length < KiGetUserXStateLength(Header->CompactionMask, Header->Mask & KiGetUserXStateSetFeatures(Header)))
+            Status = STATUS_BUFFER_OVERFLOW;
+        else
+            KiRestoreUserXState(XState, XState + Length);
+    }
+
+    ExFreePoolWithTag(XState, TAG_XSTATE_SAVE);
+    return Status;
 }
 
 static
