@@ -2578,21 +2578,34 @@ NtUserMessageCall( HWND hWnd,
            break;
        }
     case FNID_DEFWINDOWPROC:
-        /* Validate input */
-        if (hWnd)
+        /* Validate input: every message needs a window */
+        Window = UserGetWindowObject(hWnd);
+        if (!Window)
         {
-           Window = UserGetWindowObject(hWnd);
-           if (!Window)
-           {
-               UserLeave();
-               return FALSE;
-           }
-           UserRefObjectCo(Window, &Ref);
+            UserLeave();
+            return FALSE;
         }
+        if (Msg == WM_GETTEXT && wParam != 0)
+        {
+            /* IntDefWindowProc writes there: never into the kernel */
+            _SEH2_TRY
+            {
+                /* Not all of wParam: the buffer may be smaller than that */
+                ProbeForWrite((PVOID)lParam,
+                              min(wParam, Window->strName.Length + 1) * (Ansi ? sizeof(CHAR) : sizeof(WCHAR)),
+                              1);
+            }
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            {
+                SetLastNtError(_SEH2_GetExceptionCode());
+                _SEH2_YIELD(break);
+            }
+            _SEH2_END;
+        }
+        UserRefObjectCo(Window, &Ref);
         lResult = IntDefWindowProc(Window, Msg, wParam, lParam, Ansi);
         Ret = TRUE;
-        if (hWnd)
-            UserDerefObjectCo(Window);
+        UserDerefObjectCo(Window);
         break;
     case FNID_SENDNOTIFYMESSAGE:
         Ret = UserSendNotifyMessage(hWnd, Msg, wParam, lParam);

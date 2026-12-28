@@ -661,45 +661,90 @@ IntDefWindowProc(
                                                          buf,
                                                          Wnd->strName.Length)))
                 {
-                    lResult = (LRESULT) (Wnd->strName.Length / sizeof(WCHAR));
+                    lResult = Ansi ? len : Wnd->strName.Length / sizeof(WCHAR);
                 }
             }
 
             break;
       }
 
-      case WM_GETTEXT: // FIXME: Handle Ansi
+      case WM_GETTEXT:
       {
-            PWSTR buf = NULL;
-            PWSTR outbuf = (PWSTR)lParam;
-
+            /* The 32-bit user32 forwards this one with a buffer of the application */
             if (Wnd != NULL && wParam != 0)
             {
-                if (Wnd->strName.Buffer != NULL)
-                    buf = Wnd->strName.Buffer;
-                else
-                    outbuf[0] = L'\0';
+                PWSTR buf = Wnd->strName.Length ? Wnd->strName.Buffer : NULL;
+                ULONG Length = 0;
 
-                if (buf != NULL)
+                _SEH2_TRY
                 {
-                    if (Wnd->strName.Length != 0)
+                    if (Ansi)
                     {
-                        lResult = min(Wnd->strName.Length / sizeof(WCHAR), wParam - 1);
-                        RtlCopyMemory(outbuf,
-                                      buf,
-                                      lResult * sizeof(WCHAR));
-                        outbuf[lResult] = L'\0';
+                        PCHAR outbuf = (PCHAR)lParam;
+
+                        if (buf != NULL)
+                            RtlUnicodeToMultiByteN(outbuf,
+                                                   (ULONG)min(wParam - 1, MAXLONG),
+                                                   &Length,
+                                                   buf,
+                                                   Wnd->strName.Length);
+                        outbuf[Length] = ANSI_NULL;
                     }
                     else
-                        outbuf[0] = L'\0';
+                    {
+                        PWSTR outbuf = (PWSTR)lParam;
+
+                        if (buf != NULL)
+                        {
+                            Length = (ULONG)min(Wnd->strName.Length / sizeof(WCHAR), wParam - 1);
+                            RtlCopyMemory(outbuf, buf, Length * sizeof(WCHAR));
+                        }
+                        outbuf[Length] = UNICODE_NULL;
+                    }
                 }
+                _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+                {
+                    Length = 0;
+                }
+                _SEH2_END;
+
+                lResult = Length;
             }
             break;
       }
 
-      case WM_SETTEXT: // FIXME: Handle Ansi
+      case WM_SETTEXT:
       {
-            DefSetText(Wnd, (PCWSTR)lParam);
+            if (Ansi && lParam)
+            {
+                UNICODE_STRING UnicodeString = {0};
+                ANSI_STRING AnsiString;
+                NTSTATUS Status;
+
+                _SEH2_TRY
+                {
+                    RtlInitAnsiString(&AnsiString, (PCSZ)lParam);
+                    Status = RtlAnsiStringToUnicodeString(&UnicodeString, &AnsiString, TRUE);
+                }
+                _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+                {
+                    Status = _SEH2_GetExceptionCode();
+                }
+                _SEH2_END;
+
+                if (!NT_SUCCESS(Status))
+                {
+                    SetLastNtError(Status);
+                    break;
+                }
+
+                DefSetText(Wnd, UnicodeString.Buffer);
+                RtlFreeUnicodeString(&UnicodeString);
+            }
+            else
+            {
+                DefSetText(Wnd, (PCWSTR)lParam);
+            }
 
             if ((Wnd->style & WS_CAPTION) == WS_CAPTION)
                 UserPaintCaption(Wnd, DC_TEXT);
@@ -779,10 +824,90 @@ IntDefWindowProc(
          return DefWndGetIcon(Wnd, wParam, lParam);
       }
 
+      case WM_QUERYUISTATE:
+      {
+         if (Wnd->HideFocus)
+            lResult |= UISF_HIDEFOCUS;
+         if (Wnd->HideAccel)
+            lResult |= UISF_HIDEACCEL;
+         break;
+      }
+
+      /* The 32-bit user32 does not see the state of the window: it asks here */
+      case WM_CHANGEUISTATE:
+      case WM_UPDATEUISTATE:
+      {
+         WORD Action = LOWORD(wParam);
+         WORD Flags = HIWORD(wParam);
+         BOOL Change;
+         HWND *Children, *Child;
+
+         if (SPITESTPREF(UPM_KEYBOARDCUES) || lParam != 0)
+            break;
+         if (Flags & ~(UISF_HIDEFOCUS | UISF_HIDEACCEL | UISF_ACTIVE))
+            break;
+
+         if (Action == UIS_INITIALIZE)
+         {
+            if (!pti->pDeskInfo)
+               break;
+            Action = pti->pDeskInfo->LastInputWasKbd ? UIS_CLEAR : UIS_SET;
+            Flags = UISF_HIDEFOCUS | UISF_HIDEACCEL;
+            wParam = MAKEWPARAM(Action, Flags);
+         }
+
+         if (Action == UIS_SET)
+         {
+            Change = ((Flags & UISF_HIDEFOCUS) && !Wnd->HideFocus) ||
+                     ((Flags & UISF_HIDEACCEL) && !Wnd->HideAccel);
+         }
+         else if (Action == UIS_CLEAR)
+         {
+            Change = ((Flags & UISF_HIDEFOCUS) && Wnd->HideFocus) ||
+                     ((Flags & UISF_HIDEACCEL) && Wnd->HideAccel);
+         }
+         else if (Msg == WM_UPDATEUISTATE)
+         {
+            break;
+         }
+         else
+         {
+            Change = TRUE;
+         }
+
+         if (Msg == WM_CHANGEUISTATE)
+         {
+            if (!Change)
+               break;
+            /* Up to the root, which then updates all its children */
+            if ((Wnd->style & WS_CHILD) && Wnd->spwndParent)
+               lResult = co_IntSendMessage(UserHMGetHandle(Wnd->spwndParent), WM_CHANGEUISTATE, wParam, lParam);
+            else
+               lResult = co_IntSendMessage(UserHMGetHandle(Wnd), WM_UPDATEUISTATE, wParam, lParam);
+            break;
+         }
+
+         if (Change && !UserUpdateUiState(Wnd, wParam))
+            break;
+
+         Children = IntWinListChildren(Wnd);
+         if (Children)
+         {
+            for (Child = Children; *Child; ++Child)
+               co_IntSendMessage(*Child, WM_UPDATEUISTATE, wParam, 0);
+            ExFreePoolWithTag(Children, USERTAG_WINDOWLIST);
+         }
+         break;
+      }
+
+      case WM_ISACTIVEICON:
+         return (Wnd->state & WNDS_ACTIVEFRAME) != 0;
+
       case WM_HELP:
       {
          PWND Parent = IntGetParent(Wnd);
-         co_IntSendMessage(UserHMGetHandle(Parent), Msg, wParam, lParam);
+         if (Parent)
+            co_IntSendMessage(UserHMGetHandle(Parent), Msg, wParam, lParam);
          break;
       }
 
@@ -840,7 +965,9 @@ IntDefWindowProc(
       {
             if (Wnd->style & WS_CHILD)
             {
-                co_IntSendMessage(UserHMGetHandle(IntGetParent(Wnd)), Msg, (WPARAM)UserHMGetHandle(Wnd), lParam);
+                PWND Parent = IntGetParent(Wnd);
+                if (Parent)
+                    co_IntSendMessage(UserHMGetHandle(Parent), Msg, (WPARAM)UserHMGetHandle(Wnd), lParam);
             }
             else
             {
@@ -1042,7 +1169,11 @@ IntDefWindowProc(
             {
                 if (wParam == VK_TAB || wParam == VK_ESCAPE) break;
                 if (wParam == VK_SPACE && Wnd->style & WS_CHILD)
-                    co_IntSendMessage( UserHMGetHandle(IntGetParent(Wnd)), Msg, wParam, lParam );
+                {
+                    PWND Parent = IntGetParent(Wnd);
+                    if (Parent)
+                        co_IntSendMessage( UserHMGetHandle(Parent), Msg, wParam, lParam );
+                }
                 else
                     co_IntSendMessage( UserHMGetHandle(Wnd), WM_SYSCOMMAND, SC_KEYMENU, wParam );
             }

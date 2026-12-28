@@ -4539,7 +4539,7 @@ DefSetText(PWND Wnd, PCWSTR WindowText)
 
    Ret = TRUE;
 Exit:
-   if (UnicodeString.Buffer) RtlFreeUnicodeString(&UnicodeString);
+   /* UnicodeString only points to the text of the caller: it is not ours to free */
    return Ret;
 }
 
