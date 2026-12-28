@@ -244,13 +244,42 @@ IoSetDeviceInterfacePropertyData(
     return STATUS_NOT_IMPLEMENTED;
 }
 
+/* The hint is kept as value + 1 in three bits of the flags that no driver sees */
+#define IOP_IRP_PRIORITY_HINT_SHIFT 17
+#define IOP_IRP_PRIORITY_HINT_MASK  0x000E0000
+
 NTKRNLVISTAAPI
 IO_PRIORITY_HINT
 NTAPI
 IoGetIoPriorityHint(
     _In_ PIRP Irp)
 {
+    ULONG Hint = (Irp->Flags & IOP_IRP_PRIORITY_HINT_MASK) >> IOP_IRP_PRIORITY_HINT_SHIFT;
+
+    if (Hint != 0) return (IO_PRIORITY_HINT)(Hint - 1);
+
+    /* Somebody waits for the page */
+    if ((Irp->Flags & (IRP_PAGING_IO | IRP_SYNCHRONOUS_PAGING_IO)) ==
+        (IRP_PAGING_IO | IRP_SYNCHRONOUS_PAGING_IO))
+    {
+        return IoPriorityHigh;
+    }
+
     return IoPriorityNormal;
+}
+
+NTKRNLVISTAAPI
+NTSTATUS
+NTAPI
+IoSetIoPriorityHint(
+    _In_ PIRP Irp,
+    _In_ IO_PRIORITY_HINT PriorityHint)
+{
+    if ((ULONG)PriorityHint >= MaxIoPriorityTypes) return STATUS_INVALID_PARAMETER;
+
+    Irp->Flags = (Irp->Flags & ~IOP_IRP_PRIORITY_HINT_MASK) |
+                 (((ULONG)PriorityHint + 1) << IOP_IRP_PRIORITY_HINT_SHIFT);
+    return STATUS_SUCCESS;
 }
 
 NTKRNLVISTAAPI

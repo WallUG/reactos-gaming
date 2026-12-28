@@ -194,11 +194,65 @@ IopConnectInterruptExFullySpecific(
     return Status;
 }
 
+/* Connects the line interrupt that the PnP manager gave to the device */
+static
+NTSTATUS
+IopConnectInterruptExLineBased(
+    _In_ PDEVICE_OBJECT PhysicalDeviceObject,
+    _Out_ PKINTERRUPT *InterruptObject,
+    _In_ PKSERVICE_ROUTINE ServiceRoutine,
+    _In_opt_ PVOID ServiceContext,
+    _In_opt_ PKSPIN_LOCK SpinLock,
+    _In_opt_ KIRQL SynchronizeIrql,
+    _In_ BOOLEAN FloatingSave)
+{
+    PCM_PARTIAL_RESOURCE_DESCRIPTOR Descriptor;
+    PCM_PARTIAL_RESOURCE_LIST PartialList;
+    PDEVICE_NODE DeviceNode;
+    ULONG i;
+
+    DeviceNode = IopGetDeviceNode(PhysicalDeviceObject);
+    if (!DeviceNode)
+        return STATUS_INVALID_DEVICE_REQUEST;
+
+    /* PnP devices have only one list, for the bus they are on */
+    if (!DeviceNode->ResourceListTranslated || !DeviceNode->ResourceListTranslated->Count)
+        return STATUS_NOT_FOUND;
+    PartialList = &DeviceNode->ResourceListTranslated->List[0].PartialResourceList;
+
+    for (i = 0; i < PartialList->Count; i++)
+    {
+        Descriptor = &PartialList->PartialDescriptors[i];
+        if ((Descriptor->Type != CmResourceTypeInterrupt) ||
+            (Descriptor->Flags & CM_RESOURCE_INTERRUPT_MESSAGE))
+        {
+            continue;
+        }
+
+        /* The driver can ask for a higher level, to share the lock with others */
+        return IoConnectInterrupt(InterruptObject,
+                                  ServiceRoutine,
+                                  ServiceContext,
+                                  SpinLock,
+                                  Descriptor->u.Interrupt.Vector,
+                                  (KIRQL)Descriptor->u.Interrupt.Level,
+                                  max(SynchronizeIrql, (KIRQL)Descriptor->u.Interrupt.Level),
+                                  (Descriptor->Flags & CM_RESOURCE_INTERRUPT_LATCHED) ? Latched : LevelSensitive,
+                                  Descriptor->ShareDisposition == CmResourceShareShared,
+                                  Descriptor->u.Interrupt.Affinity,
+                                  FloatingSave);
+    }
+
+    return STATUS_NOT_FOUND;
+}
+
 NTSTATUS
 NTAPI
 IoConnectInterruptEx(
     _Inout_ PIO_CONNECT_INTERRUPT_PARAMETERS Parameters)
 {
+    NTSTATUS Status;
+
     PAGED_CODE();
 
     switch (Parameters->Version)
@@ -209,14 +263,33 @@ IoConnectInterruptEx(
             //TODO: We don't do anything for the group type
             return IopConnectInterruptExFullySpecific(Parameters);
         case CONNECT_MESSAGE_BASED:
-            DPRINT1("FIXME: Message based interrupts are UNIMPLEMENTED\n");
-            break;
-        case CONNECT_LINE_BASED:
-            DPRINT1("FIXME: Line based interrupts are UNIMPLEMENTED\n");
-            break;
-    }
+            /* No bus driver gives messages to its devices yet. The caller learns
+               from the version that it got the line interrupt instead. */
+            if (!Parameters->MessageBased.FallBackServiceRoutine)
+                return STATUS_NOT_FOUND;
 
-    return STATUS_SUCCESS;
+            Status = IopConnectInterruptExLineBased(Parameters->MessageBased.PhysicalDeviceObject,
+                                                    Parameters->MessageBased.ConnectionContext.InterruptObject,
+                                                    Parameters->MessageBased.FallBackServiceRoutine,
+                                                    Parameters->MessageBased.ServiceContext,
+                                                    Parameters->MessageBased.SpinLock,
+                                                    Parameters->MessageBased.SynchronizeIrql,
+                                                    Parameters->MessageBased.FloatingSave);
+            if (NT_SUCCESS(Status))
+                Parameters->Version = CONNECT_LINE_BASED;
+            return Status;
+        case CONNECT_LINE_BASED:
+            return IopConnectInterruptExLineBased(Parameters->LineBased.PhysicalDeviceObject,
+                                                  Parameters->LineBased.InterruptObject,
+                                                  Parameters->LineBased.ServiceRoutine,
+                                                  Parameters->LineBased.ServiceContext,
+                                                  Parameters->LineBased.SpinLock,
+                                                  Parameters->LineBased.SynchronizeIrql,
+                                                  Parameters->LineBased.FloatingSave);
+        default:
+            /* The driver may try again with an older version */
+            return STATUS_NOT_SUPPORTED;
+    }
 }
 
 VOID
