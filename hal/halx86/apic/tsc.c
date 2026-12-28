@@ -11,12 +11,15 @@
 #include <hal.h>
 #include "tsc.h"
 #include "apicp.h"
+#include "halstall.h"
 #define NDEBUG
 #include <debug.h>
 
 LARGE_INTEGER HalpCpuClockFrequency = {{INITIAL_STALL_COUNT * 1000000}};
+#ifndef _M_AMD64
 static volatile LONGLONG HalpLastPerformanceCounter = 0;
 static LONGLONG HalpTscDelta[MAXIMUM_PROCESSORS];
+#endif
 
 UCHAR TscCalibrationPhase;
 ULONG64 TscCalibrationArray[NUM_SAMPLES];
@@ -24,7 +27,88 @@ ULONG64 TscCalibrationArray[NUM_SAMPLES];
 #define RTC_MODE 6 /* Mode 6 is 1024 Hz */
 #define SAMPLE_FREQUENCY ((32768 << 1) >> RTC_MODE)
 
+#define HALP_PERFORMANCE_FREQUENCY 10000000ULL
+#define PM_TIMER_FREQUENCY 3579545UL
+#define PM_CALIBRATION_MAX_POLLS 1000000UL
+
 /* PRIVATE FUNCTIONS *********************************************************/
+
+#ifdef _M_AMD64
+static
+ULONG64
+HalpReadOrderedTsc(VOID)
+{
+    INT CpuInfo[4];
+
+    __cpuid(CpuInfo, 0);
+    return __rdtsc();
+}
+
+/*
+ * Measures the TSC with the ACPI PM timer, three times 50 ms. The interrupts of
+ * the RTC below only give 4 ms, and in a virtual machine they do not always
+ * arrive on time. Taken from LiberNT.
+ */
+static
+BOOLEAN
+HalpCalibrateTscWithPmTimer(
+    _Out_ PULONG64 Frequency)
+{
+    ULONG Port, Mask, Start, Elapsed, Poll, Sample, Attempt;
+    ULONG64 StartTsc, DeltaTsc, Samples[3], Swap;
+
+    if (!HalpGetPmTimer(&Port, &Mask))
+        return FALSE;
+
+    Sample = 0;
+    for (Attempt = 0; Attempt < 9 && Sample < RTL_NUMBER_OF(Samples); ++Attempt)
+    {
+        Start = READ_PORT_ULONG((PULONG)(ULONG_PTR)Port) & Mask;
+        StartTsc = HalpReadOrderedTsc();
+
+        /* A bounded poll also handles a timer that is absent or stopped */
+        Elapsed = 0;
+        for (Poll = 0; Poll < PM_CALIBRATION_MAX_POLLS; ++Poll)
+        {
+            Elapsed = (READ_PORT_ULONG((PULONG)(ULONG_PTR)Port) - Start) & Mask;
+            if (Elapsed >= PM_TIMER_FREQUENCY / 20)
+                break;
+        }
+        DeltaTsc = HalpReadOrderedTsc() - StartTsc;
+
+        if (Elapsed < PM_TIMER_FREQUENCY / 100)
+            return FALSE;
+
+        /* Reject the samples with too long an interruption in the middle */
+        if (Elapsed > PM_TIMER_FREQUENCY / 5 || !DeltaTsc || DeltaTsc > MAXULONGLONG / PM_TIMER_FREQUENCY)
+            continue;
+
+        Samples[Sample] = DeltaTsc * PM_TIMER_FREQUENCY / Elapsed;
+        if (Samples[Sample])
+            ++Sample;
+    }
+
+    if (Sample != RTL_NUMBER_OF(Samples))
+        return FALSE;
+
+    /* The median, so that one bad sample does not decide the frequency */
+    for (Sample = 0; Sample < 2; ++Sample)
+    {
+        for (Poll = Sample + 1; Poll < 3; ++Poll)
+        {
+            if (Samples[Poll] < Samples[Sample])
+            {
+                Swap = Samples[Sample];
+                Samples[Sample] = Samples[Poll];
+                Samples[Poll] = Swap;
+            }
+        }
+    }
+
+    *Frequency = Samples[1];
+    return TRUE;
+}
+#endif
 
 static
 ULONG64
@@ -59,6 +143,9 @@ HalpInitializeTsc(VOID)
     ULONG_PTR Flags;
     PVOID PreviousHandler;
     UCHAR RegisterA, RegisterB;
+#ifdef _M_AMD64
+    ULONG64 Frequency;
+#endif
 
     /* Check if the CPU supports RDTSC */
     if (!(KeGetCurrentPrcb()->FeatureBits & KF_RDTSC))
@@ -69,6 +156,15 @@ HalpInitializeTsc(VOID)
      /* Save flags and disable interrupts */
     Flags = __readeflags();
     _disable();
+
+#ifdef _M_AMD64
+    if (HalpCalibrateTscWithPmTimer(&Frequency))
+    {
+        HalpCpuClockFrequency.QuadPart = Frequency;
+        __writeeflags(Flags);
+        return;
+    }
+#endif
 
     /* Enable the periodic interrupt in the CMOS */
     RegisterB = HalpReadCmos(RTC_REGISTER_B);
@@ -85,10 +181,13 @@ HalpInitializeTsc(VOID)
     /* Set the calibration ISR */
     KeRegisterInterruptHandler(APIC_CLOCK_VECTOR, TscCalibrationISR);
 
-    /* Reset TSC value to 0 */
+#ifndef _M_AMD64
+    /* Reset TSC value to 0. Not in amd64: all the processors start with the same
+       value, and KeQueryPerformanceCounter relies on it. */
     __writemsr(MSR_RDTSC, 0);
     HalpLastPerformanceCounter = 0;
     RtlZeroMemory(HalpTscDelta, sizeof(HalpTscDelta));
+#endif
 
     /* Enable the timer interrupt */
     HalEnableSystemInterrupt(APIC_CLOCK_VECTOR, CLOCK_LEVEL, Latched);
@@ -127,17 +226,46 @@ HalpCalibrateStallExecution(VOID)
     // Timer interrupt is now active
 
     HalpInitializeTsc();
+    HalpStallScaleFactor = (ULONG)(HalpCpuClockFrequency.QuadPart / 1000000);
 
 #ifndef _M_AMD64
-    ((PKPCR)__readfsdword(FIELD_OFFSET(KPCR, SelfPcr)))->StallScaleFactor =
-        (ULONG)(HalpCpuClockFrequency.QuadPart / 1000000);
+    ((PKPCR)__readfsdword(FIELD_OFFSET(KPCR, SelfPcr)))->StallScaleFactor = HalpStallScaleFactor;
 #else
-    KeGetPcr()->StallScaleFactor = (ULONG)(HalpCpuClockFrequency.QuadPart / 1000000);
+    KeGetPcr()->StallScaleFactor = HalpStallScaleFactor;
 #endif
 }
 
 /* PUBLIC FUNCTIONS ***********************************************************/
 
+#ifdef _M_AMD64
+/*
+ * The TSC of the processors with x64 extensions does not depend on the clock
+ * speed, and starts at the same time in all of them. The unit is that of the
+ * current Windows, 100 ns.
+ */
+LARGE_INTEGER
+NTAPI
+KeQueryPerformanceCounter(
+    OUT PLARGE_INTEGER PerformanceFrequency OPTIONAL)
+{
+    LARGE_INTEGER Result;
+    ULONG64 Tsc, Frequency;
+
+    /* Make sure it's calibrated */
+    ASSERT(HalpCpuClockFrequency.QuadPart != 0);
+
+    if (PerformanceFrequency)
+    {
+        PerformanceFrequency->QuadPart = HALP_PERFORMANCE_FREQUENCY;
+    }
+
+    Frequency = HalpCpuClockFrequency.QuadPart;
+    Tsc = __rdtsc();
+    Result.QuadPart = (Tsc / Frequency) * HALP_PERFORMANCE_FREQUENCY +
+                      ((Tsc % Frequency) * HALP_PERFORMANCE_FREQUENCY) / Frequency;
+    return Result;
+}
+#else
 LARGE_INTEGER
 NTAPI
 KeQueryPerformanceCounter(
@@ -182,6 +310,7 @@ KeQueryPerformanceCounter(
     Result.QuadPart = Current;
     return Result;
 }
+#endif
 
 VOID
 NTAPI
@@ -200,7 +329,7 @@ KeStallExecutionProcessor(ULONG MicroSeconds)
         EndTime = StartTime + (ULONG64)Scale * MicroSeconds;
     }
 #else
-    EndTime = StartTime + KeGetPcr()->StallScaleFactor * MicroSeconds;
+    EndTime = HalpComputeStallEndTime(StartTime, KeGetPcr()->StallScaleFactor, MicroSeconds);
 #endif
 
     /* Loop until time is elapsed */
@@ -213,6 +342,17 @@ HalCalibratePerformanceCounter(
     IN volatile PLONG Count,
     IN ULONGLONG NewCount)
 {
+#ifdef _M_AMD64
+    /* The counters already agree: just wait for all the processors to come */
+    if (Count != NULL)
+    {
+        _InterlockedDecrement(Count);
+        while (*Count != 0)
+        {
+            YieldProcessor();
+        }
+    }
+#else
     ULONG_PTR Flags;
     INT CpuInfo[4];
     LONGLONG Last;
@@ -260,5 +400,6 @@ HalCalibratePerformanceCounter(
     }
 
     __writeeflags(Flags);
+#endif
 }
 

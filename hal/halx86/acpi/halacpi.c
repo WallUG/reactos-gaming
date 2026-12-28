@@ -764,6 +764,48 @@ HalpAcpiTableCacheInit(IN PLOADER_PARAMETER_BLOCK LoaderBlock)
     return Status;
 }
 
+/*
+ * Gives the port of the PM timer, and the bits of it that count.
+ * Taken from LiberNT.
+ */
+BOOLEAN
+NTAPI
+HalpGetPmTimer(
+    _Out_ PULONG Port,
+    _Out_ PULONG Mask)
+{
+    PFADT Fadt = &HalpFixedAcpiDescTable;
+    ULONGLONG Address;
+
+    /* The fixed PM timer is optional, including on hardware-reduced ACPI */
+    if ((Fadt->Header.Length < RTL_SIZEOF_THROUGH_FIELD(FADT, flags)) ||
+        (Fadt->flags & (1UL << 20)) ||
+        (Fadt->pm_tmr_len != sizeof(ULONG)))
+    {
+        return FALSE;
+    }
+
+    Address = Fadt->pm_tmr_blk_io_port;
+    if ((Fadt->Header.Length >= RTL_SIZEOF_THROUGH_FIELD(FADT, x_pm_tmr_blk)) &&
+        (Fadt->x_pm_tmr_blk.Address.QuadPart != 0))
+    {
+        /* The extended address goes first. Only a port is of use here. */
+        if ((Fadt->x_pm_tmr_blk.AddressSpaceID != 1) ||
+            (Fadt->x_pm_tmr_blk.BitOffset != 0))
+        {
+            return FALSE;
+        }
+        Address = Fadt->x_pm_tmr_blk.Address.QuadPart;
+    }
+
+    if (!Address || (Address > 0xFFFC))
+        return FALSE;
+
+    *Port = (ULONG)Address;
+    *Mask = (Fadt->flags & ACPI_TMR_VAL_EXT) ? MAXULONG : 0x00FFFFFF;
+    return TRUE;
+}
+
 VOID
 NTAPI
 HaliAcpiTimerInit(IN ULONG TimerPort,

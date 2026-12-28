@@ -644,3 +644,10 @@ extern IDTUsageFlags HalpIDTUsageFlags[MAXIMUM_IDTVECTOR+1];
 
 extern BOOLEAN HalBootViaEfi;
 extern const USHORT HalpBuildType;
+extern ULONG HalpStallScaleFactor;
+
+BOOLEAN
+NTAPI
+HalpGetPmTimer(
+    _Out_ PULONG Port,
+    _Out_ PULONG Mask);
