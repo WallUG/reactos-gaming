@@ -200,6 +200,127 @@ RaiseInFinally(
     return Status;
 }
 
+/* A jump out of the tried code runs the termination handler, which has to see
+ * what the tried code did */
+static
+DECLSPEC_NOINLINE
+ULONG
+ReturnFromTriedCode(
+    _In_ ULONG Value,
+    _In_ ULONG Limit,
+    _Out_ PULONG Seen)
+{
+    ULONG Result = 0;
+
+    _SEH2_TRY
+    {
+        Result = Value * 3;
+        if (Value > Limit)
+            _SEH2_YIELD(return Result);
+        Result++;
+    }
+    _SEH2_FINALLY
+    {
+        *Seen = Result + (_SEH2_AbnormalTermination() ? 1000 : 0);
+    }
+    _SEH2_END;
+
+    return 0;
+}
+
+static
+DECLSPEC_NOINLINE
+ULONG
+LeaveNestedTriedCode(
+    _In_ ULONG Value,
+    _Out_ PULONG Order)
+{
+    *Order = 0;
+
+    _SEH2_TRY
+    {
+        _SEH2_TRY
+        {
+            if (Value & 1)
+                _SEH2_YIELD(goto Leave);
+            if (Value & 2)
+                _SEH2_YIELD(return 2);
+            *Order = 1;
+        }
+        _SEH2_FINALLY
+        {
+            *Order = *Order * 10 + 2;
+        }
+        _SEH2_END;
+
+        if (Value & 4)
+            _SEH2_YIELD(goto Leave);
+    }
+    _SEH2_FINALLY
+    {
+        *Order = *Order * 10 + 3;
+    }
+    _SEH2_END;
+
+    return 0;
+
+Leave:
+    return 1;
+}
+
+static
+DECLSPEC_NOINLINE
+NTSTATUS
+RaiseInFinallyAfterReturn(
+    _Inout_ PULONG Runs)
+{
+    _SEH2_TRY
+    {
+        _SEH2_TRY
+        {
+            _SEH2_YIELD(return STATUS_SUCCESS);
+        }
+        _SEH2_FINALLY
+        {
+            (*Runs)++;
+            RaiseIfError(STATUS_NO_MEMORY);
+        }
+        _SEH2_END;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        _SEH2_YIELD(return _SEH2_GetExceptionCode());
+    }
+    _SEH2_END;
+
+    return STATUS_UNSUCCESSFUL;
+}
+
+/* What the jump leads to is not a part of the tried code */
+static
+DECLSPEC_NOINLINE
+VOID
+RaiseAfterLeaving(
+    _In_ BOOLEAN Raise,
+    _Inout_ PULONG Handled)
+{
+    _SEH2_TRY
+    {
+        if (Raise)
+            _SEH2_YIELD(goto Leave);
+        RaiseIfError(STATUS_UNSUCCESSFUL);
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        (*Handled)++;
+    }
+    _SEH2_END;
+    return;
+
+Leave:
+    RaiseIfError(STATUS_NO_MEMORY);
+}
+
 START_TEST(SehScopes)
 {
     ULONG Handled, Sum, FilterSum;
@@ -256,4 +377,42 @@ START_TEST(SehScopes)
     Status = RaiseInFinally(2000, &Sum);
     ok_hex(Status, STATUS_NO_MEMORY);
     ok_int(Sum, 2000);
+
+    Sum = 0;
+    ok_int(ReturnFromTriedCode(1, 10, &Sum), 0);
+    ok_int(Sum, 4);
+    ok_int(ReturnFromTriedCode(20, 10, &Sum), 60);
+    ok_int(Sum, 1060);
+
+    ok_int(LeaveNestedTriedCode(0, &Sum), 0);
+    ok_int(Sum, 123);
+    ok_int(LeaveNestedTriedCode(1, &Sum), 1);
+    ok_int(Sum, 23);
+    ok_int(LeaveNestedTriedCode(2, &Sum), 2);
+    ok_int(Sum, 23);
+    ok_int(LeaveNestedTriedCode(4, &Sum), 1);
+    ok_int(Sum, 123);
+
+    Sum = 0;
+    Status = RaiseInFinallyAfterReturn(&Sum);
+    ok_hex(Status, STATUS_NO_MEMORY);
+    ok_int(Sum, 1);
+
+    Handled = 0;
+    RaiseAfterLeaving(FALSE, &Handled);
+    ok_int(Handled, 1);
+
+    Handled = 0;
+    Status = STATUS_SUCCESS;
+    _SEH2_TRY
+    {
+        RaiseAfterLeaving(TRUE, &Handled);
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = _SEH2_GetExceptionCode();
+    }
+    _SEH2_END;
+    ok_int(Handled, 0);
+    ok_hex(Status, STATUS_NO_MEMORY);
 }

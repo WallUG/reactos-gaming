@@ -127,6 +127,7 @@ __asm__(
     __label__ __seh2$$begin_except__;                                               \
     __label__ __seh2$$begin_try__;                                                  \
     __label__ __seh2$$end_try__;                                                    \
+    __label__ __seh2$$exits__;                                                      \
     /*                                                                              \
      * We close the current SEH block for this function and install our own.        \
      * At this point GCC emitted its prologue, and if it saves more                 \
@@ -194,6 +195,7 @@ __seh2$$end_try__:(void)0;                                                      
         /* Protect us from emitting instructions to jump back to the filter function */         \
         enum                                                                                    \
         {                                                                                       \
+            __seh2$$funclet__ = 0,                                                              \
             __seh2$$abnormal_termination__ = 0                                                  \
         };                                                                                      \
         __seh2$$begin_except__:                                                                 \
@@ -217,6 +219,7 @@ __seh2$$begin_except__: __MINGW_ATTRIB_UNUSED;                                  
         __label__ __seh2$$begin_finally__;                                                  \
         __label__ __seh2$$leave_scope__;                                                    \
         __asm__ __volatile__ goto("" : : : : __seh2$$finally__);                            \
+        int __seh2$$funclet__;                                                              \
         int __seh2$$abnormal_termination__;                                                 \
         if (0)                                                                              \
         {                                                                                   \
@@ -243,15 +246,19 @@ __seh2$$begin_except__: __MINGW_ATTRIB_UNUSED;                                  
         /* Actually declare our finally funclet */                                          \
         __seh2$$begin_finally__:                                                            \
         __asm__ __volatile__(""                                                             \
-            : "=c" (__seh2$$abnormal_termination__));
+            : "=c" (__seh2$$funclet__));                                                    \
+        /* Our plugin adds here whether the tried code was left with a jump */              \
+        __seh2$$abnormal_termination__ = __seh2$$funclet__;
 
 #define _SEH2_END                                                                   \
         __seh2$$leave_scope__: __MINGW_ATTRIB_UNUSED;                               \
-        if (__seh2$$abnormal_termination__)                                         \
+        if (__seh2$$funclet__)                                                      \
         {                                                                           \
             __asm__("jmp __seh2_global_filter_func_exit");                          \
         }                                                                           \
     }                                                                               \
+    /* Our plugin resumes here the jumps that left the tried code */                \
+    __seh2$$exits__: __MINGW_ATTRIB_UNUSED;                                         \
 }
 
 #define _SEH2_GetExceptionInformation() ((struct _EXCEPTION_POINTERS*)__seh2$$exception_ptr__)

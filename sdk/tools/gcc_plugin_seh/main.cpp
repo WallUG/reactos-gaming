@@ -14,6 +14,9 @@
 #include <rtl.h>
 #include <cfghooks.h>
 #include <cfgrtl.h>
+#include <gimple.h>
+#include <gimple-iterator.h>
+#include <gimple-expr.h>
 #include <tree-pass.h>
 #include <context.h>
 #include <c-family/c-pragma.h>
@@ -22,6 +25,7 @@
 #include <iostream>
 #include <sstream>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 #include <cstdio>
 #include <cstring>
@@ -267,6 +271,316 @@ finish_seh_function(void* event_data, void* UNUSED user_data)
 }
 
 /*
+ * Takes the jumps that leave a tried code through its end.
+ *
+ * A return, a goto, a break or a continue in a tried code has to run the finally
+ * block before it goes on, but GCC sees nothing in the way and jumps over it.
+ * Each of them writes down where it was going to and ends the tried code. The
+ * finally block runs in line, with the values that the tried code left, and
+ * _SEH2_END sends the function where it was going to. This also applies to the
+ * scopes with a handler: what comes after the jump is not in the tried code, and
+ * pass_seh_layout could not tell.
+ */
+struct seh_region
+{
+    gimple* begin;      /* __seh2$$begin_try__ label */
+    gimple* end;        /* __seh2$$end_try__ label */
+    gimple* abnormal;   /* Assignment of __seh2$$abnormal_termination__ */
+    gimple* exits;      /* __seh2$$exits__ label */
+};
+
+static
+bool
+has_name(tree decl, const char* name)
+{
+    return (DECL_NAME(decl) != NULL_TREE) && (strcmp(IDENTIFIER_POINTER(DECL_NAME(decl)), name) == 0);
+}
+
+static
+gimple_stmt_iterator
+find_stmt(gimple_seq* seq, gimple* stmt)
+{
+    gimple_stmt_iterator gsi = gsi_start(*seq);
+
+    while (gsi_stmt(gsi) != stmt)
+        gsi_next(&gsi);
+
+    return gsi;
+}
+
+/* The cleanups and the C++ handlers have their own lists of statements */
+static
+std::vector<gimple_seq*>
+nested_stmts(gimple* stmt)
+{
+    switch (gimple_code(stmt))
+    {
+        case GIMPLE_TRY:
+            return {gimple_try_eval_ptr(stmt), gimple_try_cleanup_ptr(stmt)};
+        case GIMPLE_CATCH:
+            return {gimple_catch_handler_ptr(as_a<gcatch*>(stmt))};
+        default:
+            return {};
+    }
+}
+
+/* The scopes are nested, so the inner ones are complete before the outer ones */
+static
+std::vector<seh_region>
+find_seh_regions(gimple_seq* seq)
+{
+    std::vector<seh_region> regions, open;
+
+    for (gimple_stmt_iterator gsi = gsi_start(*seq); !gsi_end_p(gsi); gsi_next(&gsi))
+    {
+        gimple* stmt = gsi_stmt(gsi);
+
+        if (glabel* label_stmt = dyn_cast<glabel*>(stmt))
+        {
+            tree label = gimple_label_label(label_stmt);
+
+            if (has_name(label, "__seh2$$begin_try__"))
+            {
+                open.push_back({stmt, nullptr, nullptr, nullptr});
+            }
+            else if (!open.empty() && has_name(label, "__seh2$$end_try__"))
+            {
+                open.back().end = stmt;
+            }
+            else if (!open.empty() && has_name(label, "__seh2$$exits__"))
+            {
+                gcc_assert(open.back().end != nullptr);
+                open.back().exits = stmt;
+                regions.push_back(open.back());
+                open.pop_back();
+            }
+        }
+        else if (!open.empty() && is_gimple_assign(stmt))
+        {
+            tree lhs = gimple_assign_lhs(stmt);
+
+            if (VAR_P(lhs) && has_name(lhs, "__seh2$$abnormal_termination__"))
+                open.back().abnormal = stmt;
+        }
+    }
+    gcc_assert(open.empty());
+
+    return regions;
+}
+
+/* Calls FUNC for the statements from GSI up to END, and for the nested ones */
+template<typename T>
+static
+void
+walk_stmts(gimple_stmt_iterator gsi, gimple* end, T& func)
+{
+    for (; !gsi_end_p(gsi) && (gsi_stmt(gsi) != end); gsi_next(&gsi))
+    {
+        gimple* stmt = gsi_stmt(gsi);
+
+        func(stmt);
+        for (gimple_seq* nested : nested_stmts(stmt))
+            walk_stmts(gsi_start(*nested), nullptr, func);
+    }
+}
+
+struct seh_exit
+{
+    tree target;    /* Where the jump was going to */
+    tree label;     /* Where it goes now */
+};
+
+/* Redirects the jumps to the labels that are not in the tried code */
+struct seh_exit_finder
+{
+    std::unordered_set<tree> inside;
+    std::vector<seh_exit> exits;
+
+    tree redirect(tree target)
+    {
+        if ((target == NULL_TREE) || (TREE_CODE(target) != LABEL_DECL) || inside.count(target))
+            return target;
+
+        for (auto& exit : exits)
+        {
+            if (exit.target == target)
+                return exit.label;
+        }
+
+        exits.push_back({target, create_artificial_label(UNKNOWN_LOCATION)});
+        return exits.back().label;
+    }
+
+    void operator()(gimple* stmt)
+    {
+        switch (gimple_code(stmt))
+        {
+            case GIMPLE_GOTO:
+            {
+                ggoto* goto_stmt = as_a<ggoto*>(stmt);
+                gimple_goto_set_dest(goto_stmt, redirect(gimple_goto_dest(goto_stmt)));
+                break;
+            }
+
+            case GIMPLE_COND:
+            {
+                gcond* cond_stmt = as_a<gcond*>(stmt);
+                gimple_cond_set_true_label(cond_stmt, redirect(gimple_cond_true_label(cond_stmt)));
+                gimple_cond_set_false_label(cond_stmt, redirect(gimple_cond_false_label(cond_stmt)));
+                break;
+            }
+
+            case GIMPLE_SWITCH:
+            {
+                gswitch* switch_stmt = as_a<gswitch*>(stmt);
+                for (unsigned i = 0; i < gimple_switch_num_labels(switch_stmt); i++)
+                {
+                    tree label = gimple_switch_label(switch_stmt, i);
+                    CASE_LABEL(label) = redirect(CASE_LABEL(label));
+                }
+                break;
+            }
+
+            case GIMPLE_ASM:
+            {
+                gasm* asm_stmt = as_a<gasm*>(stmt);
+                for (unsigned i = 0; i < gimple_asm_nlabels(asm_stmt); i++)
+                {
+                    tree label = gimple_asm_label_op(asm_stmt, i);
+                    TREE_VALUE(label) = redirect(TREE_VALUE(label));
+                }
+                break;
+            }
+
+            default:
+                break;
+        }
+    }
+};
+
+static
+tree
+create_local(function* fun, tree type)
+{
+    tree var = create_tmp_var_raw(type, "seh_exit");
+
+    DECL_CONTEXT(var) = fun->decl;
+    if (TYPE_VOLATILE(type))
+    {
+        TREE_THIS_VOLATILE(var) = 1;
+        TREE_SIDE_EFFECTS(var) = 1;
+    }
+    add_local_decl(fun, var);
+
+    return var;
+}
+
+static
+void
+lower_seh_exits(function* fun, gimple_seq* seq)
+{
+    for (auto& region : find_seh_regions(seq))
+    {
+        seh_exit_finder finder;
+        auto add_label = [&finder](gimple* stmt)
+        {
+            if (glabel* label_stmt = dyn_cast<glabel*>(stmt))
+                finder.inside.insert(gimple_label_label(label_stmt));
+        };
+
+        walk_stmts(find_stmt(seq, region.begin), region.end, add_label);
+        walk_stmts(find_stmt(seq, region.begin), region.end, finder);
+        if (finder.exits.empty())
+            continue;
+
+        /* An exception does not change it: it is volatile so that GCC does not
+           move the assignment before a call that may raise one */
+        tree number = create_local(fun, build_qualified_type(integer_type_node, TYPE_QUAL_VOLATILE));
+        tree end_label = gimple_label_label(as_a<glabel*>(region.end));
+
+        gimple_stmt_iterator gsi = find_stmt(seq, region.begin);
+        gsi_insert_before(&gsi, gimple_build_assign(number, integer_zero_node), GSI_SAME_STMT);
+
+        gsi = find_stmt(seq, region.end);
+        gsi_insert_before(&gsi, gimple_build_goto(end_label), GSI_SAME_STMT);
+        for (size_t i = 0; i < finder.exits.size(); i++)
+        {
+            gsi_insert_before(&gsi, gimple_build_label(finder.exits[i].label), GSI_SAME_STMT);
+            gsi_insert_before(&gsi, gimple_build_assign(number, build_int_cst(integer_type_node, i + 1)), GSI_SAME_STMT);
+            gsi_insert_before(&gsi, gimple_build_goto(end_label), GSI_SAME_STMT);
+        }
+
+        /* This is an abnormal termination, though not an exception */
+        if (region.abnormal != nullptr)
+        {
+            tree abnormal = gimple_assign_lhs(region.abnormal);
+            tree value = create_local(fun, integer_type_node);
+
+            gsi = find_stmt(seq, region.abnormal);
+            gsi_insert_after(&gsi, gimple_build_assign(value, number), GSI_NEW_STMT);
+            gsi_insert_after(&gsi, gimple_build_assign(value, MIN_EXPR, value, integer_one_node), GSI_NEW_STMT);
+            gsi_insert_after(&gsi, gimple_build_assign(abnormal, BIT_IOR_EXPR, abnormal, value), GSI_NEW_STMT);
+        }
+
+        tree value = create_local(fun, integer_type_node);
+
+        gsi = find_stmt(seq, region.exits);
+        gsi_insert_after(&gsi, gimple_build_assign(value, number), GSI_NEW_STMT);
+        for (size_t i = 0; i < finder.exits.size(); i++)
+        {
+            tree next = create_artificial_label(UNKNOWN_LOCATION);
+
+            gsi_insert_after(&gsi,
+                             gimple_build_cond(EQ_EXPR,
+                                               value,
+                                               build_int_cst(integer_type_node, i + 1),
+                                               finder.exits[i].target,
+                                               next),
+                             GSI_NEW_STMT);
+            gsi_insert_after(&gsi, gimple_build_label(next), GSI_NEW_STMT);
+        }
+    }
+
+    for (gimple_stmt_iterator gsi = gsi_start(*seq); !gsi_end_p(gsi); gsi_next(&gsi))
+    {
+        for (gimple_seq* nested : nested_stmts(gsi_stmt(gsi)))
+            lower_seh_exits(fun, nested);
+    }
+}
+
+static const pass_data pass_data_seh_exits =
+{
+    GIMPLE_PASS,
+    "seh_exits",
+    OPTGROUP_NONE,
+    TV_NONE,
+    0, /* properties_required */
+    0, /* properties_provided */
+    0, /* properties_destroyed */
+    0, /* todo_flags_start */
+    0, /* todo_flags_finish */
+};
+
+class pass_seh_exits : public gimple_opt_pass
+{
+public:
+    pass_seh_exits(gcc::context* ctxt)
+        : gimple_opt_pass(pass_data_seh_exits, ctxt)
+    {
+    }
+
+    unsigned int execute(function* fun) override
+    {
+        gimple_seq body = gimple_body(fun->decl);
+
+        lower_seh_exits(fun, &body);
+        gimple_set_body(fun->decl, body);
+
+        return 0;
+    }
+};
+
+/*
  * Puts the blocks of each tried code next to each other.
  *
  * GCC knows nothing about our scopes. It moves the blocks that it deems unlikely,
@@ -488,13 +802,21 @@ int plugin_init(struct plugin_name_args   *info,  /* Argument infor */
         return 1;
     }
 
-    struct register_pass_info pass_info;
-    pass_info.pass = new pass_seh_layout(g);
-    pass_info.reference_pass_name = "bbro";
-    pass_info.ref_pass_instance_number = 1;
-    pass_info.pos_op = PASS_POS_INSERT_AFTER;
+    /* The returns are jumps and the scopes are gone, but there is no CFG yet */
+    struct register_pass_info exits_info;
+    exits_info.pass = new pass_seh_exits(g);
+    exits_info.reference_pass_name = "lower";
+    exits_info.ref_pass_instance_number = 1;
+    exits_info.pos_op = PASS_POS_INSERT_AFTER;
 
-    register_callback(info->base_name, PLUGIN_PASS_MANAGER_SETUP, NULL, &pass_info);
+    struct register_pass_info layout_info;
+    layout_info.pass = new pass_seh_layout(g);
+    layout_info.reference_pass_name = "bbro";
+    layout_info.ref_pass_instance_number = 1;
+    layout_info.pos_op = PASS_POS_INSERT_AFTER;
+
+    register_callback(info->base_name, PLUGIN_PASS_MANAGER_SETUP, NULL, &exits_info);
+    register_callback(info->base_name, PLUGIN_PASS_MANAGER_SETUP, NULL, &layout_info);
     register_callback(info->base_name, PLUGIN_PRAGMAS, register_seh_pragmas, NULL);
     register_callback(info->base_name, PLUGIN_FINISH_PARSE_FUNCTION, finish_seh_function, NULL);
 
