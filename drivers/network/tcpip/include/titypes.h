@@ -314,6 +314,7 @@ typedef struct _TI_QUERY_CONTEXT {
     PMDL InputMdl;
     PMDL OutputMdl;
     TCP_REQUEST_QUERY_INFORMATION_EX QueryInfo;
+    ULONG ContextOffset;    /* Of Context in the request of the caller */
 } TI_QUERY_CONTEXT, *PTI_QUERY_CONTEXT;
 
 /* EOF */
