@@ -16,10 +16,6 @@
 #include <debug.h>
 
 LARGE_INTEGER HalpCpuClockFrequency = {{INITIAL_STALL_COUNT * 1000000}};
-#ifndef _M_AMD64
-static volatile LONGLONG HalpLastPerformanceCounter = 0;
-static LONGLONG HalpTscDelta[MAXIMUM_PROCESSORS];
-#endif
 
 UCHAR TscCalibrationPhase;
 ULONG64 TscCalibrationArray[NUM_SAMPLES];
@@ -33,7 +29,6 @@ ULONG64 TscCalibrationArray[NUM_SAMPLES];
 
 /* PRIVATE FUNCTIONS *********************************************************/
 
-#ifdef _M_AMD64
 static
 ULONG64
 HalpReadOrderedTsc(VOID)
@@ -108,7 +103,6 @@ HalpCalibrateTscWithPmTimer(
     *Frequency = Samples[1];
     return TRUE;
 }
-#endif
 
 static
 ULONG64
@@ -143,9 +137,7 @@ HalpInitializeTsc(VOID)
     ULONG_PTR Flags;
     PVOID PreviousHandler;
     UCHAR RegisterA, RegisterB;
-#ifdef _M_AMD64
     ULONG64 Frequency;
-#endif
 
     /* Check if the CPU supports RDTSC */
     if (!(KeGetCurrentPrcb()->FeatureBits & KF_RDTSC))
@@ -157,14 +149,12 @@ HalpInitializeTsc(VOID)
     Flags = __readeflags();
     _disable();
 
-#ifdef _M_AMD64
     if (HalpCalibrateTscWithPmTimer(&Frequency))
     {
         HalpCpuClockFrequency.QuadPart = Frequency;
         __writeeflags(Flags);
         return;
     }
-#endif
 
     /* Enable the periodic interrupt in the CMOS */
     RegisterB = HalpReadCmos(RTC_REGISTER_B);
@@ -181,13 +171,8 @@ HalpInitializeTsc(VOID)
     /* Set the calibration ISR */
     KeRegisterInterruptHandler(APIC_CLOCK_VECTOR, TscCalibrationISR);
 
-#ifndef _M_AMD64
-    /* Reset TSC value to 0. Not in amd64: all the processors start with the same
-       value, and KeQueryPerformanceCounter relies on it. */
-    __writemsr(MSR_RDTSC, 0);
-    HalpLastPerformanceCounter = 0;
-    RtlZeroMemory(HalpTscDelta, sizeof(HalpTscDelta));
-#endif
+    /* The TSC is not written: all the processors start with the same value, and
+       KeQueryPerformanceCounter relies on it */
 
     /* Enable the timer interrupt */
     HalEnableSystemInterrupt(APIC_CLOCK_VECTOR, CLOCK_LEVEL, Latched);
@@ -237,7 +222,6 @@ HalpCalibrateStallExecution(VOID)
 
 /* PUBLIC FUNCTIONS ***********************************************************/
 
-#ifdef _M_AMD64
 /*
  * The TSC of the processors with x64 extensions does not depend on the clock
  * speed, and starts at the same time in all of them. The unit is that of the
@@ -265,52 +249,6 @@ KeQueryPerformanceCounter(
                       ((Tsc % Frequency) * HALP_PERFORMANCE_FREQUENCY) / Frequency;
     return Result;
 }
-#else
-LARGE_INTEGER
-NTAPI
-KeQueryPerformanceCounter(
-    OUT PLARGE_INTEGER PerformanceFrequency OPTIONAL)
-{
-    LARGE_INTEGER Result;
-    ULONG64 Current;
-    ULONG CpuNumber;
-
-    /* Make sure it's calibrated */
-    ASSERT(HalpCpuClockFrequency.QuadPart != 0);
-
-    /* Does the caller want the frequency? */
-    if (PerformanceFrequency)
-    {
-        /* Return tsc frequency */
-        *PerformanceFrequency = HalpCpuClockFrequency;
-    }
-
-    Current = __rdtsc();
-    CpuNumber = KeGetCurrentProcessorNumber();
-    if (CpuNumber < MAXIMUM_PROCESSORS)
-        Current += HalpTscDelta[CpuNumber];
-
-    for (;;)
-    {
-        LONGLONG Last = HalpLastPerformanceCounter;
-        if ((LONGLONG)Current <= Last)
-        {
-            Current = (ULONG64)Last;
-            break;
-        }
-
-        if (InterlockedCompareExchange64(&HalpLastPerformanceCounter,
-                                         (LONGLONG)Current,
-                                         Last) == Last)
-        {
-            break;
-        }
-    }
-
-    Result.QuadPart = Current;
-    return Result;
-}
-#endif
 
 VOID
 NTAPI
@@ -342,7 +280,6 @@ HalCalibratePerformanceCounter(
     IN volatile PLONG Count,
     IN ULONGLONG NewCount)
 {
-#ifdef _M_AMD64
     /* The counters already agree: just wait for all the processors to come */
     if (Count != NULL)
     {
@@ -352,54 +289,5 @@ HalCalibratePerformanceCounter(
             YieldProcessor();
         }
     }
-#else
-    ULONG_PTR Flags;
-    INT CpuInfo[4];
-    LONGLONG Last;
-
-    Flags = __readeflags();
-    _disable();
-
-    for (;;)
-    {
-        Last = HalpLastPerformanceCounter;
-        if (InterlockedCompareExchange64(&HalpLastPerformanceCounter,
-                                         (LONGLONG)NewCount,
-                                         Last) == Last)
-        {
-            break;
-        }
-    }
-
-    if (Count != NULL)
-    {
-        _InterlockedDecrement(Count);
-        while (*Count != 0)
-        {
-            YieldProcessor();
-        }
-    }
-
-    __cpuid(CpuInfo, 0);
-
-    if (KeGetCurrentPrcb()->FeatureBits & KF_RDTSC)
-    {
-        ULONG64 AfterTsc;
-        ULONG CpuNumber = KeGetCurrentProcessorNumber();
-
-        __writemsr(MSR_RDTSC, NewCount);
-        AfterTsc = __rdtsc();
-
-        if (CpuNumber < MAXIMUM_PROCESSORS)
-        {
-            if (NewCount >= 0x100000000ULL && AfterTsc < 0x100000000ULL)
-                HalpTscDelta[CpuNumber] = (LONGLONG)(NewCount - AfterTsc);
-            else
-                HalpTscDelta[CpuNumber] = 0;
-        }
-    }
-
-    __writeeflags(Flags);
-#endif
 }
 

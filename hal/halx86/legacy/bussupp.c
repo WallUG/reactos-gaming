@@ -1766,4 +1766,16 @@ HalTranslateBusAddress(IN INTERFACE_TYPE InterfaceType,
     }
 }
 
+/* Without ACPI nothing says where the PM timer is */
+CODE_SEG("INIT")
+BOOLEAN
+NTAPI
+HalpGetPmTimer(
+    _Out_ PULONG Port,
+    _Out_ PULONG Mask)
+{
+    *Port = *Mask = 0;
+    return FALSE;
+}
+
 /* EOF */
