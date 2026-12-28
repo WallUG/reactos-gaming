@@ -56,6 +56,9 @@ extern UNICODE_STRING CmVersionString;
 extern UNICODE_STRING CmCSDVersionString;
 extern CHAR NtBuildLab[];
 
+/* The firmware the system was booted from (BIOS or UEFI) */
+extern FIRMWARE_TYPE ExpFirmwareType;
+
 /*
  * WinDBG Debugger Worker State Machine data (see dbgctrl.c)
  */

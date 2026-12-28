@@ -2976,6 +2976,23 @@ QSI_DEF(SystemProcessorIdleCycleTimeInformation)
     return STATUS_SUCCESS;
 }
 
+/* Class 90 - Boot environment */
+QSI_DEF(SystemBootEnvironmentInformation)
+{
+    PSYSTEM_BOOT_ENVIRONMENT_INFORMATION BootInfo = Buffer;
+
+    /* The structure grew after NT 6.0: a bigger buffer is a newer program */
+    *ReqSize = sizeof(*BootInfo);
+    if (Size < *ReqSize)
+        return STATUS_INFO_LENGTH_MISMATCH;
+
+    /* FreeLdr does not hand over the identifier of the boot entry */
+    RtlZeroMemory(Buffer, Size);
+    BootInfo->FirmwareType = ExpFirmwareType;
+
+    return STATUS_SUCCESS;
+}
+
 /* Class 105 - Processor Brand String */
 QSI_DEF(SystemProcessorBrandString)
 {
@@ -3108,6 +3125,7 @@ CallQS[] =
     // Vista and later
     SI_QX(SystemModuleInformationEx),
     SI_QX(SystemProcessorIdleCycleTimeInformation),
+    SI_QX(SystemBootEnvironmentInformation),
     SI_QX(SystemProcessorBrandString),
 };
 

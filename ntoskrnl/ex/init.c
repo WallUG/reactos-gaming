@@ -71,6 +71,7 @@ BOOLEAN IoRemoteBootClient;
 ULONG InitSafeBootMode;
 BOOLEAN InitIsWinPEMode, InitWinPEModeType;
 BOOLEAN SosEnabled; // Used by driver.c!IopDisplayLoadingMessage()
+FIRMWARE_TYPE ExpFirmwareType = FirmwareTypeUnknown;
 
 /* NT Boot Path */
 UNICODE_STRING NtSystemRoot;
@@ -998,6 +999,10 @@ ExpInitializeExecutive(IN ULONG Cpu,
 
     /* Set phase to 0 */
     ExpInitializationPhase = 0;
+
+    /* Remember the kind of firmware we were booted from */
+    ExpFirmwareType = LoaderBlock->FirmwareInformation.FirmwareTypeEfi ?
+                      FirmwareTypeUefi : FirmwareTypeBios;
 
     /* Get boot command line */
     CommandLine = LoaderBlock->LoadOptions;
