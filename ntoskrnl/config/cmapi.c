@@ -2637,8 +2637,8 @@ CmSaveKey(IN PCM_KEY_CONTROL_BLOCK Kcb,
 {
 #if DBG
     CM_CHECK_REGISTRY_STATUS CheckStatus;
-    PCMHIVE HiveToValidate = NULL;
 #endif
+    PCMHIVE SourceHive;
     NTSTATUS Status = STATUS_SUCCESS;
     PCMHIVE KeyHive = NULL;
     PAGED_CODE();
@@ -2649,10 +2649,10 @@ CmSaveKey(IN PCM_KEY_CONTROL_BLOCK Kcb,
     CmpLockRegistry();
     CmpAcquireKcbLockShared(Kcb);
 
-#if DBG
-    /* Get the hive for validation */
-    HiveToValidate = (PCMHIVE)Kcb->KeyHive;
-#endif
+    /* Others write in the rest of the hive with the registry lock shared. The keys
+       below this one, and the cells that all of them share, have to stay still. */
+    SourceHive = CONTAINING_RECORD(Kcb->KeyHive, CMHIVE, Hive);
+    CmpLockHiveFlusherExclusive(SourceHive);
 
     if (Kcb->Delete)
     {
@@ -2670,7 +2670,7 @@ CmSaveKey(IN PCM_KEY_CONTROL_BLOCK Kcb,
 
 #if DBG
     /* Make sure this control block has a sane hive */
-    CheckStatus = CmCheckRegistry(HiveToValidate, CM_CHECK_REGISTRY_DONT_PURGE_VOLATILES | CM_CHECK_REGISTRY_VALIDATE_HIVE);
+    CheckStatus = CmCheckRegistry(SourceHive, CM_CHECK_REGISTRY_DONT_PURGE_VOLATILES | CM_CHECK_REGISTRY_VALIDATE_HIVE);
     ASSERT(CM_CHECK_REGISTRY_SUCCESS(CheckStatus));
 #endif
 
@@ -2700,7 +2700,7 @@ CmSaveKey(IN PCM_KEY_CONTROL_BLOCK Kcb,
     KeyHive->FileHandles[HFILE_TYPE_PRIMARY] = FileHandle;
 
     /* Dump the hive into the file */
-    HvWriteHive(&KeyHive->Hive);
+    if (!HvWriteHive(&KeyHive->Hive)) Status = STATUS_REGISTRY_IO_FAILED;
 
 Cleanup:
 
@@ -2711,12 +2711,13 @@ Cleanup:
     if (NT_SUCCESS(Status))
     {
         /* Before we say goodbye, make sure the hive is still OK */
-        CheckStatus = CmCheckRegistry(HiveToValidate, CM_CHECK_REGISTRY_DONT_PURGE_VOLATILES | CM_CHECK_REGISTRY_VALIDATE_HIVE);
+        CheckStatus = CmCheckRegistry(SourceHive, CM_CHECK_REGISTRY_DONT_PURGE_VOLATILES | CM_CHECK_REGISTRY_VALIDATE_HIVE);
         ASSERT(CM_CHECK_REGISTRY_SUCCESS(CheckStatus));
     }
 #endif
 
     /* Release the locks */
+    CmpUnlockHiveFlusher(SourceHive);
     CmpReleaseKcbLock(Kcb);
     CmpUnlockRegistry();
 
@@ -2731,9 +2732,8 @@ CmSaveMergedKeys(IN PCM_KEY_CONTROL_BLOCK HighKcb,
 {
 #if DBG
     CM_CHECK_REGISTRY_STATUS CheckStatus;
-    PCMHIVE LowHiveToValidate = NULL;
-    PCMHIVE HighHiveToValidate = NULL;
 #endif
+    PCMHIVE LowHive, HighHive;
     PCMHIVE KeyHive = NULL;
     NTSTATUS Status = STATUS_SUCCESS;
 
@@ -2746,11 +2746,11 @@ CmSaveMergedKeys(IN PCM_KEY_CONTROL_BLOCK HighKcb,
     CmpAcquireKcbLockShared(HighKcb);
     CmpAcquireKcbLockShared(LowKcb);
 
-#if DBG
-    /* Get the high and low hives for validation */
-    HighHiveToValidate = (PCMHIVE)HighKcb->KeyHive;
-    LowHiveToValidate = (PCMHIVE)LowKcb->KeyHive;
-#endif
+    /* Nobody can write in the hives meanwhile, like in CmSaveKey. Everybody takes two in this order. */
+    HighHive = CONTAINING_RECORD(HighKcb->KeyHive, CMHIVE, Hive);
+    LowHive = CONTAINING_RECORD(LowKcb->KeyHive, CMHIVE, Hive);
+    CmpLockHiveFlusherExclusive(min(HighHive, LowHive));
+    if (HighHive != LowHive) CmpLockHiveFlusherExclusive(max(HighHive, LowHive));
 
     if (LowKcb->Delete || HighKcb->Delete)
     {
@@ -2761,9 +2761,9 @@ CmSaveMergedKeys(IN PCM_KEY_CONTROL_BLOCK HighKcb,
 
 #if DBG
     /* Make sure that both the high and low precedence hives are OK */
-    CheckStatus = CmCheckRegistry(HighHiveToValidate, CM_CHECK_REGISTRY_DONT_PURGE_VOLATILES | CM_CHECK_REGISTRY_VALIDATE_HIVE);
+    CheckStatus = CmCheckRegistry(HighHive, CM_CHECK_REGISTRY_DONT_PURGE_VOLATILES | CM_CHECK_REGISTRY_VALIDATE_HIVE);
     ASSERT(CM_CHECK_REGISTRY_SUCCESS(CheckStatus));
-    CheckStatus = CmCheckRegistry(LowHiveToValidate, CM_CHECK_REGISTRY_DONT_PURGE_VOLATILES | CM_CHECK_REGISTRY_VALIDATE_HIVE);
+    CheckStatus = CmCheckRegistry(LowHive, CM_CHECK_REGISTRY_DONT_PURGE_VOLATILES | CM_CHECK_REGISTRY_VALIDATE_HIVE);
     ASSERT(CM_CHECK_REGISTRY_SUCCESS(CheckStatus));
 #endif
 
@@ -2804,7 +2804,7 @@ CmSaveMergedKeys(IN PCM_KEY_CONTROL_BLOCK HighKcb,
     KeyHive->FileHandles[HFILE_TYPE_PRIMARY] = FileHandle;
 
     /* Dump the hive into the file */
-    HvWriteHive(&KeyHive->Hive);
+    if (!HvWriteHive(&KeyHive->Hive)) Status = STATUS_REGISTRY_IO_FAILED;
 
 done:
     /* Free the hive */
@@ -2815,14 +2815,16 @@ done:
     if (NT_SUCCESS(Status))
     {
         /* Check those hives again before we say goodbye */
-        CheckStatus = CmCheckRegistry(HighHiveToValidate, CM_CHECK_REGISTRY_DONT_PURGE_VOLATILES | CM_CHECK_REGISTRY_VALIDATE_HIVE);
+        CheckStatus = CmCheckRegistry(HighHive, CM_CHECK_REGISTRY_DONT_PURGE_VOLATILES | CM_CHECK_REGISTRY_VALIDATE_HIVE);
         ASSERT(CM_CHECK_REGISTRY_SUCCESS(CheckStatus));
-        CheckStatus = CmCheckRegistry(LowHiveToValidate, CM_CHECK_REGISTRY_DONT_PURGE_VOLATILES | CM_CHECK_REGISTRY_VALIDATE_HIVE);
+        CheckStatus = CmCheckRegistry(LowHive, CM_CHECK_REGISTRY_DONT_PURGE_VOLATILES | CM_CHECK_REGISTRY_VALIDATE_HIVE);
         ASSERT(CM_CHECK_REGISTRY_SUCCESS(CheckStatus));
     }
 #endif
 
     /* Release the locks */
+    if (HighHive != LowHive) CmpUnlockHiveFlusher(LowHive);
+    CmpUnlockHiveFlusher(HighHive);
     CmpReleaseKcbLock(LowKcb);
     CmpReleaseKcbLock(HighKcb);
     CmpUnlockRegistry();
