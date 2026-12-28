@@ -142,7 +142,12 @@ typedef struct STRUCT(_PEB)
     ULONG TlsBitmapBits[2];
     PTR(PVOID) ReadOnlySharedMemoryBase;
 #if (NTDDI_VERSION >= NTDDI_LONGHORN)
-    PTR(PVOID) HotpatchInformation;
+    /* ReactOS keeps here the heap of the shared section of CSRSS, as NT 5.2 */
+    union
+    {
+        PTR(PVOID) HotpatchInformation;
+        PTR(PVOID) ReadOnlySharedMemoryHeap;
+    };
 #else
     PTR(PVOID) ReadOnlySharedMemoryHeap;
 #endif
@@ -383,7 +388,14 @@ typedef struct STRUCT(_TEB)
     };
 #elif (NTDDI_VERSION >= NTDDI_LONGHORN)
     BOOLEAN                SpareBool0;
-    BOOLEAN                SpareBool1;
+    /* Windows NT 6.0 calls this byte SpareBool1, the ReactOS kernel still
+     * reads NT 5.2's FreeStackOnTermination from it. Both names are available
+     * at the same offset. */
+    union
+    {
+        BOOLEAN            SpareBool1;
+        BOOLEAN            FreeStackOnTermination;
+    };
     BOOLEAN                SpareBool2;
     UCHAR                  IdealProcessor;
 #else
@@ -491,7 +503,13 @@ typedef struct STRUCT(_TEB)
 #elif (NTDDI_VERSION >= NTDDI_WIN7)
     ULONG SpareUlong0;
 #elif (NTDDI_VERSION >= NTDDI_LONGHORN)
-    ULONG ProcessRundown;
+    /* WoW64 of ReactOS uses the Windows 10 runtime, which reads its offset
+     * between the two TEBs from this place */
+    union
+    {
+        ULONG ProcessRundown;
+        LONG WowTebOffset;
+    };
 #endif
 
 #if (NTDDI_VERSION >= NTDDI_WIN7)

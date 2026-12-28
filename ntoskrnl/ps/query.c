@@ -2588,7 +2588,7 @@ NtSetInformationThread(
                 break;
 
             /* Get the process */
-            Process = Thread->ThreadsProcess;
+            Process = THREAD_TO_PROCESS(Thread);
 
             /* Try to acquire rundown */
             if (ExAcquireRundownProtection(&Process->RundownProtect))
@@ -2864,7 +2864,7 @@ NtSetInformationThread(
             }
 
             /* Get the process */
-            Process = Thread->ThreadsProcess;
+            Process = THREAD_TO_PROCESS(Thread);
 
             /* Loop the threads */
             ProcThread = PsGetNextProcessThread(Process, NULL);
@@ -3378,9 +3378,9 @@ NtQueryInformationThread(
             _SEH2_TRY
             {
                 /* Return whether or not we are the last thread */
-                *(PULONG)ThreadInformation = ((Thread->ThreadsProcess->
+                *(PULONG)ThreadInformation = ((THREAD_TO_PROCESS(Thread)->
                                                ThreadListHead.Flink->Flink ==
-                                               &Thread->ThreadsProcess->
+                                               &THREAD_TO_PROCESS(Thread)->
                                                ThreadListHead) ?
                                               TRUE : FALSE);
             }

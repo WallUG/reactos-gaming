@@ -16,7 +16,7 @@
 KAFFINITY KeActiveProcessors = 0;
 
 /* Number of processors */
-CCHAR KeNumberProcessors = 0;
+volatile CCHAR KeNumberProcessors = 0;
 
 /* Theoretical maximum number of processors that can be handled.
  * Set once at run-time. Returned by KeQueryMaximumProcessorCount() and

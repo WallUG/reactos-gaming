@@ -3,7 +3,7 @@
 # behind an NDIS 6.0 miniport interface, to exercise ndis.sys's NDIS 6 support on the
 # e1000 that QEMU emulates. Not installed by setup: tools/nt6 binds it to the device.
 
-remove_definitions(-D_WIN32_WINNT=0x502)
+remove_definitions(-D_WIN32_WINNT=${REACTOS_TARGET_NT})
 add_definitions(
     -D_WIN32_WINNT=0x600
     -DNDIS60_MINIPORT

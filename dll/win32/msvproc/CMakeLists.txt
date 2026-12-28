@@ -2,7 +2,7 @@
 include_directories(${REACTOS_SOURCE_DIR}/sdk/lib/3rdparty/ffmpeg/compat)
 include_directories(${REACTOS_SOURCE_DIR}/sdk/lib/3rdparty/ffmpeg/)
 
-remove_definitions(-D_WIN32_WINNT=0x502)
+remove_definitions(-D_WIN32_WINNT=${REACTOS_TARGET_NT})
 add_definitions(-D_WIN32_WINNT=0x600 -DUSE_NEW_WINE_REGISTER_RESOURCES)
 spec2def(msvproc.dll msvproc.spec ADD_IMPORTLIB)
 

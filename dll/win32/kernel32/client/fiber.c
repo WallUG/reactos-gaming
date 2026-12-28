@@ -19,9 +19,9 @@ C_ASSERT(FIELD_OFFSET(FIBER, StackBase) == 0x08);
 C_ASSERT(FIELD_OFFSET(FIBER, StackLimit) == 0x0C);
 C_ASSERT(FIELD_OFFSET(FIBER, DeallocationStack) == 0x10);
 C_ASSERT(FIELD_OFFSET(FIBER, FiberContext) == 0x14);
-C_ASSERT(FIELD_OFFSET(FIBER, GuaranteedStackBytes) == 0x2E0);
-C_ASSERT(FIELD_OFFSET(FIBER, FlsData) == 0x2E4);
-C_ASSERT(FIELD_OFFSET(FIBER, ActivationContextStackPointer) == 0x2E8);
+C_ASSERT(FIELD_OFFSET(FIBER, ActivationContextStackPointer) == 0x2E4);
+C_ASSERT(FIELD_OFFSET(FIBER, FlsData) == 0x2E8);
+C_ASSERT(FIELD_OFFSET(FIBER, GuaranteedStackBytes) == 0x2EC);
 C_ASSERT(RTL_FLS_MAXIMUM_AVAILABLE == FLS_MAXIMUM_AVAILABLE);
 #endif // _M_IX86
 
@@ -69,7 +69,7 @@ ConvertFiberToThread(VOID)
 
     /* Check if the thread is already not a fiber */
     Teb = NtCurrentTeb();
-    if (!Teb->HasFiberData)
+    if (!Teb->DbgHasFiberData)
     {
         /* Fail */
         SetLastError(ERROR_ALREADY_THREAD);
@@ -77,7 +77,7 @@ ConvertFiberToThread(VOID)
     }
 
     /* This thread won't run a fiber anymore */
-    Teb->HasFiberData = FALSE;
+    Teb->DbgHasFiberData = FALSE;
     FiberData = Teb->NtTib.FiberData;
     Teb->NtTib.FiberData = NULL;
 
@@ -113,7 +113,7 @@ ConvertThreadToFiberEx(_In_opt_ LPVOID lpParameter,
 
     /* Are we already a fiber? */
     Teb = NtCurrentTeb();
-    if (Teb->HasFiberData)
+    if (Teb->DbgHasFiberData)
     {
         /* Fail */
         SetLastError(ERROR_ALREADY_FIBER);
@@ -148,7 +148,7 @@ ConvertThreadToFiberEx(_In_opt_ LPVOID lpParameter,
 
     /* Associate the fiber to the current thread */
     Teb->NtTib.FiberData = Fiber;
-    Teb->HasFiberData = TRUE;
+    Teb->DbgHasFiberData = TRUE;
 
     /* Return opaque fiber data */
     return (LPVOID)Fiber;
@@ -296,7 +296,7 @@ DeleteFiber(_In_ LPVOID lpFiber)
     /* Are we deleting ourselves? */
     Teb = NtCurrentTeb();
     Fiber = (PFIBER)lpFiber;
-    if ((Teb->HasFiberData) &&
+    if ((Teb->DbgHasFiberData) &&
         (Teb->NtTib.FiberData == Fiber))
     {
         /* Just exit */
@@ -330,7 +330,7 @@ WINAPI
 IsThreadAFiber(VOID)
 {
     /* Return flag in the TEB */
-    return NtCurrentTeb()->HasFiberData;
+    return NtCurrentTeb()->DbgHasFiberData;
 }
 
 /*

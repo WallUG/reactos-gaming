@@ -2,7 +2,7 @@
 include_directories(../include)
 
 # WDDM headers require the Vista SDK level, the tree defaults to 0x502.
-remove_definitions(-D_WIN32_WINNT=0x502)
+remove_definitions(-D_WIN32_WINNT=${REACTOS_TARGET_NT})
 add_definitions(-D_WIN32_WINNT=0x600)
 
 #

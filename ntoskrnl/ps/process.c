@@ -504,6 +504,10 @@ PspCreateProcess(OUT PHANDLE ProcessHandle,
     /* Initialize the job process list entry */
     InitializeListHead(&Process->JobLinks);
 
+    /* Setup the ALPC state */
+    ExInitializePushLock(&Process->AlpcContext.Lock);
+    InitializeListHead(&Process->AlpcContext.ViewListHead);
+
     /* Set up the Quota Block from the Parent */
     PspInheritQuota(Process, Parent);
 
@@ -755,8 +759,8 @@ PspCreateProcess(OUT PHANDLE ProcessHandle,
 
 #if MI_TRACE_PFNS
     /* Copy the process name now that we have it */
-    memcpy(MiGetPfnEntry(Process->Pcb.DirectoryTableBase[0] >> PAGE_SHIFT)->ProcessName, Process->ImageFileName, 16);
-    if (Process->Pcb.DirectoryTableBase[1]) memcpy(MiGetPfnEntry(Process->Pcb.DirectoryTableBase[1] >> PAGE_SHIFT)->ProcessName, Process->ImageFileName, 16);
+    memcpy(MiGetPfnEntry(Process->Pcb.DirectoryTableBase >> PAGE_SHIFT)->ProcessName, Process->ImageFileName, 16);
+    if (Process->Pcb.DirectoryTableBaseArray[1]) memcpy(MiGetPfnEntry(Process->Pcb.DirectoryTableBaseArray[1] >> PAGE_SHIFT)->ProcessName, Process->ImageFileName, 16);
     if (Process->WorkingSetPage) memcpy(MiGetPfnEntry(Process->WorkingSetPage)->ProcessName, Process->ImageFileName, 16);
 #endif
 
@@ -1105,7 +1109,7 @@ PsLookupProcessThreadByCid(IN PCLIENT_ID Cid,
                 if (Process)
                 {
                     /* Return it and reference it */
-                    *Process = FoundThread->ThreadsProcess;
+                    *Process = THREAD_TO_PROCESS(FoundThread);
                     ObReferenceObject(*Process);
                 }
             }

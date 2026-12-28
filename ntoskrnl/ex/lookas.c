@@ -23,6 +23,9 @@ LIST_ENTRY ExPoolLookasideListHead;
 GENERAL_LOOKASIDE ExpSmallNPagedPoolLookasideLists[NUMBER_POOL_LOOKASIDE_LISTS];
 GENERAL_LOOKASIDE ExpSmallPagedPoolLookasideLists[NUMBER_POOL_LOOKASIDE_LISTS];
 
+/* The size unit of the pool blocks */
+#define POOL_LOOKASIDE_BLOCK_SIZE   (2 * sizeof(PVOID))
+
 /* PRIVATE FUNCTIONS *********************************************************/
 
 CODE_SEG("INIT")
@@ -53,34 +56,73 @@ ExInitializeSystemLookasideList(IN PGENERAL_LOOKASIDE List,
     List->LastAllocateHits = 0;
 }
 
+#ifdef _M_AMD64
+/* The amd64 PRCB of NT 6.0 contains the per-CPU pool lists */
+CODE_SEG("INIT")
+static
+VOID
+ExpInitPrcbPoolLookasideLists(
+    _Inout_ PKPRCB Prcb)
+{
+    ULONG i;
+
+    for (i = 0; i < NUMBER_POOL_LOOKASIDE_LISTS; i++)
+    {
+        ExInitializeSystemLookasideList((PGENERAL_LOOKASIDE)&Prcb->PPNPagedLookasideList[i],
+                                        NonPagedPool,
+                                        (i + 1) * POOL_LOOKASIDE_BLOCK_SIZE,
+                                        'looP',
+                                        256,
+                                        &ExPoolLookasideListHead);
+
+        ExInitializeSystemLookasideList((PGENERAL_LOOKASIDE)&Prcb->PPPagedLookasideList[i],
+                                        PagedPool,
+                                        (i + 1) * POOL_LOOKASIDE_BLOCK_SIZE,
+                                        'looP',
+                                        256,
+                                        &ExPoolLookasideListHead);
+    }
+}
+#endif
+
+/* Called twice for each CPU: before and after the pool is there */
 CODE_SEG("INIT")
 VOID
 NTAPI
 ExInitPoolLookasidePointers(VOID)
 {
-    ULONG i;
     PKPRCB Prcb = KeGetCurrentPrcb();
-    PGENERAL_LOOKASIDE Entry;
+    ULONG i;
 
-    /* Loop for all pool lists */
+    if (Prcb->Number == 0)
+    {
+        /* Empty lists of depth 0, which hold nothing until
+           ExpInitLookasideLists. The other CPUs find them in use */
+        for (i = 0; i < NUMBER_POOL_LOOKASIDE_LISTS; i++)
+        {
+            InitializeSListHead(&ExpSmallNPagedPoolLookasideLists[i].ListHead);
+            InitializeSListHead(&ExpSmallPagedPoolLookasideLists[i].ListHead);
+#ifdef _M_AMD64
+            InitializeSListHead(&Prcb->PPNPagedLookasideList[i].ListHead);
+            InitializeSListHead(&Prcb->PPPagedLookasideList[i].ListHead);
+#endif
+        }
+    }
+#ifdef _M_AMD64
+    else if (Prcb->PPNPagedLookasideList[0].MaximumDepth == 0)
+    {
+        ExpInitPrcbPoolLookasideLists(Prcb);
+    }
+#else
+    /* Bind the global lists to the PRCB */
     for (i = 0; i < NUMBER_POOL_LOOKASIDE_LISTS; i++)
     {
-        /* Initialize the non-paged list */
-        Entry = &ExpSmallNPagedPoolLookasideLists[i];
-        InitializeSListHead(&Entry->ListHead);
-
-        /* Bind to PRCB */
-        Prcb->PPNPagedLookasideList[i].P = Entry;
-        Prcb->PPNPagedLookasideList[i].L = Entry;
-
-        /* Initialize the paged list */
-        Entry = &ExpSmallPagedPoolLookasideLists[i];
-        InitializeSListHead(&Entry->ListHead);
-
-        /* Bind to PRCB */
-        Prcb->PPPagedLookasideList[i].P = Entry;
-        Prcb->PPPagedLookasideList[i].L = Entry;
+        Prcb->PPNPagedLookasideList[i].P = &ExpSmallNPagedPoolLookasideLists[i];
+        Prcb->PPNPagedLookasideList[i].L = &ExpSmallNPagedPoolLookasideLists[i];
+        Prcb->PPPagedLookasideList[i].P = &ExpSmallPagedPoolLookasideLists[i];
+        Prcb->PPPagedLookasideList[i].L = &ExpSmallPagedPoolLookasideLists[i];
     }
+#endif
 }
 
 CODE_SEG("INIT")
@@ -104,7 +146,7 @@ ExpInitLookasideLists(VOID)
         /* Initialize the non-paged list */
         ExInitializeSystemLookasideList(&ExpSmallNPagedPoolLookasideLists[i],
                                         NonPagedPool,
-                                        (i + 1) * 8,
+                                        (i + 1) * POOL_LOOKASIDE_BLOCK_SIZE,
                                         'looP',
                                         256,
                                         &ExPoolLookasideListHead);
@@ -112,11 +154,16 @@ ExpInitLookasideLists(VOID)
         /* Initialize the paged list */
         ExInitializeSystemLookasideList(&ExpSmallPagedPoolLookasideLists[i],
                                         PagedPool,
-                                        (i + 1) * 8,
+                                        (i + 1) * POOL_LOOKASIDE_BLOCK_SIZE,
                                         'looP',
                                         256,
                                         &ExPoolLookasideListHead);
     }
+
+#ifdef _M_AMD64
+    /* And the ones of the boot CPU. The others do it when they start */
+    ExpInitPrcbPoolLookasideLists(KeGetCurrentPrcb());
+#endif
 }
 
 /* PUBLIC FUNCTIONS **********************************************************/

@@ -39,7 +39,7 @@ PspUserThreadStartup(IN PKSTART_ROUTINE StartRoutine,
     Thread = PsGetCurrentThread();
 
     /* Check if the thread is dead */
-    if (Thread->DeadThread)
+    if (!Thread->ThreadInserted)
     {
         /* Remember that we're dead */
         DeadThread = TRUE;
@@ -53,7 +53,7 @@ PspUserThreadStartup(IN PKSTART_ROUTINE StartRoutine,
     }
 
     /* Check if this is a dead thread, or if we're hiding */
-    if (!(Thread->DeadThread) && !(Thread->HideFromDebugger))
+    if (!(DeadThread) && !(Thread->HideFromDebugger))
     {
         /* We're not, so notify the debugger */
         DbgkCreateThread(Thread, StartContext);
@@ -171,7 +171,7 @@ PspSystemThreadStartup(IN PKSTART_ROUTINE StartRoutine,
     /* Make sure the thread isn't gone */
     _SEH2_TRY
     {
-        if (!(Thread->Terminated) && !(Thread->DeadThread))
+        if (!(Thread->Terminated) && (Thread->ThreadInserted))
         {
             /* Call the Start Routine */
             StartRoutine(StartContext);
@@ -302,7 +302,7 @@ PspCreateThread(OUT PHANDLE ThreadHandle,
     Thread->ExitStatus = STATUS_PENDING;
 
     /* Set the Process CID */
-    Thread->ThreadsProcess = Process;
+    Thread->Tcb.Process = &Process->Pcb;
     Thread->Cid.UniqueProcess = Process->UniqueProcessId;
 
     /* Create Cid Handle */
@@ -465,7 +465,7 @@ PspCreateThread(OUT PHANDLE ThreadHandle,
     /* Check if the thread was ours, terminated and it was user mode */
     if ((Thread->Terminated) &&
         (ThreadContext) &&
-        (Thread->ThreadsProcess == Process))
+        (THREAD_TO_PROCESS(Thread) == Process))
     {
         /* Cleanup, we don't want to start it up and context switch */
         goto Quickie;
@@ -515,10 +515,8 @@ PspCreateThread(OUT PHANDLE ThreadHandle,
                                    &PsThreadType->TypeInfo.GenericMapping);
     if (!NT_SUCCESS(Status))
     {
-        /* Access state failed, thread is dead */
-        PspSetCrossThreadFlag(Thread, CT_DEAD_THREAD_BIT);
-
-        /* If we were suspended, wake it up */
+        /* Access state failed: the thread was never inserted, so it dies.
+           If we were suspended, wake it up */
         if (CreateSuspended) KeResumeThread(&Thread->Tcb);
 
         /* Dispatch thread */
@@ -552,10 +550,8 @@ PspCreateThread(OUT PHANDLE ThreadHandle,
         }
         _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
         {
-            /* Thread insertion failed, thread is dead */
-            PspSetCrossThreadFlag(Thread, CT_DEAD_THREAD_BIT);
-
-            /* If we were suspended, wake it up */
+            /* The thread is left as not inserted, so it dies.
+               If we were suspended, wake it up */
             if (CreateSuspended) KeResumeThread(&Thread->Tcb);
 
             /* Dispatch thread */
@@ -574,10 +570,8 @@ PspCreateThread(OUT PHANDLE ThreadHandle,
     }
     else
     {
-        /* Thread insertion failed, thread is dead */
-        PspSetCrossThreadFlag(Thread, CT_DEAD_THREAD_BIT);
-
-        /* If we were suspended, wake it up */
+        /* Thread insertion failed, so the thread dies.
+           If we were suspended, wake it up */
         if (CreateSuspended) KeResumeThread(&Thread->Tcb);
     }
 
@@ -586,7 +580,7 @@ PspCreateThread(OUT PHANDLE ThreadHandle,
     ASSERT(!(Thread->CreateTime.HighPart & 0xF0000000));
 
     /* Make sure the thread isn't dead */
-    if (!Thread->DeadThread)
+    if (NT_SUCCESS(Status))
     {
         /* Get the thread's SD */
         Status = ObGetObjectSecurity(Thread,
@@ -594,10 +588,8 @@ PspCreateThread(OUT PHANDLE ThreadHandle,
                                      &SdAllocated);
         if (!NT_SUCCESS(Status))
         {
-            /* Thread insertion failed, thread is dead */
-            PspSetCrossThreadFlag(Thread, CT_DEAD_THREAD_BIT);
-
-            /* If we were suspended, wake it up */
+            /* The thread is left as not inserted, so it dies.
+               If we were suspended, wake it up */
             if (CreateSuspended) KeResumeThread(&Thread->Tcb);
 
             /* Dispatch thread */
@@ -640,6 +632,10 @@ PspCreateThread(OUT PHANDLE ThreadHandle,
         Thread->GrantedAccess |= (THREAD_TERMINATE |
                                   THREAD_SET_INFORMATION |
                                   THREAD_QUERY_INFORMATION);
+
+        /* The thread is complete. Until this flag is set it counts as dead,
+           and it does not run before KeReadyThread */
+        PspSetCrossThreadFlag(Thread, CT_THREAD_INSERTED_BIT);
     }
     else
     {
@@ -808,7 +804,7 @@ PEPROCESS
 NTAPI
 PsGetThreadProcess(IN PETHREAD Thread)
 {
-    return Thread->ThreadsProcess;
+    return THREAD_TO_PROCESS(Thread);
 }
 
 /*
@@ -818,7 +814,7 @@ PEPROCESS
 NTAPI
 PsGetCurrentThreadProcess(VOID)
 {
-    return PsGetCurrentThread()->ThreadsProcess;
+    return THREAD_TO_PROCESS(PsGetCurrentThread());
 }
 
 /*
@@ -848,7 +844,7 @@ ULONG
 NTAPI
 PsGetThreadSessionId(IN PETHREAD Thread)
 {
-    return MmGetSessionId(Thread->ThreadsProcess);
+    return MmGetSessionId(THREAD_TO_PROCESS(Thread));
 }
 
 /*
@@ -1331,7 +1327,7 @@ NtGetNextThread(IN HANDLE ProcessHandle,
             return Status;
         }
 
-        if (Previous->ThreadsProcess != Process)
+        if (THREAD_TO_PROCESS(Previous) != Process)
         {
             ObDereferenceObject(Previous);
             ObDereferenceObject(Process);

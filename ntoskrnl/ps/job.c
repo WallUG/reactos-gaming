@@ -558,7 +558,7 @@ PspDeactivateProcessFromJobLocked(
 
     ASSERT(ExIsResourceAcquiredExclusiveLite(&Job->JobLock) != 0);
 
-    if (FlagOn(Process->JobStatus, PSP_JOB_NOT_REALLY_ACTIVE))
+    if (FlagOn(Process->Flags2, PSP_JOB_NOT_REALLY_ACTIVE))
     {
         return FALSE;
     }
@@ -567,7 +567,7 @@ PspDeactivateProcessFromJobLocked(
 
     Job->ActiveProcesses--;
 
-    InterlockedOr((PLONG)&Process->JobStatus, PSP_JOB_NOT_REALLY_ACTIVE);
+    InterlockedOr((PLONG)&Process->Flags2, PSP_JOB_NOT_REALLY_ACTIVE);
 
     return Job->ActiveProcesses == 0;
 }
@@ -704,7 +704,7 @@ PspTerminateProcessCallback(
        completed its active job transition */
     ExEnterCriticalRegionAndAcquireResourceExclusive(&Job->JobLock);
 
-    if (FlagOn(Process->JobStatus, PSP_JOB_NOT_REALLY_ACTIVE))
+    if (FlagOn(Process->Flags2, PSP_JOB_NOT_REALLY_ACTIVE))
     {
         goto Exit;
     }
@@ -1093,7 +1093,7 @@ PspSetJobLimitsBasicOrExtended(
      */
 
     /* Acquire the memory limits lock */
-    KeAcquireGuardedMutexUnsafe(&Job->MemoryLimitsLock);
+    ExAcquirePushLockExclusive(&Job->MemoryLimitsLock);
 
     if (ExtendedLimit->BasicLimitInformation.LimitFlags & JOB_OBJECT_LIMIT_PROCESS_MEMORY)
     {
@@ -1112,7 +1112,7 @@ PspSetJobLimitsBasicOrExtended(
 
     /* Release locks */
 
-    KeReleaseGuardedMutexUnsafe(&Job->MemoryLimitsLock);
+    ExReleasePushLockExclusive(&Job->MemoryLimitsLock);
 
 ExitFromBasicLimits:
 
@@ -1156,7 +1156,7 @@ PspAssociateCompletionPortCallback(
     ASSERT(ExIsResourceAcquiredExclusiveLite(&Job->JobLock) != 0);
 
     /* Ensure the process is active and has a valid unique process ID */
-    if (!FlagOn(Process->JobStatus, PSP_JOB_NOT_REALLY_ACTIVE) &&
+    if (!FlagOn(Process->Flags2, PSP_JOB_NOT_REALLY_ACTIVE) &&
         Process->UniqueProcessId)
     {
         (VOID)PspSendJobMessageLocked(Job,
@@ -1305,7 +1305,7 @@ PspQueryJobBasicAccountingInfo(
         PEPROCESS Process = CONTAINING_RECORD(NextEntry, EPROCESS, JobLinks);
 
         /* Skip folded accounting processes */
-        if (!FlagOn(Process->JobStatus, PSP_JOB_ACCOUNTING_FOLDED))
+        if (!FlagOn(Process->Flags2, PSP_JOB_ACCOUNTING_FOLDED))
         {
             KeQueryValuesProcess(&Process->Pcb, &Values);
 
@@ -1373,14 +1373,14 @@ PspQueryJobLimitInformation(
     /* If extended limits are requested, include memory limits */
     if (Extended)
     {
-        KeAcquireGuardedMutexUnsafe(&Job->MemoryLimitsLock);
+        ExAcquirePushLockExclusive(&Job->MemoryLimitsLock);
 
         ExtendedLimit->ProcessMemoryLimit = Job->ProcessMemoryLimit << PAGE_SHIFT;
         ExtendedLimit->JobMemoryLimit = Job->JobMemoryLimit << PAGE_SHIFT;
         ExtendedLimit->PeakProcessMemoryUsed = Job->PeakProcessMemoryUsed << PAGE_SHIFT;
         ExtendedLimit->PeakJobMemoryUsed = Job->PeakJobMemoryUsed << PAGE_SHIFT;
 
-        KeReleaseGuardedMutexUnsafe(&Job->MemoryLimitsLock);
+        ExReleasePushLockExclusive(&Job->MemoryLimitsLock);
 
         /* Zero out IoInfo to avoid kernel memory leaks */
         RtlZeroMemory(&ExtendedLimit->IoInfo, sizeof(ExtendedLimit->IoInfo));
@@ -1421,7 +1421,7 @@ PspQueryJobProcessIdListCallback(
     PPSP_QUERY_JOB_PROCESS_ID_CONTEXT QueryContext = (PPSP_QUERY_JOB_PROCESS_ID_CONTEXT)Context;
 
     /* Skip processes that are not really active */
-    if (FlagOn(Process->JobStatus, PSP_JOB_NOT_REALLY_ACTIVE))
+    if (FlagOn(Process->Flags2, PSP_JOB_NOT_REALLY_ACTIVE))
     {
         /* Continue to the next process */
         return STATUS_SUCCESS;
@@ -1662,7 +1662,7 @@ NtCreateJobObject(
     Job->SessionId = PsGetProcessSessionId(CurrentProcess);
 
     /* Initialize the job limits lock */
-    KeInitializeGuardedMutex(&Job->MemoryLimitsLock);
+    ExInitializePushLock(&Job->MemoryLimitsLock);
 
     /* Initialize the job lock */
     (VOID)ExInitializeResource(&Job->JobLock);

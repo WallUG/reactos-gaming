@@ -17,7 +17,6 @@ TOOLCHAIN_KEYS = [
     "ENABLE_ROSTESTS",
     "ENABLE_ROSAPPS",
     "GENERATE_DEPENDENCY_GRAPH",
-    "NT6_CONTRACTS",
     "NT6_PRODUCT_VERSION",
     "CMAKE_C_COMPILER",
     "CMAKE_CXX_COMPILER",
@@ -148,7 +147,6 @@ def configure(args, env, cache):
         f"-DENABLE_ROSTESTS={args.rostests}",
         f"-DENABLE_ROSAPPS={args.rosapps}",
         f"-DGENERATE_DEPENDENCY_GRAPH={args.graph}",
-        f"-DNT6_CONTRACTS={'ON' if args.nt6_contracts else 'OFF'}",
         f"-DNT6_PRODUCT_VERSION={'ON' if args.nt6_product_version else 'OFF'}",
     ]
     return run(command, env=env)
@@ -235,7 +233,6 @@ def main():
     parser.add_argument("--rostests", default="1")
     parser.add_argument("--rosapps", default="1")
     parser.add_argument("--graph", default="ON")
-    parser.add_argument("--nt6-contracts", action="store_true")
     parser.add_argument("--nt6-product-version", action="store_true")
     parser.add_argument("--configure", action="store_true")
     parser.add_argument("--reconfigure", action="store_true")
@@ -294,7 +291,6 @@ def main():
         )
         return 2
     for flag, key in (
-        (args.nt6_contracts, "NT6_CONTRACTS"),
         (args.nt6_product_version, "NT6_PRODUCT_VERSION"),
     ):
         wanted = "ON" if flag else "OFF"

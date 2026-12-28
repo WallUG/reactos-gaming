@@ -156,7 +156,7 @@ MmDeleteTeb(IN PEPROCESS Process,
     KeAttachProcess(&Process->Pcb);
 
     /* Lock the process address space */
-    KeAcquireGuardedMutex(&Process->AddressCreationLock);
+    MiAcquireAddressCreationLock(Process);
 
     /* Find the VAD, make sure it's a TEB VAD */
     Vad = MiLocateAddress(Teb);
@@ -197,7 +197,7 @@ MmDeleteTeb(IN PEPROCESS Process,
     }
 
     /* Release the address space lock */
-    KeReleaseGuardedMutex(&Process->AddressCreationLock);
+    MiReleaseAddressCreationLock(Process);
 
     /* Detach */
     KeDetachProcess();
@@ -1050,24 +1050,11 @@ MmCreateTeb(IN PEPROCESS Process,
             /* The TEB32 keeps the address of the native TEB in GdiBatchCount */
             Teb32->GdiBatchCount = PtrToUlong(Teb);
 
-            /*
-             * WowTebOffset: how the runtime goes from one TEB to the other.
-             * The NT 5.2 NDK view ends before it, so it is written at its
-             * Windows 10 place, past the end of the NDK structures.
-             */
-#if (NTDDI_VERSION >= NTDDI_WIN10)
+            /* WowTebOffset: how the runtime goes from one TEB to the other */
             C_ASSERT(FIELD_OFFSET(TEB, WowTebOffset) == WOW64_TEB64_WOWTEBOFFSET_OFFSET);
             C_ASSERT(FIELD_OFFSET(TEB32, WowTebOffset) == WOW64_TEB32_WOWTEBOFFSET_OFFSET);
             Teb->WowTebOffset = (LONG)Teb32Offset;
             Teb32->WowTebOffset = -(LONG)Teb32Offset;
-#else
-            C_ASSERT(WOW64_TEB64_WOWTEBOFFSET_OFFSET >= sizeof(TEB));
-            C_ASSERT(WOW64_TEB64_WOWTEBOFFSET_OFFSET + sizeof(LONG) <= ROUND_TO_PAGES(sizeof(TEB)));
-            C_ASSERT(WOW64_TEB32_WOWTEBOFFSET_OFFSET >= sizeof(TEB32));
-            C_ASSERT(WOW64_TEB32_WOWTEBOFFSET_OFFSET + sizeof(LONG) <= PAGE_SIZE);
-            *(PLONG)((PUCHAR)Teb + WOW64_TEB64_WOWTEBOFFSET_OFFSET) = (LONG)Teb32Offset;
-            *(PLONG)((PUCHAR)Teb32 + WOW64_TEB32_WOWTEBOFFSET_OFFSET) = -(LONG)Teb32Offset;
-#endif
 
             /* A thread that runs 32-bit code: its 32-bit stack and its CPU area */
             if (Wow64InitialTeb != NULL)
@@ -1200,7 +1187,7 @@ MmInitializeProcessAddressSpace(IN PEPROCESS Process,
 #endif
 
     /* We should have a PDE */
-    ASSERT(Process->Pcb.DirectoryTableBase[0] != 0);
+    ASSERT(Process->Pcb.DirectoryTableBase != 0);
     ASSERT(Process->PdeUpdateNeeded == FALSE);
 
     /* Attach to the process */
@@ -1211,7 +1198,7 @@ MmInitializeProcessAddressSpace(IN PEPROCESS Process,
     Process->AddressSpaceInitialized = 2;
 
     /* Initialize the Addresss Space lock */
-    KeInitializeGuardedMutex(&Process->AddressCreationLock);
+    ExInitializePushLock(&Process->AddressCreationLock);
     Process->Vm.WorkingSetExpansionLinks.Flink = NULL;
 
     /* Initialize AVL tree */
@@ -1233,7 +1220,7 @@ MmInitializeProcessAddressSpace(IN PEPROCESS Process,
     PointerPte = MiAddressToPte(PDE_BASE);
 #endif
     PageFrameNumber = PFN_FROM_PTE(PointerPte);
-    ASSERT(Process->Pcb.DirectoryTableBase[0] == PageFrameNumber * PAGE_SIZE);
+    ASSERT(Process->Pcb.DirectoryTableBase == PageFrameNumber * PAGE_SIZE);
     MiInitializePfn(PageFrameNumber, PointerPte, TRUE);
 
     /* Do the same for hyperspace */
@@ -1241,7 +1228,7 @@ MmInitializeProcessAddressSpace(IN PEPROCESS Process,
     PageFrameNumber = PFN_FROM_PTE(PointerPde);
     MiInitializePfn(PageFrameNumber, (PMMPTE)PointerPde, TRUE);
 #if (_MI_PAGING_LEVELS == 2)
-    ASSERT(Process->Pcb.DirectoryTableBase[1] == PageFrameNumber * PAGE_SIZE);
+    ASSERT(Process->Pcb.DirectoryTableBaseArray[1] == PageFrameNumber * PAGE_SIZE);
 #endif
 
 #if (_MI_PAGING_LEVELS >= 3)
@@ -1249,14 +1236,14 @@ MmInitializeProcessAddressSpace(IN PEPROCESS Process,
     PageFrameNumber = PFN_FROM_PTE(PointerPpe);
     MiInitializePfn(PageFrameNumber, PointerPpe, TRUE);
 #if (_MI_PAGING_LEVELS == 3)
-    ASSERT(Process->Pcb.DirectoryTableBase[1] == PageFrameNumber * PAGE_SIZE);
+    ASSERT(Process->Pcb.DirectoryTableBaseArray[1] == PageFrameNumber * PAGE_SIZE);
 #endif
 #endif
 #if (_MI_PAGING_LEVELS == 4)
     PointerPxe = MiAddressToPxe((PVOID)HYPER_SPACE);
     PageFrameNumber = PFN_FROM_PTE(PointerPxe);
     MiInitializePfn(PageFrameNumber, PointerPxe, TRUE);
-    ASSERT(Process->Pcb.DirectoryTableBase[1] == PageFrameNumber * PAGE_SIZE);
+    ASSERT(Process->Pcb.DirectoryTableBaseArray[1] == PageFrameNumber * PAGE_SIZE);
 #endif
 
     /* Do the same for the Working set list */
@@ -1275,7 +1262,7 @@ MmInitializeProcessAddressSpace(IN PEPROCESS Process,
     MiInitializeWorkingSetList(&Process->Vm);
 
     /* The rule is that the owner process is always in the FLINK of the PDE's PFN entry */
-    Pfn = MiGetPfnEntry(Process->Pcb.DirectoryTableBase[0] >> PAGE_SHIFT);
+    Pfn = MiGetPfnEntry(Process->Pcb.DirectoryTableBase >> PAGE_SHIFT);
     ASSERT(Pfn->u4.PteFrame == MiGetPfnEntryIndex(Pfn));
     ASSERT(Pfn->u1.WsIndex == 0);
     Pfn->u1.Event = (PKEVENT)Process;
@@ -1372,11 +1359,11 @@ MmInitializeHandBuiltProcess(IN PEPROCESS Process,
                              IN PULONG_PTR DirectoryTableBase)
 {
     /* Share the directory base with the idle process */
-    DirectoryTableBase[0] = PsGetCurrentProcess()->Pcb.DirectoryTableBase[0];
-    DirectoryTableBase[1] = PsGetCurrentProcess()->Pcb.DirectoryTableBase[1];
+    DirectoryTableBase[0] = PsGetCurrentProcess()->Pcb.DirectoryTableBase;
+    DirectoryTableBase[1] = PsGetCurrentProcess()->Pcb.DirectoryTableBaseArray[1];
 
     /* Initialize the Addresss Space */
-    KeInitializeGuardedMutex(&Process->AddressCreationLock);
+    ExInitializePushLock(&Process->AddressCreationLock);
     KeInitializeSpinLock(&Process->HyperSpaceLock);
     Process->Vm.WorkingSetExpansionLinks.Flink = NULL;
     ASSERT(Process->VadRoot.NumberGenericTableElements == 0);
@@ -1411,12 +1398,12 @@ MmCreateProcessAddressSpace(IN ULONG MinWs,
     ULONG Color;
 
     /* Make sure we don't already have a page directory setup */
-    ASSERT(Process->Pcb.DirectoryTableBase[0] == 0);
-    ASSERT(Process->Pcb.DirectoryTableBase[1] == 0);
+    ASSERT(Process->Pcb.DirectoryTableBase == 0);
+    ASSERT(Process->Pcb.DirectoryTableBaseArray[1] == 0);
     ASSERT(Process->WorkingSetPage == 0);
 
     /* Choose a process color */
-    Process->NextPageColor = (USHORT)RtlRandom(&MmProcessColorSeed);
+    Process->Vm.NextPageColor = (USHORT)RtlRandom(&MmProcessColorSeed);
 
     /* Setup the hyperspace lock */
     KeInitializeSpinLock(&Process->HyperSpaceLock);
@@ -1709,7 +1696,7 @@ MmDeleteProcessAddressSpace(IN PEPROCESS Process)
         ASSERT((Pfn1->u3.e2.ReferenceCount == 0) || (Pfn1->u3.e1.WriteInProgress));
 
         /* Now map hyperspace and its page table */
-        PageFrameIndex = Process->Pcb.DirectoryTableBase[1] >> PAGE_SHIFT;
+        PageFrameIndex = Process->Pcb.DirectoryTableBaseArray[1] >> PAGE_SHIFT;
         Pfn1 = MiGetPfnEntry(PageFrameIndex);
         Pfn2 = MiGetPfnEntry(Pfn1->u4.PteFrame);
 
@@ -1720,7 +1707,7 @@ MmDeleteProcessAddressSpace(IN PEPROCESS Process)
         ASSERT((Pfn1->u3.e2.ReferenceCount == 0) || (Pfn1->u3.e1.WriteInProgress));
 
         /* Finally, nuke the PDE itself */
-        PageFrameIndex = Process->Pcb.DirectoryTableBase[0] >> PAGE_SHIFT;
+        PageFrameIndex = Process->Pcb.DirectoryTableBase >> PAGE_SHIFT;
         Pfn1 = MiGetPfnEntry(PageFrameIndex);
         MI_SET_PFN_DELETED(Pfn1);
         MiDecrementShareCount(Pfn1, PageFrameIndex);
@@ -1742,8 +1729,8 @@ MmDeleteProcessAddressSpace(IN PEPROCESS Process)
     if (Process->Session) MiReleaseProcessReferenceToSessionDataPage(Process->Session);
 
     /* Clear out the PDE pages */
-    Process->Pcb.DirectoryTableBase[0] = 0;
-    Process->Pcb.DirectoryTableBase[1] = 0;
+    Process->Pcb.DirectoryTableBase = 0;
+    Process->Pcb.DirectoryTableBaseArray[1] = 0;
 }
 
 

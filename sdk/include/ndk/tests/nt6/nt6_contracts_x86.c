@@ -8,10 +8,6 @@
 #include <ntifs.h>
 #include <ndk/ntndk.h>
 
-#if !defined(NT6_CONTRACTS)
-#error NT6_CONTRACTS must be defined
-#endif
-
 #if (NTDDI_VERSION < NTDDI_VISTA)
 #error nt6_contract_probe requires NTDDI_VERSION >= NTDDI_VISTA
 #endif
@@ -218,10 +214,13 @@ C_ASSERT(FIELD_OFFSET(KTHREAD, HighCycleTime) == 0x18);
 C_ASSERT(FIELD_OFFSET(KPROCESS, CycleTime) == 0x78);
 
 /*
- * ETHREAD has the Windows NT 6.0 layout: the cycle time fields that ReactOS
- * used to keep here moved to the KTHREAD.
+ * ETHREAD has the Windows NT 6.0 layout, and the fields that only ReactOS has
+ * (the thread name and the state of LPC) follow the Windows ones.
  */
-C_ASSERT(sizeof(ETHREAD) == 0x2A0);
+C_ASSERT(sizeof(ETHREAD) == 0x2B8);
+C_ASSERT(FIELD_OFFSET(ETHREAD, CreateTime) == 0x1E0);
+C_ASSERT(FIELD_OFFSET(ETHREAD, Cid) == 0x20C);
+C_ASSERT(FIELD_OFFSET(ETHREAD, CrossThreadFlags) == 0x260);
 C_ASSERT(FIELD_OFFSET(ETHREAD, KeyedWaitSemaphore) == 0x214);
 C_ASSERT(FIELD_OFFSET(ETHREAD, ImpersonationInfo) == 0x228);
 C_ASSERT(FIELD_OFFSET(ETHREAD, RateControlApc) == 0x23C);
@@ -229,17 +228,23 @@ C_ASSERT(FIELD_OFFSET(ETHREAD, SpareUlong0) == 0x25C);
 C_ASSERT(FIELD_OFFSET(ETHREAD, GrantedAccess) == 0x25C);
 C_ASSERT(FIELD_OFFSET(ETHREAD, AlpcWaitSemaphore) == 0x280);
 C_ASSERT(FIELD_OFFSET(ETHREAD, ThreadName) == 0x298);
+C_ASSERT(FIELD_OFFSET(ETHREAD, LpcReplySemaphore) == 0x29C);
 
 /*
  * EPROCESS has the Windows NT 6.0 layout too: the cycle time moved to the
  * KPROCESS.
  */
 C_ASSERT(sizeof(EPROCESS) == 0x270);
-C_ASSERT(FIELD_OFFSET(EPROCESS, ExceptionPortData) == 0xE8);
-C_ASSERT(FIELD_OFFSET(EPROCESS, ExceptionPort) == 0xE8);
-C_ASSERT(FIELD_OFFSET(EPROCESS, RotateInProgress) == 0xFC);
-C_ASSERT(FIELD_OFFSET(EPROCESS, HyperSpaceLock) == 0xFC);
-C_ASSERT(FIELD_OFFSET(EPROCESS, Cookie) == 0x268);
+C_ASSERT(FIELD_OFFSET(EPROCESS, ActiveProcessLinks) == 0xA0);
+C_ASSERT(FIELD_OFFSET(EPROCESS, ExceptionPortData) == 0xD8);
+C_ASSERT(FIELD_OFFSET(EPROCESS, ExceptionPort) == 0xD8);
+C_ASSERT(FIELD_OFFSET(EPROCESS, Token) == 0xE0);
+C_ASSERT(FIELD_OFFSET(EPROCESS, RotateInProgress) == 0xEC);
+C_ASSERT(FIELD_OFFSET(EPROCESS, HyperSpaceLock) == 0xEC);
+C_ASSERT(FIELD_OFFSET(EPROCESS, ImageFileName) == 0x14C);
+C_ASSERT(FIELD_OFFSET(EPROCESS, Peb) == 0x188);
+C_ASSERT(FIELD_OFFSET(EPROCESS, Cookie) == 0x258);
+C_ASSERT(FIELD_OFFSET(EPROCESS, AlpcContext) == 0x25C);
 
 /*
  * KPROCESS: Windows NT 6.0 uses a scalar DirectoryTableBase plus Unused0,

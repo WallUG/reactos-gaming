@@ -43,7 +43,7 @@ extern NTSTATUS NTAPI PoRegisterPowerSettingCallback(PDEVICE_OBJECT DeviceObject
 extern NTSTATUS NTAPI PoUnregisterPowerSettingCallback(PVOID Handle);
 
 /* El numero de procesadores activos (Windows Vista+) */
-extern ULONG NTAPI KeQueryActiveProcessorCount(ULONG Number);
+extern ULONG NTAPI KeQueryActiveProcessorCount(PKAFFINITY ActiveProcessors);
 
 /* Los work items "Ex" (Windows Vista+) */
 extern VOID NTAPI IoQueueWorkItemEx(PIO_WORKITEM IoWorkItem,

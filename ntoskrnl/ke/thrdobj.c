@@ -94,12 +94,12 @@ KeSetDisableBoostThread(IN OUT PKTHREAD Thread,
     if (Disable)
     {
         /* Set the bit */
-        return InterlockedBitTestAndSet(&Thread->ThreadFlags, 1);
+        return InterlockedBitTestAndSet(&Thread->ThreadFlags, KTHREAD_DISABLE_BOOST_BIT);
     }
     else
     {
         /* Remove the bit */
-        return InterlockedBitTestAndReset(&Thread->ThreadFlags, 1);
+        return InterlockedBitTestAndReset(&Thread->ThreadFlags, KTHREAD_DISABLE_BOOST_BIT);
     }
 }
 
@@ -798,7 +798,7 @@ KeInitThread(IN OUT PKTHREAD Thread,
     KeInitializeSpinLock(&Thread->ThreadLock);
 
     /* Setup the Service Descriptor Table for Native Calls */
-    Thread->ServiceTable = KeServiceDescriptorTable;
+    KiSetGuiThread(Thread, FALSE);
 
     /* Setup APC Fields */
     InitializeListHead(&Thread->ApcState.ApcListHead[KernelMode]);
@@ -992,11 +992,11 @@ KeSetKernelStackSwapEnable(IN BOOLEAN Enable)
     BOOLEAN PreviousState;
     PKTHREAD Thread = KeGetCurrentThread();
 
-    /* Save Old State */
-    PreviousState = Thread->EnableStackSwap;
-
-    /* Set New State */
-    Thread->EnableStackSwap = Enable;
+    /* Set the new state and keep the old one */
+    if (Enable)
+        PreviousState = InterlockedBitTestAndSet(&Thread->ThreadFlags, KTHREAD_ENABLE_STACK_SWAP_BIT);
+    else
+        PreviousState = InterlockedBitTestAndReset(&Thread->ThreadFlags, KTHREAD_ENABLE_STACK_SWAP_BIT);
 
     /* Return Old State */
     return PreviousState;

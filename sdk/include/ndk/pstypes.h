@@ -487,7 +487,11 @@ typedef struct _PS_CREATE_INFO
 // Cross Thread Flags
 //
 #define CT_TERMINATED_BIT                       0x1
+#if (NTDDI_VERSION >= NTDDI_LONGHORN)
+#define CT_THREAD_INSERTED_BIT                  0x2
+#else
 #define CT_DEAD_THREAD_BIT                      0x2
+#endif
 #define CT_HIDE_FROM_DEBUGGER_BIT               0x4
 #define CT_ACTIVE_IMPERSONATION_INFO_BIT        0x8
 #define CT_SYSTEM_THREAD_BIT                    0x10
@@ -1379,6 +1383,12 @@ typedef enum _PS_QUOTA_TYPE
 } PS_QUOTA_TYPE;
 
 //
+// The quotas that EPROCESS and its quota block keep: the two pools and the page
+// file. The other types that NT 6.0 added are accounted elsewhere.
+//
+#define PS_PROCESS_QUOTA_TYPES  (PsPageFile + 1)
+
+//
 // EPROCESS Quota Structures
 //
 typedef struct _EPROCESS_QUOTA_ENTRY
@@ -1391,7 +1401,7 @@ typedef struct _EPROCESS_QUOTA_ENTRY
 
 typedef struct _EPROCESS_QUOTA_BLOCK
 {
-    EPROCESS_QUOTA_ENTRY QuotaEntry[PsQuotaTypes];
+    EPROCESS_QUOTA_ENTRY QuotaEntry[PS_PROCESS_QUOTA_TYPES];
     LIST_ENTRY QuotaList;
     ULONG ReferenceCount;
     ULONG ProcessCount;
@@ -1567,11 +1577,7 @@ typedef struct _ETHREAD
         {
            ULONG LpcReceivedMsgIdValid:1;
            ULONG LpcExitThreadCalled:1;
-#if (NTDDI_VERSION >= NTDDI_LONGHORN)
-           ULONG Spare:1;
-#else
-           ULONG AddressSpaceOwner:1;
-#endif
+           ULONG AddressSpaceOwner:1; // Spare since NT 6.0, ReactOS still uses it
            ULONG OwnsProcessWorkingSetExclusive:1;
            ULONG OwnsProcessWorkingSetShared:1;
            ULONG OwnsSystemWorkingSetExclusive:1;
@@ -1611,7 +1617,32 @@ typedef struct _ETHREAD
     PUNICODE_STRING ThreadName;
     // TODO: Missing Win10+ members
 #endif
+#if (NTDDI_VERSION >= NTDDI_LONGHORN) && defined(__REACTOS__)
+    /* Windows NT 6.0 replaced LPC with ALPC and dropped these fields. ReactOS
+     * has both, and a thread can own state of each, so LPC cannot borrow the
+     * ALPC fields. They go after the Windows members, whose offsets do not
+     * change. */
+    KSEMAPHORE LpcReplySemaphore;
+    union
+    {
+        PVOID LpcReplyMessage;
+        PVOID LpcWaitingOnPort;
+    };
+    ULONG LpcReplyMessageId;
+#endif
 } ETHREAD;
+
+#if (NTDDI_VERSION >= NTDDI_LONGHORN)
+//
+// ALPC state of a process
+//
+typedef struct _ALPC_PROCESS_CONTEXT
+{
+    EX_PUSH_LOCK Lock;
+    LIST_ENTRY ViewListHead;
+    volatile ULONG PagedPoolQuotaCache;
+} ALPC_PROCESS_CONTEXT, *PALPC_PROCESS_CONTEXT;
+#endif
 
 //
 // Executive Process (EPROCESS)
@@ -1625,8 +1656,8 @@ typedef struct _EPROCESS
     EX_RUNDOWN_REF RundownProtect;
     HANDLE UniqueProcessId;
     LIST_ENTRY ActiveProcessLinks;
-    SIZE_T QuotaUsage[PsQuotaTypes];
-    SIZE_T QuotaPeak[PsQuotaTypes];
+    SIZE_T QuotaUsage[PS_PROCESS_QUOTA_TYPES];
+    SIZE_T QuotaPeak[PS_PROCESS_QUOTA_TYPES];
     SIZE_T CommitCharge;
     SIZE_T PeakVirtualSize;
     SIZE_T VirtualSize;
@@ -1702,7 +1733,14 @@ typedef struct _EPROCESS
 #endif
     ULONG ActiveThreads;
 #if (NTDDI_VERSION >= NTDDI_LONGHORN)
-    ULONG ImagePathHash;
+    /* Windows NT 6.0 stores the prefetcher hash here, ReactOS uses the slot
+     * for the granted access mask. Both names are available at the same
+     * offset. */
+    union
+    {
+        ULONG ImagePathHash;
+        ACCESS_MASK GrantedAccess;
+    };
 #else
     ACCESS_MASK GrantedAccess;
 #endif
@@ -1819,6 +1857,9 @@ typedef struct _EPROCESS
     UCHAR PriorityClass;
     MM_AVL_TABLE VadRoot;
     ULONG Cookie;
+#if (NTDDI_VERSION >= NTDDI_LONGHORN)
+    ALPC_PROCESS_CONTEXT AlpcContext;
+#endif
 } EPROCESS;
 
 //

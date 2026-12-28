@@ -341,9 +341,8 @@ TestEntry(
     /* La version de NDDI que publica el kernel: la del ABI del kernel, no la
        del DDI del miniport que se acaba de negociar arriba. Tiene que ser una
        de las oficiales (ver d3dukmdt.h) y, sobre todo, tiene que ser la que
-       el kernel dice en runtime (RtlGetNtDdiVersion): si dxgkrnl devolviera
-       la de su propia compilacion (0x06000000 en la variante 0x600), el valor
-       no seria el del kernel que esta corriendo (0x05020400). */
+       el kernel dice en runtime (RtlGetNtDdiVersion), y no la de la
+       compilacion de dxgkrnl. */
     {
         ULONG OsNddiVersion = TestRequestOsNddiVersion(DeviceObject);
         ULONG KernelNddiVersion = 0;

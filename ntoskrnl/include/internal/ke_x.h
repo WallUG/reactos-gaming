@@ -22,6 +22,45 @@ KeGetPreviousMode(VOID)
 #endif
 
 //
+// Bits of KTHREAD.ThreadFlags. Other threads change some of them while the
+// thread runs, so they have to be updated with interlocked operations.
+//
+#define KTHREAD_AUTO_ALIGNMENT_BIT      0
+#define KTHREAD_DISABLE_BOOST_BIT       1
+#define KTHREAD_APC_QUEUEABLE_BIT       6
+#define KTHREAD_ENABLE_STACK_SWAP_BIT   7
+#define KTHREAD_GUI_THREAD_BIT          8
+
+//
+// GUI threads use the shadow service table. The amd64 KTHREAD of NT 6.0 does
+// not have a pointer to the table, only the GuiThread flag.
+//
+FORCEINLINE
+BOOLEAN
+KiIsGuiThread(
+    _In_ PKTHREAD Thread)
+{
+    return Thread->GuiThread;
+}
+
+FORCEINLINE
+VOID
+KiSetGuiThread(
+    _Inout_ PKTHREAD Thread,
+    _In_ BOOLEAN GuiThread)
+{
+    if (GuiThread)
+        InterlockedBitTestAndSet(&Thread->ThreadFlags, KTHREAD_GUI_THREAD_BIT);
+    else
+        InterlockedBitTestAndReset(&Thread->ThreadFlags, KTHREAD_GUI_THREAD_BIT);
+
+#ifndef _M_AMD64
+    Thread->ServiceTable = GuiThread ? KeServiceDescriptorTableShadow :
+                                       KeServiceDescriptorTable;
+#endif
+}
+
+//
 // Enters a Guarded Region
 //
 #define KeEnterGuardedRegionThread(_Thread)                                 \

@@ -212,13 +212,6 @@ typedef struct _KALPC_MESSAGE
     PORT_MESSAGE PortMessage;
 } KALPC_MESSAGE, *PKALPC_MESSAGE;
 
-typedef struct _ALPC_PROCESS_CONTEXT
-{
-    EX_PUSH_LOCK Lock;
-    LIST_ENTRY ViewListHead;
-    volatile ULONG PagedPoolQuotaCache;
-} ALPC_PROCESS_CONTEXT, *PALPC_PROCESS_CONTEXT;
-
 typedef struct _ALPC_PORT
 {
     LIST_ENTRY PortListEntry;

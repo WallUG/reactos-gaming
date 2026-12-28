@@ -71,7 +71,7 @@ MiCheckForUserStackOverflow(IN PVOID Address,
      * below 2 GB, which its TEB32 describes. A fault outside the native stack
      * may be the growth of that one.
      */
-    if ((CurrentThread->ThreadsProcess->Wow64Process != NULL) &&
+    if ((THREAD_TO_PROCESS(CurrentThread)->Wow64Process != NULL) &&
         ((Address >= StackBase) || (Address < DeallocationStack)) &&
         (PS_GET_TEB32_FROM_TEB(Teb)->NtTib.StackBase != 0))
     {
@@ -2345,7 +2345,7 @@ UserFault:
                 /* And make a new shiny one with our page */
                 MiInitializePfn(PageFrameIndex, PointerPte, TRUE);
                 TempPte.u.Hard.PageFrameNumber = PageFrameIndex;
-                TempPte.u.Hard.Write = 1;
+                MI_MAKE_WRITE_PAGE(&TempPte);
                 TempPte.u.Hard.CopyOnWrite = 0;
 
                 MI_WRITE_VALID_PTE(PointerPte, TempPte);
@@ -2468,7 +2468,6 @@ UserFault:
 
             /* Not supported */
             ASSERT(ProtoPte == NULL);
-            ASSERT(CurrentThread->ApcNeeded == 0);
 
             /* Drop the working set lock */
             MiUnlockProcessWorkingSet(CurrentProcess, CurrentThread);
@@ -2638,7 +2637,6 @@ UserFault:
         if (Status != STATUS_SUCCESS)
         {
             /* Not supported */
-            ASSERT(CurrentThread->ApcNeeded == 0);
 
             /* Drop the working set lock */
             MiUnlockProcessWorkingSet(CurrentProcess, CurrentThread);

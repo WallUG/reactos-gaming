@@ -3,7 +3,7 @@ include_directories(${REACTOS_SOURCE_DIR}/sdk/lib/3rdparty/ffmpeg/compat)
 include_directories(${REACTOS_SOURCE_DIR}/sdk/lib/3rdparty/ffmpeg/)
 include_directories(${REACTOS_SOURCE_DIR}/dll/win32/mfsrcsnk)
 
-remove_definitions(-D_WIN32_WINNT=0x502)
+remove_definitions(-D_WIN32_WINNT=${REACTOS_TARGET_NT})
 add_definitions(-D_WIN32_WINNT=0x600)
 spec2def(mfmp4srcsnk.dll mfmp4srcsnk.spec ADD_IMPORTLIB)
 

@@ -203,7 +203,7 @@ PspChargeProcessQuotaSpecifiedPool(
     SIZE_T UpdatedLimit;
 
     /* Sanity checks */
-    ASSERT(QuotaType < PsQuotaTypes);
+    ASSERT(QuotaType < PS_PROCESS_QUOTA_TYPES);
     ASSERT((SSIZE_T)Amount >= 0);
 
     /* Guard ourselves in a spin lock */
@@ -353,7 +353,7 @@ PspReturnProcessQuotaSpecifiedPool(
     SIZE_T AmountToReturn = 0;
 
     /* Sanity checks */
-    ASSERT(QuotaType < PsQuotaTypes);
+    ASSERT(QuotaType < PS_PROCESS_QUOTA_TYPES);
     ASSERT((SSIZE_T)Amount >= 0);
 
     /* Guard ourselves in a spin lock */
@@ -563,7 +563,7 @@ PspDereferenceQuotaBlock(
     /* Iterate over the process quota types if we have a process */
     if (Process)
     {
-        for (PsQuotaTypeIndex = PsNonPagedPool; PsQuotaTypeIndex < PsQuotaTypes; PsQuotaTypeIndex++)
+        for (PsQuotaTypeIndex = PsNonPagedPool; PsQuotaTypeIndex < PS_PROCESS_QUOTA_TYPES; PsQuotaTypeIndex++)
         {
             /*
              * We need to make sure that the quota usage

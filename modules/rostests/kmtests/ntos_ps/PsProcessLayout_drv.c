@@ -28,8 +28,10 @@ TestEntry(
 
     /* The executive thread and process objects have to have the Windows NT
        6.0 sizes: the cycle time lives in the KTHREAD and in the KPROCESS,
-       not in the ETHREAD and in the EPROCESS. */
-    ok_eq_int((INT)sizeof(ETHREAD), 0x2A0);
+       not in the ETHREAD and in the EPROCESS. The ETHREAD is bigger than the
+       one of Windows, because ReactOS keeps the thread name and the state of
+       LPC, which NT 6.0 does not have, after the Windows members. */
+    ok_eq_int((INT)sizeof(ETHREAD), 0x2B8);
     ok_eq_int((INT)sizeof(EPROCESS), 0x270);
     ok_eq_int((INT)sizeof(KTHREAD), 0x1E0);
     ok_eq_int((INT)sizeof(KPROCESS), 0x80);
@@ -49,12 +51,19 @@ TestEntry(
     ok_eq_int((INT)FIELD_OFFSET(ETHREAD, GrantedAccess), 0x25C);
     ok_eq_int((INT)FIELD_OFFSET(ETHREAD, AlpcWaitSemaphore), 0x280);
     ok_eq_int((INT)FIELD_OFFSET(ETHREAD, ThreadName), 0x298);
+    ok_eq_int((INT)FIELD_OFFSET(ETHREAD, LpcReplySemaphore), 0x29C);
 
     /* The EPROCESS members that the NT 6.0 contract pins down. */
-    ok_eq_int((INT)FIELD_OFFSET(EPROCESS, ExceptionPort), 0xE8);
-    ok_eq_int((INT)FIELD_OFFSET(EPROCESS, RotateInProgress), 0xFC);
-    ok_eq_int((INT)FIELD_OFFSET(EPROCESS, HyperSpaceLock), 0xFC);
-    ok_eq_int((INT)FIELD_OFFSET(EPROCESS, Cookie), 0x268);
+    ok_eq_int((INT)FIELD_OFFSET(EPROCESS, UniqueProcessId), 0x9C);
+    ok_eq_int((INT)FIELD_OFFSET(EPROCESS, ActiveProcessLinks), 0xA0);
+    ok_eq_int((INT)FIELD_OFFSET(EPROCESS, ExceptionPort), 0xD8);
+    ok_eq_int((INT)FIELD_OFFSET(EPROCESS, ObjectTable), 0xDC);
+    ok_eq_int((INT)FIELD_OFFSET(EPROCESS, Token), 0xE0);
+    ok_eq_int((INT)FIELD_OFFSET(EPROCESS, RotateInProgress), 0xEC);
+    ok_eq_int((INT)FIELD_OFFSET(EPROCESS, HyperSpaceLock), 0xEC);
+    ok_eq_int((INT)FIELD_OFFSET(EPROCESS, ImageFileName), 0x14C);
+    ok_eq_int((INT)FIELD_OFFSET(EPROCESS, Peb), 0x188);
+    ok_eq_int((INT)FIELD_OFFSET(EPROCESS, Cookie), 0x258);
 
     return STATUS_SUCCESS;
 }

@@ -8,7 +8,7 @@ if (DLL_EXPORT_VERSION GREATER_EQUAL 0x600)
 # The processor numbering and processor group contracts are Windows 7 APIs in
 # the Windows SDK, so the headers that declare them are only visible from that
 # SDK level on.
-remove_definitions(-D_WIN32_WINNT=0x502)
+remove_definitions(-D_WIN32_WINNT=${REACTOS_TARGET_NT})
 add_definitions(-D_WIN32_WINNT=0x601)
 
 #

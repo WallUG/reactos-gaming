@@ -7,7 +7,7 @@ if (DLL_EXPORT_VERSION GREATER_EQUAL 0x600)
 
 # The layout contract that this test checks is the Windows NT 6.0 one, so the
 # driver is compiled with the Vista level of the SDK.
-remove_definitions(-D_WIN32_WINNT=0x502)
+remove_definitions(-D_WIN32_WINNT=${REACTOS_TARGET_NT})
 add_definitions(-D_WIN32_WINNT=0x600)
 
 #

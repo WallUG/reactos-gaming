@@ -37,15 +37,12 @@ RtlGetNtGlobalFlags(VOID)
  * @implemented
  *
  * Devuelve la version de NDDI (la version de ABI) con la que se compilo este
- * kernel: el valor de NTDDI_VERSION que lleva el propio build (ntoskrnl lo
- * compila con -DNTDDI_VERSION=0x05020400, sea cual sea la variante del arbol).
+ * kernel: la version del sistema de su NTDDI_VERSION, sin el service pack, que
+ * no cambia las estructuras.
  *
  * Un driver NO puede usar su propia macro de compilacion para esto: el nivel
- * del SDK con el que se compila el driver no es el del kernel que lo carga
- * (en la variante 0x600 el driver ve 0x06000000 y el kernel es un NT 5.2), y
- * esa diferencia es justo el desajuste de ABI que la negociacion de NDDI
- * tiene que poder detectar. Por eso el valor sale de aqui, en tiempo de
- * ejecucion.
+ * del SDK con el que se compila el driver no tiene por que ser el del kernel
+ * que lo carga. Por eso el valor sale de aqui, en tiempo de ejecucion.
  *
  * El puntero es obligatorio: es una API exportada, no una funcion interna, y
  * no devuelve NTSTATUS con el que el llamante pueda saber si se escribio.
@@ -58,22 +55,7 @@ RtlGetNtDdiVersion(
     _Out_ PULONG Version)
 {
     NT_ASSERT(Version != NULL);
-#ifdef NT6_PRODUCT_VERSION
-    /*
-     * La variante NT 6.0 de este arbol ES un Windows Vista (NT 6.0 build
-     * 6002), asi que eso es lo que anuncia: NTDDI_VISTA (0x06000000).
-     *
-     * El ABI interno del kernel sigue siendo el de la variante
-     * (NTDDI_VERSION = 0x05020400): esto no cambia ni una estructura del
-     * kernel, solo lo que ve un driver. La migracion completa del ABI
-     * (E6.19/E6.20) seguira haciendo falta para que el nivel announced y el
-     * real coincidan; esto es el paso previo, el que desbloquea a los
-     * drivers de display que eligen su camino de codigo con este valor.
-     */
-    *Version = 0x06000000;
-#else
-    *Version = NTDDI_VERSION;
-#endif
+    *Version = OSVER(NTDDI_VERSION);
 }
 
 /*

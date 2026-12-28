@@ -201,6 +201,7 @@
 @ stdcall FsRtlAllocatePoolWithTag(long long long)
 @ stdcall FsRtlAllocateResource()
 @ stdcall FsRtlAreNamesEqual(ptr ptr long wstr)
+@ stdcall -version=0x600+ FsRtlAreVolumeStartupApplicationsComplete()
 @ stdcall FsRtlBalanceReads(ptr)
 @ stdcall FsRtlCheckLockForReadAccess(ptr ptr)
 @ stdcall FsRtlCheckLockForWriteAccess(ptr ptr)

@@ -1093,13 +1093,11 @@ HvLoadHive(
 #else
         {
             /* Check if this hive has a log at hand to begin with */
-            #if (NTDDI_VERSION < NTDDI_VISTA)
             if (!Hive->Log)
             {
                 DPRINT1("The hive has no log for header recovery\n");
                 return STATUS_REGISTRY_CORRUPT;
             }
-            #endif
 
             /* The header needs to be recovered so do it */
             DPRINT1("Attempting to heal the header...\n");
@@ -1387,10 +1385,8 @@ HvInitialize(
     Hive->BaseBlockAlloc = sizeof(HBASE_BLOCK); // == HBLOCK_SIZE
 
     Hive->Version = HSYS_MINOR;
-#if (NTDDI_VERSION < NTDDI_VISTA)
     Hive->Log = (FileType == HFILE_TYPE_LOG);
     Hive->Alternate = (FileType == HFILE_TYPE_ALTERNATE);
-#endif
     Hive->HiveFlags = HiveFlags & ~HIVE_NOLAZYFLUSH;
 
     // TODO: The CellRoutines point to different callbacks

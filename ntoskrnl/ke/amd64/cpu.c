@@ -56,6 +56,48 @@ KiSetProcessorType(VOID)
 }
 
 /*!
+    \brief Fills the topology fields of the PRCB for the current CPU.
+
+    \param[in,out] Prcb - The PRCB of the current CPU.
+
+    \param[in] MaxLeaf - The highest basic CPUID leaf.
+
+    \param[in] LogicalProcessors - The logical processors of the package.
+*/
+static
+VOID
+KiGetProcessorTopology(
+    _Inout_ PKPRCB Prcb,
+    _In_ ULONG MaxLeaf,
+    _In_ ULONG LogicalProcessors)
+{
+    INT CpuInfo[4];
+    ULONG Cores = 1;
+
+    if ((Prcb->CpuVendor == CPU_INTEL) && (MaxLeaf >= 4))
+    {
+        /* Leaf 4: core ids of the package minus one, in bits 26-31 of EAX */
+        __cpuidex(CpuInfo, 4, 0);
+        Cores = (((ULONG)CpuInfo[0] >> 26) & 0x3F) + 1;
+    }
+    else if (Prcb->CpuVendor == CPU_AMD)
+    {
+        /* Leaf 0x80000008: cores minus one, in bits 0-7 of ECX */
+        __cpuid(CpuInfo, 0x80000000);
+        if ((ULONG)CpuInfo[0] >= 0x80000008)
+        {
+            __cpuid(CpuInfo, 0x80000008);
+            Cores = ((ULONG)CpuInfo[2] & 0xFF) + 1;
+        }
+    }
+
+    LogicalProcessors = max(LogicalProcessors, 1);
+    Cores = min(Cores, LogicalProcessors);
+    Prcb->CoresPerPhysicalProcessor = (UCHAR)Cores;
+    Prcb->LogicalProcessorsPerCore = (UCHAR)(LogicalProcessors / Cores);
+}
+
+/*!
     \brief Evaluates the KeFeatureFlag bits for the current CPU.
 
     \return The feature flags for this CPU.
@@ -119,22 +161,15 @@ KiGetFeatureBits(VOID)
     if (VersionInfo.Ecx.Bits.RDRAND) FeatureBits |= KF_RDRAND;
     if (VersionInfo.Ecx.Bits.AVX) FeatureBits |= KF_AVX;
 
-    /* Check if the CPU has hyper-threading */
-    if (VersionInfo.Edx.Bits.HTT)
+    /* Get the cores of the package and the logical processors of each core */
+    KiGetProcessorTopology(Prcb,
+                           signature.MaxLeaf,
+                           VersionInfo.Edx.Bits.HTT ?
+                           VersionInfo.Ebx.Bits.MaximumAddressableIdsForLogicalProcessors : 1);
+    if (Prcb->LogicalProcessorsPerCore > 1)
     {
-        /* Set the number of logical CPUs */
-        Prcb->LogicalProcessorsPerPhysicalProcessor =
-            VersionInfo.Ebx.Bits.MaximumAddressableIdsForLogicalProcessors;
-        if (Prcb->LogicalProcessorsPerPhysicalProcessor > 1)
-        {
-            /* We're on dual-core */
-            KiSMTProcessorsPresent = TRUE;
-        }
-    }
-    else
-    {
-        /* We only have a single CPU */
-        Prcb->LogicalProcessorsPerPhysicalProcessor = 1;
+        /* The CPU has hyper-threading */
+        KiSMTProcessorsPresent = TRUE;
     }
 
     /* Check if CPUID_THERMAL_POWER_MANAGEMENT (0x06) is supported */

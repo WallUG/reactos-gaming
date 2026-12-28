@@ -2155,16 +2155,16 @@ MsqIsHung(PTHREADINFO pti, DWORD TimeOut)
        !(pti->ppi->W32PF_flags & W32PF_APPSTARTING))
     {
         TRACE("\nMsqIsHung(pti %p, TimeOut %lu)\n"
-            "pEThread %p, ThreadsProcess %p, ImageFileName '%s'\n"
+            "pEThread %p, Process %p, ImageFileName '%s'\n"
             "dwTimeStamp = %lu\n"
             "pti->pcti->timeLastRead = %lu\n"
             "pti->timeLast = %lu\n"
             "PsGetThreadFreezeCount(pti->pEThread) = %lu\n",
             pti, TimeOut,
             pti->pEThread,
-            pti->pEThread ? pti->pEThread->ThreadsProcess : NULL,
-            (pti->pEThread && pti->pEThread->ThreadsProcess)
-                ? pti->pEThread->ThreadsProcess->ImageFileName : "(None)",
+            pti->pEThread ? PsGetThreadProcess(pti->pEThread) : NULL,
+            (pti->pEThread && PsGetThreadProcess(pti->pEThread))
+                ? PsGetThreadProcess(pti->pEThread)->ImageFileName : "(None)",
             dwTimeStamp,
             pti->pcti->timeLastRead,
             pti->timeLast,

@@ -811,6 +811,7 @@ QSI_DEF(SystemPerformanceInformation)
     Spi->CcDataFlushes = CcDataFlushes;
     Spi->CcDataPages = CcDataPages;
 
+    /* NT 6.0 does not count the TB fills anymore */
     Spi->ContextSwitches = 0;
     Spi->FirstLevelTbFills = 0;
     Spi->SecondLevelTbFills = 0;
@@ -821,8 +822,6 @@ QSI_DEF(SystemPerformanceInformation)
         if (Prcb)
         {
             Spi->ContextSwitches += KeGetContextSwitches(Prcb);
-            Spi->FirstLevelTbFills += Prcb->KeFirstLevelTbFills;
-            Spi->SecondLevelTbFills += Prcb->KeSecondLevelTbFills;
             Spi->SystemCalls += Prcb->KeSystemCalls;
         }
     }
@@ -1817,7 +1816,7 @@ QSI_DEF(SystemExceptionInformation)
         (PSYSTEM_EXCEPTION_INFORMATION)Buffer;
     PKPRCB Prcb;
     ULONG AlignmentFixupCount = 0, ExceptionDispatchCount = 0;
-    ULONG FloatingEmulationCount = 0, ByteWordEmulationCount = 0;
+    ULONG FloatingEmulationCount = 0, ByteWordEmulationCount = 0; /* Not counted since NT 6.0 */
     CHAR i;
 
     /* Check size of a buffer, it must match our expectations */
@@ -1832,9 +1831,6 @@ QSI_DEF(SystemExceptionInformation)
         {
             AlignmentFixupCount += Prcb->KeAlignmentFixupCount;
             ExceptionDispatchCount += Prcb->KeExceptionDispatchCount;
-#ifndef _M_ARM
-            FloatingEmulationCount += Prcb->KeFloatingEmulationCount;
-#endif // _M_ARM
         }
     }
 

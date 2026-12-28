@@ -233,9 +233,9 @@ MmIsRecursiveIoFault(VOID)
     PETHREAD Thread = PsGetCurrentThread();
 
     //
-    // If any of these is true, this is a recursive fault
+    // If this is true, this is a recursive fault
     //
-    return ((Thread->DisablePageFaultClustering) | (Thread->ForwardClusterOnly));
+    return Thread->DisablePageFaultClustering;
 }
 
 /*

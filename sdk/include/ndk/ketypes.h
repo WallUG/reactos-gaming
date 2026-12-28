@@ -990,7 +990,7 @@ typedef struct _SYNCH_COUNTERS
 //
 typedef struct _KDPC_DATA
 {
-#if (NTDDI_VERSION >= NTDDI_LONGHORN)
+#if (NTDDI_VERSION >= NTDDI_WIN8) // KDPC links through a single list since NT 6.2
     KDPC_LIST DpcList;
 #else
     LIST_ENTRY DpcListHead;
@@ -1718,7 +1718,13 @@ typedef struct _KTHREAD
 #if (NTDDI_VERSION >= NTDDI_WIN7) // [
             UCHAR ResourceIndex;
 #elif (NTDDI_VERSION >= NTDDI_LONGHORN) // ][
-            CHAR Spare04;
+            /* Spare byte in NT 6.0 (threads are charged cycles there). ReactOS
+             * still charges ticks and keeps its quantum here */
+            union
+            {
+                CHAR Spare04;
+                SCHAR Quantum;
+            };
 #else // ][
             SCHAR Quantum;
 #endif // ]
@@ -2249,9 +2255,12 @@ typedef struct _KPROCESS
      * keeps the size of both variants. */
     union
     {
-        ULONG_PTR DirectoryTableBase;
+        struct
+        {
+            ULONG_PTR DirectoryTableBase;
+            ULONG_PTR Unused0;
+        };
         ULONG_PTR DirectoryTableBaseArray[2];
-        ULONG_PTR Unused0;
     };
 #else
     ULONG_PTR DirectoryTableBase[2];

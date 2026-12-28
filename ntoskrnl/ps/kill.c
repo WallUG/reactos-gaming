@@ -400,7 +400,7 @@ NTAPI
 PspDeleteThread(IN PVOID ObjectBody)
 {
     PETHREAD Thread = (PETHREAD)ObjectBody;
-    PEPROCESS Process = Thread->ThreadsProcess;
+    PEPROCESS Process = THREAD_TO_PROCESS(Thread);
     PAGED_CODE();
     PSTRACE(PS_KILL_DEBUG, "ObjectBody: %p\n", ObjectBody);
     PSREFTRACE(Thread);
@@ -483,7 +483,7 @@ PspExitThread(IN NTSTATUS ExitStatus)
 
     /* Get the Current Thread and Process */
     Thread = PsGetCurrentThread();
-    CurrentProcess = Thread->ThreadsProcess;
+    CurrentProcess = THREAD_TO_PROCESS(Thread);
     ASSERT((Thread) == PsGetCurrentThread());
 
     /* Can't terminate a thread if it attached another process */
@@ -725,8 +725,8 @@ PspExitThread(IN NTSTATUS ExitStatus)
         } while (TerminationPort);
     }
     else if (((ExitStatus == STATUS_THREAD_IS_TERMINATING) &&
-              (Thread->DeadThread)) ||
-             !(Thread->DeadThread))
+              !(Thread->ThreadInserted)) ||
+             (Thread->ThreadInserted))
     {
         /*
          * This case is special and deserves some extra comments. What
@@ -812,7 +812,7 @@ PspExitThread(IN NTSTATUS ExitStatus)
     if (Teb)
     {
         /* Check if the thread is still alive */
-        if (!Thread->DeadThread)
+        if (Thread->ThreadInserted)
         {
             /* Check if we need to free its stack */
             if (Teb->FreeStackOnTermination)
@@ -935,7 +935,7 @@ PspExitThread(IN NTSTATUS ExitStatus)
     KeEnterCriticalRegion();
 
     /* Disable APC queueing, force a resumption */
-    Thread->Tcb.ApcQueueable = FALSE;
+    InterlockedBitTestAndReset(&Thread->Tcb.ThreadFlags, KTHREAD_APC_QUEUEABLE_BIT);
     KeForceResumeThread(&Thread->Tcb);
 
     /* Re-enable APCs */
@@ -1080,7 +1080,7 @@ PspTerminateThreadByPointer(IN PETHREAD Thread,
         /* Break to debugger */
         PspCatchCriticalBreak("Terminating critical thread 0x%p (in %s)\n",
                               Thread,
-                              Thread->ThreadsProcess->ImageFileName);
+                              THREAD_TO_PROCESS(Thread)->ImageFileName);
     }
 
     /* Check if we are already inside the thread */
@@ -1205,7 +1205,7 @@ PspExitProcess(IN BOOLEAN LastThread,
             /* Check if we are part of a job that has a completion port
                and do I/O completion if needed */
             if (Process->Job->CompletionPort &&
-                !FlagOn(Process->JobStatus, PSP_JOB_NOT_REALLY_ACTIVE))
+                !FlagOn(Process->Flags2, PSP_JOB_NOT_REALLY_ACTIVE))
             {
                 (VOID)PspSendJobMessageLocked(Process->Job,
                                               JOB_OBJECT_MSG_EXIT_PROCESS,

@@ -37,12 +37,10 @@ ULONG g_MiniportDdiVersion = 0;
  * kernel, y por tanto la version de las estructuras (ETHREAD, EPROCESS,
  * IRP) que un driver que corre aqui espera encontrar.
  *
- * El valor NO es el de la compilacion de este driver: dxgkrnl se compila con
- * el nivel del SDK (0x06000000 en la variante 0x600) y el kernel de este arbol
- * es un NT 5.2 SP4 (0x05020400). La diferencia es exactamente el desajuste de
- * ABI que la negociacion de NDDI tiene que poder detectar, asi que el kernel
- * se lo dice en tiempo de ejecucion (RtlGetNtDdiVersion, en DriverEntry) y no
- * la macro de compilacion del driver.
+ * El valor NO sale de la compilacion de este driver, que puede llevar otro
+ * nivel del SDK: el kernel se lo dice en tiempo de ejecucion
+ * (RtlGetNtDdiVersion, en DriverEntry). Asi la negociacion de NDDI detecta un
+ * desajuste de ABI.
  */
 ULONG g_OsNddiVersion = 0;
 
@@ -1710,7 +1708,7 @@ DriverEntry(
 
     /* La version de NDDI (el ABI del kernel) la publica el kernel que esta
        corriendo, no la compilacion de este driver: RtlGetNtDdiVersion devuelve
-       el NTDDI_VERSION con el que se compilo ntoskrnl. */
+       la version del sistema con la que se compilo ntoskrnl. */
     RtlGetNtDdiVersion(&g_OsNddiVersion);
     DPRINT1("DxgKrnl: version de NDDI del kernel 0x%lx\n", g_OsNddiVersion);
 

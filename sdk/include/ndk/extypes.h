@@ -810,8 +810,17 @@ typedef struct _HANDLE_TABLE
         ULONG Flags;
         UCHAR StrictFIFO:1;
     };
-    LONG FirstFreeHandle;
-    PHANDLE_TABLE_ENTRY LastFreeHandleEntry;
+    /* ReactOS keeps the free lists of NT 5.2, in the places of the NT 6.0 ones */
+    union
+    {
+        LONG FirstFreeHandle;
+        ULONG FirstFree;
+    };
+    union
+    {
+        PHANDLE_TABLE_ENTRY LastFreeHandleEntry;
+        ULONG LastFree;
+    };
     LONG HandleCount;
     ULONG NextHandleNeedingPool;
 #else

@@ -549,9 +549,6 @@ KiInitializeKernel(IN PKPROCESS InitProcess,
     InitThread->WaitIrql = DISPATCH_LEVEL;
     InitProcess->ActiveProcessors |= 1 << Number;
 
-    /* HACK for MmUpdatePageDir */
-    ((PETHREAD)InitThread)->ThreadsProcess = (PEPROCESS)InitProcess;
-
     /* Set basic CPU Features that user mode can read */
     SharedUserData->ProcessorFeatures[PF_FLOATING_POINT_PRECISION_ERRATA] = FALSE;
     SharedUserData->ProcessorFeatures[PF_MMX_INSTRUCTIONS_AVAILABLE] =
@@ -800,7 +797,8 @@ KiSystemStartup(IN PLOADER_PARAMETER_BLOCK LoaderBlock)
     Ki386InitializeTss(Tss, Idt, Gdt);
 
     /* Initialize the PCR */
-    RtlZeroMemory(Pcr, PAGE_SIZE);
+    C_ASSERT(sizeof(KIPCR) <= KIPCR_BOOT_SIZE);
+    RtlZeroMemory(Pcr, sizeof(*Pcr));
     KiInitializePcr(Cpu,
                     Pcr,
                     Idt,

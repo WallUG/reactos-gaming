@@ -114,10 +114,25 @@ endif()
 set(USE_DUMMY_PSEH FALSE CACHE BOOL
 "Whether to disable PSEH support.")
 
+# The NT version the whole tree is built for: _WIN32_WINNT and WINVER of every
+# module, so the structures, prototypes and offsets that the loader, the
+# kernel, the drivers and the user-mode code share. 0x600 is Windows NT 6.0.
+set(REACTOS_TARGET_NT "0x600" CACHE STRING
+"The NT version the system is built for (0x600).")
+set_property(CACHE REACTOS_TARGET_NT PROPERTY STRINGS "0x600")
+
+if(REACTOS_TARGET_NT STREQUAL "0x600")
+    # NTDDI_VISTASP2: sdkddkver.h derives the same value from _WIN32_WINNT
+    set(REACTOS_TARGET_NTDDI "0x06000200")
+    # The image and OS versions of the PE headers
+    set(REACTOS_TARGET_NT_MAJOR 6)
+    set(REACTOS_TARGET_NT_MINOR 0)
+else()
+    message(FATAL_ERROR "REACTOS_TARGET_NT=${REACTOS_TARGET_NT} is not supported, use 0x600")
+endif()
+
 set(DLL_EXPORT_VERSION "0xA00" CACHE STRING
 "The NT version the user mode DLLs target.")
-
-option(NT6_CONTRACTS "Enable NT 6.0 contract paths for selected components" OFF)
 
 # WoW64: a 64-bit build runs 32-bit x86 programs. The 32-bit half (the i386
 # ntdll, the system DLLs and the programs of SysWOW64) comes from a nested i386
@@ -130,5 +145,5 @@ cmake_dependent_option(ENABLE_WOW64 "Whether to build the 32-bit WoW64 subsystem
 cmake_dependent_option(WOW64_I386_RUNTIME
                        "Whether this i386 build provides the 32-bit guest half of WoW64." OFF
                        "ARCH STREQUAL i386" OFF)
-option(NT6_PRODUCT_VERSION "Report Windows NT 6.0.6002 as the product version" OFF)
+option(NT6_PRODUCT_VERSION "Report Windows NT 6.0.6002 as the product version" ON)
 option(NT6_USB_TRACE "Keep the DPRINT1 of the USB and HID drivers in release builds" OFF)

@@ -339,6 +339,11 @@ typedef struct _HHIVE
 #endif
     BOOLEAN DirtyFlag;
 #if (NTDDI_VERSION >= NTDDI_VISTA) // NTDDI_LONGHORN
+    /* Windows NT 6.0 has padding here. ReactOS still keeps one log and one
+     * alternate file per hive, so their flags live in it and the members
+     * below stay at their Windows offsets. */
+    BOOLEAN Log:1;
+    BOOLEAN Alternate:1;
     ULONG HvBinHeadersUse;
     ULONG HvFreeCellsUse;
     ULONG HvUsedCellsUse;

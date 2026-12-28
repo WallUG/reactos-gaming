@@ -658,7 +658,7 @@ PspGetSetWow64Context(IN PETHREAD Thread,
                       IN OUT PWOW64_I386_CONTEXT Context,
                       IN BOOLEAN Set)
 {
-    PEPROCESS Process = Thread->ThreadsProcess;
+    PEPROCESS Process = THREAD_TO_PROCESS(Thread);
     PTEB Teb = (PTEB)Thread->Tcb.Teb;
     PWOW64_CPU_INIT CpuArea;
     KAPC_STATE ApcState;

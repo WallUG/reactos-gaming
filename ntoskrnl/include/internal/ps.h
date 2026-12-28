@@ -106,7 +106,14 @@
 #define PSP_PAGED_POOL_QUOTA_THRESHOLD                  0x80000
 
 //
-// Flags for JobStatus in EPROCESS
+// The process that owns a thread, whatever the thread is attached to.
+// It is a field of KTHREAD since NT 6.0 (ETHREAD.ThreadsProcess is gone).
+//
+#define THREAD_TO_PROCESS(Thread) \
+    CONTAINING_RECORD((Thread)->Tcb.Process, EPROCESS, Pcb)
+
+//
+// Job flags in the Flags2 member of EPROCESS
 //
 // These are based on the layout of bit fields in the Flags2 set
 // introduced in version 6.0

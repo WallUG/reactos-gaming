@@ -1384,6 +1384,9 @@ NtInitializeRegistry(IN USHORT Flag)
     if (!CmFirstTime) return STATUS_ACCESS_DENIED;
     CmFirstTime = FALSE;
 
+    /* The session manager calls us once autochk has finished */
+    FsRtlpVolumeStartupApplicationsComplete = TRUE;
+
     /* Lock the registry exclusively */
     CmpLockRegistryExclusive();
 

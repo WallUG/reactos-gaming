@@ -996,13 +996,6 @@ LdrShutdownProcess(VOID)
     /* Enter the Loader Lock */
     RtlEnterCriticalSection(&LdrpLoaderLock);
 
-    /* Cleanup trace logging data (Etw) */
-    if (SharedUserData->TraceLogging)
-    {
-        /* FIXME */
-        DPRINT1("We don't support Etw yet.\n");
-    }
-
     /* Start at the end */
     ListHead = &Peb->Ldr->InInitializationOrderModuleList;
     NextEntry = ListHead->Blink;
@@ -1115,13 +1108,6 @@ LdrShutdownThread(VOID)
 
     DPRINT("LdrShutdownThread() called for %wZ\n",
             &LdrpImageEntry->BaseDllName);
-
-    /* Cleanup trace logging data (Etw) */
-    if (SharedUserData->TraceLogging)
-    {
-        /* FIXME */
-        DPRINT1("We don't support Etw yet.\n");
-    }
 
     /* Get the Ldr Lock */
     RtlEnterCriticalSection(&LdrpLoaderLock);
@@ -1277,7 +1263,7 @@ LdrShutdownThread(VOID)
     }
 
     /* Check for Fiber data */
-    if (Teb->HasFiberData)
+    if (Teb->DbgHasFiberData)
     {
         /* Free Fiber data*/
         RtlFreeHeap(RtlGetProcessHeap(), 0, Teb->NtTib.FiberData);

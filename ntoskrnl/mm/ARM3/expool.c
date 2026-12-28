@@ -57,6 +57,16 @@ ULONG ExpPoolFlags;
 ULONG ExPoolFailures;
 ULONGLONG MiLastPoolDumpTime;
 
+/* Per-CPU lookaside lists: the PRCB of NT 6.0 contains them on amd64, and only
+   points to them on the other architectures */
+#ifdef _M_AMD64
+#define ExpPerCpuPagedLookaside(Prcb, i)    ((PGENERAL_LOOKASIDE)&(Prcb)->PPPagedLookasideList[i])
+#define ExpPerCpuNPagedLookaside(Prcb, i)   ((PGENERAL_LOOKASIDE)&(Prcb)->PPNPagedLookasideList[i])
+#else
+#define ExpPerCpuPagedLookaside(Prcb, i)    ((Prcb)->PPPagedLookasideList[i].P)
+#define ExpPerCpuNPagedLookaside(Prcb, i)   ((Prcb)->PPNPagedLookasideList[i].P)
+#endif
+
 /* Pool block/header/list access macros */
 #define POOL_ENTRY(x)       (PPOOL_HEADER)((ULONG_PTR)(x) - sizeof(POOL_HEADER))
 #define POOL_FREE_BLOCK(x)  (PLIST_ENTRY)((ULONG_PTR)(x)  + sizeof(POOL_HEADER))
@@ -2248,8 +2258,8 @@ ExAllocatePoolWithTag(IN POOL_TYPE PoolType,
         // Try popping it from the per-CPU lookaside list
         //
         LookasideList = (PoolType == PagedPool) ?
-                         Prcb->PPPagedLookasideList[i - 1].P :
-                         Prcb->PPNPagedLookasideList[i - 1].P;
+                         ExpPerCpuPagedLookaside(Prcb, i - 1) :
+                         ExpPerCpuNPagedLookaside(Prcb, i - 1);
         LookasideList->TotalAllocates++;
         Entry = (PPOOL_HEADER)InterlockedPopEntrySList(&LookasideList->ListHead);
         if (!Entry)
@@ -2258,8 +2268,8 @@ ExAllocatePoolWithTag(IN POOL_TYPE PoolType,
             // We failed, try popping it from the global list
             //
             LookasideList = (PoolType == PagedPool) ?
-                             Prcb->PPPagedLookasideList[i - 1].L :
-                             Prcb->PPNPagedLookasideList[i - 1].L;
+                             &ExpSmallPagedPoolLookasideLists[i - 1] :
+                             &ExpSmallNPagedPoolLookasideLists[i - 1];
             LookasideList->TotalAllocates++;
             Entry = (PPOOL_HEADER)InterlockedPopEntrySList(&LookasideList->ListHead);
         }
@@ -2896,8 +2906,8 @@ ExFreePoolWithTag(IN PVOID P,
         // Try pushing it into the per-CPU lookaside list
         //
         LookasideList = (PoolType == PagedPool) ?
-                         Prcb->PPPagedLookasideList[BlockSize - 1].P :
-                         Prcb->PPNPagedLookasideList[BlockSize - 1].P;
+                         ExpPerCpuPagedLookaside(Prcb, BlockSize - 1) :
+                         ExpPerCpuNPagedLookaside(Prcb, BlockSize - 1);
         LookasideList->TotalFrees++;
         if (ExQueryDepthSList(&LookasideList->ListHead) < LookasideList->Depth)
         {
@@ -2910,8 +2920,8 @@ ExFreePoolWithTag(IN PVOID P,
         // We failed, try to push it into the global lookaside list
         //
         LookasideList = (PoolType == PagedPool) ?
-                         Prcb->PPPagedLookasideList[BlockSize - 1].L :
-                         Prcb->PPNPagedLookasideList[BlockSize - 1].L;
+                         &ExpSmallPagedPoolLookasideLists[BlockSize - 1] :
+                         &ExpSmallNPagedPoolLookasideLists[BlockSize - 1];
         LookasideList->TotalFrees++;
         if (ExQueryDepthSList(&LookasideList->ListHead) < LookasideList->Depth)
         {
