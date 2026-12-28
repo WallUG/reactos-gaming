@@ -100,6 +100,7 @@ list(APPEND SOURCE
     evr9.idl
     exdisp.idl
     fusion.idl
+    gameinput.idl
     gameux.idl
     hlink.idl
     hstring.idl
