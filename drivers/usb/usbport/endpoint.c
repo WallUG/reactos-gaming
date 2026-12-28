@@ -1179,10 +1179,62 @@ ExitWithError:
         {
             KeAcquireSpinLock(&FdoExtension->TtSpinLock, &OldIrql);
             RemoveEntryList(&Endpoint->TtLink);
+            Endpoint->TtExtension = NULL;
             KeReleaseSpinLock(&FdoExtension->TtSpinLock, OldIrql);
         }
 
-        ExFreePoolWithTag(Endpoint, USB_PORT_TAG);
+        if (Endpoint->Flags & ENDPOINT_FLAG_OPENED)
+        {
+            /*
+             * The miniport has the endpoint, and its change to ACTIVE did not
+             * finish in time: it is still in the state change list, or a DPC
+             * has just taken it from there. Freeing it now would leave both
+             * with a dangling pointer.
+             *
+             * Replace ACTIVE by REMOVE instead, while the state change DPCs
+             * are kept out. Raise the IRQL before taking their reentrancy
+             * guard, so that a DPC of this CPU cannot requeue itself forever.
+             */
+            for (;;)
+            {
+                KeRaiseIrql(DISPATCH_LEVEL, &OldIrql);
+
+                if (InterlockedCompareExchange(&FdoExtension->IsrDpcHandlerCounter,
+                                               0,
+                                               -1) == -1)
+                {
+                    break;
+                }
+
+                KeLowerIrql(OldIrql);
+                USBPORT_Wait(FdoDevice, 1);
+            }
+
+            KeAcquireSpinLockAtDpcLevel(&Endpoint->EndpointSpinLock);
+            Endpoint->DeviceHandle = NULL;
+            USBPORT_SetEndpointState(Endpoint, USBPORT_ENDPOINT_REMOVE);
+            KeReleaseSpinLockFromDpcLevel(&Endpoint->EndpointSpinLock);
+
+            /* From here it is like any other closed pipe: the worker thread
+             * closes it in the miniport and frees it, with its buffer, once
+             * the controller has gone through another frame */
+            ExInterlockedInsertTailList(&FdoExtension->EndpointList,
+                                        &Endpoint->EndpointLink,
+                                        &FdoExtension->EndpointListSpinLock);
+
+            InterlockedDecrement(&FdoExtension->IsrDpcHandlerCounter);
+            KeLowerIrql(OldIrql);
+        }
+        else
+        {
+            /* The miniport did not open it, so no state change was queued */
+            if (Endpoint->HeaderBuffer)
+            {
+                USBPORT_FreeCommonBuffer(FdoDevice, Endpoint->HeaderBuffer);
+            }
+
+            ExFreePoolWithTag(Endpoint, USB_PORT_TAG);
+        }
     }
 
     DPRINT1("USBPORT_OpenPipe: Status - %lx\n", Status);
@@ -1368,7 +1420,10 @@ USBPORT_InvalidateEndpointHandler(IN PDEVICE_OBJECT FdoDevice,
         KeAcquireSpinLock(&FdoExtension->EndpointListSpinLock, &OldIrql);
         DPRINT_CORE("USBPORT_InvalidateEndpointHandler: KeAcquireSpinLock \n");
 
+        /* USBPORT_OpenPipe puts the endpoint in the list when it is open, or
+         * when it hands over one that failed to open. Leave it alone until then */
         if ((!WorkerLink->Flink || !WorkerLink->Blink) &&
+            Endpoint->EndpointLink.Flink && Endpoint->EndpointLink.Blink &&
             !(Endpoint->Flags & ENDPOINT_FLAG_IDLE) &&
             USBPORT_GetEndpointState(Endpoint) != USBPORT_ENDPOINT_CLOSED)
         {
