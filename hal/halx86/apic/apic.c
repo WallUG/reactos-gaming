@@ -292,20 +292,20 @@ FORCEINLINE
 VOID
 ApicLowerIrql(KIRQL Irql)
 {
-    PKPCR Pcr = ApicGetPcr();
-
     __writefsbyte(FIELD_OFFSET(KPCR, Irql), Irql);
     _ReadWriteBarrier();
 
-    /* Is the new Irql lower than what is currently programmed in APIC_TPR? */
-    if (Irql < *(volatile ULONG *)&Pcr->IRR)
+    /* Is the new Irql lower than what is currently programmed in APIC_TPR?
+     * Below DISPATCH_LEVEL the thread can move to another processor at any point
+     * before interrupts are disabled, so don't keep a pointer to the PCR. */
+    if (Irql < __readfsdword(FIELD_OFFSET(KPCR, IRR)))
     {
         ULONG Flags = __readeflags();
         _disable();
-        if (Irql < *(volatile ULONG *)&Pcr->IRR)
+        if (Irql < __readfsdword(FIELD_OFFSET(KPCR, IRR)))
         {
             /* Save the new hard IRQL in the IRR field */
-            *(volatile ULONG *)&Pcr->IRR = Irql;
+            __writefsdword(FIELD_OFFSET(KPCR, IRR), Irql);
 
             /* Lower hardware TPR to match */
             ApicWrite(APIC_TPR, IrqlToTpr(Irql));
@@ -669,6 +669,20 @@ HalpIpiInterruptHandler(IN PKTRAP_FRAME TrapFrame)
 
 /* SOFTWARE INTERRUPT TRAPS ***************************************************/
 
+#ifdef APIC_LAZY_IRQL
+static
+VOID
+HalpPostponeInterrupt(
+    _In_ ULONG Vector,
+    _In_ KIRQL CurrentIrql);
+#endif
+
+/*
+ * These two don't use HalBeginSystemInterrupt, because it enables interrupts
+ * before the EOI. At APC_LEVEL the thread could be preempted there and send its
+ * EOI from another processor: the first one would keep the vector in service,
+ * and the threads that run on it would no longer receive APCs.
+ */
 #ifndef _M_AMD64
 VOID
 DECLSPEC_NORETURN
@@ -682,15 +696,16 @@ HalpApcInterruptHandler(IN PKTRAP_FRAME TrapFrame)
    /* Enter trap */
     KiEnterInterruptTrap(TrapFrame);
 
+    /* Save the old IRQL */
+    OldIrql = ApicGetCurrentIrql();
 #ifdef APIC_LAZY_IRQL
-    if (!HalBeginSystemInterrupt(APC_LEVEL, APC_VECTOR, &OldIrql))
+    if (OldIrql >= APC_LEVEL)
     {
-        /* "Spurious" interrupt, exit the interrupt */
+        /* It is masked by the lazy IRQL: leave it for later */
+        HalpPostponeInterrupt(APC_VECTOR, OldIrql);
         KiEoiHelper(TrapFrame);
     }
 #else
-    /* Save the old IRQL */
-    OldIrql = ApicGetCurrentIrql();
     ASSERT(OldIrql < APC_LEVEL);
 #endif
 
@@ -730,15 +745,16 @@ HalpDispatchInterruptHandler(IN PKTRAP_FRAME TrapFrame)
    /* Enter trap */
     KiEnterInterruptTrap(TrapFrame);
 
+    /* Get the current IRQL */
+    OldIrql = ApicGetCurrentIrql();
 #ifdef APIC_LAZY_IRQL
-    if (!HalBeginSystemInterrupt(DISPATCH_LEVEL, DISPATCH_VECTOR, &OldIrql))
+    if (OldIrql >= DISPATCH_LEVEL)
     {
-        /* "Spurious" interrupt, exit the interrupt */
+        /* It is masked by the lazy IRQL: leave it for later */
+        HalpPostponeInterrupt(DISPATCH_VECTOR, OldIrql);
         KiEoiHelper(TrapFrame);
     }
 #else
-    /* Get the current IRQL */
-    OldIrql = ApicGetCurrentIrql();
     ASSERT(OldIrql < DISPATCH_LEVEL);
 #endif
 
@@ -771,12 +787,13 @@ HalRequestSoftwareInterrupt(IN KIRQL Irql)
 {
 #ifdef APIC_LAZY_IRQL
     ULONG Flags;
-    PKPCR Pcr = ApicGetPcr();
+    PKPCR Pcr;
     KIRQL CurrentIrql;
 
     Flags = __readeflags();
     _disable();
 
+    Pcr = ApicGetPcr();
     CurrentIrql = (KIRQL)__readfsbyte(FIELD_OFFSET(KPCR, Irql));
     if (CurrentIrql >= Irql && *(volatile ULONG *)&Pcr->IRR < CurrentIrql)
     {
@@ -997,6 +1014,43 @@ HalRearmSystemInterrupt(
     return TRUE;
 }
 
+#ifdef APIC_LAZY_IRQL
+/* End an interrupt that the current IRQL does not allow, and ask for it again.
+ * The TPR holds it from now on, until the IRQL is lowered. */
+static
+VOID
+HalpPostponeInterrupt(
+    _In_ ULONG Vector,
+    _In_ KIRQL CurrentIrql)
+{
+    UCHAR Index, TriggerMode = APIC_TGM_Edge;
+
+    /* End this interrupt */
+    ApicSendEOI();
+
+    /* Get the irq for this vector */
+    Index = HalpVectorToIndex[Vector];
+
+    /* Check if it's valid */
+    if (Index < APIC_MAX_IRQ)
+    {
+        /* Read the I/O redirection entry */
+        TriggerMode = (UCHAR)ApicReadIORedirectionEntry(Index).TriggerMode;
+    }
+    else
+    {
+        /* This should be a reserved vector! */
+        ASSERT(Index == APIC_RESERVED_VECTOR);
+    }
+
+    /* Re-request the interrupt to be handled later */
+    ApicRequestSelfInterrupt(Vector, TriggerMode);
+
+    ApicWrite(APIC_TPR, IrqlToTpr(CurrentIrql));
+    __writefsdword(FIELD_OFFSET(KPCR, IRR), CurrentIrql);
+}
+#endif
+
 BOOLEAN
 NTAPI
 HalBeginSystemInterrupt(
@@ -1013,35 +1067,8 @@ HalBeginSystemInterrupt(
     /* Check if this interrupt is allowed */
     if (CurrentIrql >= Irql)
     {
-        IOAPIC_REDIRECTION_REGISTER RedirReg;
-        UCHAR Index;
-
-        /* End this interrupt */
-        ApicSendEOI();
-
-        /* Get the irq for this vector */
-        Index = HalpVectorToIndex[Vector];
-
-        /* Check if it's valid */
-        if (Index < APIC_MAX_IRQ)
-        {
-            /* Read the I/O redirection entry */
-            RedirReg = ApicReadIORedirectionEntry(Index);
-
-            /* Re-request the interrupt to be handled later */
-            ApicRequestSelfInterrupt(Vector, (UCHAR)RedirReg.TriggerMode);
-       }
-       else
-       {
-            /* This should be a reserved vector! */
-            ASSERT(Index == APIC_RESERVED_VECTOR);
-
-            /* Re-request the interrupt to be handled later */
-            ApicRequestSelfInterrupt(Vector, APIC_TGM_Edge);
-       }
-
-        ApicWrite(APIC_TPR, IrqlToTpr(CurrentIrql));
-        *(volatile ULONG *)&ApicGetPcr()->IRR = CurrentIrql;
+        /* End it now and handle it later */
+        HalpPostponeInterrupt(Vector, CurrentIrql);
 
         /* Pretend it was a spurious interrupt */
         return FALSE;
