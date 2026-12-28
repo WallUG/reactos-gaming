@@ -664,17 +664,10 @@ KiGeneralProtectionFaultHandler(
         ASSERT(FALSE);
     }
 
-    /* Check for RDMSR/WRMSR */
-    if ((Instructions[0] == 0xF) &&            // 2-byte opcode
-        ((Instructions[1] == 0x30) ||        // RDMSR
-         (Instructions[1] == 0x32)))         // WRMSR
-    {
-        /* Unknown CPU MSR, so raise an access violation */
-        return STATUS_ACCESS_VIOLATION;
-    }
-
-    ASSERT(FALSE);
-    return STATUS_UNSUCCESSFUL;
+    /* An unknown MSR in RDMSR or WRMSR, or an address that is not canonical. The
+       processor does not raise a page fault for these, so a bad pointer from user
+       mode also ends here: whoever touched it may be ready to handle it. */
+    return STATUS_ACCESS_VIOLATION;
 }
 
 NTSTATUS
