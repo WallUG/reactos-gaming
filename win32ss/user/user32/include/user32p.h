@@ -56,6 +56,10 @@ extern Imm32ApiTable gImmApiEntries;
 #ifdef WOW64_I386_RUNTIME
 #define UserGetGrayBrush() ((HBRUSH)NtUserCallOneParam(0, ONEPARAM_ROUTINE_ROS_GETGRAYBRUSH))
 #define UserGetServerInfo(Field, Selector) (NtUserCallOneParam((Selector), ONEPARAM_ROUTINE_ROS_GETSERVERINFO))
+/* The WND of win32k has the native layout: win32k gives a copy of its data */
+#define Wow64GetWindowInfo(hWnd, Info) \
+    ((BOOL)NtUserCallHwndParam((hWnd), (DWORD_PTR)(Info), HWNDPARAM_ROUTINE_ROS_GETWINDOWINFO))
+BOOL IntResolveCallProc(WNDPROC *WndProc, BOOL *IsAnsiProc);
 #else
 #define UserGetGrayBrush() (gpsi->hbrGray)
 #define UserGetServerInfo(Field, Selector) ((DWORD_PTR)gpsi->Field)

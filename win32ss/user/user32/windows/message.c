@@ -1421,6 +1421,58 @@ SetMessageExtraInfo(
   return NtUserxSetMessageExtraInfo(lParam);
 }
 
+#ifdef WOW64_I386_RUNTIME
+/* The WND of win32k has the native layout: IntCallWindowProc gets no PWND */
+static BOOL
+IntIsWow64DialogWindow(HWND hWnd)
+{
+  ROS_WINDOWINFO Info;
+  DWORD Error = GetLastError();
+  BOOL Ret = Wow64GetWindowInfo(hWnd, &Info) && Info.fnid == FNID_DIALOG;
+
+  SetLastError(Error);
+  return Ret;
+}
+
+/* The CALLPROCDATA behind a WNDPROC handle belongs to the native USER heap */
+BOOL
+IntResolveCallProc(WNDPROC *WndProc, BOOL *IsAnsiProc)
+{
+  ROS_CALLPROCINFO Info;
+
+  if (!IsCallProcHandle(*WndProc))
+      return TRUE;
+
+  if (!NtUserCallTwoParam((DWORD_PTR)*WndProc, (DWORD_PTR)&Info, TWOPARAM_ROUTINE_ROS_GETCALLPROCINFO))
+      return FALSE;
+
+  if (Info.WindowProc > MAXULONG)
+  {
+      SetLastError(ERROR_INVALID_HANDLE);
+      return FALSE;
+  }
+
+  *WndProc = (WNDPROC)(ULONG_PTR)Info.WindowProc;
+  *IsAnsiProc = !Info.IsUnicode;
+  return TRUE;
+}
+
+/* A window of this thread that nobody hooks: its procedure is called here,
+   without a transition to the kernel for each nested message */
+static BOOL
+IntGetDirectSendProc(HWND hWnd, WNDPROC *WndProc, BOOL *IsAnsiProc)
+{
+  ROS_DIRECTSENDPROC Direct;
+
+  if (!NtUserCallHwndParam(hWnd, (DWORD_PTR)&Direct, HWNDPARAM_ROUTINE_ROS_GETDIRECTSENDPROC))
+      return FALSE;
+
+  *WndProc = (WNDPROC)(ULONG_PTR)Direct.WindowProc;
+  *IsAnsiProc = Direct.IsAnsi;
+  return TRUE;
+}
+#endif
+
 LRESULT FASTCALL
 IntCallWindowProcW(BOOL IsAnsiProc,
                    WNDPROC WndProc,
@@ -1446,6 +1498,11 @@ IntCallWindowProcW(BOOL IsAnsiProc,
      Dialog = (pWnd->fnid == FNID_DIALOG);
   else
      Dialog = FALSE;
+
+#ifdef WOW64_I386_RUNTIME
+  if (WndProc == DefDlgProcA || WndProc == DefDlgProcW)
+     Dialog = IntIsWow64DialogWindow(hWnd);
+#endif
 
   Hook = BeginIfHookedUserApiHook();
   if (Hook)
@@ -1497,7 +1554,7 @@ IntCallWindowProcW(BOOL IsAnsiProc,
       }
       _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
       {
-         ERR("Exception Dialog Ansi %p Msg %d pti %p Wndpti %p\n",WndProc,Msg,GetW32ThreadInfo(),pWnd->head.pti);
+         ERR("Exception Dialog Ansi %p Msg %d pti %p Wndpti %p\n",WndProc,Msg,GetW32ThreadInfo(),pWnd ? pWnd->head.pti : NULL);
       }
       _SEH2_END;
       }
@@ -1553,7 +1610,7 @@ IntCallWindowProcW(BOOL IsAnsiProc,
       }
       _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
       {
-         ERR("Exception Dialog unicode %p Msg %d pti %p Wndpti %p\n",WndProc, Msg,GetW32ThreadInfo(),pWnd->head.pti);
+         ERR("Exception Dialog unicode %p Msg %d pti %p Wndpti %p\n",WndProc, Msg,GetW32ThreadInfo(),pWnd ? pWnd->head.pti : NULL);
       }
       _SEH2_END;
       }
@@ -1609,6 +1666,11 @@ IntCallWindowProcA(BOOL IsAnsiProc,
   else
      Dialog = FALSE;
 
+#ifdef WOW64_I386_RUNTIME
+  if (WndProc == DefDlgProcA || WndProc == DefDlgProcW)
+     Dialog = IntIsWow64DialogWindow(hWnd);
+#endif
+
   Hook = BeginIfHookedUserApiHook();
   if (Hook)
   {
@@ -1647,7 +1709,7 @@ IntCallWindowProcA(BOOL IsAnsiProc,
       }
       _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
       {
-         ERR("Exception Dialog Ansi %p Msg %d pti %p Wndpti %p\n",WndProc,Msg,GetW32ThreadInfo(),pWnd->head.pti);
+         ERR("Exception Dialog Ansi %p Msg %d pti %p Wndpti %p\n",WndProc,Msg,GetW32ThreadInfo(),pWnd ? pWnd->head.pti : NULL);
       }
       _SEH2_END;
       }
@@ -1710,7 +1772,7 @@ IntCallWindowProcA(BOOL IsAnsiProc,
       }
       _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
       {
-         ERR("Exception Dialog unicode %p Msg %d pti %p Wndpti %p\n",WndProc, Msg,GetW32ThreadInfo(),pWnd->head.pti);
+         ERR("Exception Dialog unicode %p Msg %d pti %p Wndpti %p\n",WndProc, Msg,GetW32ThreadInfo(),pWnd ? pWnd->head.pti : NULL);
       }
       _SEH2_END;
       }
@@ -1743,6 +1805,7 @@ Exit:
 }
 
 
+#ifndef WOW64_I386_RUNTIME
 static LRESULT WINAPI
 IntCallMessageProc(IN PWND Wnd, IN HWND hWnd, IN UINT Msg, IN WPARAM wParam, IN LPARAM lParam, IN BOOL Ansi)
 {
@@ -1799,6 +1862,7 @@ IntCallMessageProc(IN PWND Wnd, IN HWND hWnd, IN UINT Msg, IN WPARAM wParam, IN 
     else
         return IntCallWindowProcA(IsAnsi, WndProc, Wnd, hWnd, Msg, wParam, lParam);
 }
+#endif
 
 
 /*
@@ -1811,8 +1875,12 @@ CallWindowProcA(WNDPROC lpPrevWndFunc,
 		WPARAM wParam,
 		LPARAM lParam)
 {
+#ifdef WOW64_I386_RUNTIME
+    BOOL IsAnsiProc = TRUE;
+#else
     PWND pWnd;
     PCALLPROCDATA CallProc;
+#endif
 
     if (lpPrevWndFunc == NULL)
     {
@@ -1820,6 +1888,12 @@ CallWindowProcA(WNDPROC lpPrevWndFunc,
         return 0;
     }
 
+#ifdef WOW64_I386_RUNTIME
+    if (!IntResolveCallProc(&lpPrevWndFunc, &IsAnsiProc))
+        return 0;
+
+    return IntCallWindowProcA(IsAnsiProc, lpPrevWndFunc, NULL, hWnd, Msg, wParam, lParam);
+#else
     pWnd = ValidateHwnd(hWnd);
 
     if (!IsCallProcHandle(lpPrevWndFunc))
@@ -1843,6 +1917,7 @@ CallWindowProcA(WNDPROC lpPrevWndFunc,
             return 0;
         }
     }
+#endif
 }
 
 
@@ -1856,8 +1931,12 @@ CallWindowProcW(WNDPROC lpPrevWndFunc,
 		WPARAM wParam,
 		LPARAM lParam)
 {
+#ifdef WOW64_I386_RUNTIME
+    BOOL IsAnsiProc = FALSE;
+#else
     PWND pWnd;
     PCALLPROCDATA CallProc;
+#endif
 
     /* FIXME - can the first parameter be NULL? */
     if (lpPrevWndFunc == NULL)
@@ -1866,6 +1945,12 @@ CallWindowProcW(WNDPROC lpPrevWndFunc,
         return 0;
     }
 
+#ifdef WOW64_I386_RUNTIME
+    if (!IntResolveCallProc(&lpPrevWndFunc, &IsAnsiProc))
+        return 0;
+
+    return IntCallWindowProcW(IsAnsiProc, lpPrevWndFunc, NULL, hWnd, Msg, wParam, lParam);
+#else
     pWnd = ValidateHwnd(hWnd);
 
     if (!IsCallProcHandle(lpPrevWndFunc))
@@ -1889,6 +1974,7 @@ CallWindowProcW(WNDPROC lpPrevWndFunc,
             return 0;
         }
     }
+#endif
 }
 
 
@@ -2398,8 +2484,13 @@ SendMessageW(HWND Wnd,
   MSG UMMsg, KMMsg;
   LRESULT Result;
   BOOL Ret;
+#ifdef WOW64_I386_RUNTIME
+  WNDPROC DirectProc;
+  BOOL DirectAnsi;
+#else
   PWND Window;
   PTHREADINFO ti = GetW32ThreadInfo();
+#endif
 
   if ( Msg & ~WM_MAXIMUM )
   {
@@ -2409,6 +2500,10 @@ SendMessageW(HWND Wnd,
 
   if (Wnd != HWND_TOPMOST && Wnd != HWND_BROADCAST && (Msg < WM_DDE_FIRST || Msg > WM_DDE_LAST))
   {
+#ifdef WOW64_I386_RUNTIME
+      if (IntGetDirectSendProc(Wnd, &DirectProc, &DirectAnsi))
+          return IntCallWindowProcW(DirectAnsi, DirectProc, NULL, Wnd, Msg, wParam, lParam);
+#else
       Window = ValidateHwnd(Wnd);
 
       if ( Window != NULL &&
@@ -2428,6 +2523,7 @@ SendMessageW(HWND Wnd,
 
           return IntCallMessageProc(Window, Wnd, Msg, wParam, lParam, FALSE);
       }
+#endif
   }
 
   UMMsg.hwnd = Wnd;
@@ -2470,8 +2566,13 @@ SendMessageA(HWND Wnd, UINT Msg, WPARAM wParam, LPARAM lParam)
   MSG AnsiMsg, UcMsg, KMMsg;
   LRESULT Result;
   BOOL Ret;
+#ifdef WOW64_I386_RUNTIME
+  WNDPROC DirectProc;
+  BOOL DirectAnsi;
+#else
   PWND Window;
   PTHREADINFO ti = GetW32ThreadInfo();
+#endif
 
   if ( Msg & ~WM_MAXIMUM )
   {
@@ -2481,6 +2582,10 @@ SendMessageA(HWND Wnd, UINT Msg, WPARAM wParam, LPARAM lParam)
 
   if (Wnd != HWND_TOPMOST && Wnd != HWND_BROADCAST && (Msg < WM_DDE_FIRST || Msg > WM_DDE_LAST))
   {
+#ifdef WOW64_I386_RUNTIME
+      if (IntGetDirectSendProc(Wnd, &DirectProc, &DirectAnsi))
+          return IntCallWindowProcA(DirectAnsi, DirectProc, NULL, Wnd, Msg, wParam, lParam);
+#else
       Window = ValidateHwnd(Wnd);
 
       if ( Window != NULL &&
@@ -2500,6 +2605,7 @@ SendMessageA(HWND Wnd, UINT Msg, WPARAM wParam, LPARAM lParam)
 
           return IntCallMessageProc(Window, Wnd, Msg, wParam, lParam, TRUE);
       }
+#endif
   }
 
   AnsiMsg.hwnd = Wnd;

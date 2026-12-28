@@ -2652,6 +2652,9 @@ LRESULT WINAPI ListBoxWndProc_common( HWND hwnd, UINT msg,
     LPHEADCOMBO lphc = 0;
     LRESULT ret;
 #ifdef __REACTOS__
+#ifdef WOW64_I386_RUNTIME
+    if (msg == WM_NCCREATE) NtUserSetWindowFNID(hwnd, FNID_LISTBOX);
+#else
     PWND pWnd;
 
     pWnd = ValidateHwnd(hwnd);
@@ -2670,6 +2673,7 @@ LRESULT WINAPI ListBoxWndProc_common( HWND hwnd, UINT msg,
           }
        }
     }    
+#endif
 #endif    
 
     if (!descr)

@@ -663,7 +663,7 @@ GetLastInputInfo(PLASTINPUTINFO plii)
         return FALSE;
     }
 
-    plii->dwTime = gpsi->dwLastRITEventTickCount;
+    plii->dwTime = (DWORD)UserGetServerInfo(dwLastRITEventTickCount, ROS_SERVERINFO_LASTRITEVENTTICKCOUNT);
     return TRUE;
 }
 

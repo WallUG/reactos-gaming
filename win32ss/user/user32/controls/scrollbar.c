@@ -86,6 +86,7 @@ const struct builtin_class_descr SCROLL_builtin_class =
 
 /* PRIVATE FUNCTIONS **********************************************************/
 
+#ifndef WOW64_I386_RUNTIME
 static PSBDATA
 IntGetSBData(PWND pwnd, INT Bar)
 {
@@ -112,6 +113,7 @@ IntGetSBData(PWND pwnd, INT Bar)
    }
    return NULL;
 }
+#endif
 
 static void
 IntDrawScrollInterior(HWND hWnd, HDC hDC, INT nBar, BOOL Vertical,
@@ -486,6 +488,26 @@ IntScrollGetScrollBarRect(HWND Wnd, INT Bar, RECT *Rect,
                           INT *ArrowSize, INT *ThumbSize,
                           INT *ThumbPos)
 {
+#ifdef WOW64_I386_RUNTIME
+  /* The SBINFO of win32k has the native layout: win32k answers.
+     The only callers ask for SB_CTL, to place the caret */
+  SCROLLBARINFO Info;
+
+  *ArrowSize = *ThumbSize = *ThumbPos = 0;
+  SetRectEmpty(Rect);
+  if (!IntGetScrollBarInfo(Wnd, Bar, &Info))
+      return FALSE;
+
+  if (Bar == SB_CTL)
+      GetClientRect(Wnd, Rect);
+  else
+      *Rect = Info.rcScrollBar;
+  *ArrowSize = Info.dxyLineButton;
+  *ThumbPos = Info.xyThumbTop;
+  *ThumbSize = Info.xyThumbBottom - Info.xyThumbTop;
+
+  return Bar == SB_VERT || (Bar == SB_CTL && (GetWindowLongW(Wnd, GWL_STYLE) & SBS_VERT));
+#else
   INT Pixels;
   BOOL Vertical;
   PWND pWnd;
@@ -596,6 +618,7 @@ IntScrollGetScrollBarRect(HWND Wnd, INT Bar, RECT *Rect,
       }
   }
   return Vertical;
+#endif
 }
 
 /***********************************************************************
@@ -608,26 +631,42 @@ static UINT FASTCALL
 IntScrollGetThumbVal(HWND Wnd, INT SBType, PSCROLLBARINFO ScrollBarInfo,
                      BOOL Vertical, INT Pos)
 {
+#ifdef WOW64_I386_RUNTIME
+  SCROLLINFO ScrollInfo = { sizeof(ScrollInfo), SIF_RANGE | SIF_PAGE };
+#else
   PWND pWnd;
   PSBDATA pSBData;
+#endif
+  INT PosMin, PosMax, Page;
   INT Pixels = Vertical ? ScrollBarInfo->rcScrollBar.bottom
                           - ScrollBarInfo->rcScrollBar.top
                         : ScrollBarInfo->rcScrollBar.right
                           - ScrollBarInfo->rcScrollBar.left;
 
+#ifdef WOW64_I386_RUNTIME
+  if (!NtUserSBGetParms(Wnd, SBType, NULL, &ScrollInfo)) return FALSE;
+
+  PosMin = ScrollInfo.nMin;
+  PosMax = ScrollInfo.nMax;
+  Page = ScrollInfo.nPage;
+#else
   pWnd = ValidateHwnd( Wnd );
   if (!pWnd) return FALSE; 
 
   pSBData = IntGetSBData(pWnd, SBType);
+  PosMin = pSBData->posMin;
+  PosMax = pSBData->posMax;
+  Page = pSBData->page;
+#endif
 
   if ((Pixels -= 2 * ScrollBarInfo->dxyLineButton) <= 0)
   {
-      return pSBData->posMin;
+      return PosMin;
   }
 
   if ((Pixels -= (ScrollBarInfo->xyThumbBottom - ScrollBarInfo->xyThumbTop)) <= 0)
   {
-      return pSBData->posMin;
+      return PosMin;
   }
 
   Pos = Pos - ScrollBarInfo->dxyLineButton;
@@ -637,12 +676,12 @@ IntScrollGetThumbVal(HWND Wnd, INT SBType, PSCROLLBARINFO ScrollBarInfo,
   }
   if (Pos > Pixels) Pos = Pixels;
 
-  if (!pSBData->page)
-      Pos *= pSBData->posMax - pSBData->posMin;
+  if (!Page)
+      Pos *= PosMax - PosMin;
   else
-      Pos *= pSBData->posMax - pSBData->posMin - pSBData->page + 1;
+      Pos *= PosMax - PosMin - Page + 1;
 
-  return pSBData->posMin + ((Pos + Pixels / 2) / Pixels);
+  return PosMin + ((Pos + Pixels / 2) / Pixels);
 }
 
 /***********************************************************************
@@ -1160,8 +1199,13 @@ ScrollTrackScrollBar(HWND Wnd, INT SBType, POINT Pt)
 
   if (SBType != SB_CTL)
   { // Used with CMD mouse tracking.
+#ifdef WOW64_I386_RUNTIME
+      ROS_WINDOWINFO Info, *pwnd = &Info;
+      if (!Wow64GetWindowInfo(Wnd, &Info)) return;
+#else
       PWND pwnd = ValidateHwnd(Wnd);
       if (!pwnd) return;
+#endif
       XOffset = pwnd->rcClient.left - pwnd->rcWindow.left;
       YOffset = pwnd->rcClient.top - pwnd->rcWindow.top;
 //      RECT rect;
@@ -1217,17 +1261,30 @@ LRESULT WINAPI
 ScrollBarWndProc_common(WNDPROC DefWindowProc, HWND Wnd, UINT Msg, WPARAM wParam, LPARAM lParam, BOOL unicode )
 {
 #ifdef __REACTOS__ // Do this now, remove after Server side is fixed.
+#ifdef WOW64_I386_RUNTIME
+  ROS_WINDOWINFO Info, *pWnd = NULL;
+#else
   PWND pWnd;
   PSBWND pSBWnd;
+#endif
   SCROLLINFO ScrollInfo;
 
+#ifdef WOW64_I386_RUNTIME
+  if (Wow64GetWindowInfo(Wnd, &Info))
+     pWnd = &Info;
+#else
   pWnd = ValidateHwnd(Wnd);
+#endif
   if (pWnd)
   {
      if (!pWnd->fnid)
      {
         TRACE("ScrollBar CTL size %d\n", (sizeof(SBWND)-sizeof(WND)));
+#ifdef WOW64_I386_RUNTIME
+        if (GetClassLongW(Wnd, GCL_CBWNDEXTRA) < (sizeof(SBWND)-sizeof(WND)))
+#else
         if ( pWnd->cbwndExtra < (sizeof(SBWND)-sizeof(WND)) )
+#endif
         {
            ERR("Wrong Extra bytes for Scrollbar!\n");
            return 0;
@@ -1255,8 +1312,10 @@ ScrollBarWndProc_common(WNDPROC DefWindowProc, HWND Wnd, UINT Msg, WPARAM wParam
       return 0;
     }
 
+#ifndef WOW64_I386_RUNTIME
   // Must be a scroll bar control!
   pSBWnd = (PSBWND)pWnd;
+#endif
 
   switch (Msg)
     {
@@ -1386,11 +1445,26 @@ ScrollBarWndProc_common(WNDPROC DefWindowProc, HWND Wnd, UINT Msg, WPARAM wParam
         break;
 
       case SBM_GETPOS:
+#ifdef WOW64_I386_RUNTIME
+        ScrollInfo.cbSize = sizeof(SCROLLINFO);
+        ScrollInfo.fMask = SIF_POS;
+        return NtUserSBGetParms(Wnd, SB_CTL, NULL, &ScrollInfo) ? ScrollInfo.nPos : 0;
+#else
         return pSBWnd->SBCalc.pos;
+#endif
 
       case SBM_GETRANGE:
+#ifdef WOW64_I386_RUNTIME
+        ScrollInfo.cbSize = sizeof(SCROLLINFO);
+        ScrollInfo.fMask = SIF_RANGE;
+        ScrollInfo.nMin = ScrollInfo.nMax = 0;
+        NtUserSBGetParms(Wnd, SB_CTL, NULL, &ScrollInfo);
+        *(LPINT)wParam = ScrollInfo.nMin;
+        *(LPINT)lParam = ScrollInfo.nMax;
+#else
         *(LPINT)wParam = pSBWnd->SBCalc.posMin;
         *(LPINT)lParam = pSBWnd->SBCalc.posMax;
+#endif
         // This message does not return a value.
         return 0;
  
@@ -1420,7 +1494,11 @@ ScrollBarWndProc_common(WNDPROC DefWindowProc, HWND Wnd, UINT Msg, WPARAM wParam
 
       case SBM_GETSCROLLINFO:
         {
+#ifdef WOW64_I386_RUNTIME
+         PSBDATA pSBData = NULL;
+#else
          PSBDATA pSBData = (PSBDATA)&pSBWnd->SBCalc;
+#endif
          DWORD ret = NtUserSBGetParms(Wnd, SB_CTL, pSBData, (SCROLLINFO *) lParam);
          if (!ret)
          {

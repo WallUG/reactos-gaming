@@ -564,7 +564,8 @@ static NTSTATUS WINAPI wow64_load_menu(PVOID arg, ULONG size)
     if (size < FIELD_OFFSET(LOADMENU_CALLBACK_ARGUMENTS, MenuName)) return bad_length();
     if (!(args32 = Wow64AllocateTemp(size))) return NtCallbackReturn(NULL, 0, STATUS_NO_MEMORY);
     RtlZeroMemory(args32, size);
-    args32->hModule = HandleToUlong(args64->hModule);
+    /* win32k asks for the system menu with the user32 of 64 bits: 0 is the own one */
+    args32->hModule = (ULONG_PTR)args64->hModule > MAXULONG ? 0 : HandleToUlong(args64->hModule);
     args32->InterSource = PtrToUlong(args64->InterSource);
     if (!args64->InterSource)
     {

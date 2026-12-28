@@ -832,6 +832,16 @@ NTSTATUS WINAPI wow64_NtUserSetWindowLong(UINT *args)
     LONG value = get_ulong(&args);
     BOOL ansi = get_ulong(&args);
 
+    /* win32k only takes the indexes of a pointer with the size of a pointer */
+    switch ((INT)index)
+    {
+    case GWLP_HINSTANCE:
+    case GWLP_WNDPROC:
+        return NtUserSetWindowLongPtr(hwnd, index, (ULONG)value, ansi);
+    case GWLP_HWNDPARENT:
+        return NtUserSetWindowLongPtr(hwnd, index, (LONG_PTR)value, ansi);
+    }
+
     return NtUserSetWindowLong(hwnd, index, value, ansi);
 }
 

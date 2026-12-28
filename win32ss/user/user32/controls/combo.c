@@ -1819,6 +1819,9 @@ LRESULT WINAPI ComboWndProc_common( HWND hwnd, UINT message, WPARAM wParam, LPAR
 {
     LPHEADCOMBO lphc = (LPHEADCOMBO)GetWindowLongPtrW( hwnd, 0 );
 #ifdef __REACTOS__
+#ifdef WOW64_I386_RUNTIME
+    if (message == WM_NCCREATE) NtUserSetWindowFNID(hwnd, FNID_COMBOBOX);
+#else
     PWND pWnd;
 
     pWnd = ValidateHwnd(hwnd);
@@ -1837,6 +1840,7 @@ LRESULT WINAPI ComboWndProc_common( HWND hwnd, UINT message, WPARAM wParam, LPAR
             }
          }
     }
+#endif
 #endif
 
     TRACE("[%p]: msg %s wp %08lx lp %08lx\n", hwnd, SPY_GetMsgName(message, hwnd), wParam, lParam);
@@ -2063,7 +2067,15 @@ LRESULT WINAPI ComboWndProc_common( HWND hwnd, UINT message, WPARAM wParam, LPAR
     case WM_CTLCOLORSCROLLBAR:
     case WM_CTLCOLORSTATIC:
 #ifdef __REACTOS__
+#ifdef WOW64_I386_RUNTIME
+        {
+            ROS_WINDOWINFO Info;
+
+            if (Wow64GetWindowInfo(hwnd, &Info) && !(Info.state2 & WNDS2_WIN40COMPAT)) break;
+        }
+#else
         if (pWnd && !(pWnd->state2 & WNDS2_WIN40COMPAT)) break; // Must be Win 4.0 and above.
+#endif
 #endif
         if (lphc->owner)
             return SendMessageW(lphc->owner, message, wParam, lParam);

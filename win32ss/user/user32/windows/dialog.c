@@ -488,12 +488,22 @@ static HWND DIALOG_FindMsgDestination( HWND hwndDlg )
 {
     while (GetWindowLongA(hwndDlg, GWL_STYLE) & DS_CONTROL)
     {
+#ifndef WOW64_I386_RUNTIME
         PWND pWnd;
+#endif
         HWND hParent = GetParent(hwndDlg);
         if (!hParent) break;
 // ReactOS
         if (!IsWindow(hParent)) break;
 
+#ifdef WOW64_I386_RUNTIME
+        if (NtUserQueryWindow(hParent, QUERY_WINDOW_UNIQUE_PROCESS_ID) != HandleToUlong(NtCurrentTeb()->ClientId.UniqueProcess) ||
+            hParent == GetDesktopWindow())
+            break;
+
+        if (!(NtUserCallHwnd(hParent, HWND_ROUTINE_ROS_GETWINDOWSTATE) & WNDS_DIALOGWINDOW))
+            break;
+#else
         pWnd = ValidateHwnd(hParent);
         // FIXME: Use pWnd->fnid == FNID_DESKTOP
         if (!pWnd || !TestWindowProcess(pWnd) || hParent == GetDesktopWindow()) break;
@@ -502,6 +512,7 @@ static HWND DIALOG_FindMsgDestination( HWND hwndDlg )
         {
             break;
         }
+#endif
 
         hwndDlg = hParent;
     }

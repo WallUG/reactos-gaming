@@ -1265,6 +1265,45 @@ GetWindowInfo(HWND hWnd,
     if ( !pwi || pwi->cbSize != sizeof(WINDOWINFO))
        SetLastError(ERROR_INVALID_PARAMETER); // Just set the error and go!
 
+#ifdef WOW64_I386_RUNTIME
+    {
+        ROS_WINDOWINFO Info;
+
+        if (!Wow64GetWindowInfo(hWnd, &Info))
+            return FALSE;
+
+        UserGetWindowBorders(Info.style, Info.ExStyle, &Size, FALSE);
+
+        _SEH2_TRY
+        {
+            pwi->rcWindow = Info.rcWindow;
+            pwi->rcClient = Info.rcClient;
+            pwi->dwStyle = Info.style;
+            pwi->dwExStyle = Info.ExStyle;
+            pwi->cxWindowBorders = Size.cx;
+            pwi->cyWindowBorders = Size.cy;
+            pwi->dwWindowStatus = ((Info.state & WNDS_ACTIVEFRAME) || GetActiveWindow() == hWnd) ? WS_ACTIVECAPTION : 0;
+            pwi->atomWindowType = Info.atomClassName;
+            if (Info.state2 & WNDS2_WIN50COMPAT)
+                pwi->wCreatorVersion = 0x500;
+            else if (Info.state2 & WNDS2_WIN40COMPAT)
+                pwi->wCreatorVersion = 0x400;
+            else if (Info.state2 & WNDS2_WIN31COMPAT)
+                pwi->wCreatorVersion = 0x30A;
+            else
+                pwi->wCreatorVersion = 0x300;
+            Ret = TRUE;
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            /* Do nothing */
+        }
+        _SEH2_END;
+
+        return Ret;
+    }
+#endif
+
     pWnd = ValidateHwnd(hWnd);
     if (!pWnd)
         return Ret;
@@ -1322,12 +1361,21 @@ GetWindowModuleFileNameA(HWND hwnd,
                          LPSTR lpszFileName,
                          UINT cchFileNameMax)
 {
+#ifdef WOW64_I386_RUNTIME
+    ROS_WINDOWINFO Info;
+
+    if (!Wow64GetWindowInfo(hwnd, &Info))
+        return 0;
+
+    return GetModuleFileNameA((HINSTANCE)(ULONG_PTR)Info.hModule, lpszFileName, cchFileNameMax);
+#else
     PWND Wnd = ValidateHwnd(hwnd);
 
     if (!Wnd)
         return 0;
 
     return GetModuleFileNameA(Wnd->hModule, lpszFileName, cchFileNameMax);
+#endif
 }
 
 
@@ -1339,12 +1387,21 @@ GetWindowModuleFileNameW(HWND hwnd,
                          LPWSTR lpszFileName,
                          UINT cchFileNameMax)
 {
+#ifdef WOW64_I386_RUNTIME
+    ROS_WINDOWINFO Info;
+
+    if (!Wow64GetWindowInfo(hwnd, &Info))
+        return 0;
+
+    return GetModuleFileNameW((HINSTANCE)(ULONG_PTR)Info.hModule, lpszFileName, cchFileNameMax);
+#else
        PWND Wnd = ValidateHwnd(hwnd);
 
     if (!Wnd)
         return 0;
 
     return GetModuleFileNameW( Wnd->hModule, lpszFileName, cchFileNameMax );
+#endif
 }
 
 /*
@@ -1539,6 +1596,13 @@ DWORD WINAPI
 GetWindowThreadProcessId(HWND hWnd,
                          LPDWORD lpdwProcessId)
 {
+#ifdef WOW64_I386_RUNTIME
+    DWORD Ret = NtUserQueryWindow(hWnd, QUERY_WINDOW_UNIQUE_THREAD_ID);
+
+    if (Ret && lpdwProcessId)
+        *lpdwProcessId = NtUserQueryWindow(hWnd, QUERY_WINDOW_UNIQUE_PROCESS_ID);
+    return Ret;
+#else
     DWORD Ret = 0;
     PTHREADINFO ti;
     PWND pWnd = ValidateHwnd(hWnd);
@@ -1565,6 +1629,7 @@ GetWindowThreadProcessId(HWND hWnd,
         }
     }
     return Ret;
+#endif
 }
 
 
@@ -2017,17 +2082,24 @@ GetWindowContextHelpId(HWND hwnd)
 HICON WINAPI
 InternalGetWindowIcon(HWND hWnd, UINT iconType)
 {
+#ifndef WOW64_I386_RUNTIME
     PWND pWnd;
+#endif
     HICON hIcon;
     ATOM atomIcon, atomIconSm;
     BOOL bSmallCopy = FALSE;
 
+#ifdef WOW64_I386_RUNTIME
+    if (!wow64_is_current_process_window(hWnd))
+        return NULL;
+#else
     pWnd = ValidateHwnd(hWnd);
     if (!pWnd)
         return NULL;
 
     if (!TestWindowProcess(pWnd))
         return NULL;
+#endif
 
     atomIcon = (ATOM)UserGetServerInfo(atomIconProp, ROS_SERVERINFO_ATOMICONPROP);
     atomIconSm = (ATOM)UserGetServerInfo(atomIconSmProp, ROS_SERVERINFO_ATOMICONSMPROP);
@@ -2225,11 +2297,17 @@ AnyPopup(VOID)
 BOOL WINAPI
 IsWindowInDestroy(HWND hWnd)
 {
+#ifdef WOW64_I386_RUNTIME
+    ROS_WINDOWINFO Info;
+
+    return Wow64GetWindowInfo(hWnd, &Info) && (Info.state2 & WNDS2_INDESTROY);
+#else
     PWND pwnd;
     pwnd = ValidateHwnd(hWnd);
     if (!pwnd)
        return FALSE;
     return ((pwnd->state2 & WNDS2_INDESTROY) == WNDS2_INDESTROY);
+#endif
 }
 
 /*

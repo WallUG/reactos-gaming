@@ -167,12 +167,30 @@ WindowFromPoint(POINT Point)
 int WINAPI
 MapWindowPoints(HWND hWndFrom, HWND hWndTo, LPPOINT lpPoints, UINT cPoints)
 {
+#ifdef WOW64_I386_RUNTIME
+    ROS_WINDOWINFO FromInfo, ToInfo, *FromWnd = NULL, *ToWnd = NULL;
+#else
     PWND FromWnd = NULL, ToWnd = NULL;
+#endif
     BOOL mirror_from, mirror_to;
     POINT Delta;
     UINT i;
     int Change = 1;
 
+#ifdef WOW64_I386_RUNTIME
+    if (hWndFrom)
+    {
+       if (!Wow64GetWindowInfo(hWndFrom, &FromInfo))
+           return 0;
+       FromWnd = &FromInfo;
+    }
+    if (hWndTo)
+    {
+       if (!Wow64GetWindowInfo(hWndTo, &ToInfo))
+           return 0;
+       ToWnd = &ToInfo;
+    }
+#else
     if (hWndFrom)
     {
        FromWnd = ValidateHwnd(hWndFrom);
@@ -185,6 +203,7 @@ MapWindowPoints(HWND hWndFrom, HWND hWndTo, LPPOINT lpPoints, UINT cPoints)
        if (!ToWnd)
            return 0;
     }
+#endif
 
     /* Note: Desktop Top and Left is always 0! */
     Delta.x = Delta.y = 0;
@@ -239,11 +258,18 @@ MapWindowPoints(HWND hWndFrom, HWND hWndTo, LPPOINT lpPoints, UINT cPoints)
 BOOL WINAPI
 ScreenToClient(HWND hWnd, LPPOINT lpPoint)
 {
+#ifdef WOW64_I386_RUNTIME
+    ROS_WINDOWINFO Info, *Wnd = &Info;
+
+    if (!Wow64GetWindowInfo(hWnd, &Info))
+        return FALSE;
+#else
     PWND Wnd;
     /* Note: Desktop Top and Left is always 0! */
     Wnd = ValidateHwnd(hWnd);
     if (!Wnd)
         return FALSE;
+#endif
 
     if (hWnd != GetDesktopWindow()) // Wnd->fnid != FNID_DESKTOP )
     {
@@ -262,11 +288,18 @@ ScreenToClient(HWND hWnd, LPPOINT lpPoint)
 BOOL WINAPI
 ClientToScreen(HWND hWnd, LPPOINT lpPoint)
 {
+#ifdef WOW64_I386_RUNTIME
+    ROS_WINDOWINFO Info, *Wnd = &Info;
+
+    if (!Wow64GetWindowInfo(hWnd, &Info))
+        return FALSE;
+#else
     PWND Wnd;
     /* Note: Desktop Top and Left is always 0! */
     Wnd = ValidateHwnd(hWnd);
     if (!Wnd)
         return FALSE;
+#endif
 
     if ( hWnd != GetDesktopWindow()) // Wnd->fnid != FNID_DESKTOP )
     {

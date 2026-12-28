@@ -340,6 +340,9 @@ LRESULT WINAPI StaticWndProc_common( HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM
     LONG full_style = GetWindowLongW( hwnd, GWL_STYLE );
     LONG style = full_style & SS_TYPEMASK;
 #ifdef __REACTOS__
+#ifdef WOW64_I386_RUNTIME
+    if (uMsg == WM_NCCREATE) NtUserSetWindowFNID(hwnd, FNID_STATIC);
+#else
     PWND pWnd;
 
     pWnd = ValidateHwnd(hwnd);
@@ -358,6 +361,7 @@ LRESULT WINAPI StaticWndProc_common( HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM
           }
        }
     }
+#endif
 #endif
 
     if (!IsWindow( hwnd )) return 0;

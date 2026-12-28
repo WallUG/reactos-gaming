@@ -4864,6 +4864,9 @@ LRESULT WINAPI EditWndProc_common( HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
 	LRESULT result = 0;
 #ifdef __REACTOS__
     /* ReactOS r50219 */
+#ifdef WOW64_I386_RUNTIME
+    if (msg == WM_NCCREATE) NtUserSetWindowFNID(hwnd, FNID_EDIT);
+#else
     PWND pWnd;
 
     pWnd = ValidateHwnd(hwnd);
@@ -4882,6 +4885,7 @@ LRESULT WINAPI EditWndProc_common( HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
             }
         }
     }
+#endif
 #endif
 
         TRACE("hwnd=%p msg=%x (%s) wparam=%lx lparam=%lx\n", hwnd, msg, SPY_GetMsgName(msg, hwnd), wParam, lParam);
