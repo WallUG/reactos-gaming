@@ -56,6 +56,62 @@ AlpcpClosePort(
 }
 
 /**
+ * @brief Tells the server that a client port is gone (LPC_PORT_CLOSED).
+ *
+ * LSASS, CSRSS and the event log free what they keep for each client when they
+ * get this message, which carries the context of the client like any other.
+ */
+static
+VOID
+AlpcpSendPortClosed(
+    _In_ PALPC_PORT Port)
+{
+    PALPC_COMMUNICATION_INFO Info = Port->CommunicationInfo;
+    PALPC_PORT ConnectionPort;
+    PCLIENT_DIED_MSG ClosedMessage;
+    PKALPC_MESSAGE Message;
+    PVOID CompletionPort = NULL;
+    PVOID CompletionKey = NULL;
+    ULONG MessageId = 0;
+
+    /* Only the client side points to its server port, and only once accepted */
+    if (Info == NULL || Info->ServerCommunicationPort == NULL)
+        return;
+
+    ConnectionPort = Info->ConnectionPort;
+    Message = AlpcpAllocateMessage(sizeof(CLIENT_DIED_MSG) - sizeof(PORT_MESSAGE));
+    if (Message == NULL)
+    {
+        DPRINT1("ALPC: no memory to tell the server that port %p is closed\n", Port);
+        return;
+    }
+
+    ClosedMessage = (PCLIENT_DIED_MSG)&Message->PortMessage;
+    ClosedMessage->h.u2.s2.Type = 0x3000 | LPC_PORT_CLOSED;
+    ClosedMessage->h.ClientId = PsGetCurrentThread()->Cid;
+    ClosedMessage->CreateTime = PsGetCurrentProcess()->CreateTime;
+    Message->ConnectionPort = ConnectionPort;
+
+    KeAcquireGuardedMutex(&AlpcpLock);
+    if (Info->ServerCommunicationPort != NULL)
+    {
+        Message->MessageAttributes.PortContext = Info->ServerCommunicationPort->PortContext;
+        Message->SequenceNo = ++ConnectionPort->SequenceNo;
+        MessageId = Message->PortMessage.MessageId;
+        AlpcpQueueMessage(ConnectionPort, Message);
+        CompletionPort = AlpcpWakeReceiver(ConnectionPort) ? NULL : ConnectionPort->CompletionPort;
+        CompletionKey = ConnectionPort->CompletionKey;
+        Message = NULL;
+    }
+    KeReleaseGuardedMutex(&AlpcpLock);
+
+    if (CompletionPort != NULL)
+        IoSetIoCompletion(CompletionPort, CompletionKey, NULL, STATUS_SUCCESS, MessageId, FALSE);
+    if (Message != NULL)
+        AlpcpFreeMessage(Message);
+}
+
+/**
  * @brief Object-manager delete callback for an ALPC port.
  *
  * Frees the communication info, the waitable semaphore and the owning-process
@@ -70,6 +126,8 @@ AlpcpDeletePort(
     _In_ PVOID Object)
 {
     PALPC_PORT Port = Object;
+
+    AlpcpSendPortClosed(Port);
 
     /* Unlink from the global port list if we ever made it that far. */
     if (Port->PortListEntry.Flink != NULL)
@@ -150,8 +208,16 @@ AlpcpDeletePort(
         Port->CommunicationInfo = NULL;
     }
 
-    /* Release a legacy LPC connection view section. The mapped views are torn
-     * down with their address spaces at process exit; just drop our reference. */
+    /* Unmap the view that a legacy LPC connection has in the process of this
+     * port, and release the section. CSRSS never exits: without this it keeps
+     * the capture buffer of every process that ever existed. */
+    if (Port->LpcMappedBase != NULL)
+    {
+        MmUnmapViewOfSection(Port->LpcMappingProcess, Port->LpcMappedBase);
+        ObDereferenceObject(Port->LpcMappingProcess);
+        Port->LpcMappedBase = NULL;
+        Port->LpcMappingProcess = NULL;
+    }
     if (Port->LpcViewSection != NULL)
     {
         ObDereferenceObject(Port->LpcViewSection);

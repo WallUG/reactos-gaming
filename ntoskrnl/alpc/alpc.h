@@ -288,6 +288,9 @@ typedef struct _ALPC_PORT
     PVOID LpcClientViewBase;
     PVOID LpcServerViewBase;
     SIZE_T LpcViewSize;
+    /* What this port keeps mapped, and where: unmapped when the port goes. */
+    PVOID LpcMappedBase;
+    PEPROCESS LpcMappingProcess;
 } ALPC_PORT, *PALPC_PORT;
 
 typedef struct _ALPC_COMPLETION_LIST

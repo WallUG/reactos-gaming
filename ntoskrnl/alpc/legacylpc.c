@@ -136,6 +136,21 @@ LpcpCaptureMessage(
     return STATUS_SUCCESS;
 }
 
+/**
+ * @brief Records the view that a port has in the current process, which is
+ * unmapped when the port is deleted.
+ */
+static
+VOID
+LpcpSetMappedView(
+    _Inout_ PALPC_PORT Port,
+    _In_ PVOID ViewBase)
+{
+    Port->LpcMappingProcess = PsGetCurrentProcess();
+    ObReferenceObject(Port->LpcMappingProcess);
+    Port->LpcMappedBase = ViewBase;
+}
+
 /* PORT CREATION *********************************************************/
 
 /**
@@ -297,6 +312,7 @@ LpcpConnectPort(
 
         ClientPort->LpcViewSection = ViewSection;
         ClientPort->LpcClientViewBase = ViewBase;
+        LpcpSetMappedView(ClientPort, ViewBase);
         ClientPort->LpcViewSize = ViewSize;
         ViewSection = NULL; /* owned by the port now */
 
@@ -672,6 +688,7 @@ NtAcceptConnectPort(
             }
 
             AcceptedClientPort->LpcServerViewBase = ServerViewBase;
+            LpcpSetMappedView(ServerPort, ServerViewBase);
 
             if (ClientView != NULL)
             {
