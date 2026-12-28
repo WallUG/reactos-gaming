@@ -1440,6 +1440,29 @@ VOID UnbindAdapter(
 }
 
 
+static VOID LanCloseBinding(
+    PLAN_ADAPTER Adapter)
+/*
+ * FUNCTION: Closes the NDIS binding of an adapter that was opened but could
+ *           not be registered, and frees the adapter
+ * ARGUMENTS:
+ *     Adapter = Pointer to LAN_ADAPTER structure
+ * NOTES:
+ *     The adapter is the protocol context of its binding. Freeing it without
+ *     closing the binding would leave NDIS with a dangling pointer, which it
+ *     would hand back to us when the miniport goes away.
+ */
+{
+    NDIS_STATUS NdisStatus;
+
+    NdisCloseAdapter(&NdisStatus, Adapter->NdisHandle);
+    if (NdisStatus == NDIS_STATUS_PENDING)
+        KeWaitForSingleObject(&Adapter->Event, UserRequest, KernelMode, FALSE, NULL);
+
+    FreeAdapter(Adapter);
+}
+
+
 NDIS_STATUS LANRegisterAdapter(
     PNDIS_STRING AdapterName,
     PNDIS_STRING RegistryPath)
@@ -1524,7 +1547,7 @@ NDIS_STATUS LANRegisterAdapter(
     default:
         /* Unsupported media */
         TI_DbgPrint(MIN_TRACE, ("Unsupported media.\n"));
-        ExFreePoolWithTag(IF, LAN_ADAPTER_TAG);
+        LanCloseBinding(IF);
         return NDIS_STATUS_NOT_SUPPORTED;
     }
 
@@ -1547,14 +1570,14 @@ NDIS_STATUS LANRegisterAdapter(
                           IF->HWAddressLength);
     if (NdisStatus != NDIS_STATUS_SUCCESS) {
         TI_DbgPrint(MIN_TRACE, ("Query for current hardware address failed.\n"));
-        ExFreePoolWithTag(IF, LAN_ADAPTER_TAG);
+        LanCloseBinding(IF);
         return NdisStatus;
     }
 
     /* Bind adapter to IP layer */
     if( !BindAdapter(IF, RegistryPath) ) {
 	TI_DbgPrint(DEBUG_DATALINK,("denying adapter %wZ (BindAdapter)\n", AdapterName));
-	ExFreePoolWithTag(IF, LAN_ADAPTER_TAG);
+	LanCloseBinding(IF);
 	return NDIS_STATUS_NOT_ACCEPTED;
     }
 
