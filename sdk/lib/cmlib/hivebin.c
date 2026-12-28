@@ -8,6 +8,12 @@
 
 #include "cmlib.h"
 
+#if defined(CMLIB_HOST) || defined(_BLDR_)
+#define HvpMemoryBarrier()
+#else
+#define HvpMemoryBarrier() KeMemoryBarrier()
+#endif
+
 PHBIN CMAPI
 HvpAddBin(
     PHHIVE RegistryHive,
@@ -15,6 +21,7 @@ HvpAddBin(
     HSTORAGE_TYPE Storage)
 {
     PHMAP_ENTRY BlockList;
+    ULONG Capacity;
     PHBIN Bin;
     ULONG BinSize;
     ULONG i;
@@ -36,34 +43,47 @@ HvpAddBin(
                       HBLOCK_SIZE;
     Bin->Size = BinSize;
 
-    /* Allocate new block list */
+    /*
+     * Grow the block list if it is full. Other threads look up their cells in it
+     * without a lock, so the previous list stays valid until the hive is freed.
+     * The size doubles: all the previous ones together are smaller than this.
+     */
     OldBlockListSize = RegistryHive->Storage[Storage].Length;
-    BlockList = RegistryHive->Allocate(sizeof(HMAP_ENTRY) *
-                                       (OldBlockListSize + BlockCount),
-                                       TRUE,
-                                       TAG_CM);
-    if (BlockList == NULL)
+    BlockList = RegistryHive->Storage[Storage].BlockList;
+    if (OldBlockListSize + BlockCount > RegistryHive->Storage[Storage].BlockListCapacity)
     {
-        RegistryHive->Free(Bin, 0);
-        return NULL;
-    }
+        Capacity = OldBlockListSize + (BlockCount > OldBlockListSize ? BlockCount : OldBlockListSize);
+        BlockList = RegistryHive->Allocate(sizeof(HMAP_ENTRY) * (Capacity + 1),
+                                           TRUE,
+                                           TAG_CM);
+        if (BlockList == NULL)
+        {
+            RegistryHive->Free(Bin, 0);
+            return NULL;
+        }
 
-    if (OldBlockListSize > 0)
-    {
-        RtlCopyMemory(BlockList, RegistryHive->Storage[Storage].BlockList,
-                      OldBlockListSize * sizeof(HMAP_ENTRY));
-        RegistryHive->Free(RegistryHive->Storage[Storage].BlockList, 0);
-    }
+        if (OldBlockListSize > 0)
+        {
+            RtlCopyMemory(BlockList, RegistryHive->Storage[Storage].BlockList,
+                          OldBlockListSize * sizeof(HMAP_ENTRY));
+        }
 
-    RegistryHive->Storage[Storage].BlockList = BlockList;
-    RegistryHive->Storage[Storage].Length += BlockCount;
+        /* The entry after the last one links the previous list */
+        BlockList[Capacity].BlockAddress = (ULONG_PTR)RegistryHive->Storage[Storage].BlockList;
+        BlockList[Capacity].BinAddress = RegistryHive->Storage[Storage].BlockListCapacity;
+        RegistryHive->Storage[Storage].BlockListCapacity = Capacity;
+    }
 
     for (i = 0; i < BlockCount; i++)
     {
-        RegistryHive->Storage[Storage].BlockList[OldBlockListSize + i].BlockAddress =
-            ((ULONG_PTR)Bin + (i * HBLOCK_SIZE));
-        RegistryHive->Storage[Storage].BlockList[OldBlockListSize + i].BinAddress = (ULONG_PTR)Bin;
+        BlockList[OldBlockListSize + i].BlockAddress = ((ULONG_PTR)Bin + (i * HBLOCK_SIZE));
+        BlockList[OldBlockListSize + i].BinAddress = (ULONG_PTR)Bin;
     }
+
+    /* The list is complete: now the others can see it */
+    HvpMemoryBarrier();
+    RegistryHive->Storage[Storage].BlockList = BlockList;
+    RegistryHive->Storage[Storage].Length += BlockCount;
 
     /* Initialize a free block in this heap. */
     Block = (PHCELL)(Bin + 1);

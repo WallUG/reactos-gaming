@@ -115,7 +115,7 @@ CmpDoFlushAll(IN BOOLEAN ForceFlush)
             if (ForceFlush || !HvHiveWillShrink(&Hive->Hive))
             {
                 /* Do the sync */
-                Status = HvSyncHive(&Hive->Hive);
+                Status = HvSyncHive(&Hive->Hive) ? STATUS_SUCCESS : STATUS_REGISTRY_IO_FAILED;
 
                 /* If something failed - set the flag and continue looping */
                 if (!NT_SUCCESS(Status))
@@ -904,7 +904,7 @@ Quickie:
     if ((ChildCell != HCELL_NIL) && Hive) HvReleaseCell(Hive, ChildCell);
 
     /* Release the locks */
-    if (FlusherLocked) CmpUnlockHiveFlusher((PCMHIVE)Hive);
+    if (FlusherLocked) CmpUnlockHiveFlusher((PCMHIVE)Kcb->KeyHive);
     CmpReleaseKcbLock(Kcb);
     CmpUnlockRegistry();
     return Status;
@@ -1959,14 +1959,14 @@ CmFlushKey(IN PCM_KEY_CONTROL_BLOCK Kcb,
     }
     else
     {
+        /* Don't touch the hive */
+        CmpLockHiveFlusherExclusive(CmHive);
+
 #if DBG
         /* Make sure the registry hive we're going to flush is OK */
         CheckStatus = CmCheckRegistry(CmHive, CM_CHECK_REGISTRY_DONT_PURGE_VOLATILES | CM_CHECK_REGISTRY_VALIDATE_HIVE);
         ASSERT(CM_CHECK_REGISTRY_SUCCESS(CheckStatus));
 #endif
-
-        /* Don't touch the hive */
-        CmpLockHiveFlusherExclusive(CmHive);
 
         ASSERT(CmHive->ViewLock);
         KeAcquireGuardedMutex(CmHive->ViewLock);

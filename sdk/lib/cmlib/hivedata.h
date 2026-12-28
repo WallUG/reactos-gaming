@@ -301,6 +301,7 @@ typedef struct _DUAL
     ULONG Length;
     PHMAP_DIRECTORY Map;
     PHMAP_ENTRY BlockList; // PHMAP_TABLE SmallDir;
+    ULONG BlockListCapacity; // The entry after these ones is the link to the previous list
     ULONG Guard;
     HCELL_INDEX FreeDisplay[24]; // FREE_DISPLAY FreeDisplay[24];
     ULONG FreeSummary;

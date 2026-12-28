@@ -546,6 +546,23 @@ HvReleaseFreeCellRefArray(
  * Private functions.
  */
 
+/*
+ * The lock of a key does not cover what the keys of a hive share: the free
+ * cells, the blocks and what is dirty. The kernel serializes the changes.
+ */
+#if defined(CMLIB_HOST) || defined(_BLDR_)
+#define HvLockHiveWriter(Hive)      ((void)(Hive))
+#define HvUnlockHiveWriter(Hive)    ((void)(Hive))
+#else
+VOID CMAPI
+HvLockHiveWriter(
+    _In_ PHHIVE RegistryHive);
+
+VOID CMAPI
+HvUnlockHiveWriter(
+    _In_ PHHIVE RegistryHive);
+#endif
+
 PCELL_DATA CMAPI
 HvpGetCellData(
     _In_ PHHIVE Hive,

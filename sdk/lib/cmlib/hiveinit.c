@@ -92,7 +92,8 @@ HvpFreeHiveBins(
 {
     ULONG i;
     PHBIN Bin;
-    ULONG Storage;
+    ULONG Storage, Capacity;
+    PHMAP_ENTRY BlockList, Previous;
 
     for (Storage = 0; Storage < Hive->StorageTypeCount; Storage++)
     {
@@ -110,8 +111,16 @@ HvpFreeHiveBins(
             Hive->Storage[Storage].BlockList[i].BlockAddress = (ULONG_PTR)NULL;
         }
 
-        if (Hive->Storage[Storage].Length)
-            Hive->Free(Hive->Storage[Storage].BlockList, 0);
+        /* Free the block list, and those that were replaced when it grew */
+        BlockList = Hive->Storage[Storage].BlockList;
+        Capacity = Hive->Storage[Storage].BlockListCapacity;
+        while (Hive->Storage[Storage].Length && BlockList)
+        {
+            Previous = (PHMAP_ENTRY)BlockList[Capacity].BlockAddress;
+            Capacity = (ULONG)BlockList[Capacity].BinAddress;
+            Hive->Free(BlockList, 0);
+            BlockList = Previous;
+        }
     }
 }
 
@@ -355,7 +364,7 @@ HvpInitializeMemoryHive(
 
     Hive->Storage[Stable].Length = (ULONG)(ChunkSize / HBLOCK_SIZE);
     Hive->Storage[Stable].BlockList =
-        Hive->Allocate(Hive->Storage[Stable].Length *
+        Hive->Allocate((Hive->Storage[Stable].Length + 1) *
                        sizeof(HMAP_ENTRY), FALSE, TAG_CM);
     if (Hive->Storage[Stable].BlockList == NULL)
     {
@@ -363,6 +372,11 @@ HvpInitializeMemoryHive(
         Hive->Free(Hive->BaseBlock, Hive->BaseBlockAlloc);
         return STATUS_NO_MEMORY;
     }
+
+    /* There is no previous list. See HvpAddBin. */
+    Hive->Storage[Stable].BlockListCapacity = Hive->Storage[Stable].Length;
+    Hive->Storage[Stable].BlockList[Hive->Storage[Stable].Length].BlockAddress = 0;
+    Hive->Storage[Stable].BlockList[Hive->Storage[Stable].Length].BinAddress = 0;
 
     for (BlockIndex = 0; BlockIndex < Hive->Storage[Stable].Length; )
     {
