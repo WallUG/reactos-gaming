@@ -117,6 +117,9 @@ KiIdleLoop(VOID)
         /* Check for pending timers, pending DPCs, or pending ready threads */
         if ((Prcb->DpcData[0].DpcQueueDepth) ||
             (Prcb->TimerRequest) ||
+#ifdef CONFIG_SMP
+            (Prcb->DpcInterruptRequested) ||
+#endif
             (Prcb->DeferredReadyListHead.Next))
         {
             /* Quiesce the DPC software interrupt */
@@ -170,6 +173,7 @@ KiIdleLoop(VOID)
            here on comes with an interrupt, and that ends the halt. */
         if (!Prcb->NextThread &&
             !Prcb->DpcData[0].DpcQueueDepth &&
+            !Prcb->DpcInterruptRequested &&
             !Prcb->TimerRequest &&
             !Prcb->DeferredReadyListHead.Next)
         {

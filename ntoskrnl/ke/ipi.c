@@ -264,7 +264,8 @@ KiIpiServiceRoutine(IN PKTRAP_FRAME TrapFrame,
 
     if (InterlockedBitTestAndReset((PLONG)&Prcb->IpiFrozen, IPI_DPC))
     {
-        Prcb->DpcInterruptRequested = TRUE;
+        /* Who queued a DPC has set DpcInterruptRequested. Setting it here could be
+           after the queue is empty again, and the next DPC would not interrupt. */
         HalRequestSoftwareInterrupt(DISPATCH_LEVEL);
     }
 

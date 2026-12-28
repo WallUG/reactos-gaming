@@ -276,8 +276,7 @@ BOOLEAN
 NTAPI
 KeIsWaitListEmpty(IN PVOID Object)
 {
-    UNIMPLEMENTED;
-    return FALSE;
+    return IsListEmpty(&((PDISPATCHER_HEADER)Object)->WaitListHead);
 }
 
 /*

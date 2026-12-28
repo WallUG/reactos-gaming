@@ -654,6 +654,10 @@ KiRetireDpcList(IN PKPRCB Prcb)
         Prcb->DpcInterruptRequested = FALSE;
 
 #ifdef CONFIG_SMP
+        /* Another CPU does not interrupt this one if it sees them set, so they
+           have to be clear before the queue is checked for the last time */
+        KeMemoryBarrier();
+
         /* Check if we have deferred threads */
         if (Prcb->DeferredReadyListHead.Next)
         {
@@ -751,9 +755,6 @@ KeInsertQueueDpc(IN PKDPC Dpc,
         Cpu = Prcb->Number;
     }
 
-    /* ROS Sanity Check */
-    ASSERT(Prcb == CurrentPrcb);
-
     /* Check if this is a threaded DPC and threaded DPCs are enabled */
     if ((Dpc->Type == ThreadedDpcObject) && (Prcb->ThreadDpcEnable))
     {
@@ -791,6 +792,11 @@ KeInsertQueueDpc(IN PKDPC Dpc,
             InsertTailList(&DpcData->DpcListHead, &Dpc->DpcListEntry);
         }
 
+#ifdef CONFIG_SMP
+        /* KiRetireDpcList clears DpcRoutineActive and then looks at the queue */
+        KeMemoryBarrier();
+#endif
+
         /* Check if this is the DPC on the threaded list */
         if (&Prcb->DpcData[DPC_THREADED] == DpcData)
         {
@@ -810,15 +816,16 @@ KeInsertQueueDpc(IN PKDPC Dpc,
                 if (Prcb != CurrentPrcb)
                 {
                     /*
-                     * Check if the DPC is of high importance or above the
-                     * maximum depth. If it is, then make sure that the CPU
-                     * isn't idle, or that it's sleeping.
+                     * Interrupt it if the DPC is important enough or the queue
+                     * is above the maximum depth. A busy CPU will see the other
+                     * ones at its next tick, but an idle one is halted and does
+                     * not look at its queue until something interrupts it.
                      */
-                    if (((Dpc->Importance == HighImportance) ||
+                    if ((Dpc->Importance == HighImportance) ||
+                        (Dpc->Importance == MediumHighImportance) ||
                         (DpcData->DpcQueueDepth >=
-                         Prcb->MaximumDpcQueueDepth)) &&
-                        (!(AFFINITY_MASK(Cpu) & KiIdleSummary) ||
-                         (Prcb->Sleeping)))
+                         Prcb->MaximumDpcQueueDepth) ||
+                        (AFFINITY_MASK(Cpu) & KiIdleSummary))
                     {
                         /* Set interrupt requested */
                         Prcb->DpcInterruptRequested = TRUE;
@@ -911,6 +918,24 @@ KeRemoveQueueDpc(IN PKDPC Dpc)
     return DpcData ? TRUE : FALSE;
 }
 
+#ifdef CONFIG_SMP
+static
+VOID
+NTAPI
+KiFlushDpcBarrierRoutine(
+    _In_ PKDPC Dpc,
+    _In_opt_ PVOID DeferredContext,
+    _In_opt_ PVOID SystemArgument1,
+    _In_opt_ PVOID SystemArgument2)
+{
+    UNREFERENCED_PARAMETER(Dpc);
+    UNREFERENCED_PARAMETER(SystemArgument1);
+    UNREFERENCED_PARAMETER(SystemArgument2);
+
+    KeSetEvent((PKEVENT)DeferredContext, 0, FALSE);
+}
+#endif
+
 /*
  * @implemented
  */
@@ -919,42 +944,39 @@ VOID
 NTAPI
 KeFlushQueuedDpcs(VOID)
 {
+#ifdef CONFIG_SMP
     ULONG ProcessorIndex;
-    PKPRCB TargetPrcb;
+    KEVENT Done;
+    KDPC Dpc;
 
     PAGED_CODE();
-    ASSERT(KeGetCurrentThread()->SystemAffinityActive == FALSE);
 
-    /* Loop all processors */
+    /*
+     * A DPC at the end of the queue of each processor runs after all the ones
+     * that were there, also after one that has left the queue and is running.
+     * Threaded DPCs use the same queue, there is no thread for them yet.
+     */
     for (ProcessorIndex = 0; ProcessorIndex < KeNumberProcessors; ProcessorIndex++)
     {
-        /* Get the target processor's PRCB */
-        TargetPrcb = KiProcessorBlock[ProcessorIndex];
-
-        /* Check if there are DPCs on either queues */
-        if ((TargetPrcb->DpcData[DPC_NORMAL].DpcQueueDepth > 0) ||
-            (TargetPrcb->DpcData[DPC_THREADED].DpcQueueDepth > 0))
-        {
-            /* Check if this is the current processor */
-            if (TargetPrcb == KeGetCurrentPrcb())
-            {
-                /* Request a DPC interrupt */
-                HalRequestSoftwareInterrupt(DISPATCH_LEVEL);
-            }
-            else
-            {
-                /* Attach to the target processor. This will cause a DPC
-                   interrupt on the target processor and flush all DPCs. */
-                KeSetSystemAffinityThread(TargetPrcb->SetMember);
-            }
-        }
+        KeInitializeEvent(&Done, NotificationEvent, FALSE);
+        KeInitializeDpc(&Dpc, KiFlushDpcBarrierRoutine, &Done);
+        KeSetTargetProcessorDpc(&Dpc, (CCHAR)ProcessorIndex);
+        KeSetImportanceDpc(&Dpc, MediumHighImportance);
+        KeInsertQueueDpc(&Dpc, NULL, NULL);
+        KeWaitForSingleObject(&Done, Executive, KernelMode, FALSE, NULL);
     }
+#else
+    PKPRCB Prcb = KeGetCurrentPrcb();
 
-    /* Revert back to user affinity */
-    if (KeGetCurrentThread()->SystemAffinityActive)
+    PAGED_CODE();
+
+    /* The interrupt comes before this returns, and it empties the queue */
+    if ((Prcb->DpcData[DPC_NORMAL].DpcQueueDepth > 0) ||
+        (Prcb->DpcData[DPC_THREADED].DpcQueueDepth > 0))
     {
-        KeRevertToUserAffinityThread();
+        HalRequestSoftwareInterrupt(DISPATCH_LEVEL);
     }
+#endif
 }
 
 /*
@@ -1041,6 +1063,9 @@ KeSetTargetProcessorDpcEx(
     return STATUS_SUCCESS;
 }
 
+/* The bit of the barrier that changes each time that it lets everybody go */
+#define KI_REVERSE_BARRIER_SENSE 0x80000000
+
 /*
  * @implemented
  */
@@ -1049,25 +1074,56 @@ NTAPI
 KeGenericCallDpc(IN PKDEFERRED_ROUTINE Routine,
                  IN PVOID Context)
 {
-    ULONG Barrier = KeNumberProcessors;
-    KIRQL OldIrql;
     DEFERRED_REVERSE_BARRIER ReverseBarrier;
-    ASSERT(KeGetCurrentIrql () < DISPATCH_LEVEL);
+    volatile LONG Count;
+    KIRQL OldIrql;
+#ifdef CONFIG_SMP
+    ULONG Processor, Total;
+    PKPRCB Prcb;
+
+    ASSERT(KeGetCurrentIrql() <= APC_LEVEL);
+
+    /* One at a time: there is only one of these DPCs in each processor */
+    ExAcquireFastMutex(&KiGenericCallDpcMutex);
+    KeRaiseIrql(DISPATCH_LEVEL, &OldIrql);
+
+    Total = KeNumberProcessors;
+    Count = Total;
+    ReverseBarrier.Barrier = Total;
+    ReverseBarrier.TotalProcessors = Total;
+
+    for (Processor = 0; Processor < Total; Processor++)
+    {
+        Prcb = KiProcessorBlock[Processor];
+        KeInitializeDpc(&Prcb->CallDpc, Routine, Context);
+        KeSetTargetProcessorDpc(&Prcb->CallDpc, (CCHAR)Processor);
+        KeSetImportanceDpc(&Prcb->CallDpc, HighImportance);
+        if (Prcb != KeGetCurrentPrcb())
+            KeInsertQueueDpc(&Prcb->CallDpc, (PVOID)&Count, &ReverseBarrier);
+    }
+
+    /* This processor does its part here */
+    Routine(&KeGetCurrentPrcb()->CallDpc, Context, (PVOID)&Count, &ReverseBarrier);
+    KeLowerIrql(OldIrql);
+
+    /* The barrier and the count are in this stack: wait for the others */
+    while (Count != 0) YieldProcessor();
+    KeMemoryBarrier();
+    ExReleaseFastMutex(&KiGenericCallDpcMutex);
+#else
+    ASSERT(KeGetCurrentIrql() < DISPATCH_LEVEL);
 
     //
-    // The barrier is the number of processors, each processor will decrement it
-    // by one, so when all processors have run the DPC, the barrier reaches zero
-    //
-    ReverseBarrier.Barrier = Barrier;
-    ReverseBarrier.TotalProcessors = Barrier;
-
-    //
-    // But we don't need the barrier on UP, since we can simply call the routine
+    // We don't need the barrier on UP, since we can simply call the routine
     // directly while at DISPATCH_LEVEL and not worry about anything else
     //
+    Count = 1;
+    ReverseBarrier.Barrier = 1;
+    ReverseBarrier.TotalProcessors = 1;
     KeRaiseIrql(DISPATCH_LEVEL, &OldIrql);
-    Routine(&KeGetCurrentPrcb()->CallDpc, Context, &Barrier, &ReverseBarrier);
+    Routine(&KeGetCurrentPrcb()->CallDpc, Context, (PVOID)&Count, &ReverseBarrier);
     KeLowerIrql(OldIrql);
+#endif
 }
 
 /*
@@ -1086,15 +1142,33 @@ KeSignalCallDpcDone(IN PVOID SystemArgument1)
 /*
  * @implemented
  */
-BOOLEAN
+LOGICAL
 NTAPI
 KeSignalCallDpcSynchronize(IN PVOID SystemArgument2)
 {
+    PDEFERRED_REVERSE_BARRIER Barrier = SystemArgument2;
+    volatile LONG *Arrivals = (volatile LONG*)&Barrier->Barrier;
+    LONG Sense;
+
     //
     // There is nothing to do on UP systems -- the processor calling this wins
     //
-    UNREFERENCED_PARAMETER(SystemArgument2);
-    return TRUE;
+    if (Barrier->TotalProcessors <= 1) return TRUE;
+
+    //
+    // The last one to arrive wins, and changes the sense to let the others go.
+    // One that is late to see it cannot take the next round for this one.
+    //
+    Sense = *Arrivals & KI_REVERSE_BARRIER_SENSE;
+    if ((InterlockedDecrement(Arrivals) & ~KI_REVERSE_BARRIER_SENSE) == 0)
+    {
+        InterlockedExchange(Arrivals, (Sense ^ KI_REVERSE_BARRIER_SENSE) | Barrier->TotalProcessors);
+        return TRUE;
+    }
+
+    while ((*Arrivals & KI_REVERSE_BARRIER_SENSE) == Sense) YieldProcessor();
+    KeMemoryBarrier();
+    return FALSE;
 }
 
 /* EOF */

@@ -156,11 +156,10 @@ KiIpiProcessRequests(VOID)
     if (Requests & KI_IPI_GENERIC_CALL)
         KiIpiJoinGenericCall();
 
+    /* Who queued a DPC has set DpcInterruptRequested. Setting it here could be
+       after the queue is empty again, and the next DPC would not interrupt. */
     if (Requests & KI_IPI_DPC)
-    {
-        Prcb->DpcInterruptRequested = TRUE;
         HalRequestSoftwareInterrupt(DISPATCH_LEVEL);
-    }
 
     if (Requests & KI_IPI_FREEZE)
         KiFreezeIfRequested();
