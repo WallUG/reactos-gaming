@@ -511,7 +511,14 @@ FUNC KiPageFault
 
 IntsDisabled:
 
+    /* Check for a pop of an S-List that lost the race against another processor */
+    mov rcx, rbp
+    call KiCheckForSListFault
+    test al, al
+    jnz PageFaultReturn
+
     /* Call page fault handler */
+    mov rdx, [rbp + KTRAP_FRAME_FaultAddress]
     mov ecx, [rbp + KTRAP_FRAME_ErrorCode] // FaultCode
     // rdx == Address
     mov r8b, [rbp + KTRAP_FRAME_SegCs] // Mode
