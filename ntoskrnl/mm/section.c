@@ -2170,6 +2170,14 @@ MmProtectSectionView(PMMSUPPORT AddressSpace,
         return STATUS_INVALID_PAGE_PROTECTION;
     }
 
+    /* Do not write to a file that was only mapped to be read */
+    if (MemoryArea->VadNode.u.VadFlags.VadType != VadImageMap &&
+        !MiIsViewProtectionCompatible(MemoryArea->VadNode.u.VadFlags.Protection,
+                                      MiMakeProtectionMask(Protect)))
+    {
+        return STATUS_INVALID_PAGE_PROTECTION;
+    }
+
     if (OldProtect != NULL)
         *OldProtect = Region->Protect;
     Status = MmAlterRegion(AddressSpace, (PVOID)MA_GetStartingAddress(MemoryArea),
@@ -2203,14 +2211,15 @@ MmQuerySectionView(PMEMORY_AREA MemoryArea,
         Segment = MemoryArea->SectionData.Segment;
         Info->AllocationBase = (PUCHAR)MA_GetStartingAddress(MemoryArea) - Segment->Image.VirtualAddress;
         Info->Type = MEM_IMAGE;
+        Info->AllocationProtect = PAGE_EXECUTE_WRITECOPY;
     }
     else
     {
         Info->AllocationBase = (PVOID)MA_GetStartingAddress(MemoryArea);
         Info->Type = MEM_MAPPED;
+        Info->AllocationProtect = MmProtectToValue[MemoryArea->VadNode.u.VadFlags.Protection];
     }
     Info->BaseAddress = RegionBaseAddress;
-    Info->AllocationProtect = MmProtectToValue[MemoryArea->VadNode.u.VadFlags.Protection];
     Info->RegionSize = Region->Length;
     Info->State = MEM_COMMIT;
     Info->Protect = Region->Protect;
@@ -2590,7 +2599,8 @@ grab_segment:
         Segment->Protection = SectionPageProtection;
 
         Segment->Image.Characteristics = 0;
-        Segment->WriteCopy = (SectionPageProtection & (PAGE_WRITECOPY | PAGE_EXECUTE_WRITECOPY));
+        /* The other sections of the file share this, so it depends on the view */
+        Segment->WriteCopy = FALSE;
         if (AllocationAttributes & SEC_RESERVE)
         {
             Segment->Length.QuadPart = Segment->RawLength.QuadPart = 0;

@@ -1592,6 +1592,32 @@ MI_GET_PROTOTYPE_PTE_FOR_VPN(IN PMMVAD Vad,
 }
 
 //
+// A page of a view can only get the accesses that the view was mapped with. A
+// view that copies on write only reads the section.
+//
+FORCEINLINE
+BOOLEAN
+MiIsViewProtectionCompatible(IN ULONG ViewProtection,
+                             IN ULONG NewProtection)
+{
+    /* 1 is to read, 2 to write and 4 to execute */
+    static const UCHAR Access[MM_PROTECT_ACCESS + 1] =
+    {
+        0,          /* MM_ZERO_ACCESS */
+        1,          /* MM_READONLY */
+        1 | 4,      /* MM_EXECUTE */
+        1 | 4,      /* MM_EXECUTE_READ */
+        1 | 2,      /* MM_READWRITE */
+        1,          /* MM_WRITECOPY */
+        1 | 2 | 4,  /* MM_EXECUTE_READWRITE */
+        1 | 4       /* MM_EXECUTE_WRITECOPY */
+    };
+
+    return (Access[NewProtection & MM_PROTECT_ACCESS] &
+            ~Access[ViewProtection & MM_PROTECT_ACCESS]) == 0;
+}
+
+//
 // Returns the PFN Database entry for the given page number
 // Warning: This is not necessarily a valid PFN database entry!
 //
