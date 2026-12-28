@@ -10,6 +10,10 @@
 # DLLs. The import closure (static and delay-loaded) of the programs below,
 # plus the DLLs the console, the shell and a GUI program load at run time.
 set(WOW64_I386_MODULES
+    activeds.tlb
+    mshtml.tlb
+    stdole2.tlb
+    stdole32.tlb
     advapi32
     advapi32_vista
     advpack

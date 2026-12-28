@@ -26,6 +26,7 @@
 
 #define NDEBUG
 #include <debug.h>
+#include <strsafe.h>
 
 //DWORD WINAPI
 //CMP_WaitNoPendingInstallEvents(DWORD dwTimeout);
@@ -535,6 +536,148 @@ InstallSysSetupInfComponents(VOID)
 }
 
 
+
+#ifdef _WIN64
+
+static HANDLE hWow64Registration = NULL;
+
+/*
+ * Registers one 32-bit DLL with the regsvr32 of SysWOW64. A process for each
+ * one: a DLL that fails or crashes does not take the next ones with it.
+ */
+static BOOL
+RegisterWow64Dll(
+    _In_ PCWSTR Wow64Dir,
+    _In_ PCWSTR FileName,
+    _In_ INT Flags)
+{
+    WCHAR Program[MAX_PATH], CommandLine[3 * MAX_PATH];
+    PROCESS_INFORMATION ProcessInformation;
+    STARTUPINFOW StartupInfo;
+    DWORD ExitCode = 0;
+
+    if (FAILED(StringCchPrintfW(Program, ARRAYSIZE(Program), L"%s\\regsvr32.exe", Wow64Dir)) ||
+        FAILED(StringCchPrintfW(CommandLine, ARRAYSIZE(CommandLine), L"\"%s\" /s%s%s \"%s\"",
+                                Program,
+                                (Flags & 1) ? L"" : L" /n",
+                                (Flags & 2) ? L" /i" : L"",
+                                FileName)))
+    {
+        return FALSE;
+    }
+
+    ZeroMemory(&StartupInfo, sizeof(StartupInfo));
+    StartupInfo.cb = sizeof(StartupInfo);
+    if (!CreateProcessW(Program, CommandLine, NULL, NULL, FALSE, 0, NULL, Wow64Dir,
+                        &StartupInfo, &ProcessInformation))
+    {
+        DPRINT1("Could not start '%S' (Error %lu)\n", Program, GetLastError());
+        return FALSE;
+    }
+
+    if (WaitForSingleObject(ProcessInformation.hProcess, 60000) != WAIT_OBJECT_0)
+        TerminateProcess(ProcessInformation.hProcess, WAIT_TIMEOUT);
+    GetExitCodeProcess(ProcessInformation.hProcess, &ExitCode);
+
+    CloseHandle(ProcessInformation.hThread);
+    CloseHandle(ProcessInformation.hProcess);
+    return ExitCode == 0;
+}
+
+static DWORD WINAPI
+Wow64RegistrationThread(
+    _In_ PVOID Parameter)
+{
+    WCHAR Wow64Dir[MAX_PATH], SectionName[64], SubDir[MAX_PATH], Name[MAX_PATH], FileName[MAX_PATH];
+    struct { INT Flags; WCHAR FileName[MAX_PATH]; } *Failed;
+    ULONG i, FailedCount = 0, MaxFailed = 64;
+    INFCONTEXT Context;
+    HINF hInf;
+    INT Flags;
+
+    if (!GetSystemWow64DirectoryW(Wow64Dir, ARRAYSIZE(Wow64Dir)))
+        return 0;
+
+    hInf = SetupOpenInfFileW(L"syssetup.inf", NULL, INF_STYLE_WIN4, NULL);
+    if (hInf == INVALID_HANDLE_VALUE)
+        return 0;
+
+    Failed = HeapAlloc(GetProcessHeap(), 0, MaxFailed * sizeof(*Failed));
+
+    /* The same DLLs as the native ones, those that have a 32-bit version */
+    if (SetupFindFirstLineW(hInf, L"RegistrationPhase2", L"RegisterDlls", &Context) &&
+        SetupGetStringFieldW(&Context, 1, SectionName, ARRAYSIZE(SectionName), NULL) &&
+        SetupFindFirstLineW(hInf, SectionName, NULL, &Context))
+    {
+        do
+        {
+            if (!SetupGetStringFieldW(&Context, 2, SubDir, ARRAYSIZE(SubDir), NULL))
+                SubDir[0] = UNICODE_NULL;
+            if (!SetupGetStringFieldW(&Context, 3, Name, ARRAYSIZE(Name), NULL) ||
+                !SetupGetIntField(&Context, 4, &Flags) ||
+                FAILED(StringCchPrintfW(FileName, ARRAYSIZE(FileName), L"%s%s%s\\%s", Wow64Dir,
+                                        SubDir[0] ? L"\\" : L"", SubDir, Name)) ||
+                GetFileAttributesW(FileName) == INVALID_FILE_ATTRIBUTES)
+            {
+                continue;
+            }
+
+            if (!RegisterWow64Dll(Wow64Dir, FileName, Flags) && Failed && FailedCount < MaxFailed)
+            {
+                Failed[FailedCount].Flags = Flags;
+                wcscpy(Failed[FailedCount++].FileName, FileName);
+            }
+        } while (SetupFindNextLine(&Context, &Context));
+    }
+
+    /* Some need the classes of another one that is further down the list */
+    for (i = 0; i < FailedCount; i++)
+    {
+        if (!RegisterWow64Dll(Wow64Dir, Failed[i].FileName, Failed[i].Flags))
+            DPRINT1("The registration of '%S' failed\n", Failed[i].FileName);
+    }
+
+    if (Failed) HeapFree(GetProcessHeap(), 0, Failed);
+
+    SetupCloseInfFile(hInf);
+    return 0;
+}
+
+/* The 32-bit DLLs of SysWOW64 are registered while the native ones are */
+VOID
+StartWow64Registration(VOID)
+{
+    /* The children inherit it: a DLL that crashes does not stop the setup */
+    SetErrorMode(SetErrorMode(0) | SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+
+    if (!hWow64Registration)
+        hWow64Registration = CreateThread(NULL, 0, Wow64RegistrationThread, NULL, 0, NULL);
+}
+
+VOID
+WaitWow64Registration(VOID)
+{
+    if (!hWow64Registration)
+        return;
+
+    WaitForSingleObject(hWow64Registration, INFINITE);
+    CloseHandle(hWow64Registration);
+    hWow64Registration = NULL;
+}
+
+#else
+
+VOID
+StartWow64Registration(VOID)
+{
+}
+
+VOID
+WaitWow64Registration(VOID)
+{
+}
+
+#endif /* _WIN64 */
 
 BOOL
 RegisterTypeLibraries(
@@ -1158,6 +1301,7 @@ InstallLiveCD(VOID)
     }
 
     /* Register components */
+    StartWow64Registration();
     _SEH2_TRY
     {
         if (!SetupInstallFromInfSectionW(NULL,
@@ -1175,6 +1319,7 @@ InstallLiveCD(VOID)
         DPRINT1("Catching exception\n");
     }
     _SEH2_END;
+    WaitWow64Registration();
 
     SetupCloseInfFile(hSysSetupInf);
 

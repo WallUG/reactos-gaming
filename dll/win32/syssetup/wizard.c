@@ -2450,9 +2450,11 @@ RegisterComponents(
     DPRINT("Register Components: %ld Steps\n", Steps);
     SendMessage(pItemsData->hwndDlg, PM_ITEM_START, 0, (LPARAM)Steps);
 
+    StartWow64Registration();
     Error = RegisterDlls(pItemsData, &Notify);
     if (Error == ERROR_SUCCESS)
         RegisterTypeLibraries(pItemsData, &Notify, hSysSetupInf, L"TypeLibraries");
+    WaitWow64Registration();
 
     /* End the item */
     DPRINT("Register Components: done\n");

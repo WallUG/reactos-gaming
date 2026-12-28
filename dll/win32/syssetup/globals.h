@@ -87,6 +87,12 @@ RegisterTypeLibraries(
     _In_ LPCWSTR szSection);
 
 VOID
+StartWow64Registration(VOID);
+
+VOID
+WaitWow64Registration(VOID);
+
+VOID
 InstallStartMenuItems(
     _In_ PITEMSDATA pItemsData);
 
