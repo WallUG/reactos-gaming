@@ -1,7 +1,7 @@
 
 add_subdirectory(nt_0600)
 
-spec2def(ntdll.dll def/ntdll.spec ADD_IMPORTLIB)
+wddm_spec2def(ntdll.dll def/ntdll.spec def/ntdll_nt10.spec)
 
 # Link GCC stack protector lib
 if (STACK_PROTECTOR)
@@ -76,6 +76,10 @@ set_subsystem(ntdll console)
 target_link_libraries(ntdll ntdll_vista_static etwtrace csrlib rtl rtl_um rtl_vista ntdllsys ntdllsys_nt6 libcntpr setjmp uuid ${PSEH_LIB})
 if(DLL_EXPORT_VERSION GREATER_EQUAL 0x600)
     target_link_libraries(ntdll cryptlib ntdllsys_nt6)
+endif()
+
+if(NT6_WDDM_LIBERNT)
+    target_link_libraries(ntdll atan2)
 endif()
 
 if (STACK_PROTECTOR)
