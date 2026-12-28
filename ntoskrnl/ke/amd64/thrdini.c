@@ -275,9 +275,11 @@ KiSwapContextResume(
        __writemsr(MSR_GS_SWAP, (ULONG64)NewThread->Teb);
 
 #if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
-       PEPROCESS ENewProcess = (PEPROCESS)NewProcess;
+       /* The process that owns the thread, not the one it may be attached to:
+        * FS is not loaded again when the thread detaches */
+       PEPROCESS OwnerProcess = THREAD_TO_PROCESS((PETHREAD)NewThread);
 
-       if (ENewProcess->Wow64Process != NULL)
+       if (OwnerProcess->Wow64Process != NULL)
        {
           ULONG_PTR Base = (ULONG_PTR)PS_GET_TEB32_FROM_TEB(NewThread->Teb);
 
