@@ -30,3 +30,22 @@
  if(MESA_SWCORE)
      include(cmake/SoftwareCore.cmake)
      return()
+--- a/src/gallium/auxiliary/gallivm/lp_bld_misc.cpp
++++ b/src/gallium/auxiliary/gallivm/lp_bld_misc.cpp
+@@ -205,10 +205,16 @@
+                                            IsReadOnly);
+       }
+       virtual void registerEHFrames(uint8_t *Addr, uint64_t LoadAddr, size_t Size) {
++#if !(defined(_WIN32) && DETECT_ARCH_X86)
++         /* Nothing unwinds through shaders, and the libunwind of llvm-mingw
++          * complains: LLVM hands it whole sections, as libgcc wants them. */
+          mgr()->registerEHFrames(Addr, LoadAddr, Size);
++#endif
+       }
+       virtual void deregisterEHFrames() {
++#if !(defined(_WIN32) && DETECT_ARCH_X86)
+          mgr()->deregisterEHFrames();
++#endif
+       }
+       virtual void *getPointerToNamedFunction(const std::string &Name,
+                                               bool AbortOnFailure=true) {

@@ -141,8 +141,9 @@ static void Core(HWND Window, HDC Dc, HGLRC Legacy)
     GLuint Program, Array, Buffer;
     GLint Status = 0;
     HGLRC Context;
+    PFNWGLSWAPINTERVALEXTPROC SwapInterval;
     DWORD Start;
-    int Frames;
+    int Frames, Interval;
 
     ok(Create != NULL, "falta wglCreateContextAttribsARB\n");
     if (!Create) return;
@@ -183,14 +184,20 @@ static void Core(HWND Window, HDC Dc, HGLRC Legacy)
     CheckScreen(Window, 10, 60, RGB(0, 255, 0), __LINE__);
     CheckScreen(Window, 100, 60, RGB(0, 0, 255), __LINE__);
 
-    Start = GetTickCount();
-    for (Frames = 0; GetTickCount() - Start < 1000; Frames++)
+    SwapInterval = (void *)wglGetProcAddress("wglSwapIntervalEXT");
+    ok(SwapInterval != NULL, "falta wglSwapIntervalEXT\n");
+    for (Interval = 1; Interval >= 0 && SwapInterval; Interval--)
     {
-        glClear(GL_COLOR_BUFFER_BIT);
-        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-        SwapBuffers(Dc);
+        ok(SwapInterval(Interval), "wglSwapIntervalEXT(%d)\n", Interval);
+        Start = GetTickCount();
+        for (Frames = 0; GetTickCount() - Start < 1000; Frames++)
+        {
+            glClear(GL_COLOR_BUFFER_BIT);
+            glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+            SwapBuffers(Dc);
+        }
+        printf("  %d cuadros por segundo, %s sincronia vertical\n", Frames, Interval ? "con" : "sin");
     }
-    printf("  %d cuadros por segundo\n", Frames);
     ok(wglMakeCurrent(Dc, Legacy), "volver al contexto anterior\n");
     ok(wglDeleteContext(Context), "wglDeleteContext\n");
 }
