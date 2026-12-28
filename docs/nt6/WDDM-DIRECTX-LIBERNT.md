@@ -26,6 +26,35 @@ parchean ni se falsea la version: `tools/nt6/mesa/build.sh` compila LLVM, vkd3d 
 Mesa desde sus fuentes, para amd64 y para i386, y el resultado se indica con
 `NT6_BASICRENDER_DIR`. Los ficheros de 32 bits van a `SysWOW64`.
 
+## OpenGL y Vulkan
+
+El mismo `basicrender_reg.inf` publica `OpenGLDriverName` y `VulkanDriverName`,
+con sus variantes `Wow`. `opengl32` llega a `mesa_llvmpipe.dll` (OpenGL 4.6) y
+`vulkan-1` a `vulkan_lvp.dll` (Vulkan 1.4). Si hay un driver de GPU, gana el suyo.
+
+- `vulkan-1` llega a otra DLL por un reenvio, y `ntdll` no le daba indice de TLS:
+  `LdrpInitializeTls` se llama ahora al iniciar cada DLL, como en LiberNT.
+- En 32 bits, LLVM no registra los marcos del JIT: el formato es de DWARF.
+
+## De la imagen a la pantalla
+
+El camino comun de GDI, `SwapBuffers` por software y la presentacion de DXGI:
+
+- La memoria de video de Bochs se escribia sin cache, 9 MB/s: ahora con
+  WriteCombined. Depende de la PAT, ver `SMP-MEMORIA.md`.
+- `StretchDIBits` copiaba la imagen cuatro veces. `IntCopyUserDIB`
+  (`win32ss/gdi/ntgdi/dibobj.c`) la dibuja por bandas de 64 KB desde la memoria
+  del programa. Solo 16, 24 y 32 bits sin cambio de tamano; `IsPlainDIB` de gdi32
+  tiene que aceptar los mismos formatos.
+
+| 800x600, QEMU, 64 bits | antes | ahora |
+|---|---|---|
+| StretchDIBits | 22 ms | 3,1 ms |
+| SetDIBitsToDevice | 8,8 ms | 3,1 ms |
+| SwapBuffers | 8,2 ms | 3,1 ms |
+
+La primera columna ya tiene WriteCombined.
+
 ## Pruebas
 
 - `tools/nt6/wddm/kmt.c`: D3DKMT, 20 pruebas.
@@ -33,7 +62,11 @@ Mesa desde sus fuentes, para amd64 y para i386, y el resultado se indica con
   con ventana, 115 pruebas.
 - `tools/nt6/wddm/dx12.c`: colas, vallas, computo y presentacion, 87 pruebas.
 
-GREEN en QEMU, sin tarjeta grafica, con `softgpu`: las tres sin fallos, en 64 bits
+- `tools/nt6/wddm/gl.c` y `vk.c`: OpenGL, 56 pruebas; Vulkan, 272.
+- `tools/nt6/gdi/dibits.c`: cada pixel y el tiempo frente a BitBlt, 73 pruebas.
+- `tools/nt6/wddm/fps.c`: cuadros por segundo de cada API, sin sincronia vertical.
+
+GREEN en QEMU, sin tarjeta grafica, con `softgpu`: todas sin fallos, en 64 bits
 y en WoW64, en el sistema instalado en NVMe con dos CPU.
 
 ## Limites
