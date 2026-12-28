@@ -411,7 +411,14 @@ MiAllocatePagesForMdl(IN PHYSICAL_ADDRESS LowAddress,
         ASSERT(Pfn1);
         if (Pfn1->u3.e1.PageLocation != ZeroedPageList) MiZeroPhysicalPage(Page);
         Pfn1->u3.e1.PageLocation = ActiveAndValid;
+
+        /* Mappings to user mode follow this */
+        Pfn1->u3.e1.CacheAttribute = CacheAttribute;
     }
+
+    /* A device that does not snoop must not miss what is still in the cache,
+       and that must not land on top of what is written around the cache */
+    if (CacheAttribute != MiCached) KeInvalidateAllCaches();
 
     //
     // We're done, mark the pages as locked

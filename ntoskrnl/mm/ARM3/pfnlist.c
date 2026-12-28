@@ -425,8 +425,10 @@ MiRemovePageByColor(IN PFN_NUMBER PageIndex,
     ASSERT_LIST_INVARIANT(ListHead);
     Pfn1->u1.Flink = Pfn1->u2.Blink = 0;
 
-    /* Zero flags but restore color and cache */
+    /* Zero flags but restore color and cache, and which list this was on:
+       MiAllocatePagesForMdl has to know if the page still needs zeroing */
     Pfn1->u3.e2.ShortFlags = 0;
+    Pfn1->u3.e1.PageLocation = ListName;
     Pfn1->u3.e1.PageColor = OldColor;
     Pfn1->u3.e1.CacheAttribute = OldCache;
 
@@ -658,6 +660,9 @@ MiInsertPageInFreeList(IN PFN_NUMBER PageFrameIndex)
     /* And initialize our own list pointers */
     Pfn1->u1.Flink = LIST_HEAD;
     Pfn1->u2.Blink = LastPage;
+
+    /* Whatever a driver used the page for, from now on it is normal memory */
+    Pfn1->u3.e1.CacheAttribute = MiCached;
 
     /* Set the list name and default priority */
     Pfn1->u3.e1.PageLocation = FreePageList;

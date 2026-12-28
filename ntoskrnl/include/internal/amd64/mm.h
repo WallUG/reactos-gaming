@@ -100,7 +100,8 @@
 #define MI_MAKE_ACCESSED_PAGE(x)   ((x)->u.Hard.Accessed = 1)
 #define MI_PAGE_DISABLE_CACHE(x)   ((x)->u.Hard.CacheDisable = 1)
 #define MI_PAGE_WRITE_THROUGH(x)   ((x)->u.Hard.WriteThrough = 1)
-#define MI_PAGE_WRITE_COMBINED(x)  ((x)->u.Hard.WriteThrough = 0)
+/* KiInitializeCpu puts write combining at index 1 of the PAT: PWT without PCD */
+#define MI_PAGE_WRITE_COMBINED(x)  ((x)->u.Hard.CacheDisable = 0, (x)->u.Hard.WriteThrough = 1)
 #define MI_IS_PAGE_LARGE(x)        ((x)->u.Hard.LargePage == 1)
 /* NT 6.0 calls Dirty1 the write bit of the processor (bit 1, the one that the
    protection masks of ARM3 use), and Write a software bit (bit 11) */
