@@ -40,6 +40,20 @@ extern "C" {
 #define SECPKG_INTERFACE_VERSION_7                  0x400000
 
 /* enum definitions for Secure Service Provider/Authentication Packages */
+typedef struct _SEC_WINNT_AUTH_IDENTITY_EX32 {
+    ULONG Version;
+    ULONG Length;
+    ULONG User;
+    ULONG UserLength;
+    ULONG Domain;
+    ULONG DomainLength;
+    ULONG Password;
+    ULONG PasswordLength;
+    ULONG Flags;
+    ULONG PackageList;
+    ULONG PackageListLength;
+} SEC_WINNT_AUTH_IDENTITY_EX32, *PSEC_WINNT_AUTH_IDENTITY_EX32;
+
 typedef enum _LSA_TOKEN_INFORMATION_TYPE {
     LsaTokenInformationNull,
     LsaTokenInformationV1,

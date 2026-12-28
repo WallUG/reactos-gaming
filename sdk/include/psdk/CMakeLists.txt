@@ -100,6 +100,7 @@ list(APPEND SOURCE
     evr9.idl
     exdisp.idl
     fusion.idl
+    gameux.idl
     hlink.idl
     hstring.idl
     htiface.idl
@@ -141,6 +142,7 @@ list(APPEND SOURCE
     msxml6.idl
     natupnp.idl
     netcon.idl
+    netlistmgr.idl
     netfw.idl
     oaidl.idl
     objectarray.idl

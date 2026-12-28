@@ -617,7 +617,12 @@ typedef enum _MINIDUMP_TYPE
     MiniDumpWithoutOptionalData                 = 0x0400,
     MiniDumpWithFullMemoryInfo                  = 0x0800,
     MiniDumpWithThreadInfo                      = 0x1000,
-    MiniDumpWithCodeSegs                        = 0x2000
+    MiniDumpWithCodeSegs                        = 0x2000,
+    MiniDumpWithoutAuxiliaryState               = 0x4000,
+    MiniDumpWithFullAuxiliaryState              = 0x8000,
+    MiniDumpWithPrivateWriteCopyMemory          = 0x10000,
+    MiniDumpIgnoreInaccessibleMemory            = 0x20000,
+    MiniDumpWithTokenInformation                = 0x40000
 } MINIDUMP_TYPE;
 
 typedef enum _MINIDUMP_CALLBACK_TYPE
@@ -628,6 +633,16 @@ typedef enum _MINIDUMP_CALLBACK_TYPE
     IncludeThreadCallback,
     IncludeModuleCallback,
     MemoryCallback,
+    CancelCallback,
+    WriteKernelMinidumpCallback,
+    KernelMinidumpStatusCallback,
+    RemoveMemoryCallback,
+    IncludeVmRegionCallback,
+    IoStartCallback,
+    IoWriteAllCallback,
+    IoFinishCallback,
+    ReadMemoryFailureCallback,
+    SecondaryFlagsCallback,
 } MINIDUMP_CALLBACK_TYPE;
 
 typedef struct _MINIDUMP_THREAD_CALLBACK
@@ -724,6 +739,13 @@ typedef struct _MINIDUMP_CALLBACK_OUTPUT
             ULONG64                     MemoryBase;
             ULONG                       MemorySize;
         } DUMMYSTRUCTNAME;
+        struct
+        {
+            BOOL                        CheckCancel;
+            BOOL                        Cancel;
+        } DUMMYSTRUCTNAME2;
+        HANDLE                          Handle;
+        HRESULT                         Status;
     } DUMMYUNIONNAME;
 } MINIDUMP_CALLBACK_OUTPUT, *PMINIDUMP_CALLBACK_OUTPUT;
 
