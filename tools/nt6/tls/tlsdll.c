@@ -2,8 +2,10 @@
  * DLL with static TLS for tools/nt6/tls/tls.c: 16 bytes of template and a zero
  * fill. The directory is written by hand because MinGW emulates __thread.
  *   gcc -shared -nostartfiles -Wl,-e,<DllMain> -o tlsa64.dll tlsdll.c
- * The program also wants a copy called tlsb64.dll (tlsa32.dll and tlsb32.dll in
- * 32 bits).
+ * The program also wants copies called tlsb64.dll and tlsc64.dll, and tlsf64.dll,
+ * which only has a forwarder (all of them end in 32.dll in 32 bits):
+ *   echo "EXPORTS TlsBlock=tlsc64.TlsBlock" > f.def
+ *   gcc -shared -nostdlib -Wl,-e,0 -o tlsf64.dll f.def
  */
 #include <windows.h>
 

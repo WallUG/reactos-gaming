@@ -2,7 +2,8 @@
  * Static TLS of the DLLs that LoadLibrary brings: every thread of the process
  * needs its block, whoever loads the DLL, and the threads that ended through
  * TerminateThread do not have one any more.
- *   gcc -o tls.exe tls.c      (with its two DLL, see tlsdll.c)
+ * GetProcAddress loads a DLL too, when what it finds is a forwarder.
+ *   gcc -o tls.exe tls.c      (with its four DLL, see tlsdll.c)
  */
 #include <windows.h>
 #include <stdio.h>
@@ -117,6 +118,19 @@ int main(void)
         check(code == 0, "su bloque (%lu)", code);
         code = join(CreateThread(NULL, 0, new_thread, NULL, 0, NULL));
         check(code == 0, "su bloque en un hilo nuevo (%lu)", code);
+    }
+
+    module = LoadLibraryA("tlsf" SUFFIX);
+    check(module != NULL, "DLL de reenvios (error %lu)", module ? 0 : GetLastError());
+    check(!GetModuleHandleA("tlsc" SUFFIX), "su destino no esta cargado todavia");
+    Block = module ? (TLS_BLOCK)GetProcAddress(module, "TlsBlock") : NULL;
+    check(Block != NULL, "GetProcAddress de un reenvio (error %lu)", Block ? 0 : GetLastError());
+    if (Block)
+    {
+        code = test_block();
+        check(code == 0, "el bloque de la DLL que carga GetProcAddress (%lu)", code);
+        code = join(CreateThread(NULL, 0, new_thread, NULL, 0, NULL));
+        check(code == 0, "ese bloque en un hilo nuevo (%lu)", code);
     }
 
     printf("tls: %d pruebas, %d fallos\n", Tests, Failures);
