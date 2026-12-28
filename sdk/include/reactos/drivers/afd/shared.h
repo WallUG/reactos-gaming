@@ -55,7 +55,7 @@ typedef struct _AFD_HANDLE_ {
 typedef struct _AFD_POLL_INFO {
     LARGE_INTEGER		        Timeout;
     ULONG				HandleCount;
-    ULONG_PTR                               Exclusive;
+    ULONG				Exclusive;
     AFD_HANDLE			        Handles[1];
 } AFD_POLL_INFO, *PAFD_POLL_INFO;
 
@@ -413,7 +413,11 @@ typedef struct _SOCK_SHARED_INFO {
     DWORD						GroupType;
     INT							GroupPriority;
     INT							SocketLastError;
-    HWND						hWnd;
+    /* AFD fills this structure for processes of both architectures */
+    union {
+        HWND					hWnd;
+        ULONGLONG				hWndAlign;
+    };
     LONG						Unknown;
     DWORD						SequenceNumber;
     UINT						wMsg;

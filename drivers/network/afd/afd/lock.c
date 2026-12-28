@@ -10,6 +10,159 @@
 
 #include "afd.h"
 
+#ifdef _WIN64
+typedef struct _AFD_WSABUF32
+{
+    ULONG len;
+    ULONG buf;
+} AFD_WSABUF32, *PAFD_WSABUF32;
+
+typedef struct _AFD_RECV_INFO32
+{
+    ULONG BufferArray;
+    ULONG BufferCount;
+    ULONG AfdFlags;
+    ULONG TdiFlags;
+} AFD_RECV_INFO32, *PAFD_RECV_INFO32;
+
+typedef struct _AFD_RECV_INFO_UDP32
+{
+    AFD_RECV_INFO32 Receive;
+    ULONG Address;
+    ULONG AddressLength;
+} AFD_RECV_INFO_UDP32, *PAFD_RECV_INFO_UDP32;
+
+typedef struct _AFD_SEND_INFO_UDP32
+{
+    ULONG BufferArray;
+    ULONG BufferCount;
+    ULONG AfdFlags;
+    struct
+    {
+        ULONG Handle;
+        ULONG RequestNotifyObject;
+        ULONG RequestContext;
+        LONG TdiStatus;
+        ULONG SendDatagramInformation;
+    } TdiRequest;
+    struct
+    {
+        LONG UserDataLength;
+        ULONG UserData;
+        LONG OptionsLength;
+        ULONG Options;
+        LONG RemoteAddressLength;
+        ULONG RemoteAddress;
+    } TdiConnection;
+} AFD_SEND_INFO_UDP32, *PAFD_SEND_INFO_UDP32;
+
+C_ASSERT(sizeof(AFD_WSABUF32) == 8);
+C_ASSERT(sizeof(AFD_RECV_INFO32) == 16);
+C_ASSERT(sizeof(AFD_RECV_INFO_UDP32) == 24);
+C_ASSERT(sizeof(AFD_SEND_INFO_UDP32) == 56);
+#endif
+
+static ULONG
+AfdTransferRequestSize(ULONG Code, BOOLEAN Is32Bit)
+{
+#ifndef _WIN64
+    UNREFERENCED_PARAMETER(Is32Bit);
+#endif
+    switch (Code)
+    {
+        case IOCTL_AFD_SEND:
+        case IOCTL_AFD_RECV:
+#ifdef _WIN64
+            if (Is32Bit) return sizeof(AFD_RECV_INFO32);
+#endif
+            return sizeof(AFD_RECV_INFO);
+        case IOCTL_AFD_RECV_DATAGRAM:
+#ifdef _WIN64
+            if (Is32Bit) return sizeof(AFD_RECV_INFO_UDP32);
+#endif
+            return sizeof(AFD_RECV_INFO_UDP);
+        case IOCTL_AFD_SEND_DATAGRAM:
+#ifdef _WIN64
+            if (Is32Bit) return sizeof(AFD_SEND_INFO_UDP32);
+#endif
+            return sizeof(AFD_SEND_INFO_UDP);
+        case IOCTL_AFD_EVENT_SELECT:
+            if (Is32Bit) return sizeof(AFD_EVENT_SELECT_INFO32);
+            return sizeof(AFD_EVENT_SELECT_INFO);
+        case IOCTL_AFD_ENUM_NETWORK_EVENTS:
+            if (Is32Bit) return sizeof(AFD_ENUM_NETWORK_EVENTS_INFO32);
+            return sizeof(AFD_ENUM_NETWORK_EVENTS_INFO);
+        default:
+            return 0;
+    }
+}
+
+#ifdef _WIN64
+static VOID
+AfdCaptureTransferRequest32(ULONG Code, PVOID Destination, const VOID *Source, ULONG Length)
+{
+    union
+    {
+        AFD_RECV_INFO_UDP32 Receive;
+        AFD_SEND_INFO_UDP32 Send;
+        AFD_EVENT_SELECT_INFO32 EventSelect;
+        AFD_ENUM_NETWORK_EVENTS_INFO32 EnumEvents;
+    } Captured = {0};
+
+    RtlCopyMemory(&Captured, Source, min(Length, sizeof(Captured)));
+    if (Code == IOCTL_AFD_EVENT_SELECT)
+    {
+        PAFD_EVENT_SELECT_INFO Request = Destination;
+
+        Request->EventObject = UlongToHandle(Captured.EventSelect.EventObject);
+        Request->Events = Captured.EventSelect.Events;
+    }
+    else if (Code == IOCTL_AFD_ENUM_NETWORK_EVENTS)
+    {
+        PAFD_ENUM_NETWORK_EVENTS_INFO Request = Destination;
+
+        Request->Event = UlongToHandle(Captured.EnumEvents.Event);
+        Request->PollEvents = Captured.EnumEvents.PollEvents;
+        RtlCopyMemory(Request->EventStatus, Captured.EnumEvents.EventStatus, sizeof(Request->EventStatus));
+    }
+    else if (Code == IOCTL_AFD_SEND_DATAGRAM)
+    {
+        const AFD_SEND_INFO_UDP32 *Source32 = &Captured.Send;
+        PAFD_SEND_INFO_UDP Request = Destination;
+
+        RtlZeroMemory(Request, sizeof(*Request));
+        Request->BufferArray = ULongToPtr(Source32->BufferArray);
+        Request->BufferCount = Source32->BufferCount;
+        Request->AfdFlags = Source32->AfdFlags;
+        /* AFD consumes the embedded connection information, not TdiRequest. */
+        Request->TdiConnection.UserDataLength = Source32->TdiConnection.UserDataLength;
+        Request->TdiConnection.UserData = ULongToPtr(Source32->TdiConnection.UserData);
+        Request->TdiConnection.OptionsLength = Source32->TdiConnection.OptionsLength;
+        Request->TdiConnection.Options = ULongToPtr(Source32->TdiConnection.Options);
+        Request->TdiConnection.RemoteAddressLength = Source32->TdiConnection.RemoteAddressLength;
+        Request->TdiConnection.RemoteAddress = ULongToPtr(Source32->TdiConnection.RemoteAddress);
+    }
+    else
+    {
+        const AFD_RECV_INFO32 *Source32 = &Captured.Receive.Receive;
+        PAFD_RECV_INFO Request = Destination;
+
+        Request->BufferArray = ULongToPtr(Source32->BufferArray);
+        Request->BufferCount = Source32->BufferCount;
+        Request->AfdFlags = Source32->AfdFlags;
+        Request->TdiFlags = Source32->TdiFlags;
+        if (Code == IOCTL_AFD_RECV_DATAGRAM)
+        {
+            const AFD_RECV_INFO_UDP32 *Datagram32 = &Captured.Receive;
+            PAFD_RECV_INFO_UDP Datagram = Destination;
+
+            Datagram->Address = ULongToPtr(Datagram32->Address);
+            Datagram->AddressLength = ULongToPtr(Datagram32->AddressLength);
+        }
+    }
+}
+#endif
+
 PVOID GetLockedData(PIRP Irp, PIO_STACK_LOCATION IrpSp)
 {
     ASSERT(Irp->MdlAddress);
@@ -26,6 +179,8 @@ PVOID LockRequest( PIRP Irp,
                    BOOLEAN Output,
                    KPROCESSOR_MODE *LockMode) {
     BOOLEAN LockFailed = FALSE;
+    BOOLEAN Is32Bit = AfdIs32bitIoctl(Irp);
+    ULONG Code, Length, RequestSize, NativeSize;
 
     ASSERT(!Irp->MdlAddress);
 
@@ -33,9 +188,15 @@ PVOID LockRequest( PIRP Irp,
     {
         case IRP_MJ_DEVICE_CONTROL:
         case IRP_MJ_INTERNAL_DEVICE_CONTROL:
-            ASSERT(IrpSp->Parameters.DeviceIoControl.Type3InputBuffer);
-            ASSERT(IrpSp->Parameters.DeviceIoControl.InputBufferLength);
-
+            Code = IrpSp->Parameters.DeviceIoControl.IoControlCode;
+            Length = IrpSp->Parameters.DeviceIoControl.InputBufferLength;
+            RequestSize = AfdTransferRequestSize(Code, Is32Bit);
+            NativeSize = AfdTransferRequestSize(Code, FALSE);
+            if (!IrpSp->Parameters.DeviceIoControl.Type3InputBuffer ||
+                !Length || Length < RequestSize)
+            {
+                return NULL;
+            }
 
             Irp->MdlAddress =
             IoAllocateMdl( IrpSp->Parameters.DeviceIoControl.Type3InputBuffer,
@@ -70,7 +231,7 @@ PVOID LockRequest( PIRP Irp,
 
                 /* The allocated address goes in index 0 */
                 Irp->Tail.Overlay.DriverContext[0] = ExAllocatePoolWithTag(NonPagedPool,
-                                                                           MmGetMdlByteCount(Irp->MdlAddress),
+                                                                           max(Length, NativeSize),
                                                                            TAG_AFD_DATA_BUFFER);
 
                 if (!Irp->Tail.Overlay.DriverContext[0])
@@ -82,9 +243,22 @@ PVOID LockRequest( PIRP Irp,
                     return NULL;
                 }
 
-                RtlCopyMemory(Irp->Tail.Overlay.DriverContext[0],
-                              Irp->Tail.Overlay.DriverContext[1],
-                              MmGetMdlByteCount(Irp->MdlAddress));
+#ifdef _WIN64
+                if (Is32Bit && RequestSize)
+                {
+                    ASSERT(!Output || Code == IOCTL_AFD_ENUM_NETWORK_EVENTS);
+                    AfdCaptureTransferRequest32(Code,
+                                                Irp->Tail.Overlay.DriverContext[0],
+                                                Irp->Tail.Overlay.DriverContext[1],
+                                                Length);
+                }
+                else
+#endif
+                {
+                    RtlCopyMemory(Irp->Tail.Overlay.DriverContext[0],
+                                  Irp->Tail.Overlay.DriverContext[1],
+                                  Length);
+                }
 
                 /* If we don't want a copy back, we zero the mapped address pointer */
                 if (!Output)
@@ -182,14 +356,24 @@ VOID UnlockRequest( PIRP Irp, PIO_STACK_LOCATION IrpSp )
     ASSERT(Irp->MdlAddress);
     ASSERT(Irp->Tail.Overlay.DriverContext[0]);
 
-    UNREFERENCED_PARAMETER(IrpSp);
-
     /* Check if we need to copy stuff back */
     if (Irp->Tail.Overlay.DriverContext[1] != NULL)
     {
-        RtlCopyMemory(Irp->Tail.Overlay.DriverContext[1],
-                      Irp->Tail.Overlay.DriverContext[0],
-                      MmGetMdlByteCount(Irp->MdlAddress));
+        if (AfdIs32bitIoctl(Irp) &&
+            IrpSp->Parameters.DeviceIoControl.IoControlCode == IOCTL_AFD_ENUM_NETWORK_EVENTS)
+        {
+            PAFD_ENUM_NETWORK_EVENTS_INFO EnumReq = Irp->Tail.Overlay.DriverContext[0];
+            PAFD_ENUM_NETWORK_EVENTS_INFO32 EnumReq32 = Irp->Tail.Overlay.DriverContext[1];
+
+            EnumReq32->PollEvents = EnumReq->PollEvents;
+            RtlCopyMemory(EnumReq32->EventStatus, EnumReq->EventStatus, sizeof(EnumReq32->EventStatus));
+        }
+        else
+        {
+            RtlCopyMemory(Irp->Tail.Overlay.DriverContext[1],
+                          Irp->Tail.Overlay.DriverContext[0],
+                          MmGetMdlByteCount(Irp->MdlAddress));
+        }
     }
 
     ExFreePoolWithTag(Irp->Tail.Overlay.DriverContext[0], TAG_AFD_DATA_BUFFER);
@@ -205,14 +389,24 @@ VOID UnlockRequest( PIRP Irp, PIO_STACK_LOCATION IrpSp )
 PAFD_WSABUF LockBuffers( PAFD_WSABUF Buf, UINT Count,
                          PVOID AddressBuf, PINT AddressLen,
                          BOOLEAN Write, BOOLEAN LockAddress,
-                         KPROCESSOR_MODE LockMode) {
+                         KPROCESSOR_MODE LockMode, BOOLEAN Is32Bit) {
     UINT i;
     /* Copy the buffer array so we don't lose it */
-    UINT Lock = LockAddress ? 2 : 0;
-    UINT Size = (sizeof(AFD_WSABUF) + sizeof(AFD_MAPBUF)) * (Count + Lock);
-    PAFD_WSABUF NewBuf = ExAllocatePoolWithTag(PagedPool, Size, TAG_AFD_WSA_BUFFER);
+    UINT Lock = LockAddress ? EXTRA_LOCK_BUFFERS : 0;
+    SIZE_T Size;
+    PAFD_WSABUF NewBuf;
     BOOLEAN LockFailed = FALSE;
     PAFD_MAPBUF MapBuf;
+
+#ifndef _WIN64
+    UNREFERENCED_PARAMETER(Is32Bit);
+#endif
+
+    if (Count > MAXULONG / (sizeof(AFD_WSABUF) + sizeof(AFD_MAPBUF)) - Lock)
+        return NULL;
+
+    Size = (sizeof(AFD_WSABUF) + sizeof(AFD_MAPBUF)) * (Count + Lock);
+    NewBuf = ExAllocatePoolWithTag(PagedPool, Size, TAG_AFD_WSA_BUFFER);
 
     AFD_DbgPrint(MID_TRACE,("Called(%p)\n", NewBuf));
 
@@ -222,7 +416,25 @@ PAFD_WSABUF LockBuffers( PAFD_WSABUF Buf, UINT Count,
         MapBuf = (PAFD_MAPBUF)(NewBuf + Count + Lock);
 
         _SEH2_TRY {
-            RtlCopyMemory( NewBuf, Buf, sizeof(AFD_WSABUF) * Count );
+#ifdef _WIN64
+            if (Is32Bit)
+            {
+                PAFD_WSABUF32 Buffers32 = (PAFD_WSABUF32)Buf;
+
+                ProbeForRead(Buffers32, sizeof(*Buffers32) * Count, sizeof(ULONG));
+                for (i = 0; i < Count; i++)
+                {
+                    NewBuf[i].len = Buffers32[i].len;
+                    NewBuf[i].buf = ULongToPtr(Buffers32[i].buf);
+                }
+            }
+            else
+#endif
+            {
+                if (LockMode != KernelMode)
+                    ProbeForRead(Buf, sizeof(AFD_WSABUF) * Count, sizeof(ULONG));
+                RtlCopyMemory( NewBuf, Buf, sizeof(AFD_WSABUF) * Count );
+            }
             if( LockAddress ) {
                 if (AddressBuf && AddressLen) {
                     NewBuf[Count].buf = AddressBuf;
@@ -230,7 +442,7 @@ PAFD_WSABUF LockBuffers( PAFD_WSABUF Buf, UINT Count,
                     NewBuf[Count + 1].buf = (PVOID)AddressLen;
                     NewBuf[Count + 1].len = sizeof(*AddressLen);
                 }
-                Count += 2;
+                Count += EXTRA_LOCK_BUFFERS;
             }
         } _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {
             AFD_DbgPrint(MIN_TRACE,("Access violation copying buffer info "
@@ -287,7 +499,7 @@ PAFD_WSABUF LockBuffers( PAFD_WSABUF Buf, UINT Count,
 }
 
 VOID UnlockBuffers( PAFD_WSABUF Buf, UINT Count, BOOL Address ) {
-    UINT Lock = Address ? 2 : 0;
+    UINT Lock = Address ? EXTRA_LOCK_BUFFERS : 0;
     PAFD_MAPBUF Map = (PAFD_MAPBUF)(Buf + Count + Lock);
     UINT i;
 
@@ -307,12 +519,12 @@ VOID UnlockBuffers( PAFD_WSABUF Buf, UINT Count, BOOL Address ) {
 
 /* Produce a kernel-land handle array with handles replaced by object
  * pointers.  This will allow the system to do proper alerting */
-PAFD_HANDLE LockHandles( PAFD_HANDLE HandleArray, UINT HandleCount ) {
+PAFD_HANDLE LockHandles( PAFD_HANDLE HandleArray, UINT HandleCount, PDEVICE_OBJECT DeviceObject ) {
     UINT i;
     NTSTATUS Status = STATUS_SUCCESS;
 
     PAFD_HANDLE FileObjects = ExAllocatePoolWithTag(NonPagedPool,
-                                                    HandleCount * sizeof(AFD_HANDLE),
+                                                    max(HandleCount, 1) * sizeof(AFD_HANDLE),
                                                     TAG_AFD_POLL_HANDLE);
 
     for( i = 0; FileObjects && i < HandleCount; i++ ) {
@@ -324,10 +536,15 @@ PAFD_HANDLE LockHandles( PAFD_HANDLE HandleArray, UINT HandleCount ) {
                 Status = ObReferenceObjectByHandle
                     ( (PVOID)HandleArray[i].Handle,
                       FILE_ALL_ACCESS,
-                      NULL,
+                      *IoFileObjectType,
                        KernelMode,
                        (PVOID*)&FileObjects[i].Handle,
                        NULL );
+                if( NT_SUCCESS(Status) &&
+                    ((PFILE_OBJECT)FileObjects[i].Handle)->DeviceObject != DeviceObject ) {
+                    ObDereferenceObject( (PVOID)FileObjects[i].Handle );
+                    Status = STATUS_INVALID_HANDLE;
+                }
         }
 
         if( !NT_SUCCESS(Status) )

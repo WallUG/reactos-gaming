@@ -122,6 +122,17 @@ VOID AfdSuperAcceptRelease( PIRP Irp ) {
     ExFreePoolWithTag( Context, TAG_AFD_SUPER_ACCEPT );
 }
 
+VOID AfdFreeQueuedConnection( PAFD_TDI_OBJECT_QELT Qelt, BOOLEAN CloseConnection ) {
+    if( CloseConnection ) {
+        TdiDisassociateAddressFile( Qelt->Object.Object );
+        ObDereferenceObject( Qelt->Object.Object );
+        ZwClose( Qelt->Object.Handle );
+    }
+    if( Qelt->ConnInfo )
+        ExFreePoolWithTag( Qelt->ConnInfo, TAG_AFD_TDI_CONNECTION_INFORMATION );
+    ExFreePoolWithTag( Qelt, TAG_AFD_ACCEPT_QUEUE );
+}
+
 static VOID WriteAcceptAddress( PCHAR Destination, ULONG Space,
                                 PTRANSPORT_ADDRESS Address ) {
     INT Length = 0;
@@ -140,6 +151,46 @@ static VOID WriteAcceptAddress( PCHAR Destination, ULONG Space,
     }
 
     RtlCopyMemory( Destination, &Length, sizeof(INT) );
+}
+
+/* The address of the connection: the listening socket may be bound to any
+ * address and to a port that the transport chose */
+static NTSTATUS WriteLocalAcceptAddress( PCHAR Destination, ULONG Space,
+                                         PFILE_OBJECT Connection ) {
+    ULONG InfoLength = FIELD_OFFSET( TDI_ADDRESS_INFO, Address.Address[0].Address ) +
+                       sizeof(TDI_ADDRESS_IP6);
+    PTDI_ADDRESS_INFO AddressInfo;
+    NTSTATUS Status;
+    PMDL Mdl;
+
+    AddressInfo = ExAllocatePoolWithTag( NonPagedPool, InfoLength,
+                                         TAG_AFD_TRANSPORT_ADDRESS );
+    if( !AddressInfo ) return STATUS_NO_MEMORY;
+
+    Mdl = IoAllocateMdl( AddressInfo, InfoLength, FALSE, FALSE, NULL );
+    if( !Mdl ) {
+        ExFreePoolWithTag( AddressInfo, TAG_AFD_TRANSPORT_ADDRESS );
+        return STATUS_NO_MEMORY;
+    }
+
+    Status = STATUS_SUCCESS;
+    _SEH2_TRY {
+        MmProbeAndLockPages( Mdl, KernelMode, IoModifyAccess );
+    } _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {
+        Status = _SEH2_GetExceptionCode();
+    } _SEH2_END;
+
+    /* The end of the IRP unlocks and frees the MDL */
+    if( NT_SUCCESS(Status) )
+        Status = TdiQueryInformation( Connection, TDI_QUERY_ADDRESS_INFO, Mdl );
+    else
+        IoFreeMdl( Mdl );
+
+    if( NT_SUCCESS(Status) )
+        WriteAcceptAddress( Destination, Space, &AddressInfo->Address );
+
+    ExFreePoolWithTag( AddressInfo, TAG_AFD_TRANSPORT_ADDRESS );
+    return Status;
 }
 
 static NTSTATUS SatisfySuperAccept( PAFD_FCB FCB, PIRP Irp,
@@ -182,15 +233,17 @@ static NTSTATUS SatisfySuperAccept( PAFD_FCB FCB, PIRP Irp,
             Status = STATUS_INSUFFICIENT_RESOURCES;
         } else {
             Buffer += Context->ReceiveDataLength;
-            WriteAcceptAddress( Buffer, Context->LocalAddressLength,
-                                FCB->LocalAddress );
+            if( !NT_SUCCESS(WriteLocalAcceptAddress( Buffer, Context->LocalAddressLength,
+                                                     NewFCB->Connection.Object )) )
+                WriteAcceptAddress( Buffer, Context->LocalAddressLength,
+                                    FCB->LocalAddress );
             WriteAcceptAddress( Buffer + Context->LocalAddressLength,
                                 Context->RemoteAddressLength,
                                 Qelt->ConnInfo->RemoteAddress );
         }
     }
 
-    ExFreePoolWithTag( Qelt, TAG_AFD_ACCEPT_QUEUE );
+    AfdFreeQueuedConnection( Qelt, FALSE );
 
     AfdSuperAcceptRelease( Irp );
 
@@ -295,6 +348,9 @@ static NTSTATUS NTAPI ListenComplete( PDEVICE_OBJECT DeviceObject,
                ( Qelt->ConnInfo->RemoteAddress,
                  FCB->ListenIrp.ConnectionReturnInfo->RemoteAddress );
             InsertTailList( &FCB->PendingConnections, &Qelt->ListEntry );
+        } else {
+            Qelt->ConnInfo = NULL;
+            AfdFreeQueuedConnection( Qelt, TRUE );
         }
     }
 
@@ -472,11 +528,17 @@ NTSTATUS AfdAccept( PDEVICE_OBJECT DeviceObject, PIRP Irp,
         (PAFD_DEVICE_EXTENSION)DeviceObject->DeviceExtension;
     PAFD_FCB FCB = FileObject->FsContext;
     PAFD_ACCEPT_DATA AcceptData = Irp->AssociatedIrp.SystemBuffer;
+    PAFD_ACCEPT_DATA32 AcceptData32 = Irp->AssociatedIrp.SystemBuffer;
+    BOOLEAN Is32Bit = AfdIs32bitIoctl( Irp );
     PLIST_ENTRY PendingConn;
 
     AFD_DbgPrint(MID_TRACE,("Called\n"));
 
     if( !SocketAcquireStateLock( FCB ) ) return LostSocket( Irp );
+
+    if( IrpSp->Parameters.DeviceIoControl.InputBufferLength <
+        (Is32Bit ? sizeof(*AcceptData32) : sizeof(*AcceptData)) )
+        return UnlockAndMaybeComplete( FCB, STATUS_INVALID_PARAMETER, Irp, 0 );
 
     FCB->EventSelectDisabled &= ~AFD_EVENT_ACCEPT;
 
@@ -496,7 +558,7 @@ NTSTATUS AfdAccept( PDEVICE_OBJECT DeviceObject, PIRP Irp,
             RemoveEntryList( PendingConn );
 
             Status = ObReferenceObjectByHandle
-                ( AcceptData->ListenHandle,
+                ( Is32Bit ? UlongToHandle( AcceptData32->ListenHandle ) : AcceptData->ListenHandle,
                   FILE_ALL_ACCESS,
                   NULL,
                   KernelMode,
@@ -515,7 +577,7 @@ NTSTATUS AfdAccept( PDEVICE_OBJECT DeviceObject, PIRP Irp,
 
             AFD_DbgPrint(MID_TRACE,("Completed a wait for accept\n"));
 
-            ExFreePoolWithTag(PendingConnObj, TAG_AFD_ACCEPT_QUEUE);
+            AfdFreeQueuedConnection( PendingConnObj, FALSE );
 
             if( !IsListEmpty( &FCB->PendingConnections ) )
             {
@@ -541,6 +603,8 @@ NTSTATUS AfdSuperAccept( PDEVICE_OBJECT DeviceObject, PIRP Irp,
     PAFD_FCB FCB = FileObject->FsContext;
     PAFD_SUPER_ACCEPT_CONTEXT Context;
     AFD_SUPER_ACCEPT_INFO Info;
+    AFD_SUPER_ACCEPT_INFO32 Info32;
+    BOOLEAN Is32Bit = AfdIs32bitIoctl( Irp );
     PFILE_OBJECT AcceptFileObject;
     ULONG Length;
     NTSTATUS Status = STATUS_SUCCESS;
@@ -549,7 +613,8 @@ NTSTATUS AfdSuperAccept( PDEVICE_OBJECT DeviceObject, PIRP Irp,
 
     Irp->Tail.Overlay.DriverContext[2] = NULL;
 
-    if( IrpSp->Parameters.DeviceIoControl.InputBufferLength < sizeof(Info) ) {
+    if( IrpSp->Parameters.DeviceIoControl.InputBufferLength <
+        (Is32Bit ? sizeof(Info32) : sizeof(Info)) ) {
         Status = STATUS_INVALID_PARAMETER;
         goto Fail;
     }
@@ -557,10 +622,21 @@ NTSTATUS AfdSuperAccept( PDEVICE_OBJECT DeviceObject, PIRP Irp,
     _SEH2_TRY {
         if( Irp->RequestorMode != KernelMode )
             ProbeForRead( IrpSp->Parameters.DeviceIoControl.Type3InputBuffer,
-                          sizeof(Info), sizeof(ULONG) );
-        RtlCopyMemory( &Info,
-                       IrpSp->Parameters.DeviceIoControl.Type3InputBuffer,
-                       sizeof(Info) );
+                          Is32Bit ? sizeof(Info32) : sizeof(Info), sizeof(ULONG) );
+        if( Is32Bit ) {
+            RtlCopyMemory( &Info32,
+                           IrpSp->Parameters.DeviceIoControl.Type3InputBuffer,
+                           sizeof(Info32) );
+            Info.AcceptHandle = UlongToHandle( Info32.AcceptHandle );
+            Info.OutputBuffer = ULongToPtr( Info32.OutputBuffer );
+            Info.ReceiveDataLength = Info32.ReceiveDataLength;
+            Info.LocalAddressLength = Info32.LocalAddressLength;
+            Info.RemoteAddressLength = Info32.RemoteAddressLength;
+        } else {
+            RtlCopyMemory( &Info,
+                           IrpSp->Parameters.DeviceIoControl.Type3InputBuffer,
+                           sizeof(Info) );
+        }
     } _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {
         Status = _SEH2_GetExceptionCode();
     } _SEH2_END;
