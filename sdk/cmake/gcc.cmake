@@ -53,6 +53,14 @@ add_compile_options("$<$<NOT:$<COMPILE_LANGUAGE:CXX>>:-nostdinc>")
 
 if(CMAKE_C_COMPILER_ID STREQUAL "GNU")
     add_compile_options(-fno-aggressive-loop-optimizations)
+
+    # PSEH3 functions are returns_twice, so every call ends its block with an abnormal edge.
+    # The control dependence DCE of GCC 8 does not look for the condition behind a block that
+    # ends like that, and removes it: "if (!Buffer) return FALSE;" returned always.
+    if(ARCH STREQUAL "i386")
+        add_compile_options(-fno-tree-dce)
+    endif()
+
     if (DBG)
         add_compile_options("$<$<COMPILE_LANGUAGE:C>:-Wold-style-declaration>")
     endif()
