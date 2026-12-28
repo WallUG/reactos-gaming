@@ -693,14 +693,17 @@ CsrApiRequestThread(IN PVOID Parameter)
             /* Check if this was an exception */
             if (MessageType == LPC_EXCEPTION)
             {
+                /* The exit code of the process says what it died from */
+                DebugMessage = (PDBGKM_MSG)&ReceiveMsg;
+                Status = DebugMessage->Exception.ExceptionRecord.ExceptionCode;
+
                 /* Kill the process */
-                NtTerminateProcess(CsrProcess->ProcessHandle, STATUS_ABANDONED);
+                NtTerminateProcess(CsrProcess->ProcessHandle, Status);
 
                 /* Destroy it from CSR */
-                CsrDestroyProcess(&ReceiveMsg.Header.ClientId, STATUS_ABANDONED);
+                CsrDestroyProcess(&ReceiveMsg.Header.ClientId, Status);
 
                 /* Return a Debug Message */
-                DebugMessage = (PDBGKM_MSG)&ReceiveMsg;
                 DebugMessage->ReturnedStatus = DBG_CONTINUE;
                 ReplyMsg = &ReceiveMsg;
                 ReplyPort = CsrApiPort;
