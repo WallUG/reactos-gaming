@@ -449,6 +449,7 @@ static void TestHeap(void)
 int main(int argc, char **argv)
 {
     SetErrorMode(SEM_NOGPFAULTERRORBOX | SEM_FAILCRITICALERRORS);
+    setvbuf(stdout, NULL, _IONBF, 0);
     if (argc > 1) Milliseconds = atoi(argv[1]) * 1000;
     TestSection();
     TestSlim();
