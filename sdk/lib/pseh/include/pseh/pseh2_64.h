@@ -41,8 +41,9 @@ __asm__(
     "\t.seh_pushreg %r14\n"
     "\tpush %r15\n"
     "\t.seh_pushreg %r15\n"
-    "\tsub $40, %rsp\n"
-    "\t.seh_stackalloc 40\n"
+    /* The funclet passes its stack arguments here, room for 32 in total */
+    "\tsub $264, %rsp\n"
+    "\t.seh_stackalloc 264\n"
     "\t.seh_endprologue\n"
     /* rdx is the original stack pointer, fix it up to be the frame pointer */
     "\tsub %rax, %rdx\n"
@@ -52,7 +53,7 @@ __asm__(
     "\tjmp *%r8\n"
     "__seh2_global_filter_func_exit:\n"
     "\t.p2align 4\n"
-    "\tadd $40, %rsp\n"
+    "\tadd $264, %rsp\n"
     "\tpop %r15\n"
     "\tpop %r14\n"
     "\tpop %r13\n"
@@ -133,6 +134,8 @@ __asm__(
      * We also count the number of try blocks at assembly level                     \
      * to properly set the handler data when we're done.                            \
      */                                                                             \
+    void* __seh2$$stack_pointer__ __MINGW_ATTRIB_UNUSED;                            \
+    __asm__ __volatile__("movq %%rsp, %0" : "=m"(__seh2$$stack_pointer__));         \
 __seh2$$begin_try__:                                                                \
     {                                                                               \
         __label__ __seh2$$leave_scope__;                                            \
@@ -193,7 +196,13 @@ __seh2$$end_try__:(void)0;                                                      
         {                                                                                       \
             __seh2$$abnormal_termination__ = 0                                                  \
         };                                                                                      \
-        __seh2$$begin_except__:
+        __seh2$$begin_except__:                                                                 \
+        /*                                                                                      \
+         * A filter or a finally funclet runs below the frame of its function, on the stack     \
+         * of the dispatcher. If it raises an exception that this handler takes, the unwinder   \
+         * comes here with that stack pointer, and the epilogue would return to garbage.        \
+         */                                                                                     \
+        __asm__ __volatile__("movq %0, %%rsp" : : "m"(__seh2$$stack_pointer__));
 
 #define _SEH2_FINALLY                                                                       \
 __seh2$$leave_scope__: __MINGW_ATTRIB_UNUSED;                                               \

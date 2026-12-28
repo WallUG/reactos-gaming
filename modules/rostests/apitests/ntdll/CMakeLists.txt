@@ -152,6 +152,7 @@ list(APPEND SOURCE
     RtlxUnicodeStringToAnsiSize.c
     RtlxUnicodeStringToOemSize.c
     SehHandlerLocals.c
+    SehScopes.c
     StackOverflow.c
     SystemInfo.c
     UserModeException.c
