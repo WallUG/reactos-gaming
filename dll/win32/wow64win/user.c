@@ -107,7 +107,16 @@ NTSTATUS WINAPI wow64_NtUserInitializeClientPfnArrays(UINT *args)
     return status;
 }
 
-/* The routines of these calls take numbers, handles or pointers to data of the same layout */
+/*
+ * The routines of these calls take numbers, handles or pointers to data of the same
+ * layout. A handle has to be sign-extended, as win32k creates them: the ones of GDI
+ * have the top bit set once their entry has been used 128 times.
+ */
+static DWORD_PTR param_handle(DWORD_PTR param)
+{
+    return (DWORD_PTR)LongToHandle((LONG)param);
+}
+
 NTSTATUS WINAPI wow64_NtUserCallNoParam(UINT *args)
 {
     DWORD routine = get_ulong(&args);
@@ -120,6 +129,16 @@ NTSTATUS WINAPI wow64_NtUserCallOneParam(UINT *args)
     DWORD_PTR param = get_ulong(&args);
     DWORD routine = get_ulong(&args);
 
+    switch (routine)
+    {
+        case ONEPARAM_ROUTINE_WINDOWFROMDC:
+        case ONEPARAM_ROUTINE_RELEASEDC:
+        case ONEPARAM_ROUTINE_REALIZEPALETTE:
+        case ONEPARAM_ROUTINE_REPLYMESSAGE: /* An LRESULT */
+            param = param_handle(param);
+            break;
+    }
+
     return (NTSTATUS)NtUserCallOneParam(param, routine);
 }
 
@@ -128,6 +147,23 @@ NTSTATUS WINAPI wow64_NtUserCallTwoParam(UINT *args)
     DWORD_PTR param1 = get_ulong(&args);
     DWORD_PTR param2 = get_ulong(&args);
     DWORD routine = get_ulong(&args);
+
+    switch (routine)
+    {
+        case TWOPARAM_ROUTINE_SETGUITHRDHANDLE:
+            param2 = param_handle(param2);
+            break;
+        case TWOPARAM_ROUTINE_ENABLEWINDOW:
+        case TWOPARAM_ROUTINE_REDRAWTITLE:
+        case TWOPARAM_ROUTINE_SETMENUBARHEIGHT:
+        case TWOPARAM_ROUTINE_SHOWOWNEDPOPUPS:
+        case TWOPARAM_ROUTINE_SWITCHTOTHISWINDOW:
+        case TWOPARAM_ROUTINE_ROS_GETCALLPROCINFO:
+        case TWOPARAM_ROUTINE_ROS_QUERYMENU:
+        case TWOPARAM_ROUTINE_ROS_UPDATEUISTATE:
+            param1 = param_handle(param1);
+            break;
+    }
 
     return (NTSTATUS)NtUserCallTwoParam(param1, param2, routine);
 }
@@ -170,6 +206,9 @@ NTSTATUS WINAPI wow64_NtUserCallHwndParamLock(UINT *args)
     HWND hwnd = get_handle(&args);
     DWORD_PTR param = get_ulong(&args);
     DWORD routine = get_ulong(&args);
+
+    if (routine == TWOPARAM_ROUTINE_VALIDATERGN)
+        param = param_handle(param);
 
     return NtUserCallHwndParamLock(hwnd, param, routine);
 }
