@@ -374,6 +374,8 @@ IntMsqSetWakeMask(DWORD WakeMask)
 
    if (Win32Thread->pcti)
    {
+      /* MsqIsHung: a thread that waits for input is not hung */
+      Win32Thread->pcti->fsWakeMask = LOWORD(WakeMask);
       if ( (Win32Thread->pcti->fsChangeBits & LOWORD(WakeMask)) ||
            ( (dwFlags & MWMO_INPUTAVAILABLE) && (Win32Thread->pcti->fsWakeBits & LOWORD(WakeMask)) ) )
       {
@@ -398,6 +400,7 @@ IntMsqClearWakeMask(VOID)
       return FALSE;
    // Very hacky, but that is what they do.
    Win32Thread->pcti->fsWakeBits = 0;
+   Win32Thread->pcti->fsWakeMask = 0;
 
    IdlePong();
 
@@ -2176,6 +2179,9 @@ co_MsqWaitForNewMessages(PTHREADINFO pti, PWND WndFilter,
       IntCoalesceMouseMove(pti);
    }
 
+   /* MsqIsHung: a thread that waits for input is not hung */
+   pti->pcti->fsWakeMask = (WORD)GetWakeMask(MsgFilterMin, MsgFilterMax);
+
    UserLeaveCo();
 
    ZwYieldExecution(); // Let someone else run!
@@ -2186,6 +2192,7 @@ co_MsqWaitForNewMessages(PTHREADINFO pti, PWND WndFilter,
                                 FALSE,
                                 NULL );
    UserEnterCo();
+   pti->pcti->fsWakeMask = 0;
    if ( ret == STATUS_USER_APC )
    {
       TRACE("MWFNW User APC\n");
