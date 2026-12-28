@@ -39,7 +39,7 @@
 
 #ifdef HAVE_POLL
 #include <sys/poll.h>
-#else
+#elif !defined(_WIN32_WINNT) || (_WIN32_WINNT < 0x0600) /* winsock2.h has them since NT 6.0 */
 /* kludge it up */
 struct pollfd { int fd; short events; short revents; };
 #define POLLIN  1
