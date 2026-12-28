@@ -1636,7 +1636,7 @@ SetClassLongW(HWND hWnd,
 
 #ifdef _WIN64
 /*
- * @unimplemented
+ * @implemented
  */
 ULONG_PTR
 WINAPI
@@ -1644,14 +1644,46 @@ SetClassLongPtrA(HWND hWnd,
                  INT nIndex,
                  LONG_PTR dwNewLong)
 {
-    return NtUserSetClassLongPtr(hWnd,
-                                 nIndex,
-                                 dwNewLong,
-                                 TRUE);
+    PSTR lpStr = (PSTR)dwNewLong;
+    UNICODE_STRING Value = {0};
+    ULONG_PTR Ret;
+
+    /* Only SetClassLong can change the class atom */
+    if (nIndex == GCW_ATOM)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+
+    /* win32k takes the menu name, a string or a number, in a UNICODE_STRING */
+    if (nIndex == GCLP_MENUNAME && lpStr != NULL)
+    {
+        if (IS_INTRESOURCE(lpStr))
+        {
+            Value.Buffer = (PWSTR)lpStr;
+        }
+        else if (!RtlCreateUnicodeStringFromAsciiz(&Value, lpStr))
+        {
+            SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+            return 0;
+        }
+
+        dwNewLong = (LONG_PTR)&Value;
+    }
+
+    Ret = NtUserSetClassLongPtr(hWnd,
+                                nIndex,
+                                dwNewLong,
+                                TRUE);
+
+    if (!IS_INTRESOURCE(Value.Buffer))
+        RtlFreeUnicodeString(&Value);
+
+    return Ret;
 }
 
 /*
- * @unimplemented
+ * @implemented
  */
 ULONG_PTR
 WINAPI
@@ -1659,6 +1691,27 @@ SetClassLongPtrW(HWND hWnd,
                  INT nIndex,
                  LONG_PTR dwNewLong)
 {
+    PWSTR lpStr = (PWSTR)dwNewLong;
+    UNICODE_STRING Value = {0};
+
+    /* Only SetClassLong can change the class atom */
+    if (nIndex == GCW_ATOM)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+
+    /* win32k takes the menu name, a string or a number, in a UNICODE_STRING */
+    if (nIndex == GCLP_MENUNAME && lpStr != NULL)
+    {
+        if (IS_INTRESOURCE(lpStr))
+            Value.Buffer = lpStr;
+        else
+            RtlInitUnicodeString(&Value, lpStr);
+
+        dwNewLong = (LONG_PTR)&Value;
+    }
+
     return NtUserSetClassLongPtr(hWnd,
                                  nIndex,
                                  dwNewLong,
