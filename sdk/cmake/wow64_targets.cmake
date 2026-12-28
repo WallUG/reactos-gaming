@@ -13,21 +13,58 @@ set(WOW64_I386_MODULES
     advapi32
     advapi32_vista
     advpack
+    atl100
+    atl80
+    atlthunk
     bcrypt
     browseui
+    cards
     combase
     comctl32
     comdlg32
     coml2
     crypt32
+    cryptbase
     cryptnet
+    cryptsp
     cryptui
+    d3d8thk
+    d3drm
+    d3dx9_24
+    d3dx9_25
+    d3dx9_26
+    d3dx9_27
+    d3dx9_28
+    d3dx9_29
+    d3dx9_30
+    d3dx9_31
+    d3dx9_32
+    d3dx9_33
+    d3dx9_34
+    d3dx9_35
+    d3dx9_37
+    d3dx9_38
+    d3dx9_39
+    d3dx9_40
+    d3dx9_41
+    d3dx9_42
+    dbgcore
     dbghelp
     devmgr
     dhcpcsvc
+    dispex
+    dmusic
+    dplayx
+    dsrole
+    feclient
     fmifs
+    framedyn
+    fusion
+    gameux
     gdi32
+    gdi32_vista
     gdiplus
+    iccvid
     ieframe
     imagehlp
     imm32
@@ -35,47 +72,420 @@ set(WOW64_I386_MODULES
     kernel32
     kernel32_vista
     kernelbase_ros
+    ktmw32
     libjpeg
     libpng
     libtiff
+    logoncli
     lpk
     mbedtls
     mlang
     mpr
+    msasn1
     msimg32
     msvcrt
+    msxml
+    msxml2
+    msxml4
     netapi32
+    netprofm
     newdev
     normaliz
     ntdll
     ntdll_vista
     ole32
     oleaut32
+    olecli32
+    olepro32
+    olesvr32
+    olethk32
     powrprof
+    profapi
+    profmap
     propsys
     psapi
+    pstorec
     rpcrt4
+    rstrtmgr
+    samcli
     samlib
+    sechost
     secur32
+    security
     setupapi
     shcore
     shdocvw
     shell32
+    shimgvw
     shlwapi
+    slc
+    srvcli
+    sspicli
+    tdh
+    twain_32
+    updspapi
     urlmon
     user32
+    user32_vista
     userenv
     usp10
     uxtheme
     version
+    vulkan-1
+    wer
+    win32u
+    winbrand
     windowscodecs
+    wing32
     wininet
     winmm
     winspool
     wintrust
-    win32u
+    wkscli
+    wldp
     ws2_32
     ws2help
+)
+
+# DLLs that programs and games load at run time, by name or through COM: the
+# list of LiberNT (sdk/cmake/compat_runtime_targets.cmake), less what this tree
+# does not build.
+list(APPEND WOW64_I386_MODULES
+    aclui
+    activeds
+    actxprxy
+    amstream
+    apphelp
+    atl
+    authz
+    avicap32
+    avifil32
+    avrt
+    bcryptprimitives
+    bluetoothapis
+    cabinet
+    cabview
+    cfgmgr32
+    clusapi
+    colorcnv
+    comcat
+    compstui
+    credui
+    cryptdlg
+    cryptdll
+    cryptext
+    d2d1
+    d3d10
+    d3d10_1
+    d3d10core
+    d3d11
+    d3d8
+    d3d9
+    d3dcompiler_33
+    d3dcompiler_34
+    d3dcompiler_35
+    d3dcompiler_36
+    d3dcompiler_37
+    d3dcompiler_38
+    d3dcompiler_39
+    d3dcompiler_40
+    d3dcompiler_41
+    d3dcompiler_42
+    d3dcompiler_43
+    d3dcompiler_46
+    d3dcompiler_47
+    d3dwine
+    d3dx10_33
+    d3dx10_34
+    d3dx10_35
+    d3dx10_36
+    d3dx10_37
+    d3dx10_38
+    d3dx10_39
+    d3dx10_40
+    d3dx10_41
+    d3dx10_42
+    d3dx10_43
+    d3dx11_42
+    d3dx11_43
+    d3dx9_36
+    d3dx9_43
+    d3dxof
+    dciman32
+    ddraw
+    ddrawex
+    devenum
+    dinput
+    dinput8
+    dnsapi
+    dsound
+    dwmapi
+    dwrite
+    dxcore
+    dxdiagn
+    dxgi
+    dxva2
+    esent
+    evr
+    faultrep
+    fltlib
+    fontext
+    fontsub
+    getuname
+    glu32
+    hhctrl
+    hid
+    hlink
+    hnetcfg
+    httpapi
+    icmp
+    iernonce
+    ifmon
+    imaadp32.acm
+    inetcomm
+    inetmib1
+    input
+    inseng
+    iologmsg
+    itircl
+    itss
+    jscript
+    jsproxy
+    ksuser
+    libxslt
+    loadperf
+    lz32
+    mapi32
+    mciavi32
+    mcicda
+    mciqtz32
+    mciseq
+    mciwave
+    mf
+    mferror
+    mfmediaengine
+    mfmp4srcsnk
+    mfplat
+    mfplay
+    mfreadwrite
+    mfsrcsnk
+    mgmtapi
+    midimap
+    mmdevapi
+    mprapi
+    msacm32
+    msacm32.drv
+    msadp32.acm
+    msafd
+    mscat32
+    mscms
+    mscoree
+    msctf
+    msctfime
+    msdmo
+    msftedit
+    msg711.acm
+    msgsm32.acm
+    mshtml
+    msi
+    msimtf
+    msisip
+    msmpeg2vdec
+    mspatcha
+    msrle32
+    mssign32
+    mssip32
+    mstask
+    msutb
+    msvfw32
+    msvidc32
+    msvproc
+    mswsock
+    msxml3
+    msxml3r
+    msxml6
+    mydocs
+    ncrypt
+    nddeapi
+    netevent
+    netlogon
+    netmsg
+    netplwiz
+    netutils
+    nfs41_np
+    ntdsapi
+    ntlanman
+    ntmarta
+    objsel
+    odbc32
+    odbccp32
+    oleacc
+    oledlg
+    opengl32
+    pdh
+    printui
+    qcap
+    qedit
+    qmgrprxy
+    quartz
+    query
+    rasadhlp
+    rasapi32
+    rasdlg
+    rasman
+    regapi
+    resutils
+    riched20
+    riched32
+    rsaenh
+    rtworkq
+    schannel
+    scrrun
+    sendmail
+    sensapi
+    sfc
+    sfc_os
+    shdoclc
+    shfolder
+    snmpapi
+    softpub
+    srclient
+    sti
+    stobject
+    sxs
+    t2embed
+    tapi32
+    tapiui
+    traffic
+    ucrtbase
+    uiautomationcore
+    url
+    vbscript
+    verifier
+    vssapi
+    wbemdisp
+    wbemprox
+    wdmaud.drv
+    wevtapi
+    windowscodecsext
+    winedmo
+    winhttp
+    winscard
+    winsta
+    winusb
+    wlanapi
+    wldap32
+    wmi
+    wmiutils
+    wmvcore
+    wshom
+    wshtcpip
+    wsock32
+    wtsapi32
+    wuapi
+    xinput1_1
+    xinput1_2
+    xinput1_3
+    xinput1_4
+    xinput9_1_0
+    xmllite
+    xolehlp
+    zipfldr
+)
+
+# The runtimes that games install or expect: DirectMusic, DirectPlay, XAudio2,
+# XACT and those of Visual C++
+list(APPEND WOW64_I386_MODULES
+    concrt140
+    d3dim
+    d3dim700
+    dmband
+    dmcompos
+    dmime
+    dmloader
+    dmscript
+    dmstyle
+    dmsynth
+    dmusic32
+    dpnaddr
+    dpnet
+    dpnhupnp
+    dpnlobby
+    dpvoice
+    dpwsockx
+    dsdmo
+    dswave
+    gameinput
+    gamingtcui
+    mp3dmod
+    msvcirt
+    msvcp100
+    msvcp110
+    msvcp120
+    msvcp120_app
+    msvcp140
+    msvcp140_1
+    msvcp140_2
+    msvcp140_atomic_wait
+    msvcp140_codecvt_ids
+    msvcp60
+    msvcp70
+    msvcp71
+    msvcp80
+    msvcp90
+    msvcp_win
+    msvcr100
+    msvcr110
+    msvcr120
+    msvcr120_app
+    msvcr70
+    msvcr71
+    msvcr80
+    msvcr90
+    msvcrtd
+    vcomp
+    vcomp100
+    vcomp110
+    vcomp120
+    vcomp140
+    vcomp90
+    vcruntime140
+    x3daudio1_0
+    x3daudio1_1
+    x3daudio1_2
+    x3daudio1_3
+    x3daudio1_4
+    x3daudio1_5
+    x3daudio1_6
+    x3daudio1_7
+    xactengine2_0
+    xactengine2_4
+    xactengine2_7
+    xactengine2_9
+    xactengine3_0
+    xactengine3_1
+    xactengine3_2
+    xactengine3_3
+    xactengine3_4
+    xactengine3_5
+    xactengine3_6
+    xactengine3_7
+    xapofx1_1
+    xapofx1_2
+    xapofx1_3
+    xapofx1_4
+    xapofx1_5
+    xaudio2_0
+    xaudio2_1
+    xaudio2_2
+    xaudio2_3
+    xaudio2_4
+    xaudio2_5
+    xaudio2_6
+    xaudio2_7
+    xaudio2_8
+    xaudio2_9
+    xinputuap
 )
 
 # Static libraries and other targets the nested build needs but that are not
@@ -84,5 +494,51 @@ set(WOW64_I386_AUXILIARY_MODULES)
 
 # Programs
 set(WOW64_I386_EXECUTABLES
+    attrib
+    cacls
+    calc
+    charmap
+    chcp
+    clip
     cmd
+    comp
+    control
+    cscript
+    dllhost
+    doskey
+    dxdiag
+    expand
+    extrac32
+    find
+    findstr
+    hostname
+    ipconfig
+    mode
+    more
+    mshta
+    msiexec
+    net
+    netstat
+    notepad
+    ping
+    reg
+    regedit
+    regedt32
+    regsvr32
+    replace
+    rundll32
+    runonce
+    sc
+    schtasks
+    sort
+    subst
+    taskkill
+    tasklist
+    taskmgr
+    timeout
+    tree
+    whoami
+    winver
+    wscript
+    xcopy
 )

@@ -133,6 +133,13 @@ foreach(_target IN LISTS WOW64_I386_MODULES WOW64_I386_EXECUTABLES)
     list(APPEND WOW64_I386_FILES "${_file}")
 endforeach()
 
+# These only go to their side-by-side assembly, as the native ones
+set(_wow64_side_by_side_files)
+foreach(_target msvcp80 msvcp90 msvcr80 msvcr90)
+    _wow64_get_target_file("${_target}" _file)
+    list(APPEND _wow64_side_by_side_files "${_file}")
+endforeach()
+
 # The i386 compiler of the same toolchain. With RosBE it sits next to the
 # amd64 one (RosBE/amd64/bin and RosBE/i386/bin); it can also be given with
 # WOW64_I386_TOOLCHAIN_DIR. The nested configure and build run with it first
@@ -209,6 +216,28 @@ add_custom_target(wow64_i386 ALL
     VERBATIM)
 add_dependencies(wow64_i386 wow64_i386_configure)
 
+list(REMOVE_ITEM WOW64_I386_FILES ${_wow64_side_by_side_files})
 add_cd_file(TARGET wow64_i386 FILE ${WOW64_I386_FILES} DESTINATION reactos/SysWOW64 FOR all)
+
+# The side-by-side assemblies that the manifests of 32-bit programs name
+foreach(_assembly
+        "comctl32|microsoft.windows.common-controls_6595b64144ccf1df_5.82.2600.2982"
+        "comctl32|microsoft.windows.common-controls_6595b64144ccf1df_6.0.2600.2982"
+        "gdiplus|microsoft.windows.gdiplus_6595b64144ccf1df_1.1.7601.23038"
+        "gdiplus|microsoft.windows.gdiplus_6595b64144ccf1df_1.0.14393.0"
+        "msvcr80,msvcp80|microsoft.vc80.crt_1fc8b3b9a1e18e3b_8.0.50727.9680"
+        "msvcr90,msvcp90|microsoft.vc90.crt_1fc8b3b9a1e18e3b_9.0.30729.6161")
+    string(REPLACE "|" ";" _assembly "${_assembly}")
+    list(GET _assembly 0 _modules)
+    list(GET _assembly 1 _assembly)
+    string(REPLACE "," ";" _modules "${_modules}")
+    list(GET _modules 0 _first)
+    foreach(_module IN LISTS _modules)
+        _wow64_get_target_file("${_module}" _file)
+        add_cd_file(TARGET wow64_i386 FILE "${_file}" DESTINATION reactos/winsxs/x86_${_assembly}_none_deadbeef FOR all)
+    endforeach()
+    add_cd_file(FILE ${REACTOS_SOURCE_DIR}/dll/win32/${_first}/x86_${_assembly}_none_deadbeef.manifest
+        DESTINATION reactos/winsxs/manifests FOR all)
+endforeach()
 
 message(STATUS "WoW64: building ${_wow64_i386_target_count} i386 targets into SysWOW64")
