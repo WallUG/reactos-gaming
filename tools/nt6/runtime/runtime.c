@@ -106,6 +106,15 @@ static void test_msvcr(const char *name, HMODULE module)
     }
 }
 
+/* The only float function that the 32-bit one exports: programs of llvm-mingw need it */
+static void test_ucrt(void)
+{
+    float (__cdecl *p_powf)(float, float) = (void *)GetProcAddress(LoadLibraryA("ucrtbase"), "powf");
+
+    check(p_powf != NULL, "ucrtbase powf");
+    if (p_powf) check(p_powf(1.5f, 2.0f) == 2.25f, "powf(1.5, 2) = %f", p_powf(1.5f, 2.0f));
+}
+
 /* The side-by-side ones only load through a manifest */
 static void test_assembly(const char *version, const char *full, const char *crt, const char *cpp)
 {
@@ -251,6 +260,7 @@ int main(void)
 {
     printf("runtime %s\n", sizeof(void *) == 8 ? "x64" : "x86");
     test_load();
+    test_ucrt();
     test_msvcr("msvcr70", NULL);
     test_msvcr("msvcr71", NULL);
     test_msvcr("msvcr100", NULL);
