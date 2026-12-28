@@ -362,8 +362,19 @@ AlpcpReceiveMessage(
     _In_ KPROCESSOR_MODE PreviousMode,
     _In_opt_ PLARGE_INTEGER Timeout);
 
-/* Pop one waiting receiver thread off a port (call with AlpcpLock held). */
-PETHREAD NTAPI AlpcpDequeueReceiver(_In_ PALPC_PORT Port);
+/* Queue a message on a port, or take it off the queue it is on, and wake one
+ * thread that waits to receive (alpcmsg.c). AlpcpLock must be held. */
+VOID NTAPI AlpcpQueueMessage(_In_ PALPC_PORT Port, _In_ PKALPC_MESSAGE Message);
+VOID NTAPI AlpcpUnlinkMessage(_In_ PKALPC_MESSAGE Message);
+BOOLEAN NTAPI AlpcpWakeReceiver(_In_ PALPC_PORT Port);
+
+/* Give the thread that waits for a message its answer. AlpcpLock must be held:
+ * the thread takes it before it leaves, so it cannot go away in the middle. */
+VOID NTAPI AlpcpWakeSender(_In_ PKALPC_MESSAGE Message, _In_opt_ PVOID Reply);
+
+/* The current thread no longer waits for a message: release it, wherever it
+ * is, and return the answer if one came. */
+PVOID NTAPI AlpcpReclaimMessage(_In_ PKALPC_MESSAGE Message);
 
 /* ALPC send/reply cores, also used by the legacy LPC layer (alpcmsg.c). */
 NTSTATUS

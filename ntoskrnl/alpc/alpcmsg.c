@@ -174,20 +174,137 @@ AlpcpThreadEnrolled(
            Thread->AlpcWaitListEntry.Flink != &Thread->AlpcWaitListEntry;
 }
 
-PETHREAD
+static
+VOID
+AlpcpLeaveWaitQueue(
+    _In_ PALPC_PORT Port,
+    _In_ PETHREAD Thread)
+{
+    if (!AlpcpThreadEnrolled(Thread))
+        return;
+
+    RemoveEntryList(&Thread->AlpcWaitListEntry);
+    Port->WaitQueueLength--;
+    InitializeListHead(&Thread->AlpcWaitListEntry);
+}
+
+BOOLEAN
 NTAPI
-AlpcpDequeueReceiver(
+AlpcpWakeReceiver(
     _In_ PALPC_PORT Port)
 {
-    PLIST_ENTRY Entry;
+    PETHREAD Receiver;
 
     if (IsListEmpty(&Port->WaitQueue))
-        return NULL;
+        return FALSE;
 
-    Entry = RemoveHeadList(&Port->WaitQueue);
-    Port->WaitQueueLength--;
-    InitializeListHead(Entry);
-    return CONTAINING_RECORD(Entry, ETHREAD, AlpcWaitListEntry);
+    Receiver = CONTAINING_RECORD(Port->WaitQueue.Flink, ETHREAD, AlpcWaitListEntry);
+    AlpcpLeaveWaitQueue(Port, Receiver);
+    KeReleaseSemaphore(&Receiver->AlpcWaitSemaphore, IO_NO_INCREMENT, 1, FALSE);
+    return TRUE;
+}
+
+/* MESSAGE OWNERSHIP *******************************************************/
+
+/*
+ * A message whose sender waits (WaitingThread) belongs to that thread, which
+ * may stop waiting at any moment: it is killed, or its time is over. Any other
+ * message belongs to the queue it is on. Everything that touches a message of
+ * another thread does it with AlpcpLock held; the only exception is the
+ * receiver while it copies the message out, which sets InDispatch: a sender
+ * that leaves then does not free the message but marks it with ReleaseMessage.
+ */
+
+VOID
+NTAPI
+AlpcpQueueMessage(
+    _In_ PALPC_PORT Port,
+    _In_ PKALPC_MESSAGE Message)
+{
+    InsertTailList(&Port->MainQueue, &Message->Entry);
+    Port->MainQueueLength++;
+    Message->PortQueue = Port;
+    Message->u1.QueueType = 1;
+}
+
+static
+VOID
+AlpcpPendMessage(
+    _In_ PALPC_PORT Port,
+    _In_ PKALPC_MESSAGE Message)
+{
+    InsertTailList(&Port->PendingQueue, &Message->Entry);
+    Port->PendingQueueLength++;
+    Message->PortQueue = Port;
+    Message->u1.QueueType = 3;
+}
+
+VOID
+NTAPI
+AlpcpUnlinkMessage(
+    _In_ PKALPC_MESSAGE Message)
+{
+    if (Message->u1.QueueType == 0)
+        return;
+
+    if (Message->u1.QueueType == 1)
+        Message->PortQueue->MainQueueLength--;
+    else
+        Message->PortQueue->PendingQueueLength--;
+
+    RemoveEntryList(&Message->Entry);
+    InitializeListHead(&Message->Entry);
+    Message->PortQueue = NULL;
+    Message->u1.QueueType = 0;
+}
+
+VOID
+NTAPI
+AlpcpWakeSender(
+    _In_ PKALPC_MESSAGE Message,
+    _In_opt_ PVOID Reply)
+{
+    PETHREAD Thread = Message->WaitingThread;
+
+    Thread->AlpcMessage = Reply;
+    KeReleaseSemaphore(&Thread->AlpcWaitSemaphore, IO_NO_INCREMENT, 1, FALSE);
+}
+
+PVOID
+NTAPI
+AlpcpReclaimMessage(
+    _In_ PKALPC_MESSAGE Message)
+{
+    PETHREAD Thread = PsGetCurrentThread();
+    PALPC_PORT ServerPort = NULL;
+    PVOID Reply;
+
+    ASSERT(Message->WaitingThread == Thread);
+
+    KeAcquireGuardedMutex(&AlpcpLock);
+    Reply = Thread->AlpcMessage;
+    Thread->AlpcMessage = NULL;
+    Thread->AlpcMessageId = 0;
+
+    /* A connection request that was accepted but not completed yet */
+    if (Message->OwnerPort != NULL && Message->OwnerPort->CommunicationInfo != NULL)
+        ServerPort = Message->OwnerPort->CommunicationInfo->ServerCommunicationPort;
+    if (ServerPort != NULL && ServerPort->CachedMessage == Message)
+        ServerPort->CachedMessage = NULL;
+
+    AlpcpUnlinkMessage(Message);
+    if (Message->u1.InDispatch)
+    {
+        Message->WaitingThread = NULL;
+        Message->OwnerPort = NULL;
+        Message->u1.ReleaseMessage = TRUE;
+        Message = NULL;
+    }
+    KeReleaseGuardedMutex(&AlpcpLock);
+
+    if (Message != NULL)
+        AlpcpFreeMessage(Message);
+    return Reply;
 }
 
 /**
@@ -474,7 +591,6 @@ AlpcpReceiveMessage(
 {
     PETHREAD Thread = PsGetCurrentThread();
     PKALPC_MESSAGE Message;
-    PLIST_ENTRY Entry;
     SIZE_T UserBufferLength = *BufferLength;
     ULONG TotalLength;
     USHORT BaseType;
@@ -496,30 +612,19 @@ AlpcpReceiveMessage(
 
         if (!IsListEmpty(&Port->MainQueue))
         {
-            Entry = RemoveHeadList(&Port->MainQueue);
-            Port->MainQueueLength--;
-            Message = CONTAINING_RECORD(Entry, KALPC_MESSAGE, Entry);
-            Message->u1.QueueType = 0;
-            InitializeListHead(&Message->Entry);
+            AlpcpLeaveWaitQueue(Port, Thread);
 
-            if (AlpcpThreadEnrolled(Thread))
-            {
-                RemoveEntryList(&Thread->AlpcWaitListEntry);
-                Port->WaitQueueLength--;
-                InitializeListHead(&Thread->AlpcWaitListEntry);
-            }
-            KeReleaseGuardedMutex(&AlpcpLock);
-
-            TotalLength = Message->PortMessage.u1.s1.TotalLength;
+            Message = CONTAINING_RECORD(Port->MainQueue.Flink, KALPC_MESSAGE, Entry);
+            TotalLength = (USHORT)Message->PortMessage.u1.s1.TotalLength;
             if (TotalLength > UserBufferLength)
             {
-                KeAcquireGuardedMutex(&AlpcpLock);
-                InsertHeadList(&Port->MainQueue, &Message->Entry);
-                Port->MainQueueLength++;
-                Message->u1.QueueType = 1;
                 KeReleaseGuardedMutex(&AlpcpLock);
                 return STATUS_BUFFER_TOO_SMALL;
             }
+
+            AlpcpUnlinkMessage(Message);
+            Message->u1.InDispatch = TRUE;
+            KeReleaseGuardedMutex(&AlpcpLock);
 
             _SEH2_TRY
             {
@@ -536,19 +641,8 @@ AlpcpReceiveMessage(
             }
             _SEH2_END;
 
-            /* Resolve the per-client port context for legacy LPC receivers: the
-             * context the server set at NtAcceptConnectPort lives on the server
-             * communication port paired with the sender's client port. */
             if (OutServerContext != NULL)
-            {
-                PALPC_PORT ServerComm = NULL;
-                if (Message->OwnerPort != NULL &&
-                    Message->OwnerPort->CommunicationInfo != NULL)
-                {
-                    ServerComm = Message->OwnerPort->CommunicationInfo->ServerCommunicationPort;
-                }
-                *OutServerContext = (ServerComm != NULL) ? ServerComm->PortContext : NULL;
-            }
+                *OutServerContext = Message->MessageAttributes.PortContext;
 
             /* Expose any transferred VIEW attribute to the receiver. */
             if (NT_SUCCESS(Status) &&
@@ -583,42 +677,39 @@ AlpcpReceiveMessage(
             }
 
             BaseType = Message->PortMessage.u2.s2.Type & 0xFF;
-            if (BaseType == LPC_CONNECTION_REQUEST)
+
+            KeAcquireGuardedMutex(&AlpcpLock);
+            Message->u1.InDispatch = FALSE;
+            if (Message->u1.ReleaseMessage)
             {
-                /* Park it on the pending queue so the accept path can look it up
-                 * by message id (a single cached-message slot would be clobbered
-                 * by concurrent connects). It stays owned by the connecting
-                 * thread, which reclaims and frees it when the handshake ends. */
-                KeAcquireGuardedMutex(&AlpcpLock);
-                InsertTailList(&Port->PendingQueue, &Message->Entry);
-                Port->PendingQueueLength++;
-                Message->u1.QueueType = 3;
-                Message->PortQueue = Port;
-                KeReleaseGuardedMutex(&AlpcpLock);
+                /* The sender left in the meantime */
+                NOTHING;
             }
             else if (NT_SUCCESS(Status) &&
                      (Message->WaitingThread != NULL || BaseType == LPC_REQUEST))
             {
-                /* Pend the received message - a synchronous request (for reply
-                 * correlation) or a request datagram (so a sender query such as
-                 * OpenSenderProcess or the message SID can still find it). It is
-                 * released by the reply, or when the port is torn down. */
-                KeAcquireGuardedMutex(&AlpcpLock);
-                InsertTailList(&Port->PendingQueue, &Message->Entry);
-                Port->PendingQueueLength++;
-                Message->u1.QueueType = 3;
-                Message->PortQueue = Port;
-                Message->PortMessage.u2.s2.Type |= ALPC_RECEIVED_FLAG;
-                KeReleaseGuardedMutex(&AlpcpLock);
+                /* Pend the received message: a connection request for the accept
+                 * path, which looks it up by message id, a synchronous request
+                 * for reply correlation, or a request datagram so that a sender
+                 * query such as OpenSenderProcess can still find it. The last
+                 * one is released by the reply or when the port is torn down. */
+                AlpcpPendMessage(Port, Message);
+                if (BaseType != LPC_CONNECTION_REQUEST)
+                    Message->PortMessage.u2.s2.Type |= ALPC_RECEIVED_FLAG;
+                Message = NULL;
             }
-            else
+            else if (Message->WaitingThread != NULL)
             {
-                /* One-way notification (LPC_CLIENT_DIED, LPC_ERROR_EVENT, a
-                 * datagram, ...) or a failed delivery: no reply will ever
-                 * reference it, so release it now instead of leaking it on the
-                 * pending queue. */
-                AlpcpFreeMessage(Message);
+                /* It could not be delivered, so nobody will ever answer it */
+                AlpcpWakeSender(Message, ALPC_WAKE_CANCELED);
+                Message = NULL;
             }
+            KeReleaseGuardedMutex(&AlpcpLock);
+
+            /* What is left is a one-way notification (LPC_CLIENT_DIED,
+             * LPC_ERROR_EVENT, a datagram, ...) */
+            if (Message != NULL)
+                AlpcpFreeMessage(Message);
 
             return Status;
         }
@@ -635,25 +726,22 @@ AlpcpReceiveMessage(
                                        PreviousMode,
                                        FALSE,
                                        Timeout);
-        if (Status == STATUS_TIMEOUT)
+        if (Status != STATUS_SUCCESS)
         {
+            BOOLEAN Chosen, Waiting;
+
             KeAcquireGuardedMutex(&AlpcpLock);
-            if (AlpcpThreadEnrolled(Thread))
-            {
-                RemoveEntryList(&Thread->AlpcWaitListEntry);
-                Port->WaitQueueLength--;
-                InitializeListHead(&Thread->AlpcWaitListEntry);
-            }
-            if (!IsListEmpty(&Port->MainQueue))
-            {
-                KeReleaseGuardedMutex(&AlpcpLock);
-                continue;
-            }
+            Chosen = !AlpcpThreadEnrolled(Thread);
+            Waiting = !IsListEmpty(&Port->MainQueue);
+            AlpcpLeaveWaitQueue(Port, Thread);
+            /* A sender chose this thread, which is leaving: another one has to
+             * take the message */
+            if (Status != STATUS_TIMEOUT && Chosen && Waiting)
+                AlpcpWakeReceiver(Port);
             KeReleaseGuardedMutex(&AlpcpLock);
-            return STATUS_TIMEOUT;
-        }
-        else if (Status != STATUS_SUCCESS)
-        {
+
+            if (Status == STATUS_TIMEOUT && Waiting)
+                continue;
             return Status;
         }
         /* Woken by a sender; loop to collect the message. */
@@ -685,7 +773,6 @@ AlpcpSendRequest(
     PALPC_PORT TargetPort;
     PKALPC_MESSAGE Message;
     PKALPC_MESSAGE Reply;
-    PETHREAD Receiver;
     PVOID CompletionPort;
     PVOID CompletionKey;
     ULONG MessageId;
@@ -744,7 +831,8 @@ AlpcpSendRequest(
 
     Message->PortMessage.u2.s2.Type = (CSHORT)(0x3000 | BaseType);
     Message->PortMessage.ClientId = Thread->Cid;
-    Message->OwnerPort = SourcePort;
+    /* Only a sender that waits keeps its port alive for as long as the message */
+    Message->OwnerPort = SyncRequest ? SourcePort : NULL;
     Message->ConnectionPort = TargetPort;
     if (DataLength != 0)
         RtlCopyMemory(AlpcpGetMessageData(Message), Data, DataLength);
@@ -903,21 +991,21 @@ AlpcpSendRequest(
     }
 
     KeAcquireGuardedMutex(&AlpcpLock);
+    /* The context that the server gave this client when it accepted it: read it
+     * now, the client port may be gone by the time the message is received */
+    if (SourcePort->CommunicationInfo->ServerCommunicationPort != NULL)
+    {
+        Message->MessageAttributes.PortContext =
+            SourcePort->CommunicationInfo->ServerCommunicationPort->PortContext;
+    }
     Message->SequenceNo = ++TargetPort->SequenceNo;
-    InsertTailList(&TargetPort->MainQueue, &Message->Entry);
-    TargetPort->MainQueueLength++;
-    Message->u1.QueueType = 1;
-    Receiver = AlpcpDequeueReceiver(TargetPort);
-    CompletionPort = (Receiver == NULL) ? TargetPort->CompletionPort : NULL;
-    CompletionKey = TargetPort->CompletionKey;
     MessageId = Message->PortMessage.MessageId;
+    AlpcpQueueMessage(TargetPort, Message);
+    CompletionPort = AlpcpWakeReceiver(TargetPort) ? NULL : TargetPort->CompletionPort;
+    CompletionKey = TargetPort->CompletionKey;
     KeReleaseGuardedMutex(&AlpcpLock);
 
-    if (Receiver != NULL)
-    {
-        KeReleaseSemaphore(&Receiver->AlpcWaitSemaphore, 0, 1, FALSE);
-    }
-    else if (CompletionPort != NULL)
+    if (CompletionPort != NULL)
     {
         /* No thread is blocked in receive; notify the associated I/O completion
          * port so a worker can pick up the queued message. */
@@ -934,42 +1022,23 @@ AlpcpSendRequest(
                                    FALSE,
                                    Timeout);
 
-    Reply = (PKALPC_MESSAGE)Thread->AlpcMessage;
-    Thread->AlpcMessage = NULL;
-    Thread->AlpcMessageId = 0;
-
-    if (Status == STATUS_SUCCESS && Reply == ALPC_WAKE_CANCELED)
+    Reply = AlpcpReclaimMessage(Message);
+    if (Reply == ALPC_WAKE_CANCELED)
     {
-        /* The request was cancelled by the peer (it was already detached from the
-         * pending queue); reclaim it and report the cancellation. */
-        KeAcquireGuardedMutex(&AlpcpLock);
-        if (Message->u1.QueueType == 1)
-        {
-            RemoveEntryList(&Message->Entry);
-            TargetPort->MainQueueLength--;
-        }
-        else if (Message->u1.QueueType == 3)
-        {
-            RemoveEntryList(&Message->Entry);
-            TargetPort->PendingQueueLength--;
-        }
-        Message->u1.QueueType = 0;
-        KeReleaseGuardedMutex(&AlpcpLock);
-        AlpcpFreeMessage(Message);
         /*
          * The peer cancelled an in-flight request: the blocked sender reports
          * STATUS_MESSAGE_LOST, not STATUS_CANCELLED. Verified on the Win11 oracle
          * (a server NtAlpcCancelMessage leaves the client's send returning
          * 0xC0000701).
          */
-        return STATUS_MESSAGE_LOST;
+        return (Status == STATUS_SUCCESS) ? STATUS_MESSAGE_LOST : Status;
     }
+    if (Reply == NULL)
+        return (Status == STATUS_SUCCESS) ? STATUS_TIMEOUT : Status;
 
-    if (Status == STATUS_SUCCESS && Reply != NULL)
+    if (Status == STATUS_SUCCESS)
     {
-        /* The reply path detached our request from the pending queue; we still
-         * own the request message and free it here along with the reply. */
-        ULONG ReplyLength = Reply->PortMessage.u1.s1.TotalLength;
+        ULONG ReplyLength = (USHORT)Reply->PortMessage.u1.s1.TotalLength;
 
         if (ReceiveMessage != NULL && BufferLength != NULL && ReplyLength <= UserBufferLength)
         {
@@ -992,32 +1061,10 @@ AlpcpSendRequest(
         {
             Status = STATUS_BUFFER_TOO_SMALL;
         }
-
-        AlpcpFreeMessage(Reply);
-        AlpcpFreeMessage(Message);
-        return Status;
     }
 
-    /* No reply (timeout or failure): reclaim the request if still queued. */
-    KeAcquireGuardedMutex(&AlpcpLock);
-    if (Message->u1.QueueType == 1)
-    {
-        RemoveEntryList(&Message->Entry);
-        TargetPort->MainQueueLength--;
-        Message->u1.QueueType = 0;
-    }
-    else if (Message->u1.QueueType == 3)
-    {
-        RemoveEntryList(&Message->Entry);
-        TargetPort->PendingQueueLength--;
-        Message->u1.QueueType = 0;
-    }
-    KeReleaseGuardedMutex(&AlpcpLock);
-    AlpcpFreeMessage(Message);
-    if (Reply != NULL)
-        AlpcpFreeMessage(Reply);
-
-    return (Status == STATUS_SUCCESS) ? STATUS_TIMEOUT : Status;
+    AlpcpFreeMessage(Reply);
+    return Status;
 }
 
 /**
@@ -1034,7 +1081,6 @@ AlpcpSendReply(
 {
     PKALPC_MESSAGE Request = NULL;
     PKALPC_MESSAGE Reply;
-    PETHREAD WaitingThread;
     PLIST_ENTRY Entry;
     PALPC_PORT QueuePort = ReplyPort;
     ULONG MessageId = Header->MessageId;
@@ -1047,6 +1093,15 @@ AlpcpSendReply(
     {
         QueuePort = ReplyPort->CommunicationInfo->ConnectionPort;
     }
+
+    Reply = AlpcpAllocateMessage(DataLength);
+    if (Reply == NULL)
+        return STATUS_INSUFFICIENT_RESOURCES;
+
+    Reply->PortMessage.u2.s2.Type = ALPC_REQUEST_TYPE;
+    Reply->PortMessage.MessageId = MessageId;
+    if (DataLength != 0)
+        RtlCopyMemory(AlpcpGetMessageData(Reply), Data, DataLength);
 
     KeAcquireGuardedMutex(&AlpcpLock);
     for (Entry = QueuePort->PendingQueue.Flink;
@@ -1064,41 +1119,26 @@ AlpcpSendReply(
     if (Request == NULL)
     {
         KeReleaseGuardedMutex(&AlpcpLock);
+        AlpcpFreeMessage(Reply);
         return STATUS_INVALID_PARAMETER;
     }
-    RemoveEntryList(&Request->Entry);
-    QueuePort->PendingQueueLength--;
-    Request->u1.QueueType = 0;
-    WaitingThread = Request->WaitingThread;
-    KeReleaseGuardedMutex(&AlpcpLock);
 
-    Reply = AlpcpAllocateMessage(DataLength);
-    if (Reply == NULL)
-    {
-        /* Put the request back so the sender can still time out cleanly. */
-        KeAcquireGuardedMutex(&AlpcpLock);
-        InsertTailList(&QueuePort->PendingQueue, &Request->Entry);
-        QueuePort->PendingQueueLength++;
-        Request->u1.QueueType = 3;
-        KeReleaseGuardedMutex(&AlpcpLock);
-        return STATUS_INSUFFICIENT_RESOURCES;
-    }
-
-    Reply->PortMessage.u2.s2.Type = ALPC_REQUEST_TYPE;
-    Reply->PortMessage.MessageId = MessageId;
+    AlpcpUnlinkMessage(Request);
     Reply->PortMessage.ClientId = Request->PortMessage.ClientId;
-    if (DataLength != 0)
-        RtlCopyMemory(AlpcpGetMessageData(Reply), Data, DataLength);
-
-    if (WaitingThread != NULL)
+    if (Request->WaitingThread != NULL)
     {
         /* Hand the reply to the blocked sender, which owns and frees both the
          * reply and its original request. */
-        WaitingThread->AlpcMessage = Reply;
-        KeReleaseSemaphore(&WaitingThread->AlpcWaitSemaphore, 0, 1, FALSE);
+        AlpcpWakeSender(Request, Reply);
+        Request = NULL;
+        Reply = NULL;
     }
-    else
+    KeReleaseGuardedMutex(&AlpcpLock);
+
+    /* Nobody waits for the answer to a request datagram */
+    if (Request != NULL)
     {
+        AlpcpFreeMessage(Request);
         AlpcpFreeMessage(Reply);
     }
 
@@ -1269,7 +1309,7 @@ AlpcpCancelMessage(
 {
     PKALPC_MESSAGE Message;
     PKALPC_MESSAGE Found = NULL;
-    PETHREAD WaitingThread = NULL;
+    BOOLEAN SenderOwns = FALSE;
     PLIST_ENTRY Entry;
 
     KeAcquireGuardedMutex(&AlpcpLock);
@@ -1281,11 +1321,14 @@ AlpcpCancelMessage(
         if (Message->PortMessage.MessageId == MessageId)
         {
             Found = Message;
-            WaitingThread = Message->WaitingThread;
-            RemoveEntryList(&Found->Entry);
-            Port->PendingQueueLength--;
-            Found->u1.QueueType = 0;
+            AlpcpUnlinkMessage(Found);
             Found->u1.Canceled = TRUE;
+            if (Found->WaitingThread != NULL)
+            {
+                /* The sender owns and reclaims the request; just wake it as cancelled. */
+                SenderOwns = TRUE;
+                AlpcpWakeSender(Found, ALPC_WAKE_CANCELED);
+            }
             break;
         }
     }
@@ -1294,16 +1337,8 @@ AlpcpCancelMessage(
     if (Found == NULL)
         return STATUS_NOT_FOUND;
 
-    if (WaitingThread != NULL)
-    {
-        /* The sender owns and reclaims the request; just wake it as cancelled. */
-        WaitingThread->AlpcMessage = ALPC_WAKE_CANCELED;
-        KeReleaseSemaphore(&WaitingThread->AlpcWaitSemaphore, 0, 1, FALSE);
-    }
-    else
-    {
+    if (!SenderOwns)
         AlpcpFreeMessage(Found);
-    }
 
     /*
      * The cancellation has been initiated (the sender is woken asynchronously);

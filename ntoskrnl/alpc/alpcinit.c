@@ -109,6 +109,16 @@ AlpcpDeletePort(
         PALPC_PORT Peer;
 
         KeAcquireGuardedMutex(&AlpcpLock);
+
+        /* The server accepted a client and then closed the port instead of
+         * completing the connection */
+        if (Port->CachedMessage != NULL)
+        {
+            Port->CachedMessage->OwnerPort->u1.ConnectionRefused = TRUE;
+            AlpcpWakeSender(Port->CachedMessage, NULL);
+            Port->CachedMessage = NULL;
+        }
+
         Peer = Port->CommunicationInfo->ServerCommunicationPort;
         if (Peer == NULL)
             Peer = Port->CommunicationInfo->ClientCommunicationPort;

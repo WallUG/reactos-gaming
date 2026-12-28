@@ -209,7 +209,6 @@ LpcpConnectPort(
     BOOLEAN NameCaptured = FALSE;
     PALPC_PORT ServerPort = NULL;
     PALPC_PORT ClientPort = NULL;
-    PETHREAD Receiver;
     HANDLE ClientHandle = NULL;
     PKALPC_MESSAGE Message = NULL;
     ULONG ConnInfoLength = 0;
@@ -343,19 +342,15 @@ LpcpConnectPort(
     }
 
     KeInitializeSemaphore(&Thread->AlpcWaitSemaphore, 0, MAXLONG);
+    Thread->AlpcMessage = NULL;
 
     /* Queue the request on the server port. The accept path finds it by message
      * id on the pending queue (after the server received it), so concurrent
      * connects to the same port do not clobber each other. */
     KeAcquireGuardedMutex(&AlpcpLock);
-    InsertTailList(&ServerPort->MainQueue, &Message->Entry);
-    ServerPort->MainQueueLength++;
-    Message->u1.QueueType = 1;
-    Receiver = AlpcpDequeueReceiver(ServerPort);
+    AlpcpQueueMessage(ServerPort, Message);
+    AlpcpWakeReceiver(ServerPort);
     KeReleaseGuardedMutex(&AlpcpLock);
-
-    if (Receiver != NULL)
-        KeReleaseSemaphore(&Receiver->AlpcWaitSemaphore, 0, 1, FALSE);
 
     /* Legacy connect is always synchronous: block until accept+complete. */
     Status = KeWaitForSingleObject(&Thread->AlpcWaitSemaphore, WrLpcReply,
@@ -384,28 +379,7 @@ LpcpConnectPort(
      * main queue (never received), the pending queue (received but never
      * accepted), or parked on the accepted server port (accept ran but complete
      * never did). */
-    KeAcquireGuardedMutex(&AlpcpLock);
-    if (Message->u1.QueueType == 1)
-    {
-        RemoveEntryList(&Message->Entry);
-        ServerPort->MainQueueLength--;
-        Message->u1.QueueType = 0;
-    }
-    else if (Message->u1.QueueType == 3)
-    {
-        RemoveEntryList(&Message->Entry);
-        if (Message->PortQueue != NULL)
-            Message->PortQueue->PendingQueueLength--;
-        Message->u1.QueueType = 0;
-    }
-    if (ClientPort->CommunicationInfo != NULL &&
-        ClientPort->CommunicationInfo->ServerCommunicationPort != NULL &&
-        ClientPort->CommunicationInfo->ServerCommunicationPort->CachedMessage == Message)
-    {
-        ClientPort->CommunicationInfo->ServerCommunicationPort->CachedMessage = NULL;
-    }
-    KeReleaseGuardedMutex(&AlpcpLock);
-    AlpcpFreeMessage(Message);
+    AlpcpReclaimMessage(Message);
     Message = NULL;
 
     if (Status == STATUS_SUCCESS)
@@ -561,7 +535,6 @@ NtAcceptConnectPort(
     PALPC_PORT ServerPort = NULL;
     PALPC_PORT ClientPort;
     PKALPC_MESSAGE Message;
-    PETHREAD WaitingThread = NULL;
     HANDLE ServerHandle = NULL;
     ULONG RequestMessageId = 0;
     PALPC_PORT AcceptedClientPort = NULL;
@@ -644,9 +617,7 @@ NtAcceptConnectPort(
 
         /* Detach the request from the pending queue and park it on the server
          * port; the client is woken by NtCompleteConnectPort. */
-        RemoveEntryList(&Message->Entry);
-        ConnectionPort->PendingQueueLength--;
-        Message->u1.QueueType = 0;
+        AlpcpUnlinkMessage(Message);
 
         ClientPort->u1.ConnectionPending = FALSE;
         if (ServerPort->CommunicationInfo != NULL && ClientPort->CommunicationInfo != NULL)
@@ -685,18 +656,18 @@ NtAcceptConnectPort(
                 DPRINT1("LPC: mapping client view into server failed (0x%08lx), refusing connection\n",
                         Status);
                 KeAcquireGuardedMutex(&AlpcpLock);
-                WaitingThread = Message->WaitingThread;
                 AcceptedClientPort->u1.ConnectionRefused = TRUE;
                 if (ServerPort->CommunicationInfo != NULL)
                     ServerPort->CommunicationInfo->ClientCommunicationPort = NULL;
                 if (AcceptedClientPort->CommunicationInfo != NULL)
                     AcceptedClientPort->CommunicationInfo->ServerCommunicationPort = NULL;
+                /* Otherwise the client has left and the message with it */
                 if (ServerPort->CachedMessage == Message)
+                {
                     ServerPort->CachedMessage = NULL;
+                    AlpcpWakeSender(Message, NULL);
+                }
                 KeReleaseGuardedMutex(&AlpcpLock);
-
-                if (WaitingThread != NULL)
-                    KeReleaseSemaphore(&WaitingThread->AlpcWaitSemaphore, 0, 1, FALSE);
                 goto Cleanup;
             }
 
@@ -735,16 +706,11 @@ NtAcceptConnectPort(
     }
     else
     {
-        WaitingThread = Message->WaitingThread;
-        RemoveEntryList(&Message->Entry);
-        ConnectionPort->PendingQueueLength--;
-        Message->u1.QueueType = 0;
+        AlpcpUnlinkMessage(Message);
         ClientPort->u1.ConnectionRefused = TRUE;
         ClientPort->u1.ConnectionPending = FALSE;
+        AlpcpWakeSender(Message, NULL);
         KeReleaseGuardedMutex(&AlpcpLock);
-
-        if (WaitingThread != NULL)
-            KeReleaseSemaphore(&WaitingThread->AlpcWaitSemaphore, 0, 1, FALSE);
         Status = STATUS_SUCCESS;
     }
 
@@ -772,7 +738,6 @@ NtCompleteConnectPort(
     KPROCESSOR_MODE PreviousMode = KeGetPreviousMode();
     PALPC_PORT ServerPort;
     PKALPC_MESSAGE Message;
-    PETHREAD WaitingThread = NULL;
     NTSTATUS Status;
 
     Status = ObReferenceObjectByHandle(PortHandle, 0, AlpcPortObjectType, PreviousMode,
@@ -784,13 +749,10 @@ NtCompleteConnectPort(
     Message = ServerPort->CachedMessage;
     if (Message != NULL)
     {
-        WaitingThread = Message->WaitingThread;
         ServerPort->CachedMessage = NULL;
+        AlpcpWakeSender(Message, NULL);
     }
     KeReleaseGuardedMutex(&AlpcpLock);
-
-    if (WaitingThread != NULL)
-        KeReleaseSemaphore(&WaitingThread->AlpcWaitSemaphore, 0, 1, FALSE);
 
     ObDereferenceObject(ServerPort);
     return STATUS_SUCCESS;
