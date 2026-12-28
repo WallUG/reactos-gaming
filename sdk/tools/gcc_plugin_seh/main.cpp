@@ -8,8 +8,14 @@
 
 #include <gcc-plugin.h>
 #include <plugin-version.h>
+#include <backend.h>
 #include <function.h>
 #include <tree.h>
+#include <rtl.h>
+#include <cfghooks.h>
+#include <cfgrtl.h>
+#include <tree-pass.h>
+#include <context.h>
 #include <c-family/c-pragma.h>
 #include <c-family/c-common.h>
 
@@ -18,6 +24,7 @@
 #include <unordered_map>
 #include <vector>
 #include <cstdio>
+#include <cstring>
 
 #if 0 // To enable tracing
 #define trace(...) fprintf(stderr, __VA_ARGS__)
@@ -110,6 +117,41 @@ mark_seh_function_noinline(void)
     DECL_DECLARED_INLINE_P(fndecl) = 0;
 }
 
+/*
+ * The scope table describes each tried code with one address range, so it has to
+ * be contiguous and must not be shared with the code outside of it.
+ * Turn off the passes that merge identical blocks from different places (a call
+ * to ExRaiseAccessViolation in two tried codes, for instance) and the one that
+ * moves the unlikely blocks to another section. pass_seh_layout does the rest.
+ */
+static
+void
+keep_tried_code_apart(void)
+{
+    tree fndecl = current_function_decl;
+
+    if (fndecl == NULL_TREE)
+        return;
+
+    auto crossjumping = flag_crossjumping;
+    auto tree_tail_merge = flag_tree_tail_merge;
+    auto reorder_blocks_and_partition = flag_reorder_blocks_and_partition;
+
+    flag_crossjumping = 0;
+    flag_tree_tail_merge = 0;
+    flag_reorder_blocks_and_partition = 0;
+
+#if GCCPLUGIN_VERSION_MAJOR >= 11
+    DECL_FUNCTION_SPECIFIC_OPTIMIZATION(fndecl) = build_optimization_node(&global_options, &global_options_set);
+#else
+    DECL_FUNCTION_SPECIFIC_OPTIMIZATION(fndecl) = build_optimization_node(&global_options);
+#endif
+
+    flag_crossjumping = crossjumping;
+    flag_tree_tail_merge = tree_tail_merge;
+    flag_reorder_blocks_and_partition = reorder_blocks_and_partition;
+}
+
 static
 void
 handle_seh_pragma(cpp_reader* UNUSED parser)
@@ -165,6 +207,9 @@ handle_seh_pragma(cpp_reader* UNUSED parser)
 
     /* Keep handlerdata generation canonical: one SEH block per function. */
     mark_seh_function_noinline();
+
+    if (seh_fun->count == 1)
+        keep_tried_code_apart();
 }
 
 static
@@ -221,6 +266,209 @@ finish_seh_function(void* event_data, void* UNUSED user_data)
     delete seh_fun;
 }
 
+/*
+ * Puts the blocks of each tried code next to each other.
+ *
+ * GCC knows nothing about our scopes. It moves the blocks that it deems unlikely,
+ * like the calls to the functions that raise an exception, and the ones that jump
+ * threading duplicates to the end of the function. An exception raised there would
+ * be outside of the range [__seh2$$begin_try__, __seh2$$end_try__] and never reach
+ * its handler. Nothing moves the blocks after this pass.
+ */
+struct seh_scope
+{
+    basic_block begin;          /* Block of the __seh2$$begin_try__ label */
+    basic_block end;            /* Block of the __seh2$$end_try__ label */
+    std::vector<bool> tried;    /* Blocks of the tried code, by index */
+    size_t size;                /* Number of blocks of the tried code */
+    bool placed;
+};
+
+/* Marks the blocks that can be reached from START without going through STOP */
+static
+void
+mark_reachable(std::vector<bool>& reached, basic_block start, basic_block stop)
+{
+    std::vector<basic_block> pending;
+
+    if ((start == stop) || reached[start->index])
+        return;
+
+    reached[start->index] = true;
+    pending.push_back(start);
+    while (!pending.empty())
+    {
+        basic_block bb = pending.back();
+        edge e;
+        edge_iterator ei;
+
+        pending.pop_back();
+        FOR_EACH_EDGE(e, ei, bb->succs)
+        {
+            if ((e->dest != stop) && !reached[e->dest->index])
+            {
+                reached[e->dest->index] = true;
+                pending.push_back(e->dest);
+            }
+        }
+    }
+}
+
+/* Finds the asm goto that _SEH3$_EMIT_DEFS_AND_PRAGMA emits for each scope */
+static
+std::vector<seh_scope>
+find_seh_scopes(function* fun)
+{
+    std::vector<seh_scope> scopes;
+    basic_block bb;
+
+    FOR_EACH_BB_FN(bb, fun)
+    {
+        rtx_insn* insn = BB_END(bb);
+        if (!JUMP_P(insn))
+            continue;
+
+        rtx op = extract_asm_operands(PATTERN(insn));
+        if ((op == NULL_RTX) || (ASM_OPERANDS_LABEL_LENGTH(op) < 2) ||
+            (strstr(ASM_OPERANDS_TEMPLATE(op), "__seh2$$begin_try__") == NULL))
+        {
+            continue;
+        }
+
+        seh_scope scope;
+        scope.begin = BLOCK_FOR_INSN(XEXP(ASM_OPERANDS_LABEL(op, 0), 0));
+        scope.end = BLOCK_FOR_INSN(XEXP(ASM_OPERANDS_LABEL(op, 1), 0));
+        scope.size = 0;
+        scope.placed = false;
+
+        /* The tried code can only be entered through its beginning */
+        std::vector<bool> outside(last_basic_block_for_fn(fun));
+        mark_reachable(outside, ENTRY_BLOCK_PTR_FOR_FN(fun), scope.begin);
+        mark_reachable(outside, scope.end, scope.begin);
+
+        scope.tried.resize(last_basic_block_for_fn(fun));
+        mark_reachable(scope.tried, scope.begin, scope.end);
+        scope.tried[EXIT_BLOCK] = false;
+        for (size_t i = 0; i < scope.tried.size(); i++)
+        {
+            if (outside[i])
+                scope.tried[i] = false;
+            if (scope.tried[i])
+                scope.size++;
+        }
+
+        if (scope.tried[scope.begin->index])
+            scopes.push_back(scope);
+    }
+
+    return scopes;
+}
+
+static
+void
+place_blocks(
+    std::vector<basic_block>& order,
+    std::vector<bool>& placed,
+    std::vector<seh_scope>& scopes,
+    const seh_scope* outer,
+    function* fun)
+{
+    basic_block bb;
+
+    FOR_EACH_BB_FN(bb, fun)
+    {
+        if (placed[bb->index] || ((outer != nullptr) && !outer->tried[bb->index]))
+            continue;
+
+        /* Look for the outermost scope that the block belongs to at this level.
+           The end label goes right after the tried code, wherever it was. */
+        seh_scope* inner = nullptr;
+        for (auto& scope : scopes)
+        {
+            if (!scope.placed && !placed[scope.begin->index] &&
+                (scope.tried[bb->index] || (scope.end == bb)) &&
+                ((inner == nullptr) || (scope.size > inner->size)))
+            {
+                inner = &scope;
+            }
+        }
+
+        if (inner == nullptr)
+        {
+            placed[bb->index] = true;
+            order.push_back(bb);
+            continue;
+        }
+
+        inner->placed = true;
+        placed[inner->begin->index] = true;
+        order.push_back(inner->begin);
+        place_blocks(order, placed, scopes, inner, fun);
+        if (!placed[inner->end->index])
+        {
+            placed[inner->end->index] = true;
+            order.push_back(inner->end);
+        }
+    }
+}
+
+static const pass_data pass_data_seh_layout =
+{
+    RTL_PASS,
+    "seh_layout",
+    OPTGROUP_NONE,
+    TV_NONE,
+    0, /* properties_required */
+    0, /* properties_provided */
+    0, /* properties_destroyed */
+    0, /* todo_flags_start */
+    0, /* todo_flags_finish */
+};
+
+class pass_seh_layout : public rtl_opt_pass
+{
+public:
+    pass_seh_layout(gcc::context* ctxt)
+        : rtl_opt_pass(pass_data_seh_layout, ctxt)
+    {
+    }
+
+    unsigned int execute(function* fun) override
+    {
+        if (find_seh_scopes(fun).empty())
+            return 0;
+
+        /* This can remove blocks, so the scopes have to be looked up again */
+        cfg_layout_initialize(0);
+
+        std::vector<seh_scope> scopes = find_seh_scopes(fun);
+        std::vector<bool> placed(last_basic_block_for_fn(fun));
+        std::vector<basic_block> order;
+
+        place_blocks(order, placed, scopes, nullptr, fun);
+
+        for (size_t i = 0; i < order.size(); i++)
+            order[i]->aux = (i + 1 < order.size()) ? order[i + 1] : NULL;
+
+        cfg_layout_finalize();
+
+        for (auto& scope : find_seh_scopes(fun))
+        {
+            basic_block bb = scope.begin;
+            for (size_t i = 0; i < scope.size; i++)
+            {
+                if (!scope.tried[bb->index])
+                    break;
+                bb = bb->next_bb;
+            }
+            if (bb != scope.end)
+                warning(0, "the code of a tried block is not contiguous");
+        }
+
+        return 0;
+    }
+};
+
 static
 void
 register_seh_pragmas(void* UNUSED event_data, void* UNUSED user_data)
@@ -240,6 +488,13 @@ int plugin_init(struct plugin_name_args   *info,  /* Argument infor */
         return 1;
     }
 
+    struct register_pass_info pass_info;
+    pass_info.pass = new pass_seh_layout(g);
+    pass_info.reference_pass_name = "bbro";
+    pass_info.ref_pass_instance_number = 1;
+    pass_info.pos_op = PASS_POS_INSERT_AFTER;
+
+    register_callback(info->base_name, PLUGIN_PASS_MANAGER_SETUP, NULL, &pass_info);
     register_callback(info->base_name, PLUGIN_PRAGMAS, register_seh_pragmas, NULL);
     register_callback(info->base_name, PLUGIN_FINISH_PARSE_FUNCTION, finish_seh_function, NULL);
 

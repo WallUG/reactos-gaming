@@ -92,13 +92,21 @@ __asm__(
     "%r8", "%r9", "%r10", "%r11", "%r12", "%r13", "%r14", "%r15"                    \
     _SEH2$_VOLATILE_XMM
 
+/*
+ * The unwinder looks up a frame by its return address, which is the one of the
+ * instruction that follows the call. The tried code starts and ends with a nop:
+ * the range begins after the first one, so that a call right before the tried
+ * code is not taken for a part of it, and it includes the second one, so that
+ * the last call of the tried code is.
+ */
 #define _SEH3$_EMIT_DEFS_AND_PRAGMA__(Line, Type)                                   \
     /* Emit assembler constants with line number to be individual */                \
     __asm__ __volatile__ goto ("\n"                                                 \
-        "\t__seh2$$begin_try__" #Line "=%l0\n" /* Begin of tried code */            \
+        "\t__seh2$$begin_try__" #Line "=%l0 + 1\n" /* Begin of tried code */        \
         "\t__seh2$$end_try__" #Line "=%l1 + 1\n" /* End of tried code */            \
         "\t__seh2$$filter__" #Line "=%l2\n" /* Filter function */                   \
         "\t__seh2$$begin_except__" #Line "=%l3\n" /* Called on except */            \
+        "\tnop\n" /* The byte that the tried code ends with */                     \
             : /* No output */                                                       \
             : /* No input */                                                        \
             : _SEH2$_CLOBBER_ALL                                                    \
@@ -133,8 +141,9 @@ __seh2$$begin_try__:                                                            
          * Otherwise it drops the handler when the tried code never returns, and    \
          * it drops the initial value of the variables that the tried code assigns, \
          * even when the handler reads them.                                        \
+         * The memory clobber keeps its loads and stores from being moved up.       \
          */                                                                         \
-        __asm__ __volatile__ goto("" : : : : __seh2$$leave_scope__);
+        __asm__ __volatile__ goto("nop" : : : "memory" : __seh2$$leave_scope__);
 
 #define _SEH2_EXCEPT(...)                                                                       \
 __seh2$$leave_scope__: __MINGW_ATTRIB_UNUSED;                                                   \
