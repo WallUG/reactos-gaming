@@ -17,6 +17,19 @@
 
 #define MAX_STATIC_CS_DEBUG_OBJECTS 64
 
+/*
+ * LockCount, as in NT 6.0: bit 0 is clear while somebody owns the section,
+ * bit 1 is clear while a thread that was woken has not tried to take it yet,
+ * and the rest is the number of threads that wait, negated. A free section
+ * with nobody waiting is -1, and an owned one is -2.
+ */
+#define CS_LOCK_BIT          0x1
+#define CS_WAKE_BIT          0x2
+#define CS_WAITER_INCREMENT  0x4
+
+/* For the sections that do not ask for a spin count, with several processors */
+#define RTLP_DEFAULT_CRITICAL_SECTION_SPIN_COUNT 2000
+
 static RTL_CRITICAL_SECTION RtlCriticalSectionLock;
 static LIST_ENTRY RtlCriticalSectionList = {&RtlCriticalSectionList, &RtlCriticalSectionList};
 static BOOLEAN RtlpCritSectInitialized = FALSE;
@@ -35,6 +48,38 @@ extern HANDLE LdrpShutdownThreadId;
 #define CRITSECT_HAS_DEBUG_INFO(CriticalSection) \
     (((CriticalSection)->DebugInfo != NULL) && \
      ((CriticalSection)->DebugInfo != LongToPtr(-1)))
+
+/* The process ends, and we are the only thread that is left */
+FORCEINLINE
+BOOLEAN
+RtlpIsLastThreadOfProcess(VOID)
+{
+    return LdrpShutdownInProgress &&
+           LdrpShutdownThreadId == NtCurrentTeb()->RealClientId.UniqueThread;
+}
+
+/* The debug info can be of another section: some programs copy or reuse them */
+static
+BOOLEAN
+RtlpCriticalSectionOwnsDebugInfo(PRTL_CRITICAL_SECTION CriticalSection)
+{
+    BOOLEAN OwnsDebugInfo = FALSE;
+
+    if (!CRITSECT_HAS_DEBUG_INFO(CriticalSection))
+        return FALSE;
+
+    _SEH2_TRY
+    {
+        OwnsDebugInfo = (CriticalSection->DebugInfo->CriticalSection == CriticalSection);
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        OwnsDebugInfo = FALSE;
+    }
+    _SEH2_END;
+
+    return OwnsDebugInfo;
+}
 
 /*++
  * RtlpCreateCriticalSectionSem
@@ -134,8 +179,7 @@ RtlpWaitForCriticalSection(PRTL_CRITICAL_SECTION CriticalSection)
      * If we're shutting down the process, we're allowed to acquire any
      * critical sections by force (the loader lock in particular)
      */
-    if (LdrpShutdownInProgress &&
-        LdrpShutdownThreadId == NtCurrentTeb()->RealClientId.UniqueThread)
+    if (RtlpIsLastThreadOfProcess())
     {
         DPRINT("Forcing ownership of critical section %p\n", CriticalSection);
         return STATUS_SUCCESS;
@@ -191,6 +235,12 @@ RtlpWaitForCriticalSection(PRTL_CRITICAL_SECTION CriticalSection)
             /* One more try */
             LastChance = TRUE;
         }
+        else if (!NT_SUCCESS(Status))
+        {
+            /* Somebody closed our event */
+            DPRINT1("Waiting on critical section %p failed: 0x%08lx\n", CriticalSection, Status);
+            RtlRaiseStatus(Status);
+        }
         else
         {
             /* If we are here, everything went fine */
@@ -234,6 +284,10 @@ RtlpUnWaitCriticalSection(PRTL_CRITICAL_SECTION CriticalSection)
     /* Check if this critical section needs to use the keyed event */
     if (CriticalSection->LockSemaphore == INVALID_HANDLE_VALUE)
     {
+        /* This one waits for the other thread to be there, and it can't be */
+        if (RtlpIsLastThreadOfProcess())
+            return;
+
         /* Release keyed event */
         Status = NtReleaseKeyedEvent(NULL, CriticalSection, FALSE, &RtlpTimeout);
     }
@@ -399,11 +453,13 @@ NTAPI
 RtlDeleteCriticalSection(PRTL_CRITICAL_SECTION CriticalSection)
 {
     NTSTATUS Status = STATUS_SUCCESS;
+    BOOLEAN OwnsDebugInfo;
 
     DPRINT("Deleting Critical Section: %p\n", CriticalSection);
 
     /* Close the Event Object Handle if it exists */
-    if (CriticalSection->LockSemaphore)
+    if (CriticalSection->LockSemaphore &&
+        CriticalSection->LockSemaphore != INVALID_HANDLE_VALUE)
     {
         /* In case NtClose fails, return the status */
         Status = NtClose(CriticalSection->LockSemaphore);
@@ -412,7 +468,8 @@ RtlDeleteCriticalSection(PRTL_CRITICAL_SECTION CriticalSection)
     /* Protect List */
     RtlEnterCriticalSection(&RtlCriticalSectionLock);
 
-    if (CRITSECT_HAS_DEBUG_INFO(CriticalSection))
+    OwnsDebugInfo = RtlpCriticalSectionOwnsDebugInfo(CriticalSection);
+    if (OwnsDebugInfo)
     {
         /* Remove it from the list */
         RemoveEntryList(&CriticalSection->DebugInfo->ProcessLocksList);
@@ -425,7 +482,7 @@ RtlDeleteCriticalSection(PRTL_CRITICAL_SECTION CriticalSection)
     /* Unprotect */
     RtlLeaveCriticalSection(&RtlCriticalSectionLock);
 
-    if (CRITSECT_HAS_DEBUG_INFO(CriticalSection))
+    if (OwnsDebugInfo)
     {
         /* Free it */
         RtlpFreeDebugInfo(CriticalSection->DebugInfo);
@@ -450,7 +507,7 @@ RtlDeleteCriticalSection(PRTL_CRITICAL_SECTION CriticalSection)
  *     SpinCount - Spin count for the critical section.
  *
  * Returns:
- *     STATUS_SUCCESS.
+ *     The previous spin count.
  *
  * Remarks:
  *     SpinCount is ignored on single-processor systems.
@@ -461,11 +518,16 @@ NTAPI
 RtlSetCriticalSectionSpinCount(PRTL_CRITICAL_SECTION CriticalSection,
                                ULONG SpinCount)
 {
-    ULONG OldCount = (ULONG)CriticalSection->SpinCount;
+    ULONG_PTR OldValue = CriticalSection->SpinCount;
 
     /* Set to parameter if MP, or to 0 if this is Uniprocessor */
-    CriticalSection->SpinCount = (NtCurrentPeb()->NumberOfProcessors > 1) ? SpinCount : 0;
-    return OldCount;
+    SpinCount &= ~RTL_CRITICAL_SECTION_ALL_FLAG_BITS;
+    if (NtCurrentPeb()->NumberOfProcessors <= 1)
+        SpinCount = 0;
+
+    /* The high byte holds the flags of the section */
+    CriticalSection->SpinCount = (OldValue & RTL_CRITICAL_SECTION_ALL_FLAG_BITS) | SpinCount;
+    return (ULONG)(OldValue & ~RTL_CRITICAL_SECTION_ALL_FLAG_BITS);
 }
 
 /*++
@@ -489,33 +551,89 @@ NTAPI
 RtlEnterCriticalSection(PRTL_CRITICAL_SECTION CriticalSection)
 {
     HANDLE Thread = (HANDLE)NtCurrentTeb()->ClientId.UniqueThread;
+    BOOLEAN Woken = FALSE;
+    LONG OldValue, NewValue;
+    ULONG_PTR SpinCount;
 
-    /* Try to lock it */
-    if (InterlockedIncrement(&CriticalSection->LockCount) != 0)
+    /* Does this thread already own it? Nobody else can write our identifier here */
+    if (ReadPointerNoFence((PVOID const volatile *)&CriticalSection->OwningThread) == Thread)
     {
-        /* We've failed to lock it! Does this thread actually own it? */
-        if (Thread == CriticalSection->OwningThread)
-        {
-            /*
-             * You own it, so you'll get it when you're done with it! No need to
-             * use the interlocked functions as only the thread who already owns
-             * the lock can modify this data.
-             */
-            CriticalSection->RecursionCount++;
-            return STATUS_SUCCESS;
-        }
-
-        /* NOTE - CriticalSection->OwningThread can be NULL here because changing
-                  this information is not serialized. This happens when thread a
-                  acquires the lock (LockCount == 0) and thread b tries to
-                  acquire it as well (LockCount == 1) but thread a hasn't had a
-                  chance to set the OwningThread! So it's not an error when
-                  OwningThread is NULL here! */
-
-        /* We don't own it, so we must wait for it */
-        RtlpWaitForCriticalSection(CriticalSection);
+        /* No need for interlocked functions, only the owner changes this */
+        CriticalSection->RecursionCount++;
+        return STATUS_SUCCESS;
     }
 
+    /* Try to take it, and wait a little for its owner if it has one */
+    SpinCount = CriticalSection->SpinCount & ~RTL_CRITICAL_SECTION_ALL_FLAG_BITS;
+    for (;;)
+    {
+        OldValue = ReadNoFence(&CriticalSection->LockCount);
+        if (OldValue & CS_LOCK_BIT)
+        {
+            if (InterlockedCompareExchange(&CriticalSection->LockCount,
+                                           OldValue - CS_LOCK_BIT,
+                                           OldValue) == OldValue)
+            {
+                goto Acquired;
+            }
+            continue;
+        }
+
+        if (SpinCount == 0)
+            break;
+
+        SpinCount--;
+        YieldProcessor();
+    }
+
+    for (;;)
+    {
+        OldValue = ReadNoFence(&CriticalSection->LockCount);
+        if (OldValue & CS_LOCK_BIT)
+        {
+            /* It is free. The next release can wake another thread if it was us who it woke */
+            NewValue = OldValue - CS_LOCK_BIT;
+            if (Woken)
+                NewValue |= CS_WAKE_BIT;
+
+            if (InterlockedCompareExchange(&CriticalSection->LockCount, NewValue, OldValue) == OldValue)
+                break;
+
+            continue;
+        }
+
+        /* We don't own it, so we must wait for it */
+        NewValue = OldValue - CS_WAITER_INCREMENT;
+        if (Woken)
+            NewValue |= CS_WAKE_BIT;
+
+        if (InterlockedCompareExchange(&CriticalSection->LockCount, NewValue, OldValue) != OldValue)
+            continue;
+
+        /*
+         * NOTE - CriticalSection->OwningThread can be NULL here because changing
+         * this information is not serialized: the owner may not have had a
+         * chance to set it yet.
+         */
+        RtlpWaitForCriticalSection(CriticalSection);
+        if (RtlpIsLastThreadOfProcess())
+            break;
+
+        Woken = TRUE;
+    }
+
+    /* The spin was not enough. With a count that adapts itself, spin less */
+    if (Woken)
+    {
+        SpinCount = CriticalSection->SpinCount;
+        if ((SpinCount & RTL_CRITICAL_SECTION_FLAG_DYNAMIC_SPIN) &&
+            (SpinCount & ~RTL_CRITICAL_SECTION_ALL_FLAG_BITS))
+        {
+            CriticalSection->SpinCount = SpinCount - 1;
+        }
+    }
+
+Acquired:
     /*
      * Lock successful. Changing this information has not to be serialized
      * because only one thread at a time can actually change it (the one who
@@ -614,7 +732,19 @@ RtlInitializeCriticalSectionEx(
     CriticalSection->LockCount = -1;
     CriticalSection->RecursionCount = 0;
     CriticalSection->OwningThread = 0;
-    CriticalSection->SpinCount = (NtCurrentPeb()->NumberOfProcessors > 1) ? SpinCount : 0;
+    if (NtCurrentPeb()->NumberOfProcessors <= 1)
+        SpinCount = 0;
+    else if (SpinCount == 0)
+        SpinCount = RTLP_DEFAULT_CRITICAL_SECTION_SPIN_COUNT | RTL_CRITICAL_SECTION_FLAG_DYNAMIC_SPIN;
+
+    /* NT 6.0 keeps only the one of the default count here */
+    if (OsVersion >= _WIN32_WINNT_WIN7)
+    {
+        SpinCount |= Flags & (RTL_CRITICAL_SECTION_FLAG_NO_DEBUG_INFO |
+                              RTL_CRITICAL_SECTION_FLAG_DYNAMIC_SPIN |
+                              RTL_CRITICAL_SECTION_FLAG_RESOURCE_TYPE);
+    }
+    CriticalSection->SpinCount = SpinCount;
     CriticalSection->LockSemaphore = 0;
 
     if (Flags & RTL_CRITICAL_SECTION_FLAG_NO_DEBUG_INFO)
@@ -767,18 +897,12 @@ NTSTATUS
 NTAPI
 RtlLeaveCriticalSection(PRTL_CRITICAL_SECTION CriticalSection)
 {
-#if DBG
-    HANDLE Thread = (HANDLE)NtCurrentTeb()->ClientId.UniqueThread;
+    LONG OldValue;
 
-    /*
-     * In win this case isn't checked. However it's a valid check so it should
-     * only be performed in debug builds!
-     */
-    if (Thread != CriticalSection->OwningThread)
-    {
-       DPRINT1("Releasing critical section not owned!\n");
-       return STATUS_INVALID_PARAMETER;
-    }
+#if DBG
+    /* Windows does not check this, and there are programs that do it, so it still works */
+    if (CriticalSection->OwningThread != NtCurrentTeb()->ClientId.UniqueThread)
+        DPRINT1("Releasing critical section %p, which %p owns!\n", CriticalSection, CriticalSection->OwningThread);
 #endif
 
     /*
@@ -789,27 +913,39 @@ RtlLeaveCriticalSection(PRTL_CRITICAL_SECTION CriticalSection)
     if (--CriticalSection->RecursionCount)
     {
         if (CriticalSection->RecursionCount < 0)
-        {
             DPRINT1("CRITICAL SECTION MESS: Section %p is not acquired!\n", CriticalSection);
-            return STATUS_UNSUCCESSFUL;
-        }
-        /* Someone still owns us, but we are free. This needs to be done atomically. */
-        InterlockedDecrement(&CriticalSection->LockCount);
-    }
-    else
-    {
-        /*
-         * Nobody owns us anymore. No need to do this atomically.
-         * See comment above.
-         */
-        CriticalSection->OwningThread = 0;
-        NtCurrentTeb()->CountOfOwnedCriticalSections--;
 
-        /* Was someone wanting us? This needs to be done atomically. */
-        if (-1 != InterlockedDecrement(&CriticalSection->LockCount))
+        /* Someone still owns us */
+        return STATUS_SUCCESS;
+    }
+
+    /*
+     * Nobody owns us anymore. No need to do this atomically.
+     * See comment above.
+     */
+    WritePointerNoFence((PVOID volatile *)&CriticalSection->OwningThread, NULL);
+    NtCurrentTeb()->CountOfOwnedCriticalSections--;
+
+    for (;;)
+    {
+        OldValue = ReadNoFence(&CriticalSection->LockCount);
+
+        /* Wake one of the threads that wait, unless there is one on its way */
+        if (((ULONG)~OldValue / CS_WAITER_INCREMENT) != 0 && (OldValue & CS_WAKE_BIT))
         {
-            /* Let him have us */
-            RtlpUnWaitCriticalSection(CriticalSection);
+            if (InterlockedCompareExchange(&CriticalSection->LockCount,
+                                           OldValue + CS_LOCK_BIT - CS_WAKE_BIT + CS_WAITER_INCREMENT,
+                                           OldValue) == OldValue)
+            {
+                RtlpUnWaitCriticalSection(CriticalSection);
+                break;
+            }
+        }
+        else if (InterlockedCompareExchange(&CriticalSection->LockCount,
+                                            OldValue + CS_LOCK_BIT,
+                                            OldValue) == OldValue)
+        {
+            break;
         }
     }
 
@@ -837,25 +973,39 @@ LOGICAL
 NTAPI
 RtlTryEnterCriticalSection(PRTL_CRITICAL_SECTION CriticalSection)
 {
-    /* Try to take control */
-    if (InterlockedCompareExchange(&CriticalSection->LockCount, 0, -1) == -1)
-    {
-        /* It's ours */
-        CriticalSection->OwningThread = NtCurrentTeb()->ClientId.UniqueThread;
-        CriticalSection->RecursionCount = 1;
-        NtCurrentTeb()->CountOfOwnedCriticalSections++;
-        return TRUE;
-    }
-    else if (CriticalSection->OwningThread == NtCurrentTeb()->ClientId.UniqueThread)
+    HANDLE Thread = NtCurrentTeb()->ClientId.UniqueThread;
+    LONG OldValue;
+
+    if (ReadPointerNoFence((PVOID const volatile *)&CriticalSection->OwningThread) == Thread)
     {
         /* It's already ours */
-        InterlockedIncrement(&CriticalSection->LockCount);
         CriticalSection->RecursionCount++;
         return TRUE;
     }
 
-    /* It's not ours */
-    return FALSE;
+    /* Try to take control */
+    for (;;)
+    {
+        OldValue = ReadNoFence(&CriticalSection->LockCount);
+        if (!(OldValue & CS_LOCK_BIT))
+        {
+            /* It's not ours */
+            return FALSE;
+        }
+
+        if (InterlockedCompareExchange(&CriticalSection->LockCount,
+                                       OldValue - CS_LOCK_BIT,
+                                       OldValue) == OldValue)
+        {
+            break;
+        }
+    }
+
+    /* It's ours */
+    CriticalSection->OwningThread = Thread;
+    CriticalSection->RecursionCount = 1;
+    NtCurrentTeb()->CountOfOwnedCriticalSections++;
+    return TRUE;
 }
 
 /**
