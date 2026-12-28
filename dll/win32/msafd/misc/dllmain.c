@@ -2897,6 +2897,23 @@ WSPIoctl(IN  SOCKET Handle,
             }
 
             break;
+        case SIO_BASE_HANDLE:
+        case SIO_BSP_HANDLE:
+        case SIO_BSP_HANDLE_SELECT:
+        case SIO_BSP_HANDLE_POLL:
+            /* There is no provider below this one: its sockets are the ones of AFD */
+            NeedsCompletion = FALSE;
+            if (IS_INTRESOURCE(lpvOutBuffer) || cbOutBuffer < sizeof(SOCKET))
+            {
+                Errno = WSAEFAULT;
+                break;
+            }
+
+            *(SOCKET *)lpvOutBuffer = Handle;
+            cbRet = sizeof(SOCKET);
+            Errno = NO_ERROR;
+            Ret = NO_ERROR;
+            break;
         case SIO_ADDRESS_LIST_QUERY:
             if (IS_INTRESOURCE(lpvOutBuffer) || cbOutBuffer == 0)
             {
@@ -4305,6 +4322,12 @@ VOID SockAsyncSelectCompletionRoutine(PVOID Context, PIO_STATUS_BLOCK IoStatusBl
 
     /* Check if the Sequence  Number Changed behind our back */
     if (AsyncData->SequenceNumber != Socket->SharedData->SequenceNumber )
+    {
+        return;
+    }
+
+    /* The poll ends when this process closes the socket, which is not FD_CLOSE */
+    if (Socket->SharedData->State == SocketClosed)
     {
         return;
     }
