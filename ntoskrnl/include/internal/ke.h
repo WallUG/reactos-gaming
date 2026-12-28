@@ -300,6 +300,24 @@ KiIdleSchedule(
     IN PKPRCB Prcb
 );
 
+/* The processors share the threads that are ready to run. The multiprocessor
+   kernel for x86 still leaves each thread in the queue of its processor. */
+#if defined(CONFIG_SMP) && defined(_M_AMD64)
+#define KI_SHARE_READY_THREADS
+
+PKTHREAD
+FASTCALL
+KiStealReadyThread(
+    _Inout_ PKPRCB Prcb
+);
+
+VOID
+FASTCALL
+KiWakeIdleProcessor(
+    _In_ KAFFINITY Affinity
+);
+#endif
+
 VOID
 FASTCALL
 KiProcessDeferredReadyList(

@@ -126,6 +126,56 @@ KiIdleLoop(VOID)
             KiRetireDpcList(Prcb);
         }
 
+#ifdef CONFIG_SMP
+        /* Take the next thread with the lock, because another processor may take
+           it away, and at SYNCH_LEVEL. If there is none, look for one that is
+           ready, here or in another processor. */
+        _enable();
+        KfRaiseIrql(SYNCH_LEVEL);
+        KiAcquirePrcbLock(Prcb);
+        NewThread = Prcb->NextThread;
+        if (NewThread)
+            Prcb->NextThread = NULL;
+        else
+            NewThread = KiIdleSchedule(Prcb);
+
+        OldThread = Prcb->CurrentThread;
+        if (NewThread == OldThread)
+        {
+            /* A change of affinity left the idle thread as the next one */
+            NewThread->State = Running;
+            NewThread = NULL;
+        }
+
+        if (NewThread)
+        {
+            /* The thread is now running, and this processor is no longer idle */
+            Prcb->CurrentThread = NewThread;
+            NewThread->State = Running;
+            InterlockedAnd64((PLONG64)&KiIdleSummary, ~Prcb->SetMember);
+            KiReleasePrcbLock(Prcb);
+
+            /* Switch away from the idle thread */
+            KiSwapContext(APC_LEVEL, OldThread);
+            KeLowerIrql(DISPATCH_LEVEL);
+            continue;
+        }
+
+        InterlockedOr64((PLONG64)&KiIdleSummary, Prcb->SetMember);
+        KiReleasePrcbLock(Prcb);
+        KeLowerIrql(DISPATCH_LEVEL);
+        _disable();
+
+        /* Stay idle, unless something arrived in the meantime. What arrives from
+           here on comes with an interrupt, and that ends the halt. */
+        if (!Prcb->NextThread &&
+            !Prcb->DpcData[0].DpcQueueDepth &&
+            !Prcb->TimerRequest &&
+            !Prcb->DeferredReadyListHead.Next)
+        {
+            Prcb->PowerState.IdleFunction(&Prcb->PowerState);
+        }
+#else
         /* Check if a new thread is scheduled for execution */
         if (Prcb->NextThread)
         {
@@ -143,24 +193,15 @@ KiIdleLoop(VOID)
             /* The thread is now running */
             NewThread->State = Running;
 
-#ifdef CONFIG_SMP
-            /* Do the swap at SYNCH_LEVEL */
-            KfRaiseIrql(SYNCH_LEVEL);
-#endif
-
             /* Switch away from the idle thread */
             KiSwapContext(APC_LEVEL, OldThread);
-
-#ifdef CONFIG_SMP
-            /* Go back to DISPATCH_LEVEL */
-            KeLowerIrql(DISPATCH_LEVEL);
-#endif
         }
         else
         {
             /* Continue staying idle. Note the HAL returns with interrupts on */
             Prcb->PowerState.IdleFunction(&Prcb->PowerState);
         }
+#endif
     }
 }
 

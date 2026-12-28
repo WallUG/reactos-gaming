@@ -33,10 +33,100 @@ PKTHREAD
 FASTCALL
 KiIdleSchedule(IN PKPRCB Prcb)
 {
-    /* FIXME: TODO */
-    ASSERTMSG("SMP: Not yet implemented\n", FALSE);
+    PKTHREAD Thread;
+
+    ASSERT(KeGetCurrentIrql() >= DISPATCH_LEVEL);
+    ASSERT(Prcb == KeGetCurrentPrcb());
+
+    /* What is queued here goes first, and then what waits for another processor */
+    Prcb->IdleSchedule = FALSE;
+    Thread = KiSelectReadyThread(0, Prcb);
+#ifdef KI_SHARE_READY_THREADS
+    if (!Thread) Thread = KiStealReadyThread(Prcb);
+#endif
+
+    /* The caller has the PRCB lock, and makes the thread current */
+    return Thread;
+}
+
+#ifdef KI_SHARE_READY_THREADS
+/*
+ * Takes the ready thread with the highest priority that waits for another
+ * processor and can run in this one. Without it, a thread queued while all the
+ * processors were busy waits for its own one even if another becomes idle.
+ *
+ * The lock of the other processor is only tried, because the one of this
+ * processor is held. See KiStealReadyThread of LiberNT.
+ */
+PKTHREAD
+FASTCALL
+KiStealReadyThread(
+    _Inout_ PKPRCB Prcb)
+{
+    ULONG Offset, Summary, Priority;
+    PLIST_ENTRY ListHead, ListEntry;
+    PKTHREAD Thread;
+    PKPRCB Remote;
+
+    ASSERT(KeGetCurrentIrql() >= DISPATCH_LEVEL);
+
+    for (Offset = 1; Offset < (ULONG)KeNumberProcessors; Offset++)
+    {
+        Remote = KiProcessorBlock[(Prcb->Number + Offset) % KeNumberProcessors];
+        if (!Remote || !*(volatile ULONG*)&Remote->ReadySummary)
+            continue;
+
+        if (InterlockedExchange((PLONG)&Remote->PrcbLock, 1) != 0)
+            continue;
+
+        for (Summary = Remote->ReadySummary; Summary != 0; Summary ^= PRIORITY_MASK(Priority))
+        {
+            BitScanReverse(&Priority, Summary);
+            ListHead = &Remote->DispatcherReadyListHead[Priority];
+
+            for (ListEntry = ListHead->Flink; ListEntry != ListHead; ListEntry = ListEntry->Flink)
+            {
+                Thread = CONTAINING_RECORD(ListEntry, KTHREAD, WaitListEntry);
+                ASSERT(Thread->State == Ready);
+                ASSERT(Thread->NextProcessor == Remote->Number);
+
+                /* The other processor may still be on the stack of this thread.
+                   Do not wait for it: it could be waiting for this one. */
+                if (!(Thread->Affinity & Prcb->SetMember) || Thread->SwapBusy)
+                    continue;
+
+                if (RemoveEntryList(&Thread->WaitListEntry))
+                    Remote->ReadySummary ^= PRIORITY_MASK(Priority);
+
+                /* It leaves that queue for good before the lock is released */
+                Thread->NextProcessor = Prcb->Number;
+                Thread->State = Standby;
+                KiReleasePrcbLock(Remote);
+                return Thread;
+            }
+        }
+
+        KiReleasePrcbLock(Remote);
+    }
+
     return NULL;
 }
+
+/*
+ * A thread that was preempted, or that ended its quantum, has gone back to the
+ * queue of its processor. If another one that can run it is idle, tell it.
+ */
+VOID
+FASTCALL
+KiWakeIdleProcessor(
+    _In_ KAFFINITY Affinity)
+{
+    ULONG Processor;
+
+    if (BitScanForwardAffinity(&Processor, KiIdleSummary & Affinity & ~KeGetCurrentPrcb()->SetMember))
+        KiIpiSend(AFFINITY_MASK(Processor), IPI_DPC);
+}
+#endif // KI_SHARE_READY_THREADS
 
 VOID
 FASTCALL
@@ -120,6 +210,9 @@ KiSelectNextProcessor(
 {
     KAFFINITY PreferredSet, IdleSet;
     ULONG Processor;
+#ifdef KI_SHARE_READY_THREADS
+    PKPRCB Prcb = KeGetCurrentPrcb();
+#endif
 
     /* Start with the affinity */
     PreferredSet = Thread->Affinity;
@@ -128,6 +221,17 @@ KiSelectNextProcessor(
     IdleSet = PreferredSet & KiIdleSummary;
     if (IdleSet != 0)
     {
+#ifdef KI_SHARE_READY_THREADS
+        /* An idle processor that readies a thread from an interrupt or a DPC
+           runs it next: there is no need to wake up another one */
+        if ((IdleSet & Prcb->SetMember) &&
+            (Prcb->CurrentThread == Prcb->IdleThread) &&
+            (Prcb->NextThread == NULL))
+        {
+            return Prcb->Number;
+        }
+#endif
+
         PreferredSet = IdleSet;
     }
 
@@ -469,6 +573,11 @@ KiSwapThread(IN PKTHREAD CurrentThread,
     PKTHREAD NextThread;
     ASSERT(KeGetCurrentIrql() >= DISPATCH_LEVEL);
 
+    /* Whoever this thread woke up before it started to wait is still in the
+       deferred list. If another thread was ready, and the zeroing of free pages
+       almost always is, they would wait there until the next clock tick. */
+    KiCheckDeferredReadyList(Prcb);
+
     /* Acquire the PRCB lock */
     KiAcquirePrcbLock(Prcb);
 
@@ -484,7 +593,11 @@ KiSwapThread(IN PKTHREAD CurrentThread,
     else
     {
         /* Try to find a ready thread */
+#ifdef KI_SHARE_READY_THREADS
+        NextThread = KiIdleSchedule(Prcb);
+#else
         NextThread = KiSelectReadyThread(0, Prcb);
+#endif
         if (NextThread)
         {
             /* Switch to it */
@@ -818,9 +931,16 @@ KiUpdateEffectiveAffinityThread(
     /* Acquire the thread lock */
     KiAcquireThreadLock(Thread);
 
-    /* Get the PRCB that the thread is to be run on and lock it */
-    Prcb = KiProcessorBlock[Thread->NextProcessor];
-    KiAcquirePrcbLock(Prcb);
+    /* Get the PRCB that the thread is to be run on and lock it. Another
+       processor may have taken the thread in between. */
+    for (;;)
+    {
+        Prcb = KiProcessorBlock[Thread->NextProcessor];
+        KiAcquirePrcbLock(Prcb);
+        KeMemoryBarrierWithoutFence();
+        if (Prcb == KiProcessorBlock[Thread->NextProcessor]) break;
+        KiReleasePrcbLock(Prcb);
+    }
 
     /* Set the thread's affinity and ideal processor */
     Thread->Affinity = Thread->UserAffinity;

@@ -1466,6 +1466,11 @@ KxQueueReadyThread(IN PKTHREAD Thread,
 
         /* Release the PRCB lock */
         KiReleasePrcbLock(Prcb);
+
+#ifdef KI_SHARE_READY_THREADS
+        /* Another processor may have nothing to do */
+        if (KiIdleSummary) KiWakeIdleProcessor(Thread->Affinity);
+#endif
     }
     else
     {

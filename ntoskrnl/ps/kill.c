@@ -184,6 +184,13 @@ PspReapRoutine(IN PVOID Context)
             /* Get the first Thread Entry */
             Thread = CONTAINING_RECORD(NextEntry, ETHREAD, ReaperLink);
 
+#ifdef CONFIG_SMP
+            /* It queued itself before it left its processor. Until it has
+               switched to another thread, it is still using the stack. */
+            while (*(volatile BOOLEAN *)&Thread->Tcb.SwapBusy)
+                YieldProcessor();
+#endif
+
             /* Delete this entry's kernel stack */
             MmDeleteKernelStack((PVOID)Thread->Tcb.StackBase,
                                 Thread->Tcb.LargeStack);
