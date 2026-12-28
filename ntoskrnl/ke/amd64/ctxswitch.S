@@ -176,7 +176,9 @@ PUBLIC KiUserThreadStartupExit
     .allocstack (6 * 8)
     .endprolog
 
-    /* Wait for SwapBusy */
+    /* Wait for SwapBusy, unless the thread that is still busy is this one */
+    cmp rdx, r8
+    je .SwapBusyClear
 .SwapBusySet:
     cmp byte ptr [r8 + ThSwapBusy], 0
     je .SwapBusyClear

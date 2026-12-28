@@ -598,19 +598,17 @@ NTAPI
 KeFlushEntireTb(IN BOOLEAN Invalid,
                 IN BOOLEAN AllProcessors)
 {
-    KIRQL OldIrql;
+    KAFFINITY TargetSet;
 
-    // FIXME: halfplemented
-    /* Raise the IRQL for the TB Flush */
-    OldIrql = KeRaiseIrqlToSynchLevel();
+    UNREFERENCED_PARAMETER(Invalid);
 
-    /* Flush the TB for the Current CPU, and update the flush stamp */
-    KeFlushCurrentTb();
+    /* Without AllProcessors, only the ones that run this process matter */
+    if (AllProcessors)
+        TargetSet = KeActiveProcessors;
+    else
+        TargetSet = KeGetCurrentThread()->ApcState.Process->ActiveProcessors & KeActiveProcessors;
 
-    /* Update the flush stamp and return to original IRQL */
-    InterlockedExchangeAdd(&KiTbFlushTimeStamp, 1);
-    KeLowerIrql(OldIrql);
-
+    KiFlushTb(NULL, TargetSet);
 }
 
 NTSTATUS
@@ -675,9 +673,8 @@ KeSetDmaIoCoherency(IN ULONG Coherency)
 }
 
 /*
- * Invalidate one translation on this processor. The multiprocessor shootdown of
- * the i386 version (ke/i386/cpu.c) is not implemented for amd64 yet: the amd64
- * port runs the memory manager on the boot processor only.
+ * Invalidate one translation in all the processors, or in the ones that run the
+ * current process.
  */
 VOID
 NTAPI
@@ -685,6 +682,14 @@ KeFlushSingleTb(
     IN PVOID VirtualAddress,
     IN BOOLEAN AllProcessors)
 {
-    UNREFERENCED_PARAMETER(AllProcessors);
-    __invlpg(VirtualAddress);
+    KAFFINITY TargetSet;
+
+    /* The processors that run another process have nothing of a user address:
+       they flush everything when they switch to this one */
+    if (AllProcessors && VirtualAddress >= MmSystemRangeStart)
+        TargetSet = KeActiveProcessors;
+    else
+        TargetSet = KeGetCurrentThread()->ApcState.Process->ActiveProcessors & KeActiveProcessors;
+
+    KiFlushTb(VirtualAddress, TargetSet);
 }

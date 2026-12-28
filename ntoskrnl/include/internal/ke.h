@@ -1055,6 +1055,11 @@ BOOLEAN
 NTAPI
 KiIsFreezeRecursive(
     VOID);
+#elif defined(_M_AMD64)
+BOOLEAN
+NTAPI
+KiIsFreezeRecursive(
+    VOID);
 #endif
 
 BOOLEAN

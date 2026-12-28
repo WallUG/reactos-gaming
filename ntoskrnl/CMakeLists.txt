@@ -14,6 +14,11 @@ set(NTOSKRNL_ASM_SOURCE ${ASM_SOURCE})
 set(NTKRNLMP_SOURCE ${SOURCE})
 set(NTKRNLMP_ASM_SOURCE ${ASM_SOURCE})
 
+# From Vista on, Windows x64 has only the multiprocessor kernel and HAL
+if(ARCH STREQUAL "amd64" AND NT6_AMD64_SMP)
+    list(APPEND NTOSKRNL_SOURCE ${REACTOS_SOURCE_DIR}/ntoskrnl/ke/amd64/mproc.c)
+endif()
+
 spec2def(ntoskrnl.exe ${NTOSKRNL_SPEC} ADD_IMPORTLIB)
 
 # Link GCC stack protector lib
@@ -43,6 +48,9 @@ add_executable(ntoskrnl
     ntoskrnl.rc
     ${CMAKE_CURRENT_BINARY_DIR}/ntoskrnl.def)
 set_module_type(ntoskrnl kernel)
+if(ARCH STREQUAL "amd64" AND NT6_AMD64_SMP)
+    target_compile_definitions(ntoskrnl PRIVATE CONFIG_SMP)
+endif()
 
 source_group(TREE ${REACTOS_SOURCE_DIR}/ntoskrnl PREFIX "Source Files" FILES ${NTOSKRNL_SOURCE})
 

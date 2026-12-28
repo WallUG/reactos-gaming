@@ -21,6 +21,8 @@ EXTERN KiXmmExceptionHandler:PROC
 EXTERN KiSystemCall32Handler:PROC
 EXTERN KiDeliverApc:PROC
 EXTERN KiDpcInterruptHandler:PROC
+EXTERN KiIpiProcessRequests:PROC
+EXTERN KiCheckForSListFault:PROC
 EXTERN PsConvertToGuiThread:PROC
 EXTERN MmCreateKernelStack:PROC
 EXTERN MmDeleteKernelStack:PROC
@@ -778,10 +780,15 @@ PUBLIC KiIpiInterrupt
     /* End the interrupt */
     mov dword ptr [APIC_EOI], 0
 
-    int 3
+    /* Do what the other processors ask */
+    call KiIpiProcessRequests
+
+    /* Go back to the old IRQL, with the interrupts disabled until the iretq */
+    movzx eax, byte ptr [rbp + KTRAP_FRAME_PreviousIrql]
+    mov cr8, rax
 
     /* Return */
-    ExitTrap (TF_SAVE_ALL or TF_IRQL)
+    ExitTrap (TF_SAVE_ALL)
 .ENDP
 
 

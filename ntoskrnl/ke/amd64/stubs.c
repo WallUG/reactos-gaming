@@ -174,7 +174,7 @@ KiSwapProcess(IN PKPROCESS NewProcess,
 
     /* Join the new process before loading its tables, and leave the old one only after */
     if (NewProcess != OldProcess)
-        InterlockedXor64((PLONG64)&NewProcess->ActiveProcessors, SetMember);
+        InterlockedOr64((PLONG64)&NewProcess->ActiveProcessors, SetMember);
 #endif
 
     /* Update CR3 */
@@ -182,7 +182,7 @@ KiSwapProcess(IN PKPROCESS NewProcess,
 
 #ifdef CONFIG_SMP
     if (NewProcess != OldProcess)
-        InterlockedXor64((PLONG64)&OldProcess->ActiveProcessors, SetMember);
+        InterlockedAnd64((PLONG64)&OldProcess->ActiveProcessors, ~SetMember);
 #endif
 
     /* There is no I/O permission map to change: no process has access to the ports on amd64 */

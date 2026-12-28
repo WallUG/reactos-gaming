@@ -57,26 +57,45 @@ KiDpcInterruptHandler(VOID)
     }
     else if (Prcb->NextThread)
     {
+#ifdef CONFIG_SMP
+        /* The PRCB lock is taken at SYNCH_LEVEL */
+        KfRaiseIrql(SYNCH_LEVEL);
+#endif
+
         /* Acquire the PRCB lock */
         KiAcquirePrcbLock(Prcb);
 
-        /* Capture current thread data */
+        /* Capture current thread data. Another processor may have taken the
+           next thread away before we had the lock. */
         OldThread = Prcb->CurrentThread;
         NewThread = Prcb->NextThread;
+        if (NewThread)
+        {
+            /* Nobody can switch to the old thread until we have left it */
+            KiSetThreadSwapBusy(OldThread);
 
-        /* Set new thread data */
-        Prcb->NextThread = NULL;
-        Prcb->CurrentThread = NewThread;
+            /* Set new thread data */
+            Prcb->NextThread = NULL;
+            Prcb->CurrentThread = NewThread;
 
-        /* The thread is now running */
-        NewThread->State = Running;
-        OldThread->WaitReason = WrDispatchInt;
+            /* The thread is now running */
+            NewThread->State = Running;
+            OldThread->WaitReason = WrDispatchInt;
 
-        /* Make the old thread ready */
-        KxQueueReadyThread(OldThread, Prcb);
+            /* Make the old thread ready */
+            KxQueueReadyThread(OldThread, Prcb);
 
-        /* Swap to the new thread */
-        KiSwapContext(APC_LEVEL, OldThread);
+            /* Swap to the new thread */
+            KiSwapContext(APC_LEVEL, OldThread);
+        }
+        else
+        {
+            KiReleasePrcbLock(Prcb);
+        }
+
+#ifdef CONFIG_SMP
+        KeLowerIrql(DISPATCH_LEVEL);
+#endif
     }
 
     /* Disable interrupts and go back to old irql */

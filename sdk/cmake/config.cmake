@@ -149,5 +149,8 @@ cmake_dependent_option(WOW64_I386_RUNTIME
 # adapter and the native Direct3D 10-12 runtimes, instead of the WDDM 1.x one of
 # drivers/wddm, which is where the NVIDIA 365.19 driver runs.
 option(NT6_WDDM_LIBERNT "Build the WDDM 3.2 graphics stack from LiberNT." OFF)
+# The amd64 ntoskrnl.exe and hal.dll are the multiprocessor ones, like in every
+# Windows x64 since Vista. /NUMPROC=1 in the boot options stays with one processor.
+option(NT6_AMD64_SMP "Build ntoskrnl.exe and hal.dll of amd64 with multiprocessor support." ON)
 option(NT6_PRODUCT_VERSION "Report Windows NT 6.0.6002 as the product version" ON)
 option(NT6_USB_TRACE "Keep the DPRINT1 of the USB and HID drivers in release builds" OFF)

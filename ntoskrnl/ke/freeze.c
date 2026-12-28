@@ -53,7 +53,7 @@ KeFreezeExecution(IN PKTRAP_FRAME TrapFrame,
 #endif
 
     /* Save the old IRQL to be restored on outer unfreeze */
-#if defined(_M_IX86) && defined(CONFIG_SMP)
+#if (defined(_M_IX86) || defined(_M_AMD64)) && defined(CONFIG_SMP)
     if (!KiIsFreezeRecursive())
         KiOldIrql = OldIrql;
 #else
@@ -69,7 +69,7 @@ NTAPI
 KeThawExecution(IN BOOLEAN Enable)
 {
     KIRQL OldIrql;
-#if defined(_M_IX86) && defined(CONFIG_SMP)
+#if (defined(_M_IX86) || defined(_M_AMD64)) && defined(CONFIG_SMP)
     BOOLEAN Recursive = KiIsFreezeRecursive();
 #else
     BOOLEAN Recursive = FALSE;

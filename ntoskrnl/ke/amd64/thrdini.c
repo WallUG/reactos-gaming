@@ -254,7 +254,7 @@ KiSwapContextResume(
     if (OldProcess != NewProcess)
     {
         /* Switch address space and flush TLB */
-        __writecr3(NewProcess->DirectoryTableBase);
+        KiSwapProcess(NewProcess, OldProcess);
 
         /* Set new TSS fields */
         //Pcr->TssBase->IoMapBase = NewProcess->IopmOffset;

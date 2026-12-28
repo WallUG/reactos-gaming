@@ -424,6 +424,37 @@ VOID KiDebugServiceTrap(VOID);
 VOID KiDpcInterrupt(VOID);
 VOID KiIpiInterrupt(VOID);
 
+extern PKPRCB KiFreezeOwner;
+extern volatile LONG KiTbFlushTimeStamp;
+
+VOID
+NTAPI
+KiIpiProcessRequests(VOID);
+
+VOID
+NTAPI
+KiFlushTb(
+    _In_opt_ PVOID Address,
+    _In_ KAFFINITY TargetSet);
+
+VOID
+NTAPI
+KiFreezeIfRequested(VOID);
+
+CODE_SEG("INIT")
+VOID
+KiInitializeProcessorBootStructures(
+    _In_ ULONG ProcessorNumber,
+    _Out_ PKIPCR Pcr,
+    _In_ PKGDTENTRY64 GdtBase,
+    _In_ PKIDTENTRY64 IdtBase,
+    _In_ PKTSS64 TssBase,
+    _In_ PKTHREAD IdleThread,
+    _In_ PVOID KernelStack,
+    _In_ PVOID DpcStack,
+    _In_ PVOID DoubleFaultStack,
+    _In_ PVOID NmiStack);
+
 VOID KiGdtPrepareForApplicationProcessorInit(ULONG Id);
 VOID Ki386InitializeLdt(VOID);
 VOID Ki386SetProcessorFeatures(VOID);
