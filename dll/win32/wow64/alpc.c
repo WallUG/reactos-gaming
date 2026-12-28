@@ -121,17 +121,23 @@ NTSTATUS WINAPI wow64_NtAlpcCreateResourceReserve(UINT *args)
     HANDLE port = get_handle(&args);
     ULONG flags = get_ulong(&args);
     SIZE_T size = get_ulong(&args);
-    ULONG *resource = get_ptr(&args);
+    ULONG *resource32 = get_ptr(&args);
+    ALPC_HANDLE resource = NULL;
+    NTSTATUS status;
 
-    /* This is a native allocation size, not a marshalled message length. */
-    return NtAlpcCreateResourceReserve(port, flags, size, resource);
+    /* This is a native allocation size, not a marshalled message length.
+     * The kernel writes a native handle: it does not fit in the variable of
+     * the 32-bit caller. */
+    status = NtAlpcCreateResourceReserve(port, flags, size, resource32 ? &resource : NULL);
+    if (!status) *resource32 = HandleToULong(resource);
+    return status;
 }
 
 NTSTATUS WINAPI wow64_NtAlpcDeleteResourceReserve(UINT *args)
 {
     HANDLE port = get_handle(&args);
     ULONG flags = get_ulong(&args);
-    ULONG resource = get_ulong(&args);
+    ALPC_HANDLE resource = get_handle(&args);
     return NtAlpcDeleteResourceReserve(port, flags, resource);
 }
 
