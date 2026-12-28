@@ -56,7 +56,9 @@ CcpFindBcb(
             (Bcb->PFCB.MappedFileOffset.QuadPart + Bcb->PFCB.MappedLength) >=
             (FileOffset->QuadPart + Length))
         {
-            if ((Pinned && Bcb->PinCount > 0) || (!Pinned && Bcb->PinCount == 0))
+            /* Don't use the pin count here: it is 0 for a moment while a BCB goes
+             * from one owner to the next, and it would be taken for a map */
+            if (Pinned == Bcb->Pinned)
             {
                 Found = TRUE;
                 break;
@@ -103,6 +105,25 @@ CcpDereferenceBcb(
     }
 }
 
+/* Make sure that what the BCB covers is written to the disk some time */
+static
+VOID
+CcpMarkBcbDirty(
+    IN PINTERNAL_BCB Bcb)
+{
+    PROS_VACB Vacb = Bcb->Vacb;
+
+    /* Tell Mm */
+    MmMakeSegmentDirty(Vacb->SharedCacheMap->FileObject->SectionObjectPointer,
+                       Bcb->PFCB.MappedFileOffset.QuadPart,
+                       Bcb->PFCB.MappedLength);
+
+    if (!Vacb->Dirty)
+    {
+        CcRosMarkDirtyVacb(Vacb);
+    }
+}
+
 static
 PVOID
 CcpGetAppropriateBcb(
@@ -132,6 +153,7 @@ CcpGetAppropriateBcb(
     iBcb->Vacb = Vacb;
     iBcb->PinCount = 0;
     iBcb->RefCount = 1;
+    iBcb->Pinned = ToPin;
     ExInitializeResourceLite(&iBcb->Lock);
 
     /*
@@ -189,7 +211,7 @@ CcpGetAppropriateBcb(
 
             if (Result)
             {
-                DupBcb->PinCount++;
+                InterlockedIncrement(&DupBcb->PinCount);
             }
             else
             {
@@ -271,7 +293,7 @@ CcpPinData(
             return FALSE;
         }
 
-        NewBcb->PinCount++;
+        InterlockedIncrement(&NewBcb->PinCount);
     }
     else
     {
@@ -569,19 +591,12 @@ CcSetDirtyPinnedData (
     IN PLARGE_INTEGER Lsn)
 {
     PINTERNAL_BCB iBcb = CONTAINING_RECORD(Bcb, INTERNAL_BCB, PFCB);
-    PROS_VACB Vacb = iBcb->Vacb;
 
     CCTRACE(CC_API_DEBUG, "Bcb=%p Lsn=%p\n", Bcb, Lsn);
 
-    /* Tell Mm */
-    MmMakeSegmentDirty(Vacb->SharedCacheMap->FileObject->SectionObjectPointer,
-                       iBcb->PFCB.MappedFileOffset.QuadPart,
-                       iBcb->PFCB.MappedLength);
-
-    if (!Vacb->Dirty)
-    {
-        CcRosMarkDirtyVacb(Vacb);
-    }
+    /* The owner can still change the data until it unpins it */
+    iBcb->Dirty = TRUE;
+    CcpMarkBcbDirty(iBcb);
 }
 
 
@@ -610,10 +625,22 @@ CcUnpinDataForThread (
 
     CCTRACE(CC_API_DEBUG, "Bcb=%p ResourceThreadId=%lu\n", Bcb, ResourceThreadId);
 
-    if (iBcb->PinCount != 0)
+    if (iBcb->Pinned)
     {
+        /*
+         * File systems call CcSetDirtyPinnedData first and change the data
+         * later. In Windows nothing is written until the data is unpinned;
+         * here the lazy writer does not wait, and it may have written the page
+         * and marked it clean in between. Mark it again, now that the change
+         * is there, or it would never get to the disk.
+         */
+        if (iBcb->Dirty)
+        {
+            CcpMarkBcbDirty(iBcb);
+        }
+
+        InterlockedDecrement(&iBcb->PinCount);
         ExReleaseResourceForThreadLite(&iBcb->Lock, ResourceThreadId);
-        iBcb->PinCount--;
     }
 
     CcpDereferenceBcb(iBcb->Vacb->SharedCacheMap, iBcb);
@@ -629,9 +656,13 @@ CcRepinBcb (
 {
     PINTERNAL_BCB iBcb = CONTAINING_RECORD(Bcb, INTERNAL_BCB, PFCB);
 
+    KIRQL OldIrql;
+
     CCTRACE(CC_API_DEBUG, "Bcb=%p\n", Bcb);
 
+    KeAcquireSpinLock(&iBcb->Vacb->SharedCacheMap->BcbSpinLock, &OldIrql);
     iBcb->RefCount++;
+    KeReleaseSpinLock(&iBcb->Vacb->SharedCacheMap->BcbSpinLock, OldIrql);
 }
 
 /*
