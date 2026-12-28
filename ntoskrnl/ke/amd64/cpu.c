@@ -604,9 +604,15 @@ KeFlushEntireTb(IN BOOLEAN Invalid,
 
     /* Without AllProcessors, only the ones that run this process matter */
     if (AllProcessors)
+    {
         TargetSet = KeActiveProcessors;
+    }
     else
+    {
+        /* A processor that is not in the mask yet has to see the PTEs we wrote */
+        KeMemoryBarrier();
         TargetSet = KeGetCurrentThread()->ApcState.Process->ActiveProcessors & KeActiveProcessors;
+    }
 
     KiFlushTb(NULL, TargetSet);
 }
@@ -687,9 +693,14 @@ KeFlushSingleTb(
     /* The processors that run another process have nothing of a user address:
        they flush everything when they switch to this one */
     if (AllProcessors && VirtualAddress >= MmSystemRangeStart)
+    {
         TargetSet = KeActiveProcessors;
+    }
     else
+    {
+        KeMemoryBarrier();
         TargetSet = KeGetCurrentThread()->ApcState.Process->ActiveProcessors & KeActiveProcessors;
+    }
 
     KiFlushTb(VirtualAddress, TargetSet);
 }

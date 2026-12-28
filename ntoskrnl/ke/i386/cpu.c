@@ -1478,6 +1478,19 @@ KeGetRecommendedSharedDataAlignment(VOID)
     return KeLargestCacheLine;
 }
 
+#ifdef CONFIG_SMP
+/* The other processors that can have a translation of the current process. The
+   ones that run another process flush everything when they switch to this one. */
+static
+KAFFINITY
+KiGetProcessTbTargets(VOID)
+{
+    /* A processor that is not in the mask yet has to see the PTEs we wrote */
+    KeMemoryBarrier();
+    return KeGetCurrentThread()->ApcState.Process->ActiveProcessors & KeActiveProcessors;
+}
+#endif
+
 VOID
 NTAPI
 KiFlushTargetEntireTb(IN PKIPI_CONTEXT PacketContext,
@@ -1527,7 +1540,8 @@ KeFlushSingleTb(IN PVOID VirtualAddress,
 
     OldIrql = KeRaiseIrqlToSynchLevel();
     Prcb = KeGetCurrentPrcb();
-    TargetAffinity = KeActiveProcessors & ~Prcb->SetMember;
+    TargetAffinity = (VirtualAddress >= MmSystemRangeStart) ? KeActiveProcessors : KiGetProcessTbTargets();
+    TargetAffinity &= ~Prcb->SetMember;
 
     if (TargetAffinity)
     {
@@ -1584,7 +1598,7 @@ KeFlushEntireTb(IN BOOLEAN Invalid,
     UNREFERENCED_PARAMETER(Invalid);
 
 #ifdef CONFIG_SMP
-    if (!AllProcessors || KeGetCurrentIrql() >= IPI_LEVEL)
+    if (KeGetCurrentIrql() >= IPI_LEVEL)
     {
         KeFlushCurrentTb();
         InterlockedExchangeAdd(&KiTbFlushTimeStamp, 1);
@@ -1596,7 +1610,9 @@ KeFlushEntireTb(IN BOOLEAN Invalid,
 
 #ifdef CONFIG_SMP
     Prcb = KeGetCurrentPrcb();
-    TargetAffinity = KeActiveProcessors;
+
+    /* Without AllProcessors, only the ones that run this process matter */
+    TargetAffinity = AllProcessors ? KeActiveProcessors : KiGetProcessTbTargets();
     TargetAffinity &= ~Prcb->SetMember;
 
     if (TargetAffinity)

@@ -737,18 +737,13 @@ MiIsUserPte(PVOID Address)
 //
 // Flushes the TB of the processors that run the current process, which is enough
 // for its user addresses, its page tables and its hyperspace. The others flush
-// theirs when they switch to it. KeFlushEntireTb of i386 can only choose between
-// this processor and all of them.
+// theirs when they switch to it.
 //
 FORCEINLINE
 VOID
 MiFlushProcessTb(VOID)
 {
-#ifdef _M_AMD64
     KeFlushEntireTb(TRUE, FALSE);
-#else
-    KeFlushEntireTb(TRUE, TRUE);
-#endif
 }
 #endif
 

@@ -425,8 +425,17 @@ KiSwapContextExit(IN PKTHREAD OldThread,
             }
         }
 
+#ifdef CONFIG_SMP
+        /* The TB flushes of a process only go to the processors in this mask */
+        InterlockedOr((PLONG)&NewProcess->ActiveProcessors, (LONG)Pcr->SetMember);
+#endif
+
         /* Switch address space and flush TLB */
         __writecr3(NewProcess->DirectoryTableBase);
+
+#ifdef CONFIG_SMP
+        InterlockedAnd((PLONG)&OldProcess->ActiveProcessors, ~(LONG)Pcr->SetMember);
+#endif
     }
 
     /* Update the old thread's cycle time */
