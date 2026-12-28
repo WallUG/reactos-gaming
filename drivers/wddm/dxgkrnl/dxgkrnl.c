@@ -850,7 +850,8 @@ DxgkDispatchPnp(
                 PDEVICE_OBJECT Lower = Ext->LowerDevice;
                 IoSkipCurrentIrpStackLocation(Irp);
                 Status = IoCallDriver(Lower, Irp);
-                IoDetachDevice(Lower);
+                if (Ext->Attached)
+                    IoDetachDevice(Lower);
                 IoDeleteDevice(DeviceObject);
                 return Status;
             }
@@ -1464,6 +1465,10 @@ DxgkCreateAdapterFdo(
     TopOfStack = IoGetAttachedDeviceReference(PhysicalDeviceObject);
     Lower = IoAttachDeviceToDeviceStack(Fdo, TopOfStack);
     ObDereferenceObject(TopOfStack);
+
+    /* Un FDO huerfano manda los IRPs al PDO, pero no esta en su pila: no hay
+       que desacoplarlo al destruirlo. */
+    Ext->Attached = (Lower != NULL);
     if (!Lower)
     {
         DPRINT1("DxgKrnl: attach fallo, FDO huerfano (sigue operativo)\n");
@@ -1549,11 +1554,12 @@ DxgkDestroySyntheticAdapter(
 
     if (Ext)
     {
-        if (Ext->LowerDevice)
+        if (Ext->Attached)
         {
             IoDetachDevice(Ext->LowerDevice);
-            Ext->LowerDevice = NULL;
+            Ext->Attached = FALSE;
         }
+        Ext->LowerDevice = NULL;
         Ext->MiniportDeviceContext = NULL;
         Ext->Started = FALSE;
     }

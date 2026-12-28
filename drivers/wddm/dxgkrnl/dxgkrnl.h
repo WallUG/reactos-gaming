@@ -15,6 +15,7 @@
 typedef struct _DXGKRNL_FDO_EXTENSION
 {
     PDEVICE_OBJECT LowerDevice;
+    BOOLEAN Attached;               /* El FDO esta acoplado a LowerDevice */
     PDEVICE_OBJECT PhysicalDeviceObject;
     PVOID MiniportDeviceContext;
     BOOLEAN Started;
