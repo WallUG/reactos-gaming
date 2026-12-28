@@ -271,7 +271,7 @@ SpiUpdatePerUserSystemParameters(VOID)
     gspv.ncm.iMenuWidth = SpiLoadMetric(L"MenuWidth", 18);
     gspv.ncm.iMenuHeight = SpiLoadMetric(L"MenuHeight", 18);
 #if (WINVER >= 0x0600)
-    gspv.ncm.iPaddedBorderWidth = SpiLoadMetric(L"PaddedBorderWidth", 18);
+    gspv.ncm.iPaddedBorderWidth = SpiLoadMetric(L"PaddedBorderWidth", 0);
 #endif
     SpiLoadFont(&gspv.ncm.lfCaptionFont, L"CaptionFont", &lf2);
     SpiLoadFont(&gspv.ncm.lfSmCaptionFont, L"SmCaptionFont", &lf1);
@@ -521,6 +521,40 @@ SpiGetEx(PVOID pvParam, PVOID pvData, ULONG cbSize, FLONG fl)
     if (cbBufSize != cbSize)
         return 0;
     return SpiGet(pvParam, pvData, cbSize, fl);
+}
+
+/*
+ * NT 6.0 added iPaddedBorderWidth at the end of NONCLIENTMETRICS. Applications
+ * built for older versions pass a structure without it, and that is all that
+ * can be read or written. Returns the size of the caller's structure, or 0 if
+ * it is not accessible.
+ */
+static
+ULONG
+SpiGetNCMetricsSize(PVOID pvParam, FLONG fl)
+{
+    ULONG cbSize = 0;
+
+    if (fl & SPIF_PROTECT)
+    {
+        _SEH2_TRY
+        {
+            ProbeForRead(pvParam, sizeof(ULONG), sizeof(UCHAR));
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            _SEH2_YIELD(return 0);
+        }
+        _SEH2_END;
+    }
+
+    if (!SpiMemCopy(&cbSize, pvParam, sizeof(cbSize), fl & SPIF_PROTECT))
+        return 0;
+
+    if (cbSize == sizeof(NONCLIENTMETRICSW))
+        return sizeof(NONCLIENTMETRICSW);
+
+    return FIELD_OFFSET(NONCLIENTMETRICSW, iPaddedBorderWidth);
 }
 
 static inline
@@ -963,18 +997,29 @@ SpiGetSet(UINT uiAction, UINT uiParam, PVOID pvParam, FLONG fl)
 
         case SPI_GETNONCLIENTMETRICS:
         {
-            return SpiGet(pvParam, &gspv.ncm, sizeof(NONCLIENTMETRICSW), fl);
+            ULONG cbSize = SpiGetNCMetricsSize(pvParam, fl);
+
+            if (cbSize == 0)
+                return 0;
+
+            /* The caller gets back the size of its own structure */
+            if (!SpiGet(pvParam, &gspv.ncm, cbSize, fl))
+                return 0;
+            return SpiMemCopy(pvParam, &cbSize, sizeof(cbSize), fl & SPIF_PROTECT);
         }
 
         case SPI_SETNONCLIENTMETRICS:
         {
-            LPNONCLIENTMETRICSW metrics = (LPNONCLIENTMETRICSW)pvParam;
+            ULONG cbSize = SpiGetNCMetricsSize(pvParam, fl);
 
-            /* Fixup user's structure size */
-            metrics->cbSize = sizeof(NONCLIENTMETRICSW);
-
-            if (!SpiSet(&gspv.ncm, metrics, sizeof(NONCLIENTMETRICSW), fl))
+            if (cbSize == 0)
                 return 0;
+
+            if (!SpiSet(&gspv.ncm, pvParam, cbSize, fl))
+                return 0;
+
+            /* We always keep the full structure */
+            gspv.ncm.cbSize = sizeof(NONCLIENTMETRICSW);
 
             if (fl & SPIF_UPDATEINIFILE)
             {
@@ -1948,7 +1993,8 @@ SpiGetSetProbeBuffer(UINT uiAction, UINT uiParam, PVOID pvParam)
             break;
 
         case SPI_GETNONCLIENTMETRICS:
-            cbSize = sizeof(NONCLIENTMETRICSW);
+            cbSize = SpiGetNCMetricsSize(pvParam, SPIF_PROTECT);
+            if (cbSize == 0) return FALSE;
             break;
 
         case SPI_GETMINIMIZEDMETRICS:
@@ -2020,7 +2066,8 @@ SpiGetSetProbeBuffer(UINT uiAction, UINT uiParam, PVOID pvParam)
             break;
 
         case SPI_SETNONCLIENTMETRICS:
-            cbSize = sizeof(NONCLIENTMETRICSW);
+            cbSize = SpiGetNCMetricsSize(pvParam, SPIF_PROTECT);
+            if (cbSize == 0) return FALSE;
             bToUser = FALSE;
             break;
 

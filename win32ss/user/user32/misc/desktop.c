@@ -180,6 +180,9 @@ BOOL WINAPI SetDeskWallpaper(LPCSTR filename)
 	return SystemParametersInfoA(SPI_SETDESKWALLPAPER,0,(PVOID)filename,TRUE);
 }
 
+/* The size of NONCLIENTMETRICS before NT 6.0 added iPaddedBorderWidth */
+#define NONCLIENTMETRICSA_V1_SIZE FIELD_OFFSET(NONCLIENTMETRICSA, iPaddedBorderWidth)
+
 BOOL WINAPI
 RealSystemParametersInfoA(UINT uiAction,
 		      UINT uiParam,
@@ -193,7 +196,8 @@ RealSystemParametersInfoA(UINT uiAction,
         {
            LPNONCLIENTMETRICSA pnclma = (LPNONCLIENTMETRICSA)pvParam;
            NONCLIENTMETRICSW nclmw;
-           if(pnclma->cbSize != sizeof(NONCLIENTMETRICSA))
+           if(pnclma->cbSize != sizeof(NONCLIENTMETRICSA) &&
+              pnclma->cbSize != NONCLIENTMETRICSA_V1_SIZE)
            {
                SetLastError(ERROR_INVALID_PARAMETER);
                return FALSE;
@@ -218,13 +222,16 @@ RealSystemParametersInfoA(UINT uiAction,
            LogFontW2A(&(pnclma->lfMenuFont), &(nclmw.lfMenuFont));
            LogFontW2A(&(pnclma->lfStatusFont), &(nclmw.lfStatusFont));
            LogFontW2A(&(pnclma->lfMessageFont), &(nclmw.lfMessageFont));
+           if (pnclma->cbSize == sizeof(NONCLIENTMETRICSA))
+               pnclma->iPaddedBorderWidth = nclmw.iPaddedBorderWidth;
            return TRUE;
         }
       case SPI_SETNONCLIENTMETRICS:
         {
            LPNONCLIENTMETRICSA pnclma = (LPNONCLIENTMETRICSA)pvParam;
            NONCLIENTMETRICSW nclmw;
-           if(pnclma->cbSize != sizeof(NONCLIENTMETRICSA))
+           if(pnclma->cbSize != sizeof(NONCLIENTMETRICSA) &&
+              pnclma->cbSize != NONCLIENTMETRICSA_V1_SIZE)
            {
                SetLastError(ERROR_INVALID_PARAMETER);
                return FALSE;
@@ -245,7 +252,13 @@ RealSystemParametersInfoA(UINT uiAction,
            LogFontA2W(&(nclmw.lfStatusFont), &(pnclma->lfStatusFont));
            LogFontA2W(&(nclmw.lfMessageFont), &(pnclma->lfMessageFont));
 
-           return SystemParametersInfoW(uiAction, sizeof(NONCLIENTMETRICSW),
+           /* Without the new field, use the old size: it keeps its value */
+           if (pnclma->cbSize == sizeof(NONCLIENTMETRICSA))
+               nclmw.iPaddedBorderWidth = pnclma->iPaddedBorderWidth;
+           else
+               nclmw.cbSize = FIELD_OFFSET(NONCLIENTMETRICSW, iPaddedBorderWidth);
+
+           return SystemParametersInfoW(uiAction, nclmw.cbSize,
                                         &nclmw, fWinIni);
         }
       case SPI_GETICONMETRICS:
