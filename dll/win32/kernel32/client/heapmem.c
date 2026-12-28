@@ -19,6 +19,17 @@ RTL_HANDLE_TABLE BaseHeapHandleTable;
 HANDLE BaseHeap;
 ULONG_PTR SystemRangeStart;
 
+/* TYPES **********************************************************************/
+
+typedef struct _HEAP_SUMMARY
+{
+    DWORD cb;
+    SIZE_T cbAllocated;
+    SIZE_T cbCommitted;
+    SIZE_T cbReserved;
+    SIZE_T cbMaxReserve;
+} HEAP_SUMMARY, *PHEAP_SUMMARY, *LPHEAP_SUMMARY;
+
 /* PRIVATE FUNCTIONS **********************************************************/
 
 VOID
@@ -50,7 +61,8 @@ HeapCreate(DWORD flOptions,
     ULONG Flags;
 
     /* Remove non-Win32 flags and tag this allocation */
-    Flags = (flOptions & (HEAP_GENERATE_EXCEPTIONS | HEAP_NO_SERIALIZE)) |
+    Flags = (flOptions & (HEAP_GENERATE_EXCEPTIONS | HEAP_NO_SERIALIZE |
+                          HEAP_CREATE_ENABLE_EXECUTE)) |
             HEAP_CLASS_1;
 
     /* Check if heap is growable and ensure max size is correct */
@@ -63,6 +75,8 @@ HeapCreate(DWORD flOptions,
            Fix it up by bumping it to the initial size whatever it is. */
         dwMaximumSize = dwInitialSize;
     }
+    else if (dwInitialSize > dwMaximumSize)
+        dwMaximumSize = dwInitialSize;
 
     /* Call RTL Heap */
     hRet = RtlCreateHeap(Flags,
@@ -229,25 +243,54 @@ BOOL
 WINAPI
 HeapSummary(HANDLE hHeap,
             DWORD dwFlags,
-            PVOID Summary)
+            LPHEAP_SUMMARY lpSummary)
 {
+    RTL_HEAP_WALK_ENTRY Entry;
+    SIZE_T Allocated = 0;
+    SIZE_T Committed = 0;
+    SIZE_T UnCommitted = 0;
     NTSTATUS Status;
-    RTL_HEAP_USAGE Usage;
 
-    /* Fill in the length information */
-    Usage.Length = sizeof(Usage);
+    UNREFERENCED_PARAMETER(dwFlags);
 
-    /* Call RTL. Gone in Vista, so commented out */
-    Status = STATUS_NOT_IMPLEMENTED; //RtlUsageHeap(hHeap, dwFlags, &Usage);
-    if (!NT_SUCCESS(Status))
+    if (lpSummary->cb != sizeof(*lpSummary))
     {
-        /* We failed */
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    if (!RtlLockHeap(hHeap))
+    {
+        BaseSetLastNTError(STATUS_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    RtlZeroMemory(&Entry, sizeof(Entry));
+    while (NT_SUCCESS(Status = RtlWalkHeap(hHeap, &Entry)))
+    {
+        if (Entry.Flags & RTL_HEAP_ENTRY_BUSY)
+        {
+            Allocated += Entry.DataSize;
+        }
+        else if (Entry.Flags & RTL_HEAP_ENTRY_REGION)
+        {
+            Committed += Entry.Segment.CommittedSize;
+            UnCommitted += Entry.Segment.UnCommittedSize;
+        }
+    }
+
+    RtlUnlockHeap(hHeap);
+
+    if (Status != STATUS_NO_MORE_ENTRIES)
+    {
         BaseSetLastNTError(Status);
         return FALSE;
     }
 
-    /* FIXME: Summary == Usage?! */
-    RtlCopyMemory(Summary, &Usage, sizeof(Usage));
+    lpSummary->cbAllocated = Allocated;
+    lpSummary->cbCommitted = Committed;
+    lpSummary->cbReserved = Committed + UnCommitted;
+    lpSummary->cbMaxReserve = lpSummary->cbReserved;
     return TRUE;
 }
 
@@ -291,18 +334,47 @@ WINAPI
 HeapWalk(HANDLE	hHeap,
          LPPROCESS_HEAP_ENTRY lpEntry)
 {
+    RTL_HEAP_WALK_ENTRY Entry = {0};
     NTSTATUS Status;
 
-    DPRINT1("Warning, HeapWalk is calling RtlWalkHeap with Win32 parameters\n");
+    if (!lpEntry)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
 
-    Status = RtlWalkHeap(hHeap, lpEntry);
+    Entry.DataAddress = lpEntry->lpData;
+    Entry.DataSize = lpEntry->cbData;
+    Entry.OverheadBytes = lpEntry->cbOverhead;
+    Entry.SegmentIndex = lpEntry->iRegionIndex;
+    if (lpEntry->wFlags & PROCESS_HEAP_ENTRY_BUSY)
+        Entry.Flags |= RTL_HEAP_ENTRY_BUSY;
+    if (lpEntry->wFlags & PROCESS_HEAP_REGION)
+        Entry.Flags |= RTL_HEAP_ENTRY_REGION;
+    if (lpEntry->wFlags & PROCESS_HEAP_UNCOMMITTED_RANGE)
+        Entry.Flags |= RTL_HEAP_ENTRY_UNCOMMITTED;
+    RtlCopyMemory(&Entry.Segment, &lpEntry->Region, sizeof(lpEntry->Region));
 
+    Status = RtlWalkHeap(hHeap, &Entry);
     if (!NT_SUCCESS(Status))
     {
         SetLastError(RtlNtStatusToDosError(Status));
         return FALSE;
     }
 
+    lpEntry->lpData = Entry.DataAddress;
+    lpEntry->cbData = Entry.DataSize;
+    lpEntry->cbOverhead = Entry.OverheadBytes;
+    lpEntry->iRegionIndex = Entry.SegmentIndex;
+    if (Entry.Flags & RTL_HEAP_ENTRY_BUSY)
+        lpEntry->wFlags = PROCESS_HEAP_ENTRY_BUSY;
+    else if (Entry.Flags & RTL_HEAP_ENTRY_REGION)
+        lpEntry->wFlags = PROCESS_HEAP_REGION;
+    else if (Entry.Flags & RTL_HEAP_ENTRY_UNCOMMITTED)
+        lpEntry->wFlags = PROCESS_HEAP_UNCOMMITTED_RANGE;
+    else
+        lpEntry->wFlags = 0;
+    RtlCopyMemory(&lpEntry->Region, &Entry.Segment, sizeof(lpEntry->Region));
     return TRUE;
 }
 
@@ -404,11 +476,10 @@ GlobalAlloc(UINT uFlags,
     RtlLockHeap(BaseHeap);
 
     /*
-     * Disable locking, enable custom flags, and write the
+     * Enable custom flags, and write the
      * movable flag (deprecated)
      */
-    Flags |= HEAP_NO_SERIALIZE |
-             HEAP_SETTABLE_USER_VALUE |
+    Flags |= HEAP_SETTABLE_USER_VALUE |
              BASE_HEAP_FLAG_MOVABLE;
 
     /* Allocate the handle */
@@ -851,9 +922,8 @@ GlobalReAlloc(HGLOBAL hMem,
     /* If this wasn't a movable heap, then we MUST re-alloc in place */
     if (!(uFlags & GMEM_MOVEABLE)) Flags |= HEAP_REALLOC_IN_PLACE_ONLY;
 
-    /* Lock the heap and disable built-in locking in the RTL Heap functions */
+    /* Lock the heap */
     RtlLockHeap(BaseHeap);
-    Flags |= HEAP_NO_SERIALIZE;
 
     /* Check if this is a simple handle-based block */
     if (((ULONG_PTR)hMem & BASE_HEAP_IS_HANDLE_ENTRY))
@@ -1066,7 +1136,7 @@ GlobalReAlloc(HGLOBAL hMem,
     {
         /* Otherwise, this is a simple RTL Managed Heap, so just call it */
         hMem = RtlReAllocateHeap(BaseHeap,
-                                 Flags | HEAP_NO_SERIALIZE,
+                                 Flags,
                                  hMem,
                                  dwBytes);
         if (!hMem)
@@ -1392,11 +1462,10 @@ LocalAlloc(UINT uFlags,
     RtlLockHeap(BaseHeap);
 
     /*
-     * Disable locking, enable custom flags, and write the
+     * Enable custom flags, and write the
      * movable flag (deprecated)
      */
-    Flags |= HEAP_NO_SERIALIZE |
-             HEAP_SETTABLE_USER_VALUE |
+    Flags |= HEAP_SETTABLE_USER_VALUE |
              BASE_HEAP_FLAG_MOVABLE;
 
     /* Allocate the handle */
@@ -1497,6 +1566,9 @@ LocalFlags(HLOCAL hMem)
     /* Start by locking the heap */
     RtlLockHeap(BaseHeap);
 
+    _SEH2_TRY
+    {
+
     /* Check if this is a simple RTL Heap Managed block */
     if (!((ULONG_PTR)hMem & BASE_HEAP_IS_HANDLE_ENTRY))
     {
@@ -1551,6 +1623,13 @@ LocalFlags(HLOCAL hMem)
     /* Check if by now, we still haven't gotten any useful flags */
     if (uFlags == LMEM_INVALID_HANDLE) SetLastError(ERROR_INVALID_HANDLE);
 
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        BaseSetLastNTError(_SEH2_GetExceptionCode());
+    }
+    _SEH2_END;
+
     /* All done! Unlock heap and return Win32 Flags */
     RtlUnlockHeap(BaseHeap);
     return uFlags;
@@ -1585,9 +1664,18 @@ LPVOID
 NTAPI
 LocalLock(HLOCAL hMem)
 {
+    DWORD LastError;
+    LPVOID Pointer;
+
     /* This is the same as a GlobalLock, assuming these never change */
     C_ASSERT(LMEM_LOCKCOUNT == GMEM_LOCKCOUNT);
-    return GlobalLock(hMem);
+    if ((ULONG_PTR)hMem & BASE_HEAP_IS_HANDLE_ENTRY)
+        return GlobalLock(hMem);
+
+    LastError = GetLastError();
+    Pointer = GlobalLock(hMem);
+    SetLastError(LastError);
+    return Pointer;
 }
 
 HLOCAL
@@ -1600,15 +1688,21 @@ LocalReAlloc(HLOCAL hMem,
     LPVOID Ptr;
     ULONG Flags = 0;
 
+    if ((uFlags & ~(LMEM_VALID_FLAGS | LMEM_MODIFY)) ||
+        ((uFlags & LMEM_DISCARDABLE) && !(uFlags & LMEM_MODIFY)))
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return NULL;
+    }
+
     /* Convert ZEROINIT */
     if (uFlags & LMEM_ZEROINIT) Flags |= HEAP_ZERO_MEMORY;
 
     /* If this wasn't a movable heap, then we MUST re-alloc in place */
     if (!(uFlags & LMEM_MOVEABLE)) Flags |= HEAP_REALLOC_IN_PLACE_ONLY;
 
-    /* Lock the heap and disable built-in locking in the RTL Heap functions */
+    /* Lock the heap */
     RtlLockHeap(BaseHeap);
-    Flags |= HEAP_NO_SERIALIZE;
 
     /* Check if this is a simple handle-based block */
     if (((ULONG_PTR)hMem & BASE_HEAP_IS_HANDLE_ENTRY))
@@ -1728,7 +1822,7 @@ LocalReAlloc(HLOCAL hMem,
     {
         /* Otherwise, this is a simple RTL Managed Heap, so just call it */
         hMem = RtlReAllocateHeap(BaseHeap,
-                                 Flags | HEAP_NO_SERIALIZE,
+                                 Flags,
                                  hMem,
                                  dwBytes);
         if (!hMem)
