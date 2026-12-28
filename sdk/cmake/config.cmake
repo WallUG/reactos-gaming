@@ -157,6 +157,8 @@ else()
     set(_libernt_drivers OFF)
 endif()
 option(NT6_STORPORT_LIBERNT "Build storport from LiberNT and its NVM Express miniport." ${_libernt_drivers})
+# This one can write, the one of ReactOS is read-only
+option(NT6_NTFS_LIBERNT "Build the NTFS file system driver from LiberNT." ${_libernt_drivers})
 # The amd64 ntoskrnl.exe and hal.dll are the multiprocessor ones, like in every
 # Windows x64 since Vista. /NUMPROC=1 in the boot options stays with one processor.
 option(NT6_AMD64_SMP "Build ntoskrnl.exe and hal.dll of amd64 with multiprocessor support." ON)
