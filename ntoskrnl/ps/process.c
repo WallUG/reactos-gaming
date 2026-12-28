@@ -954,6 +954,15 @@ PspCreateProcess(OUT PHANDLE ProcessHandle,
     /* Set the Creation Time */
     KeQuerySystemTime(&Process->CreateTime);
 
+    /* Run the Notification Routines: a driver may refuse the process */
+    Status = PspRunCreateProcessNotifyRoutines(Process, TRUE);
+    if (!NT_SUCCESS(Status))
+    {
+        PspRunCreateProcessNotifyRoutines(Process, FALSE);
+        ObCloseHandle(hProcess, PreviousMode);
+        goto CleanupWithRef;
+    }
+
     /* Protect against bad user-mode pointer */
     _SEH2_TRY
     {
@@ -982,9 +991,6 @@ PspCreateProcess(OUT PHANDLE ProcessHandle,
         ObReferenceObject(Process);
         *CreatedProcess = Process;
     }
-
-    /* Run the Notification Routines */
-    PspRunCreateProcessNotifyRoutines(Process, TRUE);
 
     /* If 12 processes have been created, enough of user-mode is ready */
     if (++ProcessCount == 12) Ki386PerfEnd();

@@ -342,6 +342,13 @@ PspTerminateThreadByPointer(
     IN BOOLEAN bSelf
 );
 
+NTSTATUS
+NTAPI
+PspNotifyProcessRoutines(
+    _In_ PEPROCESS Process,
+    _In_ BOOLEAN Create
+);
+
 VOID
 NTAPI
 PspExitProcess(

@@ -1077,6 +1077,7 @@
 @ stdcall PsRevertToSelf()
 @ stdcall PsSetContextThread(ptr ptr long)
 @ stdcall PsSetCreateProcessNotifyRoutine(ptr long)
+@ stdcall -version=0x600+ PsSetCreateProcessNotifyRoutineEx(ptr long)
 @ stdcall PsSetCreateThreadNotifyRoutine(ptr)
 @ stdcall PsSetJobUIRestrictionsClass(ptr long)
 @ stdcall PsSetLegoNotifyRoutine(ptr)

@@ -58,25 +58,15 @@ PspRunCreateThreadNotifyRoutines(IN PETHREAD CurrentThread,
 }
 
 FORCEINLINE
-VOID
+NTSTATUS
 PspRunCreateProcessNotifyRoutines(IN PEPROCESS CurrentProcess,
                                   IN BOOLEAN Create)
 {
-    ULONG i;
-
     /* Check if we have registered routines */
-    if (PspProcessNotifyRoutineCount)
-    {
-        /* Loop callbacks */
-        for (i = 0; i < PSP_MAX_CREATE_PROCESS_NOTIFY; i++)
-        {
-            /* Do the callback */
-            ExDoCallBack(&PspProcessNotifyRoutine[i],
-                         CurrentProcess->InheritedFromUniqueProcessId,
-                         CurrentProcess->UniqueProcessId,
-                         (PVOID)(ULONG_PTR)Create);
-        }
-    }
+    if (!PspProcessNotifyRoutineCount) return STATUS_SUCCESS;
+
+    /* Do the callbacks */
+    return PspNotifyProcessRoutines(CurrentProcess, Create);
 }
 
 FORCEINLINE
