@@ -2392,3 +2392,217 @@ NTSTATUS WINAPI wow64_NtUserValidateHandleSecure(UINT *args)
 
     return NtUserValidateHandleSecure(handle);
 }
+
+/* Display devices and modes: DISPLAY_DEVICEW and DEVMODEW are the same in both modes */
+C_ASSERT(sizeof(DISPLAY_DEVICEW) == 840);
+C_ASSERT(sizeof(DEVMODEW) == 220);
+
+NTSTATUS WINAPI wow64_NtUserEnumDisplayDevices(UINT *args)
+{
+    UNICODE_STRING32 *device32 = get_ptr(&args);
+    DWORD index = get_ulong(&args);
+    PDISPLAY_DEVICEW info = get_ptr(&args);
+    DWORD flags = get_ulong(&args);
+    UNICODE_STRING device;
+
+    return NtUserEnumDisplayDevices(unicode_str_32to64(&device, device32), index, info, flags);
+}
+
+NTSTATUS WINAPI wow64_NtUserEnumDisplaySettings(UINT *args)
+{
+    UNICODE_STRING32 *device32 = get_ptr(&args);
+    DWORD mode = get_ulong(&args);
+    LPDEVMODEW devmode = get_ptr(&args);
+    DWORD flags = get_ulong(&args);
+    UNICODE_STRING device;
+
+    return NtUserEnumDisplaySettings(unicode_str_32to64(&device, device32), mode, devmode, flags);
+}
+
+/* Desktops and window stations */
+NTSTATUS WINAPI wow64_NtUserCreateDesktop(UINT *args)
+{
+    OBJECT_ATTRIBUTES32 *attr32 = get_ptr(&args);
+    UNICODE_STRING32 *device32 = get_ptr(&args);
+    LPDEVMODEW devmode = get_ptr(&args);
+    DWORD flags = get_ulong(&args);
+    ACCESS_MASK access = get_ulong(&args);
+    OBJECT_ATTRIBUTES64 attr;
+    UNICODE_STRING device;
+
+    return HandleToUlong(NtUserCreateDesktop(objattr_32to64(&attr, attr32),
+                                             unicode_str_32to64(&device, device32),
+                                             devmode, flags, access));
+}
+
+NTSTATUS WINAPI wow64_NtUserOpenDesktop(UINT *args)
+{
+    OBJECT_ATTRIBUTES32 *attr32 = get_ptr(&args);
+    DWORD flags = get_ulong(&args);
+    ACCESS_MASK access = get_ulong(&args);
+    OBJECT_ATTRIBUTES64 attr;
+
+    return HandleToUlong(NtUserOpenDesktop(objattr_32to64(&attr, attr32), flags, access));
+}
+
+NTSTATUS WINAPI wow64_NtUserCreateWindowStation(UINT *args)
+{
+    OBJECT_ATTRIBUTES32 *attr32 = get_ptr(&args);
+    ACCESS_MASK access = get_ulong(&args);
+    DWORD unknown2 = get_ulong(&args);
+    DWORD unknown3 = get_ulong(&args);
+    DWORD unknown4 = get_ulong(&args);
+    DWORD unknown5 = get_ulong(&args);
+    DWORD unknown6 = get_ulong(&args);
+    OBJECT_ATTRIBUTES64 attr;
+
+    return HandleToUlong(NtUserCreateWindowStation(objattr_32to64(&attr, attr32), access,
+                                                   unknown2, unknown3, unknown4, unknown5, unknown6));
+}
+
+NTSTATUS WINAPI wow64_NtUserOpenWindowStation(UINT *args)
+{
+    OBJECT_ATTRIBUTES32 *attr32 = get_ptr(&args);
+    ACCESS_MASK access = get_ulong(&args);
+    OBJECT_ATTRIBUTES64 attr;
+
+    return HandleToUlong(NtUserOpenWindowStation(objattr_32to64(&attr, attr32), access));
+}
+
+/* A LUID and a SID have no pointers */
+NTSTATUS WINAPI wow64_NtUserSetWindowStationUser(UINT *args)
+{
+    HWINSTA station = get_handle(&args);
+    PLUID luid = get_ptr(&args);
+    PSID sid = get_ptr(&args);
+    DWORD size = get_ulong(&args);
+
+    return NtUserSetWindowStationUser(station, luid, sid, size);
+}
+
+/* Clipboard */
+typedef struct
+{
+    UINT uFmtRet;
+    BOOL fGlobalHandle;
+    ULONG hLocale; /* or hPalette */
+} GETCLIPBDATA32;
+
+C_ASSERT(sizeof(GETCLIPBDATA32) == 12);
+C_ASSERT(sizeof(GETCLIPBDATA) == 16);
+C_ASSERT(sizeof(SETCLIPBDATA) == 8);
+
+NTSTATUS WINAPI wow64_NtUserGetClipboardData(UINT *args)
+{
+    UINT format = get_ulong(&args);
+    GETCLIPBDATA32 *info32 = get_ptr(&args);
+    GETCLIPBDATA info;
+    HANDLE ret;
+
+    if (!info32) return HandleToUlong(NtUserGetClipboardData(format, NULL));
+    /* win32k only writes hLocale or hPalette when there is one */
+    info.uFmtRet = info32->uFmtRet;
+    info.fGlobalHandle = info32->fGlobalHandle;
+    info.hLocale = LongToHandle(info32->hLocale);
+    ret = NtUserGetClipboardData(format, &info);
+    info32->uFmtRet = info.uFmtRet;
+    info32->fGlobalHandle = info.fGlobalHandle;
+    info32->hLocale = HandleToUlong(info.hLocale);
+    return HandleToUlong(ret);
+}
+
+NTSTATUS WINAPI wow64_NtUserSetClipboardData(UINT *args)
+{
+    UINT format = get_ulong(&args);
+    HANDLE data = get_handle(&args);
+    PSETCLIPBDATA info = get_ptr(&args);
+
+    return HandleToUlong(NtUserSetClipboardData(format, data, info));
+}
+
+/* The class menu name and the class atom are set through a UNICODE_STRING, or a number */
+NTSTATUS WINAPI wow64_NtUserSetClassLong(UINT *args)
+{
+    HWND hwnd = get_handle(&args);
+    INT offset = get_ulong(&args);
+    ULONG value32 = get_ulong(&args);
+    BOOL ansi = get_ulong(&args);
+    UNICODE_STRING str;
+
+    if ((offset == GCW_ATOM || offset == GCLP_MENUNAME) && !IS_INTRESOURCE(value32))
+    {
+        /* NtUserSetClassLong only has 32 bits for the address of the structure */
+        return (ULONG)NtUserSetClassLongPtr(hwnd, offset,
+                                            (ULONG_PTR)unicode_str_32to64(&str, ULongToPtr(value32)), ansi);
+    }
+    return NtUserSetClassLong(hwnd, offset, value32, ansi);
+}
+
+typedef struct
+{
+    ATOM Atom;
+    ULONG Data;
+} PROPLISTITEM32;
+
+C_ASSERT(sizeof(PROPLISTITEM32) == 8);
+C_ASSERT(sizeof(PROPLISTITEM) == 16);
+
+/* The size of the buffer is in bytes. The last argument gets the bytes needed if there is no buffer,
+ * and the number of entries written if there is one. */
+NTSTATUS WINAPI wow64_NtUserBuildPropList(UINT *args)
+{
+    HWND hwnd = get_handle(&args);
+    PROPLISTITEM32 *items32 = get_ptr(&args);
+    DWORD size32 = get_ulong(&args);
+    DWORD *needed = get_ptr(&args);
+    PROPLISTITEM *items = NULL;
+    DWORD count = size32 / sizeof(*items32), result = 0, i;
+    NTSTATUS status;
+
+    if (!items32)
+    {
+        status = NtUserBuildPropList(hwnd, NULL, 0, &result);
+        if (NT_SUCCESS(status) && needed) *needed = result / sizeof(*items) * sizeof(*items32);
+        return status;
+    }
+
+    /* Not a whole number of entries: win32k refuses it, if it does not refuse the window first */
+    if (!count || size32 % sizeof(*items32) || count > MAXLONG / sizeof(*items))
+        return NtUserBuildPropList(hwnd, items32, 1, NULL);
+    if (!(items = Wow64AllocateTemp(count * sizeof(*items)))) return STATUS_NO_MEMORY;
+
+    status = NtUserBuildPropList(hwnd, items, count * sizeof(*items), &result);
+    if (!NT_SUCCESS(status)) return status;
+
+    for (i = 0; i < result && i < count; i++)
+    {
+        items32[i].Atom = items[i].Atom;
+        items32[i].Data = HandleToUlong(items[i].Data);
+    }
+    if (needed) *needed = result;
+    return status;
+}
+
+NTSTATUS WINAPI wow64_NtUserGetKeyboardLayoutName(UINT *args)
+{
+    UNICODE_STRING32 *name32 = get_ptr(&args);
+    UNICODE_STRING name;
+    BOOL ret;
+
+    ret = NtUserGetKeyboardLayoutName(unicode_str_32to64(&name, name32));
+    if (ret) name32->Length = name.Length;
+    return ret;
+}
+
+NTSTATUS WINAPI wow64_NtUserRegisterUserApiHook(UINT *args)
+{
+    UNICODE_STRING32 *module32 = get_ptr(&args);
+    UNICODE_STRING32 *function32 = get_ptr(&args);
+    DWORD unknown3 = get_ulong(&args);
+    DWORD unknown4 = get_ulong(&args);
+    UNICODE_STRING module, function;
+
+    return NtUserRegisterUserApiHook(unicode_str_32to64(&module, module32),
+                                     unicode_str_32to64(&function, function32),
+                                     unknown3, unknown4);
+}

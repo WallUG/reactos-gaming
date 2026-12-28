@@ -61,6 +61,58 @@ static inline UNICODE_STRING *unicode_str_32to64(UNICODE_STRING *str, const UNIC
     return str;
 }
 
+typedef struct
+{
+    ULONG Length;
+    ULONG RootDirectory;
+    ULONG ObjectName;
+    ULONG Attributes;
+    ULONG SecurityDescriptor;
+    ULONG SecurityQualityOfService;
+} OBJECT_ATTRIBUTES32;
+
+C_ASSERT(sizeof(OBJECT_ATTRIBUTES32) == 0x18);
+
+/* OBJECT_ATTRIBUTES with what it points to that also changes size */
+typedef struct
+{
+    OBJECT_ATTRIBUTES attr;
+    UNICODE_STRING name;
+    SECURITY_DESCRIPTOR sd;
+} OBJECT_ATTRIBUTES64;
+
+/* A self-relative descriptor is the same in both modes; an absolute one holds pointers */
+static inline SECURITY_DESCRIPTOR *secdesc_32to64(SECURITY_DESCRIPTOR *sd, const SECURITY_DESCRIPTOR_RELATIVE *sd32)
+{
+    const UCHAR *base = (const UCHAR *)sd32;
+
+    if (!sd32) return NULL;
+    if (sd32->Control & SE_SELF_RELATIVE) return (SECURITY_DESCRIPTOR *)base;
+    sd->Revision = sd32->Revision;
+    sd->Sbz1 = sd32->Sbz1;
+    sd->Control = sd32->Control;
+    sd->Owner = ULongToPtr(sd32->Owner);
+    sd->Group = ULongToPtr(sd32->Group);
+    sd->Sacl = ULongToPtr(sd32->Sacl);
+    sd->Dacl = ULongToPtr(sd32->Dacl);
+    return sd;
+}
+
+static inline OBJECT_ATTRIBUTES *objattr_32to64(OBJECT_ATTRIBUTES64 *out, const OBJECT_ATTRIBUTES32 *attr32)
+{
+    RtlZeroMemory(out, sizeof(*out));
+    if (!attr32) return NULL;
+    /* Left with a length of 0, the kernel refuses it as it does the 32-bit one */
+    if (attr32->Length != sizeof(*attr32)) return &out->attr;
+    out->attr.Length = sizeof(out->attr);
+    out->attr.RootDirectory = LongToHandle(attr32->RootDirectory);
+    out->attr.ObjectName = unicode_str_32to64(&out->name, ULongToPtr(attr32->ObjectName));
+    out->attr.Attributes = attr32->Attributes;
+    out->attr.SecurityDescriptor = secdesc_32to64(&out->sd, ULongToPtr(attr32->SecurityDescriptor));
+    out->attr.SecurityQualityOfService = ULongToPtr(attr32->SecurityQualityOfService);
+    return &out->attr;
+}
+
 /* The last error of the 32-bit thread (TEB32->LastErrorValue) */
 static inline void set_last_error32(DWORD error)
 {
