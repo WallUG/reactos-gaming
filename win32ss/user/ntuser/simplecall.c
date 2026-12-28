@@ -590,6 +590,31 @@ NtUserCallTwoParam(
             break;
         }
 
+        case TWOPARAM_ROUTINE_ROS_GETCALLPROCINFO:
+        {
+            WNDPROC_INFO ProcInfo;
+            ROS_CALLPROCINFO Info = { 0 };
+
+            Ret = UserGetCallProcInfo((HANDLE)Param1, &ProcInfo);
+            if (!Ret)
+                break;
+
+            Info.WindowProc = (ULONG_PTR)ProcInfo.WindowProc;
+            Info.IsUnicode = ProcInfo.IsUnicode;
+            _SEH2_TRY
+            {
+                ProbeForWrite((PVOID)Param2, sizeof(Info), sizeof(ULONG));
+                RtlCopyMemory((PVOID)Param2, &Info, sizeof(Info));
+            }
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            {
+                SetLastNtError(_SEH2_GetExceptionCode());
+                Ret = FALSE;
+            }
+            _SEH2_END;
+            break;
+        }
+
         case TWOPARAM_ROUTINE_REDRAWTITLE:
         {
             Window = UserGetWindowObject((HWND)Param1);
@@ -986,6 +1011,52 @@ NtUserCallHwnd(
     return 0;
 }
 
+/*
+ * The window procedure that SendMessage can call without going through win32k,
+ * on the same conditions as in user32: a window of the calling thread, without
+ * WH_CALLWNDPROC hooks nor a procedure on the server side. A 32-bit user32
+ * cannot check them.
+ */
+static DECLSPEC_NOINLINE BOOL
+IntGetDirectSendProc(HWND hWnd, PROS_DIRECTSENDPROC UserInfo)
+{
+    const ULONG Hooks = HOOKID_TO_FLAG(WH_CALLWNDPROC) | HOOKID_TO_FLAG(WH_CALLWNDPROCRET);
+    ROS_DIRECTSENDPROC Info = { 0 };
+    PTHREADINFO pti;
+    PWND Window;
+    BOOL Ret = FALSE;
+
+    UserEnterShared();
+    pti = PsGetCurrentThreadWin32Thread();
+    Window = UserGetWindowObject(hWnd);
+    if (Window && Window->head.pti == pti &&
+        !(Window->state & WNDS_SERVERSIDEWINDOWPROC) &&
+        !(pti->fsHooks & Hooks) &&
+        !(pti->pDeskInfo && (pti->pDeskInfo->fsHooks & Hooks)))
+    {
+        Info.WindowProc = (ULONG_PTR)Window->lpfnWndProc;
+        Info.IsAnsi = !Window->Unicode;
+        Ret = TRUE;
+    }
+    UserLeave();
+
+    if (Ret)
+    {
+        _SEH2_TRY
+        {
+            ProbeForWrite(UserInfo, sizeof(Info), sizeof(ULONG));
+            RtlCopyMemory(UserInfo, &Info, sizeof(Info));
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            Ret = FALSE;
+        }
+        _SEH2_END;
+    }
+
+    return Ret;
+}
+
 DWORD
 APIENTRY
 NtUserCallHwndParam(
@@ -1087,6 +1158,64 @@ NtUserCallHwndParam(
             }
             return Ret;
         }
+
+        case HWNDPARAM_ROUTINE_ROS_GETWINDOWINFO:
+        {
+            PWND Window;
+            ROS_WINDOWINFO Info = { { 0 } };
+            BOOL Ret = FALSE;
+
+            UserEnterShared();
+            Window = UserGetWindowObject(hWnd);
+            if (Window)
+            {
+                Info.rcWindow = Window->rcWindow;
+                Info.rcClient = Window->rcClient;
+                Info.style = Window->style;
+                Info.ExStyle = Window->ExStyle;
+                Info.state = Window->state;
+                Info.state2 = Window->state2;
+                Info.atomClassName = Window->pcls ? Window->pcls->atomClassName : 0;
+                Info.fnid = Window->fnid;
+                Info.hImc = HandleToUlong(Window->hImc);
+                Info.hrgnClip = HandleToUlong(Window->hrgnClip);
+                Info.hModule = (ULONG_PTR)Window->hModule;
+                Ret = TRUE;
+            }
+            UserLeave();
+
+            if (Ret)
+            {
+                _SEH2_TRY
+                {
+                    ProbeForWrite((PVOID)Param, sizeof(Info), sizeof(ULONG));
+                    RtlCopyMemory((PVOID)Param, &Info, sizeof(Info));
+                }
+                _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+                {
+                    SetLastNtError(_SEH2_GetExceptionCode());
+                    Ret = FALSE;
+                }
+                _SEH2_END;
+            }
+            return Ret;
+        }
+
+        case HWNDPARAM_ROUTINE_ROS_GETPROP:
+        {
+            PWND Window;
+            HANDLE Data = NULL;
+
+            UserEnterShared();
+            Window = UserGetWindowObject(hWnd);
+            if (Window)
+                Data = UserGetProp(Window, LOWORD(Param), !!(Param & ROS_GETPROP_SYSTEM));
+            UserLeave();
+            return (DWORD_PTR)Data;
+        }
+
+        case HWNDPARAM_ROUTINE_ROS_GETDIRECTSENDPROC:
+            return IntGetDirectSendProc(hWnd, (PROS_DIRECTSENDPROC)Param);
 
         case HWNDPARAM_ROUTINE_ROS_GETCLASSLONGA:
         case HWNDPARAM_ROUTINE_ROS_GETCLASSLONGW:

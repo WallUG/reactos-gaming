@@ -1755,15 +1755,59 @@ enum SimpleCallRoutines
     HWND_ROUTINE_ROS_ISWINDOWVISIBLE,
     HWND_ROUTINE_ROS_ISWINDOWUNICODE,
     HWND_ROUTINE_ROS_GETLASTACTIVEPOPUP,
-    HWNDPARAM_ROUTINE_ROS_GETWINDOWWORD
+    HWNDPARAM_ROUTINE_ROS_GETWINDOWWORD,
+    HWNDPARAM_ROUTINE_ROS_GETWINDOWINFO
 };
 
 /* Class queries of the 32-bit (WoW64) user32, answered by win32k */
 #define HWNDPARAM_ROUTINE_ROS_GETCLASSLONGA 0x1008
 #define HWNDPARAM_ROUTINE_ROS_GETCLASSLONGW 0x1009
 #define HWNDPARAM_ROUTINE_ROS_GETCLASSWORD 0x100a
-/* LiberNT number (b82d2e11a6b): the menu a 32-bit user32 cannot read */
+/* LiberNT numbers: the rest of the structures that a 32-bit user32 cannot read */
+#define TWOPARAM_ROUTINE_ROS_GETCALLPROCINFO 0x1006
+#define HWNDPARAM_ROUTINE_ROS_GETDIRECTSENDPROC 0x100b
 #define TWOPARAM_ROUTINE_ROS_QUERYMENU 0x100e
+/* The atom, and ROS_GETPROP_SYSTEM for the properties of win32k */
+#define HWNDPARAM_ROUTINE_ROS_GETPROP 0x1020
+#define ROS_GETPROP_SYSTEM 0x10000
+
+/* These have the same layout in 32 and in 64 bits */
+typedef struct _ROS_WINDOWINFO
+{
+    RECT rcWindow;
+    RECT rcClient;
+    DWORD style;
+    DWORD ExStyle;
+    DWORD state;
+    DWORD state2;
+    ATOM atomClassName;
+    WORD fnid;
+    ULONG hImc;
+    ULONG hrgnClip;
+    ULONG Reserved;
+    ULONGLONG hModule;
+} ROS_WINDOWINFO, *PROS_WINDOWINFO;
+
+C_ASSERT(sizeof(ROS_WINDOWINFO) == 72);
+C_ASSERT(FIELD_OFFSET(ROS_WINDOWINFO, hModule) == 64);
+
+typedef struct _ROS_CALLPROCINFO
+{
+    ULONGLONG WindowProc;
+    ULONG IsUnicode;
+    ULONG Reserved;
+} ROS_CALLPROCINFO, *PROS_CALLPROCINFO;
+
+C_ASSERT(sizeof(ROS_CALLPROCINFO) == 16);
+
+typedef struct _ROS_DIRECTSENDPROC
+{
+    ULONGLONG WindowProc;
+    ULONG IsAnsi;
+    ULONG Reserved;
+} ROS_DIRECTSENDPROC, *PROS_DIRECTSENDPROC;
+
+C_ASSERT(sizeof(ROS_DIRECTSENDPROC) == 16);
 
 typedef struct _ROS_MENUQUERY
 {

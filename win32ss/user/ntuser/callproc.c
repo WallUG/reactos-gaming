@@ -69,11 +69,12 @@ UserGetCallProcInfo(IN HANDLE hCallProc,
         return FALSE;
     }
 
-/* Use Handle pEntry->ppi!
-    if (CallProc->pi != GetW32ProcessInfo())
+    /* The procedure is an address of the process that made the handle */
+    if (CallProc->head.hTaskWow != (DWORD_PTR)GetW32ProcessInfo() || UserObjectInDestroy(hCallProc))
     {
+        EngSetLastError(ERROR_INVALID_HANDLE);
         return FALSE;
-    }*/
+    }
 
     wpInfo->WindowProc = CallProc->pfnClientPrevious;
     wpInfo->IsUnicode = !!(CallProc->wType & UserGetCPDA2U);
