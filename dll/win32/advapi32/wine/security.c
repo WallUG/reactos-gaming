@@ -364,6 +364,9 @@ AdjustTokenGroups(HANDLE TokenHandle,
        return FALSE;
     }
 
+    /* AdjustTokenGroups is documented to do this */
+    SetLastError(Status == STATUS_NOT_ALL_ASSIGNED ? ERROR_NOT_ALL_ASSIGNED : ERROR_SUCCESS);
+
     return TRUE;
 }
 

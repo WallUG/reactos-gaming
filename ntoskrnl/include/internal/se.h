@@ -53,6 +53,7 @@ typedef struct _OBJECT_TYPE_LIST_INTERNAL
     GUID ObjectTypeGuid;
     USHORT Level;
     ACCESS_CHECK_RIGHTS ObjectAccessRights;
+    ACCESS_MASK UnrestrictedAccessRights;
 } OBJECT_TYPE_LIST_INTERNAL, *POBJECT_TYPE_LIST_INTERNAL;
 
 typedef enum _ACCESS_CHECK_RIGHT_TYPE

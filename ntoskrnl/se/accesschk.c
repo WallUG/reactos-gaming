@@ -1148,11 +1148,25 @@ SepAccessCheckWorker(
                                &AccessCheckRights);
 
         /*
-         * Perform further access checks if this token
-         * has restricted SIDs.
+         * Perform further access checks if this token has restricted SIDs.
+         * They get an answer of their own, and the token can only do what
+         * is in both.
          */
         if (SeTokenIsRestricted(Token))
         {
+            ACCESS_MASK UnrestrictedAccess = AccessCheckRights.GrantedAccessRights;
+
+            RtlZeroMemory(&AccessCheckRights, sizeof(AccessCheckRights));
+            for (ObjectTypeIndex = 0;
+                 ObjectTypeList && (ObjectTypeIndex < ObjectTypeListLength);
+                 ObjectTypeIndex++)
+            {
+                ObjectTypeList[ObjectTypeIndex].UnrestrictedAccessRights =
+                    ObjectTypeList[ObjectTypeIndex].ObjectAccessRights.GrantedAccessRights;
+                RtlZeroMemory(&ObjectTypeList[ObjectTypeIndex].ObjectAccessRights,
+                              sizeof(ObjectTypeList[ObjectTypeIndex].ObjectAccessRights));
+            }
+
             SepAnalyzeAcesFromDacl(AccessCheckMaximum,
                                    0,
                                    Dacl,
@@ -1165,6 +1179,15 @@ SepAccessCheckWorker(
                                    ObjectTypeListLength,
                                    UseResultList,
                                    &AccessCheckRights);
+
+            AccessCheckRights.GrantedAccessRights &= UnrestrictedAccess;
+            for (ObjectTypeIndex = 0;
+                 ObjectTypeList && (ObjectTypeIndex < ObjectTypeListLength);
+                 ObjectTypeIndex++)
+            {
+                ObjectTypeList[ObjectTypeIndex].ObjectAccessRights.GrantedAccessRights &=
+                    ObjectTypeList[ObjectTypeIndex].UnrestrictedAccessRights;
+            }
         }
 
         /* The caller did not provide an object type list, check access only for that object */

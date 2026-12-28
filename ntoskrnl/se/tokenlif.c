@@ -1107,7 +1107,7 @@ SepPerformTokenFiltering(
      * Insert the restricted SIDs into the token on
      * the request by the caller.
      */
-    if (RestrictedSidsIntoToken != NULL)
+    if (RestrictedSidsIntoToken != NULL && RestrictedSidsCount != 0)
     {
         for (RestrictedSidsInList = 0; RestrictedSidsInList < RestrictedSidsCount; RestrictedSidsInList++)
         {
@@ -1121,6 +1121,40 @@ SepPerformTokenFiltering(
             }
         }
 
+    }
+
+    if (RestrictedSidsIntoToken != NULL && RestrictedSidsCount != 0 && AccessToken->RestrictedSidCount != 0)
+    {
+        /*
+         * The token is restricted already, and it can only get narrower:
+         * it keeps what is in both lists.
+         */
+        ULONG Kept = 0;
+
+        for (RestrictedSidsInToken = 0; RestrictedSidsInToken < AccessToken->RestrictedSidCount; RestrictedSidsInToken++)
+        {
+            for (RestrictedSidsInList = 0; RestrictedSidsInList < RestrictedSidsCount; RestrictedSidsInList++)
+            {
+                if (RtlEqualSid(AccessToken->RestrictedSids[RestrictedSidsInToken].Sid,
+                                RestrictedSidsIntoToken[RestrictedSidsInList].Sid))
+                {
+                    AccessToken->RestrictedSids[Kept++] = AccessToken->RestrictedSids[RestrictedSidsInToken];
+                    break;
+                }
+            }
+        }
+
+        if (Kept == 0)
+        {
+            DPRINT1("SepPerformTokenFiltering(): No restricted SID is left in the token!\n");
+            Status = STATUS_INVALID_PARAMETER;
+            goto Quit;
+        }
+
+        AccessToken->RestrictedSidCount = Kept;
+    }
+    else if (RestrictedSidsIntoToken != NULL && RestrictedSidsCount != 0)
+    {
         /*
          * Ensure that the token can hold the restricted SIDs
          * (the variable length is calculated at the beginning
@@ -1334,8 +1368,8 @@ SepPerformTokenFiltering(
             for (GroupsInList = 0; GroupsInList < RegularGroupsSidCount; GroupsInList++)
             {
                 /* Does this group SID exist in the token? */
-                if (RtlEqualSid(&AccessToken->UserAndGroups[GroupsInToken].Sid,
-                                &SidsToBeDisabled[GroupsInList].Sid))
+                if (RtlEqualSid(AccessToken->UserAndGroups[GroupsInToken].Sid,
+                                SidsToBeDisabled[GroupsInList].Sid))
                 {
                     /* Mark that we found it */
                     FoundGroup = TRUE;
@@ -1359,7 +1393,7 @@ SepPerformTokenFiltering(
                  * away TOKEN_HAS_ADMIN_GROUP flag from the token.
                  */
                 if (RtlEqualSid(SeAliasAdminsSid,
-                                &AccessToken->UserAndGroups[GroupsInToken].Sid))
+                                AccessToken->UserAndGroups[GroupsInToken].Sid))
                 {
                     AccessToken->TokenFlags &= ~TOKEN_HAS_ADMIN_GROUP;
                 }
@@ -1379,13 +1413,16 @@ SepPerformTokenFiltering(
                  * taking away SE_GROUP_ENABLED_BY_DEFAULT and
                  * SE_GROUP_ENABLED attributes and assign
                  * SE_GROUP_USE_FOR_DENY_ONLY. This renders
-                 * SID a "Deny only" SID.
+                 * SID a "Deny only" SID. It cannot be mandatory
+                 * nor own anything either.
                  */
-                AccessToken->UserAndGroups[GroupsInToken].Attributes &= ~(SE_GROUP_ENABLED | SE_GROUP_ENABLED_BY_DEFAULT);
+                AccessToken->UserAndGroups[GroupsInToken].Attributes &= ~(SE_GROUP_MANDATORY |
+                                                                          SE_GROUP_ENABLED |
+                                                                          SE_GROUP_ENABLED_BY_DEFAULT |
+                                                                          SE_GROUP_OWNER);
                 AccessToken->UserAndGroups[GroupsInToken].Attributes |= SE_GROUP_USE_FOR_DENY_ONLY;
 
-                /* Adjust the index and continue with the next group */
-                GroupsInToken--;
+                /* The group stays in the token: continue with the next one */
                 FoundGroup = FALSE;
                 continue;
             }
