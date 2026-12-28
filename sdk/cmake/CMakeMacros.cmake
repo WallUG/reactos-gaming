@@ -863,13 +863,21 @@ function(create_registry_hives)
             ${CMAKE_BINARY_DIR}/boot/bootdata/livecd/nt6regtest_utf16.inf)
     endif()
 
+    # The LiveCD has no setup to import the sections for one architecture, such
+    # as [AddReg.NTamd64] in hivesys.inf
+    if(ARCH STREQUAL "i386")
+        set(_inf_arch x86)
+    else()
+        set(_inf_arch ${ARCH})
+    endif()
+
     add_custom_command(
         OUTPUT ${CMAKE_BINARY_DIR}/boot/bootdata/system
                ${CMAKE_BINARY_DIR}/boot/bootdata/software
                ${CMAKE_BINARY_DIR}/boot/bootdata/default
                ${CMAKE_BINARY_DIR}/boot/bootdata/sam
                ${CMAKE_BINARY_DIR}/boot/bootdata/security
-        COMMAND native-mkhive -h:SYSTEM,SOFTWARE,DEFAULT,SAM,SECURITY -d:${CMAKE_BINARY_DIR}/boot/bootdata ${_livecd_inf_files}
+        COMMAND native-mkhive -h:SYSTEM,SOFTWARE,DEFAULT,SAM,SECURITY -a:${_inf_arch} -d:${CMAKE_BINARY_DIR}/boot/bootdata ${_livecd_inf_files}
         DEPENDS native-mkhive ${_livecd_inf_files})
 
     add_custom_target(livecd_hives

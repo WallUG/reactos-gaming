@@ -488,10 +488,12 @@ registry_callback(HINF hInf, PCWSTR Section, BOOL Delete)
 
 
 BOOL
-ImportRegistryFile(PCHAR FileName)
+ImportRegistryFile(PCHAR FileName, PCSTR Architecture)
 {
     HINF hInf;
     ULONG ErrorLine;
+    WCHAR ArchSection[32];
+    size_t i, Length;
 
     /* Load inf file from install media. */
     if (InfHostOpenFile(&hInf, FileName, 0, &ErrorLine) != 0)
@@ -512,6 +514,32 @@ ImportRegistryFile(PCHAR FileName)
         DPRINT1("registry_callback() for AddReg failed\n");
         InfHostCloseFile(hInf);
         return FALSE;
+    }
+
+    /* The setup also imports the section for the target architecture */
+    if (Architecture && *Architecture)
+    {
+        static const CHAR Prefix[] = "AddReg.NT";
+
+        Length = strlen(Architecture);
+        if (sizeof(Prefix) + Length > sizeof(ArchSection) / sizeof(ArchSection[0]))
+        {
+            DPRINT1("The architecture name is too long: %s\n", Architecture);
+            InfHostCloseFile(hInf);
+            return FALSE;
+        }
+
+        for (i = 0; i < sizeof(Prefix) - 1; i++)
+            ArchSection[i] = Prefix[i];
+        for (i = 0; i <= Length; i++)
+            ArchSection[sizeof(Prefix) - 1 + i] = Architecture[i];
+
+        if (!registry_callback(hInf, ArchSection, FALSE))
+        {
+            DPRINT1("registry_callback() for AddReg.NT%s failed\n", Architecture);
+            InfHostCloseFile(hInf);
+            return FALSE;
+        }
     }
 
     InfHostCloseFile(hInf);
