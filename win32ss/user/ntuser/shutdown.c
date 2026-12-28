@@ -261,8 +261,13 @@ UserInitiateShutdown(IN PETHREAD Thread,
         }
     }
 
-    /* If the caller is not Winlogon, possibly notify it to perform the real shutdown */
-    if (PsGetThreadProcessId(Thread) != gpidLogon)
+    /*
+     * If the caller is not Winlogon, possibly notify it to perform the real shutdown.
+     * Winlogon also calls ExitWindowsEx without its flag on behalf of a program that
+     * uses InitiateSystemShutdown: it has to log off the user first as well, or else
+     * the services would go away before the programs.
+     */
+    if (PsGetThreadProcessId(Thread) != gpidLogon || !(Flags & EWX_CALLER_WINLOGON))
     {
         // FIXME: HACK!! Do more checks!!
         TRACE("UserInitiateShutdown: Notify Winlogon for shutdown\n");
