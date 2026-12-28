@@ -2,7 +2,30 @@
 add_subdirectory(packages)
 
 # Setup settings file
-add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/txtsetup.sif DESTINATION reactos NO_CAB FOR bootcd regtest)
+set(_txtsetup ${CMAKE_CURRENT_SOURCE_DIR}/txtsetup.sif)
+if(NT6_STORPORT_LIBERNT)
+    # stornvme.sys only exists with this option: text mode setup has to load it,
+    # to copy it and to know which device it is for
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${_txtsetup})
+    file(READ ${_txtsetup} _txtsetup_data)
+    foreach(_edit
+            "\nstorport.sys =|\nstornvme.sys = 1,,,,,,x,4,,,,1,4\nstorport.sys ="
+            "\n*PNP0600 = atapi|\nPCI\\CC_010802 = stornvme\n*PNP0600 = atapi"
+            "\nstorahci = storahci.sys|\nstorahci = storahci.sys\nstornvme = stornvme.sys")
+        string(REPLACE "|" ";" _edit "${_edit}")
+        list(GET _edit 0 _old)
+        list(GET _edit 1 _new)
+        string(FIND "${_txtsetup_data}" "${_old}" _found)
+        if(_found EQUAL -1)
+            message(FATAL_ERROR "txtsetup.sif: '${_old}' not found, cannot add stornvme.sys")
+        endif()
+        string(REPLACE "${_old}" "${_new}" _txtsetup_data "${_txtsetup_data}")
+    endforeach()
+    set(_txtsetup ${CMAKE_CURRENT_BINARY_DIR}/txtsetup.sif)
+    string(REPLACE "\n" "\r\n" _txtsetup_data "${_txtsetup_data}")
+    file(GENERATE OUTPUT ${_txtsetup} CONTENT "${_txtsetup_data}")
+endif()
+add_cd_file(FILE ${_txtsetup} DESTINATION reactos NO_CAB FOR bootcd regtest)
 
 add_custom_target(converted_caroots_inf DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/caroots.inf)
 utf16le_convert(${CMAKE_CURRENT_SOURCE_DIR}/caroots.inf ${CMAKE_CURRENT_BINARY_DIR}/caroots.inf)

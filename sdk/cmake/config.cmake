@@ -149,6 +149,14 @@ cmake_dependent_option(WOW64_I386_RUNTIME
 # adapter and the native Direct3D 10-12 runtimes, instead of the WDDM 1.x one of
 # drivers/wddm, which is where the NVIDIA 365.19 driver runs.
 option(NT6_WDDM_LIBERNT "Build the WDDM 3.2 graphics stack from LiberNT." OFF)
+# Drivers and programs of LiberNT that replace the ones of ReactOS. The i386 build
+# keeps the configuration validated on the real PC.
+if(ARCH STREQUAL "amd64")
+    set(_libernt_drivers ON)
+else()
+    set(_libernt_drivers OFF)
+endif()
+option(NT6_STORPORT_LIBERNT "Build storport from LiberNT and its NVM Express miniport." ${_libernt_drivers})
 # The amd64 ntoskrnl.exe and hal.dll are the multiprocessor ones, like in every
 # Windows x64 since Vista. /NUMPROC=1 in the boot options stays with one processor.
 option(NT6_AMD64_SMP "Build ntoskrnl.exe and hal.dll of amd64 with multiprocessor support." ON)
