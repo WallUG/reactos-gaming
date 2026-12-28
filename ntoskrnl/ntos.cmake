@@ -17,6 +17,24 @@ if(NOT DEFINED NEWCC)
     set(NEWCC FALSE)
 endif()
 
+# The drivers of the WDDM 3.2 stack import routines newer than NT 6.0. They are
+# exported only for them: a driver may tell the system apart by its exports.
+set(_ntos_spec ${REACTOS_SOURCE_DIR}/ntoskrnl/ntoskrnl.spec)
+if(NT6_WDDM_LIBERNT)
+    set(_nt10_spec ${REACTOS_SOURCE_DIR}/ntoskrnl/nt10/nt10.spec)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${_ntos_spec} ${_nt10_spec})
+    file(READ ${_ntos_spec} _ntos_spec_text)
+    file(READ ${_nt10_spec} _nt10_spec_text)
+    set(_ntos_spec ${CMAKE_CURRENT_BINARY_DIR}/ntoskrnl_nt10.spec)
+    file(GENERATE OUTPUT ${_ntos_spec} CONTENT "${_ntos_spec_text}\n${_nt10_spec_text}")
+    list(APPEND SOURCE
+        ${REACTOS_SOURCE_DIR}/ntoskrnl/inbv/inbvgop.c
+        ${REACTOS_SOURCE_DIR}/ntoskrnl/nt10/ntosnt10.c)
+    set(NTOS_NT10_LIB ntoskrnl_nt10)
+    add_definitions(-DNT6_WDDM_LIBERNT=1)
+endif()
+file(RELATIVE_PATH NTOSKRNL_SPEC ${CMAKE_CURRENT_SOURCE_DIR} ${_ntos_spec})
+
 if(NEWCC)
     add_definitions(-DNEWCC)
     list(APPEND SOURCE

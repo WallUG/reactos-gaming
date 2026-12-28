@@ -300,6 +300,10 @@ typedef struct _QUERY_INTERFACE {
   USHORT Version;
   PINTERFACE Interface;
   PVOID InterfaceSpecificData;
+#if defined(DXGKDDI_INTERFACE_VERSION) && (DXGKDDI_INTERFACE_VERSION >= 0x5023)
+  /* Since WDDM 1.3, but the WDDM 1.x graphics kernel does not fill it in */
+  ULONG DeviceUid;
+#endif
 } QUERY_INTERFACE, *PQUERY_INTERFACE;
 
 typedef VP_STATUS

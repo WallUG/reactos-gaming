@@ -18,6 +18,7 @@ typedef int CM_RESOURCE_TYPE;
 #define CmResourceTypeDevicePrivate     129
 #define CmResourceTypePcCardConfig      130
 #define CmResourceTypeMfCardConfig      131
+#define CmResourceTypeConnection        132
 
 /* KEY_VALUE_Xxx.Type */
 #define REG_NONE                           0
@@ -215,6 +216,16 @@ typedef struct _CM_PARTIAL_RESOURCE_DESCRIPTOR {
       PHYSICAL_ADDRESS Start;
       ULONG Length64;
     } Memory64;
+#endif
+#if (NTDDI_VERSION >= NTDDI_WIN8)
+    struct {
+      UCHAR Class;
+      UCHAR Type;
+      UCHAR Reserved1;
+      UCHAR Reserved2;
+      ULONG IdLowPart;
+      ULONG IdHighPart;
+    } Connection;
 #endif
   } u;
 } CM_PARTIAL_RESOURCE_DESCRIPTOR, *PCM_PARTIAL_RESOURCE_DESCRIPTOR;

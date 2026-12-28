@@ -145,5 +145,9 @@ cmake_dependent_option(ENABLE_WOW64 "Whether to build the 32-bit WoW64 subsystem
 cmake_dependent_option(WOW64_I386_RUNTIME
                        "Whether this i386 build provides the 32-bit guest half of WoW64." OFF
                        "ARCH STREQUAL i386" OFF)
+# The WDDM 3.2 graphics kernel of LiberNT (drivers/directx), with its software
+# adapter and the native Direct3D 10-12 runtimes, instead of the WDDM 1.x one of
+# drivers/wddm, which is where the NVIDIA 365.19 driver runs.
+option(NT6_WDDM_LIBERNT "Build the WDDM 3.2 graphics stack from LiberNT." OFF)
 option(NT6_PRODUCT_VERSION "Report Windows NT 6.0.6002 as the product version" ON)
 option(NT6_USB_TRACE "Keep the DPRINT1 of the USB and HID drivers in release builds" OFF)

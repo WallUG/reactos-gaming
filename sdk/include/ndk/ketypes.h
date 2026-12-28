@@ -1174,7 +1174,8 @@ typedef struct _KTHREAD_COUNTERS
 #endif
 
 /// FIXME: should move to rtltypes.h, but we can't include it here.
-#if (NTDDI_VERSION >= NTDDI_WIN8)
+#if (NTDDI_VERSION >= NTDDI_WIN8) && !defined(_RTL_RB_TREE_DEFINED)
+#define _RTL_RB_TREE_DEFINED
 typedef struct _RTL_RB_TREE
 {
     PRTL_BALANCED_NODE Root;

@@ -26,6 +26,9 @@
 /* INCLUDES ******************************************************************/
 
 #include <ntoskrnl.h>
+#ifdef NT6_WDDM_LIBERNT
+#include "../../nt10/nt10int.h"
+#endif
 #define NDEBUG
 #include <debug.h>
 
@@ -1634,6 +1637,10 @@ PiStartDeviceFinal(
     IopQueueTargetDeviceEvent(&GUID_DEVICE_ARRIVAL, &DeviceNode->InstancePath);
 
     PiSetDevNodeState(DeviceNode, DeviceNodeStarted);
+
+#ifdef NT6_WDDM_LIBERNT
+    PopFxNotifyDeviceStarted(DeviceNode->PhysicalDeviceObject);
+#endif
 
     return STATUS_SUCCESS;
 }
