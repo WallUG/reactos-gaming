@@ -476,13 +476,24 @@ PsOpenTokenOfProcess(IN HANDLE ProcessHandle,
     PAGED_CODE();
     PSTRACE(PS_SECURITY_DEBUG, "Process: %p\n", ProcessHandle);
 
-    /* Get the Token */
+    /* Get the Token. Since Vista the limited access is enough: a task manager
+     * can't have more than that for the processes of other users */
     Status = ObReferenceObjectByHandle(ProcessHandle,
-                                       PROCESS_QUERY_INFORMATION,
+                                       PROCESS_QUERY_LIMITED_INFORMATION,
                                        PsProcessType,
                                        ExGetPreviousMode(),
                                        (PVOID*)&Process,
                                        NULL);
+    if (Status == STATUS_ACCESS_DENIED)
+    {
+        /* The full access includes the limited one, but the handle doesn't say so */
+        Status = ObReferenceObjectByHandle(ProcessHandle,
+                                           PROCESS_QUERY_INFORMATION,
+                                           PsProcessType,
+                                           ExGetPreviousMode(),
+                                           (PVOID*)&Process,
+                                           NULL);
+    }
     if (NT_SUCCESS(Status))
     {
         /* Reference the token and dereference the process */
