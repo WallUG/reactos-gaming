@@ -247,6 +247,27 @@ BOOL WINAPI WTSEnumerateSessionsExA(HANDLE server, DWORD *level, DWORD filter, W
 BOOL WINAPI WTSEnumerateSessionsA(HANDLE hServer, DWORD Reserved, DWORD Version,
     PWTS_SESSION_INFOA* ppSessionInfo, DWORD* pCount)
 {
+#ifdef __REACTOS__
+    static const char station[] = "Console";
+    WTS_SESSION_INFOA *info;
+
+    if (!ppSessionInfo || !pCount) return FALSE;
+
+    if (!(info = heap_alloc(sizeof(*info) + sizeof(station))))
+    {
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return FALSE;
+    }
+
+    info->SessionId = WTSGetActiveConsoleSessionId();
+    info->State = WTSActive;
+    info->pWinStationName = (char *)(info + 1);
+    memcpy(info->pWinStationName, station, sizeof(station));
+
+    *ppSessionInfo = info;
+    *pCount = 1;
+    return TRUE;
+#else
     static int once;
 
     if (!once++) FIXME("Stub %p 0x%08x 0x%08x %p %p\n", hServer, Reserved, Version,
@@ -258,6 +279,7 @@ BOOL WINAPI WTSEnumerateSessionsA(HANDLE hServer, DWORD Reserved, DWORD Version,
     *ppSessionInfo = NULL;
 
     return TRUE;
+#endif
 }
 
 /************************************************************
@@ -266,6 +288,28 @@ BOOL WINAPI WTSEnumerateSessionsA(HANDLE hServer, DWORD Reserved, DWORD Version,
 BOOL WINAPI WTSEnumerateSessionsW(HANDLE hServer, DWORD Reserved, DWORD Version,
     PWTS_SESSION_INFOW* ppSessionInfo, DWORD* pCount)
 {
+#ifdef __REACTOS__
+    /* There is only one session, the one of the console, and services share it */
+    static const WCHAR station[] = L"Console";
+    WTS_SESSION_INFOW *info;
+
+    if (!ppSessionInfo || !pCount) return FALSE;
+
+    if (!(info = heap_alloc(sizeof(*info) + sizeof(station))))
+    {
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return FALSE;
+    }
+
+    info->SessionId = WTSGetActiveConsoleSessionId();
+    info->State = WTSActive;
+    info->pWinStationName = (WCHAR *)(info + 1);
+    memcpy(info->pWinStationName, station, sizeof(station));
+
+    *ppSessionInfo = info;
+    *pCount = 1;
+    return TRUE;
+#else
     FIXME("Stub %p 0x%08x 0x%08x %p %p\n", hServer, Reserved, Version,
           ppSessionInfo, pCount);
 
@@ -275,6 +319,7 @@ BOOL WINAPI WTSEnumerateSessionsW(HANDLE hServer, DWORD Reserved, DWORD Version,
     *ppSessionInfo = NULL;
 
     return TRUE;
+#endif
 }
 
 /************************************************************
