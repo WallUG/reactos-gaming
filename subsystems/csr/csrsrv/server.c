@@ -700,7 +700,11 @@ CsrUnhandledExceptionFilter(IN PEXCEPTION_POINTERS ExceptionInfo)
     ULONG_PTR ErrorParameters[4];
     ULONG Response;
 
-    DPRINT1("CsrUnhandledExceptionFilter called\n");
+    DPRINT1("CsrUnhandledExceptionFilter: %lx at %p, parameters %Ix %Ix\n",
+            ExceptionInfo->ExceptionRecord->ExceptionCode,
+            ExceptionInfo->ExceptionRecord->ExceptionAddress,
+            ExceptionInfo->ExceptionRecord->ExceptionInformation[0],
+            ExceptionInfo->ExceptionRecord->ExceptionInformation[1]);
 
     /* Check if a debugger is installed */
     Status = NtQuerySystemInformation(SystemKernelDebuggerInformation,

@@ -602,6 +602,7 @@ CsrCreateProcess(IN HANDLE hProcess,
     if (!NT_SUCCESS(Status))
     {
         /* Bail out */
+        UnProtectHandle(CsrThread->ThreadHandle);
         CsrDeallocateProcess(CsrProcess);
         CsrDeallocateThread(CsrThread);
         CsrReleaseProcessLock();
@@ -762,6 +763,9 @@ CsrDestroyProcess(IN PCLIENT_ID Cid,
     /* Set the terminated flag */
     CsrProcess->Flags |= CsrProcessTerminating;
 
+    /* The process goes with its last thread: keep it until the loop is over */
+    CsrLockedReferenceProcess(CsrProcess);
+
     /* Get the List Pointers */
     NextEntry = CsrProcess->ThreadList.Flink;
     while (NextEntry != &CsrProcess->ThreadList)
@@ -802,9 +806,14 @@ CsrDestroyProcess(IN PCLIENT_ID Cid,
 
         /* Dereference the thread */
         CsrLockedDereferenceThread(CsrThread);
+
+        /* This releases the lock for a while, so the next thread may be gone.
+         * Start again: the threads that are done have CsrThreadTerminated */
+        NextEntry = CsrProcess->ThreadList.Flink;
     }
 
     /* Release the Process Lock and return success */
+    CsrLockedDereferenceProcess(CsrProcess);
     CsrReleaseProcessLock();
     return STATUS_SUCCESS;
 }

@@ -199,13 +199,11 @@ CsrApiHandleConnectionRequest(IN PCSR_API_MESSAGE ApiMessage)
                 if (Wow64) ConnectInfo->SharedStaticServerData = CsrSrvSharedStaticServerData32;
 #endif
             }
-
-            /* Dereference the Process */
-            CsrLockedDereferenceProcess(CsrProcess);
         }
     }
 
-    /* Release the Process Lock */
+    /* Release the Process Lock, but keep the reference: the client may die
+     * while it is being accepted */
     CsrReleaseProcessLock();
 
     /* Setup the Port View Structure */
@@ -262,6 +260,10 @@ CsrApiHandleConnectionRequest(IN PCSR_API_MESSAGE ApiMessage)
                 ApiMessage->Header.ClientId.UniqueProcess,
                 ApiMessage->Header.ClientId.UniqueThread);
     }
+
+    /* Dereference the Process */
+    if (CsrProcess)
+        CsrDereferenceProcess(CsrProcess);
 
     /* Return status to caller */
     return Status;
