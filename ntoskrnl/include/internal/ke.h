@@ -308,9 +308,9 @@ KiIdleSchedule(
     IN PKPRCB Prcb
 );
 
-/* The processors share the threads that are ready to run. The multiprocessor
-   kernel for x86 still leaves each thread in the queue of its processor. */
-#if defined(CONFIG_SMP) && defined(_M_AMD64)
+/* The processors share the threads that are ready to run. Without it each thread
+   stays in the queue of its processor, even if another one is idle. */
+#if defined(CONFIG_SMP) && (defined(_M_AMD64) || defined(NT6_I386_SHARE_THREADS))
 #define KI_SHARE_READY_THREADS
 
 PKTHREAD

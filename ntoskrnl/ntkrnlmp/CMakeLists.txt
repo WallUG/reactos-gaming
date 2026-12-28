@@ -31,6 +31,9 @@ add_executable(ntkrnlmp
     ${CMAKE_CURRENT_BINARY_DIR}/ntkrnlmp.def)
 set_module_type(ntkrnlmp kernel)
 target_compile_definitions(ntkrnlmp PRIVATE CONFIG_SMP)
+if(NT6_I386_SHARE_THREADS)
+    target_compile_definitions(ntkrnlmp PRIVATE NT6_I386_SHARE_THREADS)
+endif()
 
 # dynamic analysis switches
 if(STACK_PROTECTOR)
