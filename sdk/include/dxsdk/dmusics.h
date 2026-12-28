@@ -66,7 +66,7 @@ typedef struct _DMUS_VOICE_STATE DMUS_VOICE_STATE, *LPDMUS_VOICE_STATE;
 struct _DMUS_VOICE_STATE {
 	BOOL            bExists;
 	SAMPLE_POSITION spPosition;
-}; 
+};
 #endif /* _DMUS_VOICE_STATE_DEFINED */
 
 
@@ -233,5 +233,13 @@ DECLARE_INTERFACE_(IDirectMusicSynthSink,IUnknown)
 #define IDirectMusicSynthSink_SetDirectSound(p,a,b)      (p)->lpVtbl->SetDirectSound(p,a,b)
 #define IDirectMusicSynthSink_GetDesiredBufferSize(p,a)  (p)->lpVtbl->GetDesiredBufferSize(p,a)
 #endif
+
+#define _DMUSICS_
+
+typedef struct IDirectMusicSynth8Vtbl IDirectMusicSynth8Vtbl;
+
+typedef struct IDirectMusicSynthSinkVtbl IDirectMusicSynthSinkVtbl;
+
+typedef struct IDirectMusicSynthVtbl IDirectMusicSynthVtbl;
 
 #endif /* __WINE_DMUSIC_SOFTWARESYNTH_H */

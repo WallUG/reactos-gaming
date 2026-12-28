@@ -1,6 +1,8 @@
 
 add_subdirectory(adns)
 add_subdirectory(cardlib)
+add_subdirectory(faudio)
+add_subdirectory(fluidsynth)
 add_subdirectory(freetype)
 add_subdirectory(libmpg123)
 add_subdirectory(libsamplerate)

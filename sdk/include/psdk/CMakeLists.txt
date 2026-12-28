@@ -217,6 +217,9 @@ list(APPEND SOURCE
     xmldom.idl
     xmldso.idl
     ctfutb.idl
+    xapo.idl
+    xaudio2.idl
+    xaudio2fx.idl
     xmllite.idl)
 
 add_idl_headers(psdk ${SOURCE})

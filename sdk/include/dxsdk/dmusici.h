@@ -21,11 +21,7 @@
 #ifndef __WINE_DMUSIC_PERFORMANCE_H
 #define __WINE_DMUSIC_PERFORMANCE_H
 
-#ifndef __WINESRC__
 #include <windows.h>
-#else
-#include <oleauto.h> /* VARIANT */
-#endif /* __WINESRC__ */
 
 #define COM_NO_WINDOWS_H
 #include <objbase.h>
@@ -295,9 +291,9 @@ typedef WORD    TRANSITION_TYPE, *LPTRANSITION_TYPE;
 #define DMUS_PCHANNEL_BROADCAST_AUDIOPATH   0xFFFFFFFE
 #define DMUS_PCHANNEL_BROADCAST_SEGMENT	    0xFFFFFFFD
 #define DMUS_PCHANNEL_BROADCAST_GROUPS  	0xFFFFFFFC
-#define DMUS_PCHANNEL_ALL                   0xFFFFFFFB 
+#define DMUS_PCHANNEL_ALL                   0xFFFFFFFB
 
-#define DMUS_PLAYMODE_FIXED             0x0  
+#define DMUS_PLAYMODE_FIXED             0x0
 #define DMUS_PLAYMODE_FIXEDTOKEY        DMUS_PLAYMODE_KEY_ROOT
 #define DMUS_PLAYMODE_FIXEDTOCHORD      DMUS_PLAYMODE_CHORD_ROOT
 #define DMUS_PLAYMODE_PEDALPOINT        (DMUS_PLAYMODE_KEY_ROOT | DMUS_PLAYMODE_SCALE_INTERVALS)
@@ -456,7 +452,7 @@ typedef enum enumDMUS_PMSGT_TYPES {
 } DMUS_PMSGT_TYPES;
 
 typedef enum enumDMUS_SEGF_FLAGS {
-	DMUS_SEGF_REFTIME             = 0x000040,   
+	DMUS_SEGF_REFTIME             = 0x000040,
 	DMUS_SEGF_SECONDARY           = 0x000080,
 	DMUS_SEGF_QUEUE               = 0x000100,
 	DMUS_SEGF_CONTROL             = 0x000200,
@@ -518,7 +514,7 @@ typedef enum enumDMUS_CURVE_FLAGS {
 	DMUS_CURVE_START_FROM_CURRENT = 0x2
 } DMUS_CURVE_FLAGS;
 
-enum { 
+enum {
 	DMUS_CURVES_LINEAR  = 0x0,
 	DMUS_CURVES_INSTANT = 0x1,
 	DMUS_CURVES_EXP     = 0x2,
@@ -688,7 +684,7 @@ struct _DMUS_NOTIFICATION_PMSG {
 };
 
 struct _DMUS_WAVE_PMSG {
-	DMUS_PMSG_PART    
+	DMUS_PMSG_PART
 	REFERENCE_TIME rtStartOffset;
 	REFERENCE_TIME rtDuration;
 	LONG           lOffset;
@@ -698,7 +694,7 @@ struct _DMUS_WAVE_PMSG {
 };
 
 struct _DMUS_LYRIC_PMSG {
-	DMUS_PMSG_PART    
+	DMUS_PMSG_PART
 	WCHAR wszString[1];
 };
 
