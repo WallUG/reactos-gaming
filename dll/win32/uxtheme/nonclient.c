@@ -804,7 +804,8 @@ DefWndNCHitTest(HWND hWnd, POINT Point)
     WINDOWINFO wi;
 
     wi.cbSize = sizeof(wi);
-    GetWindowInfo(hWnd, &wi);
+    if (!GetWindowInfo(hWnd, &wi))
+        return HTNOWHERE;
 
     if (!PtInRect(&wi.rcWindow, Point))
     {
