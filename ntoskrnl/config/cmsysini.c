@@ -2521,6 +2521,14 @@ CmpCreateWow64Links(VOID)
     {
         L"\\REGISTRY\\MACHINE\\SOFTWARE\\Wow6432Node",
         L"\\REGISTRY\\MACHINE\\SOFTWARE\\Classes\\Wow6432Node",
+        /* The WoW64 runtime takes a key of Classes that is not in its view as a
+           shared one. Those that each bitness has for itself have to be there
+           before the first 32-bit DLL is registered. */
+        L"\\REGISTRY\\MACHINE\\SOFTWARE\\Classes\\Wow6432Node\\CLSID",
+        L"\\REGISTRY\\MACHINE\\SOFTWARE\\Classes\\Wow6432Node\\DirectShow",
+        L"\\REGISTRY\\MACHINE\\SOFTWARE\\Classes\\Wow6432Node\\Interface",
+        L"\\REGISTRY\\MACHINE\\SOFTWARE\\Classes\\Wow6432Node\\Media Type",
+        L"\\REGISTRY\\MACHINE\\SOFTWARE\\Classes\\Wow6432Node\\MediaFoundation",
     };
     static const PCWSTR SharedClasses[] =
     {
