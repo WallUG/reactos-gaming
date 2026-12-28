@@ -523,6 +523,40 @@ CmpAssignSecurityDescriptor(
     IN PSECURITY_DESCRIPTOR SecurityDescriptor
 );
 
+NTSTATUS
+NTAPI
+CmpGetNewKeySecurity(
+    _In_ PCM_KEY_CONTROL_BLOCK ParentKcb,
+    _In_ PACCESS_STATE AccessState,
+    _Out_ PSECURITY_DESCRIPTOR *Assigned
+);
+
+NTSTATUS
+NTAPI
+CmpCopyKeySecurity(
+    _In_ PHHIVE SourceHive,
+    _In_ HCELL_INDEX SourceCell,
+    _In_ PHHIVE DestinationHive,
+    _In_ HCELL_INDEX DestinationCell
+);
+
+NTSTATUS
+NTAPI
+CmpCheckCreateAccess(
+    _In_ PCM_KEY_CONTROL_BLOCK ParentKcb,
+    _In_ PACCESS_STATE AccessState,
+    _In_ KPROCESSOR_MODE AccessMode,
+    _In_ BOOLEAN CreateLink
+);
+
+NTSTATUS
+NTAPI
+CmpCheckOpenAccess(
+    _In_ PCM_KEY_CONTROL_BLOCK Kcb,
+    _Inout_ PACCESS_STATE AccessState,
+    _In_ KPROCESSOR_MODE AccessMode
+);
+
 //
 // Security Cache Functions
 //
@@ -536,6 +570,29 @@ VOID
 NTAPI
 CmpDestroySecurityCache(
     IN PCMHIVE Hive
+);
+
+PCM_KEY_SECURITY_CACHE
+NTAPI
+CmpLookupSecurityCache(
+    _In_ PCMHIVE Hive,
+    _In_ HCELL_INDEX Cell
+);
+
+PCM_KEY_SECURITY_CACHE
+NTAPI
+CmpGetSecurityCacheEntry(
+    _In_ PCMHIVE Hive,
+    _In_ HCELL_INDEX Cell
+);
+
+HCELL_INDEX
+NTAPI
+CmpFindSecurityCellByDescriptor(
+    _In_ PCMHIVE Hive,
+    _In_ HSTORAGE_TYPE StorageType,
+    _In_reads_bytes_(Length) PVOID Descriptor,
+    _In_ ULONG Length
 );
 
 //

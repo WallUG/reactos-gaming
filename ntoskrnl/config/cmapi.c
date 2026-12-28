@@ -2459,7 +2459,7 @@ CmpDeepCopyKeyInternal(IN PHHIVE SourceHive,
     PCM_KEY_NODE SrcNode;
     PCM_KEY_NODE DestNode = NULL;
     HCELL_INDEX NewKeyCell = HCELL_NIL;
-    HCELL_INDEX NewClassCell = HCELL_NIL, NewSecCell = HCELL_NIL;
+    HCELL_INDEX NewClassCell = HCELL_NIL;
     HCELL_INDEX SubKey, NewSubKey;
     ULONG Index, SubKeyCount;
 
@@ -2528,21 +2528,14 @@ CmpDeepCopyKeyInternal(IN PHHIVE SourceHive,
         DestNode->ClassLength = 0;
     }
 
-    /* Copy the security cell (FIXME: HACKish poor-man version) */
-    if (SrcNode->Security != HCELL_NIL)
-    {
-        NewSecCell = CmpCopyCell(SourceHive,
-                                 SrcNode->Security,
-                                 DestinationHive,
-                                 StorageType);
-        if (NewSecCell == HCELL_NIL)
-        {
-            /* Not enough storage space */
-            Status = STATUS_INSUFFICIENT_RESOURCES;
-            goto Cleanup;
-        }
-    }
-    DestNode->Security = NewSecCell;
+    /* The list of security cells starts in the root, so the hive has to know it already */
+    if (Parent == HCELL_NIL) DestinationHive->BaseBlock->RootCell = NewKeyCell;
+
+    /* Copy the security */
+    DestNode->Security = HCELL_NIL;
+    Status = CmpCopyKeySecurity(SourceHive, SrcKeyCell, DestinationHive, NewKeyCell);
+    if (!NT_SUCCESS(Status))
+        goto Cleanup;
 
     /* Copy the value list */
     Status = CmpCopyKeyValueList(SourceHive,
@@ -2605,9 +2598,6 @@ Cleanup:
     /* Cleanup allocated cells in case of failure */
     if (!NT_SUCCESS(Status))
     {
-        if (NewSecCell != HCELL_NIL)
-            HvFreeCell(DestinationHive, NewSecCell);
-
         if (NewClassCell != HCELL_NIL)
             HvFreeCell(DestinationHive, NewClassCell);
 

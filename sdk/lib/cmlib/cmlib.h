@@ -903,10 +903,28 @@ CmpRemoveSecurityCellList(
 
 VOID
 NTAPI
+CmpDereferenceSecurityCell(
+    IN PHHIVE Hive,
+    IN HCELL_INDEX SecurityCell
+);
+
+VOID
+NTAPI
 CmpFreeSecurityDescriptor(
     IN PHHIVE Hive,
     IN HCELL_INDEX Cell
 );
+
+/* Only the kernel shares the security of a hive between threads and caches it */
+#if defined(CMLIB_HOST) || defined(_BLDR_)
+#define CmpLockHiveSecurity(Hive)                       ((void)(Hive))
+#define CmpUnlockHiveSecurity(Hive)                     ((void)(Hive))
+#define CmpRemoveFromSecurityCache(Hive, SecurityCell)  ((void)(SecurityCell))
+#else
+VOID NTAPI CmpLockHiveSecurity(IN PHHIVE Hive);
+VOID NTAPI CmpUnlockHiveSecurity(IN PHHIVE Hive);
+VOID NTAPI CmpRemoveFromSecurityCache(IN PHHIVE Hive, IN HCELL_INDEX SecurityCell);
+#endif
 
 /******************************************************************************/
 

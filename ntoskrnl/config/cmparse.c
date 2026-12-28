@@ -203,7 +203,6 @@ NTSTATUS
 NTAPI
 CmpDoCreateChild(IN PHHIVE Hive,
                  IN HCELL_INDEX ParentCell,
-                 IN PSECURITY_DESCRIPTOR ParentDescriptor OPTIONAL,
                  IN PACCESS_STATE AccessState,
                  IN PUNICODE_STRING Name,
                  IN KPROCESSOR_MODE AccessMode,
@@ -221,6 +220,12 @@ CmpDoCreateChild(IN PHHIVE Hive,
     ULONG StorageType;
     PCM_KEY_CONTROL_BLOCK Kcb;
     PSECURITY_DESCRIPTOR NewDescriptor;
+
+    *KeyCell = HCELL_NIL;
+
+    /* The caller may ask for a descriptor that it cannot give. Find out before creating anything. */
+    Status = CmpGetNewKeySecurity(ParentKcb, AccessState, &NewDescriptor);
+    if (!NT_SUCCESS(Status)) return Status;
 
     /* Get the storage type */
     StorageType = Stable;
@@ -357,42 +362,29 @@ CmpDoCreateChild(IN PHHIVE Hive,
     /* Link it with the KCB */
     EnlistKeyBodyWithKCB(KeyBody, CMP_ENLIST_KCB_LOCKED_EXCLUSIVE);
 
-    /* Assign security */
-    Status = SeAssignSecurity(ParentDescriptor,
-                              AccessState->SecurityDescriptor,
-                              &NewDescriptor,
-                              TRUE,
-                              &AccessState->SubjectSecurityContext,
-                              &CmpKeyObjectType->TypeInfo.GenericMapping,
-                              CmpKeyObjectType->TypeInfo.PoolType);
-    if (NT_SUCCESS(Status))
+    /* Store the security in the hive */
+    Status = CmpAssignSecurityDescriptor(Kcb, NewDescriptor);
+    if (!NT_SUCCESS(Status))
     {
-        /*
-         * FIXME: We must acquire a security lock when assigning
-         * a security descriptor to this hive but since the
-         * CmpAssignSecurityDescriptor function does nothing
-         * (we lack the necessary security management implementations
-         * anyway), do not do anything for now.
-         */
-        Status = CmpAssignSecurityDescriptor(Kcb, NewDescriptor);
+        /* Nobody will use this KCB: the key object only needs it to go away */
+        Kcb->Delete = TRUE;
+        CmpRemoveKeyControlBlock(Kcb);
+        ObDereferenceObjectDeferDelete(*Object);
+        goto Quickie;
     }
 
-    /* Now that the security descriptor is copied in the hive, we can free the original */
-    SeDeassignSecurity(&NewDescriptor);
-
-    if (NT_SUCCESS(Status))
-    {
-        /* Tell those who watch the parent */
-        CmpReportNotify(ParentKcb, REG_NOTIFY_CHANGE_NAME);
-    }
+    /* Tell those who watch the parent */
+    CmpReportNotify(ParentKcb, REG_NOTIFY_CHANGE_NAME);
 
 Quickie:
+    if (NewDescriptor) SeDeassignSecurity(&NewDescriptor);
+
     /* Check if we got here because of failure */
     if (!NT_SUCCESS(Status))
     {
         /* Free any cells we might've allocated */
-        if (ParseContext->Class.Length > 0) HvFreeCell(Hive, ClassCell);
-        HvFreeCell(Hive, *KeyCell);
+        if (ClassCell != HCELL_NIL) HvFreeCell(Hive, ClassCell);
+        if (*KeyCell != HCELL_NIL) HvFreeCell(Hive, *KeyCell);
     }
 
     /* Return status */
@@ -415,7 +407,6 @@ CmpDoCreate(IN PHHIVE Hive,
     HCELL_INDEX KeyCell;
     ULONG ParentType;
     PCM_KEY_BODY KeyBody;
-    PSECURITY_DESCRIPTOR SecurityDescriptor = NULL;
     LARGE_INTEGER TimeStamp;
     PCM_KEY_NODE KeyNode;
 
@@ -481,13 +472,19 @@ CmpDoCreate(IN PHHIVE Hive,
         goto Exit;
     }
 
+    /* The parent has to let the caller create keys in it */
+    Status = CmpCheckCreateAccess(ParentKcb,
+                                  AccessState,
+                                  AccessMode,
+                                  (ParseContext->CreateOptions & REG_OPTION_CREATE_LINK) != 0);
+    if (!NT_SUCCESS(Status)) goto Exit;
+
     /* Make the cell dirty for now */
     HvMarkCellDirty(Hive, Cell, FALSE);
 
     /* Do the actual create operation */
     Status = CmpDoCreateChild(Hive,
                               Cell,
-                              SecurityDescriptor,
                               AccessState,
                               Name,
                               AccessMode,
@@ -778,6 +775,15 @@ CmpDoOpen(IN PHHIVE Hive,
         *CachedKcb = Kcb;
     }
 
+    /* Check the access before there is a key object. Letting go of the object
+       would lock the KCB, and it is already locked. */
+    Status = CmpCheckOpenAccess(Kcb, AccessState, AccessMode);
+    if (!NT_SUCCESS(Status))
+    {
+        CmpDereferenceKeyControlBlockWithLock(Kcb, FALSE);
+        return Status;
+    }
+
     /* Allocate the key object */
     Status = ObCreateObject(AccessMode,
                             CmpKeyObjectType,
@@ -799,30 +805,6 @@ CmpDoOpen(IN PHHIVE Hive,
 
         /* Link to the KCB */
         EnlistKeyBodyWithKCB(KeyBody, IsLockShared ? CMP_ENLIST_KCB_LOCKED_SHARED : CMP_ENLIST_KCB_LOCKED_EXCLUSIVE);
-
-        /*
-         * We are already holding a lock against the KCB that is assigned
-         * to this key body. This is to prevent a potential deadlock on
-         * CmpSecurityMethod as ObCheckObjectAccess will invoke the Object
-         * Manager to call that method, of which CmpSecurityMethod would
-         * attempt to acquire a lock again.
-         */
-        KeyBody->KcbLocked = TRUE;
-
-        if (!ObCheckObjectAccess(*Object,
-                                 AccessState,
-                                 FALSE,
-                                 AccessMode,
-                                 &Status))
-        {
-            /* Access check failed */
-            ObDereferenceObject(*Object);
-        }
-
-        /*
-         * We are done, the lock we are holding will be released
-         * once the registry parsing is done.
-         */
         KeyBody->KcbLocked = FALSE;
     }
     else
@@ -949,7 +931,6 @@ CmpCreateLinkNode(IN PHHIVE Hive,
         /* Do the actual create operation */
         Status = CmpDoCreateChild(Context->ChildHive.KeyHive,
                                   Cell,
-                                  NULL,
                                   AccessState,
                                   &Name,
                                   AccessMode,
