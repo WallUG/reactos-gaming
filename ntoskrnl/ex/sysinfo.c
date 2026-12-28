@@ -1055,14 +1055,15 @@ ExpQuerySystemProcessInformation(
                 SpiCurrent->VirtualSize = Process->VirtualSize;
                 SpiCurrent->PageFaultCount = Process->Vm.PageFaultCount;
                 SpiCurrent->PeakWorkingSetSize = Process->Vm.PeakWorkingSetSize;
-                SpiCurrent->WorkingSetSize = Process->Vm.WorkingSetSize;
+                SpiCurrent->WorkingSetSize = MmGetProcessWorkingSetSize(Process);
+                SpiCurrent->WorkingSetPrivateSize.QuadPart = (LONGLONG)Process->Vm.WorkingSetPrivateSize << PAGE_SHIFT;
                 SpiCurrent->QuotaPeakPagedPoolUsage = Process->QuotaPeak[PsPagedPool];
                 SpiCurrent->QuotaPagedPoolUsage = Process->QuotaUsage[PsPagedPool];
                 SpiCurrent->QuotaPeakNonPagedPoolUsage = Process->QuotaPeak[PsNonPagedPool];
                 SpiCurrent->QuotaNonPagedPoolUsage = Process->QuotaUsage[PsNonPagedPool];
-                SpiCurrent->PagefileUsage = Process->QuotaUsage[PsPageFile];
-                SpiCurrent->PeakPagefileUsage = Process->QuotaPeak[PsPageFile];
-                SpiCurrent->PrivatePageCount = Process->CommitCharge;
+                SpiCurrent->PagefileUsage = Process->CommitCharge << PAGE_SHIFT;
+                SpiCurrent->PeakPagefileUsage = Process->CommitChargePeak << PAGE_SHIFT;
+                SpiCurrent->PrivatePageCount = Process->CommitCharge << PAGE_SHIFT;
 
                 /* Now do the threads */
                 ThreadInfo = (PSYSTEM_THREAD_INFORMATION)(SpiCurrent + 1);

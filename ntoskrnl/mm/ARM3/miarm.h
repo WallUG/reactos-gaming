@@ -2579,4 +2579,44 @@ MiDeletePde(
 #endif
 }
 
+/*
+ * The private pages of user mode are not in the working set list yet, so
+ * Vm.WorkingSetSize does not have them. Count them apart, to tell how much
+ * memory a process really uses. The PFN lock protects the counter.
+ */
+FORCEINLINE
+VOID
+MiChargePrivatePage(
+    _Inout_ PEPROCESS Process,
+    _In_ PMMPTE PointerPte)
+{
+    SIZE_T WorkingSetSize;
+
+    MI_ASSERT_PFN_LOCK_HELD();
+
+    /* The page tables are not counted */
+    if (PointerPte > MiHighestUserPte) return;
+
+    Process->Vm.WorkingSetPrivateSize++;
+    WorkingSetSize = MmGetProcessWorkingSetSize(Process);
+    if (WorkingSetSize > Process->Vm.PeakWorkingSetSize)
+    {
+        Process->Vm.PeakWorkingSetSize = (ULONG)min(WorkingSetSize, MAXULONG);
+    }
+}
+
+FORCEINLINE
+VOID
+MiReturnPrivatePage(
+    _Inout_ PEPROCESS Process,
+    _In_ PMMPTE PointerPte)
+{
+    MI_ASSERT_PFN_LOCK_HELD();
+
+    if (PointerPte > MiHighestUserPte) return;
+
+    ASSERT(Process->Vm.WorkingSetPrivateSize != 0);
+    Process->Vm.WorkingSetPrivateSize--;
+}
+
 /* EOF */

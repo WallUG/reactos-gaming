@@ -440,6 +440,16 @@ MiInsertVadEx(
         CurrentProcess->PeakVirtualSize = CurrentProcess->VirtualSize;
     }
 
+    /* Private memory that is committed from the start is charged now */
+    if (Vad->u.VadFlags.PrivateMemory && Vad->u.VadFlags.MemCommit)
+    {
+        CurrentProcess->CommitCharge += Vad->u.VadFlags.CommitCharge;
+        if (CurrentProcess->CommitCharge > CurrentProcess->CommitChargePeak)
+        {
+            CurrentProcess->CommitChargePeak = CurrentProcess->CommitCharge;
+        }
+    }
+
     /* Unlock the address space */
     MiReleaseAddressCreationLock(CurrentProcess);
 

@@ -189,6 +189,10 @@ MmDeleteTeb(IN PEPROCESS Process,
         /* Release the working set */
         MiUnlockProcessWorkingSetUnsafe(Process, Thread);
 
+        /* Return what MiInsertVadEx charged */
+        Process->CommitCharge -= Vad->u.VadFlags.CommitCharge;
+        Process->VirtualSize -= (Vad->EndingVpn - Vad->StartingVpn + 1) << PAGE_SHIFT;
+
         /* Remove the VAD */
         ExFreePool(Vad);
 

@@ -84,7 +84,7 @@ MiCalculatePageCommitment(IN ULONG_PTR StartingAddress,
             if (PointerPxe->u.Long == 0)
             {
                 PointerPxe++;
-                PointerPte = MiPxeToPte(PointerPde);
+                PointerPte = MiPxeToPte(PointerPxe);
                 continue;
             }
 
@@ -420,6 +420,7 @@ MiDeletePteWithoutFlush(
 
             /* Delete the PFN */
             MI_SET_PFN_DELETED(Pfn1);
+            MiReturnPrivatePage(CurrentProcess, PointerPte);
 
             /* It must be either free (refcount == 0) or being written (refcount == 1) */
             ASSERT(Pfn1->u3.e2.ReferenceCount == Pfn1->u3.e1.WriteInProgress);
@@ -519,6 +520,7 @@ MiDeletePteWithoutFlush(
         /* Mark the PFN for deletion and dereference what should be the last ref */
         MI_SET_PFN_DELETED(Pfn1);
         MiDecrementShareCount(Pfn1, PageFrameIndex);
+        MiReturnPrivatePage(CurrentProcess, PointerPte);
 
         /* We should eventually do this */
         //CurrentProcess->NumberOfPrivatePages--;
@@ -2618,6 +2620,7 @@ MiProcessValidPteList(IN PMMPTE *ValidPteList,
         MiDecrementShareCount(Pfn2, Pfn1->u4.PteFrame);
         MI_SET_PFN_DELETED(Pfn1);
         MiDecrementShareCount(Pfn1, PageFrameIndex);
+        MiReturnPrivatePage(PsGetCurrentProcess(), ValidPteList[i]);
 
         //
         // Make the page decommitted
@@ -5076,16 +5079,9 @@ NtAllocateVirtualMemory(IN HANDLE ProcessHandle,
     LastPte = MiAddressToPte(EndingAddress);
 
     //
-    // Update the commit charge in the VAD as well as in the process, and check
-    // if this commit charge was now higher than the last recorded peak, in which
-    // case we also update the peak
+    // The pages that are committed below are counted in QuotaCharge
     //
-    FoundVad->u.VadFlags.CommitCharge += (1 + LastPte - PointerPte);
-    Process->CommitCharge += (1 + LastPte - PointerPte);
-    if (Process->CommitCharge > Process->CommitChargePeak)
-    {
-        Process->CommitChargePeak = Process->CommitCharge;
-    }
+    QuotaCharge = 0;
 
     //
     // Lock the working set while we play with user pages and page tables
@@ -5122,6 +5118,12 @@ NtAllocateVirtualMemory(IN HANDLE ProcessHandle,
             MiIncrementPageTableReferences(MiPteToAddress(PointerPte));
 
             //
+            // In a VAD that was committed as a whole, an empty PTE is a page
+            // that is already committed and has not been touched yet
+            //
+            if (!FoundVad->u.VadFlags.MemCommit) QuotaCharge++;
+
+            //
             // And now write the invalid demand-zero PTE as requested
             //
             MI_WRITE_INVALID_PTE(PointerPte, TempPte);
@@ -5133,6 +5135,7 @@ NtAllocateVirtualMemory(IN HANDLE ProcessHandle,
             // but to write the new demand-zero PTE
             //
             MI_WRITE_INVALID_PTE(PointerPte, TempPte);
+            QuotaCharge++;
         }
         else if (!(ChangeProtection) && (Protect != MiGetPageProtection(PointerPte)))
         {
@@ -5156,6 +5159,18 @@ NtAllocateVirtualMemory(IN HANDLE ProcessHandle,
         // Move to the next PTE
         //
         PointerPte++;
+    }
+
+    //
+    // Update the commit charge in the VAD as well as in the process, and check
+    // if this commit charge was now higher than the last recorded peak, in which
+    // case we also update the peak
+    //
+    FoundVad->u.VadFlags.CommitCharge += QuotaCharge;
+    Process->CommitCharge += QuotaCharge;
+    if (Process->CommitCharge > Process->CommitChargePeak)
+    {
+        Process->CommitChargePeak = Process->CommitCharge;
     }
 
     //
@@ -5439,6 +5454,11 @@ NtFreeVirtualMemory(IN HANDLE ProcessHandle,
             EndingAddress = (Vad->EndingVpn << PAGE_SHIFT) | (PAGE_SIZE - 1);
 
             //
+            // Everything the VAD had committed goes away with it
+            //
+            CommitReduction = Vad->u.VadFlags.CommitCharge;
+
+            //
             // Finally lock the working set and remove the VAD from the VAD tree
             //
             MiLockProcessWorkingSetUnsafe(Process, CurrentThread);
@@ -5474,6 +5494,7 @@ NtFreeVirtualMemory(IN HANDLE ProcessHandle,
                     // the code path above when the caller sets a zero region size
                     // and the whole VAD is destroyed
                     //
+                    CommitReduction = Vad->u.VadFlags.CommitCharge;
                     MiLockProcessWorkingSetUnsafe(Process, CurrentThread);
                     ASSERT(Process->VadRoot.NumberGenericTableElements >= 1);
                     MiRemoveNode((PMMADDRESS_NODE)Vad, &Process->VadRoot);

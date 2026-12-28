@@ -777,13 +777,13 @@ NtQueryInformationProcess(
                 VmCounters->VirtualSize = Process->VirtualSize;
                 VmCounters->PageFaultCount = Process->Vm.PageFaultCount;
                 VmCounters->PeakWorkingSetSize = Process->Vm.PeakWorkingSetSize;
-                VmCounters->WorkingSetSize = Process->Vm.WorkingSetSize;
+                VmCounters->WorkingSetSize = MmGetProcessWorkingSetSize(Process);
                 VmCounters->QuotaPeakPagedPoolUsage = Process->QuotaPeak[PsPagedPool];
                 VmCounters->QuotaPagedPoolUsage = Process->QuotaUsage[PsPagedPool];
                 VmCounters->QuotaPeakNonPagedPoolUsage = Process->QuotaPeak[PsNonPagedPool];
                 VmCounters->QuotaNonPagedPoolUsage = Process->QuotaUsage[PsNonPagedPool];
-                VmCounters->PagefileUsage = Process->QuotaUsage[PsPageFile] << PAGE_SHIFT;
-                VmCounters->PeakPagefileUsage = Process->QuotaPeak[PsPageFile] << PAGE_SHIFT;
+                VmCounters->PagefileUsage = Process->CommitCharge << PAGE_SHIFT;
+                VmCounters->PeakPagefileUsage = Process->CommitChargePeak << PAGE_SHIFT;
                 if (ProcessInformationLength == sizeof(VM_COUNTERS_EX))
                     ((PVM_COUNTERS_EX)VmCounters)->PrivateUsage = Process->CommitCharge << PAGE_SHIFT;
 

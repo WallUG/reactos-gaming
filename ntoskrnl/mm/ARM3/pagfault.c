@@ -743,6 +743,7 @@ MiResolveDemandZeroFault(IN PVOID Address,
 
     /* Initialize it */
     MiInitializePfn(PageFrameNumber, PointerPte, TRUE);
+    if (Process > HYDRA_PROCESS) MiChargePrivatePage(Process, PointerPte);
 
     /* Increment demand zero faults */
     KeGetCurrentPrcb()->MmDemandZeroCount++;
@@ -1292,6 +1293,7 @@ MiResolveProtoPteFault(IN BOOLEAN StoreInstruction,
         /* Because now we use this */
         Pfn1 = MI_PFN_ELEMENT(PageFrameIndex);
         MiInitializePfn(PageFrameIndex, PointerPte, TRUE);
+        if (Process > HYDRA_PROCESS) MiChargePrivatePage(Process, PointerPte);
 
         /* Fix the protection */
         Protection &= ~MM_WRITECOPY;
@@ -2344,6 +2346,7 @@ UserFault:
 
                 /* And make a new shiny one with our page */
                 MiInitializePfn(PageFrameIndex, PointerPte, TRUE);
+                MiChargePrivatePage(CurrentProcess, PointerPte);
                 TempPte.u.Hard.PageFrameNumber = PageFrameIndex;
                 MI_MAKE_WRITE_PAGE(&TempPte);
                 TempPte.u.Hard.CopyOnWrite = 0;
@@ -2535,6 +2538,7 @@ UserFault:
 
             /* Increment the count of pages in the process */
             CurrentProcess->NumberOfPrivatePages++;
+            MiChargePrivatePage(CurrentProcess, PointerPte);
 
             /* One more demand-zero fault */
             KeGetCurrentPrcb()->MmDemandZeroCount++;

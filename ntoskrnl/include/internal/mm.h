@@ -1814,6 +1814,17 @@ MmGetKernelAddressSpace(VOID)
     return MmKernelAddressSpace;
 }
 
+/* Bytes of a process in memory: what the working set has, and the private
+ * pages, which are counted apart (see MiChargePrivatePage) */
+FORCEINLINE
+SIZE_T
+MmGetProcessWorkingSetSize(
+    _In_ PEPROCESS Process)
+{
+    return Process->Vm.WorkingSetSize +
+           ((SIZE_T)Process->Vm.WorkingSetPrivateSize << PAGE_SHIFT);
+}
+
 
 /* expool.c ******************************************************************/
 
