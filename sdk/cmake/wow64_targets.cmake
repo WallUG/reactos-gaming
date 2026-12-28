@@ -488,6 +488,13 @@ list(APPEND WOW64_I386_MODULES
     xinputuap
 )
 
+if(NT6_WDDM_LIBERNT)
+    list(APPEND WOW64_I386_MODULES
+        d3d10_1core
+        d3d12
+        d3dumdrt)
+endif()
+
 # Static libraries and other targets the nested build needs but that are not
 # installed in SysWOW64.
 set(WOW64_I386_AUXILIARY_MODULES)

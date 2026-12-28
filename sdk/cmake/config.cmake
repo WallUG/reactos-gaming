@@ -149,6 +149,7 @@ cmake_dependent_option(WOW64_I386_RUNTIME
 # adapter and the native Direct3D 10-12 runtimes, instead of the WDDM 1.x one of
 # drivers/wddm, which is where the NVIDIA 365.19 driver runs.
 option(NT6_WDDM_LIBERNT "Build the WDDM 3.2 graphics stack from LiberNT." OFF)
+set(NT6_BASICRENDER_DIR "" CACHE PATH "Directory with softgpud3d.dll, softgpud3d12.dll and mesa_swcore.dll")
 # Drivers and programs of LiberNT that replace the ones of ReactOS. The i386 build
 # keeps the configuration validated on the real PC.
 if(ARCH STREQUAL "amd64")

@@ -47,7 +47,7 @@ endif()
 
 # WDDM graphics kernel service: only in the builds with the Vista export set,
 # for i386 and amd64 (dxgkrnl and wddm_dod build for both)
-if(DLL_EXPORT_VERSION GREATER_EQUAL 0x600)
+if(DLL_EXPORT_VERSION GREATER_EQUAL 0x600 AND NOT NT6_WDDM_LIBERNT)
     add_registry_inf(hivesys-dxgkrnl.inf)
 endif()
 

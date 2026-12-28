@@ -10,3 +10,6 @@ add_subdirectory(ksuser)
 #add_subdirectory(msdvbnp) #disabled in trunk
 #add_subdirectory(msvidctl) #disabled in trunk
 add_subdirectory(wine)
+if(NT6_WDDM_LIBERNT)
+    add_subdirectory(libernt)
+endif()
