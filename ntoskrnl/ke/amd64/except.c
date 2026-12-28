@@ -418,8 +418,29 @@ NTSTATUS
 NTAPI
 KeRaiseUserException(IN NTSTATUS ExceptionCode)
 {
-    UNIMPLEMENTED;
-    return STATUS_UNSUCCESSFUL;
+    PKTHREAD Thread = KeGetCurrentThread();
+    PKTRAP_FRAME TrapFrame = Thread->TrapFrame;
+    PTEB Teb = Thread->Teb;
+
+    if (!Teb || !TrapFrame || !KiUserTrap(TrapFrame)) return ExceptionCode;
+
+    /* Make sure we can access the TEB */
+    _SEH2_TRY
+    {
+        /* Set the exception code */
+        Teb->ExceptionCode = ExceptionCode;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        /* Return the exception code */
+        _SEH2_YIELD(return _SEH2_GetExceptionCode());
+    }
+    _SEH2_END;
+
+    /* The system call returns to the user-mode dispatcher, and that one returns
+       to who made the call */
+    TrapFrame->Rip = (ULONG64)KeRaiseUserExceptionDispatcher;
+    return ExceptionCode;
 }
 
 
