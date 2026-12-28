@@ -470,8 +470,7 @@ KiSwapContextExit(IN PKTHREAD OldThread,
     }
 
 #ifdef CONFIG_SMP
-    _ReadWriteBarrier();
-    *(volatile BOOLEAN *)&OldThread->SwapBusy = FALSE;
+    KiCompleteThreadSwitch(OldThread);
 #endif
 
     /* Kernel APCs may be pending */

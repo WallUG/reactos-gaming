@@ -467,6 +467,13 @@ KiRescheduleThread(IN BOOLEAN NewThread,
 }
 
 //
+// Values of SwapBusy
+//
+#define KI_SWAP_NOT_BUSY    0 // No processor is on the stack of the thread
+#define KI_SWAP_BUSY        1 // Its processor is switching to another thread
+#define KI_SWAP_BUSY_READY  2 // And it has to place the thread when it is done
+
+//
 // This routine sets the current thread in a swap busy state, which ensure that
 // nobody else tries to swap it concurrently.
 //
@@ -475,10 +482,55 @@ VOID
 KiSetThreadSwapBusy(IN PKTHREAD Thread)
 {
     /* Make sure nobody already set it */
-    ASSERT(Thread->SwapBusy == FALSE);
+    ASSERT(Thread->SwapBusy == KI_SWAP_NOT_BUSY);
 
     /* Set it ourselves */
-    Thread->SwapBusy = TRUE;
+    Thread->SwapBusy = KI_SWAP_BUSY;
+}
+
+//
+// A processor that switches to a thread waits until nobody is on its stack. If
+// two processors are leaving the thread that the other one switches to, they
+// would wait for each other forever. So a thread does not move to another
+// processor until it has left its own: whoever readies it leaves a note, and
+// the processor that finishes the switch places it. This is what LiberNT does
+// with Running and ReadyTransition under the PRCB lock; here both are in one
+// byte and no lock is needed.
+//
+FORCEINLINE
+BOOLEAN
+KiDeferReadyWhileLeavingProcessor(
+    _Inout_ PKTHREAD Thread)
+{
+    ASSERT(Thread->State == DeferredReady);
+
+    if (Thread->SwapBusy == KI_SWAP_NOT_BUSY)
+        return FALSE;
+
+    /* Do not touch the thread after this, if it works it is not ours anymore */
+    return _InterlockedCompareExchange8((volatile CHAR*)&Thread->SwapBusy,
+                                        KI_SWAP_BUSY_READY,
+                                        KI_SWAP_BUSY) == KI_SWAP_BUSY;
+}
+
+//
+// The current processor is not on the stack of this thread anymore, nor does it
+// use its address space. Called on the stack of the new thread.
+//
+FORCEINLINE
+VOID
+KiCompleteThreadSwitch(
+    _Inout_ PKTHREAD OldThread)
+{
+    if (_InterlockedExchange8((volatile CHAR*)&OldThread->SwapBusy,
+                              KI_SWAP_NOT_BUSY) == KI_SWAP_BUSY_READY)
+    {
+        KiDeferredReadyThread(OldThread);
+
+        /* It may go before the thread that has just come in */
+        if (KeGetCurrentPrcb()->NextThread)
+            HalRequestSoftwareInterrupt(DISPATCH_LEVEL);
+    }
 }
 
 //

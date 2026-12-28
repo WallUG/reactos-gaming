@@ -314,8 +314,12 @@ KiSwapContextResume(
                      0);
     }
 
-    /* Old thread os no longer busy */
+    /* The old thread is no longer busy */
+#ifdef CONFIG_SMP
+    KiCompleteThreadSwitch(OldThread);
+#else
     OldThread->SwapBusy = FALSE;
+#endif
 
     /* Kernel APCs may be pending */
     if (NewThread->ApcState.KernelApcPending)

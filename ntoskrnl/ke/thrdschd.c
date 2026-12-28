@@ -91,7 +91,7 @@ KiStealReadyThread(
                 ASSERT(Thread->NextProcessor == Remote->Number);
 
                 /* The other processor may still be on the stack of this thread.
-                   Do not wait for it: it could be waiting for this one. */
+                   Do not wait for it, see KiDeferReadyWhileLeavingProcessor. */
                 if (!(Thread->Affinity & Prcb->SetMember) || Thread->SwapBusy)
                     continue;
 
@@ -409,13 +409,18 @@ KiDeferredReadyThread(IN PKTHREAD Thread)
         Thread->AdjustReason = AdjustNone;
     }
 
+    /* Select a processor to run on */
+    Processor = KiSelectNextProcessor(Thread);
+#ifdef CONFIG_SMP
+    /* If the thread has to move but it has not left its processor, that one will do this */
+    if ((Processor != Thread->NextProcessor) && KiDeferReadyWhileLeavingProcessor(Thread))
+        return;
+#endif
+
     /* Clear thread preemption status and save current values */
     Preempted = Thread->Preempted;
     OldPriority = Thread->Priority;
     Thread->Preempted = FALSE;
-
-    /* Select a processor to run on */
-    Processor = KiSelectNextProcessor(Thread);
     Thread->NextProcessor = Processor;
 
     /* Get the PRCB and lock it */
