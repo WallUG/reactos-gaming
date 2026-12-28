@@ -1,209 +1,196 @@
+/*
+ * PROJECT:     ReactOS system libraries
+ * LICENSE:     GPL-3.0-or-later (https://spdx.org/licenses/GPL-3.0-or-later)
+ * PURPOSE:     Waits for a change at an address
+ * COPYRIGHT:   Copyright 2026 Ahmed ARIF <arif.ing@outlook.com>
+ *              Copyright 2026 ReactOS Gaming contributors
+ */
+
+/* Based on the LiberNT sources, with the waits on the keyed event of the system */
 
 /* INCLUDES *****************************************************************/
 
 #include <rtl_vista.h>
+#include "park.h"
 
 #define NDEBUG
 #include <debug.h>
 
-typedef struct _SYNC_WAIT_BLOCK {
-    struct _SYNC_WAIT_BLOCK *Next;
-    struct _SYNC_WAIT_BLOCK *Prev;
-    volatile LONG State;
-    BOOLEAN IsShared;
-    RTL_SRWLOCK SRWLock;
-} SYNC_WAIT_BLOCK, *PSYNC_WAIT_BLOCK;
+/* DEFINITIONS **************************************************************/
 
-/**
- * @struct WAKEADDRESS_BLOCK
- * @brief Represents a single thread waiting on a specific address.
- */
-typedef struct _WAKEADDRESS_BLOCK {
-    PVOID Address;                              // The address being monitored.
-    HANDLE EventHandle;                         // Event handle for this specific wait.
-    struct _WAKEADDRESS_BLOCK *Next;            // Next block in the hash bucket's list.
-    struct _WAKEADDRESS_BLOCK *Previous;        // Previous block in the hash bucket's list.
-} WAKEADDRESS_BLOCK, *PWAKEADDRESS_BLOCK;
+#define RTLP_WAIT_BUCKET_COUNT 256
 
-/**
- * @struct WAKEADDRESS_HASH_BUCKET
- * @brief A bucket in the hash table containing a linked list of waiters.
- */
-typedef struct _WAKEADDRESS_HASH_BUCKET {
-    volatile LONG      Lock;                    // Lock protecting this bucket.
-    PWAKEADDRESS_BLOCK WaitBlocks;              // Head of the waiter list.
-} WAKEADDRESS_HASH_BUCKET, *PWAKEADDRESS_HASH_BUCKET;
+C_ASSERT((RTLP_WAIT_BUCKET_COUNT & (RTLP_WAIT_BUCKET_COUNT - 1)) == 0);
 
-#define WAKEADDRESS_HASH_ENTRIES 128
-static WAKEADDRESS_HASH_BUCKET GlobalWakeAddressHashTable[WAKEADDRESS_HASH_ENTRIES] = {0};
+typedef struct _RTLP_ADDRESS_WAITER
+{
+    LIST_ENTRY Link;
+    PVOID Address;
+    struct _RTLP_ADDRESS_WAITER *NextWake;
+    RTLP_PARK Park;
+} RTLP_ADDRESS_WAITER, *PRTLP_ADDRESS_WAITER;
 
-static VOID LockWakeAddressBucket(PWAKEADDRESS_HASH_BUCKET HashBucket) {
-    ULONG Spins = 0;
+typedef struct _RTLP_ADDRESS_BUCKET
+{
+    LIST_ENTRY Waiters;
+    RTL_SRWLOCK Lock;
+} RTLP_ADDRESS_BUCKET, *PRTLP_ADDRESS_BUCKET;
 
-    while (InterlockedExchange(&HashBucket->Lock, 1)) {
-        if ((++Spins % 64) == 0)
-            NtYieldExecution();
-        else
-            YieldProcessor();
+static RTLP_ADDRESS_BUCKET RtlpAddressBuckets[RTLP_WAIT_BUCKET_COUNT];
+
+VOID NTAPI RtlAcquireSRWLockExclusive(IN OUT PRTL_SRWLOCK SRWLock);
+VOID NTAPI RtlReleaseSRWLockExclusive(IN OUT PRTL_SRWLOCK SRWLock);
+
+/* INTERNAL FUNCTIONS *******************************************************/
+
+static
+PRTLP_ADDRESS_BUCKET
+RtlpLockAddressBucket(
+    _In_ PVOID Address)
+{
+    PRTLP_ADDRESS_BUCKET Bucket;
+
+    Bucket = &RtlpAddressBuckets[((ULONG_PTR)Address >> 4) & (RTLP_WAIT_BUCKET_COUNT - 1)];
+    RtlAcquireSRWLockExclusive(&Bucket->Lock);
+
+    if (Bucket->Waiters.Flink == NULL)
+        InitializeListHead(&Bucket->Waiters);
+
+    return Bucket;
+}
+
+static
+BOOLEAN
+RtlpIsValueAtAddress(
+    _In_ PVOID Address,
+    _In_ PVOID CompareAddress,
+    _In_ SIZE_T Size)
+{
+    switch (Size)
+    {
+        case sizeof(UCHAR):
+            return *(volatile UCHAR *)Address == *(PUCHAR)CompareAddress;
+        case sizeof(USHORT):
+            return *(volatile USHORT *)Address == *(PUSHORT)CompareAddress;
+        case sizeof(ULONG):
+            return *(volatile ULONG *)Address == *(PULONG)CompareAddress;
+        default:
+            return *(volatile ULONGLONG *)Address == *(PULONGLONG)CompareAddress;
     }
 }
 
-static VOID UnlockWakeAddressBucket(PWAKEADDRESS_HASH_BUCKET HashBucket) {
-    InterlockedExchange(&HashBucket->Lock, 0);
-}
+static
+VOID
+RtlpWakeAddress(
+    _In_ PVOID Address,
+    _In_ BOOLEAN WakeAll)
+{
+    PRTLP_ADDRESS_WAITER Wake = NULL, *WakeTail = &Wake, Waiter;
+    PRTLP_ADDRESS_BUCKET Bucket;
+    PLIST_ENTRY Entry, Next;
 
-static PWAKEADDRESS_HASH_BUCKET GetWakeAddressHashBucket(PVOID Address) {
-    return &GlobalWakeAddressHashTable[(((ULONG_PTR)Address) >> 4) & (WAKEADDRESS_HASH_ENTRIES - 1)];
-}
-
-static BOOLEAN IsMemoryEqual(volatile VOID *Address1, PVOID Address2, SIZE_T Size) {
-    switch (Size) {
-        case 1: return (*(volatile UCHAR*)Address1 == *(UCHAR*)Address2);
-        case 2: return (*(volatile USHORT*)Address1 == *(USHORT*)Address2);
-        case 4: return (*(volatile ULONG*)Address1 == *(ULONG*)Address2);
-        case 8: return (*(volatile ULONGLONG*)Address1 == *(ULONGLONG*)Address2);
-        default: return FALSE;
-    }
-}
-
-/**
- * @brief Atomically removes a wait block from its hash bucket's list.
- * @note This must be called while the bucket lock is held.
- */
-static void RemoveWakeAddressWaitBlock(PWAKEADDRESS_HASH_BUCKET HashBucket, PWAKEADDRESS_BLOCK WaitBlock) {
-    if (WaitBlock->Previous == NULL) {
+    /* The process ends: the waiters are gone with their stacks */
+    if (RtlpWaitCouldDeadlock())
         return;
-    }
 
-    if (WaitBlock->Next == WaitBlock) {
-        HashBucket->WaitBlocks = NULL;
-    } else {
-        WaitBlock->Previous->Next = WaitBlock->Next;
-        WaitBlock->Next->Previous = WaitBlock->Previous;
-        if (HashBucket->WaitBlocks == WaitBlock) {
-            HashBucket->WaitBlocks = WaitBlock->Next;
-        }
+    Bucket = RtlpLockAddressBucket(Address);
+    for (Entry = Bucket->Waiters.Flink; Entry != &Bucket->Waiters; Entry = Next)
+    {
+        Next = Entry->Flink;
+        Waiter = CONTAINING_RECORD(Entry, RTLP_ADDRESS_WAITER, Link);
+        if (Waiter->Address != Address)
+            continue;
+
+        RemoveEntryList(Entry);
+        Waiter->Address = NULL;
+        *WakeTail = Waiter;
+        WakeTail = &Waiter->NextWake;
+        if (!WakeAll)
+            break;
     }
-    WaitBlock->Previous = NULL;
-    WaitBlock->Next = NULL;
+    RtlReleaseSRWLockExclusive(&Bucket->Lock);
+
+    while (Wake != NULL)
+    {
+        /* Once awake, the thread leaves the function that has its block */
+        Waiter = Wake;
+        Wake = Waiter->NextWake;
+        RtlpUnpark(&Waiter->Park);
+    }
 }
 
+/* FUNCTIONS ****************************************************************/
+
 /**
- * @brief Waits for the value at a specified address to change.
- *
- * This function atomically checks if the value at `Address` matches `CompareAddress`.
- * If they are the same, the thread sleeps until another thread calls
- * RtlWaitOnAddress or RtlWakeByAddressAll on the same address, or until
- * the timeout elapses.
+ * @brief Sleeps while the value at an address is the given one.
  *
  * @param Address The address to wait on.
- * @param CompareAddress A pointer to the value to compare against the value at `Address`.
- * @param AddressSize The size of the value in bytes (1, 2, 4, or 8).
- * @param Timeout An optional pointer to a timeout value. NULL for an infinite wait.
- * @return STATUS_SUCCESS if the wait succeeded or if the values did not match initially.
- * STATUS_TIMEOUT if the timeout elapsed.
- * STATUS_INVALID_PARAMETER for invalid arguments.
+ * @param CompareAddress The value that the thread has seen there.
+ * @param AddressSize The size of the value: 1, 2, 4 or 8 bytes.
+ * @param Timeout The time to wait, or NULL.
+ * @return STATUS_SUCCESS if the value was another one, or once RtlWakeAddressSingle
+ * or RtlWakeAddressAll wake the thread. STATUS_TIMEOUT if the time ran out.
  */
 NTSTATUS
 NTAPI
-RtlWaitOnAddress(PVOID Address, PVOID CompareAddress, SIZE_T AddressSize, PLARGE_INTEGER Timeout) {
-    if (!Address || !CompareAddress || (AddressSize != 1 && AddressSize != 2 && AddressSize != 4 && AddressSize != 8)) {
+RtlWaitOnAddress(PVOID Address, PVOID CompareAddress, SIZE_T AddressSize, PLARGE_INTEGER Timeout)
+{
+    PRTLP_ADDRESS_BUCKET Bucket;
+    RTLP_ADDRESS_WAITER Waiter;
+    NTSTATUS Status;
+
+    if (!Address || !CompareAddress ||
+        (AddressSize != sizeof(UCHAR) && AddressSize != sizeof(USHORT) &&
+         AddressSize != sizeof(ULONG) && AddressSize != sizeof(ULONGLONG)))
+    {
         return STATUS_INVALID_PARAMETER;
     }
 
-    PWAKEADDRESS_HASH_BUCKET bucket = GetWakeAddressHashBucket(Address);
+    Waiter.Address = Address;
+    Waiter.NextWake = NULL;
+    RtlpInitializePark(&Waiter.Park);
 
-    if (!IsMemoryEqual(Address, CompareAddress, AddressSize)) {
+    Bucket = RtlpLockAddressBucket(Address);
+    if (!RtlpIsValueAtAddress(Address, CompareAddress, AddressSize))
+    {
+        RtlReleaseSRWLockExclusive(&Bucket->Lock);
         return STATUS_SUCCESS;
     }
+    InsertTailList(&Bucket->Waiters, &Waiter.Link);
+    RtlReleaseSRWLockExclusive(&Bucket->Lock);
 
-    WAKEADDRESS_BLOCK waitBlock = { .Address = Address };
-    NTSTATUS status = NtCreateEvent(&waitBlock.EventHandle, EVENT_ALL_ACCESS, NULL, NotificationEvent, FALSE);
-    if (!NT_SUCCESS(status)) {
-        return status;
-    }
-
-    LockWakeAddressBucket(bucket);
-
-    if (!IsMemoryEqual(Address, CompareAddress, AddressSize)) {
-        UnlockWakeAddressBucket(bucket);
-        NtClose(waitBlock.EventHandle);
+    Status = RtlpPark(&Waiter.Park, Timeout);
+    if (Status == STATUS_SUCCESS)
         return STATUS_SUCCESS;
+
+    RtlAcquireSRWLockExclusive(&Bucket->Lock);
+    if (Waiter.Address != NULL)
+    {
+        RemoveEntryList(&Waiter.Link);
+        RtlReleaseSRWLockExclusive(&Bucket->Lock);
+        return Status;
     }
+    RtlReleaseSRWLockExclusive(&Bucket->Lock);
 
-    if (bucket->WaitBlocks == NULL) {
-        waitBlock.Next = &waitBlock;
-        waitBlock.Previous = &waitBlock;
-        bucket->WaitBlocks = &waitBlock;
-    } else {
-        waitBlock.Previous = bucket->WaitBlocks->Previous;
-        waitBlock.Next = bucket->WaitBlocks;
-        bucket->WaitBlocks->Previous->Next = &waitBlock;
-        bucket->WaitBlocks->Previous = &waitBlock;
-    }
-
-    UnlockWakeAddressBucket(bucket);
-
-    status = NtWaitForSingleObject(waitBlock.EventHandle, FALSE, Timeout);
-
-    if (status != STATUS_SUCCESS) {
-        LockWakeAddressBucket(bucket);
-        RemoveWakeAddressWaitBlock(bucket, &waitBlock);
-        UnlockWakeAddressBucket(bucket);
-    }
-
-    NtClose(waitBlock.EventHandle);
-    return status;
-}
-
-static VOID WakeByAddressInternal(PVOID Address, BOOLEAN WakeAll) {
-    PWAKEADDRESS_HASH_BUCKET bucket = GetWakeAddressHashBucket(Address);
-    PWAKEADDRESS_BLOCK current, next;
-    ULONG count = 0;
-
-    LockWakeAddressBucket(bucket);
-
-    current = bucket->WaitBlocks;
-    if (current) {
-        do {
-            count++;
-            current = current->Next;
-        } while (current != bucket->WaitBlocks);
-    }
-
-    current = bucket->WaitBlocks;
-    while (count-- && current) {
-        next = current->Next;
-
-        if (current->Address == Address) {
-            HANDLE eventToSignal = current->EventHandle;
-            RemoveWakeAddressWaitBlock(bucket, current);
-            NtSetEvent(eventToSignal, NULL);
-
-            if (!WakeAll) {
-                break;
-            }
-        }
-
-        current = next;
-    }
-
-    UnlockWakeAddressBucket(bucket);
+    /* They were waking us at the same time */
+    RtlpFinishPark(&Waiter.Park);
+    return STATUS_SUCCESS;
 }
 
 /**
- * @brief Wakes one thread that is waiting on a specified address.
- * @param Address The address to signal.
+ * @brief Wakes one thread that waits on an address.
  */
-VOID NTAPI RtlWakeAddressSingle(PVOID Address) {
-    WakeByAddressInternal(Address, FALSE);
+VOID NTAPI RtlWakeAddressSingle(PVOID Address)
+{
+    RtlpWakeAddress(Address, FALSE);
 }
 
 /**
- * @brief Wakes all threads that are waiting on a specified address.
- * @param Address The address to signal.
+ * @brief Wakes all the threads that wait on an address.
  */
-VOID NTAPI RtlWakeAddressAll(PVOID Address) {
-    WakeByAddressInternal(Address, TRUE);
+VOID NTAPI RtlWakeAddressAll(PVOID Address)
+{
+    RtlpWakeAddress(Address, TRUE);
 }
 
+/* EOF */
