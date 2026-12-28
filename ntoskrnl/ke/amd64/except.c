@@ -498,6 +498,18 @@ KiIsPrivilegedInstruction(PUCHAR Ip, BOOLEAN Wow64)
         case 0xF4: // HLT
         case 0xFA: // CLI
         case 0xFB: // STI
+        case 0x6C: // INSB
+        case 0x6D: // INSD
+        case 0x6E: // OUTSB
+        case 0x6F: // OUTSD
+        case 0xE4: // IN AL, imm8
+        case 0xE5: // IN EAX, imm8
+        case 0xE6: // OUT imm8, AL
+        case 0xE7: // OUT imm8, EAX
+        case 0xEC: // IN AL, DX
+        case 0xED: // IN EAX, DX
+        case 0xEE: // OUT DX, AL
+        case 0xEF: // OUT DX, EAX
             return TRUE;
 
         case 0x0F:
@@ -595,7 +607,7 @@ NTSTATUS
 KiGeneralProtectionFaultUserMode(
     _In_ PKTRAP_FRAME TrapFrame)
 {
-    BOOLEAN Wow64 = TrapFrame->SegCs == KGDT64_R3_CMCODE;
+    BOOLEAN Wow64 = TrapFrame->SegCs == (KGDT64_R3_CMCODE | RPL_MASK);
     PUCHAR InstructionPointer;
     NTSTATUS Status;
 
@@ -631,8 +643,6 @@ NTAPI
 KiGeneralProtectionFaultHandler(
     IN PKTRAP_FRAME TrapFrame)
 {
-    PUCHAR Instructions;
-
     /* Check for user-mode GPF */
     if (TrapFrame->SegCs & 3)
     {
@@ -651,17 +661,6 @@ KiGeneralProtectionFaultHandler(
         /* Fix it */
         TrapFrame->SegEs = (KGDT64_R3_DATA | RPL_MASK);
         return STATUS_SUCCESS;
-    }
-
-    /* Get Instruction Pointer */
-    Instructions = (PUCHAR)TrapFrame->Rip;
-
-    /* Check for IRET */
-    if (Instructions[0] == 0x48 && Instructions[1] == 0xCF)
-    {
-        /* Not implemented */
-        UNIMPLEMENTED;
-        ASSERT(FALSE);
     }
 
     /* An unknown MSR in RDMSR or WRMSR, or an address that is not canonical. The

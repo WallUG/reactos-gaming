@@ -1384,7 +1384,7 @@ RtlpCaptureNonVolatileContextPointers(
     PRUNTIME_FUNCTION FunctionEntry;
     ULONG64 ImageBase;
     PVOID HandlerData;
-    ULONG64 EstablisherFrame;
+    ULONG64 EstablisherFrame = 0;
 
     /* Zero out the nonvolatile context pointers */
     RtlZeroMemory(NonvolatileContextPointers, sizeof(*NonvolatileContextPointers));
@@ -1420,8 +1420,9 @@ RtlpCaptureNonVolatileContextPointers(
             Context.Rsp += 8;
         }
 
-        /* Continue until we reach user mode */
-    } while ((LONG64)Context.Rip < 0);
+        /* Continue until the target frame. What is above it is not needed, and the user mode
+           address in it can be any number: SetThreadContext takes also a negative one */
+    } while ((EstablisherFrame < TargetFrame) && ((LONG64)Context.Rip < 0));
 
     /* If the caller did the right thing, we should get past the target frame */
     ASSERT(EstablisherFrame >= TargetFrame);

@@ -407,8 +407,48 @@ ENDFUNC
 PUBLIC KiGeneralProtectionFault
 FUNC KiGeneralProtectionFault
     /* We have an error code */
+    .pushframe code
+    .endprolog
+
+    /* An IRETQ that faults on its way to user mode does so after SWAPGS */
+    test byte ptr [rsp + 8 + MfSegCs], 1
+    jnz KiGeneralProtectionFaultTrap
+    push rax
+    mov rax, [rsp + 16 + MfRip]
+    cmp word ptr [rax], HEX(0CF48)
+    jne KiGpfKernelFault
+
+    /* rax = the frame that it was going to load */
+    mov rax, [rsp + 16 + MfRsp]
+    test byte ptr [rax + MfSegCs], 1
+    jz KiGpfKernelFault
+
+    /* Put the error code below that frame: the fault is of the user context */
+    push rcx
+    mov rcx, [rsp + 8]
+    mov [rax - 16], rcx
+    mov rcx, [rsp + 16]
+    mov [rax - 8], rcx
+    pop rcx
+    lea rsp, [rax - 16]
+    pop rax
+    jmp KiUserIretqFault
+
+KiGpfKernelFault:
+    pop rax
+    jmp KiGeneralProtectionFaultTrap
+ENDFUNC
+
+FUNC KiGeneralProtectionFaultTrap
+    /* We have an error code */
     EnterTrap (TF_HAS_ERROR_CODE OR TF_SAVE_ALL)
 
+    /* Enable interrupts, unless they were disabled */
+    test dword ptr [rbp + KTRAP_FRAME_EFlags], EFLAGS_IF_MASK
+    jz KiGpfHandler
+    sti
+
+KiGpfHandler:
     /* Call the C handler */
     mov rcx, rbp
     call KiGeneralProtectionFaultHandler
@@ -432,7 +472,22 @@ DispatchAccessViolation:
 
 KiGpfExit:
     /* Return */
-    ExitTrap TF_SAVE_ALL
+    ExitTrap (TF_SAVE_ALL OR TF_CHECKUSERAPC)
+ENDFUNC
+
+/* The user context that IRETQ could not load, for example with a RIP that is not canonical */
+FUNC KiUserIretqFault
+    /* We have an error code */
+    EnterTrap (TF_HAS_ERROR_CODE OR TF_SAVE_ALL)
+
+    /* Enable interrupts, unless they were disabled */
+    test dword ptr [rbp + KTRAP_FRAME_EFlags], EFLAGS_IF_MASK
+    jz KiUserIretqFaultDispatch
+    sti
+
+KiUserIretqFaultDispatch:
+    DispatchException STATUS_ACCESS_VIOLATION, 2, 0, -1, 0
+    ExitTrap (TF_SAVE_ALL OR TF_CHECKUSERAPC)
 ENDFUNC
 
 
@@ -601,11 +656,31 @@ FUNC KiDebugServiceTrap
     /* Increase Rip to skip the int3 */
     inc qword ptr [rbp + KTRAP_FRAME_Rip]
 
+    /* 32-bit code has the component and the level in ebx and edi, and garbage in the high halves */
+    cmp word ptr [rbp + KTRAP_FRAME_SegCs], (KGDT64_R3_CMCODE OR RPL_MASK)
+    jne KiDebugServiceDispatch
+    mov eax, dword ptr [rbp + KTRAP_FRAME_Rax]
+    mov [rbp + KTRAP_FRAME_Rax], rax
+    mov eax, dword ptr [rbp + KTRAP_FRAME_Rcx]
+    mov [rbp + KTRAP_FRAME_Rcx], rax
+    mov eax, dword ptr [rbp + KTRAP_FRAME_Rdx]
+    mov [rbp + KTRAP_FRAME_Rdx], rax
+    mov eax, ebx
+    mov [rbp + KTRAP_FRAME_R8], rax
+    mov eax, edi
+    mov [rbp + KTRAP_FRAME_R9], rax
+
+KiDebugServiceDispatch:
+    test byte ptr [rbp + KTRAP_FRAME_SegCs], 1
+    jz KiDebugServiceKernelMode
+    sti
+
+KiDebugServiceKernelMode:
     /* Dispatch the exception (Params = service, buffer, legth) */
     DispatchException STATUS_BREAKPOINT, 3, [rbp+KTRAP_FRAME_Rax], [rbp+KTRAP_FRAME_Rcx], [rbp+KTRAP_FRAME_Rdx]
 
     /* Return */
-    ExitTrap TF_SAVE_ALL
+    ExitTrap (TF_SAVE_ALL OR TF_CHECKUSERAPC)
 ENDFUNC
 
 
@@ -943,6 +1018,11 @@ NoUserApcPending:
     mov rcx, [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_Rip]
     mov r11, [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_EFlags]
 
+    /* SYSRET to an address outside the user range faults in kernel mode on Intel CPUs */
+    mov rdx, rcx
+    shr rdx, 47
+    jnz KiSystemServiceExitIretq
+
     /* Load user mode stack (It was copied to the trap frame) */
     mov rsp, [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_Rsp]
 
@@ -967,6 +1047,24 @@ NoUserApcPending:
 
     /* return to user mode */
     sysretq
+
+KiSystemServiceExitIretq:
+    /* IRETQ faults too, and KiGeneralProtectionFault gives that to the thread */
+    mov word ptr [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_SegCs], (KGDT64_R3_CODE OR RPL_MASK)
+    mov word ptr [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_SegSs], (KGDT64_R3_DATA OR RPL_MASK)
+    mov r8, [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_Rsp]
+    mov r9, rbp
+    add rsp, MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_Rip
+    swapgs
+    pxor xmm0, xmm0
+    pxor xmm1, xmm1
+    pxor xmm2, xmm2
+    pxor xmm3, xmm3
+    pxor xmm4, xmm4
+    pxor xmm5, xmm5
+    xor edx, edx
+    xor r10, r10
+    iretq
 
 .ENDP
 
