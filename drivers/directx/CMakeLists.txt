@@ -10,11 +10,11 @@ add_subdirectory(softgpu)
 # only takes the screen if softgpu/basicdisplay_reg.inf is in the hive.
 add_registry_inf(softgpu/basicrender_reg.inf)
 
-# The user mode half of BasicRender: Mesa llvmpipe as a Direct3D 10/11 and 12
-# driver, compiled from the Mesa submodule of LiberNT with tools/nt6/mesa/build.sh.
+# The user mode half of BasicRender: Mesa llvmpipe as a Direct3D 10/11 and 12,
+# OpenGL and Vulkan driver, compiled from the Mesa submodule of LiberNT with tools/nt6/mesa/build.sh.
 # The files of its release package do not work here, they only start on LiberNT.
 function(add_basicrender_files _arch _destination)
-    foreach(_file softgpud3d.dll softgpud3d12.dll mesa_swcore.dll)
+    foreach(_file softgpud3d.dll softgpud3d12.dll mesa_llvmpipe.dll vulkan_lvp.dll lvp_icd.json mesa_swcore.dll)
         set(_path ${NT6_BASICRENDER_DIR}/${_arch}/${_file})
         if(NOT EXISTS ${_path})
             message(FATAL_ERROR "NT6_BASICRENDER_DIR: ${_path} is missing")

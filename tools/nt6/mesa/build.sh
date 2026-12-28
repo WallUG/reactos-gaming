@@ -102,6 +102,7 @@ build_package()
     for name in mesa_llvmpipe mesa_swcore softgpud3d softgpud3d12 vulkan_lvp; do
         "$tools/llvm-strip" -o "$to/$name.dll" "$(find "$work/mesa-$arch" -name "$name.dll" | head -1)"
     done
+    cp "$(find "$work/mesa-$arch" -name lvp_icd.json | head -1)" "$to/"
     ls -l "$to"
 }
 
