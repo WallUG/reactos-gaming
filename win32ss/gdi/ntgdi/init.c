@@ -91,10 +91,13 @@ GdiProcessDestroy(PEPROCESS Process)
         Process->Peb->GdiSharedHandleTable = NULL;
     }
 
-    /* So we can now free the pools */
-    GdiPoolDestroy(ppiCurrent->pPoolDcAttr);
-    GdiPoolDestroy(ppiCurrent->pPoolBrushAttr);
-    GdiPoolDestroy(ppiCurrent->pPoolRgnAttr);
+    /* So we can now free the pools, unless the process never got that far */
+    if (ppiCurrent->pPoolDcAttr)
+        GdiPoolDestroy(ppiCurrent->pPoolDcAttr);
+    if (ppiCurrent->pPoolBrushAttr)
+        GdiPoolDestroy(ppiCurrent->pPoolBrushAttr);
+    if (ppiCurrent->pPoolRgnAttr)
+        GdiPoolDestroy(ppiCurrent->pPoolRgnAttr);
 
     return STATUS_SUCCESS;
 }

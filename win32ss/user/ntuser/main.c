@@ -62,12 +62,17 @@ AllocW32Process(IN  PEPROCESS Process,
                 OUT PPROCESSINFO* W32Process)
 {
     PPROCESSINFO ppiCurrent;
+    NTSTATUS Status;
 
     TRACE_CH(UserProcess, "In AllocW32Process(0x%p)\n", Process);
 
     /* Check that we were not called with an already existing Win32 process info */
     ppiCurrent = PsGetProcessWin32Process(Process);
-    if (ppiCurrent) return STATUS_SUCCESS;
+    if (ppiCurrent)
+    {
+        *W32Process = ppiCurrent;
+        return STATUS_SUCCESS;
+    }
 
     /* Allocate a new Win32 process info */
     ppiCurrent = ExAllocatePoolWithTag(NonPagedPool,
@@ -85,7 +90,15 @@ AllocW32Process(IN  PEPROCESS Process,
 
     RtlZeroMemory(ppiCurrent, sizeof(*ppiCurrent));
 
-    PsSetProcessWin32Process(Process, ppiCurrent, NULL);
+    /* This fails for a process that is being terminated */
+    Status = PsSetProcessWin32Process(Process, ppiCurrent, NULL);
+    if (!NT_SUCCESS(Status))
+    {
+        ExFreePoolWithTag(ppiCurrent, USERTAG_PROCESSINFO);
+        return Status;
+    }
+
+    ppiCurrent->peProcess = Process;
     IntReferenceProcessInfo(ppiCurrent);
 
     *W32Process = ppiCurrent;
@@ -255,10 +268,14 @@ InitProcessCallback(PEPROCESS Process)
     Status = AllocW32Process(Process, &ppiCurrent);
     if (!NT_SUCCESS(Status))
     {
-        ERR_CH(UserProcess, "Failed to allocate ppi for PID:0x%lx\n",
-               HandleToUlong(Process->UniqueProcessId));
+        ERR_CH(UserProcess, "Failed to allocate ppi for PID:0x%lx, Status 0x%08lx\n",
+               HandleToUlong(Process->UniqueProcessId), Status);
         return Status;
     }
+
+    /* Add the process to the global list, where ExitProcessCallback looks for it */
+    ppiCurrent->ppiNext = gppiList;
+    gppiList = ppiCurrent;
 
 #if DBG
     DbgInitDebugChannels();
@@ -293,10 +310,6 @@ InitProcessCallback(PEPROCESS Process)
         ERR_CH(UserProcess, "GdiProcessCreate failed, Status 0x%08lx\n", Status);
         goto error;
     }
-
-    /* Add the process to the global list */
-    ppiCurrent->ppiNext = gppiList;
-    gppiList = ppiCurrent;
 
     return STATUS_SUCCESS;
 
