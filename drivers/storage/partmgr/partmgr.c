@@ -1053,7 +1053,7 @@ FdoHandleDeviceRelations(
             Irp->IoStatus.Status = STATUS_INSUFFICIENT_RESOURCES;
             Irp->IoStatus.Information = 0;
             IoCompleteRequest(Irp, IO_NO_INCREMENT);
-            return Irp->IoStatus.Status;
+            return STATUS_INSUFFICIENT_RESOURCES;
         }
 
         INFO("Partition style %u\n", FdoExtension->DiskData.PartitionStyle);
@@ -1070,9 +1070,9 @@ FdoHandleDeviceRelations(
 
         PDEVICE_RELATIONS deviceRelations =
             ExAllocatePoolWithTag(PagedPool,
-                                  sizeof(DEVICE_RELATIONS)
+                                  FIELD_OFFSET(DEVICE_RELATIONS, Objects)
                                   + sizeof(PDEVICE_OBJECT)
-                                  * (FdoExtension->EnumeratedPartitionsTotal - 1),
+                                  * FdoExtension->EnumeratedPartitionsTotal,
                                   TAG_PARTMGR);
 
         if (!deviceRelations)
@@ -1081,7 +1081,7 @@ FdoHandleDeviceRelations(
             Irp->IoStatus.Status = STATUS_INSUFFICIENT_RESOURCES;
             Irp->IoStatus.Information = 0;
             IoCompleteRequest(Irp, IO_NO_INCREMENT);
-            return Irp->IoStatus.Status;
+            return STATUS_INSUFFICIENT_RESOURCES;
         }
 
         deviceRelations->Count = 0;
