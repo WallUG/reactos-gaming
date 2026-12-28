@@ -892,10 +892,7 @@ DoAgain:
         }
 
         /* Notify registered callbacks */
-        CmpReportNotify(Kcb,
-                        Hive,
-                        Kcb->KeyCell,
-                        REG_NOTIFY_CHANGE_LAST_SET);
+        CmpReportNotify(Kcb, REG_NOTIFY_CHANGE_LAST_SET);
     }
 
     /* Release the cells */
@@ -1044,7 +1041,7 @@ CmDeleteValueKey(IN PCM_KEY_CONTROL_BLOCK Kcb,
         Kcb->ValueCache.ValueList = ChildList->List;
 
         /* Notify registered callbacks */
-        CmpReportNotify(Kcb, Hive, Cell, REG_NOTIFY_CHANGE_LAST_SET);
+        CmpReportNotify(Kcb, REG_NOTIFY_CHANGE_LAST_SET);
 
         /* Change default Status to success */
         Status = STATUS_SUCCESS;
@@ -1871,16 +1868,14 @@ CmDeleteKey(IN PCM_KEY_BODY KeyBody)
     if (!(Node->SubKeyCounts[Stable] + Node->SubKeyCounts[Volatile]) &&
         !(Node->Flags & KEY_NO_DELETE))
     {
-        /* Send notification to registered callbacks */
-        CmpReportNotify(Kcb, Hive, Cell, REG_NOTIFY_CHANGE_NAME);
-
         /* Get the parent and free the cell */
         ParentCell = Node->Parent;
         Status = CmpFreeKeyByCell(Hive, Cell, TRUE);
         if (NT_SUCCESS(Status))
         {
-            /* Flush any notifications */
-            CmpFlushNotifiesOnKeyBodyList(Kcb, FALSE);
+            /* Tell those who watch the parent, and end the watches of this key */
+            CmpReportNotify(Kcb->ParentKcb, REG_NOTIFY_CHANGE_NAME);
+            CmpFlushNotifiesOnHive((PCMHIVE)Hive, Kcb);
 
             /* Clean up information we have on the subkey */
             CmpCleanUpSubKeyInfo(Kcb->ParentKcb);
@@ -2285,9 +2280,9 @@ CmUnloadKey(
         return STATUS_INSUFFICIENT_RESOURCES;
     }
 
-    /* Flush any notifications if we force hive unloading */
-    if (Flags == REG_FORCE_UNLOAD)
-        CmpFlushNotifiesOnKeyBodyList(Kcb, TRUE); // Lock is already held
+    /* The watches go with the hive, also those of keys a forced unload leaves open */
+    CmpReportNotify(Kcb->ParentKcb, REG_NOTIFY_CHANGE_NAME);
+    CmpFlushNotifiesOnHive(CmHive, NULL);
 
     /* Clean up information we have on the subkey */
     CmpCleanUpSubKeyInfo(Kcb->ParentKcb);
@@ -2401,7 +2396,7 @@ CmpEnumerateOpenSubKeys(
                             !(CachedKcb->ExtFlags & CM_KCB_READ_ONLY_KEY))
                         {
                             /* Flush any notifications */
-                            CmpFlushNotifiesOnKeyBodyList(CachedKcb, TRUE); // Lock is already held
+                            CmpFlushNotifiesOnHive((PCMHIVE)CachedKcb->KeyHive, CachedKcb);
 
                             /* Clean up information we have on the subkey */
                             CmpCleanUpSubKeyInfo(CachedKcb->ParentKcb);

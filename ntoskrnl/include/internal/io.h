@@ -1055,7 +1055,7 @@ IoInitCancelHandling(
 BOOLEAN
 NTAPI
 IopCaptureWow64IoStatusBlock(
-    IN PFILE_OBJECT FileObject,
+    IN PFILE_OBJECT FileObject OPTIONAL,
     IN KPROCESSOR_MODE PreviousMode,
     IN OUT PIO_STATUS_BLOCK *IoStatusBlock
 );

@@ -3146,7 +3146,7 @@ Cleanup:
 /************************************************************************
  *  RegNotifyChangeKeyValue
  *
- * @unimplemented
+ * @implemented
  */
 LONG WINAPI
 RegNotifyChangeKeyValue(HKEY hKey,
@@ -3155,7 +3155,8 @@ RegNotifyChangeKeyValue(HKEY hKey,
                         HANDLE hEvent,
                         BOOL fAsynchronous)
 {
-    IO_STATUS_BLOCK IoStatusBlock;
+    /* Written when the key changes, long after this call: nobody reads it */
+    static IO_STATUS_BLOCK IoStatusBlock;
     HANDLE KeyHandle;
     NTSTATUS Status;
     LONG ErrorCode = ERROR_SUCCESS;

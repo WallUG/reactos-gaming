@@ -315,6 +315,7 @@ CmpSecurityMethod(IN PVOID ObjectBody,
                                               SecurityDescriptor,
                                               PoolType,
                                               GenericMapping);
+            if (NT_SUCCESS(Status)) CmpReportNotify(Kcb, REG_NOTIFY_CHANGE_SECURITY);
             break;
 
         case QuerySecurityDescriptor:

@@ -125,6 +125,9 @@ typedef int CM_RESOURCE_TYPE;
 #define REG_NOTIFY_CHANGE_LAST_SET      (0x00000004L)
 #define REG_NOTIFY_CHANGE_SECURITY      (0x00000008L)
 
+/* The watch goes on when the thread that asked for it ends */
+#define REG_NOTIFY_THREAD_AGNOSTIC      (0x10000000L)
+
 #define REG_LEGAL_CHANGE_FILTER                 \
                 (REG_NOTIFY_CHANGE_NAME          |\
                  REG_NOTIFY_CHANGE_ATTRIBUTES    |\

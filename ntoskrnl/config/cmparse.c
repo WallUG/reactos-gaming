@@ -382,8 +382,8 @@ CmpDoCreateChild(IN PHHIVE Hive,
 
     if (NT_SUCCESS(Status))
     {
-        /* Send notification to registered callbacks */
-        CmpReportNotify(Kcb, Hive, Kcb->KeyCell, REG_NOTIFY_CHANGE_NAME);
+        /* Tell those who watch the parent */
+        CmpReportNotify(ParentKcb, REG_NOTIFY_CHANGE_NAME);
     }
 
 Quickie:

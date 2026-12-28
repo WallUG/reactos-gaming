@@ -118,6 +118,9 @@ CmpDeleteKeyObject(PVOID DeletedObject)
     NTSTATUS Status;
     PAGED_CODE();
 
+    /* Nobody can be told through this object any more */
+    if (KeyBody->Type == CM_KEY_BODY_TYPE) CmpFlushNotify(KeyBody);
+
     /* First off, prepare the handle close information callback */
     PostOperationInfo.Object = KeyBody;
     KeyHandleCloseInfo.Object = KeyBody;
@@ -174,11 +177,8 @@ CmpCloseKeyObject(IN PEPROCESS Process OPTIONAL,
     /* Make sure we're a valid key body */
     if (KeyBody->Type == CM_KEY_BODY_TYPE)
     {
-        /* Don't do anything if we don't have a notify block */
-        if (!KeyBody->NotifyBlock) return;
-
-        /* This shouldn't happen yet */
-        ASSERT(FALSE);
+        /* End its watch, so that nobody waits for it forever */
+        CmpFlushNotify(KeyBody);
     }
 }
 
@@ -1665,6 +1665,7 @@ CmInitSystem1(VOID)
     InitializeListHead(&CmpHiveListHead);
     ExInitializePushLock(&CmpHiveListHeadLock);
     ExInitializePushLock(&CmpLoadHiveLock);
+    CmpInitNotify();
 
     /* Initialize registry lock */
     ExInitializeResourceLite(&CmpRegistryLock);

@@ -119,19 +119,20 @@ IopFinalizeAsynchronousIo(IN NTSTATUS SynchStatus,
  * A request of a WoW64 thunk on a file opened for asynchronous I/O can
  * complete after the thunk returned, so it has to complete into the 32-bit
  * block of the 32-bit caller (sdk/include/reactos/wow64iosb.h). Returns
- * TRUE, with that block, for such a request. As LiberNT
+ * TRUE, with that block, for such a request. The registry notifications, which
+ * have no file, come here only when they are asynchronous. As LiberNT
  * (IopCaptureUserIoStatusBlock).
  */
 BOOLEAN
 NTAPI
-IopCaptureWow64IoStatusBlock(IN PFILE_OBJECT FileObject,
+IopCaptureWow64IoStatusBlock(IN PFILE_OBJECT FileObject OPTIONAL,
                              IN KPROCESSOR_MODE PreviousMode,
                              IN OUT PIO_STATUS_BLOCK *IoStatusBlock)
 {
     PIO_STATUS_BLOCK32 Iosb32 = NULL;
 
     if ((PreviousMode == KernelMode) ||
-        (FileObject->Flags & FO_SYNCHRONOUS_IO) ||
+        (FileObject && (FileObject->Flags & FO_SYNCHRONOUS_IO)) ||
         (PsGetCurrentProcess()->Wow64Process == NULL))
     {
         return FALSE;
