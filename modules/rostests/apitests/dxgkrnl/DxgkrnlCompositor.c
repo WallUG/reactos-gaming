@@ -288,6 +288,10 @@ RunCompositor(
         ExitProcess(2);
     }
 
+    /* La composicion nace apagada: sin esto el kernel presenta sin nosotros. */
+    if (!MilCoreCompositor_SetEnabled(TRUE))
+        ExitProcess(4);
+
     /* El compositor esta listo: el cliente puede empezar a presentar. */
     SetEvent(Ready);
 

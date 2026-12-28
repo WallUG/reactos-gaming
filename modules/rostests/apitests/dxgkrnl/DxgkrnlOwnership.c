@@ -72,8 +72,9 @@ typedef struct _WDDM_DOD_PRIVATE_DATA_TEST
 #define WDDM_DOD_TEST_HEIGHT 480
 #define WDDM_DOD_TEST_BPP    32
 
-/* The names of the objects que comparten el compositor y el cliente. */
-#define OWNERSHIP_SECTION_NAME L"DxgKrnlOwnershipSurface"
+/* The names of the objects que comparten el compositor y el cliente. El de la
+ * seccion no se elige: es el que abre el kernel (dxgcompositor.c). */
+#define OWNERSHIP_SECTION_NAME L"DxgKrnlCompositorSurface"
 #define OWNERSHIP_READY_NAME   L"DxgKrnlOwnershipReady"
 #define OWNERSHIP_STOP_NAME    L"DxgKrnlOwnershipStop"
 
@@ -274,6 +275,10 @@ RunCompositor(
         /* El compositor no se pudo registrar en el kernel. */
         ExitProcess(2);
     }
+
+    /* La composicion nace apagada: sin esto el kernel presenta sin nosotros. */
+    if (!MilCoreCompositor_SetEnabled(TRUE))
+        ExitProcess(4);
 
     /* El compositor esta listo: el cliente puede empezar. */
     SetEvent(Ready);
