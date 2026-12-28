@@ -70,6 +70,28 @@ __asm__(
 #define EMIT_PRAGMA(type,line) \
     EMIT_PRAGMA_(REACTOS seh(type,line))
 
+/*
+ * What a filter, a handler or a finally funclet cannot rely on when it is
+ * entered: every register but the stack and frame pointers. It is the clobber
+ * list of the asm goto that leads to them, so that whatever they read is in the
+ * frame before the tried code starts, and so that GCC has nothing left to copy
+ * on the way to their labels. Such copies would run in the filter before the
+ * trampoline loads the frame pointer, over the stack of the dispatcher.
+ * The nonvolatile XMM registers are left out: the unwinder restores them, and
+ * listing them would make every function with a SEH block save all ten of them.
+ */
+#ifdef __SSE__
+#define _SEH2$_VOLATILE_XMM                                                         \
+    , "%xmm0", "%xmm1", "%xmm2", "%xmm3", "%xmm4", "%xmm5"
+#else
+#define _SEH2$_VOLATILE_XMM
+#endif
+
+#define _SEH2$_CLOBBER_ALL                                                          \
+    "memory", "%rax", "%rbx", "%rcx", "%rdx", "%rdi", "%rsi",                       \
+    "%r8", "%r9", "%r10", "%r11", "%r12", "%r13", "%r14", "%r15"                    \
+    _SEH2$_VOLATILE_XMM
+
 #define _SEH3$_EMIT_DEFS_AND_PRAGMA__(Line, Type)                                   \
     /* Emit assembler constants with line number to be individual */                \
     __asm__ __volatile__ goto ("\n"                                                 \
@@ -79,7 +101,7 @@ __asm__(
         "\t__seh2$$begin_except__" #Line "=%l3\n" /* Called on except */            \
             : /* No output */                                                       \
             : /* No input */                                                        \
-            : /* No clobber */                                                      \
+            : _SEH2$_CLOBBER_ALL                                                    \
             : __seh2$$begin_try__,                                                  \
               __seh2$$end_try__,                                                    \
               __seh2$$filter__,                                                     \
@@ -105,7 +127,14 @@ __asm__(
      */                                                                             \
 __seh2$$begin_try__:                                                                \
     {                                                                               \
-        __label__ __seh2$$leave_scope__;
+        __label__ __seh2$$leave_scope__;                                            \
+        /*                                                                          \
+         * Tell GCC that the end of the tried code can be reached from its start.   \
+         * Otherwise it drops the handler when the tried code never returns, and    \
+         * it drops the initial value of the variables that the tried code assigns, \
+         * even when the handler reads them.                                        \
+         */                                                                         \
+        __asm__ __volatile__ goto("" : : : : __seh2$$leave_scope__);
 
 #define _SEH2_EXCEPT(...)                                                                       \
 __seh2$$leave_scope__: __MINGW_ATTRIB_UNUSED;                                                   \
@@ -116,7 +145,8 @@ __seh2$$end_try__:(void)0;                                                      
     if (0)                                                                                      \
     {                                                                                           \
         __label__ __seh2$$leave_scope__;                                                        \
-        long __MINGW_ATTRIB_UNUSED __seh2$$exception_code__;                                    \
+        /* Written by the filter and read by the handler: it must stay in the frame */          \
+        volatile long __MINGW_ATTRIB_UNUSED __seh2$$exception_code__;                           \
         /* Add our handlers to the list */                                                      \
         if (0)                                                                                  \
         {                                                                                       \

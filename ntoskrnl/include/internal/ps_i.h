@@ -8,6 +8,9 @@
  */
 
 #include "icif.h"
+#ifdef BUILD_WOW64_ENABLED
+#include <reactos/wow64shared.h>
+#endif
 
 //
 // Process Information Classes
