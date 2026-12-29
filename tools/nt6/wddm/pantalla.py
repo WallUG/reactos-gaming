@@ -1,16 +1,19 @@
 #!/usr/bin/env python3
 """Escritorio de BasicDisplay y cdd en la LiveCD de amd64 (NT6_WDDM_LIBERNT).
 
-Arranca la ISO dos veces a la vez: con la VGA de QEMU sola, y ademas con un
-pci-testdev, que el HAL presenta como la GT 710 (10DE:128B). El driver de NVIDIA
-lo rechaza en DxgkDdiStartDevice, y la pantalla tiene que volver a BasicDisplay.
-Lo que hace el driver con la tarjeta de verdad solo se ve en el PC.
+Arranca la ISO tres veces a la vez: con la VGA de QEMU sola; ademas con un
+pci-testdev, que el HAL presenta como la GT 710 (10DE:128B); y con las dos cosas
+por UEFI. El driver de NVIDIA rechaza el pci-testdev en DxgkDdiStartDevice, y la
+pantalla tiene que volver a BasicDisplay; por UEFI no llega a perderla, porque la
+del firmware es de la VGA. Lo que hace el driver con la tarjeta de verdad solo se
+ve en el PC.
 
     python3 tools/nt6/wddm/pantalla.py --iso bootcd.iso --out DIR
 """
 
 import argparse
 import re
+import shutil
 import socket
 import subprocess
 import threading
@@ -18,16 +21,22 @@ import time
 from pathlib import Path
 
 STOP = rb"Assertion failed|Fatal System|kdb:>"
+OVMF = Path("/usr/share/OVMF")
+GPU = ["-device", "pci-testdev,membar=16M"]
 
 
 class Machine:
-    def __init__(self, iso, out, extra):
+    def __init__(self, iso, out, extra, uefi):
         out.mkdir(parents=True, exist_ok=True)
+        if uefi:
+            shutil.copyfile(OVMF / "OVMF_VARS_4M.fd", out / "vars.fd")
+            extra = [*extra, "-drive", f"if=pflash,format=raw,readonly=on,file={OVMF / 'OVMF_CODE_4M.fd'}",
+                     "-drive", f"if=pflash,format=raw,file={out / 'vars.fd'}"]
         self.out, self.log, self.monitor = out, out / "serial.log", out / "mon.sock"
         for path in (self.log, self.monitor):
             path.unlink(missing_ok=True)
         self.qemu = subprocess.Popen([
-            "qemu-system-x86_64", "-machine", "pc,accel=kvm", "-cpu", "host,-svm,-vmx", "-smp", "2", "-m", "1536",
+            "qemu-system-x86_64", "-machine", "q35,accel=kvm" if uefi else "pc,accel=kvm", "-cpu", "host,-svm,-vmx", "-smp", "2", "-m", "1536",
             "-cdrom", iso, "-boot", "d", "-display", "none", "-no-reboot", "-serial", f"file:{self.log}",
             "-monitor", f"unix:{self.monitor},server,nowait", *extra], stderr=open(out / "qemu.err", "w"))
 
@@ -51,8 +60,8 @@ class Machine:
         return (int(fields[1]), int(fields[2])), pixels, len(set(zip(pixels[0::3], pixels[1::3], pixels[2::3])))
 
 
-def run(iso, out, extra, timeout, results):
-    machine = Machine(iso, out, extra)
+def run(iso, out, extra, uefi, timeout, results):
+    machine = Machine(iso, out, extra, uefi)
     size, shown, complete, last, same = (0, 0), False, False, None, 0
     try:
         start = time.monotonic()
@@ -80,9 +89,11 @@ def run(iso, out, extra, timeout, results):
         machine.qemu.kill()
     results += [
         ("sin assert ni depurador", not re.search(STOP, text)),
+        ("BasicDisplay hereda la pantalla del firmware", b"mapped POST FB" in text and b"set VBE mode" not in text)
+        if uefi else
         ("BasicDisplay pone un modo de la BIOS", b"SOFTGPU: no POST framebuffer; set VBE mode" in text),
         ("GDI usa cdd", re.search(rb"DrvEnableSurface [^\r\n]*cdd\.dll", text)),
-        ("escritorio en ese modo", size[0] >= 1024),
+        ("escritorio en ese modo", size[0] >= (640 if uefi else 1024)),
         ("se ve el asistente", shown),
         ("no queda dibujo sin publicar", complete),
     ]
@@ -92,6 +103,8 @@ def run(iso, out, extra, timeout, results):
             ("AddDevice de NVIDIA sin clave de software", b"display software-key lookup failed" not in text and
              b"no software key yet" in text),
             ("la GPU arranca con la primera sesion", b"starts when the first session is created" in text),
+            ("BasicDisplay conserva la pantalla del firmware", b"is not the POST device" in text and not rollback)
+            if uefi else
             ("BasicDisplay recupera la pantalla", b"set VBE mode" in rollback and b"restored GOP display ownership" in rollback),
         ]
 
@@ -102,10 +115,10 @@ def main():
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--timeout", type=int, default=130)
     args = parser.parse_args()
-    cases = [("vga", []), ("gpu", ["-device", "pci-testdev,membar=16M"])]
-    results = {name: [] for name, _ in cases}
-    threads = [threading.Thread(target=run, args=(args.iso, args.out / name, extra, args.timeout, results[name]))
-               for name, extra in cases]
+    cases = [("vga", [], False), ("gpu", GPU, False), ("uefi", GPU, True)]
+    results = {name: [] for name, *_ in cases}
+    threads = [threading.Thread(target=run, args=(args.iso, args.out / name, extra, uefi, args.timeout, results[name]))
+               for name, extra, uefi in cases]
     start = time.monotonic()
     for thread in threads:
         thread.start()
@@ -118,7 +131,7 @@ def main():
             failures += not good
             print(f"{'bien ' if good else 'FALLO'} {name}: {check}")
     print(f"{total} pruebas, {failures} fallos, {time.monotonic() - start:.0f} s")
-    return failures != 0 or total != 15
+    return failures != 0 or total != 24
 
 
 if __name__ == "__main__":
