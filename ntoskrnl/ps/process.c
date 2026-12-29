@@ -417,7 +417,7 @@ PspCreateProcess(OUT PHANDLE ProcessHandle,
     PDEBUG_OBJECT DebugObject;
     PSECTION SectionObject;
     PVOID SystemDllBase = NULL;
-    NTSTATUS Status, AccessStatus;
+    NTSTATUS Status;
     ULONG_PTR DirectoryTableBase[2] = {0,0};
     KAFFINITY Affinity;
     HANDLE_TABLE_ENTRY CidEntry;
@@ -429,9 +429,6 @@ PspCreateProcess(OUT PHANDLE ProcessHandle,
     PACCESS_STATE AccessState = &LocalAccessState;
     AUX_ACCESS_DATA AuxData;
     UCHAR Quantum;
-    BOOLEAN Result, SdAllocated;
-    PSECURITY_DESCRIPTOR SecurityDescriptor;
-    SECURITY_SUBJECT_CONTEXT SubjectContext;
     BOOLEAN NeedsPeb = FALSE;
     INITIAL_PEB InitialPeb;
     /* An image section by handle (NtCreateProcessEx) or by pointer (NtCreateUserProcess) */
@@ -891,65 +888,8 @@ PspCreateProcess(OUT PHANDLE ProcessHandle,
                                             &Quantum);
     Process->Pcb.QuantumReset = Quantum;
 
-    /* Check if we have a parent other then the initial system process */
-    Process->GrantedAccess = PROCESS_TERMINATE;
-    if ((Parent) && (Parent != PsInitialSystemProcess))
-    {
-        /* Get the process's SD */
-        Status = ObGetObjectSecurity(Process,
-                                     &SecurityDescriptor,
-                                     &SdAllocated);
-        if (!NT_SUCCESS(Status))
-        {
-            /* We failed, close the handle and clean up */
-            ObCloseHandle(hProcess, PreviousMode);
-            goto CleanupWithRef;
-        }
-
-        /* Create the subject context */
-        SubjectContext.ProcessAuditId = Process;
-        SubjectContext.PrimaryToken = PsReferencePrimaryToken(Process);
-        SubjectContext.ClientToken = NULL;
-
-        /* Do the access check */
-        Result = SeAccessCheck(SecurityDescriptor,
-                               &SubjectContext,
-                               FALSE,
-                               MAXIMUM_ALLOWED,
-                               0,
-                               NULL,
-                               &PsProcessType->TypeInfo.GenericMapping,
-                               PreviousMode,
-                               &Process->GrantedAccess,
-                               &AccessStatus);
-
-        /* Dereference the token and let go the SD */
-        ObFastDereferenceObject(&Process->Token,
-                                SubjectContext.PrimaryToken);
-        ObReleaseObjectSecurity(SecurityDescriptor, SdAllocated);
-
-        /* Remove access if it failed */
-        if (!Result) Process->GrantedAccess = 0;
-
-        /* Give the process some basic access */
-        Process->GrantedAccess |= (PROCESS_VM_OPERATION |
-                                   PROCESS_VM_READ |
-                                   PROCESS_VM_WRITE |
-                                   PROCESS_QUERY_INFORMATION |
-                                   PROCESS_QUERY_LIMITED_INFORMATION |
-                                   PROCESS_TERMINATE |
-                                   PROCESS_CREATE_THREAD |
-                                   PROCESS_DUP_HANDLE |
-                                   PROCESS_CREATE_PROCESS |
-                                   PROCESS_SET_INFORMATION |
-                                   STANDARD_RIGHTS_ALL |
-                                   PROCESS_SET_QUOTA);
-    }
-    else
-    {
-        /* Set full granted access */
-        Process->GrantedAccess = PSP_PROCESS_ALL_ACCESS;
-    }
+    /* A process can do anything to itself, whatever its token and its descriptor say */
+    Process->GrantedAccess = PSP_PROCESS_ALL_ACCESS;
 
     /* Set the Creation Time */
     KeQuerySystemTime(&Process->CreateTime);

@@ -219,10 +219,7 @@ PspSetPrimaryToken(IN PEPROCESS Process,
     KPROCESSOR_MODE PreviousMode = ExGetPreviousMode();
     BOOLEAN IsChildOrSibling;
     PACCESS_TOKEN NewToken = Token;
-    NTSTATUS Status, AccessStatus;
-    BOOLEAN Result, SdAllocated;
-    PSECURITY_DESCRIPTOR SecurityDescriptor = NULL;
-    SECURITY_SUBJECT_CONTEXT SubjectContext;
+    NTSTATUS Status;
 
     PSTRACE(PS_SECURITY_DEBUG, "Process: %p Token: %p\n", Process, Token);
 
@@ -278,54 +275,6 @@ PspSetPrimaryToken(IN PEPROCESS Process,
     Status = PspAssignPrimaryToken(Process, NULL, NewToken);
     if (NT_SUCCESS(Status))
     {
-        /*
-         * We need to completely reverify if the process still has access to
-         * itself under this new token.
-         */
-        Status = ObGetObjectSecurity(Process,
-                                     &SecurityDescriptor,
-                                     &SdAllocated);
-        if (NT_SUCCESS(Status))
-        {
-            /* Setup the security context */
-            SubjectContext.ProcessAuditId = Process;
-            SubjectContext.PrimaryToken = PsReferencePrimaryToken(Process);
-            SubjectContext.ClientToken = NULL;
-
-            /* Do the access check */
-            Result = SeAccessCheck(SecurityDescriptor,
-                                   &SubjectContext,
-                                   FALSE,
-                                   MAXIMUM_ALLOWED,
-                                   0,
-                                   NULL,
-                                   &PsProcessType->TypeInfo.GenericMapping,
-                                   PreviousMode,
-                                   &Process->GrantedAccess,
-                                   &AccessStatus);
-
-            /* Dereference the token and let go the SD */
-            ObFastDereferenceObject(&Process->Token,
-                                    SubjectContext.PrimaryToken);
-            ObReleaseObjectSecurity(SecurityDescriptor, SdAllocated);
-
-            /* Remove access if it failed */
-            if (!Result) Process->GrantedAccess = 0;
-
-            /* Setup granted access */
-            Process->GrantedAccess |= (PROCESS_VM_OPERATION |
-                                       PROCESS_VM_READ |
-                                       PROCESS_VM_WRITE |
-                                       PROCESS_QUERY_INFORMATION |
-                                       PROCESS_TERMINATE |
-                                       PROCESS_CREATE_THREAD |
-                                       PROCESS_DUP_HANDLE |
-                                       PROCESS_CREATE_PROCESS |
-                                       PROCESS_SET_INFORMATION |
-                                       STANDARD_RIGHTS_ALL |
-                                       PROCESS_SET_QUOTA);
-        }
-
         /*
          * In case LUID device maps are enable, we may not be using
          * system device map for this process, but a logon LUID based

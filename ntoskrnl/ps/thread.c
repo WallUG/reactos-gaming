@@ -216,14 +216,11 @@ PspCreateThread(OUT PHANDLE ThreadHandle,
     PETHREAD Thread;
     PTEB TebBase = NULL;
     KPROCESSOR_MODE PreviousMode = ExGetPreviousMode();
-    NTSTATUS Status, AccessStatus;
+    NTSTATUS Status;
     HANDLE_TABLE_ENTRY CidEntry;
     ACCESS_STATE LocalAccessState;
     PACCESS_STATE AccessState = &LocalAccessState;
     AUX_ACCESS_DATA AuxData;
-    BOOLEAN Result, SdAllocated;
-    PSECURITY_DESCRIPTOR SecurityDescriptor;
-    SECURITY_SUBJECT_CONTEXT SubjectContext;
     PAGED_CODE();
     PSTRACE(PS_THREAD_DEBUG,
             "ThreadContext: %p TargetProcess: %p ProcessHandle: %p\n",
@@ -579,68 +576,15 @@ PspCreateThread(OUT PHANDLE ThreadHandle,
     KeQuerySystemTime(&Thread->CreateTime);
     ASSERT(!(Thread->CreateTime.HighPart & 0xF0000000));
 
+    /* A thread can do anything to itself, whatever its token and its descriptor say */
+    Thread->GrantedAccess = PSP_THREAD_ALL_ACCESS;
+
     /* Make sure the thread isn't dead */
     if (NT_SUCCESS(Status))
     {
-        /* Get the thread's SD */
-        Status = ObGetObjectSecurity(Thread,
-                                     &SecurityDescriptor,
-                                     &SdAllocated);
-        if (!NT_SUCCESS(Status))
-        {
-            /* The thread is left as not inserted, so it dies.
-               If we were suspended, wake it up */
-            if (CreateSuspended) KeResumeThread(&Thread->Tcb);
-
-            /* Dispatch thread */
-            KeReadyThread(&Thread->Tcb);
-
-            /* Dereference it, leaving only the keep-alive */
-            ObDereferenceObject(Thread);
-
-            /* Close its handle, killing it */
-            ObCloseHandle(hThread, PreviousMode);
-            return Status;
-        }
-
-        /* Create the subject context */
-        SubjectContext.ProcessAuditId = Process;
-        SubjectContext.PrimaryToken = PsReferencePrimaryToken(Process);
-        SubjectContext.ClientToken = NULL;
-
-        /* Do the access check */
-        Result = SeAccessCheck(SecurityDescriptor,
-                               &SubjectContext,
-                               FALSE,
-                               MAXIMUM_ALLOWED,
-                               0,
-                               NULL,
-                               &PsThreadType->TypeInfo.GenericMapping,
-                               PreviousMode,
-                               &Thread->GrantedAccess,
-                               &AccessStatus);
-
-        /* Dereference the token and let go the SD */
-        ObFastDereferenceObject(&Process->Token,
-                                SubjectContext.PrimaryToken);
-        ObReleaseObjectSecurity(SecurityDescriptor, SdAllocated);
-
-        /* Remove access if it failed */
-        if (!Result) Process->GrantedAccess = 0;
-
-        /* Set least some minimum access */
-        Thread->GrantedAccess |= (THREAD_TERMINATE |
-                                  THREAD_SET_INFORMATION |
-                                  THREAD_QUERY_INFORMATION);
-
         /* The thread is complete. Until this flag is set it counts as dead,
            and it does not run before KeReadyThread */
         PspSetCrossThreadFlag(Thread, CT_THREAD_INSERTED_BIT);
-    }
-    else
-    {
-        /* Set the thread access mask to maximum */
-        Thread->GrantedAccess = PSP_THREAD_ALL_ACCESS;
     }
 
     /* Dispatch thread */
