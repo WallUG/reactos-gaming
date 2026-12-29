@@ -13,12 +13,105 @@ add_compile_definitions(
     CRTDLL
 )
 
+# The C99 functions live here and not in crtmath: that library is also part of
+# msvcrt.dll and of the kernel, whose behavior must not change.
+list(APPEND UCRT_MATH_SOURCE
+    math/_dnorm.c
+    math/_dpcomp.c
+    math/acosh.c
+    math/acoshf.c
+    math/asinh.c
+    math/asinhf.c
+    math/atanh.c
+    math/atanhf.c
+    math/cbrt.c
+    math/cbrtf.c
+    math/copysign.c
+    math/copysignf.c
+    math/erf.c
+    math/erff.c
+    math/expm1.c
+    math/expm1f.c
+    math/fdim.c
+    math/fenv.c
+    math/fma.c
+    math/fmaf.c
+    math/fmax.c
+    math/fmin.c
+    math/gamma.c
+    math/handle_error.c
+    math/log1p.c
+    math/log1pf.c
+    math/log2.c
+    math/logb.c
+    math/remainder.c
+    math/remainderf.c
+    math/remquo.c)
+
+if(ARCH STREQUAL "amd64")
+    list(APPEND UCRT_MATH_SOURCE
+        math/amd64/fmod.c
+        math/amd64/nearbyint.c
+        math/amd64/nearbyintf.c
+        math/amd64/rint.c
+        math/amd64/rintf.c
+        math/amd64/round.c
+        math/amd64/roundf.c
+        math/amd64/trunc.c
+        math/amd64/truncf.c
+        math/fpclassf.c)
+else()
+    list(APPEND UCRT_MATH_SOURCE
+        math/fmod.c
+        math/nearbyint.c
+        math/nearbyintf.c
+        math/rint.c
+        math/rintf.c
+        math/round.c
+        math/roundf.c
+        math/trunc.c
+        math/truncf.c)
+endif()
+
 add_library(ucrtbase SHARED
+    complex.c
     printf.c
+    scalbf.c
     stubs.c
+    ${UCRT_MATH_SOURCE}
     ucrtbase_stubs.c
     ucrtbase.def
 )
+
+# The i386 UCRT returns a positive quiet NaN for remainder and remainderf domain errors.
+if(ARCH STREQUAL "i386")
+    set(remainder_domain_nan QNANBITPATT_DP64)
+    set(remainderf_domain_nan QNANBITPATT_SP32)
+    set(expm1f_narrow_only_limit 709.782712893384)
+    set(fp_strict_options "-ffp-contract=off;-msse2;-mfpmath=sse")
+else()
+    set(remainder_domain_nan INDEFBITPATT_DP64)
+    set(remainderf_domain_nan INDEFBITPATT_SP32)
+    set(expm1f_narrow_only_limit 0.0)
+    set(fp_strict_options "-ffp-contract=off")
+    set_source_files_properties(math/expm1.c
+        PROPERTIES COMPILE_DEFINITIONS "EXPM1_EXP_REPORT_LIMIT=-7.44034606813273060652e+02") # log(1.5 * 2^-1074)
+endif()
+set_source_files_properties(math/remainder.c
+    PROPERTIES COMPILE_DEFINITIONS "REMAINDER_DOMAIN_NAN=${remainder_domain_nan}")
+set_source_files_properties(math/remainderf.c
+    PROPERTIES COMPILE_DEFINITIONS "REMAINDERF_DOMAIN_NAN=${remainderf_domain_nan}")
+set_source_files_properties(math/expm1f.c
+    PROPERTIES COMPILE_DEFINITIONS "EXPM1F_NARROW_ONLY_LIMIT=${expm1f_narrow_only_limit}")
+
+if(NOT MSVC)
+    # The compiler must not replace a function by a call to itself, nor keep
+    # more precision than the algorithms expect
+    set_source_files_properties(complex.c PROPERTIES COMPILE_OPTIONS "-fno-builtin")
+    foreach(fp_strict erf.c erff.c expm1.c expm1f.c asinh.c fma.c fmaf.c log2.c gamma.c)
+        set_source_files_properties(math/${fp_strict} PROPERTIES COMPILE_OPTIONS "${fp_strict_options}")
+    endforeach()
+endif()
 
 if(NOT MSVC)
     target_compile_options(ucrtbase PRIVATE -Wno-builtin-declaration-mismatch)
