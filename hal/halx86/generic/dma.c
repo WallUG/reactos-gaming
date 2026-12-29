@@ -256,6 +256,63 @@ HalpGetAdapterMaximumPhysicalAddress(IN PADAPTER_OBJECT AdapterObject)
 
 #ifndef _MINIHAL_
 /**
+ * @name HalpPageNeedsMapRegister
+ *
+ * Tells whether the device cannot reach a page, so that its data has to go
+ * through the buffer of a map register. IoMapTransfer and IoFlushAdapterBuffers
+ * must agree on it for every page of a transfer.
+ */
+static
+BOOLEAN
+HalpPageNeedsMapRegister(IN PADAPTER_OBJECT AdapterObject,
+                         IN PFN_NUMBER Page)
+{
+    PHYSICAL_ADDRESS HighestAddress = HalpGetAdapterMaximumPhysicalAddress(AdapterObject);
+
+    return ((ULONGLONG)Page << PAGE_SHIFT) > (ULONGLONG)HighestAddress.QuadPart;
+}
+
+static
+BOOLEAN
+HalpMapRegisterNeedsGap(IN PADAPTER_OBJECT AdapterObject,
+                        IN ULONG PreviousPhysicalAddress,
+                        IN ULONG PhysicalAddress)
+{
+    if (PreviousPhysicalAddress + PAGE_SIZE != PhysicalAddress)
+        return TRUE;
+
+    return !HalpEisaDma && !AdapterObject->Dma32BitAddresses &&
+           ((PreviousPhysicalAddress ^ PhysicalAddress) & 0xFFFF0000) != 0;
+}
+
+static
+ULONG
+HalpMapRegisterEntriesNeeded(IN PADAPTER_OBJECT AdapterObject,
+                             IN ULONG PhysicalAddress,
+                             IN ULONG MapRegisterCount)
+{
+    ULONG Entries = 0;
+    ULONG PreviousPhysicalAddress = 0;
+    BOOLEAN HavePrevious = AdapterObject->NumberOfMapRegisters != 0;
+
+    ASSERT(AdapterObject->NumberOfMapRegisters <= MAX_MAP_REGISTERS);
+    if (HavePrevious)
+        PreviousPhysicalAddress = AdapterObject->MapRegisterBase[AdapterObject->NumberOfMapRegisters - 1].PhysicalAddress.LowPart;
+
+    while (MapRegisterCount--)
+    {
+        if (HavePrevious && HalpMapRegisterNeedsGap(AdapterObject, PreviousPhysicalAddress, PhysicalAddress))
+            Entries++;
+        Entries++;
+        PreviousPhysicalAddress = PhysicalAddress;
+        HavePrevious = TRUE;
+        PhysicalAddress += PAGE_SIZE;
+    }
+
+    return Entries;
+}
+
+/**
  * @name HalpGrowMapBuffers
  *
  * Allocate initial, or additional, map buffers for DMA master adapter.
@@ -324,6 +381,14 @@ HalpGrowMapBuffers(IN PADAPTER_OBJECT AdapterObject,
      */
     KeAcquireSpinLock(&AdapterObject->SpinLock, &OldIrql);
 
+    if (AdapterObject->NumberOfMapRegisters +
+        HalpMapRegisterEntriesNeeded(AdapterObject, PhysicalAddress.LowPart, MapRegisterCount) > MAX_MAP_REGISTERS)
+    {
+        KeReleaseSpinLock(&AdapterObject->SpinLock, OldIrql);
+        MmFreeContiguousMemorySpecifyCache(VirtualAddress, MapRegisterCount << PAGE_SHIFT, MmNonCached);
+        return FALSE;
+    }
+
     /*
      * Setup map register entries for the buffer allocated. Each entry has
      * a virtual and physical address and corresponds to PAGE_SIZE large
@@ -331,7 +396,7 @@ HalpGrowMapBuffers(IN PADAPTER_OBJECT AdapterObject,
      */
     if (MapRegisterCount > 0)
     {
-        PROS_MAP_REGISTER_ENTRY CurrentEntry, PreviousEntry;
+        PROS_MAP_REGISTER_ENTRY CurrentEntry;
 
         CurrentEntry = AdapterObject->MapRegisterBase + AdapterObject->NumberOfMapRegisters;
         do
@@ -345,25 +410,13 @@ HalpGrowMapBuffers(IN PADAPTER_OBJECT AdapterObject,
              * break, because the DMA controller can handle only coniguous
              * 64Kb regions.
              */
-            if (CurrentEntry != AdapterObject->MapRegisterBase)
+            if (CurrentEntry != AdapterObject->MapRegisterBase &&
+                HalpMapRegisterNeedsGap(AdapterObject,
+                                        (CurrentEntry - 1)->PhysicalAddress.LowPart,
+                                        PhysicalAddress.LowPart))
             {
-                PreviousEntry = CurrentEntry - 1;
-                if ((PreviousEntry->PhysicalAddress.LowPart + PAGE_SIZE) == PhysicalAddress.LowPart)
-                {
-                    if (!HalpEisaDma && !AdapterObject->Dma32BitAddresses)
-                    {
-                        if ((PreviousEntry->PhysicalAddress.LowPart ^ PhysicalAddress.LowPart) & 0xFFFF0000)
-                        {
-                            CurrentEntry++;
-                            AdapterObject->NumberOfMapRegisters++;
-                        }
-                    }
-                }
-                else
-                {
-                    CurrentEntry++;
-                    AdapterObject->NumberOfMapRegisters++;
-                }
+                CurrentEntry++;
+                AdapterObject->NumberOfMapRegisters++;
             }
 
             RtlClearBit(AdapterObject->MapRegisters,
@@ -1220,6 +1273,7 @@ HalpScatterGatherAdapterControl(IN PDEVICE_OBJECT DeviceObject,
                          IN BOOLEAN WriteToDevice)
 {
     PSCATTER_GATHER_CONTEXT AdapterControlContext = (PSCATTER_GATHER_CONTEXT)ScatterGather->Reserved;
+    PROS_MAP_REGISTER_ENTRY MapRegisterBase = AdapterControlContext->MapRegisterBase;
     PMDL CurrentMdl = AdapterControlContext->Mdl;
     PUCHAR CurrentVa = AdapterControlContext->CurrentVa;
     ULONG MdlRemaining;
@@ -1253,10 +1307,15 @@ HalpScatterGatherAdapterControl(IN PDEVICE_OBJECT DeviceObject,
             FlushLen = min(ElemRemaining, MdlRemaining);
             IoFlushAdapterBuffers(AdapterObject,
                                   CurrentMdl,
-                                  AdapterControlContext->MapRegisterBase,
+                                  MapRegisterBase,
                                   CurrentVa,
                                   FlushLen,
                                   AdapterControlContext->WriteToDevice);
+
+            /* Each element took the map registers that follow the previous one */
+            if (MapRegisterBase != NULL && !((ULONG_PTR)MapRegisterBase & MAP_BASE_SW_SG))
+                MapRegisterBase += BYTES_TO_PAGES(BYTE_OFFSET(CurrentVa) + FlushLen);
+
             CurrentVa += FlushLen;
             MdlRemaining -= FlushLen;
             ElemRemaining -= FlushLen;
@@ -2290,10 +2349,9 @@ IoFlushAdapterBuffers(IN PADAPTER_OBJECT AdapterObject,
                       IN BOOLEAN WriteToDevice)
 {
     BOOLEAN SlaveDma = FALSE;
-    PROS_MAP_REGISTER_ENTRY RealMapRegisterBase;
-    PHYSICAL_ADDRESS HighestAcceptableAddress;
-    PHYSICAL_ADDRESS PhysicalAddress;
+    PROS_MAP_REGISTER_ENTRY RealMapRegisterBase, MapRegister;
     PPFN_NUMBER MdlPagesPtr;
+    ULONG CurrentLength;
 
     /* Sanity checks */
     ASSERT_IRQL_LESS_OR_EQUAL(DISPATCH_LEVEL);
@@ -2333,28 +2391,40 @@ IoFlushAdapterBuffers(IN PADAPTER_OBJECT AdapterObject,
                     Length -= HalReadDmaCounter(AdapterObject);
                 }
             }
-            HalpCopyBufferMap(Mdl,
-                              RealMapRegisterBase,
-                              CurrentVa,
-                              Length,
-                              FALSE);
-        }
-        else
-        {
-            MdlPagesPtr = MmGetMdlPfnArray(Mdl);
-            MdlPagesPtr += ((ULONG_PTR)CurrentVa - (ULONG_PTR)Mdl->StartVa) >> PAGE_SHIFT;
 
-            PhysicalAddress.QuadPart = *MdlPagesPtr << PAGE_SHIFT;
-            PhysicalAddress.QuadPart += BYTE_OFFSET(CurrentVa);
-
-            HighestAcceptableAddress = HalpGetAdapterMaximumPhysicalAddress(AdapterObject);
-            if ((PhysicalAddress.QuadPart + Length) > HighestAcceptableAddress.QuadPart)
+            /* A bus master that reached the buffer left nothing in the map registers */
+            if (SlaveDma || RealMapRegisterBase->Counter == MAXULONG)
             {
                 HalpCopyBufferMap(Mdl,
                                   RealMapRegisterBase,
                                   CurrentVa,
                                   Length,
                                   FALSE);
+            }
+        }
+        else
+        {
+            MdlPagesPtr = MmGetMdlPfnArray(Mdl);
+            MdlPagesPtr += ((ULONG_PTR)CurrentVa - (ULONG_PTR)Mdl->StartVa) >> PAGE_SHIFT;
+
+            /*
+             * There is a map register for every page of the transfer, but only
+             * the pages that the device cannot reach went through its buffer.
+             */
+            for (MapRegister = RealMapRegisterBase; Length > 0; MapRegister++)
+            {
+                CurrentLength = min(Length, PAGE_SIZE - BYTE_OFFSET(CurrentVa));
+                if (HalpPageNeedsMapRegister(AdapterObject, *MdlPagesPtr++))
+                {
+                    HalpCopyBufferMap(Mdl,
+                                      MapRegister,
+                                      CurrentVa,
+                                      CurrentLength,
+                                      FALSE);
+                }
+
+                CurrentVa = (PVOID)((ULONG_PTR)CurrentVa + CurrentLength);
+                Length -= CurrentLength;
             }
         }
     }
@@ -2412,7 +2482,6 @@ IoMapTransfer(IN PADAPTER_OBJECT AdapterObject,
     BOOLEAN UseMapRegisters;
     PROS_MAP_REGISTER_ENTRY RealMapRegisterBase;
     PHYSICAL_ADDRESS PhysicalAddress;
-    PHYSICAL_ADDRESS HighestAcceptableAddress;
     ULONG Counter;
     DMA_MODE AdapterMode;
     KIRQL OldIrql;
@@ -2476,13 +2545,16 @@ IoMapTransfer(IN PADAPTER_OBJECT AdapterObject,
      * Try to calculate the size of the transfer. We can only transfer
      * pages that are physically contiguous and that don't cross the
      * 64Kb boundary (this limitation applies only for ISA controllers).
+     * Pages that need the map registers and pages that don't go apart.
      */
+    UseMapRegisters = HalpPageNeedsMapRegister(AdapterObject, *MdlPagesPtr);
     while (TransferLength < *Length)
     {
         MdlPage1 = *MdlPagesPtr;
         MdlPage2 = *(MdlPagesPtr + 1);
         if (MdlPage1 + 1 != MdlPage2) break;
         if (!HalpEisaDma && ((MdlPage1 ^ MdlPage2) & ~0xF)) break;
+        if (HalpPageNeedsMapRegister(AdapterObject, MdlPage2) != UseMapRegisters) break;
         TransferLength += PAGE_SIZE;
         MdlPagesPtr++;
     }
@@ -2510,7 +2582,6 @@ IoMapTransfer(IN PADAPTER_OBJECT AdapterObject,
          * counters. These are used by IoFlushAdapterBuffers to track
          * the transfer progress.
          */
-        UseMapRegisters = FALSE;
         Counter = RealMapRegisterBase->Counter;
         RealMapRegisterBase->Counter += BYTES_TO_PAGES(ByteOffset + TransferLength);
 
@@ -2519,10 +2590,8 @@ IoMapTransfer(IN PADAPTER_OBJECT AdapterObject,
          * limit of the device. In that case we must use the map registers to
          * store the data.
          */
-        HighestAcceptableAddress = HalpGetAdapterMaximumPhysicalAddress(AdapterObject);
-        if ((PhysicalAddress.QuadPart + TransferLength) > HighestAcceptableAddress.QuadPart)
+        if (UseMapRegisters)
         {
-            UseMapRegisters = TRUE;
             PhysicalAddress = RealMapRegisterBase[Counter].PhysicalAddress;
             PhysicalAddress.QuadPart += ByteOffset;
             if ((ULONG_PTR)MapRegisterBase & MAP_BASE_SW_SG)
