@@ -4337,7 +4337,11 @@ DxgkpVidPnRebuildForHotPlugGeneration(
                              PathsChanged,
                              CommitResult.CommittedWidth != OldCommittedWidth || CommitResult.CommittedHeight != OldCommittedHeight) ||
                          MonitorDeparted || DxgkHotPlugWorkCoreAnnouncesHeldOffMonitor(MonitorArrived, PathHeldOff);
-    if (CommitResult.CommittedWidth != OldCommittedWidth || CommitResult.CommittedHeight != OldCommittedHeight ||
+    /* A WDDM 1.x commit already scans out the primary of the new mode */
+    if (((CommitResult.CommittedWidth != OldCommittedWidth || CommitResult.CommittedHeight != OldCommittedHeight) &&
+         (!DxgkpDisplayCommitSwitchesPrimary(Adapter) ||
+          Adapter->SharedPrimaryWidth != CommitResult.CommittedWidth ||
+          Adapter->SharedPrimaryHeight != CommitResult.CommittedHeight)) ||
         (!Snapshot->Connected && !CommitResult.HeadlessDesktop))
         DxgkpDestroySharedPrimaryLocked(Adapter);
     DxgkpSyncSourcePrimariesLocked(Adapter);
@@ -4371,6 +4375,8 @@ Cleanup:
         DxgkVidPnDestroy(OldVidPn);
     if (Candidate != NULL)
         DxgkVidPnDestroy(Candidate);
+    if (!RecoveryRequired)
+        DxgkVsyncRearmAfterCommit(Adapter);
     if (NotifyMonitorEvent && NT_SUCCESS(Status))
         DxgkDisplayNotifyMonitorEvent(Adapter);
     if (NT_SUCCESS(Status))
@@ -6547,9 +6553,23 @@ static VOID
 DxgkpDestroySharedPrimaryAllocationLocked(
     _In_ PDXGKRNL_ADAPTER Adapter)
 {
+    PDXGKVMM_ALLOCATION Allocation;
     PDXGKVMM_RESOURCE Resource = NULL;
+    ULONG Source;
 
     ASSERT(Adapter != NULL);
+
+    /* Another allocation can get the same miniport handle later */
+    if (Adapter->SharedPrimaryAllocationHandle != NULL &&
+        NT_SUCCESS(DxgkVidMmReferenceAllocation(Adapter->SharedPrimaryAllocationHandle, Adapter, NULL, &Allocation)))
+    {
+        for (Source = 0; Source < RTL_NUMBER_OF(Adapter->ShownAllocation); Source++)
+        {
+            if (Adapter->ShownAllocation[Source] == Allocation->MiniportHandle)
+                Adapter->ShownAllocation[Source] = NULL;
+        }
+        DxgkVidMmDereferenceAllocation(Allocation);
+    }
 
     if (Adapter->SharedPrimaryAllocationHandle != NULL)
     {
@@ -6692,18 +6712,6 @@ DxgkpDestroySharedPrimaryLocked(
     Adapter->SharedShadowFormat = 0;
     DxgkpEndSharedSurfaceMutationLocked(Adapter);
 }
-
-typedef struct _DXGKP_SHARED_PRIMARY_SLOT
-{
-    D3DKMT_HANDLE ResourceHandle;
-    D3DKMT_HANDLE GlobalShareHandle;
-    HANDLE AllocationHandle;
-    D3DDDI_VIDEO_PRESENT_SOURCE_ID VidPnSourceId;
-    ULONG Width;
-    ULONG Height;
-    D3DDDIFORMAT Format;
-    BOOLEAN IsGopBacked;
-} DXGKP_SHARED_PRIMARY_SLOT, *PDXGKP_SHARED_PRIMARY_SLOT;
 
 static VOID
 DxgkpExchangeSharedPrimaryLocked(
@@ -7083,18 +7091,16 @@ DxgkDestroyRedirectionSurface(
     return Status;
 }
 
+/* Of the primary for the mode that a VidPn pins */
 static D3DDDIFORMAT
-DxgkpDesktopSurfaceFormat(
-    _In_ PDXGKRNL_ADAPTER Adapter,
+DxgkpVidPnSurfaceFormat(
+    _In_opt_ PDXGKP_VIDPN VidPn,
     _In_ D3DDDI_VIDEO_PRESENT_SOURCE_ID VidPnSourceId)
 {
     D3DDDIFORMAT PinnedFormat = D3DDDIFMT_UNKNOWN;
-    PDXGKP_VIDPN VidPn;
     PDXGKP_VIDPN_SOURCE_MODESET SourceSet;
     ULONG Index;
 
-    (VOID)KeWaitForSingleObject(&Adapter->VidPnMutex, Executive, KernelMode, FALSE, NULL);
-    VidPn = (PDXGKP_VIDPN)Adapter->VidPn;
     if (VidPn != NULL && VidPn->Signature == DXGKP_VIDPN_SIGNATURE && VidPnSourceId < VidPn->NumSources)
     {
         SourceSet = VidPn->SourceModeSets[VidPnSourceId];
@@ -7108,8 +7114,20 @@ DxgkpDesktopSurfaceFormat(
             }
         }
     }
-    KeReleaseMutex(&Adapter->VidPnMutex, FALSE);
     return DxgkVidPnCoreDesktopSurfaceFormat(PinnedFormat);
+}
+
+static D3DDDIFORMAT
+DxgkpDesktopSurfaceFormat(
+    _In_ PDXGKRNL_ADAPTER Adapter,
+    _In_ D3DDDI_VIDEO_PRESENT_SOURCE_ID VidPnSourceId)
+{
+    D3DDDIFORMAT Format;
+
+    (VOID)KeWaitForSingleObject(&Adapter->VidPnMutex, Executive, KernelMode, FALSE, NULL);
+    Format = DxgkpVidPnSurfaceFormat((PDXGKP_VIDPN)Adapter->VidPn, VidPnSourceId);
+    KeReleaseMutex(&Adapter->VidPnMutex, FALSE);
+    return Format;
 }
 
 static NTSTATUS
@@ -7376,6 +7394,7 @@ DxgkpEnsureSharedPrimarySizeLocked(
     _In_ D3DDDI_VIDEO_PRESENT_SOURCE_ID VidPnSourceId,
     _In_ ULONG Width,
     _In_ ULONG Height,
+    _In_ D3DDDIFORMAT Format,
     _In_ BOOLEAN KeepShadow);
 
 static NTSTATUS
@@ -7427,7 +7446,8 @@ DxgkpEnsureSharedPrimaryLocked(
     }
 
     return DxgkpEnsureSharedPrimarySizeLocked(Adapter, VidPnSourceId,
-                                              Adapter->CommittedWidth, Adapter->CommittedHeight, FALSE);
+                                              Adapter->CommittedWidth, Adapter->CommittedHeight,
+                                              DxgkpDesktopSurfaceFormat(Adapter, VidPnSourceId), FALSE);
 }
 
 static NTSTATUS
@@ -7436,6 +7456,7 @@ DxgkpEnsureSharedPrimarySizeLocked(
     _In_ D3DDDI_VIDEO_PRESENT_SOURCE_ID VidPnSourceId,
     _In_ ULONG Width,
     _In_ ULONG Height,
+    _In_ D3DDDIFORMAT Format,
     _In_ BOOLEAN KeepShadow)
 {
     DXGKARG_GETSTANDARDALLOCATIONDRIVERDATA QueryArgs;
@@ -7496,7 +7517,7 @@ DxgkpEnsureSharedPrimarySizeLocked(
     RtlZeroMemory(&SurfaceData, sizeof(SurfaceData));
     SurfaceData.Width = Width;
     SurfaceData.Height = Height;
-    SurfaceData.Format = DxgkpDesktopSurfaceFormat(Adapter, VidPnSourceId);
+    SurfaceData.Format = Format;
     SurfaceData.RefreshRate.Numerator = 60;
     SurfaceData.RefreshRate.Denominator = 1;
     SurfaceData.VidPnSourceId = VidPnSourceId;
@@ -7717,6 +7738,71 @@ Cleanup:
     return Status;
 }
 
+/*
+ * DxgkDdiCommitVidPn takes the primary of the new mode, so it has to exist
+ * before the commit. Previous keeps the one that is on screen until
+ * DxgkpEndSharedPrimarySwitchLocked.
+ */
+NTSTATUS
+DxgkpBeginSharedPrimarySwitchLocked(
+    _In_ PDXGKRNL_ADAPTER Adapter,
+    _In_ D3DKMDT_HVIDPN hVidPn,
+    _In_ D3DDDI_VIDEO_PRESENT_SOURCE_ID VidPnSourceId,
+    _In_ ULONG Width,
+    _In_ ULONG Height,
+    _Out_ PDXGKP_SHARED_PRIMARY_SLOT Previous,
+    _Out_ PBOOLEAN Switched)
+{
+    D3DDDIFORMAT Format;
+    NTSTATUS Status;
+
+    PAGED_CODE();
+    ASSERT(Adapter != NULL);
+    ASSERT(Adapter->SharedPrimaryMutex.OwnerThread == KeGetCurrentThread());
+
+    RtlZeroMemory(Previous, sizeof(*Previous));
+    *Switched = FALSE;
+    if (Width == 0 || Height == 0)
+        return STATUS_INVALID_PARAMETER;
+    Format = DxgkpVidPnSurfaceFormat((PDXGKP_VIDPN)hVidPn, VidPnSourceId);
+    if (Adapter->SharedPrimaryAllocationHandle != NULL &&
+        Adapter->SharedPrimaryWidth == Width &&
+        Adapter->SharedPrimaryHeight == Height &&
+        Adapter->SharedPrimaryFormat == Format &&
+        Adapter->SharedPrimaryVidPnSourceId == VidPnSourceId)
+    {
+        return DxgkpEnsureSharedPrimarySizeLocked(Adapter, VidPnSourceId, Width, Height, Format, TRUE);
+    }
+
+    DxgkpBeginSharedSurfaceMutationLocked(Adapter);
+    DxgkpExchangeSharedPrimaryLocked(Adapter, Previous);
+    Status = DxgkpEnsureSharedPrimarySizeLocked(Adapter, VidPnSourceId, Width, Height, Format, TRUE);
+    if (NT_SUCCESS(Status))
+        *Switched = TRUE;
+    else
+        DxgkpExchangeSharedPrimaryLocked(Adapter, Previous);
+    DxgkpEndSharedSurfaceMutationLocked(Adapter);
+    return Status;
+}
+
+VOID
+DxgkpEndSharedPrimarySwitchLocked(
+    _In_ PDXGKRNL_ADAPTER Adapter,
+    _Inout_ PDXGKP_SHARED_PRIMARY_SLOT Previous,
+    _In_ BOOLEAN Committed)
+{
+    PAGED_CODE();
+    ASSERT(Adapter != NULL);
+    ASSERT(Adapter->SharedPrimaryMutex.OwnerThread == KeGetCurrentThread());
+
+    DxgkpBeginSharedSurfaceMutationLocked(Adapter);
+    if (!Committed)
+        DxgkpExchangeSharedPrimaryLocked(Adapter, Previous);
+    /* The shadow has the size of the primary it is copied to */
+    DxgkpDestroyParkedSharedPrimaryLocked(Adapter, Previous, Committed);
+    DxgkpEndSharedSurfaceMutationLocked(Adapter);
+}
+
 NTSTATUS
 DxgkpEnsureSharedDisplaySurfaces(
     _In_ PDXGKRNL_ADAPTER Adapter,
@@ -7878,6 +7964,7 @@ DxgkSetDisplayMode(
     }
     Status = DXGK_CB_FULL(Adapter, DxgkDdiSetVidPnSourceAddress)(Adapter->MiniportDeviceContext, SetSourceAddress);
     DxgkReleaseKmdCall(Adapter);
+    DxgkPresentRecordShown(Adapter, VidPnSourceId, NULL, PrimaryAddress);
     ExFreePoolWithTag(SetSourceAddress, TAG_DXGK_VIDPN);
     SetSourceAddress = NULL;
     if (!NT_SUCCESS(Status))
@@ -9957,7 +10044,8 @@ DxgkVidPnSetVideoMode(
     if (SwitchPrimary)
     {
         DxgkpExchangeSharedPrimaryLocked(Adapter, &ParkedPrimary);
-        Status = DxgkpEnsureSharedPrimarySizeLocked(Adapter, Cache->SourceId, Entry->Mode.Width, Entry->Mode.Height, TRUE);
+        Status = DxgkpEnsureSharedPrimarySizeLocked(Adapter, Cache->SourceId, Entry->Mode.Width, Entry->Mode.Height,
+                                                    DxgkVidPnCoreDesktopSurfaceFormat(Entry->Mode.Format), TRUE);
         if (!NT_SUCCESS(Status))
         {
             DxgkpExchangeSharedPrimaryLocked(Adapter, &ParkedPrimary);
@@ -10086,6 +10174,8 @@ Cleanup:
         DxgkVidPnDestroy((D3DKMDT_HVIDPN)Candidate);
     if (Rollback != NULL)
         DxgkVidPnDestroy((D3DKMDT_HVIDPN)Rollback);
+    if (!RecoveryRequired)
+        DxgkVsyncRearmAfterCommit(Adapter);
     return Status;
 }
 

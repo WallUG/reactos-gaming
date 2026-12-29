@@ -986,6 +986,8 @@ struct _DXGKRNL_ADAPTER
     volatile LONG               TdrDetectedCount;
     volatile LONG               VsyncInterruptEnabled;
     volatile LONG               VsyncEnableDeferred;
+    /* A WDDM 1.x commit lit a head after the v-sync interrupt was requested. */
+    volatile LONG               VsyncRearmPending;
     DXGK_VSYNC_POWER_CORE       VsyncPower;
     volatile LONG               VsyncEnableBlocked;
     KMUTEX                      VsyncControlMutex;
@@ -1444,6 +1446,11 @@ struct _DXGKRNL_ADAPTER
     DECLSPEC_ALIGN(8) volatile LONG64 OffDesktopSourceSize[32];
     ULONG                       ScanoutModeChangeWidth[32];
     ULONG                       ScanoutModeChangeHeight[32];
+    /* What each source shows since its last mode change or flip: the miniport
+     * handle of the allocation, NULL when the source is hidden or unknown, and
+     * its address. Changed inside the KMD transaction. */
+    HANDLE                      ShownAllocation[32];
+    LARGE_INTEGER               ShownAddress[32];
     /* The ISR records the effective scan address independently of the
      * dynamically allocated present queues. Queue teardown can therefore
      * close admission without racing a DIRQL callback. */
@@ -4615,6 +4622,46 @@ DxgkpDisplayCommitVidPnCandidateWithTarget(
 BOOLEAN
 DxgkpDisplayCommitSwitchesPrimary(
     _In_ PDXGKRNL_ADAPTER Adapter);
+
+/* A shared primary that is not the one the adapter publishes */
+typedef struct _DXGKP_SHARED_PRIMARY_SLOT
+{
+    D3DKMT_HANDLE ResourceHandle;
+    D3DKMT_HANDLE GlobalShareHandle;
+    HANDLE AllocationHandle;
+    D3DDDI_VIDEO_PRESENT_SOURCE_ID VidPnSourceId;
+    ULONG Width;
+    ULONG Height;
+    D3DDDIFORMAT Format;
+    BOOLEAN IsGopBacked;
+} DXGKP_SHARED_PRIMARY_SLOT, *PDXGKP_SHARED_PRIMARY_SLOT;
+
+NTSTATUS
+DxgkpBeginSharedPrimarySwitchLocked(
+    _In_ PDXGKRNL_ADAPTER Adapter,
+    _In_ D3DKMDT_HVIDPN hVidPn,
+    _In_ D3DDDI_VIDEO_PRESENT_SOURCE_ID VidPnSourceId,
+    _In_ ULONG Width,
+    _In_ ULONG Height,
+    _Out_ PDXGKP_SHARED_PRIMARY_SLOT Previous,
+    _Out_ PBOOLEAN Switched);
+
+VOID
+DxgkpEndSharedPrimarySwitchLocked(
+    _In_ PDXGKRNL_ADAPTER Adapter,
+    _Inout_ PDXGKP_SHARED_PRIMARY_SLOT Previous,
+    _In_ BOOLEAN Committed);
+
+VOID
+DxgkVsyncRearmAfterCommit(
+    _In_ PDXGKRNL_ADAPTER Adapter);
+
+VOID
+DxgkPresentRecordShown(
+    _In_ PDXGKRNL_ADAPTER Adapter,
+    _In_ D3DDDI_VIDEO_PRESENT_SOURCE_ID VidPnSourceId,
+    _In_opt_ HANDLE hAllocation,
+    _In_ LARGE_INTEGER Address);
 
 NTSTATUS
 DxgkVidPnQueryVideoModes(

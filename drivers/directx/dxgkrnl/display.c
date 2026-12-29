@@ -3280,6 +3280,54 @@ DxgkpDisplayCommitSwitchesPrimary(
            DXGK_CB_FULL(Adapter, DxgkDdiSetVidPnSourceAddress) != NULL;
 }
 
+/* The mode change of a commit made the shared primary what the source shows */
+static VOID
+DxgkpRecordSharedPrimaryShown(
+    _In_ PDXGKRNL_ADAPTER Adapter,
+    _In_ D3DDDI_VIDEO_PRESENT_SOURCE_ID VidPnSourceId)
+{
+    PDXGKVMM_ALLOCATION Allocation;
+
+    if (Adapter->SharedPrimaryAllocationHandle == NULL ||
+        Adapter->SharedPrimaryVidPnSourceId != VidPnSourceId ||
+        !NT_SUCCESS(DxgkVidMmReferenceAllocation(Adapter->SharedPrimaryAllocationHandle, Adapter, NULL, &Allocation)))
+    {
+        return;
+    }
+    DxgkPresentRecordShown(Adapter, VidPnSourceId, Allocation->MiniportHandle,
+                           DxgkVidMmGetAllocationPrimaryAddress(Allocation));
+    DxgkVidMmDereferenceAllocation(Allocation);
+}
+
+/* The miniport checks the monitors of a commit unless one of its outputs has none */
+static D3DKMDT_MONITOR_CONNECTIVITY_CHECKS
+DxgkpCommitConnectivityChecks(
+    _In_ PDXGKRNL_ADAPTER Adapter,
+    _In_ PDXGKP_VIDPN VidPn)
+{
+    SIZE_T Path, Connected = 0;
+    PLIST_ENTRY Entry;
+    KIRQL OldIrql;
+
+    KeAcquireSpinLock(&Adapter->ChildListLock, &OldIrql);
+    for (Path = 0; Path < VidPn->NumPaths; Path++)
+    {
+        for (Entry = Adapter->ChildListHead.Flink; Entry != &Adapter->ChildListHead; Entry = Entry->Flink)
+        {
+            PDXGK_CHILD_PDO_EXTENSION Child = CONTAINING_RECORD(Entry, DXGK_CHILD_PDO_EXTENSION, ListEntry);
+
+            if (Child->Present && Child->Connected && Child->Descriptor.ChildDeviceType == TypeVideoOutput &&
+                Child->Descriptor.ChildUid == VidPn->Paths[Path].VidPnTargetId)
+            {
+                Connected++;
+                break;
+            }
+        }
+    }
+    KeReleaseSpinLock(&Adapter->ChildListLock, OldIrql);
+    return Connected != 0 && Connected == VidPn->NumPaths ? D3DKMDT_MCC_ENFORCE : D3DKMDT_MCC_IGNORE;
+}
+
 NTSTATUS
 DxgkpDisplayCommitVidPnCandidateWithTarget(
     _In_ PDXGKRNL_ADAPTER Adapter,
@@ -3287,6 +3335,10 @@ DxgkpDisplayCommitVidPnCandidateWithTarget(
     _In_opt_ CONST D3DKMDT_VIDEO_SIGNAL_INFO *RequestedTarget,
     _Out_ PDXGKP_DISPLAY_COMMIT_RESULT Result)
 {
+    DXGKP_SHARED_PRIMARY_SLOT PreviousPrimary;
+    BOOLEAN PrimarySwitched = FALSE;
+    BOOLEAN CommitTakesPrimary = FALSE;
+    BOOLEAN SharedPrimaryProgrammed = FALSE;
     NTSTATUS Status = STATUS_UNSUCCESSFUL;
     PDXGKP_VIDPN VidPn;
     SIZE_T i;
@@ -4413,8 +4465,30 @@ DxgkpDisplayCommitVidPnCandidateWithTarget(
             if (VidPn->Paths[i].VidPnSourceId != ActiveSourceId)
                 CommitArgs.AffectedVidPnSourceId = D3DDDI_ID_ALL;
         }
-        CommitArgs.MonitorConnectivityChecks = D3DKMDT_MCC_IGNORE;
+        CommitArgs.MonitorConnectivityChecks = DxgkpCommitConnectivityChecks(Adapter, VidPn);
         CommitArgs.hPrimaryAllocation = NULL;
+        CommitTakesPrimary = !TopologyEmpty && DxgkpDisplayCommitSwitchesPrimary(Adapter);
+        for (i = 0; i < RTL_NUMBER_OF(Adapter->ShownAllocation); i++)
+            Adapter->ShownAllocation[i] = NULL;
+        /*
+         * The commit programs the output to scan out the primary of the new
+         * mode. Without one the miniport can accept the VidPn and leave the
+         * hardware as it was: the 365.19 driver of NVIDIA returns success and
+         * the monitor never gets a signal. The primary on screen has the size
+         * of the previous mode, so the new one is created here.
+         */
+        if (CommitTakesPrimary && CommitArgs.AffectedVidPnSourceId == ActiveSourceId)
+        {
+            NTSTATUS PrimaryStatus = DxgkpBeginSharedPrimarySwitchLocked(Adapter, hVidPn, ActiveSourceId,
+                                                                         NewCommittedWidth, NewCommittedHeight,
+                                                                         &PreviousPrimary, &PrimarySwitched);
+
+            if (!NT_SUCCESS(PrimaryStatus))
+            {
+                DXGKRNL_WARN("DxgkpCommitVidPnToMiniport: no %lux%lu primary for source %u (0x%08lX); committing without one\n",
+                             NewCommittedWidth, NewCommittedHeight, ActiveSourceId, PrimaryStatus);
+            }
+        }
         if (!TopologyEmpty &&
             Adapter->SharedPrimaryAllocationHandle != NULL &&
             CommitArgs.AffectedVidPnSourceId == Adapter->SharedPrimaryVidPnSourceId &&
@@ -4431,7 +4505,9 @@ DxgkpDisplayCommitVidPnCandidateWithTarget(
         CommitArgs.Flags.PathPoweredOff = 0;
 
         DXGKRNL_TRACE("DxgkpCommitVidPnToMiniport: calling DxgkDdiCommitVidPn "
-                      "(hVidPn=%p)\n", CommitArgs.hFunctionalVidPn);
+                      "(hVidPn=%p source=%u primary=%p checks=%d)\n", CommitArgs.hFunctionalVidPn,
+                      CommitArgs.AffectedVidPnSourceId, CommitArgs.hPrimaryAllocation,
+                      CommitArgs.MonitorConnectivityChecks);
         if (!DxgkAcquireKmdCall(Adapter))
         {
             if (PrimaryAllocation != NULL)
@@ -4496,6 +4572,22 @@ DxgkpDisplayCommitVidPnCandidateWithTarget(
         DxgkpRecordCommittedMultisampling(Adapter, VidPn, TopologyEmpty);
         /* CommitVidPn has no output colour space: SDR. */
         DxgkpRecordAdvancedColor(Adapter, VidPn, TopologyEmpty, NULL, 0);
+        if (CommitTakesPrimary)
+        {
+            InterlockedExchange(&Adapter->VsyncRearmPending, 1);
+            /* The commit can leave the source on. It stays hidden until its address is set. */
+            if (DXGK_CB(Adapter, DxgkDdiSetVidPnSourceVisibility) != NULL && DxgkAcquireKmdCall(Adapter))
+            {
+                DXGKARG_SETVIDPNSOURCEVISIBILITY Hidden;
+
+                RtlZeroMemory(&Hidden, sizeof(Hidden));
+                Hidden.VidPnSourceId = ActiveSourceId;
+                Hidden.Visible = FALSE;
+                Status = DXGK_CB(Adapter, DxgkDdiSetVidPnSourceVisibility)(Adapter->MiniportDeviceContext, &Hidden);
+                DxgkReleaseKmdCall(Adapter);
+                DXGKRNL_TRACE("DxgkpCommitVidPnToMiniport: source %u hidden -> 0x%08lX\n", ActiveSourceId, Status);
+            }
+        }
         Status = STATUS_SUCCESS;
     }
     else
@@ -4544,7 +4636,8 @@ DxgkpDisplayCommitVidPnCandidateWithTarget(
                 (InterlockedCompareExchange(&Adapter->ScanoutModeChangePending, 0, 0) & (LONG)(1UL << SourceId)) &&
                 DxgkVidPnGetCompositorGeneration(Adapter, SourceId) == 0)
             {
-                (VOID)DxgkPresentApplyPendingModeChange(Adapter, SourceId);
+                if (NT_SUCCESS(DxgkPresentApplyPendingModeChange(Adapter, SourceId)))
+                    SharedPrimaryProgrammed = TRUE;
             }
         }
     }
@@ -4582,7 +4675,12 @@ DxgkpDisplayCommitVidPnCandidateWithTarget(
             if (VisArgs.VidPnSourceId < 32 && !VisArgs.Visible)
                 DxgkPresentHideSource(Adapter, VisArgs.VidPnSourceId);
             /* TODO: defer every SetTimingsFromVidPn activation and present the CDD primary of unowned sources (Win11 SetVidPnSourceActive) */
-            if (VisArgs.Visible && UseSetTimings && VisArgs.VidPnSourceId < 32 &&
+            /* A WDDM 1.x source whose address is still to be set has nothing to show either */
+            if (VisArgs.Visible && VisArgs.VidPnSourceId < 32 &&
+                (UseSetTimings ||
+                 (CommitTakesPrimary &&
+                  (InterlockedCompareExchange(&Adapter->ScanoutModeChangePending, 0, 0) &
+                   (LONG)(1UL << VisArgs.VidPnSourceId)) != 0)) &&
                 DxgkPresentDeferVisibility(Adapter, VisArgs.VidPnSourceId))
             {
                 DXGKRNL_TRACE("DxgkpCommitVidPnToMiniport: source %u becomes visible with its first frame\n",
@@ -4603,9 +4701,20 @@ DxgkpDisplayCommitVidPnCandidateWithTarget(
                 DXGKRNL_WARN("DxgkpCommitVidPnToMiniport: SetVisibility(%u) failed 0x%08lX\n",
                              VisArgs.VidPnSourceId, VisibilityStatus);
             }
+            else if (CommitTakesPrimary && VisArgs.Visible && SharedPrimaryProgrammed)
+            {
+                DxgkpRecordSharedPrimaryShown(Adapter, VisArgs.VidPnSourceId);
+            }
             if (TopologyEmpty)
                 break;
         }
+    }
+
+    /* The head no longer reads the primary of the previous mode */
+    if (PrimarySwitched)
+    {
+        DxgkpEndSharedPrimarySwitchLocked(Adapter, &PreviousPrimary, TRUE);
+        PrimarySwitched = FALSE;
     }
 
     Result->CommittedWidth = NewCommittedWidth;
@@ -4626,6 +4735,8 @@ DxgkpDisplayCommitVidPnCandidateWithTarget(
     Status = STATUS_SUCCESS;
 
 Cleanup:
+    if (PrimarySwitched)
+        DxgkpEndSharedPrimarySwitchLocked(Adapter, &PreviousPrimary, FALSE);
     if (KmdTransaction)
         DxgkEndKmdTransaction(Adapter);
     if (MiniportModeSetFailed)
@@ -4701,6 +4812,7 @@ DxgkDisplayCommitVidPn(
     (VOID)KeWaitForSingleObject(&Adapter->SharedPrimaryMutex, Executive, KernelMode, FALSE, NULL);
     Status = DxgkpDisplayCommitVidPnWhileSharedPrimaryLocked(Adapter);
     KeReleaseMutex(&Adapter->SharedPrimaryMutex, FALSE);
+    DxgkVsyncRearmAfterCommit(Adapter);
     return Status;
 }
 
@@ -5845,6 +5957,8 @@ DxgkpSetSourceOnDesktop(
         RtlZeroMemory(&Visibility, sizeof(Visibility));
         Visibility.VidPnSourceId = VidPnSourceId;
         Visibility.Visible = OnDesktop;
+        if (!OnDesktop)
+            Adapter->ShownAllocation[VidPnSourceId] = NULL;
         Status = DXGK_CB(Adapter, DxgkDdiSetVidPnSourceVisibility)(Adapter->MiniportDeviceContext, &Visibility);
         DxgkReleaseKmdCall(Adapter);
     }

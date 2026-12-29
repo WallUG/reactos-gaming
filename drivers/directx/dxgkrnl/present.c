@@ -784,6 +784,42 @@ DxgkPresentHideSource(
     DxgkpReleasePresentQueues(Adapter);
 }
 
+/* What a source shows, or NULL to forget it when it is hidden or changed from elsewhere */
+VOID
+DxgkPresentRecordShown(
+    _In_ PDXGKRNL_ADAPTER Adapter,
+    _In_ D3DDDI_VIDEO_PRESENT_SOURCE_ID VidPnSourceId,
+    _In_opt_ HANDLE hAllocation,
+    _In_ LARGE_INTEGER Address)
+{
+    ASSERT(Adapter != NULL);
+    if (VidPnSourceId >= RTL_NUMBER_OF(Adapter->ShownAllocation))
+        return;
+    Adapter->ShownAddress[VidPnSourceId] = Address;
+    Adapter->ShownAllocation[VidPnSourceId] = hAllocation;
+}
+
+/* The desktop is copied into the primary on screen. That is not a flip: a WDDM 1.x
+ * miniport is only told about the address when it changes. */
+static BOOLEAN
+DxgkpSharedPrimaryAlreadyShown(
+    _In_ PDXGKRNL_ADAPTER Adapter,
+    _In_ PDXGKVMM_ALLOCATION Allocation,
+    _In_ D3DDDI_VIDEO_PRESENT_SOURCE_ID VidPnSourceId,
+    _In_ LARGE_INTEGER PrimaryAddress)
+{
+    LONG SourceBit;
+
+    if (VidPnSourceId >= RTL_NUMBER_OF(Adapter->ShownAllocation) || !DxgkpDisplayCommitSwitchesPrimary(Adapter))
+        return FALSE;
+    SourceBit = (LONG)(1UL << VidPnSourceId);
+    return Adapter->ShownAllocation[VidPnSourceId] != NULL &&
+           Adapter->ShownAllocation[VidPnSourceId] == Allocation->MiniportHandle &&
+           Adapter->ShownAddress[VidPnSourceId].QuadPart == PrimaryAddress.QuadPart &&
+           ((InterlockedCompareExchange(&Adapter->ScanoutModeChangePending, 0, 0) |
+             InterlockedCompareExchange(&Adapter->DeferredVisibleSourceMask, 0, 0)) & SourceBit) == 0;
+}
+
 /* Commits hide and defer a source under the KMD transaction, so Epoch cannot become stale between its check and the DDI */
 VOID
 DxgkPresentSetVisibilityIfDeferred(
@@ -1905,6 +1941,7 @@ DxgkPresentScanOutSourcePrimary(
     SetSourceAddress->PrimaryAddress = PrimaryAddress;
     SetSourceAddress->PrimarySegment = Allocation->SegmentId;
     SetSourceAddress->Flags.ModeChange = 1;
+    DxgkPresentRecordShown(Adapter, VidPnSourceId, NULL, PrimaryAddress);
     if (!DxgkAcquireKmdCall(Adapter))
     {
         Status = STATUS_DELETE_PENDING;
@@ -1985,6 +2022,12 @@ DxgkpApplyPendingScanoutModeChange(
         DXGKRNL_WARN("DxgkpApplyPendingScanoutModeChange: source %u %lux%lu allocation %p segment %u address 0x%I64x mode change failed 0x%08lX\n",
                      VidPnSourceId, Adapter->SharedPrimaryWidth, Adapter->SharedPrimaryHeight, Allocation->MiniportHandle,
                      Allocation->SegmentId, PrimaryAddress.QuadPart, Status);
+    }
+    else
+    {
+        DXGKRNL_TRACE("DxgkpApplyPendingScanoutModeChange: source %u %lux%lu allocation %p segment %u address 0x%I64x\n",
+                      VidPnSourceId, Adapter->SharedPrimaryWidth, Adapter->SharedPrimaryHeight, Allocation->MiniportHandle,
+                      Allocation->SegmentId, PrimaryAddress.QuadPart);
     }
     InterlockedAnd(&Adapter->ScanoutModeChangePending, ~SourceBit);
     return Status;
@@ -2114,6 +2157,9 @@ DxgkpProgramSharedPrimaryScanout(
 
     PrimaryAddress = DxgkVidMmGetAllocationPrimaryAddress(Allocation);
 
+    if (!RetiredFlip && DxgkpSharedPrimaryAlreadyShown(Adapter, Allocation, VidPnSourceId, PrimaryAddress))
+        goto Cleanup;
+
     if (RetiredFlip)
         DxgkpRecordProgrammedFlip(Adapter, VidPnSourceId, 0, 0, FALSE);
     (VOID)DxgkpApplyPendingScanoutModeChange(Adapter, VidPnSourceId, Allocation, PrimaryAddress);
@@ -2225,6 +2271,7 @@ DxgkpProgramSharedPrimaryScanout(
     DxgkReleaseKmdCall(Adapter);
 
 MakeVisible:
+    DxgkPresentRecordShown(Adapter, VidPnSourceId, NULL, PrimaryAddress);
     if (NT_SUCCESS(Status) && RetiredFlip)
         DxgkpRecordProgrammedFlip(Adapter, VidPnSourceId, PresentId, PrimaryAddress.QuadPart, FALSE);
     if (NT_SUCCESS(Status) && !DxgkpRetiredFlipStaysHidden(Adapter, VidPnSourceId, RetiredFlip) &&
@@ -2244,6 +2291,8 @@ MakeVisible:
             DxgkReleaseKmdCall(Adapter);
             if (NT_SUCCESS(Status) && VidPnSourceId < 32)
                 InterlockedAnd(&Adapter->DeferredVisibleSourceMask, ~(LONG)(1UL << VidPnSourceId));
+            if (NT_SUCCESS(Status) && ProgramSource)
+                DxgkPresentRecordShown(Adapter, VidPnSourceId, Allocation->MiniportHandle, PrimaryAddress);
         }
     }
 
@@ -4848,6 +4897,8 @@ DxgkpExecuteFullPresentMeasured(
             break;
         case DxgkPresentTypeFlip:
             PresentArgs.Flags.Flip = 1;
+            if (Entry->VidPnSourceId < RTL_NUMBER_OF(Adapter->ShownAllocation))
+                Adapter->ShownAllocation[Entry->VidPnSourceId] = NULL;
             break;
         case DxgkPresentTypeColorFill:
             PresentArgs.Flags.ColorFill = 1;
@@ -5511,6 +5562,8 @@ DxgkpSetMmioSourceAddress(
     DXGKP_MMIO_FLIP_CALL *Call = Context;
 
     /* Runs at the adapter's interrupt IRQL, under its interrupt lock. */
+    if (Call->Args.VidPnSourceId < RTL_NUMBER_OF(Call->Adapter->ShownAllocation))
+        Call->Adapter->ShownAllocation[Call->Args.VidPnSourceId] = NULL;
     Call->ArmSequence = InterlockedCompareExchange64(
                             &Call->Adapter->VsyncScanoutSequence[Call->Args.VidPnSourceId], 0, 0);
     Call->Status = DXGK_CB_FULL(Call->Adapter, DxgkDdiSetVidPnSourceAddress)(

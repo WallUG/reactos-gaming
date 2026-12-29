@@ -15272,6 +15272,32 @@ DxgkpSetVsyncInterruptState(
     return Status;
 }
 
+/*
+ * A WDDM 1.x miniport enables the v-sync interrupt on the heads that are lit
+ * when it is asked to, and the adapter start asks before there is any. Ask
+ * again once a commit lights one. The caller holds no display lock.
+ */
+VOID
+DxgkVsyncRearmAfterCommit(
+    _In_ PDXGKRNL_ADAPTER Adapter)
+{
+    NTSTATUS Status;
+
+    PAGED_CODE();
+    ASSERT(Adapter != NULL);
+
+    if (InterlockedExchange(&Adapter->VsyncRearmPending, 0) == 0)
+        return;
+    KeWaitForSingleObject(&Adapter->VsyncControlMutex, Executive, KernelMode, FALSE, NULL);
+    if (InterlockedCompareExchange(&Adapter->VsyncInterruptEnabled, 0, 0) != 0)
+    {
+        Status = DxgkpEnableVsyncLocked(Adapter);
+        DXGKRNL_TRACE("DxgkVsyncRearmAfterCommit: CRTC_VSYNC enable -> 0x%08lX\n", Status);
+        UNREFERENCED_PARAMETER(Status);
+    }
+    KeReleaseMutex(&Adapter->VsyncControlMutex, FALSE);
+}
+
 VOID
 DxgkVsyncPowerDemand(
     _In_ PDXGKRNL_ADAPTER Adapter)
@@ -15280,6 +15306,8 @@ DxgkVsyncPowerDemand(
 
     PAGED_CODE();
     ASSERT(Adapter != NULL);
+
+    DxgkVsyncRearmAfterCommit(Adapter);
 
     if (InterlockedCompareExchange(&Adapter->VsyncEnableDeferred, 0, 0) != 0)
     {
