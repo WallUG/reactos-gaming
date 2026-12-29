@@ -145,6 +145,8 @@ DxgIntCreateContext(
         Context->DmaPrivateKernel = NULL;
         Context->DmaBufferMdl = NULL;
         Context->DmaBufferApertureOffset = 0;
+        RtlZeroMemory(Context->DmaBuffers, sizeof(Context->DmaBuffers));
+        DxgkDmaRingInitialize(&Context->DmaRing);
         Context->LastSubmittedFence = 0;
         Context->WaitForCompletion = FALSE;
 

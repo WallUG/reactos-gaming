@@ -7,6 +7,7 @@
 #include <d3dkmddi.h>
 #include <reactos/rddm/rxgkinterface.h>
 #include <reactos/rddm/dxgcompositor.h>
+#include "dxgdmaring.h"
 
 /* Fase 1 operativa: estado global DxgKrnl + extension por FDO.
  * Sin miniport (QEMU std VGA es XDDM) todo es fallback 1x1, pero los paths
@@ -1117,6 +1118,15 @@ DxgIntDestroyDeviceAllocations(
 #define DXGKRNL_CONTEXT_HANDLE_TAG 0x0d560000
 #define DXGKRNL_MAX_CONTEXTS 256
 
+/* Un bufer de DMA y lo que lo acompana. */
+typedef struct _DXGKRNL_DMA_BUFFER
+{
+    PVOID DmaBuffer;
+    PVOID PrivateData;
+    PMDL Mdl;
+    ULONGLONG ApertureOffset;
+} DXGKRNL_DMA_BUFFER, *PDXGKRNL_DMA_BUFFER;
+
 typedef struct _DXGKRNL_CONTEXT_ENTRY
 {
     LONG InUse;
@@ -1150,6 +1160,10 @@ typedef struct _DXGKRNL_CONTEXT_ENTRY
     PVOID DmaPrivateKernel;
     PMDL DmaBufferMdl;
     ULONGLONG DmaBufferApertureOffset;
+    /* El 0 es el de los campos de arriba; los demas se crean si la GPU va
+     * retrasada (DxgWddmAcquireDmaBuffer). */
+    DXGKRNL_DMA_BUFFER DmaBuffers[DXGK_DMA_RING_SLOTS];
+    DXGK_DMA_RING DmaRing;
     ULONG LastSubmittedFence;
     BOOLEAN WaitForCompletion;
 } DXGKRNL_CONTEXT_ENTRY, *PDXGKRNL_CONTEXT_ENTRY;

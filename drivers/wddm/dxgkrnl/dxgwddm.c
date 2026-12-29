@@ -1903,6 +1903,153 @@ DxgWddmUnlockAllocation(
     return STATUS_SUCCESS;
 }
 
+/* Lo que pueden ocupar en total los bufferes de DMA de un contexto. */
+#define WDDM_DMA_RING_BYTES (4 * 1024 * 1024)
+
+static KSPIN_LOCK g_WddmDmaRingLock;
+
+static
+VOID
+DxgWddmDeleteDmaBuffer(
+    _In_ SIZE_T DmaSize,
+    _Inout_ PDXGKRNL_DMA_BUFFER Buffer)
+{
+    if (Buffer->ApertureOffset)
+    {
+        if (DxgkMiniportIsWddm())
+            DxgkIntWvUnmapAperture(NULL, (SIZE_T)(Buffer->ApertureOffset / PAGE_SIZE), DmaSize / PAGE_SIZE);
+        DxgWddmFreeApertureSpace(Buffer->ApertureOffset, DmaSize);
+    }
+    if (Buffer->Mdl) IoFreeMdl(Buffer->Mdl);
+    if (Buffer->DmaBuffer) ExFreePoolWithTag(Buffer->DmaBuffer, WDDM_TAG);
+    if (Buffer->PrivateData) ExFreePoolWithTag(Buffer->PrivateData, WDDM_TAG);
+    RtlZeroMemory(Buffer, sizeof(*Buffer));
+}
+
+/* Otro bufer de DMA como el que se crea con el contexto. */
+static
+NTSTATUS
+DxgWddmCreateDmaBuffer(
+    _In_ PDXGKRNL_CONTEXT_ENTRY Context,
+    _Out_ PDXGKRNL_DMA_BUFFER Buffer)
+{
+    SIZE_T DmaSize = ROUND_TO_PAGES(Context->DmaBufferSize);
+    SIZE_T PrivateSize = (Context->DmaBufferPrivateDataSize + 15) & ~((SIZE_T)15);
+    NTSTATUS Status = STATUS_INSUFFICIENT_RESOURCES;
+
+    RtlZeroMemory(Buffer, sizeof(*Buffer));
+
+    Buffer->DmaBuffer = ExAllocatePoolWithTag(NonPagedPool, DmaSize, WDDM_TAG);
+    Buffer->PrivateData = ExAllocatePoolWithTag(NonPagedPool, PrivateSize, WDDM_TAG);
+    if (Buffer->DmaBuffer && Buffer->PrivateData)
+        Buffer->Mdl = IoAllocateMdl(Buffer->DmaBuffer, (ULONG)DmaSize, FALSE, FALSE, NULL);
+    if (Buffer->Mdl)
+    {
+        MmBuildMdlForNonPagedPool(Buffer->Mdl);
+        Buffer->ApertureOffset = DxgWddmAllocApertureSpace(DmaSize, NULL);
+    }
+    if (Buffer->ApertureOffset)
+    {
+        Status = DxgkIntWvMapAperture(NULL,
+                                      Buffer->Mdl,
+                                      (SIZE_T)(Buffer->ApertureOffset / PAGE_SIZE),
+                                      DmaSize / PAGE_SIZE);
+    }
+
+    if (!NT_SUCCESS(Status))
+        DxgWddmDeleteDmaBuffer(DmaSize, Buffer);
+    return Status;
+}
+
+/*
+ * DxgWddmAcquireDmaBuffer: un bufer de DMA que la GPU ya no lee.
+ *
+ * El miniport escribe las ordenes en el bufer y la GPU las lee hasta que pasa
+ * la valla del envio. Con un solo bufer por contexto, dos envios seguidos
+ * borraban las ordenes del primero mientras la GPU las leia. Aqui se crea otro
+ * bufer si los que hay siguen en uso, y solo se espera con todos ocupados.
+ *
+ * Se llama sin g_DxgkrnlMiniportLock: el DPC que avisa de la valla no lo
+ * necesita, pero crear un bufer pasa por la cola de paginacion.
+ */
+static
+NTSTATUS
+DxgWddmAcquireDmaBuffer(
+    _Inout_ PDXGKRNL_CONTEXT_ENTRY Context,
+    _Out_ PULONG Slot)
+{
+    DXGK_DMA_RING_RESULT Result;
+    LARGE_INTEGER Delay;
+    NTSTATUS Status;
+    ULONG Fence, Tries;
+    KIRQL OldIrql;
+
+    for (Tries = 0; Tries < 2000;)
+    {
+        KeAcquireSpinLock(&g_WddmDmaRingLock, &OldIrql);
+        Result = DxgkDmaRingAcquire(&Context->DmaRing,
+                                    DxgkIntGetNodeCompletedFence(Context->NodeOrdinal),
+                                    Slot,
+                                    &Fence);
+        KeReleaseSpinLock(&g_WddmDmaRingLock, OldIrql);
+
+        switch (Result)
+        {
+            case DxgkDmaRingReady:
+                return STATUS_SUCCESS;
+
+            case DxgkDmaRingGrow:
+                Status = STATUS_INSUFFICIENT_RESOURCES;
+                if ((*Slot + 1) * ROUND_TO_PAGES(Context->DmaBufferSize) <= WDDM_DMA_RING_BYTES)
+                    Status = DxgWddmCreateDmaBuffer(Context, &Context->DmaBuffers[*Slot]);
+                if (NT_SUCCESS(Status))
+                    return STATUS_SUCCESS;
+
+                KeAcquireSpinLock(&g_WddmDmaRingLock, &OldIrql);
+                DxgkDmaRingGrowFailed(&Context->DmaRing, *Slot);
+                KeReleaseSpinLock(&g_WddmDmaRingLock, OldIrql);
+                break;
+
+            case DxgkDmaRingWait:
+                Status = DxgkIntWaitForFence(Context->NodeOrdinal, Fence, 2000);
+                if (Status == STATUS_SUCCESS)
+                    break;
+
+                DPRINT1("DxgWddm: contexto 0x%lx nodo %lu: la valla %lu no llega (va por %lu)\n",
+                        (ULONG)Context->hContext, Context->NodeOrdinal, Fence,
+                        DxgkIntGetNodeCompletedFence(Context->NodeOrdinal));
+                KeAcquireSpinLock(&g_WddmDmaRingLock, &OldIrql);
+                DxgkDmaRingTimedOut(&Context->DmaRing, Fence);
+                KeReleaseSpinLock(&g_WddmDmaRingLock, OldIrql);
+                break;
+
+            default:
+                /* Otros hilos estan escribiendo en todos: acaban enseguida */
+                Delay.QuadPart = -10000LL;
+                KeDelayExecutionThread(KernelMode, FALSE, &Delay);
+                Tries++;
+                break;
+        }
+    }
+
+    return STATUS_DEVICE_BUSY;
+}
+
+/* Fence: la valla del envio, o 0 si el bufer no llego a la GPU. */
+static
+VOID
+DxgWddmReleaseDmaBuffer(
+    _Inout_ PDXGKRNL_CONTEXT_ENTRY Context,
+    _In_ ULONG Slot,
+    _In_ ULONG Fence)
+{
+    KIRQL OldIrql;
+
+    KeAcquireSpinLock(&g_WddmDmaRingLock, &OldIrql);
+    DxgkDmaRingRelease(&Context->DmaRing, Slot, Fence);
+    KeReleaseSpinLock(&g_WddmDmaRingLock, OldIrql);
+}
+
 NTSTATUS
 DxgWddmCreateContext(
     _In_ PDXGKRNL_DEVICE_ENTRY Device,
@@ -2058,6 +2205,11 @@ DxgWddmCreateContext(
         return Status;
     }
 
+    Context->DmaBuffers[0].DmaBuffer = Context->DmaBufferKernel;
+    Context->DmaBuffers[0].PrivateData = Context->DmaPrivateKernel;
+    Context->DmaBuffers[0].Mdl = Context->DmaBufferMdl;
+    Context->DmaBuffers[0].ApertureOffset = Context->DmaBufferApertureOffset;
+
     Context->UserCommandBuffer = UserCmd;
     Context->UserAllocationList = UserAlloc;
     Context->UserPatchLocationList = UserPatch;
@@ -2085,6 +2237,12 @@ DxgWddmDestroyContext(
 {
     WDDM_DDI_1 DestroyCtx = (WDDM_DDI_1)g_MiniportInitData.DxgkDdiDestroyContext;
     DXGKRNL_LOCKSTATE LockState;
+    ULONG i;
+
+    /* El primero se suelta con los campos del contexto */
+    for (i = 1; i < DXGK_DMA_RING_SLOTS; i++)
+        DxgWddmDeleteDmaBuffer(ROUND_TO_PAGES(Context->DmaBufferSize), &Context->DmaBuffers[i]);
+    RtlZeroMemory(&Context->DmaBuffers[0], sizeof(Context->DmaBuffers[0]));
 
     if (Context->DmaBufferMdl)
     {
@@ -2151,6 +2309,8 @@ DxgWddmRender(
     WDDM_ARG_RENDER RenderArg;
     DXGKRNL_LOCKSTATE LockState;
     NTSTATUS Status = STATUS_SUCCESS;
+    PDXGKRNL_DMA_BUFFER Buffer = NULL;
+    ULONG BufferSlot = 0, BufferFence = 0;
     ULONG i;
 
     if (!Context->MiniportContext || !Context->DmaBufferKernel || !DxgWddmDdiValid(RenderDdi))
@@ -2304,15 +2464,20 @@ DxgWddmRender(
         goto Cleanup;
     }
     RtlZeroMemory(PatchOut, Context->PatchLocationListSize * sizeof(D3DDDI_PATCHLOCATIONLIST));
-    RtlZeroMemory(Context->DmaBufferKernel, Context->DmaBufferSize);
-    RtlZeroMemory(Context->DmaPrivateKernel, Context->DmaBufferPrivateDataSize);
+
+    Status = DxgWddmAcquireDmaBuffer(Context, &BufferSlot);
+    if (!NT_SUCCESS(Status))
+        goto Cleanup;
+    Buffer = &Context->DmaBuffers[BufferSlot];
+    RtlZeroMemory(Buffer->DmaBuffer, Context->DmaBufferSize);
+    RtlZeroMemory(Buffer->PrivateData, Context->DmaBufferPrivateDataSize);
 
     RtlZeroMemory(&RenderArg, sizeof(RenderArg));
     RenderArg.pCommand = CmdCopy;
     RenderArg.CommandLength = pRender->CommandLength;
-    RenderArg.pDmaBuffer = Context->DmaBufferKernel;
+    RenderArg.pDmaBuffer = Buffer->DmaBuffer;
     RenderArg.DmaSize = Context->DmaBufferSize;
-    RenderArg.pDmaBufferPrivateData = Context->DmaPrivateKernel;
+    RenderArg.pDmaBufferPrivateData = Buffer->PrivateData;
     RenderArg.DmaBufferPrivateDataSize = Context->DmaBufferPrivateDataSize;
     RenderArg.pAllocationList = DxgAllocList;
     RenderArg.AllocationListSize = AllocCount;
@@ -2322,7 +2487,7 @@ DxgWddmRender(
     RenderArg.PatchLocationListOutSize = Context->PatchLocationListSize;
     RenderArg.MultipassOffset = 0;
     RenderArg.DmaBufferSegmentId = WDDM_APERTURE_SEGMENT;
-    RenderArg.DmaBufferPhysicalAddress = Context->DmaBufferApertureOffset;
+    RenderArg.DmaBufferPhysicalAddress = Buffer->ApertureOffset;
 
     DxgIntLockAcquire(&g_DxgkrnlMiniportLock, &LockState);
     Status = RenderDdi(Context->MiniportContext, &RenderArg);
@@ -2331,8 +2496,8 @@ DxgWddmRender(
     if (NT_SUCCESS(Status))
     {
         static volatile LONG RenderLogCount = 0;
-        ULONG DmaWritten = (ULONG)((PUCHAR)RenderArg.pDmaBuffer - (PUCHAR)Context->DmaBufferKernel);
-        ULONG PrivWritten = (ULONG)((PUCHAR)RenderArg.pDmaBufferPrivateData - (PUCHAR)Context->DmaPrivateKernel);
+        ULONG DmaWritten = (ULONG)((PUCHAR)RenderArg.pDmaBuffer - (PUCHAR)Buffer->DmaBuffer);
+        ULONG PrivWritten = (ULONG)((PUCHAR)RenderArg.pDmaBufferPrivateData - (PUCHAR)Buffer->PrivateData);
         ULONG PatchOutUsed = (ULONG)(RenderArg.pPatchLocationListOut - PatchOut);
         ULONG FenceId;
         NTSTATUS PatchStatus = STATUS_SUCCESS;
@@ -2359,12 +2524,12 @@ DxgWddmRender(
                 RtlZeroMemory(&PatchArg, sizeof(PatchArg));
                 PatchArg.hContext = Context->MiniportContext;
                 PatchArg.DmaBufferSegmentId = WDDM_APERTURE_SEGMENT;
-                PatchArg.DmaBufferPhysicalAddress = Context->DmaBufferApertureOffset;
-                PatchArg.pDmaBuffer = Context->DmaBufferKernel;
+                PatchArg.DmaBufferPhysicalAddress = Buffer->ApertureOffset;
+                PatchArg.pDmaBuffer = Buffer->DmaBuffer;
                 PatchArg.DmaBufferSize = Context->DmaBufferSize;
                 PatchArg.DmaBufferSubmissionStartOffset = 0;
                 PatchArg.DmaBufferSubmissionEndOffset = DmaWritten;
-                PatchArg.pDmaBufferPrivateData = Context->DmaPrivateKernel;
+                PatchArg.pDmaBufferPrivateData = Buffer->PrivateData;
                 PatchArg.DmaBufferPrivateDataSize = Context->DmaBufferPrivateDataSize;
                 PatchArg.DmaBufferPrivateDataSubmissionStartOffset = 0;
                 PatchArg.DmaBufferPrivateDataSubmissionEndOffset = PrivWritten;
@@ -2390,18 +2555,18 @@ DxgWddmRender(
                 RtlZeroMemory(&SubmitArg, sizeof(SubmitArg));
                 SubmitArg.hContext = Context->MiniportContext;
                 SubmitArg.DmaBufferSegmentId = WDDM_APERTURE_SEGMENT;
-                SubmitArg.DmaBufferPhysicalAddress = Context->DmaBufferApertureOffset;
+                SubmitArg.DmaBufferPhysicalAddress = Buffer->ApertureOffset;
                 SubmitArg.DmaBufferSize = Context->DmaBufferSize;
                 SubmitArg.DmaBufferSubmissionStartOffset = 0;
                 SubmitArg.DmaBufferSubmissionEndOffset = DmaWritten;
-                SubmitArg.pDmaBufferPrivateData = Context->DmaPrivateKernel;
+                SubmitArg.pDmaBufferPrivateData = Buffer->PrivateData;
                 SubmitArg.DmaBufferPrivateDataSize = Context->DmaBufferPrivateDataSize;
                 SubmitArg.DmaBufferPrivateDataSubmissionStartOffset = 0;
                 SubmitArg.DmaBufferPrivateDataSubmissionEndOffset = PrivWritten;
                 SubmitArg.SubmissionFenceId = FenceId;
                 SubmitArg.Flags = 0;
                 SubmitArg.EngineOrdinal = 0;
-                SubmitArg.DmaBufferVirtualAddress = WDDM_APERTURE_GPU_BASE + Context->DmaBufferApertureOffset;
+                SubmitArg.DmaBufferVirtualAddress = WDDM_APERTURE_GPU_BASE + Buffer->ApertureOffset;
                 SubmitArg.NodeOrdinal = Context->NodeOrdinal;
 
                 KeMemoryBarrier();
@@ -2413,6 +2578,7 @@ DxgWddmRender(
                 if (NT_SUCCESS(Status))
                 {
                     Context->LastSubmittedFence = FenceId;
+                    BufferFence = FenceId;
                     Submitted = TRUE;
                 }
             }
@@ -2477,6 +2643,7 @@ DxgWddmRender(
     }
 
 Cleanup:
+    if (Buffer) DxgWddmReleaseDmaBuffer(Context, BufferSlot, BufferFence);
     if (PatchOut) ExFreePoolWithTag(PatchOut, WDDM_TAG);
     if (PatchIn) ExFreePoolWithTag(PatchIn, WDDM_TAG);
     if (DxgAllocList) ExFreePoolWithTag(DxgAllocList, WDDM_TAG);
