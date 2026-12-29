@@ -63,7 +63,7 @@ La primera columna ya tiene WriteCombined.
   con ventana, 185 pruebas con dos adaptadores.
 - `tools/nt6/wddm/dx12.c`: colas, vallas, computo y presentacion, 171 pruebas.
 - `tools/nt6/wddm/gl.c` y `vk.c`: OpenGL, 56 pruebas; Vulkan, 272.
-- `tools/nt6/wddm/pantalla.py`: arranque con la VGA y con una GPU que falla, 15
+- `tools/nt6/wddm/pantalla.py`: arranque con la VGA, con una GPU que falla y por UEFI, 24
   pruebas; `modes.c`: cambios de modo. Ver `PC-REAL-AMD64-TDD.md`.
 - `tools/nt6/gdi/dibits.c`: cada pixel y el tiempo frente a BitBlt, 73 pruebas.
 - `tools/nt6/wddm/fps.c`: cuadros por segundo de cada API, sin sincronia vertical.

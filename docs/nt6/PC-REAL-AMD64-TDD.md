@@ -50,6 +50,7 @@ maneja de otra forma, y su dxgkrnl no tenia probado este camino. La referencia e
 | Apertura configurada por la GPU | se configura en `BuildPagingBuffer`, sin bufer |
 | Datos privados del bufer liberados antes de tiempo | viven tanto como el bufer |
 | Sin pantalla a la que volver si la GPU falla en UEFI | `InbvGetGop...` describe la del firmware |
+| Por UEFI, el escritorio de `BasicDisplay` no se ve | win32k le quita la pantalla al arranque |
 | `CommitVidPn` sin primaria: exito y monitor sin senal | la primaria del modo nuevo se crea antes |
 | El mismo flip en cada refresco | solo cuando cambia la superficie |
 | v-sync pedido con la salida apagada | se vuelve a pedir tras el commit |
@@ -94,7 +95,8 @@ hay**: falta un driver de HD Audio de 64 bits.
 
 | Prueba, en QEMU | Antes | Ahora |
 |---|---|---|
-| `tools/nt6/wddm/pantalla.py`, 15 pruebas | 9 fallos | 0 fallos |
+| `tools/nt6/wddm/pantalla.py` por BIOS, 15 pruebas | 9 fallos | 0 fallos |
+| `tools/nt6/wddm/pantalla.py` por UEFI, 9 pruebas | no se ve el asistente | 0 fallos |
 | `tools/nt6/usb/compuesto.py`, amd64, 7 pruebas | 6 fallos | 0 fallos |
 | `tools/nt6/usb/compuesto.py`, i386, 7 pruebas | no se midio | 0 fallos |
 | `tools/nt6/hal/dmabuf.c`, QEMU `pc` con 5,5 GB, 13 pruebas | no llega al escritorio | 0 fallos |
@@ -117,6 +119,8 @@ win32k podia quedarse con uno de esos. Ahora se listan solo con
   con la GT 710 **solo se puede ver en el PC real**.
 - `wddm13` solo comprueba lo que se ha medido del driver de NVIDIA. Que pase no
   asegura que la GT 710 encienda el monitor: **falta verlo alli**.
+- Por UEFI, si la GPU llega a cambiar de modo y falla despues, `BasicDisplay`
+  vuelve con el modo del firmware y la imagen puede salir rota.
 - Con varias pantallas a la vez el commit sigue yendo sin primaria.
 - Cada cambio de modo tarda unos 4 s en amd64 y 1,3 s en i386, igual que antes
   de estos cambios. Falta ver por que.
