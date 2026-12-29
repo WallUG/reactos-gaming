@@ -36,8 +36,8 @@ Defectos de LiberNT que aqui estan corregidos:
 
 ## Limites
 
-- El nucleo **no comprueba** la firma de los drivers que carga. Todo lo de aqui es en
-  modo usuario.
+- Todo lo de aqui es en modo usuario. Lo que hace el nucleo con los drivers que carga
+  esta en `FIRMAS-DRIVERS-TDD.md`.
 - En la LiveCD no se pueden instalar catalogos (`AddCatalog` da 3): el directorio del
   sistema es de solo lectura. Son los 2 fallos de i386, que no se ha probado
   instalado en disco.

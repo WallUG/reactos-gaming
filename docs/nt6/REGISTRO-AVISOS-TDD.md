@@ -30,7 +30,5 @@ hilo muera, y redirige la segunda clave de un programa de 32 bits.
 
 ## Limites
 
-- La seguridad de las claves no se guarda (`CmpSetSecurityDescriptor` no hace nada),
-  asi que el aviso `REG_NOTIFY_CHANGE_SECURITY` llega sin que haya cambiado nada.
 - Hay programas que hasta ahora no recibian avisos y desde ahora si. En el PC real no
   se ha probado.
