@@ -33,6 +33,8 @@ clase 103 de `NtQuerySystemInformation`.
 - `ntoskrnl/se/codeint.c`: la politica y un hilo que verifica. Con el valor 1 nadie lo
   espera.
 - `devmgr`: los detalles del driver dicen quien lo firma.
+- `setupapi`: el catalogo de un INF se instala y se quita con el
+  (`tools/nt6/security/oemcat.c`, 28 pruebas, 0 fallos en amd64 y WoW64).
 
 | Sistema | drvsig |
 | --- | --- |

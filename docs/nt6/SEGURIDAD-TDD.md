@@ -14,7 +14,7 @@ token "sin Administradores" seguia siendo de administrador.
 | `tools/nt6/registry/keysec.c` | 53 pruebas, 25 fallos |
 | `tools/nt6/registry/savebusy.c` | guardar SOFTWARE en la LiveCD paraba el nucleo |
 | `tools/nt6/security/tokens.c` | 38 pruebas, 19 fallos; un hijo restringido tumbaba `csrss` |
-| `tools/nt6/wow64/wow64redir.c` | 31 pruebas, 15 fallos en WoW64 |
+| `tools/nt6/wow64/wow64redir.c` | 31 pruebas, 15 fallos en WoW64; ampliada, 49 y 4 |
 
 ## Implementacion y GREEN
 
@@ -28,15 +28,16 @@ token "sin Administradores" seguia siendo de administrador.
 - **csrss**: un error grave de un hilo que no conoce ya no lo tumba.
 - **MkHive**: escribia mal la celda de un valor repetido. El hive SOFTWARE de la LiveCD
   salia corrupto.
-- **WoW64**: la redireccion de System32 se puede apagar y encender.
+- **WoW64**: la redireccion de System32 se puede apagar y encender, y
+  `GetSystemDirectory` devuelve System32, como en Windows.
 
 | Sistema | keysec | savebusy | tokens | wow64redir |
 | --- | --- | --- | --- | --- |
 | i386, SMP 2, LiveCD | 56/0 | 272/0 | 55/0 | nativo, 2/0 |
 | amd64, SMP 2, LiveCD | 56/0 | 350/0 | 55/0 | nativo, 2/0 |
-| WoW64, SMP 2, LiveCD | 56/0 | - | 55/0 | 31/0 |
+| WoW64, SMP 2, LiveCD | 56/0 | - | 55/0 | 49/0 |
 | amd64 instalado | 59/0 | 305/0 | 39/0 | - |
-| WoW64 en ese sistema | 59/0 | 327/0 | 39/0 | 31/0 |
+| WoW64 en ese sistema | 59/0 | 327/0 | 39/0 | 49/0 |
 
 En el sistema instalado `tokens` hace menos pruebas porque no es SYSTEM. Chrome 158 de
 32 bits abre example.com en el disco en espanol de i386 con SMP 2, con sus procesos
