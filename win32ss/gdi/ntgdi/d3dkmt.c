@@ -100,6 +100,44 @@ DxgWin32kOnWindowHidden(
     }
 }
 
+/*
+ * An OpenGL driver only draws on windows of the process that calls it. The GPU
+ * process of a browser gets round that with a hidden window of its own that
+ * names, in a property, the window of the other process where its frames go:
+ * the GPU then copies them to the screen, instead of reading them back to
+ * draw them with GDI. Only the owner of a window decides on its frames.
+ */
+static
+HWND
+DxgGetPresentTarget(
+    _In_ HWND hWnd)
+{
+    PWND Wnd;
+    HANDLE Target;
+
+    Wnd = ValidateHwndNoErr(hWnd);
+    if (!Wnd || Wnd->head.pti->ppi != PsGetCurrentProcessWin32Process())
+        return NULL;
+
+    Target = UserGetProp(Wnd, AtomPresentTarget, FALSE);
+    return (HWND)Target;
+}
+
+/* Tells the owner of the hidden window that this win32k knows its property */
+static
+VOID
+DxgMarkPresentDone(
+    _In_ HWND hWnd)
+{
+    PWND Wnd;
+
+    UserEnterExclusive();
+    Wnd = ValidateHwndNoErr(hWnd);
+    if (Wnd && Wnd->head.pti->ppi == PsGetCurrentProcessWin32Process())
+        UserSetProp(Wnd, AtomPresentDone, UlongToHandle(1), FALSE);
+    UserLeave();
+}
+
 static
 ULONG
 DxgIntersectRectList(
@@ -1336,6 +1374,7 @@ NtGdiDdDDIPresent(_In_ D3DKMT_PRESENT* unnamedParam1)
     D3DKMT_PRESENT Request;
     const RECT *UserSubRects = NULL;
     RECT *KernelSubRects = NULL;
+    HWND MarkHwnd = NULL;
 #if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WDDM2_0)
     PVOID UserPriv = NULL;
     PVOID KernelPriv = NULL;
@@ -1375,6 +1414,7 @@ NtGdiDdDDIPresent(_In_ D3DKMT_PRESENT* unnamedParam1)
     if (Request.hWindow && !Request.hDestination)
     {
         HWND TargetHwnd = (HWND)(ULONG_PTR)Request.hWindow;
+        HWND RealHwnd;
         PWND Wnd;
         RECTL ClientRect;
         RECT VisibleRects[DXG_MAX_VISIBLE_SUBRECTS];
@@ -1387,6 +1427,15 @@ NtGdiDdDDIPresent(_In_ D3DKMT_PRESENT* unnamedParam1)
         RtlZeroMemory(&ClientRect, sizeof(ClientRect));
 
         UserEnterShared();
+        RealHwnd = DxgGetPresentTarget(TargetHwnd);
+        if (RealHwnd)
+        {
+            Wnd = ValidateHwndNoErr(TargetHwnd);
+            if (!UserGetProp(Wnd, AtomPresentDone, FALSE))
+                MarkHwnd = TargetHwnd;
+            TargetHwnd = RealHwnd;
+            Request.hWindow = RealHwnd;
+        }
         Wnd = UserGetWindowObject(TargetHwnd);
         if (Wnd)
         {
@@ -1532,6 +1581,8 @@ NtGdiDdDDIPresent(_In_ D3DKMT_PRESENT* unnamedParam1)
 #endif
 
     Status = DxgAdapterCallbacks.RxgkIntPfnPresent(&Request);
+    if (MarkHwnd && NT_SUCCESS(Status))
+        DxgMarkPresentDone(MarkHwnd);
 
 #if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WDDM2_0)
     if (KernelPriv)

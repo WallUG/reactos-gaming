@@ -18,6 +18,8 @@ BOOL g_AlwaysDisplayVersion = FALSE;
 ERESOURCE UserLock;
 ATOM AtomMessage;       // Window Message atom.
 ATOM AtomWndObj;        // Window Object atom.
+ATOM AtomPresentTarget;
+ATOM AtomPresentDone;
 ATOM AtomLayer;         // Window Layer atom.
 ATOM AtomFlashWndState; // Window Flash State atom.
 ATOM AtomDDETrack;      // Window DDE Tracking atom.
@@ -64,6 +66,10 @@ InitUserAtoms(VOID)
      */
     // AtomWndObj = IntAddGlobalAtom(L"SysWNDO", TRUE);
     NtAddAtom(L"SysWNDO", 14, &AtomWndObj);
+
+    /* Shared with wined3d, which uses them through SetPropW and GetPropW */
+    NtAddAtom(L"ReactOSPresentTarget", sizeof(L"ReactOSPresentTarget") - sizeof(WCHAR), &AtomPresentTarget);
+    NtAddAtom(L"ReactOSPresentDone", sizeof(L"ReactOSPresentDone") - sizeof(WCHAR), &AtomPresentDone);
 
     AtomLayer = IntAddGlobalAtom(L"SysLayer", TRUE);
     AtomFlashWndState = IntAddGlobalAtom(L"FlashWState", TRUE);

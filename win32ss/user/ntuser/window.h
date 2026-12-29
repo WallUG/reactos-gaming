@@ -2,6 +2,8 @@
 
 extern ATOM AtomMessage;
 extern ATOM AtomWndObj; /* WNDOBJ list */
+extern ATOM AtomPresentTarget; /* Window that shows the frames of this one */
+extern ATOM AtomPresentDone; /* A frame of this window was shown on its target */
 extern ATOM AtomLayer;
 extern ATOM AtomFlashWndState;
 extern BOOL g_bWindowSnapEnabled;
