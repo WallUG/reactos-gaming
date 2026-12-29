@@ -5,6 +5,7 @@
  *
  * Compilar: i686-w64-mingw32-gcc -O2 -Wall wow64redir.c -o wow64redir.exe
  */
+#define _WIN32_WINNT 0x0600
 #include <windows.h>
 #include <winternl.h>
 #include <stdio.h>
@@ -65,8 +66,9 @@ int main(void)
     HMODULE Kernel32 = GetModuleHandleA("kernel32"), Ntdll = GetModuleHandleA("ntdll"), Module;
     PVOID Old = (PVOID)0x55, Older = (PVOID)0x55;
     BOOL Wow64 = FALSE;
-    char Path[MAX_PATH + 32];
-    DWORD Code = 0;
+    static const char * const Modules[] = { "ntdll.dll", "kernel32.dll", "user32.dll", "mpr.dll", "cabinet.dll" };
+    char Path[MAX_PATH + 64], Name[MAX_PATH] = "";
+    DWORD Code = 0, i;
     HANDLE Thread;
 
     pDisable = (void *)GetProcAddress(Kernel32, "Wow64DisableWow64FsRedirection");
@@ -137,6 +139,24 @@ int main(void)
     check(pRtlEnableEx((PVOID)TRUE, (PVOID *)(ULONG_PTR)4) == (NTSTATUS)0xC0000005L, "puntero malo");
     check(Machine("System32\\kernel32.dll") == 0x14c, "un puntero malo la ha apagado");
     check(!pDisable((PVOID *)(ULONG_PTR)4) && GetLastError() == ERROR_NOACCESS, "Disable con puntero malo: %lu", GetLastError());
+
+    /* Un programa de 32 bits ve los directorios de siempre, y la redireccion hace el resto */
+    snprintf(Path, sizeof(Path), "%s\\System32", Windows);
+    check(GetSystemDirectoryA(Name, sizeof(Name)) && !_stricmp(Name, Path), "GetSystemDirectory: %s", Name);
+    snprintf(Path, sizeof(Path), "%s\\SysWOW64", Windows);
+    check(GetSystemWow64DirectoryA(Name, sizeof(Name)) && !_stricmp(Name, Path), "GetSystemWow64Directory: %s", Name);
+    check(GetFileAttributesA(strcat(strcpy(Path, Windows), "\\System32\\drivers\\etc\\hosts")) != INVALID_FILE_ATTRIBUTES,
+          "%s: %lu", Path, GetLastError());
+    for (i = 0; i < sizeof(Modules) / sizeof(Modules[0]); i++)
+    {
+        /* Las tres formas de nombrar una DLL del sistema son la misma */
+        Module = LoadLibraryA(Modules[i]);
+        snprintf(Path, sizeof(Path), "%s\\System32\\%s", Windows, Modules[i]);
+        check(Module && GetModuleFileNameA(Module, Name, sizeof(Name)) && !_stricmp(Name, Path), "%s se llama %s", Modules[i], Name);
+        check(Module == GetModuleHandleA(Path) && Module == LoadLibraryA(Path), "%s por System32", Modules[i]);
+        snprintf(Path, sizeof(Path), "%s\\SysWOW64\\%s", Windows, Modules[i]);
+        check(Module == GetModuleHandleA(Path) && Module == LoadLibraryA(Path), "%s por SysWOW64", Modules[i]);
+    }
 
     printf("redireccion (WoW64): %d pruebas, %d fallos\n", Tests, Failures);
     return Failures != 0;
