@@ -64,7 +64,7 @@ static NTSTATUS Load(const char *Path)
     NTSTATUS Status;
     HKEY Key;
 
-    sprintf(Name, "SYSTEM\\CurrentControlSet\\Services\\nt6sig%d", ++Number);
+    sprintf(Name, "SYSTEM\\CurrentControlSet\\Services\\nt6sig%lu_%d", GetCurrentProcessId(), ++Number);
     sprintf(Image, "\\??\\%s", Path);
     if (RegCreateKeyExA(HKEY_LOCAL_MACHINE, Name, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &Key, NULL)) return -1;
     RegSetValueExA(Key, "Type", 0, REG_DWORD, (BYTE *)&Type, 4);
@@ -73,7 +73,7 @@ static NTSTATUS Load(const char *Path)
     RegSetValueExA(Key, "ImagePath", 0, REG_EXPAND_SZ, (BYTE *)Image, strlen(Image) + 1);
     RegCloseKey(Key);
 
-    sprintf(Name, "\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Services\\nt6sig%d", Number);
+    sprintf(Name, "\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Services\\nt6sig%lu_%d", GetCurrentProcessId(), Number);
     String.Buffer = Service;
     String.Length = mbstowcs(Service, Name, 128) * sizeof(WCHAR);
     String.MaximumLength = String.Length + sizeof(WCHAR);
