@@ -10,7 +10,7 @@ tercero, con mas de 4 GB de memoria.
 
 La segunda ISO ya arrancaba el driver de NVIDIA y se paraba con 0xB4. La tercera
 llego al escritorio con el monitor sin senal. Las dos cosas estan en
-[GT 710](#gt-710).
+[GT 710](#gt-710). **La cuarta se ve bien**: ese mismo dia, por BIOS, 1366x768.
 
 ## Pantalla
 
@@ -112,13 +112,19 @@ ofrece tambien los modos girados 180 grados. Al pedir un tamano que no existe,
 win32k podia quedarse con uno de esos. Ahora se listan solo con
 `EDS_ROTATEDMODE`, y se elige siempre con la orientacion pedida.
 
+En el PC real, el registro de la cuarta ISO dice que el commit lleva primaria y
+`MonitorConnectivityChecks` ENFORCE, y que la cabecera 0 barre 1366x768 a 85,5
+MHz por el DAC 1. Llego a 2651 v-sync y 16000 copias del escritorio sin ningun
+assert ni reinicio del driver.
+
 ## Limites
 
 - La GPU de `pantalla.py` es un `pci-testdev` que se presenta como 10DE:128B: el
   driver llega a `DxgkDdiStartDevice` y lo rechaza. Lo que pasa a partir de ahi
   con la GT 710 **solo se puede ver en el PC real**.
-- `wddm13` solo comprueba lo que se ha medido del driver de NVIDIA. Que pase no
-  asegura que la GT 710 encienda el monitor: **falta verlo alli**.
+- `wddm13` solo comprueba lo que se ha medido del driver de NVIDIA. Los cambios
+  de esa parte hay que verlos tambien en el PC real.
+- En el PC real falta probar esta version arrancando por UEFI.
 - Por UEFI, si la GPU llega a cambiar de modo y falla despues, `BasicDisplay`
   vuelve con el modo del firmware y la imagen puede salir rota.
 - Con varias pantallas a la vez el commit sigue yendo sin primaria.

@@ -13,9 +13,9 @@ fuentes GPL-3.0-or-later, con las cabeceras conservadas:
 | cdd: el dibujo de GDI, a la pantalla | `win32ss/drivers/displays/cdd/` |
 | d3d10, d3d10_1, d3d11, d3d12, dxgi, d3dumdrt, dxcompiler | `dll/directx/` |
 
-La opcion esta **apagada por defecto**. Sin ella se compila lo de siempre:
-`drivers/wddm/dxgkrnl` (WDDM 1.3/2.0), que es el que mueve NVIDIA 365.19 en el
-PC real, y los Direct3D de Wine sobre OpenGL. Los d3d8, d3d9 y ddraw de Wine no
+La opcion viene **encendida en amd64 y apagada en i386**. Sin ella se compila lo
+de siempre: `drivers/wddm/dxgkrnl` (WDDM 1.3/2.0), que mueve NVIDIA 365.19 en la
+i386 del PC real, y los Direct3D de Wine sobre OpenGL. Los d3d8, d3d9 y ddraw de Wine no
 cambian con la opcion.
 
 ## Por que una Mesa propia
@@ -73,8 +73,8 @@ y en WoW64, en el sistema instalado en NVMe con dos CPU.
 
 ## Limites
 
-- No se ha probado con el driver en modo usuario de NVIDIA. En el PC real la GT
-  710 no llego a arrancar el 2026-12-29; arreglado despues, falta repetirlo.
+- En el PC real la GT 710 lleva el escritorio desde el 2026-12-29. Falta probar
+  alli Direct3D y OpenGL con el driver en modo usuario de NVIDIA.
 - El kernel no reparte MSI: las interrupciones van siempre por linea.
 - `Inbv` responde que no hay framebuffer GOP: se arranca de BIOS.
 - PoFx no usa plazos de alta resolucion.

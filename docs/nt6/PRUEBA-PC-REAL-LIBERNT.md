@@ -1,11 +1,10 @@
-# Probar la rama feat/nt6-dxgk-libernt en el PC real
+# Probar en el PC real lo portado de LiberNT
 
 El PC real es H81, GT 710, Realtek 8136 y mas de 4 GB.
 
 - **i386**: probada alli el 2026-12-29, todo funciona. Guarda esa ISO.
-- **amd64**: ese dia se probaron tres ISO. La ultima arranca el driver de NVIDIA
-  y llega al escritorio, pero con el monitor sin senal. El arreglo esta probado
-  en QEMU y falta repetirlo alli. Que era:
+- **amd64**: probada alli ese dia. El driver de NVIDIA lleva el escritorio y se ve
+  bien. Fueron cuatro ISO; que fallaba en cada una:
   [PC-REAL-AMD64-TDD.md](PC-REAL-AMD64-TDD.md).
 
 Los commits se buscan por el asunto: `git log --oneline --grep="<asunto>"`.
@@ -76,8 +75,9 @@ revierten sin conflictos uno a uno; no se ha compilado cada combinacion.
 | `NT6_TASKMGR_LIBERNT` | ON | OFF | administrador de tareas |
 | `NT6_DRIVER_SIGNING` | ON | OFF | comprobar firmas; por defecto solo avisa |
 
-Las columnas son las de las ISO que se prueban. `NT6_WDDM_LIBERNT` viene en OFF
-y hay que pedirla: `-DNT6_WDDM_LIBERNT=ON`.
+Las columnas son las de las ISO probadas y los valores por defecto. En un
+directorio de compilacion que ya tenia la opcion manda lo que haya en su
+`CMakeCache.txt`.
 
-`NT6_MESA_DIR` apunta a la Mesa propia (`tools/nt6/mesa/build.sh`), sin la cual
-no hay OpenGL ni Vulkan por programa.
+`NT6_BASICRENDER_DIR` apunta a la Mesa propia (`tools/nt6/mesa/build.sh`). Viene
+vacia, y sin ella no hay Direct3D 11 y 12, OpenGL ni Vulkan por programa.
