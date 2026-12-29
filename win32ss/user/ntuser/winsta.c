@@ -12,6 +12,16 @@
 #include <win32k.h>
 DBG_DEFAULT_CHANNEL(UserWinsta);
 
+#ifdef NT6_WDDM_LIBERNT
+#include <ndk/inbvfuncs.h>
+
+NTSYSAPI
+VOID
+NTAPI
+InbvNotifyDisplayOwnershipChange(
+    _In_ BOOLEAN DisplayOwned);
+#endif
+
 /* GLOBALS *******************************************************************/
 
 /*
@@ -356,6 +366,12 @@ co_IntInitializeDesktopGraphics(VOID)
     /* Show the desktop */
     pdesk = IntGetActiveDesktop();
     ASSERT(pdesk);
+#ifdef NT6_WDDM_LIBERNT
+    /* dxgkrnl presents nothing while the boot screen holds the display. A mode
+     * set takes it away, but a miniport that keeps the firmware mode sets none. */
+    if (InbvCheckDisplayOwnership())
+        InbvNotifyDisplayOwnershipChange(FALSE);
+#endif
     co_IntShowDesktop(pdesk, gpsi->aiSysMet[SM_CXSCREEN], gpsi->aiSysMet[SM_CYSCREEN], TRUE);
 
     /* HACK: display wallpaper on all secondary displays */

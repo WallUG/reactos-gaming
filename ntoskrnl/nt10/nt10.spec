@@ -7,6 +7,7 @@
 @ stdcall InbvGetGopFrameBufferInfo(ptr)
 @ stdcall InbvGetGopPciLocation(ptr ptr ptr)
 @ stdcall InbvHasValidGopFrameBuffer()
+@ stdcall InbvNotifyDisplayOwnershipChange(long)
 @ stdcall InbvQueryBootScreen(ptr long ptr ptr)
 @ stdcall InbvSetDisplayWriteRoutine(ptr long long)
 @ stdcall InbvSetResetDisplayRoutine(ptr)

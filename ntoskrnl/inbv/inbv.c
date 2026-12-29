@@ -470,6 +470,19 @@ InbvSetResetDisplayRoutine(
     InbvReleaseLock();
 }
 
+/* The desktop takes the screen, or gives it back, and how to take it back stays the same */
+VOID
+NTAPI
+InbvNotifyDisplayOwnershipChange(
+    _In_ BOOLEAN DisplayOwned)
+{
+    InbvAcquireLock();
+    if (InbvBootDriverInstalled && !DisplayOwned && InbvDisplayState != INBV_DISPLAY_STATE_LOST)
+        VidCleanUp();
+    InbvSetDisplayOwnership(DisplayOwned);
+    InbvReleaseLock();
+}
+
 /* Called after the owner of the display changed back, once a bugcheck is over */
 VOID
 NTAPI
