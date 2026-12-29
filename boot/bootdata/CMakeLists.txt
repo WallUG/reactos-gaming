@@ -93,24 +93,31 @@ if(DLL_EXPORT_VERSION GREATER_EQUAL 0x600 AND NT6_NVIDIA_DRIVER)
                            DESTINATION reactos/system32 FOR all)
             endif()
         endforeach()
+        # ICD de los programas de 32 bits, de la misma version que el KMD
+        if(ARCH STREQUAL "amd64" AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/livecd/nvoglv32.dll)
+            add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/livecd/nvoglv32.dll
+                       DESTINATION reactos/SysWOW64 FOR all)
+        endif()
     endif()
 endif()
 
 # Driver de funcion HD Audio de Realtek (el que trajo el usuario). Se instala
 # en la clase MEDIA con el INF propio, porque el INF de Windows trae
-# coinstaladores que no funcionan fuera de Windows.
+# coinstaladores que no funcionan fuera de Windows. El binario es PE32: en
+# amd64 el kernel no puede cargarlo (0xc0000130) y dejaria sin driver al codec.
 option(NT6_REALTEK_HDA "Incluir el driver de funcion HD Audio de Realtek en la imagen" ON)
 
-if(DLL_EXPORT_VERSION GREATER_EQUAL 0x600 AND NT6_REALTEK_HDA AND
+if(DLL_EXPORT_VERSION GREATER_EQUAL 0x600 AND NT6_REALTEK_HDA AND ARCH STREQUAL "i386" AND
    EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/livecd/RTKVHDA.sys)
     add_registry_inf(hivesys-rtkhda.inf)
     add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/livecd/RTKVHDA.sys
                DESTINATION reactos/system32/drivers FOR all)
 endif()
 
+# Tambien PE32: en amd64 la tarjeta la lleva basicnet (drivers/network/dd).
 option(NT6_REALTEK_NET "Incluir el driver de red NDIS 6.0 de Realtek en la imagen" ON)
 
-if(DLL_EXPORT_VERSION GREATER_EQUAL 0x600 AND NT6_REALTEK_NET AND
+if(DLL_EXPORT_VERSION GREATER_EQUAL 0x600 AND NT6_REALTEK_NET AND ARCH STREQUAL "i386" AND
    EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/livecd/rtlh86.sys)
     add_registry_inf(hivesys-rtlh86.inf)
     add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/livecd/rtlh86.sys

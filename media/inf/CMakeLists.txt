@@ -1,7 +1,6 @@
 
 list(APPEND INF_FILES
     audio.inf
-    rtkhda.inf
     battery.inf
     bda.inf
     bth.inf
@@ -21,7 +20,6 @@ list(APPEND INF_FILES
     msmouse.inf
     ndisuio.inf
     NET_NIC.inf
-    netrtlh86.inf
     nettcpip.inf
     ports.inf
     scsi.inf
@@ -32,6 +30,13 @@ list(APPEND INF_FILES
     volume.inf
     wdmaudio.inf
     wmiacpi.inf)
+
+# The Realtek binaries of the image are PE32, see boot/bootdata
+if(ARCH STREQUAL "i386")
+    list(APPEND INF_FILES
+        netrtlh86.inf
+        rtkhda.inf)
+endif()
 
 list(APPEND UTF8_INF_FILES
     defltwk.inf
