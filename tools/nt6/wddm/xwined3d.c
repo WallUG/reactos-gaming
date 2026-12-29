@@ -113,6 +113,26 @@ static COLORREF Center(HWND Window)
     return Color;
 }
 
+/* How many of the corners and the center of a window have the color */
+static unsigned Filled(HWND Window, COLORREF Color)
+{
+    HDC Dc = GetDC(NULL);
+    unsigned Count = 0, X, Y;
+    RECT Rect;
+
+    GetWindowRect(Window, &Rect);
+    for (Y = 0; Y < 3; Y++)
+    {
+        for (X = 0; X < 3; X++)
+        {
+            Count += GetPixel(Dc, Rect.left + X * (Rect.right - Rect.left - 1) / 2,
+                              Rect.top + Y * (Rect.bottom - Rect.top - 1) / 2) == Color;
+        }
+    }
+    ReleaseDC(NULL, Dc);
+    return Count;
+}
+
 static BOOL CALLBACK CountWindow(HWND Window, LPARAM Param)
 {
     char Name[64] = "";
@@ -245,15 +265,44 @@ static int Child(HWND A, HWND B)
     if (hr) return 1;
     ok(GetModuleHandleA("mesareal.dll") != NULL, "el controlador no es strictgl\n");
 
+    if (!strcmp(Case, "draw"))
+    {
+        static const struct { int Width, Height; } Sizes[] = { { 400, 300 }, { 240, 160 }, { 500, 20 }, { 420, 320 } };
+        unsigned i;
+
+        /* A browser makes its window tiny and gives it the size later: the
+           driver has to know the size of the hidden window every time */
+        Place(A, 200, 120, 120, 2);
+        if (!(First = Chain(A))) return 1;
+        Show(First, BLUE, 3, NULL);
+        ok(Filled(A, BLUE) == 9, "ventana de 120x2: %u puntos de 9\n", Filled(A, BLUE));
+        for (i = 0; i < ARRAYSIZE(Sizes); i++)
+        {
+            Place(A, 200, 120, Sizes[i].Width, Sizes[i].Height);
+            hr = IDXGISwapChain_ResizeBuffers(First, 0, 0, 0, DXGI_FORMAT_UNKNOWN, 0);
+            ok(hr == S_OK, "ResizeBuffers %#lx\n", hr);
+            SendMessageA(A, WM_TEST_PAINT, 0, 0);
+            Show(First, RED, 1, NULL);
+            ok(Filled(A, RED) == 9, "a %dx%d, primer fotograma: %u puntos de 9\n", Sizes[i].Width, Sizes[i].Height, Filled(A, RED));
+            Show(First, BLUE, 1, NULL);
+            ok(Filled(A, BLUE) == 9, "a %dx%d, segundo fotograma: %u puntos de 9\n", Sizes[i].Width, Sizes[i].Height, Filled(A, BLUE));
+        }
+        ok(Hidden() == 1, "%u ventanas ocultas\n", Hidden());
+        IDXGISwapChain_Release(First);
+        Sync();
+        ok(!Hidden(), "quedan %u ventanas ocultas\n", Hidden());
+        return Failures != 0;
+    }
+
     if (!(First = Chain(A))) return 1;
 
-    if (!strcmp(Case, "gdi") || !strcmp(Case, "never"))
+    if (!strcmp(Case, "gdi") || !strcmp(Case, "never") || !strcmp(Case, "soft"))
     {
         /* Every frame has to be seen, before and after giving up */
         Count = Show(First, RED, 1, NULL);
         ok(!Count, "%lu fotogramas en el nucleo\n", Count);
         ok(Center(A) == RED, "primer fotograma: color %#lx\n", Center(A));
-        ok(Hidden() == (Case[0] == 'n'), "%u ventanas ocultas\n", Hidden());
+        ok(Hidden() == (Case[0] != 'g'), "%u ventanas ocultas\n", Hidden());
         Count = Show(First, BLUE, 30, NULL);
         ok(!Count, "%lu fotogramas en el nucleo\n", Count);
         ok(Center(A) == BLUE, "tras 30 fotogramas: color %#lx\n", Center(A));
@@ -386,10 +435,13 @@ int main(int argc, char **argv)
 {
     static const struct { const char *Name, *Driver, *Config; } Cases[] =
     {
-        { "gpu", "", "" },
-        { "visible", "visible", "" },
-        { "never", "never", "" },
-        { "gdi", "", "PresentProxy=0" },
+        /* The driver is a software one, but has to be taken for a card */
+        { "gpu", "", "SoftwareGdiPresent=0" },
+        { "visible", "visible", "SoftwareGdiPresent=0" },
+        { "never", "never", "SoftwareGdiPresent=0" },
+        { "gdi", "", "PresentProxy=0,SoftwareGdiPresent=0" },
+        { "draw", "draw", "SoftwareGdiPresent=0" },
+        { "soft", "", "" },
     };
     PROCESS_INFORMATION Process;
     STARTUPINFOA Startup = {sizeof(Startup)};

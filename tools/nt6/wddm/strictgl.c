@@ -134,20 +134,29 @@ static void Draw(HWND Window)
     void (WINAPI *Read)(GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void *) = (void *)GetProcAddress(Gl, "glReadPixels");
     void (WINAPI *Get)(GLenum, GLint *) = (void *)GetProcAddress(Gl, "glGetIntegerv");
     PROC (WINAPI *Proc)(LPCSTR) = (void *)GetProcAddress(Gl, "wglGetProcAddress");
+    void (WINAPI *Store)(GLenum, GLint) = (void *)GetProcAddress(Gl, "glPixelStorei");
+    static const GLenum Pack[] = { GL_PACK_ROW_LENGTH, GL_PACK_SKIP_ROWS, GL_PACK_SKIP_PIXELS, GL_PACK_ALIGNMENT };
     BIND Framebuffer = (BIND)Proc("glBindFramebuffer"), Buffer = (BIND)Proc("glBindBuffer");
-    GLint OldFramebuffer = 0, OldBuffer = 0;
+    GLint OldFramebuffer = 0, OldBuffer = 0, OldPack[4] = {0};
+    int i;
     BITMAPINFO Info = { { sizeof(Info.bmiHeader) } };
     RECT Client;
     void *Bits;
     HDC Dc;
 
     GetClientRect(Window, &Client);
-    if (!(Bits = malloc(Client.right * Client.bottom * 4))) return;
+    if (!(Bits = calloc(Client.right * Client.bottom, 4))) return;
     Get(GL_READ_FRAMEBUFFER_BINDING, &OldFramebuffer);
     Get(GL_PIXEL_PACK_BUFFER_BINDING, &OldBuffer);
     if (OldFramebuffer) Framebuffer(GL_READ_FRAMEBUFFER, 0);
     if (OldBuffer) Buffer(GL_PIXEL_PACK_BUFFER, 0);
+    for (i = 0; i < 4; i++)
+    {
+        Get(Pack[i], &OldPack[i]);
+        Store(Pack[i], Pack[i] == GL_PACK_ALIGNMENT ? 4 : 0);
+    }
     Read(0, 0, Client.right, Client.bottom, 0x80E1 /* GL_BGRA */, GL_UNSIGNED_BYTE, Bits);
+    for (i = 0; i < 4; i++) Store(Pack[i], OldPack[i]);
     if (OldFramebuffer) Framebuffer(GL_READ_FRAMEBUFFER, OldFramebuffer);
     if (OldBuffer) Buffer(GL_PIXEL_PACK_BUFFER, OldBuffer);
 

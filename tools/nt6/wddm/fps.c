@@ -6,7 +6,7 @@
  *
  * x86_64-w64-mingw32-gcc -O1 -Wall -o fps64.exe fps.c -lopengl32 -lgdi32 -luser32
  *
- * fps64.exe [width] [height]. A frame is a clear and a present, without vertical
+ * fps64.exe [width] [height] [times]. A frame is a clear and a present, without vertical
  * sync: what is measured is the way to the screen.
  */
 
@@ -43,13 +43,14 @@ static HWND NewWindow(void)
 /* The last colour has to be on the screen, or the frames were not real */
 #define RUN(Name, ...) \
     do { \
-        double Start = Now(), Time = 0; \
-        int Frames = 0; \
+        double Start = Now(), Time = 0, Last = 0, Longest = 0; \
+        int Frames = 0, Slow = 0; \
         COLORREF Seen; \
         HDC Screen = GetDC(NULL); \
-        for (;;) { float c = (Frames & 1) ? 1.0f : 0.0f; __VA_ARGS__; Frames++; Time = Now() - Start; if (Time > 2 && !(Frames & 1)) break; } \
+        for (;;) { float c = (Frames & 1) ? 1.0f : 0.0f; __VA_ARGS__; Frames++; Time = Now() - Start; \
+            if (Time - Last > .008) Slow++; if (Time - Last > Longest) Longest = Time - Last; Last = Time; if (Time > 2 && !(Frames & 1)) break; } \
         Sleep(100); Seen = GetPixel(Screen, Width / 2, Height / 2); ReleaseDC(NULL, Screen); \
-        printf("%-28s %8.1f cuadros/s %7.2f ms%s\n", Name, Frames / Time, Time * 1000 / Frames, \
+        printf("%-28s %8.1f cuadros/s %7.2f ms (%d de mas de 8 ms, el peor %.1f)%s\n", Name, Frames / Time, Time * 1000 / Frames, Slow, Longest * 1000, \
                Seen == RGB(0, 255, 0) ? "" : "  FALLO: no llega a la pantalla"); \
         fflush(stdout); \
     } while (0)
@@ -161,16 +162,20 @@ static void Gdi(void)
 int main(int argc, char **argv)
 {
     WNDCLASSA Class = { CS_OWNDC, DefWindowProcA, 0, 0, NULL, NULL, NULL, NULL, NULL, "fps" };
+    int Times = argc > 3 ? atoi(argv[3]) : 1;
 
     if (argc > 2) { Width = atoi(argv[1]); Height = atoi(argv[2]); }
     QueryPerformanceFrequency(&Frequency);
     RegisterClassA(&Class);
     printf("%dx%d\n", Width, Height);
-    Gdi();
-    OpenGL();
-    Direct3D11(DXGI_SWAP_EFFECT_DISCARD, "Direct3D 11, copia");
-    Direct3D11((DXGI_SWAP_EFFECT)4, "Direct3D 11, intercambio");
-    Direct3D9();
+    while (Times--)
+    {
+        Gdi();
+        OpenGL();
+        Direct3D11(DXGI_SWAP_EFFECT_DISCARD, "Direct3D 11, copia");
+        Direct3D11((DXGI_SWAP_EFFECT)4, "Direct3D 11, intercambio");
+        Direct3D9();
+    }
     printf("fin\n");
     return 0;
 }
