@@ -1741,6 +1741,7 @@ DxgkCreatePagingSystemContext(
     BOOLEAN ContextSchedulingSupported;
     HANDLE RuntimeContextToken;
     ULONG PagingNode;
+    ULONG NodeOrdinal;
     NTSTATUS Status;
     NTSTATUS CleanupStatus;
 
@@ -1775,6 +1776,8 @@ DxgkCreatePagingSystemContext(
     PagingNode = 0;
     if (Adapter->PhysicalAdapterCapsValid)
         PagingNode = Adapter->PhysicalAdapterCaps.PagingNodeIndex;
+    else
+        PagingNode = Adapter->LegacyPagingNode;
     if (PagingNode >= Adapter->NodeCount)
         return STATUS_DEVICE_CONFIGURATION_ERROR;
 
@@ -1949,6 +1952,27 @@ DxgkCreatePagingSystemContext(
     }
     Device->hMiniportDevice = CreateDeviceArg.hDevice;
 
+    /* A WDDM 1.x driver expects the system contexts in the order of the nodes,
+     * up to the one that DXGK_VIDMMCAPS.PagingNode names. */
+    for (NodeOrdinal = 0; NodeOrdinal < PagingNode && !Adapter->PhysicalAdapterCapsValid; ++NodeOrdinal)
+    {
+        RtlZeroMemory(&CreateContextArg, sizeof(CreateContextArg));
+        CreateContextArg.NodeOrdinal = NodeOrdinal;
+        CreateContextArg.EngineAffinity = 1;
+        CreateContextArg.Flags.SystemContext = 1;
+        Status = DXGK_CB_FULL(Adapter, DxgkDdiCreateContext)(Device->hMiniportDevice, &CreateContextArg);
+        if (NT_SUCCESS(Status) && CreateContextArg.hContext == NULL)
+            Status = STATUS_DEVICE_CONFIGURATION_ERROR;
+        if (!NT_SUCCESS(Status))
+        {
+            DXGKRNL_ERR("DxgkCreatePagingSystemContext: system context of node %lu failed 0x%08lx\n",
+                        NodeOrdinal, Status);
+            DxgkEndKmdTransaction(Adapter);
+            goto CreationFailed;
+        }
+        Adapter->NodeSystemContexts[NodeOrdinal] = CreateContextArg.hContext;
+    }
+
     RtlZeroMemory(&CreateContextArg, sizeof(CreateContextArg));
     RuntimeContextToken = ContextSchedulingSupported ? (HANDLE)Context : NULL;
     CreateContextArg.hContext = RuntimeContextToken;
@@ -2019,6 +2043,13 @@ DxgkCreatePagingSystemContext(
                     Status);
         goto CreationFailed;
     }
+    if (DxgkPagingApertureIsImmediate(Adapter))
+    {
+        DXGKRNL_WARN("DxgkCreatePagingSystemContext: interface 0x%x, %lu nodes, paging on node %lu with %u bytes of commands in segment set 0x%x, aperture buffers %ld\n",
+                     Adapter->MiniportContext->InitData.s.Version, Adapter->NodeCount, PagingNode,
+                     Context->ContextInfo.DmaBufferSize, Context->ContextInfo.DmaBufferSegmentSet,
+                     Adapter->PagingAperturePoolCount);
+    }
     return STATUS_SUCCESS;
 
 CreationFailed:
@@ -2039,6 +2070,7 @@ DxgkDestroyPagingSystemContext(
 {
     PDXGKRNL_CONTEXT Context;
     PDXGKRNL_DEVICE Device;
+    ULONG NodeOrdinal;
     NTSTATUS Status;
 
     PAGED_CODE();
@@ -2071,6 +2103,15 @@ DxgkDestroyPagingSystemContext(
         Context->hMiniportContext = NULL;
         Adapter->PagingSystemContext = NULL;
         ExFreePoolWithTag(Context, TAG_DXGK_CONTEXT);
+    }
+    for (NodeOrdinal = RTL_NUMBER_OF(Adapter->NodeSystemContexts); NodeOrdinal-- != 0;)
+    {
+        if (Adapter->NodeSystemContexts[NodeOrdinal] == NULL)
+            continue;
+        Status = DxgkpDestroyMiniportContext(Adapter, Adapter->NodeSystemContexts[NodeOrdinal]);
+        if (!NT_SUCCESS(Status))
+            return Status;
+        Adapter->NodeSystemContexts[NodeOrdinal] = NULL;
     }
 
     if (Device != NULL)

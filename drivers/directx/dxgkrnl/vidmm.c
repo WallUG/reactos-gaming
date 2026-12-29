@@ -15355,6 +15355,7 @@ DxgkpVidMmReleaseApertureMapping(
     DXGKARG_BUILDPAGINGBUFFER BuildArgs;
     PDXGKRNL_ADAPTER Adapter;
     PDXGKRNL_SEGMENT Segment = NULL;
+    DXGKRNL_PAGING_OP Op;
     NTSTATUS Status = STATUS_SUCCESS;
 
     if (Allocation == NULL)
@@ -15374,6 +15375,12 @@ DxgkpVidMmReleaseApertureMapping(
             Status = STATUS_DEVICE_NOT_READY;
         else if (DXGK_CB_FULL(Adapter, DxgkDdiBuildPagingBuffer) == NULL)
             Status = STATUS_NOT_SUPPORTED;
+        else if (DxgkPagingApertureIsImmediate(Adapter))
+        {
+            Status = DxgkpVidMmFillAperturePagingOperation(Allocation, FALSE, &Op);
+            if (NT_SUCCESS(Status))
+                Status = DxgkPagingApertureImmediate(Adapter, &Op);
+        }
         else if (!DxgkAcquireMiniportCallback(Adapter))
             Status = STATUS_DEVICE_NOT_READY;
         else
@@ -15517,8 +15524,12 @@ DxgkpVidMmFillAperturePagingOperation(
     Op->NumberOfPages =
         ADDRESS_AND_SIZE_TO_SPAN_PAGES(Allocation->SystemMemory,
                                        Allocation->Size);
+    Op->Allocation = Allocation;
     if (Map)
+    {
         Op->SourceMdl = Allocation->ApertureMdl;
+        Op->CacheCoherent = Allocation->Cached && Segment->Flags.CacheCoherent;
+    }
     else
         Op->DummyPage = Segment->DummyPage;
     return STATUS_SUCCESS;

@@ -8515,7 +8515,13 @@ DxgkDisplayRegister(
          * adapter-start rollback path and restores the retained fallback. */
         if (!Adapter->MiniportContext->IsDisplayOnlyDriver)
         {
+            LONG PagingTimeouts = Adapter->PagingTimeoutCount;
+
             Status = DxgkpEnsureSharedDisplaySurfaces(Adapter, 0);
+            /* An allocation that could not be cleared is still an allocation,
+             * but an engine that does not answer will not draw a desktop */
+            if (NT_SUCCESS(Status) && Adapter->PagingTimeoutCount != PagingTimeouts)
+                Status = STATUS_IO_TIMEOUT;
             if (!NT_SUCCESS(Status))
             {
                 DXGKRNL_ERR("DxgkDisplayRegister: desktop surfaces failed 0x%08lX\n", Status);

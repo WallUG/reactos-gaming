@@ -281,8 +281,7 @@ DxgkRender(
     UINT AllocationCapacity = VIDSCH_INLINE_ALLOCATIONS;
     UINT PatchCapacity = VIDSCH_INLINE_PATCHES;
     PVOID ListStorage = NULL;
-    PVOID DmaBufferPrivateData = NULL;
-    ULONG DmaBufferPrivateDataSize = 0;
+    ULONG DmaBufferPrivateDataSize;
     UINT ReferencedCount = 0;
     UINT PatchOutCount = 0;
     UINT DmaBytesUsed = 0;
@@ -523,28 +522,22 @@ DxgkRender(
         goto Cleanup;
     }
 
-    Status = DxgkAllocateDmaBufferInSegmentSet(Adapter, max(Context->ContextInfo.DmaBufferSize, pRender->CommandLength), Context->ContextInfo.DmaBufferSegmentSet, &DmaBuffer);
+    /*
+     * The miniport declares how much DMA-buffer private data it writes per
+     * submission; give it exactly that, not a pointer-sized stack slot.  It
+     * belongs to the DMA buffer: a miniport may leave there pointers into the
+     * private data itself, and it reads them again when it patches and
+     * submits, so the memory has to last as long as the commands.
+     */
+    DmaBufferPrivateDataSize = Context->ContextInfo.DmaBufferPrivateDataSize;
+    if (DmaBufferPrivateDataSize > DXGKP_RENDER_MAX_PRIVATE_DATA)
+    {
+        Status = STATUS_INVALID_PARAMETER;
+        goto Cleanup;
+    }
+    Status = DxgkAllocateDmaBufferInSegmentSetWithPrivateData(Adapter, max(Context->ContextInfo.DmaBufferSize, pRender->CommandLength), Context->ContextInfo.DmaBufferSegmentSet, DmaBufferPrivateDataSize, &DmaBuffer);
     if (!NT_SUCCESS(Status))
         goto Cleanup;
-
-    /* The miniport declares how much DMA-buffer private data it writes per
-     * submission; give it exactly that, not a pointer-sized stack slot. */
-    DmaBufferPrivateDataSize = Context->ContextInfo.DmaBufferPrivateDataSize;
-    if (DmaBufferPrivateDataSize != 0)
-    {
-        if (DmaBufferPrivateDataSize > DXGKP_RENDER_MAX_PRIVATE_DATA)
-        {
-            Status = STATUS_INVALID_PARAMETER;
-            goto Cleanup;
-        }
-        DmaBufferPrivateData = ExAllocatePoolWithTag(NonPagedPool, DmaBufferPrivateDataSize, TAG_DXGK_SUBMITDMA);
-        if (DmaBufferPrivateData == NULL)
-        {
-            Status = STATUS_INSUFFICIENT_RESOURCES;
-            goto Cleanup;
-        }
-        RtlZeroMemory(DmaBufferPrivateData, DmaBufferPrivateDataSize);
-    }
 
     /*
      * A command buffer may translate into more DMA than one buffer holds.
@@ -561,13 +554,10 @@ DxgkRender(
 
         if (Pass != 0)
         {
-            Status = DxgkAllocateDmaBufferInSegmentSet(Adapter, max(Context->ContextInfo.DmaBufferSize, pRender->CommandLength), Context->ContextInfo.DmaBufferSegmentSet, &DmaBuffer);
+            /* The private data of a new buffer starts clean. */
+            Status = DxgkAllocateDmaBufferInSegmentSetWithPrivateData(Adapter, max(Context->ContextInfo.DmaBufferSize, pRender->CommandLength), Context->ContextInfo.DmaBufferSegmentSet, DmaBufferPrivateDataSize, &DmaBuffer);
             if (!NT_SUCCESS(Status))
                 goto Cleanup;
-            /* The submitted packet kept its own copy of the last pass's
-             * private data; this buffer starts clean. */
-            if (DmaBufferPrivateData != NULL)
-                RtlZeroMemory(DmaBufferPrivateData, DmaBufferPrivateDataSize);
         }
 
         RtlZeroMemory(&RenderArgs, sizeof(RenderArgs));
@@ -575,7 +565,7 @@ DxgkRender(
         RenderArgs.CommandLength = pRender->CommandLength;
         RenderArgs.pDmaBuffer = DmaBuffer->VirtualAddress;
         RenderArgs.DmaSize = DmaBuffer->Capacity;
-        RenderArgs.pDmaBufferPrivateData = DmaBufferPrivateData;
+        RenderArgs.pDmaBufferPrivateData = DmaBuffer->PrivateData;
         RenderArgs.DmaBufferPrivateDataSize = DmaBufferPrivateDataSize;
         RenderArgs.pAllocationList = KernelAllocations;
         RenderArgs.AllocationListSize = pRender->AllocationCount;
@@ -607,7 +597,7 @@ DxgkRender(
             goto Cleanup;
         }
         DmaBytesUsed = (UINT)((PUCHAR)RenderArgs.pDmaBuffer - (PUCHAR)DmaBuffer->VirtualAddress);
-        if (!DxgkMeasureDmaPrivateData(DmaBufferPrivateData,
+        if (!DxgkMeasureDmaPrivateData(DmaBuffer->PrivateData,
                                        DmaBufferPrivateDataSize,
                                        RenderArgs.pDmaBufferPrivateData,
                                        RenderArgs.DmaBufferPrivateDataSize,
@@ -681,7 +671,7 @@ RetryTrackedSubmit:
                                                 Context->NodeOrdinal,
                                                 0,
                                                 DmaBuffer,
-                                                DmaBufferPrivateData,
+                                                DmaBuffer->PrivateData,
                                                 DmaBufferPrivateDataSize,
                                                 KernelAllocations,
                                                 pRender->AllocationCount,
@@ -737,8 +727,6 @@ RetryTrackedSubmit:
 
 Cleanup:
     DxgkpRenderReleaseAllocations(AllocationReferences, OpenBindings, ReferencedCount);
-    if (DmaBufferPrivateData != NULL)
-        ExFreePoolWithTag(DmaBufferPrivateData, TAG_DXGK_SUBMITDMA);
     if (DmaBuffer != NULL)
         DxgkFreeDmaBuffer(DmaBuffer);
     if (ListStorage != NULL)

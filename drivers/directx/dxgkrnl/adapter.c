@@ -274,7 +274,8 @@ DxgkpAdapterStopInternal(
 
 static NTSTATUS
 DxgkpStopMiniportForTeardown(
-    _In_ PDXGKRNL_ADAPTER Adapter);
+    _In_ PDXGKRNL_ADAPTER Adapter,
+    _In_ BOOLEAN DiscardContents);
 
 static NTSTATUS
 DxgkpSetVsyncInterruptState(
@@ -14900,6 +14901,10 @@ DxgkpRollbackAdapterStart(
     NTSTATUS ResourceStatus = STATUS_SUCCESS;
 
     *Restartable = FALSE;
+    DXGKRNL_WARN("DxgkAdapterStart: rolling back 0x%08lX: %ld interrupts, %ld not claimed, %ld DPCs; paging node %lu submitted fence %lu, completed %lu\n",
+                 FailureStatus, Adapter->InterruptCount, Adapter->UnhandledIsrCount, Adapter->DpcCount, DxgkpPagingNode(Adapter, 0),
+                 Adapter->NodeLastSubmittedFenceId[DxgkpPagingNode(Adapter, 0)],
+                 Adapter->NodeLastCompletedFenceId[DxgkpPagingNode(Adapter, 0)]);
     InterlockedExchange(&Adapter->SubmitDmaStopping, 1);
     DxgkPresentBeginStop(Adapter);
     InterlockedExchange(&Adapter->VidSchStopping, 1);
@@ -14947,7 +14952,7 @@ DxgkpRollbackAdapterStart(
         }
     }
     if (Progress->MiniportStarted)
-        StopStatus = DxgkpStopMiniportForTeardown(Adapter);
+        StopStatus = DxgkpStopMiniportForTeardown(Adapter, TRUE);
     if (!NT_SUCCESS(StopStatus))
     {
         DXGKRNL_ERR("DxgkAdapterStart: rollback could not establish ownership boundary 0x%08lX; retaining state for RemoveDevice\n", StopStatus);
@@ -16021,6 +16026,12 @@ DxgkAdapterStart(
                                 (ULONGLONG)Caps->HighestAcceptableAddress.QuadPart, Adapter->NodeCount, Caps->SchedulingCaps.Value);
                     GpuMmuDeclared = DxgkAdapterStartDeclaresGpuMmu(Caps->MemoryManagementCaps.Value);
                     Adapter->SchedulingCaps.Value = Caps->SchedulingCaps.Value;
+                    Adapter->LegacyPagingNode = 0;
+                    if (!DxgkCapsCoreInterfaceVersionAtLeast(Adapter->MiniportContext->InitData.s.Version, DXGK_CAPS_CORE_LEVEL_WDDM_2_0) &&
+                        Caps->SchedulingCaps.MultiEngineAware)
+                    {
+                        Adapter->LegacyPagingNode = Caps->MemoryManagementCaps.PagingNode;
+                    }
                     Adapter->FlipCaps.Value = Caps->FlipCaps.Value;
                     Adapter->FlipCaps.FlipImmediateMmIo =
                         DxgkPresentCoreFlipImmediateMmIo((BOOLEAN)Caps->FlipCaps.FlipImmediateMmIo, Caps->WDDMVersion);
@@ -16489,10 +16500,15 @@ StartRollback:
  *
  * IRQL: PASSIVE_LEVEL
  */
+/* DiscardContents: the adapter never got to work, so what its memory holds is
+ * not kept, and that its engines do not answer is no reason to leave it running
+ * with the interrupt connected. */
 static NTSTATUS
 DxgkpStopMiniportForTeardown(
-    _In_ PDXGKRNL_ADAPTER Adapter)
+    _In_ PDXGKRNL_ADAPTER Adapter,
+    _In_ BOOLEAN DiscardContents)
 {
+    NTSTATUS PrepareStatus;
     NTSTATUS Status;
 
     if (Adapter->MiniportDeviceStopped)
@@ -16501,11 +16517,15 @@ DxgkpStopMiniportForTeardown(
         return STATUS_NOT_SUPPORTED;
     DxgkBeginKmdExclusive(Adapter);
     DxgkVidMmQuiesceAdapter(Adapter);
-    Status = DxgkVidMmPrepareForStop(Adapter);
-    if (!NT_SUCCESS(Status))
+    PrepareStatus = DxgkVidMmPrepareForStop(Adapter);
+    if (!NT_SUCCESS(PrepareStatus))
     {
-        DxgkEndKmdExclusive(Adapter, FALSE);
-        return Status;
+        if (!DiscardContents)
+        {
+            DxgkEndKmdExclusive(Adapter, FALSE);
+            return PrepareStatus;
+        }
+        DXGKRNL_WARN("DxgkpStopMiniportForTeardown: contents not saved 0x%08lX, discarded with the stop\n", PrepareStatus);
     }
     if (!DxgkAcquireMiniportCallback(Adapter))
     {
@@ -16520,6 +16540,8 @@ DxgkpStopMiniportForTeardown(
         Adapter->MiniportDeviceStopped = TRUE;
         InterlockedExchange(&Adapter->TdrOwnershipUncertain, 0);
         DxgkPresentRetireScanout(Adapter);
+        if (!NT_SUCCESS(PrepareStatus))
+            (VOID)DxgkVidMmRecoverFromTimeout(Adapter);
     }
     else
     {
@@ -17275,7 +17297,7 @@ DxgkpAdapterStopInternal(
     {
         if (ReleasePostDisplayOwnership && (DxgkPresentHasScanoutPins(Adapter) || ClientsHeld))
             DxgkpStopMiniportPostDisplayOwner(Adapter, ReleasedPostDisplayInformation, ReleasedByDriver);
-        Status = DxgkpStopMiniportForTeardown(Adapter);
+        Status = DxgkpStopMiniportForTeardown(Adapter, FALSE);
         if (!NT_SUCCESS(Status))
         {
             DXGKRNL_ERR("DxgkAdapterStop: StopDevice could not establish the DMA ownership boundary 0x%08lX; retaining all owned storage\n", Status);
@@ -17316,7 +17338,7 @@ DxgkpAdapterStopInternal(
     if (ReleasePostDisplayOwnership)
         DxgkpStopMiniportPostDisplayOwner(Adapter, ReleasedPostDisplayInformation, ReleasedByDriver);
 
-    Status = DxgkpStopMiniportForTeardown(Adapter);
+    Status = DxgkpStopMiniportForTeardown(Adapter, FALSE);
     if (!NT_SUCCESS(Status))
     {
         DXGKRNL_ERR("DxgkAdapterStop: DxgkDdiStopDevice remained failed 0x%08lX; retaining scheduler/VidMm state for RemoveDevice\n", Status);

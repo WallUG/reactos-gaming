@@ -1105,6 +1105,11 @@ struct _DXGKRNL_ADAPTER
     volatile LONG               PowerFStateCompleteCalls;
     DXGK_PHYSICALADAPTERCAPS    PhysicalAdapterCaps;
     BOOLEAN                     PhysicalAdapterCapsValid;
+    /* DXGK_VIDMMCAPS.PagingNode, which a WDDM 1.x driver uses in place of the
+     * physical adapter capabilities. */
+    ULONG                       LegacyPagingNode;
+    /* Paging operations whose fence did not come in time */
+    volatile LONG PagingTimeoutCount;
     volatile LONG               ContextAllocationCreateCount;
     volatile LONG               ContextAllocationMapCount;
     volatile LONG               ContextAllocationUpdateCount;
@@ -1584,6 +1589,8 @@ struct _DXGKRNL_ADAPTER
     HANDLE                      SchedulingSystemDevice;
     PDXGKRNL_DEVICE             PagingSystemDevice;
     PDXGKRNL_CONTEXT            PagingSystemContext;
+    /* WDDM 1.x: system contexts of the nodes that come before the paging one. */
+    HANDLE                      NodeSystemContexts[DXGK_MAX_TRACKED_NODES];
 
     FAST_MUTEX                  PageTablePoolLock;
     struct _DXGKP_GPUVA_TABLE_POOL * volatile PageTablePools;
@@ -5014,6 +5021,8 @@ typedef struct _DXGKRNL_PAGING_OP
     SIZE_T                      OffsetInPages;
     SIZE_T                      NumberOfPages;
     PHYSICAL_ADDRESS            DummyPage;
+    /* The pages mapped are cached and the segment snoops the CPU caches. */
+    BOOLEAN                     CacheCoherent;
 
     /* Context-allocation initialization. */
     PVOID                       DestinationVirtualAddress;
@@ -5052,6 +5061,16 @@ BOOLEAN
 DxgkPagingOperationSupported(
     _In_ PDXGKRNL_ADAPTER Adapter,
     _In_ DXGKRNL_PAGING_OP_TYPE Type);
+
+/* A WDDM 1.x driver configures its aperture while it builds the operation. */
+BOOLEAN
+DxgkPagingApertureIsImmediate(
+    _In_ PDXGKRNL_ADAPTER Adapter);
+
+NTSTATUS
+DxgkPagingApertureImmediate(
+    _In_ PDXGKRNL_ADAPTER Adapter,
+    _In_ CONST DXGKRNL_PAGING_OP *Op);
 
 ULONG
 DxgkpPagingNode(

@@ -219,6 +219,7 @@ DxgkpPagingFillBuildArgs(
             BuildArgs->MapApertureSegment.NumberOfPages = Op->NumberOfPages;
             BuildArgs->MapApertureSegment.pMdl = Op->SourceMdl;
             BuildArgs->MapApertureSegment.MdlOffset = Op->MdlOffset;
+            BuildArgs->MapApertureSegment.Flags.CacheCoherent = Op->CacheCoherent ? 1 : 0;
             DxgkVidMmNoteApertureOp(Adapter, TRUE, Op->DestinationSegmentId, Op->OffsetInPages, Op->NumberOfPages, Op->hMiniportAllocation, NULL);
             break;
 
@@ -474,14 +475,114 @@ DxgkpPagingNode(
     _In_ PDXGKRNL_ADAPTER Adapter,
     _In_ ULONG RequestedNode)
 {
-    if (RequestedNode != 0 ||
-        Adapter == NULL ||
-        !Adapter->PhysicalAdapterCapsValid ||
-        Adapter->PhysicalAdapterCaps.PagingNodeIndex >= Adapter->NodeCount)
-    {
+    if (RequestedNode != 0 || Adapter == NULL)
         return RequestedNode;
-    }
+    if (!Adapter->PhysicalAdapterCapsValid)
+        return Adapter->LegacyPagingNode < Adapter->NodeCount ? Adapter->LegacyPagingNode : RequestedNode;
+    if (Adapter->PhysicalAdapterCaps.PagingNodeIndex >= Adapter->NodeCount)
+        return RequestedNode;
     return Adapter->PhysicalAdapterCaps.PagingNodeIndex;
+}
+
+BOOLEAN
+DxgkPagingApertureIsImmediate(
+    _In_ PDXGKRNL_ADAPTER Adapter)
+{
+    return Adapter != NULL &&
+           Adapter->MiniportContext != NULL &&
+           !Adapter->MiniportContext->IsDisplayOnlyDriver &&
+           !Adapter->GpuMmuCapsValid &&
+           !DxgkCapsCoreInterfaceVersionAtLeast(Adapter->MiniportContext->InitData.s.Version,
+                                                DXGK_CAPS_CORE_LEVEL_WDDM_2_0);
+}
+
+/*
+ * DxgkPagingApertureImmediate
+ *
+ * Maps or unmaps aperture pages with no DMA buffer: the driver programs the
+ * aperture itself and the change is in effect when the call returns.  The
+ * buffers that hold the paging commands live in the aperture on these
+ * adapters, so the first mapping cannot be a command of the GPU.
+ *
+ * The driver starts its private data on every call, and without a system
+ * context it ignores the operation and still reports success.  When that
+ * context is gone the adapter is about to stop, and the mappings end with it.
+ *
+ * STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER: the driver wants a DMA buffer.
+ *
+ * IRQL: PASSIVE_LEVEL
+ */
+NTSTATUS
+DxgkPagingApertureImmediate(
+    _In_ PDXGKRNL_ADAPTER Adapter,
+    _In_ CONST DXGKRNL_PAGING_OP *Op)
+{
+    DXGKARG_BUILDPAGINGBUFFER BuildArgs;
+    PVOID PrivateData = NULL;
+    ULONG PrivateDataSize;
+    NTSTATUS Status;
+
+    PAGED_CODE();
+    ASSERT(Op->Type == DxgkPagingOpMapAperture || Op->Type == DxgkPagingOpUnmapAperture);
+
+    if (Adapter->PagingSystemContext == NULL ||
+        Adapter->PagingSystemContext->hMiniportContext == NULL)
+    {
+        return Op->Type == DxgkPagingOpUnmapAperture ? STATUS_SUCCESS : STATUS_DEVICE_NOT_READY;
+    }
+
+    /* The change does not wait for the commands already queued. */
+    if (Op->Type == DxgkPagingOpUnmapAperture && Op->Allocation != NULL)
+    {
+        Status = DxgkpPagingWaitAllocationIdle(Adapter, Op, 0);
+        if (!NT_SUCCESS(Status) && Status != STATUS_DEVICE_REMOVED)
+            return Status;
+    }
+
+    PrivateDataSize = DxgkVidMmPagingBufferPrivateDataSize(Adapter);
+    if (PrivateDataSize != 0)
+    {
+        PrivateData = ExAllocatePoolWithTag(NonPagedPool, PrivateDataSize, TAG_DXGK_SUBMITDMA);
+        if (PrivateData == NULL)
+            return STATUS_INSUFFICIENT_RESOURCES;
+        RtlZeroMemory(PrivateData, PrivateDataSize);
+    }
+
+    RtlZeroMemory(&BuildArgs, sizeof(BuildArgs));
+    BuildArgs.pDmaBufferPrivateData = PrivateData;
+    BuildArgs.DmaBufferPrivateDataSize = PrivateDataSize;
+    BuildArgs.hSystemContext = Adapter->PagingSystemContext->hMiniportContext;
+    DxgkpPagingFillBuildArgs(Adapter, Op, TRUE, &BuildArgs);
+    Status = STATUS_DELETE_PENDING;
+    if (DxgkAcquireKmdCall(Adapter))
+    {
+        if (!Adapter->MiniportDeviceStopped &&
+            InterlockedCompareExchange(&Adapter->MiniportCallbacksValid, 0, 0) != 0)
+        {
+            DxgkEnterSchedulerClass(Adapter);
+            Status = DXGK_CB_FULL(Adapter, DxgkDdiBuildPagingBuffer)(Adapter->MiniportDeviceContext, &BuildArgs);
+            DxgkLeaveSchedulerClass(Adapter);
+        }
+        DxgkReleaseKmdCall(Adapter);
+    }
+    if (!NT_SUCCESS(Status))
+    {
+        DXGKRNL_ERR("DxgkPagingApertureImmediate: %s of segment %lu page 0x%Ix count 0x%Ix failed 0x%08lX\n",
+                    Op->Type == DxgkPagingOpMapAperture ? "map" : "unmap",
+                    Op->DestinationSegmentId, Op->OffsetInPages, Op->NumberOfPages, Status);
+    }
+    if (PrivateData != NULL)
+        ExFreePoolWithTag(PrivateData, TAG_DXGK_SUBMITDMA);
+    return Status;
+}
+
+static BOOLEAN
+DxgkpPagingOpIsImmediate(
+    _In_ PDXGKRNL_ADAPTER Adapter,
+    _In_ CONST DXGKRNL_PAGING_OP *Op)
+{
+    return (Op->Type == DxgkPagingOpMapAperture || Op->Type == DxgkPagingOpUnmapAperture) &&
+           DxgkPagingApertureIsImmediate(Adapter);
 }
 
 /*
@@ -513,6 +614,13 @@ DxgkpPagingUndoApertureMaps(
         Unmap = *Map;
         Unmap.Type = DxgkPagingOpUnmapAperture;
         Unmap.DummyPage = Segments[Map->DestinationSegmentId - 1].DummyPage;
+        if (DxgkPagingApertureIsImmediate(Adapter))
+        {
+            /* A map that never reached the GPU has no use to wait for */
+            Unmap.Allocation = NULL;
+            (VOID)DxgkPagingApertureImmediate(Adapter, &Unmap);
+            continue;
+        }
         RtlZeroMemory(&BuildArgs, sizeof(BuildArgs));
         DxgkpPagingFillBuildArgs(Adapter, &Unmap, FALSE, &BuildArgs);
         if (!DxgkAcquireKmdCall(Adapter))
@@ -689,6 +797,18 @@ DxgkPagingExecuteBatch(
             ULONG Pass;
             BOOLEAN Complete = FALSE;
             BOOLEAN Idle;
+
+            if (DxgkpPagingOpIsImmediate(Adapter, &Operations[OperationIndex]))
+            {
+                Status = DxgkPagingApertureImmediate(Adapter, &Operations[OperationIndex]);
+                if (NT_SUCCESS(Status))
+                {
+                    BuiltOperations = OperationIndex + 1;
+                    continue;
+                }
+                if (Status != STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER)
+                    goto Cleanup;
+            }
 
             for (Pass = 0; Pass < DXGKP_PAGING_MAX_PASSES; ++Pass)
             {
@@ -1145,6 +1265,19 @@ DxgkPagingExecute(
     }
 #endif
 
+    if (DxgkpPagingOpIsImmediate(Adapter, Op))
+    {
+        Status = DxgkPagingApertureImmediate(Adapter, Op);
+        if (NT_SUCCESS(Status) && hSignalSyncObject != 0)
+        {
+            Status = DxgkSyncObjectGpuRetireSignal(hSignalSyncObject, SignalFenceValue);
+            if (!NT_SUCCESS(Status))
+                DxgkpPagingUndoApertureMaps(Adapter, Op, 1);
+        }
+        if (Status != STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER)
+            return Status;
+    }
+
     BufferBytes = DxgkpPagingBufferBytes(Adapter);
 
     for (Pass = 0; Pass < DXGKP_PAGING_MAX_PASSES && !Complete; Pass++)
@@ -1341,7 +1474,10 @@ DxgkPagingWaitForFence(
         /* Waits are rounded to the timer resolution. Count elapsed time,
          * not requested waits, and never report a timeout as success. */
         if (KeQueryInterruptTime() - Start100ns >= (ULONGLONG)TimeoutMs * 10000)
+        {
+            InterlockedIncrement(&Adapter->PagingTimeoutCount);
             return STATUS_IO_TIMEOUT;
+        }
         (VOID)KeWaitForSingleObject(&Adapter->FenceProgressEvent, Executive, KernelMode, FALSE, &Interval);
     }
 }
@@ -1498,6 +1634,11 @@ DxgkpPagingUnmapApertureBuffer(
                                  (ULONGLONG)Segment->BaseAddress.QuadPart) / PAGE_SIZE);
     Op.NumberOfPages = ROUND_TO_PAGES(DmaBuffer->Capacity) / PAGE_SIZE;
     Op.DummyPage = Segment->DummyPage;
+    if (DxgkPagingApertureIsImmediate(Adapter))
+    {
+        (VOID)DxgkPagingApertureImmediate(Adapter, &Op);
+        return;
+    }
     DmaBuffer->PrivateDataUsed = 0;
     RtlZeroMemory(&BuildArgs, sizeof(BuildArgs));
     DxgkpPagingPrepareBuildBuffer(Adapter, DmaBuffer, DmaBuffer->VirtualAddress, &BuildArgs);
@@ -1639,6 +1780,18 @@ DxgkpPagingAddApertureBuffer(
     Op.OffsetInPages = (SIZE_T)(Offset / PAGE_SIZE);
     Op.NumberOfPages = MapBytes / PAGE_SIZE;
     Op.SourceMdl = Mdl;
+    /* DxgkAllocateDmaBufferWithPrivateData returns cached memory */
+    Op.CacheCoherent = Segment->Flags.CacheCoherent != 0;
+    if (DxgkPagingApertureIsImmediate(Adapter))
+    {
+        Status = DxgkPagingApertureImmediate(Adapter, &Op);
+        if (!NT_SUCCESS(Status))
+        {
+            DxgkpPagingReleaseApertureBuffer(Adapter, DmaBuffer);
+            return Status;
+        }
+        goto Mapped;
+    }
     RtlZeroMemory(&BuildArgs, sizeof(BuildArgs));
     DxgkpPagingPrepareBuildBuffer(Adapter,
                                   DmaBuffer,
@@ -1666,6 +1819,7 @@ DxgkpPagingAddApertureBuffer(
         return STATUS_NOT_SUPPORTED;
     }
 
+Mapped:
     DmaBuffer->PrivateDataUsed = 0;
     DmaBuffer->PagingPoolOwned = TRUE;
     InterlockedIncrement(&Adapter->PagingAperturePoolCount);
@@ -1719,6 +1873,14 @@ DxgkPagingInitializeAperturePool(
         if (!NT_SUCCESS(Status))
         {
             DxgkpPagingDrainAperturePool(Adapter, TRUE);
+            if (DxgkPagingApertureIsImmediate(Adapter))
+            {
+                /* The engine of a WDDM 1.x adapter reads these buffers only
+                 * through the segment that the driver named. */
+                DXGKRNL_ERR("DxgkPaging: paging buffer %lu of 0x%lx bytes not mapped in aperture segment %lu, 0x%08lX\n",
+                            Index, Bytes, SegmentId, Status);
+                return Status;
+            }
             DXGKRNL_WARN("DxgkPaging: aperture segment %lu paging buffers unavailable 0x%08lX; using system memory\n",
                          SegmentId, Status);
             return STATUS_SUCCESS;
