@@ -334,7 +334,8 @@ PspSetupWow64Thread(IN PEPROCESS Process,
         CpuInit.Context.Esi = (ULONG)Captured.Rsi;
         CpuInit.Context.Edi = (ULONG)Captured.Rdi;
         CpuInit.Context.Ebp = (ULONG)Captured.Rbp;
-        *Wow64StartAddress = (ULONG)Captured.Rip;
+        /* As in i386, EAX has the routine the thread is for */
+        *Wow64StartAddress = (ULONG)(Captured.Rax ? Captured.Rax : Captured.Rip);
     }
     else
     {
@@ -403,6 +404,36 @@ PspSetupWow64Thread(IN PEPROCESS Process,
 
     *IsWow64Thread = TRUE;
     return STATUS_SUCCESS;
+}
+
+/* Whether a routine of a WoW64 process is 32-bit code */
+BOOLEAN
+NTAPI
+PspIsWow64StartRoutine(IN PEPROCESS Process,
+                       IN PVOID StartRoutine)
+{
+    return (Process->Wow64Process != NULL) &&
+           (StartRoutine != NULL) &&
+           ((ULONG_PTR)StartRoutine <= MM_HIGHEST_USER_ADDRESS_WOW64);
+}
+
+/* The context of a 32-bit thread as 32-bit code would make it, with its stack already there */
+VOID
+NTAPI
+PspInitializeWow64ThreadContext(IN PEPROCESS Process,
+                                OUT PCONTEXT Context,
+                                IN PVOID StartRoutine,
+                                IN PVOID Argument,
+                                IN PVOID StackBase)
+{
+    RtlZeroMemory(Context, sizeof(*Context));
+    Context->ContextFlags = CONTEXT_FULL;
+    Context->SegCs = PSP_WOW64_CODE_SELECTOR;
+    /* RtlUserThreadStart(EAX = routine, EBX = parameter), with two free slots for its SEH record */
+    Context->Rip = Process->Wow64Process->RtlUserThreadStart32;
+    Context->Rax = PtrToUlong(StartRoutine);
+    Context->Rbx = PtrToUlong(Argument);
+    Context->Rsp = PtrToUlong(StackBase) - 3 * sizeof(ULONG);
 }
 
 /* Undoes PspSetupWow64Thread when the thread cannot be created after all */

@@ -188,6 +188,32 @@ PspSystemThreadStartup(IN PKSTART_ROUTINE StartRoutine,
     PspTerminateThreadByPointer(Thread, STATUS_SUCCESS, TRUE);
 }
 
+/* Tells the loader of the process, and the 32-bit one of a WoW64 process,
+   not to call anybody about this thread */
+static
+VOID
+PspSkipThreadAttach(IN PEPROCESS Process,
+                    IN PTEB Teb)
+{
+    KAPC_STATE ApcState;
+
+    KeStackAttachProcess(&Process->Pcb, &ApcState);
+    _SEH2_TRY
+    {
+        Teb->DbgSkipThreadAttach = TRUE;
+#ifdef BUILD_WOW64_ENABLED
+        if (Process->Wow64Process) PS_GET_TEB32_FROM_TEB(Teb)->DbgSkipThreadAttach = TRUE;
+#endif
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        /* The process took its TEB away: the thread cannot run either */
+    }
+    _SEH2_END;
+    KeUnstackDetachProcess(&ApcState);
+}
+
+/* CreateFlags are the THREAD_CREATE_FLAGS_* of NtCreateThreadEx */
 NTSTATUS
 NTAPI
 PspCreateThread(OUT PHANDLE ThreadHandle,
@@ -198,10 +224,12 @@ PspCreateThread(OUT PHANDLE ThreadHandle,
                 OUT PCLIENT_ID ClientId,
                 IN PCONTEXT ThreadContext,
                 IN PINITIAL_TEB InitialTeb,
-                IN BOOLEAN CreateSuspended,
+                IN ULONG CreateFlags,
                 IN PKSTART_ROUTINE StartRoutine OPTIONAL,
-                IN PVOID StartContext OPTIONAL)
+                IN PVOID StartContext OPTIONAL,
+                OUT PTEB *ThreadTeb OPTIONAL)
 {
+    BOOLEAN CreateSuspended = ((CreateFlags & THREAD_CREATE_FLAGS_CREATE_SUSPENDED) != 0);
     /* A thread of a WoW64 process that runs 32-bit code */
     BOOLEAN IsWow64Thread = FALSE;
     PVOID Wow64CpuArea = NULL;
@@ -392,6 +420,11 @@ PspCreateThread(OUT PHANDLE ThreadHandle,
             ObDereferenceObject(Thread);
             return Status;
         }
+
+        if (CreateFlags & THREAD_CREATE_FLAGS_SKIP_THREAD_ATTACH) PspSkipThreadAttach(Process, TebBase);
+        if (CreateFlags & THREAD_CREATE_FLAGS_HIDE_FROM_DEBUGGER)
+            PspSetCrossThreadFlag(Thread, CT_HIDE_FROM_DEBUGGER_BIT);
+        if (ThreadTeb) *ThreadTeb = TebBase;
 
         /* Set the Start Addresses from the untrusted ThreadContext */
         _SEH2_TRY
@@ -654,9 +687,10 @@ PsCreateSystemThread(OUT PHANDLE ThreadHandle,
                            ClientId,
                            NULL,
                            NULL,
-                           FALSE,
+                           0,
                            StartRoutine,
-                           StartContext);
+                           StartContext,
+                           NULL);
 }
 
 /*
@@ -1024,7 +1058,8 @@ NtCreateThread(OUT PHANDLE ThreadHandle,
                            ClientId,
                            ThreadContext,
                            &SafeInitialTeb,
-                           CreateSuspended,
+                           CreateSuspended ? THREAD_CREATE_FLAGS_CREATE_SUSPENDED : 0,
+                           NULL,
                            NULL,
                            NULL);
 }

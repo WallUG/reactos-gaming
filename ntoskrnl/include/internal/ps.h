@@ -261,9 +261,10 @@ PspCreateThread(
     OUT PCLIENT_ID ClientId,
     IN PCONTEXT ThreadContext,
     IN PINITIAL_TEB InitialTeb,
-    IN BOOLEAN CreateSuspended,
+    IN ULONG CreateFlags,
     IN PKSTART_ROUTINE StartRoutine OPTIONAL,
-    IN PVOID StartContext OPTIONAL
+    IN PVOID StartContext OPTIONAL,
+    OUT PTEB *ThreadTeb OPTIONAL
 );
 
 /* ps/userproc.c */
@@ -613,6 +614,23 @@ PspSetupWow64Thread(
     OUT PVOID *CpuArea,
     OUT PULONG Wow64StartAddress,
     OUT PBOOLEAN IsWow64Thread
+);
+
+BOOLEAN
+NTAPI
+PspIsWow64StartRoutine(
+    IN PEPROCESS Process,
+    IN PVOID StartRoutine
+);
+
+VOID
+NTAPI
+PspInitializeWow64ThreadContext(
+    IN PEPROCESS Process,
+    OUT PCONTEXT Context,
+    IN PVOID StartRoutine,
+    IN PVOID Argument,
+    IN PVOID StackBase
 );
 
 VOID

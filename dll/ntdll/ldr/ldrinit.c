@@ -562,6 +562,11 @@ LdrpInitializeThread(IN PCONTEXT Context)
     /* Add thread to active TEB list */
     LdrpInsertActiveTeb();
 
+#if (NTDDI_VERSION >= NTDDI_LONGHORN)
+    /* Nobody has to know about this thread (THREAD_CREATE_FLAGS_SKIP_THREAD_ATTACH) */
+    if (NtCurrentTeb()->DbgSkipThreadAttach) goto Exit;
+#endif
+
     /* Start at the beginning */
     ListHead = &Peb->Ldr->InMemoryOrderModuleList;
     NextEntry = ListHead->Flink;
@@ -1131,6 +1136,12 @@ LdrShutdownThread(VOID)
     PLIST_ENTRY NextEntry, ListHead;
     RTL_CALLER_ALLOCATED_ACTIVATION_CONTEXT_STACK_FRAME_EXTENDED ActCtx;
     PVOID EntryPoint;
+    BOOLEAN SkipThreadAttach = FALSE;
+
+#if (NTDDI_VERSION >= NTDDI_LONGHORN)
+    /* Who was not told that the thread began is not told that it ends */
+    SkipThreadAttach = Teb->DbgSkipThreadAttach;
+#endif
 
     DPRINT("LdrShutdownThread() called for %wZ\n",
             &LdrpImageEntry->BaseDllName);
@@ -1155,7 +1166,7 @@ LdrShutdownThread(VOID)
     /* Start at the end */
     ListHead = &Peb->Ldr->InInitializationOrderModuleList;
     NextEntry = ListHead->Blink;
-    while (NextEntry != ListHead)
+    while (NextEntry != ListHead && !SkipThreadAttach)
     {
         /* Get the current entry */
         LdrEntry = CONTAINING_RECORD(NextEntry, LDR_DATA_TABLE_ENTRY, InInitializationOrderLinks);
@@ -1224,7 +1235,7 @@ LdrShutdownThread(VOID)
     }
 
     /* Check for TLS */
-    if (LdrpImageHasTls)
+    if (LdrpImageHasTls && !SkipThreadAttach)
     {
         /* Set up the Act Ctx */
         ActCtx.Size = sizeof(ActCtx);

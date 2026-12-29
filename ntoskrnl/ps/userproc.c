@@ -2,12 +2,14 @@
  * PROJECT:     ReactOS Gaming (NT6) Kernel
  * LICENSE:     GPL-3.0-or-later (https://spdx.org/licenses/GPL-3.0-or-later)
  * PURPOSE:     NtCreateUserProcess: a process and its first thread in one
- *              call, from the image the caller names
+ *              call, from the image the caller names. NtCreateThreadEx: one
+ *              more thread, from the routine the caller names
  *
  * Adapted from LiberNT (ntos/ps/psuserprocess.c: PspCaptureAttributes,
  * PspOpenImageSection, PspWriteProcessParameters,
  * PspBuildProcessParameters32, PspHandOutImageHandles and
- * NtCreateUserProcess; ntos/ps/<arch>/psctx.c:
+ * NtCreateUserProcess; ntos/ps/psthread.c: NtCreateThreadEx;
+ * ntos/ps/<arch>/psctx.c:
  * PsArchInitializeUserThreadContext) to PspCreateProcess/PspCreateThread of
  * this kernel. The kernel writes the process parameters, and the 32-bit ones
  * too when the image makes a WoW64 process, so the creator does not need to
@@ -269,7 +271,7 @@ PspCaptureAttributes(IN PPS_ATTRIBUTE_LIST AttributeList OPTIONAL,
             case PsAttributeMitigationAuditOptions:
             case PsAttributeComponentFilter:
             case PsAttributeEnableOptionalXStateFeatures:
-                DPRINT1("NtCreateUserProcess: attribute %p is not supported\n", (PVOID)Safe[Index].Attribute);
+                DPRINT1("NtCreateUserProcess/NtCreateThreadEx: attribute %p is not supported\n", (PVOID)Safe[Index].Attribute);
                 return STATUS_NOT_SUPPORTED;
 
             default:
@@ -929,6 +931,7 @@ PspInitializeUserThreadContext(OUT PCONTEXT Context,
      * point below 4 GB is a 32-bit routine and the PEB becomes the PEB32.
      */
     Context->Rip = (ULONG64)PspRtlUserThreadStart;
+    Context->Rax = (ULONG64)StartRoutine;   /* only for the kernel to know it, as in EAX of i386 */
     Context->Rcx = (ULONG64)StartRoutine;
     Context->Rdx = (ULONG64)Argument;
     /* The kernel takes the home space (5 slots) off it, which leaves it as after a call */
@@ -1014,11 +1017,10 @@ NtCreateUserProcess(OUT PHANDLE ProcessHandle,
     HANDLE SectionHandle = NULL;
     PVOID Section = NULL;
     PEPROCESS Process = NULL;
-    PETHREAD Thread;
     PVOID RemoteParameters = NULL;
     ULONG RemoteParameters32 = 0;
     ULONG ParameterFlags = 0;
-    PVOID Teb;
+    PTEB Teb = NULL;
     NTSTATUS Status;
 
     PAGED_CODE();
@@ -1179,23 +1181,15 @@ NtCreateUserProcess(OUT PHANDLE ProcessHandle,
                                  &ClientId,
                                  &Context,
                                  &InitialTeb,
-                                 (ThreadFlags & THREAD_CREATE_FLAGS_CREATE_SUSPENDED) != 0,
+                                 ThreadFlags,
                                  NULL,
-                                 NULL);
+                                 NULL,
+                                 &Teb);
     }
 
     /* Where the thread's own block landed and the IDs go back once the thread exists */
     if (NT_SUCCESS(Status))
     {
-        /* By its ID: the handle is the caller's to change meanwhile */
-        Teb = NULL;
-        Status = PsLookupThreadByThreadId(ClientId.UniqueThread, &Thread);
-        if (NT_SUCCESS(Status))
-        {
-            Teb = Thread->Tcb.Teb;
-            ObDereferenceObject(Thread);
-        }
-
         _SEH2_TRY
         {
             if (Attributes.ClientId != NULL)
@@ -1271,6 +1265,202 @@ NtCreateUserProcess(OUT PHANDLE ProcessHandle,
     }
     _SEH2_END;
 
+    return Status;
+}
+
+/*
+ * The stack a thread gets when the caller leaves a size out is the one the
+ * image of the process asks for.
+ */
+static
+NTSTATUS
+PspGetThreadStackSize(IN PEPROCESS Process,
+                      IN BOOLEAN Wow64Thread,
+                      IN OUT PSIZE_T Reserve,
+                      IN OUT PSIZE_T Commit)
+{
+    SECTION_IMAGE_INFORMATION ImageInformation;
+    SIZE_T ImageReserve = 0, ImageCommit = 0;
+
+    PAGED_CODE();
+
+    if ((*Reserve > (ULONG_PTR)MmHighestUserAddress) || (*Commit > (ULONG_PTR)MmHighestUserAddress))
+        return STATUS_INVALID_PARAMETER;
+
+#ifdef BUILD_WOW64_ENABLED
+    if (Wow64Thread)
+    {
+        ImageReserve = Process->Wow64Process->StackReserve32;
+        ImageCommit = Process->Wow64Process->StackCommit32;
+    }
+    else
+#endif
+    if ((Process->SectionObject != NULL) &&
+        NT_SUCCESS(MmGetSectionImageInformation(Process->SectionObject, &ImageInformation)))
+    {
+        ImageReserve = ImageInformation.MaximumStackSize;
+        ImageCommit = ImageInformation.CommittedStackSize;
+    }
+
+    if (*Reserve == 0) *Reserve = max(ImageReserve, PSP_MIN_STACK_RESERVE);
+    if (*Commit == 0) *Commit = ImageCommit;
+    if (*Commit == 0) *Commit = PAGE_SIZE;
+
+    /* A caller that wants more in use than reserved gets it, in steps of 1 MB */
+    if (*Commit >= *Reserve) *Reserve = ROUND_UP(*Commit, 1024 * 1024);
+    return STATUS_SUCCESS;
+}
+
+/*
+ * Makes one more thread. Unlike NtCreateThread, the caller only names the
+ * routine: the stack and the context are made here, which is what lets a
+ * 64-bit program start a 32-bit routine in a WoW64 process.
+ */
+NTSTATUS
+NTAPI
+NtCreateThreadEx(OUT PHANDLE ThreadHandle,
+                 IN ACCESS_MASK DesiredAccess,
+                 IN POBJECT_ATTRIBUTES ObjectAttributes OPTIONAL,
+                 IN HANDLE ProcessHandle,
+                 IN PVOID StartRoutine,
+                 IN PVOID Argument OPTIONAL,
+                 IN ULONG CreateFlags,
+                 IN SIZE_T ZeroBits,
+                 IN SIZE_T StackSize,
+                 IN SIZE_T MaximumStackSize,
+                 IN OUT PPS_ATTRIBUTE_LIST AttributeList OPTIONAL)
+{
+    KPROCESSOR_MODE PreviousMode = ExGetPreviousMode();
+    PSP_CREATE_ATTRIBUTES Attributes;
+    BOOLEAN Wow64Thread = FALSE;
+    INITIAL_TEB InitialTeb;
+    KAPC_STATE ApcState;
+    PEPROCESS Process;
+    CONTEXT Context;
+    CLIENT_ID ClientId;
+    PTEB Teb = NULL;
+    NTSTATUS Status;
+
+    PAGED_CODE();
+
+    if (CreateFlags & ~(THREAD_CREATE_FLAGS_CREATE_SUSPENDED |
+                        THREAD_CREATE_FLAGS_SKIP_THREAD_ATTACH |
+                        THREAD_CREATE_FLAGS_HIDE_FROM_DEBUGGER))
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+    if (PspRtlUserThreadStart == NULL) return STATUS_NOT_SUPPORTED;
+
+    Status = PspCaptureAttributes(AttributeList, PreviousMode, &Attributes);
+    if (!NT_SUCCESS(Status)) return Status;
+
+    /* What only means something for a process */
+    if ((Attributes.ParentProcess != NULL) || (Attributes.DebugPort != NULL) ||
+        (Attributes.Token != NULL) || (Attributes.ImageName != NULL) ||
+        (Attributes.ImageInfo != NULL) || (Attributes.MachineType != 0) ||
+        Attributes.HasErrorMode || Attributes.HasStdHandleInfo)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    if (PreviousMode != KernelMode)
+    {
+        _SEH2_TRY
+        {
+            ProbeForWriteHandle(ThreadHandle);
+            if (Attributes.ClientId != NULL)
+                ProbeForWrite(Attributes.ClientId, sizeof(CLIENT_ID), sizeof(ULONG));
+            if (Attributes.TebAddress != NULL)
+                ProbeForWrite(Attributes.TebAddress, sizeof(PVOID), sizeof(ULONG));
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            _SEH2_YIELD(return _SEH2_GetExceptionCode());
+        }
+        _SEH2_END;
+    }
+
+    Status = ObReferenceObjectByHandle(ProcessHandle,
+                                       PROCESS_CREATE_THREAD,
+                                       PsProcessType,
+                                       PreviousMode,
+                                       (PVOID*)&Process,
+                                       NULL);
+    if (!NT_SUCCESS(Status)) return Status;
+
+    if (!ExAcquireRundownProtection(&Process->RundownProtect))
+    {
+        ObDereferenceObject(Process);
+        return STATUS_PROCESS_IS_TERMINATING;
+    }
+
+    /* The system process has no user mode to start a thread in */
+    if (Process->Peb == NULL)
+    {
+        Status = STATUS_INVALID_HANDLE;
+        goto Done;
+    }
+
+#ifdef BUILD_WOW64_ENABLED
+    /* The stack of 32-bit code is below 2 GB */
+    if (PspIsWow64StartRoutine(Process, StartRoutine))
+    {
+        Wow64Thread = TRUE;
+        if ((ZeroBits == 0) || (ZeroBits > MM_HIGHEST_USER_ADDRESS_WOW64))
+            ZeroBits = MM_HIGHEST_USER_ADDRESS_WOW64;
+    }
+#endif
+
+    Status = PspGetThreadStackSize(Process, Wow64Thread, &MaximumStackSize, &StackSize);
+    if (!NT_SUCCESS(Status)) goto Done;
+
+    KeStackAttachProcess(&Process->Pcb, &ApcState);
+    Status = PspAllocateUserStack(MaximumStackSize, StackSize, ZeroBits, &InitialTeb);
+    KeUnstackDetachProcess(&ApcState);
+    if (!NT_SUCCESS(Status)) goto Done;
+
+#ifdef BUILD_WOW64_ENABLED
+    if (Wow64Thread)
+        PspInitializeWow64ThreadContext(Process, &Context, StartRoutine, Argument, InitialTeb.StackBase);
+    else
+#endif
+        PspInitializeUserThreadContext(&Context, StartRoutine, Argument, InitialTeb.StackBase);
+
+    Status = PspCreateThread(ThreadHandle,
+                             DesiredAccess,
+                             ObjectAttributes,
+                             NULL,
+                             Process,
+                             &ClientId,
+                             &Context,
+                             &InitialTeb,
+                             CreateFlags,
+                             NULL,
+                             NULL,
+                             &Teb);
+    if (!NT_SUCCESS(Status))
+    {
+        KeStackAttachProcess(&Process->Pcb, &ApcState);
+        PspFreeUserStack(&InitialTeb);
+        KeUnstackDetachProcess(&ApcState);
+        goto Done;
+    }
+
+    /* The thread is there and may be running: from here on nothing fails */
+    _SEH2_TRY
+    {
+        if (Attributes.ClientId != NULL) *Attributes.ClientId = ClientId;
+        if (Attributes.TebAddress != NULL) *Attributes.TebAddress = Teb;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        /* It was good memory a moment ago */
+    }
+    _SEH2_END;
+
+Done:
+    ExReleaseRundownProtection(&Process->RundownProtect);
+    ObDereferenceObject(Process);
     return Status;
 }
 

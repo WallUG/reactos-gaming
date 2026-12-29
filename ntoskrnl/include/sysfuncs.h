@@ -336,4 +336,5 @@
     SVC_(FlushProcessWriteBuffers, 0)
     SVC_(CancelSynchronousIoFile, 3)
     SVC_(RemoveIoCompletionEx, 6)
+    SVC_(CreateThreadEx, 11)
 #endif

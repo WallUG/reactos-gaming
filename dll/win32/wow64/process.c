@@ -46,6 +46,18 @@ static BOOL is_process_wow64( HANDLE handle )
 }
 
 
+/* a handle that does not let us know is for the kernel to judge */
+static BOOL is_process_native( HANDLE handle )
+{
+    ULONG_PTR info;
+
+    if (handle == GetCurrentProcess()) return FALSE;
+    if (NtQueryInformationProcess( handle, ProcessWow64Information, &info, sizeof(info), NULL ))
+        return FALSE;
+    return !info;
+}
+
+
 static BOOL is_process_id_wow64( const CLIENT_ID *id )
 {
     OBJECT_ATTRIBUTES attr = { sizeof(attr) };
@@ -267,6 +279,14 @@ static PS_ATTRIBUTE_LIST *ps_attributes_32to64( PS_ATTRIBUTE_LIST **attr, const 
     ULONG i, count;
 
     if (!attr32) return NULL;
+    if (attr32->TotalLength < sizeof(attr32->TotalLength) ||
+        (attr32->TotalLength - sizeof(attr32->TotalLength)) % sizeof(PS_ATTRIBUTE32))
+    {
+        /* for the kernel to reject it */
+        *attr = ret = Wow64AllocateTemp( sizeof(*ret) );
+        ret->TotalLength = 0;
+        return ret;
+    }
     count = (attr32->TotalLength - sizeof(attr32->TotalLength)) / sizeof(PS_ATTRIBUTE32);
     ret = Wow64AllocateTemp( offsetof(PS_ATTRIBUTE_LIST, Attributes[count]) );
     ret->TotalLength = offsetof( PS_ATTRIBUTE_LIST, Attributes[count] );
@@ -497,7 +517,7 @@ NTSTATUS WINAPI wow64_NtCreateThread( UINT *args )
     int i;
 
     *handle_ptr = 0;
-    if (!is_process_wow64( process )) return STATUS_ACCESS_DENIED;
+    if (is_process_native( process )) return STATUS_ACCESS_DENIED;
     if (!context || !initial_teb32) return STATUS_INVALID_PARAMETER;
 
 #ifdef __x86_64__
@@ -567,10 +587,10 @@ NTSTATUS WINAPI wow64_NtCreateThreadEx( UINT *args )
     NTSTATUS status;
 
     *handle_ptr = 0;
-    if (is_process_wow64( process ))
+    if (!is_process_native( process ))
     {
         status = NtCreateThreadEx( &handle, access, objattr_32to64( &attr, attr32 ), process, start, param, flags, get_zero_bits( zero_bits ), stack_commit, stack_reserve, ps_attributes_32to64( &attr_list, attr_list32 ));
-        put_ps_attributes( attr_list32, attr_list );
+        if (!status) put_ps_attributes( attr_list32, attr_list );
     }
     else status = STATUS_ACCESS_DENIED;
 
@@ -619,7 +639,7 @@ NTSTATUS WINAPI wow64_NtCreateUserProcess( UINT *args )
     put_handle( process_handle_ptr, process_handle );
     put_handle( thread_handle_ptr, thread_handle );
     put_ps_create_info( info32, &info );
-    put_ps_attributes( attr32, attr );
+    if (!status) put_ps_attributes( attr32, attr );
     RtlDestroyProcessParameters( params );
     return status;
 }

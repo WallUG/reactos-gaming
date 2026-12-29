@@ -587,6 +587,7 @@ BaseInitializeContext(IN PCONTEXT Context,
 
     /* Setup the Initial Win32 Thread Context */
     Context->Rcx = (ULONG_PTR)StartAddress;
+    Context->Rax = (ULONG_PTR)StartAddress; /* for the kernel, as EAX in i386 */
     Context->Rdx = (ULONG_PTR)Parameter;
     Context->Rsp = (ULONG_PTR)StackAddress;
 
