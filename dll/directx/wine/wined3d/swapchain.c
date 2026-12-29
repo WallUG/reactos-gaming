@@ -115,8 +115,23 @@ void wined3d_swapchain_cleanup(struct wined3d_swapchain *swapchain)
     }
 }
 
+static void wined3d_swapchain_gl_destroy_object(void *object)
+{
+    struct wined3d_swapchain_gl *swapchain_gl = object;
+    struct wined3d_device *device = swapchain_gl->s.device;
+    unsigned int i;
+
+    for (i = 0; i < device->context_count; ++i)
+        wined3d_context_gl_leave_swapchain(wined3d_context_gl(device->contexts[i]), &swapchain_gl->s);
+}
+
 void wined3d_swapchain_gl_cleanup(struct wined3d_swapchain_gl *swapchain_gl)
 {
+    struct wined3d_cs *cs = swapchain_gl->s.device->cs;
+
+    wined3d_cs_destroy_object(cs, wined3d_swapchain_gl_destroy_object, swapchain_gl);
+    wined3d_cs_finish(cs, WINED3D_CS_QUEUE_DEFAULT);
+
     wined3d_swapchain_cleanup(&swapchain_gl->s);
 }
 

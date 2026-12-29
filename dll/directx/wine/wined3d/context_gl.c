@@ -1379,6 +1379,21 @@ static void wined3d_context_gl_update_window(struct wined3d_context_gl *context_
     }
 }
 
+/* The context outlives the swapchain: it goes on with the one of the device */
+void wined3d_context_gl_leave_swapchain(struct wined3d_context_gl *context_gl,
+        const struct wined3d_swapchain *swapchain)
+{
+    const struct wined3d_device *device = context_gl->c.device;
+
+    if (context_gl->c.swapchain != swapchain)
+        return;
+
+    if (device->swapchain_count && device->swapchains[0] != swapchain)
+        context_gl->c.swapchain = device->swapchains[0];
+    else
+        context_gl->c.swapchain = NULL;
+}
+
 static void wined3d_context_gl_cleanup(struct wined3d_context_gl *context_gl)
 {
     struct wined3d_pipeline_statistics_query *pipeline_statistics_query;
