@@ -129,6 +129,7 @@ struct wined3d_settings wined3d_settings =
     .max_sm_cs = UINT_MAX,
     .renderer = WINED3D_RENDERER_AUTO,
     .shader_backend = WINED3D_SHADER_BACKEND_AUTO,
+    .present_proxy = TRUE,
 };
 
 enum wined3d_renderer CDECL wined3d_get_renderer(void)
@@ -467,6 +468,12 @@ static BOOL wined3d_dll_init(HINSTANCE hInstDLL)
         {
             ERR_(winediag)("Using the HLSL-based FFP backend.\n");
             wined3d_settings.ffp_hlsl = tmpvalue;
+        }
+        if (!get_config_key_dword(hkey, appkey, env, "PresentProxy", &tmpvalue))
+        {
+            ERR_(winediag)("%s GPU presentation on windows of other processes.\n",
+                    tmpvalue ? "Enabling" : "Disabling");
+            wined3d_settings.present_proxy = !!tmpvalue;
         }
     }
 

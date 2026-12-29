@@ -1273,6 +1273,34 @@ success:
     return TRUE;
 }
 
+/* The driver refused the window: if it is of another process, go on with the
+ * hidden window that stands for it. */
+static BOOL wined3d_context_gl_use_proxy(struct wined3d_context_gl *context_gl)
+{
+    struct wined3d_swapchain *swapchain = context_gl->c.swapchain;
+    HWND window;
+    HDC dc;
+
+    if (!swapchain || context_gl->dc_is_private || context_gl->window != swapchain->win_handle)
+        return FALSE;
+
+    if (!(window = wined3d_swapchain_gl_get_proxy(wined3d_swapchain_gl(swapchain))))
+        return FALSE;
+
+    if (!(dc = GetDCEx(window, 0, DCX_USESTYLE | DCX_CACHE)))
+    {
+        ERR("Failed to get a device context for window %p.\n", window);
+        return FALSE;
+    }
+
+    wined3d_release_dc(context_gl->window, context_gl->dc);
+    context_gl->window = window;
+    context_gl->dc = dc;
+    context_gl->dc_has_format = FALSE;
+    context_gl->internal_format_set = 0;
+    return TRUE;
+}
+
 static BOOL wined3d_context_gl_set_gl_context(struct wined3d_context_gl *context_gl)
 {
     struct wined3d_device_gl *device_gl = wined3d_device_gl(context_gl->c.device);
@@ -1280,7 +1308,8 @@ static BOOL wined3d_context_gl_set_gl_context(struct wined3d_context_gl *context
 
     TRACE("context_gl %p.\n", context_gl);
 
-    if (!wined3d_context_gl_set_pixel_format(context_gl))
+    if (!wined3d_context_gl_set_pixel_format(context_gl)
+            && !(wined3d_context_gl_use_proxy(context_gl) && wined3d_context_gl_set_pixel_format(context_gl)))
     {
         WARN("Failed to set pixel format %d on device context %p.\n",
                 context_gl->pixel_format, context_gl->dc);
@@ -1353,19 +1382,21 @@ static void context_restore_gl_context(const struct wined3d_gl_info *gl_info, HD
 
 static void wined3d_context_gl_update_window(struct wined3d_context_gl *context_gl)
 {
+    HWND window;
+
     if (!context_gl->c.swapchain)
         return;
 
-    if (context_gl->window == context_gl->c.swapchain->win_handle)
+    window = wined3d_swapchain_gl_get_window(wined3d_swapchain_gl(context_gl->c.swapchain));
+    if (context_gl->window == window)
         return;
 
-    TRACE("Updating context %p window from %p to %p.\n",
-            context_gl, context_gl->window, context_gl->c.swapchain->win_handle);
+    TRACE("Updating context %p window from %p to %p.\n", context_gl, context_gl->window, window);
 
     if (context_gl->dc)
         wined3d_release_dc(context_gl->window, context_gl->dc);
 
-    context_gl->window = context_gl->c.swapchain->win_handle;
+    context_gl->window = window;
     context_gl->dc_is_private = FALSE;
     context_gl->dc_has_format = FALSE;
     context_gl->needs_set = 1;
@@ -1392,6 +1423,15 @@ void wined3d_context_gl_leave_swapchain(struct wined3d_context_gl *context_gl,
         context_gl->c.swapchain = device->swapchains[0];
     else
         context_gl->c.swapchain = NULL;
+
+    /* The hidden window goes away with the swapchain */
+    if (context_gl->window != wined3d_swapchain_gl_const(swapchain)->proxy.window
+            || context_gl->tid != GetCurrentThreadId())
+        return;
+
+    wined3d_context_gl_update_window(context_gl);
+    if (context_gl == wined3d_context_gl_get_current() && context_gl->valid)
+        wined3d_context_gl_set_gl_context(context_gl);
 }
 
 static void wined3d_context_gl_cleanup(struct wined3d_context_gl *context_gl)
@@ -2023,6 +2063,9 @@ static BOOL wined3d_context_gl_create_wgl_ctx(struct wined3d_context_gl *context
         WARN("Failed to set pixel format %d on device context %p, trying backup DC.\n",
                 context_gl->pixel_format, context_gl->dc);
 
+        if (wined3d_context_gl_use_proxy(context_gl))
+            return wined3d_context_gl_create_wgl_ctx(context_gl, swapchain_gl, new_drawable);
+
         wined3d_release_dc(context_gl->window, context_gl->dc);
         if (!(context_gl->dc = wined3d_device_gl_get_backup_dc(wined3d_device_gl(device))))
         {
@@ -2090,7 +2133,7 @@ HRESULT wined3d_context_gl_init(struct wined3d_context_gl *context_gl, struct wi
     d3d_info = context->d3d_info;
 
     context_gl->tid = GetCurrentThreadId();
-    context_gl->window = context->swapchain->win_handle;
+    context_gl->window = wined3d_swapchain_gl_get_window(swapchain_gl);
     if (context_gl->window == GetDesktopWindow())
     {
         FIXME("Swapchain is created on the desktop window, using the backup device context.\n");

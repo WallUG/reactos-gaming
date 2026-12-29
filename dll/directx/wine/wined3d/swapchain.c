@@ -115,6 +115,141 @@ void wined3d_swapchain_cleanup(struct wined3d_swapchain *swapchain)
     }
 }
 
+#define PRESENT_PROXY_TARGET L"ReactOSPresentTarget"
+#define PRESENT_PROXY_DONE   L"ReactOSPresentDone"
+/* Frames also drawn with GDI while win32k does not confirm the first one */
+#define PRESENT_PROXY_FRAMES 8
+
+static void wined3d_present_proxy_get_size(HWND window, LONG *width, LONG *height)
+{
+    RECT rect = {0};
+
+    GetClientRect(window, &rect);
+    *width = max(rect.right - rect.left, 1);
+    *height = max(rect.bottom - rect.top, 1);
+}
+
+/* The window the contexts of the swapchain draw on */
+HWND wined3d_swapchain_gl_get_window(const struct wined3d_swapchain_gl *swapchain_gl)
+{
+    const struct wined3d_present_proxy *proxy = &swapchain_gl->proxy;
+
+    if (proxy->window && !proxy->failed && proxy->target == swapchain_gl->s.win_handle)
+        return proxy->window;
+    return swapchain_gl->s.win_handle;
+}
+
+/* The hidden window that stands for the window of another process, or NULL */
+HWND wined3d_swapchain_gl_get_proxy(struct wined3d_swapchain_gl *swapchain_gl)
+{
+    struct wined3d_present_proxy *proxy = &swapchain_gl->proxy;
+    HWND target = swapchain_gl->s.win_handle;
+    DWORD pid = 0;
+
+    if (!wined3d_settings.present_proxy || proxy->failed || target == GetDesktopWindow())
+        return NULL;
+    if (!GetWindowThreadProcessId(target, &pid) || pid == GetCurrentProcessId())
+        return NULL;
+    /* A window is only moved and destroyed by its thread */
+    if (proxy->window && proxy->tid != GetCurrentThreadId())
+        return NULL;
+
+    wined3d_present_proxy_get_size(target, &proxy->width, &proxy->height);
+    if (!proxy->window)
+    {
+        if (!(proxy->window = CreateWindowExA(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                WINED3D_OPENGL_WINDOW_CLASS_NAME, "WineD3D present window", WS_POPUP | WS_DISABLED,
+                0, 0, proxy->width, proxy->height, NULL, NULL, NULL, NULL)))
+        {
+            ERR("Failed to create a window, last error %#lx.\n", GetLastError());
+            proxy->failed = true;
+            return NULL;
+        }
+        proxy->tid = GetCurrentThreadId();
+    }
+    else
+    {
+        SetWindowPos(proxy->window, NULL, 0, 0, proxy->width, proxy->height,
+                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW);
+    }
+
+    if (!SetPropW(proxy->window, PRESENT_PROXY_TARGET, target))
+    {
+        ERR("Failed to set the target of the present window, last error %#lx.\n", GetLastError());
+        proxy->failed = true;
+        return NULL;
+    }
+    proxy->target = target;
+
+    TRACE("Presenting on window %p (pid %lu) through window %p.\n", target, pid, proxy->window);
+    return proxy->window;
+}
+
+/* The hidden window has the size of the one it stands for */
+static void wined3d_swapchain_gl_update_proxy(struct wined3d_swapchain_gl *swapchain_gl)
+{
+    struct wined3d_present_proxy *proxy = &swapchain_gl->proxy;
+    LONG width, height;
+
+    if (!proxy->window || wined3d_swapchain_gl_get_window(swapchain_gl) != proxy->window)
+        return;
+
+    wined3d_present_proxy_get_size(proxy->target, &width, &height);
+    if (width == proxy->width && height == proxy->height)
+        return;
+
+    if (proxy->tid != GetCurrentThreadId())
+    {
+        FIXME("Presenting from thread %lu on a window of thread %lu, using GDI.\n",
+                GetCurrentThreadId(), proxy->tid);
+        proxy->failed = true;
+        return;
+    }
+
+    SetWindowPos(proxy->window, NULL, 0, 0, width, height,
+            SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW);
+    proxy->width = width;
+    proxy->height = height;
+}
+
+/* Whether the frame that the driver has just presented can be seen. Until
+ * win32k marks the hidden window nobody knows if the driver draws on hidden
+ * windows, nor if this win32k knows the property. */
+static bool wined3d_swapchain_gl_is_frame_shown(struct wined3d_swapchain_gl *swapchain_gl,
+        const struct wined3d_context_gl *context_gl)
+{
+    struct wined3d_present_proxy *proxy = &swapchain_gl->proxy;
+
+    if (!proxy->window || context_gl->window != proxy->window || proxy->confirmed)
+        return true;
+
+    if (GetPropW(proxy->window, PRESENT_PROXY_DONE))
+    {
+        FIXME("The GPU presents on window %p of another process through the %s window %p.\n",
+                proxy->target, proxy->on_screen ? "off-screen" : "hidden", proxy->window);
+        proxy->confirmed = true;
+        return true;
+    }
+
+    if (++proxy->frame_count < PRESENT_PROXY_FRAMES)
+        return false;
+
+    proxy->frame_count = 0;
+    if (!proxy->on_screen && proxy->tid == GetCurrentThreadId())
+    {
+        /* Second chance for a driver that skips the windows that are not visible */
+        SetWindowPos(proxy->window, HWND_BOTTOM, -32000, -32000, 0, 0,
+                SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOREDRAW | SWP_SHOWWINDOW);
+        proxy->on_screen = true;
+        return false;
+    }
+
+    FIXME("The driver does not present on window %p through window %p, using GDI.\n",
+            proxy->target, proxy->window);
+    proxy->failed = true;
+    return false;
+}
+
 static void wined3d_swapchain_gl_destroy_object(void *object)
 {
     struct wined3d_swapchain_gl *swapchain_gl = object;
@@ -123,6 +258,9 @@ static void wined3d_swapchain_gl_destroy_object(void *object)
 
     for (i = 0; i < device->context_count; ++i)
         wined3d_context_gl_leave_swapchain(wined3d_context_gl(device->contexts[i]), &swapchain_gl->s);
+
+    if (swapchain_gl->proxy.window && !DestroyWindow(swapchain_gl->proxy.window))
+        WARN("Failed to destroy window %p, last error %#lx.\n", swapchain_gl->proxy.window, GetLastError());
 }
 
 void wined3d_swapchain_gl_cleanup(struct wined3d_swapchain_gl *swapchain_gl)
@@ -703,6 +841,9 @@ static void swapchain_gl_present(struct wined3d_swapchain *swapchain,
     const struct wined3d_gl_info *gl_info;
     struct wined3d_context_gl *context_gl;
     struct wined3d_context *context;
+    bool swapped;
+
+    wined3d_swapchain_gl_update_proxy(wined3d_swapchain_gl(swapchain));
 
     context = context_acquire(swapchain->device, swapchain->front_buffer, 0);
     context_gl = wined3d_context_gl(context);
@@ -756,13 +897,16 @@ static void swapchain_gl_present(struct wined3d_swapchain *swapchain,
         }
 
         /* call wglSwapBuffers through the gl table to avoid confusing the Steam overlay */
-        if (!gl_info->gl_ops.wgl.p_wglSwapBuffers(context_gl->dc))
+        if (!(swapped = gl_info->gl_ops.wgl.p_wglSwapBuffers(context_gl->dc)))
         {
             static unsigned int fallback_once;
             if (!fallback_once++)
                 FIXME("wglSwapBuffers failed for hwnd %p dc %p (err %lu, pf %d), falling back to GDI present.\n",
                         context_gl->window, context_gl->dc, GetLastError(),
                         gl_info->gl_ops.wgl.p_wglGetPixelFormat(context_gl->dc));
+        }
+        if (!wined3d_swapchain_gl_is_frame_shown(wined3d_swapchain_gl(swapchain), context_gl) || !swapped)
+        {
             ++gdi_presents;
             swapchain_blit_gdi(swapchain, context, src_rect, dst_rect);
         }
