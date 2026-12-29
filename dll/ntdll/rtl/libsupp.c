@@ -12,6 +12,13 @@
 #include <ntdll.h>
 #include <apisets.h>
 #include <compat_undoc.h>
+#ifdef WOW64_I386_RUNTIME
+#include <reactos/wow64shared.h>
+#define EXPLICIT_64BIT
+#include <ndk/peb_teb.h>
+#undef EXPLICIT_64BIT
+C_ASSERT(FIELD_OFFSET(TEB64, TlsSlots) == 0x1480);
+#endif
 
 #define NDEBUG
 #include <debug.h>
@@ -1228,8 +1235,9 @@ NTSTATUS
 NTAPI
 RtlWow64EnableFsRedirection(IN BOOLEAN Wow64FsEnableRedirection)
 {
-    /* This is what Windows returns on x86 */
-    return STATUS_NOT_IMPLEMENTED;
+    PVOID OldValue;
+
+    return RtlWow64EnableFsRedirectionEx((PVOID)(ULONG_PTR)!Wow64FsEnableRedirection, &OldValue);
 }
 
 /*
@@ -1241,8 +1249,26 @@ NTAPI
 RtlWow64EnableFsRedirectionEx(IN PVOID Wow64FsEnableRedirection,
                               OUT PVOID *OldFsRedirectionLevel)
 {
+#ifdef WOW64_I386_RUNTIME
+    /* wow64.dll looks at this slot of the native TEB, whose address is in ours */
+    TEB64 *NativeTeb = UlongToPtr(NtCurrentTeb()->GdiBatchCount);
+
+    _SEH2_TRY
+    {
+        *OldFsRedirectionLevel = (PVOID)(ULONG_PTR)NativeTeb->TlsSlots[WOW64_TLS_FILESYSREDIR];
+        NativeTeb->TlsSlots[WOW64_TLS_FILESYSREDIR] = (ULONG_PTR)Wow64FsEnableRedirection;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        _SEH2_YIELD(return _SEH2_GetExceptionCode());
+    }
+    _SEH2_END;
+
+    return STATUS_SUCCESS;
+#else
     /* This is what Windows returns on x86 */
     return STATUS_NOT_IMPLEMENTED;
+#endif
 }
 
 /*

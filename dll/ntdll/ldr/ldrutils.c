@@ -1061,6 +1061,8 @@ LdrpMapDll(IN PWSTR SearchPath OPTIONAL,
     UNICODE_STRING IllegalDll;
     PVOID RelocData;
     ULONG RelocDataSize = 0;
+    PVOID OldRedirection;
+    BOOLEAN RestoreRedirection, Found;
 
     // FIXME: AppCompat stuff is missing
 
@@ -1110,11 +1112,17 @@ SkipCheck:
     /* Check if the Known DLL Check returned something */
     if (!SectionHandle)
     {
-        /* It didn't, so try to resolve the name now */
-        if (LdrpResolveDllName(SearchPath,
-                               DllName,
-                               &FullDllName,
-                               &BaseDllName))
+        /* It didn't, so try to resolve the name now. A WoW64 thread that turned the
+           redirection of the system directory off still wants the 32-bit DLLs. */
+        RestoreRedirection = NT_SUCCESS(RtlWow64EnableFsRedirectionEx(NULL, &OldRedirection));
+        Found = LdrpResolveDllName(SearchPath,
+                                        DllName,
+                                        &FullDllName,
+                                        &BaseDllName);
+        if (RestoreRedirection)
+            RtlWow64EnableFsRedirectionEx(OldRedirection, &OldRedirection);
+
+        if (Found)
         {
             /* Got a name, display a message */
             if (ShowSnaps)
@@ -1135,10 +1143,13 @@ SkipCheck:
             }
 
             /* Create a section for this dLL */
+            RestoreRedirection = NT_SUCCESS(RtlWow64EnableFsRedirectionEx(NULL, &OldRedirection));
             Status = LdrpCreateDllSection(&NtPathDllName,
                                           DllHandle,
                                           DllCharacteristics,
                                           &SectionHandle);
+            if (RestoreRedirection)
+                RtlWow64EnableFsRedirectionEx(OldRedirection, &OldRedirection);
 
             /* Free the NT Name */
             RtlFreeHeap(RtlGetProcessHeap(), 0, NtPathDllName.Buffer);
