@@ -89,7 +89,8 @@ def run(iso, out, extra, uefi, timeout, results):
         machine.qemu.kill()
     results += [
         ("sin assert ni depurador", not re.search(STOP, text)),
-        ("BasicDisplay hereda la pantalla del firmware", b"mapped POST FB" in text and b"set VBE mode" not in text)
+        ("BasicDisplay hereda la pantalla del firmware", b"SOFTGPU: no POST framebuffer" not in text and
+         re.search(rb"desktop ready \d+x\d+ \(scanout\)", text))
         if uefi else
         ("BasicDisplay pone un modo de la BIOS", b"SOFTGPU: no POST framebuffer; set VBE mode" in text),
         ("GDI usa cdd", re.search(rb"DrvEnableSurface [^\r\n]*cdd\.dll", text)),
