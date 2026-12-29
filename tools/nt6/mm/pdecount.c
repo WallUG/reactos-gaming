@@ -11,7 +11,10 @@
  * MiIsPageTablePresent (ntoskrnl/mm/i386/page.c). User mode only sees the
  * numbers, so look for "Assertion failed" in the kernel log too.
  *
- * i686-w64-mingw32-gcc -O2 -Wall -o pdecount.exe pdecount.c
+ * The 64-bit version also protects committed memory without any table yet.
+ *
+ * i686-w64-mingw32-gcc   -O2 -Wall -o pdecount32.exe pdecount.c
+ * x86_64-w64-mingw32-gcc -O2 -Wall -o pdecount64.exe pdecount.c
  */
 #include <windows.h>
 #include <stdio.h>
@@ -143,6 +146,27 @@ static void several_tables(HANDLE file, DWORD protect, const char *what)
     CloseHandle(section);
 }
 
+#ifdef _WIN64
+/* 512 GB of its own: not even the upper tables exist for this memory */
+static void far_away(void)
+{
+    char *base = (char *)(ULONG_PTR)0x20000000000ULL, *view = VirtualAlloc(base, 0x20000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    MEMORY_BASIC_INFORMATION info;
+    DWORD old = 0;
+
+    printf("memoria comprometida sin ninguna tabla\n");
+    CHECK(view == base, "VirtualAlloc a 2 TB");
+    if (!view) return;
+    CHECK(VirtualProtect(view, 0x20000, PAGE_READONLY, &old), "VirtualProtect");
+    CHECK(old == PAGE_READWRITE, "proteccion anterior");
+    CHECK(VirtualQuery(view, &info, sizeof(info)) && info.Protect == PAGE_READONLY && info.RegionSize == 0x20000, "proteccion nueva");
+    CHECK(!view[0] && !view[0x1F000], "paginas a cero");
+    CHECK(VirtualProtect(view, 0x20000, PAGE_READWRITE, &old) && old == PAGE_READONLY, "VirtualProtect de vuelta");
+    view[0x1F000] = 5;
+    CHECK(VirtualFree(view, 0, MEM_RELEASE), "VirtualFree");
+}
+#endif
+
 int main(void)
 {
     HANDLE file = file_section();
@@ -161,6 +185,9 @@ int main(void)
         several_tables(file, PAGE_READONLY, "varias tablas, solo lectura");
         CloseHandle(file);
     }
+#ifdef _WIN64
+    far_away();
+#endif
     printf("tablas de paginas vacias: %d pruebas, %d fallos\n", tests, failures);
     return failures != 0;
 }
