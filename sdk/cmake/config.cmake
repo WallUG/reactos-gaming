@@ -145,11 +145,6 @@ cmake_dependent_option(ENABLE_WOW64 "Whether to build the 32-bit WoW64 subsystem
 cmake_dependent_option(WOW64_I386_RUNTIME
                        "Whether this i386 build provides the 32-bit guest half of WoW64." OFF
                        "ARCH STREQUAL i386" OFF)
-# The WDDM 3.2 graphics kernel of LiberNT (drivers/directx), with its software
-# adapter and the native Direct3D 10-12 runtimes, instead of the WDDM 1.x one of
-# drivers/wddm, which is where the NVIDIA 365.19 driver runs.
-option(NT6_WDDM_LIBERNT "Build the WDDM 3.2 graphics stack from LiberNT." OFF)
-set(NT6_BASICRENDER_DIR "" CACHE PATH "Output of tools/nt6/mesa/build.sh: amd64 and i386 directories with the user mode drivers of BasicRender")
 # Drivers and programs of LiberNT that replace the ones of ReactOS. The i386 build
 # keeps the configuration validated on the real PC.
 if(ARCH STREQUAL "amd64")
@@ -157,6 +152,11 @@ if(ARCH STREQUAL "amd64")
 else()
     set(_libernt_drivers OFF)
 endif()
+# The WDDM 3.2 graphics kernel of LiberNT (drivers/directx), with its software
+# adapter and the native Direct3D 10-12 runtimes, instead of the WDDM 1.x one of
+# drivers/wddm. The NVIDIA 365.19 driver runs on both.
+option(NT6_WDDM_LIBERNT "Build the WDDM 3.2 graphics stack from LiberNT." ${_libernt_drivers})
+set(NT6_BASICRENDER_DIR "" CACHE PATH "Output of tools/nt6/mesa/build.sh: amd64 and i386 directories with the user mode drivers of BasicRender")
 option(NT6_STORPORT_LIBERNT "Build storport from LiberNT and its NVM Express miniport." ${_libernt_drivers})
 # This one can write, the one of ReactOS is read-only
 option(NT6_NTFS_LIBERNT "Build the NTFS file system driver from LiberNT." ${_libernt_drivers})
