@@ -340,20 +340,88 @@ static void Optional(HANDLE Token)
     CloseHandle(New);
 }
 
+static DWORD WINAPI Nothing(PVOID Context)
+{
+    return 5;
+}
+
+/* Lo que ve de si mismo un proceso con el token restringido: 0 si todo va bien */
+static int Child(HANDLE Token)
+{
+    ULONG Attributes = Group(Token, TokenGroups, Known(WinBuiltinAdministratorsSid));
+    int Wrong = 0, i;
+    DWORD Code;
+
+    /* Con SID restrictivos ni siquiera puede abrir su token */
+    if (Attributes != ~0u && (Attributes & SE_GROUP_ENABLED)) Wrong |= 1;
+
+    /* Aunque su descriptor no le deje abrirse, a si mismo se lo puede hacer casi todo */
+    for (i = 0; i < 3; i++)
+    {
+        HANDLE Thread = CreateThread(NULL, 0, Nothing, NULL, 0, NULL);
+
+        if (!Thread) { Wrong |= 2 << i; continue; }
+        WaitForSingleObject(Thread, 10000);
+        if (!GetExitCodeThread(Thread, &Code) || Code != 5) Wrong |= 16;
+        CloseHandle(Thread);
+    }
+    if (!VirtualAllocEx(GetCurrentProcess(), NULL, 4096, MEM_COMMIT, PAGE_READWRITE)) Wrong |= 32;
+    if (!SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL)) Wrong |= 64;
+    return Wrong;
+}
+
+static void Run(HANDLE Token, const char *Text)
+{
+    STARTUPINFOA Startup = { sizeof(Startup) };
+    PROCESS_INFORMATION Process;
+    char Line[MAX_PATH + 16];
+    DWORD Code = ~0u;
+    BOOL Ok;
+
+    GetModuleFileNameA(NULL, Line, MAX_PATH);
+    strcat(Line, " limitado");
+    fflush(stdout);
+    Ok = CreateProcessAsUserA(Token, NULL, Line, NULL, NULL, TRUE, 0, NULL, NULL, &Startup, &Process);
+    if (Ok)
+    {
+        WaitForSingleObject(Process.hProcess, 60000);
+        GetExitCodeProcess(Process.hProcess, &Code);
+        CloseHandle(Process.hThread);
+        CloseHandle(Process.hProcess);
+    }
+    Check(Ok && Code == 0, Text, Ok ? Code : GetLastError());
+}
+
+/* Como los de la caja de arena de Chrome: solo pasa lo que tambien se les da a los SID restrictivos */
+static void Sandboxed(HANDLE Token)
+{
+    SID_AND_ATTRIBUTES Disable = { Known(WinBuiltinAdministratorsSid) };
+    SID_AND_ATTRIBUTES Restrict[3] = { { Known(WinWorldSid) }, { Known(WinBuiltinUsersSid) }, { Known(WinRestrictedCodeSid) } };
+    HANDLE Limited;
+
+    if (!CreateRestrictedToken(Token, DISABLE_MAX_PRIVILEGE, 1, &Disable, 0, NULL, 3, Restrict, &Limited))
+    {
+        Check(FALSE, "token de caja de arena", GetLastError());
+        return;
+    }
+    Run(Limited, "un proceso restringido crea hilos");
+    CloseHandle(Limited);
+}
+
 int main(int argc, char **argv)
 {
-    HANDLE Token;
+    HANDLE Token = NULL;
 
     setvbuf(stdout, NULL, _IONBF, 0);
     SetErrorMode(SEM_NOGPFAULTERRORBOX | SEM_FAILCRITICALERRORS);
     OpenProcessToken(GetCurrentProcess(), TOKEN_ALL_ACCESS, &Token);
 
-    if (argc > 1)
-        return (Group(Token, TokenGroups, Known(WinBuiltinAdministratorsSid)) & SE_GROUP_ENABLED) ? 1 : 0;
+    if (argc > 1) return Child(Token);
 
     Restricted(Token);
     Mandatory(Token);
     Optional(Token);
+    Sandboxed(Token);
     printf("tokens: %d pruebas, %d fallos\n", Tests, Failures);
     return Failures != 0;
 }
