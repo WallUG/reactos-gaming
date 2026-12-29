@@ -2738,6 +2738,41 @@ static int compare_files( HANDLE file1, HANDLE file2 )
     return 0;
 }
 
+/* The catalog that signs the files of an INF goes to CatRoot with the name that the
+   INF gets. A catalog for this platform wins over a generic one. */
+static void install_oem_inf_catalog( PCWSTR source_inf, PCWSTR published_name )
+{
+    const WCHAR *keys[] = { L"CatalogFile.NTx86", L"CatalogFile.NT", L"CatalogFile" };
+    SYSTEM_INFO system;
+    WCHAR path[MAX_PATH], catalog[MAX_PATH], name[MAX_PATH];
+    WCHAR *p;
+    HINF hinf;
+    DWORD i, len, error;
+    BOOL found = FALSE;
+
+    len = GetFullPathNameW( source_inf, ARRAYSIZE(path), path, &p );
+    if (!len || len >= ARRAYSIZE(path) || !p) return;
+
+    GetNativeSystemInfo( &system );
+    if (system.wProcessorArchitecture == PROCESSOR_ARCHITECTURE_AMD64) keys[0] = L"CatalogFile.NTamd64";
+
+    hinf = SetupOpenInfFileW( path, NULL, INF_STYLE_WIN4, NULL );
+    if (hinf == INVALID_HANDLE_VALUE) return;
+    for (i = 0; i < ARRAYSIZE(keys) && !found; i++)
+        found = SetupGetLineTextW( NULL, hinf, L"Version", keys[i], catalog, ARRAYSIZE(catalog), NULL ) && catalog[0];
+    SetupCloseInfFile( hinf );
+    if (!found || (p - path) + strlenW( catalog ) >= ARRAYSIZE(path)) return;
+    strcpyW( p, catalog );
+
+    lstrcpynW( name, published_name, ARRAYSIZE(name) - 4 );
+    if ((p = strrchrW( name, '.' ))) *p = 0;
+    strcatW( name, L".cat" );
+
+    /* The driver works without it */
+    if ((error = pSetupInstallCatalog( path, name, NULL )))
+        WARN( "catalog %s not installed as %s (%lu)\n", debugstr_w(path), debugstr_w(name), error );
+}
+
 /***********************************************************************
  *		SetupCopyOEMInfW  (SETUPAPI.@)
  */
@@ -2977,6 +3012,8 @@ BOOL WINAPI SetupCopyOEMInfW(
                 goto cleanup;
             }
         }
+
+        install_oem_inf_catalog(SourceInfFileName, pFileName);
 
         if (CopyStyle & SP_COPY_DELETESOURCE)
         {
