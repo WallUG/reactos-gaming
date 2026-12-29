@@ -61,12 +61,12 @@ INT cmd_rename (LPTSTR param)
     INT i;
 
     LPTSTR srcPattern = NULL; /* Source Argument*/
-    TCHAR srcPath[MAX_PATH]; /*Source Path Directories*/
+    TCHAR srcPath[MAX_PATH] = _T(""); /*Source Path Directories*/
     LPTSTR srcFILE = NULL;  /*Contains the files name(s)*/
     TCHAR srcFinal[MAX_PATH];
 
     LPTSTR dstPattern = NULL; /*Destiny Argument*/
-    TCHAR dstPath[MAX_PATH]; /*Source Path Directories*/
+    TCHAR dstPath[MAX_PATH] = _T(""); /*Source Path Directories*/
     LPTSTR dstFILE = NULL; /*Contains the files name(s)*/
 
     TCHAR dstLast[MAX_PATH]; /*It saves the File name after unmasked with wildcards*/
