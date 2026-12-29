@@ -2289,6 +2289,35 @@ MiProtectPrivatePage(
     }
 }
 
+/* Makes the PTE readable, if its page table exists. The page table is not
+   created: one that ends up without entries is never freed. */
+static
+BOOLEAN
+MiMakePageTableValidIfPresent(
+    _In_ PEPROCESS Process,
+    _In_ PMMPTE PointerPte)
+{
+    PMMPDE PointerPde = MiPteToPde(PointerPte);
+#if _MI_PAGING_LEVELS >= 3
+    PMMPPE PointerPpe = MiPdeToPpe(PointerPde);
+#endif
+#if _MI_PAGING_LEVELS == 4
+    PMMPXE PointerPxe = MiPdeToPxe(PointerPde);
+
+    if (PointerPxe->u.Long == 0) return FALSE;
+    if (!PointerPxe->u.Hard.Valid) MiMakeSystemAddressValid(PointerPpe, Process);
+#endif
+
+#if _MI_PAGING_LEVELS >= 3
+    if (PointerPpe->u.Long == 0) return FALSE;
+    if (!PointerPpe->u.Hard.Valid) MiMakeSystemAddressValid(PointerPde, Process);
+#endif
+
+    if (PointerPde->u.Long == 0) return FALSE;
+    if (!PointerPde->u.Hard.Valid) MiMakeSystemAddressValid(PointerPte, Process);
+    return TRUE;
+}
+
 /* Changes the protection of some pages in a view of a section. The protection
    of a page that is not valid is in its PTE, that has to say then that the
    prototype PTE has to be looked up: see MiCompleteProtoPteFault. */
@@ -2303,7 +2332,7 @@ MiProtectMappedView(
     _Out_ PULONG OldProtect)
 {
     PETHREAD Thread = PsGetCurrentThread();
-    PMMPTE PointerPte, LastPte, ProtoPte, LastProtoPte;
+    PMMPTE PointerPte, FirstPte, LastPte, NextPte, ProtoPte, LastProtoPte;
     ULONG PrivateMask = ProtectionMask, NewProtect = MmProtectToValue[ProtectionMask];
     MMPTE TempPte, LookupPte;
     PMMPFN Pfn1;
@@ -2331,17 +2360,33 @@ MiProtectMappedView(
     MiLockProcessWorkingSetUnsafe(Process, Thread);
 
     ProtoPte = MI_GET_PROTOTYPE_PTE_FOR_VPN(Vad, StartingAddress >> PAGE_SHIFT);
-    PointerPte = MiAddressToPte(StartingAddress);
+    FirstPte = MiAddressToPte(StartingAddress);
     LastPte = MiAddressToPte(EndingAddress);
 
-    MiMakePdeExistAndMakeValid(MiPteToPde(PointerPte), Process, MM_NOIRQL);
-    *OldProtect = MiGetMappedPageProtection(PointerPte, Vad);
+    /* Without a page table, all the pages have the protection of the view */
+    *OldProtect = MmProtectToValue[Vad->u.VadFlags.Protection];
+    if (MiMakePageTableValidIfPresent(Process, FirstPte))
+        *OldProtect = MiGetMappedPageProtection(FirstPte, Vad);
 
-    for (; PointerPte <= LastPte; PointerPte++, ProtoPte++)
+    for (PointerPte = FirstPte; PointerPte <= LastPte; PointerPte++, ProtoPte++)
     {
-        /* Check if we've crossed a PDE boundary and make the new PDE valid too */
-        if (MiIsPteOnPdeBoundary(PointerPte))
-            MiMakePdeExistAndMakeValid(MiPteToPde(PointerPte), Process, MM_NOIRQL);
+        /* Check if we are in a new page table */
+        while (((PointerPte == FirstPte) || MiIsPteOnPdeBoundary(PointerPte)) &&
+               !MiMakePageTableValidIfPresent(Process, PointerPte))
+        {
+            if (ProtectionMask != Vad->u.VadFlags.Protection)
+            {
+                /* All of its PTEs in the range are written below */
+                MiMakePdeExistAndMakeValid(MiPteToPde(PointerPte), Process, MM_NOIRQL);
+                break;
+            }
+
+            /* There is nothing to change here, go to the next one */
+            NextPte = MiPdeToPte(MiPteToPde(PointerPte) + 1);
+            ProtoPte += NextPte - PointerPte;
+            PointerPte = NextPte;
+            if (PointerPte > LastPte) goto Done;
+        }
 
         /* Do not flush the TBs of everybody for nothing */
         TempPte = *PointerPte;
@@ -2393,6 +2438,7 @@ MiProtectMappedView(
         }
     }
 
+Done:
     MiUnlockProcessWorkingSetUnsafe(Process, Thread);
     return STATUS_SUCCESS;
 }
