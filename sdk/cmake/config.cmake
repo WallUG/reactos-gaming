@@ -167,6 +167,9 @@ option(NT6_TASKMGR_LIBERNT "Build the task manager from LiberNT, with GPU and se
 # The kernel looks at the signature of the drivers. Unless Control\CI says otherwise
 # it only reports the ones that nobody signed. It needs Python 3 to build.
 option(NT6_DRIVER_SIGNING "Check the signatures of the drivers in the kernel." ${_libernt_drivers})
+# Miniport for the VGA of QEMU with the paging contract of a WDDM 1.3 GPU. It takes
+# the display from BasicDisplay: only for the test images.
+option(NT6_WDDM13_TEST "Put the WDDM 1.3 test miniport in the images." OFF)
 # The amd64 ntoskrnl.exe and hal.dll are the multiprocessor ones, like in every
 # Windows x64 since Vista. /NUMPROC=1 in the boot options stays with one processor.
 option(NT6_AMD64_SMP "Build ntoskrnl.exe and hal.dll of amd64 with multiprocessor support." ON)

@@ -1,0 +1,12 @@
+; Test miniport for the VGA of QEMU, see wddm13.c
+
+[AddReg]
+HKLM,"SYSTEM\CurrentControlSet\Services\wddm13","ErrorControl",0x00010001,0x00000000
+HKLM,"SYSTEM\CurrentControlSet\Services\wddm13","Group",0x00000000,"Video"
+HKLM,"SYSTEM\CurrentControlSet\Services\wddm13","ImagePath",0x00020000,"system32\drivers\wddm13.sys"
+HKLM,"SYSTEM\CurrentControlSet\Services\wddm13","Start",0x00010001,0x00000003
+HKLM,"SYSTEM\CurrentControlSet\Services\wddm13","Type",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\wddm13\Device0","Device Description",0x00000000,"WDDM 1.3 test adapter"
+
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#VEN_1234&DEV_1111&SUBSYS_11001AF4","Service",0x00000000,"wddm13"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#VEN_1234&DEV_1111&SUBSYS_11001AF4","ClassGUID",0x00000000,"{4D36E968-E325-11CE-BFC1-08002BE10318}"
