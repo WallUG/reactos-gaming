@@ -3,8 +3,9 @@
 El PC real es H81, GT 710, Realtek 8136 y mas de 4 GB.
 
 - **i386**: probada alli el 2026-12-29, todo funciona. Guarda esa ISO.
-- **amd64**: ese dia se quedo en la VGA de 16 colores y con un assert de USB.
-  Esta arreglado y probado en QEMU, falta repetirlo alli. Que era:
+- **amd64**: ese dia se probaron tres ISO. La ultima arranca el driver de NVIDIA
+  y llega al escritorio, pero con el monitor sin senal. El arreglo esta probado
+  en QEMU y falta repetirlo alli. Que era:
   [PC-REAL-AMD64-TDD.md](PC-REAL-AMD64-TDD.md).
 
 Los commits se buscan por el asunto: `git log --oneline --grep="<asunto>"`.
@@ -31,6 +32,8 @@ Cada paso supone que el anterior va bien.
 | `no software key yet, using` | la GT 710 ya no se rechaza por el registro |
 | `starts when the first session is created` | la GPU espera a win32k, como en LiberNT |
 | `POSTDISPLAY_ROLLBACK` | la GPU **no** arranco y sigue BasicDisplay |
+| `desktop ready ... (detached)` | la GPU arranco y tiene el escritorio, sin monitor todavia |
+| `committing without one` | no hay primaria del modo nuevo: el monitor **no** se encendera |
 | `DrvEnableSurface ... cdd.dll` | el escritorio va por el driver nuevo |
 
 Si sale `POSTDISPLAY_ROLLBACK`, lo que interesa es lo que haya entre `starts when`

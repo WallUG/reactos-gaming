@@ -8,6 +8,10 @@ colores, y con el depurador parado por un assert de USB. Son dos fallos propios
 de amd64: usa el dxgkrnl y el HID de LiberNT, e i386 no. Al arreglarlos salio un
 tercero, con mas de 4 GB de memoria.
 
+La segunda ISO ya arrancaba el driver de NVIDIA y se paraba con 0xB4. La tercera
+llego al escritorio con el monitor sin senal. Las dos cosas estan en
+[GT 710](#gt-710).
+
 ## Pantalla
 
 El driver de NVIDIA se carga por `CriticalDeviceDatabase` antes de instalarse.
@@ -33,6 +37,26 @@ importa nada de `ntoskrnl`: el cargador rechaza un driver de GDI que lo haga.
 
 Los cambios de win32k estan dentro de `NT6_WDDM_LIBERNT`. La i386, que usa
 `drivers/wddm/dxgkrnl` y el cdd interno de win32k, no los compila.
+
+## GT 710
+
+El driver 365.19 es WDDM 1.3. En ese PC, LiberNT usa otro mas nuevo, que se
+maneja de otra forma, y su dxgkrnl no tenia probado este camino. La referencia es
+`drivers/wddm/dxgkrnl`, el que ya encendia el monitor.
+
+| Que pasaba | Que se hace ahora |
+|---|---|
+| Paginacion por el nodo 0, sin respuesta: 0xB4 | nodo de `PagingNode` (el 6) y contextos de los anteriores |
+| Apertura configurada por la GPU | se configura en `BuildPagingBuffer`, sin bufer |
+| Datos privados del bufer liberados antes de tiempo | viven tanto como el bufer |
+| Sin pantalla a la que volver si la GPU falla en UEFI | `InbvGetGop...` describe la del firmware |
+| `CommitVidPn` sin primaria: exito y monitor sin senal | la primaria del modo nuevo se crea antes |
+| El mismo flip en cada refresco | solo cuando cambia la superficie |
+| v-sync pedido con la salida apagada | se vuelve a pedir tras el commit |
+
+`modules/rostests/drivers/wddm13` imita ese contrato sobre la VGA de QEMU y dice
+VIOLATION cuando algo no encaja. Entra en la imagen con
+`-DNT6_WDDM13_TEST=ON`. **Nunca en una ISO para el PC real.**
 
 ## USB
 
@@ -75,6 +99,9 @@ hay**: falta un driver de HD Audio de 64 bits.
 | `tools/nt6/usb/compuesto.py`, i386, 7 pruebas | no se midio | 0 fallos |
 | `tools/nt6/hal/dmabuf.c`, QEMU `pc` con 5,5 GB, 13 pruebas | no llega al escritorio | 0 fallos |
 | `tools/nt6/wddm/kmt.c`, 32 y 64 bits | 1 fallo | 0 fallos |
+| `wddm13`, `vgamem_mb=32`, BIOS y UEFI | 0xB4; despues, 3 violaciones y salida apagada | escritorio, 0 violaciones |
+| `wddm13`, `vgamem_mb=64` (la paginacion no contesta) | 0xB4 | vuelve a `BasicDisplay` |
+| `modes.c` sobre `wddm13`, 3 tamanos | no se midio | 55 pruebas, 0 fallos |
 | `tools/nt6/wddm/modes.c`, 32 y 64 bits | 11 modos girados | 0 fallos |
 
 `kmt.c` fallaba solo con `BasicDisplay` puesto: su registro no tenia el nombre
@@ -88,6 +115,9 @@ win32k podia quedarse con uno de esos. Ahora se listan solo con
 - La GPU de `pantalla.py` es un `pci-testdev` que se presenta como 10DE:128B: el
   driver llega a `DxgkDdiStartDevice` y lo rechaza. Lo que pasa a partir de ahi
   con la GT 710 **solo se puede ver en el PC real**.
+- `wddm13` solo comprueba lo que se ha medido del driver de NVIDIA. Que pase no
+  asegura que la GT 710 encienda el monitor: **falta verlo alli**.
+- Con varias pantallas a la vez el commit sigue yendo sin primaria.
 - Cada cambio de modo tarda unos 4 s en amd64 y 1,3 s en i386, igual que antes
   de estos cambios. Falta ver por que.
 - `BasicDisplay` solo ofrece los tamanos que la pantalla dice admitir. Pedir
