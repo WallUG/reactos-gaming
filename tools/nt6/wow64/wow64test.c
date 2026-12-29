@@ -67,7 +67,8 @@ int main(int argc, char **argv)
 
     CHECK(IsWow64Process(GetCurrentProcess(), &wow) && wow, "IsWow64Process -> %d", wow);
     GetSystemDirectoryA(dir, sizeof(dir));
-    CHECK(strstr(dir, "SysWOW64") || strstr(dir, "SYSWOW64") || strstr(dir, "syswow64"),
+    /* System32, as in Windows: file redirection turns it into SysWOW64 */
+    CHECK(strlen(dir) > 9 && !_stricmp(dir + strlen(dir) - 9, "\\System32"),
           "GetSystemDirectory -> %s", dir);
     GetSystemInfo(&si);
     CHECK(si.dwPageSize == 4096 && (ULONG_PTR)si.lpMaximumApplicationAddress <= 0x7FFEFFFF,
