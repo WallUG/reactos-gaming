@@ -190,6 +190,10 @@ InbvDriverInitialize(
     /* Quit if we're already installed */
     if (InbvBootDriverInstalled) return TRUE;
 
+#ifdef NT6_WDDM_LIBERNT
+    InbvCaptureGopFrameBuffer(LoaderBlock);
+#endif
+
     /* Initialize the lock and check the current display state */
     KeInitializeSpinLock(&BootDriverLock);
     if (InbvDisplayState == INBV_DISPLAY_STATE_OWNED)
