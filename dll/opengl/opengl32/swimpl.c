@@ -1449,6 +1449,11 @@ BOOL sw_SetContext(struct wgl_dc_data* dc_data, DHGLRC dhglrc)
     if(!width) width = 1;
     if(!height) height = 1;
 
+    /* The context draws on this window from now on, with the DC it was given:
+     * the one that set the format may be a cached one already released */
+    sw_ctx->fb = fb;
+    fb->Hdc = IntGetCurrentDC();
+
     /* Also make the mesa context current to mesa */
     gl_make_current(sw_ctx->gl_ctx, fb->gl_buffer);
 
@@ -1522,6 +1527,6 @@ BOOL sw_SwapBuffers(HDC hdc, struct wgl_dc_data* dc_data)
         BitMasks[2] = 0x0000001F;
     }
 
-    return SetDIBitsToDevice(fb->Hdc, 0, 0, fb->width, fb->height, 0, 0, 0, fb->height, fb->BackBuffer, bmi,
+    return SetDIBitsToDevice(hdc, 0, 0, fb->width, fb->height, 0, 0, 0, fb->height, fb->BackBuffer, bmi,
             fb->pixel_format->iPixelType == PFD_TYPE_COLORINDEX ? DIB_PAL_COLORS : DIB_RGB_COLORS) != 0;
 }

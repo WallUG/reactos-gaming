@@ -362,6 +362,8 @@ typedef VOID (APIENTRY * PFN_SETPROCTABLE)(const GLCLTPROCTABLE*);
 /* This doesn't seem to be anywhere in ddk or psdk */
 DECLARE_HANDLE(DHGLRC);
 
+typedef BOOL (WINAPI *PFN_WGL_MAKE_CONTEXT_CURRENT_ARB)(HDC hDrawDC, HDC hReadDC, HGLRC hglrc);
+
 struct ICD_Data
 {
     /* The Name returned with OPENGL_GETINFO escape code */
@@ -386,6 +388,12 @@ struct ICD_Data
     BOOL      (WINAPI *DrvShareLists)( DHGLRC, DHGLRC );
     BOOL      (WINAPI *DrvSwapBuffers)( HDC );
     BOOL      (WINAPI *DrvSwapLayerBuffers)( HDC, UINT );
+
+    /* The client procedure table is only ever handed out by DrvSetContext,
+     * but a WGL extension can also bind a context of this ICD. */
+    const GLCLTPROCTABLE* ProcTable;
+    /* WGL_ARB_make_current_read binding entry, from DrvGetProcAddress. */
+    PFN_WGL_MAKE_CONTEXT_CURRENT_ARB MakeContextCurrentARB;
 
     /* Make this a linked list */
     struct ICD_Data* next;

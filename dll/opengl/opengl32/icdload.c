@@ -204,7 +204,7 @@ static PVOID APIENTRY wglGetCurrentValue()
 
 static DHGLRC APIENTRY wglGetDHGLRC(struct wgl_context* context)
 {
-    return context->dhglrc;
+    return context ? context->dhglrc : NULL;
 }
 
 /* GDI entry points (win32k) */
@@ -452,7 +452,7 @@ custom_end:
     }
 
     /* So far so good, allocate data */
-    data = HeapAlloc(GetProcessHeap(), 0, sizeof(*data));
+    data = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*data));
     if(!data)
     {
         ERR("Unable to allocate ICD data!\n");
