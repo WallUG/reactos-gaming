@@ -3023,6 +3023,24 @@ QSI_DEF(SystemProcessorBrandString)
     return STATUS_SUCCESS;
 }
 
+/* Class 103 - Whether the drivers need a signature */
+QSI_DEF(SystemCodeIntegrityInformation)
+{
+    PSYSTEM_CODEINTEGRITY_INFORMATION Information = Buffer;
+
+    *ReqSize = sizeof(*Information);
+    if (Size != sizeof(*Information) || Information->Length != sizeof(*Information))
+        return STATUS_INFO_LENGTH_MISMATCH;
+
+#ifdef NT6_DRIVER_SIGNING
+    Information->CodeIntegrityOptions = SeQueryCodeIntegrityOptions();
+#else
+    Information->CodeIntegrityOptions = 0;
+#endif
+
+    return STATUS_SUCCESS;
+}
+
 /* Query/Set Calls Table */
 typedef
 struct _QSSI_CALLS
@@ -3127,6 +3145,7 @@ CallQS[] =
     SI_QX(SystemModuleInformationEx),
     SI_QX(SystemProcessorIdleCycleTimeInformation),
     SI_QX(SystemBootEnvironmentInformation),
+    SI_QX(SystemCodeIntegrityInformation),
     SI_QX(SystemProcessorBrandString),
 };
 

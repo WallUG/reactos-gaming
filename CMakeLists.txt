@@ -397,6 +397,11 @@ Enable this if the module uses typeid or dynamic_cast. You will probably need to
         include(sdk/cmake/wow64.cmake)
     endif()
 
+    # The catalog of the drivers that the kernel trusts
+    if(NT6_DRIVER_SIGNING)
+        include(sdk/cmake/ci.cmake)
+    endif()
+
     # Create the registry hives
     create_registry_hives()
 

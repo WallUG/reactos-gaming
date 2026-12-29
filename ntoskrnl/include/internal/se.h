@@ -894,6 +894,19 @@ SeFastTraverseCheck(
     _In_ ACCESS_MASK DesiredAccess,
     _In_ KPROCESSOR_MODE AccessMode);
 
+//
+// Code integrity functions (NT6_DRIVER_SIGNING)
+//
+NTSTATUS
+NTAPI
+SeValidateDriverImage(
+    _In_ HANDLE FileHandle,
+    _In_ PCUNICODE_STRING FileName);
+
+ULONG
+NTAPI
+SeQueryCodeIntegrityOptions(VOID);
+
 #endif
 
 /* EOF */

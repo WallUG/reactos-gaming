@@ -3236,6 +3236,12 @@ LoaderScan:
             goto Quickie;
         }
 
+#ifdef NT6_DRIVER_SIGNING
+        /* See who signed it, which only matters if the policy says so */
+        Status = SeValidateDriverImage(FileHandle, FileName);
+        if (!NT_SUCCESS(Status)) goto Quickie;
+#endif
+
         /* Check if this is a session-load */
         if (Flags)
         {

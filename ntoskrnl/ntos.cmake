@@ -339,6 +339,11 @@ if(DBG)
     list(APPEND SOURCE ${REACTOS_SOURCE_DIR}/ntoskrnl/se/debug.c)
 endif()
 
+# The rest is in sdk/cmake/ci.cmake
+if(NT6_DRIVER_SIGNING)
+    list(APPEND SOURCE ${REACTOS_SOURCE_DIR}/ntoskrnl/se/codeint.c)
+endif()
+
 list(APPEND ASM_SOURCE ${REACTOS_SOURCE_DIR}/ntoskrnl/ex/zw.S)
 
 if(ARCH STREQUAL "i386")

@@ -298,6 +298,8 @@ function(add_cd_file)
         if(NOT _CD_NAME_ON_CD)
             set(_CD_NAME_ON_CD "$<TARGET_FILE_NAME:${_CD_TARGET}>")
         endif()
+        # The kernel has a catalog of the drivers that are installed
+        set_property(GLOBAL APPEND PROPERTY CI_SYSTEM_TARGETS ${_CD_TARGET})
     endif()
 
     # do we add it to all CDs?

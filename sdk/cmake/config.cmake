@@ -164,6 +164,9 @@ option(NT6_NTFS_LIBERNT "Build the NTFS file system driver from LiberNT." ${_lib
 # controllers that the XInput libraries read. The keyboard and the mouse use it too.
 option(NT6_HID_LIBERNT "Build the HID stack and the game controller drivers from LiberNT." ${_libernt_drivers})
 option(NT6_TASKMGR_LIBERNT "Build the task manager from LiberNT, with GPU and sensor pages." ${_libernt_drivers})
+# The kernel looks at the signature of the drivers. Unless Control\CI says otherwise
+# it only reports the ones that nobody signed. It needs Python 3 to build.
+option(NT6_DRIVER_SIGNING "Check the signatures of the drivers in the kernel." ${_libernt_drivers})
 # The amd64 ntoskrnl.exe and hal.dll are the multiprocessor ones, like in every
 # Windows x64 since Vista. /NUMPROC=1 in the boot options stays with one processor.
 option(NT6_AMD64_SMP "Build ntoskrnl.exe and hal.dll of amd64 with multiprocessor support." ON)

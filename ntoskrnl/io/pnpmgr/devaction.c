@@ -507,6 +507,9 @@ PiAttachFilterDriversCallback(
                 case STATUS_ILL_FORMED_SERVICE_ENTRY:
                     PiSetDevNodeProblem(context->DeviceNode, CM_PROB_DRIVER_SERVICE_KEY_INVALID);
                     break;
+                case STATUS_INVALID_IMAGE_HASH:
+                    PiSetDevNodeProblem(context->DeviceNode, CM_PROB_UNSIGNED_DRIVER);
+                    break;
                 default:
                     PiSetDevNodeProblem(context->DeviceNode, CM_PROB_DRIVER_FAILED_LOAD);
                     break;
