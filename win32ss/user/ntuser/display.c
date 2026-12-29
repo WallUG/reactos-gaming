@@ -7,6 +7,9 @@
  */
 
 #include <win32k.h>
+#ifdef NT6_WDDM_LIBERNT
+#include <ntddvdeo.h>
+#endif
 DBG_DEFAULT_CHANNEL(UserDisplay);
 
 BOOL gbBaseVideo = FALSE;
@@ -541,6 +544,9 @@ UserEnumDisplaySettings(
     PDEVMODEENTRY pdmentry;
     ULONG i, iFoundMode;
     PPDEVOBJ ppdev;
+#ifdef NT6_WDDM_LIBERNT
+    DWORD dmOrientation = DMDO_DEFAULT;
+#endif
 
     TRACE("Enter UserEnumDisplaySettings('%wZ', %lu)\n",
           pustrDevice, iModeNum);
@@ -559,13 +565,26 @@ UserEnumDisplaySettings(
     /* let's politely ask the driver for an updated mode list,
        just in case there's something new in there (vbox) */
 
-    PDEVOBJ_vRefreshModeList(ppdev);
+#ifdef NT6_WDDM_LIBERNT
+    /* The list is cached from the first mode on, as documented */
+    if (iModeNum == 0)
+#endif
+        PDEVOBJ_vRefreshModeList(ppdev);
+#ifdef NT6_WDDM_LIBERNT
+    if (ppdev->pdmwDev->dmFields & DM_DISPLAYORIENTATION)
+        dmOrientation = ppdev->pdmwDev->dmDisplayOrientation;
+#endif
     PDEVOBJ_vRelease(ppdev);
 
     iFoundMode = 0;
     for (i = 0; i < pGraphicsDevice->cDevModes; i++)
     {
         pdmentry = &pGraphicsDevice->pDevModeList[i];
+
+#ifdef NT6_WDDM_LIBERNT
+        if (!(dwFlags & EDS_ROTATEDMODE) && pdmentry->pdm->dmDisplayOrientation != dmOrientation)
+            continue;
+#endif
 
         /* FIXME: Consider EDS_RAWMODE */
 #if 0
@@ -1041,6 +1060,89 @@ leave:
 
     return lResult;
 }
+
+#ifdef NT6_WDDM_LIBERNT
+VOID
+NTAPI
+UserQueueDisplayConfigurationUpdate(VOID)
+{
+    KeSetEvent(gpDisplayChangeEvent, IO_NO_INCREMENT, FALSE);
+}
+
+/*
+ * dxgkrnl reported another monitor. A WDDM adapter starts before its monitor
+ * answers, with the desktop on a surface that no output shows. When the monitor
+ * comes, the driver sets the mode by itself, maybe with another size, and moves
+ * that surface: the desktop has to take the mode that the display has now.
+ */
+VOID
+NTAPI
+co_UserProcessDisplayConfigurationUpdate(VOID)
+{
+    PGRAPHICS_DEVICE pGraphicsDevice;
+    VIDEO_MODE_INFORMATION ModeInfo;
+    UNICODE_STRING ustrDevice;
+    DEVMODEW dm;
+    PPDEVOBJ ppdev;
+    ULONG iDevNum, cbReturned;
+    LONG lResult;
+
+    /* The desktop is not up yet; it starts with the mode of that moment */
+    if (gpmdev == NULL)
+        return;
+
+    for (iDevNum = 0; (pGraphicsDevice = EngpFindGraphicsDevice(NULL, iDevNum)) != NULL; iDevNum++)
+    {
+        if (InterlockedExchange(&pGraphicsDevice->lMonitorEvent, 0) == 0)
+            continue;
+
+        /* Only the displays of the desktop have a PDEV */
+        RtlInitUnicodeString(&ustrDevice, pGraphicsDevice->szWinDeviceName);
+        ppdev = EngpGetPDEV(&ustrDevice);
+        if (ppdev == NULL)
+            continue;
+
+        RtlZeroMemory(&ModeInfo, sizeof(ModeInfo));
+        if (EngDeviceIoControl((HANDLE)pGraphicsDevice->DeviceObject,
+                               IOCTL_VIDEO_QUERY_CURRENT_MODE,
+                               NULL,
+                               0,
+                               &ModeInfo,
+                               sizeof(ModeInfo),
+                               &cbReturned) != ERROR_SUCCESS ||
+            cbReturned < sizeof(ModeInfo) ||
+            ModeInfo.VisScreenWidth == 0 ||
+            ModeInfo.VisScreenHeight == 0)
+        {
+            ERR("Display %wZ does not tell its mode\n", &ustrDevice);
+            PDEVOBJ_vRelease(ppdev);
+            continue;
+        }
+
+        RtlZeroMemory(&dm, sizeof(dm));
+        dm.dmSize = sizeof(dm);
+        dm.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL;
+        dm.dmPelsWidth = ModeInfo.VisScreenWidth;
+        dm.dmPelsHeight = ModeInfo.VisScreenHeight;
+        dm.dmBitsPerPel = ppdev->pdmwDev->dmBitsPerPel;
+        if (ModeInfo.Frequency != 0)
+        {
+            dm.dmFields |= DM_DISPLAYFREQUENCY;
+            dm.dmDisplayFrequency = ModeInfo.Frequency;
+        }
+        PDEVOBJ_vRefreshModeList(ppdev);
+        PDEVOBJ_vRelease(ppdev);
+
+        ERR("Display %wZ has another monitor, mode %lux%lu@%lu\n",
+            &ustrDevice, dm.dmPelsWidth, dm.dmPelsHeight, ModeInfo.Frequency);
+
+        /* The surface moved, so the same mode has to be set again too */
+        lResult = UserChangeDisplaySettings(&ustrDevice, &dm, CDS_RESET, NULL);
+        if (lResult != DISP_CHANGE_SUCCESSFUL)
+            ERR("Display %wZ did not take the mode of its monitor (%ld)\n", &ustrDevice, lResult);
+    }
+}
+#endif
 
 VOID
 UserDisplayNotifyShutdown(

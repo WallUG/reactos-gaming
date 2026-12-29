@@ -567,12 +567,45 @@ cleanup:
     return cbSize;
 }
 
+#ifdef NT6_WDDM_LIBERNT
+/* A mode belongs to the first driver of the list that offers it */
+static
+BOOL
+LDEVOBJ_bModeListed(
+    _In_ PGRAPHICS_DEVICE pGraphicsDevice,
+    _In_ ULONG cListed,
+    _In_ PDEVMODEW pdm)
+{
+    PDEVMODEW pdmListed;
+    ULONG i;
+
+    for (i = 0; i < cListed; i++)
+    {
+        pdmListed = pGraphicsDevice->pDevModeList[i].pdm;
+        if (pdmListed->dmPelsWidth == pdm->dmPelsWidth &&
+            pdmListed->dmPelsHeight == pdm->dmPelsHeight &&
+            pdmListed->dmBitsPerPel == pdm->dmBitsPerPel &&
+            pdmListed->dmDisplayFrequency == pdm->dmDisplayFrequency &&
+            pdmListed->dmDisplayFlags == pdm->dmDisplayFlags &&
+            pdmListed->dmDisplayOrientation == pdm->dmDisplayOrientation &&
+            pdmListed->dmDisplayFixedOutput == pdm->dmDisplayFixedOutput)
+        {
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+#endif
+
 BOOL
 LDEVOBJ_bBuildDevmodeList(
     _Inout_ PGRAPHICS_DEVICE pGraphicsDevice)
 {
     PWSTR pwsz;
     PDEVMODEINFO pdminfo;
+#ifdef NT6_WDDM_LIBERNT
+    PDEVMODEINFO pdminfoTail = NULL;
+#endif
     PDEVMODEW pdm, pdmEnd;
     ULONG i, cModes = 0;
     ULONG cbSize, cbFull;
@@ -645,8 +678,19 @@ LDEVOBJ_bBuildDevmodeList(
             ExFreePoolWithTag(pdm, GDITAG_DEVMODE);
 
             /* Attach the mode info to the device */
+#ifdef NT6_WDDM_LIBERNT
+            /* The order says which driver is preferred: framebuf comes after
+             * cdd, only for when cdd does not work */
+            pdminfo->pdmiNext = NULL;
+            if (pdminfoTail)
+                pdminfoTail->pdmiNext = pdminfo;
+            else
+                pGraphicsDevice->pdevmodeInfo = pdminfo;
+            pdminfoTail = pdminfo;
+#else
             pdminfo->pdmiNext = pGraphicsDevice->pdevmodeInfo;
             pGraphicsDevice->pdevmodeInfo = pdminfo;
+#endif
 
             /* Loop all DEVMODEs */
             pdmEnd = (DEVMODEW*)((PCHAR)pdminfo->adevmode + pdminfo->cbdevmode);
@@ -701,12 +745,18 @@ LDEVOBJ_bBuildDevmodeList(
                   pdm->dmBitsPerPel,
                   pdm->dmDisplayFrequency);
 
+#ifdef NT6_WDDM_LIBERNT
+            if (LDEVOBJ_bModeListed(pGraphicsDevice, i, pdm))
+                continue;
+#endif
+
             /* Initialize the entry */
             pGraphicsDevice->pDevModeList[i].dwFlags = 0;
             pGraphicsDevice->pDevModeList[i].pdm = pdm;
             i++;
         }
     }
+    pGraphicsDevice->cDevModes = i;
     TRACE("Prepared %lu modes for %ls\n", pGraphicsDevice->cDevModes, pGraphicsDevice->pwszDescription);
     return TRUE;
 }
@@ -736,6 +786,12 @@ LDEVOBJ_bGetClosestMode(
     for (i = 0; i < pGraphicsDevice->cDevModes; i++)
     {
         pdmCurrent = pGraphicsDevice->pDevModeList[i].pdm;
+
+#ifdef NT6_WDDM_LIBERNT
+        /* cdd also lists the modes turned upside down */
+        if (pdmCurrent->dmDisplayOrientation != RequestedMode->dmDisplayOrientation)
+            continue;
+#endif
 
         /* Skip current mode if it is worse than best mode found */
         if (RequestedMode->dmPelsWidth != 0 && DM_DIFF(dmPelsWidth) > dmDiff.dmPelsWidth)
@@ -785,6 +841,9 @@ LDEVOBJ_bProbeAndCaptureDevmode(
     ULONG i;
     ULONG ulVirtualWidth = 0, ulVirtualHeight = 0;
     BOOL bResult = TRUE;
+#ifdef NT6_WDDM_LIBERNT
+    BOOL bOrientation = FALSE;
+#endif
     NTSTATUS Status;
 
     if (!LDEVOBJ_bBuildDevmodeList(pGraphicsDevice))
@@ -814,6 +873,13 @@ LDEVOBJ_bProbeAndCaptureDevmode(
             dmSearch.dmPelsHeight = RequestedMode->dmPelsHeight;
         if (RequestedMode->dmFields & DM_DISPLAYFREQUENCY && RequestedMode->dmDisplayFrequency != 0)
             dmSearch.dmDisplayFrequency = RequestedMode->dmDisplayFrequency;
+#ifdef NT6_WDDM_LIBERNT
+        if (RequestedMode->dmFields & DM_DISPLAYORIENTATION)
+        {
+            dmSearch.dmDisplayOrientation = RequestedMode->dmDisplayOrientation;
+            bOrientation = TRUE;
+        }
+#endif
 
         if ((RequestedMode->dmFields & (DM_PANNINGWIDTH | DM_PANNINGHEIGHT)) == (DM_PANNINGWIDTH | DM_PANNINGHEIGHT) &&
             RequestedMode->dmPanningWidth != 0 && RequestedMode->dmPanningHeight != 0 &&
@@ -845,6 +911,12 @@ LDEVOBJ_bProbeAndCaptureDevmode(
 
     if (!bResult)
         return FALSE;
+
+#ifdef NT6_WDDM_LIBERNT
+    /* The orientation saved for another display is no reason to have no mode */
+    if (!bOrientation && !LDEVOBJ_bGetClosestMode(pGraphicsDevice, &dmSearch, &pdmSelected))
+        dmSearch.dmDisplayOrientation = DMDO_DEFAULT;
+#endif
 
     if (LDEVOBJ_bGetClosestMode(pGraphicsDevice, &dmSearch, &pdmSelected))
     {
@@ -895,6 +967,10 @@ LDEVOBJ_bProbeAndCaptureDevmode(
             continue;
         if (pdmCurrent->dmDisplayFrequency != dmSearch.dmDisplayFrequency)
             continue;
+#ifdef NT6_WDDM_LIBERNT
+        if (pdmCurrent->dmDisplayOrientation != dmSearch.dmDisplayOrientation)
+            continue;
+#endif
 
         pdmSelected = pdmCurrent;
         break;

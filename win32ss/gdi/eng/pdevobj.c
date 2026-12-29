@@ -320,7 +320,9 @@ PDEVOBJ_pSurface(
     {
         /* Call the drivers DrvEnableSurface */
         TRACE("DrvEnableSurface(dhpdev %p)\n", ppdev->dhpdev);
-        DPRINT1("DDITRACE enter DrvEnableSurface dhpdev=%p ppdev=%p\n", ppdev->dhpdev, ppdev);
+        DPRINT1("DDITRACE enter DrvEnableSurface dhpdev=%p ppdev=%p driver='%wZ'\n",
+                ppdev->dhpdev, ppdev,
+                ppdev->pldev->pGdiDriverInfo ? &ppdev->pldev->pGdiDriverInfo->DriverName : NULL);
         hsurf = ppdev->pfn.EnableSurface(ppdev->dhpdev);
         DPRINT1("DDITRACE exit DrvEnableSurface => hsurf %p\n", hsurf);
         TRACE("DrvEnableSurface(dhpdev %p) => hsurf %p\n", ppdev->dhpdev, hsurf);

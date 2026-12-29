@@ -530,6 +530,26 @@ VideoPortCallout(
             break;
         }
 
+#ifdef NT6_WDDM_LIBERNT
+        case VideoDxgkMonitorEventCallout:
+        {
+            PGRAPHICS_DEVICE pGraphicsDevice = CallbackParams->PhysDisp;
+
+            /* USER may be waiting for this very driver: the raw input thread
+             * changes the mode, here it is only noted */
+            if (pGraphicsDevice)
+                InterlockedExchange(&pGraphicsDevice->lMonitorEvent, 1);
+            UserQueueDisplayConfigurationUpdate();
+            CallbackParams->Status = STATUS_SUCCESS;
+            break;
+        }
+
+        case VideoRepaintDesktop:
+            /* dxgkrnl holds the picture of the desktop and shows it by itself */
+            CallbackParams->Status = STATUS_SUCCESS;
+            break;
+#endif
+
         case VideoPowerNotifyCallout:
         case VideoDisplaySwitchCallout:
         case VideoEnumChildPdoNotifyCallout:
@@ -537,7 +557,9 @@ VideoPortCallout(
         case VideoChangeDisplaySettingsCallout:
         case VideoPnpNotifyCallout:
         case VideoDxgkDisplaySwitchCallout:
+#ifndef NT6_WDDM_LIBERNT
         case VideoDxgkMonitorEventCallout:
+#endif
         case VideoDxgkFindAdapterTdrCallout:
             ERR("VideoPortCallout: CalloutType 0x%x is UNIMPLEMENTED!\n", CallbackParams->CalloutType);
             CallbackParams->Status = STATUS_NOT_IMPLEMENTED;

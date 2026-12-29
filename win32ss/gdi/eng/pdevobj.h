@@ -37,6 +37,10 @@ typedef struct _GDIPOINTER /* should stay private to ENG? No, part of PDEVOBJ ak
 
   /* Public pointer information */
   RECTL    Exclude; /* Required publicly for SPS_ACCEPT_EXCLUDE */
+#ifdef NT6_WDDM_LIBERNT
+  /* The screen, while the software pointer is drawn on it in several steps */
+  SURFOBJ  *psoCursorBatch;
+#endif
 } GDIPOINTER, *PGDIPOINTER;
 
 typedef struct _DEVMODEINFO
@@ -74,6 +78,9 @@ typedef struct _GRAPHICS_DEVICE
     PVIDEO_MONITOR_DEVICE pvMonDev;
     PFILE_OBJECT     FileObject;
     DWORD            ProtocolType;
+#ifdef NT6_WDDM_LIBERNT
+    LONG             lMonitorEvent;                  /* dxgkrnl reported another monitor */
+#endif
 } GRAPHICS_DEVICE, *PGRAPHICS_DEVICE;
 
 typedef struct _PDEVOBJ
