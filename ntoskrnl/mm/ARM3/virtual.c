@@ -2137,7 +2137,7 @@ MiIsEntireRangeCommitted(IN ULONG_PTR StartingAddress,
                 if (!Vad->u.VadFlags.MemCommit) return FALSE;
 
                 PointerPxe++;
-                PointerPte = MiPxeToPte(PointerPte);
+                PointerPte = MiPxeToPte(PointerPxe);
                 continue;
             }
         }
