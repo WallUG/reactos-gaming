@@ -62,7 +62,18 @@ static LIST_ENTRY g_DxgkrnlCtxAllocs = { &g_DxgkrnlCtxAllocs, &g_DxgkrnlCtxAlloc
 static KSPIN_LOCK g_DxgkrnlCtxAllocLock;
 static LIST_ENTRY g_DxgkrnlMappings = { &g_DxgkrnlMappings, &g_DxgkrnlMappings };
 static KSPIN_LOCK g_DxgkrnlMapLock;
-static KEVENT g_DmaFenceEvent;
+
+/* Un hilo que espera una valla. Vive en su pila mientras esta en la lista. */
+typedef struct _DXGK_FENCE_WAITER
+{
+    LIST_ENTRY ListEntry;
+    KEVENT Event;
+    ULONG NodeOrdinal;
+    ULONG FenceId;
+} DXGK_FENCE_WAITER, *PDXGK_FENCE_WAITER;
+
+static LIST_ENTRY g_DmaFenceWaiters = { &g_DmaFenceWaiters, &g_DmaFenceWaiters };
+static KSPIN_LOCK g_DmaFenceWaiterLock;
 static KEVENT g_VsyncEvent;
 static volatile BOOLEAN g_CallbacksInitialized = FALSE;
 static volatile LONG g_NotifyDpcPending;
@@ -2281,6 +2292,34 @@ DxgkIntNotifyDump(
     }
 }
 
+static
+BOOLEAN
+DxgkIntIsFenceCompleted(
+    _In_ ULONG NodeOrdinal,
+    _In_ ULONG FenceId)
+{
+    return (LONG)(DxgkIntGetNodeCompletedFence(NodeOrdinal) - FenceId) >= 0;
+}
+
+/* Despierta a los hilos cuya valla ya paso, y solo a esos. */
+static
+VOID
+DxgkIntWakeFenceWaiters(VOID)
+{
+    PDXGK_FENCE_WAITER Waiter;
+    PLIST_ENTRY Entry;
+    KIRQL OldIrql;
+
+    KeAcquireSpinLock(&g_DmaFenceWaiterLock, &OldIrql);
+    for (Entry = g_DmaFenceWaiters.Flink; Entry != &g_DmaFenceWaiters; Entry = Entry->Flink)
+    {
+        Waiter = CONTAINING_RECORD(Entry, DXGK_FENCE_WAITER, ListEntry);
+        if (DxgkIntIsFenceCompleted(Waiter->NodeOrdinal, Waiter->FenceId))
+            KeSetEvent(&Waiter->Event, IO_NO_INCREMENT, FALSE);
+    }
+    KeReleaseSpinLock(&g_DmaFenceWaiterLock, OldIrql);
+}
+
 VOID
 NTAPI
 DxgkCbNotifyDpc(
@@ -2296,7 +2335,7 @@ DxgkCbNotifyDpc(
     Pending = InterlockedExchange(&g_NotifyDpcPending, 0);
     if (Pending & DXGK_NOTIFY_DPC_DMA)
     {
-        KeSetEvent(&g_DmaFenceEvent, IO_NO_INCREMENT, FALSE);
+        DxgkIntWakeFenceWaiters();
         DxgIntSyncOnDmaCompleted((ULONG)g_DmaCompletedFence);
     }
     if (Pending & DXGK_NOTIFY_DPC_VSYNC)
@@ -2311,11 +2350,14 @@ DxgkIntWaitForFence(
     _In_ ULONG FenceId,
     _In_ ULONG TimeoutMs)
 {
-    LARGE_INTEGER StartTick, NowTick;
+    LARGE_INTEGER StartTick, NowTick, WaitStep;
+    DXGK_FENCE_WAITER Waiter;
+    NTSTATUS Status = STATUS_SUCCESS;
     ULONGLONG MaxTicks;
     ULONG Increment;
+    KIRQL OldIrql;
 
-    if (FenceId == 0)
+    if (FenceId == 0 || DxgkIntIsFenceCompleted(NodeOrdinal, FenceId))
         return STATUS_SUCCESS;
 
     DxgkIntEnsureCallbacksInit();
@@ -2324,27 +2366,33 @@ DxgkIntWaitForFence(
     MaxTicks = ((ULONGLONG)TimeoutMs * 10000ULL) / (Increment ? Increment : 10000ULL);
     KeQueryTickCount(&StartTick);
 
-    for (;;)
+    /* El evento es de este hilo: con uno para todos, el que empezaba a esperar
+     * borraba el aviso que otro iba a recibir, y ese perdia 10 ms. */
+    KeInitializeEvent(&Waiter.Event, SynchronizationEvent, FALSE);
+    Waiter.NodeOrdinal = NodeOrdinal;
+    Waiter.FenceId = FenceId;
+    KeAcquireSpinLock(&g_DmaFenceWaiterLock, &OldIrql);
+    InsertTailList(&g_DmaFenceWaiters, &Waiter.ListEntry);
+    KeReleaseSpinLock(&g_DmaFenceWaiterLock, OldIrql);
+
+    while (!DxgkIntIsFenceCompleted(NodeOrdinal, FenceId))
     {
-        ULONG Completed = DxgkIntGetNodeCompletedFence(NodeOrdinal);
-        LARGE_INTEGER WaitStep;
-
-        if ((LONG)(Completed - FenceId) >= 0)
-            return STATUS_SUCCESS;
-
         KeQueryTickCount(&NowTick);
         if ((ULONGLONG)(NowTick.QuadPart - StartTick.QuadPart) >= MaxTicks)
-            return STATUS_TIMEOUT;
+        {
+            Status = STATUS_TIMEOUT;
+            break;
+        }
 
-        KeClearEvent(&g_DmaFenceEvent);
-
-        Completed = DxgkIntGetNodeCompletedFence(NodeOrdinal);
-        if ((LONG)(Completed - FenceId) >= 0)
-            return STATUS_SUCCESS;
-
-        WaitStep.QuadPart = -100000LL; /* 10 ms */
-        KeWaitForSingleObject(&g_DmaFenceEvent, Executive, KernelMode, FALSE, &WaitStep);
+        /* Se mira cada 10 ms por si el miniport no avisa */
+        WaitStep.QuadPart = -100000LL;
+        KeWaitForSingleObject(&Waiter.Event, Executive, KernelMode, FALSE, &WaitStep);
     }
+
+    KeAcquireSpinLock(&g_DmaFenceWaiterLock, &OldIrql);
+    RemoveEntryList(&Waiter.ListEntry);
+    KeReleaseSpinLock(&g_DmaFenceWaiterLock, OldIrql);
+    return Status;
 }
 
 NTSTATUS
@@ -2428,7 +2476,8 @@ DxgkIntCallbacksInit(VOID)
     InitializeListHead(&g_DxgkrnlCtxAllocs);
     KeInitializeSpinLock(&g_DxgkrnlMapLock);
     InitializeListHead(&g_DxgkrnlMappings);
-    KeInitializeEvent(&g_DmaFenceEvent, NotificationEvent, FALSE);
+    KeInitializeSpinLock(&g_DmaFenceWaiterLock);
+    InitializeListHead(&g_DmaFenceWaiters);
     KeInitializeEvent(&g_VsyncEvent, NotificationEvent, FALSE);
     g_CallbacksInitialized = TRUE;
 }
