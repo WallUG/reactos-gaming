@@ -2359,12 +2359,7 @@ LdrpInitializeProcess(IN PCONTEXT Context,
     FullPath.MaximumLength = sizeof(StringBuffer);
     RtlInitUnicodeString(&NtSystemRoot, SharedUserData->NtSystemRoot);
     RtlAppendUnicodeStringToString(&FullPath, &NtSystemRoot);
-#ifdef WOW64_I386_RUNTIME
-    /* The i386 ntdll of WoW64 and its DLLs live in SysWOW64 */
-    RtlAppendUnicodeToString(&FullPath, L"\\SysWOW64\\");
-#else
     RtlAppendUnicodeToString(&FullPath, L"\\System32\\");
-#endif
 
     /* Open the Known DLLs directory */
 #ifdef WOW64_I386_RUNTIME

@@ -548,8 +548,9 @@ CsrpWow64PutString(IN PVOID Heap,
 
 /*
  * The BASESRV static data as the i386 kernel32 of WoW64 reads it, in the
- * shared heap (below 2 GB, see CsrSrvCreateSharedSection). Its system
- * directory is SysWOW64, and its address space ends at 2 GB.
+ * shared heap (below 2 GB, see CsrSrvCreateSharedSection). Its address
+ * space ends at 2 GB. Its system directory is System32 like in Windows:
+ * wow64.dll redirects it.
  *
  * It is a copy made when BASESRV loads: what BASESRV changes later in the
  * native data (NLS user information, time zone, ini mapping) does not reach
@@ -569,12 +570,11 @@ CsrWow64CreateBaseStaticServerData(IN PVOID Heap,
 
     CsrpWow64Convert(&CsrpWow64BaseStaticServerData, (PUCHAR)Native, Data32, FALSE);
 
-    /* The system directory of 32-bit code is SysWOW64 */
+    /* The directory of the 32-bit system files */
     _snwprintf(Directory, RTL_NUMBER_OF(Directory) - 1, L"%.*s\\SysWOW64",
                (int)(Native->WindowsDirectory.Length / sizeof(WCHAR)), Native->WindowsDirectory.Buffer);
     Directory[RTL_NUMBER_OF(Directory) - 1] = UNICODE_NULL;
-    if (!CsrpWow64PutString(Heap, Data32 + CSR_WOW64_OFFSET32_BASE_STATIC_SERVER_DATA_WindowsSystemDirectory, Directory) ||
-        !CsrpWow64PutString(Heap, Data32 + CSR_WOW64_OFFSET32_BASE_STATIC_SERVER_DATA_WindowsSys32x86Directory, Directory))
+    if (!CsrpWow64PutString(Heap, Data32 + CSR_WOW64_OFFSET32_BASE_STATIC_SERVER_DATA_WindowsSys32x86Directory, Directory))
     {
         return 0;
     }
