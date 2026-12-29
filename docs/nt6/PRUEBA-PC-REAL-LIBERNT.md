@@ -1,8 +1,11 @@
 # Probar la rama feat/nt6-dxgk-libernt en el PC real
 
-Todo lo de esta rama se ha probado en QEMU. En el PC real (H81, GT 710,
-Realtek 8136, mas de 4 GB) no ha arrancado nunca. Guarda la ISO i386 que hoy
-funciona antes de probar.
+El PC real es H81, GT 710, Realtek 8136 y mas de 4 GB.
+
+- **i386**: probada alli el 2026-12-29, todo funciona. Guarda esa ISO.
+- **amd64**: ese dia se quedo en la VGA de 16 colores y con un assert de USB.
+  Esta arreglado y probado en QEMU, falta repetirlo alli. Que era:
+  [PC-REAL-AMD64-TDD.md](PC-REAL-AMD64-TDD.md).
 
 Los commits se buscan por el asunto: `git log --oneline --grep="<asunto>"`.
 
@@ -17,8 +20,22 @@ Cada paso supone que el anterior va bien.
    - mal: `SetPixelFormat ... failed` sin esa linea despues.
 4. Repetir Steam con `WINE_D3D_CONFIG=PresentProxy=0`: es la ruta vieja, por
    GDI. Comparar los tiempos `present ... ms total` de `GAMING-PERF fps`.
-5. ISO amd64. El driver NTFS nuevo escribe, y repasa el diario del disco al
+5. ISO amd64: ver el apartado siguiente. El driver NTFS nuevo escribe, y repasa el diario del disco al
    montarlo: con los discos de Windows desconectados.
+
+## Que mirar en el puerto serie de amd64
+
+| Linea, en orden | Que dice |
+|---|---|
+| `set VBE mode 0x...` | la BIOS de la tarjeta puso el modo: ya no son 16 colores |
+| `no software key yet, using` | la GT 710 ya no se rechaza por el registro |
+| `starts when the first session is created` | la GPU espera a win32k, como en LiberNT |
+| `POSTDISPLAY_ROLLBACK` | la GPU **no** arranco y sigue BasicDisplay |
+| `DrvEnableSurface ... cdd.dll` | el escritorio va por el driver nuevo |
+
+Si sale `POSTDISPLAY_ROLLBACK`, lo que interesa es lo que haya entre `starts when`
+y ella. Si no sale `set VBE mode`, la BIOS no funciono en el emulador del HAL y
+el escritorio depende de que arranque la GPU. No hay sonido en amd64.
 
 ## Si algo falla en i386
 
@@ -47,7 +64,7 @@ revierten sin conflictos uno a uno; no se ha compilado cada combinacion.
 
 | Opcion | amd64 | i386 | Que hace |
 |---|---|---|---|
-| `NT6_WDDM_LIBERNT` | OFF | OFF | dxgkrnl y Direct3D 10 a 12 de LiberNT |
+| `NT6_WDDM_LIBERNT` | ON | OFF | dxgkrnl y Direct3D 10 a 12 de LiberNT |
 | `NT6_AMD64_SMP` | ON | - | nucleo y HAL multiprocesador |
 | `NT6_I386_SHARE_THREADS` | - | ON | repartir hilos entre CPU |
 | `NT6_NTFS_LIBERNT` | ON | OFF | NTFS con escritura |
@@ -55,6 +72,9 @@ revierten sin conflictos uno a uno; no se ha compilado cada combinacion.
 | `NT6_HID_LIBERNT` | ON | OFF | mandos de Xbox y Sony |
 | `NT6_TASKMGR_LIBERNT` | ON | OFF | administrador de tareas |
 | `NT6_DRIVER_SIGNING` | ON | OFF | comprobar firmas; por defecto solo avisa |
+
+Las columnas son las de las ISO que se prueban. `NT6_WDDM_LIBERNT` viene en OFF
+y hay que pedirla: `-DNT6_WDDM_LIBERNT=ON`.
 
 `NT6_MESA_DIR` apunta a la Mesa propia (`tools/nt6/mesa/build.sh`), sin la cual
 no hay OpenGL ni Vulkan por programa.

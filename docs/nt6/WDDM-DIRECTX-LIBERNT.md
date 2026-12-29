@@ -10,6 +10,7 @@ fuentes GPL-3.0-or-later, con las cabeceras conservadas:
 | dxgkrnl, dxgmms2, BasicRender, BasicDisplay | `drivers/directx/` |
 | Rutinas de kernel posteriores a NT 6.0 | `ntoskrnl/nt10/`, `ntosnt10.c` |
 | Puente de win32k y D3DKMT | `win32ss/`, `w32ksvcwddm.h` |
+| cdd: el dibujo de GDI, a la pantalla | `win32ss/drivers/displays/cdd/` |
 | d3d10, d3d10_1, d3d11, d3d12, dxgi, d3dumdrt, dxcompiler | `dll/directx/` |
 
 La opcion esta **apagada por defecto**. Sin ella se compila lo de siempre:
@@ -57,12 +58,13 @@ La primera columna ya tiene WriteCombined.
 
 ## Pruebas
 
-- `tools/nt6/wddm/kmt.c`: D3DKMT, 20 pruebas.
+- `tools/nt6/wddm/kmt.c`: D3DKMT, 20 pruebas por cada adaptador que haya.
 - `tools/nt6/wddm/dx11.c`: sombreadores, computo, texturas, cadena de intercambio
-  con ventana, 115 pruebas.
-- `tools/nt6/wddm/dx12.c`: colas, vallas, computo y presentacion, 87 pruebas.
-
+  con ventana, 185 pruebas con dos adaptadores.
+- `tools/nt6/wddm/dx12.c`: colas, vallas, computo y presentacion, 171 pruebas.
 - `tools/nt6/wddm/gl.c` y `vk.c`: OpenGL, 56 pruebas; Vulkan, 272.
+- `tools/nt6/wddm/pantalla.py`: arranque con la VGA y con una GPU que falla, 15
+  pruebas; `modes.c`: cambios de modo. Ver `PC-REAL-AMD64-TDD.md`.
 - `tools/nt6/gdi/dibits.c`: cada pixel y el tiempo frente a BitBlt, 73 pruebas.
 - `tools/nt6/wddm/fps.c`: cuadros por segundo de cada API, sin sincronia vertical.
 
@@ -71,8 +73,8 @@ y en WoW64, en el sistema instalado en NVMe con dos CPU.
 
 ## Limites
 
-- No se ha probado con una GPU ni con el driver en modo usuario de NVIDIA. No
-  encender la opcion en el PC real sin preparar antes otra forma de arrancar.
+- No se ha probado con el driver en modo usuario de NVIDIA. En el PC real la GT
+  710 no llego a arrancar el 2026-12-29; arreglado despues, falta repetirlo.
 - El kernel no reparte MSI: las interrupciones van siempre por linea.
 - `Inbv` responde que no hay framebuffer GOP: se arranca de BIOS.
 - PoFx no usa plazos de alta resolucion.
