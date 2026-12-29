@@ -344,6 +344,7 @@ struct wined3d_gl_info
     struct wined3d_gl_limits limits;
     unsigned int reserved_glsl_constants, reserved_arb_constants;
     uint32_t quirks;
+    bool software_renderer;
     BOOL supported[WINED3D_GL_EXT_COUNT];
     GLint wrap_lookup[WINED3D_TADDRESS_MIRROR_ONCE - WINED3D_TADDRESS_WRAP + 1];
     float filling_convention_offset;

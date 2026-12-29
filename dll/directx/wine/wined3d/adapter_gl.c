@@ -3796,6 +3796,8 @@ static BOOL wined3d_adapter_init_gl_caps(struct wined3d_adapter_gl *adapter_gl,
     }
 
     gl_vendor = wined3d_guess_gl_vendor(gl_info, gl_vendor_str, gl_renderer_str, gl_version_str);
+    gl_info->software_renderer = strstr(gl_renderer_str, "llvmpipe") || strstr(gl_renderer_str, "softpipe")
+            || strstr(gl_renderer_str, "SW Implementation");
     TRACE("Guessed GL vendor %#x.\n", gl_vendor);
 
     if (!(caps_gl_ctx->gpu_description = query_gpu_description(gl_info, &caps_gl_ctx->vram_bytes)))

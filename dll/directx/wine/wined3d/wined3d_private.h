@@ -489,6 +489,7 @@ struct wined3d_settings
     bool cb_access_map_w;
     bool ffp_hlsl;
     bool present_proxy;
+    bool software_gdi_present;
 };
 
 extern struct wined3d_settings wined3d_settings;

@@ -879,6 +879,14 @@ static void swapchain_gl_present(struct wined3d_swapchain *swapchain,
         ++gdi_presents;
         swapchain_blit_gdi(swapchain, context, src_rect, dst_rect);
     }
+    else if (context_gl->gl_info->software_renderer && wined3d_settings.software_gdi_present && !swap_interval)
+    {
+        /* The frame is already in system memory: copying it to the window with
+         * GDI is cheaper than having the CPU draw it once more. With vertical
+         * sync the driver has to pace the frames, so it still goes through it. */
+        ++gdi_presents;
+        swapchain_blit_gdi(swapchain, context, src_rect, dst_rect);
+    }
     else
     {
         ++gl_presents;

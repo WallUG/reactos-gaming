@@ -130,6 +130,7 @@ struct wined3d_settings wined3d_settings =
     .renderer = WINED3D_RENDERER_AUTO,
     .shader_backend = WINED3D_SHADER_BACKEND_AUTO,
     .present_proxy = TRUE,
+    .software_gdi_present = TRUE,
 };
 
 enum wined3d_renderer CDECL wined3d_get_renderer(void)
@@ -474,6 +475,12 @@ static BOOL wined3d_dll_init(HINSTANCE hInstDLL)
             ERR_(winediag)("%s GPU presentation on windows of other processes.\n",
                     tmpvalue ? "Enabling" : "Disabling");
             wined3d_settings.present_proxy = !!tmpvalue;
+        }
+        if (!get_config_key_dword(hkey, appkey, env, "SoftwareGdiPresent", &tmpvalue))
+        {
+            ERR_(winediag)("%s GDI presentation with software renderers.\n",
+                    tmpvalue ? "Enabling" : "Disabling");
+            wined3d_settings.software_gdi_present = !!tmpvalue;
         }
     }
 
