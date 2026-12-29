@@ -6,9 +6,10 @@ add_subdirectory(dxgmms2)
 add_subdirectory(dxgkrnl)
 add_subdirectory(softgpu)
 
-# The display stays with the driver that it had: BasicDisplay is built, but it
-# only takes the screen if softgpu/basicdisplay_reg.inf is in the hive.
+# BasicDisplay shows the desktop with the video BIOS until the driver of the
+# card takes the screen, and keeps it if there is none.
 add_registry_inf(softgpu/basicrender_reg.inf)
+add_registry_inf(softgpu/basicdisplay_reg.inf)
 
 # The user mode half of BasicRender: Mesa llvmpipe as a Direct3D 10/11 and 12,
 # OpenGL and Vulkan driver, compiled from the Mesa submodule of LiberNT with tools/nt6/mesa/build.sh.

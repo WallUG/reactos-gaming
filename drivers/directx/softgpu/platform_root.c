@@ -40,6 +40,8 @@ typedef NTSTATUS (NTAPI *PSOFTGPU_X86_BIOS_READ_MEMORY)(USHORT, USHORT, PVOID, U
 typedef NTSTATUS (NTAPI *PSOFTGPU_X86_BIOS_WRITE_MEMORY)(USHORT, USHORT, PVOID, ULONG);
 typedef BOOLEAN (NTAPI *PSOFTGPU_X86_BIOS_CALL)(ULONG, PSOFTGPU_X86_BIOS_REGISTERS);
 typedef FIRMWARE_TYPE (NTAPI *PSOFTGPU_GET_FIRMWARE_TYPE)(VOID);
+typedef VOID (NTAPI *PSOFTGPU_NOTIFY_DISPLAY_OWNERSHIP_LOST)(PVOID);
+typedef VOID (NTAPI *PSOFTGPU_ACQUIRE_DISPLAY_OWNERSHIP)(VOID);
 typedef NTSTATUS (NTAPI *PSOFTGPU_SET_VIRTUAL_FRAMEBUFFER)(PVOID);
 typedef BOOLEAN (NTAPI *PSOFTGPU_GET_GOP_TRANSFORM)(PLOADER_PARAMETER_FRAMEBUFFER_TRANSFORM);
 typedef BOOLEAN (NTAPI *PSOFTGPU_GET_GOP_FRAMEBUFFER_INFO)(PSOFTGPU_LOADER_FRAMEBUFFER);
@@ -594,6 +596,8 @@ SoftGpuVbeColdStart(
     PSOFTGPU_X86_BIOS_WRITE_MEMORY WriteMemory;
     PSOFTGPU_X86_BIOS_CALL Call;
     PSOFTGPU_GET_FIRMWARE_TYPE GetFirmwareType;
+    PSOFTGPU_NOTIFY_DISPLAY_OWNERSHIP_LOST NotifyDisplayOwnershipLost;
+    PSOFTGPU_ACQUIRE_DISPLAY_OWNERSHIP AcquireDisplayOwnership;
     SOFTGPU_X86_BIOS_REGISTERS Registers;
     UCHAR Info[SOFTGPU_VBE_INFO_SIZE];
     UCHAR ModeInfo[SOFTGPU_VBE_MODE_INFO_SIZE];
@@ -626,6 +630,10 @@ SoftGpuVbeColdStart(
     WriteMemory = (PSOFTGPU_X86_BIOS_WRITE_MEMORY)SoftGpuGetHalRoutine(L"x86BiosWriteMemory");
     Call = (PSOFTGPU_X86_BIOS_CALL)SoftGpuGetHalRoutine(L"x86BiosCall");
     GetFirmwareType = (PSOFTGPU_GET_FIRMWARE_TYPE)SoftGpuGetHalRoutine(L"ExGetFirmwareType");
+    NotifyDisplayOwnershipLost =
+        (PSOFTGPU_NOTIFY_DISPLAY_OWNERSHIP_LOST)SoftGpuGetHalRoutine(L"InbvNotifyDisplayOwnershipLost");
+    AcquireDisplayOwnership =
+        (PSOFTGPU_ACQUIRE_DISPLAY_OWNERSHIP)SoftGpuGetHalRoutine(L"InbvAcquireDisplayOwnership");
     if (AllocateBuffer == NULL || FreeBuffer == NULL || ReadMemory == NULL || WriteMemory == NULL || Call == NULL ||
         GetFirmwareType == NULL || GetFirmwareType() != FirmwareTypeBios)
     {
@@ -729,8 +737,17 @@ SoftGpuVbeColdStart(
     RtlZeroMemory(&Registers, sizeof(Registers));
     Registers.Eax = 0x4F02;
     Registers.Ebx = BestMode | SOFTGPU_VBE_LINEAR_FRAMEBUFFER;
+
+    /* The boot screen of this system draws with the registers of the VGA, which
+     * no longer reach the picture in this mode. A stop resets the display to the
+     * VGA again before it draws. */
+    if (NotifyDisplayOwnershipLost != NULL)
+        NotifyDisplayOwnershipLost(NULL);
+
     if (!Call(0x10, &Registers) || (Registers.Eax & 0xFFFF) != SOFTGPU_VBE_SUCCESS)
     {
+        if (AcquireDisplayOwnership != NULL)
+            AcquireDisplayOwnership();
         FreeBuffer(Segment, Offset);
         return STATUS_NOT_SUPPORTED;
     }

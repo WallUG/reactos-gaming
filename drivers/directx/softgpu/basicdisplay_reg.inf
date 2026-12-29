@@ -34,4 +34,6 @@ HKLM,"SYSTEM\CurrentControlSet\Control\Class\{4D36E97D-E325-11CE-BFC1-08002BE103
 HKLM,"SYSTEM\CurrentControlSet\Control\Class\{4D36E97D-E325-11CE-BFC1-08002BE10318}\BasicDisplay","DriverDate",0x00000000,"4-14-2026"
 HKLM,"SYSTEM\CurrentControlSet\Control\Class\{4D36E97D-E325-11CE-BFC1-08002BE10318}\BasicDisplay","DriverDateData",0x00000001,00,40,0d,a3,a1,cb,dc,01
 HKLM,"SYSTEM\CurrentControlSet\Control\Class\{4D36E97D-E325-11CE-BFC1-08002BE10318}\BasicDisplay","DriverVersion",0x00000000,"1.0.0.0"
+HKLM,"SYSTEM\CurrentControlSet\Control\Class\{4D36E97D-E325-11CE-BFC1-08002BE10318}\BasicDisplay","HardwareInformation.AdapterString",0x00000000,"ReactOS Gaming Basic Display Adapter"
+HKLM,"SYSTEM\CurrentControlSet\Control\Class\{4D36E97D-E325-11CE-BFC1-08002BE10318}\BasicDisplay","HardwareInformation.ChipType",0x00000000,"VESA BIOS"
 HKLM,"SYSTEM\CurrentControlSet\Control\Class\{4D36E97D-E325-11CE-BFC1-08002BE10318}\BasicDisplay","MatchingDeviceId",0x00000000,"root\basicdisplay"

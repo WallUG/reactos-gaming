@@ -36,6 +36,14 @@ PopFxQueryPdo(
 
 /* PUBLIC FUNCTIONS **********************************************************/
 
+/* BasicDisplay only asks the video BIOS for its modes if there is one */
+FIRMWARE_TYPE
+NTAPI
+ExGetFirmwareType(VOID)
+{
+    return ExpFirmwareType;
+}
+
 /* The caller frees the buffer of FullPath (WDK) */
 NTSTATUS
 NTAPI

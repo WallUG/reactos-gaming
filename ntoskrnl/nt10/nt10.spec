@@ -1,6 +1,7 @@
 @ stdcall ExAllocateTimer(ptr ptr long)
 @ stdcall ExCancelTimer(ptr ptr)
 @ stdcall ExDeleteTimer(ptr long long ptr)
+@ stdcall ExGetFirmwareType()
 @ stdcall ExSetTimer(ptr int64 int64 ptr)
 @ stdcall InbvCopyBootScreen(ptr long long long)
 @ stdcall InbvGetGopFrameBufferInfo(ptr)
