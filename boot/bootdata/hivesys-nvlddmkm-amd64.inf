@@ -31,4 +31,16 @@ HKLM,"SYSTEM\CurrentControlSet\Services\NVLDDMKM\Device0","OpenGLDriverNameWoW",
 HKLM,"SYSTEM\CurrentControlSet\Services\NVLDDMKM\Device0","OpenGLFlags",0x00010001,0x00000003
 HKLM,"SYSTEM\CurrentControlSet\Services\NVLDDMKM\Device0","OpenGLVersion",0x00010001,0x00001000
 
+; dxgkrnl busca los UMD y el ICD en la clave de software del adaptador y, si no
+; esta, en la raiz del servicio del miniport. Un dispositivo que arranca por la
+; base de dispositivos criticos todavia no tiene clave de software. La imagen no
+; trae los UMD de Direct3D de 32 bits, asi que no se nombran.
+HKLM,"SYSTEM\CurrentControlSet\Services\NVLDDMKM","UserModeDriverName",0x00010000,"nvd3dumx.dll","nvwgf2umx.dll","nvwgf2umx.dll"
+HKLM,"SYSTEM\CurrentControlSet\Services\NVLDDMKM","OpenGLDriverName",0x00010000,"nvoglv64.dll"
+HKLM,"SYSTEM\CurrentControlSet\Services\NVLDDMKM","OpenGLDriverNameWow",0x00010000,"nvoglv32.dll"
+HKLM,"SYSTEM\CurrentControlSet\Services\NVLDDMKM","OpenGLFlags",0x00010001,0x00000003
+HKLM,"SYSTEM\CurrentControlSet\Services\NVLDDMKM","OpenGLFlagsWow",0x00010001,0x00000003
+HKLM,"SYSTEM\CurrentControlSet\Services\NVLDDMKM","OpenGLVersion",0x00010001,0x00001000
+HKLM,"SYSTEM\CurrentControlSet\Services\NVLDDMKM","OpenGLVersionWow",0x00010001,0x00001000
+
 ; DXGKrnl se registra una unica vez en hivesys-dxgkrnl.inf con Start=3.

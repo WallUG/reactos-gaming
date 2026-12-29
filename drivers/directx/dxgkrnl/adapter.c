@@ -9638,11 +9638,16 @@ DxgkpFreeAdapterRegistryPath(
  * DXGK_DEVICE_INFO.DeviceRegistryPath.  The miniport DriverEntry registry
  * path names Services\\<service>; WDDM requires the distinct PnP software
  * key at Control\\Class\\{ClassGuid}\\NNNN.
+ *
+ * A device started from the critical device database, before any INF was
+ * installed for it, has no software key yet: the miniport service key takes
+ * its place, as it already does for the driver values in d3dkmt.c.
  */
 static NTSTATUS
 DxgkpInitializeAdapterRegistryPath(
     _Inout_ PDXGKRNL_ADAPTER Adapter)
 {
+    OBJECT_ATTRIBUTES ObjectAttributes;
     HANDLE KeyHandle = NULL;
     PKEY_NAME_INFORMATION KeyName = NULL;
     PWCHAR PathBuffer = NULL;
@@ -9659,6 +9664,19 @@ DxgkpInitializeAdapterRegistryPath(
                                      PLUGPLAY_REGKEY_DRIVER,
                                      KEY_READ,
                                      &KeyHandle);
+    if (Status == STATUS_OBJECT_NAME_NOT_FOUND &&
+        Adapter->MiniportContext != NULL &&
+        Adapter->MiniportContext->RegistryPath.Buffer != NULL)
+    {
+        DXGKRNL_WARN("DxgkpInitializeAdapterRegistryPath: no software key yet, using %wZ\n",
+                     &Adapter->MiniportContext->RegistryPath);
+        InitializeObjectAttributes(&ObjectAttributes,
+                                   &Adapter->MiniportContext->RegistryPath,
+                                   OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE,
+                                   NULL,
+                                   NULL);
+        Status = ZwOpenKey(&KeyHandle, KEY_READ, &ObjectAttributes);
+    }
     if (!NT_SUCCESS(Status))
         goto Cleanup;
 

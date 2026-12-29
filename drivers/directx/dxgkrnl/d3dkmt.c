@@ -1050,6 +1050,9 @@ DxgkpOpenAdapterDriverKey(
     _In_ PDXGKRNL_ADAPTER Adapter,
     _Out_ PHANDLE KeyHandle)
 {
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    NTSTATUS Status;
+
     if (Adapter == NULL ||
         Adapter->PhysicalDeviceObject == NULL ||
         KeyHandle == NULL)
@@ -1058,10 +1061,18 @@ DxgkpOpenAdapterDriverKey(
     }
 
     *KeyHandle = NULL;
-    return IoOpenDeviceRegistryKey(Adapter->PhysicalDeviceObject,
-                                   PLUGPLAY_REGKEY_DRIVER,
-                                   KEY_READ,
-                                   KeyHandle);
+    Status = IoOpenDeviceRegistryKey(Adapter->PhysicalDeviceObject,
+                                     PLUGPLAY_REGKEY_DRIVER,
+                                     KEY_READ,
+                                     KeyHandle);
+    if (Status == STATUS_OBJECT_NAME_NOT_FOUND && Adapter->DeviceRegistryPath.Buffer != NULL)
+    {
+        /* No software key yet: the one the miniport got in its place */
+        InitializeObjectAttributes(&ObjectAttributes, &Adapter->DeviceRegistryPath,
+                                   OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
+        Status = ZwOpenKey(KeyHandle, KEY_READ, &ObjectAttributes);
+    }
+    return Status;
 }
 
 static BOOLEAN
