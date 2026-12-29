@@ -287,7 +287,7 @@ KeSignalCallDpcDone(
     _In_ PVOID SystemArgument1
 );
 
-BOOLEAN
+LOGICAL
 NTAPI
 KeSignalCallDpcSynchronize(
     _In_ PVOID SystemArgument2

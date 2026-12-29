@@ -6,6 +6,37 @@
 * PROGRAMMERS:     Alex Ionescu (alex.ionescu@reactos.org)
 */
 
+#ifdef BUILD_WOW64_ENABLED
+/* The UserIosb of the IRP is the IO_STATUS_BLOCK32 of a WoW64 caller (IopCaptureWow64IoStatusBlock) */
+#define IRP_WOW64_IOSB32 0x08000000
+#endif
+
+/* Writes the status of an IRP to the block of its caller, in the caller's layout */
+static
+__inline
+VOID
+IopWriteUserIoStatusBlock(
+    _Out_ PIO_STATUS_BLOCK UserIosb,
+    _In_ PIO_STATUS_BLOCK IoStatus,
+    _In_ ULONG IrpFlags)
+{
+#ifdef BUILD_WOW64_ENABLED
+    if (IrpFlags & IRP_WOW64_IOSB32)
+    {
+        PIO_STATUS_BLOCK32 Iosb32 = (PIO_STATUS_BLOCK32)UserIosb;
+
+        /* What the caller reads is final once the status is there */
+        Iosb32->Information = (ULONG)IoStatus->Information;
+        KeMemoryBarrierWithoutFence();
+        Iosb32->Status = IoStatus->Status;
+        return;
+    }
+#else
+    UNREFERENCED_PARAMETER(IrpFlags);
+#endif
+    *UserIosb = *IoStatus;
+}
+
 static
 __inline
 NTSTATUS

@@ -63,11 +63,13 @@ KeQueryBasePriorityThread(IN PKTHREAD Thread)
     /* Lock the thread */
     KiAcquireThreadLock(Thread);
 
-    /* Get the Process */
-    Process = Thread->ApcStatePointer[0]->Process;
+    /* Get the owning Process (immutable after KeInitThread; avoids SMP race with ApcState swap) */
+    Process = Thread->Process;
+    if (!Process)
+        Process = Thread->ApcStatePointer[0]->Process;
 
     /* Calculate the base increment */
-    BaseIncrement = Thread->BasePriority - Process->BasePriority;
+    BaseIncrement = Thread->BasePriority - (Process ? Process->BasePriority : 0);
 
     /* If saturation occured, return the saturation increment instead */
     if (Thread->Saturation) BaseIncrement = (HIGH_PRIORITY + 1) / 2 *
@@ -92,12 +94,12 @@ KeSetDisableBoostThread(IN OUT PKTHREAD Thread,
     if (Disable)
     {
         /* Set the bit */
-        return InterlockedBitTestAndSet(&Thread->ThreadFlags, 1);
+        return InterlockedBitTestAndSet(&Thread->ThreadFlags, KTHREAD_DISABLE_BOOST_BIT);
     }
     else
     {
         /* Remove the bit */
-        return InterlockedBitTestAndReset(&Thread->ThreadFlags, 1);
+        return InterlockedBitTestAndReset(&Thread->ThreadFlags, KTHREAD_DISABLE_BOOST_BIT);
     }
 }
 
@@ -796,7 +798,7 @@ KeInitThread(IN OUT PKTHREAD Thread,
     KeInitializeSpinLock(&Thread->ThreadLock);
 
     /* Setup the Service Descriptor Table for Native Calls */
-    Thread->ServiceTable = KeServiceDescriptorTable;
+    KiSetGuiThread(Thread, FALSE);
 
     /* Setup APC Fields */
     InitializeListHead(&Thread->ApcState.ApcListHead[KernelMode]);
@@ -990,11 +992,11 @@ KeSetKernelStackSwapEnable(IN BOOLEAN Enable)
     BOOLEAN PreviousState;
     PKTHREAD Thread = KeGetCurrentThread();
 
-    /* Save Old State */
-    PreviousState = Thread->EnableStackSwap;
-
-    /* Set New State */
-    Thread->EnableStackSwap = Enable;
+    /* Set the new state and keep the old one */
+    if (Enable)
+        PreviousState = InterlockedBitTestAndSet(&Thread->ThreadFlags, KTHREAD_ENABLE_STACK_SWAP_BIT);
+    else
+        PreviousState = InterlockedBitTestAndReset(&Thread->ThreadFlags, KTHREAD_ENABLE_STACK_SWAP_BIT);
 
     /* Return Old State */
     return PreviousState;
@@ -1014,29 +1016,39 @@ KeQueryPriorityThread(IN PKTHREAD Thread)
 }
 
 /*
- * @implemented
+ * Sets the system affinity of the given thread and returns the affinity
+ * the thread had before the call.
  */
-VOID
-NTAPI
-KeRevertToUserAffinityThread(VOID)
+static
+KAFFINITY
+KiSetSystemAffinity(
+    IN PKTHREAD Thread,
+    IN KAFFINITY Affinity)
 {
     KIRQL OldIrql;
+    KAFFINITY PreviousAffinity;
     PKPRCB Prcb;
-    PKTHREAD NextThread, CurrentThread = KeGetCurrentThread();
+    PKTHREAD NextThread;
     ASSERT_IRQL_LESS_OR_EQUAL(DISPATCH_LEVEL);
-    ASSERT(CurrentThread->SystemAffinityActive != FALSE);
+    ASSERT((Affinity & KeActiveProcessors) != 0);
 
     /* Lock the Dispatcher Database */
     OldIrql = KiAcquireDispatcherLock();
 
-    /* Set the user affinity and processor and disable system affinity */
-    CurrentThread->Affinity = CurrentThread->UserAffinity;
-    CurrentThread->IdealProcessor = CurrentThread->UserIdealProcessor;
-    CurrentThread->SystemAffinityActive = FALSE;
+    /* Save the old affinity, set the new one and enable system affinity */
+    PreviousAffinity = Thread->Affinity;
+    Thread->Affinity = Affinity;
+    Thread->SystemAffinityActive = TRUE;
+
+#ifdef CONFIG_SMP
+    /* Calculate the ideal processor from the affinity set */
+    Thread->IdealProcessor =
+        KiFindIdealProcessor(Affinity, Thread->IdealProcessor);
+#endif
 
     /* Get the current PRCB and check if it doesn't match this affinity */
     Prcb = KeGetCurrentPrcb();
-    if (!(Prcb->SetMember & CurrentThread->Affinity))
+    if (!(Prcb->SetMember & Thread->Affinity))
     {
         /* Lock the PRCB */
         KiAcquirePrcbLock(Prcb);
@@ -1056,6 +1068,90 @@ KeRevertToUserAffinityThread(VOID)
 
     /* Unlock dispatcher database */
     KiReleaseDispatcherLock(OldIrql);
+
+    /* Return the affinity the thread had before the call */
+    return PreviousAffinity;
+}
+
+/*
+ * Restores the affinity of the given thread and disables its system affinity.
+ * When Affinity is NULL the user affinity of the thread is restored, otherwise
+ * the given affinity is used. The user affinity is always read with the
+ * dispatcher lock held, so that it cannot change under our feet.
+ */
+static
+VOID
+KiRevertToUserAffinity(
+    IN PKTHREAD Thread,
+    IN PKAFFINITY Affinity OPTIONAL)
+{
+    KIRQL OldIrql;
+    PKPRCB Prcb;
+    PKTHREAD NextThread;
+    ASSERT_IRQL_LESS_OR_EQUAL(DISPATCH_LEVEL);
+
+    /* Lock the Dispatcher Database */
+    OldIrql = KiAcquireDispatcherLock();
+
+    /* Set the affinity and processor and disable system affinity */
+    if (Affinity != NULL)
+    {
+        Thread->Affinity = *Affinity;
+    }
+    else
+    {
+        Thread->Affinity = Thread->UserAffinity;
+    }
+    Thread->IdealProcessor = Thread->UserIdealProcessor;
+    Thread->SystemAffinityActive = FALSE;
+
+    /* Get the current PRCB and check if it doesn't match this affinity */
+    Prcb = KeGetCurrentPrcb();
+    if (!(Prcb->SetMember & Thread->Affinity))
+    {
+        /* Lock the PRCB */
+        KiAcquirePrcbLock(Prcb);
+
+        /* Check if there's no next thread scheduled */
+        if (!Prcb->NextThread)
+        {
+            /* Select a new thread and set it on standby */
+            NextThread = KiSelectNextThread(Prcb);
+            NextThread->State = Standby;
+            Prcb->NextThread = NextThread;
+        }
+
+        /* Release the PRCB lock */
+        KiReleasePrcbLock(Prcb);
+    }
+
+    /* Unlock dispatcher database */
+    KiReleaseDispatcherLock(OldIrql);
+}
+
+/*
+ * @implemented
+ */
+VOID
+NTAPI
+KeRevertToUserAffinityThread(VOID)
+{
+    PKTHREAD CurrentThread = KeGetCurrentThread();
+    ASSERT(CurrentThread->SystemAffinityActive != FALSE);
+
+    /* Restore the user affinity of the thread */
+    KiRevertToUserAffinity(CurrentThread, NULL);
+}
+
+/*
+ * @implemented
+ */
+VOID
+NTAPI
+KeRevertToUserAffinityThreadEx(IN KAFFINITY Affinity)
+{
+    /* Restore the given affinity of the thread */
+    KiRevertToUserAffinity(KeGetCurrentThread(), &Affinity);
 }
 
 /*
@@ -1106,47 +1202,74 @@ VOID
 NTAPI
 KeSetSystemAffinityThread(IN KAFFINITY Affinity)
 {
-    KIRQL OldIrql;
-    PKPRCB Prcb;
-    PKTHREAD NextThread, CurrentThread = KeGetCurrentThread();
-    ASSERT_IRQL_LESS_OR_EQUAL(DISPATCH_LEVEL);
-    ASSERT((Affinity & KeActiveProcessors) != 0);
+    /* Set the system affinity of the thread */
+    KiSetSystemAffinity(KeGetCurrentThread(), Affinity);
+}
 
-    /* Lock the Dispatcher Database */
-    OldIrql = KiAcquireDispatcherLock();
+/*
+ * @implemented
+ */
+KAFFINITY
+NTAPI
+KeSetSystemAffinityThreadEx(IN KAFFINITY Affinity)
+{
+    /* Set the system affinity of the thread and return the previous one */
+    return KiSetSystemAffinity(KeGetCurrentThread(), Affinity);
+}
 
-    /* Restore the affinity and enable system affinity */
-    CurrentThread->Affinity = Affinity;
-    CurrentThread->SystemAffinityActive = TRUE;
+/*
+ * @implemented
+ */
+VOID
+NTAPI
+KeSetSystemGroupAffinityThread(IN PGROUP_AFFINITY Affinity,
+                               OUT PGROUP_AFFINITY PreviousAffinity)
+{
+    KAFFINITY OldAffinity;
+    ASSERT(Affinity != NULL);
 
-#ifdef CONFIG_SMP
-    /* Calculate the ideal processor from the affinity set */
-    CurrentThread->IdealProcessor =
-        KiFindIdealProcessor(Affinity, CurrentThread->IdealProcessor);
-#endif
-
-    /* Get the current PRCB and check if it doesn't match this affinity */
-    Prcb = KeGetCurrentPrcb();
-    if (!(Prcb->SetMember & CurrentThread->Affinity))
+    /* This kernel only knows about one processor group, so a group other than
+     * zero does not exist. The call is rejected without doing anything at all:
+     * it does not touch the previous affinity, the affinity of the thread nor
+     * the system affinity flag. */
+    if (Affinity->Group != 0)
     {
-        /* Lock the PRCB */
-        KiAcquirePrcbLock(Prcb);
-
-        /* Check if there's no next thread scheduled */
-        if (!Prcb->NextThread)
-        {
-            /* Select a new thread and set it on standby */
-            NextThread = KiSelectNextThread(Prcb);
-            NextThread->State = Standby;
-            Prcb->NextThread = NextThread;
-        }
-
-        /* Release the PRCB lock */
-        KiReleasePrcbLock(Prcb);
+        return;
     }
 
-    /* Unlock dispatcher database */
-    KiReleaseDispatcherLock(OldIrql);
+    /* Set the system affinity of the thread */
+    OldAffinity = KiSetSystemAffinity(KeGetCurrentThread(), Affinity->Mask);
+
+    /* Save the old affinity for the caller */
+    if (PreviousAffinity != NULL)
+    {
+        PreviousAffinity->Mask = OldAffinity;
+        PreviousAffinity->Group = 0;
+        PreviousAffinity->Reserved[0] = 0;
+        PreviousAffinity->Reserved[1] = 0;
+        PreviousAffinity->Reserved[2] = 0;
+    }
+}
+
+/*
+ * @implemented
+ */
+VOID
+NTAPI
+KeRevertToUserGroupAffinityThread(IN PGROUP_AFFINITY PreviousAffinity)
+{
+    ASSERT(PreviousAffinity != NULL);
+
+    /* This kernel only knows about one processor group, so a group other than
+     * zero does not exist. The call is rejected without doing anything at all:
+     * the thread keeps its affinity and its system affinity flag. */
+    if (PreviousAffinity->Group != 0)
+    {
+        return;
+    }
+
+    /* Restore the given affinity of the thread */
+    KiRevertToUserAffinity(KeGetCurrentThread(), &PreviousAffinity->Mask);
 }
 
 /*
@@ -1468,7 +1591,7 @@ KeQueryTotalCycleTimeThread(
 
         /* Get the thread's cycle time from the last preemption.
            We don't need synchronization here, since only the thread itself updates its cycle time. */
-        ThreadCycles = ((PETHREAD)Thread)->CycleTime;
+        ThreadCycles = Thread->CycleTime;
 
         /* Enable interrupts */
         KeRestoreInterrupts(TRUE);

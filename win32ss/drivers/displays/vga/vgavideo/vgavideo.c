@@ -164,6 +164,11 @@ VOID vgaPutPixel(INT x, INT y, UCHAR c)
 {
     ULONG offset;
 
+    /* xconv and y80 only cover the screen: a blit the caller did not clip
+       would index past them and write far outside the video memory */
+    if ((ULONG)x >= SCREEN_X || (ULONG)y >= SCREEN_Y)
+        return;
+
     offset = xconv[x]+y80[y];
 
     WRITE_PORT_UCHAR((PUCHAR)GRA_I,0x08);
@@ -176,6 +181,11 @@ VOID vgaPutPixel(INT x, INT y, UCHAR c)
 VOID vgaPutByte(INT x, INT y, UCHAR c)
 {
     ULONG offset;
+
+    /* xconv and y80 only cover the screen: a blit the caller did not clip
+       would index past them and write far outside the video memory */
+    if ((ULONG)x >= SCREEN_X || (ULONG)y >= SCREEN_Y)
+        return;
 
     offset = xconv[x]+y80[y];
 

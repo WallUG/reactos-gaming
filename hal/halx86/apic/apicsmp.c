@@ -129,6 +129,13 @@ ApicStartApplicationProcessor(
     /* Startup IPI */
     ApicRequestGlobalInterrupt(HalpProcessorIdentity[NTProcessorNumber].LapicId, (StartupLoc.LowPart) >> 12,
         APIC_MT_Startup, APIC_TGM_Edge, APIC_DSH_Destination);
+
+#ifdef _M_AMD64
+    /* The second one of the MP specification: whoever took the first ignores it */
+    KeStallExecutionProcessor(200);
+    ApicRequestGlobalInterrupt(HalpProcessorIdentity[NTProcessorNumber].LapicId, (StartupLoc.LowPart) >> 12,
+        APIC_MT_Startup, APIC_TGM_Edge, APIC_DSH_Destination);
+#endif
 }
 
 /* HAL IPI FUNCTIONS **********************************************************/

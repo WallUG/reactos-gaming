@@ -186,6 +186,15 @@ KdbSymProcessSymbols(
     _Inout_ PLDR_DATA_TABLE_ENTRY LdrEntry,
     _In_ BOOLEAN Load);
 
+VOID
+KdbSymQueueDeferred(
+    _In_ PVOID BaseOfDll,
+    _In_ BOOLEAN Load);
+
+VOID
+KdbSymFlushDeferred(
+    VOID);
+
 BOOLEAN
 KdbSymInit(
     _In_ ULONG BootPhase);

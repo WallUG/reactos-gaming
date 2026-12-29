@@ -39,6 +39,7 @@ typedef struct _LDRP_TEB_LIST_ENTRY
 {
     LIST_ENTRY TebLinks;
     PTEB Teb;
+    CLIENT_ID ClientId;
 } LDRP_TEB_LIST_ENTRY, *PLDRP_TEB_LIST_ENTRY;
 
 typedef
@@ -88,6 +89,17 @@ VOID NTAPI LdrpFreeTls(VOID);
 VOID NTAPI LdrpCallTlsInitializers(IN PLDR_DATA_TABLE_ENTRY LdrEntry, IN ULONG Reason);
 BOOLEAN NTAPI LdrpCallInitRoutine(IN PDLL_INIT_ROUTINE EntryPoint, IN PVOID BaseAddress, IN ULONG Reason, IN PVOID Context);
 NTSTATUS NTAPI LdrpInitializeProcess(IN PCONTEXT Context, IN PVOID SystemArgument1);
+
+/* ldrapi.c: an export of a mapped image, by name (forwarders are not followed) */
+PVOID NTAPI RtlFindExportedRoutineByName(_In_ PVOID BaseAddress, _In_ PCSTR RoutineName);
+
+#ifdef _WIN64
+/* ldrwow64.c */
+BOOLEAN NTAPI LdrpIsWow64Process(VOID);
+NTSTATUS NTAPI LdrpCreateWow64NativeParameters(VOID);
+NTSTATUS NTAPI LdrpInitializeWow64(VOID);
+extern VOID (NTAPI *LdrpWow64LdrpInitialize)(PCONTEXT Context);
+#endif
 VOID NTAPI LdrpInitFailure(NTSTATUS Status);
 VOID NTAPI LdrpValidateImageForMp(IN PLDR_DATA_TABLE_ENTRY LdrDataTableEntry);
 VOID NTAPI LdrpEnsureLoaderLockIsHeld(VOID);

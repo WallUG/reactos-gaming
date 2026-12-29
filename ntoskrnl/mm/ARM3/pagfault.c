@@ -39,6 +39,9 @@ MiCheckForUserStackOverflow(IN PVOID Address,
     PVOID StackBase, DeallocationStack, NextStackAddress;
     SIZE_T GuaranteedSize;
     NTSTATUS Status;
+#if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
+    PTEB32 Teb32 = NULL;
+#endif
 
     /* Do we own the address space lock? */
     if (CurrentThread->AddressSpaceOwner == 1)
@@ -61,6 +64,22 @@ MiCheckForUserStackOverflow(IN PVOID Address,
     StackBase = Teb->NtTib.StackBase;
     DeallocationStack = Teb->DeallocationStack;
     GuaranteedSize = Teb->GuaranteedStackBytes;
+
+#if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
+    /*
+     * A thread of a WoW64 process that runs 32-bit code has a second stack,
+     * below 2 GB, which its TEB32 describes. A fault outside the native stack
+     * may be the growth of that one.
+     */
+    if ((THREAD_TO_PROCESS(CurrentThread)->Wow64Process != NULL) &&
+        ((Address >= StackBase) || (Address < DeallocationStack)) &&
+        (PS_GET_TEB32_FROM_TEB(Teb)->NtTib.StackBase != 0))
+    {
+        Teb32 = PS_GET_TEB32_FROM_TEB(Teb);
+        StackBase = ULongToPtr(Teb32->NtTib.StackBase);
+        DeallocationStack = ULongToPtr(Teb32->DeallocationStack);
+    }
+#endif
     DPRINT("Handling guard page fault with Stacks Addresses 0x%p and 0x%p, guarantee: %lx\n",
             StackBase, DeallocationStack, GuaranteedSize);
 
@@ -101,15 +120,12 @@ MiCheckForUserStackOverflow(IN PVOID Address,
         if (NT_SUCCESS(Status))
         {
             /* Success! */
-            Teb->NtTib.StackLimit = NextStackAddress;
-
 #if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
-            /* Update WOW64 32-bit TEB stack limit */
-            if (CurrentThread->ThreadsProcess->Wow64Process != NULL)
-            {
-                PS_GET_TEB32_FROM_TEB(Teb)->NtTib.StackLimit = PtrToUlong(Teb->NtTib.StackLimit);
-            }
+            if (Teb32 != NULL)
+                Teb32->NtTib.StackLimit = PtrToUlong(NextStackAddress);
+            else
 #endif
+            Teb->NtTib.StackLimit = NextStackAddress;
         }
         else
         {
@@ -122,16 +138,13 @@ MiCheckForUserStackOverflow(IN PVOID Address,
     /* Don't handle this flag yet */
     ASSERT((PsGetCurrentProcess()->Peb->NtGlobalFlag & FLG_DISABLE_STACK_EXTENSION) == 0);
 
-    /* Update the stack limit */
-    Teb->NtTib.StackLimit = (PVOID)((ULONG_PTR)NextStackAddress + GuaranteedSize);
-
+    /* Update the stack limit of the stack that grew */
 #if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
-    /* Update WOW64 32-bit TEB stack limit */
-    if (CurrentThread->ThreadsProcess->Wow64Process != NULL)
-    {
-        PS_GET_TEB32_FROM_TEB(Teb)->NtTib.StackLimit = PtrToUlong(Teb->NtTib.StackLimit);
-    }
+    if (Teb32 != NULL)
+        Teb32->NtTib.StackLimit = PtrToUlong((ULONG_PTR)NextStackAddress + GuaranteedSize);
+    else
 #endif
+    Teb->NtTib.StackLimit = (PVOID)((ULONG_PTR)NextStackAddress + GuaranteedSize);
 
     /* Now move the guard page to the next page */
     Status = ZwAllocateVirtualMemory(NtCurrentProcess(),
@@ -237,8 +250,9 @@ MiAccessCheck(IN PMMPTE PointerPte,
         /* Attached processes can't expand their stack */
         if (KeIsAttachedProcess()) return STATUS_ACCESS_VIOLATION;
 
-        /* No support for prototype PTEs yet */
-        ASSERT(TempPte.u.Soft.Prototype == 0);
+        /* A prototype PTE has the protection if it does not point to another */
+        ASSERT((TempPte.u.Soft.Prototype == 0) ||
+               (TempPte.u.Soft.PageFileHigh == MI_PTE_LOOKUP_NEEDED));
 
         /* Remove the guard page bit, and return a guard page violation */
         TempPte.u.Soft.Protection = ProtectionMask & ~MM_GUARDPAGE;
@@ -284,8 +298,12 @@ MiCheckVirtualAddress(IN PVOID VirtualAddress,
             return NULL;
         }
 
-        /* ReactOS does not handle physical memory VADs yet */
-        ASSERT(Vad->u.VadFlags.VadType != VadDevicePhysicalMemory);
+        /* Physical memory VADs have fixed PTEs and are never demand-paged */
+        if (Vad->u.VadFlags.VadType == VadDevicePhysicalMemory)
+        {
+            *ProtectCode = MM_NOACCESS;
+            return NULL;
+        }
 
         /* Check if it's a section, or just an allocation */
         if (Vad->u.VadFlags.PrivateMemory)
@@ -726,6 +744,7 @@ MiResolveDemandZeroFault(IN PVOID Address,
 
     /* Initialize it */
     MiInitializePfn(PageFrameNumber, PointerPte, TRUE);
+    if (Process > HYDRA_PROCESS) MiChargePrivatePage(Process, PointerPte);
 
     /* Increment demand zero faults */
     KeGetCurrentPrcb()->MmDemandZeroCount++;
@@ -1275,6 +1294,7 @@ MiResolveProtoPteFault(IN BOOLEAN StoreInstruction,
         /* Because now we use this */
         Pfn1 = MI_PFN_ELEMENT(PageFrameIndex);
         MiInitializePfn(PageFrameIndex, PointerPte, TRUE);
+        if (Process > HYDRA_PROCESS) MiChargePrivatePage(Process, PointerPte);
 
         /* Fix the protection */
         Protection &= ~MM_WRITECOPY;
@@ -2327,8 +2347,9 @@ UserFault:
 
                 /* And make a new shiny one with our page */
                 MiInitializePfn(PageFrameIndex, PointerPte, TRUE);
+                MiChargePrivatePage(CurrentProcess, PointerPte);
                 TempPte.u.Hard.PageFrameNumber = PageFrameIndex;
-                TempPte.u.Hard.Write = 1;
+                MI_MAKE_WRITE_PAGE(&TempPte);
                 TempPte.u.Hard.CopyOnWrite = 0;
 
                 MI_WRITE_VALID_PTE(PointerPte, TempPte);
@@ -2451,7 +2472,6 @@ UserFault:
 
             /* Not supported */
             ASSERT(ProtoPte == NULL);
-            ASSERT(CurrentThread->ApcNeeded == 0);
 
             /* Drop the working set lock */
             MiUnlockProcessWorkingSet(CurrentProcess, CurrentThread);
@@ -2519,6 +2539,7 @@ UserFault:
 
             /* Increment the count of pages in the process */
             CurrentProcess->NumberOfPrivatePages++;
+            MiChargePrivatePage(CurrentProcess, PointerPte);
 
             /* One more demand-zero fault */
             KeGetCurrentPrcb()->MmDemandZeroCount++;
@@ -2576,9 +2597,12 @@ UserFault:
             /* Do we need to go find the real PTE? */
             if (TempPte.u.Soft.PageFileHigh == MI_PTE_LOOKUP_NEEDED)
             {
-                /* Get the prototype pte and VAD for it */
+                ULONG ViewProtection;
+
+                /* Get the prototype pte and VAD for it. The protection is the
+                   one in the PTE: it can have changed since the view was mapped */
                 ProtoPte = MiCheckVirtualAddress(Address,
-                                                 &ProtectionCode,
+                                                 &ViewProtection,
                                                  &Vad);
                 if (!ProtoPte)
                 {
@@ -2621,7 +2645,6 @@ UserFault:
         if (Status != STATUS_SUCCESS)
         {
             /* Not supported */
-            ASSERT(CurrentThread->ApcNeeded == 0);
 
             /* Drop the working set lock */
             MiUnlockProcessWorkingSet(CurrentProcess, CurrentThread);

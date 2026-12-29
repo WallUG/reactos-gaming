@@ -113,6 +113,10 @@ LRESULT
 WINAPI
 MsgWindowProc( HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam )
 {
+#ifdef WOW64_I386_RUNTIME
+    if (message == WM_NCCREATE)
+       NtUserSetWindowFNID(hwnd, FNID_MESSAGEWND);
+#else
     PWND pWnd;
 
     pWnd = ValidateHwnd(hwnd);
@@ -123,6 +127,7 @@ MsgWindowProc( HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam )
           NtUserSetWindowFNID(hwnd, FNID_MESSAGEWND);
        }
     }
+#endif
 
     if (message == WM_NCCREATE) return TRUE;
 

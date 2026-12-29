@@ -1381,7 +1381,7 @@ MiMapViewOfDataSection(
     Status = MiInsertVadEx((PMMVAD)Vad,
                            &StartAddress,
                            ViewSizeInPages * PAGE_SIZE,
-                           MAXULONG_PTR >> ZeroBits,
+                           MiZeroBitsHighestAddress(ZeroBits),
                            Granularity,
                            AllocationType);
     if (!NT_SUCCESS(Status))
@@ -1637,6 +1637,28 @@ MmGetImageInformation (OUT PSECTION_IMAGE_INFORMATION ImageInformation)
 
     /* Return the image information */
     *ImageInformation = ((PMM_IMAGE_SECTION_OBJECT)SectionObject->Segment)->ImageInformation;
+}
+
+/*
+ * Image information of any image section, not only the one of the current
+ * process (the process manager needs it for a process it is creating).
+ */
+NTSTATUS
+NTAPI
+MmGetSectionImageInformation(IN PVOID Section,
+                             OUT PSECTION_IMAGE_INFORMATION ImageInformation)
+{
+    PSECTION SectionObject = Section;
+
+    if ((SectionObject == NULL) ||
+        !MiIsRosSectionObject(SectionObject) ||
+        (SectionObject->u.Flags.Image == 0))
+    {
+        return STATUS_SECTION_NOT_IMAGE;
+    }
+
+    *ImageInformation = ((PMM_IMAGE_SECTION_OBJECT)SectionObject->Segment)->ImageInformation;
+    return STATUS_SUCCESS;
 }
 
 static
@@ -1898,7 +1920,11 @@ MiFlushTbAndCapture(IN PMMVAD FoundVad,
     // Flush the TLB
     //
     ASSERT(PreviousPte.u.Hard.Valid == 1);
+#ifdef CONFIG_SMP
+    KeFlushSingleTb(MiPteToAddress(PointerPte), TRUE);
+#else
     KeFlushCurrentTb();
+#endif
     ASSERT(PreviousPte.u.Hard.Valid == 1);
 
     //
@@ -2012,7 +2038,11 @@ MiRemoveMappedPtes(IN PVOID BaseAddress,
     }
 
     /* Flush the TLB */
+#ifdef CONFIG_SMP
+    KeFlushEntireTb(TRUE, TRUE);
+#else
     KeFlushCurrentTb();
+#endif
 
     /* Acquire the PFN lock */
     OldIrql = MiAcquirePfnLock();
@@ -3372,19 +3402,16 @@ NtMapViewOfSection(
     /* Check for invalid zero bits */
     if (ZeroBits)
     {
-        if (ZeroBits > MI_MAX_ZERO_BITS)
+        ULONG_PTR HighestAddress = MiZeroBitsHighestAddress(ZeroBits);
+
+        if (HighestAddress == 0)
         {
             DPRINT1("Invalid zero bits\n");
             return STATUS_INVALID_PARAMETER_4;
         }
 
-        if ((((ULONG_PTR)SafeBaseAddress << ZeroBits) >> ZeroBits) != (ULONG_PTR)SafeBaseAddress)
-        {
-            DPRINT1("Invalid zero bits\n");
-            return STATUS_INVALID_PARAMETER_4;
-        }
-
-        if (((((ULONG_PTR)SafeBaseAddress + SafeViewSize) << ZeroBits) >> ZeroBits) != ((ULONG_PTR)SafeBaseAddress + SafeViewSize))
+        if (((ULONG_PTR)SafeBaseAddress > HighestAddress) ||
+            (SafeViewSize && ((ULONG_PTR)SafeBaseAddress + SafeViewSize - 1 > HighestAddress)))
         {
             DPRINT1("Invalid zero bits\n");
             return STATUS_INVALID_PARAMETER_4;

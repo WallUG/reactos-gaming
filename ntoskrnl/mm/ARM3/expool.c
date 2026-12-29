@@ -57,6 +57,16 @@ ULONG ExpPoolFlags;
 ULONG ExPoolFailures;
 ULONGLONG MiLastPoolDumpTime;
 
+/* Per-CPU lookaside lists: the PRCB of NT 6.0 contains them on amd64, and only
+   points to them on the other architectures */
+#ifdef _M_AMD64
+#define ExpPerCpuPagedLookaside(Prcb, i)    ((PGENERAL_LOOKASIDE)&(Prcb)->PPPagedLookasideList[i])
+#define ExpPerCpuNPagedLookaside(Prcb, i)   ((PGENERAL_LOOKASIDE)&(Prcb)->PPNPagedLookasideList[i])
+#else
+#define ExpPerCpuPagedLookaside(Prcb, i)    ((Prcb)->PPPagedLookasideList[i].P)
+#define ExpPerCpuNPagedLookaside(Prcb, i)   ((Prcb)->PPNPagedLookasideList[i].P)
+#endif
+
 /* Pool block/header/list access macros */
 #define POOL_ENTRY(x)       (PPOOL_HEADER)((ULONG_PTR)(x) - sizeof(POOL_HEADER))
 #define POOL_FREE_BLOCK(x)  (PLIST_ENTRY)((ULONG_PTR)(x)  + sizeof(POOL_HEADER))
@@ -188,6 +198,164 @@ ExpInsertPoolHeadList(IN PLIST_ENTRY ListHead,
     ExpCheckPoolLinks(ListHead);
 }
 
+static
+VOID
+NTAPI
+ExpDumpCorruptedPoolPage(
+    _In_ PPOOL_HEADER BadEntry,
+    _In_opt_ PCSTR Reason,
+    _In_opt_ PVOID Caller)
+{
+    PPOOL_HEADER Cur = (PPOOL_HEADER)PAGE_ALIGN(BadEntry);
+    PPOOL_HEADER PageEnd = (PPOOL_HEADER)((ULONG_PTR)Cur + PAGE_SIZE);
+    ULONG Index = 0;
+
+    DPRINT1("[POOL-DIAG] Corruption on page %p (BadEntry=%p Reason=%s Caller=%p PID=%p TID=%p)\n",
+            Cur, BadEntry, Reason ? Reason : "?", Caller,
+            PsGetCurrentProcessId(), PsGetCurrentThreadId());
+
+    while (Cur < PageEnd && Index < (PAGE_SIZE / POOL_BLOCK_SIZE))
+    {
+        PULONG Payload = (PULONG)(Cur + 1);
+        ULONG Tag = Cur->PoolTag & ~PROTECTED_POOL;
+        CHAR TagChars[5];
+
+        TagChars[0] = ((Tag & 0xFF) >= 0x20 && (Tag & 0xFF) < 0x7F) ? (CHAR)(Tag & 0xFF) : '.';
+        TagChars[1] = (((Tag >> 8) & 0xFF) >= 0x20 && ((Tag >> 8) & 0xFF) < 0x7F) ? (CHAR)((Tag >> 8) & 0xFF) : '.';
+        TagChars[2] = (((Tag >> 16) & 0xFF) >= 0x20 && ((Tag >> 16) & 0xFF) < 0x7F) ? (CHAR)((Tag >> 16) & 0xFF) : '.';
+        TagChars[3] = (((Tag >> 24) & 0xFF) >= 0x20 && ((Tag >> 24) & 0xFF) < 0x7F) ? (CHAR)((Tag >> 24) & 0xFF) : '.';
+        TagChars[4] = '\0';
+
+        DPRINT1("[POOL-DIAG]  #%02lu hdr=%p body=%p Prev=%3u Size=%3u Type=0x%02x Tag=0x%08lx('%s') data=[%08lx %08lx %08lx %08lx]%s\n",
+                Index, Cur, Payload,
+                (ULONG)Cur->PreviousSize, (ULONG)Cur->BlockSize,
+                (ULONG)Cur->PoolType, (ULONG)Cur->PoolTag, TagChars,
+                ((ULONG_PTR)(Payload + 4) <= (ULONG_PTR)PageEnd) ? Payload[0] : 0,
+                ((ULONG_PTR)(Payload + 4) <= (ULONG_PTR)PageEnd) ? Payload[1] : 0,
+                ((ULONG_PTR)(Payload + 4) <= (ULONG_PTR)PageEnd) ? Payload[2] : 0,
+                ((ULONG_PTR)(Payload + 4) <= (ULONG_PTR)PageEnd) ? Payload[3] : 0,
+                (Cur == BadEntry) ? " <-- BAD" : "");
+
+        if (Cur->BlockSize == 0 || (ULONG_PTR)POOL_NEXT_BLOCK(Cur) > (ULONG_PTR)PageEnd)
+        {
+            DPRINT1("[POOL-DIAG]  stopping walk (invalid BlockSize=%u)\n", (ULONG)Cur->BlockSize);
+            break;
+        }
+
+        Cur = POOL_NEXT_BLOCK(Cur);
+        Index++;
+    }
+}
+
+/*
+ * Check the headers around a block without holding the pool lock. Returns
+ * the entry to report when they are inconsistent, NULL when they are fine.
+ */
+static
+PPOOL_HEADER
+ExpFindInconsistentPoolBlock(
+    _In_ PPOOL_HEADER Entry)
+{
+    PPOOL_HEADER PrevEntry, NextEntry;
+
+    if (((ULONG_PTR)Entry & (POOL_BLOCK_SIZE - 1)) != 0 || Entry->BlockSize == 0)
+        return Entry;
+
+    if (PAGE_ALIGN(Entry) == Entry)
+    {
+        if (Entry->PreviousSize != 0)
+            return Entry;
+    }
+    else
+    {
+        if (Entry->PreviousSize == 0)
+            return Entry;
+        PrevEntry = POOL_PREV_BLOCK(Entry);
+        if (PAGE_ALIGN(PrevEntry) != PAGE_ALIGN(Entry) ||
+            PrevEntry->BlockSize != Entry->PreviousSize)
+            return Entry;
+    }
+
+    NextEntry = POOL_NEXT_BLOCK(Entry);
+    if (PAGE_ALIGN(NextEntry) != NextEntry)
+    {
+        if (PAGE_ALIGN(NextEntry) != PAGE_ALIGN(Entry) ||
+            NextEntry->PreviousSize != Entry->BlockSize)
+            return NextEntry;
+    }
+
+    return NULL;
+}
+
+FORCEINLINE
+KIRQL
+ExLockPool(IN PPOOL_DESCRIPTOR Descriptor);
+
+FORCEINLINE
+VOID
+ExUnlockPool(IN PPOOL_DESCRIPTOR Descriptor,
+             IN KIRQL OldIrql);
+
+BOOLEAN
+NTAPI
+ExValidatePoolBlock(
+    _In_ PVOID P,
+    _In_opt_ PCSTR Context,
+    _In_opt_ PVOID Caller)
+{
+    PPOOL_HEADER Entry, Bad;
+    POOL_TYPE BasePoolType;
+    PPOOL_DESCRIPTOR PoolDesc;
+    KIRQL CurrentIrql, OldIrql;
+
+    if (!P || PAGE_ALIGN(P) == P)
+        return TRUE;
+
+    Entry = ((PPOOL_HEADER)P) - 1;
+
+    /* Fast lock-free check for the 99.9999% clean path. */
+    if (!ExpFindInconsistentPoolBlock(Entry))
+        return TRUE;
+
+    /*
+     * Another CPU splitting or coalescing blocks on the same page can make a
+     * lock-free read observe a neighbor header mid-update (and for PagedPool
+     * the owner of ExpPagedPoolMutex may even be preempted for >100 us).
+     * Re-verify under the pool lock when IRQL permits before reporting.
+     */
+    BasePoolType = MmDeterminePoolType(Entry) & BASE_POOL_TYPE_MASK;
+    PoolDesc = PoolVector[BasePoolType];
+    CurrentIrql = KeGetCurrentIrql();
+
+    if (PoolDesc &&
+        ((BasePoolType == NonPagedPool && CurrentIrql <= DISPATCH_LEVEL) ||
+         (BasePoolType == PagedPool && CurrentIrql <= APC_LEVEL)))
+    {
+        OldIrql = ExLockPool(PoolDesc);
+        Bad = ExpFindInconsistentPoolBlock(Entry);
+        if (Bad)
+            ExpDumpCorruptedPoolPage(Bad, Context, Caller);
+        ExUnlockPool(PoolDesc, OldIrql);
+
+        if (!Bad)
+            return TRUE;
+
+        ASSERT(FALSE);
+        return FALSE;
+    }
+
+    /* Fallback if called at elevated IRQL where the pool lock cannot be taken. */
+    KeMemoryBarrier();
+    KeStallExecutionProcessor(50);
+    Bad = ExpFindInconsistentPoolBlock(Entry);
+    if (!Bad)
+        return TRUE;
+
+    ExpDumpCorruptedPoolPage(Bad, Context, Caller);
+    ASSERT(FALSE);
+    return FALSE;
+}
+
 VOID
 NTAPI
 ExpCheckPoolHeader(IN PPOOL_HEADER Entry)
@@ -282,6 +450,7 @@ ExpCheckPoolHeader(IN PPOOL_HEADER Entry)
             DPRINT1("Entry BlockSize %lu, tag %.4s. NextEntry PreviousSize %lu, tag %.4s\n",
                     Entry->BlockSize, (char *)&Entry->PoolTag,
                     NextEntry->PreviousSize, (char *)&NextEntry->PoolTag);
+            ExpDumpCorruptedPoolPage(NextEntry, "ExpCheckPoolBlocks(Next.Prev!=Size)", _ReturnAddress());
             KeBugCheckEx(BAD_POOL_HEADER,
                          5,
                          (ULONG_PTR)NextEntry,
@@ -2089,8 +2258,8 @@ ExAllocatePoolWithTag(IN POOL_TYPE PoolType,
         // Try popping it from the per-CPU lookaside list
         //
         LookasideList = (PoolType == PagedPool) ?
-                         Prcb->PPPagedLookasideList[i - 1].P :
-                         Prcb->PPNPagedLookasideList[i - 1].P;
+                         ExpPerCpuPagedLookaside(Prcb, i - 1) :
+                         ExpPerCpuNPagedLookaside(Prcb, i - 1);
         LookasideList->TotalAllocates++;
         Entry = (PPOOL_HEADER)InterlockedPopEntrySList(&LookasideList->ListHead);
         if (!Entry)
@@ -2099,8 +2268,8 @@ ExAllocatePoolWithTag(IN POOL_TYPE PoolType,
             // We failed, try popping it from the global list
             //
             LookasideList = (PoolType == PagedPool) ?
-                             Prcb->PPPagedLookasideList[i - 1].L :
-                             Prcb->PPNPagedLookasideList[i - 1].L;
+                             &ExpSmallPagedPoolLookasideLists[i - 1] :
+                             &ExpSmallNPagedPoolLookasideLists[i - 1];
             LookasideList->TotalAllocates++;
             Entry = (PPOOL_HEADER)InterlockedPopEntrySList(&LookasideList->ListHead);
         }
@@ -2286,29 +2455,31 @@ ExAllocatePoolWithTag(IN POOL_TYPE PoolType,
 
             //
             // We have found an entry for this allocation, so set the pool type
-            // and release the lock since we're done
+            // and tag before releasing the lock since neighbors on the same
+            // page can be inspected by other CPUs immediately after unlock.
             //
+            BlockSize = Entry->BlockSize;
             Entry->PoolType = OriginalType + 1;
+            Entry->PoolTag = Tag;
             ExpCheckPoolBlocks(Entry);
             ExUnlockPool(PoolDesc, OldIrql);
 
             //
             // Increment required counters
             //
-            InterlockedExchangeAddSizeT(&PoolDesc->TotalBytes, Entry->BlockSize * POOL_BLOCK_SIZE);
+            InterlockedExchangeAddSizeT(&PoolDesc->TotalBytes, BlockSize * POOL_BLOCK_SIZE);
             InterlockedIncrement((PLONG)&PoolDesc->RunningAllocs);
 
             //
             // Track this allocation
             //
             ExpInsertPoolTracker(Tag,
-                                 Entry->BlockSize * POOL_BLOCK_SIZE,
+                                 BlockSize * POOL_BLOCK_SIZE,
                                  OriginalType);
 
             //
             // Return the pool allocation
             //
-            Entry->PoolTag = Tag;
             (POOL_FREE_BLOCK(Entry))->Flink = NULL;
             (POOL_FREE_BLOCK(Entry))->Blink = NULL;
             return POOL_FREE_BLOCK(Entry);
@@ -2383,11 +2554,12 @@ ExAllocatePoolWithTag(IN POOL_TYPE PoolType,
     }
 
     //
-    // Setup the entry data
+    // Setup the entry data before publishing FragmentEntry on the free lists
     //
     Entry->Ulong1 = 0;
     Entry->BlockSize = i;
     Entry->PoolType = OriginalType + 1;
+    Entry->PoolTag = Tag;
 
     //
     // This page will have two entries -- one for the allocation (which we just
@@ -2400,12 +2572,13 @@ ExAllocatePoolWithTag(IN POOL_TYPE PoolType,
     FragmentEntry->Ulong1 = 0;
     FragmentEntry->BlockSize = BlockSize;
     FragmentEntry->PreviousSize = i;
+    FragmentEntry->PoolTag = 0;
 
     //
     // Increment required counters
     //
     InterlockedIncrement((PLONG)&PoolDesc->TotalPages);
-    InterlockedExchangeAddSizeT(&PoolDesc->TotalBytes, Entry->BlockSize * POOL_BLOCK_SIZE);
+    InterlockedExchangeAddSizeT(&PoolDesc->TotalBytes, i * POOL_BLOCK_SIZE);
 
     //
     // Now check if enough free bytes remained for us to have a "full" entry,
@@ -2428,7 +2601,8 @@ ExAllocatePoolWithTag(IN POOL_TYPE PoolType,
         ExpCheckPoolLinks(POOL_FREE_BLOCK(FragmentEntry));
 
         //
-        // Release the pool lock
+        // Validate the page while still holding the pool lock: once unlocked,
+        // other CPUs can immediately split or coalesce FragmentEntry.
         //
         ExpCheckPoolBlocks(Entry);
         ExUnlockPool(PoolDesc, OldIrql);
@@ -2436,7 +2610,7 @@ ExAllocatePoolWithTag(IN POOL_TYPE PoolType,
     else
     {
         //
-        // Simply do a sanity check
+        // Simply do a sanity check (page is completely private to this thread)
         //
         ExpCheckPoolBlocks(Entry);
     }
@@ -2446,14 +2620,12 @@ ExAllocatePoolWithTag(IN POOL_TYPE PoolType,
     //
     InterlockedIncrement((PLONG)&PoolDesc->RunningAllocs);
     ExpInsertPoolTracker(Tag,
-                         Entry->BlockSize * POOL_BLOCK_SIZE,
+                         i * POOL_BLOCK_SIZE,
                          OriginalType);
 
     //
-    // And return the pool allocation
+    // Return the pool allocation (do NOT call ExpCheckPoolBlocks unlocked here)
     //
-    ExpCheckPoolBlocks(Entry);
-    Entry->PoolTag = Tag;
     return POOL_FREE_BLOCK(Entry);
 }
 
@@ -2734,8 +2906,8 @@ ExFreePoolWithTag(IN PVOID P,
         // Try pushing it into the per-CPU lookaside list
         //
         LookasideList = (PoolType == PagedPool) ?
-                         Prcb->PPPagedLookasideList[BlockSize - 1].P :
-                         Prcb->PPNPagedLookasideList[BlockSize - 1].P;
+                         ExpPerCpuPagedLookaside(Prcb, BlockSize - 1) :
+                         ExpPerCpuNPagedLookaside(Prcb, BlockSize - 1);
         LookasideList->TotalFrees++;
         if (ExQueryDepthSList(&LookasideList->ListHead) < LookasideList->Depth)
         {
@@ -2748,8 +2920,8 @@ ExFreePoolWithTag(IN PVOID P,
         // We failed, try to push it into the global lookaside list
         //
         LookasideList = (PoolType == PagedPool) ?
-                         Prcb->PPPagedLookasideList[BlockSize - 1].L :
-                         Prcb->PPNPagedLookasideList[BlockSize - 1].L;
+                         &ExpSmallPagedPoolLookasideLists[BlockSize - 1] :
+                         &ExpSmallNPagedPoolLookasideLists[BlockSize - 1];
         LookasideList->TotalFrees++;
         if (ExQueryDepthSList(&LookasideList->ListHead) < LookasideList->Depth)
         {

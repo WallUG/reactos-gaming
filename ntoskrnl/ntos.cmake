@@ -11,11 +11,28 @@ include_directories(
 add_definitions(
     -D_NTOSKRNL_
     -D_NTSYSTEM_
-    -DNTDDI_VERSION=0x05020400)
+    -DNTDDI_VERSION=${REACTOS_TARGET_NTDDI})
 
 if(NOT DEFINED NEWCC)
     set(NEWCC FALSE)
 endif()
+
+# The drivers of the WDDM 3.2 stack import routines newer than NT 6.0. They are
+# exported only for them: a driver may tell the system apart by its exports.
+set(_ntos_spec ${REACTOS_SOURCE_DIR}/ntoskrnl/ntoskrnl.spec)
+if(NT6_WDDM_LIBERNT)
+    set(_nt10_spec ${REACTOS_SOURCE_DIR}/ntoskrnl/nt10/nt10.spec)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${_ntos_spec} ${_nt10_spec})
+    file(READ ${_ntos_spec} _ntos_spec_text)
+    file(READ ${_nt10_spec} _nt10_spec_text)
+    set(_ntos_spec ${CMAKE_CURRENT_BINARY_DIR}/ntoskrnl_nt10.spec)
+    file(GENERATE OUTPUT ${_ntos_spec} CONTENT "${_ntos_spec_text}\n${_nt10_spec_text}")
+    list(APPEND SOURCE
+        ${REACTOS_SOURCE_DIR}/ntoskrnl/inbv/inbvgop.c
+        ${REACTOS_SOURCE_DIR}/ntoskrnl/nt10/ntosnt10.c)
+    set(NTOS_NT10_LIB ntoskrnl_nt10)
+endif()
+file(RELATIVE_PATH NTOSKRNL_SPEC ${CMAKE_CURRENT_SOURCE_DIR} ${_ntos_spec})
 
 if(NEWCC)
     add_definitions(-DNEWCC)
@@ -70,6 +87,7 @@ list(APPEND SOURCE
     ${REACTOS_SOURCE_DIR}/ntoskrnl/dbgk/dbgkobj.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/dbgk/dbgkutil.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/ex/atom.c
+    ${REACTOS_SOURCE_DIR}/ntoskrnl/ex/vistafuncs.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/ex/callback.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/ex/dbgctrl.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/ex/efi.c
@@ -156,6 +174,7 @@ list(APPEND SOURCE
     ${REACTOS_SOURCE_DIR}/ntoskrnl/io/pnpmgr/arb/arbport.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/io/pnpmgr/devaction.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/io/pnpmgr/devnode.c
+    ${REACTOS_SOURCE_DIR}/ntoskrnl/io/pnpmgr/devprop.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/io/pnpmgr/plugplay.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/io/pnpmgr/pnpdma.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/io/pnpmgr/pnpinit.c
@@ -288,7 +307,9 @@ list(APPEND SOURCE
     ${REACTOS_SOURCE_DIR}/ntoskrnl/ps/security.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/ps/state.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/ps/thread.c
+    ${REACTOS_SOURCE_DIR}/ntoskrnl/ps/userproc.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/ps/win32.c
+    ${REACTOS_SOURCE_DIR}/ntoskrnl/ps/wow64.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/rtl/libsupp.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/rtl/misc.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/se/access.c
@@ -318,6 +339,11 @@ if(DBG)
     list(APPEND SOURCE ${REACTOS_SOURCE_DIR}/ntoskrnl/se/debug.c)
 endif()
 
+# The rest is in sdk/cmake/ci.cmake
+if(NT6_DRIVER_SIGNING)
+    list(APPEND SOURCE ${REACTOS_SOURCE_DIR}/ntoskrnl/se/codeint.c)
+endif()
+
 list(APPEND ASM_SOURCE ${REACTOS_SOURCE_DIR}/ntoskrnl/ex/zw.S)
 
 if(ARCH STREQUAL "i386")
@@ -333,6 +359,7 @@ if(ARCH STREQUAL "i386")
         ${REACTOS_SOURCE_DIR}/ntoskrnl/config/i386/cmhardwr.c
         ${REACTOS_SOURCE_DIR}/ntoskrnl/kd64/i386/kdx86.c
         ${REACTOS_SOURCE_DIR}/ntoskrnl/ke/i386/abios.c
+        ${REACTOS_SOURCE_DIR}/ntoskrnl/ke/i386/chkstk.c
         ${REACTOS_SOURCE_DIR}/ntoskrnl/ke/i386/cpu.c
         ${REACTOS_SOURCE_DIR}/ntoskrnl/ke/i386/context.c
         ${REACTOS_SOURCE_DIR}/ntoskrnl/ke/i386/exp.c

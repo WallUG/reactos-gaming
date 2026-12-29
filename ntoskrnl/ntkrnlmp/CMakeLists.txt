@@ -2,7 +2,7 @@
 include(../ntos.cmake)
 
 include_directories(${REACTOS_SOURCE_DIR}/ntoskrnl)
-spec2def(ntkrnlmp.exe ../ntoskrnl.spec)
+spec2def(ntkrnlmp.exe ${NTOSKRNL_SPEC})
 
 if(MSVC_IDE)
     set_source_files_properties(${NTKRNLMP_ASM_SOURCE} PROPERTIES COMPILE_DEFINITIONS "CONFIG_SMP")
@@ -31,13 +31,16 @@ add_executable(ntkrnlmp
     ${CMAKE_CURRENT_BINARY_DIR}/ntkrnlmp.def)
 set_module_type(ntkrnlmp kernel)
 target_compile_definitions(ntkrnlmp PRIVATE CONFIG_SMP)
+if(NT6_I386_SHARE_THREADS)
+    target_compile_definitions(ntkrnlmp PRIVATE NT6_I386_SHARE_THREADS)
+endif()
 
 # dynamic analysis switches
 if(STACK_PROTECTOR)
     target_link_libraries(ntkrnlmp gcc_ssp_nt)
 endif()
 
-target_link_libraries(ntkrnlmp ntoskrnl_vista cportlib csq ${PSEH_LIB} arbiter cmlib ntlsalib rtl rtl_vista ${ROSSYM_LIB} libcntpr setjmp wdmguid poguid ioevent)
+target_link_libraries(ntkrnlmp ${NTOS_NT10_LIB} ntoskrnl_vista cportlib csq ${PSEH_LIB} arbiter cmlib ntlsalib rtl rtl_vista ${ROSSYM_LIB} libcntpr setjmp wdmguid poguid ioevent)
 add_importlibs(ntkrnlmp hal kdcom bootvid)
 add_pch(ntkrnlmp ${REACTOS_SOURCE_DIR}/ntoskrnl/include/ntoskrnl.h "${NTKRNLMP_PCH_SKIP_SOURCE}")
 add_dependencies(ntkrnlmp psdk asm)

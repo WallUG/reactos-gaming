@@ -1017,6 +1017,29 @@ HalDisableSystemInterrupt(IN ULONG Vector,
     _enable();
 }
 
+BOOLEAN
+NTAPI
+HalIsApicMode(
+    VOID)
+{
+    return FALSE;
+}
+
+BOOLEAN
+NTAPI
+HalRearmSystemInterrupt(
+    IN ULONG Vector)
+{
+    return TRUE;
+}
+
+VOID
+NTAPI
+HalStormMaskVector(
+    IN ULONG Vector)
+{
+}
+
 /*
  * @implemented
  */

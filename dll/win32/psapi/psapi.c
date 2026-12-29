@@ -457,18 +457,49 @@ EnumProcesses(DWORD *lpidProcess,
 }
 
 
-/*
- * @implemented
- */
-BOOL
-WINAPI
-EnumProcessModules(HANDLE hProcess,
-                   HMODULE *lphModule,
-                   DWORD cb,
-                   LPDWORD lpcbNeeded)
+/* The modules found so far, of the ones the caller has room for */
+typedef struct _MODULE_OUTPUT
+{
+    HMODULE *Modules;
+    DWORD Size;
+    DWORD Count;
+} MODULE_OUTPUT, *PMODULE_OUTPUT;
+
+static BOOL
+AddModule(IN OUT PMODULE_OUTPUT Output,
+          IN PVOID DllBase)
+{
+    /* Check if we can output module, do it if so */
+    if (Output->Count < Output->Size)
+    {
+        _SEH2_TRY
+        {
+            Output->Modules[Output->Count] = DllBase;
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            SetLastError(RtlNtStatusToDosError(_SEH2_GetExceptionCode()));
+            _SEH2_YIELD(return FALSE);
+        }
+        _SEH2_END;
+    }
+
+    if (++Output->Count > MAX_MODULES)
+    {
+        SetLastError(ERROR_INVALID_HANDLE);
+        return FALSE;
+    }
+
+    return TRUE;
+}
+
+/* The modules of the loader of our own mode */
+static BOOL
+AddNativeModules(IN HANDLE hProcess,
+                 IN BOOL SkipFirst,
+                 IN OUT PMODULE_OUTPUT Output)
 {
     NTSTATUS Status;
-    DWORD NbOfModules, Count;
     PPEB_LDR_DATA LoaderData;
     PLIST_ENTRY ListHead, ListEntry;
     PROCESS_BASIC_INFORMATION ProcInfo;
@@ -503,9 +534,6 @@ EnumProcessModules(HANDLE hProcess,
         return FALSE;
     }
 
-    NbOfModules = cb / sizeof(HMODULE);
-    Count = 0;
-
     /* Loop on the modules */
     while (ListEntry != ListHead)
     {
@@ -519,35 +547,119 @@ EnumProcessModules(HANDLE hProcess,
             return FALSE;
         }
 
-        /* Check if we can output module, do it if so */
-        if (Count < NbOfModules)
-        {
-            _SEH2_TRY
-            {
-                lphModule[Count] = CurrentModule.DllBase;
-            }
-            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-            {
-                SetLastError(RtlNtStatusToDosError(_SEH2_GetExceptionCode()));
-                _SEH2_YIELD(return FALSE);
-            }
-            _SEH2_END;
-        }
-
-        ++Count;
-        if (Count > MAX_MODULES)
-        {
-            SetLastError(ERROR_INVALID_HANDLE);
+        if (SkipFirst)
+            SkipFirst = FALSE;
+        else if (!AddModule(Output, CurrentModule.DllBase))
             return FALSE;
-        }
 
         /* Get to next listed module */
         ListEntry = CurrentModule.InLoadOrderLinks.Flink;
     }
 
+    return TRUE;
+}
+
+#ifdef _WIN64
+/* What the loader of a 32-bit process keeps, up to what is read from it */
+typedef struct
+{
+    LIST_ENTRY32 InLoadOrderLinks;
+    LIST_ENTRY32 InMemoryOrderLinks;
+    LIST_ENTRY32 InInitializationOrderLinks;
+    ULONG DllBase;
+} LDR_MODULE32;
+
+#define PEB32_LDR                       0x0C
+#define LDR32_LOAD_ORDER_MODULE_LIST    0x0C
+
+/* The modules of the 32-bit loader of a WoW64 process */
+static BOOL
+AddWow64Modules(IN HANDLE hProcess,
+                IN ULONG_PTR Peb32,
+                IN OUT PMODULE_OUTPUT Output)
+{
+    ULONG LoaderData, ListHead, ListEntry;
+    LDR_MODULE32 CurrentModule;
+
+    if (!ReadProcessMemory(hProcess, (PVOID)(Peb32 + PEB32_LDR), &LoaderData, sizeof(LoaderData), NULL))
+        return FALSE;
+
+    /* The 32-bit loader has not started */
+    if (!LoaderData)
+        return TRUE;
+
+    ListHead = LoaderData + LDR32_LOAD_ORDER_MODULE_LIST;
+    if (!ReadProcessMemory(hProcess, ULongToPtr(ListHead), &ListEntry, sizeof(ListEntry), NULL))
+        return FALSE;
+
+    while (ListEntry != ListHead)
+    {
+        if (!ReadProcessMemory(hProcess, ULongToPtr(ListEntry), &CurrentModule, sizeof(CurrentModule), NULL))
+            return FALSE;
+
+        if (!AddModule(Output, ULongToPtr(CurrentModule.DllBase)))
+            return FALSE;
+
+        ListEntry = CurrentModule.InLoadOrderLinks.Flink;
+    }
+
+    return TRUE;
+}
+#endif
+
+/*
+ * @implemented
+ */
+BOOL
+WINAPI
+EnumProcessModulesEx(HANDLE hProcess,
+                     HMODULE *lphModule,
+                     DWORD cb,
+                     LPDWORD lpcbNeeded,
+                     DWORD dwFilterFlag)
+{
+    MODULE_OUTPUT Output = { lphModule, cb / sizeof(HMODULE), 0 };
+#ifdef _WIN64
+    ULONG_PTR Peb32;
+    NTSTATUS Status;
+#endif
+
+    if (dwFilterFlag & ~LIST_MODULES_ALL)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+#ifdef _WIN64
+    Status = NtQueryInformationProcess(hProcess, ProcessWow64Information, &Peb32, sizeof(Peb32), NULL);
+    if (!NT_SUCCESS(Status))
+    {
+        SetLastError(RtlNtStatusToDosError(Status));
+        return FALSE;
+    }
+
+    if (Peb32 && (dwFilterFlag & LIST_MODULES_32BIT))
+    {
+        if (!AddWow64Modules(hProcess, Peb32, &Output))
+            return FALSE;
+    }
+
+    /* A 64-bit process has no 32-bit modules */
+    if (dwFilterFlag != LIST_MODULES_32BIT)
+    {
+        /* The executable is in both lists of a WoW64 process */
+        if (!AddNativeModules(hProcess, Output.Count != 0, &Output))
+            return FALSE;
+    }
+#else
+    /* A 32-bit caller only sees 32-bit modules, whatever it asks for */
+    if (!AddNativeModules(hProcess, FALSE, &Output))
+        return FALSE;
+#endif
+
     _SEH2_TRY
     {
-        *lpcbNeeded = Count * sizeof(HMODULE);
+        *lpcbNeeded = Output.Count * sizeof(HMODULE);
     }
     _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
     {
@@ -557,6 +669,20 @@ EnumProcessModules(HANDLE hProcess,
     _SEH2_END;
 
     return TRUE;
+}
+
+
+/*
+ * @implemented
+ */
+BOOL
+WINAPI
+EnumProcessModules(HANDLE hProcess,
+                   HMODULE *lphModule,
+                   DWORD cb,
+                   LPDWORD lpcbNeeded)
+{
+    return EnumProcessModulesEx(hProcess, lphModule, cb, lpcbNeeded, LIST_MODULES_DEFAULT);
 }
 
 

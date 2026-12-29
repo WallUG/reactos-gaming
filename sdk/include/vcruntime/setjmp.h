@@ -190,21 +190,22 @@ typedef struct __JUMP_BUFFER {
 #endif
 
 #ifdef USE_MINGW_SETJMP_TWO_ARGS
-#ifndef _INC_SETJMPEX
 #if defined(__x86_64)
-# define mingw_getsp() \
-  ({ void* value; __asm__ __volatile__("movq %%rsp, %[value]" : [value] "=r" (value)); value; })
+/* longjmp unwinds to this frame, so it must be the establisher frame that the unwinder
+   reports for the function, which is not the stack pointer when it has a SEH block. */
+# define mingw_getsp() __builtin_frame_address(0)
 #elif defined(_X86_)
 # define mingw_getsp() \
   ({ void* value; __asm__ __volatile__("movl %%esp, %[value]" : [value] "=r" (value)); value; })
 #endif
+#ifndef _INC_SETJMPEX
 #define setjmp(BUF) _setjmp((BUF),mingw_getsp())
-  int __MINGW_NOTHROW __cdecl _setjmp(jmp_buf _Buf,void *_Ctx);
+  int __MINGW_NOTHROW __cdecl _setjmp(jmp_buf _Buf,void *_Ctx) __attribute__((__returns_twice__));
 #else /* _INC_SETJMPEX */
 #undef setjmp
 #define setjmp(BUF) _setjmpex((BUF),mingw_getsp())
 #define setjmpex(BUF) _setjmpex((BUF),mingw_getsp())
-  int __MINGW_NOTHROW __cdecl _setjmpex(jmp_buf _Buf,void *_Ctx);
+  int __MINGW_NOTHROW __cdecl _setjmpex(jmp_buf _Buf,void *_Ctx) __attribute__((__returns_twice__));
 #endif /* _INC_SETJMPEX */
 #else /* !USE_MINGW_SETJMP_TWO_ARGS */
 #ifndef _INC_SETJMPEX

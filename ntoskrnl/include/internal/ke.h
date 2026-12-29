@@ -1,5 +1,19 @@
 #pragma once
 
+typedef struct _NT6_DIAG_TRAP
+{
+    ULONG Count3;
+    ULONG_PTR Eip3;
+    ULONG Cs3;
+    UCHAR Prev3;
+    ULONG_PTR Thread3;
+    ULONG Count2d;
+    ULONG_PTR Eip2d;
+    ULONG Service2d;
+} NT6_DIAG_TRAP;
+
+extern NT6_DIAG_TRAP Nt6DiagTrap[];
+
 /* INCLUDES *****************************************************************/
 
 #include "arch/ke.h"
@@ -11,9 +25,35 @@ extern "C"
 
 /* INTERNAL KERNEL TYPES ****************************************************/
 
+/*
+ * Datos del ultimo fallo de pagina, rellenados por KiTrap0EHandler.
+ * Se usan para el volcado de diagnostico que se hace en
+ * KiDispatchException: en el manejador de excepciones no se puede
+ * escribir nada por el puerto serie porque se rompe el contexto.
+ */
+typedef struct _KDBG_FAULT_INFO {
+    ULONG Valid;
+    ULONG Eip;
+    ULONG Eax;
+    ULONG Ebx;
+    ULONG Ecx;
+    ULONG Edx;
+    ULONG Esp;
+    ULONG ErrCode;
+    ULONG Cr2;
+} KDBG_FAULT_INFO, *PKDBG_FAULT_INFO;
+
+extern KDBG_FAULT_INFO KdbgLastFaultInfo;
+
+/* Kernel side of a WoW64 process (EPROCESS::Wow64Process) */
 typedef struct _WOW64_PROCESS
 {
-  PVOID Wow64;
+    PVOID Peb;                  /* the PEB32, below 2 GB */
+    USHORT Machine;             /* machine of the emulated image (IMAGE_FILE_MACHINE_I386) */
+    ULONG Ntdll32Base;          /* the i386 ntdll mapped into the process */
+    ULONG RtlUserThreadStart32; /* its RtlUserThreadStart, where 32-bit threads start */
+    ULONG StackReserve32;       /* the 32-bit stack sizes the image asks for */
+    ULONG StackCommit32;
 } WOW64_PROCESS, *PWOW64_PROCESS;
 
 typedef struct _KPROFILE_SOURCE_OBJECT
@@ -105,8 +145,8 @@ extern USHORT KeProcessorRevision;
 extern ULONG64 KeFeatureBits;
 extern KAFFINITY KeActiveProcessors;
 extern PKPRCB KiProcessorBlock[];
-#ifdef CONFIG_SMP
 extern ULONG KeMaximumProcessors;
+#ifdef CONFIG_SMP
 extern ULONG KeNumprocSpecified;
 extern ULONG KeBootprocSpecified;
 #endif
@@ -254,11 +294,37 @@ VOID
 FASTCALL
 KiDeferredReadyThread(IN PKTHREAD Thread);
 
+PLIST_ENTRY
+NTAPI
+KiRemoveQueue(
+    _Inout_ PKQUEUE Queue,
+    _In_ KPROCESSOR_MODE WaitMode,
+    _In_ BOOLEAN Alertable,
+    _In_opt_ PLARGE_INTEGER Timeout);
+
 PKTHREAD
 FASTCALL
 KiIdleSchedule(
     IN PKPRCB Prcb
 );
+
+/* The processors share the threads that are ready to run. Without it each thread
+   stays in the queue of its processor, even if another one is idle. */
+#if defined(CONFIG_SMP) && (defined(_M_AMD64) || defined(NT6_I386_SHARE_THREADS))
+#define KI_SHARE_READY_THREADS
+
+PKTHREAD
+FASTCALL
+KiStealReadyThread(
+    _Inout_ PKPRCB Prcb
+);
+
+VOID
+FASTCALL
+KiWakeIdleProcessor(
+    _In_ KAFFINITY Affinity
+);
+#endif
 
 VOID
 FASTCALL
@@ -817,6 +883,13 @@ VOID
 NTAPI
 KeFlushCurrentTb(VOID);
 
+VOID
+NTAPI
+KeFlushSingleTb(
+    IN PVOID VirtualAddress,
+    IN BOOLEAN AllProcessors
+);
+
 BOOLEAN
 NTAPI
 KeInvalidateAllCaches(VOID);
@@ -829,6 +902,20 @@ KeZeroPages(IN PVOID Address,
 BOOLEAN
 FASTCALL
 KeInvalidAccessAllowed(IN PVOID TrapInformation OPTIONAL);
+
+VOID
+FASTCALL
+KeRosDumpStackFrameArray(
+    IN PULONG_PTR Frames,
+    IN ULONG FrameCount
+);
+
+VOID
+NTAPI
+KeRosDumpException(
+    _In_ PEXCEPTION_RECORD Record,
+    _In_ PCONTEXT ContextRecord
+);
 
 VOID
 NTAPI
@@ -977,6 +1064,29 @@ VOID
 NTAPI
 KxThawExecution(
     VOID);
+
+#if defined(_M_IX86) && defined(CONFIG_SMP)
+VOID
+NTAPI
+KiFreezeTargetExecution(
+    _In_opt_ PKTRAP_FRAME TrapFrame,
+    _In_opt_ PKEXCEPTION_FRAME ExceptionFrame);
+
+VOID
+NTAPI
+KiPollFreezeExecution(
+    VOID);
+
+BOOLEAN
+NTAPI
+KiIsFreezeRecursive(
+    VOID);
+#elif defined(_M_AMD64)
+BOOLEAN
+NTAPI
+KiIsFreezeRecursive(
+    VOID);
+#endif
 
 BOOLEAN
 NTAPI

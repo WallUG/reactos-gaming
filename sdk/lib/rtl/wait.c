@@ -19,7 +19,7 @@
 typedef struct _RTLP_WAIT
 {
     HANDLE Object;
-    BOOLEAN CallbackInProgress;
+    LONG CallbackInProgress;
     HANDLE CancelEvent;
     LONG DeleteCount;
     HANDLE CompletionEvent;
@@ -47,7 +47,10 @@ Wait_thread_proc(LPVOID Arg)
     BOOLEAN alertable = (Wait->Flags & WT_EXECUTEINIOTHREAD) != 0;
     HANDLE handles[2] = { Wait->CancelEvent, Wait->Object };
     LARGE_INTEGER timeout;
+    LARGE_INTEGER zero;
     HANDLE completion_event;
+
+    zero.QuadPart = 0;
 
 //    TRACE("\n");
 
@@ -77,9 +80,17 @@ Wait_thread_proc(LPVOID Arg)
     //                Wait->Context );
                 TimerOrWaitFired = TRUE;
             }
-            Wait->CallbackInProgress = TRUE;
+            InterlockedExchange( &Wait->CallbackInProgress, TRUE );
+            if (NtWaitForSingleObject( Wait->CancelEvent, FALSE, &zero ) == STATUS_WAIT_0)
+            {
+                InterlockedExchange( &Wait->CallbackInProgress, FALSE );
+                break;
+            }
             Wait->Callback( Wait->Context, TimerOrWaitFired );
-            Wait->CallbackInProgress = FALSE;
+            InterlockedExchange( &Wait->CallbackInProgress, FALSE );
+
+            completion_event = InterlockedExchangePointer( &Wait->CompletionEvent, NULL );
+            if (completion_event) NtSetEvent( completion_event, NULL );
 
             if (Wait->Flags & WT_EXECUTEONLYONCE)
                 break;
@@ -88,7 +99,7 @@ Wait_thread_proc(LPVOID Arg)
             break;
     }
 
-    completion_event = Wait->CompletionEvent;
+    completion_event = InterlockedExchangePointer( &Wait->CompletionEvent, NULL );
     if (completion_event) NtSetEvent( completion_event, NULL );
 
     if (InterlockedIncrement( &Wait->DeleteCount ) == 2 )
@@ -208,38 +219,43 @@ RtlDeregisterWaitEx(HANDLE WaitHandle,
     //TRACE( "(%p)\n", WaitHandle );
 
     NtSetEvent( Wait->CancelEvent, NULL );
-    if (Wait->CallbackInProgress)
+
+    if (CompletionEvent == INVALID_HANDLE_VALUE)
     {
-        if (CompletionEvent != NULL)
+        HANDLE Event;
+
+        Status = NtCreateEvent( &Event,
+                                EVENT_ALL_ACCESS,
+                                NULL,
+                                NotificationEvent,
+                                FALSE );
+        if (Status != STATUS_SUCCESS)
+            return Status;
+
+        InterlockedExchangePointer( &Wait->CompletionEvent, Event );
+        if (InterlockedCompareExchange( &Wait->CallbackInProgress, FALSE, FALSE ) ||
+            InterlockedExchangePointer( &Wait->CompletionEvent, NULL ) == NULL)
         {
-            if (CompletionEvent == INVALID_HANDLE_VALUE)
-            {
-                Status = NtCreateEvent( &CompletionEvent,
-                                         EVENT_ALL_ACCESS,
-                                         NULL,
-                                         NotificationEvent,
-                                         FALSE );
-
-                if (Status != STATUS_SUCCESS)
-                    return Status;
-
-                (void)InterlockedExchangePointer( &Wait->CompletionEvent, CompletionEvent );
-
-                if (Wait->CallbackInProgress)
-                    NtWaitForSingleObject( CompletionEvent, FALSE, NULL );
-
-                NtClose( CompletionEvent );
-            }
-            else
-            {
-                (void)InterlockedExchangePointer( &Wait->CompletionEvent, CompletionEvent );
-
-                if (Wait->CallbackInProgress)
-                    Status = STATUS_PENDING;
-            }
+            NtWaitForSingleObject( Event, FALSE, NULL );
+        }
+        NtClose( Event );
+    }
+    else if (CompletionEvent != NULL)
+    {
+        InterlockedExchangePointer( &Wait->CompletionEvent, CompletionEvent );
+        if (InterlockedCompareExchange( &Wait->CallbackInProgress, FALSE, FALSE ) ||
+            InterlockedExchangePointer( &Wait->CompletionEvent, NULL ) == NULL)
+        {
+            Status = STATUS_PENDING;
         }
         else
-            Status = STATUS_PENDING;
+        {
+            NtSetEvent( CompletionEvent, NULL );
+        }
+    }
+    else if (InterlockedCompareExchange( &Wait->CallbackInProgress, FALSE, FALSE ))
+    {
+        Status = STATUS_PENDING;
     }
 
     if (InterlockedIncrement( &Wait->DeleteCount ) == 2 )

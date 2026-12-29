@@ -76,11 +76,14 @@ static BOOL SdbpMatchFileAttributes(PDB pdb, TAGID matching_file, PATTRINFO attr
         for (n = 0; n < attr_count; ++n)
         {
             PATTRINFO attr = attribs + n;
-            if (attr->flags == ATTRIBUTE_AVAILABLE && attr->type == tag)
+            if (attr->type == tag)
             {
                 DWORD dwval;
                 WCHAR* lpval;
                 QWORD qwval;
+
+                if (attr->flags != ATTRIBUTE_AVAILABLE)
+                    return FALSE;
                 switch (tag & TAG_TYPE_MASK)
                 {
                 case TAG_TYPE_DWORD:
@@ -102,10 +105,14 @@ static BOOL SdbpMatchFileAttributes(PDB pdb, TAGID matching_file, PATTRINFO attr
                     SHIM_WARN("Unhandled type 0x%x MATCHING_FILE\n", (tag & TAG_TYPE_MASK));
                     return FALSE;
                 }
+                break;
             }
         }
         if (n == attr_count)
-            SHIM_WARN("Unhandled tag %ws in MATCHING_FILE\n", SdbTagToString(tag));
+        {
+            SHIM_INFO("Tag %ws not available for this file\n", SdbTagToString(tag));
+            return FALSE;
+        }
     }
     return TRUE;
 }

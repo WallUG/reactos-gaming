@@ -23,12 +23,11 @@ KiSwapProcess(IN PKPROCESS NewProcess,
 {
     PKIPCR Pcr = (PKIPCR)KeGetPcr();
 #ifdef CONFIG_SMP
-    LONG SetMember;
+    LONG SetMember = (LONG)Pcr->SetMember;
 
-    /* Update active processor mask */
-    SetMember = (LONG)Pcr->SetMember;
-    InterlockedXor((PLONG)&NewProcess->ActiveProcessors, SetMember);
-    InterlockedXor((PLONG)&OldProcess->ActiveProcessors, SetMember);
+    /* Join the new process before loading its tables, and leave the old one only after */
+    if (NewProcess != OldProcess)
+        InterlockedOr((PLONG)&NewProcess->ActiveProcessors, SetMember);
 #endif
 
     /* Check for new LDT */
@@ -48,7 +47,12 @@ KiSwapProcess(IN PKPROCESS NewProcess,
     }
 
     /* Update CR3 */
-    __writecr3(NewProcess->DirectoryTableBase[0]);
+    __writecr3(NewProcess->DirectoryTableBase);
+
+#ifdef CONFIG_SMP
+    if (NewProcess != OldProcess)
+        InterlockedAnd((PLONG)&OldProcess->ActiveProcessors, ~SetMember);
+#endif
 
     /* Clear GS */
     Ke386SetGs(0);

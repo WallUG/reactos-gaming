@@ -37,6 +37,12 @@ EngpRegisterGraphicsDevice(
 NTSTATUS
 EngpUpdateGraphicsDeviceList(VOID);
 
+/* Open the registry key holding the device's DefaultSettings (the one read at boot).
+ * Returns NULL on failure; the caller closes it with ZwClose. */
+HKEY
+EngpOpenDisplaySettingsKey(
+    _In_ PGRAPHICS_DEVICE pGraphicsDevice);
+
 /* Read configuration of a graphics card from registry:
  * - pGraphicsDevice: instance of the graphics card
  * - pdm: on output, contains the values read in registry

@@ -206,6 +206,172 @@ PspDumpThreadInfoClassName(
 /*
  * @implemented
  */
+static
+NTSTATUS
+PspReferenceProcessForQuery(
+    _In_ HANDLE ProcessHandle,
+    _In_ BOOLEAN Limited,
+    _In_ KPROCESSOR_MODE PreviousMode,
+    _Out_ PEPROCESS *Process)
+{
+    NTSTATUS Status;
+
+    Status = ObReferenceObjectByHandle(ProcessHandle,
+                                       Limited ? PROCESS_QUERY_LIMITED_INFORMATION : PROCESS_QUERY_INFORMATION,
+                                       PsProcessType,
+                                       PreviousMode,
+                                       (PVOID*)Process,
+                                       NULL);
+    if (Limited && Status == STATUS_ACCESS_DENIED)
+    {
+        Status = ObReferenceObjectByHandle(ProcessHandle,
+                                           PROCESS_QUERY_INFORMATION,
+                                           PsProcessType,
+                                           PreviousMode,
+                                           (PVOID*)Process,
+                                           NULL);
+    }
+    return Status;
+}
+
+static
+NTSTATUS
+PspReferenceThreadForQuery(
+    _In_ HANDLE ThreadHandle,
+    _In_ BOOLEAN Limited,
+    _In_ KPROCESSOR_MODE PreviousMode,
+    _Out_ PETHREAD *Thread)
+{
+    NTSTATUS Status;
+
+    Status = ObReferenceObjectByHandle(ThreadHandle,
+                                       Limited ? THREAD_QUERY_LIMITED_INFORMATION : THREAD_QUERY_INFORMATION,
+                                       PsThreadType,
+                                       PreviousMode,
+                                       (PVOID*)Thread,
+                                       NULL);
+    if (Limited && Status == STATUS_ACCESS_DENIED)
+    {
+        Status = ObReferenceObjectByHandle(ThreadHandle,
+                                           THREAD_QUERY_INFORMATION,
+                                           PsThreadType,
+                                           PreviousMode,
+                                           (PVOID*)Thread,
+                                           NULL);
+    }
+    return Status;
+}
+
+
+#define PSP_PROCESS_HANDLE_TABLE_CLASS 58
+
+typedef struct _PSP_HANDLE_TABLE_QUERY
+{
+    PULONG Buffer;
+    ULONG Capacity;
+    ULONG Count;
+} PSP_HANDLE_TABLE_QUERY, *PPSP_HANDLE_TABLE_QUERY;
+
+static
+BOOLEAN
+NTAPI
+PspCollectHandleCallback(
+    _In_ PHANDLE_TABLE_ENTRY HandleTableEntry,
+    _In_ HANDLE Handle,
+    _In_ PVOID Context)
+{
+    PPSP_HANDLE_TABLE_QUERY Query = Context;
+
+    UNREFERENCED_PARAMETER(HandleTableEntry);
+
+    if (Query->Count < Query->Capacity)
+        Query->Buffer[Query->Count] = HandleToUlong(Handle);
+    Query->Count++;
+    return FALSE;
+}
+
+static
+NTSTATUS
+PspQueryProcessHandleTable(
+    _In_ HANDLE ProcessHandle,
+    _Out_writes_bytes_opt_(ProcessInformationLength) PVOID ProcessInformation,
+    _In_ ULONG ProcessInformationLength,
+    _Out_opt_ PULONG ReturnLength,
+    _In_ KPROCESSOR_MODE PreviousMode)
+{
+    PSP_HANDLE_TABLE_QUERY Query;
+    PEPROCESS Process;
+    PHANDLE_TABLE HandleTable;
+    NTSTATUS Status;
+    ULONG Length;
+
+    _SEH2_TRY
+    {
+        if (PreviousMode != KernelMode)
+        {
+            if (ProcessInformationLength)
+                ProbeForWrite(ProcessInformation, ProcessInformationLength, sizeof(ULONG));
+            if (ReturnLength)
+                ProbeForWriteUlong(ReturnLength);
+        }
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        _SEH2_YIELD(return _SEH2_GetExceptionCode());
+    }
+    _SEH2_END;
+
+    Status = ObReferenceObjectByHandle(ProcessHandle,
+                                       PROCESS_QUERY_INFORMATION,
+                                       PsProcessType,
+                                       PreviousMode,
+                                       (PVOID*)&Process,
+                                       NULL);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Query.Capacity = ProcessInformationLength / sizeof(ULONG);
+    Query.Count = 0;
+    Query.Buffer = NULL;
+    if (Query.Capacity)
+    {
+        Query.Buffer = ExAllocatePoolWithTag(PagedPool, Query.Capacity * sizeof(ULONG), 'hTsP');
+        if (!Query.Buffer)
+        {
+            ObDereferenceObject(Process);
+            return STATUS_INSUFFICIENT_RESOURCES;
+        }
+    }
+
+    HandleTable = ObReferenceProcessHandleTable(Process);
+    if (HandleTable)
+    {
+        ExEnumHandleTable(HandleTable, PspCollectHandleCallback, &Query, NULL);
+        ObDereferenceProcessHandleTable(Process);
+    }
+    ObDereferenceObject(Process);
+
+    Length = Query.Count * sizeof(ULONG);
+    Status = (Query.Count > Query.Capacity) ? STATUS_INFO_LENGTH_MISMATCH : STATUS_SUCCESS;
+
+    _SEH2_TRY
+    {
+        if (NT_SUCCESS(Status) && Length)
+            RtlCopyMemory(ProcessInformation, Query.Buffer, Length);
+        if (ReturnLength)
+            *ReturnLength = Length;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = _SEH2_GetExceptionCode();
+    }
+    _SEH2_END;
+
+    if (Query.Buffer)
+        ExFreePoolWithTag(Query.Buffer, 'hTsP');
+    return Status;
+}
+
 NTSTATUS
 NTAPI
 NtQueryInformationProcess(
@@ -222,6 +388,15 @@ NtQueryInformationProcess(
     ULONG Length = 0;
 
     PAGED_CODE();
+
+    if ((ULONG)ProcessInformationClass == PSP_PROCESS_HANDLE_TABLE_CLASS)
+    {
+        return PspQueryProcessHandleTable(ProcessHandle,
+                                          ProcessInformation,
+                                          ProcessInformationLength,
+                                          ReturnLength,
+                                          PreviousMode);
+    }
 
     /* Validate the information class */
     Status = DefaultQueryInfoBufferCheck(ProcessInformationClass,
@@ -272,12 +447,7 @@ NtQueryInformationProcess(
             Length = sizeof(PROCESS_BASIC_INFORMATION);
 
             /* Reference the process */
-            Status = ObReferenceObjectByHandle(ProcessHandle,
-                                               PROCESS_QUERY_INFORMATION,
-                                               PsProcessType,
-                                               PreviousMode,
-                                               (PVOID*)&Process,
-                                               NULL);
+            Status = PspReferenceProcessForQuery(ProcessHandle, TRUE, PreviousMode, &Process);
             if (!NT_SUCCESS(Status)) break;
 
             /* Protect writes with SEH */
@@ -324,12 +494,7 @@ NtQueryInformationProcess(
             Extended = (Length == sizeof(QUOTA_LIMITS_EX));
 
             /* Reference the process */
-            Status = ObReferenceObjectByHandle(ProcessHandle,
-                                               PROCESS_QUERY_INFORMATION,
-                                               PsProcessType,
-                                               PreviousMode,
-                                               (PVOID*)&Process,
-                                               NULL);
+            Status = PspReferenceProcessForQuery(ProcessHandle, TRUE, PreviousMode, &Process);
             if (!NT_SUCCESS(Status)) break;
 
             /* Indicate success */
@@ -409,12 +574,7 @@ NtQueryInformationProcess(
             Length = sizeof(IO_COUNTERS);
 
             /* Reference the process */
-            Status = ObReferenceObjectByHandle(ProcessHandle,
-                                               PROCESS_QUERY_INFORMATION,
-                                               PsProcessType,
-                                               PreviousMode,
-                                               (PVOID*)&Process,
-                                               NULL);
+            Status = PspReferenceProcessForQuery(ProcessHandle, TRUE, PreviousMode, &Process);
             if (!NT_SUCCESS(Status)) break;
 
             /* Query IO counters from the process */
@@ -454,12 +614,7 @@ NtQueryInformationProcess(
             Length = sizeof(KERNEL_USER_TIMES);
 
             /* Reference the process */
-            Status = ObReferenceObjectByHandle(ProcessHandle,
-                                               PROCESS_QUERY_INFORMATION,
-                                               PsProcessType,
-                                               PreviousMode,
-                                               (PVOID*)&Process,
-                                               NULL);
+            Status = PspReferenceProcessForQuery(ProcessHandle, TRUE, PreviousMode, &Process);
             if (!NT_SUCCESS(Status)) break;
 
             /* Protect writes with SEH */
@@ -537,12 +692,7 @@ NtQueryInformationProcess(
             Length = sizeof(ULONG);
 
             /* Reference the process */
-            Status = ObReferenceObjectByHandle(ProcessHandle,
-                                               PROCESS_QUERY_INFORMATION,
-                                               PsProcessType,
-                                               PreviousMode,
-                                               (PVOID*)&Process,
-                                               NULL);
+            Status = PspReferenceProcessForQuery(ProcessHandle, TRUE, PreviousMode, &Process);
             if (!NT_SUCCESS(Status)) break;
 
             /* Count the number of handles this process has */
@@ -581,12 +731,7 @@ NtQueryInformationProcess(
             Length = sizeof(PROCESS_SESSION_INFORMATION);
 
             /* Reference the process */
-            Status = ObReferenceObjectByHandle(ProcessHandle,
-                                               PROCESS_QUERY_INFORMATION,
-                                               PsProcessType,
-                                               PreviousMode,
-                                               (PVOID*)&Process,
-                                               NULL);
+            Status = PspReferenceProcessForQuery(ProcessHandle, TRUE, PreviousMode, &Process);
             if (!NT_SUCCESS(Status)) break;
 
             /* Enter SEH for write safety */
@@ -621,12 +766,7 @@ NtQueryInformationProcess(
             }
 
             /* Reference the process */
-            Status = ObReferenceObjectByHandle(ProcessHandle,
-                                               PROCESS_QUERY_INFORMATION,
-                                               PsProcessType,
-                                               PreviousMode,
-                                               (PVOID*)&Process,
-                                               NULL);
+            Status = PspReferenceProcessForQuery(ProcessHandle, TRUE, PreviousMode, &Process);
             if (!NT_SUCCESS(Status)) break;
 
             /* Enter SEH for write safety */
@@ -637,15 +777,15 @@ NtQueryInformationProcess(
                 VmCounters->VirtualSize = Process->VirtualSize;
                 VmCounters->PageFaultCount = Process->Vm.PageFaultCount;
                 VmCounters->PeakWorkingSetSize = Process->Vm.PeakWorkingSetSize;
-                VmCounters->WorkingSetSize = Process->Vm.WorkingSetSize;
+                VmCounters->WorkingSetSize = MmGetProcessWorkingSetSize(Process);
                 VmCounters->QuotaPeakPagedPoolUsage = Process->QuotaPeak[PsPagedPool];
                 VmCounters->QuotaPagedPoolUsage = Process->QuotaUsage[PsPagedPool];
                 VmCounters->QuotaPeakNonPagedPoolUsage = Process->QuotaPeak[PsNonPagedPool];
                 VmCounters->QuotaNonPagedPoolUsage = Process->QuotaUsage[PsNonPagedPool];
-                VmCounters->PagefileUsage = Process->QuotaUsage[PsPageFile] << PAGE_SHIFT;
-                VmCounters->PeakPagefileUsage = Process->QuotaPeak[PsPageFile] << PAGE_SHIFT;
-                //VmCounters->PrivateUsage = Process->CommitCharge << PAGE_SHIFT;
-                //
+                VmCounters->PagefileUsage = Process->CommitCharge << PAGE_SHIFT;
+                VmCounters->PeakPagefileUsage = Process->CommitChargePeak << PAGE_SHIFT;
+                if (ProcessInformationLength == sizeof(VM_COUNTERS_EX))
+                    ((PVM_COUNTERS_EX)VmCounters)->PrivateUsage = Process->CommitCharge << PAGE_SHIFT;
 
                 /* Set the return length */
                 Length = ProcessInformationLength;
@@ -714,12 +854,7 @@ NtQueryInformationProcess(
             Length = sizeof(ULONG);
 
             /* Reference the process */
-            Status = ObReferenceObjectByHandle(ProcessHandle,
-                                               PROCESS_QUERY_INFORMATION,
-                                               PsProcessType,
-                                               PreviousMode,
-                                               (PVOID*)&Process,
-                                               NULL);
+            Status = PspReferenceProcessForQuery(ProcessHandle, TRUE, PreviousMode, &Process);
             if (!NT_SUCCESS(Status)) break;
 
             /* Enter SEH for writing back data */
@@ -820,12 +955,7 @@ NtQueryInformationProcess(
             Length = sizeof(PROCESS_PRIORITY_CLASS);
 
             /* Reference the process */
-            Status = ObReferenceObjectByHandle(ProcessHandle,
-                                               PROCESS_QUERY_INFORMATION,
-                                               PsProcessType,
-                                               PreviousMode,
-                                               (PVOID*)&Process,
-                                               NULL);
+            Status = PspReferenceProcessForQuery(ProcessHandle, TRUE, PreviousMode, &Process);
             if (!NT_SUCCESS(Status)) break;
 
             /* Enter SEH for writing back data */
@@ -852,12 +982,7 @@ NtQueryInformationProcess(
             PUNICODE_STRING ImageName;
 
             /* Reference the process */
-            Status = ObReferenceObjectByHandle(ProcessHandle,
-                                               PROCESS_QUERY_INFORMATION,
-                                               PsProcessType,
-                                               PreviousMode,
-                                               (PVOID*)&Process,
-                                               NULL);
+            Status = PspReferenceProcessForQuery(ProcessHandle, TRUE, PreviousMode, &Process);
             if (!NT_SUCCESS(Status)) break;
 
             /* Get the image path */
@@ -911,13 +1036,7 @@ NtQueryInformationProcess(
             POBJECT_NAME_INFORMATION ObjectNameInformation;
 
             /* Reference the process */
-            Status = ObReferenceObjectByHandle(ProcessHandle,
-            // FIXME: Use PROCESS_QUERY_LIMITED_INFORMATION when implemented
-                                               PROCESS_QUERY_INFORMATION,
-                                               PsProcessType,
-                                               PreviousMode,
-                                               (PVOID*)&Process,
-                                               NULL);
+            Status = PspReferenceProcessForQuery(ProcessHandle, TRUE, PreviousMode, &Process);
             if (!NT_SUCCESS(Status))
             {
                 break;
@@ -1263,50 +1382,17 @@ NtQueryInformationProcess(
             Length = sizeof(ULONG_PTR);
 
             /* Reference the process */
-            Status = ObReferenceObjectByHandle(ProcessHandle,
-                                               PROCESS_QUERY_INFORMATION,
-                                               PsProcessType,
-                                               PreviousMode,
-                                               (PVOID*)&Process,
-                                               NULL);
+            Status = PspReferenceProcessForQuery(ProcessHandle, TRUE, PreviousMode, &Process);
             if (!NT_SUCCESS(Status)) break;
 
-#if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
+#ifdef BUILD_WOW64_ENABLED
             /* Make sure the process isn't dying */
             if (ExAcquireRundownProtection(&Process->RundownProtect))
             {
-                /* FIXME: A two-part hack: delay setting Process->Wow64Process,
-                   so 64-bit NTDLL can use IO to init stuff. */
-                if (IS_WOW64_PROCESS_INITIALIZING(Process))
+                /* The address of the PEB32 of a WoW64 process, 0 for a native one */
+                if (Process->Wow64Process)
                 {
-                    PsChargeProcessNonPagedPoolQuota(Process, sizeof(WOW64_PROCESS));
-                    Process->Wow64Process = ExAllocatePoolWithTag(NonPagedPool, sizeof(WOW64_PROCESS), TAG_PS_WOW64);
-                    if (!Process->Wow64Process)
-                    {
-                        PsReturnProcessNonPagedPoolQuota(Process, sizeof(WOW64_PROCESS));
-
-                        Status = STATUS_NO_MEMORY;
-                        Process->Wow64Process = UlongToPtr(1);
-                    }
-                    else
-                    {
-                        Process->Wow64Process->Wow64 = (PVOID)((ULONG_PTR)(Process->Peb) + ROUND_TO_PAGES(sizeof(PEB)));
-                    }
-                }
-
-                /* Get the WOW64 process structure */
-                if (Process->Wow64Process == NULL)
-                {
-                    Wow64 = 0;
-                }
-                /* FIXME */
-                else if (IS_WOW64_PROCESS_INITIALIZING(Process))
-                {
-                    Wow64 = TRUE;
-                }
-                else
-                {
-                    Wow64 = (ULONG_PTR)Process->Wow64Process->Wow64;
+                    Wow64 = (ULONG_PTR)Process->Wow64Process->Peb;
                 }
 
                 /* Release the lock */
@@ -2323,8 +2409,8 @@ NtSetInformationThread(
     if (!NT_SUCCESS(Status))
     {
 #if DBG
-        DPRINT1("NtSetInformationThread(ThreadInformationClass: %s): Class validation failed! (Status: 0x%lx)\n",
-                PspDumpThreadInfoClassName(ThreadInformationClass), Status);
+        DPRINT("NtSetInformationThread(ThreadInformationClass: %s): Class validation failed! (Status: 0x%lx)\n",
+               PspDumpThreadInfoClassName(ThreadInformationClass), Status);
 #endif
         return Status;
     }
@@ -2502,7 +2588,7 @@ NtSetInformationThread(
                 break;
 
             /* Get the process */
-            Process = Thread->ThreadsProcess;
+            Process = THREAD_TO_PROCESS(Thread);
 
             /* Try to acquire rundown */
             if (ExAcquireRundownProtection(&Process->RundownProtect))
@@ -2778,7 +2864,7 @@ NtSetInformationThread(
             }
 
             /* Get the process */
-            Process = Thread->ThreadsProcess;
+            Process = THREAD_TO_PROCESS(Thread);
 
             /* Loop the threads */
             ProcThread = PsGetNextProcessThread(Process, NULL);
@@ -2883,6 +2969,57 @@ NtSetInformationThread(
             ObDereferenceObject(Thread);
             break;
         }
+
+#ifdef BUILD_WOW64_ENABLED
+        /* The 32-bit context of a thread of a WoW64 process */
+        case ThreadWow64Context:
+        {
+            WOW64_I386_CONTEXT Wow64Context;
+            PVOID XState = NULL;
+
+            if (ThreadInformationLength != sizeof(Wow64Context))
+            {
+                Status = STATUS_INFO_LENGTH_MISMATCH;
+                break;
+            }
+
+            _SEH2_TRY
+            {
+                Wow64Context = *(PWOW64_I386_CONTEXT)ThreadInformation;
+            }
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            {
+                Status = _SEH2_GetExceptionCode();
+            }
+            _SEH2_END;
+            if (!NT_SUCCESS(Status))
+                break;
+
+            Status = ObReferenceObjectByHandle(ThreadHandle,
+                                               THREAD_SET_CONTEXT,
+                                               PsThreadType,
+                                               PreviousMode,
+                                               (PVOID*)&Thread,
+                                               NULL);
+            if (!NT_SUCCESS(Status))
+                break;
+
+            /* The extended state (YMM registers) is where the CONTEXT_EX after the context says */
+            if ((Wow64Context.ContextFlags & WOW64_I386_CONTEXT_XSTATE) == WOW64_I386_CONTEXT_XSTATE)
+            {
+                Status = PspCaptureXStateContext((PCONTEXT_EX)((PWOW64_I386_CONTEXT)ThreadInformation + 1),
+                                                 PreviousMode,
+                                                 TRUE,
+                                                 &XState);
+            }
+
+            if (NT_SUCCESS(Status))
+                Status = PspGetSetWow64Context(Thread, &Wow64Context, XState, TRUE);
+            PspCompleteXStateContext(XState, FALSE);
+            ObDereferenceObject(Thread);
+            break;
+        }
+#endif
 
         case ThreadHideFromDebugger:
         {
@@ -3071,14 +3208,12 @@ NtQueryInformationThread(
             }
 
             /* Reference the thread */
-            Status = ObReferenceObjectByHandle(ThreadHandle,
-                                               Access,
-                                               PsThreadType,
-                                               PreviousMode,
-                                               (PVOID*)&Thread,
-                                               NULL);
+            Status = PspReferenceThreadForQuery(ThreadHandle, TRUE, PreviousMode, &Thread);
             if (!NT_SUCCESS(Status))
                 break;
+
+            /* Query base priority outside SEH so kernel locks/IRQL are never unwound by user buffer SEH */
+            KPRIORITY BasePriority = KeQueryBasePriorityThread(&Thread->Tcb);
 
             /* Protect writes with SEH */
             _SEH2_TRY
@@ -3089,7 +3224,7 @@ NtQueryInformationThread(
                 ThreadBasicInfo->ClientId = Thread->Cid;
                 ThreadBasicInfo->AffinityMask = Thread->Tcb.Affinity;
                 ThreadBasicInfo->Priority = Thread->Tcb.Priority;
-                ThreadBasicInfo->BasePriority = KeQueryBasePriorityThread(&Thread->Tcb);
+                ThreadBasicInfo->BasePriority = BasePriority;
             }
             _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
             {
@@ -3118,12 +3253,7 @@ NtQueryInformationThread(
             }
 
             /* Reference the thread */
-            Status = ObReferenceObjectByHandle(ThreadHandle,
-                                               Access,
-                                               PsThreadType,
-                                               PreviousMode,
-                                               (PVOID*)&Thread,
-                                               NULL);
+            Status = PspReferenceThreadForQuery(ThreadHandle, TRUE, PreviousMode, &Thread);
             if (!NT_SUCCESS(Status))
                 break;
 
@@ -3260,9 +3390,9 @@ NtQueryInformationThread(
             _SEH2_TRY
             {
                 /* Return whether or not we are the last thread */
-                *(PULONG)ThreadInformation = ((Thread->ThreadsProcess->
+                *(PULONG)ThreadInformation = ((THREAD_TO_PROCESS(Thread)->
                                                ThreadListHead.Flink->Flink ==
-                                               &Thread->ThreadsProcess->
+                                               &THREAD_TO_PROCESS(Thread)->
                                                ThreadListHead) ?
                                               TRUE : FALSE);
             }
@@ -3292,12 +3422,7 @@ NtQueryInformationThread(
             }
 
             /* Reference the thread */
-            Status = ObReferenceObjectByHandle(ThreadHandle,
-                                               Access,
-                                               PsThreadType,
-                                               PreviousMode,
-                                               (PVOID*)&Thread,
-                                               NULL);
+            Status = PspReferenceThreadForQuery(ThreadHandle, TRUE, PreviousMode, &Thread);
             if (!NT_SUCCESS(Status))
                 break;
 
@@ -3366,12 +3491,7 @@ NtQueryInformationThread(
             }
 
             /* Reference the thread */
-            Status = ObReferenceObjectByHandle(ThreadHandle,
-                                               Access,
-                                               PsThreadType,
-                                               PreviousMode,
-                                               (PVOID*)&Thread,
-                                               NULL);
+            Status = PspReferenceThreadForQuery(ThreadHandle, TRUE, PreviousMode, &Thread);
             if (!NT_SUCCESS(Status))
                 break;
 
@@ -3389,6 +3509,75 @@ NtQueryInformationThread(
             ObDereferenceObject(Thread);
             break;
         }
+
+#ifdef BUILD_WOW64_ENABLED
+        /* The 32-bit context of a thread of a WoW64 process */
+        case ThreadWow64Context:
+        {
+            WOW64_I386_CONTEXT Wow64Context;
+            NTSTATUS XStateStatus = STATUS_SUCCESS;
+            PVOID XState = NULL;
+
+            Length = sizeof(Wow64Context);
+            if (ThreadInformationLength != Length)
+            {
+                Status = STATUS_INFO_LENGTH_MISMATCH;
+                break;
+            }
+
+            Status = ObReferenceObjectByHandle(ThreadHandle,
+                                               THREAD_GET_CONTEXT,
+                                               PsThreadType,
+                                               PreviousMode,
+                                               (PVOID*)&Thread,
+                                               NULL);
+            if (!NT_SUCCESS(Status))
+                break;
+
+            /* The caller says which parts it wants */
+            _SEH2_TRY
+            {
+                Wow64Context.ContextFlags = ((PWOW64_I386_CONTEXT)ThreadInformation)->ContextFlags;
+            }
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            {
+                Status = _SEH2_GetExceptionCode();
+            }
+            _SEH2_END;
+
+            if (NT_SUCCESS(Status) &&
+                ((Wow64Context.ContextFlags & WOW64_I386_CONTEXT_XSTATE) == WOW64_I386_CONTEXT_XSTATE))
+            {
+                Status = PspCaptureXStateContext((PCONTEXT_EX)((PWOW64_I386_CONTEXT)ThreadInformation + 1),
+                                                 PreviousMode,
+                                                 FALSE,
+                                                 &XState);
+            }
+
+            if (NT_SUCCESS(Status))
+                Status = PspGetSetWow64Context(Thread, &Wow64Context, XState, FALSE);
+
+            /* An area too small for what the thread uses still gets the rest of the context */
+            XStateStatus = PspCompleteXStateContext(XState, NT_SUCCESS(Status));
+
+            if (NT_SUCCESS(Status))
+            {
+                _SEH2_TRY
+                {
+                    *(PWOW64_I386_CONTEXT)ThreadInformation = Wow64Context;
+                }
+                _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+                {
+                    Status = _SEH2_GetExceptionCode();
+                }
+                _SEH2_END;
+            }
+            if (NT_SUCCESS(Status)) Status = XStateStatus;
+
+            ObDereferenceObject(Thread);
+            break;
+        }
+#endif
 
 #if (NTDDI_VERSION >= NTDDI_VISTA)
         case ThreadHideFromDebugger:
@@ -3480,12 +3669,7 @@ NtQueryInformationThread(
             }
 
             /* Reference the thread */
-            Status = ObReferenceObjectByHandle(ThreadHandle,
-                                               Access,
-                                               PsThreadType,
-                                               PreviousMode,
-                                               (PVOID*)&Thread,
-                                               NULL);
+            Status = PspReferenceThreadForQuery(ThreadHandle, TRUE, PreviousMode, &Thread);
             if (!NT_SUCCESS(Status))
                 break;
 

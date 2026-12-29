@@ -60,6 +60,8 @@ struct wgl_dc_data
 
     /* ICD */
     struct ICD_Data* icd_data;
+    /* The one that describes its formats, also for a software-only HDC */
+    struct ICD_Data* format_icd_data;
     INT nb_icd_formats;
 
     /* Software implementation */
@@ -80,6 +82,8 @@ IntGetCurrentDispatchTable(void)
 {
     return (GLDISPATCHTABLE*)NtCurrentTeb()->glTable;
 }
+
+const GLDISPATCHTABLE* IntGetNoContextDispatchTable(void);
 
 FORCEINLINE
 void

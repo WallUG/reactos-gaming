@@ -1196,7 +1196,7 @@ IntResolveDesktop(
                                     ExDesktopObjectType,
                                     UserMode,
                                     NULL,
-                                    DESKTOP_ALL_ACCESS,
+                                    MAXIMUM_ALLOWED,
                                     NULL,
                                     (PHANDLE)&hDesktop);
         if (!NT_SUCCESS(Status))
@@ -1308,7 +1308,7 @@ IntGetDesktopObjectHandle(PDESKTOP DesktopObject)
         Status = ObOpenObjectByPointer(DesktopObject,
                                        0,
                                        NULL,
-                                       0,
+                                       MAXIMUM_ALLOWED,
                                        ExDesktopObjectType,
                                        UserMode,
                                        (PHANDLE)&hDesk);
@@ -1468,15 +1468,6 @@ DesktopWindowProc(PWND Wnd, UINT Msg, WPARAM wParam, LPARAM lParam, LRESULT *lRe
             return TRUE;
 
         case WM_CREATE:
-        {
-            /* Save process and thread IDs */
-            ULONG Value;
-            Value = HandleToULong(PsGetCurrentProcessId());
-            co_UserSetWindowLong(UserHMGetHandle(Wnd), DT_GWL_PROCESSID, Value, FALSE);
-            Value = HandleToULong(PsGetCurrentThreadId());
-            co_UserSetWindowLong(UserHMGetHandle(Wnd), DT_GWL_THREADID, Value, FALSE);
-            __fallthrough;
-        }
         case WM_CLOSE:
             return TRUE;
 
@@ -1523,8 +1514,13 @@ DesktopWindowProc(PWND Wnd, UINT Msg, WPARAM wParam, LPARAM lParam, LRESULT *lRe
             PWINDOWPOS pWindowPos = (PWINDOWPOS)lParam;
             if ((pWindowPos->flags & SWP_SHOWWINDOW) != 0)
             {
-                HDESK hdesk = UserOpenInputDesktop(0, FALSE, DESKTOP_ALL_ACCESS);
-                IntSetThreadDesktop(hdesk, FALSE);
+                PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
+                if (pti && IsListEmpty(&pti->WindowListHead))
+                {
+                    HDESK hdesk = UserOpenInputDesktop(0, FALSE, DESKTOP_ALL_ACCESS);
+                    if (hdesk && !IntSetThreadDesktop(hdesk, FALSE))
+                        ObCloseHandle(hdesk, UserMode);
+                }
             }
             break;
         }
@@ -1877,6 +1873,8 @@ IntPaintDesktop(HDC hDC)
     if (!InSafeMode)
     {
         DesktopBrush = (HBRUSH)WndDesktop->pcls->hbrBackground;
+        if (DesktopBrush && DesktopBrush <= (HBRUSH)(COLOR_MENUBAR + 1))
+            DesktopBrush = IntGetSysColorBrush(HandleToUlong(DesktopBrush) - 1);
 
         /*
          * Paint desktop background
@@ -3289,7 +3287,7 @@ IntMapDesktopView(IN PDESKTOP pdesk)
     Status = MmMapViewOfSection(pdesk->hsectionDesktop,
                                 PsGetCurrentProcess(),
                                 &UserBase,
-                                0,
+                                W32kUserZeroBits(PsGetCurrentProcess()),
                                 0,
                                 &Offset,
                                 &ViewSize,

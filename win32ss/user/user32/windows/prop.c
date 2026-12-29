@@ -33,6 +33,15 @@
 
 /* INTERNAL FUNCTIONS ********************************************************/
 
+#ifdef WOW64_I386_RUNTIME
+/* The list hangs from a native window */
+HANDLE
+FASTCALL
+UserGetProp(HWND hWnd, ATOM Atom, BOOLEAN SystemProp)
+{
+  return (HANDLE)NtUserCallHwndParam(hWnd, Atom | (SystemProp ? ROS_GETPROP_SYSTEM : 0), HWNDPARAM_ROUTINE_ROS_GETPROP);
+}
+#else
 HANDLE
 FASTCALL
 IntGetProp(HWND hWnd, ATOM Atom, BOOLEAN SystemProp)
@@ -69,6 +78,7 @@ UserGetProp(HWND hWnd, ATOM Atom, BOOLEAN SystemProp)
   Prop = IntGetProp(hWnd, Atom, SystemProp);
   return Prop ? Prop->Data : NULL;
 }
+#endif
 
 /* FUNCTIONS *****************************************************************/
 
@@ -375,8 +385,6 @@ HANDLE WINAPI
 GetPropW(HWND hWnd, LPCWSTR lpString)
 {
   ATOM Atom;
-  HANDLE Data = NULL;
-  PPROPERTY Prop;
   if (HIWORD(lpString))
   {
      Atom = GlobalFindAtomW(lpString);
@@ -385,9 +393,7 @@ GetPropW(HWND hWnd, LPCWSTR lpString)
   {
      Atom = LOWORD((DWORD_PTR)lpString);
   }
-  Prop = IntGetProp(hWnd, Atom, FALSE);
-  if (Prop != NULL) Data = Prop->Data;
-  return Data;
+  return UserGetProp(hWnd, Atom, FALSE);
 }
 
 

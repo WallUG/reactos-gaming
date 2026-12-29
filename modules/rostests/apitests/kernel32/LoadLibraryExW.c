@@ -26,8 +26,23 @@ typedef DWORD (WINAPI *LPGETVERSION)();
 
 VOID _TestVesion(HANDLE dll, DWORD ExpectedVersion, int line)
 {
-    LPGETVERSION proc = (LPGETVERSION)GetProcAddress(dll, "GetVersion");
-    DWORD version = proc();
+    LPGETVERSION proc;
+    DWORD version;
+
+    if (dll == NULL)
+    {
+        ok_(__FILE__, line)(0, "The library was not loaded\n");
+        return;
+    }
+
+    proc = (LPGETVERSION)GetProcAddress(dll, "GetVersion");
+    if (proc == NULL)
+    {
+        ok_(__FILE__, line)(0, "GetProcAddress(GetVersion) failed\n");
+        return;
+    }
+
+    version = proc();
     ok_(__FILE__, line)(version == ExpectedVersion, "Got version %lu, expected %lu\n", version, ExpectedVersion);
 }
 

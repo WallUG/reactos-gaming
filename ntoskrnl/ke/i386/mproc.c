@@ -31,6 +31,18 @@ typedef struct _AP_SETUP_STACK
     PVOID KxLoaderBlock;
 } AP_SETUP_STACK, *PAP_SETUP_STACK; // Note: expected layout only for 32-bit x86
 
+extern UCHAR KiDoubleFaultTSS[];
+extern UCHAR KiNMITSS[];
+
+PAPINFO KiApInfoBlock[32] = {0};
+
+typedef struct _KI_AP_INIT
+{
+    PVOID Thread;
+    PVOID KernelStack;
+} KI_AP_INIT, *PKI_AP_INIT;
+extern KI_AP_INIT KiApInitBlock[32];
+
 /* FUNCTIONS *****************************************************************/
 
 CODE_SEG("INIT")
@@ -61,6 +73,9 @@ KeStartAllProcessors(VOID)
     /* Start ProcessorCount at 1 because we already have the boot CPU */
     for (ProcessorCount = 1; ProcessorCount < MaximumProcessors; ++ProcessorCount)
     {
+        if (KeActiveProcessors & (1UL << ProcessorCount))
+            continue;
+
         KernelStack = NULL;
         DPCStack = NULL;
 
@@ -69,6 +84,12 @@ KeStartAllProcessors(VOID)
         if (!APInfo)
             break;
         ASSERT(ALIGN_DOWN_POINTER_BY(APInfo, PAGE_SIZE) == APInfo);
+
+        APInfo->Thread.Tcb.ApcState.Process = &KiInitialProcess.Pcb;
+        APInfo->Thread.Tcb.ApcStateIndex = OriginalApcEnvironment;
+
+        if (ProcessorCount < 32)
+            KiApInfoBlock[ProcessorCount] = APInfo;
 
         KernelStack = MmCreateKernelStack(FALSE, 0);
         if (!KernelStack)
@@ -102,11 +123,16 @@ KeStartAllProcessors(VOID)
         // Clear TSS Busy flag (aka set the type to "TSS (Available)")
         KiGetGdtEntry(&APInfo->Gdt, KGDT_TSS)->HighWord.Bits.Type = I386_TSS;
 
-        APInfo->TssDoubleFault.Esp0 = (ULONG_PTR)&APInfo->NMIStackData;
-        APInfo->TssDoubleFault.Esp = (ULONG_PTR)&APInfo->NMIStackData;
+        RtlCopyMemory(&APInfo->TssDoubleFault, KiDoubleFaultTSS, sizeof(KTSS));
+        RtlCopyMemory(&APInfo->TssNMI, KiNMITSS, sizeof(KTSS));
+        APInfo->TssDoubleFault.Esp0 = (ULONG_PTR)&APInfo->NMIStackData + sizeof(APInfo->NMIStackData);
+        APInfo->TssDoubleFault.Esp = (ULONG_PTR)&APInfo->NMIStackData + sizeof(APInfo->NMIStackData);
 
-        APInfo->TssNMI.Esp0 = (ULONG_PTR)&APInfo->NMIStackData;
-        APInfo->TssNMI.Esp = (ULONG_PTR)&APInfo->NMIStackData;
+        APInfo->TssNMI.Esp0 = (ULONG_PTR)&APInfo->NMIStackData + sizeof(APInfo->NMIStackData);
+        APInfo->TssNMI.Esp = (ULONG_PTR)&APInfo->NMIStackData + sizeof(APInfo->NMIStackData);
+
+        RtlCopyMemory(&APInfo->Tss, KeGetPcr()->TSS, sizeof(KTSS));
+        APInfo->Tss.Esp0 = (ULONG_PTR)KernelStack;
 
         // Fill the processor state
         PKPROCESSOR_STATE ProcessorState = &APInfo->Pcr.Prcb->ProcessorState;
@@ -140,34 +166,53 @@ KeStartAllProcessors(VOID)
 
         // Update the LOADER_PARAMETER_BLOCK structure for the new processor
         KeLoaderBlock->KernelStack = (ULONG_PTR)KernelStack;
-        KeLoaderBlock->Prcb = (ULONG_PTR)&APInfo->Pcr.Prcb;
-        KeLoaderBlock->Thread = (ULONG_PTR)&APInfo->Pcr.Prcb->IdleThread;
+        KeLoaderBlock->Prcb = (ULONG_PTR)&APInfo->Pcr.PrcbData;
+        KeLoaderBlock->Thread = (ULONG_PTR)&APInfo->Thread;
+
+        if (ProcessorCount < 32)
+        {
+            KiApInitBlock[ProcessorCount].Thread = (PVOID)&APInfo->Thread;
+            KiApInitBlock[ProcessorCount].KernelStack = KernelStack;
+        }
 
         // Start the CPU
         DPRINT("Attempting to Start a CPU with number: %lu\n", ProcessorCount);
         if (!HalStartNextProcessor(KeLoaderBlock, ProcessorState))
         {
+            if (ProcessorCount < 32)
+                KiApInfoBlock[ProcessorCount] = NULL;
             break;
         }
 
-        // And wait for it to start
-        while (KeLoaderBlock->Prcb != 0)
         {
-            //TODO: Add a time out so we don't wait forever
-            KeMemoryBarrier();
-            YieldProcessor();
+            ULONG Spin = 0;
+            while (KeLoaderBlock->Prcb != 0)
+            {
+                KeMemoryBarrier();
+                YieldProcessor();
+                if (++Spin > 200000000UL)
+                {
+                    DPRINT1("KeStartAllProcessors: CPU%lu never signaled, continuing degraded\n",
+                            ProcessorCount);
+                    break;
+                }
+            }
         }
     }
 
     // The last CPU didn't start - clean the data
     ProcessorCount--;
 
-    if (APInfo)
-        ExFreePoolWithTag(APInfo, TAG_KERNEL);
-    if (KernelStack)
-        MmDeleteKernelStack(KernelStack, FALSE);
-    if (DPCStack)
-        MmDeleteKernelStack(DPCStack, FALSE);
-
     DPRINT1("KeStartAllProcessors: Successful AP startup count is %lu\n", ProcessorCount);
+}
+
+PKIDTENTRY
+NTAPI
+KiGetApIdt(IN ULONG Cpu)
+{
+    if (Cpu == 0 || Cpu >= 32)
+        return NULL;
+    if (!KiApInfoBlock[Cpu])
+        return NULL;
+    return &KiApInfoBlock[Cpu]->Idt[0];
 }

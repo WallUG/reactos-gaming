@@ -662,7 +662,6 @@ Imm32DestroyInputContext(HIMC hIMC, HKL hKL, BOOL bKeep)
     PIMEDPI pImeDpi;
     LPINPUTCONTEXTDX pIC;
     PCLIENTIMC pClientImc;
-    PIMC pIMC;
 
     if (hIMC == NULL)
         return FALSE;
@@ -673,17 +672,13 @@ Imm32DestroyInputContext(HIMC hIMC, HKL hKL, BOOL bKeep)
         return FALSE;
     }
 
-    pIMC = ValidateHandle(hIMC, TYPE_INPUTCONTEXT);
-    if (IS_NULL_UNEXPECTEDLY(pIMC))
-        return FALSE;
-
-    if (pIMC->head.pti != Imm32CurrentPti())
+    if (NtUserQueryInputContext(hIMC, QIC_INPUTTHREADID) != GetCurrentThreadId())
     {
         ERR("Thread mismatch\n");
         return FALSE;
     }
 
-    pClientImc = (PCLIENTIMC)pIMC->dwClientImcData;
+    pClientImc = (PCLIENTIMC)NtUserQueryInputContext(hIMC, QIC_ROS_CLIENTIMCDATA);
     if (pClientImc == NULL)
     {
         TRACE("pClientImc == NULL\n");
@@ -954,7 +949,6 @@ ImmDestroyContext(_In_ HIMC hIMC)
 PCLIENTIMC WINAPI
 ImmLockClientImc(_In_ HIMC hImc)
 {
-    PIMC pIMC;
     PCLIENTIMC pClientImc;
 
     TRACE("(%p)\n", hImc);
@@ -962,11 +956,10 @@ ImmLockClientImc(_In_ HIMC hImc)
     if (IS_NULL_UNEXPECTEDLY(hImc))
         return NULL;
 
-    pIMC = ValidateHandle(hImc, TYPE_INPUTCONTEXT);
-    if (!pIMC || !Imm32CheckImcProcess(pIMC))
+    if (NtUserQueryInputContext(hImc, QIC_INPUTPROCESSID) != GetCurrentProcessId())
         return NULL;
 
-    pClientImc = (PCLIENTIMC)pIMC->dwClientImcData;
+    pClientImc = (PCLIENTIMC)NtUserQueryInputContext(hImc, QIC_ROS_CLIENTIMCDATA);
     if (pClientImc)
     {
         if (pClientImc->dwFlags & CLIENTIMC_DESTROY)
@@ -983,9 +976,13 @@ ImmLockClientImc(_In_ HIMC hImc)
 
     if (!NtUserUpdateInputContext(hImc, UIC_CLIENTIMCDATA, (DWORD_PTR)pClientImc))
     {
-        ERR("\n");
+        RtlDeleteCriticalSection(&pClientImc->cs);
         ImmLocalFree(pClientImc);
-        return NULL;
+
+        pClientImc = (PCLIENTIMC)NtUserQueryInputContext(hImc, QIC_ROS_CLIENTIMCDATA);
+        if (!pClientImc || (pClientImc->dwFlags & CLIENTIMC_DESTROY))
+            return NULL;
+        goto Finish;
     }
 
     pClientImc->dwFlags |= CLIENTIMC_LOCKED;
@@ -1146,7 +1143,7 @@ ImmEnumInputContext(
     for (dwIndex = 0; dwIndex < dwCount; ++dwIndex)
     {
         hIMC = phList[dwIndex];
-        if (hIMC && gpsi && ValidateHandle(hIMC, TYPE_INPUTCONTEXT))
+        if (hIMC && gpsi && NtUserQueryInputContext(hIMC, QIC_INPUTPROCESSID) == GetCurrentProcessId())
         {
             ret = (*lpfn)(hIMC, lParam);
             if (!ret)

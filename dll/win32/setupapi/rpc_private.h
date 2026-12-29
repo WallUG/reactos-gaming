@@ -28,4 +28,6 @@ PnpGetLocalHandles(RPC_BINDING_HANDLE *BindingHandle,
                    HSTRING_TABLE *StringTable);
 RPC_STATUS PnpUnbindLocalHandles(VOID);
 
+CONFIGRET RpcStatusToCmStatus(RPC_STATUS Status);
+
 #endif /* __RPC_PRIVATE_H */

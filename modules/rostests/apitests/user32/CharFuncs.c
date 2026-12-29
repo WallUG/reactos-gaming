@@ -659,12 +659,12 @@ static void testCharPrev(void)
     /* Perform exception tests (check corner cases) */
     if (INVALID_PTR < (PVOID)wszReactOS)
     {
-        ok(FALSE, "testCharPrev: unexpected INVALID PTR < wszReactOS\n");
+        ok(FALSE, "testCharPrev: unexpected INVALID PTR < wszReactOS Gaming\n");
         return;
     }
     if (INVALID_PTR < (PVOID)szReactOS)
     {
-        ok(FALSE, "testCharPrev: unexpected INVALID PTR < szReactOS\n");
+        ok(FALSE, "testCharPrev: unexpected INVALID PTR < szReactOS Gaming\n");
         return;
     }
 
@@ -751,12 +751,12 @@ static void testCharNext(void)
     /* Perform exception tests (check corner cases) */
     if (INVALID_PTR < (PVOID)wszReactOS)
     {
-        ok(FALSE, "testCharNext: unexpected INVALID PTR < wszReactOS\n");
+        ok(FALSE, "testCharNext: unexpected INVALID PTR < wszReactOS Gaming\n");
         return;
     }
     if (INVALID_PTR < (PVOID)szReactOS)
     {
-        ok(FALSE, "testCharNext: unexpected INVALID PTR < szReactOS\n");
+        ok(FALSE, "testCharNext: unexpected INVALID PTR < szReactOS Gaming\n");
         return;
     }
 

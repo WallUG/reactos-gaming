@@ -1201,6 +1201,12 @@ extern "C" {
 #define MOUSEEVENTF_XDOWN       0x0080
 #define MOUSEEVENTF_XUP         0x0100
 #define MOUSEEVENTF_WHEEL       0x0800
+#if (_WIN32_WINNT >= 0x0600)
+#define MOUSEEVENTF_HWHEEL      0x1000
+#endif
+#if (WINVER >= 0x0600)
+#define MOUSEEVENTF_MOVE_NOCOALESCE 0x2000
+#endif
 #define MOUSEEVENTF_VIRTUALDESK 0x4000
 #define MOUSEEVENTF_ABSOLUTE    0x8000
 #define PM_NOREMOVE 0
@@ -1629,6 +1635,14 @@ typedef enum tagHANDEDNESS
 #define PBT_APMPOWERSTATUSCHANGE 0x000A
 #define PBT_APMOEMEVENT 0x000B
 #define PBT_APMRESUMEAUTOMATIC 0x0012
+#if (_WIN32_WINNT >= 0x0502)
+#define PBT_POWERSETTINGCHANGE 0x8013
+typedef struct {
+	GUID PowerSetting;
+	DWORD DataLength;
+	UCHAR Data[1];
+} POWERBROADCAST_SETTING, *PPOWERBROADCAST_SETTING;
+#endif
 
 
 /* Window messages */
@@ -1821,7 +1835,9 @@ typedef enum tagHANDEDNESS
 #if (_WIN32_WINNT >= 0x0600)
 #define WM_MOUSEHWHEEL 526
 #endif
-#if (_WIN32_WINNT >= 0x0500)
+#if (_WIN32_WINNT >= 0x0600)
+#define WM_MOUSELAST 526
+#elif (_WIN32_WINNT >= 0x0500)
 #define WM_MOUSELAST 525
 #elif (_WIN32_WINNT >= 0x0400) || (_WIN32_WINDOWS > 0x0400)
 #define WM_MOUSELAST 522
@@ -2942,6 +2958,9 @@ typedef enum tagHANDEDNESS
 #define RI_MOUSE_BUTTON_5_DOWN      0x0100
 #define RI_MOUSE_BUTTON_5_UP        0x0200
 #define RI_MOUSE_WHEEL              0x0400
+#if (_WIN32_WINNT >= 0x0600)
+#define RI_MOUSE_HWHEEL             0x0800
+#endif
 #define KEYBOARD_OVERRUN_MAKE_CODE 0xFF
 #define RI_KEY_MAKE            0x0000
 #define RI_KEY_BREAK           0x0001

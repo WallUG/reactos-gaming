@@ -25,6 +25,7 @@
  */
 
 #include "precomp.h"
+#include <wincrypt.h>
 
 #include <ndk/sefuncs.h>
 
@@ -182,52 +183,56 @@ DeriveAppContainerSidFromAppContainerName(
     OUT PSID *ppsidAppContainerSid)
 {
 
-    /* This code is also just insanely borked. */
-    UNICODE_STRING AppContainerName;
+    SID_IDENTIFIER_AUTHORITY AppPackageAuthority = { SECURITY_APP_PACKAGE_AUTHORITY };
     PSID AppContainerSid = NULL;
+    HCRYPTPROV Provider = 0;
+    HCRYPTHASH Hash = 0;
+    DWORD Digest[8];
+    DWORD DigestLength = sizeof(Digest);
+    PWSTR Lower;
+    SIZE_T Length;
+    DWORD Error = ERROR_SUCCESS;
 
     if (!pszAppContainerName || !ppsidAppContainerSid)
-    {
         return E_INVALIDARG;
-    }
 
     *ppsidAppContainerSid = NULL;
 
-    /* Initialize the unicode string for the app container name */
-    RtlInitUnicodeString(&AppContainerName, pszAppContainerName);
+    Length = wcslen(pszAppContainerName);
+    if (Length == 0 || Length > 64)
+        return E_INVALIDARG;
 
-    /* Create a simple app container SID manually */
-    /* App container SIDs have the format: S-1-15-2-<hash> where:
-     * S-1-15 is the APPLICATION_PACKAGE_AUTHORITY  
-     * 2 is the SECURITY_APP_PACKAGE_BASE_RID
-     * <hash> is derived from the app container name
-     */
-    SID_IDENTIFIER_AUTHORITY AppPackageAuthority = { SECURITY_APP_PACKAGE_AUTHORITY };
-    DWORD Hash = 0;
-    PCWSTR p = pszAppContainerName;
+    Lower = HeapAlloc(GetProcessHeap(), 0, (Length + 1) * sizeof(WCHAR));
+    if (!Lower)
+        return E_OUTOFMEMORY;
+    CopyMemory(Lower, pszAppContainerName, (Length + 1) * sizeof(WCHAR));
+    CharLowerBuffW(Lower, (DWORD)Length);
 
-    /* Simple hash calculation from the app container name */
-    while (*p)
+    if (!CryptAcquireContextW(&Provider, NULL, NULL, PROV_RSA_AES, CRYPT_VERIFYCONTEXT) ||
+        !CryptCreateHash(Provider, CALG_SHA_256, 0, 0, &Hash) ||
+        !CryptHashData(Hash, (const BYTE *)Lower, (DWORD)(Length * sizeof(WCHAR)), 0) ||
+        !CryptGetHashParam(Hash, HP_HASHVAL, (BYTE *)Digest, &DigestLength, 0))
     {
-        WCHAR c = *p;
-        /* Convert to lowercase manually to avoid dependency on CRT */
-        if (c >= L'A' && c <= L'Z')
-            c = c - L'A' + L'a';
-        Hash = Hash * 37 + (DWORD)c;
-        p++;
+        Error = GetLastError();
     }
 
-    /* Allocate and initialize the SID */
+    if (Hash)
+        CryptDestroyHash(Hash);
+    if (Provider)
+        CryptReleaseContext(Provider, 0);
+    HeapFree(GetProcessHeap(), 0, Lower);
+
+    if (Error != ERROR_SUCCESS)
+        return HRESULT_FROM_WIN32(Error);
+
     if (!AllocateAndInitializeSid(&AppPackageAuthority,
-                                  2,  /* SubAuthorityCount */
+                                  SECURITY_APP_PACKAGE_RID_COUNT,
                                   SECURITY_APP_PACKAGE_BASE_RID,
-                                  Hash,
-                                  0, 0, 0, 0, 0, 0,
+                                  Digest[0], Digest[1], Digest[2],
+                                  Digest[3], Digest[4], Digest[5], Digest[6],
                                   &AppContainerSid))
     {
-        DWORD dwError = GetLastError();
-        DPRINT1("AllocateAndInitializeSid failed with error %lu\n", dwError);
-        return HRESULT_FROM_WIN32(dwError);
+        return HRESULT_FROM_WIN32(GetLastError());
     }
 
     *ppsidAppContainerSid = AppContainerSid;

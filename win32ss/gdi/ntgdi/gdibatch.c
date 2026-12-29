@@ -22,9 +22,10 @@ FASTCALL
 DoDeviceSync( SURFOBJ *Surface, PRECTL Rect, FLONG fl)
 {
   PPDEVOBJ Device = (PDEVOBJ*)Surface->hdev;
-// No punting and "Handle to a surface, provided that the surface is device-managed.
-// Otherwise, dhsurf is zero".
-  if (!(Device->flFlags & PDEV_DRIVER_PUNTED_CALL) && (Surface->dhsurf))
+  PSURFACE psurf = CONTAINING_RECORD(Surface, SURFACE, SurfObj);
+// No punting and a surface that asks for it. It may be a bitmap of the engine,
+// without a dhsurf: cdd draws in one and copies it to the screen here.
+  if (!(Device->flFlags & PDEV_DRIVER_PUNTED_CALL) && (psurf->flags & HOOK_SYNCHRONIZE))
   {
      if (Device->DriverFunctions.SynchronizeSurface)
      {
@@ -40,6 +41,42 @@ DoDeviceSync( SURFOBJ *Surface, PRECTL Rect, FLONG fl)
   }
 }
 
+#ifdef NT6_WDDM_LIBERNT
+/* Has the display driver send to the screen what it still keeps */
+VOID
+FASTCALL
+SynchronizeDriver(FLONG Flags)
+{
+  PPDEVOBJ Device;
+  FLONG Event;
+
+  Event = (Flags & GCAPS2_SYNCFLUSH) ? DSS_FLUSH_EVENT : DSS_TIMER_EVENT;
+
+  Device = EngpGetPDEV(NULL);
+  if (!Device) return;
+
+  if (Device->devinfo.flGraphicsCaps2 & Flags)
+  {
+     if (Event == DSS_FLUSH_EVENT)
+     {
+        EngAcquireSemaphore(Device->hsemDevLock);
+     }
+     else if (!EngAcquireSemaphoreNoWait(Device->hsemDevLock))
+     {
+        /* The raw input thread does not wait for a drawing: the next tick does it */
+        PDEVOBJ_vRelease(Device);
+        return;
+     }
+
+     if (!(Device->flFlags & PDEV_DISABLED) && Device->pSurface)
+     {
+        DoDeviceSync(&Device->pSurface->SurfObj, NULL, Event);
+     }
+     EngReleaseSemaphore(Device->hsemDevLock);
+  }
+  PDEVOBJ_vRelease(Device);
+}
+#else
 VOID
 FASTCALL
 SynchronizeDriver(FLONG Flags)
@@ -61,6 +98,7 @@ SynchronizeDriver(FLONG Flags)
   EngUnlockSurface(SurfObj);
   return;
 }
+#endif
 
 //
 // Process the batch.

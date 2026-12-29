@@ -235,6 +235,12 @@ RegisterConnection(
 
     }
 
+    if (FromSubDevice)
+        FromSubDevice->Release();
+
+    if (ToSubDevice)
+        ToSubDevice->Release();
+
     return STATUS_SUCCESS;
 
 cleanup:

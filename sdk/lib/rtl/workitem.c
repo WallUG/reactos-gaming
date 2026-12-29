@@ -687,6 +687,8 @@ RtlpWorkerThreadProc(IN PVOID Parameter)
 
     if (InterlockedIncrement(&ThreadPoolWorkerThreads) > MAX_WORKERTHREADS)
     {
+        InterlockedDecrement(&ThreadPoolWorkerThreads);
+
         /* Signal initialization completion */
         InterlockedExchange((PLONG)Parameter,
                              1);

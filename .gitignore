@@ -14,3 +14,7 @@ modules/[Aa][Hh][Kk]_[Tt]ests
 .vs
 .vscode
 sdk/tools/winesync/winesync.cfg
+__pycache__/
+*.pyc
+docs/nt6/
+tools/nt6/orquestador/

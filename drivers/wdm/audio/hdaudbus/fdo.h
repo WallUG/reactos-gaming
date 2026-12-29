@@ -48,6 +48,7 @@ typedef struct _HDAC_STREAM {
     UINT32* posbuf;
 
 	PVOID dmaBuf;
+    ULONG dmaBufSz;
     HDAC_BDLENTRY* bdl;
 
     BOOLEAN stripe;
@@ -138,6 +139,7 @@ typedef struct _FDO_CONTEXT
     BOOLEAN ControllerEnabled;
 
     BOOLEAN is64BitOK;
+    BOOLEAN isStripingSupported;
     UINT16 hwVersion;
 
     UINT32 captureIndexOff;

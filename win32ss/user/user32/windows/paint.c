@@ -40,10 +40,10 @@ BOOL WINAPI PolyPatBlt(HDC,DWORD,PPATRECT,INT,ULONG);
 
 INT
 WINAPI
-MirrorWindowRect( PWND pWnd, LPRECT lprc)
+MirrorWindowRect( LPCRECT prcWindow, LPRECT lprc)
 {
-  INT Ret = pWnd->rcWindow.right - pWnd->rcWindow.left - lprc->left;
-  lprc->left = pWnd->rcWindow.right - pWnd->rcWindow.left - lprc->right;
+  INT Ret = prcWindow->right - prcWindow->left - lprc->left;
+  lprc->left = prcWindow->right - prcWindow->left - lprc->right;
   lprc->right = Ret;
   return Ret;
 }
@@ -98,6 +98,10 @@ GetUpdateRect(
   LPRECT Rect,
   BOOL Erase)
 {
+#ifdef WOW64_I386_RUNTIME
+  /* The WND of win32k has the native layout: win32k answers (as LiberNT) */
+  return NtUserGetUpdateRect(Wnd, Rect, Erase);
+#else
   PWND pWnd;
 
   pWnd = ValidateHwnd(Wnd);
@@ -115,6 +119,7 @@ GetUpdateRect(
      Rect->left = Rect->right = Rect->top = Rect->bottom = 0;
   }
   return FALSE;  // msdn: "If there is no update region, the return value is zero."
+#endif
 
 }
 
@@ -129,7 +134,9 @@ GetUpdateRgn(
   HRGN hRgn,
   BOOL bErase)
 {
+#ifndef WOW64_I386_RUNTIME
   PWND pWnd;
+#endif
 
   if (!hRgn)
   {
@@ -137,6 +144,9 @@ GetUpdateRgn(
      return ERROR;
   }
 
+#ifdef WOW64_I386_RUNTIME
+  return NtUserGetUpdateRgn(hWnd, hRgn, bErase);
+#else
   pWnd = ValidateHwnd(hWnd);
   if (!pWnd)
      return ERROR;
@@ -148,6 +158,7 @@ GetUpdateRgn(
   }
   SetRectRgn(hRgn, 0, 0, 0, 0);
   return NULLREGION;
+#endif
 }
 
 
@@ -231,6 +242,9 @@ WINAPI
 UpdateWindow(
   HWND hWnd)
 {
+#ifdef WOW64_I386_RUNTIME
+  return NtUserxUpdateWindow(hWnd);
+#else
   PWND pWnd = ValidateHwnd(hWnd);
 
   if (!pWnd)
@@ -243,6 +257,7 @@ UpdateWindow(
      return NtUserxUpdateWindow(hWnd);
   }
   return TRUE;
+#endif
 }
 
 /*
@@ -266,18 +281,27 @@ GetWindowRgn(
   HWND hWnd,
   HRGN hRgn)
 {
+#ifdef WOW64_I386_RUNTIME
+  ROS_WINDOWINFO Info, *pWnd = &Info;
+#else
   PWND pWnd;
+#endif
   int Ret;
 
   if (!hRgn)
      return ERROR;
 
+#ifdef WOW64_I386_RUNTIME
+  if (!Wow64GetWindowInfo(hWnd, &Info))
+     return ERROR;
+#else
   pWnd = ValidateHwnd(hWnd);
+#endif
 
   if (!pWnd || !pWnd->hrgnClip || pWnd->state2 & WNDS2_MAXIMIZEDMONITORREGION)
      return ERROR;
 
-  Ret = CombineRgn(hRgn, pWnd->hrgnClip, NULL, RGN_COPY);
+  Ret = CombineRgn(hRgn, (HRGN)pWnd->hrgnClip, NULL, RGN_COPY);
 
   if (!Ret)
      return ERROR;
@@ -300,18 +324,27 @@ GetWindowRgnBox(
     HWND hWnd,
     LPRECT lprc)
 {
+#ifdef WOW64_I386_RUNTIME
+  ROS_WINDOWINFO Info, *pWnd = &Info;
+#else
   PWND pWnd;
+#endif
   int Ret;
 
   if (!lprc)
      return ERROR;
 
+#ifdef WOW64_I386_RUNTIME
+  if (!Wow64GetWindowInfo(hWnd, &Info))
+     return ERROR;
+#else
   pWnd = ValidateHwnd(hWnd);
+#endif
 
   if (!pWnd || !pWnd->hrgnClip || pWnd->state2 & WNDS2_MAXIMIZEDMONITORREGION)
      return ERROR;
 
-  Ret = GetRgnBox(pWnd->hrgnClip, lprc);
+  Ret = GetRgnBox((HRGN)pWnd->hrgnClip, lprc);
 
   if (!Ret)
      return ERROR;
@@ -320,7 +353,7 @@ GetWindowRgnBox(
      OffsetRect(lprc, -pWnd->rcWindow.left, -pWnd->rcWindow.top);
 */
   if (pWnd->ExStyle & WS_EX_LAYOUTRTL)
-     MirrorWindowRect(pWnd, lprc);
+     MirrorWindowRect(&pWnd->rcWindow, lprc);
 
   return Ret;
 }

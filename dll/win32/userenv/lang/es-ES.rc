@@ -25,7 +25,7 @@ END
 STRINGTABLE
 BEGIN
     IDS_PROFILEPATH "%SystemDrive%\\Users"
-    IDS_APPDATA "Datos de programa"
+    IDS_APPDATA "AppData"
     IDS_DESKTOP "Escritorio"
     IDS_FAVORITES "Favoritos"
     IDS_MYDOCUMENTS "Mis documentos"
@@ -37,12 +37,12 @@ BEGIN
     IDS_STARTMENU "Menú Inicio"
     IDS_PROGRAMS "Menú Inicio\\Programas"
     IDS_STARTUP "Menú Inicio\\Programas\\Inicio"
-    IDS_LOCALSETTINGS "Configuración local"
-    IDS_LOCALAPPDATA "Configuración local\\Datos de programa"
-    IDS_TEMP "Configuración local\\Temp" /* See also TEMP_DIR in boot/bootdata/hivedef.inf */
-    IDS_CACHE "Configuración local\\Archivos temporales de Internet"
-    IDS_HISTORY "Configuración local\\Historial"
+    IDS_LOCALSETTINGS "AppData\\Local"
+    IDS_LOCALAPPDATA "AppData\\Local"
+    IDS_TEMP "AppData\\Local\\Temp" /* See also TEMP_DIR in boot/bootdata/hivedef.inf */
+    IDS_CACHE "AppData\\Local\\Temporary Internet Files"
+    IDS_HISTORY "AppData\\Local\\History"
     IDS_COOKIES "Cookies"
-    IDS_LOCALLOWAPPDATA "Datos de programa\\LocalLow"
-    IDS_ROAMINGAPPDATA "Datos de programa\\Roaming"
+    IDS_LOCALLOWAPPDATA "AppData\\LocalLow"
+    IDS_ROAMINGAPPDATA "AppData\\Roaming"
 END

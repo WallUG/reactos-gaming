@@ -810,8 +810,17 @@ typedef struct _HANDLE_TABLE
         ULONG Flags;
         UCHAR StrictFIFO:1;
     };
-    LONG FirstFreeHandle;
-    PHANDLE_TABLE_ENTRY LastFreeHandleEntry;
+    /* ReactOS keeps the free lists of NT 5.2, in the places of the NT 6.0 ones */
+    union
+    {
+        LONG FirstFreeHandle;
+        ULONG FirstFree;
+    };
+    union
+    {
+        PHANDLE_TABLE_ENTRY LastFreeHandleEntry;
+        ULONG LastFree;
+    };
     LONG HandleCount;
     ULONG NextHandleNeedingPool;
 #else
@@ -1656,6 +1665,20 @@ typedef struct _SYSTEM_BOOT_ENVIRONMENT_V1
 #endif
 
 // FIXME: Class 91-97
+
+// Class 103
+#if (NTDDI_VERSION >= NTDDI_VISTA)
+typedef struct _SYSTEM_CODEINTEGRITY_INFORMATION
+{
+    ULONG Length;
+    ULONG CodeIntegrityOptions;
+} SYSTEM_CODEINTEGRITY_INFORMATION, *PSYSTEM_CODEINTEGRITY_INFORMATION;
+
+#define CODEINTEGRITY_OPTION_ENABLED                        0x01
+#define CODEINTEGRITY_OPTION_TESTSIGN                       0x02
+#define CODEINTEGRITY_OPTION_UMCI_ENABLED                   0x04
+#define CODEINTEGRITY_OPTION_UMCI_AUDITMODE_ENABLED         0x08
+#endif
 
 #if (NTDDI_VERSION >= NTDDI_VISTA)
 // Class 98

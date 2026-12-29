@@ -399,6 +399,15 @@ EngpGetRegistryHandleFromDeviceMap(
     return hKey;
 }
 
+/* Open the settings key the boot-time mode is read from, so that mode changes
+ * persisted at run time land where EngpGetDisplayDriverParameters looks. */
+HKEY
+EngpOpenDisplaySettingsKey(
+    _In_ PGRAPHICS_DEVICE pGraphicsDevice)
+{
+    return EngpGetRegistryHandleFromDeviceMap(pGraphicsDevice);
+}
+
 NTSTATUS
 EngpGetDisplayDriverParameters(
     _In_ PGRAPHICS_DEVICE pGraphicsDevice,
@@ -521,6 +530,26 @@ VideoPortCallout(
             break;
         }
 
+#ifdef NT6_WDDM_LIBERNT
+        case VideoDxgkMonitorEventCallout:
+        {
+            PGRAPHICS_DEVICE pGraphicsDevice = CallbackParams->PhysDisp;
+
+            /* USER may be waiting for this very driver: the raw input thread
+             * changes the mode, here it is only noted */
+            if (pGraphicsDevice)
+                InterlockedExchange(&pGraphicsDevice->lMonitorEvent, 1);
+            UserQueueDisplayConfigurationUpdate();
+            CallbackParams->Status = STATUS_SUCCESS;
+            break;
+        }
+
+        case VideoRepaintDesktop:
+            /* dxgkrnl holds the picture of the desktop and shows it by itself */
+            CallbackParams->Status = STATUS_SUCCESS;
+            break;
+#endif
+
         case VideoPowerNotifyCallout:
         case VideoDisplaySwitchCallout:
         case VideoEnumChildPdoNotifyCallout:
@@ -528,7 +557,9 @@ VideoPortCallout(
         case VideoChangeDisplaySettingsCallout:
         case VideoPnpNotifyCallout:
         case VideoDxgkDisplaySwitchCallout:
+#ifndef NT6_WDDM_LIBERNT
         case VideoDxgkMonitorEventCallout:
+#endif
         case VideoDxgkFindAdapterTdrCallout:
             ERR("VideoPortCallout: CalloutType 0x%x is UNIMPLEMENTED!\n", CallbackParams->CalloutType);
             CallbackParams->Status = STATUS_NOT_IMPLEMENTED;
@@ -575,8 +606,15 @@ EngpPnPTargetRelationRequest(
     IrpSp->MinorFunction = IRP_MN_QUERY_DEVICE_RELATIONS;
     IrpSp->Parameters.QueryDeviceRelations.Type = TargetDeviceRelation;
 
+    ERR("DxgKrnl-dbg: TargetDeviceRelation al device %p driver %p nombre '%wZ'\n",
+        pDeviceObject, pDeviceObject->DriverObject,
+        &pDeviceObject->DriverObject->DriverName);
+
     /* Call the driver */
     Status = IoCallDriver(pDeviceObject, pIrp);
+
+    ERR("DxgKrnl-dbg: TargetDeviceRelation -> status 0x%08lx info %p\n",
+        Status, (PVOID)Iosb.Information);
 
     /* Wait if neccessary */
     if (Status == STATUS_PENDING)

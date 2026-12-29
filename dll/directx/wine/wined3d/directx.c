@@ -421,6 +421,7 @@ static const struct wined3d_gpu_description gpu_description_table[] =
     {HW_VENDOR_NVIDIA,     CARD_NVIDIA_GEFORCE_GTX675MX_2, "NVIDIA GeForce GTX 675MX",         DRIVER_NVIDIA_KEPLER,  2048},
     {HW_VENDOR_NVIDIA,     CARD_NVIDIA_GEFORCE_GTX680,     "NVIDIA GeForce GTX 680",           DRIVER_NVIDIA_KEPLER,  2048},
     {HW_VENDOR_NVIDIA,     CARD_NVIDIA_GEFORCE_GTX690,     "NVIDIA GeForce GTX 690",           DRIVER_NVIDIA_KEPLER,  2048},
+    {HW_VENDOR_NVIDIA,     CARD_NVIDIA_GEFORCE_GT710,      "NVIDIA GeForce GT 710",            DRIVER_NVIDIA_KEPLER,  2048},
     {HW_VENDOR_NVIDIA,     CARD_NVIDIA_GEFORCE_GT720,      "NVIDIA GeForce GT 720",            DRIVER_NVIDIA_KEPLER,  2048},
     {HW_VENDOR_NVIDIA,     CARD_NVIDIA_GEFORCE_GT730,      "NVIDIA GeForce GT 730",            DRIVER_NVIDIA_KEPLER,  2048},
     {HW_VENDOR_NVIDIA,     CARD_NVIDIA_GEFORCE_GT730M,     "NVIDIA GeForce GT 730M",           DRIVER_NVIDIA_KEPLER,  1024},
@@ -777,34 +778,11 @@ bool wined3d_driver_info_init(struct wined3d_driver_info *driver_info,
                 break;
 
             case 6:
-                if (os_version.dwMinorVersion == 0)
-                {
-                    driver_os_version = 7;
-                    driver_model = DRIVER_MODEL_NT6X;
-                }
-                else if (os_version.dwMinorVersion == 1)
-                {
-                    driver_os_version = 8;
-                    driver_model = DRIVER_MODEL_NT6X;
-                }
-                else if (os_version.dwMinorVersion == 2)
-                {
-                    driver_os_version = 9;
-                    driver_model = DRIVER_MODEL_NT6X;
-                }
-                else
-                {
-                    if (os_version.dwMinorVersion > 3)
-                    {
-                        FIXME("Unhandled OS version %lu.%lu, reporting Windows 8.1.\n",
-                                os_version.dwMajorVersion, os_version.dwMinorVersion);
-                    }
-                    driver_os_version = 10;
-                    driver_model = DRIVER_MODEL_NT6X;
-                }
-                break;
-
             case 10:
+                /* Wine's NT6X driver database already holds modern WDDM build
+                 * numbers (e.g. 15.3118 = 531.18). Pairing those with Vista's
+                 * 7.18 prefix produces an invalid 7.18.x.x version that trips
+                 * Chromium/CEF and game GPU driver blocklists on NT 6.0+. */
                 driver_os_version = 31;
                 driver_model = DRIVER_MODEL_NT6X;
                 break;
@@ -3410,7 +3388,11 @@ BOOL wined3d_adapter_init(struct wined3d_adapter *adapter, unsigned int ordinal,
 
     open_adapter_desc.AdapterLuid = adapter->luid;
     if (D3DKMTOpenAdapterFromLuid(&open_adapter_desc))
+    {
+        ERR("D3DKMTOpenAdapterFromLuid failed for %08lx:%08lx.\n",
+                adapter->luid.HighPart, adapter->luid.LowPart);
         return FALSE;
+    }
     adapter->kmt_adapter = open_adapter_desc.hAdapter;
 
     display_device.cb = sizeof(display_device);
@@ -3483,7 +3465,7 @@ HRESULT wined3d_init(struct wined3d *wined3d, uint32_t flags)
 
     if (!(wined3d->adapters[0] = wined3d_adapter_create(0, flags)))
     {
-        WARN("Failed to create adapter.\n");
+        ERR("Failed to create adapter (flags=%#x).\n", flags);
         return E_FAIL;
     }
     wined3d->adapter_count = 1;

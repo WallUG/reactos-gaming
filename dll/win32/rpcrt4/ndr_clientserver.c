@@ -213,6 +213,9 @@ unsigned char *WINAPI NdrSendReceive( PMIDL_STUB_MESSAGE stubmsg, unsigned char 
   status = I_RpcSendReceive(stubmsg->RpcMsg);
   if (status != RPC_S_OK)
     RpcRaiseException(status);
+  else
+    /* A successful call clears the last error, as on Windows */
+    SetLastError(ERROR_SUCCESS);
 
   stubmsg->BufferLength = stubmsg->RpcMsg->BufferLength;
   stubmsg->BufferStart = stubmsg->RpcMsg->Buffer;

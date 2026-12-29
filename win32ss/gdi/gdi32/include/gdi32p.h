@@ -408,6 +408,11 @@ GdiAllocBatchCommand(
     HDC hdc,
     USHORT Cmd)
 {
+#ifdef WOW64_I386_RUNTIME
+    UNREFERENCED_PARAMETER(hdc);
+    UNREFERENCED_PARAMETER(Cmd);
+    return NULL;
+#else
     PTEB pTeb;
     USHORT cjSize;
     PGDIBATCHHDR pHdr;
@@ -470,6 +475,7 @@ GdiAllocBatchCommand(
     pHdr->Size = cjSize;
 
     return pHdr;
+#endif
 }
 
 FORCEINLINE
@@ -511,7 +517,7 @@ GdiGetRgnAttr(HRGN hrgn)
     return prgnattr;
 }
 
-#ifdef _M_IX86
+#if defined(_M_IX86) && !defined(WOW64_I386_RUNTIME)
 FLOATL FASTCALL EFtoF(EFLOAT_S * efp);
 #define FOtoF(pfo) EFtoF((EFLOAT_S*)pfo)
 #else

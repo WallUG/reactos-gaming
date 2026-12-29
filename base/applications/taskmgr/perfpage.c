@@ -11,6 +11,23 @@
 TM_GRAPH_CONTROL PerformancePageCpuUsageHistoryGraph;
 TM_GRAPH_CONTROL PerformancePageMemUsageHistoryGraph;
 
+/* Fase 5.1: sub-graficas por CPU (max 8). Se crean en runtime subdividiendo
+ * el rect del historial agregado, sin tocar .rc (vale para todos los
+ * idiomas). Apagado por defecto: solo se muestran con Ver -> Historial de
+ * CPU -> Una grafica por CPU. */
+#define MAX_CPU_GRAPHS 8
+static TM_GRAPH_CONTROL CpuHistoryGraphs[MAX_CPU_GRAPHS];
+static HWND CpuHistoryWnds[MAX_CPU_GRAPHS];
+static ULONG CpuGraphActive = 0;
+static const COLORREF CpuPlotColors[MAX_CPU_GRAPHS] = {
+    RGB(0, 255, 0), RGB(255, 0, 0), RGB(255, 255, 0), RGB(0, 255, 255),
+    RGB(255, 0, 255), RGB(255, 128, 0), RGB(128, 255, 0), RGB(255, 255, 255)
+};
+
+static void PerformancePage_LayoutCpuGraphs(HWND hDlg);
+static void PerformancePage_DestroyCpuGraphs(void);
+static void PerformancePage_CreateCpuGraphs(HWND hDlg);
+
 HWND hPerformancePage;                /* Performance Property Page */
 static HWND hCpuUsageGraph;                  /* CPU Usage Graph */
 static HWND hMemUsageGraph;                  /* MEM Usage Graph */
@@ -102,6 +119,7 @@ PerformancePageWndProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
     switch (message)
     {
         case WM_DESTROY:
+            PerformancePage_DestroyCpuGraphs();
             GraphCtrl_Dispose(&PerformancePageCpuUsageHistoryGraph);
             GraphCtrl_Dispose(&PerformancePageMemUsageHistoryGraph);
 #ifdef RUN_PERF_PAGE
@@ -189,6 +207,7 @@ PerformancePageWndProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
             SetWindowLongPtrW(hMemUsageGraph, GWLP_WNDPROC, (LONG_PTR)Graph_WndProc);
             OldGraphCtrlWndProc = (WNDPROC)SetWindowLongPtrW(hPerformancePageMemUsageHistoryGraph, GWLP_WNDPROC, (LONG_PTR)GraphCtrl_WndProc);
             SetWindowLongPtrW(hPerformancePageCpuUsageHistoryGraph, GWLP_WNDPROC, (LONG_PTR)GraphCtrl_WndProc);
+            PerformancePage_CreateCpuGraphs(hDlg);
             return TRUE;
         }
 
@@ -279,6 +298,7 @@ PerformancePageWndProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
             AdjustFrameSize(hMemUsageGraph, hDlg, nXDifference, nYDifference, 2);
             AdjustFrameSize(hPerformancePageCpuUsageHistoryGraph, hDlg, nXDifference, nYDifference, 3);
             AdjustFrameSize(hPerformancePageMemUsageHistoryGraph, hDlg, nXDifference, nYDifference, 4);
+            PerformancePage_LayoutCpuGraphs(hDlg);
             break;
         }
     }
@@ -445,6 +465,22 @@ DWORD WINAPI PerformancePageRefreshThread(PVOID Parameter)
             GraphCtrl_AddPoint(&PerformancePageMemUsageHistoryGraph, nBarsUsed1, nBarsUsed2);
             InvalidateRect(hPerformancePageMemUsageHistoryGraph, NULL, FALSE);
             InvalidateRect(hPerformancePageCpuUsageHistoryGraph, NULL, FALSE);
+            /* Fase 5.1: alimenta tiras por CPU solo si el modo esta activo */
+            if (TaskManagerSettings.CPUHistory_OneGraphPerCPU)
+            {
+                ULONG _nc = PerfDataGetProcessorCount();
+                ULONG _k;
+                if (_nc > MAX_CPU_GRAPHS) _nc = MAX_CPU_GRAPHS;
+                if (_nc > CpuGraphActive) _nc = CpuGraphActive;
+                for (_k = 0; _k < _nc; _k++)
+                {
+                    ULONG _u = PerfDataGetProcessorUsageEx(_k);
+                    if (_u > 100) _u = 100;
+                    GraphCtrl_AddPoint(&CpuHistoryGraphs[_k], (BYTE)_u, 0);
+                    if (CpuHistoryWnds[_k])
+                        InvalidateRect(CpuHistoryWnds[_k], NULL, FALSE);
+                }
+            }
         }
     }
     return 0;
@@ -488,6 +524,7 @@ void PerformancePage_OnViewCPUHistoryOneGraphAll(void)
 
     TaskManagerSettings.CPUHistory_OneGraphPerCPU = FALSE;
     CheckMenuRadioItem(hCPUHistoryMenu, ID_VIEW_CPUHISTORY_ONEGRAPHALL, ID_VIEW_CPUHISTORY_ONEGRAPHPERCPU, ID_VIEW_CPUHISTORY_ONEGRAPHALL, MF_BYCOMMAND);
+    PerformancePage_LayoutCpuGraphs(hPerformancePage);
 }
 
 void PerformancePage_OnViewCPUHistoryOneGraphPerCPU(void)
@@ -502,4 +539,127 @@ void PerformancePage_OnViewCPUHistoryOneGraphPerCPU(void)
 
     TaskManagerSettings.CPUHistory_OneGraphPerCPU = TRUE;
     CheckMenuRadioItem(hCPUHistoryMenu, ID_VIEW_CPUHISTORY_ONEGRAPHALL, ID_VIEW_CPUHISTORY_ONEGRAPHPERCPU, ID_VIEW_CPUHISTORY_ONEGRAPHPERCPU, MF_BYCOMMAND);
+    PerformancePage_LayoutCpuGraphs(hPerformancePage);
+}
+
+/* Crea las ventanas placeholder (ocultas) para cada CPU. Se llama una vez
+ * desde WM_INITDIALOG, despues de crear la grafica agregada. */
+static void PerformancePage_CreateCpuGraphs(HWND hDlg)
+{
+    ULONG ncpu, i;
+    TM_FORMAT fmt;
+
+    ncpu = PerfDataGetProcessorCount();
+    if (ncpu < 2) return;
+    if (ncpu > MAX_CPU_GRAPHS) ncpu = MAX_CPU_GRAPHS;
+
+    for (i = 0; i < ncpu; i++)
+    {
+        HWND hw;
+        TM_GRAPH_CONTROL *inst = &CpuHistoryGraphs[i];
+        ZeroMemory(inst, sizeof(*inst));
+        hw = CreateWindowExW(WS_EX_CLIENTEDGE, L"BUTTON", L"",
+                             WS_CHILD | BS_PUSHBUTTON,
+                             0, 0, 10, 10, hDlg, (HMENU)(INT_PTR)(3000 + i),
+                             hInst, NULL);
+        if (!hw) continue;
+        fmt.clrBack = RGB(0, 0, 0);
+        fmt.clrGrid = RGB(0, 128, 64);
+        fmt.clrPlot0 = CpuPlotColors[i];
+        fmt.clrPlot1 = RGB(255, 0, 0);
+        fmt.GridCellWidth = fmt.GridCellHeight = 12;
+        fmt.DrawSecondaryPlot = FALSE;
+        if (!GraphCtrl_Create(inst, hw, hDlg, &fmt))
+        {
+            DestroyWindow(hw);
+            continue;
+        }
+        SetWindowLongPtrW(hw, GWLP_USERDATA, (LONG_PTR)inst);
+        SetWindowLongPtrW(hw, GWLP_WNDPROC, (LONG_PTR)GraphCtrl_WndProc);
+        ShowWindow(hw, SW_HIDE);
+        CpuHistoryWnds[i] = hw;
+    }
+    CpuGraphActive = ncpu;
+    PerformancePage_LayoutCpuGraphs(hDlg);
+}
+
+static void PerformancePage_DestroyCpuGraphs(void)
+{
+    ULONG i;
+    for (i = 0; i < CpuGraphActive && i < MAX_CPU_GRAPHS; i++)
+    {
+        if (CpuHistoryWnds[i])
+        {
+            GraphCtrl_Dispose(&CpuHistoryGraphs[i]);
+            DestroyWindow(CpuHistoryWnds[i]);
+            CpuHistoryWnds[i] = NULL;
+        }
+        ZeroMemory(&CpuHistoryGraphs[i], sizeof(CpuHistoryGraphs[i]));
+    }
+    CpuGraphActive = 0;
+}
+
+/* Muestra 1 tira por CPU dentro del rect del historial agregado cuando el
+ * modo per-CPU esta activo; si no, restaura la vista agregada. */
+static void PerformancePage_LayoutCpuGraphs(HWND hDlg)
+{
+    RECT rc, rcd;
+    ULONG ncpu, i;
+    BOOL perCpu;
+
+    if (!hDlg || !hPerformancePageCpuUsageHistoryGraph) return;
+    perCpu = TaskManagerSettings.CPUHistory_OneGraphPerCPU;
+    ncpu = PerfDataGetProcessorCount();
+    if (ncpu > MAX_CPU_GRAPHS) ncpu = MAX_CPU_GRAPHS;
+
+    if (!perCpu || ncpu < 2 || CpuGraphActive < ncpu)
+    {
+        /* Vista agregada: tiras ocultas, principal visible */
+        for (i = 0; i < CpuGraphActive && i < MAX_CPU_GRAPHS; i++)
+            if (CpuHistoryWnds[i]) ShowWindow(CpuHistoryWnds[i], SW_HIDE);
+        ShowWindow(hPerformancePageCpuUsageHistoryGraph, SW_SHOW);
+        InvalidateRect(hPerformancePageCpuUsageHistoryGraph, NULL, FALSE);
+        return;
+    }
+
+    GetWindowRect(hPerformancePageCpuUsageHistoryGraph, &rc);
+    MapWindowPoints(NULL, hDlg, (LPPOINT)&rc, 2);
+    GetClientRect(hDlg, &rcd);
+    (void)rcd;
+    /* Rejilla estilo Windows: cuasi-cuadrada (cols = techo(sqrt(n))),
+     * con gap de 2px. Si no caben, se vuelve a la vista agregada. */
+    {
+        ULONG cols = 1, rows, c, r;
+        LONG cw, ch;
+        while (cols * cols < ncpu) cols++;
+        rows = (ncpu + cols - 1) / cols;
+        cw = (rc.right - rc.left - (LONG)(cols - 1) * 2) / (LONG)cols;
+        ch = (rc.bottom - rc.top - (LONG)(rows - 1) * 2) / (LONG)rows;
+        if (cw < 8 || ch < 8)
+        {
+            for (i = 0; i < CpuGraphActive && i < MAX_CPU_GRAPHS; i++)
+                if (CpuHistoryWnds[i]) ShowWindow(CpuHistoryWnds[i], SW_HIDE);
+            ShowWindow(hPerformancePageCpuUsageHistoryGraph, SW_SHOW);
+            InvalidateRect(hPerformancePageCpuUsageHistoryGraph, NULL, FALSE);
+            return;
+        }
+        ShowWindow(hPerformancePageCpuUsageHistoryGraph, SW_HIDE);
+        for (i = 0; i < ncpu; i++)
+        {
+            LONG x, y, w, hh;
+            if (!CpuHistoryWnds[i]) continue;
+            c = i % cols;
+            r = i / cols;
+            x = rc.left + (LONG)c * (cw + 2);
+            y = rc.top + (LONG)r * (ch + 2);
+            w = (c + 1 == cols) ? (rc.right - x) : cw;
+            hh = (r + 1 == rows) ? (rc.bottom - y) : ch;
+            SetWindowPos(CpuHistoryWnds[i], NULL, x, y, w, hh,
+                         SWP_NOACTIVATE | SWP_NOZORDER);
+            if (CpuHistoryGraphs[i].BitmapHeight != hh)
+                GraphCtrl_RedrawOnHeightChange(&CpuHistoryGraphs[i], hh);
+            ShowWindow(CpuHistoryWnds[i], SW_SHOW);
+            InvalidateRect(CpuHistoryWnds[i], NULL, FALSE);
+        }
+    }
 }

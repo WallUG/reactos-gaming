@@ -46,6 +46,30 @@ Author:
 #define PPEB PPEB_RENAMED
 #endif
 
+/* Declared once: this header is included again for the explicit 32/64-bit PEB/TEB */
+#if !defined(EXPLICIT_32BIT) && !defined(EXPLICIT_64BIT)
+/*
+ * Since Windows Vista, the PEB holds the callbacks of the fiber local
+ * storage in an array of structures instead of an array of plain pointers.
+ */
+typedef struct _RTL_FLS_CALLBACK_INFO
+{
+    PTR(PVOID) lpCallback;
+    PTR(PVOID) Unknown;
+} RTL_FLS_CALLBACK_INFO, *PRTL_FLS_CALLBACK_INFO;
+
+#if defined(NT6_PRODUCT_VERSION) && (NT6_PRODUCT_VERSION)
+#define FLS_CALLBACK_ENTRY_SIZE      sizeof(RTL_FLS_CALLBACK_INFO)
+#define FLS_GET_CALLBACK(Peb, Index) (((PRTL_FLS_CALLBACK_INFO)(Peb)->FlsCallback)[Index].lpCallback)
+#define FLS_SET_CALLBACK(Peb, Index, Callback) \
+    (((PRTL_FLS_CALLBACK_INFO)(Peb)->FlsCallback)[Index].lpCallback = (Callback))
+#else
+#define FLS_CALLBACK_ENTRY_SIZE      sizeof(PVOID)
+#define FLS_GET_CALLBACK(Peb, Index) ((Peb)->FlsCallback[Index])
+#define FLS_SET_CALLBACK(Peb, Index, Callback) ((Peb)->FlsCallback[Index] = (Callback))
+#endif
+#endif
+
 typedef struct STRUCT(_PEB)
 {
     BOOLEAN InheritedAddressSpace;
@@ -118,7 +142,12 @@ typedef struct STRUCT(_PEB)
     ULONG TlsBitmapBits[2];
     PTR(PVOID) ReadOnlySharedMemoryBase;
 #if (NTDDI_VERSION >= NTDDI_LONGHORN)
-    PTR(PVOID) HotpatchInformation;
+    /* ReactOS keeps here the heap of the shared section of CSRSS, as NT 5.2 */
+    union
+    {
+        PTR(PVOID) HotpatchInformation;
+        PTR(PVOID) ReadOnlySharedMemoryHeap;
+    };
 #else
     PTR(PVOID) ReadOnlySharedMemoryHeap;
 #endif
@@ -359,7 +388,14 @@ typedef struct STRUCT(_TEB)
     };
 #elif (NTDDI_VERSION >= NTDDI_LONGHORN)
     BOOLEAN                SpareBool0;
-    BOOLEAN                SpareBool1;
+    /* Windows NT 6.0 calls this byte SpareBool1, the ReactOS kernel still
+     * reads NT 5.2's FreeStackOnTermination from it. Both names are available
+     * at the same offset. */
+    union
+    {
+        BOOLEAN            SpareBool1;
+        BOOLEAN            FreeStackOnTermination;
+    };
     BOOLEAN                SpareBool2;
     UCHAR                  IdealProcessor;
 #else
@@ -467,7 +503,13 @@ typedef struct STRUCT(_TEB)
 #elif (NTDDI_VERSION >= NTDDI_WIN7)
     ULONG SpareUlong0;
 #elif (NTDDI_VERSION >= NTDDI_LONGHORN)
-    ULONG ProcessRundown;
+    /* WoW64 of ReactOS uses the Windows 10 runtime, which reads its offset
+     * between the two TEBs from this place */
+    union
+    {
+        ULONG ProcessRundown;
+        LONG WowTebOffset;
+    };
 #endif
 
 #if (NTDDI_VERSION >= NTDDI_WIN7)

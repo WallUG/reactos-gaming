@@ -216,7 +216,14 @@ $if (_NTDDK_)
 #define PAUSE_PROCESSOR YieldProcessor();
 
 #define KERNEL_STACK_SIZE                   12288
-#define KERNEL_LARGE_STACK_SIZE             61440
+/*
+ * El limite de crecimiento de la pila del kernel para los hilos con pila
+ * grafica.  En Windows x86 es 1 MB (0x100000); con el valor de 60 KB que
+ * traia ReactOS del 5.2, un proceso de usuario que llama a un callback de
+ * win32k con una estructura grande (el ICD de OpenGL de NVIDIA con 1096
+ * bytes) se queda sin pila y el callback falla con STATUS_STACK_OVERFLOW.
+ */
+#define KERNEL_LARGE_STACK_SIZE             0x100000
 #define KERNEL_LARGE_STACK_COMMIT           12288
 
 #define SIZE_OF_80387_REGISTERS   80

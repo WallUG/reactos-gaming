@@ -1,5 +1,5 @@
 
-remove_definitions(-D_WIN32_WINNT=0x502 -DWINVER=0x502)
+remove_definitions(-D_WIN32_WINNT=${REACTOS_TARGET_NT} -DWINVER=${REACTOS_TARGET_NT})
 
 add_definitions(
     -D__WINESRC__
@@ -14,6 +14,7 @@ spec2def(kernelbase_ros.dll kernelbase_ros.spec ADD_IMPORTLIB)
 
 add_library(kernelbase_ros MODULE
     DllMain.c
+    appcontainer.c
     ${CMAKE_CURRENT_BINARY_DIR}/kernelbase_ros_stubs.c
     ${CMAKE_CURRENT_BINARY_DIR}/kernelbase_ros.def)
 

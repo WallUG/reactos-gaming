@@ -212,13 +212,6 @@ typedef struct _KALPC_MESSAGE
     PORT_MESSAGE PortMessage;
 } KALPC_MESSAGE, *PKALPC_MESSAGE;
 
-typedef struct _ALPC_PROCESS_CONTEXT
-{
-    EX_PUSH_LOCK Lock;
-    LIST_ENTRY ViewListHead;
-    volatile ULONG PagedPoolQuotaCache;
-} ALPC_PROCESS_CONTEXT, *PALPC_PROCESS_CONTEXT;
-
 typedef struct _ALPC_PORT
 {
     LIST_ENTRY PortListEntry;
@@ -295,6 +288,9 @@ typedef struct _ALPC_PORT
     PVOID LpcClientViewBase;
     PVOID LpcServerViewBase;
     SIZE_T LpcViewSize;
+    /* What this port keeps mapped, and where: unmapped when the port goes. */
+    PVOID LpcMappedBase;
+    PEPROCESS LpcMappingProcess;
 } ALPC_PORT, *PALPC_PORT;
 
 typedef struct _ALPC_COMPLETION_LIST
@@ -369,8 +365,19 @@ AlpcpReceiveMessage(
     _In_ KPROCESSOR_MODE PreviousMode,
     _In_opt_ PLARGE_INTEGER Timeout);
 
-/* Pop one waiting receiver thread off a port (call with AlpcpLock held). */
-PETHREAD NTAPI AlpcpDequeueReceiver(_In_ PALPC_PORT Port);
+/* Queue a message on a port, or take it off the queue it is on, and wake one
+ * thread that waits to receive (alpcmsg.c). AlpcpLock must be held. */
+VOID NTAPI AlpcpQueueMessage(_In_ PALPC_PORT Port, _In_ PKALPC_MESSAGE Message);
+VOID NTAPI AlpcpUnlinkMessage(_In_ PKALPC_MESSAGE Message);
+BOOLEAN NTAPI AlpcpWakeReceiver(_In_ PALPC_PORT Port);
+
+/* Give the thread that waits for a message its answer. AlpcpLock must be held:
+ * the thread takes it before it leaves, so it cannot go away in the middle. */
+VOID NTAPI AlpcpWakeSender(_In_ PKALPC_MESSAGE Message, _In_opt_ PVOID Reply);
+
+/* The current thread no longer waits for a message: release it, wherever it
+ * is, and return the answer if one came. */
+PVOID NTAPI AlpcpReclaimMessage(_In_ PKALPC_MESSAGE Message);
 
 /* ALPC send/reply cores, also used by the legacy LPC layer (alpcmsg.c). */
 NTSTATUS

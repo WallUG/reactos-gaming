@@ -209,7 +209,7 @@ MiInitializePageTable(VOID)
     ASSERT(PxePhysicalAddress == __readcr3());
 
     /* Set directory base for the system process */
-    PsGetCurrentProcess()->Pcb.DirectoryTableBase[0] = PxePhysicalAddress;
+    PsGetCurrentProcess()->Pcb.DirectoryTableBase = PxePhysicalAddress;
 
     /* Enable global pages */
     __writecr4(__readcr4() | CR4_PGE);
@@ -253,7 +253,7 @@ MiInitializePageTable(VOID)
         }
     }
     PxePfn = PFN_FROM_PXE(MiAddressToPxe((PVOID)HYPER_SPACE));
-    PsGetCurrentProcess()->Pcb.DirectoryTableBase[1] = PxePfn << PAGE_SHIFT;
+    PsGetCurrentProcess()->Pcb.DirectoryTableBaseArray[1] = PxePfn << PAGE_SHIFT;
 
     /* Map PPEs for paged pool */
     MiMapPPEs(MmPagedPoolStart, MmPagedPoolEnd);
@@ -429,7 +429,7 @@ MiSetupPfnForPageTable(
         Pfn->PteAddress = PointerPte;
         Pfn->OriginalPte = *PointerPte;
         Pfn->u3.e1.PageLocation = ActiveAndValid;
-        Pfn->u3.e1.CacheAttribute = MiNonCached;
+        Pfn->u3.e1.CacheAttribute = MiCached;
         Pfn->u3.e2.ReferenceCount = 1;
         Pfn->u4.PteFrame = PFN_FROM_PTE(MiAddressToPte(PointerPte));
     }
@@ -473,7 +473,7 @@ MiBuildPfnDatabaseFromPageTables(VOID)
     Pfn->u1.WsIndex = 0;
     Pfn->u2.ShareCount = 1;
     Pfn->PteAddress = NULL;
-    Pfn->u3.e1.CacheAttribute = MiNonCached;
+    Pfn->u3.e1.CacheAttribute = MiCached;
     Pfn->u3.e2.ReferenceCount = 1;
     Pfn->u4.PteFrame = 0;
 
@@ -563,7 +563,6 @@ MiAddDescriptorToDatabase(
         while (PageCount--)
         {
             /* Add it to the free list */
-            Pfn->u3.e1.CacheAttribute = MiNonCached; // FIXME: Windows ASSERTs MiChached, but why not MiNotMapped?
             MiInsertPageInFreeList(BasePage + PageCount);
 
             /* Go to the previous page */

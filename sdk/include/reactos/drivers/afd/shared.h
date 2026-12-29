@@ -55,7 +55,7 @@ typedef struct _AFD_HANDLE_ {
 typedef struct _AFD_POLL_INFO {
     LARGE_INTEGER		        Timeout;
     ULONG				HandleCount;
-    ULONG_PTR                               Exclusive;
+    ULONG				Exclusive;
     AFD_HANDLE			        Handles[1];
 } AFD_POLL_INFO, *PAFD_POLL_INFO;
 
@@ -126,6 +126,15 @@ typedef struct _AFD_SUPER_CONNECT_INFO
     BOOLEAN SanActive;
     TRANSPORT_ADDRESS RemoteAddress;
 } AFD_SUPER_CONNECT_INFO, *PAFD_SUPER_CONNECT_INFO;
+
+typedef struct _AFD_SUPER_ACCEPT_INFO
+{
+    HANDLE AcceptHandle;
+    PVOID OutputBuffer;
+    ULONG ReceiveDataLength;
+    ULONG LocalAddressLength;
+    ULONG RemoteAddressLength;
+} AFD_SUPER_ACCEPT_INFO, *PAFD_SUPER_ACCEPT_INFO;
 
 typedef struct _AFD_EVENT_SELECT_INFO {
     HANDLE				EventObject;
@@ -268,6 +277,7 @@ typedef struct _AFD_TDI_HANDLE_DATA
 #define AFD_GET_PENDING_CONNECT_DATA	41
 #define AFD_VALIDATE_GROUP		42
 #define AFD_SUPER_CONNECT 49
+#define AFD_SUPER_ACCEPT 50
 
 /* AFD IOCTLs */
 
@@ -345,6 +355,8 @@ typedef struct _AFD_TDI_HANDLE_DATA
   _AFD_CONTROL_CODE(AFD_VALIDATE_GROUP, METHOD_NEITHER)
 #define IOCTL_AFD_SUPER_CONNECT \
   _AFD_CONTROL_CODE(AFD_SUPER_CONNECT, METHOD_NEITHER)
+#define IOCTL_AFD_SUPER_ACCEPT \
+  _AFD_CONTROL_CODE(AFD_SUPER_ACCEPT, METHOD_NEITHER)
 
 typedef struct _AFD_SOCKET_INFORMATION {
     BOOL CommandChannel;
@@ -401,7 +413,11 @@ typedef struct _SOCK_SHARED_INFO {
     DWORD						GroupType;
     INT							GroupPriority;
     INT							SocketLastError;
-    HWND						hWnd;
+    /* AFD fills this structure for processes of both architectures */
+    union {
+        HWND					hWnd;
+        ULONGLONG				hWndAlign;
+    };
     LONG						Unknown;
     DWORD						SequenceNumber;
     UINT						wMsg;

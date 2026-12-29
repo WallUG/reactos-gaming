@@ -1070,6 +1070,15 @@ RtlGetVersion(
         _At_((PRTL_OSVERSIONINFOEXW)lpVersionInformation, _Out_))
         PRTL_OSVERSIONINFOW lpVersionInformation);
 
+/* La version de NDDI (la version de ABI del kernel) con la que se compilo el
+   kernel que esta corriendo. Un driver no puede deducirla de su propia
+   compilacion: el nivel del SDK del driver no es el del kernel que lo carga. */
+NTSYSAPI
+VOID
+NTAPI
+RtlGetNtDdiVersion(
+    _Out_ PULONG Version);
+
 _IRQL_requires_max_(PASSIVE_LEVEL)
 _Must_inspect_result_
 NTSYSAPI

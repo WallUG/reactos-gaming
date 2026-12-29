@@ -37,7 +37,7 @@ typedef struct
                 WORD wType;
                 WCHAR szKey[12]; // L"CompanyName"
                 WORD Padding1;
-                WCHAR Value[16]; // L"ReactOS Project"
+                WCHAR Value[32]; // L"ReactOS Gaming Project"
             } CompanyName;
 
             struct _String_Comments
@@ -109,11 +109,11 @@ static const TEST_VERSIONINFO g_VersionInfo =
             .CompanyName =
             {
                 .wLength = 64,
-                .wValueLength = 16,
+                .wValueLength = 44,
                 .wType = 1,
                 .szKey = L"CompanyName",
                 .Padding1 = 0,
-                .Value = L"ReactOS Project",
+                .Value = L"ReactOS Gaming Project",
             },
             .Comments =
             {
@@ -257,7 +257,7 @@ Test_StaticVersionInfo(void)
                             &cbLen);
     ok(result, "VerQueryValueW failed\n");
     ok_eq_int(cbLen, 16);
-    ok_eq_wstr((WCHAR*)pvData, L"ReactOS Project");
+    ok_eq_wstr((WCHAR*)pvData, L"ReactOS Gaming Project");
     ExpectedOffset = FIELD_OFFSET(TEST_VERSIONINFO, StringFileInfo.StringTable.CompanyName.Value);
     ok(pvData == (PVOID)((ULONG_PTR)pVersionInfo + ExpectedOffset), "Unexpected offset\n");
 

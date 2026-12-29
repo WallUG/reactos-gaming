@@ -86,7 +86,7 @@ void Test_WSARecv()
     if (!ConnectToReactOSWebsite(sck))
     {
         WSACleanup();
-        skip("ConnectToReactOSWebsite failed. Aborting test.\n");
+        skip("ConnectToReactOS GamingWebsite failed. Aborting test.\n");
         return;
     }
 

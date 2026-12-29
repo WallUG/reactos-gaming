@@ -720,12 +720,37 @@ struct _TABLE_CALL
 
 #define Add2Ptr(PTR, INC) (PVOID)((ULONG_PTR)(PTR) + (INC))
 
+static BOOL isTransportEntity(HANDLE tcpFile, TDIEntityID *entity, DWORD expectedType)
+{
+    TCP_REQUEST_QUERY_INFORMATION_EX req = TCP_REQUEST_QUERY_INFORMATION_INIT;
+    DWORD returnSize = 0, type = 0;
+
+    req.ID.toi_class  = INFO_CLASS_GENERIC;
+    req.ID.toi_type   = INFO_TYPE_PROVIDER;
+    req.ID.toi_id     = ENTITY_TYPE_ID;
+    req.ID.toi_entity = *entity;
+
+    if (!DeviceIoControl(tcpFile,
+                         IOCTL_TCP_QUERY_INFORMATION_EX,
+                         &req,
+                         sizeof(req),
+                         &type,
+                         sizeof(type),
+                         &returnSize,
+                         NULL))
+    {
+        return FALSE;
+    }
+
+    return (returnSize >= sizeof(type) && type == expectedType);
+}
+
 DWORD getNumUdpEntries(void)
 {
-    DWORD numEntities;
+    DWORD numEntities = 0;
     TDIEntityID *entitySet = NULL;
     HANDLE tcpFile;
-    int i, totalNumber = 0;
+    DWORD i, totalNumber = 0;
     NTSTATUS status;
     PMIB_UDPROW IpUdpTable = NULL;
     DWORD returnSize;
@@ -740,25 +765,28 @@ DWORD getNumUdpEntries(void)
     }
 
     status = tdiGetEntityIDSet(tcpFile, &entitySet, &numEntities);
+    if (NT_SUCCESS(status) && entitySet)
+    {
+        for (i = 0; i < numEntities; i++) {
+            if (entitySet[i].tei_entity == CL_TL_ENTITY &&
+                isTransportEntity(tcpFile, &entitySet[i], CL_TL_UDP))
+            {
+                status = tdiGetSetOfThings(tcpFile,
+                    INFO_CLASS_PROTOCOL,
+                    INFO_TYPE_PROVIDER,
+                    IP_MIB_ARPTABLE_ENTRY_ID,
+                    CL_TL_ENTITY,
+                    entitySet[i].tei_instance,
+                    0,
+                    sizeof(MIB_UDPROW),
+                    (PVOID *)&IpUdpTable,
+                    &returnSize);
 
-    for (i = 0; i < numEntities; i++) {
-        if (entitySet[i].tei_entity == CL_TL_ENTITY && hasArp(tcpFile, &entitySet[i]))
-        {
-            status = tdiGetSetOfThings(tcpFile,
-                INFO_CLASS_PROTOCOL,
-                INFO_TYPE_PROVIDER,
-                IP_MIB_ARPTABLE_ENTRY_ID,
-                CL_TL_ENTITY,
-                entitySet[i].tei_instance,
-                0,
-                sizeof(MIB_UDPROW),
-                (PVOID *)&IpUdpTable,
-                &returnSize);
-
-            if (status == STATUS_SUCCESS) totalNumber += returnSize;
-            if (IpUdpTable) {
-                tdiFreeThingSet(IpUdpTable);
-                IpUdpTable = NULL;
+                if (status == STATUS_SUCCESS) totalNumber += returnSize;
+                if (IpUdpTable) {
+                    tdiFreeThingSet(IpUdpTable);
+                    IpUdpTable = NULL;
+                }
             }
         }
     }
@@ -770,10 +798,10 @@ DWORD getNumUdpEntries(void)
 
 PVOID getUdpTable(CLASS_TABLE Class)
 {
-    DWORD numEntities, returnSize;
-    TDIEntityID *entitySet;
+    DWORD numEntities = 0, returnSize;
+    TDIEntityID *entitySet = NULL;
     HANDLE tcpFile;
-    int i, totalNumber, TmpIdx, CurrIdx = 0;
+    DWORD i, totalNumber, capacity, TmpIdx, CurrIdx = 0;
     NTSTATUS status;
     PMIB_UDPTABLE IpUdpTable = NULL;
     PVOID AdapterUdpTable = NULL;
@@ -781,6 +809,7 @@ PVOID getUdpTable(CLASS_TABLE Class)
     TRACE("called.\n");
 
     totalNumber = getNumUdpEntries();
+    capacity = totalNumber + 16;
 
     status = openTcpFile(&tcpFile, FILE_READ_DATA);
     if (!NT_SUCCESS(status))
@@ -790,50 +819,65 @@ PVOID getUdpTable(CLASS_TABLE Class)
     }
 
     IpUdpTable = HeapAlloc(GetProcessHeap(), 0,
-        UdpTcpTableCall[Class].UdpOffset + (UdpTcpTableCall[Class].UdpSize * totalNumber));
+        UdpTcpTableCall[Class].UdpOffset + (UdpTcpTableCall[Class].UdpSize * capacity));
     if (!IpUdpTable) {
         closeTcpFile(tcpFile);
         return NULL;
     }
 
     status = tdiGetEntityIDSet(tcpFile, &entitySet, &numEntities);
+    if (NT_SUCCESS(status) && entitySet)
+    {
+        for (i = 0; i < numEntities; i++) {
+            if (entitySet[i].tei_entity == CL_TL_ENTITY &&
+                isTransportEntity(tcpFile, &entitySet[i], CL_TL_UDP))
+            {
+                AdapterUdpTable = NULL;
+                status = tdiGetSetOfThings(tcpFile,
+                    INFO_CLASS_PROTOCOL,
+                    INFO_TYPE_PROVIDER,
+                    UdpTcpTableCall[Class].TOIID,
+                    CL_TL_ENTITY,
+                    entitySet[i].tei_instance,
+                    0,
+                    UdpTcpTableCall[Class].UdpSize,
+                    &AdapterUdpTable,
+                    &returnSize);
 
-    for (i = 0; i < numEntities; i++) {
-        if (entitySet[i].tei_entity == CL_TL_ENTITY && hasArp(tcpFile, &entitySet[i]))
-        {
-            status = tdiGetSetOfThings(tcpFile,
-                INFO_CLASS_PROTOCOL,
-                INFO_TYPE_PROVIDER,
-                UdpTcpTableCall[Class].TOIID,
-                CL_TL_ENTITY,
-                entitySet[i].tei_instance,
-                0,
-                UdpTcpTableCall[Class].UdpSize,
-                &AdapterUdpTable,
-                &returnSize);
-
-            if (status == STATUS_SUCCESS) {
-                for (TmpIdx = 0; TmpIdx < returnSize; TmpIdx++, CurrIdx++)
-                    CopyMemory(Add2Ptr(IpUdpTable, UdpTcpTableCall[Class].UdpOffset + UdpTcpTableCall[Class].UdpSize * CurrIdx),
-                               Add2Ptr(AdapterUdpTable, UdpTcpTableCall[Class].UdpSize * TmpIdx),
-                               UdpTcpTableCall[Class].UdpSize);
-                tdiFreeThingSet(AdapterUdpTable);
+                if (status == STATUS_SUCCESS) {
+                    if (CurrIdx + returnSize > capacity) {
+                        DWORD newCap = CurrIdx + returnSize + 16;
+                        PMIB_UDPTABLE grown = HeapReAlloc(GetProcessHeap(), 0, IpUdpTable,
+                            UdpTcpTableCall[Class].UdpOffset + (UdpTcpTableCall[Class].UdpSize * newCap));
+                        if (!grown) {
+                            tdiFreeThingSet(AdapterUdpTable);
+                            break;
+                        }
+                        IpUdpTable = grown;
+                        capacity = newCap;
+                    }
+                    for (TmpIdx = 0; TmpIdx < returnSize; TmpIdx++, CurrIdx++)
+                        CopyMemory(Add2Ptr(IpUdpTable, UdpTcpTableCall[Class].UdpOffset + UdpTcpTableCall[Class].UdpSize * CurrIdx),
+                                   Add2Ptr(AdapterUdpTable, UdpTcpTableCall[Class].UdpSize * TmpIdx),
+                                   UdpTcpTableCall[Class].UdpSize);
+                    tdiFreeThingSet(AdapterUdpTable);
+                }
             }
         }
     }
 
     closeTcpFile(tcpFile);
-    tdiFreeThingSet(entitySet);
+    if (entitySet) tdiFreeThingSet(entitySet);
     IpUdpTable->dwNumEntries = CurrIdx;
     return IpUdpTable;
 }
 
 DWORD getNumTcpEntries(void)
 {
-    DWORD numEntities;
+    DWORD numEntities = 0;
     TDIEntityID *entitySet = NULL;
     HANDLE tcpFile;
-    int i, totalNumber = 0;
+    DWORD i, totalNumber = 0;
     NTSTATUS status;
     PMIB_TCPROW IpTcpTable = NULL;
     DWORD returnSize;
@@ -848,25 +892,28 @@ DWORD getNumTcpEntries(void)
     }
 
     status = tdiGetEntityIDSet(tcpFile, &entitySet, &numEntities);
+    if (NT_SUCCESS(status) && entitySet)
+    {
+        for (i = 0; i < numEntities; i++) {
+            if (entitySet[i].tei_entity == CO_TL_ENTITY &&
+                isTransportEntity(tcpFile, &entitySet[i], CO_TL_TCP))
+            {
+                status = tdiGetSetOfThings(tcpFile,
+                    INFO_CLASS_PROTOCOL,
+                    INFO_TYPE_PROVIDER,
+                    IP_MIB_ARPTABLE_ENTRY_ID,
+                    CO_TL_ENTITY,
+                    entitySet[i].tei_instance,
+                    0,
+                    sizeof(MIB_TCPROW),
+                    (PVOID *)&IpTcpTable,
+                    &returnSize);
 
-    for (i = 0; i < numEntities; i++) {
-        if (entitySet[i].tei_entity == CO_TL_ENTITY && hasArp(tcpFile, &entitySet[i]))
-        {
-            status = tdiGetSetOfThings(tcpFile,
-                INFO_CLASS_PROTOCOL,
-                INFO_TYPE_PROVIDER,
-                IP_MIB_ARPTABLE_ENTRY_ID,
-                CO_TL_ENTITY,
-                entitySet[i].tei_instance,
-                0,
-                sizeof(MIB_TCPROW),
-                (PVOID *)&IpTcpTable,
-                &returnSize);
-
-            if (status == STATUS_SUCCESS) totalNumber += returnSize;
-            if (IpTcpTable) {
-                tdiFreeThingSet(IpTcpTable);
-                IpTcpTable = NULL;
+                if (status == STATUS_SUCCESS) totalNumber += returnSize;
+                if (IpTcpTable) {
+                    tdiFreeThingSet(IpTcpTable);
+                    IpTcpTable = NULL;
+                }
             }
         }
     }
@@ -878,10 +925,10 @@ DWORD getNumTcpEntries(void)
 
 PVOID getTcpTable(CLASS_TABLE Class)
 {
-    DWORD numEntities, returnSize;
-    TDIEntityID *entitySet;
+    DWORD numEntities = 0, returnSize;
+    TDIEntityID *entitySet = NULL;
     HANDLE tcpFile;
-    int i, totalNumber, TmpIdx, CurrIdx = 0;
+    DWORD i, totalNumber, capacity, TmpIdx, CurrIdx = 0;
     NTSTATUS status;
     PMIB_TCPTABLE IpTcpTable = NULL;
     PVOID AdapterTcpTable = NULL;
@@ -889,6 +936,7 @@ PVOID getTcpTable(CLASS_TABLE Class)
     TRACE("called.\n");
 
     totalNumber = getNumTcpEntries();
+    capacity = totalNumber + 16;
 
     status = openTcpFile(&tcpFile, FILE_READ_DATA);
     if (!NT_SUCCESS(status))
@@ -898,40 +946,55 @@ PVOID getTcpTable(CLASS_TABLE Class)
     }
 
     IpTcpTable = HeapAlloc(GetProcessHeap(), 0,
-        UdpTcpTableCall[Class].TcpOffset + (UdpTcpTableCall[Class].TcpSize * totalNumber));
+        UdpTcpTableCall[Class].TcpOffset + (UdpTcpTableCall[Class].TcpSize * capacity));
     if (!IpTcpTable) {
         closeTcpFile(tcpFile);
         return NULL;
     }
 
     status = tdiGetEntityIDSet(tcpFile, &entitySet, &numEntities);
+    if (NT_SUCCESS(status) && entitySet)
+    {
+        for (i = 0; i < numEntities; i++) {
+            if (entitySet[i].tei_entity == CO_TL_ENTITY &&
+                isTransportEntity(tcpFile, &entitySet[i], CO_TL_TCP))
+            {
+                AdapterTcpTable = NULL;
+                status = tdiGetSetOfThings(tcpFile,
+                    INFO_CLASS_PROTOCOL,
+                    INFO_TYPE_PROVIDER,
+                    UdpTcpTableCall[Class].TOIID,
+                    CO_TL_ENTITY,
+                    entitySet[i].tei_instance,
+                    0,
+                    UdpTcpTableCall[Class].TcpSize,
+                    &AdapterTcpTable,
+                    &returnSize);
 
-    for (i = 0; i < numEntities; i++) {
-        if (entitySet[i].tei_entity == CO_TL_ENTITY && hasArp(tcpFile, &entitySet[i]))
-        {
-            status = tdiGetSetOfThings(tcpFile,
-                INFO_CLASS_PROTOCOL,
-                INFO_TYPE_PROVIDER,
-                UdpTcpTableCall[Class].TOIID,
-                CO_TL_ENTITY,
-                entitySet[i].tei_instance,
-                0,
-                UdpTcpTableCall[Class].TcpSize,
-                &AdapterTcpTable,
-                &returnSize);
-
-            if (status == STATUS_SUCCESS) {
-                for (TmpIdx = 0; TmpIdx < returnSize; TmpIdx++, CurrIdx++)
-                    CopyMemory(Add2Ptr(IpTcpTable, UdpTcpTableCall[Class].TcpOffset + UdpTcpTableCall[Class].TcpSize * CurrIdx),
-                               Add2Ptr(AdapterTcpTable, UdpTcpTableCall[Class].TcpSize * TmpIdx),
-                               UdpTcpTableCall[Class].TcpSize);
-                tdiFreeThingSet(AdapterTcpTable);
+                if (status == STATUS_SUCCESS) {
+                    if (CurrIdx + returnSize > capacity) {
+                        DWORD newCap = CurrIdx + returnSize + 16;
+                        PMIB_TCPTABLE grown = HeapReAlloc(GetProcessHeap(), 0, IpTcpTable,
+                            UdpTcpTableCall[Class].TcpOffset + (UdpTcpTableCall[Class].TcpSize * newCap));
+                        if (!grown) {
+                            tdiFreeThingSet(AdapterTcpTable);
+                            break;
+                        }
+                        IpTcpTable = grown;
+                        capacity = newCap;
+                    }
+                    for (TmpIdx = 0; TmpIdx < returnSize; TmpIdx++, CurrIdx++)
+                        CopyMemory(Add2Ptr(IpTcpTable, UdpTcpTableCall[Class].TcpOffset + UdpTcpTableCall[Class].TcpSize * CurrIdx),
+                                   Add2Ptr(AdapterTcpTable, UdpTcpTableCall[Class].TcpSize * TmpIdx),
+                                   UdpTcpTableCall[Class].TcpSize);
+                    tdiFreeThingSet(AdapterTcpTable);
+                }
             }
         }
     }
 
     closeTcpFile(tcpFile);
-    tdiFreeThingSet(entitySet);
+    if (entitySet) tdiFreeThingSet(entitySet);
     IpTcpTable->dwNumEntries = CurrIdx;
     return IpTcpTable;
 }

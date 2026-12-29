@@ -22,11 +22,16 @@ typedef struct _GDI_HANDLE_TABLE
   PVOID           pvLangPack;              // Language Pack.
   CFONT           cfPublic[GDI_CFONT_MAX]; // Public Fonts.
   DWORD           dwCFCount;
-
+  ULONG           ulAdapterUniq;           // Adapter population uniqueness.
 
 } GDI_HANDLE_TABLE, *PGDI_HANDLE_TABLE;
 
 extern PGDI_HANDLE_TABLE GdiHandleTable;
+
+#ifdef NT6_WDDM_LIBERNT
+/* d3dkmtwin.c */
+VOID NTAPI EngpRegisterAdapterNotification(_In_ PDRIVER_OBJECT DriverObject);
+#endif
 
 typedef PVOID PGDIOBJ;
 

@@ -64,6 +64,7 @@ typedef struct _LOGHANDLE
 
 
 /* eventlog.c */
+extern BOOL onLiveCD;
 extern PEVENTSOURCE EventLogSource;
 
 VOID PRINT_RECORD(PEVENTLOGRECORD pRec);

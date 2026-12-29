@@ -1,6 +1,8 @@
 
+add_subdirectory(basicnet)
 add_subdirectory(dc21x4)
 add_subdirectory(e1000)
+add_subdirectory(e1000e)
 add_subdirectory(ne2000)
 add_subdirectory(netkvm)
 if(ARCH STREQUAL "i386" OR ARCH STREQUAL "amd64")

@@ -80,36 +80,39 @@ CUnregisterSubdevice::UnregisterSubdevice(
     if (!NT_SUCCESS(Status))
     {
         DPRINT("Failed to retrieve subdevice descriptor %x\n", Status);
-        // the provided port driver doesnt support ISubdevice
+        SubDevice->Release();
         return STATUS_INVALID_PARAMETER;
     }
 
-    // loop our create items and disable the create handler
+    BOOLEAN Found = FALSE;
     for(Index = 0; Index < DeviceExtension->MaxSubDevices; Index++)
     {
         if (!RtlCompareUnicodeString(&SubDeviceDescriptor->RefString, &DeviceExtension->CreateItems[Index].ObjectClass, TRUE))
         {
             DeviceExtension->CreateItems[Index].Create = NULL;
+            DeviceExtension->CreateItems[Index].Context = NULL;
             RtlInitUnicodeString(&DeviceExtension->CreateItems[Index].ObjectClass, NULL);
+            Found = TRUE;
             break;
         }
     }
 
-    // now unregister device interfaces
     while(!IsListEmpty(&SubDeviceDescriptor->SymbolicLinkList))
     {
-        // remove entry
         Entry = RemoveHeadList(&SubDeviceDescriptor->SymbolicLinkList);
-        // get symlink entry
         SymLinkEntry = (PSYMBOLICLINK_ENTRY)CONTAINING_RECORD(Entry, SYMBOLICLINK_ENTRY, Entry);
 
-        // unregister device interface
         IoSetDeviceInterfaceState(&SymLinkEntry->SymbolicLink, FALSE);
-        // free symbolic link
         RtlFreeUnicodeString(&SymLinkEntry->SymbolicLink);
-        // free sym entry
         FreeItem(SymLinkEntry, TAG_PORTCLASS);
     }
+
+    if (Found)
+    {
+        SubDevice->Release();
+    }
+
+    SubDevice->Release();
 
     return STATUS_SUCCESS;
 }

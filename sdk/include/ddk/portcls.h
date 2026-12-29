@@ -218,7 +218,9 @@ enum {
   kVersionWinServer2003,
   kVersionWin2K_UAAQFE,           /* These support IUnregister* interface */
   kVersionWinXP_UAAQFE,
-  kVersionWinServer2003_UAAQFE
+  kVersionWinServer2003_UAAQFE,
+  kVersionWinLonghorn,
+  kVersionWinVista = kVersionWinLonghorn
 };
 
 /* ===============================================================
@@ -1837,11 +1839,26 @@ DECLARE_INTERFACE_(IPortWaveRTStream, IUnknown)
         IN      PMDL    MemoryDescriptorList
     )   PURE;
 
+#if defined(__cplusplus) && !defined(_MSC_VER)
+    STDMETHOD_(PHYSICAL_ADDRESS*, GetPhysicalPageAddress)
+    (   THIS_
+        OUT     PPHYSICAL_ADDRESS   pRet,
+        IN      PMDL                MemoryDescriptorList,
+        IN      ULONG               Index
+    )   PURE;
+    PHYSICAL_ADDRESS GetPhysicalPageAddress(IN PMDL MemoryDescriptorList, IN ULONG Index)
+    {
+        PHYSICAL_ADDRESS tmp;
+        GetPhysicalPageAddress(&tmp, MemoryDescriptorList, Index);
+        return tmp;
+    }
+#else
     STDMETHOD_(PHYSICAL_ADDRESS, GetPhysicalPageAddress)
     (   THIS_
         IN      PMDL    MemoryDescriptorList,
         IN      ULONG   Index
     )   PURE;
+#endif
 };
 
 typedef IPortWaveRTStream *PPORTWAVERTSTREAM;

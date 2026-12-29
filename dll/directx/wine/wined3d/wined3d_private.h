@@ -488,6 +488,8 @@ struct wined3d_settings
     bool check_float_constants;
     bool cb_access_map_w;
     bool ffp_hlsl;
+    bool present_proxy;
+    bool software_gdi_present;
 };
 
 extern struct wined3d_settings wined3d_settings;
@@ -2257,7 +2259,8 @@ enum wined3d_pci_device
     CARD_NVIDIA_GEFORCE_GTX675MX_2  = 0x11a2,
     CARD_NVIDIA_GEFORCE_GTX680      = 0x1180,
     CARD_NVIDIA_GEFORCE_GTX690      = 0x1188,
-    CARD_NVIDIA_GEFORCE_GT720       = 0x128b,
+    CARD_NVIDIA_GEFORCE_GT710       = 0x128b,
+    CARD_NVIDIA_GEFORCE_GT720       = 0x1288,
     CARD_NVIDIA_GEFORCE_GT730       = 0x1287,
     CARD_NVIDIA_GEFORCE_GT730M      = 0x0fe1,
     CARD_NVIDIA_GEFORCE_GT740M      = 0x1292,
@@ -4067,6 +4070,15 @@ struct wined3d_swapchain
 
     struct wined3d_swapchain_state state;
     HWND win_handle;
+
+    /* Cached GDI source DC/bitmap for cross-process / backup-DC presentation */
+    HDC gdi_dc;
+    HBITMAP gdi_bitmap;
+    void *gdi_mem;
+    void *gdi_swizzle_buf;
+    SIZE_T gdi_swizzle_size;
+    unsigned int gdi_width, gdi_height, gdi_pitch;
+    unsigned int gdi_ddi_format;
 };
 
 void wined3d_swapchain_activate(struct wined3d_swapchain *swapchain, BOOL activate);

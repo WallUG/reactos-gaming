@@ -83,7 +83,11 @@ uint32_t mount_clear_cache = 0;
 uint32_t mount_allow_degraded = 0;
 uint32_t mount_readonly = 0;
 uint32_t mount_no_root_dir = 0;
-uint32_t mount_nodatacow = 0;
+/* Enable NoDataCOW by default on ReactOS Gaming (still overridable via the
+ * NoDataCOW registry value) so large game downloads and random overwrites do
+ * not fragment extents or insert millions of 4 KB data checksums into the
+ * csum B-tree, while metadata B-trees retain full CoW + SSE4.2 CRC32C. */
+uint32_t mount_nodatacow = 1;
 uint32_t no_pnp = 0;
 bool log_started = false;
 UNICODE_STRING log_device, log_file, registry_path;
@@ -332,6 +336,8 @@ static void __stdcall DriverUnload(_In_ PDRIVER_OBJECT DriverObject) {
     UNICODE_STRING dosdevice_nameW;
 
     TRACE("(%p)\n", DriverObject);
+
+    stop_worker_threads();
 
     dosdevice_nameW.Buffer = (WCHAR*)dosdevice_name;
     dosdevice_nameW.Length = dosdevice_nameW.MaximumLength = sizeof(dosdevice_name) - sizeof(WCHAR);
@@ -805,6 +811,45 @@ static bool lie_about_fs_type() {
 
     return false;
 }
+#else // __REACTOS__
+extern PCHAR NTAPI PsGetProcessImageFileName(PEPROCESS Process);
+
+static bool lie_about_fs_type(void) {
+    static const char* const keep_btrfs[] = {
+        "usetup.exe",
+        "reactos.exe",
+        "format.com",
+        "chkdsk.exe",
+        "autochk.exe",
+        "diskpart.exe",
+        "explorer.exe",
+        "smss.exe",
+        "csrss.exe",
+        "services.exe",
+        "svchost.exe",
+        "System",
+    };
+    PEPROCESS proc = PsGetCurrentProcess();
+    const char* name;
+    ULONG i;
+
+    if (!proc)
+        return false;
+
+    name = PsGetProcessImageFileName(proc);
+    if (!name || !name[0])
+        return false;
+
+    /* Preserve real "Btrfs" name for OS setup, disk/FS utilities, and shell;
+     * report "NTFS" to regular Win32 user-mode apps (matching WinBtrfs WoW64
+     * behavior on Windows, since Btrfs exposes NTFS-equivalent attributes). */
+    for (i = 0; i < RTL_NUMBER_OF(keep_btrfs); i++) {
+        if (!_stricmp(name, keep_btrfs[i]))
+            return false;
+    }
+
+    return true;
+}
 #endif // __REACTOS__
 
 // version of RtlUTF8ToUnicodeN for Vista and below
@@ -1025,14 +1070,11 @@ static NTSTATUS __stdcall drv_query_volume_information(_In_ PDEVICE_OBJECT Devic
         {
             FILE_FS_ATTRIBUTE_INFORMATION* data = Irp->AssociatedIrp.SystemBuffer;
             bool overflow = false;
-#ifndef __REACTOS__
             static const WCHAR ntfs[] = L"NTFS";
-#endif
             static const WCHAR btrfs[] = L"Btrfs";
             const WCHAR* fs_name;
             ULONG fs_name_len, orig_fs_name_len;
 
-#ifndef __REACTOS__
             if (Irp->RequestorMode == UserMode && lie_about_fs_type()) {
                 fs_name = ntfs;
                 orig_fs_name_len = fs_name_len = sizeof(ntfs) - sizeof(WCHAR);
@@ -1040,10 +1082,6 @@ static NTSTATUS __stdcall drv_query_volume_information(_In_ PDEVICE_OBJECT Devic
                 fs_name = btrfs;
                 orig_fs_name_len = fs_name_len = sizeof(btrfs) - sizeof(WCHAR);
             }
-#else
-            fs_name = btrfs;
-            orig_fs_name_len = fs_name_len = sizeof(btrfs) - sizeof(WCHAR);
-#endif
 
             TRACE("FileFsAttributeInformation\n");
 
@@ -2485,6 +2523,7 @@ static NTSTATUS __stdcall drv_cleanup(_In_ PDEVICE_OBJECT DeviceObject, _In_ PIR
         ccb* ccb;
         file_ref* fileref;
         bool locked = true;
+        bool tree_locked = true;
 
         ccb = FileObject->FsContext2;
         fileref = ccb ? ccb->fileref : NULL;
@@ -2586,32 +2625,57 @@ static NTSTATUS __stdcall drv_cleanup(_In_ PDEVICE_OBJECT DeviceObject, _In_ PIR
                             locked = false;
                         }
 
+                        if (tree_locked) {
+                            ExReleaseResourceLite(&fcb->Vcb->tree_lock);
+                            tree_locked = false;
+                        }
+
                         CcFlushCache(FileObject->SectionObjectPointer, NULL, 0, &iosb);
 
                         if (!NT_SUCCESS(iosb.Status))
                             ERR("CcFlushCache returned %08lx\n", iosb.Status);
 
-                        if (!ExIsResourceAcquiredSharedLite(fcb->Header.PagingIoResource)) {
-                            ExAcquireResourceExclusiveLite(fcb->Header.PagingIoResource, true);
-                            ExReleaseResourceLite(fcb->Header.PagingIoResource);
+                        ExAcquireResourceExclusiveLite(fcb->Header.Resource, true);
+                        locked = true;
+
+                        if (InterlockedCompareExchange(&fileref->open_count, 0, 0) == 0) {
+                            if (!ExIsResourceAcquiredSharedLite(fcb->Header.PagingIoResource)) {
+                                ExAcquireResourceExclusiveLite(fcb->Header.PagingIoResource, true);
+                                ExReleaseResourceLite(fcb->Header.PagingIoResource);
+                            }
+
+                            CcPurgeCacheSection(FileObject->SectionObjectPointer, NULL, 0, false);
                         }
 
-                        CcPurgeCacheSection(FileObject->SectionObjectPointer, NULL, 0, false);
+                        ExReleaseResourceLite(fcb->Header.Resource);
+                        locked = false;
 
                         TRACE("flushed cache on close (FileObject = %p, fcb = %p, AllocationSize = %I64x, FileSize = %I64x, ValidDataLength = %I64x)\n",
                             FileObject, fcb, fcb->Header.AllocationSize.QuadPart, fcb->Header.FileSize.QuadPart, fcb->Header.ValidDataLength.QuadPart);
                     }
                 }
 
-                if (fcb->Vcb && fcb != fcb->Vcb->volume_fcb)
+                if (fcb->Vcb && fcb != fcb->Vcb->volume_fcb) {
+                    if (locked) {
+                        ExReleaseResourceLite(fcb->Header.Resource);
+                        locked = false;
+                    }
+
+                    if (tree_locked) {
+                        ExReleaseResourceLite(&fcb->Vcb->tree_lock);
+                        tree_locked = false;
+                    }
+
                     CcUninitializeCacheMap(FileObject, NULL, NULL);
+                }
             }
         }
 
         if (locked)
             ExReleaseResourceLite(fcb->Header.Resource);
 
-        ExReleaseResourceLite(&fcb->Vcb->tree_lock);
+        if (tree_locked)
+            ExReleaseResourceLite(&fcb->Vcb->tree_lock);
 
         FileObject->Flags |= FO_CLEANUP_COMPLETE;
     }
@@ -5971,34 +6035,15 @@ static void init_serial(bool first_time) {
 }
 #endif
 
-#if !defined(__REACTOS__) && (defined(_X86_) || defined(_AMD64_))
+#if defined(_X86_) || defined(_AMD64_)
 static void check_cpu() {
-    bool have_sse2 = false, have_sse42 = false, have_avx2 = false;
+    bool have_sse42 = false;
     int cpu_info[4];
 
-    __cpuid(cpu_info, 1);
-    have_sse42 = cpu_info[2] & (1 << 20);
-    have_sse2 = cpu_info[3] & (1 << 26);
-
-    __cpuidex(cpu_info, 7, 0);
-    have_avx2 = cpu_info[1] & (1 << 5);
-
-    if (have_avx2) {
-        // check Windows has enabled AVX2 - Windows 10 doesn't immediately
-
-        if (__readcr4() & (1 << 18)) {
-            uint32_t xcr0;
-
-#ifdef _MSC_VER
-            xcr0 = (uint32_t)_xgetbv(0);
-#else
-            __asm__("xgetbv" : "=a" (xcr0) : "c" (0) : "edx");
-#endif
-
-            if ((xcr0 & 6) != 6)
-                have_avx2 = false;
-        } else
-            have_avx2 = false;
+    __cpuid(cpu_info, 0);
+    if (cpu_info[0] >= 1) {
+        __cpuid(cpu_info, 1);
+        have_sse42 = (cpu_info[2] & (1 << 20)) != 0;
     }
 
     if (have_sse42) {
@@ -6007,19 +6052,51 @@ static void check_cpu() {
     } else
         TRACE("SSE4.2 not supported\n");
 
-    if (have_sse2) {
-        TRACE("SSE2 is supported\n");
+#ifndef __REACTOS__
+    {
+        bool have_sse2 = false, have_avx2 = false;
 
-        if (!have_avx2)
-            do_xor = do_xor_sse2;
-    } else
-        TRACE("SSE2 is not supported\n");
+        if (cpu_info[0] >= 1) {
+            __cpuid(cpu_info, 1);
+            have_sse2 = (cpu_info[3] & (1 << 26)) != 0;
+        }
 
-    if (have_avx2) {
-        TRACE("AVX2 is supported\n");
-        do_xor = do_xor_avx2;
-    } else
-        TRACE("AVX2 is not supported\n");
+        __cpuidex(cpu_info, 7, 0);
+        have_avx2 = (cpu_info[1] & (1 << 5)) != 0;
+
+        if (have_avx2) {
+            // check Windows has enabled AVX2 - Windows 10 doesn't immediately
+
+            if (__readcr4() & (1 << 18)) {
+                uint32_t xcr0;
+
+#ifdef _MSC_VER
+                xcr0 = (uint32_t)_xgetbv(0);
+#else
+                __asm__("xgetbv" : "=a" (xcr0) : "c" (0) : "edx");
+#endif
+
+                if ((xcr0 & 6) != 6)
+                    have_avx2 = false;
+            } else
+                have_avx2 = false;
+        }
+
+        if (have_sse2) {
+            TRACE("SSE2 is supported\n");
+
+            if (!have_avx2)
+                do_xor = do_xor_sse2;
+        } else
+            TRACE("SSE2 is not supported\n");
+
+        if (have_avx2) {
+            TRACE("AVX2 is supported\n");
+            do_xor = do_xor_avx2;
+        } else
+            TRACE("AVX2 is not supported\n");
+    }
+#endif
 }
 #endif
 
@@ -6332,7 +6409,7 @@ NTSTATUS __stdcall DriverEntry(_In_ PDRIVER_OBJECT DriverObject, _In_ PUNICODE_S
 
     TRACE("DriverEntry\n");
 
-#if !defined(__REACTOS__) && (defined(_X86_) || defined(_AMD64_))
+#if defined(_X86_) || defined(_AMD64_)
     check_cpu();
 #endif
 
@@ -6465,6 +6542,7 @@ NTSTATUS __stdcall DriverEntry(_In_ PDRIVER_OBJECT DriverObject, _In_ PUNICODE_S
     }
 
     init_cache();
+    init_worker_threads();
 
     InitializeListHead(&VcbList);
     ExInitializeResourceLite(&global_loading_lock);

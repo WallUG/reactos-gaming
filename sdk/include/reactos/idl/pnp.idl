@@ -936,7 +936,36 @@ cpp_quote("#if _WIN32_WINNT >= 0x0501")
         [out] DWORD *pulSSDIFlags,
         [in] DWORD ulFlags);
 
-    /* Functions 65 to 74 are Vista+, see r63565 */
+    /*
+     * Functions 65 and 66 are the ones that give and set the properties of
+     * a device by DEVPKEY. The Vista ones, from 67 to 76, are not part of
+     * this interface definition, so they are not reachable.
+     */
+
+    /* Function 65 */
+    DWORD
+    __stdcall
+    PNP_GetDevicePropertyData(
+        [in] handle_t hBinding,
+        [in, string, ref] LPWSTR pDeviceID,
+        [in] DEVPROPKEY PropertyKey,
+        [out] DWORD *pulPropertyType,
+        [out, size_is(*pulLength), length_is(*pulTransferLen)] BYTE *Buffer,
+        [in, out] PNP_PROP_SIZE *pulTransferLen,
+        [in, out] PNP_PROP_SIZE *pulLength,
+        [in] DWORD ulFlags);
+
+    /* Function 66 */
+    DWORD
+    __stdcall
+    PNP_SetDevicePropertyData(
+        [in] handle_t hBinding,
+        [in, string, ref] LPWSTR pDeviceID,
+        [in] DEVPROPKEY PropertyKey,
+        [in] DWORD ulPropertyType,
+        [in, size_is(ulLength)] BYTE *Buffer,
+        [in] PNP_PROP_SIZE ulLength,
+        [in] DWORD ulFlags);
 
 cpp_quote("#endif /* _WIN32_WINNT >= 0x0501 */")
 

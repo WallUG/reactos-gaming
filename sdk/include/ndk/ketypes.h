@@ -990,7 +990,7 @@ typedef struct _SYNCH_COUNTERS
 //
 typedef struct _KDPC_DATA
 {
-#if (NTDDI_VERSION >= NTDDI_LONGHORN)
+#if (NTDDI_VERSION >= NTDDI_WIN8) // KDPC links through a single list since NT 6.2
     KDPC_LIST DpcList;
 #else
     LIST_ENTRY DpcListHead;
@@ -1174,7 +1174,8 @@ typedef struct _KTHREAD_COUNTERS
 #endif
 
 /// FIXME: should move to rtltypes.h, but we can't include it here.
-#if (NTDDI_VERSION >= NTDDI_WIN8)
+#if (NTDDI_VERSION >= NTDDI_WIN8) && !defined(_RTL_RB_TREE_DEFINED)
+#define _RTL_RB_TREE_DEFINED
 typedef struct _RTL_RB_TREE
 {
     PRTL_BALANCED_NODE Root;
@@ -1696,7 +1697,13 @@ typedef struct _KTHREAD
 #endif // ]
 #if defined(_M_IX86) // [
 #if (NTDDI_VERSION >= NTDDI_LONGHORN) // [
-    UCHAR OtherPlatformFill;
+    /* Windows NT 6.0 calls this byte OtherPlatformFill, ReactOS uses it for
+     * the I/O privilege level. Both names are available at the same offset. */
+    union
+    {
+        UCHAR OtherPlatformFill;
+        UCHAR Iopl;
+    };
 #else // ][
     UCHAR Iopl;
 #endif // ]
@@ -1712,7 +1719,13 @@ typedef struct _KTHREAD
 #if (NTDDI_VERSION >= NTDDI_WIN7) // [
             UCHAR ResourceIndex;
 #elif (NTDDI_VERSION >= NTDDI_LONGHORN) // ][
-            CHAR Spare04;
+            /* Spare byte in NT 6.0 (threads are charged cycles there). ReactOS
+             * still charges ticks and keeps its quantum here */
+            union
+            {
+                CHAR Spare04;
+                SCHAR Quantum;
+            };
 #else // ][
             SCHAR Quantum;
 #endif // ]
@@ -1793,6 +1806,12 @@ typedef struct _KTHREAD
 #if defined(__REACTOS__) && defined(_M_AMD64) // HACK!
     XSAVE_FORMAT* StateSaveArea;
 #endif
+#if (NTDDI_VERSION < NTDDI_LONGHORN) // [
+    ULONGLONG CycleTime;
+#ifndef _WIN64 // [
+    ULONG HighCycleTime;
+#endif // ]
+#endif // ]
 } KTHREAD;
 
 #else // not (NTDDI_VERSION < NTDDI_WIN8)
@@ -2231,8 +2250,19 @@ typedef struct _KPROCESS
     DISPATCHER_HEADER Header;
     LIST_ENTRY ProfileListHead;
 #if (NTDDI_VERSION >= NTDDI_LONGHORN)
-    ULONG_PTR DirectoryTableBase;
-    ULONG_PTR Unused0;
+    /* Windows NT 6.0 uses a scalar DirectoryTableBase followed by Unused0.
+     * ReactOS keeps the two entry array, because the ARM3 memory manager
+     * uses the second entry for the hyperspace page directory. The union
+     * keeps the size of both variants. */
+    union
+    {
+        struct
+        {
+            ULONG_PTR DirectoryTableBase;
+            ULONG_PTR Unused0;
+        };
+        ULONG_PTR DirectoryTableBaseArray[2];
+    };
 #else
     ULONG_PTR DirectoryTableBase[2];
 #endif
@@ -2279,9 +2309,7 @@ typedef struct _KPROCESS
     };
     ULONG StackCount;
     LIST_ENTRY ProcessListEntry;
-#if (NTDDI_VERSION >= NTDDI_LONGHORN) // [
     ULONGLONG CycleTime;
-#endif // ]
 } KPROCESS;
 
 #define ASSERT_PROCESS(object) \

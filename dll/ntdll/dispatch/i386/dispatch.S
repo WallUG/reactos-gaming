@@ -12,6 +12,7 @@
 #include <ks386.inc>
 
 EXTERN _LdrpInit@12:PROC
+EXTERN _RtlpUserThreadStart@8:PROC
 EXTERN _NtTestAlert@0:PROC
 EXTERN _RtlDispatchException@8:PROC
 EXTERN _RtlRaiseException@4:PROC
@@ -274,5 +275,29 @@ PUBLIC _KiFastSystemCallRet@0
     ret
 
 .ENDP
+
+/*
+ * RtlUserThreadStart
+ *
+ * The start of a thread whose context names its routine in EAX and its
+ * parameter in EBX, as the WoW64 kernel builds it for 32-bit threads it
+ * creates itself (as in LiberNT, dll/ntdll/dispatch/i386/dispatch.S). The
+ * caller leaves two free slots on the stack; they become the last record of
+ * the SEH chain.
+ */
+_RtlpFinalExceptionHandler:
+    mov eax, ExceptionContinueSearch
+    ret 16
+
+PUBLIC _RtlUserThreadStart@8
+_RtlUserThreadStart@8:
+    mov dword ptr [esp + 4], offset _RtlpFinalExceptionHandler
+    mov ecx, fs:[TEB_EXCEPTION_LIST]
+    mov [esp], ecx
+    mov fs:[TEB_EXCEPTION_LIST], esp
+    sub esp, 16
+    mov [esp + 8], ebx
+    mov [esp + 4], eax
+    jmp _RtlpUserThreadStart@8
 
 END

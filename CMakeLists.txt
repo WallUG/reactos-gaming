@@ -223,6 +223,12 @@ Enable this if the module uses typeid or dynamic_cast. You will probably need to
         add_definitions(-DDBG=0)
     endif()
 
+    # One switch for the 64-bit side of WoW64: the kernel, the drivers and
+    # the user-mode code that serve 32-bit processes are built with it.
+    if(ENABLE_WOW64)
+        add_definitions(-DBUILD_WOW64_ENABLED=1)
+    endif()
+
     if(ENABLE_CCACHE)
         message(WARNING "-- Disabling precompiled headers support (ccache).")
         option(PCH "Whether to use precompiled headers" OFF)
@@ -235,15 +241,25 @@ Enable this if the module uses typeid or dynamic_cast. You will probably need to
     endif()
 
     # Version Options
-    add_definitions(-DWINVER=0x502
-                    -D_WIN32_IE=0x603
-                    -D_WIN32_WINNT=0x502
-                    -D_WIN32_WINDOWS=0x502
-                    -D_SETUPAPI_VER=0x502
+    add_definitions(-DWINVER=${REACTOS_TARGET_NT}
+                    -D_WIN32_IE=0x700
+                    -D_WIN32_WINNT=${REACTOS_TARGET_NT}
+                    -D_WIN32_WINDOWS=${REACTOS_TARGET_NT}
+                    -D_SETUPAPI_VER=${REACTOS_TARGET_NT}
                     -DMINGW_HAS_SECURE_API=1
                     -DD3D_UMD_INTERFACE_VERSION=0x000C # Vista
                     -DDXGKDDI_INTERFACE_VERSION=0x1052 # Vista
                     -DDLL_EXPORT_VERSION=${DLL_EXPORT_VERSION})
+
+    if(NT6_PRODUCT_VERSION)
+        add_definitions(-DNT6_PRODUCT_VERSION=1)
+        if(DLL_EXPORT_VERSION LESS 0x600)
+            message(WARNING "NT6_PRODUCT_VERSION=ON with "
+                            "DLL_EXPORT_VERSION=${DLL_EXPORT_VERSION}: the system "
+                            "reports NT 6.0 but the user mode export set is the "
+                            "NT 5.2 one. This is an experimental combination.")
+        endif()
+    endif()
 
     # Arch Options
     if(ARCH STREQUAL "i386")
@@ -315,6 +331,7 @@ Enable this if the module uses typeid or dynamic_cast. You will probably need to
     # IDL macros for widl/midl
     # We're using widl now for both MSVC and GCC builds
     include(sdk/cmake/widl-support.cmake)
+    include(sdk/cmake/wddm.cmake)
 
     include_directories(
         sdk/include
@@ -374,6 +391,16 @@ Enable this if the module uses typeid or dynamic_cast. You will probably need to
     add_subdirectory(subsystems)
     add_subdirectory(sdk/tools/wpp)
     add_subdirectory(win32ss)
+
+    # The 32-bit half of WoW64, from a nested i386 build of this tree
+    if(ENABLE_WOW64)
+        include(sdk/cmake/wow64.cmake)
+    endif()
+
+    # The catalog of the drivers that the kernel trusts
+    if(NT6_DRIVER_SIGNING)
+        include(sdk/cmake/ci.cmake)
+    endif()
 
     # Create the registry hives
     create_registry_hives()

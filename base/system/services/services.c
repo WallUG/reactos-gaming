@@ -127,7 +127,7 @@ CheckForLiveCD(VOID)
 
     if (dwSetupInProgress == 1)
     {
-        DPRINT1("ReactOS Setup currently in progress!\n");
+        DPRINT1("ReactOS Gaming Setup currently in progress!\n");
         ScmSetupInProgress = TRUE;
     }
 
@@ -182,7 +182,11 @@ ScmLogEvent(DWORD dwEventId,
                                 L"Service Control Manager");
     if (hLog == NULL)
     {
-        DPRINT1("ScmLogEvent: RegisterEventSourceW failed %lu\n", GetLastError());
+        DWORD dwError = GetLastError();
+        if (ScmInitialize && dwError == RPC_S_SERVER_UNAVAILABLE)
+            DPRINT("ScmLogEvent: RegisterEventSourceW failed %lu\n", dwError);
+        else
+            DPRINT1("ScmLogEvent: RegisterEventSourceW failed %lu\n", dwError);
         return;
     }
 

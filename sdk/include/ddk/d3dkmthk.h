@@ -144,11 +144,30 @@ typedef struct _D3DKMT_OPENSYNCHRONIZATIONOBJECT
     D3DKMT_ALIGN64 UINT64       Reserved[8];
 } D3DKMT_OPENSYNCHRONIZATIONOBJECT;
 
+/*
+ * The flags of the wait of the synchronization objects.
+ */
+typedef enum _D3DKMT_WAITFLAGS
+{
+    D3DKMT_WAIT_ALL = 0x1,                                 // Wait for all the objects to be signaled.
+    D3DKMT_WAIT_TIMEOUT = 0x2,                             // The wait gives up when the timeout expires.
+    D3DKMT_WAIT_EXECUTION_TIMEOUT = 0x4,                   // The timeout is the one of the execution of the wait.
+} D3DKMT_WAITFLAGS;
+
+/*
+ * The wait of the synchronization objects. This is the layout of the user
+ * mode API, the one that crosses the syscall boundary: the timeout is in
+ * units of 100ns and the flags say how the wait behaves.
+ */
 typedef struct _D3DKMT_WAITFORSYNCHRONIZATIONOBJECT
 {
+    D3DKMT_HANDLE             hAdapter;                   // in: Handle to the adapter.
     D3DKMT_HANDLE             hContext;                   // in: Identifies the context that needs to wait.
     UINT                      ObjectCount;                // in: Specifies the number of object to wait on.
     D3DKMT_HANDLE             ObjectHandleArray[D3DDDI_MAX_OBJECT_WAITED_ON]; // in: Specifies the object to wait on.
+    UINT                      WaitFlags;                  // in: Specifies how the wait behaves (D3DKMT_WAITFLAGS).
+    UINT64                    Timeout;                    // in: The timeout of the wait, in units of 100ns.
+    UINT                      SignalCount;                // out: The number of signals that the wait consumed.
 } D3DKMT_WAITFORSYNCHRONIZATIONOBJECT;
 
 typedef struct _D3DKMT_WAITFORSYNCHRONIZATIONOBJECT2
@@ -2239,6 +2258,15 @@ typedef enum _KMTQUERYADAPTERINFOTYPE
 #if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WDDM3_0)
      KMTQAITYPE_WDDM_3_0_CAPS                = 77,
 #endif // DXGKDDI_INTERFACE_VERSION_WDDM3_0
+/*
+ * Extension de ReactOS (E6.27): la identidad del adaptador que
+ * D3DKMTOpenAdapter entrega al que lo abre (vendor, device, revision y los
+ * BAR con su base y su tamano). El valor esta fuera del rango de Windows a
+ * proposito: ningun programa de Windows lo envia, y un miniport de Windows
+ * lo rechaza con STATUS_NOT_SUPPORTED. El miniport la responde con la
+ * estructura WDDM_DOD_ADAPTER_IDENTITY (win32ss/drivers/displays/wddm_dod).
+ */
+     KMTQAITYPE_ADAPTERIDENTITY              = 0x1000,
 // If a new enum will be used by DXGI or D3D11 software driver code, update the test content in the area.
 // Search for KMTQAITYPE_PARAVIRTUALIZATION_RENDER in directx\dxg\dxgi\unittests for references.
 } KMTQUERYADAPTERINFOTYPE;
@@ -4315,6 +4343,36 @@ typedef struct _D3DKMT_RELEASEKEYEDMUTEX
     D3DKMT_ALIGN64 UINT64                   FenceValue;                 // in: New fence value to use for GPU sync object
 } D3DKMT_RELEASEKEYEDMUTEX;
 
+/*
+ * El command buffer de D3D11 (D3DKMTSubmitCommand) es una llamada de modo
+ * usuario que existe desde Windows 8 (WDDM 1.2). Su struct no es parte del
+ * contrato del miniport, asi que no va condicionada por la version de DDI
+ * que se compila: el kernel (dxgkrnl) la necesita aunque negocie WDDM 1.3.
+ */
+typedef struct _D3DKMT_SUBMITCOMMANDFLAGS
+{
+    UINT    NullRendering           :  1;  // 0x00000001
+    UINT    PresentRedirected       :  1;  // 0x00000002
+    UINT    NoKmdAccess             :  1;  // 0x00000004
+    UINT    Reserved                : 29;  // 0xFFFFFFF8
+} D3DKMT_SUBMITCOMMANDFLAGS;
+
+typedef struct _D3DKMT_SUBMITCOMMAND
+{
+    D3DKMT_ALIGN64 D3DGPU_VIRTUAL_ADDRESS Commands;
+    UINT                        CommandLength;
+    D3DKMT_SUBMITCOMMANDFLAGS   Flags;
+    D3DKMT_ALIGN64 ULONGLONG    PresentHistoryToken;                            // in: Present history token for redirected present calls
+    UINT                        BroadcastContextCount;
+    D3DKMT_HANDLE               BroadcastContext[D3DDDI_MAX_BROADCAST_CONTEXT];
+    D3DKMT_PTR(VOID*,           pPrivateDriverData);
+    UINT                        PrivateDriverDataSize;
+    UINT                        NumPrimaries;
+    D3DKMT_HANDLE               WrittenPrimaries[D3DDDI_MAX_WRITTEN_PRIMARIES];
+    UINT                        NumHistoryBuffers;
+    D3DKMT_PTR(D3DKMT_HANDLE*,  HistoryBufferArray);
+} D3DKMT_SUBMITCOMMAND;
+
 #if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WIN8)
 
 typedef struct _D3DKMT_CREATEKEYEDMUTEX2_FLAGS
@@ -4859,30 +4917,6 @@ typedef struct _D3DKMT_CREATECONTEXTVIRTUAL
     D3DKMT_CLIENTHINT           ClientHint;                     // in:  Hints which client is creating the context
     D3DKMT_HANDLE               hContext;                       // out:
 } D3DKMT_CREATECONTEXTVIRTUAL;
-
-typedef struct _D3DKMT_SUBMITCOMMANDFLAGS
-{
-    UINT    NullRendering           :  1;  // 0x00000001
-    UINT    PresentRedirected       :  1;  // 0x00000002
-    UINT    NoKmdAccess             :  1;  // 0x00000004
-    UINT    Reserved                : 29;  // 0xFFFFFFF8
-} D3DKMT_SUBMITCOMMANDFLAGS;
-
-typedef struct _D3DKMT_SUBMITCOMMAND
-{
-    D3DKMT_ALIGN64 D3DGPU_VIRTUAL_ADDRESS Commands;
-    UINT                        CommandLength;
-    D3DKMT_SUBMITCOMMANDFLAGS   Flags;
-    D3DKMT_ALIGN64 ULONGLONG    PresentHistoryToken;                            // in: Present history token for redirected present calls
-    UINT                        BroadcastContextCount;
-    D3DKMT_HANDLE               BroadcastContext[D3DDDI_MAX_BROADCAST_CONTEXT];
-    D3DKMT_PTR(VOID*,           pPrivateDriverData);
-    UINT                        PrivateDriverDataSize;
-    UINT                        NumPrimaries;
-    D3DKMT_HANDLE               WrittenPrimaries[D3DDDI_MAX_WRITTEN_PRIMARIES];
-    UINT                        NumHistoryBuffers;
-    D3DKMT_PTR(D3DKMT_HANDLE*,  HistoryBufferArray);
-} D3DKMT_SUBMITCOMMAND;
 
 #if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WDDM2_2)
 
@@ -5700,7 +5734,7 @@ EXTERN_C _Check_return_ NTSTATUS APIENTRY D3DKMTCreateSynchronizationObject(_Ino
 EXTERN_C _Check_return_ NTSTATUS APIENTRY D3DKMTCreateSynchronizationObject2(_Inout_ D3DKMT_CREATESYNCHRONIZATIONOBJECT2*);
 EXTERN_C _Check_return_ NTSTATUS APIENTRY D3DKMTOpenSynchronizationObject(_Inout_ D3DKMT_OPENSYNCHRONIZATIONOBJECT*);
 EXTERN_C _Check_return_ NTSTATUS APIENTRY D3DKMTDestroySynchronizationObject(_In_ CONST D3DKMT_DESTROYSYNCHRONIZATIONOBJECT*);
-EXTERN_C _Check_return_ NTSTATUS APIENTRY D3DKMTWaitForSynchronizationObject(_In_ CONST D3DKMT_WAITFORSYNCHRONIZATIONOBJECT*);
+EXTERN_C _Check_return_ NTSTATUS APIENTRY D3DKMTWaitForSynchronizationObject(_Inout_ D3DKMT_WAITFORSYNCHRONIZATIONOBJECT*);
 EXTERN_C _Check_return_ NTSTATUS APIENTRY D3DKMTWaitForSynchronizationObject2(_In_ CONST D3DKMT_WAITFORSYNCHRONIZATIONOBJECT2*);
 EXTERN_C _Check_return_ NTSTATUS APIENTRY D3DKMTSignalSynchronizationObject(_In_ CONST D3DKMT_SIGNALSYNCHRONIZATIONOBJECT*);
 EXTERN_C _Check_return_ NTSTATUS APIENTRY D3DKMTSignalSynchronizationObject2(_In_ CONST D3DKMT_SIGNALSYNCHRONIZATIONOBJECT2*);

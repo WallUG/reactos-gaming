@@ -39,9 +39,11 @@
 
 /* Kernel Tags */
 #define TAG_KNMI                    'IMNK'
+#define TAG_KPCC                    'CCPK'
 #define TAG_KERNEL                  '  eK'
 #define TAG_FLOATING_POINT_FX       'xFpF'
 #define TAG_FLOATING_POINT_CONTEXT  'oCpF'
+#define TAG_XSTATE_SAVE              'sXtS'
 
 /* File-System Run-Time Library Tags */
 #define TAG_UNC     'nuSF'

@@ -22,6 +22,45 @@ KeGetPreviousMode(VOID)
 #endif
 
 //
+// Bits of KTHREAD.ThreadFlags. Other threads change some of them while the
+// thread runs, so they have to be updated with interlocked operations.
+//
+#define KTHREAD_AUTO_ALIGNMENT_BIT      0
+#define KTHREAD_DISABLE_BOOST_BIT       1
+#define KTHREAD_APC_QUEUEABLE_BIT       6
+#define KTHREAD_ENABLE_STACK_SWAP_BIT   7
+#define KTHREAD_GUI_THREAD_BIT          8
+
+//
+// GUI threads use the shadow service table. The amd64 KTHREAD of NT 6.0 does
+// not have a pointer to the table, only the GuiThread flag.
+//
+FORCEINLINE
+BOOLEAN
+KiIsGuiThread(
+    _In_ PKTHREAD Thread)
+{
+    return Thread->GuiThread;
+}
+
+FORCEINLINE
+VOID
+KiSetGuiThread(
+    _Inout_ PKTHREAD Thread,
+    _In_ BOOLEAN GuiThread)
+{
+    if (GuiThread)
+        InterlockedBitTestAndSet(&Thread->ThreadFlags, KTHREAD_GUI_THREAD_BIT);
+    else
+        InterlockedBitTestAndReset(&Thread->ThreadFlags, KTHREAD_GUI_THREAD_BIT);
+
+#ifndef _M_AMD64
+    Thread->ServiceTable = GuiThread ? KeServiceDescriptorTableShadow :
+                                       KeServiceDescriptorTable;
+#endif
+}
+
+//
 // Enters a Guarded Region
 //
 #define KeEnterGuardedRegionThread(_Thread)                                 \
@@ -32,8 +71,9 @@ KeGetPreviousMode(VOID)
     ASSERT(((_Thread)->SpecialApcDisable <= 0) &&                           \
            ((_Thread)->SpecialApcDisable != -32768));                       \
                                                                             \
-    /* Disable Special APCs */                                              \
+    /* Disable Special APCs and prevent compiler hoisting across entry */   \
     (_Thread)->SpecialApcDisable--;                                         \
+    KeMemoryBarrierWithoutFence();                                          \
 }
 
 #define KeEnterGuardedRegion()                                              \
@@ -52,9 +92,15 @@ KeGetPreviousMode(VOID)
     ASSERT((_Thread) == KeGetCurrentThread());                              \
     ASSERT((_Thread)->SpecialApcDisable < 0);                               \
                                                                             \
+    /* Ensure all protected memory accesses complete before enabling APCs */\
+    KeMemoryBarrierWithoutFence();                                          \
+                                                                            \
     /* Leave region and check if APCs are OK now */                         \
     if (!(++(_Thread)->SpecialApcDisable))                                  \
     {                                                                       \
+        /* Order store to SpecialApcDisable before reading ApcListHead */   \
+        KeMemoryBarrier();                                                  \
+                                                                            \
         /* Check for Kernel APCs on the list */                             \
         if (!IsListEmpty(&(_Thread)->ApcState.                              \
                          ApcListHead[KernelMode]))                          \
@@ -81,8 +127,9 @@ KeGetPreviousMode(VOID)
     ASSERT(((_Thread)->KernelApcDisable <= 0) &&                            \
            ((_Thread)->KernelApcDisable != -32768));                        \
                                                                             \
-    /* Disable Kernel APCs */                                               \
+    /* Disable Kernel APCs and prevent compiler hoisting across entry */    \
     (_Thread)->KernelApcDisable--;                                          \
+    KeMemoryBarrierWithoutFence();                                          \
 }
 
 #define KeEnterCriticalRegion()                                             \
@@ -100,12 +147,18 @@ KeGetPreviousMode(VOID)
     ASSERT((_Thread) == KeGetCurrentThread());                              \
     ASSERT((_Thread)->KernelApcDisable < 0);                                \
                                                                             \
+    /* Ensure all protected memory accesses complete before enabling APCs */\
+    KeMemoryBarrierWithoutFence();                                          \
+                                                                            \
     /* Enable Kernel APCs */                                                \
     (_Thread)->KernelApcDisable++;                                          \
                                                                             \
     /* Check if Kernel APCs are now enabled */                              \
     if (!((_Thread)->KernelApcDisable))                                     \
     {                                                                       \
+        /* Order store to KernelApcDisable before reading ApcListHead */    \
+        KeMemoryBarrier();                                                  \
+                                                                            \
         /* Check if we need to request an APC Delivery */                   \
         if (!(IsListEmpty(&(_Thread)->ApcState.ApcListHead[KernelMode])) && \
             !((_Thread)->SpecialApcDisable))                                \
@@ -414,6 +467,13 @@ KiRescheduleThread(IN BOOLEAN NewThread,
 }
 
 //
+// Values of SwapBusy
+//
+#define KI_SWAP_NOT_BUSY    0 // No processor is on the stack of the thread
+#define KI_SWAP_BUSY        1 // Its processor is switching to another thread
+#define KI_SWAP_BUSY_READY  2 // And it has to place the thread when it is done
+
+//
 // This routine sets the current thread in a swap busy state, which ensure that
 // nobody else tries to swap it concurrently.
 //
@@ -422,10 +482,55 @@ VOID
 KiSetThreadSwapBusy(IN PKTHREAD Thread)
 {
     /* Make sure nobody already set it */
-    ASSERT(Thread->SwapBusy == FALSE);
+    ASSERT(Thread->SwapBusy == KI_SWAP_NOT_BUSY);
 
     /* Set it ourselves */
-    Thread->SwapBusy = TRUE;
+    Thread->SwapBusy = KI_SWAP_BUSY;
+}
+
+//
+// A processor that switches to a thread waits until nobody is on its stack. If
+// two processors are leaving the thread that the other one switches to, they
+// would wait for each other forever. So a thread does not move to another
+// processor until it has left its own: whoever readies it leaves a note, and
+// the processor that finishes the switch places it. This is what LiberNT does
+// with Running and ReadyTransition under the PRCB lock; here both are in one
+// byte and no lock is needed.
+//
+FORCEINLINE
+BOOLEAN
+KiDeferReadyWhileLeavingProcessor(
+    _Inout_ PKTHREAD Thread)
+{
+    ASSERT(Thread->State == DeferredReady);
+
+    if (Thread->SwapBusy == KI_SWAP_NOT_BUSY)
+        return FALSE;
+
+    /* Do not touch the thread after this, if it works it is not ours anymore */
+    return _InterlockedCompareExchange8((volatile CHAR*)&Thread->SwapBusy,
+                                        KI_SWAP_BUSY_READY,
+                                        KI_SWAP_BUSY) == KI_SWAP_BUSY;
+}
+
+//
+// The current processor is not on the stack of this thread anymore, nor does it
+// use its address space. Called on the stack of the new thread.
+//
+FORCEINLINE
+VOID
+KiCompleteThreadSwitch(
+    _Inout_ PKTHREAD OldThread)
+{
+    if (_InterlockedExchange8((volatile CHAR*)&OldThread->SwapBusy,
+                              KI_SWAP_NOT_BUSY) == KI_SWAP_BUSY_READY)
+    {
+        KiDeferredReadyThread(OldThread);
+
+        /* It may go before the thread that has just come in */
+        if (KeGetCurrentPrcb()->NextThread)
+            HalRequestSoftwareInterrupt(DISPATCH_LEVEL);
+    }
 }
 
 //
@@ -1362,8 +1467,21 @@ KxQueueReadyThread(IN PKTHREAD Thread,
 #ifdef CONFIG_SMP
     ASSERT(Prcb->PrcbLock != 0);
 #endif
-    ASSERT(Thread->State == Running);
-    ASSERT(Thread->NextProcessor == Prcb->Number);
+    if ((Thread->State != Running) ||
+        (Thread->NextProcessor != Prcb->Number))
+    {
+        extern volatile LONG KiSchedSkipCount;
+        if (InterlockedIncrement(&KiSchedSkipCount) <= 8)
+        {
+            DbgPrint("SCHEDSKIP thread %p state %u nextproc %u prcb %u\n",
+                     Thread,
+                     (unsigned)Thread->State,
+                     (unsigned)Thread->NextProcessor,
+                     (unsigned)Prcb->Number);
+        }
+        KiReleasePrcbLock(Prcb);
+        return;
+    }
 
     /* Check if this thread is allowed to run in this CPU */
 #ifdef CONFIG_SMP
@@ -1400,6 +1518,11 @@ KxQueueReadyThread(IN PKTHREAD Thread,
 
         /* Release the PRCB lock */
         KiReleasePrcbLock(Prcb);
+
+#ifdef KI_SHARE_READY_THREADS
+        /* Another processor may have nothing to do */
+        if (KiIdleSummary) KiWakeIdleProcessor(Thread->Affinity);
+#endif
     }
     else
     {
@@ -1717,20 +1840,17 @@ ULONG64
 KiReadThreadCycleTime(
     _In_ PKTHREAD Thread)
 {
-    /* Hack until we switched to NTDDI_VISTA, where CycleTime is in KTHREAD */
-    PETHREAD EThread = (PETHREAD)Thread;
-
 #ifdef _WIN64
-    return EThread->CycleTime;
+    return Thread->CycleTime;
 #else
     /* Read in a loop until we get a match */
     ULARGE_INTEGER CycleTimeAsULI;
     for (;;)
     {
-        volatile ULARGE_INTEGER* CycleTimePtr = (volatile ULARGE_INTEGER*)&EThread->CycleTime;
+        volatile ULARGE_INTEGER* CycleTimePtr = (volatile ULARGE_INTEGER*)&Thread->CycleTime;
         CycleTimeAsULI.HighPart = CycleTimePtr->HighPart;
         CycleTimeAsULI.LowPart = CycleTimePtr->LowPart;
-        if (CycleTimeAsULI.HighPart == EThread->CycleTimeHigh)
+        if (CycleTimeAsULI.HighPart == Thread->HighCycleTime)
             break;
         YieldProcessor();
     }
@@ -1745,17 +1865,14 @@ KiWriteThreadCycleTime(
     _Inout_ PKTHREAD Thread,
     _In_ ULONG64 NewCycleTime)
 {
-    /* Hack until we switched to NTDDI_VISTA, where CycleTime is in KTHREAD */
-    PETHREAD EThread = (PETHREAD)Thread;
-
 #ifdef _WIN64
-    EThread->CycleTime = NewCycleTime;
+    Thread->CycleTime = NewCycleTime;
 #else
     /* On 32 bit systems we need to use the same trick as for writing a KSYSTEM_TIME */
     ULARGE_INTEGER NewCycleTimeAsULI;
     NewCycleTimeAsULI.QuadPart = NewCycleTime;
-    volatile ULARGE_INTEGER* CycleTimePtr = (volatile ULARGE_INTEGER*)&EThread->CycleTime;
-    EThread->CycleTimeHigh = NewCycleTimeAsULI.HighPart;
+    volatile ULARGE_INTEGER* CycleTimePtr = (volatile ULARGE_INTEGER*)&Thread->CycleTime;
+    Thread->HighCycleTime = NewCycleTimeAsULI.HighPart;
     CycleTimePtr->LowPart = NewCycleTimeAsULI.LowPart;
     CycleTimePtr->HighPart = NewCycleTimeAsULI.HighPart;
 #endif

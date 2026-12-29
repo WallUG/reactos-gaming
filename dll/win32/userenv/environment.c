@@ -30,6 +30,45 @@
 #include <debug.h>
 
 static
+VOID
+EnsureDirectoryExistsW(LPCWSTR lpPath)
+{
+    WCHAR szPath[MAX_PATH];
+    DWORD Attr;
+    LPWSTR p;
+
+    if (!lpPath || !lpPath[0])
+        return;
+
+    Attr = GetFileAttributesW(lpPath);
+    if (Attr != INVALID_FILE_ATTRIBUTES)
+        return;
+
+    if (FAILED(StringCbCopyW(szPath, sizeof(szPath), lpPath)))
+        return;
+
+    p = szPath;
+    if (p[0] != UNICODE_NULL && p[1] == L':')
+    {
+        p += 2;
+        if (*p == L'\\')
+            p++;
+    }
+
+    for (; *p != UNICODE_NULL; p++)
+    {
+        if (*p == L'\\')
+        {
+            *p = UNICODE_NULL;
+            CreateDirectoryW(szPath, NULL);
+            *p = L'\\';
+        }
+    }
+
+    CreateDirectoryW(szPath, NULL);
+}
+
+static
 BOOL
 SetUserEnvironmentVariable(PWSTR* Environment,
                            LPWSTR lpName,
@@ -80,6 +119,7 @@ SetUserEnvironmentVariable(PWSTR* Environment,
 
     if (!_wcsicmp(lpName, L"TEMP") || !_wcsicmp(lpName, L"TMP"))
     {
+        EnsureDirectoryExistsW(DstValue.Buffer);
         if (GetShortPathNameW(DstValue.Buffer, ShortName, ARRAYSIZE(ShortName)))
         {
             RtlInitUnicodeString(&DstValue, ShortName);
@@ -291,7 +331,10 @@ SetUserEnvironment(PWSTR* Environment,
                           &hEnvKey);
     if (Error != ERROR_SUCCESS)
     {
-        DPRINT1("RegOpenKeyExW() failed (Error %ld)\n", Error);
+        if (Error == ERROR_FILE_NOT_FOUND)
+            DPRINT("RegOpenKeyExW(%S) failed (Error %ld)\n", lpSubKeyName, Error);
+        else
+            DPRINT1("RegOpenKeyExW() failed (Error %ld)\n", Error);
         SetLastError((DWORD)Error);
         return FALSE;
     }
@@ -624,6 +667,46 @@ CreateEnvironmentBlock(OUT LPVOID *lpEnvironment,
                                        szValue,
                                        FALSE);
         }
+
+#ifdef _WIN64
+        {
+            /*
+             * The folders of the 32-bit programs and the native ones, as on
+             * Windows x64; WoW64 gives 32-bit processes the (x86) ones as
+             * ProgramFiles. As LiberNT.
+             */
+            static const struct
+            {
+                PCWSTR ValueName;
+                PCWSTR VariableName;
+            } Wow64Variables[] =
+            {
+                { L"ProgramFilesDir (x86)", L"ProgramFiles(x86)" },
+                { L"CommonFilesDir (x86)", L"CommonProgramFiles(x86)" },
+                { L"ProgramW6432Dir", L"ProgramW6432" },
+                { L"CommonW6432Dir", L"CommonProgramW6432" },
+            };
+            ULONG i;
+
+            for (i = 0; i < ARRAYSIZE(Wow64Variables); i++)
+            {
+                Length = sizeof(szValue);
+                lError = RegQueryValueExW(hKey,
+                                          Wow64Variables[i].ValueName,
+                                          NULL,
+                                          &dwType,
+                                          (LPBYTE)szValue,
+                                          &Length);
+                if (lError == ERROR_SUCCESS)
+                {
+                    SetUserEnvironmentVariable(Environment,
+                                               (LPWSTR)Wow64Variables[i].VariableName,
+                                               szValue,
+                                               FALSE);
+                }
+            }
+        }
+#endif
 
         RegCloseKey(hKey);
     }

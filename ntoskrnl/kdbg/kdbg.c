@@ -15,6 +15,7 @@
 /* GLOBALS *******************************************************************/
 
 static ULONG KdbgNextApiNumber = DbgKdContinueApi;
+static USHORT KdbgProcessor = 0;
 static CONTEXT KdbgContext;
 static EXCEPTION_RECORD64 KdbgExceptionRecord;
 static BOOLEAN KdbgFirstChanceException;
@@ -87,17 +88,14 @@ KdSendPacket(
         PDBGKD_ANY_WAIT_STATE_CHANGE WaitStateChange = (PDBGKD_ANY_WAIT_STATE_CHANGE)MessageHeader->Buffer;
         if (WaitStateChange->NewState == DbgKdLoadSymbolsStateChange)
         {
-            /* Load or unload symbols */
-            PLDR_DATA_TABLE_ENTRY LdrEntry;
-            if (KdbpSymFindModule((PVOID)(ULONG_PTR)WaitStateChange->u.LoadSymbols.BaseOfDll, -1, &LdrEntry))
-            {
-                KdbSymProcessSymbols(LdrEntry, !WaitStateChange->u.LoadSymbols.UnloadSymbols);
-            }
+            KdbSymQueueDeferred((PVOID)(ULONG_PTR)WaitStateChange->u.LoadSymbols.BaseOfDll,
+                                !WaitStateChange->u.LoadSymbols.UnloadSymbols);
             return;
         }
         else if (WaitStateChange->NewState == DbgKdExceptionStateChange)
         {
             KdbgNextApiNumber = DbgKdGetContextApi;
+            KdbgProcessor = WaitStateChange->Processor;
             KdbgExceptionRecord = WaitStateChange->u.Exception.ExceptionRecord;
             KdbgFirstChanceException = WaitStateChange->u.Exception.FirstChance;
             return;
@@ -177,6 +175,7 @@ KdReceivePacket(
     {
         PDBGKD_MANIPULATE_STATE64 ManipulateState = (PDBGKD_MANIPULATE_STATE64)MessageHeader->Buffer;
         RtlZeroMemory(MessageHeader->Buffer, MessageHeader->MaximumLength);
+        ManipulateState->Processor = KdbgProcessor;
         if (KdbgNextApiNumber == DbgKdGetContextApi)
         {
             ManipulateState->ApiNumber = DbgKdGetContextApi;

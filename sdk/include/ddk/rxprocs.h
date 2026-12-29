@@ -1,6 +1,7 @@
 #ifndef _RDBSSPROCS_
 #define _RDBSSPROCS_
 
+#include "rxversion.h"
 #include "backpack.h"
 #include "rxlog.h"
 #include "rxtimer.h"
@@ -51,7 +52,7 @@ ULONG
 RxGetSessionId(
     _In_ PIO_STACK_LOCATION IrpSp);
 
-#if (_WIN32_WINNT >= 0x0600)
+#if (RDBSS_INTERFACE_VERSION >= 0x0600)
 NTSTATUS
 RxFindOrCreateConnections(
     _In_ PRX_CONTEXT RxContext,
@@ -91,7 +92,7 @@ RxConjureOriginalName(
     _Inout_ PLONG LengthRemaining,
     _In_ RX_NAME_CONJURING_METHODS NameConjuringMethod);
 
-#if (_WIN32_WINNT >= 0x0600)
+#if (RDBSS_INTERFACE_VERSION >= 0x0600)
 NTSTATUS
 RxCompleteMdl(
     _In_ PRX_CONTEXT RxContext,
@@ -103,7 +104,7 @@ RxCompleteMdl(
     _In_ PRX_CONTEXT RxContext);
 #endif
 
-#if (_WIN32_WINNT >= 0x0600)
+#if (RDBSS_INTERFACE_VERSION >= 0x0600)
 VOID
 RxLockUserBuffer(
     _In_ PRX_CONTEXT RxContext,
@@ -368,7 +369,7 @@ RxCompleteRequest(
     _In_ PRX_CONTEXT pContext,
     _In_ NTSTATUS Status);
 
-#if (_WIN32_WINNT >= 0x600)
+#if (RDBSS_INTERFACE_VERSION >= 0x600)
 NTSTATUS
 RxConstructSrvCall(
     _In_ PRX_CONTEXT RxContext,
@@ -393,7 +394,7 @@ RxConstructNetRoot(
     _In_ PV_NET_ROOT VirtualNetRoot,
     _Out_ PLOCK_HOLDING_STATE LockHoldingState);
 
-#if (_WIN32_WINNT >= 0x0600)
+#if (RDBSS_INTERFACE_VERSION >= 0x0600)
 NTSTATUS
 RxConstructVirtualNetRoot(
     _In_ PRX_CONTEXT RxContext,
@@ -430,7 +431,7 @@ RxFindOrConstructVirtualNetRoot(
     _In_ PUNICODE_STRING RemainingName);
 #endif
 
-#if (_WIN32_WINNT >= 0x0600)
+#if (RDBSS_INTERFACE_VERSION >= 0x0600)
 NTSTATUS
 RxLowIoLockControlShell(
     _In_ PRX_CONTEXT RxContext,
@@ -488,7 +489,7 @@ RxUpdateCondition(
     _Out_ PRX_BLOCK_CONDITION Condition,
     _In_ OUT PLIST_ENTRY TransitionWaitList);
 
-#if (_WIN32_WINNT >= 0x0600)
+#if (RDBSS_INTERFACE_VERSION >= 0x0600)
 NTSTATUS
 RxCloseAssociatedSrvOpen(
     _In_opt_ PRX_CONTEXT RxContext,
@@ -785,7 +786,7 @@ RxUnlockOperation(
     _In_ PVOID Context,
     _In_ PFILE_LOCK_INFO LockInfo);
 
-#if (_WIN32_WINNT >= 0x0600)
+#if (RDBSS_INTERFACE_VERSION >= 0x0600)
 NTSTATUS
 RxPostStackOverflowRead(
     _In_ PRX_CONTEXT RxContext,

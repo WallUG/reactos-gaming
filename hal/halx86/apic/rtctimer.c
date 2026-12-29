@@ -84,9 +84,8 @@ RtcSetClockRate(UCHAR ClockRate)
     /* Read value of register A */
     RegisterA = HalpReadCmos(RTC_REGISTER_A);
 
-    /* Change lower 4 bits to new rate */
-    RegisterA &= 0xF0;
-    RegisterA |= ClockRate;
+    RegisterA &= 0x80;
+    RegisterA |= 0x20 | ClockRate;
 
     /* Write the new value */
     HalpWriteCmos(RTC_REGISTER_A, RegisterA);
@@ -121,6 +120,10 @@ HalpInitializeClock(VOID)
 
     /* Set initial rate */
     RtcSetClockRate(HalpCurrentClockRate);
+
+    HalpAcquireCmosSpinLock();
+    HalpReadCmos(RTC_REGISTER_C);
+    HalpReleaseCmosSpinLock();
 
     /* Restore interrupt state */
     __writeeflags(EFlags);
@@ -163,7 +166,9 @@ HalpClockInterruptHandler(IN PKTRAP_FRAME TrapFrame)
     }
 
     /* Read register C, so that the next interrupt can happen */
+    HalpAcquireCmosSpinLock();
     HalpReadCmos(RTC_REGISTER_C);
+    HalpReleaseCmosSpinLock();
 
     /* Save increment */
     LastIncrement = HalpCurrentTimeIncrement;

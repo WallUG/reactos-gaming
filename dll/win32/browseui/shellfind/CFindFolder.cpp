@@ -12,15 +12,6 @@ WINE_DEFAULT_DEBUG_CHANNEL(shellfind);
 
 #ifndef _SHELL32_
 
-static HRESULT WINAPI DisplayNameOfW(_In_ IShellFolder *psf, _In_ LPCITEMIDLIST pidl,
-                                     _In_ DWORD dwFlags, _Out_ LPWSTR pszBuf, _In_ UINT cchBuf)
-{
-    *pszBuf = UNICODE_NULL;
-    STRRET sr;
-    HRESULT hr = psf->GetDisplayNameOf(pidl, dwFlags, &sr);
-    return FAILED(hr) ? hr : StrRetToBufW(&sr, pidl, pszBuf, cchBuf);
-}
-
 static HRESULT
 GetCommandStringA(_In_ IContextMenu *pCM, _In_ UINT_PTR Id, _In_ UINT GCS,
                   _Out_writes_(cchMax) LPSTR Buf, _In_ UINT cchMax)

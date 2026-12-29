@@ -4,8 +4,16 @@ set(USE_DIBLIB FALSE)
 # Give WIN32 subsystem its own project.
 PROJECT(WIN32SS)
 
+# The Desktop Window Manager. It is a port of the Windows MIL core and it only
+# builds in debug: the debug analysis members it uses are only defined there,
+# so a release build has to leave it out.
+option(DWM "Build the Desktop Window Manager" ON)
+
 add_subdirectory(drivers)
-add_subdirectory(dwm)
+
+if(DWM)
+    add_subdirectory(dwm)
+endif()
 
 if(USE_DIBLIB)
     add_subdirectory(gdi/diblib)
@@ -52,6 +60,12 @@ add_custom_command(
     COMMAND native-gendib ${CMAKE_CURRENT_BINARY_DIR}/gdi/dib
     DEPENDS native-gendib)
 
+if(NT6_WDDM_LIBERNT)
+    set(D3DKMT_SOURCE gdi/ntgdi/d3dkmtwin.c)
+else()
+    set(D3DKMT_SOURCE gdi/ntgdi/d3dkmt.c)
+endif()
+
 list(APPEND SOURCE
     gdi/dib/alphablend.c
     gdi/dib/dib1bpp.c
@@ -81,6 +95,7 @@ list(APPEND SOURCE
     gdi/eng/mem.c
     gdi/eng/engmisc.c
     gdi/eng/mouse.c
+    gdi/eng/cdddisp.c
     gdi/eng/multidisp.c
     gdi/eng/pandisp.c
     gdi/eng/paint.c
@@ -148,6 +163,7 @@ list(APPEND SOURCE
     user/ntuser/painting.c
     user/ntuser/power.c
     user/ntuser/prop.c
+    user/ntuser/rawinput.c
     user/ntuser/scrollbar.c
     user/ntuser/scrollex.c
     user/ntuser/security.c
@@ -172,7 +188,7 @@ list(APPEND SOURCE
     gdi/ntgdi/bitmaps.c
     gdi/ntgdi/cliprgn.c
     gdi/ntgdi/coord.c
-    gdi/ntgdi/d3dkmt.c
+    ${D3DKMT_SOURCE}
     gdi/ntgdi/dcattr.c
     gdi/ntgdi/dclife.c
     gdi/ntgdi/dcobjs.c
@@ -255,13 +271,22 @@ if(USE_DIBLIB)
 endif()
 
 add_importlibs(win32k ntoskrnl hal ftfd)
+if(NT6_WDDM_LIBERNT)
+    target_link_libraries(win32k wddm_bridge)
+endif()
 add_pch(win32k pch.h SOURCE)
 add_cd_file(TARGET win32k DESTINATION reactos/system32 FOR all)
 
 if(ARCH STREQUAL "amd64")
-    set_source_files_properties(sys-stubs.S PROPERTIES OBJECT_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/w32ksvc64.h)
+    set_source_files_properties(sys-stubs.S PROPERTIES OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/w32ksvc64.h;${CMAKE_CURRENT_SOURCE_DIR}/w32ksvcwddm.h")
 else()
-    set_source_files_properties(sys-stubs.S PROPERTIES OBJECT_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/w32ksvc32.h)
+    set_source_files_properties(sys-stubs.S PROPERTIES OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/w32ksvc32.h;${CMAKE_CURRENT_SOURCE_DIR}/w32ksvcwddm.h")
+endif()
+# The i386 stubs of WoW64 (nested i386 build of an amd64 WoW64 tree) go to the
+# 64-bit side through wow64cpu, as those of ntdll (sdk/include/asm/syscalls.inc).
+# As in LiberNT.
+if(WOW64_I386_RUNTIME AND ARCH STREQUAL "i386")
+    set_source_files_properties(sys-stubs.S PROPERTIES COMPILE_DEFINITIONS WOW64_I386_RUNTIME)
 endif()
 add_asm_files(win32ksys_asm sys-stubs.S)
 add_library(win32ksys ${win32ksys_asm})

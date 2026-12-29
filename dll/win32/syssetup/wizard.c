@@ -942,7 +942,7 @@ OwnerPageDlgProc(HWND hwndDlg,
                     {
                         if (0 == LoadStringW(hDllInstance, IDS_REACTOS_SETUP, Title, ARRAYSIZE(Title)))
                         {
-                            wcscpy(Title, L"ReactOS Setup");
+                            wcscpy(Title, L"ReactOS Gaming Setup");
                         }
                         if (0 == LoadStringW(hDllInstance, IDS_WZD_NAME, ErrorName, ARRAYSIZE(ErrorName)))
                         {
@@ -998,7 +998,7 @@ WriteComputerSettings(WCHAR * ComputerName, HWND hwndDlg)
         {
             if (0 == LoadStringW(hDllInstance, IDS_REACTOS_SETUP, Title, ARRAYSIZE(Title)))
             {
-                wcscpy(Title, L"ReactOS Setup");
+                wcscpy(Title, L"ReactOS Gaming Setup");
             }
             if (0 == LoadStringW(hDllInstance, IDS_WZD_SETCOMPUTERNAME, ErrorComputerName,
                                  ARRAYSIZE(ErrorComputerName)))
@@ -1144,7 +1144,7 @@ ComputerPageDlgProc(HWND hwndDlg,
 
     if (0 == LoadStringW(hDllInstance, IDS_REACTOS_SETUP, Title, ARRAYSIZE(Title)))
     {
-        wcscpy(Title, L"ReactOS Setup");
+        wcscpy(Title, L"ReactOS Gaming Setup");
     }
 
     switch (uMsg)
@@ -1961,7 +1961,7 @@ WriteDateTimeSettings(HWND hwndDlg, PSETUPDATA SetupData)
     {
         if (0 == LoadStringW(hDllInstance, IDS_REACTOS_SETUP, Title, ARRAYSIZE(Title)))
         {
-            wcscpy(Title, L"ReactOS Setup");
+            wcscpy(Title, L"ReactOS Gaming Setup");
         }
         if (0 == LoadStringW(hDllInstance, IDS_WZD_LOCALTIME, ErrorLocalTime,
                              ARRAYSIZE(ErrorLocalTime)))
@@ -2450,9 +2450,11 @@ RegisterComponents(
     DPRINT("Register Components: %ld Steps\n", Steps);
     SendMessage(pItemsData->hwndDlg, PM_ITEM_START, 0, (LPARAM)Steps);
 
+    StartWow64Registration();
     Error = RegisterDlls(pItemsData, &Notify);
     if (Error == ERROR_SUCCESS)
         RegisterTypeLibraries(pItemsData, &Notify, hSysSetupInf, L"TypeLibraries");
+    WaitWow64Registration();
 
     /* End the item */
     DPRINT("Register Components: done\n");
@@ -2567,6 +2569,18 @@ ShowItemError(
     LPWSTR ErrorMessage = NULL;
     WCHAR UnknownError[84];
     WCHAR Title[64];
+    PSETUPDATA SetupData;
+
+    /*
+     * In an unattended setup nobody can answer a dialog, so the error is
+     * only logged and the setup continues.
+     */
+    SetupData = (PSETUPDATA)GetWindowLongPtr(hwndDlg, GWLP_USERDATA);
+    if (SetupData != NULL && SetupData->UnattendSetup)
+    {
+        DPRINT1("ShowItemError: error %lu\n", LastError);
+        return;
+    }
 
     if (FormatMessageW(FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM,
                        NULL, LastError, 0, ErrorMessage, 0, NULL) == 0)
@@ -2587,7 +2601,7 @@ ShowItemError(
         if (LoadStringW(hDllInstance, IDS_REACTOS_SETUP,
                         Title, ARRAYSIZE(Title)) == 0)
         {
-            wcscpy(Title, L"ReactOS Setup");
+            wcscpy(Title, L"ReactOS Gaming Setup");
         }
 
         MessageBoxW(hwndDlg, ErrorMessage, Title, MB_ICONERROR | MB_OK);
@@ -2609,6 +2623,21 @@ ShowStepError(
 {
     WCHAR ErrorMessage[128];
     WCHAR Title[64];
+    PSETUPDATA SetupData;
+
+    /*
+     * In an unattended setup nobody can answer a dialog, so the error is
+     * only logged and the setup continues. Most of the DLLs that Windows
+     * registers do not exist in ReactOS, so this is the normal case.
+     */
+    SetupData = (PSETUPDATA)GetWindowLongPtr(hwndDlg, GWLP_USERDATA);
+    if (SetupData != NULL && SetupData->UnattendSetup)
+    {
+        DPRINT1("ShowStepError: error %lu while registering %S\n",
+                RegistrationNotify->LastError,
+                RegistrationNotify->CurrentItem ? RegistrationNotify->CurrentItem : L"");
+        return;
+    }
 
     if (LoadStringW(hDllInstance, RegistrationNotify->MessageID,
                     ErrorMessage,
@@ -2631,7 +2660,7 @@ ShowStepError(
         if (LoadStringW(hDllInstance, IDS_REACTOS_SETUP,
                         Title, ARRAYSIZE(Title)) == 0)
         {
-            wcscpy(Title, L"ReactOS Setup");
+            wcscpy(Title, L"ReactOS Gaming Setup");
         }
 
         MessageBoxW(hwndDlg, ErrorMessage,
@@ -3507,7 +3536,7 @@ InstallWizard(VOID)
         LogItem(NULL, L"SetupData allocation failed!");
         MessageBoxW(NULL,
                     L"Setup failed to allocate global data!",
-                    L"ReactOS Setup",
+                    L"ReactOS Gaming Setup",
                     MB_ICONERROR | MB_OK);
         goto done;
     }
@@ -3537,7 +3566,7 @@ InstallWizard(VOID)
         LogItem(NULL, L"Page array allocation failed!");
         MessageBoxW(NULL,
                     L"Setup failed to allocate page array!",
-                    L"ReactOS Setup",
+                    L"ReactOS Gaming Setup",
                     MB_ICONERROR | MB_OK);
         goto done;
     }

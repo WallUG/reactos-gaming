@@ -121,6 +121,7 @@ EthFilterDprIndicateReceiveComplete(
   PLIST_ENTRY CurrentEntry;
   PLOGICAL_ADAPTER Adapter;
   PADAPTER_BINDING AdapterBinding;
+  ULONG Depth;
 
   NDIS_DbgPrint(DEBUG_MINIPORT, ("Called.\n"));
 
@@ -132,6 +133,7 @@ EthFilterDprIndicateReceiveComplete(
   Adapter = (PLOGICAL_ADAPTER)((PETHI_FILTER)Filter)->Miniport;
 
   NDIS_DbgPrint(MAX_TRACE, ("acquiring miniport block lock\n"));
+  Depth = MiniSuspend(Adapter);
   KeAcquireSpinLockAtDpcLevel(&Adapter->NdisMiniportBlock.Lock);
     {
       CurrentEntry = Adapter->ProtocolListHead.Flink;
@@ -147,6 +149,7 @@ EthFilterDprIndicateReceiveComplete(
         }
     }
   KeReleaseSpinLockFromDpcLevel(&Adapter->NdisMiniportBlock.Lock);
+  MiniResume(Adapter, Depth);
 }
 
 /* EOF */

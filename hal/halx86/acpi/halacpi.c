@@ -37,8 +37,6 @@ LIST_ENTRY HalpAcpiTableMatchList;
 
 ULONG HalpInvalidAcpiTable;
 
-ULONG HalpPicVectorRedirect[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
-
 /* This determines the HAL type */
 BOOLEAN HalDisableFirmwareMapper = TRUE;
 PWCHAR HalHardwareIdString = L"acpipic_up";
@@ -766,6 +764,48 @@ HalpAcpiTableCacheInit(IN PLOADER_PARAMETER_BLOCK LoaderBlock)
     return Status;
 }
 
+/*
+ * Gives the port of the PM timer, and the bits of it that count.
+ * Taken from LiberNT.
+ */
+BOOLEAN
+NTAPI
+HalpGetPmTimer(
+    _Out_ PULONG Port,
+    _Out_ PULONG Mask)
+{
+    PFADT Fadt = &HalpFixedAcpiDescTable;
+    ULONGLONG Address;
+
+    /* The fixed PM timer is optional, including on hardware-reduced ACPI */
+    if ((Fadt->Header.Length < RTL_SIZEOF_THROUGH_FIELD(FADT, flags)) ||
+        (Fadt->flags & (1UL << 20)) ||
+        (Fadt->pm_tmr_len != sizeof(ULONG)))
+    {
+        return FALSE;
+    }
+
+    Address = Fadt->pm_tmr_blk_io_port;
+    if ((Fadt->Header.Length >= RTL_SIZEOF_THROUGH_FIELD(FADT, x_pm_tmr_blk)) &&
+        (Fadt->x_pm_tmr_blk.Address.QuadPart != 0))
+    {
+        /* The extended address goes first. Only a port is of use here. */
+        if ((Fadt->x_pm_tmr_blk.AddressSpaceID != 1) ||
+            (Fadt->x_pm_tmr_blk.BitOffset != 0))
+        {
+            return FALSE;
+        }
+        Address = Fadt->x_pm_tmr_blk.Address.QuadPart;
+    }
+
+    if (!Address || (Address > 0xFFFC))
+        return FALSE;
+
+    *Port = (ULONG)Address;
+    *Mask = (Fadt->flags & ACPI_TMR_VAL_EXT) ? MAXULONG : 0x00FFFFFF;
+    return TRUE;
+}
+
 VOID
 NTAPI
 HaliAcpiTimerInit(IN ULONG TimerPort,
@@ -1051,6 +1091,11 @@ HalpBuildAcpiResourceList(IN PIO_RESOURCE_REQUIREMENTS_LIST ResourceList)
 
         /* Get the interrupt number */
         Interrupt = HalpPicVectorRedirect[HalpFixedAcpiDescTable.sci_int_vector];
+        if (Interrupt == 0xFF)
+        {
+            /* No MADT interrupt override for this source IRQ */
+            Interrupt = HalpFixedAcpiDescTable.sci_int_vector;
+        }
         ResourceList->List[0].Descriptors[0].u.Interrupt.MinimumVector = Interrupt;
         ResourceList->List[0].Descriptors[0].u.Interrupt.MaximumVector = Interrupt;
 

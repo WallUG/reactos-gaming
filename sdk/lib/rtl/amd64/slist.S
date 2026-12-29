@@ -423,11 +423,13 @@ RtlInterlockedFlushSList16:
     /* Load ListHead into r8, as we need rcx for the exchange */
     mov r8, rcx
 
-    /* Initialize an ampty NewListHead in rcx:rbx */
-    xor rbx, rbx
+    /* The empty NewListHead in rcx:rbx keeps the sequence number: a pop that
+       read the old header must not take a rebuilt list for the same one */
     mov rcx, (SLIST16B_HEADERTYPE_MASK or SLIST16B_INIT_MASK)
 
 RtlInterlockedFlushSListLoop16:
+    mov rbx, SLIST16A_SEQUENCE_MASK
+    and rbx, rax
 
     /* If [r8] equals rdx:rax, exchange it with rcx:rbx */
     lock cmpxchg16b [r8]

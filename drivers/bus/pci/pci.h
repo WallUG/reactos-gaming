@@ -183,6 +183,18 @@ PciDuplicateUnicodeString(
 /* pdo.c */
 
 NTSTATUS
+PdoReadConfig(
+    IN PDEVICE_OBJECT DeviceObject,
+    IN PIRP Irp,
+    IN PIO_STACK_LOCATION IrpSp);
+
+NTSTATUS
+PdoWriteConfig(
+    IN PDEVICE_OBJECT DeviceObject,
+    IN PIRP Irp,
+    IN PIO_STACK_LOCATION IrpSp);
+
+NTSTATUS
 PdoPnpControl(
     PDEVICE_OBJECT DeviceObject,
     PIRP Irp);

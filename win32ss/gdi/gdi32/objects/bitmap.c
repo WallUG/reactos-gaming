@@ -701,6 +701,21 @@ SetDIBits(
 }
 
 /*
+ * TRUE if win32k draws this DIB from the memory of the program, when its size does
+ * not change (IntCopyUserDIB). The rest gets a copy that is safe to read.
+ */
+static BOOL
+IsPlainDIB(CONST BITMAPINFO *pbmi, UINT iUsage)
+{
+    CONST BITMAPINFOHEADER *pbmih = &pbmi->bmiHeader;
+
+    return iUsage == DIB_RGB_COLORS &&
+           pbmih->biSize >= sizeof(BITMAPINFOHEADER) &&
+           (pbmih->biCompression == BI_RGB || pbmih->biCompression == BI_BITFIELDS) &&
+           (pbmih->biBitCount == 16 || pbmih->biBitCount == 24 || pbmih->biBitCount == 32);
+}
+
+/*
  * @implemented
  *
  */
@@ -898,8 +913,18 @@ SetDIBitsToDevice(
 
     cjBmpScanSize = DIB_BitmapMaxBitsSize((LPBITMAPINFO) lpbmi, ScanLines);
 
-    pvSafeBits = RtlAllocateHeap(GetProcessHeap(), 0, cjBmpScanSize);
-    if (pvSafeBits)
+    if (IsPlainDIB(pConvertedInfo, ColorUse) && StartScan == 0 && YSrc == 0 &&
+        Height == bmiHeight && ScanLines == bmiHeight &&
+        XSrc >= 0 && Width <= (UINT)pConvertedInfo->bmiHeader.biWidth &&
+        (UINT)XSrc <= pConvertedInfo->bmiHeader.biWidth - Width)
+    {
+        pvSafeBits = (PVOID)Bits;
+    }
+    else
+    {
+        pvSafeBits = RtlAllocateHeap(GetProcessHeap(), 0, cjBmpScanSize);
+    }
+    if (pvSafeBits && pvSafeBits != Bits)
     {
         _SEH2_TRY
         {
@@ -1107,7 +1132,12 @@ StretchDIBits(
 
     cjBmpScanSize = GdiGetBitmapBitsSize((BITMAPINFO *) pConvertedInfo);
 
-    if (lpBits)
+    if (dwRop == SRCCOPY && nDestWidth == nSrcWidth && nDestHeight == nSrcHeight &&
+        IsPlainDIB(pConvertedInfo, iUsage))
+    {
+        pvSafeBits = (PVOID)lpBits;
+    }
+    else if (lpBits)
     {
         pvSafeBits = RtlAllocateHeap(GetProcessHeap(), 0, cjBmpScanSize);
         if (pvSafeBits)
@@ -1165,7 +1195,7 @@ StretchDIBits(
                                                   NULL );
     }
 Exit:
-    if (pvSafeBits)
+    if (pvSafeBits && pvSafeBits != lpBits)
         RtlFreeHeap(RtlGetProcessHeap(), 0, pvSafeBits);
     if (lpBitsInfo != pConvertedInfo)
         RtlFreeHeap(RtlGetProcessHeap(), 0, pConvertedInfo);

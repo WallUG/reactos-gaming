@@ -37,6 +37,8 @@ static const WCHAR DependenciesKey[] = {'D','e','p','e','n','d','e','n','c','i',
 static const WCHAR DescriptionKey[] = {'D','e','s','c','r','i','p','t','i','o','n',0};
 static const WCHAR DisplayNameKey[] = {'D','i','s','p','l','a','y','N','a','m','e',0};
 static const WCHAR ErrorControlKey[] = {'E','r','r','o','r','C','o','n','t','r','o','l',0};
+static const WCHAR GroupKey[] = {'G','r','o','u','p',0};
+static const WCHAR ImagePathKey[] = {'I','m','a','g','e','P','a','t','h',0};
 static const WCHAR LoadOrderGroupKey[] = {'L','o','a','d','O','r','d','e','r','G','r','o','u','p',0};
 static const WCHAR SecurityKey[] = {'S','e','c','u','r','i','t','y',0};
 static const WCHAR ServiceBinaryKey[] = {'S','e','r','v','i','c','e','B','i','n','a','r','y',0};
@@ -300,13 +302,169 @@ static void delete_multi_sz_value( HKEY hkey, const WCHAR *value, const WCHAR *s
 
 
 /***********************************************************************
+ *            warn_unsupported_addreg_layout
+ *
+ * Warn about a line of an add-registry section with six fields or more
+ * that could be the documented layout with the type of the value in its
+ * own field:
+ *
+ *   reg-root,[subkey],[value-name],[flags],[type],[data]
+ *
+ * That layout is not supported, because it cannot be told apart from the
+ * classic one with the data spread over the rest of the line (there is
+ * not a single line of it in the INFs of Windows, and the ones with
+ * binary data would be read wrong). The line is read as a classic one,
+ * but the user has to know that the type and the data of the value are
+ * not where they should be.
+ */
+static void warn_unsupported_addreg_layout(
+    IN INFCONTEXT *context)
+{
+    INT flags, type;
+
+    /* The name of the value is the third field and it is not a number. */
+    if (SetupGetIntField(context, 3, &type)) return;
+
+    /* The flags are the fourth one and they do not declare binary data:
+       a line with binary data is a classic one for sure. */
+    if (!SetupGetIntField(context, 4, &flags)) return;
+    if (flags & FLG_ADDREG_BINVALUETYPE) return;
+
+    /* The type of the value is the fifth one and it is one of the types
+       of the registry. */
+    if (!SetupGetIntField(context, 5, &type)) return;
+    if (type != REG_SZ && type != REG_EXPAND_SZ && type != REG_BINARY &&
+        type != REG_DWORD && type != REG_MULTI_SZ) return;
+
+    WARN("An add-registry line of six fields has the type of the value in "
+         "its own field, which is not supported: it is read as a classic "
+         "line, so the type and the data of the value are not where they "
+         "should be\n");
+}
+
+
+/***********************************************************************
+ *            get_addreg_layout
+ *
+ * Read the layout of the current line of an add-registry section.
+ *
+ * An add-registry entry has two documented layouts:
+ *
+ *   the classic one, of five fields:
+ *
+ *     reg-root,[subkey],[value-name],[flags],[data]
+ *
+ *   where the type of the value is coded in the flags (FLG_ADDREG_*, the
+ *   type in their high 16 bits), and the data begins in the fifth field
+ *   and spans the rest of the line when it is binary;
+ *
+ *   and the one of the INFs of the Vista/7 era, of six fields:
+ *
+ *     reg-root,[subkey],[flags],[value-name],[type],[data]
+ *
+ *   where the flags moved to the third field and the type of the value
+ *   has its own sixth field, with the plain numbering of the registry
+ *   types (REG_SZ 1, REG_EXPAND_SZ 2, REG_BINARY 3, REG_DWORD 4 and
+ *   REG_MULTI_SZ 7).
+ *
+ * The two are told apart by the kind of the fields and not by their
+ * count: in the classic layout the value name is the third field and the
+ * flags are the number of the fourth one, and in the other one the flags
+ * are the number of the third field and the value name the fourth one.
+ * A line of six or more fields whose third and fourth fields are both
+ * numbers is a classic one with a numeric value name (the name "0" is
+ * common in the real INFs), so it is read as such and in silence, because
+ * that is what it is.
+ *
+ * A line of six or more fields that fits neither layout is not read as
+ * one of them in silence: writing the value with a name or a type that
+ * nobody asked for is worse than leaving it alone.
+ *
+ * Returns TRUE and fills the field numbers when the line uses the layout
+ * of the era, and FALSE when it uses the classic one.
+ */
+static BOOL get_addreg_layout(
+    IN INFCONTEXT *context,
+    OUT UINT *FlagsField,
+    OUT UINT *NameField,
+    OUT UINT *DataField,
+    OUT INT *RegType)
+{
+    INT value;
+
+    /* The layout of the era needs at least six fields: a line of five
+       fields can only be a classic one, whatever its fields look like. */
+    if (SetupGetFieldCount(context) < 6) return FALSE;
+
+    /* In the layout of the era the flags are the number of the third
+       field and the name of the value is the fourth one, which is not a
+       number, and the type of the value has its own field, the sixth
+       one. */
+    if (SetupGetIntField(context, 3, &value) &&
+        !SetupGetIntField(context, 4, &value) &&
+        SetupGetIntField(context, 5, &value))
+    {
+        *FlagsField = 3;
+        *NameField = 4;
+        *DataField = 6;
+        *RegType = value;
+        return TRUE;
+    }
+
+    /* The line has six fields or more but it is not the layout of the
+       era: it is a classic one, with the data spread over the rest of
+       the line. It is announced when it could be the other documented
+       layout, the one with the type in its own field, which is not
+       supported: reading it as a classic line without saying so would
+       write the type of the value as its data. */
+    warn_unsupported_addreg_layout(context);
+
+    return FALSE;
+}
+
+
+/***********************************************************************
+ *            get_reg_type
+ *
+ * Translate the type that the layout of the era gives to the numbering of
+ * the registry, which is the one both that layout and the registry itself
+ * use (REG_SZ 1, REG_EXPAND_SZ 2, REG_BINARY 3, REG_DWORD 4, REG_MULTI_SZ
+ * 7). A value that is not one of them is reported and read as REG_SZ, the
+ * default type of a value of the registry, because it is the one that
+ * keeps the value readable.
+ */
+static INT get_reg_type(
+    IN INT Type)
+{
+    switch (Type)
+    {
+    case REG_SZ:        return REG_SZ;
+    case REG_EXPAND_SZ: return REG_EXPAND_SZ;
+    case REG_BINARY:    return REG_BINARY;
+    case REG_DWORD:     return REG_DWORD;
+    case REG_MULTI_SZ:  return REG_MULTI_SZ;
+    default:
+        FIXME("The type 0x%x of a registry value is not one of the "
+              "registry types (REG_SZ 1, REG_EXPAND_SZ 2, REG_BINARY 3, "
+              "REG_DWORD 4, REG_MULTI_SZ 7): written as REG_SZ\n", Type);
+        return REG_SZ;
+    }
+}
+
+
+/***********************************************************************
  *            do_reg_operation
  *
  * Perform an add/delete registry operation depending on the flags.
+ * The type of the value is taken from the flags, unless it is given in
+ * its own field (the extended layout of the add-registry sections), in
+ * which case reg_type is used. The data is read from the field
+ * data_field.
  */
-static BOOL do_reg_operation( HKEY hkey, const WCHAR *value, INFCONTEXT *context, INT flags )
+static BOOL do_reg_operation( HKEY hkey, const WCHAR *value, INFCONTEXT *context, INT flags, INT reg_type, DWORD data_field )
 {
     DWORD type, size;
+    BOOL string_data;
 
     if (flags & (FLG_ADDREG_DELREG_BIT | FLG_ADDREG_DELVAL))  /* deletion */
     {
@@ -316,9 +474,9 @@ static BOOL do_reg_operation( HKEY hkey, const WCHAR *value, INFCONTEXT *context
             {
                 WCHAR *str;
 
-                if (!SetupGetStringFieldW( context, 5, NULL, 0, &size ) || !size) return TRUE;
+                if (!SetupGetStringFieldW( context, data_field, NULL, 0, &size ) || !size) return TRUE;
                 if (!(str = HeapAlloc( GetProcessHeap(), 0, size * sizeof(WCHAR) ))) return FALSE;
-                SetupGetStringFieldW( context, 5, str, size, NULL );
+                SetupGetStringFieldW( context, data_field, str, size, NULL );
                 delete_multi_sz_value( hkey, value, str );
                 HeapFree( GetProcessHeap(), 0, str );
             }
@@ -337,30 +495,41 @@ static BOOL do_reg_operation( HKEY hkey, const WCHAR *value, INFCONTEXT *context
         if (!exists && (flags & FLG_ADDREG_OVERWRITEONLY)) return TRUE;
     }
 
-    switch(flags & FLG_ADDREG_TYPE_MASK)
+    if (reg_type >= 0)
     {
-    case FLG_ADDREG_TYPE_SZ:        type = REG_SZ; break;
-    case FLG_ADDREG_TYPE_MULTI_SZ:  type = REG_MULTI_SZ; break;
-    case FLG_ADDREG_TYPE_EXPAND_SZ: type = REG_EXPAND_SZ; break;
-    case FLG_ADDREG_TYPE_BINARY:    type = REG_BINARY; break;
-    case FLG_ADDREG_TYPE_DWORD:     type = REG_DWORD; break;
-    case FLG_ADDREG_TYPE_NONE:      type = REG_NONE; break;
-    default:                        type = flags >> 16; break;
+        /* The type of the value is given in its own field */
+        type = reg_type;
+        string_data = (type != REG_BINARY && type != REG_NONE);
+    }
+    else
+    {
+        switch(flags & FLG_ADDREG_TYPE_MASK)
+        {
+        case FLG_ADDREG_TYPE_SZ:        type = REG_SZ; break;
+        case FLG_ADDREG_TYPE_MULTI_SZ:  type = REG_MULTI_SZ; break;
+        case FLG_ADDREG_TYPE_EXPAND_SZ: type = REG_EXPAND_SZ; break;
+        case FLG_ADDREG_TYPE_BINARY:    type = REG_BINARY; break;
+        case FLG_ADDREG_TYPE_DWORD:     type = REG_DWORD; break;
+        case FLG_ADDREG_TYPE_NONE:      type = REG_NONE; break;
+        default:                        type = flags >> 16; break;
+        }
+
+        string_data = !(flags & FLG_ADDREG_BINVALUETYPE) ||
+                      (type == REG_DWORD && SetupGetFieldCount(context) == 5);
     }
 
-    if (!(flags & FLG_ADDREG_BINVALUETYPE) ||
-        (type == REG_DWORD && SetupGetFieldCount(context) == 5))
+    if (string_data)
     {
         static const WCHAR empty;
         WCHAR *str = NULL;
 
         if (type == REG_MULTI_SZ)
         {
-            if (!SetupGetMultiSzFieldW( context, 5, NULL, 0, &size )) size = 0;
+            if (!SetupGetMultiSzFieldW( context, data_field, NULL, 0, &size )) size = 0;
             if (size)
             {
                 if (!(str = HeapAlloc( GetProcessHeap(), 0, size * sizeof(WCHAR) ))) return FALSE;
-                SetupGetMultiSzFieldW( context, 5, str, size, NULL );
+                SetupGetMultiSzFieldW( context, data_field, str, size, NULL );
             }
             if (flags & FLG_ADDREG_APPEND)
             {
@@ -373,11 +542,11 @@ static BOOL do_reg_operation( HKEY hkey, const WCHAR *value, INFCONTEXT *context
         }
         else
         {
-            if (!SetupGetStringFieldW( context, 5, NULL, 0, &size )) size = 0;
+            if (!SetupGetStringFieldW( context, data_field, NULL, 0, &size )) size = 0;
             if (size)
             {
                 if (!(str = HeapAlloc( GetProcessHeap(), 0, size * sizeof(WCHAR) ))) return FALSE;
-                SetupGetStringFieldW( context, 5, str, size, NULL );
+                SetupGetStringFieldW( context, data_field, str, size, NULL );
             }
         }
 
@@ -400,12 +569,12 @@ static BOOL do_reg_operation( HKEY hkey, const WCHAR *value, INFCONTEXT *context
     {
         BYTE *data = NULL;
 
-        if (!SetupGetBinaryField( context, 5, NULL, 0, &size )) size = 0;
+        if (!SetupGetBinaryField( context, data_field, NULL, 0, &size )) size = 0;
         if (size)
         {
             if (!(data = HeapAlloc( GetProcessHeap(), 0, size ))) return FALSE;
             TRACE( "setting binary data %s len %d\n", debugstr_w(value), size );
-            SetupGetBinaryField( context, 5, data, size, NULL );
+            SetupGetBinaryField( context, data_field, data, size, NULL );
         }
         RegSetValueExW( hkey, value, 0, type, data, size );
         HeapFree( GetProcessHeap(), 0, data );
@@ -468,6 +637,9 @@ static BOOL registry_callback( HINF hinf, PCWSTR field, void *arg )
     {
         WCHAR buffer[MAX_INF_STRING_LENGTH];
         INT flags;
+        INT reg_type = -1;
+        UINT flags_field = 4, name_field = 3, data_field = 5;
+        BOOL extended_layout;
 
         /* get root */
         if (!SetupGetStringFieldW( &context, 1, buffer, sizeof(buffer)/sizeof(WCHAR), NULL ))
@@ -475,12 +647,20 @@ static BOOL registry_callback( HINF hinf, PCWSTR field, void *arg )
         if (!(root_key = get_root_key( buffer, info->default_root )))
             continue;
 
+        /* The layout of the entry says where its flags, the name of the
+           value and its data are: the entries of the era give the type of
+           the value in its own field, so their flags are the number of the
+           third field and the name of the value the fourth one. */
+        extended_layout = get_addreg_layout( &context, &flags_field, &name_field, &data_field, &reg_type );
+        if (extended_layout)
+            reg_type = get_reg_type( reg_type );
+
+        /* get flags */
+        if (!SetupGetIntField( &context, flags_field, &flags )) flags = 0;
+
         /* get key */
         if (!SetupGetStringFieldW( &context, 2, buffer, sizeof(buffer)/sizeof(WCHAR), NULL ))
             *buffer = 0;
-
-        /* get flags */
-        if (!SetupGetIntField( &context, 4, &flags )) flags = 0;
 
         if (!info->delete)
         {
@@ -505,11 +685,11 @@ static BOOL registry_callback( HINF hinf, PCWSTR field, void *arg )
         TRACE( "key %p %s\n", root_key, debugstr_w(buffer) );
 
         /* get value name */
-        if (!SetupGetStringFieldW( &context, 3, buffer, sizeof(buffer)/sizeof(WCHAR), NULL ))
+        if (!SetupGetStringFieldW( &context, name_field, buffer, sizeof(buffer)/sizeof(WCHAR), NULL ))
             *buffer = 0;
 
         /* and now do it */
-        if (!do_reg_operation( hkey, buffer, &context, flags ))
+        if (!do_reg_operation( hkey, buffer, &context, flags, reg_type, data_field ))
         {
             if (hkey != root_key) RegCloseKey( hkey );
             if (sd) LocalFree( sd );
@@ -1812,6 +1992,139 @@ static VOID FixupServiceBinaryPath(
     }
 }
 
+/***********************************************************************
+ *            get_service_image_path
+ *
+ * Get the image of a service whose INF gives it with an AddReg instead of
+ * the old ServiceBinary key, the way the INFs of the Vista/7 era do it.
+ * The AddReg of the service install section is applied first, so that the
+ * ImagePath it writes in the key of the service can be read back and used
+ * as the binary path of the service.
+ *
+ * KeyCreated tells the caller whether the key of the service was created
+ * by this call, so that it can be removed if the service does not end up
+ * installed: removing a key that was there before would delete a service
+ * the INF is not talking about.
+ *
+ * The caller has to release the result with MyFree.
+ */
+static BOOL get_service_image_path(
+    IN HKEY RootKey,
+    IN HINF hInf,
+    IN LPCWSTR ServiceSection,
+    IN LPCWSTR ServiceName,
+    OUT BOOL *KeyCreated,
+    OUT PWSTR *ImagePath)
+{
+    HKEY hServicesKey = NULL;
+    HKEY hServiceKey = NULL;
+    DWORD Disposition = 0;
+    DWORD Type, Size;
+    NTSTATUS Status;
+    BOOL ret = FALSE;
+
+    *KeyCreated = FALSE;
+    *ImagePath = NULL;
+
+    if (RegOpenKeyExW(RootKey, REGSTR_PATH_SERVICES, 0,
+                      KEY_READ | KEY_CREATE_SUB_KEY, &hServicesKey) != ERROR_SUCCESS)
+        return FALSE;
+
+    /* The key is opened with DELETE access too, because if the service does
+       not get installed the key has to be removed, and NtDeleteKey wants it
+       on the handle of the key. */
+    if (RegCreateKeyExW(hServicesKey, ServiceName, 0, NULL, REG_OPTION_NON_VOLATILE,
+                        KEY_READ | KEY_WRITE | DELETE, NULL,
+                        &hServiceKey, &Disposition) != ERROR_SUCCESS)
+    {
+        RegCloseKey(hServicesKey);
+        return FALSE;
+    }
+    RegCloseKey(hServicesKey);
+    *KeyCreated = (Disposition == REG_CREATED_NEW_KEY);
+
+    /* Apply the AddReg of the service install section: it is the one that
+       writes the ImagePath in the key of the service. */
+    if (!SetupInstallFromInfSectionW(NULL, hInf, ServiceSection, SPINST_REGISTRY,
+                                     hServiceKey, NULL, 0, NULL, NULL, NULL, NULL))
+    {
+        if (*KeyCreated)
+        {
+            /* Without the service the key is of no use: left behind, the
+               SCM would load it as a service on the next boot. */
+            Status = NtDeleteKey(hServiceKey);
+            if (!NT_SUCCESS(Status))
+                ERR("Failed to remove the key left behind by the failing AddReg (%08x)\n", Status);
+        }
+        RegCloseKey(hServiceKey);
+        return FALSE;
+    }
+
+    /* Read the ImagePath that the AddReg left in the key of the service */
+    Type = 0;
+    Size = 0;
+    if (RegQueryValueExW(hServiceKey, ImagePathKey, NULL, &Type, NULL, &Size) == ERROR_SUCCESS &&
+        Size > 0 && (Type == REG_SZ || Type == REG_EXPAND_SZ))
+    {
+        PWSTR Buffer = HeapAlloc(GetProcessHeap(), 0, Size);
+        if (Buffer)
+        {
+            if (RegQueryValueExW(hServiceKey, ImagePathKey, NULL, &Type,
+                                 (LPBYTE)Buffer, &Size) == ERROR_SUCCESS)
+            {
+                *ImagePath = Buffer;
+                ret = TRUE;
+            }
+            else HeapFree(GetProcessHeap(), 0, Buffer);
+        }
+    }
+
+    if (!ret && *KeyCreated)
+    {
+        /* The key was created here and it is of no use: don't leave it
+           behind, the SCM would load it as a service on the next boot. */
+        Status = NtDeleteKey(hServiceKey);
+        if (!NT_SUCCESS(Status))
+            ERR("Failed to remove the empty key of the service (%08x)\n", Status);
+    }
+    RegCloseKey(hServiceKey);
+
+    return ret;
+}
+
+/***********************************************************************
+ *            apply_service_addreg
+ *
+ * Apply the AddReg of the install section of a service on the key of the
+ * service, which is where the INFs of the era write the ImagePath and the
+ * rest of its values.
+ */
+static BOOL apply_service_addreg(
+    IN HKEY RootKey,
+    IN HINF hInf,
+    IN LPCWSTR ServiceSection,
+    IN LPCWSTR ServiceName)
+{
+    HKEY hServicesKey, hServiceKey;
+    LONG rc;
+    BOOL ret;
+
+    rc = RegOpenKeyExW(RootKey, REGSTR_PATH_SERVICES, 0, READ_CONTROL, &hServicesKey);
+    if (rc != ERROR_SUCCESS)
+        return FALSE;
+
+    rc = RegOpenKeyExW(hServicesKey, ServiceName, 0, KEY_READ | KEY_WRITE, &hServiceKey);
+    RegCloseKey(hServicesKey);
+    if (rc != ERROR_SUCCESS)
+        return FALSE;
+
+    ret = SetupInstallFromInfSectionW(NULL, hInf, ServiceSection, SPINST_REGISTRY,
+                                      hServiceKey, NULL, 0, NULL, NULL, NULL, NULL);
+    RegCloseKey(hServiceKey);
+    return ret;
+}
+
+
 static BOOL InstallOneService(
     struct DeviceInfoSet *list,
     IN HINF hInf,
@@ -1840,6 +2153,8 @@ static BOOL InstallOneService(
     DWORD dwRegType;
     DWORD tagId = (DWORD)-1;
     BOOL useTag;
+    BOOL bRegistryApplied = FALSE;
+    BOOL bServiceKeyCreated = FALSE;
 
     if (!GetIntField(hInf, ServiceSection, ServiceTypeKey, &ServiceType))
     {
@@ -1864,8 +2179,18 @@ static BOOL InstallOneService(
 
     if (!GetLineText(hInf, ServiceSection, ServiceBinaryKey, &ServiceBinary))
     {
-        SetLastError( ERROR_BAD_SERVICE_INSTALLSECT );
-        goto cleanup;
+        /* The INFs of the Vista/7 era do not have the old ServiceBinary key:
+           they give the image of the service with an AddReg that writes the
+           ImagePath in the key of the service. Apply that AddReg and use the
+           ImagePath it leaves as the binary path of the service. */
+        if (!get_service_image_path(list ? list->HKLM : HKEY_LOCAL_MACHINE,
+                                    hInf, ServiceSection, ServiceName,
+                                    &bServiceKeyCreated, &ServiceBinary))
+        {
+            SetLastError( ERROR_BAD_SERVICE_INSTALLSECT );
+            goto cleanup;
+        }
+        bRegistryApplied = TRUE;
     }
 
     /* Adjust binary path according to the service type */
@@ -1874,6 +2199,13 @@ static BOOL InstallOneService(
     /* Don't check return value, as these fields are optional and
      * GetLineText initialize output parameter even on failure */
     GetLineText(hInf, ServiceSection, LoadOrderGroupKey, &LoadOrderGroup);
+    if (!LoadOrderGroup || !*LoadOrderGroup)
+    {
+        /* The INFs of the Vista/7 era call the load order group "Group" */
+        MyFree(LoadOrderGroup);
+        LoadOrderGroup = NULL;
+        GetLineText(hInf, ServiceSection, GroupKey, &LoadOrderGroup);
+    }
     GetLineText(hInf, ServiceSection, DisplayNameKey, &DisplayName);
     GetLineText(hInf, ServiceSection, DescriptionKey, &Description);
     GetLineText(hInf, ServiceSection, DependenciesKey, &Dependencies);
@@ -2047,46 +2379,83 @@ static BOOL InstallOneService(
         }
     }
 
-    /* Handle AddReg and DelReg */
-    rc = RegOpenKeyExW(
-        list ? list->HKLM : HKEY_LOCAL_MACHINE,
-        REGSTR_PATH_SERVICES,
-        0,
-        READ_CONTROL,
-        &hServicesKey);
-    if (rc != ERROR_SUCCESS)
+    /* Handle AddReg and DelReg. They have already been applied when the
+       image of the service came from the AddReg, because then the key of
+       the service had to be created before the service itself. */
+    if (!bRegistryApplied)
     {
-        SetLastError(rc);
-        goto cleanup;
+        rc = RegOpenKeyExW(
+            list ? list->HKLM : HKEY_LOCAL_MACHINE,
+            REGSTR_PATH_SERVICES,
+            0,
+            READ_CONTROL,
+            &hServicesKey);
+        if (rc != ERROR_SUCCESS)
+        {
+            SetLastError(rc);
+            goto cleanup;
+        }
+        rc = RegOpenKeyExW(
+            hServicesKey,
+            ServiceName,
+            0,
+            KEY_READ | KEY_WRITE,
+            &hServiceKey);
+        RegCloseKey(hServicesKey);
+        if (rc != ERROR_SUCCESS)
+        {
+            SetLastError(rc);
+            goto cleanup;
+        }
+
+        ret = SetupInstallFromInfSectionW(
+            NULL,
+            hInf,
+            ServiceSection,
+            SPINST_REGISTRY,
+            hServiceKey,
+            NULL,
+            0,
+            NULL,
+            NULL,
+            NULL,
+            NULL);
+        RegCloseKey(hServiceKey);
     }
-    rc = RegOpenKeyExW(
-        hServicesKey,
-        ServiceName,
-        0,
-        KEY_READ | KEY_WRITE,
-        &hServiceKey);
-    RegCloseKey(hServicesKey);
-    if (rc != ERROR_SUCCESS)
+    else
     {
-        SetLastError(rc);
-        goto cleanup;
+        /* The AddReg was applied before creating the service, because the
+           image of the service comes from the ImagePath it writes. It is
+           applied again now that the service is there, so that what the INF
+           writes wins over what the service was created with, the same way
+           the classic layout leaves its AddReg for the end. */
+        ret = TRUE;
+        if (hService != NULL)
+        {
+            ret = apply_service_addreg(list ? list->HKLM : HKEY_LOCAL_MACHINE,
+                                       hInf, ServiceSection, ServiceName);
+        }
     }
 
-    ret = SetupInstallFromInfSectionW(
-        NULL,
-        hInf,
-        ServiceSection,
-        SPINST_REGISTRY,
-        hServiceKey,
-        NULL,
-        0,
-        NULL,
-        NULL,
-        NULL,
-        NULL);
-    RegCloseKey(hServiceKey);
-
-cleanup:
+ cleanup:
+    if (bRegistryApplied && hService == NULL && bServiceKeyCreated)
+    {
+        /* The service was not created and the key is the one created to
+           apply its AddReg: remove it, the SCM would load it as a service
+           on the next boot. A key that was already there stays untouched,
+           because this call did not put it there. */
+        HKEY hKey;
+        LONG rc;
+        if (RegOpenKeyExW(list ? list->HKLM : HKEY_LOCAL_MACHINE,
+                          REGSTR_PATH_SERVICES, 0,
+                          KEY_READ | KEY_CREATE_SUB_KEY, &hKey) == ERROR_SUCCESS)
+        {
+            rc = RegDeleteKeyW(hKey, ServiceName);
+            if (rc != ERROR_SUCCESS)
+                WARN("Failed to remove the key of the service that was not created (%d)\n", rc);
+            RegCloseKey(hKey);
+        }
+    }
     if (hSCManager != NULL)
         CloseServiceHandle(hSCManager);
     if (hService != NULL)
@@ -2369,6 +2738,41 @@ static int compare_files( HANDLE file1, HANDLE file2 )
     return 0;
 }
 
+/* The catalog that signs the files of an INF goes to CatRoot with the name that the
+   INF gets. A catalog for this platform wins over a generic one. */
+static void install_oem_inf_catalog( PCWSTR source_inf, PCWSTR published_name )
+{
+    const WCHAR *keys[] = { L"CatalogFile.NTx86", L"CatalogFile.NT", L"CatalogFile" };
+    SYSTEM_INFO system;
+    WCHAR path[MAX_PATH], catalog[MAX_PATH], name[MAX_PATH];
+    WCHAR *p;
+    HINF hinf;
+    DWORD i, len, error;
+    BOOL found = FALSE;
+
+    len = GetFullPathNameW( source_inf, ARRAYSIZE(path), path, &p );
+    if (!len || len >= ARRAYSIZE(path) || !p) return;
+
+    GetNativeSystemInfo( &system );
+    if (system.wProcessorArchitecture == PROCESSOR_ARCHITECTURE_AMD64) keys[0] = L"CatalogFile.NTamd64";
+
+    hinf = SetupOpenInfFileW( path, NULL, INF_STYLE_WIN4, NULL );
+    if (hinf == INVALID_HANDLE_VALUE) return;
+    for (i = 0; i < ARRAYSIZE(keys) && !found; i++)
+        found = SetupGetLineTextW( NULL, hinf, L"Version", keys[i], catalog, ARRAYSIZE(catalog), NULL ) && catalog[0];
+    SetupCloseInfFile( hinf );
+    if (!found || (p - path) + strlenW( catalog ) >= ARRAYSIZE(path)) return;
+    strcpyW( p, catalog );
+
+    lstrcpynW( name, published_name, ARRAYSIZE(name) - 4 );
+    if ((p = strrchrW( name, '.' ))) *p = 0;
+    strcatW( name, L".cat" );
+
+    /* The driver works without it */
+    if ((error = pSetupInstallCatalog( path, name, NULL )))
+        WARN( "catalog %s not installed as %s (%lu)\n", debugstr_w(path), debugstr_w(name), error );
+}
+
 /***********************************************************************
  *		SetupCopyOEMInfW  (SETUPAPI.@)
  */
@@ -2608,6 +3012,8 @@ BOOL WINAPI SetupCopyOEMInfW(
                 goto cleanup;
             }
         }
+
+        install_oem_inf_catalog(SourceInfFileName, pFileName);
 
         if (CopyStyle & SP_COPY_DELETESOURCE)
         {

@@ -250,6 +250,9 @@ CreateSoundThread(
         return Win32ErrorToMmResult(GetLastError());
     }
 
+    /* Boost audio streaming thread priority so render/video load cannot starve DMA IRPs */
+    SetThreadPriority(NewThread->Handle, THREAD_PRIORITY_TIME_CRITICAL);
+
     /* Wake the thread up */
     if ( ResumeThread(NewThread->Handle) == -1 )
     {

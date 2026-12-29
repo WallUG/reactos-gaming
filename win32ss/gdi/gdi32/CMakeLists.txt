@@ -8,7 +8,12 @@ include_directories(
     ${REACTOS_SOURCE_DIR}/win32ss/include)
 
 add_definitions(-DLANGPACK)
-spec2def(gdi32.dll gdi32.spec ADD_IMPORTLIB)
+# With the option, the D3DKMT calls are those of WDDM 3.2
+wddm_spec2def(gdi32.dll gdi32.spec ${REACTOS_SOURCE_DIR}/win32ss/gdi/gdi32_vista/wddm/gdi32_wddm.spec
+    "@ stdcall [^\n]*D3DKMT[^\n]*\n")
+if(NT6_WDDM_LIBERNT)
+    set(GDI32_WDDM_LIB gdi32_wddm)
+endif()
 
 if(ARCH STREQUAL "i386")
     list(APPEND SOURCE objects/efloat.c)
@@ -50,9 +55,15 @@ add_library(gdi32 MODULE
     gdi32.rc
     ${CMAKE_CURRENT_BINARY_DIR}/gdi32.def)
 
+# The i386 gdi32 of WoW64 (nested i386 build of an amd64 WoW64 tree)
+if(WOW64_I386_RUNTIME AND ARCH STREQUAL "i386")
+    target_compile_definitions(gdi32 PRIVATE WOW64_I386_RUNTIME)
+endif()
+
 set_module_type(gdi32 win32dll UNICODE ENTRYPOINT DllMain 12)
 
 target_link_libraries(gdi32
+    ${GDI32_WDDM_LIB}
     gdi32_vista_static
     winegdi
     wine

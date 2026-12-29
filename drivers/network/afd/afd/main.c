@@ -23,8 +23,8 @@ DWORD DebugTraceLevel = MIN_TRACE;
 #endif /* DBG */
 
 /* FIXME: should depend on SystemSize */
-ULONG AfdReceiveWindowSize = 0x2000;
-ULONG AfdSendWindowSize = 0x2000;
+ULONG AfdReceiveWindowSize = 0x40000;
+ULONG AfdSendWindowSize = 0x40000;
 
 void OskitDumpBuffer( PCHAR Data, UINT Len ) {
     unsigned int i;
@@ -274,6 +274,8 @@ AfdGetTdiHandles(PDEVICE_OBJECT DeviceObject, PIRP Irp,
     PAFD_FCB FCB = FileObject->FsContext;
     PULONG HandleFlags = LockRequest(Irp, IrpSp, TRUE, NULL);
     PAFD_TDI_HANDLE_DATA HandleData = Irp->UserBuffer;
+    PAFD_TDI_HANDLE_DATA32 HandleData32 = Irp->UserBuffer;
+    BOOLEAN Is32Bit = AfdIs32bitIoctl(Irp);
 
     UNREFERENCED_PARAMETER(DeviceObject);
 
@@ -283,10 +285,22 @@ AfdGetTdiHandles(PDEVICE_OBJECT DeviceObject, PIRP Irp,
         return UnlockAndMaybeComplete(FCB, STATUS_NO_MEMORY, Irp, 0);
 
     if (IrpSp->Parameters.DeviceIoControl.InputBufferLength < sizeof(ULONG) ||
-        IrpSp->Parameters.DeviceIoControl.OutputBufferLength < sizeof(*HandleData))
+        IrpSp->Parameters.DeviceIoControl.OutputBufferLength <
+        (Is32Bit ? sizeof(*HandleData32) : sizeof(*HandleData)))
     {
         AFD_DbgPrint(MIN_TRACE,("Buffer too small\n"));
         return UnlockAndMaybeComplete(FCB, STATUS_BUFFER_TOO_SMALL, Irp, 0);
+    }
+
+    if (Is32Bit)
+    {
+        if ((*HandleFlags) & AFD_ADDRESS_HANDLE)
+            HandleData32->TdiAddressHandle = HandleToUlong(FCB->AddressFile.Handle);
+
+        if ((*HandleFlags) & AFD_CONNECTION_HANDLE)
+            HandleData32->TdiConnectionHandle = HandleToUlong(FCB->Connection.Handle);
+
+        return UnlockAndMaybeComplete(FCB, STATUS_SUCCESS, Irp, 0);
     }
 
     if ((*HandleFlags) & AFD_ADDRESS_HANDLE)
@@ -358,6 +372,7 @@ AfdCreateSocket(PDEVICE_OBJECT DeviceObject, PIRP Irp,
     FCB->Connection.Handle = INVALID_HANDLE_VALUE;
     FCB->Recv.Size = AfdReceiveWindowSize;
     FCB->Send.Size = AfdSendWindowSize;
+    KeInitializeEvent(&FCB->CleanupEvent, NotificationEvent, FALSE);
 
     KeInitializeMutex( &FCB->Mutex, 0 );
 
@@ -474,6 +489,8 @@ AfdCloseSocket(PDEVICE_OBJECT DeviceObject, PIRP Irp,
     if( !SocketAcquireStateLock( FCB ) ) return STATUS_FILE_CLOSED;
 
     FCB->SharedData.State = SOCKET_STATE_CLOSED;
+    FCB->TdiReceiveClosed = TRUE;
+    FCB->Closing = TRUE;
 
     InFlightRequest[0] = &FCB->ListenIrp;
     InFlightRequest[1] = &FCB->ReceiveIrp;
@@ -481,13 +498,35 @@ AfdCloseSocket(PDEVICE_OBJECT DeviceObject, PIRP Irp,
     InFlightRequest[3] = &FCB->ConnectIrp;
     InFlightRequest[4] = &FCB->DisconnectIrp;
 
-    /* Cancel our pending requests */
-    for( i = 0; i < IN_FLIGHT_REQUESTS; i++ ) {
-        if( InFlightRequest[i]->InFlightRequest ) {
-            AFD_DbgPrint(MID_TRACE,("Cancelling in flight irp %u (%p)\n",
-                                    i, InFlightRequest[i]->InFlightRequest));
-            IoCancelIrp(InFlightRequest[i]->InFlightRequest);
+    /* Cancel our pending requests and wait for all async TDI completions
+     * (e.g. tcpip ChewWorkItem / BucketCompletionWorker) to finish before
+     * freeing FCB or its receive/send windows. */
+    for (;;)
+    {
+        BOOLEAN AnyInFlight = FALSE;
+
+        for (i = 0; i < IN_FLIGHT_REQUESTS; i++)
+        {
+            if (InFlightRequest[i]->InFlightRequest)
+            {
+                AFD_DbgPrint(MID_TRACE,("Cancelling in flight irp %u (%p)\n",
+                                        i, InFlightRequest[i]->InFlightRequest));
+                IoCancelIrp(InFlightRequest[i]->InFlightRequest);
+                AnyInFlight = TRUE;
+            }
         }
+
+        if (!AnyInFlight)
+            break;
+
+        KeClearEvent(&FCB->CleanupEvent);
+        SocketStateUnlock(FCB);
+        {
+            LARGE_INTEGER WaitTime;
+            WaitTime.QuadPart = -100000LL; /* 10 ms */
+            KeWaitForSingleObject(&FCB->CleanupEvent, Executive, KernelMode, FALSE, &WaitTime);
+        }
+        SocketAcquireStateLock(FCB);
     }
 
     KillSelectsForFCB( FCB->DeviceExt, FileObject, FALSE );
@@ -505,14 +544,20 @@ AfdCloseSocket(PDEVICE_OBJECT DeviceObject, PIRP Irp,
         Qelt = CONTAINING_RECORD(QeltEntry, AFD_TDI_OBJECT_QELT, ListEntry);
 
         /* We have to close all pending connections or the listen won't get closed */
-        TdiDisassociateAddressFile(Qelt->Object.Object);
-        ObDereferenceObject(Qelt->Object.Object);
-        ZwClose(Qelt->Object.Handle);
-
-        ExFreePoolWithTag(Qelt, TAG_AFD_ACCEPT_QUEUE);
+        AfdFreeQueuedConnection(Qelt, TRUE);
     }
 
+    KeClearEvent(&FCB->CleanupEvent);
     SocketStateUnlock( FCB );
+
+    /* Drain any concurrent completion routine finishing SocketStateUnlock */
+    while (InterlockedCompareExchange(&FCB->LockWaiters, 0, 0) != 0)
+    {
+        LARGE_INTEGER WaitTime;
+        WaitTime.QuadPart = -50000LL; /* 5 ms */
+        KeWaitForSingleObject(&FCB->CleanupEvent, Executive, KernelMode, FALSE, &WaitTime);
+        KeClearEvent(&FCB->CleanupEvent);
+    }
 
     if( FCB->EventSelect )
         ObDereferenceObject( FCB->EventSelect );
@@ -616,6 +661,23 @@ DisconnectComplete(PDEVICE_OBJECT DeviceObject,
 
     ASSERT(FCB->DisconnectIrp.InFlightRequest == Irp);
     FCB->DisconnectIrp.InFlightRequest = NULL;
+
+    if (FCB->SharedData.State == SOCKET_STATE_CLOSED)
+    {
+        while (!IsListEmpty(&FCB->PendingIrpList[FUNCTION_DISCONNECT]))
+        {
+            CurrentEntry = RemoveHeadList(&FCB->PendingIrpList[FUNCTION_DISCONNECT]);
+            CurrentIrp = CONTAINING_RECORD(CurrentEntry, IRP, Tail.Overlay.ListEntry);
+            CurrentIrp->IoStatus.Status = STATUS_FILE_CLOSED;
+            CurrentIrp->IoStatus.Information = 0;
+            if (CurrentIrp->MdlAddress)
+                UnlockRequest(CurrentIrp, IoGetCurrentIrpStackLocation(CurrentIrp));
+            (void)IoSetCancelRoutine(CurrentIrp, NULL);
+            IoCompleteRequest(CurrentIrp, IO_NETWORK_INCREMENT);
+        }
+        SocketStateUnlock(FCB);
+        return STATUS_SUCCESS;
+    }
 
     ASSERT(FCB->DisconnectPending);
     ASSERT((IsListEmpty(&FCB->PendingIrpList[FUNCTION_SEND]) && !FCB->SendIrp.InFlightRequest) ||
@@ -789,7 +851,6 @@ AfdDisconnect(PDEVICE_OBJECT DeviceObject, PIRP Irp,
             if (FCB->DisconnectIrp.InFlightRequest)
             {
                 IoCancelIrp(FCB->DisconnectIrp.InFlightRequest);
-                ASSERT(!FCB->DisconnectIrp.InFlightRequest);
             }
             else
             {
@@ -1006,6 +1067,9 @@ AfdDispatch(PDEVICE_OBJECT DeviceObject, PIRP Irp)
         case IOCTL_AFD_ACCEPT:
             return AfdAccept( DeviceObject, Irp, IrpSp );
 
+        case IOCTL_AFD_SUPER_ACCEPT:
+            return AfdSuperAccept( DeviceObject, Irp, IrpSp );
+
         case IOCTL_AFD_DISCONNECT:
             return AfdDisconnect( DeviceObject, Irp, IrpSp );
 
@@ -1172,13 +1236,17 @@ CleanupPendingIrp(PAFD_FCB FCB, PIRP Irp, PIO_STACK_LOCATION IrpSp, PAFD_ACTIVE_
             SendReq = GetLockedData(Irp, IrpSp);
             UnlockBuffers(SendReq->BufferArray, SendReq->BufferCount, CheckUnlockExtraBuffers(FCB, IrpSp));
         }
+        else if (IrpSp->Parameters.DeviceIoControl.IoControlCode == IOCTL_AFD_SUPER_ACCEPT)
+        {
+            AfdSuperAcceptRelease(Irp);
+        }
         else if (IrpSp->Parameters.DeviceIoControl.IoControlCode == IOCTL_AFD_SELECT)
         {
             ASSERT(Poll);
 
             PollReq = Irp->AssociatedIrp.SystemBuffer;
             ZeroEvents(PollReq->Handles, PollReq->HandleCount);
-            SignalSocket(Poll, NULL, PollReq, STATUS_CANCELLED);
+            SignalSocket(Poll, NULL, PollReq, STATUS_CANCELLED, TRUE);
         }
     }
 }
@@ -1244,6 +1312,7 @@ AfdCancelHandler(PDEVICE_OBJECT DeviceObject,
             break;
 
         case IOCTL_AFD_WAIT_FOR_LISTEN:
+        case IOCTL_AFD_SUPER_ACCEPT:
             Function = FUNCTION_PREACCEPT;
             break;
 

@@ -101,6 +101,13 @@ Signature = "$Windows NT$"
 78 = winsxs\arm64_microsoft.windows.common-controls_6595b64144ccf1df_6.0.2600.2982_none_deadbeef
 79 = winsxs\arm64_microsoft.windows.gdiplus_6595b64144ccf1df_1.1.7601.23038_none_deadbeef
 81 = winsxs\arm64_microsoft.windows.gdiplus_6595b64144ccf1df_1.0.14393.0_none_deadbeef
+82 = Resources\Themes\Caelum
+83 = SysWOW64
+84 = Resources\Themes\Aster
+85 = winsxs\x86_microsoft.vc80.crt_1fc8b3b9a1e18e3b_8.0.50727.9680_none_deadbeef
+86 = winsxs\x86_microsoft.vc90.crt_1fc8b3b9a1e18e3b_9.0.30729.6161_none_deadbeef
+87 = winsxs\amd64_microsoft.vc80.crt_1fc8b3b9a1e18e3b_8.0.50727.9680_none_deadbeef
+88 = winsxs\amd64_microsoft.vc90.crt_1fc8b3b9a1e18e3b_9.0.30729.6161_none_deadbeef
 
 .InfEnd
 
@@ -162,4 +169,5 @@ Signature = "$Windows NT$"
 "modules/optional/swresample-6.dll"                     2  optional
 "modules/optional/swscale-9.dll"                     2  optional
 "boot/bootdata/bootcdregtest/AHKAppTests.cmd"         7  optional
+"boot/bootdata/livecd/nt6regtest.cmd"                 7  optional
 ; DON'T REMOVE THE FOLLOWING NEW LINE ! THIS MEANS YOU !

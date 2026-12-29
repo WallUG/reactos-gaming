@@ -20,6 +20,8 @@ UNICODE_STRING NoDefaultCurrentDirectoryInExePath = RTL_CONSTANT_STRING(L"NoDefa
 UNICODE_STRING BaseWindowsSystemDirectory, BaseWindowsDirectory;
 UNICODE_STRING BaseDefaultPathAppend, BaseDefaultPath, BaseDllDirectory;
 
+static const WCHAR BaseWow64DirectorySuffix[] = L"\\SysWOW64";
+
 PVOID gpTermsrvGetWindowsDirectoryA;
 PVOID gpTermsrvGetWindowsDirectoryW;
 
@@ -79,6 +81,8 @@ BASE_SEARCH_PATH_TYPE BaseProcessOrder[BaseSearchPathMax] =
 };
 
 BASE_CURRENT_DIR_PLACEMENT BasepDllCurrentDirPlacement = BaseCurrentDirPlacementInvalid;
+
+ULONG BasepDefaultDllDirectories;
 
 extern UNICODE_STRING BasePathVariableName;
 
@@ -791,6 +795,122 @@ BasepIsCurDirAllowedForPlainExeNames(VOID)
 }
 
 /* PUBLIC FUNCTIONS ***********************************************************/
+
+LPWSTR
+WINAPI
+BasepComputeSearchFlagsDllPath(IN ULONG SearchFlags,
+                               IN LPWSTR FullPath)
+{
+    PWCHAR DllDir = NULL, DllDirEnd = NULL, AppDir = NULL, AppDirEnd = NULL;
+    PWCHAR PathBuffer, PathCurrent;
+    SIZE_T PathLengthInBytes = sizeof(UNICODE_NULL);
+    RTL_PATH_TYPE PathType;
+
+    if (SearchFlags & LOAD_LIBRARY_SEARCH_DEFAULT_DIRS)
+    {
+        SearchFlags |= LOAD_LIBRARY_SEARCH_APPLICATION_DIR |
+                       LOAD_LIBRARY_SEARCH_USER_DIRS |
+                       LOAD_LIBRARY_SEARCH_SYSTEM32;
+    }
+
+    if ((SearchFlags & LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR) && FullPath)
+    {
+        PathType = RtlDetermineDosPathNameType_U(FullPath);
+        if (PathType == RtlPathTypeDriveAbsolute || PathType == RtlPathTypeUncAbsolute)
+        {
+            DllDirEnd = BasepEndOfDirName(FullPath);
+            if (DllDirEnd)
+            {
+                DllDir = FullPath;
+                PathLengthInBytes += ((DllDirEnd - DllDir) * sizeof(WCHAR)) + sizeof(L';');
+            }
+        }
+    }
+
+    if (SearchFlags & LOAD_LIBRARY_SEARCH_APPLICATION_DIR)
+    {
+        if (!BasepExeLdrEntry)
+        {
+            LdrEnumerateLoadedModules(0,
+                                      BasepLocateExeLdrEntry,
+                                      NtCurrentPeb()->ImageBaseAddress);
+        }
+        if (BasepExeLdrEntry)
+        {
+            AppDir = BasepExeLdrEntry->FullDllName.Buffer;
+            AppDirEnd = BasepEndOfDirName(AppDir);
+            if (AppDirEnd)
+                PathLengthInBytes += ((AppDirEnd - AppDir) * sizeof(WCHAR)) + sizeof(L';');
+            else
+                AppDir = NULL;
+        }
+    }
+
+    RtlEnterCriticalSection(&BaseDllDirectoryLock);
+
+    if ((SearchFlags & LOAD_LIBRARY_SEARCH_USER_DIRS) && BaseDllDirectory.Length)
+        PathLengthInBytes += BaseDllDirectory.Length + sizeof(L';');
+
+    if (SearchFlags & LOAD_LIBRARY_SEARCH_SYSTEM32)
+        PathLengthInBytes += BaseWindowsSystemDirectory.Length + sizeof(L';');
+
+    PathBuffer = RtlAllocateHeap(RtlGetProcessHeap(), 0, PathLengthInBytes);
+    if (!PathBuffer)
+    {
+        RtlLeaveCriticalSection(&BaseDllDirectoryLock);
+        return NULL;
+    }
+
+    PathCurrent = PathBuffer;
+    if (DllDir)
+    {
+        RtlCopyMemory(PathCurrent, DllDir, (DllDirEnd - DllDir) * sizeof(WCHAR));
+        PathCurrent += DllDirEnd - DllDir;
+        *PathCurrent++ = L';';
+    }
+    if (AppDir)
+    {
+        RtlCopyMemory(PathCurrent, AppDir, (AppDirEnd - AppDir) * sizeof(WCHAR));
+        PathCurrent += AppDirEnd - AppDir;
+        *PathCurrent++ = L';';
+    }
+    if ((SearchFlags & LOAD_LIBRARY_SEARCH_USER_DIRS) && BaseDllDirectory.Length)
+    {
+        RtlCopyMemory(PathCurrent, BaseDllDirectory.Buffer, BaseDllDirectory.Length);
+        PathCurrent += BaseDllDirectory.Length / sizeof(WCHAR);
+        *PathCurrent++ = L';';
+    }
+    if (SearchFlags & LOAD_LIBRARY_SEARCH_SYSTEM32)
+    {
+        RtlCopyMemory(PathCurrent,
+                      BaseWindowsSystemDirectory.Buffer,
+                      BaseWindowsSystemDirectory.Length);
+        PathCurrent += BaseWindowsSystemDirectory.Length / sizeof(WCHAR);
+        *PathCurrent++ = L';';
+    }
+
+    RtlLeaveCriticalSection(&BaseDllDirectoryLock);
+
+    if (PathCurrent != PathBuffer)
+        PathCurrent--;
+    *PathCurrent = UNICODE_NULL;
+    return PathBuffer;
+}
+
+BOOL
+WINAPI
+SetDefaultDllDirectories(IN DWORD DirectoryFlags)
+{
+    if (!DirectoryFlags ||
+        (DirectoryFlags & ~(BASE_LOAD_LIBRARY_SEARCH_FLAGS & ~LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR)))
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    BasepDefaultDllDirectories = DirectoryFlags;
+    return TRUE;
+}
 
 /*
  * @implemented
@@ -2333,37 +2453,79 @@ GetSystemWindowsDirectoryW(OUT LPWSTR lpBuffer,
 }
 
 /*
- * @unimplemented
+ * @implemented
  */
 UINT
 WINAPI
 GetSystemWow64DirectoryW(OUT LPWSTR lpBuffer,
                          IN UINT uSize)
 {
-#ifdef _WIN64
-    UNIMPLEMENTED;
-    return 0;
-#else
-    SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
-    return 0;
+#ifndef _WIN64
+    BOOL Wow64Process;
+
+    if (!IsWow64Process(GetCurrentProcess(), &Wow64Process) || !Wow64Process)
+    {
+        SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
+        return 0;
+    }
 #endif
+
+    if (uSize >= BaseWindowsDirectory.Length / sizeof(WCHAR) + RTL_NUMBER_OF(BaseWow64DirectorySuffix))
+    {
+        RtlCopyMemory(lpBuffer, BaseWindowsDirectory.Buffer, BaseWindowsDirectory.Length);
+        RtlCopyMemory((PBYTE)lpBuffer + BaseWindowsDirectory.Length, BaseWow64DirectorySuffix, sizeof(BaseWow64DirectorySuffix));
+        return BaseWindowsDirectory.Length / sizeof(WCHAR) + RTL_NUMBER_OF(BaseWow64DirectorySuffix) - 1;
+    }
+
+    return BaseWindowsDirectory.Length / sizeof(WCHAR) + RTL_NUMBER_OF(BaseWow64DirectorySuffix);
 }
 
 /*
- * @unimplemented
+ * @implemented
  */
 UINT
 WINAPI
 GetSystemWow64DirectoryA(OUT LPSTR lpBuffer,
                          IN UINT uSize)
 {
-#ifdef _WIN64
-    UNIMPLEMENTED;
-    return 0;
-#else
-    SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
-    return 0;
+    WCHAR Wow64DirectoryBuffer[MAX_PATH];
+    UNICODE_STRING Wow64Directory;
+    ANSI_STRING AnsiString;
+    ULONG AnsiLength;
+    NTSTATUS Status;
+
+#ifndef _WIN64
+    BOOL Wow64Process;
+
+    if (!IsWow64Process(GetCurrentProcess(), &Wow64Process) || !Wow64Process)
+    {
+        SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
+        return 0;
+    }
 #endif
+
+    Wow64Directory.Length = BaseWindowsDirectory.Length + sizeof(BaseWow64DirectorySuffix) - sizeof(WCHAR);
+    Wow64Directory.MaximumLength = Wow64Directory.Length + sizeof(WCHAR);
+    if (Wow64Directory.MaximumLength > sizeof(Wow64DirectoryBuffer))
+    {
+        BaseSetLastNTError(STATUS_NAME_TOO_LONG);
+        return 0;
+    }
+
+    Wow64Directory.Buffer = Wow64DirectoryBuffer;
+    RtlCopyMemory(Wow64Directory.Buffer, BaseWindowsDirectory.Buffer, BaseWindowsDirectory.Length);
+    RtlCopyMemory((PBYTE)Wow64Directory.Buffer + BaseWindowsDirectory.Length, BaseWow64DirectorySuffix, sizeof(BaseWow64DirectorySuffix));
+
+    Status = RtlUnicodeToMultiByteSize(&AnsiLength, Wow64Directory.Buffer, Wow64Directory.MaximumLength);
+    if (!NT_SUCCESS(Status)) return 0;
+
+    if (uSize < AnsiLength) return AnsiLength;
+
+    RtlInitEmptyAnsiString(&AnsiString, lpBuffer, uSize);
+    Status = BasepUnicodeStringTo8BitString(&AnsiString, &Wow64Directory, FALSE);
+    if (!NT_SUCCESS(Status)) return 0;
+
+    return AnsiString.Length;
 }
 
 /* EOF */

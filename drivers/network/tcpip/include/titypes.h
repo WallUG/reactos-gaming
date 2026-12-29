@@ -17,6 +17,19 @@
     InterlockedIncrement(&((Object)->RefCount));           \
 }
 
+static __inline BOOLEAN TryReferenceObject(volatile LONG *RefCount)
+{
+    LONG Old;
+    for (;;)
+    {
+        Old = *RefCount;
+        if (Old <= 0)
+            return FALSE;
+        if (InterlockedCompareExchange((PLONG)RefCount, Old + 1, Old) == Old)
+            return TRUE;
+    }
+}
+
 /*
  * VOID DereferenceObject(
  *     PVOID Object)
@@ -301,6 +314,7 @@ typedef struct _TI_QUERY_CONTEXT {
     PMDL InputMdl;
     PMDL OutputMdl;
     TCP_REQUEST_QUERY_INFORMATION_EX QueryInfo;
+    ULONG ContextOffset;    /* Of Context in the request of the caller */
 } TI_QUERY_CONTEXT, *PTI_QUERY_CONTEXT;
 
 /* EOF */

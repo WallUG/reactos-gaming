@@ -194,6 +194,10 @@ PUSER_HANDLE_ENTRY
 FASTCALL
 GetUser32Handle(HANDLE handle)
 {
+#ifdef WOW64_I386_RUNTIME
+    UNREFERENCED_PARAMETER(handle);
+    return NULL;
+#else
     INT Index;
     USHORT generation;
 
@@ -213,6 +217,7 @@ GetUser32Handle(HANDLE handle)
         return &gHandleEntries[Index];
 
     return NULL;
+#endif
 }
 
 /*
@@ -251,6 +256,11 @@ PVOID
 FASTCALL
 ValidateHandle(HANDLE handle, UINT uType)
 {
+#ifdef WOW64_I386_RUNTIME
+  UNREFERENCED_PARAMETER(handle);
+  UNREFERENCED_PARAMETER(uType);
+  return NULL;
+#else
   PVOID ret;
   PUSER_HANDLE_ENTRY pEntry;
 
@@ -300,6 +310,7 @@ ValidateHandle(HANDLE handle, UINT uType)
     ret = DesktopPtrToUser(pEntry->ptr);
 
   return ret;
+#endif
 }
 
 //

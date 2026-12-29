@@ -287,7 +287,7 @@ InitLogs()
 
     if (key.Create(
             HKEY_LOCAL_MACHINE,
-            L"SYSTEM\\CurrentControlSet\\Services\\EventLog\\Application\\ReactOS Application Manager", REG_NONE,
+            L"SYSTEM\\CurrentControlSet\\Services\\EventLog\\Application\\ReactOS Gaming Application Manager", REG_NONE,
             REG_OPTION_NON_VOLATILE, KEY_WRITE, NULL, &dwDisp) != ERROR_SUCCESS)
     {
         return;
@@ -306,7 +306,7 @@ InitLogs()
         (key.SetDWORDValue(L"CategoryCount", dwCategoryNum) == ERROR_SUCCESS))
 
     {
-        hLog = RegisterEventSourceW(NULL, L"ReactOS Application Manager");
+        hLog = RegisterEventSourceW(NULL, L"ReactOS Gaming Application Manager");
     }
 }
 

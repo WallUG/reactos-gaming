@@ -181,6 +181,14 @@ ObSetSecurityObjectByPointer(
 NTSYSCALLAPI
 NTSTATUS
 NTAPI
+NtCompareObjects(
+    _In_ HANDLE FirstObjectHandle,
+    _In_ HANDLE SecondObjectHandle
+);
+
+NTSYSCALLAPI
+NTSTATUS
+NTAPI
 NtClose(
     _In_ HANDLE Handle
 );

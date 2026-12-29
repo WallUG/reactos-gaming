@@ -73,6 +73,12 @@ Author:
 // KPCR Access for non-IA64 builds
 //
 #define K0IPCR                  ((ULONG_PTR)(KIP0PCRADDRESS))
+
+//
+// Bytes that the boot loader maps at KIP0PCRADDRESS for the PCR of the boot
+// processor. The NT 6.0 KIPCR does not fit in one page.
+//
+#define KIPCR_BOOT_SIZE         0x4000
 #define PCR                     ((KPCR *)K0IPCR)
 #if defined(CONFIG_SMP) || defined(NT_BUILD)
 //#undef  KeGetPcr
@@ -569,7 +575,11 @@ typedef struct _KPRCB
     ULONG KernelTime;
     ULONG UserTime;
     ULONG DpcTime;
+#if (NTDDI_VERSION >= NTDDI_LONGHORN)
+    ULONG DpcTimeCount;
+#else
     ULONG DebugDpcTime;
+#endif
     ULONG InterruptTime;
     ULONG AdjustDpcThreshold;
     ULONG PageColor;

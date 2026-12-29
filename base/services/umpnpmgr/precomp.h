@@ -82,6 +82,10 @@ extern HANDLE hDeviceInstallListNotEmpty;
 BOOL
 SetupIsActive(VOID);
 
+BOOL
+QueueDeviceInstall(
+    _In_ PCWSTR pszDeviceInstance);
+
 DWORD
 WINAPI
 DeviceInstallThread(

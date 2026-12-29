@@ -33,7 +33,9 @@
 
 #define NDEBUG
 #include <debug.h>
+#ifndef NT6_HID_LIBERNT
 #include "hidp.h"
+#endif
 
 HINSTANCE hDllInstance;
 
@@ -292,12 +294,15 @@ HidD_GetPreparsedData(IN HANDLE HidDeviceObject,
 {
   HID_COLLECTION_INFORMATION hci;
   DWORD RetLen;
+  PHIDP_PREPARSED_DATA NativeData;
   BOOLEAN Ret;
 
   if(PreparsedData == NULL)
   {
     return FALSE;
   }
+
+  *PreparsedData = NULL;
 
   if(!DeviceIoControl(HidDeviceObject, IOCTL_HID_GET_COLLECTION_INFORMATION,
                                        NULL, 0,
@@ -307,8 +312,8 @@ HidD_GetPreparsedData(IN HANDLE HidDeviceObject,
     return FALSE;
   }
 
-  *PreparsedData = LocalAlloc(LHND, hci.DescriptorSize);
-  if(*PreparsedData == NULL)
+  NativeData = LocalAlloc(LPTR, hci.DescriptorSize);
+  if(NativeData == NULL)
   {
     SetLastError(ERROR_NOT_ENOUGH_MEMORY);
     return FALSE;
@@ -316,20 +321,16 @@ HidD_GetPreparsedData(IN HANDLE HidDeviceObject,
 
   Ret = DeviceIoControl(HidDeviceObject, IOCTL_HID_GET_COLLECTION_DESCRIPTOR,
                         NULL, 0,
-                        *PreparsedData, hci.DescriptorSize,
+                        NativeData, hci.DescriptorSize,
                         &RetLen, NULL) != 0;
 
   if(!Ret)
   {
-    /* FIXME - Free the buffer in case we failed to get the descriptor? */
-    LocalFree((HLOCAL)*PreparsedData);
+    LocalFree((HLOCAL)NativeData);
+    return FALSE;
   }
-#if 0
-  else
-  {
-    /* should we truncate the memory in case RetLen < hci.DescriptorSize? */
-  }
-#endif
+
+  *PreparsedData = NativeData;
 
   return Ret;
 }

@@ -123,6 +123,9 @@ struct ClassInstallParams
 {
     PSP_PROPCHANGE_PARAMS PropChangeParams;
     PSP_ADDPROPERTYPAGE_DATA AddPropertyPageData;
+    PSP_REMOVEDEVICE_PARAMS RemoveDeviceParams;
+    PSP_UNREMOVEDEVICE_PARAMS UnremoveDeviceParams;
+    PSP_SELECTDEVICE_PARAMS_W SelectDeviceParams;
 };
 
 struct DeviceInfo /* Element of DeviceInfoSet.ListHead */
@@ -168,6 +171,7 @@ struct DeviceInfo /* Element of DeviceInfoSet.ListHead */
     PCWSTR DeviceDescription;
     GUID ClassGuid;
     DWORD CreationFlags;
+    BOOL Removed;
 
     /* If CreationFlags contains DICD_INHERIT_CLASSDRVS, this list is invalid */
     /* If the driver is not searched/detected, this list is empty */
@@ -319,6 +323,8 @@ HKEY SETUPDI_CreateDevKey(HKEY RootKey, struct DeviceInfo *devInfo, REGSAM samDe
 HKEY SETUPDI_CreateDrvKey(HKEY RootKey, struct DeviceInfo *devInfo, UUID *ClassGuid, REGSAM samDesired);
 HKEY SETUPDI_OpenDevKey(HKEY RootKey, struct DeviceInfo *devInfo, REGSAM samDesired);
 HKEY SETUPDI_OpenDrvKey(HKEY RootKey, struct DeviceInfo *devInfo, REGSAM samDesired);
+DWORD SETUPAPI_GetCurrentHwProfile(IN HDEVINFO DeviceInfoSet);
+LONG SETUP_DeleteRegKeyTree(IN HKEY hParent, IN PCWSTR SubKey);
 
 /* driver.c */
 
@@ -351,6 +357,11 @@ SETUP_CreateInterfaceList(
     PCWSTR DeviceInstanceW /* OPTIONAL */,
     BOOL OnlyPresentInterfaces);
 
+VOID
+SETUP_CleanupDeviceInterfaces(
+    IN struct DeviceInfoSet *set,
+    IN LPCWSTR InstanceId);
+
 /* misc.c */
 
 DWORD
@@ -367,6 +378,8 @@ FreeFunctionPointer(
 DWORD
 WINAPI
 pSetupStringFromGuid(LPGUID lpGUID, PWSTR pString, DWORD dwStringLen);
+
+DWORD WINAPI pSetupInstallCatalog(LPCWSTR catalog, LPCWSTR basename, LPWSTR fullname);
 
 DWORD WINAPI CaptureAndConvertAnsiArg(LPCSTR pSrc, LPWSTR *pDst);
 

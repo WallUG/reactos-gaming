@@ -629,6 +629,7 @@ GetWakeMask(UINT first, UINT last )
         if ((first <= WM_KEYLAST) && (last >= WM_KEYFIRST)) mask |= QS_KEY;
         if ( ((first <= WM_MOUSELAST) && (last >= WM_MOUSEFIRST)) ||
              ((first <= WM_NCMOUSELAST) && (last >= WM_NCMOUSEFIRST)) ) mask |= QS_MOUSE;
+        if ((first <= WM_INPUT) && (last >= WM_INPUT)) mask |= QS_RAWINPUT;
         if ((first <= WM_TIMER) && (last >= WM_TIMER)) mask |= QS_TIMER;
         if ((first <= WM_SYSTIMER) && (last >= WM_SYSTIMER)) mask |= QS_TIMER;
         if ((first <= WM_PAINT) && (last >= WM_PAINT)) mask |= QS_PAINT;
@@ -1071,7 +1072,8 @@ co_IntPeekMessage( PMSG Msg,
 
         /* Now check for normal messages. */
         if (( (ProcessMask & QS_POSTMESSAGE) ||
-              (ProcessMask & QS_HOTKEY) ) &&
+              (ProcessMask & QS_HOTKEY) ||
+              (ProcessMask & QS_RAWINPUT) ) &&
             MsqPeekMessage( pti,
                             RemoveMessages,
                             Window,
@@ -2576,21 +2578,34 @@ NtUserMessageCall( HWND hWnd,
            break;
        }
     case FNID_DEFWINDOWPROC:
-        /* Validate input */
-        if (hWnd)
+        /* Validate input: every message needs a window */
+        Window = UserGetWindowObject(hWnd);
+        if (!Window)
         {
-           Window = UserGetWindowObject(hWnd);
-           if (!Window)
-           {
-               UserLeave();
-               return FALSE;
-           }
-           UserRefObjectCo(Window, &Ref);
+            UserLeave();
+            return FALSE;
         }
+        if (Msg == WM_GETTEXT && wParam != 0)
+        {
+            /* IntDefWindowProc writes there: never into the kernel */
+            _SEH2_TRY
+            {
+                /* Not all of wParam: the buffer may be smaller than that */
+                ProbeForWrite((PVOID)lParam,
+                              min(wParam, Window->strName.Length + 1) * (Ansi ? sizeof(CHAR) : sizeof(WCHAR)),
+                              1);
+            }
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            {
+                SetLastNtError(_SEH2_GetExceptionCode());
+                _SEH2_YIELD(break);
+            }
+            _SEH2_END;
+        }
+        UserRefObjectCo(Window, &Ref);
         lResult = IntDefWindowProc(Window, Msg, wParam, lParam, Ansi);
         Ret = TRUE;
-        if (hWnd)
-            UserDerefObjectCo(Window);
+        UserDerefObjectCo(Window);
         break;
     case FNID_SENDNOTIFYMESSAGE:
         Ret = UserSendNotifyMessage(hWnd, Msg, wParam, lParam);
@@ -3008,6 +3023,9 @@ NtUserMessageCall( HWND hWnd,
 
             NextObj = Hook->phkNext;
             ClientInfo = pti->pClientInfo;
+            /* Advance the kernel view too: recursive CallNextHookEx calls must
+             * continue with the next hook, not re-enter the current one. */
+            pti->sphkCurrent = NextObj;
             _SEH2_TRY
             {
                 ClientInfo->phkCurrent = NextObj;
@@ -3022,7 +3040,7 @@ NtUserMessageCall( HWND hWnd,
 
             NextObj->phkNext = IntGetNextHook(NextObj);
 
-            if ( Hook->HookId == WH_CALLWNDPROC)
+            if (NextObj->HookId == WH_CALLWNDPROC)
             {
                 CWPSTRUCT CWP;
                 CWP.hwnd    = hWnd;
@@ -3031,15 +3049,15 @@ NtUserMessageCall( HWND hWnd,
                 CWP.lParam  = lParam;
                 TRACE("WH_CALLWNDPROC: Hook %p NextHook %p\n", Hook, NextObj);
 
-                lResult = co_IntCallHookProc( Hook->HookId,
+                lResult = co_IntCallHookProc( NextObj->HookId,
                                               HC_ACTION,
                                               ((ClientInfo->CI_flags & CI_CURTHPRHOOK) ? 1 : 0),
                                               (LPARAM)&CWP,
-                                              Hook->Proc,
-                                              Hook->ihmod,
-                                              Hook->offPfn,
-                                              Hook->Ansi,
-                                              &Hook->ModuleName);
+                                              NextObj->Proc,
+                                              NextObj->ihmod,
+                                              NextObj->offPfn,
+                                              NextObj->Ansi,
+                                              &NextObj->ModuleName);
             }
             else
             {
@@ -3050,15 +3068,15 @@ NtUserMessageCall( HWND hWnd,
                 CWPR.lParam  = lParam;
                 CWPR.lResult = ClientInfo->dwHookData;
 
-                lResult = co_IntCallHookProc( Hook->HookId,
+                lResult = co_IntCallHookProc( NextObj->HookId,
                                               HC_ACTION,
                                               ((ClientInfo->CI_flags & CI_CURTHPRHOOK) ? 1 : 0),
                                               (LPARAM)&CWPR,
-                                              Hook->Proc,
-                                              Hook->ihmod,
-                                              Hook->offPfn,
-                                              Hook->Ansi,
-                                              &Hook->ModuleName);
+                                              NextObj->Proc,
+                                              NextObj->ihmod,
+                                              NextObj->offPfn,
+                                              NextObj->Ansi,
+                                              &NextObj->ModuleName);
             }
         }
         break;

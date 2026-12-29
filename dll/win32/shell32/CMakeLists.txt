@@ -7,7 +7,7 @@ add_subdirectory(shellrecyclebin)
 
 spec2def(shell32.dll shell32.spec ADD_IMPORTLIB)
 
-remove_definitions(-D_WIN32_WINNT=0x502)
+remove_definitions(-D_WIN32_WINNT=${REACTOS_TARGET_NT})
 add_definitions(-D_WIN32_WINNT=0x600)
 
 add_definitions(
@@ -75,10 +75,13 @@ list(APPEND SOURCE
     CDefViewDual.cpp
     CDefViewBckgrndMenu.cpp
     stubs.cpp
+    appmodel.cpp
     systray.cpp
     CUserEventTimer.cpp
     CUserEventTimer.h
     CUserNotification.cpp
+    CFileOperation.cpp
+    CFileOperation.h
     CDefaultContextMenu.cpp
     COpenWithMenu.cpp
     CNewMenu.cpp

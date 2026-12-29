@@ -2,6 +2,8 @@
 
 extern ATOM AtomMessage;
 extern ATOM AtomWndObj; /* WNDOBJ list */
+extern ATOM AtomPresentTarget; /* Window that shows the frames of this one */
+extern ATOM AtomPresentDone; /* A frame of this window was shown on its target */
 extern ATOM AtomLayer;
 extern ATOM AtomFlashWndState;
 extern BOOL g_bWindowSnapEnabled;
@@ -41,6 +43,7 @@ extern BOOL g_bWindowSnapEnabled;
 PWND FASTCALL ValidateHwndNoErr(HWND);
 BOOL FASTCALL UserUpdateUiState(PWND Wnd, WPARAM wParam);
 BOOL FASTCALL IntIsWindow(HWND hWnd);
+WNDPROC FASTCALL IntGetWindowProc(PWND pWnd, BOOL Ansi);
 HWND* FASTCALL IntWinListChildren(PWND Window);
 HWND* FASTCALL IntWinListOwnedPopups(PWND Window);
 VOID FASTCALL IntGetClientRect (PWND WindowObject, RECTL *Rect);

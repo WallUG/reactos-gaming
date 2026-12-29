@@ -66,7 +66,11 @@ MiMapPageInHyperSpace(IN PEPROCESS Process,
         // Reset the PTEs
         //
         Offset = MI_HYPERSPACE_PTES;
+#ifdef CONFIG_SMP
+        MiFlushProcessTb();
+#else
         KeFlushProcessTb();
+#endif
     }
 
     //
@@ -138,7 +142,11 @@ MiMapPagesInZeroSpace(IN PMMPFN Pfn1,
         //
         Offset = MI_ZERO_PTES;
         PointerPte->u.Hard.PageFrameNumber = Offset;
+#ifdef CONFIG_SMP
+        MiFlushProcessTb();
+#else
         KeFlushProcessTb();
+#endif
     }
 
     //
@@ -150,9 +158,10 @@ MiMapPagesInZeroSpace(IN PMMPFN Pfn1,
     PointerPte += (Offset + 1);
     TempPte = ValidKernelPte;
 
-    /* Disable cache. Write through */
+    /* Keep the zeroes out of the cache, but let the writes go in whole lines.
+       The PFN lock that the zero page thread takes afterwards drains them. */
     MI_PAGE_DISABLE_CACHE(&TempPte);
-    MI_PAGE_WRITE_THROUGH(&TempPte);
+    MI_PAGE_WRITE_COMBINED(&TempPte);
 
     /* Make sure the list isn't empty and loop it */
     ASSERT(Pfn1 != (PVOID)LIST_HEAD);

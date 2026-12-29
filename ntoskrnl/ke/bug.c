@@ -17,6 +17,12 @@
 #define NDEBUG
 #include <debug.h>
 
+extern KDBG_FAULT_INFO KdbgLastFaultInfo;
+#ifndef _M_IX86
+/* Only the i386 trap handler records the last fault; keep the report code common */
+KDBG_FAULT_INFO KdbgLastFaultInfo;
+#endif
+
 /* GLOBALS *******************************************************************/
 
 LIST_ENTRY KeBugcheckCallbackListHead;
@@ -255,6 +261,64 @@ KeRosDumpStackFrameArray(IN PULONG_PTR Frames,
         /* Go to the next frame */
         DbgPrint("\n");
     }
+}
+
+/*
+ * An exception about to bring the system down and its stack, as
+ * <module: offset> lines, with DbgPrint so that a free build shows them too
+ * (on the screen with /DEBUGPORT=SCREEN).
+ */
+VOID
+NTAPI
+KeRosDumpException(
+    _In_ PEXCEPTION_RECORD Record,
+    _In_ PCONTEXT ContextRecord)
+{
+    static LONG Dumped;
+    ULONG_PTR Frames[16];
+    ULONG Count = 0;
+
+    /* Only the first one: the breakpoint of the bug check comes back here */
+    if (Record->ExceptionCode == STATUS_BREAKPOINT || InterlockedExchange(&Dumped, 1))
+        return;
+
+    DbgPrint("KE: exception %08lx, info %p %p, at ",
+             Record->ExceptionCode,
+             (PVOID)Record->ExceptionInformation[0], (PVOID)Record->ExceptionInformation[1]);
+    Frames[0] = (ULONG_PTR)Record->ExceptionAddress;
+    KeRosDumpStackFrameArray(Frames, 1);
+
+#ifdef _M_AMD64
+    {
+        CONTEXT Context = *ContextRecord;
+
+        /* The stack of the exception, unwound from its context, in kernel space only */
+        while (Count < RTL_NUMBER_OF(Frames) && Context.Rip >= (ULONG64)MmSystemRangeStart)
+        {
+            ULONG64 ImageBase, EstablisherFrame;
+            PRUNTIME_FUNCTION Function;
+            PVOID HandlerData;
+
+            Frames[Count++] = Context.Rip;
+            if (!MmIsAddressValid((PVOID)Context.Rsp)) break;
+            Function = RtlLookupFunctionEntry(Context.Rip, &ImageBase, NULL);
+            if (!Function)
+            {
+                /* Only the faulting function may be a leaf, its return address on top of the stack */
+                if (Count > 1) break;
+                Context.Rip = *(PULONG64)Context.Rsp;
+                Context.Rsp += sizeof(ULONG64);
+                continue;
+            }
+            RtlVirtualUnwind(UNW_FLAG_NHANDLER, ImageBase, Context.Rip, Function, &Context,
+                             &HandlerData, &EstablisherFrame, NULL);
+        }
+        DbgPrint("KE: stack of the exception:\n");
+        KeRosDumpStackFrameArray(Frames, Count);
+    }
+#else
+    UNREFERENCED_PARAMETER(ContextRecord);
+#endif
 }
 
 VOID
@@ -1056,6 +1120,34 @@ KeBugCheckWithTf(IN ULONG BugCheckCode,
                  KiBugCheckData[2],
                  KiBugCheckData[3],
                  KiBugCheckData[4]);
+
+        /*
+         * Volcado del fallo, para el diagnostico. Se imprime aqui, con el
+         * mismo DbgPrint que imprime el bugcheck, porque es el punto en el
+         * que la consola del kernel sigue llegando al puerto serie: en el
+         * manejador de excepciones no se puede escribir nada (se rompe el
+         * contexto) y en el prompt del depurador ya no sale nada.
+         *
+         * Los datos vienen de KiTrap0EHandler, que los guarda al dispararse
+         * el fallo de pagina. Se capturan ahi porque es el unico sitio
+         * donde el trap frame esta intacto: hay fallos que el gestor de
+         * memoria bugchequea por su cuenta (PAGE_FAULT_IN_NONPAGED_AREA,
+         * 0x50) sin pasar por la excepcion, y ahi ya no queda ningun
+         * volcado que hacer.
+         */
+        if (KdbgLastFaultInfo.Valid)
+        {
+            DbgPrint("DxgKrnl-dbg: EIP 0x%08lx  CR2 0x%08lx  ErrCode 0x%08lx\n",
+                     KdbgLastFaultInfo.Eip,
+                     KdbgLastFaultInfo.Cr2,
+                     KdbgLastFaultInfo.ErrCode);
+            DbgPrint("DxgKrnl-dbg: EAX 0x%08lx  EBX 0x%08lx  ECX 0x%08lx  EDX 0x%08lx  ESP 0x%08lx\n",
+                     KdbgLastFaultInfo.Eax,
+                     KdbgLastFaultInfo.Ebx,
+                     KdbgLastFaultInfo.Ecx,
+                     KdbgLastFaultInfo.Edx,
+                     KdbgLastFaultInfo.Esp);
+        }
 
         /* Check if the debugger isn't currently connected */
         if (!KdDebuggerNotPresent)

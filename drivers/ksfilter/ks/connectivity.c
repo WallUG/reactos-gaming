@@ -278,7 +278,7 @@ KspReadMediaCategory(
     /* check for success */
     if (!NT_SUCCESS(Status))
     {
-        DPRINT1("ZwOpenKey() failed with status 0x%08lx\n", Status);
+        DPRINT("ZwOpenKey() failed with status 0x%08lx\n", Status);
         return Status;
     }
 

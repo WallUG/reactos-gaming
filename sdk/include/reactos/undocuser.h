@@ -413,7 +413,9 @@ typedef enum _QUERY_INPUT_CONTEXT
     QIC_INPUTPROCESSID = 0,
     QIC_INPUTTHREADID,
     QIC_DEFAULTWINDOWIME,
-    QIC_DEFAULTIMC
+    QIC_DEFAULTIMC,
+    /* ReactOS: client data, accessible only within the owning process */
+    QIC_ROS_CLIENTIMCDATA = 0x10001
 } QUERY_INPUT_CONTEXT;
 
 /* NtUserSetImeHotKey actions */

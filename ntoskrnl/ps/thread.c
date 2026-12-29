@@ -39,7 +39,7 @@ PspUserThreadStartup(IN PKSTART_ROUTINE StartRoutine,
     Thread = PsGetCurrentThread();
 
     /* Check if the thread is dead */
-    if (Thread->DeadThread)
+    if (!Thread->ThreadInserted)
     {
         /* Remember that we're dead */
         DeadThread = TRUE;
@@ -53,7 +53,7 @@ PspUserThreadStartup(IN PKSTART_ROUTINE StartRoutine,
     }
 
     /* Check if this is a dead thread, or if we're hiding */
-    if (!(Thread->DeadThread) && !(Thread->HideFromDebugger))
+    if (!(DeadThread) && !(Thread->HideFromDebugger))
     {
         /* We're not, so notify the debugger */
         DbgkCreateThread(Thread, StartContext);
@@ -111,6 +111,25 @@ PspUserThreadStartup(IN PKSTART_ROUTINE StartRoutine,
     }
 }
 
+/*
+ * The thread of an exception no system thread handled, and the stack of the
+ * exception (KeRosDumpException), printed so that a free build shows them
+ * too: the bugcheck alone only names the faulting address, which for a
+ * driver calling memset of the kernel is ntoskrnl.
+ */
+static
+VOID
+PspDumpSystemThreadException(
+    _In_ PEXCEPTION_POINTERS ExceptionPointers)
+{
+    ULONG_PTR StartAddress = (ULONG_PTR)PsGetCurrentThread()->StartAddress;
+
+    DbgPrint("PS: unhandled exception in a system thread, thread start ");
+    KeRosDumpStackFrameArray(&StartAddress, 1);
+    KeRosDumpException(ExceptionPointers->ExceptionRecord, ExceptionPointers->ContextRecord);
+}
+
+
 LONG
 PspUnhandledExceptionInSystemThread(PEXCEPTION_POINTERS ExceptionPointers)
 {
@@ -124,6 +143,8 @@ PspUnhandledExceptionInSystemThread(PEXCEPTION_POINTERS ExceptionPointers)
             ExceptionPointers->ExceptionRecord->ExceptionInformation[1],
             ExceptionPointers->ExceptionRecord->ExceptionInformation[2],
             ExceptionPointers->ExceptionRecord->ExceptionInformation[3]);
+
+    PspDumpSystemThreadException(ExceptionPointers);
 
     /* Bugcheck the system */
     KeBugCheckEx(SYSTEM_THREAD_EXCEPTION_NOT_HANDLED,
@@ -150,7 +171,7 @@ PspSystemThreadStartup(IN PKSTART_ROUTINE StartRoutine,
     /* Make sure the thread isn't gone */
     _SEH2_TRY
     {
-        if (!(Thread->Terminated) && !(Thread->DeadThread))
+        if (!(Thread->Terminated) && (Thread->ThreadInserted))
         {
             /* Call the Start Routine */
             StartRoutine(StartContext);
@@ -167,6 +188,32 @@ PspSystemThreadStartup(IN PKSTART_ROUTINE StartRoutine,
     PspTerminateThreadByPointer(Thread, STATUS_SUCCESS, TRUE);
 }
 
+/* Tells the loader of the process, and the 32-bit one of a WoW64 process,
+   not to call anybody about this thread */
+static
+VOID
+PspSkipThreadAttach(IN PEPROCESS Process,
+                    IN PTEB Teb)
+{
+    KAPC_STATE ApcState;
+
+    KeStackAttachProcess(&Process->Pcb, &ApcState);
+    _SEH2_TRY
+    {
+        Teb->DbgSkipThreadAttach = TRUE;
+#ifdef BUILD_WOW64_ENABLED
+        if (Process->Wow64Process) PS_GET_TEB32_FROM_TEB(Teb)->DbgSkipThreadAttach = TRUE;
+#endif
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        /* The process took its TEB away: the thread cannot run either */
+    }
+    _SEH2_END;
+    KeUnstackDetachProcess(&ApcState);
+}
+
+/* CreateFlags are the THREAD_CREATE_FLAGS_* of NtCreateThreadEx */
 NTSTATUS
 NTAPI
 PspCreateThread(OUT PHANDLE ThreadHandle,
@@ -177,23 +224,31 @@ PspCreateThread(OUT PHANDLE ThreadHandle,
                 OUT PCLIENT_ID ClientId,
                 IN PCONTEXT ThreadContext,
                 IN PINITIAL_TEB InitialTeb,
-                IN BOOLEAN CreateSuspended,
+                IN ULONG CreateFlags,
                 IN PKSTART_ROUTINE StartRoutine OPTIONAL,
-                IN PVOID StartContext OPTIONAL)
+                IN PVOID StartContext OPTIONAL,
+                OUT PTEB *ThreadTeb OPTIONAL)
 {
+    BOOLEAN CreateSuspended = ((CreateFlags & THREAD_CREATE_FLAGS_CREATE_SUSPENDED) != 0);
+    /* A thread of a WoW64 process that runs 32-bit code */
+    BOOLEAN IsWow64Thread = FALSE;
+    PVOID Wow64CpuArea = NULL;
+#ifdef BUILD_WOW64_ENABLED
+    CONTEXT Wow64NativeContext;
+    INITIAL_TEB Wow64NativeTeb, Wow64InitialTeb;
+    ULONG Wow64StartAddress = 0;
+    BOOLEAN Wow64NativeStackIsOurs = FALSE;
+#endif
     HANDLE hThread;
     PEPROCESS Process;
     PETHREAD Thread;
     PTEB TebBase = NULL;
     KPROCESSOR_MODE PreviousMode = ExGetPreviousMode();
-    NTSTATUS Status, AccessStatus;
+    NTSTATUS Status;
     HANDLE_TABLE_ENTRY CidEntry;
     ACCESS_STATE LocalAccessState;
     PACCESS_STATE AccessState = &LocalAccessState;
     AUX_ACCESS_DATA AuxData;
-    BOOLEAN Result, SdAllocated;
-    PSECURITY_DESCRIPTOR SecurityDescriptor;
-    SECURITY_SUBJECT_CONTEXT SubjectContext;
     PAGED_CODE();
     PSTRACE(PS_THREAD_DEBUG,
             "ThreadContext: %p TargetProcess: %p ProcessHandle: %p\n",
@@ -216,8 +271,11 @@ PspCreateThread(OUT PHANDLE ThreadHandle,
     }
     else
     {
-        /* System thread inside System Process, or Normal Thread with a bug */
-        if (StartRoutine)
+        /*
+         * System thread inside System Process, the first thread of a process
+         * the kernel made (NtCreateUserProcess), or Normal Thread with a bug
+         */
+        if (TargetProcess)
         {
             /* Reference the Process by Pointer */
             ObReferenceObject(TargetProcess);
@@ -269,7 +327,7 @@ PspCreateThread(OUT PHANDLE ThreadHandle,
     Thread->ExitStatus = STATUS_PENDING;
 
     /* Set the Process CID */
-    Thread->ThreadsProcess = Process;
+    Thread->Tcb.Process = &Process->Pcb;
     Thread->Cid.UniqueProcess = Process->UniqueProcessId;
 
     /* Create Cid Handle */
@@ -307,15 +365,66 @@ PspCreateThread(OUT PHANDLE ThreadHandle,
     /* Now let the kernel initialize the context */
     if (ThreadContext)
     {
+#ifdef BUILD_WOW64_ENABLED
+        /*
+         * A thread of a WoW64 process that runs 32-bit code gets its two
+         * stacks and its CPU area here, and starts from the native context
+         * that hands it to wow64.
+         */
+        if (Process->Wow64Process)
+        {
+            Status = PspSetupWow64Thread(Process,
+                                         ThreadContext,
+                                         InitialTeb,
+                                         &Wow64NativeContext,
+                                         &Wow64NativeTeb,
+                                         &Wow64InitialTeb,
+                                         &Wow64CpuArea,
+                                         &Wow64StartAddress,
+                                         &IsWow64Thread);
+            if (!NT_SUCCESS(Status))
+            {
+                ExReleaseRundownProtection(&Process->RundownProtect);
+                ObDereferenceObject(Thread);
+                return Status;
+            }
+
+            if (IsWow64Thread)
+            {
+                Wow64NativeStackIsOurs = (Wow64NativeTeb.AllocatedStackBase != InitialTeb->AllocatedStackBase);
+                ThreadContext = &Wow64NativeContext;
+                InitialTeb = &Wow64NativeTeb;
+            }
+        }
+#endif
+
         /* User-mode Thread, create Teb */
-        Status = MmCreateTeb(Process, &Thread->Cid, InitialTeb, &TebBase);
+        Status = MmCreateTeb(Process,
+                             &Thread->Cid,
+                             InitialTeb,
+#ifdef BUILD_WOW64_ENABLED
+                             IsWow64Thread ? &Wow64InitialTeb : NULL,
+#else
+                             NULL,
+#endif
+                             Wow64CpuArea,
+                             &TebBase);
         if (!NT_SUCCESS(Status))
         {
+#ifdef BUILD_WOW64_ENABLED
+            if (IsWow64Thread)
+                PspCleanupWow64Thread(Process, &Wow64NativeTeb, &Wow64InitialTeb, Wow64NativeStackIsOurs);
+#endif
             /* Failed to create the TEB. Release rundown and dereference */
             ExReleaseRundownProtection(&Process->RundownProtect);
             ObDereferenceObject(Thread);
             return Status;
         }
+
+        if (CreateFlags & THREAD_CREATE_FLAGS_SKIP_THREAD_ATTACH) PspSkipThreadAttach(Process, TebBase);
+        if (CreateFlags & THREAD_CREATE_FLAGS_HIDE_FROM_DEBUGGER)
+            PspSetCrossThreadFlag(Thread, CT_HIDE_FROM_DEBUGGER_BIT);
+        if (ThreadTeb) *ThreadTeb = TebBase;
 
         /* Set the Start Addresses from the untrusted ThreadContext */
         _SEH2_TRY
@@ -328,6 +437,11 @@ PspCreateThread(OUT PHANDLE ThreadHandle,
             Status = _SEH2_GetExceptionCode();
         }
         _SEH2_END;
+
+#ifdef BUILD_WOW64_ENABLED
+        /* For a 32-bit thread, the routine it runs is the 32-bit one */
+        if (IsWow64Thread) Thread->Win32StartAddress = ULongToPtr(Wow64StartAddress);
+#endif
 
         /* Let the kernel intialize the Thread */
         if (NT_SUCCESS(Status))
@@ -381,7 +495,7 @@ PspCreateThread(OUT PHANDLE ThreadHandle,
     /* Check if the thread was ours, terminated and it was user mode */
     if ((Thread->Terminated) &&
         (ThreadContext) &&
-        (Thread->ThreadsProcess == Process))
+        (THREAD_TO_PROCESS(Thread) == Process))
     {
         /* Cleanup, we don't want to start it up and context switch */
         goto Quickie;
@@ -431,10 +545,8 @@ PspCreateThread(OUT PHANDLE ThreadHandle,
                                    &PsThreadType->TypeInfo.GenericMapping);
     if (!NT_SUCCESS(Status))
     {
-        /* Access state failed, thread is dead */
-        PspSetCrossThreadFlag(Thread, CT_DEAD_THREAD_BIT);
-
-        /* If we were suspended, wake it up */
+        /* Access state failed: the thread was never inserted, so it dies.
+           If we were suspended, wake it up */
         if (CreateSuspended) KeResumeThread(&Thread->Tcb);
 
         /* Dispatch thread */
@@ -468,10 +580,8 @@ PspCreateThread(OUT PHANDLE ThreadHandle,
         }
         _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
         {
-            /* Thread insertion failed, thread is dead */
-            PspSetCrossThreadFlag(Thread, CT_DEAD_THREAD_BIT);
-
-            /* If we were suspended, wake it up */
+            /* The thread is left as not inserted, so it dies.
+               If we were suspended, wake it up */
             if (CreateSuspended) KeResumeThread(&Thread->Tcb);
 
             /* Dispatch thread */
@@ -490,10 +600,8 @@ PspCreateThread(OUT PHANDLE ThreadHandle,
     }
     else
     {
-        /* Thread insertion failed, thread is dead */
-        PspSetCrossThreadFlag(Thread, CT_DEAD_THREAD_BIT);
-
-        /* If we were suspended, wake it up */
+        /* Thread insertion failed, so the thread dies.
+           If we were suspended, wake it up */
         if (CreateSuspended) KeResumeThread(&Thread->Tcb);
     }
 
@@ -501,66 +609,15 @@ PspCreateThread(OUT PHANDLE ThreadHandle,
     KeQuerySystemTime(&Thread->CreateTime);
     ASSERT(!(Thread->CreateTime.HighPart & 0xF0000000));
 
+    /* A thread can do anything to itself, whatever its token and its descriptor say */
+    Thread->GrantedAccess = PSP_THREAD_ALL_ACCESS;
+
     /* Make sure the thread isn't dead */
-    if (!Thread->DeadThread)
+    if (NT_SUCCESS(Status))
     {
-        /* Get the thread's SD */
-        Status = ObGetObjectSecurity(Thread,
-                                     &SecurityDescriptor,
-                                     &SdAllocated);
-        if (!NT_SUCCESS(Status))
-        {
-            /* Thread insertion failed, thread is dead */
-            PspSetCrossThreadFlag(Thread, CT_DEAD_THREAD_BIT);
-
-            /* If we were suspended, wake it up */
-            if (CreateSuspended) KeResumeThread(&Thread->Tcb);
-
-            /* Dispatch thread */
-            KeReadyThread(&Thread->Tcb);
-
-            /* Dereference it, leaving only the keep-alive */
-            ObDereferenceObject(Thread);
-
-            /* Close its handle, killing it */
-            ObCloseHandle(hThread, PreviousMode);
-            return Status;
-        }
-
-        /* Create the subject context */
-        SubjectContext.ProcessAuditId = Process;
-        SubjectContext.PrimaryToken = PsReferencePrimaryToken(Process);
-        SubjectContext.ClientToken = NULL;
-
-        /* Do the access check */
-        Result = SeAccessCheck(SecurityDescriptor,
-                               &SubjectContext,
-                               FALSE,
-                               MAXIMUM_ALLOWED,
-                               0,
-                               NULL,
-                               &PsThreadType->TypeInfo.GenericMapping,
-                               PreviousMode,
-                               &Thread->GrantedAccess,
-                               &AccessStatus);
-
-        /* Dereference the token and let go the SD */
-        ObFastDereferenceObject(&Process->Token,
-                                SubjectContext.PrimaryToken);
-        ObReleaseObjectSecurity(SecurityDescriptor, SdAllocated);
-
-        /* Remove access if it failed */
-        if (!Result) Process->GrantedAccess = 0;
-
-        /* Set least some minimum access */
-        Thread->GrantedAccess |= (THREAD_TERMINATE |
-                                  THREAD_SET_INFORMATION |
-                                  THREAD_QUERY_INFORMATION);
-    }
-    else
-    {
-        /* Set the thread access mask to maximum */
-        Thread->GrantedAccess = THREAD_ALL_ACCESS;
+        /* The thread is complete. Until this flag is set it counts as dead,
+           and it does not run before KeReadyThread */
+        PspSetCrossThreadFlag(Thread, CT_THREAD_INSERTED_BIT);
     }
 
     /* Dispatch thread */
@@ -630,9 +687,10 @@ PsCreateSystemThread(OUT PHANDLE ThreadHandle,
                            ClientId,
                            NULL,
                            NULL,
-                           FALSE,
+                           0,
                            StartRoutine,
-                           StartContext);
+                           StartContext,
+                           NULL);
 }
 
 /*
@@ -724,7 +782,7 @@ PEPROCESS
 NTAPI
 PsGetThreadProcess(IN PETHREAD Thread)
 {
-    return Thread->ThreadsProcess;
+    return THREAD_TO_PROCESS(Thread);
 }
 
 /*
@@ -734,7 +792,7 @@ PEPROCESS
 NTAPI
 PsGetCurrentThreadProcess(VOID)
 {
-    return PsGetCurrentThread()->ThreadsProcess;
+    return THREAD_TO_PROCESS(PsGetCurrentThread());
 }
 
 /*
@@ -764,7 +822,7 @@ ULONG
 NTAPI
 PsGetThreadSessionId(IN PETHREAD Thread)
 {
-    return MmGetSessionId(Thread->ThreadsProcess);
+    return MmGetSessionId(THREAD_TO_PROCESS(Thread));
 }
 
 /*
@@ -1000,7 +1058,8 @@ NtCreateThread(OUT PHANDLE ThreadHandle,
                            ClientId,
                            ThreadContext,
                            &SafeInitialTeb,
-                           CreateSuspended,
+                           CreateSuspended ? THREAD_CREATE_FLAGS_CREATE_SUSPENDED : 0,
+                           NULL,
                            NULL,
                            NULL);
 }
@@ -1091,7 +1150,7 @@ NtOpenThread(OUT PHANDLE ThreadHandle,
         if (AccessState.RemainingDesiredAccess & MAXIMUM_ALLOWED)
         {
             /* Give it to him */
-            AccessState.PreviouslyGrantedAccess |= THREAD_ALL_ACCESS;
+            AccessState.PreviouslyGrantedAccess |= PSP_THREAD_ALL_ACCESS;
         }
         else
         {
@@ -1178,6 +1237,121 @@ NtOpenThread(OUT PHANDLE ThreadHandle,
     }
 
     /* Return status */
+    return Status;
+}
+
+/*
+ * The thread of a process that follows ThreadHandle (the first one without
+ * it), opened with DesiredAccess; threads the caller may not open are
+ * passed over. As in LiberNT (ntos/ps/psthread.c).
+ */
+NTSTATUS
+NTAPI
+NtGetNextThread(IN HANDLE ProcessHandle,
+                IN HANDLE ThreadHandle OPTIONAL,
+                IN ACCESS_MASK DesiredAccess,
+                IN ULONG HandleAttributes,
+                IN ULONG Flags,
+                OUT PHANDLE NewThreadHandle)
+{
+    KPROCESSOR_MODE PreviousMode = ExGetPreviousMode();
+    PETHREAD Previous = NULL;
+    PEPROCESS Process;
+    PETHREAD Thread;
+    HANDLE Handle = NULL;
+    NTSTATUS Status = STATUS_SUCCESS;
+
+    PAGED_CODE();
+
+    if (Flags != 0) return STATUS_INVALID_PARAMETER;
+
+    /* Every failure from here on leaves the caller's handle cleared */
+    if (PreviousMode != KernelMode)
+    {
+        _SEH2_TRY
+        {
+            ProbeForWriteHandle(NewThreadHandle);
+            *NewThreadHandle = NULL;
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            _SEH2_YIELD(return _SEH2_GetExceptionCode());
+        }
+        _SEH2_END;
+    }
+    else
+    {
+        *NewThreadHandle = NULL;
+    }
+
+    Status = ObReferenceObjectByHandle(ProcessHandle,
+                                       PROCESS_QUERY_INFORMATION,
+                                       PsProcessType,
+                                       PreviousMode,
+                                       (PVOID*)&Process,
+                                       NULL);
+    if (!NT_SUCCESS(Status)) return Status;
+
+    if (ThreadHandle != NULL)
+    {
+        Status = ObReferenceObjectByHandle(ThreadHandle,
+                                           0,
+                                           PsThreadType,
+                                           PreviousMode,
+                                           (PVOID*)&Previous,
+                                           NULL);
+        if (!NT_SUCCESS(Status))
+        {
+            ObDereferenceObject(Process);
+            return Status;
+        }
+
+        if (THREAD_TO_PROCESS(Previous) != Process)
+        {
+            ObDereferenceObject(Previous);
+            ObDereferenceObject(Process);
+            return STATUS_INVALID_PARAMETER;
+        }
+    }
+
+    /* The walk takes the reference it is given and returns one on the thread it finds */
+    for (Thread = PsGetNextProcessThread(Process, Previous);
+         Thread != NULL;
+         Thread = PsGetNextProcessThread(Process, Thread))
+    {
+        Status = ObOpenObjectByPointer(Thread,
+                                       HandleAttributes,
+                                       NULL,
+                                       DesiredAccess,
+                                       PsThreadType,
+                                       PreviousMode,
+                                       &Handle);
+        if (Status != STATUS_ACCESS_DENIED) break;
+    }
+    ObDereferenceObject(Process);
+
+    if (Thread == NULL) return STATUS_NO_MORE_ENTRIES;
+    ObDereferenceObject(Thread);
+
+    if (!NT_SUCCESS(Status)) return Status;
+
+    if (PreviousMode != KernelMode)
+    {
+        _SEH2_TRY
+        {
+            *NewThreadHandle = Handle;
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            Status = _SEH2_GetExceptionCode();
+        }
+        _SEH2_END;
+    }
+    else
+    {
+        *NewThreadHandle = Handle;
+    }
+
     return Status;
 }
 

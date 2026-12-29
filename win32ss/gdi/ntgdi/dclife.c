@@ -702,6 +702,7 @@ NtGdiOpenDCW(
     _At_((PUMDHPDEV*)pUMdhpdev, _Out_) PVOID pUMdhpdev)
 {
     UNICODE_STRING ustrDevice;
+    UNICODE_STRING ustrCaptured;
     WCHAR awcDevice[CCHDEVICENAME];
     PVOID dhpdev;
     HDC hdc;
@@ -717,12 +718,14 @@ NtGdiOpenDCW(
 
         _SEH2_TRY
         {
-            /* Probe the UNICODE_STRING and the buffer */
+            /* Capture the string before probing its buffer so another thread
+               cannot replace Buffer or Length between the probe and the copy. */
             ProbeForRead(pustrDevice, sizeof(UNICODE_STRING), 1);
-            ProbeForRead(pustrDevice->Buffer, pustrDevice->Length, 1);
+            ustrCaptured = *pustrDevice;
+            ProbeForRead(ustrCaptured.Buffer, ustrCaptured.Length, 1);
 
             /* Copy the string */
-            RtlCopyUnicodeString(&ustrDevice, pustrDevice);
+            RtlCopyUnicodeString(&ustrDevice, &ustrCaptured);
 
             /* Allocate and store pdmAllocated if pdmInit is not NULL */
             if (pdmInit)
@@ -949,6 +952,11 @@ BOOL
 APIENTRY
 NtGdiDeleteObjectApp(HANDLE hobj)
 {
+#ifdef _WIN64
+    /* GDI handles are 32-bit values, sign-extended in 64-bit processes */
+    hobj = LongToHandle(HandleToLong(hobj));
+#endif
+
     if (GDI_HANDLE_IS_STOCKOBJ(hobj)) return TRUE;
 
     if (GreGetObjectOwner(hobj) != GDI_OBJ_HMGR_POWNED)

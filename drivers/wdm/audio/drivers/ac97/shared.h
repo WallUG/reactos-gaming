@@ -13,6 +13,12 @@
 #define PC_IMPLEMENTATION 1
 
 //
+// The WaveRT miniport of this driver has not been ported: it does not build
+// against our classes. The adapter uses the WaveCyclic one.
+//
+#define AC97_USE_WAVERT 0
+
+//
 // Get the NTDDK headers instead of the WDM headers that portcls.h wants to include.
 //
 #define WIN9X_COMPAT_SPINLOCK

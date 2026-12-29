@@ -846,7 +846,7 @@ CmpCreateKeyControlBlock(IN PHHIVE Hive,
                 Kcb->KcbLastWriteTime = Node->LastWriteTime;
                 Kcb->KcbMaxNameLen = (USHORT)Node->MaxNameLen;
                 Kcb->KcbMaxValueNameLen = (USHORT)Node->MaxValueNameLen;
-                Kcb->KcbMaxValueDataLen = (USHORT)Node->MaxValueDataLen;
+                Kcb->KcbMaxValueDataLen = Node->MaxValueDataLen;
             }
             else
             {
@@ -1361,63 +1361,4 @@ CmpBuildAndLockKcbArray(
     /* Give the locked KCBs to caller now */
     LockedKcbs = OuterStackArray;
     return LockedKcbs;
-}
-
-VOID
-NTAPI
-CmpFlushNotifiesOnKeyBodyList(IN PCM_KEY_CONTROL_BLOCK Kcb,
-                              IN BOOLEAN LockHeld)
-{
-    PLIST_ENTRY NextEntry, ListHead;
-    PCM_KEY_BODY KeyBody;
-
-    /* Sanity check */
-    LockHeld ? CMP_ASSERT_EXCLUSIVE_REGISTRY_LOCK() : CmpIsKcbLockedExclusive(Kcb);
-    while (TRUE)
-    {
-        /* Is the list empty? */
-        ListHead = &Kcb->KeyBodyListHead;
-        if (!IsListEmpty(ListHead))
-        {
-            /* Loop the list */
-            NextEntry = ListHead->Flink;
-            while (NextEntry != ListHead)
-            {
-                /* Get the key body */
-                KeyBody = CONTAINING_RECORD(NextEntry, CM_KEY_BODY, KeyBodyList);
-                ASSERT(KeyBody->Type == CM_KEY_BODY_TYPE);
-
-                /* Check for notifications */
-                if (KeyBody->NotifyBlock)
-                {
-                    /* Is the lock held? */
-                    if (LockHeld)
-                    {
-                        /* Flush it */
-                        CmpFlushNotify(KeyBody, LockHeld);
-                        ASSERT(KeyBody->NotifyBlock == NULL);
-                        continue;
-                    }
-
-                    /* Lock isn't held, so we need to take a reference */
-                    if (ObReferenceObjectSafe(KeyBody))
-                    {
-                        /* Now we can flush */
-                        CmpFlushNotify(KeyBody, LockHeld);
-                        ASSERT(KeyBody->NotifyBlock == NULL);
-
-                        /* Release the reference we took */
-                        ObDereferenceObjectDeferDelete(KeyBody);
-                        continue;
-                    }
-                }
-
-                /* Try the next entry */
-                NextEntry = NextEntry->Flink;
-            }
-        }
-
-        /* List has been parsed, exit */
-        break;
-    }
 }

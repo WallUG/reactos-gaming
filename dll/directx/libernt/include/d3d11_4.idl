@@ -1,0 +1,219 @@
+/*
+ * Copyright 2017 Ihsan Akmal
+ *
+ * This library is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public
+ * License as published by the Free Software Foundation; either
+ * version 2.1 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
+*/
+
+import "oaidl.idl";
+import "ocidl.idl";
+import "dxgi1_5.idl";
+import "d3dcommon.idl";
+import "d3d11_3.idl";
+
+typedef struct D3D11_FEATURE_DATA_D3D11_OPTIONS4
+{
+    BOOL ExtendedNV12SharedTextureSupported;
+} D3D11_FEATURE_DATA_D3D11_OPTIONS4;
+
+[
+    uuid(8992ab71-02e6-4b8d-ba48-b056dcda42c4),
+    object,
+    local,
+    pointer_default(unique)
+]
+interface ID3D11Device4 : ID3D11Device3
+{
+    HRESULT RegisterDeviceRemovedEvent(
+        [in] HANDLE event,
+        [out] DWORD *cookie
+    );
+    void UnregisterDeviceRemoved(
+        [in] DWORD cookie
+    );
+}
+
+[
+    uuid(8ffde202-a0e7-45df-9e01-e837801b5ea0),
+    object,
+    local,
+    pointer_default(unique)
+]
+interface ID3D11Device5 : ID3D11Device4
+{
+    HRESULT OpenSharedFence(
+        [in] HANDLE handle,
+        [in] REFIID iid,
+        [out] void **fence
+    );
+    HRESULT CreateFence(
+        [in] UINT64 initial_value,
+        [in] D3D11_FENCE_FLAG flags,
+        [in] REFIID iid,
+        [out] void **fence
+    );
+}
+
+[
+    uuid(9b7e4e00-342c-4106-a19f-4f2704f689f0),
+    object,
+    local,
+    pointer_default(unique)
+]
+interface ID3D11Multithread : IUnknown
+{
+    void Enter();
+    void Leave();
+    BOOL SetMultithreadProtected(
+        [in] BOOL enable
+    );
+    BOOL GetMultithreadProtected();
+}
+
+[
+    uuid(c4e7374c-6243-4d1b-ae87-52b4f740e261),
+    object,
+    local,
+    pointer_default(unique)
+]
+interface ID3D11VideoContext2 : ID3D11VideoContext1
+{
+    void VideoProcessorSetOutputHDRMetaData(
+        [in] ID3D11VideoProcessor *processor,
+        [in] DXGI_HDR_METADATA_TYPE type,
+        [in] UINT size,
+        [in] const void *meta_data
+    );
+    void VideoProcessorGetOutputHDRMetaData(
+        [in] ID3D11VideoProcessor *processor,
+        [out] DXGI_HDR_METADATA_TYPE *type,
+        [in] UINT size,
+        [out] void *meta_data
+    );
+
+    void VideoProcessorSetStreamHDRMetaData(
+        [in] ID3D11VideoProcessor *processor,
+        [in] UINT stream_index,
+        [in] DXGI_HDR_METADATA_TYPE type,
+        [in] UINT size,
+        [in] const void *meta_data
+    );
+
+    void VideoProcessorGetStreamHDRMetaData(
+        [in] ID3D11VideoProcessor *processor,
+        [in] UINT stream_index,
+        [out] DXGI_HDR_METADATA_TYPE *type,
+        [in] UINT size,
+        [out] void *meta_data
+    );
+}
+
+typedef enum D3D11_FEATURE_VIDEO
+{
+    D3D11_FEATURE_VIDEO_DECODER_HISTOGRAM = 0,
+} D3D11_FEATURE_VIDEO;
+
+typedef enum D3D11_VIDEO_DECODER_HISTOGRAM_COMPONENT
+{
+    D3D11_VIDEO_DECODER_HISTOGRAM_COMPONENT_Y = 0,
+    D3D11_VIDEO_DECODER_HISTOGRAM_COMPONENT_U = 1,
+    D3D11_VIDEO_DECODER_HISTOGRAM_COMPONENT_V = 2,
+    D3D11_VIDEO_DECODER_HISTOGRAM_COMPONENT_R = 0,
+    D3D11_VIDEO_DECODER_HISTOGRAM_COMPONENT_G = 1,
+    D3D11_VIDEO_DECODER_HISTOGRAM_COMPONENT_B = 2,
+    D3D11_VIDEO_DECODER_HISTOGRAM_COMPONENT_A = 3,
+} D3D11_VIDEO_DECODER_HISTOGRAM_COMPONENT;
+
+typedef enum D3D11_VIDEO_DECODER_HISTOGRAM_COMPONENT_FLAGS
+{
+    D3D11_VIDEO_DECODER_HISTOGRAM_COMPONENT_FLAG_NONE = 0x0,
+    D3D11_VIDEO_DECODER_HISTOGRAM_COMPONENT_FLAG_Y = 0x1,
+    D3D11_VIDEO_DECODER_HISTOGRAM_COMPONENT_FLAG_U = 0x2,
+    D3D11_VIDEO_DECODER_HISTOGRAM_COMPONENT_FLAG_V = 0x4,
+    D3D11_VIDEO_DECODER_HISTOGRAM_COMPONENT_FLAG_R = 0x1,
+    D3D11_VIDEO_DECODER_HISTOGRAM_COMPONENT_FLAG_G = 0x2,
+    D3D11_VIDEO_DECODER_HISTOGRAM_COMPONENT_FLAG_B = 0x4,
+    D3D11_VIDEO_DECODER_HISTOGRAM_COMPONENT_FLAG_A = 0x8,
+} D3D11_VIDEO_DECODER_HISTOGRAM_COMPONENT_FLAGS;
+
+typedef struct D3D11_FEATURE_DATA_VIDEO_DECODER_HISTOGRAM
+{
+    D3D11_VIDEO_DECODER_DESC DecoderDesc;
+    D3D11_VIDEO_DECODER_HISTOGRAM_COMPONENT_FLAGS Components;
+    UINT BinCount;
+    UINT CounterBitDepth;
+} D3D11_FEATURE_DATA_VIDEO_DECODER_HISTOGRAM;
+
+typedef enum D3D11_CRYPTO_SESSION_KEY_EXCHANGE_FLAGS
+{
+    D3D11_CRYPTO_SESSION_KEY_EXCHANGE_FLAG_NONE = 0x0,
+} D3D11_CRYPTO_SESSION_KEY_EXCHANGE_FLAGS;
+
+[
+    uuid(59c0cb01-35f0-4a70-8f67-87905c906a53),
+    object,
+    local,
+    pointer_default(unique)
+]
+interface ID3D11VideoDevice2 : ID3D11VideoDevice1
+{
+    HRESULT CheckFeatureSupport(
+        [in] D3D11_FEATURE_VIDEO feature,
+        [out] void *data,
+        [in] UINT size
+    );
+    HRESULT NegotiateCryptoSessionKeyExchangeMT(
+        [in] ID3D11CryptoSession *session,
+        [in] D3D11_CRYPTO_SESSION_KEY_EXCHANGE_FLAGS flags,
+        [in] UINT size,
+        [in, out] void *data
+    );
+}
+
+typedef struct D3D11_VIDEO_DECODER_BUFFER_DESC2
+{
+    D3D11_VIDEO_DECODER_BUFFER_TYPE BufferType;
+    UINT DataOffset;
+    UINT DataSize;
+    void *pIV;
+    UINT IVSize;
+    D3D11_VIDEO_DECODER_SUB_SAMPLE_MAPPING_BLOCK *pSubSampleMappingBlock;
+    UINT SubSampleMappingCount;
+    UINT cBlocksStripeEncrypted;
+    UINT cBlocksStripeClear;
+} D3D11_VIDEO_DECODER_BUFFER_DESC2;
+
+[
+    uuid(a9e2faa0-cb39-418f-a0b7-d8aad4de672e),
+    object,
+    local,
+    pointer_default(unique)
+]
+interface ID3D11VideoContext3 : ID3D11VideoContext2
+{
+    HRESULT DecoderBeginFrame1(
+        [in] ID3D11VideoDecoder *decoder,
+        [in] ID3D11VideoDecoderOutputView *view,
+        [in] UINT key_size,
+        [in] const void *key,
+        [in] UINT histogram_count,
+        [in] const UINT *histogram_offsets,
+        [in] ID3D11Buffer *const *histogram_buffers
+    );
+    HRESULT SubmitDecoderBuffers2(
+        [in] ID3D11VideoDecoder *decoder,
+        [in] UINT count,
+        [in] const D3D11_VIDEO_DECODER_BUFFER_DESC2 *descs
+    );
+}

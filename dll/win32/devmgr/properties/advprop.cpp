@@ -182,6 +182,123 @@ UpdateDriverDetailsDlg(IN HWND hwndDlg,
 }
 
 
+/* Verifies one signature and gets the name of who made it */
+static BOOL
+VerifySigner(IN OUT WINTRUST_DATA *Data,
+             OUT LPWSTR lpSigner,
+             IN DWORD cchSigner)
+{
+    GUID Action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+    CRYPT_PROVIDER_DATA *Provider;
+    CRYPT_PROVIDER_SGNR *Signer;
+    BOOL Ret = FALSE;
+
+    Data->cbStruct = sizeof(*Data);
+    Data->dwUIChoice = WTD_UI_NONE;
+    Data->fdwRevocationChecks = WTD_REVOKE_NONE;
+    Data->dwStateAction = WTD_STATEACTION_VERIFY;
+    Data->dwProvFlags = WTD_CACHE_ONLY_URL_RETRIEVAL;
+
+    if (WinVerifyTrust((HWND)INVALID_HANDLE_VALUE, &Action, Data) == ERROR_SUCCESS)
+    {
+        Provider = WTHelperProvDataFromStateData(Data->hWVTStateData);
+        Signer = Provider ? WTHelperGetProvSignerFromChain(Provider, 0, FALSE, 0) : NULL;
+        if (Signer && Signer->csCertChain)
+        {
+            Ret = CertGetNameStringW(Signer->pasCertChain[0].pCert,
+                                     CERT_NAME_SIMPLE_DISPLAY_TYPE,
+                                     0,
+                                     NULL,
+                                     lpSigner,
+                                     cchSigner) > 1;
+        }
+    }
+
+    Data->dwStateAction = WTD_STATEACTION_CLOSE;
+    WinVerifyTrust((HWND)INVALID_HANDLE_VALUE, &Action, Data);
+    return Ret;
+}
+
+/* The signature is in the file itself or in a catalog that lists the file */
+static BOOL
+GetDigitalSigner(IN LPCWSTR lpszDriverPath,
+                 OUT LPWSTR lpSigner,
+                 IN DWORD cchSigner)
+{
+    static const LPCWSTR Algorithms[] = { L"SHA256", L"SHA1" };
+    GUID Subsystem = DRIVER_ACTION_VERIFY;
+    WINTRUST_FILE_INFO File = { sizeof(File) };
+    WINTRUST_CATALOG_INFO Catalog;
+    WINTRUST_DATA Data = { 0 };
+    CATALOG_INFO CatalogInfo;
+    WCHAR szTag[2 * 32 + 1];
+    BYTE Hash[32];
+    HCATADMIN hAdmin;
+    HCATINFO hCatalog;
+    HANDLE hFile;
+    DWORD cbHash, i, n;
+    BOOL Ret;
+
+    File.pcwszFilePath = lpszDriverPath;
+    Data.dwUnionChoice = WTD_CHOICE_FILE;
+    Data.pFile = &File;
+    if (VerifySigner(&Data, lpSigner, cchSigner))
+        return TRUE;
+
+    hFile = CreateFileW(lpszDriverPath,
+                        GENERIC_READ,
+                        FILE_SHARE_READ | FILE_SHARE_DELETE,
+                        NULL,
+                        OPEN_EXISTING,
+                        0,
+                        NULL);
+    if (hFile == INVALID_HANDLE_VALUE)
+        return FALSE;
+
+    for (i = 0, Ret = FALSE; i < _countof(Algorithms) && !Ret; i++)
+    {
+        if (!CryptCATAdminAcquireContext2(&hAdmin, &Subsystem, Algorithms[i], NULL, 0))
+            continue;
+
+        cbHash = sizeof(Hash);
+        if (CryptCATAdminCalcHashFromFileHandle2(hAdmin, hFile, &cbHash, Hash, 0))
+        {
+            /* A member of a catalog is called like its hash */
+            for (n = 0; n < cbHash; n++)
+                StringCchPrintfW(szTag + 2 * n, 3, L"%02X", Hash[n]);
+
+            hCatalog = NULL;
+            while (!Ret && (hCatalog = CryptCATAdminEnumCatalogFromHash(hAdmin, Hash, cbHash, 0, &hCatalog)))
+            {
+                CatalogInfo.cbStruct = sizeof(CatalogInfo);
+                if (!CryptCATCatalogInfoFromContext(hCatalog, &CatalogInfo, 0))
+                    continue;
+
+                ZeroMemory(&Catalog, sizeof(Catalog));
+                Catalog.cbStruct = sizeof(Catalog);
+                Catalog.pcwszCatalogFilePath = CatalogInfo.wszCatalogFile;
+                Catalog.pcwszMemberFilePath = lpszDriverPath;
+                Catalog.pcwszMemberTag = szTag;
+                Catalog.hMemberFile = hFile;
+                Catalog.pbCalculatedFileHash = Hash;
+                Catalog.cbCalculatedFileHash = cbHash;
+
+                ZeroMemory(&Data, sizeof(Data));
+                Data.dwUnionChoice = WTD_CHOICE_CATALOG;
+                Data.pCatalog = &Catalog;
+                Ret = VerifySigner(&Data, lpSigner, cchSigner);
+            }
+            if (hCatalog)
+                CryptCATAdminReleaseCatalogContext(hAdmin, hCatalog, 0);
+        }
+        CryptCATAdminReleaseContext(hAdmin, 0);
+    }
+
+    CloseHandle(hFile);
+    return Ret;
+}
+
+
 static VOID
 UpdateDriverVersionInfoDetails(IN HWND hwndDlg,
                                IN LPCWSTR lpszDriverPath)
@@ -197,7 +314,7 @@ UpdateDriverVersionInfoDetails(IN HWND hwndDlg,
     LPWSTR lpCompanyName = NULL;
     LPWSTR lpFileVersion = NULL;
     LPWSTR lpLegalCopyright = NULL;
-    LPWSTR lpDigitalSigner = NULL;
+    WCHAR szDigitalSigner[255];
     UINT uBufLen;
     WCHAR szNotAvailable[255];
 
@@ -256,8 +373,6 @@ UpdateDriverVersionInfoDetails(IN HWND hwndDlg,
                   (void **)&lpLegalCopyright,
                   (PUINT)&uBufLen);
 
-    /* TODO: read digital signer info */
-
 done:
     if (!LoadString(hDllInstance,
                     IDS_NOTAVAILABLE,
@@ -286,11 +401,17 @@ done:
                    IDC_FILECOPYRIGHT,
                    lpLegalCopyright);
 
-    if (!lpDigitalSigner)
-        lpDigitalSigner = szNotAvailable;
+    if (!GetDigitalSigner(lpszDriverPath, szDigitalSigner, _countof(szDigitalSigner)) &&
+        !LoadString(hDllInstance,
+                    IDS_NOTDIGITALLYSIGNED,
+                    szDigitalSigner,
+                    _countof(szDigitalSigner)))
+    {
+        wcscpy(szDigitalSigner, szNotAvailable);
+    }
     SetDlgItemText(hwndDlg,
                    IDC_DIGITALSIGNER,
-                   lpDigitalSigner);
+                   szDigitalSigner);
 
     /* release version info */
     if (lpData)

@@ -37,6 +37,10 @@ typedef struct _GDIPOINTER /* should stay private to ENG? No, part of PDEVOBJ ak
 
   /* Public pointer information */
   RECTL    Exclude; /* Required publicly for SPS_ACCEPT_EXCLUDE */
+#ifdef NT6_WDDM_LIBERNT
+  /* The screen, while the software pointer is drawn on it in several steps */
+  SURFOBJ  *psoCursorBatch;
+#endif
 } GDIPOINTER, *PGDIPOINTER;
 
 typedef struct _DEVMODEINFO
@@ -74,6 +78,9 @@ typedef struct _GRAPHICS_DEVICE
     PVIDEO_MONITOR_DEVICE pvMonDev;
     PFILE_OBJECT     FileObject;
     DWORD            ProtocolType;
+#ifdef NT6_WDDM_LIBERNT
+    LONG             lMonitorEvent;                  /* dxgkrnl reported another monitor */
+#endif
 } GRAPHICS_DEVICE, *PGRAPHICS_DEVICE;
 
 typedef struct _PDEVOBJ
@@ -219,6 +226,44 @@ PDEVOBJ_vEnableDisplay(
 BOOL
 PDEVOBJ_bDisableDisplay(
     _Inout_ PPDEVOBJ ppdev);
+
+BOOL
+NTAPI
+CddQueryShadow(
+    _Out_opt_ PULONG pulWidth,
+    _Out_opt_ PULONG pulHeight,
+    _Out_opt_ PULONG pulBitsPerPel,
+    _Out_opt_ PULONG pulFrequency);
+
+BOOL
+NTAPI
+CddGetWddmDeviceInfo(
+    _Out_opt_ PDEVICE_OBJECT *ppPdo,
+    _Out_opt_ PCWSTR *ppwszDescription,
+    _Out_opt_ PCWSTR *ppwszDeviceKey);
+
+ULONG
+NTAPI
+CddGetModes(
+    _Out_ PDEVMODEW *ppdm);
+
+BOOL
+NTAPI
+CddSetDisplayMode(
+    _In_ ULONG Width,
+    _In_ ULONG Height,
+    _In_ ULONG Frequency);
+
+VOID
+NTAPI
+CddReleaseRetiredShadow(VOID);
+
+BOOL
+APIENTRY
+CddEnableDriver(
+    _In_ ULONG iEngineVersion,
+    _In_ ULONG cj,
+    _Inout_bytecount_(cj) PDRVENABLEDATA pded);
 
 PPDEVOBJ
 PDEVOBJ_Create(

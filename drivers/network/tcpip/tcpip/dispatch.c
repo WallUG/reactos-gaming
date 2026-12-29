@@ -732,7 +732,6 @@ NTSTATUS DispTdiQueryInformation(
             if (Endpoint == NULL || Endpoint->AddressFile == NULL)
             {
                 TI_DbgPrint(MIN_TRACE, ("FIXME: No connection endpoint file object.\n"));
-                ASSERT(Endpoint != NULL && Endpoint->AddressFile != NULL);
                 return STATUS_INVALID_PARAMETER;
             }
 
@@ -1297,7 +1296,7 @@ VOID DispTdiQueryInformationExComplete(
     if (NT_SUCCESS(Status)) {
         CopyBufferToBufferChain(
             QueryContext->InputMdl,
-            FIELD_OFFSET(TCP_REQUEST_QUERY_INFORMATION_EX, Context),
+            QueryContext->ContextOffset,
             (PCHAR)&QueryContext->QueryInfo.Context,
             CONTEXT_SIZE);
     }
@@ -1315,6 +1314,30 @@ VOID DispTdiQueryInformationExComplete(
     ExFreePoolWithTag(QueryContext, QUERY_CONTEXT_TAG);
 }
 
+
+/* Context does not hold pointers, but the pointer size sets where it starts:
+ * the request of a 32-bit process has no padding before it */
+static ULONG DispTdiQueryContextOffset(
+    PIRP Irp)
+{
+#ifdef _WIN64
+    if (IoIs32bitProcess(Irp))
+        return FIELD_OFFSET(TCP_REQUEST_QUERY_INFORMATION_EX32, Context);
+#else
+    UNREFERENCED_PARAMETER(Irp);
+#endif
+    return FIELD_OFFSET(TCP_REQUEST_QUERY_INFORMATION_EX, Context);
+}
+
+static VOID DispTdiCopyQueryRequest(
+    PTI_QUERY_CONTEXT QueryContext,
+    PVOID InputBuffer,
+    ULONG ContextOffset)
+{
+    RtlCopyMemory(&QueryContext->QueryInfo.ID, InputBuffer, sizeof(TDIObjectID));
+    RtlCopyMemory(QueryContext->QueryInfo.Context, (PUCHAR)InputBuffer + ContextOffset, CONTEXT_SIZE);
+    QueryContext->ContextOffset = ContextOffset;
+}
 
 NTSTATUS DispTdiQueryInformationEx(
     PIRP Irp,
@@ -1336,6 +1359,8 @@ NTSTATUS DispTdiQueryInformationEx(
     UINT Size;
     UINT InputBufferLength;
     UINT OutputBufferLength;
+    ULONG ContextOffset     = DispTdiQueryContextOffset(Irp);
+    ULONG RequestLength     = ContextOffset + CONTEXT_SIZE;
     BOOLEAN InputMdlLocked  = FALSE;
     BOOLEAN OutputMdlLocked = FALSE;
     PMDL InputMdl           = NULL;
@@ -1368,7 +1393,7 @@ NTSTATUS DispTdiQueryInformationEx(
     OutputBufferLength = IrpSp->Parameters.DeviceIoControl.OutputBufferLength;
 
     /* Validate parameters */
-    if ((InputBufferLength == sizeof(TCP_REQUEST_QUERY_INFORMATION_EX)) &&
+    if ((InputBufferLength == RequestLength) &&
         (OutputBufferLength != 0)) {
 
         InputBuffer = (PTCP_REQUEST_QUERY_INFORMATION_EX)
@@ -1379,7 +1404,7 @@ NTSTATUS DispTdiQueryInformationEx(
         if (QueryContext) {
 	    _SEH2_TRY {
                 InputMdl = IoAllocateMdl(InputBuffer,
-                    sizeof(TCP_REQUEST_QUERY_INFORMATION_EX),
+                    RequestLength,
                     FALSE, TRUE, NULL);
 
                 OutputMdl = IoAllocateMdl(OutputBuffer,
@@ -1397,8 +1422,7 @@ NTSTATUS DispTdiQueryInformationEx(
 
                     OutputMdlLocked = TRUE;
 
-                    RtlCopyMemory(&QueryContext->QueryInfo,
-                        InputBuffer, sizeof(TCP_REQUEST_QUERY_INFORMATION_EX));
+                    DispTdiCopyQueryRequest(QueryContext, InputBuffer, ContextOffset);
                 } else
                     Status = STATUS_INSUFFICIENT_RESOURCES;
             } _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {
@@ -1441,8 +1465,7 @@ NTSTATUS DispTdiQueryInformationEx(
             ExFreePoolWithTag(QueryContext, QUERY_CONTEXT_TAG);
         } else
             Status = STATUS_INSUFFICIENT_RESOURCES;
-    } else if( InputBufferLength ==
-	       sizeof(TCP_REQUEST_QUERY_INFORMATION_EX) ) {
+    } else if( InputBufferLength == RequestLength ) {
 	/* Handle the case where the user is probing the buffer for length */
 	TI_DbgPrint(MAX_TRACE, ("InputBufferLength %d OutputBufferLength %d\n",
 				InputBufferLength, OutputBufferLength));
@@ -1456,7 +1479,7 @@ NTSTATUS DispTdiQueryInformationEx(
 
 	_SEH2_TRY {
 	    InputMdl = IoAllocateMdl(InputBuffer,
-				     sizeof(TCP_REQUEST_QUERY_INFORMATION_EX),
+				     RequestLength,
 				     FALSE, TRUE, NULL);
 
 	    MmProbeAndLockPages(InputMdl, Irp->RequestorMode,
@@ -1475,8 +1498,7 @@ NTSTATUS DispTdiQueryInformationEx(
 	    return Status;
 	}
 
-	RtlCopyMemory(&QueryContext->QueryInfo,
-		      InputBuffer, sizeof(TCP_REQUEST_QUERY_INFORMATION_EX));
+	DispTdiCopyQueryRequest(QueryContext, InputBuffer, ContextOffset);
 
 	QueryContext->Irp       = Irp;
 	QueryContext->InputMdl  = InputMdl;

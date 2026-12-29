@@ -10,6 +10,7 @@
 #include <win32k.h>
 #include <immdev.h>
 #include <unaligned.h>
+#include <debug.h>
 
 DBG_DEFAULT_CHANNEL(UserWnd);
 
@@ -147,6 +148,8 @@ IntSetStyle( PWND pwnd, ULONG set_bits, ULONG clear_bits )
     styleOld = pwnd->style;
     styleNew = (pwnd->style | set_bits) & ~clear_bits;
     if (styleNew == styleOld) return styleNew;
+    if ((styleOld ^ styleNew) & WS_VISIBLE)
+        IntUpdatePaintCountVisibility(pwnd, (styleNew & WS_VISIBLE) != 0);
     pwnd->style = styleNew;
     if ((styleOld ^ styleNew) & WS_VISIBLE) // State Change.
     {
@@ -592,6 +595,7 @@ LRESULT co_UserFreeWindow(PWND Window,
       return 0;
    }
    Window->state2 |= WNDS2_INDESTROY;
+   IntUpdatePaintCountVisibility(Window, FALSE);
    Window->style &= ~WS_VISIBLE;
    Window->head.pti->cVisWindows--;
 
@@ -692,7 +696,8 @@ LRESULT co_UserFreeWindow(PWND Window,
    //// Now kill those remaining "PAINTING BUG: Thread marked as containing dirty windows" spam!!!
    if ( Window->hrgnUpdate != NULL || Window->state & WNDS_INTERNALPAINT )
    {
-      MsqDecPaintCountQueue(Window->head.pti);
+      if (Window->style & WS_VISIBLE)
+         MsqDecPaintCountQueue(Window->head.pti);
       if (Window->hrgnUpdate > HRGN_WINDOW && GreIsHandleValid(Window->hrgnUpdate))
       {
          IntGdiSetRegionOwner(Window->hrgnUpdate, GDI_OBJ_HMGR_POWNED);
@@ -797,9 +802,9 @@ IntGetWindowProc(PWND pWnd,
          if (GETPFNSERVER(i) == pWnd->lpfnWndProc)
          {
             if (Ansi)
-               Ret = GETPFNCLIENTA(i);
+               Ret = IntGetClientProc(i, TRUE);
             else
-               Ret = GETPFNCLIENTW(i);
+               Ret = IntGetClientProc(i, FALSE);
          }
       }
       return Ret;
@@ -815,13 +820,13 @@ IntGetWindowProc(PWND pWnd,
       {
          if (Ansi)
          {
-            if (GETPFNCLIENTW(Class->fnid) == pWnd->lpfnWndProc)
-               Ret = GETPFNCLIENTA(Class->fnid);
+            if (IntGetClientProc(Class->fnid, FALSE) == pWnd->lpfnWndProc)
+               Ret = IntGetClientProc(Class->fnid, TRUE);
          }
          else
          {
-            if (GETPFNCLIENTA(Class->fnid) == pWnd->lpfnWndProc)
-               Ret = GETPFNCLIENTW(Class->fnid);
+            if (IntGetClientProc(Class->fnid, TRUE) == pWnd->lpfnWndProc)
+               Ret = IntGetClientProc(Class->fnid, FALSE);
          }
       }
       if ( Ret != pWnd->lpfnWndProc)
@@ -866,12 +871,12 @@ IntSetWindowProc(PWND pWnd,
    // Switch from Client Side call to Server Side call if match. Ref: "deftest".
    for ( i = FNID_FIRST; i <= FNID_SWITCH; i++)
    {
-       if (GETPFNCLIENTW(i) == NewWndProc)
+       if (IntGetClientProc(i, FALSE) == NewWndProc)
        {
           chWndProc = GETPFNSERVER(i);
           break;
        }
-       if (GETPFNCLIENTA(i) == NewWndProc)
+       if (IntGetClientProc(i, TRUE) == NewWndProc)
        {
           chWndProc = GETPFNSERVER(i);
           break;
@@ -903,13 +908,13 @@ IntSetWindowProc(PWND pWnd,
       {
          if (Ansi)
          {
-            if (GETPFNCLIENTW(Class->fnid) == NewWndProc)
-               chWndProc = GETPFNCLIENTA(Class->fnid);
+            if (IntGetClientProc(Class->fnid, FALSE) == NewWndProc)
+               chWndProc = IntGetClientProc(Class->fnid, TRUE);
          }
          else
          {
-            if (GETPFNCLIENTA(Class->fnid) == NewWndProc)
-               chWndProc = GETPFNCLIENTW(Class->fnid);
+            if (IntGetClientProc(Class->fnid, TRUE) == NewWndProc)
+               chWndProc = IntGetClientProc(Class->fnid, FALSE);
          }
       }
       // Now set the new window proc.
@@ -1976,13 +1981,13 @@ PWND FASTCALL IntCreateWindow(CREATESTRUCTW* Cs,
     {
       if (bUnicodeWindow)
       {
-         if (GETPFNCLIENTA(pWnd->pcls->fnid) == pWnd->lpfnWndProc)
-            pWnd->lpfnWndProc = GETPFNCLIENTW(pWnd->pcls->fnid);
+         if (IntGetClientProc(pWnd->pcls->fnid, TRUE) == pWnd->lpfnWndProc)
+            pWnd->lpfnWndProc = IntGetClientProc(pWnd->pcls->fnid, FALSE);
       }
       else
       {
-         if (GETPFNCLIENTW(pWnd->pcls->fnid) == pWnd->lpfnWndProc)
-            pWnd->lpfnWndProc = GETPFNCLIENTA(pWnd->pcls->fnid);
+         if (IntGetClientProc(pWnd->pcls->fnid, FALSE) == pWnd->lpfnWndProc)
+            pWnd->lpfnWndProc = IntGetClientProc(pWnd->pcls->fnid, TRUE);
       }
     }
 
@@ -2603,6 +2608,15 @@ cleanup:
    }
    if (ParentWindow) UserDerefObjectCo(ParentWindow);
 
+   if (ClassName && ClassName->Buffer && !IS_INTRESOURCE(ClassName->Buffer) &&
+       ClassName->Length == sizeof(L"NVOpenGLPbuffer") - sizeof(WCHAR) &&
+       !wcsncmp(ClassName->Buffer, L"NVOpenGLPbuffer",
+                ClassName->Length / sizeof(WCHAR)))
+   {
+       DPRINT1("NtUserCreateWindowEx: NVOpenGLPbuffer ret=%p hwnd=%p\n",
+               ret, ret ? UserHMGetHandle(ret) : NULL);
+   }
+
    // See CORE-13717, not setting error on success.
    if (ret)
       EngSetLastError(ERROR_SUCCESS);
@@ -2923,6 +2937,7 @@ BOOLEAN co_UserDestroyWindow(PVOID Object)
    }
 
    /* Hide the window */
+   DxgWin32kOnWindowHidden(hWnd);
    if (Window->style & WS_VISIBLE)
    {
       if (Window->style & WS_CHILD)
@@ -3462,6 +3477,22 @@ typedef struct _WND2CBOX
   LPHEADCOMBO pCBox;
 } WND2CBOX, *PWND2CBOX;
 
+#ifdef _WIN64
+/* The first fields of HEADCOMBO in a 32-bit process, which keeps a 32-bit pointer to it */
+typedef struct
+{
+   ULONG          self;
+   ULONG          owner;
+   UINT           dwStyle;
+   ULONG          hWndEdit;
+   ULONG          hWndLBox;
+   UINT           wState;
+   ULONG          hFont;
+   RECT           textRect;
+   RECT           buttonRect;
+} HEADCOMBO32;
+#endif
+
 #define CBF_BUTTONDOWN          0x0002
 ////
 ////
@@ -3476,9 +3507,11 @@ NtUserGetComboBoxInfo(
    PPROCESSINFO ppi;
    BOOL NotSameppi = FALSE;
    BOOL Ret = TRUE;
+   DWORD cbSize;
+   COMBOBOXINFO Info;
 
    TRACE("Enter NtUserGetComboBoxInfo\n");
-   UserEnterShared();
+   UserEnterExclusive();
 
    if (!(Wnd = UserGetWindowObject(hWnd)))
    {
@@ -3488,6 +3521,7 @@ NtUserGetComboBoxInfo(
    _SEH2_TRY
    {
         ProbeForWrite(pcbi, sizeof(COMBOBOXINFO), 1);
+        cbSize = pcbi->cbSize;
    }
    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
    {
@@ -3497,7 +3531,7 @@ NtUserGetComboBoxInfo(
    }
    _SEH2_END;
 
-   if (pcbi->cbSize < sizeof(COMBOBOXINFO))
+   if (cbSize < sizeof(COMBOBOXINFO))
    {
       EngSetLastError(ERROR_INVALID_PARAMETER);
       Ret = FALSE;
@@ -3518,19 +3552,38 @@ NtUserGetComboBoxInfo(
       KeAttachProcess(&Wnd->head.pti->ppi->peProcess->Pcb);
    }
 
+   RtlZeroMemory(&Info, sizeof(Info));
    _SEH2_TRY
    {
-      LPHEADCOMBO lphc = ((PWND2CBOX)Wnd)->pCBox;
-      pcbi->rcItem = lphc->textRect;
-      pcbi->rcButton = lphc->buttonRect;
-      pcbi->stateButton = 0;
-      if (lphc->wState & CBF_BUTTONDOWN)
-         pcbi->stateButton |= STATE_SYSTEM_PRESSED;
-      if (RECTL_bIsEmptyRect(&lphc->buttonRect))
-         pcbi->stateButton |= STATE_SYSTEM_INVISIBLE;
-      pcbi->hwndCombo = lphc->self;
-      pcbi->hwndItem = lphc->hWndEdit;
-      pcbi->hwndList = lphc->hWndLBox;
+      UINT wState;
+#ifdef _WIN64
+      if (PsGetProcessWow64Process(Wnd->head.pti->ppi->peProcess))
+      {
+         HEADCOMBO32 *lphc32 = UlongToPtr(*(PULONG)&((PWND2CBOX)Wnd)->pCBox);
+         ProbeForRead(lphc32, sizeof(*lphc32), 1);
+         Info.rcItem = lphc32->textRect;
+         Info.rcButton = lphc32->buttonRect;
+         Info.hwndCombo = UlongToHandle(lphc32->self);
+         Info.hwndItem = UlongToHandle(lphc32->hWndEdit);
+         Info.hwndList = UlongToHandle(lphc32->hWndLBox);
+         wState = lphc32->wState;
+      }
+      else
+#endif
+      {
+         LPHEADCOMBO lphc = ((PWND2CBOX)Wnd)->pCBox;
+         ProbeForRead(lphc, sizeof(*lphc), 1);
+         Info.rcItem = lphc->textRect;
+         Info.rcButton = lphc->buttonRect;
+         Info.hwndCombo = lphc->self;
+         Info.hwndItem = lphc->hWndEdit;
+         Info.hwndList = lphc->hWndLBox;
+         wState = lphc->wState;
+      }
+      if (wState & CBF_BUTTONDOWN)
+         Info.stateButton |= STATE_SYSTEM_PRESSED;
+      if (RECTL_bIsEmptyRect(&Info.rcButton))
+         Info.stateButton |= STATE_SYSTEM_INVISIBLE;
    }
    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
    {
@@ -3539,8 +3592,25 @@ NtUserGetComboBoxInfo(
    }
    _SEH2_END;
 
-Exit:
    if (NotSameppi) KeDetachProcess();
+
+   /* The buffer of the caller is only there when we are back in its process */
+   if (Ret)
+   {
+      _SEH2_TRY
+      {
+         Info.cbSize = cbSize;
+         *pcbi = Info;
+      }
+      _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+      {
+         Ret = FALSE;
+         SetLastNtError(_SEH2_GetExceptionCode());
+      }
+      _SEH2_END;
+   }
+
+Exit:
    TRACE("Leave NtUserGetComboBoxInfo, ret=%i\n", Ret);
    UserLeave();
    return Ret;
@@ -3574,6 +3644,26 @@ typedef struct _WND2LB
   WND;
   LB_DESCR * pLBiv;
 } WND2LB, *PWND2LB;
+
+#ifdef _WIN64
+/* The first fields of LB_DESCR in a 32-bit process, which keeps a 32-bit pointer to it */
+typedef struct
+{
+    ULONG       self;
+    ULONG       owner;
+    UINT        style;
+    INT         width;
+    INT         height;
+    ULONG       items;
+    INT         nb_items;
+    INT         top_item;
+    INT         selected_item;
+    INT         focus_item;
+    INT         anchor_item;
+    INT         item_height;
+    INT         page_size;
+} LB_DESCR32;
+#endif
 ////
 ////
 ////
@@ -3588,7 +3678,7 @@ NtUserGetListBoxInfo(
    DWORD Ret = 0;
 
    TRACE("Enter NtUserGetListBoxInfo\n");
-   UserEnterShared();
+   UserEnterExclusive();
 
    if (!(Wnd = UserGetWindowObject(hWnd)))
    {
@@ -3611,9 +3701,21 @@ NtUserGetListBoxInfo(
 
    _SEH2_TRY
    {
-      LB_DESCR *descr = ((PWND2LB)Wnd)->pLBiv;
       // See Controls ListBox.c:LB_GETLISTBOXINFO must match...
-      Ret = descr->page_size;
+#ifdef _WIN64
+      if (PsGetProcessWow64Process(Wnd->head.pti->ppi->peProcess))
+      {
+         LB_DESCR32 *descr32 = UlongToPtr(*(PULONG)&((PWND2LB)Wnd)->pLBiv);
+         ProbeForRead(descr32, sizeof(*descr32), 1);
+         Ret = descr32->page_size;
+      }
+      else
+#endif
+      {
+         LB_DESCR *descr = ((PWND2LB)Wnd)->pLBiv;
+         ProbeForRead(descr, sizeof(*descr), 1);
+         Ret = descr->page_size;
+      }
    }
    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
    {
@@ -3966,6 +4068,7 @@ co_IntSetWindowLongPtr(HWND hWnd, DWORD Index, LONG_PTR NewValue, BOOL Ansi, ULO
                if (Style.styleOld & WS_VISIBLE) Window->head.pti->cVisWindows--;
                if (Style.styleNew & WS_VISIBLE) Window->head.pti->cVisWindows++;
                DceResetActiveDCEs( Window );
+               IntUpdatePaintCountVisibility(Window, (Style.styleNew & WS_VISIBLE) != 0);
             }
             Window->style = (DWORD)Style.styleNew;
 
@@ -4441,7 +4544,7 @@ DefSetText(PWND Wnd, PCWSTR WindowText)
 
    Ret = TRUE;
 Exit:
-   if (UnicodeString.Buffer) RtlFreeUnicodeString(&UnicodeString);
+   /* UnicodeString only points to the text of the caller: it is not ours to free */
    return Ret;
 }
 

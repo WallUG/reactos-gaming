@@ -131,7 +131,7 @@ KiInitializeHandBuiltThread(
     Thread->State = Running;
     Thread->Affinity = (ULONG_PTR)1 << Prcb->Number;
     Thread->WaitIrql = DISPATCH_LEVEL;
-    Process->ActiveProcessors |= (ULONG_PTR)1 << Prcb->Number;
+    InterlockedOr64((PLONG64)&Process->ActiveProcessors, Prcb->SetMember);
 
 }
 
@@ -149,7 +149,7 @@ KiSystemStartupBootStack(VOID)
 
     /* Set Node Data */
     Prcb->ParentNode = KeNodeBlock[0];
-    Prcb->ParentNode->ProcessorMask |= Prcb->SetMember;
+    InterlockedOr64((PLONG64)&Prcb->ParentNode->ProcessorMask, Prcb->SetMember);
 
     /* Initialize the Power Management Support for this PRCB */
     PoInitializePrcb(Prcb);
@@ -197,12 +197,12 @@ KiSystemStartupBootStack(VOID)
 
     /* If there's no thread scheduled, put this CPU in the Idle summary */
     KiAcquirePrcbLock(Prcb);
-    if (!Prcb->NextThread) KiIdleSummary |= (ULONG_PTR)1 << Prcb->Number;
+    if (!Prcb->NextThread) InterlockedOr64((PLONG64)&KiIdleSummary, Prcb->SetMember);
     KiReleasePrcbLock(Prcb);
 
     /* Raise back to HIGH_LEVEL and clear the PRCB for the loader block */
     KfRaiseIrql(HIGH_LEVEL);
-    LoaderBlock->Prcb = 0;
+    if (Prcb->Number == 0) LoaderBlock->Prcb = 0;
 
     /* Set the priority of this thread to 0 */
     Thread = KeGetCurrentThread();
@@ -214,6 +214,18 @@ KiSystemStartupBootStack(VOID)
 
     /* Set the right wait IRQL */
     Thread->WaitIrql = DISPATCH_LEVEL;
+
+#ifdef CONFIG_SMP
+    if (Prcb->Number != 0)
+    {
+        /* From now on this processor takes part in the TB flushes. Drop what it
+           may have cached before, and let the boot processor go on. */
+        InterlockedOr64((PLONG64)&KeActiveProcessors, Prcb->SetMember);
+        KeFlushCurrentTb();
+        KeMemoryBarrier();
+        *(volatile ULONG_PTR *)&LoaderBlock->Prcb = 0;
+    }
+#endif
 
     /* Jump into the idle loop */
     KiIdleLoop();

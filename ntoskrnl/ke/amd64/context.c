@@ -58,7 +58,12 @@ KeContextToTrapFrame(IN PCONTEXT Context,
     /* Handle floating point registers */
     if (ContextFlags & CONTEXT_FLOATING_POINT)
     {
-        TrapFrame->MxCsr = Context->MxCsr;
+        /* The x87 registers of user mode are in the processor, not in the frame */
+        if ((TrapFrame->SegCs & MODE_MASK) != KernelMode)
+            KiRestoreUserLegacyFloatingState(&Context->FltSave);
+
+        /* A reserved bit makes LDMXCSR fault on the way out, in kernel mode */
+        TrapFrame->MxCsr = Context->MxCsr & KiMxCsrMask;
         TrapFrame->Xmm0 = Context->Xmm0;
         TrapFrame->Xmm1 = Context->Xmm1;
         TrapFrame->Xmm2 = Context->Xmm2;
@@ -106,7 +111,8 @@ KeContextToTrapFrame(IN PCONTEXT Context,
                 TrapFrame->SegCs = (KGDT64_R3_CMCODE | RPL_MASK);
             }
 
-            TrapFrame->SegSs = Context->SegSs;
+            /* User mode has one stack selector for both code selectors (an invalid one makes IRETQ fault in kernel mode) */
+            TrapFrame->SegSs = KGDT64_R3_DATA | RPL_MASK;
 
             /* Set valid EFLAGS */
             TrapFrame->EFlags &= EFLAGS_USER_SANITIZE;
@@ -209,6 +215,10 @@ KeTrapFrameToContext(IN PKTRAP_FRAME TrapFrame,
     /* Handle floating point registers */
     if (ContextFlags & CONTEXT_FLOATING_POINT)
     {
+        if ((TrapFrame->SegCs & MODE_MASK) != KernelMode)
+            KiCaptureUserLegacyFloatingState(&Context->FltSave);
+
+        Context->FltSave.MxCsr = TrapFrame->MxCsr;
         Context->MxCsr = TrapFrame->MxCsr;
         Context->Xmm0 = TrapFrame->Xmm0;
         Context->Xmm1 = TrapFrame->Xmm1;

@@ -137,6 +137,45 @@ MouseSafetyOnDrawEnd(
 
 /* SOFTWARE MOUSE POINTER IMPLEMENTATION **************************************/
 
+#ifdef NT6_WDDM_LIBERNT
+/* A driver that keeps the desktop in system memory (cdd) sends to the screen
+ * what each drawing operation changed. The pointer takes several of them, and
+ * the screen would show the pointer half drawn: it is sent once, at the end. */
+static
+VOID
+IntBeginMousePointerBatch(
+    _Inout_ PDEVOBJ *ppdev,
+    _In_ SURFOBJ *pso)
+{
+    PSURFACE psurf = CONTAINING_RECORD(pso, SURFACE, SurfObj);
+
+    if (ppdev->pSurface == psurf &&
+        pso->iType == STYPE_BITMAP &&
+        (psurf->flags & HOOK_SYNCHRONIZE) &&
+        ppdev->DriverFunctions.SynchronizeSurface)
+    {
+        ppdev->Pointer.psoCursorBatch = pso;
+    }
+}
+
+static
+VOID
+IntEndMousePointerBatch(
+    _Inout_ PDEVOBJ *ppdev)
+{
+    SURFOBJ *pso = ppdev->Pointer.psoCursorBatch;
+
+    if (pso)
+    {
+        ppdev->Pointer.psoCursorBatch = NULL;
+        ppdev->DriverFunctions.SynchronizeSurface(pso, NULL, DSS_FLUSH_EVENT);
+    }
+}
+#else
+#define IntBeginMousePointerBatch(ppdev, pso)
+#define IntEndMousePointerBatch(ppdev)
+#endif
+
 VOID
 NTAPI
 IntHideMousePointer(
@@ -491,6 +530,7 @@ EngSetPointerShape(
     }
 
     /* Hide mouse pointer */
+    IntBeginMousePointerBatch(ppdev, pso);
     IntHideMousePointer(ppdev, pso);
 
     /* Free old color bitmap */
@@ -521,6 +561,7 @@ EngSetPointerShape(
     if (psoMask == NULL && psoColor == NULL)
     {
         /* We're done */
+        IntEndMousePointerBatch(ppdev);
         return SPS_ACCEPT_NOEXCLUDE;
     }
 
@@ -553,6 +594,7 @@ EngSetPointerShape(
         prcl->left = prcl->top = prcl->right = prcl->bottom = -1;
     }
 
+    IntEndMousePointerBatch(ppdev);
     return SPS_ACCEPT_NOEXCLUDE;
 
 failure:
@@ -588,6 +630,7 @@ EngMovePointer(
 
     pgp = &ppdev->Pointer;
 
+    IntBeginMousePointerBatch(ppdev, pso);
     IntHideMousePointer(ppdev, pso);
 
     ppdev->ptlPointer.x = x;
@@ -608,6 +651,8 @@ EngMovePointer(
     {
         prcl->left = prcl->top = prcl->right = prcl->bottom = -1;
     }
+
+    IntEndMousePointerBatch(ppdev);
 }
 
 ULONG

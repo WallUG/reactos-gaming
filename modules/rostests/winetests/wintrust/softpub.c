@@ -269,6 +269,71 @@ static void testInitialize(SAFE_PROVIDER_FUNCTIONS *funcs, GUID *actionID)
     }
 }
 
+#ifdef __REACTOS__
+static WCHAR unsigned_notepad_path[MAX_PATH];
+
+static BOOL strip_pe_signature(HANDLE file)
+{
+    IMAGE_DOS_HEADER dos;
+    IMAGE_FILE_HEADER header;
+    IMAGE_DATA_DIRECTORY dir;
+    DWORD signature, done, offset;
+    WORD magic;
+
+    if (!ReadFile(file, &dos, sizeof(dos), &done, NULL) || done != sizeof(dos))
+        return FALSE;
+    if (SetFilePointer(file, dos.e_lfanew, NULL, FILE_BEGIN) == INVALID_SET_FILE_POINTER)
+        return FALSE;
+    if (!ReadFile(file, &signature, sizeof(signature), &done, NULL) || done != sizeof(signature) ||
+        !ReadFile(file, &header, sizeof(header), &done, NULL) || done != sizeof(header) ||
+        !ReadFile(file, &magic, sizeof(magic), &done, NULL) || done != sizeof(magic))
+        return FALSE;
+    offset = dos.e_lfanew + sizeof(signature) + sizeof(header) +
+             (magic == IMAGE_NT_OPTIONAL_HDR64_MAGIC ? FIELD_OFFSET(IMAGE_OPTIONAL_HEADER64, DataDirectory) :
+                                                       FIELD_OFFSET(IMAGE_OPTIONAL_HEADER32, DataDirectory)) +
+             IMAGE_DIRECTORY_ENTRY_SECURITY * sizeof(IMAGE_DATA_DIRECTORY);
+    if (SetFilePointer(file, offset, NULL, FILE_BEGIN) == INVALID_SET_FILE_POINTER ||
+        !ReadFile(file, &dir, sizeof(dir), &done, NULL) || done != sizeof(dir))
+        return FALSE;
+    if (!dir.VirtualAddress)
+        return TRUE;
+    if (SetFilePointer(file, dir.VirtualAddress, NULL, FILE_BEGIN) == INVALID_SET_FILE_POINTER ||
+        !SetEndOfFile(file))
+        return FALSE;
+    memset(&dir, 0, sizeof(dir));
+    if (SetFilePointer(file, offset, NULL, FILE_BEGIN) == INVALID_SET_FILE_POINTER)
+        return FALSE;
+    return WriteFile(file, &dir, sizeof(dir), &done, NULL) && done == sizeof(dir);
+}
+
+static BOOL create_unsigned_copy(const WCHAR *source)
+{
+    WCHAR temp_path[MAX_PATH];
+    HANDLE file;
+    BOOL ret;
+
+    if (!GetTempPathW(ARRAY_SIZE(temp_path), temp_path) ||
+        !GetTempFileNameW(temp_path, L"unp", 0, unsigned_notepad_path))
+        return FALSE;
+    if (!CopyFileW(source, unsigned_notepad_path, FALSE))
+    {
+        DeleteFileW(unsigned_notepad_path);
+        unsigned_notepad_path[0] = 0;
+        return FALSE;
+    }
+    file = CreateFileW(unsigned_notepad_path, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+    ret = file != INVALID_HANDLE_VALUE && strip_pe_signature(file);
+    if (file != INVALID_HANDLE_VALUE)
+        CloseHandle(file);
+    if (!ret)
+    {
+        DeleteFileW(unsigned_notepad_path);
+        unsigned_notepad_path[0] = 0;
+    }
+    return ret;
+}
+#endif
+
 static void getNotepadPath(WCHAR *notepadPathW, DWORD size)
 {
     static const CHAR notepad[] = "\\notepad.exe";
@@ -278,6 +343,14 @@ static void getNotepadPath(WCHAR *notepadPathW, DWORD size)
     GetWindowsDirectoryA(notepadPath, MAX_PATH);
     lstrcatA(notepadPath, notepad);
     MultiByteToWideChar(CP_ACP, 0, notepadPath, -1, notepadPathW, size);
+#ifdef __REACTOS__
+    /* The image may embed a signature in notepad.exe: use a copy without it. */
+    if (!unsigned_notepad_path[0])
+        ok(create_unsigned_copy(notepadPathW), "failed to create an unsigned copy of %s: %lu\n",
+           wine_dbgstr_w(notepadPathW), GetLastError());
+    if (unsigned_notepad_path[0])
+        lstrcpynW(notepadPathW, unsigned_notepad_path, size);
+#endif
 }
 
 /* Creates a test file and returns a handle to it.  The file's path is returned
@@ -656,7 +729,7 @@ static void test_provider_funcs(void)
 #define RVA_IDATA 0x3000
 #define FILE_TOTAL 0x600
 #define RVA_TOTAL 0x4000
-#include <pshpack1.h>
+#pragma pack(push,1)
 struct Imports {
     IMAGE_IMPORT_DESCRIPTOR descriptors[2];
     IMAGE_THUNK_DATA32 original_thunks[2];
@@ -735,7 +808,7 @@ static struct _PeImage {
     /* final alignment */
     {0}
 };
-#include <poppack.h>
+#pragma pack(pop)
 
 static void test_sip_create_indirect_data(void)
 {
@@ -832,6 +905,7 @@ static void test_wintrust(void)
     LONG r;
     HRESULT hr;
     WCHAR pathW[MAX_PATH];
+    CRYPT_PROVIDER_DATA *prov_data;
 
     memset(&wtd, 0, sizeof(wtd));
     wtd.cbStruct = sizeof(wtd);
@@ -867,10 +941,30 @@ static void test_wintrust(void)
     ok(r == S_OK, "WinVerifyTrust failed: %08lx\n", r);
     wtd.dwStateAction = WTD_STATEACTION_VERIFY;
     SetLastError(0xdeadbeef);
+    wtd.hWVTStateData = NULL;
     hr = WinVerifyTrustEx(INVALID_HANDLE_VALUE, &generic_action_v2, &wtd);
     ok(hr == GetLastError(), "expected %08lx, got %08lx\n", GetLastError(), hr);
     ok(hr == TRUST_E_NOSIGNATURE || hr == CRYPT_E_FILE_ERROR,
      "expected TRUST_E_NOSIGNATURE or CRYPT_E_FILE_ERROR, got %08lx\n", hr);
+    prov_data = WTHelperProvDataFromStateData(wtd.hWVTStateData);
+    ok(!!prov_data, "got NULL.\n");
+    ok(prov_data->hWndParent == INVALID_HANDLE_VALUE, "got %p.\n", prov_data->hWndParent);
+    wtd.dwStateAction = WTD_STATEACTION_CLOSE;
+    SetLastError(0xdeadbeef);
+    r = WinVerifyTrust(INVALID_HANDLE_VALUE, &generic_action_v2, &wtd);
+    ok(GetLastError() == 0xdeadbeef, "expected 0xdeadbeef, got %08lx\n", GetLastError());
+    ok(r == S_OK, "WinVerifyTrust failed: %08lx\n", r);
+
+    wtd.dwStateAction = WTD_STATEACTION_VERIFY;
+    SetLastError(0xdeadbeef);
+    wtd.hWVTStateData = NULL;
+    hr = WinVerifyTrustEx(NULL, &generic_action_v2, &wtd);
+    ok(hr == GetLastError(), "expected %08lx, got %08lx\n", GetLastError(), hr);
+    ok(hr == TRUST_E_NOSIGNATURE || hr == CRYPT_E_FILE_ERROR,
+     "expected TRUST_E_NOSIGNATURE or CRYPT_E_FILE_ERROR, got %08lx\n", hr);
+    prov_data = WTHelperProvDataFromStateData(wtd.hWVTStateData);
+    ok(!!prov_data, "got NULL.\n");
+    ok(!prov_data->hWndParent, "got %p.\n", prov_data->hWndParent);
     wtd.dwStateAction = WTD_STATEACTION_CLOSE;
     SetLastError(0xdeadbeef);
     r = WinVerifyTrust(INVALID_HANDLE_VALUE, &generic_action_v2, &wtd);
@@ -1892,6 +1986,84 @@ static void test_multiple_signatures(void)
     DeleteFileW(pathW);
 }
 
+static void check_no_ie4_chain_signer(CRYPT_PROVIDER_SGNR *sgnr, BOOL no_ie4_chain)
+{
+    ok(sgnr->pChainContext != NULL, "got no chain context\n");
+    ok(sgnr->csCertChain >= 1, "got %lu certificates\n", sgnr->csCertChain);
+    if (!sgnr->pChainContext || !sgnr->csCertChain) return;
+    if (no_ie4_chain)
+    {
+        ok(sgnr->csCertChain == 1, "got %lu certificates\n", sgnr->csCertChain);
+        ok(!sgnr->pasCertChain[0].dwConfidence, "got confidence %#lx\n", sgnr->pasCertChain[0].dwConfidence);
+        ok(!sgnr->pasCertChain[0].pChainElement, "got chain element %p\n", sgnr->pasCertChain[0].pChainElement);
+    }
+    else
+    {
+        ok(sgnr->csCertChain == sgnr->pChainContext->rgpChain[0]->cElement, "got %lu certificates, %lu elements\n",
+           sgnr->csCertChain, sgnr->pChainContext->rgpChain[0]->cElement);
+        ok(sgnr->pasCertChain[0].dwConfidence != 0, "got confidence 0\n");
+        ok(sgnr->pasCertChain[0].pChainElement == sgnr->pChainContext->rgpChain[0]->rgpElement[0],
+           "got chain element %p\n", sgnr->pasCertChain[0].pChainElement);
+    }
+}
+
+static void test_no_ie4_chain_flag(void)
+{
+    static GUID WVTPolicyGUID = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+    WINTRUST_FILE_INFO file_info = { sizeof(file_info) };
+    WINTRUST_SIGNATURE_SETTINGS settings = { sizeof(settings) };
+    WINTRUST_DATA data = { sizeof(data) };
+    CRYPT_PROVIDER_DATA *prov;
+    CRYPT_PROVIDER_SGNR *sgnr;
+    WCHAR pathW[MAX_PATH];
+    DWORD written, i;
+    HANDLE file;
+    BOOL bret;
+
+    file = create_temp_file(pathW);
+    ok(file != INVALID_HANDLE_VALUE, "Failed to create temporary file.\n");
+    bret = WriteFile(file, self_signed_3certs, sizeof(self_signed_3certs), &written, NULL);
+    ok(bret, "Failed, err %lu.\n", GetLastError());
+    CloseHandle(file);
+
+    file_info.pcwszFilePath = pathW;
+    data.dwUIChoice = WTD_UI_NONE;
+    data.fdwRevocationChecks = WTD_REVOKE_NONE;
+    data.dwUnionChoice = WTD_CHOICE_FILE;
+    data.pFile = &file_info;
+    data.pSignatureSettings = &settings;
+    settings.dwFlags = WSS_VERIFY_SPECIFIC;
+    settings.dwIndex = 0;
+    for (i = 0; i < 2; i++)
+    {
+        winetest_push_context("%s", i ? "WTD_NO_IE4_CHAIN_FLAG" : "no flags");
+        data.dwStateAction = WTD_STATEACTION_VERIFY;
+        data.hWVTStateData = NULL;
+        data.dwProvFlags = i ? WTD_NO_IE4_CHAIN_FLAG : 0;
+        WinVerifyTrust(NULL, &WVTPolicyGUID, &data);
+        prov = (CRYPT_PROVIDER_DATA *)data.hWVTStateData;
+        ok(prov != NULL, "got no state data\n");
+        if (prov && prov->csSigners)
+        {
+            sgnr = &prov->pasSigners[0];
+            check_no_ie4_chain_signer(sgnr, i);
+            ok(sgnr->csCounterSigners == 1, "got %lu counter signers\n", sgnr->csCounterSigners);
+            if (sgnr->csCounterSigners)
+            {
+                winetest_push_context("counter signer");
+                ok(sgnr->pasCounterSigners[0].pChainContext &&
+                   sgnr->pasCounterSigners[0].pChainContext->rgpChain[0]->cElement > 1, "got a one element chain\n");
+                check_no_ie4_chain_signer(&sgnr->pasCounterSigners[0], i);
+                winetest_pop_context();
+            }
+        }
+        data.dwStateAction = WTD_STATEACTION_CLOSE;
+        WinVerifyTrust(NULL, &WVTPolicyGUID, &data);
+        winetest_pop_context();
+    }
+    DeleteFileW(pathW);
+}
+
 static BOOL (WINAPI *pCryptCATAdminCalcHashFromFileHandle)(HANDLE,DWORD*,BYTE*,DWORD);
 
 static void test_pe_image_hash(void)
@@ -1934,5 +2106,10 @@ START_TEST(softpub)
     test_wintrust_digest();
     test_get_known_usages();
     test_multiple_signatures();
+    test_no_ie4_chain_flag();
     test_pe_image_hash();
+#ifdef __REACTOS__
+    if (unsigned_notepad_path[0])
+        DeleteFileW(unsigned_notepad_path);
+#endif
 }

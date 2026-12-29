@@ -13,7 +13,6 @@
 #include <mswsock.h>
 
 LPFN_TRANSMITFILE pfnTransmitFile = NULL;
-LPFN_GETACCEPTEXSOCKADDRS pfnGetAcceptExSockaddrs = NULL;
 LPFN_ACCEPTEX pfnAcceptEx = NULL;
 /*
  * @implemented
@@ -68,7 +67,6 @@ AcceptEx(SOCKET ListenSocket,
          LPOVERLAPPED Overlapped)
 {
     GUID AcceptExGUID = WSAID_ACCEPTEX;
-    GUID GetAcceptExSockaddrsGUID = WSAID_GETACCEPTEXSOCKADDRS;
     DWORD cbBytesReturned;
 
     if (WSAIoctl(ListenSocket,
@@ -81,20 +79,6 @@ AcceptEx(SOCKET ListenSocket,
                  NULL,
                  NULL) == SOCKET_ERROR)
     {
-        return FALSE;
-    }
-
-    if (WSAIoctl(ListenSocket,
-                 SIO_GET_EXTENSION_FUNCTION_POINTER,
-                 &GetAcceptExSockaddrsGUID,
-                 sizeof(GetAcceptExSockaddrsGUID),
-                 &pfnGetAcceptExSockaddrs,
-                 sizeof(pfnGetAcceptExSockaddrs),
-                 &cbBytesReturned,
-                 NULL,
-                 NULL) == SOCKET_ERROR)
-    {
-        pfnAcceptEx = NULL;
         return FALSE;
     }
 
@@ -123,16 +107,19 @@ GetAcceptExSockaddrs(PVOID OutputBuffer,
                      LPSOCKADDR* RemoteSockaddr,
                      LPINT RemoteSockaddrLength)
 {
-    if (pfnGetAcceptExSockaddrs)
-    {
-        pfnGetAcceptExSockaddrs(OutputBuffer,
-                                ReceiveDataLength,
-                                LocalAddressLength,
-                                RemoteAddressLength,
-                                LocalSockaddr,
-                                LocalSockaddrLength,
-                                RemoteSockaddr,
-                                RemoteSockaddrLength);
-    }
+    /* The caller may have asked winsock for AcceptEx, without the one of this
+     * library: there is no socket to ask here. AFD leaves the length of each
+     * address before it (WriteAcceptAddress). */
+    PCHAR Buffer = (PCHAR)OutputBuffer + ReceiveDataLength;
+
+    UNREFERENCED_PARAMETER(RemoteAddressLength);
+
+    *LocalSockaddrLength = *(PINT)Buffer;
+    *LocalSockaddr = (LPSOCKADDR)(Buffer + sizeof(INT));
+
+    Buffer += LocalAddressLength;
+
+    *RemoteSockaddrLength = *(PINT)Buffer;
+    *RemoteSockaddr = (LPSOCKADDR)(Buffer + sizeof(INT));
 }
 /* EOF */

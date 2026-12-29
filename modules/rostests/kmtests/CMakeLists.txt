@@ -4,14 +4,18 @@ include_directories(include)
 #
 # subdirectories containing special-purpose drivers
 #
+add_subdirectory(dxgkrnl)
 add_subdirectory(example)
 add_subdirectory(fltmgr)
 add_subdirectory(hidparse)
 add_subdirectory(kernel32)
+add_subdirectory(ksecdd)
 add_subdirectory(ntos_cc)
 add_subdirectory(ntos_io)
+add_subdirectory(ntos_ke)
 add_subdirectory(ntos_mm)
 add_subdirectory(ntos_po)
+add_subdirectory(ntos_ps)
 add_subdirectory(tcpip)
 
 list(APPEND COMMON_SOURCE
@@ -109,6 +113,7 @@ list(APPEND KMTEST_DRV_SOURCE
     ntos_ob/ObType.cpp
     ntos_ob/ObTypes.cpp
     ntos_ob/ObWait.c
+    ntos_ps/PsGetVersion.c
     ntos_ps/PsNotify.c
     ntos_ps/PsQuota.c
     ntos_se/SeHelpers.c
@@ -135,7 +140,7 @@ set_module_type(kmtest_drv kernelmodedriver)
 target_link_libraries(kmtest_drv kmtest_printf chkstk memcmp ntoskrnl_vista ${PSEH_LIB})
 add_importlibs(kmtest_drv ntoskrnl hal)
 add_dependencies(kmtest_drv bugcodes xdk)
-target_compile_definitions(kmtest_drv PRIVATE KMT_KERNEL_MODE NTDDI_VERSION=NTDDI_WS03SP1)
+target_compile_definitions(kmtest_drv PRIVATE KMT_KERNEL_MODE NTDDI_VERSION=${REACTOS_TARGET_NTDDI})
 #add_pch(kmtest_drv include/kmt_test.h)
 add_rostests_file(TARGET kmtest_drv)
 
@@ -159,6 +164,7 @@ list(APPEND KMTEST_SOURCE
     kmtest/support.c
     kmtest/testlist.c
 
+    dxgkrnl/DxgKrnlHandshake_user.c
     example/Example_user.c
 
     fltmgr/fltmgr_load/fltmgr_user.c
@@ -167,6 +173,7 @@ list(APPEND KMTEST_SOURCE
     hidparse/HidP_user.c
     kernel32/FileAttributes_user.c
     kernel32/FindFile_user.c
+    ksecdd/KsecBCrypt_user.c
     ntos_cc/CcCopyRead_user.c
     ntos_cc/CcCopyWrite_user.c
     ntos_cc/CcMapData_user.c
@@ -185,11 +192,33 @@ list(APPEND KMTEST_SOURCE
 
     kmtest/kmtest.rc)
 
+# The processor numbering, processor group, processor node, thread affinity,
+# processor relationship, processor change callback, target processor DPC and
+# extended processor state tests need the kernel exports of the Vista set.
+if (DLL_EXPORT_VERSION GREATER_EQUAL 0x600)
+    list(APPEND KMTEST_SOURCE
+        ntos_ke/KeProcessorNumber_user.c
+        ntos_ke/KeProcessorGroup_user.c
+        ntos_ke/KeProcessorNode_user.c
+        ntos_ke/KeThreadAffinity_user.c
+        ntos_ke/KeLogicalProcessorRelationship_user.c
+        ntos_ke/KeProcessorChangeCallback_user.c
+        ntos_ke/KeTargetProcessorDpc_user.c
+        ntos_ke/KeExtendedProcessorState_user.c
+        ntos_ps/PsProcessLayout_user.c)
+endif()
+
 add_executable(kmtest ${KMTEST_SOURCE})
 set_module_type(kmtest win32cui)
 target_link_libraries(kmtest ${PSEH_LIB})
 add_importlibs(kmtest fltlib advapi32 ws2_32 msvcrt kernel32 ntdll)
-target_compile_definitions(kmtest PRIVATE KMT_USER_MODE NTDDI_VERSION=NTDDI_WS03SP1)
+target_compile_definitions(kmtest PRIVATE KMT_USER_MODE NTDDI_VERSION=${REACTOS_TARGET_NTDDI})
+# The processor numbering, processor group, processor node, thread affinity,
+# processor relationship, processor change callback, target processor DPC and
+# extended processor state tests need the kernel exports of the Vista set.
+if (DLL_EXPORT_VERSION GREATER_EQUAL 0x600)
+    target_compile_definitions(kmtest PRIVATE KMT_KE_PROCESSOR_NUMBER_TEST KMT_KE_PROCESSOR_GROUP_TEST KMT_KE_PROCESSOR_NODE_TEST KMT_KE_THREAD_AFFINITY_TEST KMT_KE_LOGICAL_PROCESSOR_RELATIONSHIP_TEST KMT_KE_PROCESSOR_CHANGE_CALLBACK_TEST KMT_KE_TARGET_PROCESSOR_DPC_TEST KMT_KE_EXTENDED_PROCESSOR_STATE_TEST KMT_PS_PROCESS_LAYOUT_TEST)
+endif()
 #add_pch(kmtest include/kmt_test.h)
 add_rostests_file(TARGET kmtest)
 

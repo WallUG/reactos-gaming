@@ -482,6 +482,36 @@ IopInitiatePnpIrp(IN PDEVICE_OBJECT DeviceObject,
                   IN PIO_STACK_LOCATION Stack OPTIONAL)
 {
     IO_STACK_LOCATION IoStackLocation;
+    PDRIVER_OBJECT DriverObject;
+
+    DriverObject = NULL;
+    _SEH2_TRY
+    {
+        DriverObject = DeviceObject->DriverObject;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        DriverObject = NULL;
+    }
+    _SEH2_END;
+    if (!DriverObject)
+    {
+        IoStatusBlock->Status = STATUS_NO_SUCH_DEVICE;
+        IoStatusBlock->Information = 0;
+        return STATUS_NO_SUCH_DEVICE;
+    }
+    _SEH2_TRY
+    {
+        volatile PVOID Dispatch = (PVOID)DriverObject->MajorFunction[IRP_MJ_PNP];
+        (void)Dispatch;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        IoStatusBlock->Status = STATUS_NO_SUCH_DEVICE;
+        IoStatusBlock->Information = 0;
+        return STATUS_NO_SUCH_DEVICE;
+    }
+    _SEH2_END;
 
     /* Fill out the stack information */
     RtlZeroMemory(&IoStackLocation, sizeof(IO_STACK_LOCATION));
@@ -1547,9 +1577,31 @@ IoGetDeviceProperty(IN PDEVICE_OBJECT DeviceObject,
             PIP_REGISTRY_DATA(REGSTR_VAL_CONFIGFLAGS, REG_DWORD);
             break;
         case DevicePropertyResourceRequirements:
-            PIP_UNIMPLEMENTED();
+        {
+            /* Los requisitos de recursos que el PnP calculo para el
+               dispositivo. Un driver de display los necesita para saber que
+               recursos espera. */
+            PCM_RESOURCE_LIST Requirements = DeviceNode->ResourceList;
+
+            if (!Requirements)
+                return STATUS_NOT_SUPPORTED;
+
+            PIP_RETURN_DATA(PnpDetermineResourceListSize(Requirements), Requirements);
+            break;
+        }
         case DevicePropertyAllocatedResources:
-            PIP_UNIMPLEMENTED();
+        {
+            /* Los recursos traducidos (los que el dispositivo tiene de
+               verdad: sus BAR, sus IRQ, sus puertos). Es lo que necesita un
+               miniport de display para trabajar con su hardware. */
+            PCM_RESOURCE_LIST Resources = DeviceNode->ResourceListTranslated;
+
+            if (!Resources)
+                return STATUS_NOT_SUPPORTED;
+
+            PIP_RETURN_DATA(PnpDetermineResourceListSize(Resources), Resources);
+            break;
+        }
         default:
             return STATUS_INVALID_PARAMETER_2;
     }

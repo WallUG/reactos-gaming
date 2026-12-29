@@ -4,6 +4,10 @@
  * FILE:            ntoskrnl/config/cmse.c
  * PURPOSE:         Configuration Manager - Security Subsystem Interface
  * PROGRAMMERS:     Alex Ionescu (alex.ionescu@reactos.org)
+ *                  Copyright 2026 Ahmed ARIF <arif.ing@outlook.com>
+ *
+ * The code that stores the descriptors in the hive comes from LiberNT
+ * (ntos/config/cmkeysecurity.c, GPL-3.0-or-later).
  */
 
 /* INCLUDES ******************************************************************/
@@ -13,6 +17,9 @@
 #include "debug.h"
 
 /* GLOBALS *******************************************************************/
+
+/* What a hive allows when nothing in it says otherwise */
+static PSECURITY_DESCRIPTOR CmpDefaultSecurityDescriptor;
 
 /* FUNCTIONS *****************************************************************/
 
@@ -136,106 +143,351 @@ CmpHiveRootSecurityDescriptor(VOID)
     return SecurityDescriptor;
 }
 
+/*
+ * The hives that setup makes have no security cells, and most keys are created
+ * without asking for a descriptor. A key without its own cell obeys the closest
+ * key above it that has one, and in the end this descriptor.
+ */
+static
+PSECURITY_DESCRIPTOR
+CmpGetDefaultSecurityDescriptor(VOID)
+{
+    PSECURITY_DESCRIPTOR Absolute, Relative;
+    ULONG Length = 0;
+    NTSTATUS Status;
+
+    if (CmpDefaultSecurityDescriptor) return CmpDefaultSecurityDescriptor;
+
+    Absolute = CmpHiveRootSecurityDescriptor();
+    RtlSetOwnerSecurityDescriptor(Absolute, SeAliasAdminsSid, FALSE);
+    RtlSetGroupSecurityDescriptor(Absolute, SeLocalSystemSid, FALSE);
+
+    RtlAbsoluteToSelfRelativeSD(Absolute, NULL, &Length);
+    Relative = ExAllocatePoolWithTag(PagedPool, Length, TAG_CMSD);
+    if (!Relative)
+    {
+        ExFreePoolWithTag(Absolute, TAG_CMSD);
+        return NULL;
+    }
+
+    Status = RtlAbsoluteToSelfRelativeSD(Absolute, Relative, &Length);
+    ASSERT(NT_SUCCESS(Status));
+    ExFreePoolWithTag(Absolute, TAG_CMSD);
+
+    /* Another thread may have been faster */
+    if (InterlockedCompareExchangePointer(&CmpDefaultSecurityDescriptor, Relative, NULL))
+        ExFreePoolWithTag(Relative, TAG_CMSD);
+
+    return CmpDefaultSecurityDescriptor;
+}
+
+VOID
+NTAPI
+CmpLockHiveSecurity(
+    _In_ PHHIVE Hive)
+{
+    PCMHIVE CmHive = CONTAINING_RECORD(Hive, CMHIVE, Hive);
+
+    KeEnterCriticalRegion();
+    ExAcquirePushLockExclusive(&CmHive->SecurityLock);
+    CmHive->HiveSecurityLockOwner = KeGetCurrentThread();
+}
+
+VOID
+NTAPI
+CmpUnlockHiveSecurity(
+    _In_ PHHIVE Hive)
+{
+    PCMHIVE CmHive = CONTAINING_RECORD(Hive, CMHIVE, Hive);
+
+    ASSERT(CmHive->HiveSecurityLockOwner == KeGetCurrentThread());
+    CmHive->HiveSecurityLockOwner = NULL;
+    ExReleasePushLockExclusive(&CmHive->SecurityLock);
+    KeLeaveCriticalRegion();
+}
+
+/*
+ * What a key says about access. It is valid while the security of its hive is
+ * locked. Stored tells whether the key, or one above it, has its own cell. With
+ * the lock shared, NULL also means that the cell is not in the cache yet.
+ */
+static
+PSECURITY_DESCRIPTOR
+CmpGetKeySecurityDescriptor(
+    _In_ PCM_KEY_CONTROL_BLOCK Kcb,
+    _In_ BOOLEAN Exclusive,
+    _Out_opt_ PBOOLEAN Stored)
+{
+    PCM_KEY_SECURITY_CACHE Cached;
+    PHHIVE Hive = Kcb->KeyHive;
+    PCMHIVE CmHive = CONTAINING_RECORD(Hive, CMHIVE, Hive);
+    HCELL_INDEX Security;
+    PCM_KEY_NODE Node;
+
+    if (Stored) *Stored = FALSE;
+
+    /* The keys above the root belong to another hive, with its own lock */
+    for (; Kcb && (Kcb->KeyHive == Hive); Kcb = Kcb->ParentKcb)
+    {
+        /* A deleted key gave its cells back */
+        if (Kcb->Delete || (Kcb->KeyCell == HCELL_NIL)) continue;
+
+        Node = (PCM_KEY_NODE)HvGetCell(Hive, Kcb->KeyCell);
+        if (!Node) continue;
+        Security = Node->Security;
+        HvReleaseCell(Hive, Kcb->KeyCell);
+
+        /* The node that links to another hive says nothing */
+        if ((Security == HCELL_NIL) || (Kcb->Flags & KEY_HIVE_EXIT)) continue;
+
+        Cached = Exclusive ? CmpGetSecurityCacheEntry(CmHive, Security) :
+                             CmpLookupSecurityCache(CmHive, Security);
+        if (!Cached)
+        {
+            /* A hive file can say anything. Skip the cells that are not valid. */
+            if (Exclusive) continue;
+            return NULL;
+        }
+
+        if (Stored) *Stored = TRUE;
+        return (PSECURITY_DESCRIPTOR)&Cached->Descriptor;
+    }
+
+    return CmpGetDefaultSecurityDescriptor();
+}
+
+/* The same for those who only read it. If there is one, CmpReleaseKeySecurity goes after. */
+static
+PSECURITY_DESCRIPTOR
+CmpAcquireKeySecurity(
+    _In_ PCM_KEY_CONTROL_BLOCK Kcb,
+    _Out_opt_ PBOOLEAN Stored)
+{
+    PCMHIVE CmHive = CONTAINING_RECORD(Kcb->KeyHive, CMHIVE, Hive);
+    PSECURITY_DESCRIPTOR Descriptor;
+
+    KeEnterCriticalRegion();
+    ExAcquirePushLockShared(&CmHive->SecurityLock);
+    Descriptor = CmpGetKeySecurityDescriptor(Kcb, FALSE, Stored);
+    if (Descriptor) return Descriptor;
+    ExReleasePushLock(&CmHive->SecurityLock);
+
+    /* The first one that reads a cell has to put it in the cache */
+    ExAcquirePushLockExclusive(&CmHive->SecurityLock);
+    Descriptor = CmpGetKeySecurityDescriptor(Kcb, TRUE, Stored);
+    if (Descriptor) return Descriptor;
+    ExReleasePushLock(&CmHive->SecurityLock);
+    KeLeaveCriticalRegion();
+    return NULL;
+}
+
+static
+VOID
+CmpReleaseKeySecurity(
+    _In_ PCM_KEY_CONTROL_BLOCK Kcb)
+{
+    ExReleasePushLock(&CONTAINING_RECORD(Kcb->KeyHive, CMHIVE, Hive)->SecurityLock);
+    KeLeaveCriticalRegion();
+}
+
+/*
+ * Keys that say the same about who may touch them share one cell, so the list
+ * of security cells is searched before a new one is made.
+ */
+static
+HCELL_INDEX
+CmpFindOrCreateSecurityCell(
+    _In_ PHHIVE Hive,
+    _In_ HSTORAGE_TYPE StorageType,
+    _In_ HCELL_INDEX Anchor,
+    _In_reads_bytes_(Length) PVOID Descriptor,
+    _In_ ULONG Length)
+{
+    PCMHIVE CmHive = CONTAINING_RECORD(Hive, CMHIVE, Hive);
+    PCM_KEY_SECURITY Security, Neighbour;
+    HCELL_INDEX Cell;
+
+    Cell = CmpFindSecurityCellByDescriptor(CmHive, StorageType, Descriptor, Length);
+    if (Cell != HCELL_NIL)
+    {
+        Security = (PCM_KEY_SECURITY)HvGetCell(Hive, Cell);
+        if (!Security || !HvMarkCellDirty(Hive, Cell, FALSE)) return HCELL_NIL;
+
+        Security->ReferenceCount++;
+        HvReleaseCell(Hive, Cell);
+        return Cell;
+    }
+
+    /* The volatile cells do not survive, so the others cannot point to them */
+    if ((Anchor != HCELL_NIL) && (HvGetCellType(Anchor) != (ULONG)StorageType))
+        Anchor = HCELL_NIL;
+
+    if ((Anchor != HCELL_NIL) && !HvMarkCellDirty(Hive, Anchor, FALSE))
+        return HCELL_NIL;
+
+    Cell = HvAllocateCell(Hive,
+                          FIELD_OFFSET(CM_KEY_SECURITY, Descriptor) + Length,
+                          StorageType,
+                          HCELL_NIL);
+    if (Cell == HCELL_NIL) return HCELL_NIL;
+
+    Security = (PCM_KEY_SECURITY)HvGetCell(Hive, Cell);
+    ASSERT(Security);
+    Security->Signature = CM_KEY_SECURITY_SIGNATURE;
+    Security->Reserved = 0;
+    Security->Flink = Security->Blink = Cell;
+    Security->ReferenceCount = 1;
+    Security->DescriptorLength = Length;
+    RtlCopyMemory(&Security->Descriptor, Descriptor, Length);
+
+    if (Anchor != HCELL_NIL)
+    {
+        Neighbour = (PCM_KEY_SECURITY)HvGetCell(Hive, Anchor);
+        ASSERT(Neighbour);
+        Security->Flink = Neighbour->Flink;
+        Security->Blink = Anchor;
+        Neighbour->Flink = Cell;
+        HvReleaseCell(Hive, Anchor);
+
+        Neighbour = (PCM_KEY_SECURITY)HvGetCell(Hive, Security->Flink);
+        ASSERT(Neighbour);
+        HvMarkCellDirty(Hive, Security->Flink, FALSE);
+        Neighbour->Blink = Cell;
+        HvReleaseCell(Hive, Security->Flink);
+    }
+
+    HvReleaseCell(Hive, Cell);
+
+    /* The next key that says the same finds it here */
+    CmpGetSecurityCacheEntry(CmHive, Cell);
+    return Cell;
+}
+
+/* The list of security cells of a hive starts in its root key, which gets its cell now if it has none */
+static
+HCELL_INDEX
+CmpHiveSecurityAnchor(
+    _In_ PHHIVE Hive)
+{
+    HCELL_INDEX RootCell = Hive->BaseBlock->RootCell;
+    PSECURITY_DESCRIPTOR Descriptor;
+    PCM_KEY_NODE Root;
+    HCELL_INDEX Anchor;
+
+    if (RootCell == HCELL_NIL) return HCELL_NIL;
+
+    Root = (PCM_KEY_NODE)HvGetCell(Hive, RootCell);
+    if (!Root) return HCELL_NIL;
+
+    if (Root->Security == HCELL_NIL)
+    {
+        Descriptor = CmpGetDefaultSecurityDescriptor();
+        if (Descriptor && HvMarkCellDirty(Hive, RootCell, FALSE))
+        {
+            Root->Security = CmpFindOrCreateSecurityCell(Hive,
+                                                         HvGetCellType(RootCell),
+                                                         HCELL_NIL,
+                                                         Descriptor,
+                                                         RtlLengthSecurityDescriptor(Descriptor));
+        }
+    }
+
+    Anchor = Root->Security;
+    HvReleaseCell(Hive, RootCell);
+    return Anchor;
+}
+
+static
+NTSTATUS
+CmpAttachSecurityCell(
+    _In_ PHHIVE Hive,
+    _In_ HCELL_INDEX KeyCell,
+    _In_ PSECURITY_DESCRIPTOR Descriptor)
+{
+    HCELL_INDEX OldCell, NewCell;
+    PCM_KEY_NODE Node;
+
+    if (!HvMarkCellDirty(Hive, KeyCell, FALSE)) return STATUS_NO_LOG_SPACE;
+
+    NewCell = CmpFindOrCreateSecurityCell(Hive,
+                                          HvGetCellType(KeyCell),
+                                          CmpHiveSecurityAnchor(Hive),
+                                          Descriptor,
+                                          RtlLengthSecurityDescriptor(Descriptor));
+    if (NewCell == HCELL_NIL) return STATUS_INSUFFICIENT_RESOURCES;
+
+    /* Allocating a cell can move the others, so the key is only looked at now */
+    Node = (PCM_KEY_NODE)HvGetCell(Hive, KeyCell);
+    ASSERT(Node);
+    OldCell = Node->Security;
+    Node->Security = NewCell;
+    HvReleaseCell(Hive, KeyCell);
+
+    /* It counts one key less, or this very key twice if nothing changed */
+    if (OldCell != HCELL_NIL) CmpDereferenceSecurityCell(Hive, OldCell);
+    return STATUS_SUCCESS;
+}
+
+/* Copies the descriptor of a key to a key of another hive, which nobody else uses yet */
+NTSTATUS
+NTAPI
+CmpCopyKeySecurity(
+    _In_ PHHIVE SourceHive,
+    _In_ HCELL_INDEX SourceCell,
+    _In_ PHHIVE DestinationHive,
+    _In_ HCELL_INDEX DestinationCell)
+{
+    PCM_KEY_SECURITY_CACHE Cached;
+    PSECURITY_DESCRIPTOR Descriptor;
+    HCELL_INDEX Security;
+    PCM_KEY_NODE Node;
+    NTSTATUS Status;
+
+    Node = (PCM_KEY_NODE)HvGetCell(SourceHive, SourceCell);
+    if (!Node) return STATUS_INSUFFICIENT_RESOURCES;
+    Security = Node->Security;
+    HvReleaseCell(SourceHive, SourceCell);
+    if (Security == HCELL_NIL) return STATUS_SUCCESS;
+
+    /* The two hives may be the same one */
+    CmpLockHiveSecurity(SourceHive);
+    Cached = CmpGetSecurityCacheEntry(CONTAINING_RECORD(SourceHive, CMHIVE, Hive), Security);
+    Descriptor = Cached ? ExAllocatePoolWithTag(PagedPool, Cached->DescriptorLength, TAG_CMSD) : NULL;
+    if (Descriptor) RtlCopyMemory(Descriptor, &Cached->Descriptor, Cached->DescriptorLength);
+    CmpUnlockHiveSecurity(SourceHive);
+    if (!Cached) return STATUS_REGISTRY_CORRUPT;
+    if (!Descriptor) return STATUS_INSUFFICIENT_RESOURCES;
+
+    CmpLockHiveSecurity(DestinationHive);
+    Status = CmpAttachSecurityCell(DestinationHive, DestinationCell, Descriptor);
+    CmpUnlockHiveSecurity(DestinationHive);
+
+    ExFreePoolWithTag(Descriptor, TAG_CMSD);
+    return Status;
+}
+
+static
 NTSTATUS
 CmpQuerySecurityDescriptor(IN PCM_KEY_CONTROL_BLOCK Kcb,
                            IN SECURITY_INFORMATION SecurityInformation,
                            OUT PSECURITY_DESCRIPTOR SecurityDescriptor,
                            IN OUT PULONG BufferLength)
 {
-    PISECURITY_DESCRIPTOR_RELATIVE RelSd;
-    ULONG SidSize;
-    ULONG AclSize;
-    ULONG SdSize;
+    PSECURITY_DESCRIPTOR Current;
     NTSTATUS Status;
-    SECURITY_DESCRIPTOR_CONTROL Control = 0;
-    ULONG Owner = 0;
-    ULONG Group = 0;
-    ULONG Dacl = 0;
 
-    DBG_UNREFERENCED_PARAMETER(Kcb);
+    Current = CmpAcquireKeySecurity(Kcb, NULL);
+    if (!Current) return STATUS_INSUFFICIENT_RESOURCES;
 
-    DPRINT("CmpQuerySecurityDescriptor()\n");
-
-    if (SecurityInformation == 0)
-    {
-        return STATUS_ACCESS_DENIED;
-    }
-
-    SidSize = RtlLengthSid(SeWorldSid);
-    RelSd = SecurityDescriptor;
-    SdSize = sizeof(*RelSd);
-
-    if (SecurityInformation & OWNER_SECURITY_INFORMATION)
-    {
-        Owner = SdSize;
-        SdSize += SidSize;
-    }
-
-    if (SecurityInformation & GROUP_SECURITY_INFORMATION)
-    {
-        Group = SdSize;
-        SdSize += SidSize;
-    }
-
-    if (SecurityInformation & DACL_SECURITY_INFORMATION)
-    {
-        Control |= SE_DACL_PRESENT;
-        Dacl = SdSize;
-        AclSize = sizeof(ACL) + sizeof(ACE) + SidSize;
-        SdSize += AclSize;
-    }
-
-    if (SecurityInformation & SACL_SECURITY_INFORMATION)
-    {
-        Control |= SE_SACL_PRESENT;
-    }
-
-    if (*BufferLength < SdSize)
-    {
-        *BufferLength = SdSize;
-        return STATUS_BUFFER_TOO_SMALL;
-    }
-
-    *BufferLength = SdSize;
-
-    Status = RtlCreateSecurityDescriptorRelative(RelSd,
-                                                 SECURITY_DESCRIPTOR_REVISION);
-    if (!NT_SUCCESS(Status))
-        return Status;
-
-    RelSd->Control |= Control;
-    RelSd->Owner = Owner;
-    RelSd->Group = Group;
-    RelSd->Dacl = Dacl;
-
-    if (Owner)
-        RtlCopyMemory((PUCHAR)RelSd + Owner,
-                      SeWorldSid,
-                      SidSize);
-
-    if (Group)
-        RtlCopyMemory((PUCHAR)RelSd + Group,
-                      SeWorldSid,
-                      SidSize);
-
-    if (Dacl)
-    {
-        Status = RtlCreateAcl((PACL)((PUCHAR)RelSd + Dacl),
-                              AclSize,
-                              ACL_REVISION);
-        if (NT_SUCCESS(Status))
-        {
-            Status = RtlAddAccessAllowedAce((PACL)((PUCHAR)RelSd + Dacl),
-                                            ACL_REVISION,
-                                            GENERIC_ALL,
-                                            SeWorldSid);
-        }
-    }
-
-    ASSERT(Status == STATUS_SUCCESS);
+    Status = SeQuerySecurityDescriptorInfo(&SecurityInformation,
+                                           SecurityDescriptor,
+                                           BufferLength,
+                                           &Current);
+    CmpReleaseKeySecurity(Kcb);
     return Status;
 }
 
+static
 NTSTATUS
 CmpSetSecurityDescriptor(IN PCM_KEY_CONTROL_BLOCK Kcb,
                          IN PSECURITY_INFORMATION SecurityInformation,
@@ -243,16 +495,185 @@ CmpSetSecurityDescriptor(IN PCM_KEY_CONTROL_BLOCK Kcb,
                          IN POOL_TYPE PoolType,
                          IN PGENERIC_MAPPING GenericMapping)
 {
-    DPRINT("CmpSetSecurityDescriptor()\n");
-    return STATUS_SUCCESS;
+    PSECURITY_DESCRIPTOR Current, Original, Working = NULL;
+    LARGE_INTEGER TimeStamp;
+    PCM_KEY_NODE Node;
+    NTSTATUS Status;
+    ULONG Length;
+
+    if (Kcb->ExtFlags & CM_KCB_READ_ONLY_KEY) return STATUS_ACCESS_DENIED;
+
+    CmpLockHiveFlusherShared((PCMHIVE)Kcb->KeyHive);
+    CmpLockHiveSecurity(Kcb->KeyHive);
+
+    Status = STATUS_INSUFFICIENT_RESOURCES;
+    Current = CmpGetKeySecurityDescriptor(Kcb, TRUE, NULL);
+    if (!Current) goto Exit;
+
+    /* Change a copy: the current one may be shared with other keys */
+    Length = RtlLengthSecurityDescriptor(Current);
+    Original = Working = ExAllocatePoolWithTag(PoolType, Length, TAG_CMSD);
+    if (!Working) goto Exit;
+    RtlCopyMemory(Working, Current, Length);
+
+    Status = SeSetSecurityDescriptorInfo(NULL,
+                                         SecurityInformation,
+                                         SecurityDescriptor,
+                                         &Working,
+                                         PoolType,
+                                         GenericMapping);
+    if (NT_SUCCESS(Status))
+    {
+        Status = CmpAttachSecurityCell(Kcb->KeyHive, Kcb->KeyCell, Working);
+        if (NT_SUCCESS(Status))
+        {
+            KeQuerySystemTime(&TimeStamp);
+            Node = (PCM_KEY_NODE)HvGetCell(Kcb->KeyHive, Kcb->KeyCell);
+            if (Node)
+            {
+                Node->LastWriteTime = TimeStamp;
+                HvReleaseCell(Kcb->KeyHive, Kcb->KeyCell);
+            }
+            Kcb->KcbLastWriteTime = TimeStamp;
+        }
+
+        /* The new one came from the pool, and the old one was not freed */
+        if (Working != Original) ExFreePool(Working);
+    }
+    ExFreePoolWithTag(Original, TAG_CMSD);
+
+Exit:
+    CmpUnlockHiveSecurity(Kcb->KeyHive);
+    CmpUnlockHiveFlusher((PCMHIVE)Kcb->KeyHive);
+    return Status;
 }
 
 NTSTATUS
 CmpAssignSecurityDescriptor(IN PCM_KEY_CONTROL_BLOCK Kcb,
                             IN PSECURITY_DESCRIPTOR SecurityDescriptor)
 {
-    DPRINT("CmpAssignSecurityDescriptor(%p %p)\n",
-           Kcb, SecurityDescriptor);
+    NTSTATUS Status;
+
+    if (!SecurityDescriptor) return STATUS_SUCCESS;
+
+    CmpLockHiveSecurity(Kcb->KeyHive);
+    Status = CmpAttachSecurityCell(Kcb->KeyHive, Kcb->KeyCell, SecurityDescriptor);
+    CmpUnlockHiveSecurity(Kcb->KeyHive);
+    return Status;
+}
+
+/*
+ * The descriptor of a key that is going to be created, from what the caller asks
+ * for and what the parent says. If neither says anything there is none: the key
+ * will have no cell and obey its parent.
+ */
+NTSTATUS
+NTAPI
+CmpGetNewKeySecurity(
+    _In_ PCM_KEY_CONTROL_BLOCK ParentKcb,
+    _In_ PACCESS_STATE AccessState,
+    _Out_ PSECURITY_DESCRIPTOR *Assigned)
+{
+    PSECURITY_DESCRIPTOR Parent;
+    NTSTATUS Status = STATUS_SUCCESS;
+    BOOLEAN Stored;
+
+    *Assigned = NULL;
+
+    Parent = CmpAcquireKeySecurity(ParentKcb, &Stored);
+    if (!Parent) return STATUS_INSUFFICIENT_RESOURCES;
+
+    if (AccessState->SecurityDescriptor || Stored)
+    {
+        Status = SeAssignSecurity(Parent,
+                                  AccessState->SecurityDescriptor,
+                                  Assigned,
+                                  TRUE,
+                                  &AccessState->SubjectSecurityContext,
+                                  &CmpKeyObjectType->TypeInfo.GenericMapping,
+                                  PagedPool);
+    }
+
+    CmpReleaseKeySecurity(ParentKcb);
+    return Status;
+}
+
+/* Whether the caller may create a key under this one */
+NTSTATUS
+NTAPI
+CmpCheckCreateAccess(
+    _In_ PCM_KEY_CONTROL_BLOCK ParentKcb,
+    _In_ PACCESS_STATE AccessState,
+    _In_ KPROCESSOR_MODE AccessMode,
+    _In_ BOOLEAN CreateLink)
+{
+    PSECURITY_DESCRIPTOR Descriptor;
+    NTSTATUS Status = STATUS_SUCCESS;
+    ACCESS_MASK Granted;
+
+    if (AccessMode == KernelMode) return STATUS_SUCCESS;
+
+    Descriptor = CmpAcquireKeySecurity(ParentKcb, NULL);
+    if (!Descriptor) return STATUS_INSUFFICIENT_RESOURCES;
+
+    SeLockSubjectContext(&AccessState->SubjectSecurityContext);
+    SeAccessCheck(Descriptor,
+                  &AccessState->SubjectSecurityContext,
+                  TRUE,
+                  KEY_CREATE_SUB_KEY | (CreateLink ? KEY_CREATE_LINK : 0),
+                  0,
+                  NULL,
+                  &CmpKeyObjectType->TypeInfo.GenericMapping,
+                  AccessMode,
+                  &Granted,
+                  &Status);
+    SeUnlockSubjectContext(&AccessState->SubjectSecurityContext);
+
+    CmpReleaseKeySecurity(ParentKcb);
+    return Status;
+}
+
+/* Whether the caller may open this key with the access it asks for */
+NTSTATUS
+NTAPI
+CmpCheckOpenAccess(
+    _In_ PCM_KEY_CONTROL_BLOCK Kcb,
+    _Inout_ PACCESS_STATE AccessState,
+    _In_ KPROCESSOR_MODE AccessMode)
+{
+    PSECURITY_DESCRIPTOR Descriptor;
+    PPRIVILEGE_SET Privileges = NULL;
+    NTSTATUS Status = STATUS_SUCCESS;
+    ACCESS_MASK Granted = 0;
+    BOOLEAN Allowed;
+
+    Descriptor = CmpAcquireKeySecurity(Kcb, NULL);
+    if (!Descriptor) return STATUS_INSUFFICIENT_RESOURCES;
+
+    SeLockSubjectContext(&AccessState->SubjectSecurityContext);
+    Allowed = SeAccessCheck(Descriptor,
+                            &AccessState->SubjectSecurityContext,
+                            TRUE,
+                            AccessState->RemainingDesiredAccess,
+                            AccessState->PreviouslyGrantedAccess,
+                            &Privileges,
+                            &CmpKeyObjectType->TypeInfo.GenericMapping,
+                            AccessMode,
+                            &Granted,
+                            &Status);
+    SeUnlockSubjectContext(&AccessState->SubjectSecurityContext);
+    CmpReleaseKeySecurity(Kcb);
+
+    if (Privileges)
+    {
+        SeAppendPrivileges(AccessState, Privileges);
+        SeFreePrivileges(Privileges);
+    }
+
+    if (!Allowed) return Status;
+
+    AccessState->RemainingDesiredAccess &= ~(Granted | MAXIMUM_ALLOWED);
+    AccessState->PreviouslyGrantedAccess |= Granted;
     return STATUS_SUCCESS;
 }
 
@@ -315,6 +736,7 @@ CmpSecurityMethod(IN PVOID ObjectBody,
                                               SecurityDescriptor,
                                               PoolType,
                                               GenericMapping);
+            if (NT_SUCCESS(Status)) CmpReportNotify(Kcb, REG_NOTIFY_CHANGE_SECURITY);
             break;
 
         case QuerySecurityDescriptor:
@@ -326,14 +748,16 @@ CmpSecurityMethod(IN PVOID ObjectBody,
             break;
 
         case DeleteSecurityDescriptor:
+            /* The cell belongs to the key, not to this object */
             DPRINT("Delete security descriptor\n");
-            /* HACK */
             break;
 
         case AssignSecurityDescriptor:
             DPRINT("Assign security descriptor\n");
+            CmpLockHiveFlusherShared((PCMHIVE)Kcb->KeyHive);
             Status = CmpAssignSecurityDescriptor(Kcb,
                                                  SecurityDescriptor);
+            CmpUnlockHiveFlusher((PCMHIVE)Kcb->KeyHive);
             break;
 
         default:

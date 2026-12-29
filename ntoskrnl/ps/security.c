@@ -126,7 +126,7 @@ PspWriteTebImpersonationInfo(IN PETHREAD Thread,
     ASSERT(CurrentThread == PsGetCurrentThread());
 
     /* Get process and TEB */
-    Process = Thread->ThreadsProcess;
+    Process = THREAD_TO_PROCESS(Thread);
     Teb = Thread->Tcb.Teb;
     if (Teb)
     {
@@ -219,10 +219,7 @@ PspSetPrimaryToken(IN PEPROCESS Process,
     KPROCESSOR_MODE PreviousMode = ExGetPreviousMode();
     BOOLEAN IsChildOrSibling;
     PACCESS_TOKEN NewToken = Token;
-    NTSTATUS Status, AccessStatus;
-    BOOLEAN Result, SdAllocated;
-    PSECURITY_DESCRIPTOR SecurityDescriptor = NULL;
-    SECURITY_SUBJECT_CONTEXT SubjectContext;
+    NTSTATUS Status;
 
     PSTRACE(PS_SECURITY_DEBUG, "Process: %p Token: %p\n", Process, Token);
 
@@ -278,54 +275,6 @@ PspSetPrimaryToken(IN PEPROCESS Process,
     Status = PspAssignPrimaryToken(Process, NULL, NewToken);
     if (NT_SUCCESS(Status))
     {
-        /*
-         * We need to completely reverify if the process still has access to
-         * itself under this new token.
-         */
-        Status = ObGetObjectSecurity(Process,
-                                     &SecurityDescriptor,
-                                     &SdAllocated);
-        if (NT_SUCCESS(Status))
-        {
-            /* Setup the security context */
-            SubjectContext.ProcessAuditId = Process;
-            SubjectContext.PrimaryToken = PsReferencePrimaryToken(Process);
-            SubjectContext.ClientToken = NULL;
-
-            /* Do the access check */
-            Result = SeAccessCheck(SecurityDescriptor,
-                                   &SubjectContext,
-                                   FALSE,
-                                   MAXIMUM_ALLOWED,
-                                   0,
-                                   NULL,
-                                   &PsProcessType->TypeInfo.GenericMapping,
-                                   PreviousMode,
-                                   &Process->GrantedAccess,
-                                   &AccessStatus);
-
-            /* Dereference the token and let go the SD */
-            ObFastDereferenceObject(&Process->Token,
-                                    SubjectContext.PrimaryToken);
-            ObReleaseObjectSecurity(SecurityDescriptor, SdAllocated);
-
-            /* Remove access if it failed */
-            if (!Result) Process->GrantedAccess = 0;
-
-            /* Setup granted access */
-            Process->GrantedAccess |= (PROCESS_VM_OPERATION |
-                                       PROCESS_VM_READ |
-                                       PROCESS_VM_WRITE |
-                                       PROCESS_QUERY_INFORMATION |
-                                       PROCESS_TERMINATE |
-                                       PROCESS_CREATE_THREAD |
-                                       PROCESS_DUP_HANDLE |
-                                       PROCESS_CREATE_PROCESS |
-                                       PROCESS_SET_INFORMATION |
-                                       STANDARD_RIGHTS_ALL |
-                                       PROCESS_SET_QUOTA);
-        }
-
         /*
          * In case LUID device maps are enable, we may not be using
          * system device map for this process, but a logon LUID based
@@ -476,13 +425,24 @@ PsOpenTokenOfProcess(IN HANDLE ProcessHandle,
     PAGED_CODE();
     PSTRACE(PS_SECURITY_DEBUG, "Process: %p\n", ProcessHandle);
 
-    /* Get the Token */
+    /* Get the Token. Since Vista the limited access is enough: a task manager
+     * can't have more than that for the processes of other users */
     Status = ObReferenceObjectByHandle(ProcessHandle,
-                                       PROCESS_QUERY_INFORMATION,
+                                       PROCESS_QUERY_LIMITED_INFORMATION,
                                        PsProcessType,
                                        ExGetPreviousMode(),
                                        (PVOID*)&Process,
                                        NULL);
+    if (Status == STATUS_ACCESS_DENIED)
+    {
+        /* The full access includes the limited one, but the handle doesn't say so */
+        Status = ObReferenceObjectByHandle(ProcessHandle,
+                                           PROCESS_QUERY_INFORMATION,
+                                           PsProcessType,
+                                           ExGetPreviousMode(),
+                                           (PVOID*)&Process,
+                                           NULL);
+    }
     if (NT_SUCCESS(Status))
     {
         /* Reference the token and dereference the process */
@@ -683,7 +643,7 @@ PsImpersonateClient(IN PETHREAD Thread,
         ImpersonationToken = Token;
 
         /* Obtain a token from the process */
-        ProcessToken = PsReferencePrimaryToken(Thread->ThreadsProcess);
+        ProcessToken = PsReferencePrimaryToken(THREAD_TO_PROCESS(Thread));
         if (!ProcessToken)
         {
             /* We can't continue this way without having the process' token... */
@@ -703,7 +663,7 @@ PsImpersonateClient(IN PETHREAD Thread,
             if (!NT_SUCCESS(Status))
             {
                 /* We can't even make a copy of the token? Then bail out... */
-                ObFastDereferenceObject(&Thread->ThreadsProcess->Token, ProcessToken);
+                ObFastDereferenceObject(&THREAD_TO_PROCESS(Thread)->Token, ProcessToken);
                 return Status;
             }
 
@@ -718,10 +678,10 @@ PsImpersonateClient(IN PETHREAD Thread,
         }
 
         /* We no longer need the process' token */
-        ObFastDereferenceObject(&Thread->ThreadsProcess->Token, ProcessToken);
+        ObFastDereferenceObject(&THREAD_TO_PROCESS(Thread)->Token, ProcessToken);
 
         /* Check if this is a job */
-        Job = Thread->ThreadsProcess->Job;
+        Job = THREAD_TO_PROCESS(Thread)->Job;
         if (Job != NULL)
         {
             /* No admin allowed in this job */
@@ -813,7 +773,7 @@ PsReferenceEffectiveToken(IN PETHREAD Thread,
             "Thread: %p, TokenType: %p\n", Thread, TokenType);
 
     /* Check if we don't have impersonation info */
-    Process = Thread->ThreadsProcess;
+    Process = THREAD_TO_PROCESS(Thread);
     if (Thread->ActiveImpersonationInfo)
     {
         /* Lock the Process */

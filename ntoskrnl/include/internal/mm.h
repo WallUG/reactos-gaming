@@ -773,12 +773,24 @@ MmCreatePeb(
     OUT PPEB *BasePeb
 );
 
+#ifdef BUILD_WOW64_ENABLED
+NTSTATUS
+NTAPI
+MmCreatePeb32(
+    IN PEPROCESS Process,
+    IN USHORT Machine,
+    OUT struct _PEB32 **BasePeb
+);
+#endif
+
 NTSTATUS
 NTAPI
 MmCreateTeb(
     IN PEPROCESS Process,
     IN PCLIENT_ID ClientId,
     IN PINITIAL_TEB InitialTeb,
+    IN PINITIAL_TEB Wow64InitialTeb OPTIONAL,
+    IN PVOID Wow64CpuArea OPTIONAL,
     OUT PTEB* BaseTeb
 );
 
@@ -866,6 +878,42 @@ MmDeleteKernelStack(PVOID Stack,
                     BOOLEAN GuiStack);
 
 /* balance.c / pagefile.c******************************************************/
+
+/*
+ * The highest address a view or an allocation may reach for a ZeroBits
+ * argument, as Windows reads it. On a 64-bit system a value below 32 counts
+ * the leading zero bits of a 32-bit address (what a 32-bit caller means when
+ * WoW64 passes its value on), and a larger value is a mask of the bits the
+ * address may have set. On a 32-bit system it counts the leading zero bits.
+ * Returns 0 for a value that cannot be honoured.
+ */
+FORCEINLINE
+ULONG_PTR
+MiZeroBitsHighestAddress(_In_ ULONG_PTR ZeroBits)
+{
+    ULONG_PTR Highest;
+
+    if (ZeroBits == 0) return (ULONG_PTR)MM_HIGHEST_VAD_ADDRESS;
+
+#ifdef _WIN64
+    if (ZeroBits < 32)
+    {
+        Highest = (ULONG_PTR)MAXULONG >> ZeroBits;
+    }
+    else
+    {
+        ULONG Index;
+
+        BitScanReverse64(&Index, ZeroBits);
+        Highest = (Index == 63) ? MAXULONG_PTR : (((ULONG_PTR)1 << (Index + 1)) - 1);
+    }
+#else
+    if (ZeroBits > MI_MAX_ZERO_BITS) return 0;
+    Highest = MAXULONG_PTR >> ZeroBits;
+#endif
+
+    return min(Highest, (ULONG_PTR)MM_HIGHEST_VAD_ADDRESS);
+}
 
 FORCEINLINE VOID UpdateTotalCommittedPages(LONG Delta)
 {
@@ -1409,6 +1457,13 @@ MmGetImageInformation(
     OUT PSECTION_IMAGE_INFORMATION ImageInformation
 );
 
+NTSTATUS
+NTAPI
+MmGetSectionImageInformation(
+    IN PVOID Section,
+    OUT PSECTION_IMAGE_INFORMATION ImageInformation
+);
+
 PFILE_OBJECT
 NTAPI
 MmGetFileObjectForSection(
@@ -1690,6 +1745,33 @@ MmGrowKernelStack(
 );
 
 
+/*
+ * EPROCESS.AddressCreationLock is a push lock since NT 6.0. It does not know
+ * its owner nor disables APCs, so take it only with these functions: they enter
+ * a guarded region and note the owner in ETHREAD.AddressSpaceOwner.
+ */
+VOID
+NTAPI
+MiAcquireAddressCreationLock(
+    _Inout_ PEPROCESS Process);
+
+BOOLEAN
+NTAPI
+MiTryToAcquireAddressCreationLock(
+    _Inout_ PEPROCESS Process);
+
+VOID
+NTAPI
+MiReleaseAddressCreationLock(
+    _Inout_ PEPROCESS Process);
+
+#if DBG
+BOOLEAN
+NTAPI
+MiIsAddressCreationLockOwned(
+    _In_ PEPROCESS Process);
+#endif
+
 FORCEINLINE
 VOID
 MmLockAddressSpace(PMMSUPPORT AddressSpace)
@@ -1700,14 +1782,14 @@ MmLockAddressSpace(PMMSUPPORT AddressSpace)
     ASSERT(!PsGetCurrentThread()->OwnsSystemWorkingSetShared);
     ASSERT(!PsGetCurrentThread()->OwnsSessionWorkingSetExclusive);
     ASSERT(!PsGetCurrentThread()->OwnsSessionWorkingSetShared);
-    KeAcquireGuardedMutex(&CONTAINING_RECORD(AddressSpace, EPROCESS, Vm)->AddressCreationLock);
+    MiAcquireAddressCreationLock(CONTAINING_RECORD(AddressSpace, EPROCESS, Vm));
 }
 
 FORCEINLINE
 VOID
 MmUnlockAddressSpace(PMMSUPPORT AddressSpace)
 {
-    KeReleaseGuardedMutex(&CONTAINING_RECORD(AddressSpace, EPROCESS, Vm)->AddressCreationLock);
+    MiReleaseAddressCreationLock(CONTAINING_RECORD(AddressSpace, EPROCESS, Vm));
 }
 
 FORCEINLINE
@@ -1730,6 +1812,17 @@ PMMSUPPORT
 MmGetKernelAddressSpace(VOID)
 {
     return MmKernelAddressSpace;
+}
+
+/* Bytes of a process in memory: what the working set has, and the private
+ * pages, which are counted apart (see MiChargePrivatePage) */
+FORCEINLINE
+SIZE_T
+MmGetProcessWorkingSetSize(
+    _In_ PEPROCESS Process)
+{
+    return Process->Vm.WorkingSetSize +
+           ((SIZE_T)Process->Vm.WorkingSetPrivateSize << PAGE_SHIFT);
 }
 
 

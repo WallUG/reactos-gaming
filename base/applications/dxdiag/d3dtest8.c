@@ -7,8 +7,59 @@
  */
 
 #include "precomp.h"
+#include <d3d8.h>
 
 BOOL D3D8Test(GUID *lpDevice, HWND hWnd)
 {
-    return FALSE;
+    static const D3DCOLOR Colors[] =
+    {
+        D3DCOLOR_XRGB(255, 0, 0),
+        D3DCOLOR_XRGB(0, 255, 0),
+        D3DCOLOR_XRGB(0, 0, 255)
+    };
+    IDirect3D8 *d3d = NULL;
+    IDirect3DDevice8 *device = NULL;
+    D3DPRESENT_PARAMETERS pp;
+    HRESULT hr = D3D_OK;
+    ULONG Index;
+
+    UNREFERENCED_PARAMETER(lpDevice);
+
+    d3d = Direct3DCreate8(D3D_SDK_VERSION);
+    if (!d3d)
+        return FALSE;
+
+    ZeroMemory(&pp, sizeof(pp));
+    pp.Windowed = TRUE;
+    pp.SwapEffect = D3DSWAPEFFECT_DISCARD;
+    pp.BackBufferWidth = 800;
+    pp.BackBufferHeight = 600;
+    pp.BackBufferFormat = D3DFMT_X8R8G8B8;
+    pp.EnableAutoDepthStencil = FALSE;
+
+    hr = IDirect3D8_CreateDevice(d3d, D3DADAPTER_DEFAULT, D3DDEVTYPE_HAL,
+                                 hWnd, D3DCREATE_HARDWARE_VERTEXPROCESSING,
+                                 &pp, &device);
+    if (FAILED(hr))
+    {
+        IDirect3D8_Release(d3d);
+        return FALSE;
+    }
+
+    for (Index = 0; Index < ARRAYSIZE(Colors) && SUCCEEDED(hr); Index++)
+    {
+        hr = IDirect3DDevice8_Clear(device, 0, NULL, D3DCLEAR_TARGET,
+                                    Colors[Index], 0.0f, 0);
+        if (SUCCEEDED(hr))
+            hr = IDirect3DDevice8_Present(device, NULL, NULL, NULL, NULL);
+        if (SUCCEEDED(hr))
+        {
+            UpdateWindow(hWnd);
+            Sleep(300);
+        }
+    }
+
+    IDirect3DDevice8_Release(device);
+    IDirect3D8_Release(d3d);
+    return SUCCEEDED(hr);
 }

@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!--
+  La variante del contexto de activacion implicito con los common-controls
+  version 6, para que las clases se redirijan con su version, como en NT 6.0.
+
+  **No se usa por defecto**: el contexto de activacion implicito de todos los
+  procesos es el de "systemcompatible.manifest" (common-controls 5.82, sin
+  version en las clases); RtlpInitializeActCtx carga siempre ese fichero.
+  Sus dependencias si se resuelven en winsxs: con este manifiesto como
+  implicito la regresion no pierde suites ni rompe el cargador, solo fallan
+  las aserciones que esperan las clases sin version (D66, medida el
+  20-nov-2026). Las aplicaciones obtienen el v6 con su propio manifiesto (D13).
+-->
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+<dependency>
+    <dependentAssembly>
+        <assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls" version="6.0.0.0" publicKeyToken="6595b64144ccf1df" processorArchitecture="*" language="*" />
+    </dependentAssembly>
+    <dependentAssembly>
+        <assemblyIdentity type="win32" name="Microsoft.Windows.GdiPlus" version="1.1.0.0" publicKeyToken="6595b64144ccf1df" processorArchitecture="*" language="*" />
+    </dependentAssembly>
+</dependency>
+</assembly>

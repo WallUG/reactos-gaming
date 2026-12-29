@@ -239,7 +239,8 @@ BochsMapVideoMemory(
 {
     VP_STATUS Status;
     PHYSICAL_ADDRESS VideoMemory;
-    ULONG MemSpace = VIDEO_MEMORY_SPACE_MEMORY;
+    /* Linear memory that is only drawn to: write-combining, as vbemp does */
+    ULONG MemSpace = VIDEO_MEMORY_SPACE_MEMORY | VIDEO_MEMORY_SPACE_P6CACHE;
 
     VideoDebugPrint((Info, "Bochs: BochsMapVideoMemory Entry\n"));
 

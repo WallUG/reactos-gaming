@@ -299,7 +299,14 @@ typedef enum _VIDEO_WIN32K_CALLBACKS_PARAMS_TYPE {
   VideoPnpNotifyCallout,
   VideoDxgkDisplaySwitchCallout,
   VideoDxgkMonitorEventCallout,
-  VideoDxgkFindAdapterTdrCallout
+  VideoDxgkFindAdapterTdrCallout,
+  VideoDxgkHardwareProtectionTeardown = 0xB,
+  VideoRepaintDesktop = 0xC,
+  VideoUpdateCursor = 0xD,
+  VideoDisableMultiPlaneOverlay = 0xE,
+  VideoDesktopDuplicationChange = 0xF,
+  VideoBlackScreenDiagnostics = 0x10,
+  VideoForceCompositionRender = 0x11
 } VIDEO_WIN32K_CALLBACKS_PARAMS_TYPE;
 
 #define DXGK_WIN32K_PARAM_FLAG_UPDATEREGISTRY 1

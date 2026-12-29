@@ -144,7 +144,6 @@ NtAlpcConnectPort(
     BOOLEAN NameCaptured = FALSE;
     PALPC_PORT ServerPort = NULL;
     PALPC_PORT ClientPort = NULL;
-    PETHREAD Receiver;
     HANDLE ClientHandle = NULL;
     PKALPC_MESSAGE Message = NULL;
     LARGE_INTEGER CapturedTimeout;
@@ -263,19 +262,15 @@ NtAlpcConnectPort(
     /* Arm the wait semaphore before queueing so the accept cannot race ahead
      * of us and lose the wakeup. */
     KeInitializeSemaphore(&Thread->AlpcWaitSemaphore, 0, MAXLONG);
+    Thread->AlpcMessage = NULL;
 
     /* Queue the request on the server port. The accept path finds it by message
      * id on the pending queue (after the server received it), so concurrent
      * connects to the same port do not clobber each other. */
     KeAcquireGuardedMutex(&AlpcpLock);
-    InsertTailList(&ServerPort->MainQueue, &Message->Entry);
-    ServerPort->MainQueueLength++;
-    Message->u1.QueueType = 1;
-    Receiver = AlpcpDequeueReceiver(ServerPort);
+    AlpcpQueueMessage(ServerPort, Message);
+    AlpcpWakeReceiver(ServerPort);
     KeReleaseGuardedMutex(&AlpcpLock);
-
-    if (Receiver != NULL)
-        KeReleaseSemaphore(&Receiver->AlpcWaitSemaphore, 0, 1, FALSE);
 
     if (Flags & ALPC_MSGFLG_SYNC_REQUEST)
     {
@@ -304,24 +299,8 @@ NtAlpcConnectPort(
         Status = STATUS_SUCCESS;
     }
 
-    /* Reclaim the connection request from whichever queue the handshake left
-     * it on (main queue if never received, pending queue if never accepted). */
-    KeAcquireGuardedMutex(&AlpcpLock);
-    if (Message->u1.QueueType == 1)
-    {
-        RemoveEntryList(&Message->Entry);
-        ServerPort->MainQueueLength--;
-        Message->u1.QueueType = 0;
-    }
-    else if (Message->u1.QueueType == 3)
-    {
-        RemoveEntryList(&Message->Entry);
-        if (Message->PortQueue != NULL)
-            Message->PortQueue->PendingQueueLength--;
-        Message->u1.QueueType = 0;
-    }
-    KeReleaseGuardedMutex(&AlpcpLock);
-    AlpcpFreeMessage(Message);
+    /* Reclaim the connection request from wherever the handshake left it */
+    AlpcpReclaimMessage(Message);
     Message = NULL;
 
     if (Status == STATUS_SUCCESS)
@@ -372,7 +351,6 @@ NtAlpcAcceptConnectPort(
     PALPC_PORT ServerPort = NULL;
     PALPC_PORT ClientPort;
     PKALPC_MESSAGE Message;
-    PETHREAD WaitingThread = NULL;
     HANDLE ServerHandle = NULL;
     ULONG RequestMessageId = 0;
     NTSTATUS Status;
@@ -436,13 +414,9 @@ NtAlpcAcceptConnectPort(
         goto Cleanup;
     }
 
-    WaitingThread = Message->WaitingThread;
-
     /* Detach the request from the pending queue; the connecting thread frees
      * it when it wakes up. */
-    RemoveEntryList(&Message->Entry);
-    ConnectionPort->PendingQueueLength--;
-    Message->u1.QueueType = 0;
+    AlpcpUnlinkMessage(Message);
 
     if (AcceptConnection)
     {
@@ -460,6 +434,9 @@ NtAlpcAcceptConnectPort(
         ClientPort->u1.ConnectionRefused = TRUE;
         ClientPort->u1.ConnectionPending = FALSE;
     }
+
+    /* Wake the client last; it frees the connection message afterwards. */
+    AlpcpWakeSender(Message, NULL);
     KeReleaseGuardedMutex(&AlpcpLock);
 
     if (AcceptConnection)
@@ -467,10 +444,6 @@ NtAlpcAcceptConnectPort(
         *PortHandle = ServerHandle;
         ServerHandle = NULL; /* owned by the handle table now */
     }
-
-    /* Wake the client last; it may free the connection message afterwards. */
-    if (WaitingThread != NULL)
-        KeReleaseSemaphore(&WaitingThread->AlpcWaitSemaphore, 0, 1, FALSE);
 
     Status = STATUS_SUCCESS;
 

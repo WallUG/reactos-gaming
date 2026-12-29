@@ -39,9 +39,9 @@ REGISTER_SYSCLASS DefaultServerClasses[] =
   { ((PWSTR)WC_DESKTOP),
     CS_GLOBALCLASS|CS_DBLCLKS,
     NULL, // Use User32 procs
-    sizeof(ULONG)*2,
+    0,
     (HICON)OCR_NORMAL,
-    (HBRUSH)(COLOR_BACKGROUND),
+    (HBRUSH)(COLOR_BACKGROUND + 1),
     FNID_DESKTOP,
     ICLS_DESKTOP
   },
@@ -508,9 +508,9 @@ IntGetClassWndProc(PCLS Class, BOOL Ansi)
          if (GETPFNSERVER(i) == Class->lpfnWndProc)
          {
             if (Ansi)
-               Ret = GETPFNCLIENTA(i);
+               Ret = IntGetClientProc(i, TRUE);
             else
-               Ret = GETPFNCLIENTW(i);
+               Ret = IntGetClientProc(i, FALSE);
          }
      }
      return Ret;
@@ -521,13 +521,13 @@ IntGetClassWndProc(PCLS Class, BOOL Ansi)
   {
      if (Ansi)
      {
-        if (GETPFNCLIENTW(Class->fnid) == Class->lpfnWndProc)
-           Ret = GETPFNCLIENTA(Class->fnid);
+        if (IntGetClientProc(Class->fnid, FALSE) == Class->lpfnWndProc)
+           Ret = IntGetClientProc(Class->fnid, TRUE);
      }
      else
      {
-        if (GETPFNCLIENTA(Class->fnid) == Class->lpfnWndProc)
-           Ret = GETPFNCLIENTW(Class->fnid);
+        if (IntGetClientProc(Class->fnid, TRUE) == Class->lpfnWndProc)
+           Ret = IntGetClientProc(Class->fnid, FALSE);
      }
   }
 
@@ -542,6 +542,98 @@ IntGetClassWndProc(PCLS Class, BOOL Ansi)
   return (gcpd ? gcpd : Ret);
 }
 
+
+ULONG_PTR FASTCALL
+UserGetClassLongPtr(IN PWND Window,
+                    IN INT Index,
+                    IN BOOL Ansi)
+{
+    PCLS Class = Window->pcls;
+    ULONG_PTR Ret = 0;
+
+    if (Index >= 0)
+    {
+        if ((ULONG)Index > Class->cbclsExtra || Class->cbclsExtra - (ULONG)Index < sizeof(ULONG))
+        {
+            EngSetLastError(ERROR_INVALID_PARAMETER);
+            return 0;
+        }
+        RtlCopyMemory(&Ret, (PUCHAR)(Class + 1) + Index, sizeof(ULONG));
+        return Ret;
+    }
+
+    switch (Index)
+    {
+        case GCL_CBWNDEXTRA:
+            Ret = (ULONG_PTR)Class->cbwndExtra;
+            break;
+
+        case GCL_CBCLSEXTRA:
+            Ret = (ULONG_PTR)Class->cbclsExtra;
+            break;
+
+        case GCLP_HBRBACKGROUND:
+            Ret = (ULONG_PTR)Class->hbrBackground;
+            if (Ret != 0 && Ret < 0x4000)
+                Ret = (ULONG_PTR)IntGetSysColorBrush((INT)Ret - 1);
+            break;
+
+        case GCLP_HMODULE:
+            Ret = (ULONG_PTR)Class->hModule;
+            break;
+
+        case GCLP_MENUNAME:
+            Ret = Ansi ? (ULONG_PTR)Class->lpszClientAnsiMenuName : (ULONG_PTR)Class->lpszClientUnicodeMenuName;
+            break;
+
+        case GCL_STYLE:
+            Ret = (ULONG_PTR)Class->style;
+            break;
+
+        case GCW_ATOM:
+            Ret = (ULONG_PTR)Class->atomNVClassName;
+            break;
+
+        case GCLP_HCURSOR:
+            Ret = Class->spcur ? (ULONG_PTR)UserHMGetHandle(Class->spcur) : 0;
+            break;
+
+        case GCLP_HICON:
+            Ret = Class->spicn ? (ULONG_PTR)UserHMGetHandle(Class->spicn) : 0;
+            break;
+
+        case GCLP_HICONSM:
+            Ret = Class->spicnSm ? (ULONG_PTR)UserHMGetHandle(Class->spicnSm) : 0;
+            break;
+
+        case GCLP_WNDPROC:
+            Ret = (ULONG_PTR)IntGetClassWndProc(Class, Ansi);
+            break;
+
+        default:
+            EngSetLastError(ERROR_INVALID_INDEX);
+            break;
+    }
+
+    return Ret;
+}
+
+WORD FASTCALL
+UserGetClassWord(IN PWND Window,
+                 IN INT Index)
+{
+    PCLS Class = Window->pcls;
+    WORD Ret = 0;
+
+    if (Index < 0 || (ULONG)Index > Class->cbclsExtra || Class->cbclsExtra - (ULONG)Index < sizeof(WORD))
+    {
+        EngSetLastError(ERROR_INVALID_INDEX);
+        return 0;
+    }
+
+    RtlCopyMemory(&Ret, (PUCHAR)(Class + 1) + Index, sizeof(WORD));
+    return Ret;
+}
 
 static
 WNDPROC FASTCALL
@@ -582,12 +674,12 @@ IntSetClassWndProc(IN OUT PCLS Class,
    // Switch from Client Side call to Server Side call if match. Ref: "deftest".
    for ( i = FNID_FIRST; i <= FNID_SWITCH; i++)
    {
-       if (GETPFNCLIENTW(i) == Class->lpfnWndProc)
+       if (IntGetClientProc(i, FALSE) == Class->lpfnWndProc)
        {
           chWndProc = GETPFNSERVER(i);
           break;
        }
-       if (GETPFNCLIENTA(i) == Class->lpfnWndProc)
+       if (IntGetClientProc(i, TRUE) == Class->lpfnWndProc)
        {
           chWndProc = GETPFNSERVER(i);
           break;
@@ -1193,12 +1285,12 @@ IntCreateClass(IN CONST WNDCLASSEXW* lpwcx,
            */
                for ( i = FNID_FIRST; i <= FNID_SWITCH; i++)
                { // Open ANSI or Unicode, just match, set and break.
-                   if (GETPFNCLIENTW(i) == Class->lpfnWndProc)
+                   if (IntGetClientProc(i, FALSE) == Class->lpfnWndProc)
                    {
                       WndProc = GETPFNSERVER(i);
                       break;
                    }
-                   if (GETPFNCLIENTA(i) == Class->lpfnWndProc)
+                   if (IntGetClientProc(i, TRUE) == Class->lpfnWndProc)
                    {
                       WndProc = GETPFNSERVER(i);
                       break;
@@ -2342,7 +2434,6 @@ UserRegisterSystemClasses(VOID)
     WNDCLASSEXW wc;
     PCLS Class;
     BOOL Ret = TRUE;
-    HBRUSH hBrush;
     DWORD Flags = 0;
 
     if (ppi->W32PF_flags & W32PF_CLASSESREGISTERED)
@@ -2401,12 +2492,7 @@ UserRegisterSystemClasses(VOID)
             }
         }
 
-        hBrush = DefaultServerClasses[i].hBrush;
-        if (hBrush <= (HBRUSH)COLOR_MENUBAR)
-        {
-            hBrush = IntGetSysColorBrush(HandleToUlong(hBrush));
-        }
-        wc.hbrBackground = hBrush;
+        wc.hbrBackground = DefaultServerClasses[i].hBrush;
         wc.lpszMenuName = NULL;
         wc.lpszClassName = ClassName.Buffer;
         wc.hIconSm = NULL;

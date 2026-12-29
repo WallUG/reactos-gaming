@@ -3,7 +3,7 @@ add_subdirectory(kernel32_vista)
 
 add_definitions(-D_KERNEL32_)
 include_directories(${REACTOS_SOURCE_DIR}/sdk/include/reactos/subsys)
-spec2def(kernel32.dll kernel32.spec ADD_IMPORTLIB)
+wddm_spec2def(kernel32.dll kernel32.spec kernel32_nt10.spec)
 
 # Shared between kernel32 and kernel32_vista
 add_library(kernel32_shared
@@ -50,6 +50,7 @@ list(APPEND SOURCE
     client/version.c
     client/versionansi.c
     client/virtmem.c
+    client/xstate.c
     client/console/alias.c
     client/console/console.c
     client/console/history.c
@@ -146,6 +147,11 @@ set_subsystem(kernel32 console)
 
 target_link_libraries(kernel32 psapi_static kernel32_vista_static kernel32_shared wine chkstk ${PSEH_LIB})
 add_importlibs(kernel32 ntdll)
+
+# The i386 kernel32 of WoW64 (nested i386 build of an amd64 WoW64 tree)
+if(WOW64_I386_RUNTIME)
+    target_compile_definitions(kernel32 PRIVATE WOW64_I386_RUNTIME)
+endif()
 add_pch(kernel32 k32.h SOURCE)
 add_dependencies(kernel32 psdk errcodes asm)
 add_cd_file(TARGET kernel32 DESTINATION reactos/system32 FOR all)

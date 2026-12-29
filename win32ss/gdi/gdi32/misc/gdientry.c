@@ -2033,6 +2033,16 @@ DdQueryDisplaySettingsUniqueness(VOID)
     return GdiSharedHandleTable->flDeviceUniq;
 }
 
+#ifdef NT6_WDDM_LIBERNT
+/* The count of the arrivals and removals of display adapters */
+ULONG
+WINAPI
+DrvQueryAdapterPopulationUniqueness(VOID)
+{
+    return GdiSharedHandleTable->ulAdapterUniq;
+}
+#endif
+
 /*
  * @implemented
  *

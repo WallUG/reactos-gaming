@@ -272,7 +272,7 @@ static const struct
     { AllocSysObject,           /*UserTimerCleanup*/NULL,   FreeSysObject },        /* TYPE_TIMER */
     { AllocInputContextObject,  UserDestroyInputContext,    UserFreeInputContext }, /* TYPE_INPUTCONTEXT */
     { NULL,                     NULL,                       NULL },                 /* TYPE_HIDDATA */
-    { NULL,                     NULL,                       NULL },                 /* TYPE_DEVICEINFO */
+    { AllocSysObject,           NULL,                       FreeSysObject },        /* TYPE_DEVICEINFO */
     { NULL,                     NULL,                       NULL },                 /* TYPE_TOUCHINPUTINFO */
     { NULL,                     NULL,                       NULL },                 /* TYPE_GESTUREINFOOBJ */
 };
@@ -709,6 +709,18 @@ UserObjectInDestroy(HANDLE h)
      return TRUE;
   }
   return (entry->flags & HANDLEENTRY_INDESTROY);
+}
+
+/* Destroyed or being destroyed, as the native ValidateHandle rejects it (LiberNT b82d2e11a6b) */
+BOOL
+FASTCALL
+UserObjectMarkedDestroy(HANDLE h)
+{
+  PUSER_HANDLE_ENTRY entry;
+
+  entry = handle_to_entry( gHandleTable, h );
+  if (!entry) return TRUE;
+  return (entry->flags & (HANDLEENTRY_DESTROY | HANDLEENTRY_INDESTROY)) != 0;
 }
 
 BOOL

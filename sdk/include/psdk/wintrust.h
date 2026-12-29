@@ -22,7 +22,7 @@
 #include <wincrypt.h>
 
 
-#include <pshpack8.h>
+#pragma pack(push, 8)
 
 typedef struct WINTRUST_FILE_INFO_
 {
@@ -31,6 +31,8 @@ typedef struct WINTRUST_FILE_INFO_
     HANDLE  hFile;
     GUID*   pgKnownSubject;
 } WINTRUST_FILE_INFO, *PWINTRUST_FILE_INFO;
+
+typedef HANDLE HCATADMIN;
 
 typedef struct WINTRUST_CATALOG_INFO_
 {
@@ -43,6 +45,9 @@ typedef struct WINTRUST_CATALOG_INFO_
     BYTE*         pbCalculatedFileHash;
     DWORD         cbCalculatedFileHash;
     PCCTL_CONTEXT pcCatalogContext;
+#if (NTDDI_VERSION >= NTDDI_WIN8)
+    HCATADMIN     hCatAdmin;
+#endif
 } WINTRUST_CATALOG_INFO, *PWINTRUST_CATALOG_INFO;
 
 typedef struct WINTRUST_BLOB_INFO_
@@ -190,6 +195,25 @@ typedef struct _CRYPT_PROVIDER_REGDEFUSAGE
     char  *pwszLoadCallbackDataFunctionName;
     char  *pwszFreeCallbackDataFunctionName;
 } CRYPT_PROVIDER_REGDEFUSAGE, *PCRYPT_PROVIDER_REGDEFUSAGE;
+
+typedef struct _CRYPT_PROVIDER_DEFUSAGE
+{
+    DWORD  cbStruct;
+    GUID   gActionID;
+    LPVOID pDefPolicyCallbackData;
+    LPVOID pDefSIPClientData;
+} CRYPT_PROVIDER_DEFUSAGE, *PCRYPT_PROVIDER_DEFUSAGE;
+
+typedef BOOL (*PFN_ALLOCANDFILLDEFUSAGE)(const char *pszUsageOID, struct _CRYPT_PROVIDER_DEFUSAGE *psDefUsage);
+typedef BOOL (*PFN_FREEDEFUSAGE)(const char *pszUsageOID, struct _CRYPT_PROVIDER_DEFUSAGE *psDefUsage);
+
+#define DWACTION_ALLOCANDFILL 1
+#define DWACTION_FREE         2
+
+#define WT_TRUSTDBDIALOG_NO_UI_FLAG            0x00000001
+#define WT_TRUSTDBDIALOG_ONLY_PUB_TAB_FLAG     0x00000002
+#define WT_TRUSTDBDIALOG_WRITE_LEGACY_REG_FLAG 0x00000100
+#define WT_TRUSTDBDIALOG_WRITE_IEAK_STORE_FLAG 0x00000200
 
 typedef struct _CRYPT_PROVUI_DATA {
     DWORD cbStruct;
@@ -427,7 +451,7 @@ typedef struct _CRYPT_PROVUI_FUNCS {
     PFN_PROVUI_CALL pfnOnAdvancedClickDefault;
 } CRYPT_PROVUI_FUNCS, *PCRYPT_PROVUI_FUNCS;
 
-#include <poppack.h>
+#pragma pack(pop)
 
 #define WVT_OFFSETOF(t,f)     ((ULONG)(offsetof(t, f)))
 #define WVT_ISINSTRUCT(t,s,f) (WVT_OFFSETOF(t,f) + sizeof(((t*)0)->f) <= (s))
@@ -462,8 +486,14 @@ BOOL      WINAPI WintrustAddActionID(GUID*,DWORD,CRYPT_REGISTER_ACTIONID*);
 BOOL      WINAPI WintrustRemoveActionID(GUID*);
 BOOL      WINAPI WintrustLoadFunctionPointers(GUID*,CRYPT_PROVIDER_FUNCTIONS*);
 BOOL      WINAPI WintrustAddDefaultForUsage(const char*,CRYPT_PROVIDER_REGDEFUSAGE*);
+BOOL      WINAPI WintrustGetDefaultForUsage(DWORD,const char*,CRYPT_PROVIDER_DEFUSAGE*);
+BOOL      WINAPI OpenPersonalTrustDBDialogEx(HWND,DWORD,PVOID*);
+BOOL      WINAPI OpenPersonalTrustDBDialog(HWND);
+BOOL      WINAPI WTHelperCertIsSelfSigned(DWORD,CERT_INFO*);
+HRESULT   WINAPI WTHelperCertCheckValidSignature(CRYPT_PROVIDER_DATA*);
 void      WINAPI WintrustGetRegPolicyFlags(DWORD*);
 BOOL      WINAPI WintrustSetRegPolicyFlags(DWORD);
+void      WINAPI WintrustSetDefaultIncludePEPageHashes(BOOL);
 LONG      WINAPI WinVerifyTrust(HWND,GUID*,LPVOID);
 HRESULT   WINAPI WinVerifyTrustEx(HWND,GUID*,WINTRUST_DATA*);
 
@@ -494,8 +524,15 @@ CRYPT_PROVIDER_PRIVDATA * WINAPI WTHelperGetProvPrivateDataFromChain(CRYPT_PROVI
 #define SPC_FINANCIAL_CRITERIA_OBJID "1.3.6.1.4.1.311.2.1.27"
 #define SPC_LINK_OBJID               "1.3.6.1.4.1.311.2.1.28"
 #define SPC_SIGINFO_OBJID            "1.3.6.1.4.1.311.2.1.30"
+#define SPC_PE_IMAGE_PAGE_HASHES_V1_OBJID "1.3.6.1.4.1.311.2.3.1"
+#define SPC_PE_IMAGE_PAGE_HASHES_V2_OBJID "1.3.6.1.4.1.311.2.3.2"
+#define szOID_ENHANCED_HASH          "1.3.6.1.4.1.311.2.5.1"
 #define CAT_NAMEVALUE_OBJID          "1.3.6.1.4.1.311.12.2.1"
 #define CAT_MEMBERINFO_OBJID         "1.3.6.1.4.1.311.12.2.2"
+#define CAT_MEMBERINFO2_OBJID        "1.3.6.1.4.1.311.12.2.3"
+#define szOID_INTENT_TO_SEAL         "1.3.6.1.4.1.311.2.4.2"
+#define szOID_SEALING_SIGNATURE      "1.3.6.1.4.1.311.2.4.3"
+#define szOID_SEALING_TIMESTAMP      "1.3.6.1.4.1.311.2.4.4"
 
 #define SPC_SP_AGENCY_INFO_STRUCT        ((LPCSTR) 2000)
 #define SPC_MINIMAL_CRITERIA_STRUCT      ((LPCSTR) 2001)
@@ -507,12 +544,21 @@ CRYPT_PROVIDER_PRIVDATA * WINAPI WTHelperGetProvPrivateDataFromChain(CRYPT_PROVI
 #define SPC_SP_OPUS_INFO_STRUCT          ((LPCSTR) 2007)
 #define SPC_CAB_DATA_STRUCT              ((LPCSTR) 2008)
 #define SPC_JAVA_CLASS_DATA_STRUCT       ((LPCSTR) 2009)
+#define INTENT_TO_SEAL_ATTRIBUTE_STRUCT     ((LPCSTR) 2010)
+#define SEALING_SIGNATURE_ATTRIBUTE_STRUCT  ((LPCSTR) 2011)
+#define SEALING_TIMESTAMP_ATTRIBUTE_STRUCT  ((LPCSTR) 2012)
 #define SPC_SIGINFO_STRUCT               ((LPCSTR) 2130)
 #define CAT_NAMEVALUE_STRUCT             ((LPCSTR) 2221)
 #define CAT_MEMBERINFO_STRUCT            ((LPCSTR) 2222)
+#define CAT_MEMBERINFO2_STRUCT           ((LPCSTR) 2223)
 
 #define SPC_UUID_LENGTH 16
 typedef BYTE SPC_UUID[SPC_UUID_LENGTH];
+
+#define SpcSerializedObjectAttributesClassId {0xA6, 0xB5, 0x86, 0xD5, \
+                                              0xB4, 0xA1, 0x24, 0x66, \
+                                              0xAE, 0x05, 0xA2, 0x17, \
+                                              0xDA, 0x8E, 0x60, 0xD6}
 
 typedef struct _SPC_SERIALIZED_OBJECT
 {
@@ -608,6 +654,33 @@ typedef struct _CAT_MEMBERINFO
     DWORD  dwCertVersion;
 } CAT_MEMBERINFO, *PCAT_MEMBERINFO;
 
+typedef struct _CAT_MEMBERINFO2
+{
+    GUID SubjectGuid;
+    DWORD dwCertVersion;
+} CAT_MEMBERINFO2, *PCAT_MEMBERINFO2;
+
+typedef struct _INTENT_TO_SEAL_ATTRIBUTE
+{
+    ULONG version;
+    BOOLEAN seal;
+} INTENT_TO_SEAL_ATTRIBUTE, *PINTENT_TO_SEAL_ATTRIBUTE;
+
+typedef struct _SEALING_SIGNATURE_ATTRIBUTE
+{
+    ULONG version;
+    ULONG signerIndex;
+    CRYPT_ALGORITHM_IDENTIFIER signatureAlgorithm;
+    CRYPT_DIGEST_BLOB encryptedDigest;
+} SEALING_SIGNATURE_ATTRIBUTE, *PSEALING_SIGNATURE_ATTRIBUTE;
+
+typedef struct _SEALING_TIMESTAMP_ATTRIBUTE
+{
+    ULONG version;
+    ULONG signerIndex;
+    CRYPT_DATA_BLOB sealTimeStampToken;
+} SEALING_TIMESTAMP_ATTRIBUTE, *PSEALING_TIMESTAMP_ATTRIBUTE;
+
 /* PSDK protects the remaining defines with WT_DEFINE_ALL_APIS, but it's
  * defined by default.  No need to protect against bad headers from old PSDKs.
  */
@@ -663,5 +736,119 @@ typedef struct _WIN_TRUST_SUBJECT_FILE_AND_DISPLAY
 #ifdef __cplusplus
 }
 #endif
+
+#ifndef CPD_RETURN_LOWER_QUALITY_CHAINS
+#define CPD_RETURN_LOWER_QUALITY_CHAINS 0x00100000
+#endif
+#ifndef CPD_RFC3161v21
+#define CPD_RFC3161v21 0x00200000
+#endif
+#ifndef WINTRUST_DETACHED_SIG_CHOICE_BLOB
+#define WINTRUST_DETACHED_SIG_CHOICE_BLOB 2
+#endif
+#ifndef WINTRUST_DETACHED_SIG_CHOICE_HANDLE
+#define WINTRUST_DETACHED_SIG_CHOICE_HANDLE 1
+#endif
+#ifndef WINTRUST_MAX_HASH_BYTES_TO_MAP_DEFAULT
+#define WINTRUST_MAX_HASH_BYTES_TO_MAP_DEFAULT 0x00100000
+#endif
+#ifndef WINTRUST_MAX_HEADER_BYTES_TO_MAP_DEFAULT
+#define WINTRUST_MAX_HEADER_BYTES_TO_MAP_DEFAULT 0x00A00000
+#endif
+#ifndef WTCI_USE_LOCAL_MACHINE
+#define WTCI_USE_LOCAL_MACHINE 0x00000004
+#endif
+#ifndef WTD_CHOICE_DETACHED_SIG
+#define WTD_CHOICE_DETACHED_SIG 6
+#endif
+#ifndef WTD_CODE_INTEGRITY_DRIVER_MODE
+#define WTD_CODE_INTEGRITY_DRIVER_MODE 0x00008000
+#endif
+#ifndef WTD_DISABLE_MD2_MD4
+#define WTD_DISABLE_MD2_MD4 0x00002000
+#endif
+#ifndef WTD_MOTW
+#define WTD_MOTW 0x00004000
+#endif
+#ifndef WTD_USE_LOCAL_MACHINE_CERTS
+#define WTD_USE_LOCAL_MACHINE_CERTS 0x00000008
+#endif
+#ifndef WT_CURRENT_VERSION
+#define WT_CURRENT_VERSION 0x00000200
+#endif
+
+typedef struct _WIN_SPUB_TRUSTED_PUBLISHER_DATA {
+  HANDLE hClientToken;
+  LPWIN_CERTIFICATE lpCertificate;
+} WIN_SPUB_TRUSTED_PUBLISHER_DATA, *LPWIN_SPUB_TRUSTED_PUBLISHER_DATA;
+
+typedef struct _WIN_TRUST_ACTDATA_SUBJECT_ONLY {
+  GUID * SubjectType;
+  WIN_TRUST_SUBJECT Subject;
+} WIN_TRUST_ACTDATA_SUBJECT_ONLY, *LPWIN_TRUST_ACTDATA_SUBJECT_ONLY;
+
+typedef struct WINTRUST_DETACHED_SIG_BLOBS_ {
+  LARGE_INTEGER cbContentObject;
+  BYTE * pbContentObject;
+  DWORD cbSignatureObject;
+  BYTE * pbSignatureObject;
+} WINTRUST_DETACHED_SIG_BLOBS, *PWINTRUST_DETACHED_SIG_BLOBS;
+
+typedef struct WINTRUST_DETACHED_SIG_HANDLES_ {
+  HANDLE hContentFile;
+  HANDLE hSignatureFile;
+} WINTRUST_DETACHED_SIG_FILE_HANDLES, *PWINTRUST_DETACHED_SIG_FILE_HANDLES;
+
+#define SPC_COMMON_NAME_OBJID szOID_COMMON_NAME
+#define SPC_ENCRYPTED_DIGEST_RETRY_COUNT_OBJID "1.3.6.1.4.1.311.2.6.2"
+#define SPC_NATURAL_AUTH_PLUGIN_OBJID "1.3.6.1.4.1.311.96.1.1"
+#define SPC_RELAXED_PE_MARKER_CHECK_OBJID "1.3.6.1.4.1.311.2.6.1"
+#define SPC_TIME_STAMP_REQUEST_OBJID "1.3.6.1.4.1.311.3.2.1"
+#define SPC_WINDOWS_HELLO_COMPATIBILITY_OBJID "1.3.6.1.4.1.311.10.41.1"
+#define szOID_PKCS_9_SEQUENCE_NUMBER "1.2.840.113549.1.9.25.4"
+#define szOID_SIGNED_ATTRIBUTE_AUTHOR "1.3.6.1.4.1.311.2.7.8"
+#define szOID_SIGNED_ATTRIBUTE_FILE_DESCRIPTION "1.3.6.1.4.1.311.2.7.3"
+#define szOID_SIGNED_ATTRIBUTE_FILE_VERSION "1.3.6.1.4.1.311.2.7.2"
+#define szOID_SIGNED_ATTRIBUTE_INTERNAL_NAME "1.3.6.1.4.1.311.2.7.1"
+#define szOID_SIGNED_ATTRIBUTE_LANGUAGE "1.3.6.1.4.1.311.2.7.7"
+#define szOID_SIGNED_ATTRIBUTE_ORIGINAL_FILENAME "1.3.6.1.4.1.311.2.7.6"
+#define szOID_SIGNED_ATTRIBUTE_PRODUCT "1.3.6.1.4.1.311.2.7.4"
+#define szOID_SIGNED_ATTRIBUTE_PRODUCT_VERSION "1.3.6.1.4.1.311.2.7.5"
+#define szOID_SIGNED_ATTRIBUTE_PUBLISH_TIME "1.3.6.1.4.1.311.2.7.9"
+#define szOID_SIGNED_ATTRIBUTE_SOURCE_URL "1.3.6.1.4.1.311.2.7.10"
+#define szOID_TRUSTED_CLIENT_AUTH_CA_LIST "1.3.6.1.4.1.311.2.2.2"
+#define szOID_TRUSTED_CODESIGNING_CA_LIST "1.3.6.1.4.1.311.2.2.1"
+#define szOID_TRUSTED_SERVER_AUTH_CA_LIST "1.3.6.1.4.1.311.2.2.3"
+#define WIN_SPUB_ACTION_NT_ACTIVATE_IMAGE { 0x8bc96b00, 0x8da1, 0x11cf, { 0x87, 0x36, 0x00, 0xaa, 0x00, 0xa4, 0x85, 0xeb } }
+#define WIN_SPUB_ACTION_TRUSTED_PUBLISHER { 0x66426730, 0x8da1, 0x11cf, { 0x87, 0x36, 0x00, 0xaa, 0x00, 0xa4, 0x85, 0xeb } }
+#define WIN_TRUST_SUBJTYPE_CABINET { 0xd17c5374, 0xa392, 0x11cf, { 0x9d, 0xf5, 0x0, 0xaa, 0x0, 0xc1, 0x84, 0xe0 } }
+#define WIN_TRUST_SUBJTYPE_CABINETEX { 0x6f458114, 0xc2f1, 0x11cf, { 0x8a, 0x69, 0x0, 0xaa, 0x0, 0x6c, 0x37, 0x6 } }
+#define WIN_TRUST_SUBJTYPE_JAVA_CLASS { 0x08ad3990, 0x8da1, 0x11cf, { 0x87, 0x36, 0x00, 0xaa, 0x00, 0xa4, 0x85, 0xeb } }
+#define WIN_TRUST_SUBJTYPE_JAVA_CLASSEX { 0x6f458113, 0xc2f1, 0x11cf, { 0x8a, 0x69, 0x0, 0xaa, 0x0, 0x6c, 0x37, 0x6 } }
+#define WIN_TRUST_SUBJTYPE_OLE_STORAGE { 0xc257e740, 0x8da0, 0x11cf, { 0x87, 0x36, 0x00, 0xaa, 0x00, 0xa4, 0x85, 0xeb } }
+#define WIN_TRUST_SUBJTYPE_PE_IMAGE { 0x43c9a1e0, 0x8da0, 0x11cf, { 0x87, 0x36, 0x00, 0xaa, 0x00, 0xa4, 0x85, 0xeb } }
+#define WIN_TRUST_SUBJTYPE_PE_IMAGEEX { 0x6f458111, 0xc2f1, 0x11cf, { 0x8a, 0x69, 0x0, 0xaa, 0x0, 0x6c, 0x37, 0x6 } }
+#define WIN_TRUST_SUBJTYPE_RAW_FILE { 0x959dc450, 0x8d9e, 0x11cf, { 0x87, 0x36, 0x00, 0xaa, 0x00, 0xa4, 0x85, 0xeb } }
+#define WIN_TRUST_SUBJTYPE_RAW_FILEEX { 0x6f458110, 0xc2f1, 0x11cf, { 0x8a, 0x69, 0x0, 0xaa, 0x0, 0x6c, 0x37, 0x6 } }
+#define WINTRUST_CONFIG_REGPATH L"Software\\Microsoft\\Cryptography\\Wintrust\\Config"
+#define WINTRUST_MAX_HASH_BYTES_TO_MAP_VALUE_NAME L"MaxHashBytesToMap"
+#define WINTRUST_MAX_HEADER_BYTES_TO_MAP_VALUE_NAME L"MaxHeaderBytesToMap"
+#define WT_DEFINE_ALL_APIS
+#define WT_PROVIDER_DLL_NAME L"WINTRUST.DLL"
+
+struct WINTRUST_DETACHED_SIG_INFO_
+{
+    DWORD cbStruct;
+    DWORD dwUnionChoice;
+    union
+    {
+        struct WINTRUST_DETACHED_SIG_HANDLES_ *pDetachedSigHandles;
+        struct WINTRUST_DETACHED_SIG_BLOBS_ *pDetachedSigBlobs;
+    };
+};
+
+typedef struct WINTRUST_DETACHED_SIG_INFO_ *PWINTRUST_DETACHED_SIG_INFO;
+
+typedef struct WINTRUST_DETACHED_SIG_INFO_ WINTRUST_DETACHED_SIG_INFO;
 
 #endif

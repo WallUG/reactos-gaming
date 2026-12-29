@@ -731,7 +731,7 @@ CheckSomeDefaultAddresses(VOID)
                                          PAGE_READWRITE);
         if (NT_SUCCESS(Status))
         {
-            trace("Below 0x00400000 is available, as on ReactOS and Windows S03\n");
+            trace("Below 0x00400000 is available, as on ReactOS Gaming and Windows S03\n");
             // 0x003F0000, 64k: Free.
             ok_ntstatus(Status, STATUS_SUCCESS);
             Status = NtFreeVirtualMemory(NtCurrentProcess(), &BaseAddress, &Size, MEM_RELEASE);

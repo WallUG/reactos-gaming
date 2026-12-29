@@ -32,6 +32,9 @@
 // WDDM DDI Interface Version
 //
 
+#define DXGKDDI_INTERFACE_VERSION_WDDM1_0    0x1000
+#define DXGKDDI_INTERFACE_VERSION_WDDM1_1    0x1010
+#define DXGKDDI_INTERFACE_VERSION_WDDM1_2    0x1020
 #define DXGKDDI_INTERFACE_VERSION_VISTA      0x1052
 #define DXGKDDI_INTERFACE_VERSION_VISTA_SP1  0x1053
 #define DXGKDDI_INTERFACE_VERSION_WIN7       0x2005
@@ -53,8 +56,15 @@
 #define DXGKDDI_INTERFACE_VERSION_WDDM3_0    0xF003
 
 
+/* Lista de versiones de DDI "oficiales" (las que Microsoft ha publicado).
+   La politica de dxgkrnl no es esta lista cerrada: admite cualquier version
+   mayor o igual que DXGKDDI_INTERFACE_VERSION_WDDM1_0 (0x1000), por lo que
+   WDDM 1.0/1.1/1.2 tambien son aceptadas aunque no sean versiones Vista+. */
 #define IS_OFFICIAL_DDI_INTERFACE_VERSION(version)                 \
-            (((version) == DXGKDDI_INTERFACE_VERSION_VISTA) ||     \
+            (((version) == DXGKDDI_INTERFACE_VERSION_WDDM1_0) ||   \
+             ((version) == DXGKDDI_INTERFACE_VERSION_WDDM1_1) ||   \
+             ((version) == DXGKDDI_INTERFACE_VERSION_WDDM1_2) ||   \
+             ((version) == DXGKDDI_INTERFACE_VERSION_VISTA) ||     \
              ((version) == DXGKDDI_INTERFACE_VERSION_VISTA_SP1) || \
              ((version) == DXGKDDI_INTERFACE_VERSION_WIN7) ||      \
              ((version) == DXGKDDI_INTERFACE_VERSION_WIN8) ||      \
@@ -73,6 +83,30 @@
              ((version) == DXGKDDI_INTERFACE_VERSION_WDDM2_8) ||   \
              ((version) == DXGKDDI_INTERFACE_VERSION_WDDM2_9) ||   \
              ((version) == DXGKDDI_INTERFACE_VERSION_WDDM3_0)      \
+            )
+
+//
+// NDDI (NT Device Driver Interface) Version: the ABI version of the kernel
+// that a driver targets. It is not the WDDM DDI version above (that one is
+// negotiated with the display miniport, driver to driver): this one comes
+// from the KERNEL and changes whenever the layout of the structures that a
+// driver shares with it changes (ETHREAD, EPROCESS, IRP, DRIVER_OBJECT...).
+// A driver built against one NDDI can only run on a kernel with the same one.
+//
+// The values are the ones that our kernels publish: NT 6.0 (NTDDI_VISTA), which
+// is what ntoskrnl is compiled as, and NT 5.2 SP4 (NTDDI_WS03SP4), which it was
+// before the migration. A driver asks the running kernel for it at runtime
+// (RtlGetNtDdiVersion): the level of the SDK it was compiled with is NOT the
+// level of the kernel that loads it.
+//
+#define NDDI_VERSION_5_2                    0x05020400
+#define NDDI_VERSION_6_0                    0x06000000
+
+/* The NDDI versions that our kernels publish. A driver linked against
+   anything else is not one of ours and must be refused by the loader. */
+#define IS_OFFICIAL_NDDI_VERSION(version)           \
+            (((version) == NDDI_VERSION_5_2) ||     \
+             ((version) == NDDI_VERSION_6_0)        \
             )
 
 #if !defined(DXGKDDI_INTERFACE_VERSION)

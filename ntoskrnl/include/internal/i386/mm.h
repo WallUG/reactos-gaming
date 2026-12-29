@@ -50,6 +50,9 @@
 #define MI_MAX_INIT_NONPAGED_POOL_SIZE          (128 * _1MB)
 #define MI_MAX_NONPAGED_POOL_SIZE               (128 * _1MB)
 #define MI_SYSTEM_VIEW_SIZE                     (32 * _1MB)
+/* Upper bound used when the VA gap between the initial nonpaged pool and
+ * session space allows growing the system view (see MiInitMachineDependent) */
+#define MI_SYSTEM_VIEW_MAX_SIZE                 (128 * _1MB)
 #define MI_SESSION_VIEW_SIZE                    (48 * _1MB)
 #define MI_SESSION_POOL_SIZE                    (16 * _1MB)
 #define MI_SESSION_IMAGE_SIZE                   (8 * _1MB)
@@ -104,8 +107,10 @@
 #define MI_MAKE_OWNER_PAGE(x)      ((x)->u.Hard.Owner = 1)
 #if !defined(CONFIG_SMP)
 #define MI_MAKE_WRITE_PAGE(x)      ((x)->u.Hard.Write = 1)
+#define MI_MAKE_READONLY_PAGE(x)   ((x)->u.Hard.Write = 0)
 #else
 #define MI_MAKE_WRITE_PAGE(x)      ((x)->u.Hard.Writable = 1)
+#define MI_MAKE_READONLY_PAGE(x)   ((x)->u.Hard.Writable = 0)
 #endif
 
 
@@ -199,7 +204,7 @@ C_ASSERT(PD_COUNT == 1);
 
 /* Check P*E boundaries */
 #define MiIsPteOnPdeBoundary(PointerPte) \
-    ((((ULONG_PTR)PointerPte) & (PAGE_SIZE - 1)) == 0)
+    ((((ULONG_PTR)(PointerPte)) & (PAGE_SIZE - 1)) == 0)
 
 //
 // Decodes a Prototype PTE into the underlying PTE

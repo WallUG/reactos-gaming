@@ -91,6 +91,23 @@ HRESULT EnumHotpluggedDevices(CSimpleArray<DEVINST> &devList)
 * @return The error code.
 *
 *--*/
+static VOID ClearBalloon(CSysTray* pSysTray, UINT uId = ID_ICON_HOTPLUG)
+{
+    NOTIFYICONDATA nim = { 0 };
+
+    nim.cbSize = sizeof(nim);
+    nim.uID = uId;
+    nim.hWnd = pSysTray->GetHWnd();
+    nim.uFlags = NIF_INFO;
+    nim.uTimeout = 10;
+    nim.dwInfoFlags = NIIF_INFO;
+    nim.szInfoTitle[0] = L'\0';
+    nim.szInfo[0] = L'\0';
+
+    Shell_NotifyIcon(NIM_MODIFY, &nim);
+    g_IsRemoving = FALSE;
+}
+
 HRESULT NotifyBalloon(CSysTray* pSysTray, LPCWSTR szTitle = NULL, LPCWSTR szInfo = NULL, UINT uId = ID_ICON_HOTPLUG)
 {
     NOTIFYICONDATA nim = { 0 };
@@ -107,17 +124,8 @@ HRESULT NotifyBalloon(CSysTray* pSysTray, LPCWSTR szTitle = NULL, LPCWSTR szInfo
     StringCchCopy(nim.szInfo, _countof(nim.szInfo), szInfo);
     BOOL ret = Shell_NotifyIcon(NIM_MODIFY, &nim);
 
-    Sleep(10000); /* As per windows, the balloon notification remains visible for atleast 10 sec.
-                     This timer maintains the same condition.
-                     Also it is required so that the icon doesn't hide instantly after last device is removed,
-                     as that will prevent popping of notification.
-                  */
-    StringCchCopy(nim.szInfoTitle, _countof(nim.szInfoTitle), L"");
-    StringCchCopy(nim.szInfo, _countof(nim.szInfo), L"");
-    ret = Shell_NotifyIcon(NIM_MODIFY, &nim);
-    g_IsRemoving = FALSE; /* This flag is used to prevent instant icon hiding after last device is removed.
-                             The above timer maintains the required state for the same.
-                          */
+    /* Clear the balloon asynchronously so we never block the SysTray UI thread. */
+    SetTimer(pSysTray->GetHWnd(), HOTPLUG_BALLOON_TIMER_ID, 10000, NULL);
     return ret ? S_OK : E_FAIL;
 }
 
@@ -292,6 +300,11 @@ HRESULT STDMETHODCALLTYPE Hotplug_Message(_In_ CSysTray * pSysTray, UINT uMsg, W
             {
                 KillTimer(pSysTray->GetHWnd(), HOTPLUG_DEVICE_TIMER_ID);
                 HotplugDeviceTimer(pSysTray);
+            }
+            else if (wParam == HOTPLUG_BALLOON_TIMER_ID)
+            {
+                KillTimer(pSysTray->GetHWnd(), HOTPLUG_BALLOON_TIMER_ID);
+                ClearBalloon(pSysTray);
             }
             break;
 

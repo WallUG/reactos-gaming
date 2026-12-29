@@ -37,6 +37,57 @@ typedef struct _GLOBAL_DATA
 } GLOBAL_DATA, *PGLOBAL_DATA;
 
 
+static BOOL
+GetPlaybackDestinationLine(HMIXER hMixer, LPMIXERLINEW pMxln)
+{
+    ZeroMemory(pMxln, sizeof(*pMxln));
+    pMxln->cbStruct = sizeof(MIXERLINEW);
+    pMxln->dwComponentType = MIXERLINE_COMPONENTTYPE_DST_SPEAKERS;
+    if (mixerGetLineInfoW((HMIXEROBJ)hMixer, pMxln, MIXER_OBJECTF_HMIXER | MIXER_GETLINEINFOF_COMPONENTTYPE) == MMSYSERR_NOERROR)
+        return TRUE;
+
+    ZeroMemory(pMxln, sizeof(*pMxln));
+    pMxln->cbStruct = sizeof(MIXERLINEW);
+    pMxln->dwComponentType = MIXERLINE_COMPONENTTYPE_DST_HEADPHONES;
+    if (mixerGetLineInfoW((HMIXEROBJ)hMixer, pMxln, MIXER_OBJECTF_HMIXER | MIXER_GETLINEINFOF_COMPONENTTYPE) == MMSYSERR_NOERROR)
+        return TRUE;
+
+    return FALSE;
+}
+
+static UINT
+SelectPlaybackMixerId(UINT NumMixers)
+{
+    UINT MixerId = 0;
+    UINT i;
+    HMIXER hTest;
+    MIXERLINEW mxln;
+
+    if (mixerGetID((HMIXEROBJ)0, &MixerId, MIXER_OBJECTF_WAVEOUT) == MMSYSERR_NOERROR && MixerId < NumMixers)
+    {
+        if (mixerOpen(&hTest, MixerId, 0, 0, MIXER_OBJECTF_MIXER) == MMSYSERR_NOERROR)
+        {
+            BOOL ok = GetPlaybackDestinationLine(hTest, &mxln);
+            mixerClose(hTest);
+            if (ok)
+                return MixerId;
+        }
+    }
+
+    for (i = 0; i < NumMixers; i++)
+    {
+        if (mixerOpen(&hTest, i, 0, 0, MIXER_OBJECTF_MIXER) == MMSYSERR_NOERROR)
+        {
+            BOOL ok = GetPlaybackDestinationLine(hTest, &mxln);
+            mixerClose(hTest);
+            if (ok)
+                return i;
+        }
+    }
+
+    return 0;
+}
+
 VOID
 GetMuteControl(PGLOBAL_DATA pGlobalData)
 {
@@ -47,11 +98,7 @@ GetMuteControl(PGLOBAL_DATA pGlobalData)
     if (pGlobalData->hMixer == NULL)
         return;
 
-    mxln.cbStruct = sizeof(MIXERLINEW);
-    mxln.dwComponentType = MIXERLINE_COMPONENTTYPE_DST_SPEAKERS;
-
-    if (mixerGetLineInfoW((HMIXEROBJ)pGlobalData->hMixer, &mxln, MIXER_OBJECTF_HMIXER | MIXER_GETLINEINFOF_COMPONENTTYPE)
-        != MMSYSERR_NOERROR)
+    if (!GetPlaybackDestinationLine(pGlobalData->hMixer, &mxln))
         return;
 
     mxlctrl.cbStruct = sizeof(MIXERLINECONTROLSW);
@@ -125,10 +172,7 @@ GetVolumeControl(PGLOBAL_DATA pGlobalData)
     if (pGlobalData->hMixer == NULL)
         return;
 
-    mxln.cbStruct = sizeof(MIXERLINEW);
-    mxln.dwComponentType = MIXERLINE_COMPONENTTYPE_DST_SPEAKERS;
-    if (mixerGetLineInfoW((HMIXEROBJ)pGlobalData->hMixer, &mxln, MIXER_OBJECTF_HMIXER | MIXER_GETLINEINFOF_COMPONENTTYPE)
-        != MMSYSERR_NOERROR)
+    if (!GetPlaybackDestinationLine(pGlobalData->hMixer, &mxln))
         return;
 
     pGlobalData->volumeChannels = mxln.cChannels;
@@ -147,6 +191,8 @@ GetVolumeControl(PGLOBAL_DATA pGlobalData)
     pGlobalData->volumeMaximum = mxc.Bounds.dwMaximum;
     pGlobalData->volumeControlID = mxc.dwControlID;
     pGlobalData->volumeStep = (pGlobalData->volumeMaximum - pGlobalData->volumeMinimum) / (VOLUME_MAX - VOLUME_MIN);
+    if (pGlobalData->volumeStep == 0 && pGlobalData->volumeMaximum > pGlobalData->volumeMinimum)
+        pGlobalData->volumeStep = 1;
 
     pGlobalData->volumeInitialValues = HeapAlloc(GetProcessHeap(),
                                                  0,
@@ -176,7 +222,11 @@ GetVolumeValue(
     MIXERCONTROLDETAILS mxcd;
     DWORD i;
 
-    if (pGlobalData->hMixer == NULL)
+    if (pGlobalData->hMixer == NULL ||
+        pGlobalData->volumeChannels == 0 ||
+        pGlobalData->volumePreviousValues == NULL ||
+        pGlobalData->volumeCurrentValues == NULL ||
+        pGlobalData->volumeInitialValues == NULL)
         return;
 
     mxcd.cbStruct = sizeof(MIXERCONTROLDETAILS);
@@ -211,7 +261,10 @@ SetVolumeValue(PGLOBAL_DATA pGlobalData,
     MIXERCONTROLDETAILS mxcd;
     DWORD dwVolume, i;
 
-    if (pGlobalData->hMixer == NULL)
+    if (pGlobalData->hMixer == NULL ||
+        pGlobalData->volumeChannels == 0 ||
+        pGlobalData->volumePreviousValues == NULL ||
+        pGlobalData->volumeCurrentValues == NULL)
         return;
 
     if (dwPosition == VOLUME_MIN)
@@ -223,7 +276,8 @@ SetVolumeValue(PGLOBAL_DATA pGlobalData,
 
     for (i = 0; i < pGlobalData->volumeChannels; i++)
     {
-        if (pGlobalData->volumePreviousValues[i].dwValue == pGlobalData->maxVolume)
+        if (pGlobalData->maxVolume == 0 ||
+            pGlobalData->volumePreviousValues[i].dwValue == pGlobalData->maxVolume)
         {
             pGlobalData->volumeCurrentValues[i].dwValue = dwVolume;
         }
@@ -254,7 +308,9 @@ RestoreVolumeValue(
 {
     MIXERCONTROLDETAILS mxcd;
 
-    if (pGlobalData->hMixer == NULL)
+    if (pGlobalData->hMixer == NULL ||
+        pGlobalData->volumeChannels == 0 ||
+        pGlobalData->volumeInitialValues == NULL)
         return;
 
     mxcd.cbStruct = sizeof(MIXERCONTROLDETAILS);
@@ -327,7 +383,7 @@ InitVolumeControls(HWND hwndDlg, PGLOBAL_DATA pGlobalData)
         return;
     }
 
-    if (mixerOpen(&pGlobalData->hMixer, 0, PtrToUlong(hwndDlg), 0, MIXER_OBJECTF_MIXER | CALLBACK_WINDOW) != MMSYSERR_NOERROR)
+    if (mixerOpen(&pGlobalData->hMixer, SelectPlaybackMixerId(NumMixers), PtrToUlong(hwndDlg), 0, MIXER_OBJECTF_MIXER | CALLBACK_WINDOW) != MMSYSERR_NOERROR)
     {
         MessageBoxW(hwndDlg, L"Cannot open mixer", NULL, MB_OK);
         return;
@@ -361,7 +417,14 @@ InitVolumeControls(HWND hwndDlg, PGLOBAL_DATA pGlobalData)
     GetVolumeValue(pGlobalData, TRUE);
 
     SendDlgItemMessageW(hwndDlg, IDC_DEVICE_NAME, WM_SETTEXT, 0, (LPARAM)mxc.szPname);
-    SendDlgItemMessageW(hwndDlg, IDC_VOLUME_TRACKBAR, TBM_SETPOS, (WPARAM)TRUE, (LPARAM)(pGlobalData->maxVolume - pGlobalData->volumeMinimum) / pGlobalData->volumeStep);
+    if (pGlobalData->volumeStep > 0)
+    {
+        SendDlgItemMessageW(hwndDlg, IDC_VOLUME_TRACKBAR, TBM_SETPOS, (WPARAM)TRUE, (LPARAM)(pGlobalData->maxVolume - pGlobalData->volumeMinimum) / pGlobalData->volumeStep);
+    }
+    else
+    {
+        EnableWindow(GetDlgItem(hwndDlg, IDC_VOLUME_TRACKBAR), FALSE);
+    }
 }
 
 VOID
@@ -415,7 +478,10 @@ VolumeDlgProc(HWND hwndDlg,
         case MM_MIXM_CONTROL_CHANGE:
         {
             GetVolumeValue(pGlobalData, FALSE);
-            SendDlgItemMessageW(hwndDlg, IDC_VOLUME_TRACKBAR, TBM_SETPOS, (WPARAM)TRUE, (LPARAM)(pGlobalData->maxVolume - pGlobalData->volumeMinimum) / pGlobalData->volumeStep);
+            if (pGlobalData->volumeStep > 0)
+            {
+                SendDlgItemMessageW(hwndDlg, IDC_VOLUME_TRACKBAR, TBM_SETPOS, (WPARAM)TRUE, (LPARAM)(pGlobalData->maxVolume - pGlobalData->volumeMinimum) / pGlobalData->volumeStep);
+            }
             break;
         }
         case WM_INITDIALOG:

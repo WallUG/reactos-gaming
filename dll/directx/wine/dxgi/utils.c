@@ -512,7 +512,9 @@ unsigned int wined3d_bind_flags_from_dxgi_usage(DXGI_USAGE dxgi_usage)
     if (dxgi_usage & DXGI_USAGE_UNORDERED_ACCESS)
         wined3d_bind_flags |= WINED3D_BIND_UNORDERED_ACCESS;
 
-    dxgi_usage &= ~(DXGI_USAGE_SHADER_INPUT | DXGI_USAGE_RENDER_TARGET_OUTPUT | DXGI_USAGE_UNORDERED_ACCESS);
+    dxgi_usage &= ~(DXGI_USAGE_SHADER_INPUT | DXGI_USAGE_RENDER_TARGET_OUTPUT
+            | DXGI_USAGE_UNORDERED_ACCESS | DXGI_USAGE_BACK_BUFFER
+            | DXGI_USAGE_SHARED | DXGI_USAGE_READ_ONLY | DXGI_USAGE_DISCARD_ON_PRESENT);
     if (dxgi_usage)
         FIXME("Unhandled DXGI usage %#x.\n", dxgi_usage);
     return wined3d_bind_flags;
@@ -561,6 +563,10 @@ static unsigned int wined3d_swapchain_flags_from_dxgi(unsigned int flags)
         flags &= ~DXGI_SWAP_CHAIN_FLAG_GDI_COMPATIBLE;
         wined3d_flags |= WINED3D_SWAPCHAIN_GDI_COMPATIBLE;
     }
+
+    /* Handled at the DXGI swapchain layer. */
+    flags &= ~(DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT | DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING
+            | DXGI_SWAP_CHAIN_FLAG_NONPREROTATED);
 
     if (flags)
         FIXME("Unhandled flags %#x.\n", flags);

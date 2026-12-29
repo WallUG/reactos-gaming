@@ -15,7 +15,45 @@
 
 extern ARBITER_INSTANCE IopRootPortArbiter;
 
+#if (NTDDI_VERSION < NTDDI_VISTA)
+ULONGLONG
+NTAPI
+RtlIoDecodeMemIoResource(
+    _In_ PIO_RESOURCE_DESCRIPTOR Descriptor,
+    _Out_opt_ PULONGLONG Alignment,
+    _Out_opt_ PULONGLONG MinimumAddress,
+    _Out_opt_ PULONGLONG MaximumAddress);
+
+ULONGLONG
+NTAPI
+RtlCmDecodeMemIoResource(
+    _In_ PCM_PARTIAL_RESOURCE_DESCRIPTOR Descriptor,
+    _Out_opt_ PULONGLONG Start);
+
+NTSTATUS
+NTAPI
+RtlCmEncodeMemIoResource(
+    _In_ PCM_PARTIAL_RESOURCE_DESCRIPTOR Descriptor,
+    _In_ UCHAR Type,
+    _In_ ULONGLONG Length,
+    _In_ ULONGLONG Start);
+#endif
+
 /* FUNCTIONS *****************************************************************/
+
+static
+UINT64
+IopPortGetAliasStride(
+    _In_ USHORT Flags)
+{
+    if (Flags & CM_RESOURCE_PORT_10_BIT_DECODE)
+        return 0x400ULL;
+
+    if (Flags & CM_RESOURCE_PORT_12_BIT_DECODE)
+        return 0x1000ULL;
+
+    return 0ULL;
+}
 
 NTSTATUS
 NTAPI
@@ -27,15 +65,21 @@ IopPortMemUnpackRequirements(
     _Out_ PUINT64 OutAlignment)
 {
     PAGED_CODE();
-    DPRINT("IopPortMemUnpackRequirements: IoDescriptor: %p, OutMinimumAddress: %p, OutMaximumAddress: %p, OutLength: %p, OutAlignment: %p\n",
-           IoDescriptor,
-           OutMinimumAddress,
-           OutMaximumAddress,
-           OutLength,
-           OutAlignment);
 
-    UNIMPLEMENTED;
-    return STATUS_NOT_IMPLEMENTED;
+    if (!IoDescriptor || !OutMinimumAddress || !OutMaximumAddress || !OutLength || !OutAlignment)
+        return STATUS_INVALID_PARAMETER;
+
+    if (IoDescriptor->Type != CmResourceTypePort)
+        return STATUS_INVALID_PARAMETER;
+
+    *OutLength = RtlIoDecodeMemIoResource(IoDescriptor,
+                                          OutAlignment,
+                                          OutMinimumAddress,
+                                          OutMaximumAddress);
+    if (*OutLength != 0 && *OutAlignment == 0)
+        *OutAlignment = 1;
+
+    return STATUS_SUCCESS;
 }
 
 NTSTATUS
@@ -45,14 +89,18 @@ IopPortMemPackResource(
     _In_ UINT64 Start,
     _Out_ PCM_PARTIAL_RESOURCE_DESCRIPTOR CmDescriptor)
 {
-    PAGED_CODE();
-    DPRINT("IopPortMemPackResource: IoDescriptor: %p, Start: %p, CmDescriptor: %p\n",
-           IoDescriptor,
-           Start,
-           CmDescriptor);
+    UINT64 Length;
 
-    UNIMPLEMENTED;
-    return STATUS_NOT_IMPLEMENTED;
+    PAGED_CODE();
+
+    if (!IoDescriptor || !CmDescriptor || IoDescriptor->Type != CmResourceTypePort)
+        return STATUS_INVALID_PARAMETER;
+
+    Length = RtlIoDecodeMemIoResource(IoDescriptor, NULL, NULL, NULL);
+    CmDescriptor->ShareDisposition = IoDescriptor->ShareDisposition;
+    CmDescriptor->Flags = IoDescriptor->Flags;
+
+    return RtlCmEncodeMemIoResource(CmDescriptor, CmResourceTypePort, Length, Start);
 }
 
 NTSTATUS
@@ -63,13 +111,12 @@ IopPortMemUnpackResource(
     _Out_ PUINT64 OutLength)
 {
     PAGED_CODE();
-    DPRINT("IopPortMemUnpackResource: CmDescriptor: %p, Start: %p, OutLength: %p\n",
-           CmDescriptor,
-           Start,
-           OutLength);
 
-    UNIMPLEMENTED;
-    return STATUS_NOT_IMPLEMENTED;
+    if (!CmDescriptor || !Start || !OutLength || CmDescriptor->Type != CmResourceTypePort)
+        return STATUS_INVALID_PARAMETER;
+
+    *OutLength = RtlCmDecodeMemIoResource(CmDescriptor, Start);
+    return STATUS_SUCCESS;
 }
 
 INT32
@@ -77,12 +124,176 @@ NTAPI
 IopPortMemScoreRequirement(
     _In_ PIO_RESOURCE_DESCRIPTOR IoDescriptor)
 {
-    PAGED_CODE();
-    DPRINT("IopPortMemScoreRequirement: IoDescriptor: %p\n",
-           IoDescriptor);
+    UINT64 Minimum, Maximum, Length, Alignment;
+    UINT64 Start, Rem, Score;
 
-    UNIMPLEMENTED;
-    return 0;
+    PAGED_CODE();
+
+    if (!IoDescriptor || IoDescriptor->Type != CmResourceTypePort)
+        return -1;
+
+    Length = RtlIoDecodeMemIoResource(IoDescriptor, &Alignment, &Minimum, &Maximum);
+    if (Length == 0)
+        return 0;
+
+    if (Alignment == 0)
+        Alignment = 1;
+
+    Start = Minimum;
+    Rem = Start % Alignment;
+    if (Rem != 0)
+    {
+        UINT64 Add = Alignment - Rem;
+        if (Start > 0xFFFFFFFFFFFFFFFFULL - Add)
+            return -1;
+        Start += Add;
+    }
+
+    if (Start > Maximum || (Maximum - Start) < (Length - 1))
+        return -1;
+
+    Score = ((Maximum - Start) - (Length - 1)) / Alignment + 1;
+    return (Score > MAXLONG) ? MAXLONG : (INT32)Score;
+}
+
+static
+BOOLEAN
+NTAPI
+IopPortFindSuitableRange(
+    _In_ PARBITER_INSTANCE Arbiter,
+    _Inout_ PARBITER_ALLOCATION_STATE ArbState)
+{
+    UINT64 Stride;
+    ULONG Flags = 0;
+
+    PAGED_CODE();
+
+    if (!ArbState->CurrentAlternative ||
+        !ArbState->CurrentAlternative->Descriptor ||
+        ArbState->CurrentAlternative->Length == 0)
+    {
+        return ArbiterLibFindSuitableRange(Arbiter, ArbState);
+    }
+
+    Stride = IopPortGetAliasStride(ArbState->CurrentAlternative->Descriptor->Flags);
+    if (Stride == 0)
+        return ArbiterLibFindSuitableRange(Arbiter, ArbState);
+
+    if (ArbState->Flags & ARBITER_STATE_FLAG_NULL_CONFLICT_OK)
+        Flags |= RTL_RANGE_LIST_NULL_CONFLICT_OK;
+    if (ArbState->CurrentAlternative->Flags & ARBITER_ALTERNATIVE_FLAG_SHARED)
+        Flags |= RTL_RANGE_LIST_SHARED_OK;
+
+    for (;;)
+    {
+        UINT64 Offset;
+        BOOLEAN AllAvailable = TRUE;
+
+        if (!ArbiterLibFindSuitableRange(Arbiter, ArbState))
+            return FALSE;
+
+        for (Offset = Stride; ArbState->End + Offset <= 0xFFFFULL; Offset += Stride)
+        {
+            BOOLEAN Available = FALSE;
+            NTSTATUS Status;
+
+            Status = RtlIsRangeAvailable(Arbiter->PossibleAllocation,
+                                         ArbState->Start + Offset,
+                                         ArbState->End + Offset,
+                                         Flags,
+                                         ArbState->RangeAvailableAttributes,
+                                         Arbiter->ConflictCallbackContext,
+                                         Arbiter->ConflictCallback,
+                                         &Available);
+            if (!NT_SUCCESS(Status) || !Available)
+            {
+                AllAvailable = FALSE;
+                break;
+            }
+        }
+
+        if (AllAvailable)
+            return TRUE;
+
+        if (ArbState->Start <= ArbState->CurrentMinimum)
+            return FALSE;
+
+        ArbState->CurrentMaximum = ArbState->Start - 1;
+    }
+}
+
+static
+VOID
+NTAPI
+IopPortAddAllocation(
+    _In_ PARBITER_INSTANCE Arbiter,
+    _Inout_ PARBITER_ALLOCATION_STATE ArbState)
+{
+    UINT64 Stride, Offset;
+    ULONG Flags = RTL_RANGE_LIST_ADD_IF_CONFLICT;
+    PVOID Owner;
+
+    PAGED_CODE();
+
+    ArbiterLibAddAllocation(Arbiter, ArbState);
+
+    if (!ArbState->CurrentAlternative ||
+        !ArbState->CurrentAlternative->Descriptor ||
+        ArbState->CurrentAlternative->Length == 0)
+    {
+        return;
+    }
+
+    Stride = IopPortGetAliasStride(ArbState->CurrentAlternative->Descriptor->Flags);
+    if (Stride == 0)
+        return;
+
+    if (ArbState->CurrentAlternative->Flags & ARBITER_ALTERNATIVE_FLAG_SHARED)
+        Flags |= RTL_RANGE_LIST_ADD_SHARED;
+
+    Owner = ArbState->Entry ? ArbState->Entry->PhysicalDeviceObject : NULL;
+    for (Offset = Stride; ArbState->End + Offset <= 0xFFFFULL; Offset += Stride)
+    {
+        RtlAddRange(Arbiter->PossibleAllocation,
+                    ArbState->Start + Offset,
+                    ArbState->End + Offset,
+                    ArbState->RangeAttributes,
+                    Flags,
+                    NULL,
+                    Owner);
+    }
+}
+
+static
+VOID
+NTAPI
+IopPortBacktrackAllocation(
+    _In_ PARBITER_INSTANCE Arbiter,
+    _Inout_ PARBITER_ALLOCATION_STATE ArbState)
+{
+    PAGED_CODE();
+
+    if (ArbState->CurrentAlternative &&
+        ArbState->CurrentAlternative->Descriptor &&
+        ArbState->CurrentAlternative->Length != 0)
+    {
+        UINT64 Stride = IopPortGetAliasStride(ArbState->CurrentAlternative->Descriptor->Flags);
+        if (Stride != 0)
+        {
+            PVOID Owner = ArbState->Entry ? ArbState->Entry->PhysicalDeviceObject : NULL;
+            UINT64 Offset;
+
+            for (Offset = Stride; ArbState->End + Offset <= 0xFFFFULL; Offset += Stride)
+            {
+                RtlDeleteRange(Arbiter->PossibleAllocation,
+                               ArbState->Start + Offset,
+                               ArbState->End + Offset,
+                               Owner);
+            }
+        }
+    }
+
+    ArbiterLibBacktrackAllocation(Arbiter, ArbState);
 }
 
 NTSTATUS
@@ -97,6 +308,9 @@ IopArbPortInitialize(VOID)
     IopRootPortArbiter.PackResource = IopPortMemPackResource;
     IopRootPortArbiter.UnpackResource = IopPortMemUnpackResource;
     IopRootPortArbiter.ScoreRequirement = IopPortMemScoreRequirement;
+    IopRootPortArbiter.FindSuitableRange = IopPortFindSuitableRange;
+    IopRootPortArbiter.AddAllocation = IopPortAddAllocation;
+    IopRootPortArbiter.BacktrackAllocation = IopPortBacktrackAllocation;
 
     Status = ArbiterLibInitializeInstance(&IopRootPortArbiter,
                                           NULL,

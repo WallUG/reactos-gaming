@@ -100,6 +100,8 @@ list(APPEND SOURCE
     evr9.idl
     exdisp.idl
     fusion.idl
+    gameinput.idl
+    gameux.idl
     hlink.idl
     hstring.idl
     htiface.idl
@@ -141,6 +143,7 @@ list(APPEND SOURCE
     msxml6.idl
     natupnp.idl
     netcon.idl
+    netlistmgr.idl
     netfw.idl
     oaidl.idl
     objectarray.idl
@@ -171,6 +174,8 @@ list(APPEND SOURCE
     servprov.idl
 #   sesprp.idl
     shdeprecated.idl
+    portabledevicetypes.idl
+    sensorsapi.idl
     shldisp.idl
     shobjidl.idl
     shtypes.idl
@@ -214,6 +219,9 @@ list(APPEND SOURCE
     xmldom.idl
     xmldso.idl
     ctfutb.idl
+    xapo.idl
+    xaudio2.idl
+    xaudio2fx.idl
     xmllite.idl)
 
 add_idl_headers(psdk ${SOURCE})

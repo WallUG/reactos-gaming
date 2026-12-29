@@ -106,9 +106,10 @@ AllocateAndInitLPB(
     Extension->MinorVersion = (VersionToBoot & 0xFF);
 
 #ifdef UEFIBOOT
-    Extension->BootViaEFI = 1;
 #if (NTDDI_VERSION >= NTDDI_LONGHORN)
     LoaderBlock->FirmwareInformation.FirmwareTypeEfi = 1;
+#else
+    Extension->BootViaEFI = 1;
 #endif
 #endif
 
@@ -1175,6 +1176,34 @@ NtLdrNormalizeOptions(
     *NewOptions = ANSI_NULL;
 }
 
+/*
+ * Whether BootPath is the ISO 9660 tree of a CD image lying on a hard disk,
+ * as when the ISO is written raw to a USB stick. The kernel mounts ISO 9660
+ * only on CD-ROMs, so booting such a tree from its disk stops with
+ * INACCESSIBLE_BOOT_DEVICE.
+ */
+static
+BOOLEAN
+WinLdrIsCdImageOnDisk(
+    _In_ PCSTR BootPath)
+{
+    CHAR KernelPath[MAX_PATH];
+    PCWSTR ServiceName;
+    BOOLEAN OnDisk;
+    ULONG FileId;
+
+    if (!_strnicmp(BootPath, "ramdisk(", 8) || strstr(BootPath, "cdrom("))
+        return FALSE;
+
+    RtlStringCbPrintfA(KernelPath, sizeof(KernelPath), "%ssystem32\\ntoskrnl.exe", BootPath);
+    if (ArcOpen(KernelPath, OpenReadOnly, &FileId) != ESUCCESS)
+        return FALSE;
+    ServiceName = FsGetServiceName(FileId);
+    OnDisk = (ServiceName && !_wcsicmp(ServiceName, L"cdfs"));
+    ArcClose(FileId);
+    return OnDisk;
+}
+
 ARC_STATUS
 LoadAndBootWindows(
     IN ULONG Argc,
@@ -1220,6 +1249,19 @@ LoadAndBootWindows(
         ERR("Unknown 'BootType' value '%s', aborting!\n", ArgValue);
         return EINVAL;
     }
+
+#if defined(NT6_PRODUCT_VERSION) && (NT6_PRODUCT_VERSION)
+    /* The NT 6.0 kernel rejects a loader whose major version differs from
+     * its own, so the boot entry has to request the matching OS version
+     * (BootType=WindowsVista). Fail here with a clear message instead of
+     * letting the kernel bugcheck with MISMATCHED_HAL later on. */
+    if (((OperatingSystemVersion & 0xFF00) >> 8) != VER_PRODUCTMAJORVERSION)
+    {
+        ERR("Boot type '%s' does not match the NT %u.%u kernel, aborting!\n",
+            ArgValue, VER_PRODUCTMAJORVERSION, VER_PRODUCTMINORVERSION);
+        return EINVAL;
+    }
+#endif
 
     /* Retrieve the (mandatory) system partition */
     SystemPartition = GetArgumentValue(Argc, Argv, "SystemPartition");
@@ -1306,6 +1348,21 @@ LoadAndBootWindows(
             RtlStringCbCatA(BootOptions, sizeof(BootOptions), " /KERNEL=");
             RtlStringCbCatA(BootOptions, sizeof(BootOptions), ArgValue);
         }
+    }
+
+    /*
+     * A live or setup medium (/MININT) written raw to a USB stick: load its
+     * boot partition as a RAM disk seen as a CD, as the RamDisk entries do and
+     * as the live entry of LiberNT always does.
+     */
+    if (NtLdrGetOption(BootOptions, "MININT") &&
+        !NtLdrGetOption(BootOptions, "RDPATH=") &&
+        WinLdrIsCdImageOnDisk(BootPath))
+    {
+        RtlStringCbCopyA(FilePath, sizeof(FilePath), BootPath + strcspn(BootPath, "\\"));
+        RtlStringCbPrintfA(BootPath, sizeof(BootPath), "ramdisk(0)%s", FilePath);
+        RtlStringCbCatA(BootOptions, sizeof(BootOptions), " /RDPATH= /RDEXPORTASCD");
+        WARN("CD image on a disk: booting '%s' from a RAM disk\n", BootPath);
     }
 
     /* Append boot-time options */

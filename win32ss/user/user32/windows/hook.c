@@ -123,7 +123,7 @@ IntNotifyWinEvent(
   ne.idObject = idObject;
   ne.idChild  = idChild;
   ne.flags    = flags;
-  if (gpsi->dwInstalledEventHooks & GetMaskFromEvent(event))
+  if (UserGetServerInfo(dwInstalledEventHooks, ROS_SERVERINFO_INSTALLEDEVENTHOOKS) & GetMaskFromEvent(event))
   NtUserxNotifyWinEvent(hwnd, &ne);
 }
 
@@ -151,8 +151,12 @@ CallMsgFilterA(
   int nCode)
 {
   MSG Msg;
+#ifdef WOW64_I386_RUNTIME
+  if (NtCurrentTeb()->Win32ThreadInfo)
+#else
   if ( NtCurrentTeb()->Win32ThreadInfo &&
       (ISITHOOKED(WH_MSGFILTER) || ISITHOOKED(WH_SYSMSGFILTER)) )
+#endif
   {
      if ( lpMsg->message & ~WM_MAXIMUM )
      {
@@ -176,8 +180,12 @@ CallMsgFilterW(
   int nCode)
 {
   MSG Msg;
+#ifdef WOW64_I386_RUNTIME
+  if (NtCurrentTeb()->Win32ThreadInfo)
+#else
   if ( NtCurrentTeb()->Win32ThreadInfo &&
       (ISITHOOKED(WH_MSGFILTER) || ISITHOOKED(WH_SYSMSGFILTER)) )
+#endif
   {
      if ( lpMsg->message & ~WM_MAXIMUM )
      {
@@ -202,6 +210,10 @@ CallNextHookEx(
   WPARAM wParam,
   LPARAM lParam)
 {
+#ifdef WOW64_I386_RUNTIME
+  /* The current hook is not in the 32-bit TEB: wow64win asks win32k for it */
+  return NtUserCallNextHookEx(Code, wParam, lParam, FALSE);
+#else
   PCLIENTINFO ClientInfo;
   DWORD Flags, Save;
   PHOOK pHook, phkNext;
@@ -260,6 +272,7 @@ CallNextHookEx(
      lResult = NtUserCallNextHookEx(Code, wParam, lParam, pHook->Ansi);
 
   return lResult;
+#endif
 }
 
 
@@ -332,7 +345,7 @@ NotifyWinEvent(
 // "Servers call NotifyWinEvent to announce the event to the system after the
 // event has occurred; they must never notify the system of an event before
 // the event has occurred." msdn on NotifyWinEvent.
-  if (gpsi->dwInstalledEventHooks & GetMaskFromEvent(event)) // Check to see.
+  if (UserGetServerInfo(dwInstalledEventHooks, ROS_SERVERINFO_INSTALLEDEVENTHOOKS) & GetMaskFromEvent(event)) // Check to see.
       NtUserNotifyWinEvent(event, hwnd, idObject, idChild);
 }
 
@@ -391,7 +404,7 @@ IsWinEventHookInstalled(
 {
   if ((PTHREADINFO)NtCurrentTeb()->Win32ThreadInfo)
   {
-     return (gpsi->dwInstalledEventHooks & GetMaskFromEvent(event)) != 0;
+     return (UserGetServerInfo(dwInstalledEventHooks, ROS_SERVERINFO_INSTALLEDEVENTHOOKS) & GetMaskFromEvent(event)) != 0;
   }
   return FALSE;
 }
@@ -598,6 +611,20 @@ User32CallHookProcFromKernel(PVOID Arguments, ULONG ArgumentLength)
      }
   }
 
+  /*
+   * Un hook instalado por otro proceso tiene su WndProc en la direccion de
+   * ese proceso, que aqui no vale.  Si no se ha podido recalcular la
+   * direccion con el modulo, no se puede llamar: la llamada a un puntero
+   * nulo salta a la direccion 0 y revienta el proceso de usuario.
+   */
+  if (!Proc)
+  {
+     ERR("Hook without a valid WndProc: Id %d, Code %d, Module %S\n",
+         Common->HookId, Common->Code, Common->ModuleName);
+     if (Loaded) FreeLibrary(mod);
+     return ZwCallbackReturn(NULL, 0, STATUS_UNSUCCESSFUL);
+  }
+
   switch(Common->HookId)
   {
     case WH_CBT:
@@ -721,7 +748,15 @@ User32CallHookProcFromKernel(PVOID Arguments, ULONG ArgumentLength)
          pCWP->lParam = (LPARAM)((PCHAR)pCWP + sizeof(CWPSTRUCT));
          RtlCopyMemory( (PCHAR)pCWP + sizeof(CWPSTRUCT), &pcwps->Extra, Common->lParamSize );
       }
-      Result = Proc(Common->Code, Common->wParam, (LPARAM) pCWP);
+      _SEH2_TRY
+      {
+         Result = Proc(Common->Code, Common->wParam, (LPARAM) pCWP);
+      }
+      _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+      {
+         Hit = TRUE;
+      }
+      _SEH2_END;
       HeapFree(GetProcessHeap(), 0, pCWP);
     }
       break;
@@ -738,7 +773,15 @@ User32CallHookProcFromKernel(PVOID Arguments, ULONG ArgumentLength)
          pCWPR->lParam = (LPARAM)((PCHAR)pCWPR + sizeof(CWPRETSTRUCT));
          RtlCopyMemory( (PCHAR)pCWPR + sizeof(CWPRETSTRUCT), &pcwprs->Extra, Common->lParamSize );
       }
-      Result = Proc(Common->Code, Common->wParam, (LPARAM) pCWPR);
+      _SEH2_TRY
+      {
+         Result = Proc(Common->Code, Common->wParam, (LPARAM) pCWPR);
+      }
+      _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+      {
+         Hit = TRUE;
+      }
+      _SEH2_END;
       HeapFree(GetProcessHeap(), 0, pCWPR);
     }
       break;
@@ -764,7 +807,15 @@ User32CallHookProcFromKernel(PVOID Arguments, ULONG ArgumentLength)
       break;
     case WH_KEYBOARD:
     case WH_SHELL:
-      Result = Proc(Common->Code, Common->wParam, Common->lParam);
+      _SEH2_TRY
+      {
+         Result = Proc(Common->Code, Common->wParam, Common->lParam);
+      }
+      _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+      {
+         Hit = TRUE;
+      }
+      _SEH2_END;
       break;
     case WH_FOREGROUNDIDLE: /* <-- SEH support */
       _SEH2_TRY
@@ -846,6 +897,4 @@ User32CallEventProcFromKernel(PVOID Arguments, ULONG ArgumentLength)
 
   return ZwCallbackReturn(NULL, 0, STATUS_SUCCESS);
 }
-
-
 

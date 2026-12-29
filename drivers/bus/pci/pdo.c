@@ -24,7 +24,254 @@
 #define PCI_ADDRESS_MEMORY_ADDRESS_MASK_64     0xfffffffffffffff0ull
 #define PCI_ADDRESS_IO_ADDRESS_MASK_64         0xfffffffffffffffcull
 
+NTHALAPI
+BOOLEAN
+NTAPI
+HalIsApicMode(
+    VOID);
+
 /*** PRIVATE *****************************************************************/
+
+#define PCI_RCBA_DXXIR_BASE 0x3140
+#define PCI_RCBA_DXXIR_SIZE 0x22
+
+static const struct
+{
+    UCHAR Device;
+    USHORT Offset;
+} PciDxxIrTable[] =
+{
+    {31, 0x3140}, {29, 0x3144}, {28, 0x3146}, {27, 0x3148},
+    {26, 0x314C}, {25, 0x3150}, {22, 0x315C}, {20, 0x3160}
+};
+
+static const USHORT PciPchLpcIdRanges[][2] =
+{
+    {0x2910, 0x291F}, {0x3A10, 0x3A1F}, {0x3B00, 0x3B1F},
+    {0x1C40, 0x1C5F}, {0x1E40, 0x1E5F}, {0x8C40, 0x8C5F},
+    {0x9C40, 0x9C4F}, {0x8CC0, 0x8CCF}
+};
+
+static BOOLEAN PciDxxIrProbed = FALSE;
+static volatile UCHAR *PciDxxIrBase = NULL;
+
+static VOID
+PciMapDxxIr(VOID)
+{
+    PCI_SLOT_NUMBER LpcSlot;
+    ULONG Id = 0, RcbaRaw = 0, i;
+    USHORT DeviceId;
+    PHYSICAL_ADDRESS PhysAddr;
+
+    LpcSlot.u.AsULONG = 0;
+    LpcSlot.u.bits.DeviceNumber = 31;
+    LpcSlot.u.bits.FunctionNumber = 0;
+    if (HalGetBusDataByOffset(PCIConfiguration, 0, LpcSlot.u.AsULONG,
+                              &Id, 0x00, sizeof(Id)) != sizeof(Id) ||
+        (Id & 0xFFFF) != 0x8086)
+    {
+        return;
+    }
+    DeviceId = (USHORT)(Id >> 16);
+    for (i = 0; i < RTL_NUMBER_OF(PciPchLpcIdRanges); i++)
+    {
+        if (DeviceId >= PciPchLpcIdRanges[i][0] &&
+            DeviceId <= PciPchLpcIdRanges[i][1])
+        {
+            break;
+        }
+    }
+    if (i == RTL_NUMBER_OF(PciPchLpcIdRanges)) return;
+
+    if (HalGetBusDataByOffset(PCIConfiguration, 0, LpcSlot.u.AsULONG,
+                              &RcbaRaw, 0xF0, sizeof(RcbaRaw)) != sizeof(RcbaRaw) ||
+        !(RcbaRaw & 1) ||
+        (RcbaRaw & 0xFFFFC000) == 0 ||
+        (RcbaRaw & 0xFFFFC000) == 0xFFFFC000)
+    {
+        return;
+    }
+    PhysAddr.QuadPart = (RcbaRaw & 0xFFFFC000) + PCI_RCBA_DXXIR_BASE;
+    PciDxxIrBase = MmMapIoSpace(PhysAddr, PCI_RCBA_DXXIR_SIZE, MmNonCached);
+}
+
+static BOOLEAN
+PciPchGsi(
+    _In_ ULONG Dev,
+    _In_ ULONG Pin,
+    _Out_ ULONG *Gsi)
+{
+    ULONG i;
+    USHORT DxxIr;
+
+    for (i = 0; i < RTL_NUMBER_OF(PciDxxIrTable); i++)
+    {
+        if (PciDxxIrTable[i].Device == Dev) break;
+    }
+    if (i == RTL_NUMBER_OF(PciDxxIrTable) || Pin >= 4) return FALSE;
+
+    if (!PciDxxIrProbed)
+    {
+        PciDxxIrProbed = TRUE;
+        PciMapDxxIr();
+    }
+    if (PciDxxIrBase == NULL) return FALSE;
+
+    DxxIr = READ_REGISTER_USHORT((PUSHORT)(PciDxxIrBase +
+                                           PciDxxIrTable[i].Offset -
+                                           PCI_RCBA_DXXIR_BASE));
+    DxxIr = (DxxIr >> (Pin * 4)) & 0xF;
+    if (DxxIr & 0x8) return FALSE;
+    *Gsi = 16 + DxxIr;
+    return TRUE;
+}
+
+static BOOLEAN PciBridgesScanned = FALSE;
+static UCHAR PciParBus[16], PciParDev[16], PciParFunc[16], PciParValid[16];
+
+static VOID
+PciScanBridges(VOID)
+{
+    ULONG bus, dev, func, Size;
+    UCHAR Hdr = 0, Sec = 0, Sub = 0;
+    BOOLEAN MultiFunc;
+    PCI_SLOT_NUMBER Slot;
+
+    PciBridgesScanned = TRUE;
+    RtlZeroMemory(PciParValid, sizeof(PciParValid));
+    for (bus = 0; bus < 16; bus++)
+    {
+        for (dev = 0; dev < 32; dev++)
+        {
+            Slot.u.AsULONG = 0;
+            Slot.u.bits.DeviceNumber = dev;
+            Slot.u.bits.FunctionNumber = 0;
+            Size = HalGetBusDataByOffset(PCIConfiguration, bus,
+                                         Slot.u.AsULONG, &Hdr, 0x0E,
+                                         sizeof(Hdr));
+            if (Size != sizeof(Hdr)) continue;
+            MultiFunc = (Hdr & 0x80) != 0;
+            for (func = 0; func < 8; func++)
+            {
+                if (func > 0 && !MultiFunc) break;
+                Slot.u.bits.FunctionNumber = func;
+                Size = HalGetBusDataByOffset(PCIConfiguration, bus,
+                                             Slot.u.AsULONG, &Hdr, 0x0E,
+                                             sizeof(Hdr));
+                if (Size != sizeof(Hdr)) continue;
+                if ((Hdr & 0x7F) != 1) continue;
+                Size = HalGetBusDataByOffset(PCIConfiguration, bus,
+                                             Slot.u.AsULONG, &Sec, 0x19,
+                                             sizeof(Sec));
+                if (Size != sizeof(Sec)) continue;
+                Size = HalGetBusDataByOffset(PCIConfiguration, bus,
+                                             Slot.u.AsULONG, &Sub, 0x1A,
+                                             sizeof(Sub));
+                if (Size != sizeof(Sub)) continue;
+                if (Sec > 0 && Sec < 16 && Sec <= Sub)
+                {
+                    if (!PciParValid[Sec])
+                    {
+                        PciParValid[Sec] = TRUE;
+                        PciParBus[Sec] = (UCHAR)bus;
+                        PciParDev[Sec] = (UCHAR)dev;
+                        PciParFunc[Sec] = (UCHAR)func;
+                    }
+                }
+            }
+        }
+    }
+}
+
+static BOOLEAN
+PciWalkToRoot(
+    _In_ ULONG BusNumber,
+    _In_ ULONG DeviceNumber,
+    _In_ UCHAR InterruptPin,
+    _Out_ ULONG *RootDev,
+    _Out_ ULONG *RootFunc,
+    _Out_ ULONG *RootPin)
+{
+    ULONG bus, dev, func, pin, lvl;
+
+    if (BusNumber >= 16 || InterruptPin < 1 || InterruptPin > 4) return FALSE;
+    if (!PciBridgesScanned) PciScanBridges();
+
+    bus = BusNumber;
+    dev = DeviceNumber;
+    pin = InterruptPin - 1;
+    lvl = 0;
+    func = 0;
+    while (bus != 0 && bus < 16 && lvl < 8)
+    {
+        if (!PciParValid[bus]) break;
+        pin = (pin + dev) % 4;
+        dev = PciParDev[bus];
+        func = PciParFunc[bus];
+        bus = PciParBus[bus];
+        lvl++;
+    }
+    if (bus == 0)
+    {
+        *RootDev = dev;
+        *RootFunc = func;
+        *RootPin = pin;
+        return TRUE;
+    }
+    return FALSE;
+}
+
+static BOOLEAN
+PciRootBridgeGsi(
+    _In_ ULONG Dev,
+    _In_ ULONG Func,
+    _In_ ULONG Pin,
+    _Out_ ULONG *Gsi)
+{
+    PCI_SLOT_NUMBER Slot;
+    UCHAR Ipin = 0;
+
+    if (Pin >= 4) return FALSE;
+    if (Dev == 1 && Func == 0)
+    {
+        *Gsi = 16 + Pin;
+        return TRUE;
+    }
+    if (Dev != 28) return FALSE;
+
+    Slot.u.AsULONG = 0;
+    Slot.u.bits.DeviceNumber = Dev;
+    Slot.u.bits.FunctionNumber = Func;
+    if (HalGetBusDataByOffset(PCIConfiguration, 0, Slot.u.AsULONG,
+                              &Ipin, 0x3D, sizeof(Ipin)) != sizeof(Ipin) ||
+        Ipin < 1 || Ipin > 4)
+    {
+        return FALSE;
+    }
+    return PciPchGsi(Dev, (Pin + Ipin - 1) % 4, Gsi);
+}
+
+static BOOLEAN
+PciPirqToGsi(
+    _In_ ULONG BusNumber,
+    _In_ PCI_SLOT_NUMBER Slot,
+    _In_ UCHAR InterruptPin,
+    _Out_ ULONG *Gsi)
+{
+    ULONG RootDev, RootFunc, RootPin;
+
+    if (!HalIsApicMode() || InterruptPin < 1 || InterruptPin > 4) return FALSE;
+    if (BusNumber == 0)
+    {
+        return PciPchGsi(Slot.u.bits.DeviceNumber, InterruptPin - 1, Gsi);
+    }
+    if (!PciWalkToRoot(BusNumber, Slot.u.bits.DeviceNumber, InterruptPin,
+                       &RootDev, &RootFunc, &RootPin))
+    {
+        return FALSE;
+    }
+    return PciRootBridgeGsi(RootDev, RootFunc, RootPin, Gsi);
+}
 
 static NTSTATUS
 PdoQueryDeviceText(
@@ -431,7 +678,9 @@ PdoQueryResourceRequirements(
                 ResCount += 2;
         }
 
-        /* FIXME: Check ROM address */
+        /* El ROM de expansion (la VBIOS de una tarjeta de display) lo
+           programa la firmware: el bus solo tiene que habilitarlo cuando
+           el dispositivo arranca. */
 
         if (PciConfig.u.type0.InterruptPin != 0)
             ResCount++;
@@ -580,10 +829,10 @@ PdoQueryResourceRequirements(
             Descriptor++;
         }
 
-        /* FIXME: Check ROM address */
-
         if (PciConfig.u.type0.InterruptPin != 0)
         {
+            ULONG Gsi;
+
             Descriptor->Option = 0; /* Required */
             Descriptor->Type = CmResourceTypeInterrupt;
             Descriptor->ShareDisposition = CmResourceShareShared;
@@ -591,6 +840,14 @@ PdoQueryResourceRequirements(
 
             Descriptor->u.Interrupt.MinimumVector = 0;
             Descriptor->u.Interrupt.MaximumVector = 0xFF;
+            if (PciPirqToGsi(DeviceExtension->PciDevice->BusNumber,
+                             DeviceExtension->PciDevice->SlotNumber,
+                             PciConfig.u.type0.InterruptPin,
+                             &Gsi))
+            {
+                Descriptor->u.Interrupt.MinimumVector = Gsi;
+                Descriptor->u.Interrupt.MaximumVector = Gsi;
+            }
         }
     }
     else if (PCI_CONFIGURATION_TYPE(&PciConfig) == PCI_BRIDGE_TYPE)
@@ -871,11 +1128,21 @@ PdoQueryResources(
             (PciConfig.u.type0.InterruptLine != 0) &&
             (PciConfig.u.type0.InterruptLine != 0xFF))
         {
+            ULONG Irq = PciConfig.u.type0.InterruptLine;
+            ULONG Gsi;
+
             Descriptor->Type = CmResourceTypeInterrupt;
             Descriptor->ShareDisposition = CmResourceShareShared;
             Descriptor->Flags = CM_RESOURCE_INTERRUPT_LEVEL_SENSITIVE;
-            Descriptor->u.Interrupt.Level = PciConfig.u.type0.InterruptLine;
-            Descriptor->u.Interrupt.Vector = PciConfig.u.type0.InterruptLine;
+            if (PciPirqToGsi(DeviceExtension->PciDevice->BusNumber,
+                             DeviceExtension->PciDevice->SlotNumber,
+                             PciConfig.u.type0.InterruptPin,
+                             &Gsi))
+            {
+                Irq = Gsi;
+            }
+            Descriptor->u.Interrupt.Level = Irq;
+            Descriptor->u.Interrupt.Vector = Irq;
             Descriptor->u.Interrupt.Affinity = 0xFFFFFFFF;
         }
 
@@ -1387,6 +1654,80 @@ PdoStartDevice(
         DBGPRINT("[I/O space enable] ");
     }
 
+    /*
+     * El ROM de expansion (el registro 0x30). Un driver de display lo
+     * necesita: la VBIOS de la tarjeta vive ahi, y sin el bit de
+     * habilitacion (bit 1 de ese registro) el driver no la puede leer
+     * (manda un STATUS_INSUFFICIENT_RESOURCES al arrancar).
+     *
+     * La direccion la deja puesta la firmware; aqui solo se habilita.
+     */
+    if (PCI_CONFIGURATION_TYPE(&DeviceExtension->PciDevice->PciConfig) == PCI_DEVICE_TYPE)
+    {
+        ULONG RomRegister = 0;
+
+        HalGetBusDataByOffset(PCIConfiguration,
+                               DeviceExtension->PciDevice->BusNumber,
+                               DeviceExtension->PciDevice->SlotNumber.u.AsULONG,
+                               &RomRegister,
+                               0x30,
+                               sizeof(ULONG));
+
+        /*
+         * Los BARs del dispositivo: es lo que necesita saber un driver de
+         * display (la VBIOS vive en el ROM y los registros de la GPU en
+         * un BAR). Solo informativo: no se toca el hardware.
+         */
+        {
+            ULONG Bar;
+            ULONG BarValue[6];
+
+            HalGetBusDataByOffset(PCIConfiguration,
+                                   DeviceExtension->PciDevice->BusNumber,
+                                   DeviceExtension->PciDevice->SlotNumber.u.AsULONG,
+                                   BarValue,
+                                   0x10,
+                                   sizeof(BarValue));
+
+            DPRINT1("pci!PdoStartDevice: BARs del dispositivo %x:%x:",
+                    DeviceExtension->PciDevice->BusNumber,
+                    DeviceExtension->PciDevice->SlotNumber.u.AsULONG);
+            for (Bar = 0; Bar < 6; Bar++)
+            {
+                DPRINT1(" [%lu]=%08x", Bar, BarValue[Bar]);
+            }
+            DPRINT1("\n");
+        }
+
+        if (RomRegister != 0)
+        {
+            DPRINT1("pci!PdoStartDevice: ROM de expansion %08x (direccion %08x, habilitado: %s)\n",
+                    RomRegister,
+                    RomRegister & 0xFFFFF800,
+                    (RomRegister & 0x2) ? "si" : "no");
+
+            /*
+             * El bit 1 del registro 0x30 habilita el ROM. Un driver de
+             * display (como el propietario de NVIDIA) necesita leer la
+             * VBIOS de ahi para poder inicializar la GPU.
+             */
+            if (!(RomRegister & 0x2))
+            {
+                RomRegister |= 0x2;
+
+                HalSetBusDataByOffset(PCIConfiguration,
+                                      DeviceExtension->PciDevice->BusNumber,
+                                      DeviceExtension->PciDevice->SlotNumber.u.AsULONG,
+                                      &RomRegister,
+                                      0x30,
+                                      sizeof(ULONG));
+
+                DPRINT1("pci!PdoStartDevice: ROM de expansion habilitado (%08x)\n",
+                        RomRegister & 0xFFFFF800);
+            }
+        }
+    }
+
     if (Command != 0)
     {
         DBGPRINT("\n");
@@ -1409,7 +1750,7 @@ PdoStartDevice(
     return STATUS_SUCCESS;
 }
 
-static NTSTATUS
+NTSTATUS
 PdoReadConfig(
     IN PDEVICE_OBJECT DeviceObject,
     IN PIRP Irp,
@@ -1438,7 +1779,7 @@ PdoReadConfig(
 }
 
 
-static NTSTATUS
+NTSTATUS
 PdoWriteConfig(
     IN PDEVICE_OBJECT DeviceObject,
     IN PIRP Irp,
@@ -1474,6 +1815,9 @@ PdoQueryDeviceRelations(
     PIO_STACK_LOCATION IrpSp)
 {
     PDEVICE_RELATIONS DeviceRelations;
+
+    DPRINT1("DxgKrnl-dbg: PdoQueryDeviceRelations tipo %d en %p\n",
+            (int)IrpSp->Parameters.QueryDeviceRelations.Type, DeviceObject);
 
     /* We only support TargetDeviceRelation for child PDOs */
     if (IrpSp->Parameters.QueryDeviceRelations.Type != TargetDeviceRelation)

@@ -344,6 +344,7 @@ struct wined3d_gl_info
     struct wined3d_gl_limits limits;
     unsigned int reserved_glsl_constants, reserved_arb_constants;
     uint32_t quirks;
+    bool software_renderer;
     BOOL supported[WINED3D_GL_EXT_COUNT];
     GLint wrap_lookup[WINED3D_TADDRESS_MIRROR_ONCE - WINED3D_TADDRESS_WRAP + 1];
     float filling_convention_offset;
@@ -754,6 +755,8 @@ GLenum wined3d_context_gl_get_offscreen_gl_buffer(const struct wined3d_context_g
 const unsigned int *wined3d_context_gl_get_tex_unit_mapping(const struct wined3d_context_gl *context_gl,
         const struct wined3d_shader_version *shader_version, unsigned int *base, unsigned int *count);
 HRESULT wined3d_context_gl_init(struct wined3d_context_gl *context_gl, struct wined3d_swapchain_gl *swapchain_gl);
+void wined3d_context_gl_leave_swapchain(struct wined3d_context_gl *context_gl,
+        const struct wined3d_swapchain *swapchain);
 void *wined3d_context_gl_map_bo_address(struct wined3d_context_gl *context_gl,
         const struct wined3d_bo_address *data, size_t size, uint32_t flags);
 struct wined3d_context_gl *wined3d_context_gl_reacquire(struct wined3d_context_gl *context_gl);
@@ -1121,9 +1124,24 @@ HRESULT wined3d_unordered_access_view_gl_init(struct wined3d_unordered_access_vi
 void wined3d_unordered_access_view_gl_update(struct wined3d_unordered_access_view_gl *uav_gl,
         struct wined3d_context_gl *context_gl);
 
+/* An OpenGL driver may refuse to draw on the window of another process, which
+ * is where the GPU process of a browser presents. The swapchain draws then on
+ * a hidden window of its own, and win32k shows its frames on the window named
+ * in a property of the hidden one. */
+struct wined3d_present_proxy
+{
+    HWND window;
+    HWND target;
+    DWORD tid;
+    LONG width, height;
+    unsigned int frame_count;
+    bool on_screen, confirmed, failed;
+};
+
 struct wined3d_swapchain_gl
 {
     struct wined3d_swapchain s;
+    struct wined3d_present_proxy proxy;
 };
 
 static inline struct wined3d_swapchain_gl *wined3d_swapchain_gl(struct wined3d_swapchain *swapchain)
@@ -1131,8 +1149,15 @@ static inline struct wined3d_swapchain_gl *wined3d_swapchain_gl(struct wined3d_s
     return CONTAINING_RECORD(swapchain, struct wined3d_swapchain_gl, s);
 }
 
+static inline const struct wined3d_swapchain_gl *wined3d_swapchain_gl_const(const struct wined3d_swapchain *swapchain)
+{
+    return CONTAINING_RECORD(swapchain, struct wined3d_swapchain_gl, s);
+}
+
 void wined3d_swapchain_gl_cleanup(struct wined3d_swapchain_gl *swapchain_gl);
 struct wined3d_context_gl *wined3d_swapchain_gl_get_context(struct wined3d_swapchain_gl *swapchain_gl);
+HWND wined3d_swapchain_gl_get_proxy(struct wined3d_swapchain_gl *swapchain_gl);
+HWND wined3d_swapchain_gl_get_window(const struct wined3d_swapchain_gl *swapchain_gl);
 HRESULT wined3d_swapchain_gl_init(struct wined3d_swapchain_gl *swapchain_gl, struct wined3d_device *device,
         const struct wined3d_swapchain_desc *desc, struct wined3d_swapchain_state_parent *state_parent,
         void *parent, const struct wined3d_parent_ops *parent_ops);

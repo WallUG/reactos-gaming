@@ -342,6 +342,61 @@ PsChangeQuantumTable(IN BOOLEAN Immediate,
     }
 }
 
+#ifdef BUILD_WOW64_ENABLED
+/*
+ * A process made from a PE32 x86 image runs under WoW64: give it the kernel
+ * side of WoW64, its PEB32 and the i386 ntdll. The process is recognized by
+ * the machine of its image, as in LiberNT (ntos/ps/psprocess.c,
+ * PspCreateWow64Process).
+ */
+static
+NTSTATUS
+PspCreateWow64Process(IN PEPROCESS Process,
+                      IN PVOID SectionObject,
+                      IN PVOID SystemDllBase)
+{
+    SECTION_IMAGE_INFORMATION ImageInformation;
+    PWOW64_PROCESS Wow64Process;
+    PEB32 *Peb32;
+    NTSTATUS Status;
+
+    /* Only image sections carry a machine */
+    Status = MmGetSectionImageInformation(SectionObject, &ImageInformation);
+    if (!NT_SUCCESS(Status)) return STATUS_SUCCESS;
+
+    if (ImageInformation.Machine != IMAGE_FILE_MACHINE_I386) return STATUS_SUCCESS;
+
+    Wow64Process = ExAllocatePoolWithTag(NonPagedPool, sizeof(*Wow64Process), TAG_PS_WOW64);
+    if (!Wow64Process) return STATUS_INSUFFICIENT_RESOURCES;
+    RtlZeroMemory(Wow64Process, sizeof(*Wow64Process));
+
+    Status = MmCreatePeb32(Process, ImageInformation.Machine, &Peb32);
+    if (!NT_SUCCESS(Status))
+    {
+        ExFreePoolWithTag(Wow64Process, TAG_PS_WOW64);
+        return Status;
+    }
+
+    Wow64Process->Peb = Peb32;
+    Wow64Process->Machine = ImageInformation.Machine;
+    Wow64Process->StackReserve32 = (ULONG)ImageInformation.MaximumStackSize;
+    Wow64Process->StackCommit32 = (ULONG)ImageInformation.CommittedStackSize;
+    Process->Wow64Process = Wow64Process;
+
+    /* Its threads start in the i386 ntdll; without one it cannot run */
+    Status = PspMapWow64SystemDll(Process, SystemDllBase);
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("WoW64: cannot map the i386 ntdll into %.16s (0x%lx)\n", Process->ImageFileName, Status);
+        Process->Wow64Process = NULL;
+        ExFreePoolWithTag(Wow64Process, TAG_PS_WOW64);
+        return Status;
+    }
+
+    return STATUS_SUCCESS;
+}
+#endif
+
 NTSTATUS
 NTAPI
 PspCreateProcess(OUT PHANDLE ProcessHandle,
@@ -352,14 +407,17 @@ PspCreateProcess(OUT PHANDLE ProcessHandle,
                  IN HANDLE SectionHandle OPTIONAL,
                  IN HANDLE DebugPort OPTIONAL,
                  IN HANDLE ExceptionPort OPTIONAL,
-                 IN BOOLEAN InJob)
+                 IN BOOLEAN InJob,
+                 IN PVOID ImageSection OPTIONAL,
+                 OUT PEPROCESS *CreatedProcess OPTIONAL)
 {
     HANDLE hProcess;
     PEPROCESS Process, Parent;
     PVOID ExceptionPortObject;
     PDEBUG_OBJECT DebugObject;
     PSECTION SectionObject;
-    NTSTATUS Status, AccessStatus;
+    PVOID SystemDllBase = NULL;
+    NTSTATUS Status;
     ULONG_PTR DirectoryTableBase[2] = {0,0};
     KAFFINITY Affinity;
     HANDLE_TABLE_ENTRY CidEntry;
@@ -371,11 +429,10 @@ PspCreateProcess(OUT PHANDLE ProcessHandle,
     PACCESS_STATE AccessState = &LocalAccessState;
     AUX_ACCESS_DATA AuxData;
     UCHAR Quantum;
-    BOOLEAN Result, SdAllocated;
-    PSECURITY_DESCRIPTOR SecurityDescriptor;
-    SECURITY_SUBJECT_CONTEXT SubjectContext;
     BOOLEAN NeedsPeb = FALSE;
     INITIAL_PEB InitialPeb;
+    /* An image section by handle (NtCreateProcessEx) or by pointer (NtCreateUserProcess) */
+    BOOLEAN HasImage = (SectionHandle != NULL) || (ImageSection != NULL);
 
     PAGED_CODE();
 
@@ -444,6 +501,10 @@ PspCreateProcess(OUT PHANDLE ProcessHandle,
     /* Initialize the job process list entry */
     InitializeListHead(&Process->JobLinks);
 
+    /* Setup the ALPC state */
+    ExInitializePushLock(&Process->AlpcContext.Lock);
+    InitializeListHead(&Process->AlpcContext.ViewListHead);
+
     /* Set up the Quota Block from the Parent */
     PspInheritQuota(Process, Parent);
 
@@ -474,6 +535,12 @@ PspCreateProcess(OUT PHANDLE ProcessHandle,
                                            (PVOID*)&SectionObject,
                                            NULL);
         if (!NT_SUCCESS(Status)) goto CleanupWithRef;
+    }
+    else if (ImageSection)
+    {
+        /* The kernel opened the image itself (NtCreateUserProcess) */
+        SectionObject = ImageSection;
+        ObReferenceObject(SectionObject);
     }
     else
     {
@@ -628,7 +695,7 @@ PspCreateProcess(OUT PHANDLE ProcessHandle,
     Status = STATUS_SUCCESS;
 
     /* Check if this is a real user-mode process */
-    if (SectionHandle)
+    if (HasImage)
     {
         /* Initialize the address space */
         Status = MmInitializeProcessAddressSpace(Process,
@@ -689,13 +756,13 @@ PspCreateProcess(OUT PHANDLE ProcessHandle,
 
 #if MI_TRACE_PFNS
     /* Copy the process name now that we have it */
-    memcpy(MiGetPfnEntry(Process->Pcb.DirectoryTableBase[0] >> PAGE_SHIFT)->ProcessName, Process->ImageFileName, 16);
-    if (Process->Pcb.DirectoryTableBase[1]) memcpy(MiGetPfnEntry(Process->Pcb.DirectoryTableBase[1] >> PAGE_SHIFT)->ProcessName, Process->ImageFileName, 16);
+    memcpy(MiGetPfnEntry(Process->Pcb.DirectoryTableBase >> PAGE_SHIFT)->ProcessName, Process->ImageFileName, 16);
+    if (Process->Pcb.DirectoryTableBaseArray[1]) memcpy(MiGetPfnEntry(Process->Pcb.DirectoryTableBaseArray[1] >> PAGE_SHIFT)->ProcessName, Process->ImageFileName, 16);
     if (Process->WorkingSetPage) memcpy(MiGetPfnEntry(Process->WorkingSetPage)->ProcessName, Process->ImageFileName, 16);
 #endif
 
     /* Check if we have a section object and map the system DLL */
-    if (SectionObject) PspMapSystemDll(Process, NULL, FALSE);
+    if (SectionObject) PspMapSystemDll(Process, &SystemDllBase, FALSE);
 
     /* Create a handle for the Process */
     CidEntry.Object = Process;
@@ -759,13 +826,19 @@ PspCreateProcess(OUT PHANDLE ProcessHandle,
         //
         // Create it only if we have an image section
         //
-        if (SectionHandle)
+        if (HasImage)
         {
             //
             // Create it
             //
             Status = MmCreatePeb(Process, &InitialPeb, &Process->Peb);
             if (!NT_SUCCESS(Status)) goto CleanupWithRef;
+
+#ifdef BUILD_WOW64_ENABLED
+            /* A PE32 x86 image also gets its PEB32 (WoW64) */
+            Status = PspCreateWow64Process(Process, SectionObject, SystemDllBase);
+            if (!NT_SUCCESS(Status)) goto CleanupWithRef;
+#endif
         }
         else
         {
@@ -815,73 +888,29 @@ PspCreateProcess(OUT PHANDLE ProcessHandle,
                                             &Quantum);
     Process->Pcb.QuantumReset = Quantum;
 
-    /* Check if we have a parent other then the initial system process */
-    Process->GrantedAccess = PROCESS_TERMINATE;
-    if ((Parent) && (Parent != PsInitialSystemProcess))
-    {
-        /* Get the process's SD */
-        Status = ObGetObjectSecurity(Process,
-                                     &SecurityDescriptor,
-                                     &SdAllocated);
-        if (!NT_SUCCESS(Status))
-        {
-            /* We failed, close the handle and clean up */
-            ObCloseHandle(hProcess, PreviousMode);
-            goto CleanupWithRef;
-        }
-
-        /* Create the subject context */
-        SubjectContext.ProcessAuditId = Process;
-        SubjectContext.PrimaryToken = PsReferencePrimaryToken(Process);
-        SubjectContext.ClientToken = NULL;
-
-        /* Do the access check */
-        Result = SeAccessCheck(SecurityDescriptor,
-                               &SubjectContext,
-                               FALSE,
-                               MAXIMUM_ALLOWED,
-                               0,
-                               NULL,
-                               &PsProcessType->TypeInfo.GenericMapping,
-                               PreviousMode,
-                               &Process->GrantedAccess,
-                               &AccessStatus);
-
-        /* Dereference the token and let go the SD */
-        ObFastDereferenceObject(&Process->Token,
-                                SubjectContext.PrimaryToken);
-        ObReleaseObjectSecurity(SecurityDescriptor, SdAllocated);
-
-        /* Remove access if it failed */
-        if (!Result) Process->GrantedAccess = 0;
-
-        /* Give the process some basic access */
-        Process->GrantedAccess |= (PROCESS_VM_OPERATION |
-                                   PROCESS_VM_READ |
-                                   PROCESS_VM_WRITE |
-                                   PROCESS_QUERY_INFORMATION |
-                                   PROCESS_TERMINATE |
-                                   PROCESS_CREATE_THREAD |
-                                   PROCESS_DUP_HANDLE |
-                                   PROCESS_CREATE_PROCESS |
-                                   PROCESS_SET_INFORMATION |
-                                   STANDARD_RIGHTS_ALL |
-                                   PROCESS_SET_QUOTA);
-    }
-    else
-    {
-        /* Set full granted access */
-        Process->GrantedAccess = PROCESS_ALL_ACCESS;
-    }
+    /* A process can do anything to itself, whatever its token and its descriptor say */
+    Process->GrantedAccess = PSP_PROCESS_ALL_ACCESS;
 
     /* Set the Creation Time */
     KeQuerySystemTime(&Process->CreateTime);
 
+    /* Run the Notification Routines: a driver may refuse the process */
+    Status = PspRunCreateProcessNotifyRoutines(Process, TRUE);
+    if (!NT_SUCCESS(Status))
+    {
+        PspRunCreateProcessNotifyRoutines(Process, FALSE);
+        ObCloseHandle(hProcess, PreviousMode);
+        goto CleanupWithRef;
+    }
+
     /* Protect against bad user-mode pointer */
     _SEH2_TRY
     {
-        /* Hacky way of returning the PEB to the user-mode creator */
-        if ((Process->Peb) && (CurrentThread->Tcb.Teb))
+        /*
+         * Hacky way of returning the PEB to the user-mode creator; the
+         * creation record of NtCreateUserProcess gives it back instead
+         */
+        if ((Process->Peb) && (CurrentThread->Tcb.Teb) && !(ImageSection))
         {
             CurrentThread->Tcb.Teb->NtTib.ArbitraryUserPointer = Process->Peb;
         }
@@ -896,8 +925,12 @@ PspCreateProcess(OUT PHANDLE ProcessHandle,
     }
     _SEH2_END;
 
-    /* Run the Notification Routines */
-    PspRunCreateProcessNotifyRoutines(Process, TRUE);
+    /* A caller that goes on with the process gets it, without its handle */
+    if ((CreatedProcess) && NT_SUCCESS(Status))
+    {
+        ObReferenceObject(Process);
+        *CreatedProcess = Process;
+    }
 
     /* If 12 processes have been created, enough of user-mode is ready */
     if (++ProcessCount == 12) Ki386PerfEnd();
@@ -938,7 +971,9 @@ PsCreateSystemProcess(OUT PHANDLE ProcessHandle,
                             NULL,
                             NULL,
                             NULL,
-                            FALSE);
+                            FALSE,
+                            NULL,
+                            NULL);
 }
 
 /*
@@ -1020,7 +1055,7 @@ PsLookupProcessThreadByCid(IN PCLIENT_ID Cid,
                 if (Process)
                 {
                     /* Return it and reference it */
-                    *Process = FoundThread->ThreadsProcess;
+                    *Process = THREAD_TO_PROCESS(FoundThread);
                     ObReferenceObject(*Process);
                 }
             }
@@ -1134,6 +1169,38 @@ PsGetProcessPeb(PEPROCESS Process)
 {
     return Process->Peb;
 }
+
+#ifdef _WIN64
+/*
+ * The WoW64 state of a process, NULL for a native one; its PEB32 for the
+ * subsystems that fill it (win32k). As in LiberNT (ntos/ps/psaccessors.c).
+ */
+PVOID
+NTAPI
+PsGetProcessWow64Process(PEPROCESS Process)
+{
+    return Process->Wow64Process;
+}
+
+PVOID
+NTAPI
+PsGetCurrentProcessWow64Process(VOID)
+{
+    return PsGetCurrentProcess()->Wow64Process;
+}
+
+struct _PEB32 *
+NTAPI
+PsGetProcessPeb32(PEPROCESS Process)
+{
+#ifdef BUILD_WOW64_ENABLED
+    if (Process->Wow64Process == NULL) return NULL;
+    return (struct _PEB32 *)Process->Wow64Process->Peb;
+#else
+    return NULL;
+#endif
+}
+#endif
 
 /*
  * @implemented
@@ -1420,7 +1487,9 @@ NtCreateProcessEx(OUT PHANDLE ProcessHandle,
                                   SectionHandle,
                                   DebugPort,
                                   ExceptionPort,
-                                  InJob);
+                                  InJob,
+                                  NULL,
+                                  NULL);
     }
 
     /* Return Status */
@@ -1460,6 +1529,23 @@ NtCreateProcess(OUT PHANDLE ProcessHandle,
                              DebugPort,
                              ExceptionPort,
                              FALSE);
+}
+
+/*
+ * After it returns, the writes that the other threads of the process had made
+ * are visible to the caller: the interrupt of the TB flush serializes the other
+ * processors.
+ */
+NTSTATUS
+NTAPI
+NtFlushProcessWriteBuffers(VOID)
+{
+    PAGED_CODE();
+
+    KeMemoryBarrier();
+    if (KeNumberProcessors > 1)
+        KeFlushEntireTb(FALSE, TRUE);
+    return STATUS_SUCCESS;
 }
 
 /*
@@ -1549,7 +1635,7 @@ NtOpenProcess(OUT PHANDLE ProcessHandle,
         if (AccessState.RemainingDesiredAccess & MAXIMUM_ALLOWED)
         {
             /* Give it to him */
-            AccessState.PreviouslyGrantedAccess |= PROCESS_ALL_ACCESS;
+            AccessState.PreviouslyGrantedAccess |= PSP_PROCESS_ALL_ACCESS;
         }
         else
         {
@@ -1666,7 +1752,7 @@ PsQueryTotalCycleTimeProcess(
     CurrentCycleTime = KxQueryProcessorCycleTime();
 
     /* Get the process' cycle time */
-    TotalCycleTime = Process->CycleTime;
+    TotalCycleTime = Process->Pcb.CycleTime;
 
     /* Check if this is the current process */
     if (Process == PsGetCurrentProcess())

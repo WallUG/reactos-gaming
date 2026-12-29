@@ -100,22 +100,18 @@
 #define MI_MAKE_ACCESSED_PAGE(x)   ((x)->u.Hard.Accessed = 1)
 #define MI_PAGE_DISABLE_CACHE(x)   ((x)->u.Hard.CacheDisable = 1)
 #define MI_PAGE_WRITE_THROUGH(x)   ((x)->u.Hard.WriteThrough = 1)
-#define MI_PAGE_WRITE_COMBINED(x)  ((x)->u.Hard.WriteThrough = 0)
+/* KiInitializeCpu puts write combining at index 1 of the PAT: PWT without PCD */
+#define MI_PAGE_WRITE_COMBINED(x)  ((x)->u.Hard.CacheDisable = 0, (x)->u.Hard.WriteThrough = 1)
 #define MI_IS_PAGE_LARGE(x)        ((x)->u.Hard.LargePage == 1)
-#if !defined(CONFIG_SMP)
-#define MI_IS_PAGE_WRITEABLE(x)    ((x)->u.Hard.Write == 1)
-#else
-#define MI_IS_PAGE_WRITEABLE(x)    ((x)->u.Hard.Writable == 1)
-#endif
+/* NT 6.0 calls Dirty1 the write bit of the processor (bit 1, the one that the
+   protection masks of ARM3 use), and Write a software bit (bit 11) */
+#define MI_IS_PAGE_WRITEABLE(x)    ((x)->u.Hard.Dirty1 == 1)
 #define MI_IS_PAGE_COPY_ON_WRITE(x)((x)->u.Hard.CopyOnWrite == 1)
 #define MI_IS_PAGE_EXECUTABLE(x)   ((x)->u.Hard.NoExecute == 0)
 #define MI_IS_PAGE_DIRTY(x)        ((x)->u.Hard.Dirty == 1)
 #define MI_MAKE_OWNER_PAGE(x)      ((x)->u.Hard.Owner = 1)
-#if !defined(CONFIG_SMP)
-#define MI_MAKE_WRITE_PAGE(x)      ((x)->u.Hard.Write = 1)
-#else
-#define MI_MAKE_WRITE_PAGE(x)      ((x)->u.Hard.Writable = 1)
-#endif
+#define MI_MAKE_WRITE_PAGE(x)      ((x)->u.Hard.Dirty1 = 1)
+#define MI_MAKE_READONLY_PAGE(x)   ((x)->u.Hard.Dirty1 = 0)
 
 /* Macros to identify the page fault reason from the error code */
 #define MI_IS_NOT_PRESENT_FAULT(FaultCode)  !BooleanFlagOn(FaultCode, 0x00000001)
@@ -304,11 +300,11 @@ MiPdeToPxe(PMMPDE PointerPde)
 
 /* Check P*E boundaries */
 #define MiIsPteOnPdeBoundary(PointerPte) \
-    ((((ULONG_PTR)PointerPte) & (PAGE_SIZE - 1)) == 0)
+    ((((ULONG_PTR)(PointerPte)) & (PAGE_SIZE - 1)) == 0)
 #define MiIsPteOnPpeBoundary(PointerPte) \
-    ((((ULONG_PTR)PointerPte) & (PDE_PER_PAGE * PAGE_SIZE - 1)) == 0)
+    ((((ULONG_PTR)(PointerPte)) & (PDE_PER_PAGE * PAGE_SIZE - 1)) == 0)
 #define MiIsPteOnPxeBoundary(PointerPte) \
-    ((((ULONG_PTR)PointerPte) & (PPE_PER_PAGE * PDE_PER_PAGE * PAGE_SIZE - 1)) == 0)
+    ((((ULONG_PTR)(PointerPte)) & (PPE_PER_PAGE * PDE_PER_PAGE * PAGE_SIZE - 1)) == 0)
 
 //
 // Decodes a Prototype PTE into the underlying PTE

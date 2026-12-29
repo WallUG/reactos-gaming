@@ -21,6 +21,10 @@
 
 #include "setupapi_private.h"
 
+#include <commdlg.h>
+#include <pnp_c.h>
+#include <rpc_private.h>
+
 #include <pseh/pseh2.h>
 
 /* Unicode constants */
@@ -817,6 +821,9 @@ DestroyClassInstallParams(struct ClassInstallParams* installParams)
 {
     HeapFree(GetProcessHeap(), 0, installParams->PropChangeParams);
     HeapFree(GetProcessHeap(), 0, installParams->AddPropertyPageData);
+    HeapFree(GetProcessHeap(), 0, installParams->RemoveDeviceParams);
+    HeapFree(GetProcessHeap(), 0, installParams->UnremoveDeviceParams);
+    HeapFree(GetProcessHeap(), 0, installParams->SelectDeviceParams);
     return TRUE;
 }
 
@@ -2177,6 +2184,11 @@ BOOL WINAPI SetupDiGetDeviceInstanceIdW(
         return FALSE;
     }
     devInfo = (struct DeviceInfo *)DeviceInfoData->Reserved;
+    if (devInfo->Removed)
+    {
+        SetLastError(ERROR_NO_SUCH_DEVINST);
+        return FALSE;
+    }
     if (!DeviceInstanceId && DeviceInstanceIdSize > 0)
     {
         SetLastError(ERROR_INVALID_PARAMETER);
@@ -3507,6 +3519,248 @@ BOOL WINAPI SetupDiGetDeviceRegistryPropertyA(
     return ret;
 }
 
+#if (_WIN32_WINNT >= _WIN32_WINNT_VISTA) || (DLL_EXPORT_VERSION >= _WIN32_WINNT_VISTA)
+/***********************************************************************
+ *		SetupDiGetDevicePropertyW (SETUPAPI.@)
+ */
+BOOL WINAPI SetupDiGetDevicePropertyW(
+        HDEVINFO  DeviceInfoSet,
+        PSP_DEVINFO_DATA  DeviceInfoData,
+        const DEVPROPKEY *PropertyKey,
+        DEVPROPTYPE *PropertyType,
+        PBYTE   PropertyBuffer,
+        DWORD   PropertyBufferSize,
+        PDWORD  RequiredSize,
+        DWORD   Flags)
+{
+    struct DeviceInfoSet *set = (struct DeviceInfoSet *)DeviceInfoSet;
+    struct DeviceInfo *devInfo;
+    RPC_BINDING_HANDLE BindingHandle = NULL;
+    CONFIGRET cr;
+    ULONG ulPropertyType = DEVPROP_TYPE_EMPTY;
+    ULONG ulTransferLength = 0;
+    ULONG ulLength = PropertyBufferSize;
+
+    TRACE("%s(%p %p %p %p %p %lu %p %lu)\n", __FUNCTION__, DeviceInfoSet,
+        DeviceInfoData, PropertyKey, PropertyType, PropertyBuffer,
+        PropertyBufferSize, RequiredSize, Flags);
+
+    if (!DeviceInfoSet || DeviceInfoSet == INVALID_HANDLE_VALUE)
+    {
+        SetLastError(ERROR_INVALID_HANDLE);
+        return FALSE;
+    }
+    if (set->magic != SETUP_DEVICE_INFO_SET_MAGIC)
+    {
+        SetLastError(ERROR_INVALID_HANDLE);
+        return FALSE;
+    }
+    if (!DeviceInfoData || DeviceInfoData->cbSize != sizeof(SP_DEVINFO_DATA)
+            || !DeviceInfoData->Reserved)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    if (!PropertyKey)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    if ((PropertyBuffer == NULL) && (PropertyBufferSize != 0))
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    if (Flags != 0)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    /* The RPC interface of the PnP service can only transfer up to
+       PNP_MAX_PROP_SIZE bytes per call, so the size that is announced is
+       limited to that. A property that does not fit is reported as
+       ERROR_INVALID_DATA */
+    if (ulLength > PNP_MAX_PROP_SIZE)
+        ulLength = PNP_MAX_PROP_SIZE;
+
+    devInfo = (struct DeviceInfo *)DeviceInfoData->Reserved;
+
+    if (!PnpGetLocalHandles(&BindingHandle, NULL))
+    {
+        SetLastError(ERROR_SERVICE_NOT_ACTIVE);
+        return FALSE;
+    }
+
+    RpcTryExcept
+    {
+        cr = PNP_GetDevicePropertyData(BindingHandle,
+                                        devInfo->Data,
+                                        *PropertyKey,
+                                        &ulPropertyType,
+                                        PropertyBuffer,
+                                        &ulTransferLength,
+                                        &ulLength,
+                                        0);
+    }
+    RpcExcept(EXCEPTION_EXECUTE_HANDLER)
+    {
+        cr = RpcStatusToCmStatus(RpcExceptionCode());
+    }
+    RpcEndExcept;
+
+    if (PropertyType)
+        *PropertyType = ulPropertyType;
+
+    if (RequiredSize)
+        *RequiredSize = ulLength;
+
+    switch (cr)
+    {
+        case CR_SUCCESS:
+            return TRUE;
+
+        case CR_BUFFER_SMALL:
+            if (ulLength > PNP_MAX_PROP_SIZE)
+            {
+                /* The property is bigger than the maximum size that the RPC
+                   interface of the PnP service can transfer */
+                SetLastError(ERROR_INVALID_DATA);
+            }
+            else
+            {
+                SetLastError(ERROR_INSUFFICIENT_BUFFER);
+            }
+            break;
+
+        case CR_NO_SUCH_VALUE:
+        case CR_NO_SUCH_DEVINST:
+            SetLastError(ERROR_NOT_FOUND);
+            break;
+
+        case CR_INVALID_DEVNODE:
+        case CR_INVALID_POINTER:
+            SetLastError(ERROR_INVALID_PARAMETER);
+            break;
+
+        default:
+            SetLastError(ERROR_INVALID_DATA);
+            break;
+    }
+
+    return FALSE;
+}
+
+
+/***********************************************************************
+ *		SetupDiSetDevicePropertyW (SETUPAPI.@)
+ */
+BOOL WINAPI SetupDiSetDevicePropertyW(
+        HDEVINFO  DeviceInfoSet,
+        PSP_DEVINFO_DATA  DeviceInfoData,
+        const DEVPROPKEY *PropertyKey,
+        DEVPROPTYPE PropertyType,
+        PBYTE   PropertyBuffer,
+        DWORD   PropertyBufferSize,
+        DWORD   Flags)
+{
+    struct DeviceInfoSet *set = (struct DeviceInfoSet *)DeviceInfoSet;
+    struct DeviceInfo *devInfo;
+    RPC_BINDING_HANDLE BindingHandle = NULL;
+    CONFIGRET cr;
+
+    TRACE("%s(%p %p %p %lu %p %lu %lu)\n", __FUNCTION__, DeviceInfoSet,
+        DeviceInfoData, PropertyKey, PropertyType, PropertyBuffer,
+        PropertyBufferSize, Flags);
+
+    if (!DeviceInfoSet || DeviceInfoSet == INVALID_HANDLE_VALUE)
+    {
+        SetLastError(ERROR_INVALID_HANDLE);
+        return FALSE;
+    }
+    if (set->magic != SETUP_DEVICE_INFO_SET_MAGIC)
+    {
+        SetLastError(ERROR_INVALID_HANDLE);
+        return FALSE;
+    }
+    if (!DeviceInfoData || DeviceInfoData->cbSize != sizeof(SP_DEVINFO_DATA)
+            || !DeviceInfoData->Reserved)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    if (!PropertyKey)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    if ((PropertyBuffer == NULL) && (PropertyBufferSize != 0))
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    if (Flags != 0)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    if (PropertyBufferSize > PNP_MAX_PROP_SIZE)
+    {
+        /* The RPC interface of the PnP service can only transfer up to
+           PNP_MAX_PROP_SIZE bytes per call */
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    devInfo = (struct DeviceInfo *)DeviceInfoData->Reserved;
+
+    if (!PnpGetLocalHandles(&BindingHandle, NULL))
+    {
+        SetLastError(ERROR_SERVICE_NOT_ACTIVE);
+        return FALSE;
+    }
+
+    RpcTryExcept
+    {
+        cr = PNP_SetDevicePropertyData(BindingHandle,
+                                        devInfo->Data,
+                                        *PropertyKey,
+                                        PropertyType,
+                                        PropertyBuffer,
+                                        PropertyBufferSize,
+                                        0);
+    }
+    RpcExcept(EXCEPTION_EXECUTE_HANDLER)
+    {
+        cr = RpcStatusToCmStatus(RpcExceptionCode());
+    }
+    RpcEndExcept;
+
+    switch (cr)
+    {
+        case CR_SUCCESS:
+            return TRUE;
+
+        case CR_NO_SUCH_VALUE:
+        case CR_NO_SUCH_DEVINST:
+            SetLastError(ERROR_NOT_FOUND);
+            break;
+
+        case CR_INVALID_DEVNODE:
+        case CR_INVALID_POINTER:
+            SetLastError(ERROR_INVALID_PARAMETER);
+            break;
+
+        default:
+            SetLastError(ERROR_INVALID_DATA);
+            break;
+    }
+
+    return FALSE;
+}
+#endif /* (_WIN32_WINNT >= _WIN32_WINNT_VISTA) || (DLL_EXPORT_VERSION >= _WIN32_WINNT_VISTA) */
+
+
 /***********************************************************************
  *		SetupDiGetDeviceRegistryPropertyW (SETUPAPI.@)
  */
@@ -4551,7 +4805,6 @@ BOOL WINAPI SetupDiCallClassInstaller(
                 }
             }
 
-            /* Call Class co-installers */
             Context.PostProcessing = FALSE;
             rc = NO_ERROR;
             ListEntry = ClassCoInstallersListHead.Flink;
@@ -4559,7 +4812,16 @@ BOOL WINAPI SetupDiCallClassInstaller(
             {
                 struct CoInstallerElement *coinstaller;
                 coinstaller = CONTAINING_RECORD(ListEntry, struct CoInstallerElement, ListEntry);
-                rc = (*coinstaller->Function)(InstallFunction, DeviceInfoSet, DeviceInfoData, &Context);
+                _SEH2_TRY
+                {
+                    rc = (*coinstaller->Function)(InstallFunction, DeviceInfoSet, DeviceInfoData, &Context);
+                }
+                _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+                {
+                    ERR("Class coinstaller raised exception 0x%08lx\n", _SEH2_GetExceptionCode());
+                    rc = NO_ERROR;
+                }
+                _SEH2_END;
                 coinstaller->PrivateData = Context.PrivateData;
                 if (rc == ERROR_DI_POSTPROCESSING_REQUIRED)
                 {
@@ -4569,23 +4831,32 @@ BOOL WINAPI SetupDiCallClassInstaller(
                 ListEntry = ListEntry->Flink;
             }
 
-            /* Call Device co-installers */
             ListEntry = DeviceCoInstallersListHead.Flink;
             while (rc == NO_ERROR && ListEntry != &DeviceCoInstallersListHead)
             {
                 struct CoInstallerElement *coinstaller;
+                DWORD CoRc = NO_ERROR;
                 coinstaller = CONTAINING_RECORD(ListEntry, struct CoInstallerElement, ListEntry);
-                rc = (*coinstaller->Function)(InstallFunction, DeviceInfoSet, DeviceInfoData, &Context);
+                _SEH2_TRY
+                {
+                    CoRc = (*coinstaller->Function)(InstallFunction, DeviceInfoSet, DeviceInfoData, &Context);
+                }
+                _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+                {
+                    ERR("Device coinstaller raised exception 0x%08lx\n", _SEH2_GetExceptionCode());
+                    CoRc = NO_ERROR;
+                }
+                _SEH2_END;
                 coinstaller->PrivateData = Context.PrivateData;
-                if (rc == ERROR_DI_POSTPROCESSING_REQUIRED)
+                if (CoRc == ERROR_DI_POSTPROCESSING_REQUIRED)
                 {
                     coinstaller->DoPostProcessing = TRUE;
-                    rc = NO_ERROR;
+                    CoRc = NO_ERROR;
                 }
+                rc = CoRc;
                 ListEntry = ListEntry->Flink;
             }
 
-            /* Call Class installer */
             if (ClassInstaller)
             {
                 rc = (*ClassInstaller)(InstallFunction, DeviceInfoSet, DeviceInfoData);
@@ -4594,7 +4865,6 @@ BOOL WINAPI SetupDiCallClassInstaller(
             else
                 rc = ERROR_DI_DO_DEFAULT;
 
-            /* Call default handler */
             if (rc == ERROR_DI_DO_DEFAULT)
             {
                 if (DefaultHandler && !(InstallParams.Flags & DI_NODI_DEFAULTACTION))
@@ -4608,7 +4878,6 @@ BOOL WINAPI SetupDiCallClassInstaller(
                     rc = NO_ERROR;
             }
 
-            /* Call Class co-installers that required postprocessing */
             Context.PostProcessing = TRUE;
             ListEntry = ClassCoInstallersListHead.Flink;
             while (ListEntry != &ClassCoInstallersListHead)
@@ -4617,15 +4886,24 @@ BOOL WINAPI SetupDiCallClassInstaller(
                 coinstaller = CONTAINING_RECORD(ListEntry, struct CoInstallerElement, ListEntry);
                 if (coinstaller->DoPostProcessing)
                 {
+                    DWORD PrevRc = rc;
                     Context.InstallResult = rc;
                     Context.PrivateData = coinstaller->PrivateData;
-                    rc = (*coinstaller->Function)(InstallFunction, DeviceInfoSet, DeviceInfoData, &Context);
+                    _SEH2_TRY
+                    {
+                        rc = (*coinstaller->Function)(InstallFunction, DeviceInfoSet, DeviceInfoData, &Context);
+                    }
+                    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+                    {
+                        ERR("Class coinstaller post-processing raised exception 0x%08lx\n", _SEH2_GetExceptionCode());
+                        rc = PrevRc;
+                    }
+                    _SEH2_END;
                 }
                 FreeFunctionPointer(coinstaller->Module, coinstaller->Function);
                 ListEntry = ListEntry->Flink;
             }
 
-            /* Call Device co-installers that required postprocessing */
             ListEntry = DeviceCoInstallersListHead.Flink;
             while (ListEntry != &DeviceCoInstallersListHead)
             {
@@ -4633,9 +4911,27 @@ BOOL WINAPI SetupDiCallClassInstaller(
                 coinstaller = CONTAINING_RECORD(ListEntry, struct CoInstallerElement, ListEntry);
                 if (coinstaller->DoPostProcessing)
                 {
+                    DWORD PrevRc = rc;
                     Context.InstallResult = rc;
                     Context.PrivateData = coinstaller->PrivateData;
-                    rc = (*coinstaller->Function)(InstallFunction, DeviceInfoSet, DeviceInfoData, &Context);
+                    _SEH2_TRY
+                    {
+                        rc = (*coinstaller->Function)(InstallFunction, DeviceInfoSet, DeviceInfoData, &Context);
+                    }
+                    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+                    {
+                        ERR("Device coinstaller post-processing raised exception 0x%08lx\n", _SEH2_GetExceptionCode());
+                        rc = PrevRc;
+                    }
+                    _SEH2_END;
+                    if (PrevRc == NO_ERROR &&
+                        (rc == ERROR_CALL_NOT_IMPLEMENTED ||
+                         rc == ERROR_PROC_NOT_FOUND ||
+                         rc == ERROR_MOD_NOT_FOUND ||
+                         rc == ERROR_FILE_NOT_FOUND))
+                    {
+                        rc = NO_ERROR;
+                    }
                 }
                 FreeFunctionPointer(coinstaller->Module, coinstaller->Function);
                 ListEntry = ListEntry->Flink;
@@ -4994,6 +5290,320 @@ IsDeviceInfoInDeviceInfoSet(
     return FALSE;
 }
 
+LONG
+SETUP_DeleteRegKeyTree(HKEY hParent, PCWSTR SubKey)
+{
+    HKEY hKey;
+    LONG rc;
+    WCHAR ChildName[MAX_PATH];
+    DWORD ChildLen;
+
+    rc = RegOpenKeyExW(hParent, SubKey, 0, KEY_ENUMERATE_SUB_KEYS | DELETE, &hKey);
+    if (rc != ERROR_SUCCESS)
+        return rc;
+
+    for (;;)
+    {
+        ChildLen = ARRAYSIZE(ChildName);
+        rc = RegEnumKeyExW(hKey, 0, ChildName, &ChildLen, NULL, NULL, NULL, NULL);
+        if (rc == ERROR_NO_MORE_ITEMS)
+            break;
+        if (rc != ERROR_SUCCESS)
+            break;
+        SETUP_DeleteRegKeyTree(hKey, ChildName);
+    }
+
+    RegCloseKey(hKey);
+    return RegDeleteKeyW(hParent, SubKey);
+}
+
+BOOL WINAPI
+SetupDiRemoveDevice(
+    IN HDEVINFO DeviceInfoSet,
+    IN PSP_DEVINFO_DATA DeviceInfoData)
+{
+    struct DeviceInfoSet *set;
+    struct DeviceInfo *devInfo;
+    DWORD Scope = DI_REMOVEDEVICE_GLOBAL;
+    DWORD HwProfile = 0;
+
+    TRACE("%p %p\n", DeviceInfoSet, DeviceInfoData);
+
+    if (!DeviceInfoSet || DeviceInfoSet == INVALID_HANDLE_VALUE)
+    {
+        SetLastError(ERROR_INVALID_HANDLE);
+        return FALSE;
+    }
+
+    set = (struct DeviceInfoSet *)DeviceInfoSet;
+    if (set->magic != SETUP_DEVICE_INFO_SET_MAGIC)
+    {
+        SetLastError(ERROR_INVALID_HANDLE);
+        return FALSE;
+    }
+
+    if (!DeviceInfoData)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    if (DeviceInfoData->cbSize != sizeof(SP_DEVINFO_DATA))
+    {
+        SetLastError(ERROR_INVALID_USER_BUFFER);
+        return FALSE;
+    }
+
+    if (!DeviceInfoData->Reserved)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    devInfo = (struct DeviceInfo *)DeviceInfoData->Reserved;
+    if (!IsDeviceInfoInDeviceInfoSet(set, devInfo))
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    if ((devInfo->InstallParams.Flags & DI_CLASSINSTALLPARAMS) &&
+        devInfo->ClassInstallParams.RemoveDeviceParams)
+    {
+        Scope = devInfo->ClassInstallParams.RemoveDeviceParams->Scope;
+        HwProfile = devInfo->ClassInstallParams.RemoveDeviceParams->HwProfile;
+    }
+
+    if (Scope == DI_REMOVEDEVICE_GLOBAL)
+    {
+        if (!(devInfo->InstallParams.Flags & DI_DONOTCALLCONFIGMG))
+        {
+            PNP_VETO_TYPE VetoType = PNP_VetoTypeUnknown;
+            CONFIGRET cr;
+
+            cr = CM_Query_And_Remove_SubTree_ExW(devInfo->dnDevInst,
+                                                 &VetoType,
+                                                 NULL,
+                                                 0,
+                                                 CM_REMOVE_NO_RESTART,
+                                                 set->hMachine);
+            if (cr == CR_REMOVE_VETOED)
+            {
+                devInfo->InstallParams.Flags |= DI_NEEDREBOOT;
+            }
+
+            cr = CM_Uninstall_DevNode_Ex(devInfo->dnDevInst, 0, set->hMachine);
+            if (cr != CR_SUCCESS &&
+                cr != CR_NO_SUCH_DEVNODE &&
+                cr != CR_INVALID_DEVNODE)
+            {
+                SetLastError(GetErrorCodeFromCrCode(cr));
+                return FALSE;
+            }
+        }
+
+        if (devInfo->instanceId && devInfo->instanceId[0] != UNICODE_NULL)
+        {
+            HKEY hEnumKey = NULL;
+            if (RegOpenKeyExW(set->HKLM, REGSTR_PATH_SYSTEMENUM, 0,
+                              KEY_READ | KEY_WRITE | DELETE, &hEnumKey) == ERROR_SUCCESS)
+            {
+                HKEY hDevKey = NULL;
+                if (RegOpenKeyExW(hEnumKey, devInfo->instanceId, 0,
+                                  KEY_QUERY_VALUE, &hDevKey) == ERROR_SUCCESS)
+                {
+                    WCHAR szDriver[MAX_PATH];
+                    DWORD dwSize = sizeof(szDriver) - sizeof(WCHAR);
+                    DWORD dwType = 0;
+                    if (RegQueryValueExW(hDevKey, L"Driver", NULL, &dwType,
+                                         (LPBYTE)szDriver, &dwSize) == ERROR_SUCCESS &&
+                        dwType == REG_SZ && dwSize >= sizeof(WCHAR))
+                    {
+                        HKEY hClassKey = NULL;
+                        szDriver[dwSize / sizeof(WCHAR)] = UNICODE_NULL;
+                        if (szDriver[0] != UNICODE_NULL &&
+                            RegOpenKeyExW(set->HKLM, REGSTR_PATH_CLASS_NT, 0,
+                                          KEY_READ | KEY_WRITE | DELETE, &hClassKey) == ERROR_SUCCESS)
+                        {
+                            SETUP_DeleteRegKeyTree(hClassKey, szDriver);
+                            RegCloseKey(hClassKey);
+                        }
+                    }
+                    RegCloseKey(hDevKey);
+                }
+                SETUP_DeleteRegKeyTree(hEnumKey, devInfo->instanceId);
+                RegCloseKey(hEnumKey);
+            }
+            SETUP_CleanupDeviceInterfaces(set, devInfo->instanceId);
+        }
+
+        devInfo->Removed = TRUE;
+        return TRUE;
+    }
+    else if (Scope == DI_REMOVEDEVICE_CONFIGSPECIFIC)
+    {
+        if (devInfo->instanceId && devInfo->instanceId[0] != UNICODE_NULL)
+        {
+            WCHAR szProfilePath[MAX_PATH * 2];
+            if (HwProfile == 0)
+            {
+                wsprintfW(szProfilePath,
+                          L"SYSTEM\\CurrentControlSet\\Hardware Profiles\\Current\\System\\CurrentControlSet\\Enum\\%s",
+                          devInfo->instanceId);
+            }
+            else
+            {
+                wsprintfW(szProfilePath,
+                          L"SYSTEM\\CurrentControlSet\\Hardware Profiles\\%04lu\\System\\CurrentControlSet\\Enum\\%s",
+                          HwProfile,
+                          devInfo->instanceId);
+            }
+            SETUP_DeleteRegKeyTree(set->HKLM, szProfilePath);
+        }
+        return TRUE;
+    }
+
+    SetLastError(ERROR_INVALID_FLAGS);
+    return FALSE;
+}
+
+BOOL WINAPI
+SetupDiUnremoveDevice(
+    IN HDEVINFO DeviceInfoSet,
+    IN PSP_DEVINFO_DATA DeviceInfoData)
+{
+    struct DeviceInfoSet *set;
+    struct DeviceInfo *devInfo;
+    DWORD Scope = DI_UNREMOVEDEVICE_CONFIGSPECIFIC;
+    DWORD HwProfile = 0;
+
+    TRACE("%p %p\n", DeviceInfoSet, DeviceInfoData);
+
+    if (!DeviceInfoSet || DeviceInfoSet == INVALID_HANDLE_VALUE)
+    {
+        SetLastError(ERROR_INVALID_HANDLE);
+        return FALSE;
+    }
+
+    set = (struct DeviceInfoSet *)DeviceInfoSet;
+    if (set->magic != SETUP_DEVICE_INFO_SET_MAGIC)
+    {
+        SetLastError(ERROR_INVALID_HANDLE);
+        return FALSE;
+    }
+
+    if (!DeviceInfoData)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    if (DeviceInfoData->cbSize != sizeof(SP_DEVINFO_DATA))
+    {
+        SetLastError(ERROR_INVALID_USER_BUFFER);
+        return FALSE;
+    }
+
+    if (!DeviceInfoData->Reserved)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    devInfo = (struct DeviceInfo *)DeviceInfoData->Reserved;
+    if (!IsDeviceInfoInDeviceInfoSet(set, devInfo))
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    if ((devInfo->InstallParams.Flags & DI_CLASSINSTALLPARAMS) &&
+        devInfo->ClassInstallParams.UnremoveDeviceParams)
+    {
+        Scope = devInfo->ClassInstallParams.UnremoveDeviceParams->Scope;
+        HwProfile = devInfo->ClassInstallParams.UnremoveDeviceParams->HwProfile;
+    }
+
+    if (Scope != DI_UNREMOVEDEVICE_CONFIGSPECIFIC)
+    {
+        SetLastError(ERROR_INVALID_FLAGS);
+        return FALSE;
+    }
+
+    if (devInfo->instanceId && devInfo->instanceId[0] != UNICODE_NULL)
+    {
+        WCHAR szProfilePath[MAX_PATH * 2];
+        HKEY hKey = NULL;
+        DWORD dwFlags = 0, dwType = 0, dwSize = sizeof(dwFlags);
+
+        if (HwProfile == 0)
+        {
+            wsprintfW(szProfilePath,
+                      L"SYSTEM\\CurrentControlSet\\Hardware Profiles\\Current\\System\\CurrentControlSet\\Enum\\%s",
+                      devInfo->instanceId);
+        }
+        else
+        {
+            wsprintfW(szProfilePath,
+                      L"SYSTEM\\CurrentControlSet\\Hardware Profiles\\%04lu\\System\\CurrentControlSet\\Enum\\%s",
+                      HwProfile,
+                      devInfo->instanceId);
+        }
+
+        if (RegOpenKeyExW(set->HKLM, szProfilePath, 0,
+                          KEY_QUERY_VALUE | KEY_SET_VALUE, &hKey) == ERROR_SUCCESS)
+        {
+            if (RegQueryValueExW(hKey, REGSTR_VAL_CSCONFIGFLAGS, NULL, &dwType,
+                                 (LPBYTE)&dwFlags, &dwSize) == ERROR_SUCCESS &&
+                dwType == REG_DWORD)
+            {
+                dwFlags &= ~(CSCONFIGFLAG_DISABLED | CSCONFIGFLAG_DO_NOT_CREATE);
+                RegSetValueExW(hKey, REGSTR_VAL_CSCONFIGFLAGS, 0, REG_DWORD,
+                               (const BYTE *)&dwFlags, sizeof(dwFlags));
+            }
+            RegCloseKey(hKey);
+        }
+
+        if (RegOpenKeyExW(set->HKLM, REGSTR_PATH_SYSTEMENUM, 0,
+                          KEY_READ, &hKey) == ERROR_SUCCESS)
+        {
+            HKEY hDevKey = NULL;
+            if (RegOpenKeyExW(hKey, devInfo->instanceId, 0,
+                              KEY_QUERY_VALUE | KEY_SET_VALUE, &hDevKey) == ERROR_SUCCESS)
+            {
+                dwSize = sizeof(dwFlags);
+                if (RegQueryValueExW(hDevKey, REGSTR_VAL_CONFIGFLAGS, NULL, &dwType,
+                                     (LPBYTE)&dwFlags, &dwSize) == ERROR_SUCCESS &&
+                    dwType == REG_DWORD)
+                {
+                    dwFlags &= ~(CONFIGFLAG_DISABLED | CONFIGFLAG_REMOVED);
+                    RegSetValueExW(hDevKey, REGSTR_VAL_CONFIGFLAGS, 0, REG_DWORD,
+                                   (const BYTE *)&dwFlags, sizeof(dwFlags));
+                }
+                RegCloseKey(hDevKey);
+            }
+            RegCloseKey(hKey);
+        }
+    }
+
+    devInfo->Removed = FALSE;
+
+    if (!(devInfo->InstallParams.Flags & DI_DONOTCALLCONFIGMG))
+    {
+        DWORD CurrentProfile = SETUPAPI_GetCurrentHwProfile(DeviceInfoSet);
+        if (HwProfile == 0 || HwProfile == CurrentProfile)
+        {
+            CONFIGRET cr = CM_Enable_DevNode_Ex(devInfo->dnDevInst, 0, set->hMachine);
+            if (cr != CR_SUCCESS && cr != CR_NO_SUCH_DEVNODE)
+            {
+                devInfo->InstallParams.Flags |= DI_NEEDRESTART;
+            }
+        }
+    }
+
+    return TRUE;
+}
+
 /***********************************************************************
  *		SetupDiDeleteDeviceInfo (SETUPAPI.@)
  */
@@ -5258,7 +5868,7 @@ SetupDiSetSelectedDevice(
 
 
 /* Return the current hardware profile id, or -1 if error */
-static DWORD
+DWORD
 SETUPAPI_GetCurrentHwProfile(
         IN HDEVINFO DeviceInfoSet)
 {
@@ -5479,6 +6089,345 @@ cleanup:
     return ret;
 }
 
+#define IDC_SELDRV_INSTRUCTIONS 1001
+#define IDC_SELDRV_LABEL        1002
+#define IDC_SELDRV_LIST         1003
+#define IDC_SELDRV_COMPAT       1004
+#define IDC_SELDRV_HAVEDISK     1005
+
+struct SelectDeviceDialogContext
+{
+    HDEVINFO DeviceInfoSet;
+    PSP_DEVINFO_DATA DeviceInfoData;
+    PSP_SELECTDEVICE_PARAMS_W SelectParams;
+    DWORD InstallFlags;
+    DWORD ActiveDriverType;
+    BOOL ShowCompat;
+};
+
+static VOID
+SETUP_PopulateSelectDeviceList(
+    IN HWND hwndDlg,
+    IN struct SelectDeviceDialogContext *ctx)
+{
+    HWND hwndList = GetDlgItem(hwndDlg, IDC_SELDRV_LIST);
+    SP_DRVINFO_DATA_W drvInfo, selectedDrv;
+    BOOL hasSelected;
+    DWORD index = 0;
+    INT selectIdx = -1;
+
+    SendMessageW(hwndList, LB_RESETCONTENT, 0, 0);
+
+    selectedDrv.cbSize = sizeof(selectedDrv);
+    hasSelected = SetupDiGetSelectedDriverW(ctx->DeviceInfoSet, ctx->DeviceInfoData, &selectedDrv);
+
+    ctx->ActiveDriverType = (ctx->DeviceInfoData && ctx->ShowCompat)
+                            ? SPDIT_COMPATDRIVER : SPDIT_CLASSDRIVER;
+
+    if (!SetupDiBuildDriverInfoList(ctx->DeviceInfoSet, ctx->DeviceInfoData, ctx->ActiveDriverType))
+    {
+        if (ctx->ActiveDriverType == SPDIT_COMPATDRIVER)
+        {
+            ctx->ActiveDriverType = SPDIT_CLASSDRIVER;
+            SetupDiBuildDriverInfoList(ctx->DeviceInfoSet, ctx->DeviceInfoData, ctx->ActiveDriverType);
+        }
+    }
+
+    for (index = 0; ; index++)
+    {
+        WCHAR itemText[LINE_LEN * 2 + 8];
+        INT pos;
+
+        drvInfo.cbSize = sizeof(drvInfo);
+        if (!SetupDiEnumDriverInfoW(ctx->DeviceInfoSet,
+                                    ctx->DeviceInfoData,
+                                    ctx->ActiveDriverType,
+                                    index,
+                                    &drvInfo))
+        {
+            break;
+        }
+
+        if (drvInfo.MfgName[0] != UNICODE_NULL &&
+            _wcsicmp(drvInfo.MfgName, drvInfo.Description) != 0)
+        {
+            wsprintfW(itemText, L"%s (%s)", drvInfo.Description, drvInfo.MfgName);
+        }
+        else
+        {
+            lstrcpynW(itemText, drvInfo.Description, ARRAYSIZE(itemText));
+        }
+
+        pos = (INT)SendMessageW(hwndList, LB_ADDSTRING, 0, (LPARAM)itemText);
+        if (pos != LB_ERR && pos != LB_ERRSPACE)
+        {
+            SendMessageW(hwndList, LB_SETITEMDATA, pos, (LPARAM)index);
+            if (hasSelected &&
+                drvInfo.DriverType == selectedDrv.DriverType &&
+                _wcsicmp(drvInfo.Description, selectedDrv.Description) == 0 &&
+                _wcsicmp(drvInfo.MfgName, selectedDrv.MfgName) == 0)
+            {
+                selectIdx = pos;
+            }
+        }
+    }
+
+    if (selectIdx < 0 && SendMessageW(hwndList, LB_GETCOUNT, 0, 0) > 0)
+        selectIdx = 0;
+
+    if (selectIdx >= 0)
+        SendMessageW(hwndList, LB_SETCURSEL, selectIdx, 0);
+
+    EnableWindow(GetDlgItem(hwndDlg, IDOK),
+                 SendMessageW(hwndList, LB_GETCURSEL, 0, 0) != LB_ERR);
+}
+
+static BOOL
+SETUP_CommitSelectDeviceChoice(
+    IN HWND hwndDlg,
+    IN struct SelectDeviceDialogContext *ctx)
+{
+    HWND hwndList = GetDlgItem(hwndDlg, IDC_SELDRV_LIST);
+    INT sel = (INT)SendMessageW(hwndList, LB_GETCURSEL, 0, 0);
+    DWORD memberIndex;
+    SP_DRVINFO_DATA_W drvInfo;
+
+    if (sel == LB_ERR)
+        return FALSE;
+
+    memberIndex = (DWORD)SendMessageW(hwndList, LB_GETITEMDATA, sel, 0);
+    drvInfo.cbSize = sizeof(drvInfo);
+    if (!SetupDiEnumDriverInfoW(ctx->DeviceInfoSet,
+                                ctx->DeviceInfoData,
+                                ctx->ActiveDriverType,
+                                memberIndex,
+                                &drvInfo))
+    {
+        return FALSE;
+    }
+
+    return SetupDiSetSelectedDriverW(ctx->DeviceInfoSet, ctx->DeviceInfoData, &drvInfo);
+}
+
+static INT_PTR CALLBACK
+SETUP_SelectDeviceDlgProc(
+    IN HWND hwndDlg,
+    IN UINT uMsg,
+    IN WPARAM wParam,
+    IN LPARAM lParam)
+{
+    struct SelectDeviceDialogContext *ctx =
+        (struct SelectDeviceDialogContext *)GetWindowLongPtrW(hwndDlg, DWLP_USER);
+
+    switch (uMsg)
+    {
+        case WM_INITDIALOG:
+        {
+            ctx = (struct SelectDeviceDialogContext *)lParam;
+            SetWindowLongPtrW(hwndDlg, DWLP_USER, (LONG_PTR)ctx);
+
+            if (ctx->SelectParams)
+            {
+                if (ctx->SelectParams->Title[0])
+                    SetWindowTextW(hwndDlg, ctx->SelectParams->Title);
+                if (ctx->SelectParams->Instructions[0])
+                    SetDlgItemTextW(hwndDlg, IDC_SELDRV_INSTRUCTIONS, ctx->SelectParams->Instructions);
+                if (ctx->SelectParams->ListLabel[0])
+                    SetDlgItemTextW(hwndDlg, IDC_SELDRV_LABEL, ctx->SelectParams->ListLabel);
+            }
+
+            if (ctx->DeviceInfoData)
+            {
+                CheckDlgButton(hwndDlg, IDC_SELDRV_COMPAT,
+                               ctx->ShowCompat ? BST_CHECKED : BST_UNCHECKED);
+            }
+            else
+            {
+                ShowWindow(GetDlgItem(hwndDlg, IDC_SELDRV_COMPAT), SW_HIDE);
+            }
+
+            if (ctx->InstallFlags & DI_NOBROWSE)
+                ShowWindow(GetDlgItem(hwndDlg, IDC_SELDRV_HAVEDISK), SW_HIDE);
+
+            SETUP_PopulateSelectDeviceList(hwndDlg, ctx);
+            return TRUE;
+        }
+
+        case WM_COMMAND:
+        {
+            WORD id = LOWORD(wParam);
+            WORD code = HIWORD(wParam);
+
+            if (id == IDC_SELDRV_COMPAT && code == BN_CLICKED && ctx)
+            {
+                ctx->ShowCompat = (IsDlgButtonChecked(hwndDlg, IDC_SELDRV_COMPAT) == BST_CHECKED);
+                SETUP_PopulateSelectDeviceList(hwndDlg, ctx);
+                return TRUE;
+            }
+            else if (id == IDC_SELDRV_LIST && code == LBN_SELCHANGE)
+            {
+                EnableWindow(GetDlgItem(hwndDlg, IDOK),
+                             SendDlgItemMessageW(hwndDlg, IDC_SELDRV_LIST, LB_GETCURSEL, 0, 0) != LB_ERR);
+                return TRUE;
+            }
+            else if (id == IDC_SELDRV_LIST && code == LBN_DBLCLK && ctx)
+            {
+                if (SETUP_CommitSelectDeviceChoice(hwndDlg, ctx))
+                    EndDialog(hwndDlg, IDOK);
+                return TRUE;
+            }
+            else if (id == IDC_SELDRV_HAVEDISK && code == BN_CLICKED && ctx)
+            {
+                WCHAR szFile[MAX_PATH] = L"";
+                OPENFILENAMEW ofn;
+
+                ZeroMemory(&ofn, sizeof(ofn));
+                ofn.lStructSize = sizeof(ofn);
+                ofn.hwndOwner = hwndDlg;
+                ofn.lpstrFilter = L"Setup Information (*.inf)\0*.inf\0All Files (*.*)\0*.*\0";
+                ofn.lpstrFile = szFile;
+                ofn.nMaxFile = ARRAYSIZE(szFile);
+                ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY;
+
+                if (GetOpenFileNameW(&ofn))
+                {
+                    SP_DEVINSTALL_PARAMS_W params;
+                    params.cbSize = sizeof(params);
+                    if (SetupDiGetDeviceInstallParamsW(ctx->DeviceInfoSet, ctx->DeviceInfoData, &params))
+                    {
+                        lstrcpynW(params.DriverPath, szFile, ARRAYSIZE(params.DriverPath));
+                        params.Flags |= DI_ENUMSINGLEINF;
+                        params.Flags &= ~(DI_DIDCOMPAT | DI_DIDCLASS);
+                        SetupDiSetDeviceInstallParamsW(ctx->DeviceInfoSet, ctx->DeviceInfoData, &params);
+                        SetupDiDestroyDriverInfoList(ctx->DeviceInfoSet, ctx->DeviceInfoData, SPDIT_COMPATDRIVER);
+                        SetupDiDestroyDriverInfoList(ctx->DeviceInfoSet, ctx->DeviceInfoData, SPDIT_CLASSDRIVER);
+                        ctx->ShowCompat = FALSE;
+                        CheckDlgButton(hwndDlg, IDC_SELDRV_COMPAT, BST_UNCHECKED);
+                        SETUP_PopulateSelectDeviceList(hwndDlg, ctx);
+                    }
+                }
+                return TRUE;
+            }
+            else if (id == IDOK && ctx)
+            {
+                if (SETUP_CommitSelectDeviceChoice(hwndDlg, ctx))
+                    EndDialog(hwndDlg, IDOK);
+                return TRUE;
+            }
+            else if (id == IDCANCEL)
+            {
+                EndDialog(hwndDlg, IDCANCEL);
+                return TRUE;
+            }
+            break;
+        }
+    }
+
+    return FALSE;
+}
+
+static LPWORD
+SETUP_AlignWordPtr(LPWORD ptr)
+{
+    ULONG_PTR addr = (ULONG_PTR)ptr;
+    addr = (addr + 3) & ~(ULONG_PTR)3;
+    return (LPWORD)addr;
+}
+
+static LPWORD
+SETUP_AppendDialogItem(
+    LPWORD p,
+    DWORD style,
+    SHORT x,
+    SHORT y,
+    SHORT cx,
+    SHORT cy,
+    WORD id,
+    WORD atomClass,
+    LPCWSTR text)
+{
+    LPDLGITEMTEMPLATE item;
+    SIZE_T len;
+
+    p = SETUP_AlignWordPtr(p);
+    item = (LPDLGITEMTEMPLATE)p;
+    item->style = style | WS_CHILD | WS_VISIBLE;
+    item->dwExtendedStyle = 0;
+    item->x = x;
+    item->y = y;
+    item->cx = cx;
+    item->cy = cy;
+    item->id = id;
+    p = (LPWORD)(item + 1);
+
+    *p++ = 0xFFFF;
+    *p++ = atomClass;
+
+    len = wcslen(text) + 1;
+    memcpy(p, text, len * sizeof(WCHAR));
+    p += len;
+
+    *p++ = 0;
+    return p;
+}
+
+static LPDLGTEMPLATEW
+SETUP_CreateSelectDeviceDialogTemplate(VOID)
+{
+    LPBYTE buffer;
+    LPDLGTEMPLATEW dlg;
+    LPWORD p;
+    static const WCHAR szTitle[] = L"Select Device Driver";
+    static const WCHAR szFont[] = L"MS Shell Dlg";
+
+    buffer = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, 2048);
+    if (!buffer)
+        return NULL;
+
+    dlg = (LPDLGTEMPLATEW)buffer;
+    dlg->style = DS_MODALFRAME | DS_SETFONT | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU;
+    dlg->dwExtendedStyle = 0;
+    dlg->cdit = 7;
+    dlg->x = 0;
+    dlg->y = 0;
+    dlg->cx = 260;
+    dlg->cy = 185;
+
+    p = (LPWORD)(dlg + 1);
+    *p++ = 0;
+    *p++ = 0;
+    memcpy(p, szTitle, sizeof(szTitle));
+    p += ARRAYSIZE(szTitle);
+    *p++ = 8;
+    memcpy(p, szFont, sizeof(szFont));
+    p += ARRAYSIZE(szFont);
+
+    p = SETUP_AppendDialogItem(p, SS_LEFT, 7, 7, 246, 20,
+                               IDC_SELDRV_INSTRUCTIONS, 0x0082,
+                               L"Select the device driver you want to install for this hardware.");
+    p = SETUP_AppendDialogItem(p, SS_LEFT, 7, 30, 246, 10,
+                               IDC_SELDRV_LABEL, 0x0082,
+                               L"Model:");
+    p = SETUP_AppendDialogItem(p, LBS_STANDARD | LBS_NOINTEGRALHEIGHT | WS_TABSTOP | WS_VSCROLL,
+                               7, 42, 246, 95,
+                               IDC_SELDRV_LIST, 0x0083,
+                               L"");
+    p = SETUP_AppendDialogItem(p, BS_AUTOCHECKBOX | WS_TABSTOP, 7, 142, 160, 12,
+                               IDC_SELDRV_COMPAT, 0x0080,
+                               L"Show compatible hardware");
+    p = SETUP_AppendDialogItem(p, BS_PUSHBUTTON | WS_TABSTOP, 183, 140, 70, 14,
+                               IDC_SELDRV_HAVEDISK, 0x0080,
+                               L"Have Disk...");
+    p = SETUP_AppendDialogItem(p, BS_DEFPUSHBUTTON | WS_TABSTOP, 149, 164, 50, 14,
+                               IDOK, 0x0080,
+                               L"OK");
+    p = SETUP_AppendDialogItem(p, BS_PUSHBUTTON | WS_TABSTOP, 203, 164, 50, 14,
+                               IDCANCEL, 0x0080,
+                               L"Cancel");
+
+    return dlg;
+}
+
 /***********************************************************************
  *		SetupDiSelectDevice (SETUPAPI.@)
  */
@@ -5487,8 +6436,113 @@ SetupDiSelectDevice(
         IN HDEVINFO DeviceInfoSet,
         IN OUT PSP_DEVINFO_DATA DeviceInfoData OPTIONAL)
 {
-    FIXME("%p %p\n", DeviceInfoSet, DeviceInfoData);
-    SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
+    struct DeviceInfoSet *set;
+    SP_DEVINSTALL_PARAMS_W installParams;
+    PSP_SELECTDEVICE_PARAMS_W selectParams = NULL;
+    struct SelectDeviceDialogContext ctx;
+    LPDLGTEMPLATEW dlgTemplate;
+    INT_PTR dlgResult;
+
+    TRACE("%p %p\n", DeviceInfoSet, DeviceInfoData);
+
+    if (!DeviceInfoSet || DeviceInfoSet == INVALID_HANDLE_VALUE)
+    {
+        SetLastError(ERROR_INVALID_HANDLE);
+        return FALSE;
+    }
+
+    set = (struct DeviceInfoSet *)DeviceInfoSet;
+    if (set->magic != SETUP_DEVICE_INFO_SET_MAGIC)
+    {
+        SetLastError(ERROR_INVALID_HANDLE);
+        return FALSE;
+    }
+
+    if (DeviceInfoData)
+    {
+        struct DeviceInfo *devInfo;
+        if (DeviceInfoData->cbSize != sizeof(SP_DEVINFO_DATA))
+        {
+            SetLastError(ERROR_INVALID_USER_BUFFER);
+            return FALSE;
+        }
+        if (!DeviceInfoData->Reserved)
+        {
+            SetLastError(ERROR_INVALID_PARAMETER);
+            return FALSE;
+        }
+        devInfo = (struct DeviceInfo *)DeviceInfoData->Reserved;
+        if (devInfo->set != set)
+        {
+            SetLastError(ERROR_INVALID_PARAMETER);
+            return FALSE;
+        }
+        if (devInfo->InstallParams.Flags & DI_CLASSINSTALLPARAMS)
+            selectParams = devInfo->ClassInstallParams.SelectDeviceParams;
+    }
+    else
+    {
+        if (set->InstallParams.Flags & DI_CLASSINSTALLPARAMS)
+            selectParams = set->ClassInstallParams.SelectDeviceParams;
+    }
+
+    installParams.cbSize = sizeof(installParams);
+    if (!SetupDiGetDeviceInstallParamsW(DeviceInfoSet, DeviceInfoData, &installParams))
+        return FALSE;
+
+    if ((installParams.Flags & DI_QUIETINSTALL) ||
+        (GlobalSetupFlags & PSPGF_NONINTERACTIVE))
+    {
+        SP_DRVINFO_DATA_W drvInfo;
+        drvInfo.cbSize = sizeof(drvInfo);
+        if (SetupDiGetSelectedDriverW(DeviceInfoSet, DeviceInfoData, &drvInfo))
+            return TRUE;
+
+        if (DeviceInfoData)
+        {
+            if (SetupDiBuildDriverInfoList(DeviceInfoSet, DeviceInfoData, SPDIT_COMPATDRIVER) &&
+                SetupDiSelectBestCompatDrv(DeviceInfoSet, DeviceInfoData))
+            {
+                return TRUE;
+            }
+        }
+
+        if (SetupDiBuildDriverInfoList(DeviceInfoSet, DeviceInfoData, SPDIT_CLASSDRIVER) &&
+            SetupDiEnumDriverInfoW(DeviceInfoSet, DeviceInfoData, SPDIT_CLASSDRIVER, 0, &drvInfo) &&
+            SetupDiSetSelectedDriverW(DeviceInfoSet, DeviceInfoData, &drvInfo))
+        {
+            return TRUE;
+        }
+
+        SetLastError(ERROR_NO_MORE_ITEMS);
+        return FALSE;
+    }
+
+    ZeroMemory(&ctx, sizeof(ctx));
+    ctx.DeviceInfoSet = DeviceInfoSet;
+    ctx.DeviceInfoData = DeviceInfoData;
+    ctx.SelectParams = selectParams;
+    ctx.InstallFlags = installParams.Flags;
+    ctx.ShowCompat = (DeviceInfoData != NULL) && !(installParams.Flags & DI_SHOWCLASS);
+
+    dlgTemplate = SETUP_CreateSelectDeviceDialogTemplate();
+    if (!dlgTemplate)
+    {
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return FALSE;
+    }
+
+    dlgResult = DialogBoxIndirectParamW(hInstance,
+                                        dlgTemplate,
+                                        installParams.hwndParent,
+                                        SETUP_SelectDeviceDlgProc,
+                                        (LPARAM)&ctx);
+    HeapFree(GetProcessHeap(), 0, dlgTemplate);
+
+    if (dlgResult == IDOK)
+        return TRUE;
+
+    SetLastError(ERROR_CANCELLED);
     return FALSE;
 }
 
@@ -5581,7 +6635,22 @@ SetupDiRegisterCoDeviceInstallers(
             SetupDefaultQueueCallbackW, Context,
             DeviceInfoSet, DeviceInfoData);
         if (!Result)
-            goto cleanup;
+        {
+            DWORD Err = GetLastError();
+            if (Err == ERROR_SECTION_NOT_FOUND ||
+                Err == ERROR_LINE_NOT_FOUND ||
+                Err == ERROR_FILE_NOT_FOUND ||
+                Err == ERROR_PATH_NOT_FOUND)
+            {
+                WARN("Ignoring non-fatal .CoInstallers error %lu for section %s\n",
+                     Err, debugstr_w(SectionName));
+                SetLastError(ERROR_SUCCESS);
+            }
+            else
+            {
+                goto cleanup;
+            }
+        }
 
         ret = TRUE;
 
@@ -5771,7 +6840,15 @@ SetupDiInstallDevice(
     lpFullGuidString[RequiredSize + 1] = '}';
     lpFullGuidString[RequiredSize + 2] = '\0';
 
-    /* Copy .inf file to Inf\ directory (if needed) */
+    WCHAR OriginalSourceDir[MAX_PATH];
+    OriginalSourceDir[0] = UNICODE_NULL;
+    if (SelectedDriver->InfFileDetails->DirectoryName != NULL)
+    {
+        lstrcpynW(OriginalSourceDir,
+                  SelectedDriver->InfFileDetails->DirectoryName,
+                  ARRAYSIZE(OriginalSourceDir));
+    }
+
     Result = InfIsFromOEMLocation(SelectedDriver->Details.InfFileName, &NeedtoCopyFile);
     if (!Result)
         goto cleanup;
@@ -5789,9 +6866,6 @@ SetupDiInstallDevice(
             NULL);
         if (!Result && GetLastError() != ERROR_FILE_EXISTS)
             goto cleanup;
-        /* Create a new struct InfFileDetails, and set it to
-         * SelectedDriver->InfFileDetails, to release use of
-         * current InfFile */
         newInfFileDetails = CreateInfFileDetails(NewFileName);
         if (!newInfFileDetails)
             goto cleanup;
@@ -5802,7 +6876,6 @@ SetupDiInstallDevice(
 
     deviceInfo = (struct DeviceInfo *)DeviceInfoData->Reserved;
 
-    /* Open/Create driver key information */
 #if _WIN32_WINNT >= 0x502
     hKey = SETUPDI_OpenDrvKey(set->HKLM, deviceInfo, KEY_READ | KEY_WRITE);
 #else
@@ -5817,7 +6890,6 @@ SetupDiInstallDevice(
     if (hKey == INVALID_HANDLE_VALUE)
         goto cleanup;
 
-    /* Install main section */
     DoAction = 0;
     if (!(InstallParams.FlagsEx & DI_FLAGSEX_NO_DRVREG_MODIFY))
         DoAction |= SPINST_REGISTRY;
@@ -5831,7 +6903,9 @@ SetupDiInstallDevice(
     *pSectionName = '\0';
     Result = SetupInstallFromInfSectionW(InstallParams.hwndParent,
         SelectedDriver->InfFileDetails->hInf, SectionName,
-        DoAction, hKey, SelectedDriver->InfFileDetails->DirectoryName, SP_COPY_NEWER,
+        DoAction, hKey,
+        OriginalSourceDir[0] ? OriginalSourceDir : SelectedDriver->InfFileDetails->DirectoryName,
+        SP_COPY_NEWER,
         SetupDefaultQueueCallbackW, Context,
         DeviceInfoSet, DeviceInfoData);
     if (!Result)
@@ -6361,7 +7435,7 @@ BOOL WINAPI SetupDiDeleteDevRegKey(
         return FALSE;
     }
     devInfo = (struct DeviceInfo *)DeviceInfoData->Reserved;
-    if (devInfo->set != set)
+    if (!IsDeviceInfoInDeviceInfoSet(set, devInfo))
     {
         SetLastError(ERROR_INVALID_PARAMETER);
         return FALSE;

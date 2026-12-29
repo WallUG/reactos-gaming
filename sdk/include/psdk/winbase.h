@@ -1467,6 +1467,10 @@ HANDLE WINAPI CreateFileMappingW(HANDLE,LPSECURITY_ATTRIBUTES,DWORD,DWORD,DWORD,
 #if (_WIN32_WINNT >= 0x0500)
 BOOL WINAPI CreateHardLinkA(_In_ LPCSTR, _In_ LPCSTR, _Reserved_ LPSECURITY_ATTRIBUTES);
 BOOL WINAPI CreateHardLinkW(_In_ LPCWSTR, _In_ LPCWSTR, _Reserved_ LPSECURITY_ATTRIBUTES);
+#if (_WIN32_WINNT >= 0x0600)
+BOOLEAN WINAPI CreateSymbolicLinkA(_In_ LPCSTR, _In_ LPCSTR, _In_ DWORD);
+BOOLEAN WINAPI CreateSymbolicLinkW(_In_ LPCWSTR, _In_ LPCWSTR, _In_ DWORD);
+#endif
 #endif
 #if (_WIN32_WINNT >= 0x0500)
 _Ret_maybenull_ HANDLE WINAPI CreateJobObjectA(_In_opt_ LPSECURITY_ATTRIBUTES, _In_opt_ LPCSTR);
@@ -1830,6 +1834,9 @@ BOOL WINAPI GetCurrentHwProfileA(_Out_ LPHW_PROFILE_INFOA);
 BOOL WINAPI GetCurrentHwProfileW(_Out_ LPHW_PROFILE_INFOW);
 HANDLE WINAPI GetCurrentProcess(void);
 DWORD WINAPI GetCurrentProcessId(void);
+#if (_WIN32_WINNT >= 0x0502)
+DWORD WINAPI GetCurrentProcessorNumber(VOID);
+#endif
 HANDLE WINAPI GetCurrentThread(void);
 DWORD WINAPI GetCurrentThreadId(void);
 #define GetCurrentTime GetTickCount

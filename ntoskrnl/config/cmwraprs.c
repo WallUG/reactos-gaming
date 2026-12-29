@@ -49,6 +49,31 @@ CmpCreateEvent(IN EVENT_TYPE EventType,
     return Status;
 }
 
+VOID
+CMAPI
+HvLockHiveWriter(
+    _In_ PHHIVE RegistryHive)
+{
+    PCMHIVE CmHive = CONTAINING_RECORD(RegistryHive, CMHIVE, Hive);
+
+    KeEnterCriticalRegion();
+    ExAcquirePushLockExclusive(&CmHive->WriterLock);
+    CmHive->WriterLockOwner = KeGetCurrentThread();
+}
+
+VOID
+CMAPI
+HvUnlockHiveWriter(
+    _In_ PHHIVE RegistryHive)
+{
+    PCMHIVE CmHive = CONTAINING_RECORD(RegistryHive, CMHIVE, Hive);
+
+    ASSERT(CmHive->WriterLockOwner == KeGetCurrentThread());
+    CmHive->WriterLockOwner = NULL;
+    ExReleasePushLockExclusive(&CmHive->WriterLock);
+    KeLeaveCriticalRegion();
+}
+
 PVOID
 NTAPI
 CmpAllocate(IN SIZE_T Size,

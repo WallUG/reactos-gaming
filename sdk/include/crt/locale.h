@@ -123,6 +123,11 @@ unsigned int
 __cdecl
 ___lc_codepage_func(void);
 
+_CRTIMP
+void*
+__cdecl
+_Gettnames(void);
+
 #ifndef _WLOCALE_DEFINED
 #define _WLOCALE_DEFINED
   _Check_return_opt_

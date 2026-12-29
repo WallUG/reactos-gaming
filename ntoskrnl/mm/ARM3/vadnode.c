@@ -45,7 +45,73 @@ CHAR MmReadWrite[32] =
 
 extern MM_AVL_TABLE MiRosKernelVadRoot;
 
+/*
+ * The idle process stands for the kernel address space here. Its lock can be
+ * taken by a thread that already owns the one of its process, so
+ * ETHREAD.AddressSpaceOwner is only about the user address space.
+ */
+static
+VOID
+MiSetAddressSpaceOwner(
+    _In_ PEPROCESS Process,
+    _In_ BOOLEAN Owner)
+{
+    PETHREAD Thread = PsGetCurrentThread();
+
+    if (Process == PsIdleProcess)
+        return;
+
+    ASSERT(Thread->AddressSpaceOwner == !Owner);
+    Thread->AddressSpaceOwner = Owner;
+}
+
+VOID
+NTAPI
+MiAcquireAddressCreationLock(
+    _Inout_ PEPROCESS Process)
+{
+    KeEnterGuardedRegion();
+    ExAcquirePushLockExclusive(&Process->AddressCreationLock);
+    MiSetAddressSpaceOwner(Process, TRUE);
+}
+
+BOOLEAN
+NTAPI
+MiTryToAcquireAddressCreationLock(
+    _Inout_ PEPROCESS Process)
+{
+    KeEnterGuardedRegion();
+    if (!ExTryToAcquirePushLockExclusive(&Process->AddressCreationLock))
+    {
+        KeLeaveGuardedRegion();
+        return FALSE;
+    }
+
+    MiSetAddressSpaceOwner(Process, TRUE);
+    return TRUE;
+}
+
+VOID
+NTAPI
+MiReleaseAddressCreationLock(
+    _Inout_ PEPROCESS Process)
+{
+    MiSetAddressSpaceOwner(Process, FALSE);
+    ExReleasePushLockExclusive(&Process->AddressCreationLock);
+    KeLeaveGuardedRegion();
+}
+
 #if DBG
+
+BOOLEAN
+NTAPI
+MiIsAddressCreationLockOwned(
+    _In_ PEPROCESS Process)
+{
+    /* The push lock only tells that somebody owns it */
+    return Process->AddressCreationLock.Locked &&
+           (Process == PsIdleProcess || PsGetCurrentThread()->AddressSpaceOwner);
+}
 
 static
 VOID
@@ -62,7 +128,7 @@ MiDbgAssertIsLockedForRead(_In_ PMM_AVL_TABLE Table)
            the idle process' AddressCreationLock */
         ASSERT(PsGetCurrentThread()->OwnsSystemWorkingSetExclusive ||
                PsGetCurrentThread()->OwnsSystemWorkingSetShared ||
-               (PsIdleProcess->AddressCreationLock.Owner == KeGetCurrentThread()));
+               MiIsAddressCreationLockOwned(PsIdleProcess));
     }
     else
     {
@@ -70,7 +136,7 @@ MiDbgAssertIsLockedForRead(_In_ PMM_AVL_TABLE Table)
            the current process' AddressCreationLock */
         PEPROCESS Process = CONTAINING_RECORD(Table, EPROCESS, VadRoot);
         ASSERT(MI_WS_OWNER(Process) ||
-               (Process->AddressCreationLock.Owner == KeGetCurrentThread()));
+               MiIsAddressCreationLockOwned(Process));
     }
 }
 
@@ -88,7 +154,7 @@ MiDbgAssertIsLockedForWrite(_In_ PMM_AVL_TABLE Table)
         /* Need to hold both the system working-set lock exclusive and
            the idle process' AddressCreationLock */
         ASSERT(PsGetCurrentThread()->OwnsSystemWorkingSetExclusive);
-        ASSERT(PsIdleProcess->AddressCreationLock.Owner == KeGetCurrentThread());
+        ASSERT(MiIsAddressCreationLockOwned(PsIdleProcess));
     }
     else
     {
@@ -97,7 +163,7 @@ MiDbgAssertIsLockedForWrite(_In_ PMM_AVL_TABLE Table)
         PEPROCESS Process = CONTAINING_RECORD(Table, EPROCESS, VadRoot);
         ASSERT(Process == PsGetCurrentProcess());
         ASSERT(PsGetCurrentThread()->OwnsProcessWorkingSetExclusive);
-        ASSERT(Process->AddressCreationLock.Owner == KeGetCurrentThread());
+        ASSERT(MiIsAddressCreationLockOwned(Process));
     }
 }
 
@@ -263,10 +329,10 @@ MiInsertVadEx(
     CurrentProcess = PsGetCurrentProcess();
 
     /* Acquire the address creation lock and make sure the process is alive */
-    KeAcquireGuardedMutex(&CurrentProcess->AddressCreationLock);
+    MiAcquireAddressCreationLock(CurrentProcess);
     if (CurrentProcess->VmDeleted)
     {
-        KeReleaseGuardedMutex(&CurrentProcess->AddressCreationLock);
+        MiReleaseAddressCreationLock(CurrentProcess);
         DPRINT1("The process is dying\n");
         return STATUS_PROCESS_IS_TERMINATING;
     }
@@ -305,7 +371,7 @@ MiInsertVadEx(
         if ((Result == TableFoundNode) || (EndingAddress > HighestAddress))
         {
             DPRINT1("Not enough free space to insert this VAD node!\n");
-            KeReleaseGuardedMutex(&CurrentProcess->AddressCreationLock);
+            MiReleaseAddressCreationLock(CurrentProcess);
             return STATUS_NO_MEMORY;
         }
 
@@ -327,7 +393,7 @@ MiInsertVadEx(
         if (Result == TableFoundNode)
         {
             DPRINT("Given address conflicts with existing node\n");
-            KeReleaseGuardedMutex(&CurrentProcess->AddressCreationLock);
+            MiReleaseAddressCreationLock(CurrentProcess);
             return STATUS_CONFLICTING_ADDRESSES;
         }
     }
@@ -374,8 +440,18 @@ MiInsertVadEx(
         CurrentProcess->PeakVirtualSize = CurrentProcess->VirtualSize;
     }
 
+    /* Private memory that is committed from the start is charged now */
+    if (Vad->u.VadFlags.PrivateMemory && Vad->u.VadFlags.MemCommit)
+    {
+        CurrentProcess->CommitCharge += Vad->u.VadFlags.CommitCharge;
+        if (CurrentProcess->CommitCharge > CurrentProcess->CommitChargePeak)
+        {
+            CurrentProcess->CommitChargePeak = CurrentProcess->CommitCharge;
+        }
+    }
+
     /* Unlock the address space */
-    KeReleaseGuardedMutex(&CurrentProcess->AddressCreationLock);
+    MiReleaseAddressCreationLock(CurrentProcess);
 
     *BaseAddress = StartingAddress;
     return STATUS_SUCCESS;

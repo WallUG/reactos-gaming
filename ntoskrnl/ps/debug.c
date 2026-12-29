@@ -52,7 +52,7 @@ PspDumpThreads(BOOLEAN IncludeSystem)
                          Thread->Tcb.Priority,
                          Thread->Cid.UniqueProcess,
                          Thread->Cid.UniqueThread,
-                         Thread->ThreadsProcess->ImageFileName);
+                         THREAD_TO_PROCESS(Thread)->ImageFileName);
 
                 /* Make sure it's not running */
                 if(Thread->Tcb.State == Ready ||
@@ -114,6 +114,71 @@ PspDumpThreads(BOOLEAN IncludeSystem)
 /*
  * @implemented
  */
+/*
+ * Gets or sets the user-mode context of a thread with a CONTEXT the kernel
+ * holds. PsGetContextThread and PsSetContextThread work on the caller's
+ * buffer; the WoW64 code reads and writes the live 32-bit state of a thread
+ * (stopped in 32-bit code) through this one.
+ */
+NTSTATUS
+NTAPI
+PspGetOrSetUserContextThread(IN PETHREAD Thread,
+                             IN OUT PCONTEXT Context,
+                             IN PVOID XState OPTIONAL,
+                             IN BOOLEAN Set)
+{
+    GET_SET_CTX_CONTEXT GetSetContext;
+    NTSTATUS Status = STATUS_SUCCESS;
+
+    KeInitializeEvent(&GetSetContext.Event, NotificationEvent, FALSE);
+    GetSetContext.Context = *Context;
+    GetSetContext.Mode = UserMode;
+#ifdef _M_AMD64
+    GetSetContext.XState = XState;
+#endif
+
+    if (Thread == PsGetCurrentThread())
+    {
+        GetSetContext.Apc.SystemArgument1 = Set ? UlongToPtr(1) : NULL;
+        GetSetContext.Apc.SystemArgument2 = Thread;
+
+        KeEnterGuardedRegion();
+        PspGetOrSetContextKernelRoutine(&GetSetContext.Apc,
+                                        NULL,
+                                        NULL,
+                                        &GetSetContext.Apc.SystemArgument1,
+                                        &GetSetContext.Apc.SystemArgument2);
+        KeLeaveGuardedRegion();
+    }
+    else
+    {
+        KeInitializeApc(&GetSetContext.Apc,
+                        &Thread->Tcb,
+                        OriginalApcEnvironment,
+                        PspGetOrSetContextKernelRoutine,
+                        NULL,
+                        NULL,
+                        KernelMode,
+                        NULL);
+
+        if (!KeInsertQueueApc(&GetSetContext.Apc, Set ? UlongToPtr(1) : NULL, Thread, 2))
+        {
+            Status = STATUS_UNSUCCESSFUL;
+        }
+        else
+        {
+            Status = KeWaitForSingleObject(&GetSetContext.Event,
+                                           0,
+                                           KernelMode,
+                                           FALSE,
+                                           NULL);
+        }
+    }
+
+    if (NT_SUCCESS(Status) && !Set) *Context = GetSetContext.Context;
+    return Status;
+}
+
 NTSTATUS
 NTAPI
 PsGetContextThread(IN PETHREAD Thread,
@@ -123,6 +188,9 @@ PsGetContextThread(IN PETHREAD Thread,
     GET_SET_CTX_CONTEXT GetSetContext;
     ULONG Size = 0, Flags = 0;
     NTSTATUS Status;
+#ifdef _M_AMD64
+    NTSTATUS XStateStatus;
+#endif
 
     /* Enter SEH */
     _SEH2_TRY
@@ -156,6 +224,19 @@ PsGetContextThread(IN PETHREAD Thread,
         _SEH2_YIELD(return _SEH2_GetExceptionCode());
     }
     _SEH2_END;
+
+#ifdef _M_AMD64
+    /* The extended state goes in its own area, which CONTEXT_EX says after the context */
+    GetSetContext.XState = NULL;
+    if ((Flags & CONTEXT_XSTATE) == CONTEXT_XSTATE)
+    {
+        Status = PspCaptureXStateContext((PCONTEXT_EX)(ThreadContext + 1),
+                                         PreviousMode,
+                                         FALSE,
+                                         &GetSetContext.XState);
+        if (!NT_SUCCESS(Status)) return Status;
+    }
+#endif
 
     /* Initialize the wait event */
     KeInitializeEvent(&GetSetContext.Event, NotificationEvent, FALSE);
@@ -216,6 +297,15 @@ PsGetContextThread(IN PETHREAD Thread,
                                            NULL);
         }
     }
+
+#ifdef _M_AMD64
+    if (GetSetContext.XState != NULL)
+    {
+        /* An area too small for what the thread uses still gets the rest of the context */
+        XStateStatus = PspCompleteXStateContext(GetSetContext.XState, NT_SUCCESS(Status));
+        if (NT_SUCCESS(Status)) Status = XStateStatus;
+    }
+#endif
 
     _SEH2_TRY
     {
@@ -282,6 +372,19 @@ PsSetContextThread(IN PETHREAD Thread,
     }
     _SEH2_END;
 
+#ifdef _M_AMD64
+    /* The extended state goes in its own area, which CONTEXT_EX says after the context */
+    GetSetContext.XState = NULL;
+    if ((Flags & CONTEXT_XSTATE) == CONTEXT_XSTATE)
+    {
+        Status = PspCaptureXStateContext((PCONTEXT_EX)(ThreadContext + 1),
+                                         PreviousMode,
+                                         TRUE,
+                                         &GetSetContext.XState);
+        if (!NT_SUCCESS(Status)) return Status;
+    }
+#endif
+
     /* Initialize the wait event */
     KeInitializeEvent(&GetSetContext.Event, NotificationEvent, FALSE);
 
@@ -340,6 +443,10 @@ PsSetContextThread(IN PETHREAD Thread,
                                            NULL);
         }
     }
+
+#ifdef _M_AMD64
+    PspCompleteXStateContext(GetSetContext.XState, FALSE);
+#endif
 
     /* Return status */
     return Status;

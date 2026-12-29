@@ -22,6 +22,15 @@ InbvDriverInitialize(
     _In_ ULONG Count
 );
 
+#ifdef NT6_WDDM_LIBERNT
+CODE_SEG("INIT")
+VOID
+NTAPI
+InbvCaptureGopFrameBuffer(
+    _In_ PLOADER_PARAMETER_BLOCK LoaderBlock
+);
+#endif
+
 extern BOOLEAN InbvBootDriverInstalled;
 
 INBV_DISPLAY_STATE

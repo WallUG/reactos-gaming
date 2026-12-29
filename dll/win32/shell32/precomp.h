@@ -115,6 +115,7 @@
 #include "shellmenu/shellmenu.h"
 #include "CUserEventTimer.h"
 #include "CUserNotification.h"
+#include "CFileOperation.h"
 #include "dialogs/folder_options.h"
 #include "shelldesktop/CChangeNotifyServer.h"
 #include "utils.h"

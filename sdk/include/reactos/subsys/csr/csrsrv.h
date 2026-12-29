@@ -91,7 +91,8 @@ typedef enum _CSR_PROCESS_FLAGS
     CsrProcessCreateNewGroup       = 0x100,
     CsrProcessTerminated           = 0x200,
     CsrProcessLastThreadTerminated = 0x400,
-    CsrProcessIsConsoleApp         = 0x800
+    CsrProcessIsConsoleApp         = 0x800,
+    CsrProcessIsWow64              = 0x1000  /* a 32-bit client under WoW64 */
 } CSR_PROCESS_FLAGS, *PCSR_PROCESS_FLAGS;
 
 #define CsrProcessPriorityFlags (CsrProcessNormalPriority | \

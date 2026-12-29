@@ -731,13 +731,13 @@ STDMETHODIMP CContext::OnTextChange(
     _In_ DWORD dwFlags,
     _In_ const TS_TEXTCHANGE *pChange)
 {
-    FIXME("STUB:(%p)\n", this);
+    TRACE("STUB:(%p)\n", this);
     return S_OK;
 }
 
 STDMETHODIMP CContext::OnSelectionChange()
 {
-    FIXME("STUB:(%p)\n", this);
+    TRACE("STUB:(%p)\n", this);
     return S_OK;
 }
 
@@ -745,7 +745,7 @@ STDMETHODIMP CContext::OnLayoutChange(
     _In_ TsLayoutCode lcode,
     _In_ TsViewCookie vcView)
 {
-    FIXME("STUB:(%p)\n", this);
+    TRACE("STUB:(%p)\n", this);
     return S_OK;
 }
 

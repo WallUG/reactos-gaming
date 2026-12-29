@@ -67,7 +67,7 @@ GdiPoolAllocateSection(PGDI_POOL pPool)
     pvBaseAddress = NULL;
     status = ZwAllocateVirtualMemory(NtCurrentProcess(),
                                      &pvBaseAddress,
-                                     0,
+                                     W32kUserZeroBits(PsGetCurrentProcess()),
                                      &cjSize,
                                      MEM_RESERVE,
                                      PAGE_READWRITE);

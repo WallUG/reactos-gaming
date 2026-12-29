@@ -137,15 +137,6 @@ GuidToString(
 
 
 static
-CONFIGRET
-RpcStatusToCmStatus(
-    _In_ RPC_STATUS Status)
-{
-    return CR_FAILURE;
-}
-
-
-static
 ULONG
 GetRegistryPropertyType(
     _In_ ULONG ulProperty)
@@ -3487,6 +3478,99 @@ CM_Get_DevNode_Registry_PropertyW(
 }
 
 
+#if (_WIN32_WINNT >= _WIN32_WINNT_VISTA) || (DLL_EXPORT_VERSION >= _WIN32_WINNT_VISTA)
+/***********************************************************************
+ * CM_Get_DevNode_PropertyW [SETUPAPI.@]
+ */
+CONFIGRET
+WINAPI
+CM_Get_DevNode_PropertyW(
+    _In_ DEVINST dnDevNode,
+    _In_ const DEVPROPKEY *PropertyKey,
+    _In_ DEVPROPTYPE ExpectedType,
+    _Out_writes_bytes_to_opt_(PropertyBufferSize, *RequiredSize) PBYTE PropertyBuffer,
+    _In_ DWORD PropertyBufferSize,
+    _Out_opt_ PDWORD RequiredSize,
+    _Out_opt_ PDWORD Flags)
+{
+    RPC_BINDING_HANDLE BindingHandle = NULL;
+    HSTRING_TABLE StringTable = NULL;
+    CONFIGRET ret = CR_SUCCESS;
+    LPWSTR lpDevInst;
+    ULONG ulPropertyType = DEVPROP_TYPE_EMPTY;
+    ULONG ulTransferLength = 0;
+    ULONG ulLength = PropertyBufferSize;
+
+    TRACE("CM_Get_DevNode_PropertyW(%lx %p %lu %p %lu %p %p)\n",
+          dnDevNode, PropertyKey, ExpectedType, PropertyBuffer,
+          PropertyBufferSize, RequiredSize, Flags);
+
+    if (dnDevNode == 0)
+        return CR_INVALID_DEVNODE;
+
+    if (PropertyKey == NULL)
+        return CR_INVALID_POINTER;
+
+    if ((PropertyBuffer == NULL) && (PropertyBufferSize != 0))
+        return CR_INVALID_POINTER;
+
+    /* The RPC interface of the PnP service can only transfer up to
+       PNP_MAX_PROP_SIZE bytes per call, so the size that is announced is
+       limited to that. A property that does not fit is reported as
+       CR_INVALID_DATA */
+    if (ulLength > PNP_MAX_PROP_SIZE)
+        ulLength = PNP_MAX_PROP_SIZE;
+
+    if (!PnpGetLocalHandles(&BindingHandle, &StringTable))
+        return CR_FAILURE;
+
+    lpDevInst = pSetupStringTableStringFromId(StringTable, dnDevNode);
+    if (lpDevInst == NULL)
+        return CR_INVALID_DEVNODE;
+
+    RpcTryExcept
+    {
+        ret = PNP_GetDevicePropertyData(BindingHandle,
+                                         lpDevInst,
+                                         *PropertyKey,
+                                         &ulPropertyType,
+                                         PropertyBuffer,
+                                         &ulTransferLength,
+                                         &ulLength,
+                                         0);
+    }
+    RpcExcept(EXCEPTION_EXECUTE_HANDLER)
+    {
+        ret = RpcStatusToCmStatus(RpcExceptionCode());
+    }
+    RpcEndExcept;
+
+    if (RequiredSize != NULL)
+        *RequiredSize = ulLength;
+
+    if (Flags != NULL)
+        *Flags = 0;
+
+    if ((ret == CR_BUFFER_SMALL) && (ulLength > PNP_MAX_PROP_SIZE))
+    {
+        /* The property is bigger than the maximum size that the RPC
+           interface of the PnP service can transfer */
+        return CR_INVALID_DATA;
+    }
+
+    if ((ret == CR_SUCCESS) &&
+        (ExpectedType != DEVPROP_TYPE_EMPTY) &&
+        (ExpectedType != ulPropertyType))
+    {
+        /* The property exists, but it is not of the expected type */
+        return CR_INVALID_DATA;
+    }
+
+    return ret;
+}
+#endif /* (_WIN32_WINNT >= _WIN32_WINNT_VISTA) || (DLL_EXPORT_VERSION >= _WIN32_WINNT_VISTA) */
+
+
 /***********************************************************************
  * CM_Get_DevNode_Registry_Property_ExA [SETUPAPI.@]
  */
@@ -6774,23 +6858,27 @@ CM_Query_And_Remove_SubTree_ExA(
     _In_ ULONG ulFlags,
     _In_opt_ HMACHINE hMachine)
 {
-    LPWSTR lpLocalVetoName;
+    LPWSTR lpLocalVetoName = NULL;
     CONFIGRET ret;
 
     TRACE("CM_Query_And_Remove_SubTree_ExA(%lx %p %p %lu %lx %p)\n",
           dnAncestor, pVetoType, pszVetoName, ulNameLength,
           ulFlags, hMachine);
 
-    if (pszVetoName == NULL && ulNameLength == 0)
-        return CR_INVALID_POINTER;
+    if (ulNameLength != 0)
+    {
+        if (pszVetoName == NULL)
+            return CR_INVALID_POINTER;
 
-    lpLocalVetoName = HeapAlloc(GetProcessHeap(), 0, ulNameLength * sizeof(WCHAR));
-    if (lpLocalVetoName == NULL)
-        return CR_OUT_OF_MEMORY;
+        lpLocalVetoName = HeapAlloc(GetProcessHeap(), 0, ulNameLength * sizeof(WCHAR));
+        if (lpLocalVetoName == NULL)
+            return CR_OUT_OF_MEMORY;
+        lpLocalVetoName[0] = UNICODE_NULL;
+    }
 
     ret = CM_Query_And_Remove_SubTree_ExW(dnAncestor, pVetoType, lpLocalVetoName,
                                           ulNameLength, ulFlags, hMachine);
-    if (ret == CR_REMOVE_VETOED)
+    if (ret == CR_REMOVE_VETOED && ulNameLength != 0)
     {
         if (WideCharToMultiByte(CP_ACP,
                                 0,
@@ -6803,7 +6891,8 @@ CM_Query_And_Remove_SubTree_ExA(
             ret = CR_FAILURE;
     }
 
-    HeapFree(GetProcessHeap(), 0, lpLocalVetoName);
+    if (lpLocalVetoName != NULL)
+        HeapFree(GetProcessHeap(), 0, lpLocalVetoName);
 
     return ret;
 }
@@ -6837,8 +6926,11 @@ CM_Query_And_Remove_SubTree_ExW(
     if (ulFlags & ~CM_REMOVE_BITS)
         return CR_INVALID_FLAG;
 
-    if (pszVetoName == NULL && ulNameLength == 0)
+    if (pszVetoName == NULL && ulNameLength != 0)
         return CR_INVALID_POINTER;
+
+    if (ulNameLength == 0)
+        pszVetoName = NULL;
 
     if (hMachine != NULL)
     {
@@ -8181,6 +8273,76 @@ CM_Set_DevNode_Registry_PropertyW(
                                                 Buffer, ulLength,
                                                 ulFlags, NULL);
 }
+
+
+#if (_WIN32_WINNT >= _WIN32_WINNT_VISTA) || (DLL_EXPORT_VERSION >= _WIN32_WINNT_VISTA)
+/***********************************************************************
+ * CM_Set_DevNode_PropertyW [SETUPAPI.@]
+ */
+CONFIGRET
+WINAPI
+CM_Set_DevNode_PropertyW(
+    _In_ DEVINST dnDevNode,
+    _In_ const DEVPROPKEY *PropertyKey,
+    _In_ DEVPROPTYPE PropertyType,
+    _In_reads_bytes_opt_(PropertyBufferSize) PBYTE PropertyBuffer,
+    _In_ DWORD PropertyBufferSize,
+    _Out_opt_ PDWORD Flags)
+{
+    RPC_BINDING_HANDLE BindingHandle = NULL;
+    HSTRING_TABLE StringTable = NULL;
+    CONFIGRET ret = CR_SUCCESS;
+    LPWSTR lpDevInst;
+
+    TRACE("CM_Set_DevNode_PropertyW(%lx %p %lu %p %lu %p)\n",
+          dnDevNode, PropertyKey, PropertyType, PropertyBuffer,
+          PropertyBufferSize, Flags);
+
+    if (dnDevNode == 0)
+        return CR_INVALID_DEVNODE;
+
+    if (PropertyKey == NULL)
+        return CR_INVALID_POINTER;
+
+    if ((PropertyBuffer == NULL) && (PropertyBufferSize != 0))
+        return CR_INVALID_POINTER;
+
+    if (PropertyBufferSize > PNP_MAX_PROP_SIZE)
+    {
+        /* The RPC interface of the PnP service can only transfer up to
+           PNP_MAX_PROP_SIZE bytes per call */
+        return CR_INVALID_DATA;
+    }
+
+    if (!PnpGetLocalHandles(&BindingHandle, &StringTable))
+        return CR_FAILURE;
+
+    lpDevInst = pSetupStringTableStringFromId(StringTable, dnDevNode);
+    if (lpDevInst == NULL)
+        return CR_INVALID_DEVNODE;
+
+    RpcTryExcept
+    {
+        ret = PNP_SetDevicePropertyData(BindingHandle,
+                                         lpDevInst,
+                                         *PropertyKey,
+                                         PropertyType,
+                                         PropertyBuffer,
+                                         PropertyBufferSize,
+                                         0);
+    }
+    RpcExcept(EXCEPTION_EXECUTE_HANDLER)
+    {
+        ret = RpcStatusToCmStatus(RpcExceptionCode());
+    }
+    RpcEndExcept;
+
+    if (Flags != NULL)
+        *Flags = 0;
+
+    return ret;
+}
+#endif /* (_WIN32_WINNT >= _WIN32_WINNT_VISTA) || (DLL_EXPORT_VERSION >= _WIN32_WINNT_VISTA) */
 
 
 /***********************************************************************

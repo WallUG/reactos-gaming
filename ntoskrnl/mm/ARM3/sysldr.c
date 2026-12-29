@@ -852,7 +852,7 @@ MiSnapThunk(IN PVOID DllBase,
                                     OrdinalTable);
 
             /* Check if we couldn't find it */
-            if (Ordinal == -1)
+            if ((LONG)Ordinal == -1)
             {
                 DPRINT1("Warning: Driver failed to load, %s not found\n", NameImport->Name);
                 return STATUS_DRIVER_ENTRYPOINT_NOT_FOUND;
@@ -2506,7 +2506,10 @@ MiSetSystemCodeProtection(
         }
 
         /* Update the protection */
-        TempPte.u.Hard.Write = BooleanFlagOn(Protection, IMAGE_SCN_MEM_WRITE);
+        if (BooleanFlagOn(Protection, IMAGE_SCN_MEM_WRITE))
+            MI_MAKE_WRITE_PAGE(&TempPte);
+        else
+            MI_MAKE_READONLY_PAGE(&TempPte);
 #if _MI_HAS_NO_EXECUTE
         TempPte.u.Hard.NoExecute = !BooleanFlagOn(Protection, IMAGE_SCN_MEM_EXECUTE);
 #endif
@@ -3232,6 +3235,12 @@ LoaderScan:
             /* Fail loading */
             goto Quickie;
         }
+
+#ifdef NT6_DRIVER_SIGNING
+        /* See who signed it, which only matters if the policy says so */
+        Status = SeValidateDriverImage(FileHandle, FileName);
+        if (!NT_SUCCESS(Status)) goto Quickie;
+#endif
 
         /* Check if this is a session-load */
         if (Flags)

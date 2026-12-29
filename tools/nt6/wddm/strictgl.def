@@ -1,0 +1,21 @@
+LIBRARY mesa_llvmpipe.dll
+EXPORTS
+    DrvCopyContext = mesareal.DrvCopyContext
+    DrvCreateContext = mesareal.DrvCreateContext
+    DrvCreateLayerContext = mesareal.DrvCreateLayerContext
+    DrvDeleteContext = mesareal.DrvDeleteContext
+    DrvDescribeLayerPlane = mesareal.DrvDescribeLayerPlane
+    DrvDescribePixelFormat = mesareal.DrvDescribePixelFormat
+    DrvGetLayerPaletteEntries = mesareal.DrvGetLayerPaletteEntries
+    DrvGetProcAddress = mesareal.DrvGetProcAddress
+    DrvPresentBuffers = mesareal.DrvPresentBuffers
+    DrvRealizeLayerPalette = mesareal.DrvRealizeLayerPalette
+    DrvReleaseContext = mesareal.DrvReleaseContext
+    DrvSetCallbackProcs = mesareal.DrvSetCallbackProcs
+    DrvSetContext = mesareal.DrvSetContext
+    DrvSetLayerPaletteEntries = mesareal.DrvSetLayerPaletteEntries
+    DrvSetPixelFormat
+    DrvShareLists = mesareal.DrvShareLists
+    DrvSwapBuffers
+    DrvSwapLayerBuffers
+    DrvValidateVersion = mesareal.DrvValidateVersion

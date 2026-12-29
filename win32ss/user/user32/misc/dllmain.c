@@ -592,7 +592,7 @@ User32CallSetWndIconsFromKernel(PVOID Arguments, ULONG ArgumentLength)
 {
   PSETWNDICONS_CALLBACK_ARGUMENTS Common = Arguments;
 
-  if (!gpsi->hIconSmWindows)
+  if (!UserGetServerInfo(hIconSmWindows, ROS_SERVERINFO_HICONSMWINDOWS))
   {
       Common->hIconSample    = LoadImageW(0, IDI_APPLICATION, IMAGE_ICON, 0, 0, LR_DEFAULTSIZE);
       Common->hIconHand      = LoadImageW(0, IDI_HAND,        IMAGE_ICON, 0, 0, LR_DEFAULTSIZE);
@@ -604,7 +604,10 @@ User32CallSetWndIconsFromKernel(PVOID Arguments, ULONG ArgumentLength)
       hIconWindows   = Common->hIconWindows;
       hIconSmWindows = Common->hIconSmWindows;
   }
-  ERR("hIconSmWindows %p hIconWindows %p \n",hIconSmWindows,hIconWindows);
+  if (!hIconSmWindows || !hIconWindows)
+      ERR("hIconSmWindows %p hIconWindows %p \n",hIconSmWindows,hIconWindows);
+  else
+      TRACE("hIconSmWindows %p hIconWindows %p \n",hIconSmWindows,hIconWindows);
   return ZwCallbackReturn(Arguments, ArgumentLength, STATUS_SUCCESS);
 }
 

@@ -28,20 +28,37 @@ VOID NTAPI HandleDeferredProcessing(
  */
 {
   PLOGICAL_ADAPTER Adapter = GET_LOGICAL_ADAPTER(DeferredContext);
+  BOOLEAN Entered;
+  LONG Runs;
 
   NDIS_DbgPrint(MAX_TRACE, ("Called.\n"));
 
   ASSERT(KeGetCurrentIrql() == DISPATCH_LEVEL);
 
-  /* Call the deferred interrupt service handler for this adapter */
-  (*Adapter->NdisMiniportBlock.DriverHandle->MiniportCharacteristics.HandleInterruptHandler)(
-      Adapter->NdisMiniportBlock.MiniportAdapterContext);
+  /* An interrupt that arrives on another processor while this DPC runs queues
+   * it there. The handler is not reentrant, whatever kind of miniport it is:
+   * the DPC that is running goes round again. */
+  if (InterlockedIncrement(&Adapter->DpcRuns) != 1)
+      return;
 
-  /* re-enable the interrupt */
-  NDIS_DbgPrint(MAX_TRACE, ("re-enabling the interrupt\n"));
-  if(Adapter->NdisMiniportBlock.DriverHandle->MiniportCharacteristics.EnableInterruptHandler)
-    (*Adapter->NdisMiniportBlock.DriverHandle->MiniportCharacteristics.EnableInterruptHandler)(
-        Adapter->NdisMiniportBlock.MiniportAdapterContext);
+  do
+  {
+      Runs = Adapter->DpcRuns;
+      Entered = MiniEnter(Adapter);
+
+      /* Call the deferred interrupt service handler for this adapter */
+      (*Adapter->NdisMiniportBlock.DriverHandle->MiniportCharacteristics.HandleInterruptHandler)(
+          Adapter->NdisMiniportBlock.MiniportAdapterContext);
+
+      /* re-enable the interrupt */
+      NDIS_DbgPrint(MAX_TRACE, ("re-enabling the interrupt\n"));
+      if(Adapter->NdisMiniportBlock.DriverHandle->MiniportCharacteristics.EnableInterruptHandler)
+        (*Adapter->NdisMiniportBlock.DriverHandle->MiniportCharacteristics.EnableInterruptHandler)(
+            Adapter->NdisMiniportBlock.MiniportAdapterContext);
+
+      MiniLeave(Adapter, Entered);
+  }
+  while (InterlockedExchangeAdd(&Adapter->DpcRuns, -Runs) != Runs);
 
   NDIS_DbgPrint(MAX_TRACE, ("Leaving.\n"));
 }

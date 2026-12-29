@@ -98,6 +98,11 @@ APIENTRY
 NtGdiFlushUserBatch(
     VOID);
 
+VOID
+FASTCALL
+SynchronizeDriver(
+    _In_ FLONG Flags);
+
 DWORD
 APIENTRY
 NtDxEngGetRedirectionBitmap(

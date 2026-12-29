@@ -44,6 +44,30 @@ NTSTATUS NTAPI LdrpCorEnsureMscoreeLoaded(VOID);
 PVOID NTAPI LdrpCorGetCorDllMain(VOID);
 BOOLEAN NTAPI LdrpCorTryValidateViaMscoree(IN OUT PVOID* ImageBase, IN LPCWSTR FileName, OUT NTSTATUS* StatusOptional);
 
+#ifdef WOW64_I386_RUNTIME
+/* The 32-bit DLLs of the system are in SysWOW64. Their modules are called as if they
+   were in System32, which is where a WoW64 program sees them. */
+static
+VOID
+LdrpUseLogicalSystemDirectory(
+    _Inout_ PUNICODE_STRING Name)
+{
+    static const UNICODE_STRING Wow64Directory = RTL_CONSTANT_STRING(L"\\SysWOW64\\");
+    static const UNICODE_STRING LogicalDirectory = RTL_CONSTANT_STRING(L"\\System32\\");
+    UNICODE_STRING Root, Relative;
+
+    C_ASSERT(sizeof(L"\\SysWOW64\\") == sizeof(L"\\System32\\"));
+
+    RtlInitUnicodeString(&Root, SharedUserData->NtSystemRoot);
+    if (!RtlPrefixUnicodeString(&Root, Name, TRUE)) return;
+
+    Relative.Buffer = Name->Buffer + Root.Length / sizeof(WCHAR);
+    Relative.Length = Relative.MaximumLength = Name->Length - Root.Length;
+    if (RtlPrefixUnicodeString(&Wow64Directory, &Relative, TRUE))
+        RtlCopyMemory(Relative.Buffer, LogicalDirectory.Buffer, LogicalDirectory.Length);
+}
+#endif
+
 NTSTATUS
 NTAPI
 LdrpAllocateUnicodeString(IN OUT PUNICODE_STRING StringOut,
@@ -1061,6 +1085,8 @@ LdrpMapDll(IN PWSTR SearchPath OPTIONAL,
     UNICODE_STRING IllegalDll;
     PVOID RelocData;
     ULONG RelocDataSize = 0;
+    PVOID OldRedirection;
+    BOOLEAN RestoreRedirection, Found;
 
     // FIXME: AppCompat stuff is missing
 
@@ -1110,11 +1136,17 @@ SkipCheck:
     /* Check if the Known DLL Check returned something */
     if (!SectionHandle)
     {
-        /* It didn't, so try to resolve the name now */
-        if (LdrpResolveDllName(SearchPath,
-                               DllName,
-                               &FullDllName,
-                               &BaseDllName))
+        /* It didn't, so try to resolve the name now. A WoW64 thread that turned the
+           redirection of the system directory off still wants the 32-bit DLLs. */
+        RestoreRedirection = NT_SUCCESS(RtlWow64EnableFsRedirectionEx(NULL, &OldRedirection));
+        Found = LdrpResolveDllName(SearchPath,
+                                        DllName,
+                                        &FullDllName,
+                                        &BaseDllName);
+        if (RestoreRedirection)
+            RtlWow64EnableFsRedirectionEx(OldRedirection, &OldRedirection);
+
+        if (Found)
         {
             /* Got a name, display a message */
             if (ShowSnaps)
@@ -1135,10 +1167,13 @@ SkipCheck:
             }
 
             /* Create a section for this dLL */
+            RestoreRedirection = NT_SUCCESS(RtlWow64EnableFsRedirectionEx(NULL, &OldRedirection));
             Status = LdrpCreateDllSection(&NtPathDllName,
                                           DllHandle,
                                           DllCharacteristics,
                                           &SectionHandle);
+            if (RestoreRedirection)
+                RtlWow64EnableFsRedirectionEx(OldRedirection, &OldRedirection);
 
             /* Free the NT Name */
             RtlFreeHeap(RtlGetProcessHeap(), 0, NtPathDllName.Buffer);
@@ -1284,6 +1319,9 @@ SkipCheck:
     LdrEntry->Flags = Static ? LDRP_STATIC_LINK : 0;
     if (Redirect) LdrEntry->Flags |= LDRP_REDIRECTED;
     LdrEntry->LoadCount = 0;
+#ifdef WOW64_I386_RUNTIME
+    LdrpUseLogicalSystemDirectory(&FullDllName);
+#endif
     LdrEntry->FullDllName = FullDllName;
     LdrEntry->BaseDllName = BaseDllName;
     LdrEntry->EntryPoint = LdrpFetchAddressOfEntryPoint(LdrEntry->DllBase);
@@ -2092,6 +2130,8 @@ LdrpCheckForLoadedDll(IN PWSTR DllPath,
     PVOID ViewBase = NULL;
     SIZE_T ViewSize = 0;
     PIMAGE_NT_HEADERS NtHeader, NtHeader2;
+    PVOID OldRedirection;
+    BOOLEAN RestoreRedirection;
     DPRINT("LdrpCheckForLoadedDll('%S' '%wZ' %u %u %p)\n", DllPath ? ((ULONG_PTR)DllPath == 1 ? L"" : DllPath) : L"", DllName, Flag, RedirectedDll, LdrEntry);
 
     /* Check if a dll name was provided */
@@ -2195,6 +2235,18 @@ lookinhash:
 
     /* NOTE: From here on down, everything looks good */
 
+#ifdef WOW64_I386_RUNTIME
+    /* The name of a redirected DLL is not ours to change */
+    if (FullDllName.Buffer != NameBuf && FullDllName.Length < sizeof(NameBuf))
+    {
+        RtlCopyMemory(NameBuf, FullDllName.Buffer, FullDllName.Length);
+        NameBuf[FullDllName.Length / sizeof(WCHAR)] = UNICODE_NULL;
+        FullDllName.Buffer = NameBuf;
+        FullDllName.MaximumLength = FullDllName.Length + sizeof(UNICODE_NULL);
+    }
+    if (FullDllName.Buffer == NameBuf) LdrpUseLogicalSystemDirectory(&FullDllName);
+#endif
+
     /* Loop the module list */
     ListHead = &NtCurrentPeb()->Ldr->InLoadOrderModuleList;
     ListEntry = ListHead->Flink;
@@ -2236,12 +2288,15 @@ lookinhash:
                                OBJ_CASE_INSENSITIVE,
                                NULL,
                                NULL);
+    RestoreRedirection = NT_SUCCESS(RtlWow64EnableFsRedirectionEx(NULL, &OldRedirection));
     Status = NtOpenFile(&FileHandle,
                         SYNCHRONIZE | FILE_EXECUTE,
                         &ObjectAttributes,
                         &Iosb,
                         FILE_SHARE_READ | FILE_SHARE_DELETE,
                         FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT);
+    if (RestoreRedirection)
+        RtlWow64EnableFsRedirectionEx(OldRedirection, &OldRedirection);
 
     /* Free NT path name */
     RtlFreeHeap(RtlGetProcessHeap(), 0, NtPathName.Buffer);
@@ -2705,20 +2760,6 @@ LdrpLoadDll(IN BOOLEAN Redirected,
                 }
 
                 /* Run the init routine */
-                Status = LdrpInitializeTls();
-                if (!NT_SUCCESS(Status))
-                {
-                    /* Failed, unload the DLL */
-                    if (ShowSnaps)
-                    {
-                        DbgPrint("LDR: Unloading %wZ because dynamic TLS allocation "
-                                 "failed; "
-                                 "status = 0x%08lx\n",
-                                 DllName,
-                                 Status);
-                    }
-                    LdrUnloadDll(LdrEntry->DllBase);
-                }
                 Status = LdrpRunInitializeRoutines(NULL);
                 if (!NT_SUCCESS(Status))
                 {

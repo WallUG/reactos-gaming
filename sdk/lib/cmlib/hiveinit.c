@@ -92,7 +92,8 @@ HvpFreeHiveBins(
 {
     ULONG i;
     PHBIN Bin;
-    ULONG Storage;
+    ULONG Storage, Capacity;
+    PHMAP_ENTRY BlockList, Previous;
 
     for (Storage = 0; Storage < Hive->StorageTypeCount; Storage++)
     {
@@ -110,8 +111,16 @@ HvpFreeHiveBins(
             Hive->Storage[Storage].BlockList[i].BlockAddress = (ULONG_PTR)NULL;
         }
 
-        if (Hive->Storage[Storage].Length)
-            Hive->Free(Hive->Storage[Storage].BlockList, 0);
+        /* Free the block list, and those that were replaced when it grew */
+        BlockList = Hive->Storage[Storage].BlockList;
+        Capacity = Hive->Storage[Storage].BlockListCapacity;
+        while (Hive->Storage[Storage].Length && BlockList)
+        {
+            Previous = (PHMAP_ENTRY)BlockList[Capacity].BlockAddress;
+            Capacity = (ULONG)BlockList[Capacity].BinAddress;
+            Hive->Free(BlockList, 0);
+            BlockList = Previous;
+        }
     }
 }
 
@@ -355,7 +364,7 @@ HvpInitializeMemoryHive(
 
     Hive->Storage[Stable].Length = (ULONG)(ChunkSize / HBLOCK_SIZE);
     Hive->Storage[Stable].BlockList =
-        Hive->Allocate(Hive->Storage[Stable].Length *
+        Hive->Allocate((Hive->Storage[Stable].Length + 1) *
                        sizeof(HMAP_ENTRY), FALSE, TAG_CM);
     if (Hive->Storage[Stable].BlockList == NULL)
     {
@@ -363,6 +372,11 @@ HvpInitializeMemoryHive(
         Hive->Free(Hive->BaseBlock, Hive->BaseBlockAlloc);
         return STATUS_NO_MEMORY;
     }
+
+    /* There is no previous list. See HvpAddBin. */
+    Hive->Storage[Stable].BlockListCapacity = Hive->Storage[Stable].Length;
+    Hive->Storage[Stable].BlockList[Hive->Storage[Stable].Length].BlockAddress = 0;
+    Hive->Storage[Stable].BlockList[Hive->Storage[Stable].Length].BinAddress = 0;
 
     for (BlockIndex = 0; BlockIndex < Hive->Storage[Stable].Length; )
     {
@@ -1093,13 +1107,11 @@ HvLoadHive(
 #else
         {
             /* Check if this hive has a log at hand to begin with */
-            #if (NTDDI_VERSION < NTDDI_VISTA)
             if (!Hive->Log)
             {
                 DPRINT1("The hive has no log for header recovery\n");
                 return STATUS_REGISTRY_CORRUPT;
             }
-            #endif
 
             /* The header needs to be recovered so do it */
             DPRINT1("Attempting to heal the header...\n");
@@ -1197,6 +1209,9 @@ HvLoadHive(
         Hive->Free(HiveData, FileSize);
         return Status;
     }
+
+    /* The bins and the base block of the hive are copies */
+    Hive->Free(HiveData, FileSize);
 
     /*
      * If we have done some sort of recovery against
@@ -1387,10 +1402,8 @@ HvInitialize(
     Hive->BaseBlockAlloc = sizeof(HBASE_BLOCK); // == HBLOCK_SIZE
 
     Hive->Version = HSYS_MINOR;
-#if (NTDDI_VERSION < NTDDI_VISTA)
     Hive->Log = (FileType == HFILE_TYPE_LOG);
     Hive->Alternate = (FileType == HFILE_TYPE_ALTERNATE);
-#endif
     Hive->HiveFlags = HiveFlags & ~HIVE_NOLAZYFLUSH;
 
     // TODO: The CellRoutines point to different callbacks

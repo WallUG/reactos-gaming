@@ -29,7 +29,7 @@ BOOL StartD3DTest(GUID *lpDevice, HWND hWnd, HINSTANCE hInstance, WCHAR* pszCapt
     LoadStringW(hInstance, IDS_MAIN_DIALOG, szCaption, sizeof(szCaption) / sizeof(WCHAR));
     LoadStringW(hInstance, IDS_DDTEST_ERROR, szError, sizeof(szError) / sizeof(WCHAR));
     LoadStringW(hInstance, IDS_D3DTEST_D3Dx, szTestDescriptionRaw, sizeof(szTestDescriptionRaw) / sizeof(WCHAR));
-    //LoadStringW(hInstance, resResult, szResult, sizeof(szResult) / sizeof(WCHAR));
+    LoadStringW(hInstance, IDS_D3DTEST_RESULT, szResult, sizeof(szResult) / sizeof(WCHAR));
 
     _swprintf(szTestDescription, szTestDescriptionRaw, TestNr);
     if (MessageBox(NULL, szTestDescription, szCaption, MB_YESNO | MB_ICONQUESTION) == IDNO)

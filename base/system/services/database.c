@@ -617,9 +617,49 @@ done:
 }
 
 
+/*
+ * Releases the reference that the given service holds on its service image.
+ *
+ * The image run counter is the number of services currently using the image,
+ * so every service that references an image has to release that reference
+ * exactly once, whether it stops normally or fails to start.
+ *
+ * The image is detached from the service before the reference is released, so
+ * that the release is idempotent and no service is left with a stale pointer
+ * to an image that may be freed right after.
+ */
+static
+VOID
+ScmReleaseServiceImage(PSERVICE lpService)
+{
+    PSERVICE_IMAGE pServiceImage;
+
+    if (lpService == NULL)
+        return;
+
+    pServiceImage = lpService->lpImage;
+    if (pServiceImage == NULL)
+        return;
+
+    /* Detach the image first, so that the reference cannot be released twice */
+    lpService->lpImage = NULL;
+
+    ASSERT(pServiceImage->dwImageRunCount > 0);
+
+    pServiceImage->dwImageRunCount--;
+    if (pServiceImage->dwImageRunCount == 0)
+    {
+        /* The last service using this image has released it */
+        ScmRemoveServiceImage(pServiceImage);
+    }
+}
+
+
 VOID
 ScmRemoveServiceImage(PSERVICE_IMAGE pServiceImage)
 {
+    ASSERT(pServiceImage != NULL);
+
     DPRINT1("ScmRemoveServiceImage() called\n");
 
     /* FIXME: Terminate the process */
@@ -821,18 +861,6 @@ ScmDeleteServiceRecord(PSERVICE lpService)
         lpService->lpDisplayName != lpService->lpServiceName)
         HeapFree(GetProcessHeap(), 0, lpService->lpDisplayName);
 
-    /* Dereference the service image */
-    if (lpService->lpImage)
-    {
-        lpService->lpImage->dwImageRunCount--;
-
-        if (lpService->lpImage->dwImageRunCount == 0)
-        {
-            ScmRemoveServiceImage(lpService->lpImage);
-            lpService->lpImage = NULL;
-        }
-    }
-
     /* Decrement the group reference counter */
     ScmSetServiceGroup(lpService, NULL);
 
@@ -859,7 +887,8 @@ Int_EnumDependentServicesW(HKEY hServicesKey,
                            LPDWORD pcbBytesNeeded,
                            LPDWORD lpServicesReturned);
 
-DWORD ScmDeleteService(PSERVICE lpService)
+DWORD
+ScmDeleteService(PSERVICE lpService)
 {
     DWORD dwError;
     DWORD pcbBytesNeeded = 0;
@@ -1132,6 +1161,15 @@ ScmDeleteMarkedServices(VOID)
 
         if (CurrentService->bDeleted != FALSE)
         {
+            /*
+             * A service that is still referenced is in use: its handles are
+             * still open, so the record must not be released here. It will be
+             * deleted by ScmDereferenceService() when the last reference is
+             * dropped.
+             */
+            if (CurrentService->RefCount != 0)
+                continue;
+
             dwError = RegOpenKeyExW(HKEY_LOCAL_MACHINE,
                                     L"System\\CurrentControlSet\\Services",
                                     0,
@@ -1143,8 +1181,11 @@ ScmDeleteMarkedServices(VOID)
                 RegCloseKey(hServicesKey);
                 if (dwError == ERROR_SUCCESS)
                 {
-                    RemoveEntryList(&CurrentService->ServiceListEntry);
-                    HeapFree(GetProcessHeap(), 0, CurrentService);
+                    /*
+                     * Release the record with the regular routine: it also
+                     * drops the group reference and the security descriptor.
+                     */
+                    ScmDeleteServiceRecord(CurrentService);
                 }
             }
 
@@ -1475,6 +1516,27 @@ ScmSendControlPacket(
                 DPRINT1("GetOverlappedResult(%S, %d) failed (Error %lu)\n", pServiceName, dwControl, dwError);
             }
         }
+        else
+        {
+            /*
+             * The wait failed for an unexpected reason, so the transaction is
+             * still pending. It has to be cancelled: the I/O manager writes
+             * the reply and the completion status into structures that live
+             * on the stack of this function.
+             */
+            DWORD dwWaitError = dwError;
+
+            if (dwWaitError == WAIT_FAILED)
+                dwWaitError = GetLastError();
+
+            bResult = CancelIo(hControlPipe);
+            if (!bResult)
+                DPRINT1("CancelIo(%S, %d) failed (Error %lu)\n", pServiceName, dwControl, GetLastError());
+
+            DPRINT1("WaitForSingleObject(%S, %d) returned %lu (IO still pending), the pending transaction was cancelled\n",
+                    pServiceName, dwControl, dwWaitError);
+            dwError = dwWaitError;
+        }
     }
 
 Done:
@@ -1636,6 +1698,70 @@ ScmControlService(
 }
 
 
+VOID
+ScmStopServiceImage(PSERVICE lpService)
+{
+    PSERVICE_IMAGE pServiceImage;
+    HANDLE hControlPipe = INVALID_HANDLE_VALUE;
+    BOOL bStopDispatcher = FALSE;
+
+    /*
+     * The image run counter is shared with the start path, which holds the
+     * service control critical section while it references the image. The
+     * same lock has to be taken here: with two different locks the counter
+     * could be decremented twice and the image freed while another thread
+     * was still using it.
+     */
+    EnterCriticalSection(&ControlServiceCriticalSection);
+
+    pServiceImage = lpService->lpImage;
+    if (pServiceImage != NULL)
+    {
+        bStopDispatcher = (pServiceImage->dwImageRunCount == 1);
+        hControlPipe = pServiceImage->hControlPipe;
+    }
+
+    LeaveCriticalSection(&ControlServiceCriticalSection);
+
+    /*
+     * Stop the dispatcher thread if this was the last service of the image.
+     * We must not send a control message while holding the database lock,
+     * otherwise it can cause timeouts.
+     */
+    if (bStopDispatcher)
+    {
+        DPRINT("Stopping the dispatcher thread for service %S\n", lpService->lpServiceName);
+        ScmControlService(hControlPipe,
+                          L"",
+                          SERVICE_CONTROL_STOP,
+                          (SERVICE_STATUS_HANDLE)lpService);
+    }
+
+    EnterCriticalSection(&ControlServiceCriticalSection);
+
+    /* Lock the service database exclusively */
+    ScmLockDatabaseExclusive();
+
+    pServiceImage = lpService->lpImage;
+    if (pServiceImage != NULL)
+    {
+        DPRINT("Service %S image count:%d\n", lpService->lpServiceName, pServiceImage->dwImageRunCount);
+
+        /*
+         * Release the reference that this service holds on the image. The
+         * service is detached from the image even when other services are
+         * still using it, so that it cannot keep a stale pointer to an image
+         * that is freed later on.
+         */
+        ScmReleaseServiceImage(lpService);
+    }
+
+    ScmUnlockDatabase();
+
+    LeaveCriticalSection(&ControlServiceCriticalSection);
+}
+
+
 static DWORD
 ScmWaitForServiceConnect(PSERVICE Service)
 {
@@ -1704,6 +1830,27 @@ ScmWaitForServiceConnect(PSERVICE Service)
 
                     return dwError;
                 }
+            }
+            else
+            {
+                /*
+                 * The wait failed for an unexpected reason, so the connection
+                 * request is still pending. It has to be cancelled: the I/O
+                 * manager writes the completion status into the OVERLAPPED
+                 * structure, which lives on the stack of this function.
+                 */
+                DWORD dwWaitError = dwError;
+
+                if (dwWaitError == WAIT_FAILED)
+                    dwWaitError = GetLastError();
+
+                bResult = CancelIo(Service->lpImage->hControlPipe);
+                if (!bResult)
+                    DPRINT1("CancelIo() failed (Error: %lu)\n", GetLastError());
+
+                DPRINT1("WaitForSingleObject() returned %lu, the pending connection was cancelled\n", dwWaitError);
+
+                return dwWaitError;
             }
         }
         else if (dwError != ERROR_PIPE_CONNECTED)
@@ -1777,7 +1924,25 @@ ScmWaitForServiceConnect(PSERVICE Service)
             }
             else
             {
-                DPRINT1("WaitForSingleObject() returned %lu\n", dwError);
+                /*
+                 * The wait failed for an unexpected reason, so the read is
+                 * still pending. It has to be cancelled: the I/O manager
+                 * writes the process id and the completion status into
+                 * structures that live on the stack of this function.
+                 */
+                DWORD dwWaitError = dwError;
+
+                if (dwWaitError == WAIT_FAILED)
+                    dwWaitError = GetLastError();
+
+                bResult = CancelIo(Service->lpImage->hControlPipe);
+                if (!bResult)
+                    DPRINT1("CancelIo() failed (Error: %lu)\n", GetLastError());
+
+                DPRINT1("WaitForSingleObject() returned %lu (IO still pending), the pending read was cancelled\n",
+                        dwWaitError);
+
+                return dwWaitError;
             }
         }
         else
@@ -2004,12 +2169,19 @@ ScmLoadService(PSERVICE Service,
             }
             else
             {
-                Service->lpImage->dwImageRunCount--;
-                if (Service->lpImage->dwImageRunCount == 0)
-                {
-                    ScmRemoveServiceImage(Service->lpImage);
-                    Service->lpImage = NULL;
-                }
+                ScmLockDatabaseExclusive();
+
+                /*
+                 * The start failed: release the reference that was taken on
+                 * the service image. The service is detached from the image
+                 * even when other services are still using it, otherwise it
+                 * would keep a reference that is not accounted for in the
+                 * image run counter, and the image could be freed while this
+                 * service still points to it.
+                 */
+                ScmReleaseServiceImage(Service);
+
+                ScmUnlockDatabase();
             }
         }
     }

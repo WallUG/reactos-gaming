@@ -10,6 +10,7 @@
  */
 
 #include <k32.h>
+#include <ndk/nt6funcs.h>
 #define NDEBUG
 #include <debug.h>
 
@@ -182,6 +183,47 @@ GetQueuedCompletionStatus(IN HANDLE CompletionHandle,
 
     /* Return success */
     return TRUE;
+}
+
+/*
+ * @implemented
+ */
+BOOL
+WINAPI
+GetQueuedCompletionStatusEx(IN HANDLE CompletionPort,
+                            OUT LPOVERLAPPED_ENTRY lpCompletionPortEntries,
+                            IN ULONG ulCount,
+                            OUT PULONG ulNumEntriesRemoved,
+                            IN DWORD dwMilliseconds,
+                            IN BOOL fAlertable)
+{
+    LARGE_INTEGER Time;
+    PLARGE_INTEGER TimePtr;
+    NTSTATUS Status;
+
+    C_ASSERT(sizeof(OVERLAPPED_ENTRY) == sizeof(FILE_IO_COMPLETION_INFORMATION));
+
+    TimePtr = BaseFormatTimeOut(&Time, dwMilliseconds);
+    do
+    {
+        Status = NtRemoveIoCompletionEx(CompletionPort,
+                                        (PFILE_IO_COMPLETION_INFORMATION)lpCompletionPortEntries,
+                                        ulCount,
+                                        ulNumEntriesRemoved,
+                                        TimePtr,
+                                        (BOOLEAN)!!fAlertable);
+    } while (fAlertable && (Status == STATUS_ALERTED));
+
+    if (NT_SUCCESS(Status) && (Status != STATUS_TIMEOUT) && (Status != STATUS_USER_APC))
+        return TRUE;
+
+    if (Status == STATUS_TIMEOUT)
+        SetLastError(WAIT_TIMEOUT);
+    else if (Status == STATUS_USER_APC)
+        SetLastError(WAIT_IO_COMPLETION);
+    else
+        BaseSetLastNTError(Status);
+    return FALSE;
 }
 
 /*

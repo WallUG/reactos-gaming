@@ -583,7 +583,9 @@ FindFirstFileExA(IN LPCSTR lpFileName,
 
     if ((fInfoLevelId != FindExInfoStandard && fInfoLevelId != FindExInfoBasic) ||
         fSearchOp == FindExSearchLimitToDevices ||
-        dwAdditionalFlags & ~FIND_FIRST_EX_CASE_SENSITIVE /* only supported flag for now */)
+        dwAdditionalFlags & ~(FIND_FIRST_EX_CASE_SENSITIVE |
+                              FIND_FIRST_EX_LARGE_FETCH |
+                              FIND_FIRST_EX_ON_DISK_ENTRIES_ONLY))
     {
         SetLastError(fSearchOp == FindExSearchLimitToDevices
                                 ? ERROR_NOT_SUPPORTED
@@ -659,7 +661,9 @@ FindFirstFileExW(IN LPCWSTR lpFileName,
 
     if ((fInfoLevelId != FindExInfoStandard && fInfoLevelId != FindExInfoBasic) ||
         fSearchOp == FindExSearchLimitToDevices ||
-        dwAdditionalFlags & ~FIND_FIRST_EX_CASE_SENSITIVE /* only supported flag for now */)
+        dwAdditionalFlags & ~(FIND_FIRST_EX_CASE_SENSITIVE |
+                              FIND_FIRST_EX_LARGE_FETCH |
+                              FIND_FIRST_EX_ON_DISK_ENTRIES_ONLY))
     {
         SetLastError(fSearchOp == FindExSearchLimitToDevices
                                 ? ERROR_NOT_SUPPORTED
@@ -698,6 +702,26 @@ FindFirstFileExW(IN LPCWSTR lpFileName,
         if (FileName.Length != 0 && FileName.Buffer[FileName.Length / sizeof(WCHAR) - 1] == L'.')
         {
             HadADot = TRUE;
+        }
+
+        /* An invalid path such as "\\\\" should yield ERROR_INVALID_NAME,
+         * not ERROR_PATH_NOT_FOUND. A single "\\" is a valid root reference. */
+        {
+            SIZE_T i;
+            BOOL onlyBackslashes = TRUE;
+            for (i = 0; lpFileName[i] != L'\0'; i++)
+            {
+                if (lpFileName[i] != L'\\')
+                {
+                    onlyBackslashes = FALSE;
+                    break;
+                }
+            }
+            if (onlyBackslashes && i >= 2)
+            {
+                SetLastError(ERROR_INVALID_NAME);
+                return INVALID_HANDLE_VALUE;
+            }
         }
 
         if (!RtlDosPathNameToNtPathName_U(lpFileName,

@@ -233,7 +233,18 @@ MiReserveAlignedSystemPtes(IN ULONG NumberOfPtes,
     //
     // Flush the TLB
     //
+#ifdef CONFIG_SMP
+    if (NumberOfPtes == 1)
+    {
+        KeFlushSingleTb(MiPteToAddress(ReturnPte), TRUE);
+    }
+    else
+    {
+        KeFlushEntireTb(TRUE, TRUE);
+    }
+#else
     KeFlushProcessTb();
+#endif
 
     //
     // Return the reserved PTEs

@@ -34,7 +34,7 @@
 #define W32PF_CREATEDWINORDC         (0x04000000)
 #define W32PF_APIHOOKLOADED          (0x08000000)
 
-#define QSIDCOUNTS 7
+#define QSIDCOUNTS 8
 
 typedef enum _QS_ROS_TYPES
 {
@@ -45,6 +45,7 @@ typedef enum _QS_ROS_TYPES
     QSRosSendMessage,
     QSRosHotKey,
     QSRosEvent,
+    QSRosRawInput,
 } QS_ROS_TYPES, *PQS_ROS_TYPES;
 
 extern BOOL ClientPfnInit;
@@ -139,6 +140,10 @@ typedef struct _THREADINFO
     WCHAR               wchInjected;
     UINT                cWindows;
     UINT                cVisWindows;
+    /* The last WM_INPUT retrieved, and the ones that wait in PostedMessagesListHead */
+    HRAWINPUT           hRawInputData;
+    PRAWINPUT           pRawInputData;
+    UINT                cRawInputPending;
 #ifndef __cplusplus /// FIXME!
     LIST_ENTRY          aphkStart[NB_HOOKS];
     CLIENTTHREADINFO    cti;  // Used only when no Desktop or pcti NULL.
@@ -292,6 +297,12 @@ typedef struct _PROCESSINFO
     struct _GDI_POOL* pPoolDcAttr;
     struct _GDI_POOL* pPoolBrushAttr;
     struct _GDI_POOL* pPoolRgnAttr;
+
+    struct _PFNCLIENT *ClientProcs;
+
+    /* RegisterRawInputDevices, sorted by usage page and usage */
+    PRAWINPUTDEVICE pRawInputDevices;
+    UINT cRawInputDevices;
 
 #if DBG
     BYTE DbgChannelLevel[DbgChCount];

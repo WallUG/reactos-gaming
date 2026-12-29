@@ -364,6 +364,9 @@ AdjustTokenGroups(HANDLE TokenHandle,
        return FALSE;
     }
 
+    /* AdjustTokenGroups is documented to do this */
+    SetLastError(Status == STATUS_NOT_ALL_ASSIGNED ? ERROR_NOT_ALL_ASSIGNED : ERROR_SUCCESS);
+
     return TRUE;
 }
 
@@ -1059,6 +1062,30 @@ AddAccessAllowedAce(PACL pAcl,
 /*
  * @implemented
  */
+BOOL WINAPI
+AddMandatoryAce(PACL pAcl,
+                DWORD dwAceRevision,
+                DWORD AceFlags,
+                DWORD MandatoryPolicy,
+                PSID pLabelSid)
+{
+    NTSTATUS Status;
+
+    Status = RtlAddMandatoryAce(pAcl,
+                                dwAceRevision,
+                                AceFlags,
+                                MandatoryPolicy,
+                                SYSTEM_MANDATORY_LABEL_ACE_TYPE,
+                                pLabelSid);
+    if (!NT_SUCCESS(Status))
+    {
+        SetLastError(RtlNtStatusToDosError(Status));
+        return FALSE;
+    }
+
+    return TRUE;
+}
+
 BOOL WINAPI
 AddAccessAllowedAceEx(PACL pAcl,
                       DWORD dwAceRevision,
@@ -2400,6 +2427,16 @@ BuildTrusteeWithNameW(PTRUSTEE_W pTrustee,
     pTrustee->ptstrName = name;
 }
 
+/*
+ * Validates that a TRUSTEE_FORM value is one of the defined enumeration
+ * values. A caller-supplied TRUSTEE structure with a garbage TrusteeForm
+ * must not cause an access violation in GetTrusteeFormA/W or in the
+ * callers that switch on the returned value (e.g. InternalExplicitAccessAToW
+ * in sec/ac.c).
+ */
+static BOOL
+IsValidTrusteeForm(TRUSTEE_FORM form);
+
 /******************************************************************************
  * GetTrusteeFormA [ADVAPI32.@]
  */
@@ -2408,6 +2445,9 @@ TRUSTEE_FORM WINAPI GetTrusteeFormA(PTRUSTEEA pTrustee)
     TRACE("(%p)\n", pTrustee);
 
     if (!pTrustee)
+        return TRUSTEE_BAD_FORM;
+
+    if (!IsValidTrusteeForm(pTrustee->TrusteeForm))
         return TRUSTEE_BAD_FORM;
 
     return pTrustee->TrusteeForm;
@@ -2423,6 +2463,9 @@ TRUSTEE_FORM WINAPI GetTrusteeFormW(PTRUSTEEW pTrustee)
     if (!pTrustee)
         return TRUSTEE_BAD_FORM;
 
+    if (!IsValidTrusteeForm(pTrustee->TrusteeForm))
+        return TRUSTEE_BAD_FORM;
+
     return pTrustee->TrusteeForm;
 }
 
@@ -2432,6 +2475,9 @@ TRUSTEE_FORM WINAPI GetTrusteeFormW(PTRUSTEEW pTrustee)
 LPSTR WINAPI
 GetTrusteeNameA(PTRUSTEE_A pTrustee)
 {
+    if (!pTrustee)
+        return NULL;
+
     return pTrustee->ptstrName;
 }
 
@@ -2442,6 +2488,9 @@ GetTrusteeNameA(PTRUSTEE_A pTrustee)
 LPWSTR WINAPI
 GetTrusteeNameW(PTRUSTEE_W pTrustee)
 {
+    if (!pTrustee)
+        return NULL;
+
     return pTrustee->ptstrName;
 }
 
@@ -2451,6 +2500,9 @@ GetTrusteeNameW(PTRUSTEE_W pTrustee)
 TRUSTEE_TYPE WINAPI
 GetTrusteeTypeA(PTRUSTEE_A pTrustee)
 {
+    if (!pTrustee)
+        return TRUSTEE_IS_UNKNOWN;
+
     return pTrustee->TrusteeType;
 }
 
@@ -2460,7 +2512,33 @@ GetTrusteeTypeA(PTRUSTEE_A pTrustee)
 TRUSTEE_TYPE WINAPI
 GetTrusteeTypeW(PTRUSTEE_W pTrustee)
 {
+    if (!pTrustee)
+        return TRUSTEE_IS_UNKNOWN;
+
     return pTrustee->TrusteeType;
+}
+
+/*
+ * Validates that a TRUSTEE_FORM value is one of the defined enumeration
+ * values. A caller-supplied TRUSTEE structure with a garbage TrusteeForm
+ * must not cause an access violation in GetTrusteeFormA/W or in the
+ * callers that switch on the returned value (e.g. InternalExplicitAccessAToW
+ * in sec/ac.c).
+ */
+static BOOL
+IsValidTrusteeForm(TRUSTEE_FORM form)
+{
+    switch (form)
+    {
+        case TRUSTEE_IS_SID:
+        case TRUSTEE_IS_NAME:
+        case TRUSTEE_BAD_FORM:
+        case TRUSTEE_IS_OBJECTS_AND_SID:
+        case TRUSTEE_IS_OBJECTS_AND_NAME:
+            return TRUE;
+        default:
+            return FALSE;
+    }
 }
 
 /*

@@ -2053,7 +2053,7 @@ static NTSTATUS balance_data_chunk(device_extension* Vcb, chunk* c, bool* change
             if (ce->address == dr->address) {
                 ce->address = dr->new_address;
                 RemoveEntryList(&ce->list_entry);
-                InsertTailList(&dr->newchunk->changed_extents, &ce->list_entry);
+                insert_changed_extent_sorted(dr->newchunk, ce);
                 break;
             }
 

@@ -23,15 +23,17 @@ EX_CALLBACK PspProcessNotifyRoutine[PSP_MAX_CREATE_PROCESS_NOTIFY];
 EX_CALLBACK PspLoadImageNotifyRoutine[PSP_MAX_LOAD_IMAGE_NOTIFY];
 PLEGO_NOTIFY_ROUTINE PspLegoNotifyRoutine;
 
-/* PUBLIC FUNCTIONS **********************************************************/
+/* PRIVATE FUNCTIONS *********************************************************/
 
-/*
- * @implemented
- */
+/* The context of the callbacks that take a PS_CREATE_NOTIFY_INFO */
+#define PSP_PROCESS_NOTIFY_EXTENDED ((PVOID)1)
+
+static
 NTSTATUS
-NTAPI
-PsSetCreateProcessNotifyRoutine(IN PCREATE_PROCESS_NOTIFY_ROUTINE NotifyRoutine,
-                                IN BOOLEAN Remove)
+PspSetCreateProcessNotifyRoutine(
+    _In_ PVOID NotifyRoutine,
+    _In_opt_ PVOID Context,
+    _In_ BOOLEAN Remove)
 {
     ULONG i;
     PEX_CALLBACK_ROUTINE_BLOCK CallBack;
@@ -48,7 +50,8 @@ PsSetCreateProcessNotifyRoutine(IN PCREATE_PROCESS_NOTIFY_ROUTINE NotifyRoutine,
             if (!CallBack) continue;
 
             /* Check it this is a matching block */
-            if (ExGetCallBackBlockRoutine(CallBack) == (PVOID)NotifyRoutine)
+            if ((ExGetCallBackBlockRoutine(CallBack) == (PEX_CALLBACK_FUNCTION)NotifyRoutine) &&
+                (ExGetCallBackBlockContext(CallBack) == Context))
             {
                 /* Try removing it if it matches */
                 if (ExCompareExchangeCallBack(&PspProcessNotifyRoutine[i],
@@ -82,7 +85,7 @@ PsSetCreateProcessNotifyRoutine(IN PCREATE_PROCESS_NOTIFY_ROUTINE NotifyRoutine,
     else
     {
         /* Allocate a callback */
-        CallBack = ExAllocateCallBack((PVOID)NotifyRoutine, NULL);
+        CallBack = ExAllocateCallBack((PEX_CALLBACK_FUNCTION)NotifyRoutine, Context);
         if (!CallBack) return STATUS_INSUFFICIENT_RESOURCES;
 
         /* Loop all callbacks */
@@ -103,6 +106,98 @@ PsSetCreateProcessNotifyRoutine(IN PCREATE_PROCESS_NOTIFY_ROUTINE NotifyRoutine,
         ExFreeCallBack(CallBack);
         return STATUS_INVALID_PARAMETER;
     }
+}
+
+/* PUBLIC FUNCTIONS **********************************************************/
+
+/*
+ * @implemented
+ */
+NTSTATUS
+NTAPI
+PsSetCreateProcessNotifyRoutine(IN PCREATE_PROCESS_NOTIFY_ROUTINE NotifyRoutine,
+                                IN BOOLEAN Remove)
+{
+    return PspSetCreateProcessNotifyRoutine((PVOID)NotifyRoutine, NULL, Remove);
+}
+
+/*
+ * The routine gets the process object, and may refuse the creation.
+ */
+NTSTATUS
+NTAPI
+PsSetCreateProcessNotifyRoutineEx(
+    _In_ PCREATE_PROCESS_NOTIFY_ROUTINE_EX NotifyRoutine,
+    _In_ BOOLEAN Remove)
+{
+    if (!Remove && (NotifyRoutine == NULL)) return STATUS_ACCESS_DENIED;
+
+    return PspSetCreateProcessNotifyRoutine((PVOID)NotifyRoutine,
+                                            PSP_PROCESS_NOTIFY_EXTENDED,
+                                            Remove);
+}
+
+/*
+ * Tells the drivers that a process was created or that it exits. When it is
+ * created an extended routine can write a failure: the first one is returned.
+ */
+NTSTATUS
+NTAPI
+PspNotifyProcessRoutines(
+    _In_ PEPROCESS Process,
+    _In_ BOOLEAN Create)
+{
+    PS_CREATE_NOTIFY_INFO CreateInfo;
+    PEX_CALLBACK_ROUTINE_BLOCK CallBack;
+    PCREATE_PROCESS_NOTIFY_ROUTINE_EX RoutineEx;
+    PCREATE_PROCESS_NOTIFY_ROUTINE Routine;
+    ULONG i;
+
+    PAGED_CODE();
+
+    if (Create)
+    {
+        RtlZeroMemory(&CreateInfo, sizeof(CreateInfo));
+        CreateInfo.Size = sizeof(CreateInfo);
+        CreateInfo.ParentProcessId = Process->InheritedFromUniqueProcessId;
+        CreateInfo.CreatingThreadId = PsGetCurrentThread()->Cid;
+        CreateInfo.CreationStatus = STATUS_SUCCESS;
+        if (Process->SectionObject)
+        {
+            CreateInfo.FileObject = MmGetFileObjectForSection(Process->SectionObject);
+        }
+        if (Process->SeAuditProcessCreationInfo.ImageFileName)
+        {
+            CreateInfo.ImageFileName = &Process->SeAuditProcessCreationInfo.ImageFileName->Name;
+        }
+    }
+
+    for (i = 0; i < PSP_MAX_CREATE_PROCESS_NOTIFY; i++)
+    {
+        CallBack = ExReferenceCallBackBlock(&PspProcessNotifyRoutine[i]);
+        if (!CallBack) continue;
+
+        if (ExGetCallBackBlockContext(CallBack) == PSP_PROCESS_NOTIFY_EXTENDED)
+        {
+            RoutineEx = (PCREATE_PROCESS_NOTIFY_ROUTINE_EX)ExGetCallBackBlockRoutine(CallBack);
+            RoutineEx(Process, Process->UniqueProcessId, Create ? &CreateInfo : NULL);
+        }
+        else
+        {
+            Routine = (PCREATE_PROCESS_NOTIFY_ROUTINE)ExGetCallBackBlockRoutine(CallBack);
+            Routine(Process->InheritedFromUniqueProcessId, Process->UniqueProcessId, Create);
+        }
+
+        ExDereferenceCallBackBlock(&PspProcessNotifyRoutine[i], CallBack);
+
+        /* The drivers after the one that refused the process do not hear of it */
+        if (Create && !NT_SUCCESS(CreateInfo.CreationStatus))
+        {
+            return CreateInfo.CreationStatus;
+        }
+    }
+
+    return STATUS_SUCCESS;
 }
 
 /*

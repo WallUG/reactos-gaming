@@ -4252,7 +4252,7 @@ W32KAPI
 NTSTATUS
 APIENTRY
 NtGdiDdDDIRender(
-    _In_ D3DKMT_RENDER* unnamedParam1);
+    _Inout_ D3DKMT_RENDER* unnamedParam1);
 
 __kernel_entry
 W32KAPI
@@ -4260,6 +4260,13 @@ NTSTATUS
 APIENTRY
 NtGdiDdDDISetAllocationPriority(
     _In_ const D3DKMT_SETALLOCATIONPRIORITY* unnamedParam1);
+
+__kernel_entry
+W32KAPI
+NTSTATUS
+APIENTRY
+NtGdiDdDDISubmitCommand(
+    _In_ const D3DKMT_SUBMITCOMMAND* unnamedParam1);
 
 __kernel_entry
 W32KAPI
@@ -4337,6 +4344,6 @@ W32KAPI
 NTSTATUS
 APIENTRY
 NtGdiDdDDIWaitForSynchronizationObject(
-    _In_ const D3DKMT_WAITFORSYNCHRONIZATIONOBJECT* unnamedParam1);
+    _Inout_ D3DKMT_WAITFORSYNCHRONIZATIONOBJECT* unnamedParam1);
 
 #endif /* _NTGDI_ */

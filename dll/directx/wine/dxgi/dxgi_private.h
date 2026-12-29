@@ -116,10 +116,11 @@ struct dxgi_factory
     struct wined3d_private_store private_store;
     struct wined3d *wined3d;
     BOOL extended;
+    UINT creation_flags;
     HWND device_window;
 };
 
-HRESULT dxgi_factory_create(REFIID riid, void **factory, BOOL extended);
+HRESULT dxgi_factory_create(REFIID riid, void **factory, BOOL extended, UINT flags);
 HWND dxgi_factory_get_device_window(struct dxgi_factory *factory);
 struct dxgi_factory *unsafe_impl_from_IDXGIFactory(IDXGIFactory *iface);
 
@@ -134,6 +135,7 @@ struct dxgi_device
     struct wined3d_device *wined3d_device;
     struct wined3d_swapchain *implicit_swapchain;
     IWineDXGIAdapter *adapter;
+    INT gpu_thread_priority;
 };
 
 HRESULT dxgi_device_init(struct dxgi_device *device, struct dxgi_device_layer *layer,
@@ -183,10 +185,18 @@ struct d3d11_swapchain
     IDXGIOutput *target;
     LONG present_count;
     LONG in_set_fullscreen_state;
+    UINT dxgi_flags;
+    UINT max_frame_latency;
+    HANDLE frame_latency_event;
+    UINT source_width;
+    UINT source_height;
+    DXGI_COLOR_SPACE_TYPE color_space;
+    DXGI_RGBA background_color;
+    DXGI_MODE_ROTATION rotation;
 };
 
 HRESULT d3d11_swapchain_init(struct d3d11_swapchain *swapchain, struct dxgi_device *device,
-        struct wined3d_swapchain_desc *desc);
+        struct wined3d_swapchain_desc *desc, UINT dxgi_flags);
 
 HRESULT d3d12_swapchain_create(IWineDXGIFactory *factory, ID3D12CommandQueue *queue, HWND window,
         const DXGI_SWAP_CHAIN_DESC1 *swapchain_desc, const DXGI_SWAP_CHAIN_FULLSCREEN_DESC *fullscreen_desc,
@@ -198,7 +208,8 @@ BOOL dxgi_validate_swapchain_desc(const DXGI_SWAP_CHAIN_DESC1 *desc);
 struct dxgi_resource
 {
     IDXGISurface1 IDXGISurface1_iface;
-    IDXGIResource IDXGIResource_iface;
+    IDXGIResource1 IDXGIResource1_iface;
+    IDXGIKeyedMutex IDXGIKeyedMutex_iface;
     IUnknown IUnknown_iface;
     IUnknown *outer_unknown;
     LONG refcount;
@@ -206,9 +217,13 @@ struct dxgi_resource
     IDXGIDevice *device;
     struct wined3d_resource *wined3d_resource;
     HDC dc;
+    HANDLE shared_handle;
+    UINT64 keyed_mutex_key;
+    BOOL keyed_mutex_acquired;
 };
 
 HRESULT dxgi_resource_init(struct dxgi_resource *resource, IDXGIDevice *device,
         IUnknown *outer, BOOL needs_surface, struct wined3d_resource *wined3d_resource);
+HRESULT WINAPI DXGIOpenSharedResource(HANDLE handle, REFIID iid, void **resource);
 
 #endif /* __WINE_DXGI_PRIVATE_H */

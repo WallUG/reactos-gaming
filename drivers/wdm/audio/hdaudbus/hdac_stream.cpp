@@ -20,6 +20,11 @@ void hdac_stream_start(PHDAC_STREAM stream) {
 
 void hdac_stream_clear(PHDAC_STREAM stream) {
 	stream_update8(stream, SD_CTL, SD_CTL_DMA_START | SD_INT_MASK, 0);
+	for (int timeout = 40; timeout > 0; timeout--) {
+		if (!(stream_read8(stream, SD_CTL) & SD_CTL_DMA_START))
+			break;
+		KeStallExecutionProcessor(1);
+	}
 	stream_write8(stream, SD_STS, SD_INT_MASK); /* to be sure */
 	if (stream->stripe)
 		stream_update8(stream, SD_CTL_3B, SD_CTL_STRIPE_MASK, 0);
@@ -153,7 +158,9 @@ void hdac_stream_setup(PHDAC_STREAM stream) {
 	stream_write16(stream, SD_FORMAT, format);
 
 	/* program the stream LVI (last valid index) of the BDL */
-	stream_write16(stream, SD_LVI, stream->numBlocks - 1);
+	if (stream->numBlocks > 0) {
+		stream_write16(stream, SD_LVI, stream->numBlocks - 1);
+	}
 
 	/* program the BDL address */
 	/* lower BDL address */
@@ -165,6 +172,7 @@ void hdac_stream_setup(PHDAC_STREAM stream) {
 	//Enable position buffer
 	if (!(hda_read32(stream->FdoContext, DPLBASE) & HDA_DPLBASE_ENABLE)){
 		PHYSICAL_ADDRESS posbufAddr = MmGetPhysicalAddress(stream->FdoContext->posbuf);
+		hda_write32(stream->FdoContext, DPUBASE, posbufAddr.HighPart);
 		hda_write32(stream->FdoContext, DPLBASE, posbufAddr.LowPart | HDA_DPLBASE_ENABLE);
 	}
 

@@ -55,6 +55,29 @@ PsGetProcessWin32Process(
     _In_ PEPROCESS Process
 );
 
+#ifdef _WIN64
+NTKERNELAPI
+PVOID
+NTAPI
+PsGetProcessWow64Process(
+    _In_ PEPROCESS Process
+);
+
+NTKERNELAPI
+PVOID
+NTAPI
+PsGetCurrentProcessWow64Process(
+    VOID
+);
+
+NTKERNELAPI
+struct _PEB32 *
+NTAPI
+PsGetProcessPeb32(
+    _In_ PEPROCESS Process
+);
+#endif
+
 NTKERNELAPI
 NTSTATUS
 NTAPI
@@ -207,6 +230,19 @@ NTAPI
 PsSetProcessPriorityByClass(
     _In_ PEPROCESS Process,
     _In_ PSPROCESSPRIORITYMODE Type
+);
+
+ULONG
+NTAPI
+PsGetProcessPriorityClass(
+    _In_ PEPROCESS Process
+);
+
+VOID
+NTAPI
+PsSetProcessPriorityClass(
+    _In_ PEPROCESS Process,
+    _In_ ULONG PriorityClass
 );
 
 HANDLE
@@ -416,6 +452,42 @@ NtCreateThread(
     _In_ BOOLEAN CreateSuspended
 );
 
+__kernel_entry
+NTSYSCALLAPI
+NTSTATUS
+NTAPI
+NtCreateThreadEx(
+    _Out_ PHANDLE ThreadHandle,
+    _In_ ACCESS_MASK DesiredAccess,
+    _In_opt_ POBJECT_ATTRIBUTES ObjectAttributes,
+    _In_ HANDLE ProcessHandle,
+    _In_ PVOID StartRoutine,
+    _In_opt_ PVOID Argument,
+    _In_ ULONG CreateFlags,
+    _In_ SIZE_T ZeroBits,
+    _In_ SIZE_T StackSize,
+    _In_ SIZE_T MaximumStackSize,
+    _Inout_opt_ PPS_ATTRIBUTE_LIST AttributeList
+);
+
+__kernel_entry
+NTSYSCALLAPI
+NTSTATUS
+NTAPI
+NtCreateUserProcess(
+    _Out_ PHANDLE ProcessHandle,
+    _Out_ PHANDLE ThreadHandle,
+    _In_ ACCESS_MASK ProcessDesiredAccess,
+    _In_ ACCESS_MASK ThreadDesiredAccess,
+    _In_opt_ POBJECT_ATTRIBUTES ProcessObjectAttributes,
+    _In_opt_ POBJECT_ATTRIBUTES ThreadObjectAttributes,
+    _In_ ULONG ProcessFlags,
+    _In_ ULONG ThreadFlags,
+    _In_opt_ PRTL_USER_PROCESS_PARAMETERS ProcessParameters,
+    _Inout_ PPS_CREATE_INFO CreateInfo,
+    _Inout_opt_ PPS_ATTRIBUTE_LIST AttributeList
+);
+
 #ifndef NTOS_MODE_USER
 FORCEINLINE struct _TEB * NtCurrentTeb(VOID)
 {
@@ -475,6 +547,19 @@ NtOpenProcessToken(
     _In_ HANDLE ProcessHandle,
     _In_ ACCESS_MASK DesiredAccess,
     _Out_ PHANDLE TokenHandle
+);
+
+__kernel_entry
+NTSYSCALLAPI
+NTSTATUS
+NTAPI
+NtGetNextThread(
+    _In_ HANDLE ProcessHandle,
+    _In_opt_ HANDLE ThreadHandle,
+    _In_ ACCESS_MASK DesiredAccess,
+    _In_ ULONG HandleAttributes,
+    _In_ ULONG Flags,
+    _Out_ PHANDLE NewThreadHandle
 );
 
 NTSYSCALLAPI
@@ -696,6 +781,40 @@ ZwCreateThread(
     _In_ PCONTEXT ThreadContext,
     _In_ PINITIAL_TEB UserStack,
     _In_ BOOLEAN CreateSuspended
+);
+
+NTSYSAPI
+NTSTATUS
+NTAPI
+ZwCreateThreadEx(
+    _Out_ PHANDLE ThreadHandle,
+    _In_ ACCESS_MASK DesiredAccess,
+    _In_opt_ POBJECT_ATTRIBUTES ObjectAttributes,
+    _In_ HANDLE ProcessHandle,
+    _In_ PVOID StartRoutine,
+    _In_opt_ PVOID Argument,
+    _In_ ULONG CreateFlags,
+    _In_ SIZE_T ZeroBits,
+    _In_ SIZE_T StackSize,
+    _In_ SIZE_T MaximumStackSize,
+    _Inout_opt_ PPS_ATTRIBUTE_LIST AttributeList
+);
+
+NTSYSAPI
+NTSTATUS
+NTAPI
+ZwCreateUserProcess(
+    _Out_ PHANDLE ProcessHandle,
+    _Out_ PHANDLE ThreadHandle,
+    _In_ ACCESS_MASK ProcessDesiredAccess,
+    _In_ ACCESS_MASK ThreadDesiredAccess,
+    _In_opt_ POBJECT_ATTRIBUTES ProcessObjectAttributes,
+    _In_opt_ POBJECT_ATTRIBUTES ThreadObjectAttributes,
+    _In_ ULONG ProcessFlags,
+    _In_ ULONG ThreadFlags,
+    _In_opt_ PRTL_USER_PROCESS_PARAMETERS ProcessParameters,
+    _Inout_ PPS_CREATE_INFO CreateInfo,
+    _Inout_opt_ PPS_ATTRIBUTE_LIST AttributeList
 );
 
 NTSYSAPI

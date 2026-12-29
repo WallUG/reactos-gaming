@@ -12,6 +12,13 @@
 #include <ntdll.h>
 #include <apisets.h>
 #include <compat_undoc.h>
+#ifdef WOW64_I386_RUNTIME
+#include <reactos/wow64shared.h>
+#define EXPLICIT_64BIT
+#include <ndk/peb_teb.h>
+#undef EXPLICIT_64BIT
+C_ASSERT(FIELD_OFFSET(TEB64, TlsSlots) == 0x1480);
+#endif
 
 #define NDEBUG
 #include <debug.h>
@@ -74,10 +81,10 @@ NTAPI
 RtlpSetInDbgPrint(VOID)
 {
     /* Check if it's already set and return TRUE if so */
-    if (NtCurrentTeb()->InDbgPrint) return TRUE;
+    if (NtCurrentTeb()->DbgInDebugPrint) return TRUE;
 
     /* Set it and return */
-    NtCurrentTeb()->InDbgPrint = TRUE;
+    NtCurrentTeb()->DbgInDebugPrint = TRUE;
     return FALSE;
 }
 
@@ -86,7 +93,7 @@ NTAPI
 RtlpClearInDbgPrint(VOID)
 {
     /* Clear the flag */
-    NtCurrentTeb()->InDbgPrint = FALSE;
+    NtCurrentTeb()->DbgInDebugPrint = FALSE;
 }
 
 KPROCESSOR_MODE
@@ -1039,6 +1046,8 @@ RtlDosApplyFileIsolationRedirection_Ustr(IN ULONG Flags,
 #define RtlpAllocateStringMemory(Bytes, Tag) RtlpAllocateMemory(Bytes, Tag)
 #endif
 
+extern ULONG LdrpManifestMaxCompatVersion;
+
 static DWORD
 LdrpApisetVersion(VOID)
 {
@@ -1047,6 +1056,9 @@ LdrpApisetVersion(VOID)
     if (CachedApisetVersion == ~0u)
     {
         DWORD CompatVersion = RosGetProcessCompatVersion();
+
+        if (CompatVersion && LdrpManifestMaxCompatVersion > CompatVersion)
+            CompatVersion = LdrpManifestMaxCompatVersion;
 
         switch (CompatVersion)
         {
@@ -1125,6 +1137,20 @@ LdrpApplyFileNameRedirection(
             DPRINT1("ApiSetResolveToHost FAILED: (Status 0x%x)\n", Status);
             return Status;
         }
+
+        if (!*RedirectedDll)
+        {
+            static const UNICODE_STRING KernelBase = RTL_CONSTANT_STRING(L"kernelbase.dll");
+            static const UNICODE_STRING KernelBaseNoExt = RTL_CONSTANT_STRING(L"kernelbase");
+            static const UNICODE_STRING KernelBaseRos = RTL_CONSTANT_STRING(L"kernelbase_ros.dll");
+
+            if (RtlEqualUnicodeString(OriginalName, &KernelBase, TRUE) ||
+                RtlEqualUnicodeString(OriginalName, &KernelBaseNoExt, TRUE))
+            {
+                ApisetName = KernelBaseRos;
+                *RedirectedDll = TRUE;
+            }
+        }
     }
 
     if (*RedirectedDll)
@@ -1165,7 +1191,7 @@ LdrpApplyFileNameRedirection(
         RtlAppendUnicodeStringToString(ResultPath, &NtSystemRoot);
         RtlAppendUnicodeStringToString(ResultPath, &System32);
         RtlAppendUnicodeStringToString(ResultPath, &ApisetName);
-        DPRINT1("ApiSetResolveToHost redirected %wZ to %wZ\n", OriginalName, ResultPath);
+        DPRINT("ApiSetResolveToHost redirected %wZ to %wZ\n", OriginalName, ResultPath);
         *NewName = ResultPath;
     }
     else
@@ -1204,8 +1230,9 @@ NTSTATUS
 NTAPI
 RtlWow64EnableFsRedirection(IN BOOLEAN Wow64FsEnableRedirection)
 {
-    /* This is what Windows returns on x86 */
-    return STATUS_NOT_IMPLEMENTED;
+    PVOID OldValue;
+
+    return RtlWow64EnableFsRedirectionEx((PVOID)(ULONG_PTR)!Wow64FsEnableRedirection, &OldValue);
 }
 
 /*
@@ -1217,8 +1244,26 @@ NTAPI
 RtlWow64EnableFsRedirectionEx(IN PVOID Wow64FsEnableRedirection,
                               OUT PVOID *OldFsRedirectionLevel)
 {
+#ifdef WOW64_I386_RUNTIME
+    /* wow64.dll looks at this slot of the native TEB, whose address is in ours */
+    TEB64 *NativeTeb = UlongToPtr(NtCurrentTeb()->GdiBatchCount);
+
+    _SEH2_TRY
+    {
+        *OldFsRedirectionLevel = (PVOID)(ULONG_PTR)NativeTeb->TlsSlots[WOW64_TLS_FILESYSREDIR];
+        NativeTeb->TlsSlots[WOW64_TLS_FILESYSREDIR] = (ULONG_PTR)Wow64FsEnableRedirection;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        _SEH2_YIELD(return _SEH2_GetExceptionCode());
+    }
+    _SEH2_END;
+
+    return STATUS_SUCCESS;
+#else
     /* This is what Windows returns on x86 */
     return STATUS_NOT_IMPLEMENTED;
+#endif
 }
 
 /*

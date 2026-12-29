@@ -67,6 +67,9 @@ extern HINSTANCE hInstance;
 BOOL
 IsMiniNT(VOID);
 
+BOOL
+IsLiveCDHeadless(VOID);
+
 VOID
 RunLiveCD(
     PSTATE State);

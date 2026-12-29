@@ -165,6 +165,12 @@ KeSetEvent(IN PKEVENT Event,
     LONG PreviousState;
     PKTHREAD Thread;
     ASSERT_EVENT(Event);
+    if (KeGetCurrentIrql() > DISPATCH_LEVEL)
+    {
+        PreviousState = Event->Header.SignalState;
+        Event->Header.SignalState = 1;
+        return PreviousState;
+    }
     ASSERT_IRQL_LESS_OR_EQUAL(DISPATCH_LEVEL);
 
     /*

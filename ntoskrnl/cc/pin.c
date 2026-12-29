@@ -56,7 +56,9 @@ CcpFindBcb(
             (Bcb->PFCB.MappedFileOffset.QuadPart + Bcb->PFCB.MappedLength) >=
             (FileOffset->QuadPart + Length))
         {
-            if ((Pinned && Bcb->PinCount > 0) || (!Pinned && Bcb->PinCount == 0))
+            /* Don't use the pin count here: it is 0 for a moment while a BCB goes
+             * from one owner to the next, and it would be taken for a map */
+            if (Pinned == Bcb->Pinned)
             {
                 Found = TRUE;
                 break;
@@ -103,6 +105,25 @@ CcpDereferenceBcb(
     }
 }
 
+/* Make sure that what the BCB covers is written to the disk some time */
+static
+VOID
+CcpMarkBcbDirty(
+    IN PINTERNAL_BCB Bcb)
+{
+    PROS_VACB Vacb = Bcb->Vacb;
+
+    /* Tell Mm */
+    MmMakeSegmentDirty(Vacb->SharedCacheMap->FileObject->SectionObjectPointer,
+                       Bcb->PFCB.MappedFileOffset.QuadPart,
+                       Bcb->PFCB.MappedLength);
+
+    if (!Vacb->Dirty)
+    {
+        CcRosMarkDirtyVacb(Vacb);
+    }
+}
+
 static
 PVOID
 CcpGetAppropriateBcb(
@@ -120,7 +141,7 @@ CcpGetAppropriateBcb(
     iBcb = ExAllocateFromNPagedLookasideList(&iBcbLookasideList);
     if (iBcb == NULL)
     {
-        CcRosReleaseVacb(SharedCacheMap, Vacb, FALSE, FALSE);
+        /* Caller still owns the VACB reference and releases it on NULL */
         return NULL;
     }
 
@@ -132,7 +153,27 @@ CcpGetAppropriateBcb(
     iBcb->Vacb = Vacb;
     iBcb->PinCount = 0;
     iBcb->RefCount = 1;
+    iBcb->Pinned = ToPin;
     ExInitializeResourceLite(&iBcb->Lock);
+
+    /*
+     * Pin the brand new BCB before publishing it. Its lock is not visible to
+     * anyone else yet, so this never blocks, and ERESOURCEs must not be
+     * acquired while holding the BCB spinlock (DISPATCH_LEVEL).
+     */
+    if (ToPin)
+    {
+        if (BooleanFlagOn(PinFlags, PIN_EXCLUSIVE))
+        {
+            Result = ExAcquireResourceExclusiveLite(&iBcb->Lock, TRUE);
+        }
+        else
+        {
+            Result = ExAcquireSharedStarveExclusive(&iBcb->Lock, TRUE);
+        }
+        ASSERT(Result);
+        iBcb->PinCount = 1;
+    }
 
     KeAcquireSpinLock(&SharedCacheMap->BcbSpinLock, &OldIrql);
 
@@ -148,18 +189,29 @@ CcpGetAppropriateBcb(
 
         if (ToPin)
         {
+            /* Drop the pin we took on the loser before deleting it */
+            ExReleaseResourceLite(&iBcb->Lock);
+            iBcb->PinCount = 0;
+
+            /*
+             * Pin the WINNER. Acquiring the loser's lock here (as before)
+             * bumped DupBcb->PinCount without owning DupBcb->Lock, so the
+             * later CcUnpinData asserted "Owner != NULL" in
+             * ExReleaseResourceForThreadLite and left the system at
+             * DISPATCH_LEVEL (seen under CEF/Steam writes on SMP + FAT).
+             */
             if (BooleanFlagOn(PinFlags, PIN_EXCLUSIVE))
             {
-                Result = ExAcquireResourceExclusiveLite(&iBcb->Lock, BooleanFlagOn(PinFlags, PIN_WAIT));
+                Result = ExAcquireResourceExclusiveLite(&DupBcb->Lock, BooleanFlagOn(PinFlags, PIN_WAIT));
             }
             else
             {
-                Result = ExAcquireSharedStarveExclusive(&iBcb->Lock, BooleanFlagOn(PinFlags, PIN_WAIT));
+                Result = ExAcquireSharedStarveExclusive(&DupBcb->Lock, BooleanFlagOn(PinFlags, PIN_WAIT));
             }
 
             if (Result)
             {
-                DupBcb->PinCount++;
+                InterlockedIncrement(&DupBcb->PinCount);
             }
             else
             {
@@ -168,13 +220,17 @@ CcpGetAppropriateBcb(
             }
         }
 
+        /*
+         * Delete the loser (its lock is no longer owned). If we return the
+         * winner, our VACB reference is redundant; if we return NULL, the
+         * caller releases it, so don't release it twice.
+         */
         if (DupBcb != NULL)
         {
-            /* Delete the loser */
             CcRosReleaseVacb(SharedCacheMap, Vacb, FALSE, FALSE);
-            ExDeleteResourceLite(&iBcb->Lock);
-            ExFreeToNPagedLookasideList(&iBcbLookasideList, iBcb);
         }
+        ExDeleteResourceLite(&iBcb->Lock);
+        ExFreeToNPagedLookasideList(&iBcbLookasideList, iBcb);
 
         /* Return the winner - no need to update buffer address, it's
          * relative to the VACB, which is unchanged.
@@ -184,22 +240,6 @@ CcpGetAppropriateBcb(
     /* Nope, insert ourselves */
     else
     {
-        if (ToPin)
-        {
-            iBcb->PinCount++;
-
-            if (BooleanFlagOn(PinFlags, PIN_EXCLUSIVE))
-            {
-                Result = ExAcquireResourceExclusiveLite(&iBcb->Lock, BooleanFlagOn(PinFlags, PIN_WAIT));
-            }
-            else
-            {
-                Result = ExAcquireSharedStarveExclusive(&iBcb->Lock, BooleanFlagOn(PinFlags, PIN_WAIT));
-            }
-
-            ASSERT(Result);
-        }
-
         InsertTailList(&SharedCacheMap->BcbList, &iBcb->BcbEntry);
         KeReleaseSpinLock(&SharedCacheMap->BcbSpinLock, OldIrql);
     }
@@ -253,7 +293,7 @@ CcpPinData(
             return FALSE;
         }
 
-        NewBcb->PinCount++;
+        InterlockedIncrement(&NewBcb->PinCount);
     }
     else
     {
@@ -551,19 +591,12 @@ CcSetDirtyPinnedData (
     IN PLARGE_INTEGER Lsn)
 {
     PINTERNAL_BCB iBcb = CONTAINING_RECORD(Bcb, INTERNAL_BCB, PFCB);
-    PROS_VACB Vacb = iBcb->Vacb;
 
     CCTRACE(CC_API_DEBUG, "Bcb=%p Lsn=%p\n", Bcb, Lsn);
 
-    /* Tell Mm */
-    MmMakeSegmentDirty(Vacb->SharedCacheMap->FileObject->SectionObjectPointer,
-                       iBcb->PFCB.MappedFileOffset.QuadPart,
-                       iBcb->PFCB.MappedLength);
-
-    if (!Vacb->Dirty)
-    {
-        CcRosMarkDirtyVacb(Vacb);
-    }
+    /* The owner can still change the data until it unpins it */
+    iBcb->Dirty = TRUE;
+    CcpMarkBcbDirty(iBcb);
 }
 
 
@@ -592,10 +625,22 @@ CcUnpinDataForThread (
 
     CCTRACE(CC_API_DEBUG, "Bcb=%p ResourceThreadId=%lu\n", Bcb, ResourceThreadId);
 
-    if (iBcb->PinCount != 0)
+    if (iBcb->Pinned)
     {
+        /*
+         * File systems call CcSetDirtyPinnedData first and change the data
+         * later. In Windows nothing is written until the data is unpinned;
+         * here the lazy writer does not wait, and it may have written the page
+         * and marked it clean in between. Mark it again, now that the change
+         * is there, or it would never get to the disk.
+         */
+        if (iBcb->Dirty)
+        {
+            CcpMarkBcbDirty(iBcb);
+        }
+
+        InterlockedDecrement(&iBcb->PinCount);
         ExReleaseResourceForThreadLite(&iBcb->Lock, ResourceThreadId);
-        iBcb->PinCount--;
     }
 
     CcpDereferenceBcb(iBcb->Vacb->SharedCacheMap, iBcb);
@@ -611,9 +656,13 @@ CcRepinBcb (
 {
     PINTERNAL_BCB iBcb = CONTAINING_RECORD(Bcb, INTERNAL_BCB, PFCB);
 
+    KIRQL OldIrql;
+
     CCTRACE(CC_API_DEBUG, "Bcb=%p\n", Bcb);
 
+    KeAcquireSpinLock(&iBcb->Vacb->SharedCacheMap->BcbSpinLock, &OldIrql);
     iBcb->RefCount++;
+    KeReleaseSpinLock(&iBcb->Vacb->SharedCacheMap->BcbSpinLock, OldIrql);
 }
 
 /*

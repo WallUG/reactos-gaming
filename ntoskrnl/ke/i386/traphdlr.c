@@ -482,7 +482,7 @@ KiTrap02Handler(VOID)
     Process = Thread->ApcState.Process;
 
     /* Save data usually not present in the TSS */
-    Tss->CR3 = Process->DirectoryTableBase[0];
+    Tss->CR3 = Process->DirectoryTableBase;
     Tss->IoMapBase = Process->IopmOffset;
     Tss->LDT = Process->LdtDescriptor.LimitLow ? KGDT_LDT : 0;
 
@@ -580,6 +580,8 @@ KiTrap02Handler(VOID)
     /* Handled, return from interrupt */
 }
 
+NT6_DIAG_TRAP Nt6DiagTrap[MAXIMUM_PROCESSORS];
+
 DECLSPEC_NORETURN
 VOID
 FASTCALL
@@ -587,6 +589,16 @@ KiTrap03Handler(IN PKTRAP_FRAME TrapFrame)
 {
     /* Save trap frame */
     KiEnterTrap(TrapFrame);
+
+    {
+        ULONG Cpu = KeGetCurrentProcessorNumber();
+        Nt6DiagTrap[Cpu].Count3++;
+        Nt6DiagTrap[Cpu].Eip3 = TrapFrame->Eip;
+        Nt6DiagTrap[Cpu].Cs3 = TrapFrame->SegCs;
+        Nt6DiagTrap[Cpu].Prev3 = ((TrapFrame->SegCs & MODE_MASK) == KernelMode) ?
+                                 *(PUCHAR)(TrapFrame->Eip - 1) : 0xEE;
+        Nt6DiagTrap[Cpu].Thread3 = (ULONG_PTR)KeGetCurrentThread();
+    }
 
     /* Continue with the common handler */
     KiDebugHandler(TrapFrame, BREAKPOINT_BREAK, 0, 0);
@@ -873,7 +885,7 @@ KiTrap08Handler(VOID)
     Process = Thread->ApcState.Process;
 
     /* Save data usually not present in the TSS */
-    Tss->CR3 = Process->DirectoryTableBase[0];
+    Tss->CR3 = Process->DirectoryTableBase;
     Tss->IoMapBase = Process->IopmOffset;
     Tss->LDT = Process->LdtDescriptor.LimitLow ? KGDT_LDT : 0;
 
@@ -960,6 +972,8 @@ KiTrap0CHandler(IN PKTRAP_FRAME TrapFrame)
 }
 
 /* DECLSPEC_NORETURN VOID FASTCALL KiTrap0DHandler(IN PKTRAP_FRAME); */
+KDBG_FAULT_INFO KdbgLastFaultInfo;
+
 DECLSPEC_NORETURN VOID FASTCALL KiTrap0EHandler(IN PKTRAP_FRAME);
 
 DECLSPEC_NORETURN
@@ -1288,15 +1302,20 @@ KiCheckForSListFault(PKTRAP_FRAME TrapFrame)
         ULARGE_INTEGER SListHeader;
         PVOID ResumeAddress;
 
-        /* Sanity check that the assembly is correct:
-           This must be mov ebx, [eax]
-           Followed by cmpxchg8b [ebp] */
-        ASSERT((((UCHAR*)TrapFrame->Eip)[0] == 0x8B) &&
-               (((UCHAR*)TrapFrame->Eip)[1] == 0x18) &&
-               (((UCHAR*)TrapFrame->Eip)[2] == 0x0F) &&
-               (((UCHAR*)TrapFrame->Eip)[3] == 0xC7) &&
-               (((UCHAR*)TrapFrame->Eip)[4] == 0x4D) &&
-               (((UCHAR*)TrapFrame->Eip)[5] == 0x00));
+        if (TrapFrame->Eip < 0x10000)
+            return FALSE;
+        {
+            PUCHAR Bytes = (PUCHAR)TrapFrame->Eip;
+            BOOLEAN IsMp = (Bytes[0] == 0x8B) && (Bytes[1] == 0x18) &&
+                           (Bytes[2] == 0xF0) && (Bytes[3] == 0x0F) &&
+                           (Bytes[4] == 0xC7) && (Bytes[5] == 0x4D) &&
+                           (Bytes[6] == 0x00);
+            BOOLEAN IsUp = (Bytes[0] == 0x8B) && (Bytes[1] == 0x18) &&
+                           (Bytes[2] == 0x0F) && (Bytes[3] == 0xC7) &&
+                           (Bytes[4] == 0x4D) && (Bytes[5] == 0x00);
+            if (!IsMp && !IsUp)
+                return FALSE;
+        }
 
         /* Check if this is a user fault */
         if (TrapFrame->Eip == (ULONG_PTR)KeUserPopEntrySListFault)
@@ -1320,18 +1339,32 @@ KiCheckForSListFault(PKTRAP_FRAME TrapFrame)
         }
         else
         {
-            SListHeader = *(PULARGE_INTEGER)TrapFrame->Ebp;
+            /* EBP apunta a la cabecera de la lista: si el fallo ha
+               corrompido la pila (o la propia lista), leerla aqui
+               provocaria un doble fallo y se perderia la traza del fallo
+               original. Se protege igual que la rama de usuario. */
+            _SEH2_TRY
+            {
+                SListHeader = *(PULARGE_INTEGER)TrapFrame->Ebp;
+            }
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            {
+                /* La cabecera de la lista no es valida: no es un fallo de
+                   S-List, que lo atienda el manejador de acceso. */
+                return FALSE;
+            }
+            _SEH2_END;
             ResumeAddress = ExpInterlockedPopEntrySListResume;
         }
 
         /* Check if either the Next pointer or the Sequence member in the
            S-List-header has changed. If any of these has changed, we restart
-           the operation. Otherwise we only have a bogus pointer and let the
-           page fault handler deal with it. */
+           the operation silently (normal SMP lock-free race). Otherwise we
+           have a real bogus pointer: dump the diagnostic before faulting. */
         if ((SListHeader.LowPart != TrapFrame->Eax) ||
             (SListHeader.HighPart != TrapFrame->Edx))
         {
-            DPRINT1("*** Got an S-List-Fault ***\n");
+            DPRINT("*** Got an S-List-Fault ***\n");
             KeGetCurrentThread()->SListFaultCount++;
 
             /* Restart the operation */
@@ -1339,6 +1372,13 @@ KiCheckForSListFault(PKTRAP_FRAME TrapFrame)
 
             return TRUE;
         }
+
+        /* If SListHeader did not change, the top entry in a paged lookaside
+         * list is simply paged out: return FALSE without serial output inside
+         * the trap handler so MmAccessFault can page it in cleanly. */
+        DPRINT("S-List paged-entry fault: EIP=%p EBP=%p EAX=%p EDX=%p\n",
+               (PVOID)TrapFrame->Eip, (PVOID)TrapFrame->Ebp,
+               (PVOID)TrapFrame->Eax, (PVOID)TrapFrame->Edx);
     }
 
     return FALSE;
@@ -1352,6 +1392,25 @@ KiTrap0EHandler(IN PKTRAP_FRAME TrapFrame)
     PKTHREAD Thread;
     ULONG_PTR Cr2;
     NTSTATUS Status;
+
+    /* Se guardan los registros del fallo. No se imprime nada aqui: este es
+       el manejador de excepciones del kernel, y la salida por el puerto
+       serie rompe el contexto de excepciones, con lo que el sistema no
+       arranca. El volcado se hace despues, en el bugcheck.
+
+       Se capturan aqui, en el trap, porque es el unico sitio donde el
+       trap frame esta intacto: despues, el gestor de memoria puede
+       bugchequear por su cuenta (PAGE_FAULT_IN_NONPAGED_AREA) sin pasar
+       por la excepcion, y ahi ya no hay ningun volcado que hacer. */
+    KdbgLastFaultInfo.Valid = TRUE;
+    KdbgLastFaultInfo.Eip = (ULONG)TrapFrame->Eip;
+    KdbgLastFaultInfo.Eax = (ULONG)TrapFrame->Eax;
+    KdbgLastFaultInfo.Ebx = (ULONG)TrapFrame->Ebx;
+    KdbgLastFaultInfo.Ecx = (ULONG)TrapFrame->Ecx;
+    KdbgLastFaultInfo.Edx = (ULONG)TrapFrame->Edx;
+    KdbgLastFaultInfo.Esp = (ULONG)TrapFrame->HardwareEsp;
+    KdbgLastFaultInfo.ErrCode = (ULONG)TrapFrame->ErrCode;
+    KdbgLastFaultInfo.Cr2 = (ULONG)__readcr2();
 
     /* Save trap frame */
     KiEnterTrap(TrapFrame);
@@ -1673,7 +1732,7 @@ KiCallbackReturnHandler(IN PKTRAP_FRAME TrapFrame)
     NTSTATUS Status;
 
     /* Save the SEH chain, NtCallbackReturn will restore this */
-    TrapFrame->ExceptionList = KeGetPcr()->NtTib.ExceptionList;
+    TrapFrame->ExceptionList = KiTrapGetExceptionList();
 
     /* Set thread fields */
     Thread = KeGetCurrentThread();
@@ -1715,6 +1774,13 @@ KiDebugServiceHandler(IN PKTRAP_FRAME TrapFrame)
 {
     /* Save trap frame */
     KiEnterTrap(TrapFrame);
+
+    {
+        ULONG Cpu = KeGetCurrentProcessorNumber();
+        Nt6DiagTrap[Cpu].Count2d++;
+        Nt6DiagTrap[Cpu].Eip2d = TrapFrame->Eip;
+        Nt6DiagTrap[Cpu].Service2d = TrapFrame->Eax;
+    }
 
     /* Increment EIP to skip the INT3 instruction */
     TrapFrame->Eip++;

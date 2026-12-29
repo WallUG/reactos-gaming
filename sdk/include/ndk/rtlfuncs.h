@@ -2728,6 +2728,23 @@ RtlCreateProcessParameters (
 NTSYSAPI
 NTSTATUS
 NTAPI
+RtlCreateProcessParametersEx (
+    _Out_ PRTL_USER_PROCESS_PARAMETERS *ProcessParameters,
+    _In_ PUNICODE_STRING ImagePathName,
+    _In_opt_ PUNICODE_STRING DllPath,
+    _In_opt_ PUNICODE_STRING CurrentDirectory,
+    _In_opt_ PUNICODE_STRING CommandLine,
+    _In_opt_ PWSTR Environment,
+    _In_opt_ PUNICODE_STRING WindowTitle,
+    _In_opt_ PUNICODE_STRING DesktopInfo,
+    _In_opt_ PUNICODE_STRING ShellInfo,
+    _In_opt_ PUNICODE_STRING RuntimeInfo,
+    _In_ ULONG Flags
+);
+
+NTSYSAPI
+NTSTATUS
+NTAPI
 RtlCreateUserProcess(
     _In_ PUNICODE_STRING ImageFileName,
     _In_ ULONG Attributes,
@@ -3008,6 +3025,16 @@ NTSYSAPI
 BOOLEAN
 NTAPI
 RtlDosPathNameToNtPathName_U(
+    _In_opt_z_ PCWSTR DosPathName,
+    _Out_ PUNICODE_STRING NtPathName,
+    _Out_opt_ PCWSTR *NtFileNamePart,
+    _Out_opt_ PRTL_RELATIVE_NAME_U DirectoryInfo
+);
+
+NTSYSAPI
+NTSTATUS
+NTAPI
+RtlDosPathNameToNtPathName_U_WithStatus(
     _In_opt_z_ PCWSTR DosPathName,
     _Out_ PUNICODE_STRING NtPathName,
     _Out_opt_ PCWSTR *NtFileNamePart,
@@ -3951,6 +3978,12 @@ NTSYSAPI
 ULONG
 NTAPI
 RtlGetNtGlobalFlags(VOID);
+
+NTSYSAPI
+VOID
+NTAPI
+RtlGetNtDdiVersion(
+    _Out_ PULONG Version);
 
 _Success_(return!=NULL)
 NTSYSAPI

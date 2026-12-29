@@ -61,7 +61,7 @@ FxPoxInterface::StateCallback(
                        Component,
                        State);
     } else {
-        PoFxCompleteIdleState(pThis->m_PoHandle, Component);
+        FxLibraryGlobals.PoxCompleteIdleState(pThis->m_PoHandle, Component);
     }
 }
 
@@ -175,7 +175,7 @@ FxPoxInterface::ComponentIdleCallback(
         // need to take here. We power down the device only when we get the
         // device-power-not-required event.
         //
-        PoFxCompleteIdleCondition(pThis->m_PoHandle, Component);
+        FxLibraryGlobals.PoxCompleteIdleCondition(pThis->m_PoHandle, Component);
     }
     return;
 }
@@ -201,7 +201,7 @@ FxPoxInterface::PowerNotRequiredCallback(
 
     pThis = (FxPoxInterface*) Context;
     pThis->PowerNotRequiredCallbackWorker(TRUE /* InvokedFromPoxCallback */);
-    PoFxCompleteDevicePowerNotRequired(pThis->m_PoHandle);
+    FxLibraryGlobals.PoxCompleteDevicePowerNotRequired(pThis->m_PoHandle);
     return;
 }
 
@@ -364,10 +364,12 @@ FxPoxInterface::PoxRegisterDevice(
                       sizeof(poxDevice.Components[0]));
     }
 
-    //
-    // Register with the power framework
-    //
-    status = PoFxRegisterDevice(
+    if (NULL == FxLibraryGlobals.PoxRegisterDevice) {
+        status = STATUS_NOT_SUPPORTED;
+        goto exit;
+    }
+
+    status = FxLibraryGlobals.PoxRegisterDevice(
                 m_PkgPnp->GetDevice()->GetPhysicalDevice(),
                 &poxDevice,
                 &(m_PoHandle)
@@ -396,7 +398,7 @@ FxPoxInterface::PoxStartDevicePowerManagement(
     VOID
     )
 {
-    PoFxStartDevicePowerManagement(m_PoHandle);
+    FxLibraryGlobals.PoxStartDevicePowerManagement(m_PoHandle);
 }
 
 
@@ -405,7 +407,7 @@ FxPoxInterface::PoxUnregisterDevice(
     VOID
     )
 {
-    PoFxUnregisterDevice(m_PoHandle);
+    FxLibraryGlobals.PoxUnregisterDevice(m_PoHandle);
 }
 
 
@@ -414,13 +416,9 @@ FxPoxInterface::PoxActivateComponent(
     VOID
     )
 {
-    //
-    // We only support single component and don't
-    // need to set any flags
-    //
-    PoFxActivateComponent(m_PoHandle,
-                          0, //component
-                          0  //flags
+    FxLibraryGlobals.PoxActivateComponent(m_PoHandle,
+                          0,
+                          0
                           );
 }
 
@@ -430,13 +428,9 @@ FxPoxInterface::PoxIdleComponent(
     VOID
     )
 {
-    //
-    // We only support single component and don't
-    // need to set any flags
-    //
-    PoFxIdleComponent(m_PoHandle,
-                      0, //component
-                      0  //flags
+    FxLibraryGlobals.PoxIdleComponent(m_PoHandle,
+                      0,
+                      0
                       );
 }
 
@@ -446,7 +440,7 @@ FxPoxInterface::PoxReportDevicePoweredOn(
     VOID
     )
 {
-    PoFxReportDevicePoweredOn(m_PoHandle);
+    FxLibraryGlobals.PoxReportDevicePoweredOn(m_PoHandle);
 }
 
 
@@ -455,6 +449,6 @@ FxPoxInterface::PoxSetDeviceIdleTimeout(
     __in ULONGLONG IdleTimeout
     )
 {
-    PoFxSetDeviceIdleTimeout(m_PoHandle, IdleTimeout);
+    FxLibraryGlobals.PoxSetDeviceIdleTimeout(m_PoHandle, IdleTimeout);
 }
 

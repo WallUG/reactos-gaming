@@ -45,9 +45,13 @@
  * add support for other transport mediums */
 #define TCP_MSS                         1460
 
-#define TCP_WND                         0xFFFF
+#define LWIP_WND_SCALE                  1
+#define TCP_RCV_SCALE                   2
+#define TCP_WND                         (4 * 0xFFFF)
 
-#define TCP_SND_BUF                     TCP_WND
+#define TCP_SND_BUF                     0xFFFF
+
+#define LWIP_TCP_SACK_OUT               1
 
 #define TCP_MAXRTX                      8
 

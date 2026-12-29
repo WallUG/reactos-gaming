@@ -355,7 +355,7 @@ NTSTATUS GZCALL StartDevice
     //
     if (NT_SUCCESS (ntStatus))
     {
-#if (NTDDI_VERSION >= NTDDI_VISTA)
+#if AC97_USE_WAVERT
         ntStatus = InstallSubdevice (DeviceObject,
                                      Irp,
                                      L"Wave",
@@ -402,7 +402,7 @@ NTSTATUS GZCALL StartDevice
 #endif
 
 
-#if (NTDDI_VERSION >= NTDDI_VISTA)
+#if AC97_USE_WAVERT
         }
 #endif
         // print error message.

@@ -33,33 +33,22 @@
 #include "wingdi.h"
 #include "winuser.h"
 #include "dwmapi.h"
+#include "dwmapi_shared.h"
 #include "wine/debug.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(dwmapi);
-
 
 /**********************************************************************
  *           DwmIsCompositionEnabled         (DWMAPI.@)
  */
 HRESULT WINAPI DwmIsCompositionEnabled(BOOL *enabled)
 {
-
-#ifdef __REACTOS__
-    RTL_OSVERSIONINFOW version;
-#else
-    RTL_OSVERSIONINFOEXW version;
-#endif
-
     TRACE("%p\n", enabled);
 
     if (!enabled)
         return E_INVALIDARG;
 
-    *enabled = FALSE;
-    version.dwOSVersionInfoSize = sizeof(version);
-    if (!RtlGetVersion(&version))
-        *enabled = (version.dwMajorVersion > 6 || (version.dwMajorVersion == 6 && version.dwMinorVersion >= 3));
-
+    *enabled = DwmSharedCompositionIsEnabled();
     return S_OK;
 }
 
@@ -68,9 +57,8 @@ HRESULT WINAPI DwmIsCompositionEnabled(BOOL *enabled)
  */
 HRESULT WINAPI DwmEnableComposition(UINT uCompositionAction)
 {
-    FIXME("(%d) stub\n", uCompositionAction);
-
-    return S_OK;
+    TRACE("(%u)\n", uCompositionAction);
+    return DwmSharedCompositionSet(uCompositionAction);
 }
 
 /**********************************************************************
@@ -206,7 +194,9 @@ BOOL WINAPI DwmDefWindowProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam, 
  */
 HRESULT WINAPI DwmGetWindowAttribute(HWND hwnd, DWORD attribute, PVOID pv_attribute, DWORD size)
 {
-    FIXME("(%p %ld %p %ld) stub\n", hwnd, attribute, pv_attribute, size);
+    static BOOL once;
+
+    if (!once++) FIXME("(%p %ld %p %ld) stub\n", hwnd, attribute, pv_attribute, size);
 
     return E_NOTIMPL;
 }
@@ -229,7 +219,7 @@ static int get_display_frequency(void)
     memset(&mode, 0, sizeof(mode));
     mode.dmSize = sizeof(mode);
     ret = EnumDisplaySettingsExW(NULL, ENUM_CURRENT_SETTINGS, &mode, 0);
-    if (ret && mode.dmFields & DM_DISPLAYFREQUENCY && mode.dmDisplayFrequency)
+    if (ret && (mode.dmFields & DM_DISPLAYFREQUENCY) && mode.dmDisplayFrequency > 1)
     {
         return mode.dmDisplayFrequency;
     }

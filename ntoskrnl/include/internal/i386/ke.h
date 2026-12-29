@@ -355,6 +355,10 @@ KeRegisterInterruptHandler(IN ULONG Vector,
     Pcr->IDT[Entry].Offset = (USHORT)Address;
 }
 
+PKIDTENTRY
+NTAPI
+KiGetApIdt(IN ULONG Cpu);
+
 //
 // Returns the registered interrupt handler for a given IDT vector
 //
@@ -413,8 +417,9 @@ FORCEINLINE
 PRKTHREAD
 KeGetCurrentThread(VOID)
 {
-    /* Return the current thread */
-    return ((PKIPCR)KeGetPcr())->PrcbData.CurrentThread;
+    /* Read it with one instruction. Getting the PCR first and the thread later
+     * returns the thread of another processor if this one moves in between */
+    return (PRKTHREAD)__readfsdword(FIELD_OFFSET(KIPCR, PrcbData.CurrentThread));
 }
 
 FORCEINLINE

@@ -693,7 +693,7 @@ AfdStreamSocketSuperConnect(
         return UnlockAndMaybeComplete(FCB, STATUS_NO_MEMORY, Irp, 0);
 
     AFD_DbgPrint(MID_TRACE,("Connect request:\n"));
-#if DBG
+#if 0
     OskitDumpBuffer((PCHAR)ConnectReq,
                     IrpSp->Parameters.DeviceIoControl.InputBufferLength);
 #endif

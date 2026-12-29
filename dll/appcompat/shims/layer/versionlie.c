@@ -96,6 +96,75 @@ BOOL FakeVersion(LPOSVERSIONINFOEXA pResult, VersionLieInfo* pFake)
 
 typedef BOOL(WINAPI* GETVERSIONEXAPROC)(LPOSVERSIONINFOEXA);
 
+static BOOL VersionLieCompare(ULONG Condition, ULONG Current, ULONG Wanted)
+{
+    switch (Condition)
+    {
+        case VER_EQUAL:         return Current == Wanted;
+        case VER_GREATER:       return Current > Wanted;
+        case VER_GREATER_EQUAL: return Current >= Wanted;
+        case VER_LESS:          return Current < Wanted;
+        case VER_LESS_EQUAL:    return Current <= Wanted;
+        default:                return FALSE;
+    }
+}
+
+#define VERSION_LIE_CONDITION(Mask, Index) ((ULONG)(((Mask) >> ((Index) * 3)) & 7))
+
+/* Evaluates VerifyVersionInfo against the faked version; returns TRUE when the request is satisfied */
+static BOOL VersionLieVerify(VersionLieInfo* pFake, const OSVERSIONINFOEXW* pWanted, DWORD dwTypeMask, DWORDLONG dwlConditionMask)
+{
+    OSVERSIONINFOEXW Real = { sizeof(Real) };
+    ULONG Current[4], Wanted[4], Index[4];
+    DWORD Flags[4] = { VER_MAJORVERSION, VER_MINORVERSION, VER_SERVICEPACKMAJOR, VER_SERVICEPACKMINOR };
+    BOOL Result = TRUE, Next = TRUE;
+    ULONG i;
+
+    if (!GetVersionExW((LPOSVERSIONINFOW)&Real))
+        return FALSE;
+
+    if (dwTypeMask & VER_PRODUCT_TYPE)
+    {
+        if (!VersionLieCompare(VERSION_LIE_CONDITION(dwlConditionMask, 7), Real.wProductType, pWanted->wProductType))
+            return FALSE;
+    }
+    if (dwTypeMask & VER_SUITENAME)
+    {
+        ULONG Condition = VERSION_LIE_CONDITION(dwlConditionMask, 6);
+        if (Condition == VER_AND && (Real.wSuiteMask & pWanted->wSuiteMask) != pWanted->wSuiteMask)
+            return FALSE;
+        if (Condition == VER_OR && !(Real.wSuiteMask & pWanted->wSuiteMask) && pWanted->wSuiteMask)
+            return FALSE;
+    }
+    if (dwTypeMask & VER_PLATFORMID)
+    {
+        if (!VersionLieCompare(VERSION_LIE_CONDITION(dwlConditionMask, 3), pFake->dwPlatformId, pWanted->dwPlatformId))
+            return FALSE;
+    }
+    if (dwTypeMask & VER_BUILDNUMBER)
+    {
+        if (!VersionLieCompare(VERSION_LIE_CONDITION(dwlConditionMask, 2), pFake->dwBuildNumber, pWanted->dwBuildNumber))
+            return FALSE;
+    }
+
+    Current[0] = pFake->dwMajorVersion;     Wanted[0] = pWanted->dwMajorVersion;     Index[0] = 1;
+    Current[1] = pFake->dwMinorVersion;     Wanted[1] = pWanted->dwMinorVersion;     Index[1] = 0;
+    Current[2] = pFake->wServicePackMajor;  Wanted[2] = pWanted->wServicePackMajor;  Index[2] = 5;
+    Current[3] = pFake->wServicePackMinor;  Wanted[3] = pWanted->wServicePackMinor;  Index[3] = 4;
+
+    for (i = 0; i < 4 && Next; i++)
+    {
+        ULONG Condition;
+
+        if (!(dwTypeMask & Flags[i]))
+            continue;
+        Condition = VERSION_LIE_CONDITION(dwlConditionMask, Index[i]);
+        Result = VersionLieCompare(Condition, Current[i], Wanted[i]);
+        Next = (Current[i] == Wanted[i]) && Condition >= VER_EQUAL && Condition <= VER_LESS_EQUAL;
+    }
+    return Result;
+}
+
 
 #define SHIM_NS         Win95VersionLie
 #include <setup_shim.inl>

@@ -69,6 +69,7 @@ NtDeleteObjectAuditAlarm 3
 NtDeleteValueKey 2
 NtDeviceIoControlFile 10
 NtDisplayString 1
+NtDrawText 1
 NtDuplicateObject 7
 NtDuplicateToken 6
 NtEnumerateBootEntries 2

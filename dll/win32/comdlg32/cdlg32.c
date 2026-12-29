@@ -153,8 +153,6 @@ DWORD WINAPI CommDlgExtendedError(void)
 	  return 0; /* we never set an error, so there isn't one */
 }
 
-#ifndef __REACTOS__ /* Win 7 */
-
 /*************************************************************************
  * Implement the CommDlg32 class factory
  *
@@ -259,13 +257,55 @@ HRESULT WINAPI DllGetClassObject(REFCLSID rclsid, REFIID riid, void **ppv)
     return CLASS_E_CLASSNOTAVAILABLE;
 }
 
+#ifdef __REACTOS__
+static HRESULT register_itemdlg_clsid(LPCWSTR clsid_str, LPCWSTR desc)
+{
+    WCHAR key_path[128];
+    HKEY hKey = NULL, hInproc = NULL;
+    LONG res;
+    static const WCHAR dll_name[] = L"comdlg32.dll";
+    static const WCHAR thread_model[] = L"Apartment";
+
+    wsprintfW(key_path, L"CLSID\\%s", clsid_str);
+    res = RegCreateKeyExW(HKEY_CLASSES_ROOT, key_path, 0, NULL, 0, KEY_WRITE, NULL, &hKey, NULL);
+    if (res != ERROR_SUCCESS)
+        return HRESULT_FROM_WIN32(res);
+
+    RegSetValueExW(hKey, NULL, 0, REG_SZ, (const BYTE *)desc, (lstrlenW(desc) + 1) * sizeof(WCHAR));
+
+    res = RegCreateKeyExW(hKey, L"InprocServer32", 0, NULL, 0, KEY_WRITE, NULL, &hInproc, NULL);
+    if (res == ERROR_SUCCESS)
+    {
+        RegSetValueExW(hInproc, NULL, 0, REG_SZ, (const BYTE *)dll_name, sizeof(dll_name));
+        RegSetValueExW(hInproc, L"ThreadingModel", 0, REG_SZ, (const BYTE *)thread_model, sizeof(thread_model));
+        RegCloseKey(hInproc);
+    }
+
+    RegCloseKey(hKey);
+    return HRESULT_FROM_WIN32(res);
+}
+
+static void unregister_itemdlg_clsid(LPCWSTR clsid_str)
+{
+    WCHAR key_path[128];
+    wsprintfW(key_path, L"CLSID\\%s\\InprocServer32", clsid_str);
+    RegDeleteKeyW(HKEY_CLASSES_ROOT, key_path);
+    wsprintfW(key_path, L"CLSID\\%s", clsid_str);
+    RegDeleteKeyW(HKEY_CLASSES_ROOT, key_path);
+}
+#endif
+
 /***********************************************************************
  *          DllRegisterServer (COMMDLG32.@)
  */
 HRESULT WINAPI DllRegisterServer(void)
 {
 #ifdef __REACTOS__
-    return E_FAIL; // FIXME: __wine_register_resources(COMDLG32_hInstance);
+    HRESULT hr;
+    hr = register_itemdlg_clsid(L"{DC1C5A9C-E88A-4DDE-A5A1-60F82A20AEF7}", L"File Open Dialog");
+    if (FAILED(hr))
+        return hr;
+    return register_itemdlg_clsid(L"{C0B4E2F3-BA21-4773-8DBA-335EC946EB8B}", L"File Save Dialog");
 #else
     return __wine_register_resources(COMDLG32_hInstance);
 #endif
@@ -277,10 +317,10 @@ HRESULT WINAPI DllRegisterServer(void)
 HRESULT WINAPI DllUnregisterServer(void)
 {
 #ifdef __REACTOS__
-    return E_FAIL; // FIXME: __wine_unregister_resources(COMDLG32_hInstance);
+    unregister_itemdlg_clsid(L"{DC1C5A9C-E88A-4DDE-A5A1-60F82A20AEF7}");
+    unregister_itemdlg_clsid(L"{C0B4E2F3-BA21-4773-8DBA-335EC946EB8B}");
+    return S_OK;
 #else
     return __wine_unregister_resources(COMDLG32_hInstance);
 #endif
 }
-
-#endif /* Win 7 */

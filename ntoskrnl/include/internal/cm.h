@@ -330,8 +330,9 @@ typedef struct _CM_NOTIFY_BLOCK
     PCM_KEY_CONTROL_BLOCK KeyControlBlock;
     PCM_KEY_BODY KeyBody;
     ULONG Filter:29;
-    ULONG WatchTree:30;
-    ULONG NotifyPending:31;
+    ULONG Slave:1;
+    ULONG WatchTree:1;
+    ULONG NotifyPending:1;
 } CM_NOTIFY_BLOCK, *PCM_NOTIFY_BLOCK;
 
 //
@@ -522,6 +523,40 @@ CmpAssignSecurityDescriptor(
     IN PSECURITY_DESCRIPTOR SecurityDescriptor
 );
 
+NTSTATUS
+NTAPI
+CmpGetNewKeySecurity(
+    _In_ PCM_KEY_CONTROL_BLOCK ParentKcb,
+    _In_ PACCESS_STATE AccessState,
+    _Out_ PSECURITY_DESCRIPTOR *Assigned
+);
+
+NTSTATUS
+NTAPI
+CmpCopyKeySecurity(
+    _In_ PHHIVE SourceHive,
+    _In_ HCELL_INDEX SourceCell,
+    _In_ PHHIVE DestinationHive,
+    _In_ HCELL_INDEX DestinationCell
+);
+
+NTSTATUS
+NTAPI
+CmpCheckCreateAccess(
+    _In_ PCM_KEY_CONTROL_BLOCK ParentKcb,
+    _In_ PACCESS_STATE AccessState,
+    _In_ KPROCESSOR_MODE AccessMode,
+    _In_ BOOLEAN CreateLink
+);
+
+NTSTATUS
+NTAPI
+CmpCheckOpenAccess(
+    _In_ PCM_KEY_CONTROL_BLOCK Kcb,
+    _Inout_ PACCESS_STATE AccessState,
+    _In_ KPROCESSOR_MODE AccessMode
+);
+
 //
 // Security Cache Functions
 //
@@ -535,6 +570,29 @@ VOID
 NTAPI
 CmpDestroySecurityCache(
     IN PCMHIVE Hive
+);
+
+PCM_KEY_SECURITY_CACHE
+NTAPI
+CmpLookupSecurityCache(
+    _In_ PCMHIVE Hive,
+    _In_ HCELL_INDEX Cell
+);
+
+PCM_KEY_SECURITY_CACHE
+NTAPI
+CmpGetSecurityCacheEntry(
+    _In_ PCMHIVE Hive,
+    _In_ HCELL_INDEX Cell
+);
+
+HCELL_INDEX
+NTAPI
+CmpFindSecurityCellByDescriptor(
+    _In_ PCMHIVE Hive,
+    _In_ HSTORAGE_TYPE StorageType,
+    _In_reads_bytes_(Length) PVOID Descriptor,
+    _In_ ULONG Length
 );
 
 //
@@ -632,20 +690,53 @@ CmpSetGlobalQuotaAllowed(
 //
 // Notification Routines
 //
+CODE_SEG("INIT")
+VOID
+NTAPI
+CmpInitNotify(
+    VOID
+);
+
 VOID
 NTAPI
 CmpReportNotify(
-    IN PCM_KEY_CONTROL_BLOCK Kcb,
-    IN PHHIVE Hive,
-    IN HCELL_INDEX Cell,
-    IN ULONG Filter
+    _In_ PCM_KEY_CONTROL_BLOCK Kcb,
+    _In_ ULONG Filter
 );
 
 VOID
 NTAPI
 CmpFlushNotify(
-    IN PCM_KEY_BODY KeyBody,
-    IN BOOLEAN LockHeld
+    _In_ PCM_KEY_BODY KeyBody
+);
+
+VOID
+NTAPI
+CmpFlushNotifiesOnHive(
+    _In_ PCMHIVE CmHive,
+    _In_opt_ PCM_KEY_CONTROL_BLOCK Kcb
+);
+
+VOID
+NTAPI
+CmNotifyRunDown(
+    _In_ PETHREAD Thread
+);
+
+NTSTATUS
+NTAPI
+CmNotifyChangeKey(
+    _In_ PCM_KEY_BODY KeyBody,
+    _In_opt_ PCM_KEY_BODY SlaveBody,
+    _In_opt_ PKEVENT Event,
+    _In_opt_ PIO_APC_ROUTINE ApcRoutine,
+    _In_opt_ PVOID ApcContext,
+    _In_ PIO_STATUS_BLOCK IoStatusBlock,
+    _In_ BOOLEAN Iosb32,
+    _In_ ULONG Filter,
+    _In_ BOOLEAN WatchTree,
+    _In_ BOOLEAN Asynchronous,
+    _In_ KPROCESSOR_MODE PreviousMode
 );
 
 CODE_SEG("INIT")
@@ -909,6 +1000,12 @@ CmpDelayDerefKeyControlBlock(
 
 VOID
 NTAPI
+CmpDrainDelayDerefKCBs(
+    VOID
+);
+
+VOID
+NTAPI
 CmpAddToDelayedClose(
     IN PCM_KEY_CONTROL_BLOCK Kcb,
     IN BOOLEAN LockHeldExclusively
@@ -1049,13 +1146,6 @@ NTAPI
 CmpReleaseTwoKcbLockByKey(
     IN ULONG ConvKey1,
     IN ULONG ConvKey2
-);
-
-VOID
-NTAPI
-CmpFlushNotifiesOnKeyBodyList(
-    IN PCM_KEY_CONTROL_BLOCK Kcb,
-    IN BOOLEAN LockHeld
 );
 
 //
@@ -1404,6 +1494,14 @@ NTAPI
 CmpSetVersionData(
     VOID
 );
+
+#ifdef BUILD_WOW64_ENABLED
+VOID
+NTAPI
+CmpInitializeWow64Registry(
+    VOID
+);
+#endif
 
 //
 // Driver List Routines

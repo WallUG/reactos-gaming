@@ -180,6 +180,31 @@ static BOOL build_filepathsW( const struct file_op *op, FILEPATHS_W *paths )
 
 
 /***********************************************************************
+ *            QUEUE_default_callback
+ *
+ * The callback used when the caller of a file queue does not provide one.
+ * The operations of the queue are done without notifying anything, and an
+ * error is not retried, because there is nobody to ask.
+ */
+static UINT CALLBACK QUEUE_default_callback(
+    void *context,
+    UINT notification,
+    UINT_PTR param1,
+    UINT_PTR param2)
+{
+    switch (notification)
+    {
+    case SPFILENOTIFY_DELETEERROR:
+    case SPFILENOTIFY_RENAMEERROR:
+    case SPFILENOTIFY_COPYERROR:
+        return FILEOP_ABORT;
+    default:
+        return FILEOP_DOIT;
+    }
+}
+
+
+/***********************************************************************
  *            QUEUE_callback_WtoA
  *
  * Map a file callback parameters from W to A and call the A callback.
@@ -952,6 +977,9 @@ BOOL WINAPI SetupCommitFileQueueA( HWND owner, HSPFILEQ queue, PSP_FILE_CALLBACK
 {
     struct callback_WtoA_context ctx;
 
+    if (!handler)
+        return SetupCommitFileQueueW( owner, queue, QUEUE_default_callback, NULL );
+
     ctx.orig_context = context;
     ctx.orig_handler = handler;
     return SetupCommitFileQueueW( owner, queue, QUEUE_callback_WtoA, &ctx );
@@ -1358,6 +1386,10 @@ BOOL WINAPI SetupCommitFileQueueW( HWND owner, HSPFILEQ handle, PSP_FILE_CALLBAC
 
     if (!queue->copy_queue.count && !queue->delete_queue.count && !queue->rename_queue.count)
         return TRUE;  /* nothing to do */
+
+    /* the callback is optional: without it the queue works without notifying
+       anything */
+    if (!handler) handler = QUEUE_default_callback;
 
     if (!handler( context, SPFILENOTIFY_STARTQUEUE, (UINT_PTR)owner, 0 )) return FALSE;
 

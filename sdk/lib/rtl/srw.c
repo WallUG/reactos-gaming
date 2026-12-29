@@ -1,316 +1,286 @@
 /*
- * COPYRIGHT:         See COPYING in the top level directory
- * PROJECT:           ReactOS system libraries
- * PURPOSE:           Slim Reader/Writer (SRW) Routines
- * PROGRAMMER:        Thomas Weidenmueller <w3seek@reactos.com>
- *
- * NOTES:             The algorithms used in this implementation
- *                    may be different from Vista's implementation.
- *                    Since applications should treat the RTL_SRWLOCK
- *                    structure as opaque data, it should not matter.
- *                    The algorithms are probably not as optimized.
+ * PROJECT:     ReactOS system libraries
+ * LICENSE:     GPL-3.0-or-later (https://spdx.org/licenses/GPL-3.0-or-later)
+ * PURPOSE:     Slim reader/writer (SRW) locks
+ * COPYRIGHT:   Copyright 2026 Ahmed ARIF <arif.ing@outlook.com>
+ *              Copyright 2026 ReactOS Gaming contributors
+ */
+
+/*
+ * The lock word holds the owners, and whether somebody waits. The waiters are
+ * in a queue of their own, outside the lock, each with a block in its stack:
+ * a release wakes one writer, or the readers that are first, and nobody else.
+ * Based on the LiberNT sources. The waits use the keyed event of the system,
+ * as NT 6.0 has no waits for an alert by thread id.
  */
 
 /* INCLUDES *****************************************************************/
 
 #include <rtl_vista.h>
+#include "park.h"
 
 #define NDEBUG
 #include <debug.h>
 
-/* FUNCTIONS *****************************************************************/
+/* DEFINITIONS **************************************************************/
 
-#ifdef _WIN64
-#define InterlockedBitTestAndSetPointer(ptr,val) InterlockedBitTestAndSet64((PLONGLONG)ptr,(LONGLONG)val)
-#define InterlockedAddPointer(ptr,val) InterlockedAdd64((PLONGLONG)ptr,(LONGLONG)val)
-#define InterlockedAndPointer(ptr,val) InterlockedAnd64((PLONGLONG)ptr,(LONGLONG)val)
-#define InterlockedOrPointer(ptr,val) InterlockedOr64((PLONGLONG)ptr,(LONGLONG)val)
-#define _ONE 1LL
-#else
-#define InterlockedBitTestAndSetPointer(ptr,val) InterlockedBitTestAndSet((PLONG)ptr,(LONG)val)
-#define InterlockedAddPointer(ptr,val) InterlockedAdd((PLONG)ptr,(LONG)val)
-#define InterlockedAndPointer(ptr,val) InterlockedAnd((PLONG)ptr,(LONG)val)
-#define InterlockedOrPointer(ptr,val) InterlockedOr((PLONG)ptr,(LONG)val)
-#define _ONE 1L
-#endif
+#define RTL_SRWLOCK_OWNED       ((LONG_PTR)0x1)
+#define RTL_SRWLOCK_CONTENDED   ((LONG_PTR)0x2)
+#define RTL_SRWLOCK_SHARED      ((LONG_PTR)0x4)
+#define RTL_SRWLOCK_BITS        4
+#define RTL_SRWLOCK_SHARED_ONE  ((LONG_PTR)1 << RTL_SRWLOCK_BITS)
 
-#define RTL_SRWLOCK_OWNED_BIT   0
-#define RTL_SRWLOCK_CONTENDED_BIT   1
-#define RTL_SRWLOCK_SHARED_BIT  2
-#define RTL_SRWLOCK_CONTENTION_LOCK_BIT 3
-#define RTL_SRWLOCK_OWNED   (_ONE << RTL_SRWLOCK_OWNED_BIT)
-#define RTL_SRWLOCK_CONTENDED   (_ONE << RTL_SRWLOCK_CONTENDED_BIT)
-#define RTL_SRWLOCK_SHARED  (_ONE << RTL_SRWLOCK_SHARED_BIT)
-#define RTL_SRWLOCK_CONTENTION_LOCK (_ONE << RTL_SRWLOCK_CONTENTION_LOCK_BIT)
-#define RTL_SRWLOCK_MASK    (RTL_SRWLOCK_OWNED | RTL_SRWLOCK_CONTENDED | \
-                             RTL_SRWLOCK_SHARED | RTL_SRWLOCK_CONTENTION_LOCK)
-#define RTL_SRWLOCK_BITS    4
+#define RTLP_SRWLOCK_SPIN_COUNT     1024
+#define RTLP_SRWLOCK_BUCKET_SPINS   64
+#define RTLP_SRWLOCK_BUCKET_YIELDS  16
+#define RTLP_SRWLOCK_BUCKET_COUNT   64
 
-typedef struct _RTLP_SRWLOCK_SHARED_WAKE
+typedef struct _RTLP_SRWLOCK_WAITER
 {
-    LONG Wake;
-    volatile struct _RTLP_SRWLOCK_SHARED_WAKE *Next;
-} volatile RTLP_SRWLOCK_SHARED_WAKE, *PRTLP_SRWLOCK_SHARED_WAKE;
-
-typedef struct _RTLP_SRWLOCK_WAITBLOCK
-{
-    /* SharedCount is the number of shared acquirers. */
-    LONG SharedCount;
-
-    /* Last points to the last wait block in the chain. The value
-       is only valid when read from the first wait block. */
-    volatile struct _RTLP_SRWLOCK_WAITBLOCK *Last;
-
-    /* Next points to the next wait block in the chain. */
-    volatile struct _RTLP_SRWLOCK_WAITBLOCK *Next;
-
-    union
-    {
-        /* Wake is only valid for exclusive wait blocks */
-        LONG Wake;
-        /* The wake chain is only valid for shared wait blocks */
-        struct
-        {
-            PRTLP_SRWLOCK_SHARED_WAKE SharedWakeChain;
-            PRTLP_SRWLOCK_SHARED_WAKE LastSharedWake;
-        };
-    };
-
+    LIST_ENTRY Link;
+    PRTL_SRWLOCK Lock;
+    struct _RTLP_SRWLOCK_WAITER *NextWake;
+    RTLP_PARK Park;
     BOOLEAN Exclusive;
-} volatile RTLP_SRWLOCK_WAITBLOCK, *PRTLP_SRWLOCK_WAITBLOCK;
+} RTLP_SRWLOCK_WAITER, *PRTLP_SRWLOCK_WAITER;
 
-
-static VOID
-NTAPI
-RtlpReleaseWaitBlockLockExclusive(IN OUT PRTL_SRWLOCK SRWLock,
-                                  IN PRTLP_SRWLOCK_WAITBLOCK FirstWaitBlock)
+typedef struct DECLSPEC_ALIGN(64) _RTLP_SRWLOCK_BUCKET
 {
-    PRTLP_SRWLOCK_WAITBLOCK Next;
-    LONG_PTR NewValue;
+    volatile LONG Lock;
+    LIST_ENTRY Waiters;
+} RTLP_SRWLOCK_BUCKET, *PRTLP_SRWLOCK_BUCKET;
 
-    /* NOTE: We're currently in an exclusive lock in contended mode. */
+static RTLP_SRWLOCK_BUCKET RtlpSrwLockBuckets[RTLP_SRWLOCK_BUCKET_COUNT];
 
-    Next = FirstWaitBlock->Next;
-    if (Next != NULL)
-    {
-        /* There's more blocks chained, we need to update the pointers
-           in the next wait block and update the wait block pointer. */
-        NewValue = (LONG_PTR)Next | RTL_SRWLOCK_OWNED | RTL_SRWLOCK_CONTENDED;
-        if (!FirstWaitBlock->Exclusive)
-        {
-            /* The next wait block has to be an exclusive lock! */
-            ASSERT(Next->Exclusive);
+C_ASSERT((RTLP_SRWLOCK_BUCKET_COUNT & (RTLP_SRWLOCK_BUCKET_COUNT - 1)) == 0);
 
-            /* Save the shared count */
-            Next->SharedCount = FirstWaitBlock->SharedCount;
+/* INTERNAL FUNCTIONS *******************************************************/
 
-            NewValue |= RTL_SRWLOCK_SHARED;
-        }
-
-        Next->Last = FirstWaitBlock->Last;
-    }
-    else
-    {
-        /* Convert the lock to a simple lock. */
-        if (FirstWaitBlock->Exclusive)
-            NewValue = RTL_SRWLOCK_OWNED;
-        else
-        {
-            ASSERT(FirstWaitBlock->SharedCount > 0);
-
-            NewValue = ((LONG_PTR)FirstWaitBlock->SharedCount << RTL_SRWLOCK_BITS) |
-                       RTL_SRWLOCK_SHARED | RTL_SRWLOCK_OWNED;
-        }
-    }
-
-    (void)InterlockedExchangePointer(&SRWLock->Ptr, (PVOID)NewValue);
-
-    if (FirstWaitBlock->Exclusive)
-    {
-        (void)InterlockedOr(&FirstWaitBlock->Wake,
-                            TRUE);
-    }
-    else
-    {
-        PRTLP_SRWLOCK_SHARED_WAKE WakeChain, NextWake;
-
-        /* If we were the first one to acquire the shared
-           lock, we now need to wake all others... */
-        WakeChain = FirstWaitBlock->SharedWakeChain;
-        do
-        {
-            NextWake = WakeChain->Next;
-
-            (void)InterlockedOr((PLONG)&WakeChain->Wake,
-                                TRUE);
-
-            WakeChain = NextWake;
-        } while (WakeChain != NULL);
-    }
+FORCEINLINE
+LONG_PTR
+RtlpSrwRead(
+    _In_ PRTL_SRWLOCK SRWLock)
+{
+    return (LONG_PTR)ReadPointerNoFence((PVOID const volatile *)&SRWLock->Ptr);
 }
 
-
-static VOID
-NTAPI
-RtlpReleaseWaitBlockLockLastShared(IN OUT PRTL_SRWLOCK SRWLock,
-                                   IN PRTLP_SRWLOCK_WAITBLOCK FirstWaitBlock)
+FORCEINLINE
+LONG_PTR
+RtlpSrwCompareExchange(
+    _Inout_ PRTL_SRWLOCK SRWLock,
+    _In_ LONG_PTR NewValue,
+    _In_ LONG_PTR OldValue)
 {
-    PRTLP_SRWLOCK_WAITBLOCK Next;
-    LONG_PTR NewValue;
-
-    /* NOTE: We're currently in a shared lock in contended mode. */
-
-    /* The next acquirer to be unwaited *must* be an exclusive lock! */
-    ASSERT(FirstWaitBlock->Exclusive);
-
-    Next = FirstWaitBlock->Next;
-    if (Next != NULL)
-    {
-        /* There's more blocks chained, we need to update the pointers
-           in the next wait block and update the wait block pointer. */
-        NewValue = (LONG_PTR)Next | RTL_SRWLOCK_OWNED | RTL_SRWLOCK_CONTENDED;
-
-        Next->Last = FirstWaitBlock->Last;
-    }
-    else
-    {
-        /* Convert the lock to a simple exclusive lock. */
-        NewValue = RTL_SRWLOCK_OWNED;
-    }
-
-    (void)InterlockedExchangePointer(&SRWLock->Ptr, (PVOID)NewValue);
-
-    (void)InterlockedOr(&FirstWaitBlock->Wake,
-                        TRUE);
+    return (LONG_PTR)InterlockedCompareExchangePointer(&SRWLock->Ptr, (PVOID)NewValue, (PVOID)OldValue);
 }
 
-
-static VOID
-NTAPI
-RtlpReleaseWaitBlockLock(IN OUT PRTL_SRWLOCK SRWLock)
+static
+VOID
+RtlpSrwSetContended(
+    _Inout_ PRTL_SRWLOCK SRWLock)
 {
-    InterlockedAndPointer(&SRWLock->Ptr,
-                          ~RTL_SRWLOCK_CONTENTION_LOCK);
+    LONG_PTR Value;
+
+    do
+    {
+        Value = RtlpSrwRead(SRWLock);
+    } while (RtlpSrwCompareExchange(SRWLock, Value | RTL_SRWLOCK_CONTENDED, Value) != Value);
 }
 
-
-static PRTLP_SRWLOCK_WAITBLOCK
-NTAPI
-RtlpAcquireWaitBlockLock(IN OUT PRTL_SRWLOCK SRWLock)
+/* Waits a little for the owner, and returns FALSE once it is time to sleep */
+static
+BOOLEAN
+RtlpSrwSpin(
+    _Inout_ PULONG Spun)
 {
-    LONG_PTR PrevValue;
-    PRTLP_SRWLOCK_WAITBLOCK WaitBlock;
+    ULONG Pause, Index;
 
-    while (1)
-    {
-        PrevValue = InterlockedOrPointer(&SRWLock->Ptr,
-                                         RTL_SRWLOCK_CONTENTION_LOCK);
+    if (*Spun >= RTLP_SRWLOCK_SPIN_COUNT || NtCurrentPeb()->NumberOfProcessors <= 1)
+        return FALSE;
 
-        if (!(PrevValue & RTL_SRWLOCK_CONTENTION_LOCK))
-            break;
-
+    Pause = max(*Spun, 16);
+    for (Index = 0; Index < Pause; Index++)
         YieldProcessor();
-    }
-
-    if (!(PrevValue & RTL_SRWLOCK_CONTENDED) ||
-        (PrevValue & ~RTL_SRWLOCK_MASK) == 0)
-    {
-        /* Too bad, looks like the wait block was removed in the
-           meanwhile, unlock again */
-        RtlpReleaseWaitBlockLock(SRWLock);
-        return NULL;
-    }
-
-    WaitBlock = (PRTLP_SRWLOCK_WAITBLOCK)(PrevValue & ~RTL_SRWLOCK_MASK);
-
-    return WaitBlock;
+    *Spun += Pause;
+    return TRUE;
 }
 
-
-static VOID
-NTAPI
-RtlpAcquireSRWLockExclusiveWait(IN OUT PRTL_SRWLOCK SRWLock,
-                                IN PRTLP_SRWLOCK_WAITBLOCK WaitBlock)
+/* New readers do not pass the writers that wait */
+FORCEINLINE
+BOOLEAN
+RtlpSrwMustWait(
+    _In_ LONG_PTR Value,
+    _In_ BOOLEAN Exclusive)
 {
-    LONG_PTR CurrentValue;
+    if (!(Value & RTL_SRWLOCK_OWNED))
+        return FALSE;
+    if (Exclusive)
+        return TRUE;
+    return !(Value & RTL_SRWLOCK_SHARED) || (Value & RTL_SRWLOCK_CONTENDED);
+}
 
-    while (1)
+static
+PRTLP_SRWLOCK_BUCKET
+RtlpSrwLockBucket(
+    _In_ PRTL_SRWLOCK SRWLock)
+{
+    ULONG_PTR Value = (ULONG_PTR)SRWLock;
+    PRTLP_SRWLOCK_BUCKET Bucket;
+    LARGE_INTEGER Delay;
+    ULONG Spins = 0;
+
+    Bucket = &RtlpSrwLockBuckets[((Value >> 3) ^ (Value >> 9)) & (RTLP_SRWLOCK_BUCKET_COUNT - 1)];
+
+    while (InterlockedExchange(&Bucket->Lock, 1) != 0)
     {
-        CurrentValue = *(volatile LONG_PTR *)&SRWLock->Ptr;
-        if (!(CurrentValue & RTL_SRWLOCK_SHARED))
+        while (ReadNoFence(&Bucket->Lock) != 0)
         {
-            if (CurrentValue & RTL_SRWLOCK_CONTENDED)
+            Spins++;
+            if (Spins % RTLP_SRWLOCK_BUCKET_SPINS)
             {
-                if (WaitBlock->Wake != 0)
-                {
-                    /* Our wait block became the first one
-                       in the chain, we own the lock now! */
-                    break;
-                }
+                YieldProcessor();
+            }
+            else if (Spins < RTLP_SRWLOCK_BUCKET_SPINS * RTLP_SRWLOCK_BUCKET_YIELDS)
+            {
+                NtYieldExecution();
             }
             else
             {
-                /* The last wait block was removed and/or we're
-                   finally a simple exclusive lock. This means we
-                   don't need to wait anymore, we acquired the lock! */
-                break;
+                /* The owner may have a lower priority than us, and no other processor to run on */
+                Delay.QuadPart = -10000;
+                NtDelayExecution(FALSE, &Delay);
             }
         }
-
-        YieldProcessor();
     }
+
+    if (Bucket->Waiters.Flink == NULL)
+        InitializeListHead(&Bucket->Waiters);
+
+    return Bucket;
 }
 
-
-static VOID
-NTAPI
-RtlpAcquireSRWLockSharedWait(IN OUT PRTL_SRWLOCK SRWLock,
-                             IN OUT PRTLP_SRWLOCK_WAITBLOCK FirstWait  OPTIONAL,
-                             IN OUT PRTLP_SRWLOCK_SHARED_WAKE WakeChain)
+static
+VOID
+RtlpSrwUnlockBucket(
+    _Inout_ PRTLP_SRWLOCK_BUCKET Bucket)
 {
-    if (FirstWait != NULL)
+    ASSERT(Bucket->Lock == 1);
+    InterlockedExchange(&Bucket->Lock, 0);
+}
+
+/* Sleeps until a release wakes us, if the lock still can't be ours */
+static
+VOID
+RtlpSrwWait(
+    _Inout_ PRTL_SRWLOCK SRWLock,
+    _In_ BOOLEAN Exclusive)
+{
+    PRTLP_SRWLOCK_BUCKET Bucket;
+    RTLP_SRWLOCK_WAITER Waiter;
+    LONG_PTR Value;
+
+    /* The process ends and the other threads are gone, the owner among them: nobody can release it */
+    if (RtlpWaitCouldDeadlock())
     {
-        while (WakeChain->Wake == 0)
+        DPRINT1("SRW lock %p was owned by a thread that has ended\n", SRWLock);
+        NtTerminateProcess(NtCurrentProcess(), STATUS_THREAD_IS_TERMINATING);
+        return;
+    }
+
+    Waiter.Lock = SRWLock;
+    Waiter.NextWake = NULL;
+    Waiter.Exclusive = Exclusive;
+    RtlpInitializePark(&Waiter.Park);
+
+    Bucket = RtlpSrwLockBucket(SRWLock);
+    for (;;)
+    {
+        Value = RtlpSrwRead(SRWLock);
+        if (!RtlpSrwMustWait(Value, Exclusive))
         {
-            YieldProcessor();
+            RtlpSrwUnlockBucket(Bucket);
+            return;
+        }
+        if ((Value & RTL_SRWLOCK_CONTENDED) ||
+            RtlpSrwCompareExchange(SRWLock, Value | RTL_SRWLOCK_CONTENDED, Value) == Value)
+        {
+            break;
         }
     }
-    else
+    InsertTailList(&Bucket->Waiters, &Waiter.Link);
+    RtlpSrwUnlockBucket(Bucket);
+
+    RtlpPark(&Waiter.Park, NULL);
+}
+
+/*
+ * Wakes the first waiter, and the readers that follow it if it is one.
+ * Owned is the word that is still to be cleared, or 0 if the caller did.
+ */
+static
+VOID
+RtlpSrwReleaseContended(
+    _Inout_ PRTL_SRWLOCK SRWLock,
+    _In_ LONG_PTR Owned)
+{
+    PRTLP_SRWLOCK_WAITER Wake = NULL, *WakeTail = &Wake, Waiter;
+    PRTLP_SRWLOCK_BUCKET Bucket;
+    PLIST_ENTRY Entry, Next;
+    BOOLEAN WakeShared = FALSE;
+    BOOLEAN Remaining = FALSE;
+
+    /* The process ends: the waiters are gone with their stacks */
+    if (RtlpWaitCouldDeadlock())
     {
-        LONG_PTR CurrentValue;
+        if (Owned != 0)
+            InterlockedExchangePointer(&SRWLock->Ptr, NULL);
+        return;
+    }
 
-        while (1)
+    Bucket = RtlpSrwLockBucket(SRWLock);
+    if (Owned != 0 && RtlpSrwRead(SRWLock) != (Owned | RTL_SRWLOCK_CONTENDED))
+    {
+        /* Another reader has left meanwhile, and does this */
+        RtlpSrwUnlockBucket(Bucket);
+        return;
+    }
+
+    for (Entry = Bucket->Waiters.Flink; Entry != &Bucket->Waiters; Entry = Next)
+    {
+        Next = Entry->Flink;
+        Waiter = CONTAINING_RECORD(Entry, RTLP_SRWLOCK_WAITER, Link);
+        if (Waiter->Lock != SRWLock)
+            continue;
+
+        if (Wake != NULL && (!WakeShared || Waiter->Exclusive))
         {
-            CurrentValue = *(volatile LONG_PTR *)&SRWLock->Ptr;
-            if (CurrentValue & RTL_SRWLOCK_SHARED)
-            {
-                /* The RTL_SRWLOCK_OWNED bit always needs to be set when
-                   RTL_SRWLOCK_SHARED is set! */
-                ASSERT(CurrentValue & RTL_SRWLOCK_OWNED);
-
-                if (CurrentValue & RTL_SRWLOCK_CONTENDED)
-                {
-                    if (WakeChain->Wake != 0)
-                    {
-                        /* Our wait block became the first one
-                           in the chain, we own the lock now! */
-                        break;
-                    }
-                }
-                else
-                {
-                    /* The last wait block was removed and/or we're
-                       finally a simple shared lock. This means we
-                       don't need to wait anymore, we acquired the lock! */
-                    break;
-                }
-            }
-
-            YieldProcessor();
+            Remaining = TRUE;
+            break;
         }
+        if (Wake == NULL)
+            WakeShared = !Waiter->Exclusive;
+
+        RemoveEntryList(Entry);
+        *WakeTail = Waiter;
+        WakeTail = &Waiter->NextWake;
+    }
+
+    if (Owned != 0)
+        InterlockedExchangePointer(&SRWLock->Ptr, (PVOID)(Remaining ? RTL_SRWLOCK_CONTENDED : 0));
+    else if (Remaining)
+        RtlpSrwSetContended(SRWLock); /* It has waiters, so nobody can have freed it */
+    RtlpSrwUnlockBucket(Bucket);
+
+    while (Wake != NULL)
+    {
+        /* Once awake, the thread leaves the function that has its block */
+        Waiter = Wake;
+        Wake = Waiter->NextWake;
+        RtlpUnpark(&Waiter->Park);
     }
 }
 
+/* FUNCTIONS *****************************************************************/
 
 VOID
 NTAPI
@@ -319,450 +289,119 @@ RtlInitializeSRWLock(OUT PRTL_SRWLOCK SRWLock)
     SRWLock->Ptr = NULL;
 }
 
+VOID
+NTAPI
+RtlAcquireSRWLockExclusive(IN OUT PRTL_SRWLOCK SRWLock)
+{
+    LONG_PTR Value;
+    ULONG Spun = 0;
+
+    if (RtlpSrwCompareExchange(SRWLock, RTL_SRWLOCK_OWNED, 0) == 0)
+        return;
+
+    for (;;)
+    {
+        Value = RtlpSrwRead(SRWLock);
+        if (!RtlpSrwMustWait(Value, TRUE))
+        {
+            if (RtlpSrwCompareExchange(SRWLock, Value | RTL_SRWLOCK_OWNED, Value) == Value)
+                return;
+        }
+        else if (!RtlpSrwSpin(&Spun))
+        {
+            RtlpSrwWait(SRWLock, TRUE);
+            Spun = 0;
+        }
+    }
+}
 
 VOID
 NTAPI
 RtlAcquireSRWLockShared(IN OUT PRTL_SRWLOCK SRWLock)
 {
-    __ALIGNED(16) RTLP_SRWLOCK_WAITBLOCK StackWaitBlock;
-    RTLP_SRWLOCK_SHARED_WAKE SharedWake;
-    LONG_PTR CurrentValue, NewValue;
-    PRTLP_SRWLOCK_WAITBLOCK First, Shared, FirstWait;
+    LONG_PTR Value, NewValue;
+    ULONG Spun = 0;
 
-    while (1)
+    for (;;)
     {
-        CurrentValue = *(volatile LONG_PTR *)&SRWLock->Ptr;
-
-        if (CurrentValue & RTL_SRWLOCK_SHARED)
+        Value = RtlpSrwRead(SRWLock);
+        if (!RtlpSrwMustWait(Value, FALSE))
         {
-            /* NOTE: It is possible that the RTL_SRWLOCK_OWNED bit is set! */
-
-            if (CurrentValue & RTL_SRWLOCK_CONTENDED)
-            {
-                /* There's other waiters already, lock the wait blocks and
-                   increment the shared count */
-                First = RtlpAcquireWaitBlockLock(SRWLock);
-                if (First != NULL)
-                {
-                    FirstWait = NULL;
-
-                    if (First->Exclusive)
-                    {
-                        /* We need to setup a new wait block! Although
-                           we're currently in a shared lock and we're acquiring
-                           a shared lock, there are exclusive locks queued. We need
-                           to wait until those are released. */
-                        Shared = First->Last;
-
-                        if (Shared->Exclusive)
-                        {
-                            StackWaitBlock.Exclusive = FALSE;
-                            StackWaitBlock.SharedCount = 1;
-                            StackWaitBlock.Next = NULL;
-                            StackWaitBlock.Last = &StackWaitBlock;
-                            StackWaitBlock.SharedWakeChain = &SharedWake;
-
-                            Shared->Next = &StackWaitBlock;
-                            First->Last = &StackWaitBlock;
-
-                            Shared = &StackWaitBlock;
-                            FirstWait = &StackWaitBlock;
-                        }
-                        else
-                        {
-                            Shared->LastSharedWake->Next = &SharedWake;
-                            Shared->SharedCount++;
-                        }
-                    }
-                    else
-                    {
-                        Shared = First;
-                        Shared->LastSharedWake->Next = &SharedWake;
-                        Shared->SharedCount++;
-                    }
-
-                    SharedWake.Next = NULL;
-                    SharedWake.Wake = 0;
-
-                    Shared->LastSharedWake = &SharedWake;
-
-                    RtlpReleaseWaitBlockLock(SRWLock);
-
-                    RtlpAcquireSRWLockSharedWait(SRWLock,
-                                                 FirstWait,
-                                                 &SharedWake);
-
-                    /* Successfully incremented the shared count, we acquired the lock */
-                    break;
-                }
-            }
-            else
-            {
-                /* This is a fastest path, just increment the number of
-                   current shared locks */
-
-                /* Since the RTL_SRWLOCK_SHARED bit is set, the RTL_SRWLOCK_OWNED bit also has
-                   to be set! */
-
-                ASSERT(CurrentValue & RTL_SRWLOCK_OWNED);
-
-                NewValue = (CurrentValue >> RTL_SRWLOCK_BITS) + 1;
-                NewValue = (NewValue << RTL_SRWLOCK_BITS) | (CurrentValue & RTL_SRWLOCK_MASK);
-
-                if ((LONG_PTR)InterlockedCompareExchangePointer(&SRWLock->Ptr,
-                                                                (PVOID)NewValue,
-                                                                (PVOID)CurrentValue) == CurrentValue)
-                {
-                    /* Successfully incremented the shared count, we acquired the lock */
-                    break;
-                }
-            }
+            NewValue = (Value + RTL_SRWLOCK_SHARED_ONE) | RTL_SRWLOCK_SHARED | RTL_SRWLOCK_OWNED;
+            if (RtlpSrwCompareExchange(SRWLock, NewValue, Value) == Value)
+                return;
         }
-        else
+        else if (!RtlpSrwSpin(&Spun))
         {
-            if (CurrentValue & RTL_SRWLOCK_OWNED)
-            {
-                /* The resource is currently acquired exclusively */
-                if (CurrentValue & RTL_SRWLOCK_CONTENDED)
-                {
-                    SharedWake.Next = NULL;
-                    SharedWake.Wake = 0;
-
-                    /* There's other waiters already, lock the wait blocks and
-                       increment the shared count. If the last block in the chain
-                       is an exclusive lock, add another block. */
-
-                    StackWaitBlock.Exclusive = FALSE;
-                    StackWaitBlock.SharedCount = 0;
-                    StackWaitBlock.Next = NULL;
-                    StackWaitBlock.Last = &StackWaitBlock;
-                    StackWaitBlock.SharedWakeChain = &SharedWake;
-
-                    First = RtlpAcquireWaitBlockLock(SRWLock);
-                    if (First != NULL)
-                    {
-                        Shared = First->Last;
-                        if (Shared->Exclusive)
-                        {
-                            Shared->Next = &StackWaitBlock;
-                            First->Last = &StackWaitBlock;
-
-                            Shared = &StackWaitBlock;
-                            FirstWait = &StackWaitBlock;
-                        }
-                        else
-                        {
-                            FirstWait = NULL;
-                            Shared->LastSharedWake->Next = &SharedWake;
-                        }
-
-                        Shared->SharedCount++;
-                        Shared->LastSharedWake = &SharedWake;
-
-                        RtlpReleaseWaitBlockLock(SRWLock);
-
-                        RtlpAcquireSRWLockSharedWait(SRWLock,
-                                                     FirstWait,
-                                                     &SharedWake);
-
-                        /* Successfully incremented the shared count, we acquired the lock */
-                        break;
-                    }
-                }
-                else
-                {
-                    SharedWake.Next = NULL;
-                    SharedWake.Wake = 0;
-
-                    /* We need to setup the first wait block. Currently an exclusive lock is
-                       held, change the lock to contended mode. */
-                    StackWaitBlock.Exclusive = FALSE;
-                    StackWaitBlock.SharedCount = 1;
-                    StackWaitBlock.Next = NULL;
-                    StackWaitBlock.Last = &StackWaitBlock;
-                    StackWaitBlock.SharedWakeChain = &SharedWake;
-                    StackWaitBlock.LastSharedWake = &SharedWake;
-
-                    NewValue = (ULONG_PTR)&StackWaitBlock | RTL_SRWLOCK_OWNED | RTL_SRWLOCK_CONTENDED;
-                    if ((LONG_PTR)InterlockedCompareExchangePointer(&SRWLock->Ptr,
-                                                                    (PVOID)NewValue,
-                                                                    (PVOID)CurrentValue) == CurrentValue)
-                    {
-                        RtlpAcquireSRWLockSharedWait(SRWLock,
-                                                     &StackWaitBlock,
-                                                     &SharedWake);
-
-                        /* Successfully set the shared count, we acquired the lock */
-                        break;
-                    }
-                }
-            }
-            else
-            {
-                /* This is a fast path, we can simply try to set the shared count to 1 */
-                NewValue = (1 << RTL_SRWLOCK_BITS) | RTL_SRWLOCK_SHARED | RTL_SRWLOCK_OWNED;
-
-                /* The RTL_SRWLOCK_CONTENDED bit should never be set if neither the
-                   RTL_SRWLOCK_SHARED nor the RTL_SRWLOCK_OWNED bit is set */
-                ASSERT(!(CurrentValue & RTL_SRWLOCK_CONTENDED));
-
-                if ((LONG_PTR)InterlockedCompareExchangePointer(&SRWLock->Ptr,
-                                                                (PVOID)NewValue,
-                                                                (PVOID)CurrentValue) == CurrentValue)
-                {
-                    /* Successfully set the shared count, we acquired the lock */
-                    break;
-                }
-            }
-        }
-
-        YieldProcessor();
-    }
-}
-
-
-VOID
-NTAPI
-RtlReleaseSRWLockShared(IN OUT PRTL_SRWLOCK SRWLock)
-{
-    LONG_PTR CurrentValue, NewValue;
-    PRTLP_SRWLOCK_WAITBLOCK WaitBlock;
-    BOOLEAN LastShared;
-
-    while (1)
-    {
-        CurrentValue = *(volatile LONG_PTR *)&SRWLock->Ptr;
-
-        if (CurrentValue & RTL_SRWLOCK_SHARED)
-        {
-            if (CurrentValue & RTL_SRWLOCK_CONTENDED)
-            {
-                /* There's a wait block, we need to wake a pending
-                   exclusive acquirer if this is the last shared release */
-                WaitBlock = RtlpAcquireWaitBlockLock(SRWLock);
-                if (WaitBlock != NULL)
-                {
-                    LastShared = (--WaitBlock->SharedCount == 0);
-
-                    if (LastShared)
-                        RtlpReleaseWaitBlockLockLastShared(SRWLock,
-                                                           WaitBlock);
-                    else
-                        RtlpReleaseWaitBlockLock(SRWLock);
-
-                    /* We released the lock */
-                    break;
-                }
-            }
-            else
-            {
-                /* This is a fast path, we can simply decrement the shared
-                   count and store the pointer */
-                NewValue = CurrentValue >> RTL_SRWLOCK_BITS;
-
-                if (--NewValue != 0)
-                {
-                    NewValue = (NewValue << RTL_SRWLOCK_BITS) | RTL_SRWLOCK_SHARED | RTL_SRWLOCK_OWNED;
-                }
-
-                if ((LONG_PTR)InterlockedCompareExchangePointer(&SRWLock->Ptr,
-                                                                (PVOID)NewValue,
-                                                                (PVOID)CurrentValue) == CurrentValue)
-                {
-                    /* Successfully released the lock */
-                    break;
-                }
-            }
-        }
-        else
-        {
-            /* The RTL_SRWLOCK_SHARED bit has to be present now,
-               even in the contended case! */
-            RtlRaiseStatus(STATUS_RESOURCE_NOT_OWNED);
-        }
-
-        YieldProcessor();
-    }
-}
-
-
-VOID
-NTAPI
-RtlAcquireSRWLockExclusive(IN OUT PRTL_SRWLOCK SRWLock)
-{
-    __ALIGNED(16) RTLP_SRWLOCK_WAITBLOCK StackWaitBlock;
-    PRTLP_SRWLOCK_WAITBLOCK First, Last;
-
-    if (InterlockedBitTestAndSetPointer(&SRWLock->Ptr,
-                                        RTL_SRWLOCK_OWNED_BIT))
-    {
-        LONG_PTR CurrentValue, NewValue;
-
-        while (1)
-        {
-            CurrentValue = *(volatile LONG_PTR *)&SRWLock->Ptr;
-
-            if (CurrentValue & RTL_SRWLOCK_SHARED)
-            {
-                /* A shared lock is being held right now. We need to add a wait block! */
-
-                if (CurrentValue & RTL_SRWLOCK_CONTENDED)
-                {
-                    goto AddWaitBlock;
-                }
-                else
-                {
-                    /* There are no wait blocks so far, we need to add ourselves as the first
-                       wait block. We need to keep the shared count! */
-                    StackWaitBlock.Exclusive = TRUE;
-                    StackWaitBlock.SharedCount = (LONG)(CurrentValue >> RTL_SRWLOCK_BITS);
-                    StackWaitBlock.Next = NULL;
-                    StackWaitBlock.Last = &StackWaitBlock;
-                    StackWaitBlock.Wake = 0;
-
-                    NewValue = (ULONG_PTR)&StackWaitBlock | RTL_SRWLOCK_SHARED | RTL_SRWLOCK_CONTENDED | RTL_SRWLOCK_OWNED;
-
-                    if ((LONG_PTR)InterlockedCompareExchangePointer(&SRWLock->Ptr,
-                                                                    (PVOID)NewValue,
-                                                                    (PVOID)CurrentValue) == CurrentValue)
-                    {
-                        RtlpAcquireSRWLockExclusiveWait(SRWLock,
-                                                        &StackWaitBlock);
-
-                        /* Successfully acquired the exclusive lock */
-                        break;
-                    }
-                }
-            }
-            else
-            {
-                if (CurrentValue & RTL_SRWLOCK_OWNED)
-                {
-                    /* An exclusive lock is being held right now. We need to add a wait block! */
-
-                    if (CurrentValue & RTL_SRWLOCK_CONTENDED)
-                    {
-AddWaitBlock:
-                        StackWaitBlock.Exclusive = TRUE;
-                        StackWaitBlock.SharedCount = 0;
-                        StackWaitBlock.Next = NULL;
-                        StackWaitBlock.Last = &StackWaitBlock;
-                        StackWaitBlock.Wake = 0;
-
-                        First = RtlpAcquireWaitBlockLock(SRWLock);
-                        if (First != NULL)
-                        {
-                            Last = First->Last;
-                            Last->Next = &StackWaitBlock;
-                            First->Last = &StackWaitBlock;
-
-                            RtlpReleaseWaitBlockLock(SRWLock);
-
-                            RtlpAcquireSRWLockExclusiveWait(SRWLock,
-                                                            &StackWaitBlock);
-
-                            /* Successfully acquired the exclusive lock */
-                            break;
-                        }
-                    }
-                    else
-                    {
-                        /* There are no wait blocks so far, we need to add ourselves as the first
-                           wait block. We need to keep the shared count! */
-                        StackWaitBlock.Exclusive = TRUE;
-                        StackWaitBlock.SharedCount = 0;
-                        StackWaitBlock.Next = NULL;
-                        StackWaitBlock.Last = &StackWaitBlock;
-                        StackWaitBlock.Wake = 0;
-
-                        NewValue = (ULONG_PTR)&StackWaitBlock | RTL_SRWLOCK_OWNED | RTL_SRWLOCK_CONTENDED;
-                        if ((LONG_PTR)InterlockedCompareExchangePointer(&SRWLock->Ptr,
-                                                                        (PVOID)NewValue,
-                                                                        (PVOID)CurrentValue) == CurrentValue)
-                        {
-                            RtlpAcquireSRWLockExclusiveWait(SRWLock,
-                                                            &StackWaitBlock);
-
-                            /* Successfully acquired the exclusive lock */
-                            break;
-                        }
-                    }
-                }
-                else
-                {
-                    if (!InterlockedBitTestAndSetPointer(&SRWLock->Ptr,
-                                                         RTL_SRWLOCK_OWNED_BIT))
-                    {
-                        /* We managed to get hold of a simple exclusive lock! */
-                        break;
-                    }
-                }
-            }
-
-            YieldProcessor();
+            RtlpSrwWait(SRWLock, FALSE);
+            Spun = 0;
         }
     }
 }
-
 
 VOID
 NTAPI
 RtlReleaseSRWLockExclusive(IN OUT PRTL_SRWLOCK SRWLock)
 {
-    LONG_PTR CurrentValue, NewValue;
-    PRTLP_SRWLOCK_WAITBLOCK WaitBlock;
+    LONG_PTR Value = (LONG_PTR)InterlockedExchangePointer(&SRWLock->Ptr, NULL);
 
-    while (1)
+    /* From here on another thread may own the lock, and free it if we have no waiters */
+    if (Value == RTL_SRWLOCK_OWNED)
+        return;
+
+    if (Value == (RTL_SRWLOCK_OWNED | RTL_SRWLOCK_CONTENDED))
     {
-        CurrentValue = *(volatile LONG_PTR *)&SRWLock->Ptr;
+        RtlpSrwReleaseContended(SRWLock, 0);
+        return;
+    }
 
-        if (!(CurrentValue & RTL_SRWLOCK_OWNED))
+    /* It was not ours: put back what we took */
+    if (Value != 0)
+        RtlpSrwCompareExchange(SRWLock, Value, 0);
+    RtlRaiseStatus(STATUS_RESOURCE_NOT_OWNED);
+}
+
+VOID
+NTAPI
+RtlReleaseSRWLockShared(IN OUT PRTL_SRWLOCK SRWLock)
+{
+    LONG_PTR Value, NewValue;
+
+    for (;;)
+    {
+        Value = RtlpSrwRead(SRWLock);
+        if ((Value & (RTL_SRWLOCK_OWNED | RTL_SRWLOCK_SHARED)) != (RTL_SRWLOCK_OWNED | RTL_SRWLOCK_SHARED) ||
+            (Value >> RTL_SRWLOCK_BITS) == 0)
         {
             RtlRaiseStatus(STATUS_RESOURCE_NOT_OWNED);
         }
 
-        if (!(CurrentValue & RTL_SRWLOCK_SHARED))
-        {
-            if (CurrentValue & RTL_SRWLOCK_CONTENDED)
-            {
-                /* There's a wait block, we need to wake the next pending
-                   acquirer (exclusive or shared) */
-                WaitBlock = RtlpAcquireWaitBlockLock(SRWLock);
-                if (WaitBlock != NULL)
-                {
-                    RtlpReleaseWaitBlockLockExclusive(SRWLock,
-                                                      WaitBlock);
-
-                    /* We released the lock */
-                    break;
-                }
-            }
-            else
-            {
-                /* This is a fast path, we can simply clear the RTL_SRWLOCK_OWNED
-                   bit. All other bits should be 0 now because this is a simple
-                   exclusive lock and no one is waiting. */
-
-                ASSERT(!(CurrentValue & ~RTL_SRWLOCK_OWNED));
-
-                NewValue = 0;
-                if ((LONG_PTR)InterlockedCompareExchangePointer(&SRWLock->Ptr,
-                                                                (PVOID)NewValue,
-                                                                (PVOID)CurrentValue) == CurrentValue)
-                {
-                    /* We released the lock */
-                    break;
-                }
-            }
-        }
+        if ((Value >> RTL_SRWLOCK_BITS) == 1 && !(Value & RTL_SRWLOCK_CONTENDED))
+            NewValue = 0;
         else
-        {
-            /* The RTL_SRWLOCK_SHARED bit must not be present now,
-               not even in the contended case! */
-            RtlRaiseStatus(STATUS_RESOURCE_NOT_OWNED);
-        }
+            NewValue = Value - RTL_SRWLOCK_SHARED_ONE;
 
-        YieldProcessor();
+        if (RtlpSrwCompareExchange(SRWLock, NewValue, Value) == Value)
+            break;
+    }
+
+    if (NewValue == (RTL_SRWLOCK_OWNED | RTL_SRWLOCK_SHARED | RTL_SRWLOCK_CONTENDED))
+        RtlpSrwReleaseContended(SRWLock, RTL_SRWLOCK_OWNED | RTL_SRWLOCK_SHARED);
+}
+
+BOOLEAN
+NTAPI
+RtlTryAcquireSRWLockExclusive(PRTL_SRWLOCK SRWLock)
+{
+    LONG_PTR Value;
+
+    for (;;)
+    {
+        Value = RtlpSrwRead(SRWLock);
+        if (RtlpSrwMustWait(Value, TRUE))
+            return FALSE;
+        if (RtlpSrwCompareExchange(SRWLock, Value | RTL_SRWLOCK_OWNED, Value) == Value)
+            return TRUE;
     }
 }
 
@@ -770,26 +409,17 @@ BOOLEAN
 NTAPI
 RtlTryAcquireSRWLockShared(PRTL_SRWLOCK SRWLock)
 {
+    LONG_PTR Value, NewValue;
 
-    LONG_PTR CompareValue, NewValue, GotValue;
-
-    do
+    for (;;)
     {
-        CompareValue = *(volatile LONG_PTR *)&SRWLock->Ptr;
-        NewValue = ((CompareValue >> RTL_SRWLOCK_BITS) + 1) | RTL_SRWLOCK_SHARED | RTL_SRWLOCK_OWNED;
-
-        /* Only increment shared count if there is no waiter */
-        CompareValue &= ~RTL_SRWLOCK_MASK | RTL_SRWLOCK_SHARED | RTL_SRWLOCK_OWNED;
-    } while (
-        ((GotValue = (LONG_PTR)InterlockedCompareExchangePointer(&SRWLock->Ptr, (LONG_PTR*)NewValue, (LONG_PTR*)CompareValue)) != CompareValue)
-        && (((GotValue & RTL_SRWLOCK_MASK) == (RTL_SRWLOCK_SHARED | RTL_SRWLOCK_OWNED)) || (GotValue == 0)));
-
-    return ((GotValue & RTL_SRWLOCK_MASK) == (RTL_SRWLOCK_SHARED | RTL_SRWLOCK_OWNED)) || (GotValue == 0);
+        Value = RtlpSrwRead(SRWLock);
+        if (RtlpSrwMustWait(Value, FALSE))
+            return FALSE;
+        NewValue = (Value + RTL_SRWLOCK_SHARED_ONE) | RTL_SRWLOCK_SHARED | RTL_SRWLOCK_OWNED;
+        if (RtlpSrwCompareExchange(SRWLock, NewValue, Value) == Value)
+            return TRUE;
+    }
 }
 
-BOOLEAN
-NTAPI
-RtlTryAcquireSRWLockExclusive(PRTL_SRWLOCK SRWLock)
-{
-    return InterlockedCompareExchangePointer(&SRWLock->Ptr, (ULONG_PTR*)RTL_SRWLOCK_OWNED, 0) == 0;
-}
+/* EOF */

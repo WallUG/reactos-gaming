@@ -26,6 +26,15 @@ KeQueryActiveProcessorCount(OUT PKAFFINITY ActiveProcessors OPTIONAL)
     return RtlNumberOfSetBits(&Bitmap);
 }
 
+/*
+ * The processor node APIs are implemented by the kernel itself
+ * (ntoskrnl/ke/processor.c) and exported with the Vista export set. A kernel
+ * with the 5.2 export set does not export them, so the static copies are
+ * needed there for the drivers that call them by name at link time (the
+ * storage class driver classpnp is the only one in the tree that does).
+ */
+#if !defined(DLL_EXPORT_VERSION) || (DLL_EXPORT_VERSION < 0x600)
+
 NTKRNLVISTAAPI
 USHORT
 NTAPI
@@ -41,6 +50,8 @@ KeGetCurrentNodeNumber()
 {
 	return 0;
 }
+
+#endif /* DLL_EXPORT_VERSION < 0x600 */
 
 _IRQL_requires_max_(DISPATCH_LEVEL)
 NTKRNLVISTAAPI

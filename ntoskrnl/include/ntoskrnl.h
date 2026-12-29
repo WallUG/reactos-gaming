@@ -48,6 +48,7 @@
 #include <ndk/iofuncs.h>
 #include <ndk/kdfuncs.h>
 #include <ndk/kefuncs.h>
+#include <ndk/ksefuncs.h>
 #include <ndk/ldrfuncs.h>
 #include <ndk/lpcfuncs.h>
 #include <ndk/mmfuncs.h>
@@ -135,6 +136,10 @@ C_ASSERT(MAX_WIN32_PATH == MAX_PATH);
 #include "resource.h"
 
 /* Internal Ps alignment probing header */
+#ifdef BUILD_WOW64_ENABLED
+/* WoW64 layouts shared with ntdll and the WoW64 runtime */
+#include <reactos/wow64shared.h>
+#endif
 #include "internal/ps_i.h"
 
 #ifdef _MSC_VER

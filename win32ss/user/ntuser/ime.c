@@ -1931,6 +1931,11 @@ NtUserQueryInputContext(HIMC hIMC, DWORD dwType)
                 ret = (DWORD_PTR)UserHMGetHandle(ptiIMC->spDefaultImc);
             break;
 
+        case QIC_ROS_CLIENTIMCDATA:
+            if (ptiIMC->ppi == GetW32ThreadInfo()->ppi)
+                ret = pIMC->dwClientImcData;
+            break;
+
         default:
         {
             FIXME("dwType: %ld\n", dwType);

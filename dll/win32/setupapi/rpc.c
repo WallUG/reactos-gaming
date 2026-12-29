@@ -99,6 +99,39 @@ PnpGetLocalHandles(RPC_BINDING_HANDLE *BindingHandle,
 }
 
 
+CONFIGRET
+RpcStatusToCmStatus(
+    _In_ RPC_STATUS Status)
+{
+    switch (Status)
+    {
+        case RPC_S_OK:
+            return CR_SUCCESS;
+
+        case RPC_S_SERVER_UNAVAILABLE:
+        case RPC_S_NOT_LISTENING:
+        case RPC_S_NO_BINDINGS:
+            /* The PnP service is not reachable, so the device node cannot
+               be found */
+            return CR_NO_SUCH_DEVNODE;
+
+        case RPC_S_INTERFACE_NOT_FOUND:
+        case RPC_S_PROCNUM_OUT_OF_RANGE:
+        case RPC_S_UNSUPPORTED_TYPE:
+        case RPC_S_INVALID_ARG:
+            /* The operation does not exist or its parameters are not valid */
+            return CR_INVALID_API;
+
+        case RPC_S_OUT_OF_MEMORY:
+        case RPC_S_SERVER_OUT_OF_MEMORY:
+            return CR_OUT_OF_MEMORY;
+
+        default:
+            return CR_FAILURE;
+    }
+}
+
+
 RPC_STATUS
 PnpUnbindLocalBindingHandle(VOID)
 {

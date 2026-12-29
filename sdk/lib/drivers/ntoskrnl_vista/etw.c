@@ -13,7 +13,7 @@ NTSTATUS
 NTKRNLVISTAAPI
 NTAPI
 EtwWrite(
-    _In_ REGHANDLE RegHandle,
+    _In_ ULONG RegHandle,
     _In_ PCEVENT_DESCRIPTOR EventDescriptor,
     _In_opt_ LPCGUID ActivityId,
     _In_ ULONG UserDataCount,
@@ -40,7 +40,7 @@ NTSTATUS
 NTKRNLVISTAAPI
 NTAPI
 EtwUnregister(
-    _In_ REGHANDLE RegHandle)
+    _In_ ULONG RegHandle)
 {
     return STATUS_NOT_IMPLEMENTED;
 }

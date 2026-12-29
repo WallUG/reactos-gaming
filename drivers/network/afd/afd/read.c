@@ -16,7 +16,7 @@ static VOID RefillSocketBuffer( PAFD_FCB FCB )
     if (FCB->ReceiveIrp.InFlightRequest) return;
 
     /* Now ensure that receive is still allowed */
-    if (FCB->TdiReceiveClosed) return;
+    if (FCB->TdiReceiveClosed || FCB->SharedData.State == SOCKET_STATE_CLOSED) return;
 
     /* Check if the buffer is full */
     if (FCB->Recv.Content == FCB->Recv.Size)
@@ -450,7 +450,8 @@ AfdConnectedSocketReadData(PDEVICE_OBJECT DeviceObject, PIRP Irp,
     RecvReq->BufferArray = LockBuffers( RecvReq->BufferArray,
                                        RecvReq->BufferCount,
                                        NULL, NULL,
-                                       TRUE, FALSE, LockMode );
+                                       TRUE, FALSE, LockMode,
+                                       AfdIs32bitIoctl( Irp ) );
 
     if( !RecvReq->BufferArray ) {
         return UnlockAndMaybeComplete( FCB, STATUS_ACCESS_VIOLATION,
@@ -733,7 +734,8 @@ AfdPacketSocketReadData(PDEVICE_OBJECT DeviceObject, PIRP Irp,
                                         RecvReq->BufferCount,
                                         RecvReq->Address,
                                         RecvReq->AddressLength,
-                                        TRUE, TRUE, LockMode );
+                                        TRUE, TRUE, LockMode,
+                                        AfdIs32bitIoctl( Irp ) );
 
     if( !RecvReq->BufferArray ) { /* access violation in userspace */
         return UnlockAndMaybeComplete(FCB, STATUS_ACCESS_VIOLATION, Irp, 0);

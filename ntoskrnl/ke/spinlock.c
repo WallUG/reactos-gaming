@@ -323,8 +323,12 @@ KeTryToAcquireSpinLockAtDpcLevel(IN OUT PKSPIN_LOCK SpinLock)
     /* Make sure that we don't own the lock already */
     if (((KSPIN_LOCK)KeGetCurrentThread() | 1) == *SpinLock)
     {
-        /* We do, bugcheck! */
-        KeBugCheckEx(SPIN_LOCK_ALREADY_OWNED, (ULONG_PTR)SpinLock, 0, 0, 0);
+        /*
+         * We do: in a try-acquire the right behaviour is to fail and
+         * let the caller decide, not to bugcheck (the bugcheck killed
+         * racy SMP boots).
+         */
+        return FALSE;
     }
 #endif
 
@@ -417,25 +421,35 @@ KeReleaseInStackQueuedSpinLockFromDpcLevel(IN PKLOCK_QUEUE_HANDLE LockHandle)
 }
 
 /*
- * @unimplemented
+ * @implemented
  */
 KIRQL
 FASTCALL
 KeAcquireSpinLockForDpc(IN PKSPIN_LOCK SpinLock)
 {
-    UNIMPLEMENTED;
-    return 0;
+    KIRQL OldIrql = KeGetCurrentIrql();
+
+    /* A threaded DPC may run below DISPATCH_LEVEL */
+    if (OldIrql < DISPATCH_LEVEL)
+        KeAcquireSpinLock(SpinLock, &OldIrql);
+    else
+        KeAcquireSpinLockAtDpcLevel(SpinLock);
+
+    return OldIrql;
 }
 
 /*
- * @unimplemented
+ * @implemented
  */
 VOID
 FASTCALL
 KeReleaseSpinLockForDpc(IN PKSPIN_LOCK SpinLock,
                         IN KIRQL OldIrql)
 {
-    UNIMPLEMENTED;
+    if (OldIrql < DISPATCH_LEVEL)
+        KeReleaseSpinLock(SpinLock, OldIrql);
+    else
+        KeReleaseSpinLockFromDpcLevel(SpinLock);
 }
 
 /*

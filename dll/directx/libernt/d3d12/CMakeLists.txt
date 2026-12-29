@@ -1,0 +1,62 @@
+# PROJECT:     ReactOS Direct3D 12
+# LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
+# PURPOSE:     Build the Direct3D 12 runtime frontend over the WDDM user-mode drivers
+# COPYRIGHT:   Copyright 2026 Ahmed Arif <arif.ing@outlook.com>
+
+spec2def(d3d12.dll d3d12.spec ADD_IMPORTLIB)
+
+list(APPEND SOURCE
+    d3d12_main.c)
+
+remove_definitions(-DD3D_UMD_INTERFACE_VERSION=${REACTOS_WDDM_EFFECTIVE_UMD_INTERFACE_VERSION})
+add_definitions(-DD3D_UMD_INTERFACE_VERSION=0x11000)
+list(APPEND NATIVE_SOURCE
+    native12.cpp
+    native12_device5.cpp
+    native12_library.cpp
+    native12_device10.cpp
+    native12_objects.cpp
+    native12_pipeline.cpp
+    native12_queue.cpp
+    native12_raytracing.cpp
+    native12_resource.cpp
+    native12_swapchain.cpp
+    native12_video.cpp)
+set_source_files_properties(${NATIVE_SOURCE} PROPERTIES
+    COMPILE_DEFINITIONS "WIDL_EXPLICIT_AGGREGATE_RETURNS"
+    INCLUDE_DIRECTORIES "${REACTOS_SOURCE_DIR}/sdk/include/wddm")
+list(APPEND SOURCE ${NATIVE_SOURCE})
+
+add_subdirectory(runtime)
+
+add_library(d3d12 MODULE
+    ${SOURCE}
+    ${CMAKE_CURRENT_BINARY_DIR}/d3d12.def
+    ${CMAKE_CURRENT_BINARY_DIR}/d3d12_stubs.c)
+
+set_module_type(d3d12 win32dll ENTRYPOINT 0)
+target_include_directories(d3d12 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../vkd3d/include)
+target_compile_definitions(d3d12 PRIVATE REACTOS_D3D12_NATIVE_UMD __WINESRC__)
+target_compile_options(d3d12 PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include ${CMAKE_CURRENT_SOURCE_DIR}/../include/dxuuid.h>")
+target_link_libraries(d3d12 cpprt)
+target_link_libraries(d3d12 vkd3d_shader_core dx_runtime_guid uuid wine d3d12_runtime)
+add_importlibs(d3d12 win32u)
+add_importlibs(d3d12 dxgi gdi32 user32 ole32 advapi32 msvcrt kernel32 ntdll)
+add_dependencies(d3d12 dx_runtime_headers)
+add_cd_file(TARGET d3d12 DESTINATION reactos/system32 FOR all)
+
+# The runtime asks dxilconv.dll to turn DXBC into DXIL for the drivers that
+# only take shader model 6. LiberNT builds it from DirectXShaderCompiler, which
+# is not in this tree: without it those pipelines fail to be created.
+
+if(MSVC)
+    # TODO: build native12_viewid.cpp with MSVC; the STLport library it uses has no C++11 classes. The stub accepts every pipeline
+    target_sources(d3d12 PRIVATE native12_viewid_none.cpp)
+else()
+    add_library(d3d12_viewid STATIC native12_viewid.cpp)
+    target_include_directories(d3d12_viewid PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../dxc/include)
+    target_compile_options(d3d12_viewid PRIVATE -Wno-unused-but-set-variable)
+    target_link_libraries(d3d12_viewid cppstl)
+    add_dependencies(d3d12_viewid dx_runtime_headers)
+    target_link_libraries(d3d12 d3d12_viewid)
+endif()

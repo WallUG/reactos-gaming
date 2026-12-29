@@ -333,6 +333,10 @@ InitializePnPManager(VOID)
     }
     InitializeListHead(&DeviceInstallListHead);
 
+    /* The event thread can need them before the RPC server thread runs */
+    InitializeListHead(&NotificationListHead);
+    RtlInitializeResource(&NotificationListLock);
+
     /* Query the SuppressUI registry value and cache it for our whole lifetime */
     GetBooleanRegValue(HKEY_LOCAL_MACHINE,
                        L"System\\CurrentControlSet\\Services\\PlugPlay\\Parameters",

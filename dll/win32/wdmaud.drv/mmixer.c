@@ -482,6 +482,7 @@ WdmAudSetWaveDeviceFormatByMMixer(
     MMDEVICE_TYPE DeviceType;
     PSOUND_DEVICE SoundDevice;
     MMRESULT Result;
+    MIXER_STATUS Status;
     BOOL bWaveIn;
 
     Result = GetSoundDeviceFromInstance(Instance, &SoundDevice);
@@ -496,7 +497,12 @@ WdmAudSetWaveDeviceFormatByMMixer(
 
     bWaveIn = (DeviceType == WAVE_IN_DEVICE_TYPE ? TRUE : FALSE);
 
-    if (MMixerOpenWave(&MixerContext, DeviceId, bWaveIn, WaveFormat, NULL, NULL, &Instance->Handle) == MM_STATUS_SUCCESS)
+    Status = MMixerOpenWave(&MixerContext, DeviceId, bWaveIn, WaveFormat, NULL, NULL, &Instance->Handle);
+    if (Status == MM_STATUS_UNSUCCESSFUL)
+        return WAVERR_BADFORMAT;
+    if (Status == MM_STATUS_NO_MEMORY)
+        return MMSYSERR_NOMEM;
+    if (Status == MM_STATUS_SUCCESS)
     {
         if (DeviceType == WAVE_OUT_DEVICE_TYPE)
         {

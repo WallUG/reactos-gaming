@@ -60,6 +60,11 @@
 #define DELETE_IN_PROCESS  0x20
 
 //
+// Set when autochk has finished with the volumes (NtInitializeRegistry)
+//
+extern BOOLEAN FsRtlpVolumeStartupApplicationsComplete;
+
+//
 // Internal structure for NOTIFY_SYNC
 //
 typedef struct _REAL_NOTIFY_SYNC

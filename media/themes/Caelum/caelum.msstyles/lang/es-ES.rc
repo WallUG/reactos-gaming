@@ -1,0 +1,37 @@
+LANGUAGE LANG_SPANISH, SUBLANG_NEUTRAL
+
+STRINGTABLE
+{
+1000, "Caelum"
+}
+
+STRINGTABLE
+{
+2000, "Caelum"
+}
+
+STRINGTABLE
+{
+3000, "Normal"
+3001, "Fuentes grandes"
+3002, "Fuentes extra grandes"
+}
+
+STRINGTABLE
+{
+4000, "Normal"
+4001, "Fuentes grandes"
+4002, "Fuentes extra grandes"
+}
+
+STRINGTABLE
+{
+5000, "Caelum"
+5001, "Estilo visual"
+5002, "ReactOS Project"
+5003, "ReactOS Gaming NT6, built on top of Lunar"
+5004, "Released under GNU/GPL 2.0, 2026"
+5005, "https://reactos.org/"
+5006, "1.0"
+5007, "Estilo visual para ReactOS"
+}

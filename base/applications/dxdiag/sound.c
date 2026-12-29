@@ -12,6 +12,7 @@
 #include <mmsystem.h>
 #include <mmreg.h>
 #include <dsound.h>
+#include <math.h>
 
 #if 0
 BOOL
@@ -279,6 +280,89 @@ void InitializeDirectSoundPage(PDXDIAG_CONTEXT pContext)
 }
 
 
+static void
+DirectSoundTest(HWND hDlg)
+{
+    static const DWORD SampleRate = 22050;
+    static const DWORD SampleBytes = 8192;
+    IDirectSound8 *ds = NULL;
+    IDirectSoundBuffer *buffer = NULL;
+    DSBUFFERDESC desc;
+    WAVEFORMATEX format;
+    HRESULT hr;
+    LPVOID p1 = NULL, p2 = NULL;
+    DWORD s1 = 0, s2 = 0, i;
+
+    hr = DirectSoundCreate8(&DSDEVID_DefaultPlayback, &ds, NULL);
+    if (FAILED(hr))
+        goto Done;
+
+    hr = IDirectSound8_SetCooperativeLevel(ds, hDlg, DSSCL_NORMAL);
+    if (FAILED(hr))
+        goto Done;
+
+    ZeroMemory(&format, sizeof(format));
+    format.wFormatTag = WAVE_FORMAT_PCM;
+    format.nChannels = 1;
+    format.nSamplesPerSec = SampleRate;
+    format.wBitsPerSample = 16;
+    format.nBlockAlign = format.nChannels * format.wBitsPerSample / 8;
+    format.nAvgBytesPerSec = SampleRate * format.nBlockAlign;
+
+    ZeroMemory(&desc, sizeof(desc));
+    desc.dwSize = sizeof(desc);
+    /* Un primary buffer no acepta formato ni tamaño arbitrarios. Para el
+     * tono se usa un secondary buffer PCM con ambos campos explícitos. */
+    desc.dwFlags = 0;
+    desc.dwBufferBytes = SampleBytes;
+    desc.lpwfxFormat = &format;
+    hr = IDirectSound8_CreateSoundBuffer(ds, &desc, &buffer, NULL);
+    if (FAILED(hr))
+        goto Done;
+
+    hr = IDirectSoundBuffer_Lock(buffer, 0, SampleBytes, &p1, &s1, &p2, &s2, 0);
+    if (FAILED(hr))
+        goto Done;
+
+    for (i = 0; i < (s1 + s2) / 2; i++)
+    {
+        static const double Step = 6.28318530717958647692 / 220.0;
+        short sample = (short)(12000 * sin(i * Step));
+
+        if (i < s1 / 2)
+            ((short *)p1)[i] = sample;
+        else
+            ((short *)p2)[i - s1 / 2] = sample;
+    }
+    IDirectSoundBuffer_Unlock(buffer, p1, s1, p2, s2);
+    p1 = p2 = NULL;
+
+    hr = IDirectSoundBuffer_Play(buffer, 0, 0, 0);
+    if (FAILED(hr))
+        goto Done;
+    Sleep(350);
+    IDirectSoundBuffer_Stop(buffer);
+
+Done:
+    if (p1 || p2)
+        IDirectSoundBuffer_Unlock(buffer, p1, s1, p2, s2);
+    if (buffer)
+        IDirectSoundBuffer_Release(buffer);
+    if (ds)
+        IDirectSound8_Release(ds);
+
+    if (FAILED(hr))
+    {
+        WCHAR text[96];
+        wsprintfW(text, L"DirectSound test failed (0x%08lx).", hr);
+        MessageBoxW(hDlg, text, L"DirectSound", MB_OK | MB_ICONERROR);
+    }
+    else
+    {
+        MessageBoxW(hDlg, L"DirectSound test succeeded.", L"DirectSound", MB_OK);
+    }
+}
+
 INT_PTR CALLBACK
 SoundPageWndProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
 {
@@ -286,6 +370,7 @@ SoundPageWndProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
     {
         case WM_INITDIALOG:
         {
+            EnableWindow(GetDlgItem(hDlg, IDC_BUTTON_TESTDSOUND), TRUE);
             SetWindowPos(hDlg, NULL, 10, 32, 0, 0, SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOSIZE | SWP_NOZORDER);
             return TRUE;
         }
@@ -293,7 +378,8 @@ SoundPageWndProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
         {
             if (LOWORD(wParam) == IDC_BUTTON_TESTDSOUND)
             {
-                return FALSE;
+                DirectSoundTest(hDlg);
+                return TRUE;
             }
             break;
         }

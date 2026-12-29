@@ -256,6 +256,20 @@ macro(dir_to_num dir var)
         set(${var} 79)
     elseif(${dir} STREQUAL reactos/winsxs/arm64_microsoft.windows.gdiplus_6595b64144ccf1df_1.0.14393.0_none_deadbeef)
         set(${var} 81)
+    elseif(${dir} STREQUAL reactos/Resources/Themes/Caelum)
+        set(${var} 82)
+    elseif(${dir} STREQUAL reactos/SysWOW64)
+        set(${var} 83)
+    elseif(${dir} STREQUAL reactos/Resources/Themes/Aster)
+        set(${var} 84)
+    elseif(${dir} STREQUAL reactos/winsxs/x86_microsoft.vc80.crt_1fc8b3b9a1e18e3b_8.0.50727.9680_none_deadbeef)
+        set(${var} 85)
+    elseif(${dir} STREQUAL reactos/winsxs/x86_microsoft.vc90.crt_1fc8b3b9a1e18e3b_9.0.30729.6161_none_deadbeef)
+        set(${var} 86)
+    elseif(${dir} STREQUAL reactos/winsxs/amd64_microsoft.vc80.crt_1fc8b3b9a1e18e3b_8.0.50727.9680_none_deadbeef)
+        set(${var} 87)
+    elseif(${dir} STREQUAL reactos/winsxs/amd64_microsoft.vc90.crt_1fc8b3b9a1e18e3b_9.0.30729.6161_none_deadbeef)
+        set(${var} 88)
 
     else()
         message(FATAL_ERROR "Wrong destination: ${dir}")
@@ -284,6 +298,8 @@ function(add_cd_file)
         if(NOT _CD_NAME_ON_CD)
             set(_CD_NAME_ON_CD "$<TARGET_FILE_NAME:${_CD_TARGET}>")
         endif()
+        # The kernel has a catalog of the drivers that are installed
+        set_property(GLOBAL APPEND PROPERTY CI_SYSTEM_TARGETS ${_CD_TARGET})
     endif()
 
     # do we add it to all CDs?
@@ -843,13 +859,35 @@ function(create_registry_hives)
             ${CMAKE_SOURCE_DIR}/boot/bootdata/hiveinst.inf)
     endif()
 
+    # Test harness: the live environment runs the NT6 regression suites at
+    # start up and sends their output to the debug port, so that the results
+    # can be collected from the serial log. Only for the images that are built
+    # with -DNT6_REGTEST=ON, the regular live environment is not touched.
+    #
+    # NOTE: the .inf files that are passed to mkhive have to be in UTF-16LE
+    #       (with a BOM), otherwise their content is silently ignored.
+    if(NT6_REGTEST)
+        utf16le_convert(${CMAKE_SOURCE_DIR}/boot/bootdata/livecd/nt6regtest.inf
+                         ${CMAKE_BINARY_DIR}/boot/bootdata/livecd/nt6regtest_utf16.inf)
+        list(APPEND _livecd_inf_files
+            ${CMAKE_BINARY_DIR}/boot/bootdata/livecd/nt6regtest_utf16.inf)
+    endif()
+
+    # The LiveCD has no setup to import the sections for one architecture, such
+    # as [AddReg.NTamd64] in hivesys.inf
+    if(ARCH STREQUAL "i386")
+        set(_inf_arch x86)
+    else()
+        set(_inf_arch ${ARCH})
+    endif()
+
     add_custom_command(
         OUTPUT ${CMAKE_BINARY_DIR}/boot/bootdata/system
                ${CMAKE_BINARY_DIR}/boot/bootdata/software
                ${CMAKE_BINARY_DIR}/boot/bootdata/default
                ${CMAKE_BINARY_DIR}/boot/bootdata/sam
                ${CMAKE_BINARY_DIR}/boot/bootdata/security
-        COMMAND native-mkhive -h:SYSTEM,SOFTWARE,DEFAULT,SAM,SECURITY -d:${CMAKE_BINARY_DIR}/boot/bootdata ${_livecd_inf_files}
+        COMMAND native-mkhive -h:SYSTEM,SOFTWARE,DEFAULT,SAM,SECURITY -a:${_inf_arch} -d:${CMAKE_BINARY_DIR}/boot/bootdata ${_livecd_inf_files}
         DEPENDS native-mkhive ${_livecd_inf_files})
 
     add_custom_target(livecd_hives

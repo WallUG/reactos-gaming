@@ -151,6 +151,8 @@ list(APPEND SOURCE
     RtlWaitOnAddress.c
     RtlxUnicodeStringToAnsiSize.c
     RtlxUnicodeStringToOemSize.c
+    SehHandlerLocals.c
+    SehScopes.c
     StackOverflow.c
     SystemInfo.c
     UserModeException.c
@@ -164,6 +166,11 @@ if(ARCH STREQUAL "i386")
         i386/NtCreateThread.S
     )
 elseif(ARCH STREQUAL "amd64")
+    list(APPEND SOURCE
+        RtlLookupFunctionEntryIndirect.c
+        RtlRestoreContextConsolidate.c
+        RtlVirtualUnwindFragment.c
+        RtlVirtualUnwindTailJump.c)
     add_asm_files(ntdll_apitest_asm
         ../crt/amd64/setjmp_helper.s
         amd64/NtContinue.S

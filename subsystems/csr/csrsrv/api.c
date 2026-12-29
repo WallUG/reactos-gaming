@@ -150,6 +150,10 @@ CsrApiHandleConnectionRequest(IN PCSR_API_MESSAGE ApiMessage)
     BOOLEAN AllowConnection = FALSE;
     REMOTE_PORT_VIEW RemotePortView;
     HANDLE ServerPort;
+#ifdef _WIN64
+    CSR_API_CONNECTINFO Wow64ConnectInfo;
+    BOOLEAN Wow64 = FALSE;
+#endif
 
     /* Acquire the Process Lock */
     CsrAcquireProcessLock();
@@ -167,6 +171,21 @@ CsrApiHandleConnectionRequest(IN PCSR_API_MESSAGE ApiMessage)
             /* Reference the Process */
             CsrLockedReferenceProcess(CsrProcess);
 
+#ifdef _WIN64
+            /* A WoW64 client sends and reads the 32-bit connection information */
+            if (!(CsrProcess->Flags & CsrProcessIsWow64) &&
+                CsrWow64IsWow64Process(CsrProcess->ProcessHandle))
+            {
+                CsrProcess->Flags |= CsrProcessIsWow64;
+            }
+            if (CsrProcess->Flags & CsrProcessIsWow64)
+            {
+                Wow64 = TRUE;
+                CsrWow64ConnectInfoToServer(&ApiMessage->ConnectionInfo, &Wow64ConnectInfo);
+                ConnectInfo = &Wow64ConnectInfo;
+            }
+#endif
+
             /* Attach the Shared Section */
             Status = CsrSrvAttachSharedSection(CsrProcess, ConnectInfo);
             if (NT_SUCCESS(Status))
@@ -174,14 +193,17 @@ CsrApiHandleConnectionRequest(IN PCSR_API_MESSAGE ApiMessage)
                 /* Allow the connection and return debugging flag */
                 ConnectInfo->DebugFlags = CsrDebug;
                 AllowConnection = TRUE;
-            }
 
-            /* Dereference the Process */
-            CsrLockedDereferenceProcess(CsrProcess);
+#ifdef _WIN64
+                /* Its static server data is the 32-bit one */
+                if (Wow64) ConnectInfo->SharedStaticServerData = CsrSrvSharedStaticServerData32;
+#endif
+            }
         }
     }
 
-    /* Release the Process Lock */
+    /* Release the Process Lock, but keep the reference: the client may die
+     * while it is being accepted */
     CsrReleaseProcessLock();
 
     /* Setup the Port View Structure */
@@ -191,6 +213,10 @@ CsrApiHandleConnectionRequest(IN PCSR_API_MESSAGE ApiMessage)
 
     /* Save the Process ID */
     ConnectInfo->ServerProcessId = NtCurrentTeb()->ClientId.UniqueProcess;
+
+#ifdef _WIN64
+    if (Wow64) CsrWow64ConnectInfoToClient(ConnectInfo, &ApiMessage->ConnectionInfo);
+#endif
 
     /* Accept the Connection */
     ASSERT(!AllowConnection || CsrProcess);
@@ -234,6 +260,10 @@ CsrApiHandleConnectionRequest(IN PCSR_API_MESSAGE ApiMessage)
                 ApiMessage->Header.ClientId.UniqueProcess,
                 ApiMessage->Header.ClientId.UniqueThread);
     }
+
+    /* Dereference the Process */
+    if (CsrProcess)
+        CsrDereferenceProcess(CsrProcess);
 
     /* Return status to caller */
     return Status;
@@ -665,14 +695,17 @@ CsrApiRequestThread(IN PVOID Parameter)
             /* Check if this was an exception */
             if (MessageType == LPC_EXCEPTION)
             {
+                /* The exit code of the process says what it died from */
+                DebugMessage = (PDBGKM_MSG)&ReceiveMsg;
+                Status = DebugMessage->Exception.ExceptionRecord.ExceptionCode;
+
                 /* Kill the process */
-                NtTerminateProcess(CsrProcess->ProcessHandle, STATUS_ABANDONED);
+                NtTerminateProcess(CsrProcess->ProcessHandle, Status);
 
                 /* Destroy it from CSR */
-                CsrDestroyProcess(&ReceiveMsg.Header.ClientId, STATUS_ABANDONED);
+                CsrDestroyProcess(&ReceiveMsg.Header.ClientId, Status);
 
                 /* Return a Debug Message */
-                DebugMessage = (PDBGKM_MSG)&ReceiveMsg;
                 DebugMessage->ReturnedStatus = DBG_CONTINUE;
                 ReplyMsg = &ReceiveMsg;
                 ReplyPort = CsrApiPort;
@@ -802,6 +835,12 @@ CsrApiRequestThread(IN PVOID Parameter)
         /* Now we reply to a particular client */
         ReplyPort = CsrThread->Process->ClientPort;
 
+#ifdef _WIN64
+        /* A WoW64 client wrote the request in its 32-bit layout */
+        if (CsrThread->Process->Flags & CsrProcessIsWow64)
+            CsrWow64MessageToServer(&ReceiveMsg);
+#endif
+
         /* Check if there's a capture buffer */
         if (ReceiveMsg.CsrCaptureData)
         {
@@ -865,6 +904,11 @@ CsrApiRequestThread(IN PVOID Parameter)
                 {
                     CsrReleaseCapturedArguments(&ReceiveMsg);
                 }
+#ifdef _WIN64
+                /* And reads the reply in it */
+                if (CsrThread->Process->Flags & CsrProcessIsWow64)
+                    CsrWow64MessageToClient(&ReceiveMsg);
+#endif
                 CsrDereferenceThread(CsrThread);
             }
         }
@@ -1133,6 +1177,12 @@ CsrCaptureArguments(IN PCSR_THREAD CsrThread,
     PULONG_PTR OffsetPointer;
     ULONG_PTR CurrentOffset;
 
+#ifdef _WIN64
+    /* A WoW64 client builds a 32-bit capture buffer */
+    if (CsrProcess->Flags & CsrProcessIsWow64)
+        return CsrWow64CaptureArguments(CsrThread, ApiMessage);
+#endif
+
     /* Get the buffer we got from whoever called NTDLL */
     ClientCaptureBuffer = ApiMessage->CsrCaptureData;
 
@@ -1347,6 +1397,15 @@ CsrReleaseCapturedArguments(IN PCSR_API_MESSAGE ApiMessage)
 
     /* Do not continue if there is no captured buffer */
     if (!ServerCaptureBuffer) return;
+
+#ifdef _WIN64
+    /* The copy of a 32-bit capture buffer goes back in its own layout */
+    if (CsrWow64IsCapturedBuffer(ServerCaptureBuffer))
+    {
+        CsrWow64ReleaseCapturedArguments(ApiMessage);
+        return;
+    }
+#endif
 
     /* If there is one, get the corresponding client capture buffer */
     ClientCaptureBuffer = ServerCaptureBuffer->PreviousCaptureBuffer;

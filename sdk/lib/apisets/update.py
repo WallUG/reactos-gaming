@@ -15,10 +15,16 @@ REDIRECT_HOSTS = {
     'kernelbase.dll': 'kernel32.dll',
     'kernel.appcore.dll': 'kernel32.dll',
     'combase.dll': 'ole32.dll',
-    'ucrtbase.dll': 'msvcrt.dll',
     'shcore.dll': 'shell32.dll',
     'winmmbase.dll': 'winmm.dll',
     'gdi32full.dll': 'gdi32.dll'
+}
+
+# Entry points that only exist in the original host (Ro*/Windows*String in
+# combase.dll, the DPI scaling functions in shcore.dll)
+KEEP_HOST_PREFIXES = {
+    'combase.dll': ('api-ms-win-core-winrt-',),
+    'shcore.dll': ('api-ms-win-shcore-scaling-',),
 }
 
 OUTPUT_HEADER = """/*
@@ -77,6 +83,8 @@ class Apiset:
         else:
             # Check to see if there is any dll we want to swap (kernelbase -> kernel32)
             replace = REDIRECT_HOSTS.get(host.lower(), None)
+            if replace and name.lower().startswith(KEEP_HOST_PREFIXES.get(host.lower(), ())):
+                replace = None
             if replace:
                 postfix = ' // ' + host
                 host = replace

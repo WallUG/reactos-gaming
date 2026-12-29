@@ -26,6 +26,10 @@ static inline void pci_read_cfg_byte(PBUS_INTERFACE_STANDARD pciInterface, UINT 
 	pciInterface->GetBusData(pciInterface->Context, PCI_WHICHSPACE_CONFIG, data, reg, sizeof(BYTE));
 }
 
+static inline void pci_read_cfg_word(PBUS_INTERFACE_STANDARD pciInterface, UINT reg, UINT16* data) {
+	pciInterface->GetBusData(pciInterface->Context, PCI_WHICHSPACE_CONFIG, data, reg, sizeof(UINT16));
+}
+
 static inline void pci_read_cfg_dword(PBUS_INTERFACE_STANDARD pciInterface, UINT reg, UINT32* data) {
 	pciInterface->GetBusData(pciInterface->Context, PCI_WHICHSPACE_CONFIG, data, reg, sizeof(UINT32));
 }
@@ -34,8 +38,12 @@ static inline void pci_write_cfg_byte(PBUS_INTERFACE_STANDARD pciInterface, UINT
 	pciInterface->SetBusData(pciInterface->Context, PCI_WHICHSPACE_CONFIG, &data, reg, sizeof(BYTE));
 }
 
+static inline void pci_write_cfg_word(PBUS_INTERFACE_STANDARD pciInterface, UINT reg, UINT16 data) {
+	pciInterface->SetBusData(pciInterface->Context, PCI_WHICHSPACE_CONFIG, &data, reg, sizeof(UINT16));
+}
+
 static inline void pci_write_cfg_dword(PBUS_INTERFACE_STANDARD pciInterface, UINT reg, UINT32 data) {
-	pciInterface->GetBusData(pciInterface->Context, PCI_WHICHSPACE_CONFIG, &data, reg, sizeof(UINT32));
+	pciInterface->SetBusData(pciInterface->Context, PCI_WHICHSPACE_CONFIG, &data, reg, sizeof(UINT32));
 }
 
 static inline void update_pci_byte(PBUS_INTERFACE_STANDARD pciInterface, UINT reg, BYTE mask, BYTE val) {

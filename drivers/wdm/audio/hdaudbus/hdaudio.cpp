@@ -62,7 +62,7 @@ HDA_AsyncWait(WDFWORKITEM WorkItem) {
 	WdfDeviceResumeIdle(fdoCtx->WdfDevice);
 	WdfObjectDelete(WorkItem);
 
-	SklHdAudBusPrint(DEBUG_LEVEL_VERBOSE, DBG_IOCTL, "%s exit (Count: %d)!\n", __func__);
+	SklHdAudBusPrint(DEBUG_LEVEL_VERBOSE, DBG_IOCTL, "%s exit (Count: %d)!\n", __func__, workItemContext->Count);
 }
 
 NTSTATUS
@@ -400,10 +400,12 @@ HDA_GetLinkPositionRegister(
 		return STATUS_INVALID_HANDLE;
 	}
 
-	if (devData->CodecIds.CtlrVenId != VEN_INTEL) //Experimental Non-Intel support
-		*Position = (ULONG*)(stream->sdAddr + HDA_REG_SD_LPIBA);
+	if (devData->CodecIds.CtlrVenId == VEN_INTEL && devData->FdoContext->ppcap != NULL)
+		*Position = (ULONG *)stream->posbuf; // Skylake+ Audio DSP Intel controllers
+	else if (devData->FdoContext->m_BAR0.Len >= 0x2200)
+		*Position = (ULONG *)(stream->sdAddr + HDA_REG_SD_LPIBA);
 	else
-		*Position = (ULONG *)stream->posbuf; //Use Posbuf for all Intel
+		*Position = (ULONG *)(stream->sdAddr + HDA_REG_SD_LPIB);
 
 	return STATUS_SUCCESS;
 }
@@ -495,7 +497,7 @@ HDA_GetDeviceInformation(
 		DeviceInformation->CodecsDetected = devData->FdoContext->numCodecs;
 		DeviceInformation->DeviceVersion = devData->FdoContext->hwVersion;
 		DeviceInformation->DriverVersion = 0x100;
-		DeviceInformation->IsStripingSupported = TRUE;
+		DeviceInformation->IsStripingSupported = devData->FdoContext->isStripingSupported;
 	}
 	if (DeviceInformation->Size >= sizeof(HDAUDIO_DEVICE_INFORMATION_V2)) {
 		PHDAUDIO_DEVICE_INFORMATION_V2 DeviceInformationV2 = (PHDAUDIO_DEVICE_INFORMATION_V2)DeviceInformation;
@@ -569,12 +571,17 @@ HDA_AllocateDmaBufferWithNotification(
 	UINT32 halfSize = 0;
 	if (NotificationCount == 2) {
 		halfSize = (UINT32)RequestedBufferSize / 2;
-		allocOffset = PAGE_SIZE - (halfSize % PAGE_SIZE);
+		allocOffset = (halfSize % PAGE_SIZE) ? (PAGE_SIZE - (halfSize % PAGE_SIZE)) : 0;
 		allocSize = (UINT32)RequestedBufferSize + allocOffset;
 	}
 
 	PMDL mdl = MmAllocatePagesForMdl(zeroAddr, maxAddr, zeroAddr, allocSize);
 	if (!mdl) {
+		return STATUS_NO_MEMORY;
+	}
+	if (MmGetMdlByteCount(mdl) < allocSize) {
+		MmFreePagesFromMdl(mdl);
+		ExFreePool(mdl);
 		return STATUS_NO_MEMORY;
 	}
 
@@ -598,7 +605,7 @@ HDA_AllocateDmaBufferWithNotification(
 		PPFN_NUMBER pfnArray = MmGetMdlPfnArray(mdl);
 		UINT32 offset = allocOffset;
 		while (halfSize > 0) {
-			if (numBlocks > HDA_MAX_BDL_ENTRIES) {
+			if (numBlocks >= HDA_MAX_BDL_ENTRIES) {
 				SklHdAudBusPrint(DEBUG_LEVEL_ERROR, DBG_IOCTL, "%s Too many BDL entries!\n", __func__);
 				numBlocks = HDA_MAX_BDL_ENTRIES;
 				break;
@@ -611,7 +618,7 @@ HDA_AllocateDmaBufferWithNotification(
 
 			PFN_NUMBER pfn = pfnArray[pageNum];
 			PHYSICAL_ADDRESS addr = { 0 };
-			addr.QuadPart = pfn << PAGE_SHIFT;
+			addr.QuadPart = ((ULONGLONG)pfn) << PAGE_SHIFT;
 
 			bdl->lowAddr = addr.LowPart + pageOff;
 			bdl->highAddr = addr.HighPart;
@@ -630,7 +637,7 @@ HDA_AllocateDmaBufferWithNotification(
 		}
 
 		while (size > 0) {
-			if (numBlocks > HDA_MAX_BDL_ENTRIES) {
+			if (numBlocks >= HDA_MAX_BDL_ENTRIES) {
 				SklHdAudBusPrint(DEBUG_LEVEL_ERROR, DBG_IOCTL, "%s Too many BDL entries!\n", __func__);
 				numBlocks = HDA_MAX_BDL_ENTRIES;
 				break;
@@ -643,7 +650,7 @@ HDA_AllocateDmaBufferWithNotification(
 
 			PFN_NUMBER pfn = pfnArray[pageNum];
 			PHYSICAL_ADDRESS addr = { 0 };
-			addr.QuadPart = pfn << PAGE_SHIFT;
+			addr.QuadPart = ((ULONGLONG)pfn) << PAGE_SHIFT;
 			bdl->lowAddr = addr.LowPart + pageOff;
 			bdl->highAddr = addr.HighPart;
 			bdl->len = chunk;
@@ -987,11 +994,13 @@ HDA_FreeContiguousDmaBuffer(
 	RtlZeroMemory(&stream->isr, sizeof(HDAC_ISR_CALLBACK));
 
 	PVOID dmaBuf = stream->dmaBuf;
+	ULONG dmaBufSz = stream->dmaBufSz;
 	stream->dmaBuf = NULL;
+	stream->dmaBufSz = 0;
 
 	WdfInterruptReleaseLock(devData->FdoContext->Interrupt);
 
-	MmFreeContiguousMemory(dmaBuf);
+	MmFreeContiguousMemorySpecifyCache(dmaBuf, dmaBufSz, MmNonCached);
 
 	return STATUS_SUCCESS;
 }
@@ -1031,10 +1040,12 @@ HDA_AllocateContiguousDmaBuffer(
 		return STATUS_INVALID_DEVICE_REQUEST;
 	}
 
+    PHYSICAL_ADDRESS zeroAddr;
+    zeroAddr.QuadPart = 0;
     PHYSICAL_ADDRESS maxAddr;
     maxAddr.QuadPart = devData->FdoContext->is64BitOK ? MAXULONG64 : MAXULONG32;
 
-    PVOID dmaBuf = MmAllocateContiguousMemory(RequestedBufferSize, maxAddr);
+    PVOID dmaBuf = MmAllocateContiguousMemorySpecifyCache(RequestedBufferSize, zeroAddr, maxAddr, zeroAddr, MmNonCached);
     if (!dmaBuf) {
         return STATUS_INSUFFICIENT_RESOURCES;
     }
@@ -1043,6 +1054,7 @@ HDA_AllocateContiguousDmaBuffer(
 	WdfInterruptAcquireLock(devData->FdoContext->Interrupt);
 
     stream->dmaBuf = dmaBuf;
+    stream->dmaBufSz = RequestedBufferSize;
 
 	WdfInterruptReleaseLock(devData->FdoContext->Interrupt);
 

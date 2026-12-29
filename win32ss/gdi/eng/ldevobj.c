@@ -271,10 +271,16 @@ LDEVOBJ_bUnloadImage(
 {
     NTSTATUS Status;
 
-    /* Make sure we have a driver info */
-    ASSERT(pldev && pldev->pGdiDriverInfo != NULL);
-    ASSERT(pldev->cRefs == 0);
+    if (!pldev)
+        return FALSE;
 
+    /* Un driver interno (CDD u otros registrados con LDEVOBJ_pLoadInternal)
+     * no tiene una imagen externa que descargar. Es valido que no exista
+     * GdiDriverInfo: no hay que confundirlo con un LDEV corrupto. */
+    if (!pldev->pGdiDriverInfo)
+        return TRUE;
+
+    ASSERT(pldev->cRefs == 0);
     TRACE("LDEVOBJ_bUnloadImage('%wZ')\n", &pldev->pGdiDriverInfo->DriverName);
 
     /* Unload the driver */
@@ -561,12 +567,45 @@ cleanup:
     return cbSize;
 }
 
+#ifdef NT6_WDDM_LIBERNT
+/* A mode belongs to the first driver of the list that offers it */
+static
+BOOL
+LDEVOBJ_bModeListed(
+    _In_ PGRAPHICS_DEVICE pGraphicsDevice,
+    _In_ ULONG cListed,
+    _In_ PDEVMODEW pdm)
+{
+    PDEVMODEW pdmListed;
+    ULONG i;
+
+    for (i = 0; i < cListed; i++)
+    {
+        pdmListed = pGraphicsDevice->pDevModeList[i].pdm;
+        if (pdmListed->dmPelsWidth == pdm->dmPelsWidth &&
+            pdmListed->dmPelsHeight == pdm->dmPelsHeight &&
+            pdmListed->dmBitsPerPel == pdm->dmBitsPerPel &&
+            pdmListed->dmDisplayFrequency == pdm->dmDisplayFrequency &&
+            pdmListed->dmDisplayFlags == pdm->dmDisplayFlags &&
+            pdmListed->dmDisplayOrientation == pdm->dmDisplayOrientation &&
+            pdmListed->dmDisplayFixedOutput == pdm->dmDisplayFixedOutput)
+        {
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+#endif
+
 BOOL
 LDEVOBJ_bBuildDevmodeList(
     _Inout_ PGRAPHICS_DEVICE pGraphicsDevice)
 {
     PWSTR pwsz;
     PDEVMODEINFO pdminfo;
+#ifdef NT6_WDDM_LIBERNT
+    PDEVMODEINFO pdminfoTail = NULL;
+#endif
     PDEVMODEW pdm, pdmEnd;
     ULONG i, cModes = 0;
     ULONG cbSize, cbFull;
@@ -575,53 +614,97 @@ LDEVOBJ_bBuildDevmodeList(
         return TRUE;
     ASSERT(pGraphicsDevice->pDevModeList == NULL);
 
-    pwsz = pGraphicsDevice->pDiplayDrivers;
-
-    /* Loop through the driver names
-     * This is a REG_MULTI_SZ string */
-    for (; *pwsz; pwsz += wcslen(pwsz) + 1)
+    /* Con un adaptador WDDM activo, CDD obtiene los modos reales del monitor
+     * directamente desde dxgkrnl en lugar del driver VGA/VBE heredado. */
+    cbSize = CddGetModes(&pdm);
+    if (cbSize)
     {
-        /* Get the mode list from the driver */
-        TRACE("Trying driver: %ls\n", pwsz);
-        cbSize = LDEVOBJ_ulGetDriverModes(pwsz, pGraphicsDevice->DeviceObject, &pdm);
-        if (!cbSize)
-        {
-            WARN("Driver %ls returned no valid mode\n", pwsz);
-            continue;
-        }
-
-        /* Add space for the header */
         cbFull = cbSize + FIELD_OFFSET(DEVMODEINFO, adevmode);
-
-        /* Allocate a buffer for the DEVMODE array */
         pdminfo = ExAllocatePoolWithTag(PagedPool, cbFull, GDITAG_DEVMODE);
-        if (!pdminfo)
+        if (pdminfo)
         {
-            ERR("Could not allocate devmodeinfo\n");
+            pdminfo->cbdevmode = cbSize;
+            RtlCopyMemory(pdminfo->adevmode, pdm, cbSize);
             ExFreePoolWithTag(pdm, GDITAG_DEVMODE);
-            continue;
+
+            pdminfo->pdmiNext = pGraphicsDevice->pdevmodeInfo;
+            pGraphicsDevice->pdevmodeInfo = pdminfo;
+
+            pdmEnd = (DEVMODEW*)((PCHAR)pdminfo->adevmode + pdminfo->cbdevmode);
+            for (pdm = pdminfo->adevmode;
+                 (pdm + 1 <= pdmEnd) && (pdm->dmSize != 0);
+                 pdm = (DEVMODEW*)((PCHAR)pdm + pdm->dmSize + pdm->dmDriverExtra))
+            {
+                cModes++;
+            }
         }
-
-        pdminfo->cbdevmode = cbSize;
-        RtlCopyMemory(pdminfo->adevmode, pdm, cbSize);
-        ExFreePoolWithTag(pdm, GDITAG_DEVMODE);
-
-        /* Attach the mode info to the device */
-        pdminfo->pdmiNext = pGraphicsDevice->pdevmodeInfo;
-        pGraphicsDevice->pdevmodeInfo = pdminfo;
-
-        /* Loop all DEVMODEs */
-        pdmEnd = (DEVMODEW*)((PCHAR)pdminfo->adevmode + pdminfo->cbdevmode);
-        for (pdm = pdminfo->adevmode;
-             (pdm + 1 <= pdmEnd) && (pdm->dmSize != 0);
-             pdm = (DEVMODEW*)((PCHAR)pdm + pdm->dmSize + pdm->dmDriverExtra))
+        else
         {
-            /* Count this DEVMODE */
-            cModes++;
+            ExFreePoolWithTag(pdm, GDITAG_DEVMODE);
+        }
+    }
 
-            /* Some drivers like the VBox driver don't fill the dmDeviceName
-               with the name of the display driver. So fix that here. */
-            RtlStringCbCopyW(pdm->dmDeviceName, sizeof(pdm->dmDeviceName), pwsz);
+    if (cModes == 0)
+    {
+        pwsz = pGraphicsDevice->pDiplayDrivers;
+
+        /* Loop through the driver names
+         * This is a REG_MULTI_SZ string */
+        for (; *pwsz; pwsz += wcslen(pwsz) + 1)
+        {
+            /* Get the mode list from the driver */
+            TRACE("Trying driver: %ls\n", pwsz);
+            cbSize = LDEVOBJ_ulGetDriverModes(pwsz, pGraphicsDevice->DeviceObject, &pdm);
+            if (!cbSize)
+            {
+                WARN("Driver %ls returned no valid mode\n", pwsz);
+                continue;
+            }
+
+            /* Add space for the header */
+            cbFull = cbSize + FIELD_OFFSET(DEVMODEINFO, adevmode);
+
+            /* Allocate a buffer for the DEVMODE array */
+            pdminfo = ExAllocatePoolWithTag(PagedPool, cbFull, GDITAG_DEVMODE);
+            if (!pdminfo)
+            {
+                ERR("Could not allocate devmodeinfo\n");
+                ExFreePoolWithTag(pdm, GDITAG_DEVMODE);
+                continue;
+            }
+
+            pdminfo->cbdevmode = cbSize;
+            RtlCopyMemory(pdminfo->adevmode, pdm, cbSize);
+            ExFreePoolWithTag(pdm, GDITAG_DEVMODE);
+
+            /* Attach the mode info to the device */
+#ifdef NT6_WDDM_LIBERNT
+            /* The order says which driver is preferred: framebuf comes after
+             * cdd, only for when cdd does not work */
+            pdminfo->pdmiNext = NULL;
+            if (pdminfoTail)
+                pdminfoTail->pdmiNext = pdminfo;
+            else
+                pGraphicsDevice->pdevmodeInfo = pdminfo;
+            pdminfoTail = pdminfo;
+#else
+            pdminfo->pdmiNext = pGraphicsDevice->pdevmodeInfo;
+            pGraphicsDevice->pdevmodeInfo = pdminfo;
+#endif
+
+            /* Loop all DEVMODEs */
+            pdmEnd = (DEVMODEW*)((PCHAR)pdminfo->adevmode + pdminfo->cbdevmode);
+            for (pdm = pdminfo->adevmode;
+                 (pdm + 1 <= pdmEnd) && (pdm->dmSize != 0);
+                 pdm = (DEVMODEW*)((PCHAR)pdm + pdm->dmSize + pdm->dmDriverExtra))
+            {
+                /* Count this DEVMODE */
+                cModes++;
+
+                /* Some drivers like the VBox driver don't fill the dmDeviceName
+                   with the name of the display driver. So fix that here. */
+                RtlStringCbCopyW(pdm->dmDeviceName, sizeof(pdm->dmDeviceName), pwsz);
+            }
         }
     }
 
@@ -662,12 +745,18 @@ LDEVOBJ_bBuildDevmodeList(
                   pdm->dmBitsPerPel,
                   pdm->dmDisplayFrequency);
 
+#ifdef NT6_WDDM_LIBERNT
+            if (LDEVOBJ_bModeListed(pGraphicsDevice, i, pdm))
+                continue;
+#endif
+
             /* Initialize the entry */
             pGraphicsDevice->pDevModeList[i].dwFlags = 0;
             pGraphicsDevice->pDevModeList[i].pdm = pdm;
             i++;
         }
     }
+    pGraphicsDevice->cDevModes = i;
     TRACE("Prepared %lu modes for %ls\n", pGraphicsDevice->cDevModes, pGraphicsDevice->pwszDescription);
     return TRUE;
 }
@@ -697,6 +786,12 @@ LDEVOBJ_bGetClosestMode(
     for (i = 0; i < pGraphicsDevice->cDevModes; i++)
     {
         pdmCurrent = pGraphicsDevice->pDevModeList[i].pdm;
+
+#ifdef NT6_WDDM_LIBERNT
+        /* cdd also lists the modes turned upside down */
+        if (pdmCurrent->dmDisplayOrientation != RequestedMode->dmDisplayOrientation)
+            continue;
+#endif
 
         /* Skip current mode if it is worse than best mode found */
         if (RequestedMode->dmPelsWidth != 0 && DM_DIFF(dmPelsWidth) > dmDiff.dmPelsWidth)
@@ -746,6 +841,9 @@ LDEVOBJ_bProbeAndCaptureDevmode(
     ULONG i;
     ULONG ulVirtualWidth = 0, ulVirtualHeight = 0;
     BOOL bResult = TRUE;
+#ifdef NT6_WDDM_LIBERNT
+    BOOL bOrientation = FALSE;
+#endif
     NTSTATUS Status;
 
     if (!LDEVOBJ_bBuildDevmodeList(pGraphicsDevice))
@@ -775,6 +873,13 @@ LDEVOBJ_bProbeAndCaptureDevmode(
             dmSearch.dmPelsHeight = RequestedMode->dmPelsHeight;
         if (RequestedMode->dmFields & DM_DISPLAYFREQUENCY && RequestedMode->dmDisplayFrequency != 0)
             dmSearch.dmDisplayFrequency = RequestedMode->dmDisplayFrequency;
+#ifdef NT6_WDDM_LIBERNT
+        if (RequestedMode->dmFields & DM_DISPLAYORIENTATION)
+        {
+            dmSearch.dmDisplayOrientation = RequestedMode->dmDisplayOrientation;
+            bOrientation = TRUE;
+        }
+#endif
 
         if ((RequestedMode->dmFields & (DM_PANNINGWIDTH | DM_PANNINGHEIGHT)) == (DM_PANNINGWIDTH | DM_PANNINGHEIGHT) &&
             RequestedMode->dmPanningWidth != 0 && RequestedMode->dmPanningHeight != 0 &&
@@ -806,6 +911,12 @@ LDEVOBJ_bProbeAndCaptureDevmode(
 
     if (!bResult)
         return FALSE;
+
+#ifdef NT6_WDDM_LIBERNT
+    /* The orientation saved for another display is no reason to have no mode */
+    if (!bOrientation && !LDEVOBJ_bGetClosestMode(pGraphicsDevice, &dmSearch, &pdmSelected))
+        dmSearch.dmDisplayOrientation = DMDO_DEFAULT;
+#endif
 
     if (LDEVOBJ_bGetClosestMode(pGraphicsDevice, &dmSearch, &pdmSelected))
     {
@@ -856,6 +967,10 @@ LDEVOBJ_bProbeAndCaptureDevmode(
             continue;
         if (pdmCurrent->dmDisplayFrequency != dmSearch.dmDisplayFrequency)
             continue;
+#ifdef NT6_WDDM_LIBERNT
+        if (pdmCurrent->dmDisplayOrientation != dmSearch.dmDisplayOrientation)
+            continue;
+#endif
 
         pdmSelected = pdmCurrent;
         break;

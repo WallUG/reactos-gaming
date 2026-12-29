@@ -113,6 +113,22 @@ VOID _DeactivateCtx(ULONG_PTR cookie, int line)
     ok_(__FILE__, line)(GetLastError() == 0xdeaddead, "Wrong last error. Expected %lu, got %lu\n", (DWORD)(0xdeaddead), GetLastError());
 }
 
+/* In the NT 6.0 variant the implicit activation context is built with the
+ * common-controls version 6 manifest, so the classes are redirected to their
+ * versioned name and the manifest of ReactOS declares 28 of them (Windows
+ * declares 27: ReactOS adds "ButtonListBox"). In the 5.2 variant the implicit
+ * context keeps the version 5.82 manifest, with the plain class names. */
+static BOOL IsNt6Variant(VOID)
+{
+    OSVERSIONINFOW osvi;
+
+    osvi.dwOSVersionInfoSize = sizeof(osvi);
+    if (!GetVersionExW(&osvi))
+        return FALSE;
+
+    return osvi.dwMajorVersion >= 6;
+}
+
 void TestClassRedirection(HANDLE h, LPCWSTR ClassToTest, LPCWSTR ExpectedClassPart, LPCWSTR ExpectedModule, ULONG ExpectedClassCount)
 {
     ACTCTX_SECTION_KEYED_DATA KeyedData = { 0 };
@@ -261,13 +277,21 @@ VOID TestLibDependency(HANDLE h)
     }
 }
 
+void TestDefaultClassRedirection(void)
+{
+    if (IsNt6Variant())
+        TestClassRedirection(NULL, L"Button", L"Button", L"comctl32.dll", 28);
+    else
+        TestClassRedirection(NULL, L"Button", L"Button", L"comctl32.dll", 27);
+}
+
 START_TEST(FindActCtxSectionStringW)
 {
     HANDLE h, h2;
     ULONG_PTR cookie, cookie2;
 
     /*First run the redirection tests without using our own actctx */
-    TestClassRedirection(NULL, L"Button", L"Button", L"comctl32.dll", 27);
+    TestDefaultClassRedirection();
     /* Something activates an activation context that mentions comctl32 but comctl32 is not loaded */
     ok( GetModuleHandleW(L"comctl32.dll") == NULL, "Expected comctl32 not to be loaded\n");
     ok( GetModuleHandleW(L"user32.dll") == NULL, "Expected user32 not to be loaded\n");
@@ -279,7 +303,7 @@ START_TEST(FindActCtxSectionStringW)
         _ActivateCtx(h, &cookie, __LINE__);
         TestClassRedirection(h, L"Button", L"2.2.2.2!Button", L"testlib.dll", 5);
         _ActivateCtx(NULL, &cookie2, __LINE__);
-        TestClassRedirection(NULL, L"Button", L"Button", L"comctl32.dll", 27);
+        TestDefaultClassRedirection();
         _DeactivateCtx(cookie2, __LINE__);
         _DeactivateCtx(cookie, __LINE__);
     }
@@ -294,7 +318,7 @@ START_TEST(FindActCtxSectionStringW)
     {
         _ActivateCtx(h, &cookie, __LINE__);
         _ActivateCtx(h2, &cookie2, __LINE__);
-        TestClassRedirection(NULL, L"Button", L"Button", L"comctl32.dll", 27);
+        TestDefaultClassRedirection();
         TestClassRedirection(h2, L"MyClass", L"1.1.1.1!MyClass", L"testlib.dll", 5);
         _DeactivateCtx(cookie2, __LINE__);
         TestClassRedirection(h, L"Button", L"2.2.2.2!Button", L"testlib.dll", 5);

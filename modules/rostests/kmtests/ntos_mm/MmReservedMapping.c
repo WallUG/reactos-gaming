@@ -335,7 +335,7 @@ START_TEST(MmReservedMapping)
     g_IsPae = ExIsProcessorFeaturePresent(PF_PAE_ENABLED);
     g_IsReactOS = *(PULONG)(KI_USER_SHARED_DATA + PAGE_SIZE - sizeof(ULONG)) == 0x8eac705;
     if (!g_IsReactOS)
-        trace("Not ReactOS\n");
+        trace("Not ReactOS Gaming\n");
 
     pMmAllocatePagesForMdlEx = KmtGetSystemRoutineAddress(L"MmAllocatePagesForMdlEx");
 

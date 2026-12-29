@@ -39,6 +39,9 @@ static INBV_DISPLAY_STATE InbvDisplayState = INBV_DISPLAY_STATE_DISABLED;
 BOOLEAN InbvBootDriverInstalled = FALSE;
 static INBV_RESET_DISPLAY_PARAMETERS InbvResetDisplayParameters = NULL;
 
+typedef VOID (NTAPI *PINBV_RESTORE_DISPLAY_ROUTINE)(VOID);
+static PINBV_RESTORE_DISPLAY_ROUTINE InbvRestoreDisplayRoutine = NULL;
+
 static BOOLEAN InbvDisplayDebugStrings = FALSE;
 static INBV_DISPLAY_STRING_FILTER InbvDisplayFilter = NULL;
 
@@ -186,6 +189,10 @@ InbvDriverInitialize(
 
     /* Quit if we're already installed */
     if (InbvBootDriverInstalled) return TRUE;
+
+#ifdef NT6_WDDM_LIBERNT
+    InbvCaptureGopFrameBuffer(LoaderBlock);
+#endif
 
     /* Initialize the lock and check the current display state */
     KeInitializeSpinLock(&BootDriverLock);
@@ -448,6 +455,41 @@ InbvNotifyDisplayOwnershipLost(
         InbvResetDisplayParameters = Callback;
         InbvDisplayState = INBV_DISPLAY_STATE_LOST;
     }
+}
+
+/* The routine that takes the display back, without giving it away yet */
+VOID
+NTAPI
+InbvSetResetDisplayRoutine(
+    _In_ INBV_RESET_DISPLAY_PARAMETERS Callback)
+{
+    ASSERT(Callback != NULL);
+
+    InbvAcquireLock();
+    InbvResetDisplayParameters = Callback;
+    InbvReleaseLock();
+}
+
+/* The desktop takes the screen, or gives it back, and how to take it back stays the same */
+VOID
+NTAPI
+InbvNotifyDisplayOwnershipChange(
+    _In_ BOOLEAN DisplayOwned)
+{
+    InbvAcquireLock();
+    if (InbvBootDriverInstalled && !DisplayOwned && InbvDisplayState != INBV_DISPLAY_STATE_LOST)
+        VidCleanUp();
+    InbvSetDisplayOwnership(DisplayOwned);
+    InbvReleaseLock();
+}
+
+/* Called after the owner of the display changed back, once a bugcheck is over */
+VOID
+NTAPI
+InbvSetRestoreDisplayRoutine(
+    _In_opt_ PINBV_RESTORE_DISPLAY_ROUTINE Routine)
+{
+    InterlockedExchangePointer((PVOID volatile *)&InbvRestoreDisplayRoutine, (PVOID)Routine);
 }
 
 BOOLEAN

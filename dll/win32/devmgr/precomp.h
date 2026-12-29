@@ -68,6 +68,9 @@ OUT LPDWORD lpReboot);
 #include <cfgmgr32.h>
 #include <uxtheme.h>
 #include <devguid.h>
+#include <wintrust.h>
+#include <softpub.h>
+#include <mscat.h>
 
 #include <atlbase.h>
 #include <atlstr.h>

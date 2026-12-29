@@ -106,14 +106,11 @@ HRESULT dxgi_get_output_from_window(IWineDXGIFactory *factory, HWND window, IDXG
     DXGI_OUTPUT_DESC desc;
     IDXGIAdapter *adapter;
     IDXGIOutput *output;
+    IDXGIOutput *fallback_output = NULL;
     HMONITOR monitor;
     HRESULT hr;
 
-    if (!(monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST)))
-    {
-        WARN("Failed to get monitor from window.\n");
-        return DXGI_ERROR_INVALID_CALL;
-    }
+    monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
 
     for (adapter_idx = 0; SUCCEEDED(hr = IWineDXGIFactory_EnumAdapters(factory, adapter_idx, &adapter));
             ++adapter_idx)
@@ -129,9 +126,17 @@ HRESULT dxgi_get_output_from_window(IWineDXGIFactory *factory, HWND window, IDXG
                 continue;
             }
 
-            if (desc.Monitor == monitor)
+            if (!fallback_output)
+            {
+                IDXGIOutput_AddRef(output);
+                fallback_output = output;
+            }
+
+            if (monitor && desc.Monitor == monitor)
             {
                 *dxgi_output = output;
+                if (fallback_output)
+                    IDXGIOutput_Release(fallback_output);
                 IDXGIAdapter_Release(adapter);
                 return S_OK;
             }
@@ -139,6 +144,14 @@ HRESULT dxgi_get_output_from_window(IWineDXGIFactory *factory, HWND window, IDXG
             IDXGIOutput_Release(output);
         }
         IDXGIAdapter_Release(adapter);
+    }
+
+    if (fallback_output)
+    {
+        WARN("Monitor %p did not match any output for window %p, falling back to primary output.\n",
+                monitor, window);
+        *dxgi_output = fallback_output;
+        return S_OK;
     }
 
     if (hr != DXGI_ERROR_NOT_FOUND)
@@ -315,16 +328,21 @@ static HRESULT d3d11_swapchain_present(struct d3d11_swapchain *swapchain,
     if (IsIconic(d3d11_swapchain_get_hwnd(swapchain)))
         return DXGI_STATUS_OCCLUDED;
 
-    if (flags & ~DXGI_PRESENT_TEST)
+    if (flags & ~(DXGI_PRESENT_TEST | DXGI_PRESENT_DO_NOT_SEQUENCE | DXGI_PRESENT_RESTART
+            | DXGI_PRESENT_DO_NOT_WAIT | DXGI_PRESENT_ALLOW_TEARING | DXGI_PRESENT_USE_DURATION))
         FIXME("Unimplemented flags %#x.\n", flags);
     if (flags & DXGI_PRESENT_TEST)
     {
-        WARN("Returning S_OK for DXGI_PRESENT_TEST.\n");
+        TRACE("Returning S_OK for DXGI_PRESENT_TEST.\n");
         return S_OK;
     }
 
     if (SUCCEEDED(hr = wined3d_swapchain_present(swapchain->wined3d_swapchain, NULL, NULL, NULL, sync_interval, 0)))
+    {
         InterlockedIncrement(&swapchain->present_count);
+        if (swapchain->frame_latency_event)
+            SetEvent(swapchain->frame_latency_event);
+    }
     return hr;
 }
 
@@ -505,7 +523,7 @@ static HRESULT STDMETHODCALLTYPE d3d11_swapchain_GetDesc(IDXGISwapChain4 *iface,
     desc->OutputWindow = wined3d_desc.device_window;
     desc->Windowed = wined3d_desc.windowed;
     desc->SwapEffect = dxgi_swap_effect_from_wined3d(wined3d_desc.swap_effect);
-    desc->Flags = dxgi_swapchain_flags_from_wined3d(wined3d_desc.flags);
+    desc->Flags = dxgi_swapchain_flags_from_wined3d(wined3d_desc.flags) | swapchain->dxgi_flags;
 
     return S_OK;
 }
@@ -639,7 +657,7 @@ static HRESULT STDMETHODCALLTYPE d3d11_swapchain_GetDesc1(IDXGISwapChain4 *iface
     desc->Scaling = DXGI_SCALING_STRETCH;
     desc->SwapEffect = dxgi_swap_effect_from_wined3d(wined3d_desc.swap_effect);
     desc->AlphaMode = DXGI_ALPHA_MODE_IGNORE;
-    desc->Flags = dxgi_swapchain_flags_from_wined3d(wined3d_desc.flags);
+    desc->Flags = dxgi_swapchain_flags_from_wined3d(wined3d_desc.flags) | swapchain->dxgi_flags;
 
     return S_OK;
 }
@@ -708,15 +726,12 @@ static HRESULT STDMETHODCALLTYPE d3d11_swapchain_Present1(IDXGISwapChain4 *iface
     TRACE("iface %p, sync_interval %u, flags %#x, present_parameters %p.\n",
             iface, sync_interval, flags, present_parameters);
 
-    if (present_parameters)
-        FIXME("Ignored present parameters %p.\n", present_parameters);
-
     return d3d11_swapchain_present(swapchain, sync_interval, flags);
 }
 
 static BOOL STDMETHODCALLTYPE d3d11_swapchain_IsTemporaryMonoSupported(IDXGISwapChain4 *iface)
 {
-    FIXME("iface %p stub!\n", iface);
+    TRACE("iface %p.\n", iface);
 
     return FALSE;
 }
@@ -737,67 +752,141 @@ static HRESULT STDMETHODCALLTYPE d3d11_swapchain_GetRestrictToOutput(IDXGISwapCh
 
 static HRESULT STDMETHODCALLTYPE d3d11_swapchain_SetBackgroundColor(IDXGISwapChain4 *iface, const DXGI_RGBA *color)
 {
-    FIXME("iface %p, color %p stub!\n", iface, color);
+    struct d3d11_swapchain *swapchain = d3d11_swapchain_from_IDXGISwapChain4(iface);
 
-    return E_NOTIMPL;
+    TRACE("iface %p, color %p.\n", iface, color);
+
+    if (!color)
+        return E_INVALIDARG;
+
+    swapchain->background_color = *color;
+    return S_OK;
 }
 
 static HRESULT STDMETHODCALLTYPE d3d11_swapchain_GetBackgroundColor(IDXGISwapChain4 *iface, DXGI_RGBA *color)
 {
-    FIXME("iface %p, color %p stub!\n", iface, color);
+    struct d3d11_swapchain *swapchain = d3d11_swapchain_from_IDXGISwapChain4(iface);
 
-    return E_NOTIMPL;
+    TRACE("iface %p, color %p.\n", iface, color);
+
+    if (!color)
+        return E_INVALIDARG;
+
+    *color = swapchain->background_color;
+    return S_OK;
 }
 
 static HRESULT STDMETHODCALLTYPE d3d11_swapchain_SetRotation(IDXGISwapChain4 *iface, DXGI_MODE_ROTATION rotation)
 {
-    FIXME("iface %p, rotation %#x stub!\n", iface, rotation);
+    struct d3d11_swapchain *swapchain = d3d11_swapchain_from_IDXGISwapChain4(iface);
 
-    return E_NOTIMPL;
+    TRACE("iface %p, rotation %#x.\n", iface, rotation);
+
+    if (rotation < DXGI_MODE_ROTATION_IDENTITY || rotation > DXGI_MODE_ROTATION_ROTATE270)
+        return E_INVALIDARG;
+
+    swapchain->rotation = rotation;
+    return S_OK;
 }
 
 static HRESULT STDMETHODCALLTYPE d3d11_swapchain_GetRotation(IDXGISwapChain4 *iface, DXGI_MODE_ROTATION *rotation)
 {
-    FIXME("iface %p, rotation %p stub!\n", iface, rotation);
+    struct d3d11_swapchain *swapchain = d3d11_swapchain_from_IDXGISwapChain4(iface);
 
-    return E_NOTIMPL;
+    TRACE("iface %p, rotation %p.\n", iface, rotation);
+
+    if (!rotation)
+        return E_INVALIDARG;
+
+    *rotation = swapchain->rotation;
+    return S_OK;
 }
 
 /* IDXGISwapChain2 methods */
 
 static HRESULT STDMETHODCALLTYPE d3d11_swapchain_SetSourceSize(IDXGISwapChain4 *iface, UINT width, UINT height)
 {
-    FIXME("iface %p, width %u, height %u stub!\n", iface, width, height);
+    struct d3d11_swapchain *swapchain = d3d11_swapchain_from_IDXGISwapChain4(iface);
+    struct wined3d_swapchain_desc wined3d_desc;
 
-    return E_NOTIMPL;
+    TRACE("iface %p, width %u, height %u.\n", iface, width, height);
+
+    if (!width || !height)
+        return E_INVALIDARG;
+
+    wined3d_mutex_lock();
+    wined3d_swapchain_get_desc(swapchain->wined3d_swapchain, &wined3d_desc);
+    wined3d_mutex_unlock();
+
+    if (width > wined3d_desc.backbuffer_width || height > wined3d_desc.backbuffer_height)
+        return E_INVALIDARG;
+
+    swapchain->source_width = width;
+    swapchain->source_height = height;
+    return S_OK;
 }
 
 static HRESULT STDMETHODCALLTYPE d3d11_swapchain_GetSourceSize(IDXGISwapChain4 *iface, UINT *width, UINT *height)
 {
-    FIXME("iface %p, width %p, height %p stub!\n", iface, width, height);
+    struct d3d11_swapchain *swapchain = d3d11_swapchain_from_IDXGISwapChain4(iface);
 
-    return E_NOTIMPL;
+    TRACE("iface %p, width %p, height %p.\n", iface, width, height);
+
+    if (!width || !height)
+        return E_INVALIDARG;
+
+    *width = swapchain->source_width;
+    *height = swapchain->source_height;
+    return S_OK;
 }
 
 static HRESULT STDMETHODCALLTYPE d3d11_swapchain_SetMaximumFrameLatency(IDXGISwapChain4 *iface, UINT max_latency)
 {
-    FIXME("iface %p, max_latency %u stub!\n", iface, max_latency);
+    struct d3d11_swapchain *swapchain = d3d11_swapchain_from_IDXGISwapChain4(iface);
 
-    return E_NOTIMPL;
+    TRACE("iface %p, max_latency %u.\n", iface, max_latency);
+
+    if (!(swapchain->dxgi_flags & DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT))
+        return DXGI_ERROR_INVALID_CALL;
+
+    if (!max_latency || max_latency > DXGI_FRAME_LATENCY_MAX)
+        return E_INVALIDARG;
+
+    swapchain->max_frame_latency = max_latency;
+    return S_OK;
 }
 
 static HRESULT STDMETHODCALLTYPE d3d11_swapchain_GetMaximumFrameLatency(IDXGISwapChain4 *iface, UINT *max_latency)
 {
-    FIXME("iface %p, max_latency %p stub!\n", iface, max_latency);
+    struct d3d11_swapchain *swapchain = d3d11_swapchain_from_IDXGISwapChain4(iface);
 
-    return E_NOTIMPL;
+    TRACE("iface %p, max_latency %p.\n", iface, max_latency);
+
+    if (!(swapchain->dxgi_flags & DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT))
+        return DXGI_ERROR_INVALID_CALL;
+
+    if (!max_latency)
+        return E_INVALIDARG;
+
+    *max_latency = swapchain->max_frame_latency;
+    return S_OK;
 }
 
 static HANDLE STDMETHODCALLTYPE d3d11_swapchain_GetFrameLatencyWaitableObject(IDXGISwapChain4 *iface)
 {
-    FIXME("iface %p stub!\n", iface);
+    struct d3d11_swapchain *swapchain = d3d11_swapchain_from_IDXGISwapChain4(iface);
+    HANDLE dup = NULL;
 
-    return NULL;
+    TRACE("iface %p.\n", iface);
+
+    if (!swapchain->frame_latency_event)
+        return NULL;
+
+    if (!DuplicateHandle(GetCurrentProcess(), swapchain->frame_latency_event,
+            GetCurrentProcess(), &dup, 0, FALSE, DUPLICATE_SAME_ACCESS))
+        return NULL;
+
+    return dup;
 }
 
 static HRESULT STDMETHODCALLTYPE d3d11_swapchain_SetMatrixTransform(IDXGISwapChain4 *iface,
@@ -820,7 +909,7 @@ static HRESULT STDMETHODCALLTYPE d3d11_swapchain_GetMatrixTransform(IDXGISwapCha
 
 static UINT STDMETHODCALLTYPE d3d11_swapchain_GetCurrentBackBufferIndex(IDXGISwapChain4 *iface)
 {
-    FIXME("iface %p stub!\n", iface);
+    TRACE("iface %p.\n", iface);
 
     return 0;
 }
@@ -828,29 +917,44 @@ static UINT STDMETHODCALLTYPE d3d11_swapchain_GetCurrentBackBufferIndex(IDXGISwa
 static HRESULT STDMETHODCALLTYPE d3d11_swapchain_CheckColorSpaceSupport(IDXGISwapChain4 *iface,
         DXGI_COLOR_SPACE_TYPE colour_space, UINT *colour_space_support)
 {
-    FIXME("iface %p, colour_space %#x, colour_space_support %p stub!\n",
+    TRACE("iface %p, colour_space %#x, colour_space_support %p.\n",
             iface, colour_space, colour_space_support);
 
-    return E_NOTIMPL;
+    if (!colour_space_support)
+        return E_INVALIDARG;
+
+    if (colour_space == DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709
+            || colour_space == DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709)
+        *colour_space_support = DXGI_SWAP_CHAIN_COLOR_SPACE_SUPPORT_FLAG_PRESENT;
+    else
+        *colour_space_support = 0;
+
+    return S_OK;
 }
 
 static HRESULT STDMETHODCALLTYPE d3d11_swapchain_SetColorSpace1(IDXGISwapChain4 *iface,
         DXGI_COLOR_SPACE_TYPE colour_space)
 {
-    FIXME("iface %p, colour_space %#x stub!\n", iface, colour_space);
+    struct d3d11_swapchain *swapchain = d3d11_swapchain_from_IDXGISwapChain4(iface);
 
-    return E_NOTIMPL;
+    TRACE("iface %p, colour_space %#x.\n", iface, colour_space);
+
+    if (colour_space != DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709
+            && colour_space != DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709)
+        return E_INVALIDARG;
+
+    swapchain->color_space = colour_space;
+    return S_OK;
 }
 
 static HRESULT STDMETHODCALLTYPE d3d11_swapchain_ResizeBuffers1(IDXGISwapChain4 *iface,
         UINT buffer_count, UINT width, UINT height, DXGI_FORMAT format, UINT flags,
         const UINT *node_mask, IUnknown * const *present_queue)
 {
-    FIXME("iface %p, buffer_count %u, width %u, height %u, format %s, flags %#x, "
-            "node_mask %p, present_queue %p stub!\n",
-            iface, buffer_count, width, height, debug_dxgi_format(format), flags, node_mask, present_queue);
+    TRACE("iface %p, buffer_count %u, width %u, height %u, format %s, flags %#x.\n",
+            iface, buffer_count, width, height, debug_dxgi_format(format), flags);
 
-    return E_NOTIMPL;
+    return d3d11_swapchain_ResizeBuffers(iface, buffer_count, width, height, format, flags);
 }
 
 /* IDXGISwapChain4 methods */
@@ -920,6 +1024,8 @@ static void STDMETHODCALLTYPE d3d11_swapchain_wined3d_object_released(void *pare
 {
     struct d3d11_swapchain *swapchain = parent;
 
+    if (swapchain->frame_latency_event)
+        CloseHandle(swapchain->frame_latency_event);
     wined3d_private_store_cleanup(&swapchain->private_store);
     free(parent);
 }
@@ -989,7 +1095,7 @@ static HRESULT d3d11_swapchain_create_d3d11_textures(struct d3d11_swapchain *swa
 }
 
 HRESULT d3d11_swapchain_init(struct d3d11_swapchain *swapchain, struct dxgi_device *device,
-        struct wined3d_swapchain_desc *desc)
+        struct wined3d_swapchain_desc *desc, UINT dxgi_flags)
 {
     struct wined3d_swapchain_state *state;
     BOOL fullscreen;
@@ -1009,6 +1115,13 @@ HRESULT d3d11_swapchain_init(struct d3d11_swapchain *swapchain, struct dxgi_devi
     swapchain->IDXGISwapChain4_iface.lpVtbl = &d3d11_swapchain_vtbl;
     swapchain->state_parent.ops = &d3d11_swapchain_state_parent_ops;
     swapchain->refcount = 1;
+    swapchain->dxgi_flags = dxgi_flags & (DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT
+            | DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING | DXGI_SWAP_CHAIN_FLAG_NONPREROTATED);
+    swapchain->max_frame_latency = 1;
+    swapchain->color_space = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
+    swapchain->rotation = DXGI_MODE_ROTATION_IDENTITY;
+    if (swapchain->dxgi_flags & DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT)
+        swapchain->frame_latency_event = CreateEventW(NULL, TRUE, TRUE, NULL);
     wined3d_mutex_lock();
     wined3d_private_store_init(&swapchain->private_store);
 
@@ -1028,6 +1141,8 @@ HRESULT d3d11_swapchain_init(struct d3d11_swapchain *swapchain, struct dxgi_devi
 
     state = wined3d_swapchain_get_state(swapchain->wined3d_swapchain);
     wined3d_swapchain_state_get_size(state, &desc->backbuffer_width, &desc->backbuffer_height);
+    swapchain->source_width = desc->backbuffer_width;
+    swapchain->source_height = desc->backbuffer_height;
 
     if (FAILED(hr = d3d11_swapchain_create_d3d11_textures(swapchain, &device->IWineDXGIDevice_iface, desc)))
     {
@@ -1062,6 +1177,11 @@ HRESULT d3d11_swapchain_init(struct d3d11_swapchain *swapchain, struct dxgi_devi
     return S_OK;
 
 cleanup:
+    if (swapchain->frame_latency_event)
+    {
+        CloseHandle(swapchain->frame_latency_event);
+        swapchain->frame_latency_event = NULL;
+    }
     wined3d_private_store_cleanup(&swapchain->private_store);
     wined3d_mutex_unlock();
     IWineDXGIFactory_Release(swapchain->factory);

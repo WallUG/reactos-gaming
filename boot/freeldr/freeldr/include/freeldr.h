@@ -42,6 +42,7 @@
 
 /* Public headers */
 #ifdef __REACTOS__
+#include <ntverp.h>
 #include <ntddk.h>
 #include <ntifs.h>
 #include <ioaccess.h>

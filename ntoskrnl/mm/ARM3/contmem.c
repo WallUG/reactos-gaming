@@ -363,6 +363,9 @@ MiFindContiguousMemory(IN PFN_NUMBER LowestPfn,
     PointerPte = MiAddressToPte(BaseAddress);
     do
     {
+        /* Any other mapping of this memory has to use the same caching */
+        Pfn1->u3.e1.CacheAttribute = MiPlatformCacheAttributes[FALSE][CacheType];
+
         /* Write the PTE address */
         Pfn1->PteAddress = PointerPte;
         Pfn1->u4.PteFrame = PFN_FROM_PTE(MiAddressToPte(PointerPte++));

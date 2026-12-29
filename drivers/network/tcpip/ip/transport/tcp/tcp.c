@@ -684,7 +684,12 @@ NTSTATUS TCPGetSockAddress
 
     UnlockObject(Connection);
 
-    AddressIP->Address[0].Address[0].in_addr = ipaddr.addr;
+    if (NT_SUCCESS(Status))
+    {
+        AddressIP->Address[0].Address[0].sin_port =
+            WH2N(AddressIP->Address[0].Address[0].sin_port);
+        AddressIP->Address[0].Address[0].in_addr = ipaddr.addr;
+    }
 
     RtlZeroMemory(&AddressIP->Address[0].Address[0].sin_zero,
                   sizeof(AddressIP->Address[0].Address[0].sin_zero));

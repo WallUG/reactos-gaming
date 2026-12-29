@@ -26,7 +26,8 @@ typedef HRESULT(WINAPI * PSTARTMENU_CREATEINSTANCE)(REFIID riid, void **ppv);
 
 VOID InitRSHELL(VOID)
 {
-    ghRShell = LoadLibraryW(L"rshell.dll");
+    if (SearchPathW(NULL, L"rshell.dll", NULL, 0, NULL, NULL) != 0)
+        ghRShell = LoadLibraryW(L"rshell.dll");
 }
 
 HRESULT WINAPI _CStartMenu_CreateInstance(REFIID riid, void **ppv)

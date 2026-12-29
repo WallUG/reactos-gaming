@@ -520,10 +520,43 @@ BOOL WINAPI UnregisterPowerSettingNotification(HPOWERNOTIFY handle)
 /**********************************************************************
  * RegisterSuspendResumeNotification (USER32.@)
  */
+#define SUSPEND_RESUME_NOTIFY_MAGIC 0x52534e54
+#ifndef DEVICE_NOTIFY_CALLBACK
+#define DEVICE_NOTIFY_CALLBACK 0x00000002
+#endif
+
+struct suspend_resume_notify
+{
+    DWORD magic;
+    HANDLE recipient;
+    DWORD flags;
+};
+
 HPOWERNOTIFY WINAPI RegisterSuspendResumeNotification(HANDLE recipient, DWORD flags)
 {
-    FIXME("%p, %#lx: stub.\n", recipient, flags);
-    return (HPOWERNOTIFY)0xdeadbeef;
+    struct suspend_resume_notify *notify;
+
+    if ((flags != DEVICE_NOTIFY_WINDOW_HANDLE && flags != DEVICE_NOTIFY_CALLBACK) || !recipient)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return NULL;
+    }
+    if (flags == DEVICE_NOTIFY_WINDOW_HANDLE && !IsWindow(recipient))
+    {
+        SetLastError(ERROR_INVALID_WINDOW_HANDLE);
+        return NULL;
+    }
+
+    notify = HeapAlloc(GetProcessHeap(), 0, sizeof(*notify));
+    if (!notify)
+    {
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return NULL;
+    }
+    notify->magic = SUSPEND_RESUME_NOTIFY_MAGIC;
+    notify->recipient = recipient;
+    notify->flags = flags;
+    return (HPOWERNOTIFY)notify;
 }
 
 /**********************************************************************
@@ -531,8 +564,29 @@ HPOWERNOTIFY WINAPI RegisterSuspendResumeNotification(HANDLE recipient, DWORD fl
  */
 BOOL WINAPI UnregisterSuspendResumeNotification(HPOWERNOTIFY handle)
 {
-    FIXME("%p: stub.\n", handle);
+    struct suspend_resume_notify *notify = (struct suspend_resume_notify *)handle;
+
+    if (!notify ||
+        !HeapValidate(GetProcessHeap(), 0, notify) ||
+        notify->magic != SUSPEND_RESUME_NOTIFY_MAGIC)
+    {
+        SetLastError(ERROR_INVALID_HANDLE);
+        return FALSE;
+    }
+
+    notify->magic = 0;
+    HeapFree(GetProcessHeap(), 0, notify);
     return TRUE;
+}
+
+/**********************************************************************
+ * IsWindowArranged (USER32.@)
+ */
+BOOL WINAPI IsWindowArranged(HWND hwnd)
+{
+    if (!IsWindow(hwnd))
+        SetLastError(ERROR_INVALID_WINDOW_HANDLE);
+    return FALSE;
 }
 
 /**********************************************************************

@@ -32,6 +32,16 @@ OpenTraceW(IN PEVENT_TRACE_LOGFILEW Logfile)
 
 ULONG
 WINAPI
+CloseTrace(IN TRACEHANDLE TraceHandle)
+{
+    if (TraceHandle == INVALID_PROCESSTRACE_HANDLE || TraceHandle == 0)
+        return ERROR_INVALID_HANDLE;
+
+    return ERROR_SUCCESS;
+}
+
+ULONG
+WINAPI
 ProcessTrace(IN PTRACEHANDLE HandleArray,
              IN ULONG HandleCount,
              IN LPFILETIME StartTime,

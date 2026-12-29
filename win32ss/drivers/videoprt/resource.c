@@ -436,10 +436,12 @@ IntVideoPortMapMemory(
    }
    else /* kernel space */
    {
+      MEMORY_CACHING_TYPE CacheType =
+         (InIoSpace & VIDEO_MEMORY_SPACE_P6CACHE) ? MmWriteCombined : MmNonCached;
       MappedAddress = MmMapIoSpace(
          TranslatedAddress,
          NumberOfUchars,
-         MmNonCached);
+         CacheType);
    }
 
    if (MappedAddress != NULL)

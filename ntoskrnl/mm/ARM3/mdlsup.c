@@ -225,9 +225,8 @@ MiMapLockedPagesInUserSpace(
                     break;
 
                 default:
-                    /* We don't support AWE magic (MiNotMapped) */
-                    DPRINT1("FIXME: MiNotMapped is not supported\n");
-                    ASSERT(FALSE);
+                    /* From MmAllocatePagesForMdl: whoever maps it decides */
+                    ASSERT(Pfn2->u3.e1.CacheAttribute == MiNotMapped);
                     break;
             }
         }
@@ -369,7 +368,11 @@ MiUnmapLockedPagesInUserSpace(
         MdlPages++;
     }
 
+#ifdef CONFIG_SMP
+    MiFlushProcessTb();
+#else
     KeFlushProcessTb();
+#endif
     MiReleasePfnLock(OldIrql);
     MiUnlockProcessWorkingSetUnsafe(Process, Thread);
     MmUnlockAddressSpace(&Process->Vm);

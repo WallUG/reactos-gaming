@@ -19,7 +19,9 @@ EXTERN RtlRaiseStatus:PROC
 
 .data
 
-Wow64PrepareForException:
+/* Set by the native loader of a WoW64 process (ldrwow64.c) */
+PUBLIC LdrpWow64PrepareForException
+LdrpWow64PrepareForException:
     .quad 0
 
 .code
@@ -83,11 +85,29 @@ PUBLIC KiUserApcDispatcher
 .ENDP
 
 
+/* A system call returns here instead of to its stub: the return address of the
+   stub is at the top of the stack, and the exception is in the TEB */
 PUBLIC KiRaiseUserExceptionDispatcher
 .PROC KiRaiseUserExceptionDispatcher
-    .endprolog
-    int 3
+    sub rsp, EXCEPTION_RECORD_LENGTH + HEX(20)
+    .ALLOCSTACK (EXCEPTION_RECORD_LENGTH + HEX(20))
+    .ENDPROLOG
 
+    mov rax, gs:[TeSelf]
+    mov eax, [rax + TeExceptionCode]
+    mov [rsp + HEX(20) + ErExceptionCode], eax
+    mov dword ptr [rsp + HEX(20) + ErExceptionFlags], 0
+    mov qword ptr [rsp + HEX(20) + ErExceptionRecord], 0
+    mov rax, [rsp + EXCEPTION_RECORD_LENGTH + HEX(20)]
+    mov [rsp + HEX(20) + ErExceptionAddress], rax
+    mov dword ptr [rsp + HEX(20) + ErNumberParameters], 0
+
+    lea rcx, [rsp + HEX(20)]
+    call RtlRaiseException
+
+    mov eax, [rsp + HEX(20) + ErExceptionCode]
+    add rsp, EXCEPTION_RECORD_LENGTH + HEX(20)
+    ret
 .ENDP
 
 PUBLIC KiUserCallbackDispatcher
@@ -174,6 +194,9 @@ EXTERN ZwRaiseException:PROC
  */
 EXTERN RtlRaiseException:PROC
 
+/* CONTEXT_EX is 24 bytes long, and the exception record that follows it is aligned to 16 */
+#define CONTEXT_EX_SIZE 32
+
 /*
     VOID
     KiUserExceptionDispatcher(
@@ -182,9 +205,11 @@ EXTERN RtlRaiseException:PROC
 
     This function is called with the following stack layout:
         CONTEXT ContextRecord  <- RSP, RCX
+        CONTEXT_EX ContextEx, aligned to 16 bytes
         EXCEPTION_RECORD ExceptionRecord <- RDX
         ULONG64 Alignment
         MACHINE_FRAME MachineFrame
+        The extended state (YMM registers), if ContextRecord has CONTEXT_XSTATE
  */
 PUBLIC KiUserExceptionDispatcher
 .PROC KiUserExceptionDispatcher
@@ -193,27 +218,27 @@ PUBLIC KiUserExceptionDispatcher
     /* The frame ends with a MACHINE_FRAME. */
     .PUSHFRAME
 
-    /* This is for the alignment, EXCEPTION_RECORD and CONTEXT */
-    .ALLOCSTACK 8 + EXCEPTION_RECORD_LENGTH + CONTEXT_FRAME_LENGTH
+    /* This is for the alignment, EXCEPTION_RECORD, CONTEXT_EX and CONTEXT */
+    .ALLOCSTACK 8 + EXCEPTION_RECORD_LENGTH + CONTEXT_EX_SIZE + CONTEXT_FRAME_LENGTH
     .ENDPROLOG
 
     /* Clear direction flag */
     cld
 
     /* Check the WOW64 callback */
-    mov rax, qword ptr Wow64PrepareForException[rip]
+    mov rax, qword ptr LdrpWow64PrepareForException[rip]
     test rax, rax
     jz .NoWow64
 
     /* Prepare for WOW64 exception dispatching */
-    lea rcx, [rsp + CONTEXT_FRAME_LENGTH] /* ExceptionRecord */
+    lea rcx, [rsp + CONTEXT_FRAME_LENGTH + CONTEXT_EX_SIZE] /* ExceptionRecord */
     lea rdx, [rsp] /* ContextRecord */
     call rax
 
 .NoWow64:
 
     /* Dispatch the exception */
-    lea rcx, [rsp + CONTEXT_FRAME_LENGTH] /* ExceptionRecord */
+    lea rcx, [rsp + CONTEXT_FRAME_LENGTH + CONTEXT_EX_SIZE] /* ExceptionRecord */
     lea rdx, [rsp] /* ContextRecord */
     call RtlDispatchException
 
@@ -232,13 +257,13 @@ PUBLIC KiUserExceptionDispatcher
 RaiseException:
 
     /* Raise the exception */
-    lea rcx, [rsp + CONTEXT_FRAME_LENGTH] /* ExceptionRecord */
+    lea rcx, [rsp + CONTEXT_FRAME_LENGTH + CONTEXT_EX_SIZE] /* ExceptionRecord */
     lea rdx, [rsp] /* ContextRecord */
     xor r8, r8
     call ZwRaiseException
 
 Exit:
-    lea rcx, [rsp + CONTEXT_FRAME_LENGTH] /* ExceptionRecord */
+    lea rcx, [rsp + CONTEXT_FRAME_LENGTH + CONTEXT_EX_SIZE] /* ExceptionRecord */
     mov rdx, rax
     call KiUserExceptionDispatcherNested
     ret

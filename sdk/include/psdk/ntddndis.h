@@ -281,6 +281,7 @@ typedef ULONG NDIS_OID, *PNDIS_OID;
 /* Optional OIDs */
 #define OID_GEN_MEDIA_CAPABILITIES        0x00010201
 #define OID_GEN_PHYSICAL_MEDIUM           0x00010202
+#define OID_GEN_LINK_STATE                0x00010207  /* NDIS 6, query only */
 
 /* Required statistics OIDs */
 #define OID_GEN_XMIT_OK                   0x00020101

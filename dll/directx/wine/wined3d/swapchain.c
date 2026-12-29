@@ -31,12 +31,35 @@ WINE_DECLARE_DEBUG_CHANNEL(d3d_perf);
  * read + reset from the fps meter below) */
 LONG g_gaming_draw_count = 0;
 
+static void swapchain_destroy_gdi_cache(struct wined3d_swapchain *swapchain)
+{
+    if (swapchain->gdi_dc || swapchain->gdi_bitmap)
+    {
+        D3DKMT_DESTROYDCFROMMEMORY destroy_desc;
+        destroy_desc.hDc = swapchain->gdi_dc;
+        destroy_desc.hBitmap = swapchain->gdi_bitmap;
+        D3DKMTDestroyDCFromMemory(&destroy_desc);
+        swapchain->gdi_dc = NULL;
+        swapchain->gdi_bitmap = NULL;
+        swapchain->gdi_mem = NULL;
+        swapchain->gdi_width = 0;
+        swapchain->gdi_height = 0;
+        swapchain->gdi_pitch = 0;
+        swapchain->gdi_ddi_format = 0;
+    }
+    free(swapchain->gdi_swizzle_buf);
+    swapchain->gdi_swizzle_buf = NULL;
+    swapchain->gdi_swizzle_size = 0;
+}
+
 void wined3d_swapchain_cleanup(struct wined3d_swapchain *swapchain)
 {
     HRESULT hr;
     UINT i;
 
     TRACE("Destroying swapchain %p.\n", swapchain);
+
+    swapchain_destroy_gdi_cache(swapchain);
 
     wined3d_swapchain_state_cleanup(&swapchain->state);
     wined3d_swapchain_set_gamma_ramp(swapchain, 0, &swapchain->orig_gamma);
@@ -92,8 +115,161 @@ void wined3d_swapchain_cleanup(struct wined3d_swapchain *swapchain)
     }
 }
 
+#define PRESENT_PROXY_TARGET L"ReactOSPresentTarget"
+#define PRESENT_PROXY_DONE   L"ReactOSPresentDone"
+/* Frames also drawn with GDI while win32k does not confirm the first one */
+#define PRESENT_PROXY_FRAMES 8
+
+static void wined3d_present_proxy_get_size(HWND window, LONG *width, LONG *height)
+{
+    RECT rect = {0};
+
+    GetClientRect(window, &rect);
+    *width = max(rect.right - rect.left, 1);
+    *height = max(rect.bottom - rect.top, 1);
+}
+
+/* The window the contexts of the swapchain draw on */
+HWND wined3d_swapchain_gl_get_window(const struct wined3d_swapchain_gl *swapchain_gl)
+{
+    const struct wined3d_present_proxy *proxy = &swapchain_gl->proxy;
+
+    if (proxy->window && !proxy->failed && proxy->target == swapchain_gl->s.win_handle)
+        return proxy->window;
+    return swapchain_gl->s.win_handle;
+}
+
+/* The hidden window that stands for the window of another process, or NULL */
+HWND wined3d_swapchain_gl_get_proxy(struct wined3d_swapchain_gl *swapchain_gl)
+{
+    struct wined3d_present_proxy *proxy = &swapchain_gl->proxy;
+    HWND target = swapchain_gl->s.win_handle;
+    DWORD pid = 0;
+
+    if (!wined3d_settings.present_proxy || proxy->failed || target == GetDesktopWindow())
+        return NULL;
+    if (!GetWindowThreadProcessId(target, &pid) || pid == GetCurrentProcessId())
+        return NULL;
+    /* A window is only moved and destroyed by its thread */
+    if (proxy->window && proxy->tid != GetCurrentThreadId())
+        return NULL;
+
+    wined3d_present_proxy_get_size(target, &proxy->width, &proxy->height);
+    if (!proxy->window)
+    {
+        if (!(proxy->window = CreateWindowExA(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                WINED3D_OPENGL_WINDOW_CLASS_NAME, "WineD3D present window", WS_POPUP | WS_DISABLED,
+                0, 0, proxy->width, proxy->height, NULL, NULL, NULL, NULL)))
+        {
+            ERR("Failed to create a window, last error %#lx.\n", GetLastError());
+            proxy->failed = true;
+            return NULL;
+        }
+        proxy->tid = GetCurrentThreadId();
+    }
+    else
+    {
+        SetWindowPos(proxy->window, NULL, 0, 0, proxy->width, proxy->height,
+                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW);
+    }
+
+    if (!SetPropW(proxy->window, PRESENT_PROXY_TARGET, target))
+    {
+        ERR("Failed to set the target of the present window, last error %#lx.\n", GetLastError());
+        proxy->failed = true;
+        return NULL;
+    }
+    proxy->target = target;
+
+    TRACE("Presenting on window %p (pid %lu) through window %p.\n", target, pid, proxy->window);
+    return proxy->window;
+}
+
+/* The hidden window has the size of the one it stands for */
+static void wined3d_swapchain_gl_update_proxy(struct wined3d_swapchain_gl *swapchain_gl)
+{
+    struct wined3d_present_proxy *proxy = &swapchain_gl->proxy;
+    LONG width, height;
+
+    if (!proxy->window || wined3d_swapchain_gl_get_window(swapchain_gl) != proxy->window)
+        return;
+
+    wined3d_present_proxy_get_size(proxy->target, &width, &height);
+    if (width == proxy->width && height == proxy->height)
+        return;
+
+    if (proxy->tid != GetCurrentThreadId())
+    {
+        FIXME("Presenting from thread %lu on a window of thread %lu, using GDI.\n",
+                GetCurrentThreadId(), proxy->tid);
+        proxy->failed = true;
+        return;
+    }
+
+    SetWindowPos(proxy->window, NULL, 0, 0, width, height,
+            SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW);
+    proxy->width = width;
+    proxy->height = height;
+}
+
+/* Whether the frame that the driver has just presented can be seen. Until
+ * win32k marks the hidden window nobody knows if the driver draws on hidden
+ * windows, nor if this win32k knows the property. */
+static bool wined3d_swapchain_gl_is_frame_shown(struct wined3d_swapchain_gl *swapchain_gl,
+        const struct wined3d_context_gl *context_gl)
+{
+    struct wined3d_present_proxy *proxy = &swapchain_gl->proxy;
+
+    if (!proxy->window || context_gl->window != proxy->window || proxy->confirmed)
+        return true;
+
+    if (GetPropW(proxy->window, PRESENT_PROXY_DONE))
+    {
+        FIXME("The GPU presents on window %p of another process through the %s window %p.\n",
+                proxy->target, proxy->on_screen ? "off-screen" : "hidden", proxy->window);
+        proxy->confirmed = true;
+        return true;
+    }
+
+    if (++proxy->frame_count < PRESENT_PROXY_FRAMES)
+        return false;
+
+    proxy->frame_count = 0;
+    if (!proxy->on_screen && proxy->tid == GetCurrentThreadId())
+    {
+        /* Second chance for a driver that skips the windows that are not visible */
+        SetWindowPos(proxy->window, HWND_BOTTOM, -32000, -32000, 0, 0,
+                SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOREDRAW | SWP_SHOWWINDOW);
+        proxy->on_screen = true;
+        return false;
+    }
+
+    FIXME("The driver does not present on window %p through window %p, using GDI.\n",
+            proxy->target, proxy->window);
+    proxy->failed = true;
+    return false;
+}
+
+static void wined3d_swapchain_gl_destroy_object(void *object)
+{
+    struct wined3d_swapchain_gl *swapchain_gl = object;
+    struct wined3d_device *device = swapchain_gl->s.device;
+    unsigned int i;
+
+    for (i = 0; i < device->context_count; ++i)
+        wined3d_context_gl_leave_swapchain(wined3d_context_gl(device->contexts[i]), &swapchain_gl->s);
+
+    if (swapchain_gl->proxy.window && !DestroyWindow(swapchain_gl->proxy.window))
+        WARN("Failed to destroy window %p, last error %#lx.\n", swapchain_gl->proxy.window, GetLastError());
+}
+
 void wined3d_swapchain_gl_cleanup(struct wined3d_swapchain_gl *swapchain_gl)
 {
+    struct wined3d_cs *cs = swapchain_gl->s.device->cs;
+
+    wined3d_cs_destroy_object(cs, wined3d_swapchain_gl_destroy_object, swapchain_gl);
+    wined3d_cs_finish(cs, WINED3D_CS_QUEUE_DEFAULT);
+
     wined3d_swapchain_cleanup(&swapchain_gl->s);
 }
 
@@ -404,24 +580,34 @@ static void swapchain_blit_gdi(struct wined3d_swapchain *swapchain,
         struct wined3d_context *context, const RECT *src_rect, const RECT *dst_rect)
 {
     struct wined3d_texture *back_buffer = swapchain->back_buffers[0];
-    D3DKMT_DESTROYDCFROMMEMORY destroy_desc;
-    D3DKMT_CREATEDCFROMMEMORY create_desc;
     const struct wined3d_format *format;
     unsigned int row_pitch, slice_pitch;
-    HDC src_dc, dst_dc;
-    NTSTATUS status;
-    HBITMAP bitmap;
+    D3DDDIFORMAT ddi_format;
+    unsigned int width, height;
+    LONG src_w, src_h, dst_w, dst_h;
+    void *bits_ptr;
+    HDC dst_dc;
 
     static unsigned int once;
 
     TRACE("swapchain %p, context %p, src_rect %s, dst_rect %s.\n",
             swapchain, context, wine_dbgstr_rect(src_rect), wine_dbgstr_rect(dst_rect));
 
-    if (!once++)
-        FIXME("Using GDI present.\n");
-
     format = back_buffer->resource.format;
-    if (!format->ddi_format)
+    ddi_format = format->ddi_format;
+    if (!ddi_format)
+    {
+        if (format->id == WINED3DFMT_B8G8R8A8_UNORM_SRGB)
+            ddi_format = D3DDDIFMT_A8R8G8B8;
+        else if (format->id == WINED3DFMT_R8G8B8A8_UNORM || format->id == WINED3DFMT_R8G8B8A8_UNORM_SRGB)
+            ddi_format = D3DDDIFMT_A8R8G8B8;
+    }
+
+    if (!once++)
+        FIXME("Using cached GDI present (format %s, ddi_format %u).\n",
+                debug_d3dformat(format->id), ddi_format);
+
+    if (!ddi_format)
     {
         WARN("Cannot create a DC for format %s.\n", debug_d3dformat(format->id));
         return;
@@ -429,41 +615,104 @@ static void swapchain_blit_gdi(struct wined3d_swapchain *swapchain,
 
     wined3d_texture_load_location(back_buffer, 0, context, WINED3D_LOCATION_SYSMEM);
     wined3d_texture_get_pitch(back_buffer, 0, &row_pitch, &slice_pitch);
+    width = wined3d_texture_get_level_width(back_buffer, 0);
+    height = wined3d_texture_get_level_height(back_buffer, 0);
 
-    create_desc.pMemory = back_buffer->resource.heap_memory;
-    create_desc.Format = format->ddi_format;
-    create_desc.Width = wined3d_texture_get_level_width(back_buffer, 0);
-    create_desc.Height = wined3d_texture_get_level_height(back_buffer, 0);
-    create_desc.Pitch = row_pitch;
-    create_desc.hDeviceDc = CreateCompatibleDC(NULL);
-    create_desc.pColorTable = NULL;
-
-    status = D3DKMTCreateDCFromMemory(&create_desc);
-    DeleteDC(create_desc.hDeviceDc);
-    if (status)
+    bits_ptr = back_buffer->resource.heap_memory;
+    if (format->id == WINED3DFMT_R8G8B8A8_UNORM || format->id == WINED3DFMT_R8G8B8A8_UNORM_SRGB)
     {
-        WARN("Failed to create DC, status %#lx.\n", status);
+        SIZE_T needed = (SIZE_T)row_pitch * height;
+        if (swapchain->gdi_swizzle_size < needed)
+        {
+            void *new_buf = realloc(swapchain->gdi_swizzle_buf, needed);
+            if (!new_buf)
+                return;
+            swapchain->gdi_swizzle_buf = new_buf;
+            swapchain->gdi_swizzle_size = needed;
+        }
+        for (unsigned int y = 0; y < height; ++y)
+        {
+            const uint32_t *src_row = (const uint32_t *)((const BYTE *)back_buffer->resource.heap_memory + (SIZE_T)y * row_pitch);
+            uint32_t *dst_row = (uint32_t *)((BYTE *)swapchain->gdi_swizzle_buf + (SIZE_T)y * row_pitch);
+            for (unsigned int x = 0; x < width; ++x)
+            {
+                uint32_t px = src_row[x];
+                dst_row[x] = (px & 0xff00ff00u) | ((px & 0x000000ffu) << 16) | ((px & 0x00ff0000u) >> 16);
+            }
+        }
+        bits_ptr = swapchain->gdi_swizzle_buf;
+    }
+
+    if (!swapchain->gdi_dc
+            || swapchain->gdi_mem != bits_ptr
+            || swapchain->gdi_width != width
+            || swapchain->gdi_height != height
+            || swapchain->gdi_pitch != row_pitch
+            || swapchain->gdi_ddi_format != (unsigned int)ddi_format)
+    {
+        D3DKMT_CREATEDCFROMMEMORY create_desc;
+        NTSTATUS status;
+
+        if (swapchain->gdi_dc || swapchain->gdi_bitmap)
+        {
+            D3DKMT_DESTROYDCFROMMEMORY destroy_desc;
+            destroy_desc.hDc = swapchain->gdi_dc;
+            destroy_desc.hBitmap = swapchain->gdi_bitmap;
+            D3DKMTDestroyDCFromMemory(&destroy_desc);
+            swapchain->gdi_dc = NULL;
+            swapchain->gdi_bitmap = NULL;
+        }
+
+        create_desc.pMemory = bits_ptr;
+        create_desc.Format = ddi_format;
+        create_desc.Width = width;
+        create_desc.Height = height;
+        create_desc.Pitch = row_pitch;
+        create_desc.hDeviceDc = CreateCompatibleDC(NULL);
+        create_desc.pColorTable = NULL;
+
+        status = D3DKMTCreateDCFromMemory(&create_desc);
+        DeleteDC(create_desc.hDeviceDc);
+        if (status)
+        {
+            WARN("Failed to create DC, status %#lx.\n", status);
+            return;
+        }
+
+        swapchain->gdi_dc = create_desc.hDc;
+        swapchain->gdi_bitmap = create_desc.hBitmap;
+        swapchain->gdi_mem = bits_ptr;
+        swapchain->gdi_width = width;
+        swapchain->gdi_height = height;
+        swapchain->gdi_pitch = row_pitch;
+        swapchain->gdi_ddi_format = (unsigned int)ddi_format;
+    }
+
+    if (!(dst_dc = GetDCEx(swapchain->win_handle, 0, DCX_USESTYLE | DCX_CACHE)))
+    {
+        ERR("Failed to get destination DC.\n");
         return;
     }
 
-    src_dc = create_desc.hDc;
-    bitmap = create_desc.hBitmap;
+    src_w = src_rect->right - src_rect->left;
+    src_h = src_rect->bottom - src_rect->top;
+    dst_w = dst_rect->right - dst_rect->left;
+    dst_h = dst_rect->bottom - dst_rect->top;
 
-    TRACE("Created source DC %p, bitmap %p for backbuffer %p.\n", src_dc, bitmap, back_buffer);
-
-    if (!(dst_dc = GetDCEx(swapchain->win_handle, 0, DCX_USESTYLE | DCX_CACHE)))
-        ERR("Failed to get destination DC.\n");
-
-    if (!StretchBlt(dst_dc, dst_rect->left, dst_rect->top, dst_rect->right - dst_rect->left,
-            dst_rect->bottom - dst_rect->top, src_dc, src_rect->left, src_rect->top,
-            src_rect->right - src_rect->left, src_rect->bottom - src_rect->top, SRCCOPY))
-        ERR("Failed to blit.\n");
+    if (src_w == dst_w && src_h == dst_h)
+    {
+        if (!BitBlt(dst_dc, dst_rect->left, dst_rect->top, dst_w, dst_h,
+                swapchain->gdi_dc, src_rect->left, src_rect->top, SRCCOPY))
+            ERR("Failed to BitBlt.\n");
+    }
+    else
+    {
+        if (!StretchBlt(dst_dc, dst_rect->left, dst_rect->top, dst_w, dst_h,
+                swapchain->gdi_dc, src_rect->left, src_rect->top, src_w, src_h, SRCCOPY))
+            ERR("Failed to StretchBlt.\n");
+    }
 
     ReleaseDC(swapchain->win_handle, dst_dc);
-    destroy_desc.hDc = src_dc;
-    destroy_desc.hBitmap = bitmap;
-    if ((status = D3DKMTDestroyDCFromMemory(&destroy_desc)))
-        ERR("Failed to destroy src dc, status %#lx.\n", status);
 }
 
 /* A GL context is provided by the caller */
@@ -592,6 +841,9 @@ static void swapchain_gl_present(struct wined3d_swapchain *swapchain,
     const struct wined3d_gl_info *gl_info;
     struct wined3d_context_gl *context_gl;
     struct wined3d_context *context;
+    bool swapped;
+
+    wined3d_swapchain_gl_update_proxy(wined3d_swapchain_gl(swapchain));
 
     context = context_acquire(swapchain->device, swapchain->front_buffer, 0);
     context_gl = wined3d_context_gl(context);
@@ -613,6 +865,25 @@ static void swapchain_gl_present(struct wined3d_swapchain *swapchain,
             || (pixel_format->swap_method != WGL_SWAP_COPY_ARB
             && swapchain_present_is_partial_copy(swapchain, dst_rect)))
     {
+        static unsigned int gdi_reason_once;
+        if (!gdi_reason_once++)
+        {
+            RECT cr = {0};
+            GetClientRect(swapchain->win_handle, &cr);
+            FIXME("GDI present reason: backup=%d swap_method=%#x swap_effect=%#x dst=(%ld,%ld,%ld,%ld) client=(%ld,%ld,%ld,%ld) hwnd=%p.\n",
+                    context_gl->dc == wined3d_device_gl(swapchain->device)->backup_dc,
+                    pixel_format->swap_method, swapchain->state.desc.swap_effect,
+                    dst_rect->left, dst_rect->top, dst_rect->right, dst_rect->bottom,
+                    cr.left, cr.top, cr.right, cr.bottom, swapchain->win_handle);
+        }
+        ++gdi_presents;
+        swapchain_blit_gdi(swapchain, context, src_rect, dst_rect);
+    }
+    else if (context_gl->gl_info->software_renderer && wined3d_settings.software_gdi_present && !swap_interval)
+    {
+        /* The frame is already in system memory: copying it to the window with
+         * GDI is cheaper than having the CPU draw it once more. With vertical
+         * sync the driver has to pace the frames, so it still goes through it. */
         ++gdi_presents;
         swapchain_blit_gdi(swapchain, context, src_rect, dst_rect);
     }
@@ -634,7 +905,19 @@ static void swapchain_gl_present(struct wined3d_swapchain *swapchain,
         }
 
         /* call wglSwapBuffers through the gl table to avoid confusing the Steam overlay */
-        gl_info->gl_ops.wgl.p_wglSwapBuffers(context_gl->dc);
+        if (!(swapped = gl_info->gl_ops.wgl.p_wglSwapBuffers(context_gl->dc)))
+        {
+            static unsigned int fallback_once;
+            if (!fallback_once++)
+                FIXME("wglSwapBuffers failed for hwnd %p dc %p (err %lu, pf %d), falling back to GDI present.\n",
+                        context_gl->window, context_gl->dc, GetLastError(),
+                        gl_info->gl_ops.wgl.p_wglGetPixelFormat(context_gl->dc));
+        }
+        if (!wined3d_swapchain_gl_is_frame_shown(wined3d_swapchain_gl(swapchain), context_gl) || !swapped)
+        {
+            ++gdi_presents;
+            swapchain_blit_gdi(swapchain, context, src_rect, dst_rect);
+        }
     }
 
     if (context->d3d_info->fences)
@@ -2028,6 +2311,8 @@ HRESULT CDECL wined3d_swapchain_resize_buffers(struct wined3d_swapchain *swapcha
         UINT i;
 
         TRACE("Recreating swapchain textures.\n");
+
+        swapchain_destroy_gdi_cache(swapchain);
 
         if (FAILED(hr = swapchain_create_texture(swapchain, true, false, &new_texture)))
             return hr;

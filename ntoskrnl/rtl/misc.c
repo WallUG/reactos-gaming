@@ -35,17 +35,54 @@ RtlGetNtGlobalFlags(VOID)
 
 /*
  * @implemented
+ *
+ * Devuelve la version de NDDI (la version de ABI) con la que se compilo este
+ * kernel: la version del sistema de su NTDDI_VERSION, sin el service pack, que
+ * no cambia las estructuras.
+ *
+ * Un driver NO puede usar su propia macro de compilacion para esto: el nivel
+ * del SDK con el que se compila el driver no tiene por que ser el del kernel
+ * que lo carga. Por eso el valor sale de aqui, en tiempo de ejecucion.
+ *
+ * El puntero es obligatorio: es una API exportada, no una funcion interna, y
+ * no devuelve NTSTATUS con el que el llamante pueda saber si se escribio.
+ * NT_ASSERT es la macro del arbol para los parametros obligatorios y, a
+ * diferencia de ASSERT, no la desactiva el NDEBUG de este fichero.
+ */
+VOID
+NTAPI
+RtlGetNtDdiVersion(
+    _Out_ PULONG Version)
+{
+    NT_ASSERT(Version != NULL);
+    *Version = OSVER(NTDDI_VERSION);
+}
+
+/*
+ * @implemented
  */
 NTSTATUS
 NTAPI
 RtlGetVersion(IN OUT PRTL_OSVERSIONINFOW lpVersionInformation)
 {
+    PVOID Caller = _ReturnAddress();
+
     PAGED_CODE();
 
     /* Return the basics */
-    lpVersionInformation->dwMajorVersion = NtMajorVersion;
-    lpVersionInformation->dwMinorVersion = NtMinorVersion;
-    lpVersionInformation->dwBuildNumber = NtBuildNumber & 0x3FFF;
+    if (KseShouldLieToCaller(Caller))
+    {
+        /* The caller is a driver covered by the version lie shim */
+        lpVersionInformation->dwMajorVersion = KSE_VERSION_LIE_MAJOR_VERSION;
+        lpVersionInformation->dwMinorVersion = KSE_VERSION_LIE_MINOR_VERSION;
+        lpVersionInformation->dwBuildNumber = KSE_VERSION_LIE_BUILD_NUMBER;
+    }
+    else
+    {
+        lpVersionInformation->dwMajorVersion = NtMajorVersion;
+        lpVersionInformation->dwMinorVersion = NtMinorVersion;
+        lpVersionInformation->dwBuildNumber = NtBuildNumber & 0x3FFF;
+    }
     lpVersionInformation->dwPlatformId = VER_PLATFORM_WIN32_NT;
 
     /* Check if this is the extended version */

@@ -211,6 +211,32 @@ IntVideoPortCreateAdapterDeviceObject(
     INFO_(VIDEOPRT, "HwDeviceExtension size is: 0x%x\n",
           DriverExtension->InitializationData.HwDeviceExtensionSize);
 
+    /*
+     * El device se crea con el DriverObject del miniport, asi que el I/O
+     * manager usa los MajorFunction de ese driver para despacharle los
+     * IRPs. Los miniports legacy no instalan ningun dispatch de PnP, asi
+     * que los IRP_MN_* (el TargetDeviceRelation que pide GDI, entre
+     * otros) se quedan sin contestar y el I/O manager devuelve
+     * STATUS_INVALID_DEVICE_REQUEST.
+     *
+     * Se instalan aqui los dispatch de videoprt, que es quien sabe
+     * atenderlos. Solo si el miniport no ha puesto los suyos.
+     */
+    ERR_(VIDEOPRT, "DxgKrnl-dbg: CreateAdapterDeviceObject driver '%wZ' PNP previo %p\n",
+        &DriverObject->DriverName, DriverObject->MajorFunction[IRP_MJ_PNP]);
+
+    if (!DriverObject->MajorFunction[IRP_MJ_PNP])
+    {
+        DriverObject->MajorFunction[IRP_MJ_PNP] = IntVideoPortDispatchPnp;
+        ERR_(VIDEOPRT, "DxgKrnl-dbg: instalado IRP_MJ_PNP en '%wZ'\n",
+            &DriverObject->DriverName);
+    }
+
+    if (!DriverObject->MajorFunction[IRP_MJ_POWER])
+    {
+        DriverObject->MajorFunction[IRP_MJ_POWER] = IntVideoPortDispatchPower;
+    }
+
     /* Create the device object */
     Size = sizeof(VIDEO_PORT_DEVICE_EXTENSION) +
         DriverExtension->InitializationData.HwDeviceExtensionSize;

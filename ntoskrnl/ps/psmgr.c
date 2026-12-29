@@ -25,8 +25,8 @@ GENERIC_MAPPING PspProcessMapping =
     PROCESS_VM_OPERATION    | PROCESS_VM_WRITE          | PROCESS_DUP_HANDLE      |
     PROCESS_TERMINATE       | PROCESS_SET_QUOTA         | PROCESS_SET_INFORMATION |
     PROCESS_SUSPEND_RESUME,
-    STANDARD_RIGHTS_EXECUTE | SYNCHRONIZE,
-    PROCESS_ALL_ACCESS
+    STANDARD_RIGHTS_EXECUTE | SYNCHRONIZE     | PROCESS_QUERY_LIMITED_INFORMATION,
+    PSP_PROCESS_ALL_ACCESS
 };
 
 GENERIC_MAPPING PspThreadMapping =
@@ -34,13 +34,14 @@ GENERIC_MAPPING PspThreadMapping =
     STANDARD_RIGHTS_READ    | THREAD_GET_CONTEXT      | THREAD_QUERY_INFORMATION,
     STANDARD_RIGHTS_WRITE   | THREAD_TERMINATE        | THREAD_SUSPEND_RESUME    |
     THREAD_ALERT            | THREAD_SET_INFORMATION  | THREAD_SET_CONTEXT,
-    STANDARD_RIGHTS_EXECUTE | SYNCHRONIZE,
-    THREAD_ALL_ACCESS
+    STANDARD_RIGHTS_EXECUTE | SYNCHRONIZE     | THREAD_QUERY_LIMITED_INFORMATION,
+    PSP_THREAD_ALL_ACCESS
 };
 
 PVOID PspSystemDllBase;
 PVOID PspSystemDllSection;
 PVOID PspSystemDllEntryPoint;
+PVOID PspRtlUserThreadStart;
 
 UNICODE_STRING PsNtDllPathName =
     RTL_CONSTANT_STRING(L"\\SystemRoot\\System32\\ntdll.dll");
@@ -263,6 +264,11 @@ PsLocateSystemDll(VOID)
         KeBugCheckEx(PROCESS1_INITIALIZATION_FAILED, Status, 5, 0, 0);
     }
 
+#ifdef BUILD_WOW64_ENABLED
+    /* The i386 ntdll, for 32-bit processes; a system without it runs none */
+    PspLocateWow64SystemDll();
+#endif
+
     /* Return status */
     return Status;
 }
@@ -281,6 +287,17 @@ PspInitializeSystemDll(VOID)
     {
         /* Failed, bugcheck */
         KeBugCheckEx(PROCESS1_INITIALIZATION_FAILED, Status, 7, 0, 0);
+    }
+
+    /*
+     * Where the first thread of a process made by NtCreateUserProcess starts;
+     * without it that call fails, the rest of the system does not need it
+     */
+    if (!NT_SUCCESS(PspLookupSystemDllEntryPoint("RtlUserThreadStart",
+                                                 &PspRtlUserThreadStart)))
+    {
+        DPRINT1("The native ntdll has no RtlUserThreadStart\n");
+        PspRtlUserThreadStart = NULL;
     }
 
     /* Get all the other entrypoints */
@@ -414,7 +431,7 @@ PspInitPhase0(IN PLOADER_PARAMETER_BLOCK LoaderBlock)
     RtlInitUnicodeString(&Name, L"Process");
     ObjectTypeInitializer.DefaultNonPagedPoolCharge = sizeof(EPROCESS);
     ObjectTypeInitializer.GenericMapping = PspProcessMapping;
-    ObjectTypeInitializer.ValidAccessMask = PROCESS_ALL_ACCESS;
+    ObjectTypeInitializer.ValidAccessMask = PSP_PROCESS_ALL_ACCESS;
     ObjectTypeInitializer.DeleteProcedure = PspDeleteProcess;
     ObCreateObjectType(&Name, &ObjectTypeInitializer, NULL, &PsProcessType);
 
@@ -423,7 +440,7 @@ PspInitPhase0(IN PLOADER_PARAMETER_BLOCK LoaderBlock)
     ObjectTypeInitializer.Length = sizeof(ObjectTypeInitializer);
     ObjectTypeInitializer.DefaultNonPagedPoolCharge = sizeof(ETHREAD);
     ObjectTypeInitializer.GenericMapping = PspThreadMapping;
-    ObjectTypeInitializer.ValidAccessMask = THREAD_ALL_ACCESS;
+    ObjectTypeInitializer.ValidAccessMask = PSP_THREAD_ALL_ACCESS;
     ObjectTypeInitializer.DeleteProcedure = PspDeleteThread;
     ObCreateObjectType(&Name, &ObjectTypeInitializer, NULL, &PsThreadType);
 
@@ -473,7 +490,9 @@ PspInitPhase0(IN PLOADER_PARAMETER_BLOCK LoaderBlock)
                               0,
                               0,
                               0,
-                              FALSE);
+                              FALSE,
+                              NULL,
+                              NULL);
     if (!NT_SUCCESS(Status)) return FALSE;
 
     /* Get a reference to it */
@@ -569,9 +588,21 @@ PsGetVersion(OUT PULONG MajorVersion OPTIONAL,
              OUT PULONG BuildNumber  OPTIONAL,
              OUT PUNICODE_STRING CSDVersion OPTIONAL)
 {
-    if (MajorVersion) *MajorVersion = NtMajorVersion;
-    if (MinorVersion) *MinorVersion = NtMinorVersion;
-    if (BuildNumber ) *BuildNumber  = NtBuildNumber & 0x3FFF;
+    PVOID Caller = _ReturnAddress();
+
+    if (KseShouldLieToCaller(Caller))
+    {
+        /* The caller is a driver covered by the version lie shim */
+        if (MajorVersion) *MajorVersion = KSE_VERSION_LIE_MAJOR_VERSION;
+        if (MinorVersion) *MinorVersion = KSE_VERSION_LIE_MINOR_VERSION;
+        if (BuildNumber ) *BuildNumber  = KSE_VERSION_LIE_BUILD_NUMBER;
+    }
+    else
+    {
+        if (MajorVersion) *MajorVersion = NtMajorVersion;
+        if (MinorVersion) *MinorVersion = NtMinorVersion;
+        if (BuildNumber ) *BuildNumber  = NtBuildNumber & 0x3FFF;
+    }
 
     if (CSDVersion)
     {

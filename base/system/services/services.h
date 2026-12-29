@@ -93,7 +93,7 @@ typedef struct _START_LOCK
 {
     DWORD Tag;             /* Must be LOCK_TAG */
     DWORD TimeWhenLocked;  /* Number of seconds since 1970 */
-    PSID LockOwnerSid;     /* It is NULL if the SCM acquired the lock */
+    WCHAR LockOwner[ANYSIZE_ARRAY]; /* Empty if the SCM acquired the lock */
 } START_LOCK, *PSTART_LOCK;
 
 
@@ -119,7 +119,8 @@ DWORD ScmOpenServiceKey(LPWSTR lpServiceName,
 
 DWORD ScmCreateServiceKey(LPCWSTR lpServiceName,
                           REGSAM samDesired,
-                          PHKEY phKey);
+                          PHKEY phKey,
+                          _Out_ PBOOLEAN pbKeyCreated);
 
 DWORD ScmWriteDependencies(HKEY hServiceKey,
                            LPCWSTR lpDependencies,
@@ -192,6 +193,7 @@ DWORD ScmReferenceService(PSERVICE lpService);
 DWORD ScmDereferenceService(PSERVICE lpService);
 
 VOID ScmRemoveServiceImage(PSERVICE_IMAGE pServiceImage);
+VOID ScmStopServiceImage(PSERVICE lpService);
 PSERVICE ScmGetServiceEntryByName(LPCWSTR lpServiceName);
 PSERVICE ScmGetServiceEntryByDisplayName(LPCWSTR lpDisplayName);
 PSERVICE ScmGetServiceEntryByResumeCount(DWORD dwResumeCount);
@@ -200,6 +202,7 @@ DWORD ScmCreateNewServiceRecord(LPCWSTR lpServiceName,
                                 DWORD dwServiceType,
                                 DWORD dwStartType);
 VOID ScmDeleteServiceRecord(PSERVICE lpService);
+DWORD ScmDeleteService(PSERVICE lpService);
 DWORD ScmMarkServiceForDelete(PSERVICE pService);
 
 DWORD
@@ -263,8 +266,12 @@ DWORD ScmSetServiceGroup(PSERVICE lpService,
 DWORD ScmAcquireServiceStartLock(IN BOOL IsServiceController,
                                  OUT LPSC_RPC_LOCK lpLock);
 DWORD ScmReleaseServiceStartLock(IN OUT LPSC_RPC_LOCK lpLock);
-VOID ScmQueryServiceLockStatusW(OUT LPQUERY_SERVICE_LOCK_STATUSW lpLockStatus);
-VOID ScmQueryServiceLockStatusA(OUT LPQUERY_SERVICE_LOCK_STATUSA lpLockStatus);
+DWORD ScmQueryServiceLockStatusW(OUT LPQUERY_SERVICE_LOCK_STATUSW lpLockStatus,
+                                 IN DWORD cbBufSize,
+                                 OUT LPDWORD pcbBytesNeeded);
+DWORD ScmQueryServiceLockStatusA(OUT LPQUERY_SERVICE_LOCK_STATUSA lpLockStatus,
+                                 IN DWORD cbBufSize,
+                                 OUT LPDWORD pcbBytesNeeded);
 
 
 /* rpcserver.c */

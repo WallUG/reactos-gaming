@@ -19,6 +19,7 @@ BOOLEAN HalpOnlyBootProcessor;
 //#endif
 BOOLEAN HalpPciLockSettings;
 BOOLEAN HalBootViaEfi;
+ULONG HalpStallScaleFactor = INITIAL_STALL_COUNT;
 
 /* PRIVATE FUNCTIONS *********************************************************/
 
@@ -61,8 +62,9 @@ HalInitializeProcessor(
     /* Hal specific initialization for this cpu */
     HalpInitProcessor(ProcessorNumber, LoaderBlock);
 
-    /* Set default stall count */
-    KeGetPcr()->StallScaleFactor = INITIAL_STALL_COUNT;
+    /* Set the stall count: the default one for the boot processor, and the
+       calibrated one for the others, which start later */
+    KeGetPcr()->StallScaleFactor = HalpStallScaleFactor;
 
     /* Update the interrupt affinity and processor mask */
     InterlockedBitTestAndSetAffinity(&HalpActiveProcessors, ProcessorNumber);

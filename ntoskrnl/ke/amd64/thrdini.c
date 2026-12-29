@@ -200,6 +200,26 @@ KiInitializeContextThread(IN PKTHREAD Thread,
     StartFrame->Reserved = 0;
 }
 
+/*
+ * An interrupt from user mode leaves SS null in the kernel. A thread that is
+ * switched in there and goes back to user mode with SYSRET gets SS = 0x2B
+ * with the attributes of that null SS on AMD processors: 64-bit code does
+ * not look at them, but 32-bit code (WoW64, reached with a far jump that
+ * does not reload SS) takes a stack fault on its first push. Keep a real
+ * kernel SS across the switch, as Linux and LiberNT do.
+ */
+static
+VOID
+KiEnsureKernelStackSegment(VOID)
+{
+    USHORT StackSegment;
+
+    __asm__ __volatile__("mov %%ss, %0" : "=r"(StackSegment));
+    if (StackSegment == KGDT64_R0_DATA) return;
+
+    __asm__ __volatile__("mov %0, %%ss" :: "r"((USHORT)KGDT64_R0_DATA) : "memory");
+}
+
 BOOLEAN
 KiSwapContextResume(
     _In_ BOOLEAN ApcBypass,
@@ -209,6 +229,8 @@ KiSwapContextResume(
     PKIPCR Pcr = (PKIPCR)KeGetPcr();
     PKPROCESS OldProcess, NewProcess;
     ULONG64 CurrentCycleTime, ElapsedCycles;
+
+    KiEnsureKernelStackSegment();
 
     /* Setup ring 0 stack pointer */
     Pcr->TssBase->Rsp0 = (ULONG64)NewThread->InitialStack;
@@ -232,7 +254,7 @@ KiSwapContextResume(
     if (OldProcess != NewProcess)
     {
         /* Switch address space and flush TLB */
-        __writecr3(NewProcess->DirectoryTableBase[0]);
+        KiSwapProcess(NewProcess, OldProcess);
 
         /* Set new TSS fields */
         //Pcr->TssBase->IoMapBase = NewProcess->IopmOffset;
@@ -241,8 +263,8 @@ KiSwapContextResume(
     /* Update the old thread's cycle time */
     CurrentCycleTime = __rdtsc();
     ElapsedCycles = CurrentCycleTime - Pcr->Prcb.StartCycles;
-    ((PETHREAD)OldThread)->CycleTime += ElapsedCycles;
-    InterlockedAdd64((PLONG64)&((PEPROCESS)OldProcess)->CycleTime, ElapsedCycles);
+    OldThread->CycleTime += ElapsedCycles;
+    InterlockedAdd64((PLONG64)&OldProcess->CycleTime, ElapsedCycles);
     Pcr->Prcb.StartCycles = CurrentCycleTime;
 
     /* Set TEB pointer and GS base */
@@ -253,15 +275,20 @@ KiSwapContextResume(
        __writemsr(MSR_GS_SWAP, (ULONG64)NewThread->Teb);
 
 #if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
-       PEPROCESS ENewProcess = (PEPROCESS)NewProcess;
+       /* The process that owns the thread, not the one it may be attached to:
+        * FS is not loaded again when the thread detaches */
+       PEPROCESS OwnerProcess = THREAD_TO_PROCESS((PETHREAD)NewThread);
 
-       if (ENewProcess->Wow64Process != NULL)
+       if (OwnerProcess->Wow64Process != NULL)
        {
           ULONG_PTR Base = (ULONG_PTR)PS_GET_TEB32_FROM_TEB(NewThread->Teb);
 
           PKGDTENTRY64 CmTebEntry = KiGetGdtEntry(Pcr->GdtBase, KGDT64_R3_CMTEB);
-          CmTebEntry->LimitLow = 0xFFFF;
-          CmTebEntry->Bits.LimitHigh = 0xFFFF;
+
+          /* FS of the 32-bit code: the TEB32 page, byte granular */
+          CmTebEntry->LimitLow = PAGE_SIZE - 1;
+          CmTebEntry->Bits.LimitHigh = 0;
+          CmTebEntry->Bits.Granularity = 0;
 
           CmTebEntry->BaseLow = Base & 0xFFFF;
           CmTebEntry->Bits.BaseMiddle = (Base & 0xFF0000) >> 16;
@@ -287,8 +314,12 @@ KiSwapContextResume(
                      0);
     }
 
-    /* Old thread os no longer busy */
+    /* The old thread is no longer busy */
+#ifdef CONFIG_SMP
+    KiCompleteThreadSwitch(OldThread);
+#else
     OldThread->SwapBusy = FALSE;
+#endif
 
     /* Kernel APCs may be pending */
     if (NewThread->ApcState.KernelApcPending)

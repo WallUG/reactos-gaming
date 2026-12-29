@@ -73,4 +73,8 @@ VOID
 NTAPI
 ndisBindMiniportsToProtocol(OUT PNDIS_STATUS Status, IN PPROTOCOL_BINDING Protocol);
 
+VOID
+NTAPI
+ndisUnbindProtocolsFromAdapter(IN PLOGICAL_ADAPTER Adapter);
+
 /* EOF */

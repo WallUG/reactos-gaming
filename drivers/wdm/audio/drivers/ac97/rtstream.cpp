@@ -13,7 +13,7 @@
 #include "rtminiport.h"
 #include "rtstream.h"
 
-#if (NTDDI_VERSION >= NTDDI_VISTA)
+#if AC97_USE_WAVERT
 
 /*****************************************************************************
  * General Info
@@ -422,4 +422,4 @@ void CMiniportWaveICHStream::InterruptServiceRoutine()
     UpdateLviCyclic();
 }
 
-#endif          // (NTDDI_VERSION >= NTDDI_VISTA)
+#endif          // AC97_USE_WAVERT

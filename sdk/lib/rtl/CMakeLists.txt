@@ -54,6 +54,7 @@ list(APPEND SOURCE
     handle.c
     heap.c
     heapdbg.c
+    heaplfh.c
     heappage.c
     heapuser.c
     image.c
@@ -93,7 +94,6 @@ list(APPEND SOURCE
     unicodeprefix.c
     vectoreh.c
     version.c
-    wait.c
     workitem.c
     rtl.h)
 

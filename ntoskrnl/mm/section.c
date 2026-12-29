@@ -278,6 +278,48 @@ MiWritePage(PMM_SECTION_SEGMENT Segment,
     return Status;
 }
 
+#define MM_FLUSH_CLUSTER_PAGES 64
+
+static
+NTSTATUS
+NTAPI
+MiWritePages(PMM_SECTION_SEGMENT Segment,
+             LONGLONG SegOffset,
+             PPFN_NUMBER Pages,
+             ULONG PageCount)
+{
+    NTSTATUS Status;
+    IO_STATUS_BLOCK IoStatus;
+    KEVENT Event;
+    UCHAR MdlBase[sizeof(MDL) + (MM_FLUSH_CLUSTER_PAGES * sizeof(PFN_NUMBER))];
+    PMDL Mdl = (PMDL)MdlBase;
+    PFILE_OBJECT FileObject = Segment->FileObject;
+    LARGE_INTEGER FileOffset;
+
+    ASSERT(PageCount > 0 && PageCount <= MM_FLUSH_CLUSTER_PAGES);
+
+    FileOffset.QuadPart = Segment->Image.FileOffset + SegOffset;
+
+    RtlZeroMemory(MdlBase, sizeof(MDL) + (PageCount * sizeof(PFN_NUMBER)));
+    MmInitializeMdl(Mdl, NULL, PageCount << PAGE_SHIFT);
+    MmBuildMdlFromPages(Mdl, Pages);
+    Mdl->MdlFlags |= MDL_PAGES_LOCKED;
+
+    KeInitializeEvent(&Event, NotificationEvent, FALSE);
+    Status = IoSynchronousPageWrite(FileObject, Mdl, &FileOffset, &Event, &IoStatus);
+    if (Status == STATUS_PENDING)
+    {
+        KeWaitForSingleObject(&Event, Executive, KernelMode, FALSE, NULL);
+        Status = IoStatus.Status;
+    }
+    if (Mdl->MdlFlags & MDL_MAPPED_TO_SYSTEM_VA)
+    {
+        MmUnmapLockedPages(Mdl->MappedSystemVa, Mdl);
+    }
+
+    return Status;
+}
+
 
 /*
  References:
@@ -1138,11 +1180,18 @@ MmUnsharePageEntrySectionSegment(PMEMORY_AREA MemoryArea,
     if (!FlagOn(Segment->Image.Characteristics, IMAGE_SCN_MEM_SHARED))
     {
         ASSERT(Segment->WriteCopy);
-        ASSERT(!IS_DIRTY_SSE(Entry));
-        ASSERT(MmGetSavedSwapEntryPage(Page) == 0);
-        /* So this must have been a read-only page. Keep it ! */
-        MmSetPageEntrySectionSegment(Segment, Offset, Entry);
-        return FALSE;
+        if (!IS_DIRTY_SSE(Entry))
+        {
+            ASSERT(MmGetSavedSwapEntryPage(Page) == 0);
+            /* So this must have been a read-only page. Keep it ! */
+            MmSetPageEntrySectionSegment(Segment, Offset, Entry);
+            return FALSE;
+        }
+        /*
+         * A non-shared image page became dirty (e.g. VirtualProtect RWX + write
+         * by a user-mode ICD/JIT). Fall through to discard it so the next load
+         * reads a clean copy from the image file.
+         */
     }
 
     /*
@@ -2121,6 +2170,14 @@ MmProtectSectionView(PMMSUPPORT AddressSpace,
         return STATUS_INVALID_PAGE_PROTECTION;
     }
 
+    /* Do not write to a file that was only mapped to be read */
+    if (MemoryArea->VadNode.u.VadFlags.VadType != VadImageMap &&
+        !MiIsViewProtectionCompatible(MemoryArea->VadNode.u.VadFlags.Protection,
+                                      MiMakeProtectionMask(Protect)))
+    {
+        return STATUS_INVALID_PAGE_PROTECTION;
+    }
+
     if (OldProtect != NULL)
         *OldProtect = Region->Protect;
     Status = MmAlterRegion(AddressSpace, (PVOID)MA_GetStartingAddress(MemoryArea),
@@ -2154,14 +2211,15 @@ MmQuerySectionView(PMEMORY_AREA MemoryArea,
         Segment = MemoryArea->SectionData.Segment;
         Info->AllocationBase = (PUCHAR)MA_GetStartingAddress(MemoryArea) - Segment->Image.VirtualAddress;
         Info->Type = MEM_IMAGE;
+        Info->AllocationProtect = PAGE_EXECUTE_WRITECOPY;
     }
     else
     {
         Info->AllocationBase = (PVOID)MA_GetStartingAddress(MemoryArea);
         Info->Type = MEM_MAPPED;
+        Info->AllocationProtect = MmProtectToValue[MemoryArea->VadNode.u.VadFlags.Protection];
     }
     Info->BaseAddress = RegionBaseAddress;
-    Info->AllocationProtect = MmProtectToValue[MemoryArea->VadNode.u.VadFlags.Protection];
     Info->RegionSize = Region->Length;
     Info->State = MEM_COMMIT;
     Info->Protect = Region->Protect;
@@ -2345,6 +2403,7 @@ MmInitSectionImplementation(VOID)
     ObjectTypeInitializer.DefaultPagedPoolCharge = sizeof(SECTION);
     ObjectTypeInitializer.PoolType = PagedPool;
     ObjectTypeInitializer.UseDefaultObject = TRUE;
+    ObjectTypeInitializer.SecurityRequired = TRUE;
     ObjectTypeInitializer.GenericMapping = MmpSectionMapping;
     ObjectTypeInitializer.DeleteProcedure = MmpDeleteSection;
     ObjectTypeInitializer.CloseProcedure = MmpCloseSection;
@@ -2540,7 +2599,8 @@ grab_segment:
         Segment->Protection = SectionPageProtection;
 
         Segment->Image.Characteristics = 0;
-        Segment->WriteCopy = (SectionPageProtection & (PAGE_WRITECOPY | PAGE_EXECUTE_WRITECOPY));
+        /* The other sections of the file share this, so it depends on the view */
+        Segment->WriteCopy = FALSE;
         if (AllocationAttributes & SEC_RESERVE)
         {
             Segment->Length.QuadPart = Segment->RawLength.QuadPart = 0;
@@ -4132,6 +4192,39 @@ MmMapViewOfSection(
             NotAtBase = TRUE;
         }
 
+        /*
+         * An image view also has to end where ZeroBits allows, which is how a
+         * 32-bit process (through WoW64) keeps its DLLs below 2 GB.
+         */
+        if (ZeroBits != 0)
+        {
+            ULONG_PTR HighestAddress = MiZeroBitsHighestAddress(ZeroBits);
+
+            if (HighestAddress == 0)
+            {
+                Status = STATUS_INVALID_PARAMETER_4;
+                goto Exit;
+            }
+
+            if ((ImageBase + ImageSize - 1) > HighestAddress)
+            {
+                if ((*BaseAddress) != NULL)
+                {
+                    Status = STATUS_CONFLICTING_ADDRESSES;
+                    goto Exit;
+                }
+
+                /* The lowest gap is the one most likely to fit under the limit */
+                ImageBase = (ULONG_PTR)MmFindGap(AddressSpace, PAGE_ROUND_UP(ImageSize), MM_VIRTMEM_GRANULARITY, FALSE);
+                if ((ImageBase == 0) || ((ImageBase + ImageSize - 1) > HighestAddress))
+                {
+                    Status = STATUS_CONFLICTING_ADDRESSES;
+                    goto Exit;
+                }
+                NotAtBase = TRUE;
+            }
+        }
+
         /* Check there is enough space to map the section at that point. */
         if (!MmIsAddressRangeFree(AddressSpace, (PVOID)ImageBase, PAGE_ROUND_UP(ImageSize)))
         {
@@ -4143,7 +4236,8 @@ MmMapViewOfSection(
             }
             /* Otherwise find a gap to map the image. */
             ImageBase = (ULONG_PTR)MmFindGap(AddressSpace, PAGE_ROUND_UP(ImageSize), MM_VIRTMEM_GRANULARITY, FALSE);
-            if (ImageBase == 0)
+            if ((ImageBase == 0) ||
+                ((ZeroBits != 0) && ((ImageBase + ImageSize - 1) > MiZeroBitsHighestAddress(ZeroBits))))
             {
                 Status = STATUS_CONFLICTING_ADDRESSES;
                 goto Exit;
@@ -4928,8 +5022,9 @@ MmPurgeSegment(
 
     if (!Length || !Offset)
     {
-        /* We must calculate the length for ourselves */
-        /* FIXME: All of this is suboptimal */
+        /* Calculate full segment span: RtlGetElementGenericTable indexes insertion
+         * order rather than file-offset order, so out-of-order writes can leave
+         * ElemCount - 1 at an early slice while Segment->LastPage holds max + 1. */
         ULONG ElemCount = RtlNumberGenericTableElements(&Segment->PageTable);
         if (!ElemCount)
         {
@@ -4940,7 +5035,9 @@ MmPurgeSegment(
         }
 
         PCACHE_SECTION_PAGE_TABLE PageTable = RtlGetElementGenericTable(&Segment->PageTable, ElemCount - 1);
-        PurgeEnd.QuadPart = PageTable->FileOffset.QuadPart + _countof(PageTable->PageEntries) * PAGE_SIZE;
+        LONGLONG TableEnd = PageTable->FileOffset.QuadPart + _countof(PageTable->PageEntries) * PAGE_SIZE;
+        LONGLONG LastPageEnd = (LONGLONG)Segment->LastPage << PAGE_SHIFT;
+        PurgeEnd.QuadPart = (LastPageEnd > TableEnd) ? LastPageEnd : TableEnd;
     }
 
     /* Find byte offset of the page to start */
@@ -4980,6 +5077,13 @@ MmPurgeSegment(
             MmUnlockSectionSegment(Segment);
             MmDereferenceSegment(Segment);
             return FALSE;
+        }
+
+        if (IS_DIRTY_SSE(Entry))
+        {
+            /* Never silently discard a dirty page dirtied concurrently after CcFlushCache */
+            MmCheckDirtySegment(Segment, &PurgeStart, FALSE, FALSE);
+            continue;
         }
 
         /* We can let this page go */
@@ -5151,7 +5255,6 @@ MmFlushSegment(
     {
         FlushStart.QuadPart = 0;
 
-        /* FIXME: All of this is suboptimal */
         ULONG ElemCount = RtlNumberGenericTableElements(&Segment->PageTable);
         if (!ElemCount)
         {
@@ -5162,7 +5265,9 @@ MmFlushSegment(
         }
 
         PCACHE_SECTION_PAGE_TABLE PageTable = RtlGetElementGenericTable(&Segment->PageTable, ElemCount - 1);
-        FlushEnd.QuadPart = PageTable->FileOffset.QuadPart + _countof(PageTable->PageEntries) * PAGE_SIZE;
+        LONGLONG TableEnd = PageTable->FileOffset.QuadPart + _countof(PageTable->PageEntries) * PAGE_SIZE;
+        LONGLONG LastPageEnd = (LONGLONG)Segment->LastPage << PAGE_SHIFT;
+        FlushEnd.QuadPart = (LastPageEnd > TableEnd) ? LastPageEnd : TableEnd;
     }
 
     /* Find byte offset of the page to start */
@@ -5172,12 +5277,80 @@ MmFlushSegment(
     {
         ULONG_PTR Entry = MmGetPageEntrySectionSegment(Segment, &FlushStart);
 
-        if (IS_DIRTY_SSE(Entry))
+        if (Entry && !IS_SWAP_FROM_SSE(Entry) && IS_WRITE_SSE(Entry))
         {
-            MmCheckDirtySegment(Segment, &FlushStart, FALSE, FALSE);
+            MmUnlockSectionSegment(Segment);
+            KeDelayExecutionThread(KernelMode, FALSE, &TinyTime);
+            MmLockSectionSegment(Segment);
+            continue;
+        }
 
-            if (Iosb)
-                Iosb->Information += PAGE_SIZE;
+        if (Entry && !IS_SWAP_FROM_SSE(Entry) && !IS_WRITE_SSE(Entry) && IS_DIRTY_SSE(Entry))
+        {
+            PFN_NUMBER Pages[MM_FLUSH_CLUSTER_PAGES];
+            LARGE_INTEGER ClusterStart = FlushStart;
+            LARGE_INTEGER PageOffset = FlushStart;
+            ULONG ClusterCount = 0;
+            NTSTATUS WriteStatus;
+            ULONG i;
+
+            while (ClusterCount < MM_FLUSH_CLUSTER_PAGES && PageOffset.QuadPart < FlushEnd.QuadPart)
+            {
+                ULONG_PTR CurEntry = (ClusterCount == 0) ? Entry : MmGetPageEntrySectionSegment(Segment, &PageOffset);
+                if (!CurEntry || IS_SWAP_FROM_SSE(CurEntry) || IS_WRITE_SSE(CurEntry) || !IS_DIRTY_SSE(CurEntry))
+                    break;
+
+                Pages[ClusterCount++] = PFN_FROM_SSE(CurEntry);
+
+                CurEntry = MAKE_SSE(PAGE_FROM_SSE(CurEntry), SHARE_COUNT_FROM_SSE(CurEntry) + 1);
+                CurEntry = WRITE_SSE(CurEntry);
+                MmSetPageEntrySectionSegment(Segment, &PageOffset, CurEntry);
+
+                PageOffset.QuadPart += PAGE_SIZE;
+            }
+
+            MmUnlockSectionSegment(Segment);
+
+            WriteStatus = MiWritePages(Segment, ClusterStart.QuadPart, Pages, ClusterCount);
+
+            MmLockSectionSegment(Segment);
+
+            if (!NT_SUCCESS(WriteStatus))
+            {
+                DPRINT1("MiWritePages FAILED at 0x%I64x (%lu pages): Status 0x%08x!\n",
+                        ClusterStart.QuadPart, ClusterCount, WriteStatus);
+            }
+
+            PageOffset = ClusterStart;
+            for (i = 0; i < ClusterCount; i++)
+            {
+                ULONG_PTR CurEntry = MmGetPageEntrySectionSegment(Segment, &PageOffset);
+                BOOLEAN DirtyAgain;
+
+                ASSERT(PFN_FROM_SSE(CurEntry) == Pages[i]);
+
+                if (!NT_SUCCESS(WriteStatus))
+                {
+                    DirtyAgain = TRUE;
+                }
+                else
+                {
+                    DirtyAgain = IS_DIRTY_SSE(CurEntry);
+                }
+
+                CurEntry = MAKE_SSE(Pages[i] << PAGE_SHIFT, SHARE_COUNT_FROM_SSE(CurEntry) - 1);
+                if (DirtyAgain)
+                    CurEntry = DIRTY_SSE(CurEntry);
+
+                MmSetPageEntrySectionSegment(Segment, &PageOffset, CurEntry);
+                PageOffset.QuadPart += PAGE_SIZE;
+            }
+
+            if (Iosb && NT_SUCCESS(WriteStatus))
+                Iosb->Information += (ULONG_PTR)ClusterCount << PAGE_SHIFT;
+
+            FlushStart = PageOffset;
+            continue;
         }
 
         FlushStart.QuadPart += PAGE_SIZE;

@@ -1703,7 +1703,8 @@ LONG_PTR WINAPI SetWindowLongPtrA( HWND hwnd, INT offset, LONG_PTR newval )
  */
 BOOL WINAPI GetWindowDisplayAffinity(HWND hwnd, DWORD *affinity)
 {
-    FIXME("(%p, %p): stub\n", hwnd, affinity);
+    static BOOL once;
+    if (!once++) FIXME("(%p, %p): stub\n", hwnd, affinity);
 
     if (!hwnd || !affinity)
     {

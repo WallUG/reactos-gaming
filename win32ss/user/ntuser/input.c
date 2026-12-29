@@ -21,6 +21,9 @@ DBG_DEFAULT_CHANNEL(UserInput);
 
 PTHREADINFO ptiRawInput;
 PKTIMER MasterTimer = NULL;
+#ifdef NT6_WDDM_LIBERNT
+PKEVENT gpDisplayChangeEvent = NULL;
+#endif
 PATTACHINFO gpai = NULL;
 INT paiCount = 0;
 HANDLE ghKeyboardDevice = NULL;
@@ -144,9 +147,15 @@ RawInputThreadMain(VOID)
     PFILE_OBJECT pKbdDevice = NULL, pMouDevice = NULL;
     LARGE_INTEGER ByteOffset;
     //LARGE_INTEGER WaitTimeout;
+#ifdef NT6_WDDM_LIBERNT
+    PVOID WaitObjects[5], pSignaledObject = NULL;
+    KWAIT_BLOCK WaitBlockArray[RTL_NUMBER_OF(WaitObjects)];
+    ULONG cWaitObjects = 0, cMaxWaitObjects = 3;
+#else
     PVOID WaitObjects[4], pSignaledObject = NULL;
     KWAIT_BLOCK WaitBlockArray[RTL_NUMBER_OF(WaitObjects)];
     ULONG cWaitObjects = 0, cMaxWaitObjects = 2;
+#endif
     MOUSE_INPUT_DATA MouseInput;
     KEYBOARD_INPUT_DATA KeyInput;
     PVOID ShutdownEvent;
@@ -199,6 +208,8 @@ RawInputThreadMain(VOID)
             {
                 ++cMaxWaitObjects;
                 TRACE("Mouse connected!\n");
+                RawInputInitMouse(ghMouseDevice, pMouDevice);
+                RawInputUpdateDevices();
             }
         }
         if (!ghKeyboardDevice)
@@ -222,6 +233,7 @@ RawInputThreadMain(VOID)
                 // Register the debug hotkeys.
                 SetDebugHotKeys();
                 UserLeave();
+                RawInputUpdateDevices();
             }
         }
 
@@ -229,6 +241,9 @@ RawInputThreadMain(VOID)
         cWaitObjects = 0;
         WaitObjects[cWaitObjects++] = ShutdownEvent;
         WaitObjects[cWaitObjects++] = MasterTimer;
+#ifdef NT6_WDDM_LIBERNT
+        WaitObjects[cWaitObjects++] = gpDisplayChangeEvent;
+#endif
 
         if (ghMouseDevice)
         {
@@ -302,7 +317,18 @@ RawInputThreadMain(VOID)
                 else if (pSignaledObject == MasterTimer)
                 {
                     ProcessTimers();
+#ifdef NT6_WDDM_LIBERNT
+                    SynchronizeDriver(GCAPS2_SYNCTIMER);
+#endif
                 }
+#ifdef NT6_WDDM_LIBERNT
+                else if (pSignaledObject == gpDisplayChangeEvent)
+                {
+                    UserEnterExclusive();
+                    co_UserProcessDisplayConfigurationUpdate();
+                    UserLeave();
+                }
+#endif
                 else if (pSignaledObject == ShutdownEvent)
                 {
                     break;
@@ -383,6 +409,16 @@ InitInputImpl(VOID)
         return STATUS_UNSUCCESSFUL;
     }
     KeInitializeTimer(MasterTimer);
+
+#ifdef NT6_WDDM_LIBERNT
+    gpDisplayChangeEvent = ExAllocatePoolWithTag(NonPagedPool, sizeof(KEVENT), USERTAG_SYSTEM);
+    if (!gpDisplayChangeEvent)
+    {
+        ERR("Failed to allocate memory\n");
+        return STATUS_UNSUCCESSFUL;
+    }
+    KeInitializeEvent(gpDisplayChangeEvent, SynchronizationEvent, FALSE);
+#endif
 
     return STATUS_SUCCESS;
 }
@@ -755,6 +791,9 @@ NtUserSendInput(
         EngSetLastError(ERROR_ACCESS_DENIED);
         goto cleanup;
     }
+
+    /* It counts as activity of the user, for GetLastInputInfo and the screen saver */
+    IntLastInputTick(TRUE);
 
     while (nInputs--)
     {

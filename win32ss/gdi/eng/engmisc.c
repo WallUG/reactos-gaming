@@ -131,6 +131,7 @@ IntEngEnter(PINTENG_ENTER_LEAVE EnterLeave,
     Translate->x = 0;
     Translate->y = 0;
     *ppsoOutput = psoDest;
+    EnterLeave->DestRect = *DestRect;
     }
 
   if (NULL != *ppsoOutput)
@@ -213,6 +214,23 @@ IntEngLeave(PINTENG_ENTER_LEAVE EnterLeave)
   else
     {
     Result = TRUE;
+#ifdef NT6_WDDM_LIBERNT
+    /* The engine wrote directly in the surface: a driver that keeps the desktop
+     * in system memory (cdd) sends it to the screen here */
+    if (!EnterLeave->ReadOnly && NULL != EnterLeave->DestObj)
+      {
+      SURFACE* psurfDest = CONTAINING_RECORD(EnterLeave->DestObj, SURFACE, SurfObj);
+
+      if ((psurfDest->flags & HOOK_SYNCHRONIZE) &&
+          NULL != GDIDEVFUNCS(EnterLeave->DestObj).SynchronizeSurface &&
+          GDIDEV(EnterLeave->DestObj)->Pointer.psoCursorBatch != EnterLeave->DestObj)
+        {
+          GDIDEVFUNCS(EnterLeave->DestObj).SynchronizeSurface(EnterLeave->DestObj,
+                                                              &EnterLeave->DestRect,
+                                                              DSS_FLUSH_EVENT);
+        }
+      }
+#endif
     }
 
   return Result;

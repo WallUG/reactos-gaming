@@ -1,9 +1,14 @@
 
 #include <stdint.h>
 #include <intrin.h>
+#include <errno.h>
+#include <fenv.h>
+#include <float.h>
+#include <limits.h>
 #include <malloc.h>
 #define _USE_MATH_DEFINES
 #include <math.h>
+#include <string.h>
 
 // atexit is needed by libsupc++
 extern int __cdecl _crt_atexit(void (__cdecl*)(void));
@@ -34,50 +39,341 @@ int __cdecl __acrt_initialize_sse2(void)
     return 0;
 }
 
+static int scale_overflowed(double value, int scale, double result, double maximum, int maximum_exponent)
+{
+    int exponent;
+
+    if (scale <= 0 || fabs(result) < maximum || !_finite(value))
+        return 0;
+
+    frexp(value, &exponent);
+    return scale > maximum_exponent - exponent;
+}
+
+/* The overflow result is built from its bits: INFINITY is computed at run time and rounds to the largest finite value toward zero */
+static double scale_overflow_result(double value)
+{
+    uint64_t bits = value < 0.0 ? 0xfff0000000000000ULL : 0x7ff0000000000000ULL;
+    double result;
+
+    memcpy(&result, &bits, sizeof(result));
+    return result;
+}
+
+float scale_overflow_resultf(float value);
+
+static void raise_underflow_inexact(void)
+{
+    volatile double tiny = DBL_MIN;
+    volatile double underflow = tiny * tiny;
+    (void)underflow;
+}
+
+double __cdecl ucrt_scalbn(double value, int scale)
+{
+    fenv_t env;
+    double result;
+    int total_underflow;
+
+    fegetenv(&env);
+    result = scalbn(value, scale);
+
+    if (scale_overflowed(value, scale, result, DBL_MAX, DBL_MAX_EXP))
+    {
+        errno = ERANGE;
+        return scale_overflow_result(value);
+    }
+    total_underflow = scale < 0 && value != 0.0 && _finite(value) && result == 0.0;
+    fesetenv(&env);
+    if (total_underflow)
+    {
+        errno = ERANGE;
+        raise_underflow_inexact();
+    }
+    return result;
+}
+
+float __cdecl ucrt_scalbnf(float value, int scale)
+{
+    fenv_t env;
+    float result;
+    int total_underflow;
+
+    fegetenv(&env);
+    result = scalbnf(value, scale);
+
+    if (scale_overflowed(value, scale, result, FLT_MAX, FLT_MAX_EXP))
+    {
+        errno = ERANGE;
+        return scale_overflow_resultf(value);
+    }
+    total_underflow = scale < 0 && value != 0.0f && _finite(value) && result == 0.0f;
+    fesetenv(&env);
+    if (total_underflow)
+    {
+        errno = ERANGE;
+        raise_underflow_inexact();
+    }
+    return result;
+}
+
+static double scalb_truncated_subnormal(double value, long scale)
+{
+    uint64_t bits;
+    uint64_t significand;
+    int64_t shift;
+    uint64_t units;
+
+    memcpy(&bits, &value, sizeof(bits));
+    if ((bits & 0x7ff0000000000000ULL) == 0)
+        units = 0;
+    else
+    {
+        significand = (bits & 0x000fffffffffffffULL) | 0x0010000000000000ULL;
+        shift = 1 - (int64_t)((bits >> 52) & 0x7ff) - scale;
+        if (shift <= 0)
+            return scalbn(value, scale);
+        units = shift >= 64 ? 0 : significand >> shift;
+    }
+    bits = (bits & 0x8000000000000000ULL) | units;
+    memcpy(&value, &bits, sizeof(value));
+    return value;
+}
+
+double __cdecl _scalb(double value, long scale)
+{
+    fenv_t env;
+    double result;
+
+    fegetenv(&env);
+    result = scalbn(value, scale);
+    if (scale_overflowed(value, scale, result, DBL_MAX, DBL_MAX_EXP))
+    {
+        errno = ERANGE;
+        return scale_overflow_result(value);
+    }
+    if (scale < 0 && value != 0.0 && _finite(value) && fabs(result) < DBL_MIN)
+        result = scalb_truncated_subnormal(value, scale);
+    fesetenv(&env);
+    return result;
+}
+
+static void RaiseIntegerRoundingDomain(void)
+{
+    (void)feraiseexcept(FE_INVALID);
+    *_errno() = EDOM;
+}
+
 // The following stubs cannot be implemented as stubs by spec2def, because they are intrinsics
 
 #ifdef _MSC_VER
 #pragma warning(disable:4163) // not available as an intrinsic function
 #pragma warning(disable:4164) // intrinsic function not declared
-#pragma function(fma)
-#pragma function(fmaf)
 #pragma function(log2)
 #pragma function(log2f)
 #pragma function(lrint)
 #pragma function(lrintf)
+#pragma function(llround)
+#pragma function(llroundf)
+#pragma function(lround)
+#pragma function(lroundf)
 #endif
-
-double fma(double x, double y, double z)
-{
-    // Simplistic implementation
-    return (x * y) + z;
-}
-
-float fmaf(float x, float y, float z)
-{
-    // Simplistic implementation
-    return (x * y) + z;
-}
-
-double log2(double x)
-{
-    // Simplistic implementation: log2(x) = log(x) / log(2)
-    return log(x) * M_LOG2E;
-}
-
-float log2f(float x)
-{
-    return (float)log2((double)x);
-}
 
 long int lrint(double x)
 {
-    __debugbreak();
-    return 0;
+    double d = rint(x);
+
+    if (isnan(d) || isinf(d) || d < (double)LONG_MIN || d > (double)LONG_MAX)
+    {
+        RaiseIntegerRoundingDomain();
+        return 0;
+    }
+
+    return (long int)d;
 }
 
 long int lrintf(float x)
 {
-    __debugbreak();
+    float f = rintf(x);
+
+    if (isnan(f) || isinf(f) || f < (float)LONG_MIN || f > (float)LONG_MAX)
+    {
+        RaiseIntegerRoundingDomain();
+        return 0;
+    }
+    if (f == (float)LONG_MAX)
+    {
+        (void)feraiseexcept(FE_INVALID);
+        return LONG_MIN;
+    }
+
+    return (long int)f;
+}
+
+long long int llrint(double x)
+{
+    double d = rint(x);
+
+    if (isnan(d) || isinf(d) || d < (double)LLONG_MIN || d > (double)LLONG_MAX)
+    {
+        RaiseIntegerRoundingDomain();
+        return 0;
+    }
+    if (d == (double)LLONG_MAX)
+    {
+        (void)feraiseexcept(FE_INVALID);
+        return LLONG_MIN;
+    }
+
+    return (long long int)d;
+}
+
+long long int llrintf(float x)
+{
+    float f = rintf(x);
+
+    if (isnan(f) || isinf(f) || f < (float)LLONG_MIN || f > (float)LLONG_MAX)
+    {
+        RaiseIntegerRoundingDomain();
+        return 0;
+    }
+    if (f == (float)LLONG_MAX)
+    {
+        (void)feraiseexcept(FE_INVALID);
+        return LLONG_MIN;
+    }
+
+    return (long long int)f;
+}
+
+int __cdecl ilogb(double value)
+{
+    switch (fpclassify(value))
+    {
+        case FP_ZERO:
+            return FP_ILOGB0;
+        case FP_INFINITE:
+        case FP_NAN:
+            return FP_ILOGBNAN;
+        default:
+            return (int)_logb(value);
+    }
+}
+
+int __cdecl ilogbf(float value)
+{
+    switch (fpclassify(value))
+    {
+        case FP_ZERO:
+            return FP_ILOGB0;
+        case FP_INFINITE:
+        case FP_NAN:
+            return FP_ILOGBNAN;
+        default:
+            return (int)logbf(value);
+    }
+}
+
+long long int llround(double x)
+{
+    double rounded = round(x);
+
+    if (isnan(rounded) || isinf(rounded) || rounded < (double)LLONG_MIN || rounded > (double)LLONG_MAX)
+    {
+        RaiseIntegerRoundingDomain();
+        return 0;
+    }
+    if (rounded == (double)LLONG_MAX)
+    {
+        (void)feraiseexcept(FE_INVALID);
+        return LLONG_MIN;
+    }
+
+    return (long long int)rounded;
+}
+
+long long int llroundf(float x)
+{
+    float rounded = roundf(x);
+
+    if (isnan(rounded) || isinf(rounded) || rounded < (float)LLONG_MIN || rounded > (float)LLONG_MAX)
+    {
+        RaiseIntegerRoundingDomain();
+        return 0;
+    }
+    if (rounded == (float)LLONG_MAX)
+    {
+        (void)feraiseexcept(FE_INVALID);
+        return LLONG_MIN;
+    }
+
+    return (long long int)rounded;
+}
+
+long int lround(double x)
+{
+    double rounded = round(x);
+
+    if (isnan(rounded) || isinf(rounded) || rounded < (double)LONG_MIN || rounded > (double)LONG_MAX)
+    {
+        RaiseIntegerRoundingDomain();
+        return 0;
+    }
+
+    return (long int)rounded;
+}
+
+long int lroundf(float x)
+{
+    float rounded = roundf(x);
+
+    if (isnan(rounded) || isinf(rounded) || rounded < (float)LONG_MIN || rounded > (float)LONG_MAX)
+    {
+        RaiseIntegerRoundingDomain();
+        return 0;
+    }
+    if (rounded == (float)LONG_MAX)
+    {
+        (void)feraiseexcept(FE_INVALID);
+        return LONG_MIN;
+    }
+
+    return (long int)rounded;
+}
+
+double __cdecl ucrt_logb(double value)
+{
+    return isinf(value) ? INFINITY : _logb(value);
+}
+
+float __cdecl ucrt_logbf(float value)
+{
+    return isinf(value) ? INFINITY : logbf(value);
+}
+
+double __cdecl nan(char const* payload)
+{
+    /* The UCRT does not look at the payload either */
+    (void)payload;
+    return NAN;
+}
+
+float __cdecl nanf(char const* payload)
+{
+    (void)payload;
+    return NAN;
+}
+
+/* There is only one version of the transcendental functions, without FMA3 on amd64 and without SSE2 on i386 */
+#ifdef _M_X64
+int __cdecl _get_FMA3_enable(void)
+{
     return 0;
 }
+#elif defined(_M_IX86)
+int __cdecl _set_SSE2_enable(int flag)
+{
+    (void)flag;
+    return 0;
+}
+#endif

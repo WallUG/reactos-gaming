@@ -405,6 +405,25 @@ NtOpenKey(OUT PHANDLE KeyHandle,
 
 NTSTATUS
 NTAPI
+NtOpenKeyEx(OUT PHANDLE KeyHandle,
+            IN ACCESS_MASK DesiredAccess,
+            IN POBJECT_ATTRIBUTES ObjectAttributes,
+            IN ULONG OpenOptions)
+{
+    PAGED_CODE();
+
+    if (OpenOptions & ~(REG_OPTION_OPEN_LINK | REG_OPTION_BACKUP_RESTORE))
+        return STATUS_INVALID_PARAMETER_4;
+
+    if (OpenOptions)
+        return STATUS_NOT_SUPPORTED;
+
+    return NtOpenKey(KeyHandle, DesiredAccess, ObjectAttributes);
+}
+
+
+NTSTATUS
+NTAPI
 NtDeleteKey(IN HANDLE KeyHandle)
 {
     PCM_KEY_BODY KeyObject;
@@ -1365,11 +1384,19 @@ NtInitializeRegistry(IN USHORT Flag)
     if (!CmFirstTime) return STATUS_ACCESS_DENIED;
     CmFirstTime = FALSE;
 
+    /* The session manager calls us once autochk has finished */
+    FsRtlpVolumeStartupApplicationsComplete = TRUE;
+
     /* Lock the registry exclusively */
     CmpLockRegistryExclusive();
 
     /* Initialize the hives and lazy flusher */
     CmpCmdInit(SetupBoot);
+
+#ifdef BUILD_WOW64_ENABLED
+    /* The 32-bit view of the software hive and its links to the shared keys */
+    CmpInitializeWow64Registry();
+#endif
 
     /* Save version data */
     CmpSetVersionData();
@@ -1467,8 +1494,117 @@ NtNotifyChangeMultipleKeys(IN HANDLE MasterKeyHandle,
                            IN ULONG Length,
                            IN BOOLEAN Asynchronous)
 {
-    UNIMPLEMENTED_ONCE;
-    return STATUS_NOT_IMPLEMENTED;
+    KPROCESSOR_MODE PreviousMode = ExGetPreviousMode();
+    PCM_KEY_BODY KeyBody, SlaveBody = NULL;
+    PIO_STATUS_BLOCK UserIosb = IoStatusBlock;
+    CM_PARSE_CONTEXT ParseContext = {0};
+    PKEVENT EventObject = NULL;
+    BOOLEAN Iosb32 = FALSE;
+    HANDLE SlaveHandle;
+    NTSTATUS Status;
+
+    PAGED_CODE();
+
+    /* As in Windows, the buffer is of no use: the caller has to look for the change */
+    UNREFERENCED_PARAMETER(Buffer);
+    UNREFERENCED_PARAMETER(Length);
+
+    if ((Count > 1) || (Count && !SlaveObjects)) return STATUS_INVALID_PARAMETER;
+    if (CompletionFilter & ~(REG_LEGAL_CHANGE_FILTER | REG_NOTIFY_THREAD_AGNOSTIC)) return STATUS_INVALID_PARAMETER;
+
+    if (PreviousMode != KernelMode)
+    {
+        _SEH2_TRY
+        {
+            ProbeForWriteIoStatusBlock(IoStatusBlock);
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            _SEH2_YIELD(return _SEH2_GetExceptionCode());
+        }
+        _SEH2_END;
+
+#ifdef BUILD_WOW64_ENABLED
+        if (Asynchronous) Iosb32 = IopCaptureWow64IoStatusBlock(NULL, PreviousMode, &UserIosb);
+#endif
+    }
+
+    Status = ObReferenceObjectByHandle(MasterKeyHandle,
+                                       KEY_NOTIFY,
+                                       CmpKeyObjectType,
+                                       PreviousMode,
+                                       (PVOID*)&KeyBody,
+                                       NULL);
+    if (!NT_SUCCESS(Status)) return Status;
+
+    if (Count)
+    {
+        Status = ObOpenObjectByName(&SlaveObjects[0],
+                                    CmpKeyObjectType,
+                                    PreviousMode,
+                                    NULL,
+                                    KEY_NOTIFY,
+                                    &ParseContext,
+                                    &SlaveHandle);
+        if (NT_SUCCESS(Status))
+        {
+            Status = ObReferenceObjectByHandle(SlaveHandle,
+                                               KEY_NOTIFY,
+                                               CmpKeyObjectType,
+                                               PreviousMode,
+                                               (PVOID*)&SlaveBody,
+                                               NULL);
+
+            /* Closing the handle of a key ends its watch, so do it before there is one */
+            ObCloseHandle(SlaveHandle, PreviousMode);
+        }
+        if (!NT_SUCCESS(Status)) goto Quit;
+    }
+
+    /* A synchronous caller has nobody to set it for */
+    if (Event && Asynchronous)
+    {
+        Status = ObReferenceObjectByHandle(Event,
+                                           EVENT_MODIFY_STATE,
+                                           ExEventObjectType,
+                                           PreviousMode,
+                                           (PVOID*)&EventObject,
+                                           NULL);
+        if (!NT_SUCCESS(Status)) goto Quit;
+        KeClearEvent(EventObject);
+    }
+
+    Status = CmNotifyChangeKey(KeyBody,
+                               SlaveBody,
+                               EventObject,
+                               ApcRoutine,
+                               ApcContext,
+                               UserIosb,
+                               Iosb32,
+                               CompletionFilter,
+                               WatchTree,
+                               Asynchronous,
+                               PreviousMode);
+
+    if (!Asynchronous && NT_SUCCESS(Status))
+    {
+        _SEH2_TRY
+        {
+            IoStatusBlock->Status = Status;
+            IoStatusBlock->Information = 0;
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            Status = _SEH2_GetExceptionCode();
+        }
+        _SEH2_END;
+    }
+
+Quit:
+    if (EventObject) ObDereferenceObject(EventObject);
+    if (SlaveBody) ObDereferenceObject(SlaveBody);
+    ObDereferenceObject(KeyBody);
+    return Status;
 }
 
 NTSTATUS
@@ -1905,6 +2041,9 @@ NtUnloadKey2(IN POBJECT_ATTRIBUTES TargetKey,
      */
     CmpLockRegistryExclusive();
     ExAcquirePushLockExclusive(&CmpLoadHiveLock);
+
+    /* The keys that were just closed may still hold their KCBs. They are not open. */
+    CmpDrainDelayDerefKCBs();
 
     /* Check if it's being deleted already */
     if (KeyBody->KeyControlBlock->Delete)

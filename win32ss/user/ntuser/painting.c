@@ -318,7 +318,7 @@ IntGetNCUpdateRgn(PWND Window, BOOL Validate)
             GreDeleteObject(Window->hrgnUpdate);
             Window->state &= ~WNDS_UPDATEDIRTY;
             Window->hrgnUpdate = NULL;
-            if (!(Window->state & WNDS_INTERNALPAINT))
+            if (!(Window->state & WNDS_INTERNALPAINT) && (Window->style & WS_VISIBLE))
                MsqDecPaintCountQueue(Window->head.pti);
          }
       }
@@ -537,7 +537,7 @@ co_IntUpdateWindows(PWND Wnd, ULONG Flags, BOOL Recurse)
       {
           Wnd->state &= ~WNDS_INTERNALPAINT;
 
-          if (Wnd->hrgnUpdate == NULL)
+          if (Wnd->hrgnUpdate == NULL && (Wnd->style & WS_VISIBLE))
              MsqDecPaintCountQueue(Wnd->head.pti);
       }
 
@@ -1132,6 +1132,23 @@ IntIsWindowDirty(PWND Wnd)
 }
 
 /*
+ * The paint count of a thread only covers its visible windows (see
+ * IntIsWindowDirty). To be called before WS_VISIBLE changes.
+ */
+VOID FASTCALL
+IntUpdatePaintCountVisibility(PWND Wnd, BOOL Visible)
+{
+   if (!(Wnd->style & WS_VISIBLE) == !Visible)
+      return;
+   if (Wnd->hrgnUpdate == NULL && !(Wnd->state & WNDS_INTERNALPAINT))
+      return;
+   if (Visible)
+      MsqIncPaintCountQueue(Wnd->head.pti);
+   else
+      MsqDecPaintCountQueue(Wnd->head.pti);
+}
+
+/*
    Conditions to paint any window:
 
    1. Update region is not null.
@@ -1220,6 +1237,9 @@ IntGetPaintMessage(
       ERR("WARNING SOMETHING HAS GONE WRONG: Thread marked as containing dirty windows, but no dirty windows found! Counts %u\n",Thread->cPaintsReady);
       /* Hack to stop spamming the debug log ! */
       Thread->cPaintsReady = 0;
+      /* Without the bits, a wait for messages would return at once for ever */
+      Thread->pcti->fsWakeBits &= ~QS_PAINT;
+      Thread->pcti->fsChangeBits &= ~QS_PAINT;
       return FALSE;
    }
 
@@ -1497,14 +1517,15 @@ IntBeginPaint(PWND Window, PPAINTSTRUCT Ps)
 
    if (Window->hrgnUpdate != NULL)
    {
-      MsqDecPaintCountQueue(Window->head.pti);
+      if (Window->style & WS_VISIBLE)
+         MsqDecPaintCountQueue(Window->head.pti);
       IntGdiSetRegionOwner(Window->hrgnUpdate, GDI_OBJ_HMGR_POWNED);
       /* The region is part of the dc now and belongs to the process! */
       Window->hrgnUpdate = NULL;
    }
    else
    {
-      if (Window->state & WNDS_INTERNALPAINT)
+      if ((Window->state & WNDS_INTERNALPAINT) && (Window->style & WS_VISIBLE))
          MsqDecPaintCountQueue(Window->head.pti);
    }
 

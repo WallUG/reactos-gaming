@@ -26,10 +26,15 @@
 #define _CFGMGR32_H_
 
 #include <cfg.h>
+#include <windef.h>
 
 #ifndef GUID_DEFINED
 #include <guiddef.h>
 #endif
+
+/* The types of the device properties need the types of the windef.h and the
+   GUID of the guiddef.h, so this header has to come after both of them */
+#include <devpropdef.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -1693,6 +1698,20 @@ CM_Get_DevNode_Registry_PropertyW(
   _Inout_ PULONG pulLength,
   _In_ ULONG ulFlags);
 
+#if (_WIN32_WINNT >= _WIN32_WINNT_VISTA) || (DLL_EXPORT_VERSION >= _WIN32_WINNT_VISTA)
+CMAPI
+CONFIGRET
+WINAPI
+CM_Get_DevNode_PropertyW(
+  _In_ DEVINST dnDevNode,
+  _In_ const DEVPROPKEY *PropertyKey,
+  _In_ DEVPROPTYPE ExpectedType,
+  _Out_writes_bytes_to_opt_(PropertyBufferSize, *RequiredSize) PBYTE PropertyBuffer,
+  _In_ DWORD PropertyBufferSize,
+  _Out_opt_ PDWORD RequiredSize,
+  _Out_opt_ PDWORD Flags);
+#endif /* (_WIN32_WINNT >= _WIN32_WINNT_VISTA) || (DLL_EXPORT_VERSION >= _WIN32_WINNT_VISTA) */
+
 CMAPI
 CONFIGRET
 WINAPI
@@ -3059,6 +3078,19 @@ CM_Set_DevNode_Registry_PropertyW(
   _In_ ULONG ulLength,
   _In_ ULONG ulFlags);
 
+#if (_WIN32_WINNT >= _WIN32_WINNT_VISTA) || (DLL_EXPORT_VERSION >= _WIN32_WINNT_VISTA)
+CMAPI
+CONFIGRET
+WINAPI
+CM_Set_DevNode_PropertyW(
+  _In_ DEVINST dnDevNode,
+  _In_ const DEVPROPKEY *PropertyKey,
+  _In_ DEVPROPTYPE PropertyType,
+  _In_reads_bytes_opt_(PropertyBufferSize) PBYTE PropertyBuffer,
+  _In_ DWORD PropertyBufferSize,
+  _Out_opt_ PDWORD Flags);
+#endif /* (_WIN32_WINNT >= _WIN32_WINNT_VISTA) || (DLL_EXPORT_VERSION >= _WIN32_WINNT_VISTA) */
+
 CMAPI
 CONFIGRET
 WINAPI
@@ -3216,6 +3248,107 @@ CMP_WaitNoPendingInstallEvents(
   _In_ DWORD dwTimeout);
 
 #endif /* (WINVER >= _WIN32_WINNT_WIN2K) */
+
+#if (_WIN32_WINNT >= 0x0602)
+
+typedef HANDLE HCMNOTIFICATION, *PHCMNOTIFICATION;
+
+#define CM_NOTIFY_FILTER_FLAG_ALL_INTERFACE_CLASSES 0x0001
+
+typedef enum _CM_NOTIFY_FILTER_TYPE
+{
+  CM_NOTIFY_FILTER_TYPE_DEVICEINTERFACE,
+  CM_NOTIFY_FILTER_TYPE_DEVICEHANDLE,
+  CM_NOTIFY_FILTER_TYPE_DEVICEINSTANCE,
+  CM_NOTIFY_FILTER_TYPE_MAX
+} CM_NOTIFY_FILTER_TYPE, *PCM_NOTIFY_FILTER_TYPE;
+
+typedef enum _CM_NOTIFY_ACTION
+{
+  CM_NOTIFY_ACTION_DEVICEINTERFACEARRIVAL,
+  CM_NOTIFY_ACTION_DEVICEINTERFACEREMOVAL,
+  CM_NOTIFY_ACTION_DEVICEQUERYREMOVE,
+  CM_NOTIFY_ACTION_DEVICEQUERYREMOVEFAILED,
+  CM_NOTIFY_ACTION_DEVICEREMOVEPENDING,
+  CM_NOTIFY_ACTION_DEVICEREMOVECOMPLETE,
+  CM_NOTIFY_ACTION_DEVICECUSTOMEVENT,
+  CM_NOTIFY_ACTION_DEVICEINSTANCEENUMERATED,
+  CM_NOTIFY_ACTION_DEVICEINSTANCESTARTED,
+  CM_NOTIFY_ACTION_DEVICEINSTANCEREMOVED,
+  CM_NOTIFY_ACTION_MAX
+} CM_NOTIFY_ACTION, *PCM_NOTIFY_ACTION;
+
+typedef struct _CM_NOTIFY_FILTER
+{
+  DWORD cbSize;
+  DWORD Flags;
+  CM_NOTIFY_FILTER_TYPE FilterType;
+  DWORD Reserved;
+  union
+  {
+    struct
+    {
+      GUID ClassGuid;
+    } DeviceInterface;
+    struct
+    {
+      HANDLE hTarget;
+    } DeviceHandle;
+    struct
+    {
+      WCHAR InstanceId[MAX_DEVICE_ID_LEN];
+    } DeviceInstance;
+  } u;
+} CM_NOTIFY_FILTER, *PCM_NOTIFY_FILTER;
+
+typedef struct _CM_NOTIFY_EVENT_DATA
+{
+  CM_NOTIFY_FILTER_TYPE FilterType;
+  DWORD Reserved;
+  union
+  {
+    struct
+    {
+      GUID ClassGuid;
+      WCHAR SymbolicLink[ANYSIZE_ARRAY];
+    } DeviceInterface;
+    struct
+    {
+      GUID EventGuid;
+      LONG NameOffset;
+      DWORD DataSize;
+      BYTE Data[ANYSIZE_ARRAY];
+    } DeviceHandle;
+    struct
+    {
+      WCHAR InstanceId[ANYSIZE_ARRAY];
+    } DeviceInstance;
+  } u;
+} CM_NOTIFY_EVENT_DATA, *PCM_NOTIFY_EVENT_DATA;
+
+typedef DWORD (CALLBACK *PCM_NOTIFY_CALLBACK)(
+  _In_ HCMNOTIFICATION hNotify,
+  _In_opt_ PVOID Context,
+  _In_ CM_NOTIFY_ACTION Action,
+  _In_reads_bytes_(EventDataSize) PCM_NOTIFY_EVENT_DATA EventData,
+  _In_ DWORD EventDataSize);
+
+CMAPI
+CONFIGRET
+WINAPI
+CM_Register_Notification(
+  _In_ PCM_NOTIFY_FILTER pFilter,
+  _In_opt_ PVOID pContext,
+  _In_ PCM_NOTIFY_CALLBACK pCallback,
+  _Out_ PHCMNOTIFICATION pNotifyContext);
+
+CMAPI
+CONFIGRET
+WINAPI
+CM_Unregister_Notification(
+  _In_ HCMNOTIFICATION NotifyContext);
+
+#endif /* (_WIN32_WINNT >= 0x0602) */
 
 #ifdef __cplusplus
 }

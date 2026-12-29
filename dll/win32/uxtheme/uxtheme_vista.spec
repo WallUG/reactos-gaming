@@ -103,7 +103,8 @@
 101 stdcall GetThemeRect(ptr long long long ptr)
 102 stub GetThemeStream
 103 stdcall GetThemeString(ptr long long long wstr long)
-104 stdcall GetThemeSysBool(ptr long)
+104 stdcall -noname RefreshImmersiveColorPolicyState()
+@ stdcall GetThemeSysBool(ptr long)
 105 stdcall GetThemeSysColor(ptr long)
 106 stdcall GetThemeSysColorBrush(ptr long)
 107 stdcall GetThemeSysFont(ptr long ptr)
@@ -129,3 +130,11 @@
 
 @ stdcall UpdatePanningFeedback(ptr long long long)
 @ stdcall OpenThemeDataForDpi(ptr wstr long) ;win7
+132 stdcall -noname ShouldAppsUseDarkMode()
+133 stdcall -noname AllowDarkModeForWindow(ptr long)
+134 stdcall -noname GetIsImmersiveColorUsingHighContrast(long)
+135 stdcall -noname SetPreferredAppMode(long)
+136 stdcall -noname FlushMenuThemes()
+137 stdcall -noname IsDarkModeAllowedForWindow(ptr)
+138 stdcall -noname ShouldSystemUseDarkMode()
+139 stdcall -noname IsDarkModeAllowedForApp()

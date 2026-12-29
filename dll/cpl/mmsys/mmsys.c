@@ -46,15 +46,15 @@ static EVENT_LABEL_ITEM EventLabels[] =
 {
     {
         L"WindowsLogon",
-        L"ReactOS Logon",
+        L"ReactOS Gaming Logon",
         IDS_REACTOS_LOGON,
-        L"ReactOS_Logon.wav"
+        L"ReactOS Gaming_Logon.wav"
     },
     {
         L"WindowsLogoff",
-        L"ReactOS Logoff",
+        L"ReactOS Gaming Logoff",
         IDS_REACTOS_LOGOFF,
-        L"ReactOS_Logoff.wav"
+        L"ReactOS Gaming_Logoff.wav"
     },
     {
         NULL,
@@ -68,7 +68,7 @@ static SYSTEM_SCHEME_ITEM SystemSchemes[] =
 {
     {
         L".Default",
-        L"ReactOS Standard",
+        L"ReactOS Gaming Standard",
         IDS_REACTOS_DEFAULT_SCHEME
     },
     {
@@ -550,30 +550,40 @@ MMSYS_InstallDevice(HDEVINFO hDevInfo, PSP_DEVINFO_DATA pspDevInfoData)
         //PathCchAppend(szBuffer, _countof(szBuffer), L"wdmaud.drv");
         StringCchCatW(szBuffer, _countof(szBuffer), L"\\wdmaud.drv");
 
-        for (Index = 1; Index <= 4; Index++)
+        BOOL AlreadyRegistered = FALSE;
+        for (Index = 0; Index <= 4; Index++)
         {
-            StringCchPrintfW(WaveName, _countof(WaveName), L"wave%u", Index);
-            if (RegQueryValueExW(hKey, WaveName, 0, NULL, NULL, &BufferSize) != ERROR_MORE_DATA)
-            {
-                /* Store new audio driver entry */
-                RegSetValueExW(hKey, WaveName, 0, REG_SZ, (LPBYTE)szBuffer, (wcslen(szBuffer) + 1) * sizeof(WCHAR));
-                break;
-            }
+            WCHAR Buffer[MAX_PATH];
+            BufferSize = sizeof(Buffer);
+
+            if (Index == 0)
+                StringCchCopyW(WaveName, _countof(WaveName), L"wave");
             else
+                StringCchPrintfW(WaveName, _countof(WaveName), L"wave%u", Index);
+
+            if (RegQueryValueExW(hKey, WaveName, 0, NULL, (LPBYTE)Buffer, &BufferSize) == ERROR_SUCCESS)
             {
-                WCHAR Buffer[MAX_PATH];
-                BufferSize = sizeof(Buffer);
-
-                if (RegQueryValueExW(hKey, WaveName, 0, NULL, (LPBYTE)Buffer, &BufferSize) == ERROR_SUCCESS)
+                PWCHAR BaseName;
+                Buffer[_countof(Buffer) - 1] = UNICODE_NULL;
+                BaseName = wcsrchr(Buffer, L'\\');
+                BaseName = BaseName ? (BaseName + 1) : Buffer;
+                if (!_wcsicmp(Buffer, szBuffer) || !_wcsicmp(BaseName, L"wdmaud.drv"))
                 {
-                    /* Make sure the buffer is zero terminated */
-                    Buffer[_countof(Buffer) - 1] = UNICODE_NULL;
+                    AlreadyRegistered = TRUE;
+                    break;
+                }
+            }
+        }
 
-                    if (!_wcsicmp(Buffer, szBuffer))
-                    {
-                        /* An entry already exists */
-                        break;
-                    }
+        if (!AlreadyRegistered)
+        {
+            for (Index = 1; Index <= 4; Index++)
+            {
+                StringCchPrintfW(WaveName, _countof(WaveName), L"wave%u", Index);
+                if (RegQueryValueExW(hKey, WaveName, 0, NULL, NULL, &BufferSize) != ERROR_MORE_DATA)
+                {
+                    RegSetValueExW(hKey, WaveName, 0, REG_SZ, (LPBYTE)szBuffer, (wcslen(szBuffer) + 1) * sizeof(WCHAR));
+                    break;
                 }
             }
         }

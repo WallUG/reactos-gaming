@@ -230,6 +230,11 @@ KiExitDispatcher(IN KIRQL OldIrql)
 
     /* Get the next and current threads now */
     NextThread = Prcb->NextThread;
+    if (!NextThread)
+    {
+        KiReleasePrcbLock(Prcb);
+        goto Quickie;
+    }
     Thread = Prcb->CurrentThread;
 
     /* Set current thread's swap busy to true */
@@ -271,8 +276,7 @@ BOOLEAN
 NTAPI
 KeIsWaitListEmpty(IN PVOID Object)
 {
-    UNIMPLEMENTED;
-    return FALSE;
+    return IsListEmpty(&((PDISPATCHER_HEADER)Object)->WaitListHead);
 }
 
 /*

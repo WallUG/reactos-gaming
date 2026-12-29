@@ -1,6 +1,8 @@
 #ifndef _SCAVENGR_H_
 #define _SCAVENGR_H_
 
+#include "rxversion.h"
+
 extern KMUTEX RxScavengerMutex;
 
 #define RX_SCAVENGER_FINALIZATION_TIME_INTERVAL (10 * 1000 * 1000 * 10)
@@ -144,7 +146,7 @@ BOOLEAN
 RxScavengeVNetRoots(
     _In_ PRDBSS_DEVICE_OBJECT RxDeviceObject);
 
-#if (_WIN32_WINNT >= 0x0600)
+#if (RDBSS_INTERFACE_VERSION >= 0x0600)
 VOID
 RxSynchronizeWithScavenger(
     _In_ PRX_CONTEXT RxContext,

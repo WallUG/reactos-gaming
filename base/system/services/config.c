@@ -71,13 +71,15 @@ ScmOpenServiceKey(LPWSTR lpServiceName,
 DWORD
 ScmCreateServiceKey(LPCWSTR lpServiceName,
                     REGSAM samDesired,
-                    PHKEY phKey)
+                    PHKEY phKey,
+                    _Out_ PBOOLEAN pbKeyCreated)
 {
     HKEY hServicesKey = NULL;
     DWORD dwDisposition;
     DWORD dwError;
 
     *phKey = NULL;
+    *pbKeyCreated = FALSE;
 
     dwError = RegOpenKeyExW(HKEY_LOCAL_MACHINE,
                             L"System\\CurrentControlSet\\Services",
@@ -96,15 +98,15 @@ ScmCreateServiceKey(LPCWSTR lpServiceName,
                               NULL,
                               phKey,
                               &dwDisposition);
-#if 0
-    if ((dwError == ERROR_SUCCESS) &&
-        (dwDisposition == REG_OPENED_EXISTING_KEY))
+    if (dwError == ERROR_SUCCESS)
     {
-        RegCloseKey(*phKey);
-        *phKey = NULL;
-        dwError = ERROR_SERVICE_EXISTS;
+        /*
+         * RegCreateKeyExW() opens the key when it already exists, so the
+         * disposition tells whether the key was really created here or it
+         * was already there.
+         */
+        *pbKeyCreated = (dwDisposition == REG_CREATED_NEW_KEY);
     }
-#endif
 
     RegCloseKey(hServicesKey);
 

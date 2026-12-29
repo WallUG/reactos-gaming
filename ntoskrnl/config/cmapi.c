@@ -115,7 +115,7 @@ CmpDoFlushAll(IN BOOLEAN ForceFlush)
             if (ForceFlush || !HvHiveWillShrink(&Hive->Hive))
             {
                 /* Do the sync */
-                Status = HvSyncHive(&Hive->Hive);
+                Status = HvSyncHive(&Hive->Hive) ? STATUS_SUCCESS : STATUS_REGISTRY_IO_FAILED;
 
                 /* If something failed - set the flag and continue looping */
                 if (!NT_SUCCESS(Status))
@@ -892,10 +892,7 @@ DoAgain:
         }
 
         /* Notify registered callbacks */
-        CmpReportNotify(Kcb,
-                        Hive,
-                        Kcb->KeyCell,
-                        REG_NOTIFY_CHANGE_LAST_SET);
+        CmpReportNotify(Kcb, REG_NOTIFY_CHANGE_LAST_SET);
     }
 
     /* Release the cells */
@@ -904,7 +901,7 @@ Quickie:
     if ((ChildCell != HCELL_NIL) && Hive) HvReleaseCell(Hive, ChildCell);
 
     /* Release the locks */
-    if (FlusherLocked) CmpUnlockHiveFlusher((PCMHIVE)Hive);
+    if (FlusherLocked) CmpUnlockHiveFlusher((PCMHIVE)Kcb->KeyHive);
     CmpReleaseKcbLock(Kcb);
     CmpUnlockRegistry();
     return Status;
@@ -1044,7 +1041,7 @@ CmDeleteValueKey(IN PCM_KEY_CONTROL_BLOCK Kcb,
         Kcb->ValueCache.ValueList = ChildList->List;
 
         /* Notify registered callbacks */
-        CmpReportNotify(Kcb, Hive, Cell, REG_NOTIFY_CHANGE_LAST_SET);
+        CmpReportNotify(Kcb, REG_NOTIFY_CHANGE_LAST_SET);
 
         /* Change default Status to success */
         Status = STATUS_SUCCESS;
@@ -1871,16 +1868,14 @@ CmDeleteKey(IN PCM_KEY_BODY KeyBody)
     if (!(Node->SubKeyCounts[Stable] + Node->SubKeyCounts[Volatile]) &&
         !(Node->Flags & KEY_NO_DELETE))
     {
-        /* Send notification to registered callbacks */
-        CmpReportNotify(Kcb, Hive, Cell, REG_NOTIFY_CHANGE_NAME);
-
         /* Get the parent and free the cell */
         ParentCell = Node->Parent;
         Status = CmpFreeKeyByCell(Hive, Cell, TRUE);
         if (NT_SUCCESS(Status))
         {
-            /* Flush any notifications */
-            CmpFlushNotifiesOnKeyBodyList(Kcb, FALSE);
+            /* Tell those who watch the parent, and end the watches of this key */
+            CmpReportNotify(Kcb->ParentKcb, REG_NOTIFY_CHANGE_NAME);
+            CmpFlushNotifiesOnHive((PCMHIVE)Hive, Kcb);
 
             /* Clean up information we have on the subkey */
             CmpCleanUpSubKeyInfo(Kcb->ParentKcb);
@@ -1959,14 +1954,14 @@ CmFlushKey(IN PCM_KEY_CONTROL_BLOCK Kcb,
     }
     else
     {
+        /* Don't touch the hive */
+        CmpLockHiveFlusherExclusive(CmHive);
+
 #if DBG
         /* Make sure the registry hive we're going to flush is OK */
         CheckStatus = CmCheckRegistry(CmHive, CM_CHECK_REGISTRY_DONT_PURGE_VOLATILES | CM_CHECK_REGISTRY_VALIDATE_HIVE);
         ASSERT(CM_CHECK_REGISTRY_SUCCESS(CheckStatus));
 #endif
-
-        /* Don't touch the hive */
-        CmpLockHiveFlusherExclusive(CmHive);
 
         ASSERT(CmHive->ViewLock);
         KeAcquireGuardedMutex(CmHive->ViewLock);
@@ -2285,9 +2280,9 @@ CmUnloadKey(
         return STATUS_INSUFFICIENT_RESOURCES;
     }
 
-    /* Flush any notifications if we force hive unloading */
-    if (Flags == REG_FORCE_UNLOAD)
-        CmpFlushNotifiesOnKeyBodyList(Kcb, TRUE); // Lock is already held
+    /* The watches go with the hive, also those of keys a forced unload leaves open */
+    CmpReportNotify(Kcb->ParentKcb, REG_NOTIFY_CHANGE_NAME);
+    CmpFlushNotifiesOnHive(CmHive, NULL);
 
     /* Clean up information we have on the subkey */
     CmpCleanUpSubKeyInfo(Kcb->ParentKcb);
@@ -2401,7 +2396,7 @@ CmpEnumerateOpenSubKeys(
                             !(CachedKcb->ExtFlags & CM_KCB_READ_ONLY_KEY))
                         {
                             /* Flush any notifications */
-                            CmpFlushNotifiesOnKeyBodyList(CachedKcb, TRUE); // Lock is already held
+                            CmpFlushNotifiesOnHive((PCMHIVE)CachedKcb->KeyHive, CachedKcb);
 
                             /* Clean up information we have on the subkey */
                             CmpCleanUpSubKeyInfo(CachedKcb->ParentKcb);
@@ -2464,7 +2459,7 @@ CmpDeepCopyKeyInternal(IN PHHIVE SourceHive,
     PCM_KEY_NODE SrcNode;
     PCM_KEY_NODE DestNode = NULL;
     HCELL_INDEX NewKeyCell = HCELL_NIL;
-    HCELL_INDEX NewClassCell = HCELL_NIL, NewSecCell = HCELL_NIL;
+    HCELL_INDEX NewClassCell = HCELL_NIL;
     HCELL_INDEX SubKey, NewSubKey;
     ULONG Index, SubKeyCount;
 
@@ -2533,21 +2528,14 @@ CmpDeepCopyKeyInternal(IN PHHIVE SourceHive,
         DestNode->ClassLength = 0;
     }
 
-    /* Copy the security cell (FIXME: HACKish poor-man version) */
-    if (SrcNode->Security != HCELL_NIL)
-    {
-        NewSecCell = CmpCopyCell(SourceHive,
-                                 SrcNode->Security,
-                                 DestinationHive,
-                                 StorageType);
-        if (NewSecCell == HCELL_NIL)
-        {
-            /* Not enough storage space */
-            Status = STATUS_INSUFFICIENT_RESOURCES;
-            goto Cleanup;
-        }
-    }
-    DestNode->Security = NewSecCell;
+    /* The list of security cells starts in the root, so the hive has to know it already */
+    if (Parent == HCELL_NIL) DestinationHive->BaseBlock->RootCell = NewKeyCell;
+
+    /* Copy the security */
+    DestNode->Security = HCELL_NIL;
+    Status = CmpCopyKeySecurity(SourceHive, SrcKeyCell, DestinationHive, NewKeyCell);
+    if (!NT_SUCCESS(Status))
+        goto Cleanup;
 
     /* Copy the value list */
     Status = CmpCopyKeyValueList(SourceHive,
@@ -2610,9 +2598,6 @@ Cleanup:
     /* Cleanup allocated cells in case of failure */
     if (!NT_SUCCESS(Status))
     {
-        if (NewSecCell != HCELL_NIL)
-            HvFreeCell(DestinationHive, NewSecCell);
-
         if (NewClassCell != HCELL_NIL)
             HvFreeCell(DestinationHive, NewClassCell);
 
@@ -2652,8 +2637,8 @@ CmSaveKey(IN PCM_KEY_CONTROL_BLOCK Kcb,
 {
 #if DBG
     CM_CHECK_REGISTRY_STATUS CheckStatus;
-    PCMHIVE HiveToValidate = NULL;
 #endif
+    PCMHIVE SourceHive;
     NTSTATUS Status = STATUS_SUCCESS;
     PCMHIVE KeyHive = NULL;
     PAGED_CODE();
@@ -2664,10 +2649,10 @@ CmSaveKey(IN PCM_KEY_CONTROL_BLOCK Kcb,
     CmpLockRegistry();
     CmpAcquireKcbLockShared(Kcb);
 
-#if DBG
-    /* Get the hive for validation */
-    HiveToValidate = (PCMHIVE)Kcb->KeyHive;
-#endif
+    /* Others write in the rest of the hive with the registry lock shared. The keys
+       below this one, and the cells that all of them share, have to stay still. */
+    SourceHive = CONTAINING_RECORD(Kcb->KeyHive, CMHIVE, Hive);
+    CmpLockHiveFlusherExclusive(SourceHive);
 
     if (Kcb->Delete)
     {
@@ -2685,7 +2670,7 @@ CmSaveKey(IN PCM_KEY_CONTROL_BLOCK Kcb,
 
 #if DBG
     /* Make sure this control block has a sane hive */
-    CheckStatus = CmCheckRegistry(HiveToValidate, CM_CHECK_REGISTRY_DONT_PURGE_VOLATILES | CM_CHECK_REGISTRY_VALIDATE_HIVE);
+    CheckStatus = CmCheckRegistry(SourceHive, CM_CHECK_REGISTRY_DONT_PURGE_VOLATILES | CM_CHECK_REGISTRY_VALIDATE_HIVE);
     ASSERT(CM_CHECK_REGISTRY_SUCCESS(CheckStatus));
 #endif
 
@@ -2715,7 +2700,7 @@ CmSaveKey(IN PCM_KEY_CONTROL_BLOCK Kcb,
     KeyHive->FileHandles[HFILE_TYPE_PRIMARY] = FileHandle;
 
     /* Dump the hive into the file */
-    HvWriteHive(&KeyHive->Hive);
+    if (!HvWriteHive(&KeyHive->Hive)) Status = STATUS_REGISTRY_IO_FAILED;
 
 Cleanup:
 
@@ -2726,12 +2711,13 @@ Cleanup:
     if (NT_SUCCESS(Status))
     {
         /* Before we say goodbye, make sure the hive is still OK */
-        CheckStatus = CmCheckRegistry(HiveToValidate, CM_CHECK_REGISTRY_DONT_PURGE_VOLATILES | CM_CHECK_REGISTRY_VALIDATE_HIVE);
+        CheckStatus = CmCheckRegistry(SourceHive, CM_CHECK_REGISTRY_DONT_PURGE_VOLATILES | CM_CHECK_REGISTRY_VALIDATE_HIVE);
         ASSERT(CM_CHECK_REGISTRY_SUCCESS(CheckStatus));
     }
 #endif
 
     /* Release the locks */
+    CmpUnlockHiveFlusher(SourceHive);
     CmpReleaseKcbLock(Kcb);
     CmpUnlockRegistry();
 
@@ -2746,9 +2732,8 @@ CmSaveMergedKeys(IN PCM_KEY_CONTROL_BLOCK HighKcb,
 {
 #if DBG
     CM_CHECK_REGISTRY_STATUS CheckStatus;
-    PCMHIVE LowHiveToValidate = NULL;
-    PCMHIVE HighHiveToValidate = NULL;
 #endif
+    PCMHIVE LowHive, HighHive;
     PCMHIVE KeyHive = NULL;
     NTSTATUS Status = STATUS_SUCCESS;
 
@@ -2761,11 +2746,11 @@ CmSaveMergedKeys(IN PCM_KEY_CONTROL_BLOCK HighKcb,
     CmpAcquireKcbLockShared(HighKcb);
     CmpAcquireKcbLockShared(LowKcb);
 
-#if DBG
-    /* Get the high and low hives for validation */
-    HighHiveToValidate = (PCMHIVE)HighKcb->KeyHive;
-    LowHiveToValidate = (PCMHIVE)LowKcb->KeyHive;
-#endif
+    /* Nobody can write in the hives meanwhile, like in CmSaveKey. Everybody takes two in this order. */
+    HighHive = CONTAINING_RECORD(HighKcb->KeyHive, CMHIVE, Hive);
+    LowHive = CONTAINING_RECORD(LowKcb->KeyHive, CMHIVE, Hive);
+    CmpLockHiveFlusherExclusive(min(HighHive, LowHive));
+    if (HighHive != LowHive) CmpLockHiveFlusherExclusive(max(HighHive, LowHive));
 
     if (LowKcb->Delete || HighKcb->Delete)
     {
@@ -2776,9 +2761,9 @@ CmSaveMergedKeys(IN PCM_KEY_CONTROL_BLOCK HighKcb,
 
 #if DBG
     /* Make sure that both the high and low precedence hives are OK */
-    CheckStatus = CmCheckRegistry(HighHiveToValidate, CM_CHECK_REGISTRY_DONT_PURGE_VOLATILES | CM_CHECK_REGISTRY_VALIDATE_HIVE);
+    CheckStatus = CmCheckRegistry(HighHive, CM_CHECK_REGISTRY_DONT_PURGE_VOLATILES | CM_CHECK_REGISTRY_VALIDATE_HIVE);
     ASSERT(CM_CHECK_REGISTRY_SUCCESS(CheckStatus));
-    CheckStatus = CmCheckRegistry(LowHiveToValidate, CM_CHECK_REGISTRY_DONT_PURGE_VOLATILES | CM_CHECK_REGISTRY_VALIDATE_HIVE);
+    CheckStatus = CmCheckRegistry(LowHive, CM_CHECK_REGISTRY_DONT_PURGE_VOLATILES | CM_CHECK_REGISTRY_VALIDATE_HIVE);
     ASSERT(CM_CHECK_REGISTRY_SUCCESS(CheckStatus));
 #endif
 
@@ -2819,7 +2804,7 @@ CmSaveMergedKeys(IN PCM_KEY_CONTROL_BLOCK HighKcb,
     KeyHive->FileHandles[HFILE_TYPE_PRIMARY] = FileHandle;
 
     /* Dump the hive into the file */
-    HvWriteHive(&KeyHive->Hive);
+    if (!HvWriteHive(&KeyHive->Hive)) Status = STATUS_REGISTRY_IO_FAILED;
 
 done:
     /* Free the hive */
@@ -2830,14 +2815,16 @@ done:
     if (NT_SUCCESS(Status))
     {
         /* Check those hives again before we say goodbye */
-        CheckStatus = CmCheckRegistry(HighHiveToValidate, CM_CHECK_REGISTRY_DONT_PURGE_VOLATILES | CM_CHECK_REGISTRY_VALIDATE_HIVE);
+        CheckStatus = CmCheckRegistry(HighHive, CM_CHECK_REGISTRY_DONT_PURGE_VOLATILES | CM_CHECK_REGISTRY_VALIDATE_HIVE);
         ASSERT(CM_CHECK_REGISTRY_SUCCESS(CheckStatus));
-        CheckStatus = CmCheckRegistry(LowHiveToValidate, CM_CHECK_REGISTRY_DONT_PURGE_VOLATILES | CM_CHECK_REGISTRY_VALIDATE_HIVE);
+        CheckStatus = CmCheckRegistry(LowHive, CM_CHECK_REGISTRY_DONT_PURGE_VOLATILES | CM_CHECK_REGISTRY_VALIDATE_HIVE);
         ASSERT(CM_CHECK_REGISTRY_SUCCESS(CheckStatus));
     }
 #endif
 
     /* Release the locks */
+    if (HighHive != LowHive) CmpUnlockHiveFlusher(LowHive);
+    CmpUnlockHiveFlusher(HighHive);
     CmpReleaseKcbLock(LowKcb);
     CmpReleaseKcbLock(HighKcb);
     CmpUnlockRegistry();

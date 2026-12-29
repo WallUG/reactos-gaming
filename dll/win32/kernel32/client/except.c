@@ -225,6 +225,81 @@ BasepCheckForReadOnlyResource(IN PVOID Ptr)
     return Ret;
 }
 
+/*
+ * @implemented
+ */
+LONG
+WINAPI
+CheckForReadOnlyResource(IN PVOID Ptr)
+{
+    return BasepCheckForReadOnlyResource(Ptr);
+}
+
+/*
+ * @stub
+ * Windows Error Reporting notification for loading a string resource.
+ * WER is not implemented in this tree, so this is a no-op that reports
+ * success.
+ */
+DWORD
+WINAPI
+WerpNotifyLoadStringResource(IN PVOID Unused1,
+                             IN ULONG Unused2,
+                             IN ULONG Unused3,
+                             IN ULONG Unused4)
+{
+    UNREFERENCED_PARAMETER(Unused1);
+    UNREFERENCED_PARAMETER(Unused2);
+    UNREFERENCED_PARAMETER(Unused3);
+    UNREFERENCED_PARAMETER(Unused4);
+
+    return ERROR_SUCCESS;
+}
+
+/*
+ * @stub
+ * Windows Error Reporting notification for loading a string resource (ex).
+ * WER is not implemented in this tree, so this is a no-op that reports
+ * success.
+ */
+DWORD
+WINAPI
+WerpNotifyLoadStringResourceEx(IN PVOID Unused1,
+                               IN ULONG Unused2,
+                               IN ULONG Unused3,
+                               IN ULONG Unused4,
+                               IN ULONG Unused5)
+{
+    UNREFERENCED_PARAMETER(Unused1);
+    UNREFERENCED_PARAMETER(Unused2);
+    UNREFERENCED_PARAMETER(Unused3);
+    UNREFERENCED_PARAMETER(Unused4);
+    UNREFERENCED_PARAMETER(Unused5);
+
+    return ERROR_SUCCESS;
+}
+
+/*
+ * @stub
+ * Windows Error Reporting notification for using a string resource.
+ * WER is not implemented in this tree, so this is a no-op that reports
+ * success.
+ */
+DWORD
+WINAPI
+WerpNotifyUseStringResource(IN PVOID Unused1,
+                            IN ULONG Unused2,
+                            IN ULONG Unused3,
+                            IN ULONG Unused4)
+{
+    UNREFERENCED_PARAMETER(Unused1);
+    UNREFERENCED_PARAMETER(Unused2);
+    UNREFERENCED_PARAMETER(Unused3);
+    UNREFERENCED_PARAMETER(Unused4);
+
+    return ERROR_SUCCESS;
+}
+
 UINT
 WINAPI
 GetErrorMode(VOID)

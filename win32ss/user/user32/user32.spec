@@ -71,7 +71,7 @@
 @ stdcall CloseClipboard() NtUserCloseClipboard
 @ stdcall CloseDesktop(long) NtUserCloseDesktop
 @ stdcall -version=0x601+ CloseGestureInfoHandle(ptr)
-@ stdcall -version=0x601+ CloseTouchInputHandle(ptr)
+@ stdcall -version=0x600+ CloseTouchInputHandle(ptr)
 @ stdcall CloseWindow(long)
 @ stdcall CloseWindowStation(long) NtUserCloseWindowStation
 @ stdcall CopyAcceleratorTableA(long ptr long)
@@ -347,11 +347,12 @@
 @ stdcall GetNextDlgTabItem(long long long)
 @ stdcall GetOpenClipboardWindow() NtUserGetOpenClipboardWindow
 @ stdcall GetParent(long)
+@ stdcall -version=0x600+ GetPhysicalCursorPos(ptr)
 @ stdcall -version=0x602+ GetPointerInfo(long ptr)
 @ stdcall -version=0x602+ GetPointerTouchInfo(long ptr)
 @ stdcall -version=0x602+ GetPointerTouchInfoHistory(long ptr ptr)
-@ stdcall -version=0x601+ GetPointerDevices(ptr ptr)
-@ stdcall -version=0x602+ GetPointerType(long ptr)
+@ stdcall -version=0x600+ GetPointerDevices(ptr ptr)
+@ stdcall -version=0x600+ GetPointerType(long ptr)
 @ stdcall GetPriorityClipboardFormat(ptr long) NtUserGetPriorityClipboardFormat
 @ stdcall GetProcessDefaultLayout(ptr)
 @ stdcall -version=0xA00+ GetProcessDpiAwarenessInternal(long ptr)
@@ -394,7 +395,7 @@
 @ stdcall GetWindow(long long)
 @ stdcall GetWindowContextHelpId(long)
 @ stdcall GetWindowDC(long) NtUserGetWindowDC
-@ stdcall -version=0x601+ GetWindowDisplayAffinity(long ptr)
+@ stdcall -version=0x600+ GetWindowDisplayAffinity(long ptr)
 @ stdcall GetWindowInfo(long ptr)
 @ stdcall GetWindowLongA(long long)
 @ stdcall -arch=x86_64,arm64 GetWindowLongPtrA(ptr long)
@@ -433,7 +434,7 @@
 @ stdcall InsertMenuItemA(long long long ptr)
 @ stdcall InsertMenuItemW(long long long ptr)
 @ stdcall InsertMenuW(long long long long ptr)
-@ stdcall -stub -version=0x600+ InternalGetWindowIcon(ptr long)
+@ stdcall -version=0x600+ InternalGetWindowIcon(ptr long)
 @ stdcall InternalGetWindowText(long long long)
 @ stdcall IntersectRect(ptr ptr ptr)
 @ stdcall InvalidateRect(long ptr long) NtUserInvalidateRect
@@ -468,6 +469,7 @@
 @ stdcall IsWindow(long)
 @ stdcall IsWindowEnabled(long)
 @ stdcall IsWindowInDestroy(long)
+@ stdcall -version=0x600+ IsWindowArranged(ptr)
 @ stdcall -version=0x600+ IsWindowRedirectedForPrint(long)
 @ stdcall IsWindowUnicode(long)
 @ stdcall IsWindowVisible(long)
@@ -554,6 +556,7 @@
 @ stdcall PaintMenuBar(long long long long long long) NtUserPaintMenuBar
 @ stdcall PeekMessageA(ptr long long long long)
 @ stdcall PeekMessageW(ptr long long long long)
+@ stdcall -version=0x600+ PhysicalToLogicalPoint(long ptr)
 @ stdcall PostMessageA(long long long long)
 @ stdcall PostMessageW(long long long long)
 @ stdcall PostQuitMessage(long)
@@ -588,9 +591,9 @@
 @ stdcall RegisterHotKey(long long long long) NtUserRegisterHotKey
 @ stdcall RegisterLogonProcess(long long)
 @ stdcall RegisterMessagePumpHook(ptr)
-@ stdcall -version=0x602+ RegisterPointerDeviceNotifications(long long)
+@ stdcall -version=0x600+ RegisterPointerDeviceNotifications(long long)
 @ stdcall -version=0x600+ RegisterPowerSettingNotification(long ptr long)
-@ stdcall -version=0x602+ RegisterSuspendResumeNotification(ptr long)
+@ stdcall -version=0x600+ RegisterSuspendResumeNotification(ptr long)
 @ stdcall RegisterRawInputDevices(ptr long long)
 @ stdcall RegisterServicesProcess(long)
 @ stdcall RegisterShellHookWindow(long)
@@ -670,6 +673,7 @@
 @ stdcall SetMessageExtraInfo(long)
 @ stdcall SetMessageQueue(long)
 @ stdcall SetParent(long long) NtUserSetParent
+@ stdcall -version=0x600+ SetPhysicalCursorPos(long long)
 @ stdcall -version=0x600+ SetProcessDPIAware()
 @ stdcall SetProcessDefaultLayout(long)
 @ stdcall -version=0xA00+ SetProcessDpiAwarenessContext(long)
@@ -700,7 +704,7 @@
 @ stdcall SetWinEventHook(long long long ptr long long long)
 @ stdcall -version=0x601+ SetWindowCompositionAttribute(ptr ptr)
 @ stdcall SetWindowContextHelpId(long long)
-@ stdcall -version=0x601+ SetWindowDisplayAffinity(long long)
+@ stdcall -version=0x600+ SetWindowDisplayAffinity(long long)
 @ stdcall SetWindowLongA(long long long)
 @ stdcall -arch=x86_64,arm64 SetWindowLongPtrA(ptr long ptr)
 @ stdcall -arch=x86_64,arm64 SetWindowLongPtrW(ptr long ptr)
@@ -763,7 +767,7 @@
 @ stdcall UnregisterMessagePumpHook()
 @ stdcall -version=0x601+ UnregisterTouchWindow(ptr)
 @ stdcall -version=0x600+ UnregisterPowerSettingNotification(ptr)
-@ stdcall -version=0x602+ UnregisterSuspendResumeNotification(ptr)
+@ stdcall -version=0x600+ UnregisterSuspendResumeNotification(ptr)
 @ stdcall UnregisterUserApiHook() NtUserUnregisterUserApiHook
 @ stdcall UpdateLayeredWindow(long long ptr ptr long ptr long ptr long)
 @ stdcall UpdateLayeredWindowIndirect(long ptr)
@@ -794,6 +798,7 @@
 @ stdcall WinHelpA(long str long long)
 @ stdcall WinHelpW(long wstr long long)
 @ stdcall WindowFromDC(long)
+@ stdcall -version=0x600+ WindowFromPhysicalPoint(double)
 @ stdcall WindowFromPoint(double)
 @ stdcall keybd_event(long long long long)
 @ stdcall mouse_event(long long long long long)
@@ -810,7 +815,7 @@
 @ stdcall -stub EvaluateProximityToPolygon(long ptr ptr ptr)
 @ stdcall -stub GetPointerDevice(ptr ptr)
 @ stdcall -stub GetPointerPenInfo(long ptr)
-@ stdcall -stub GetSystemMetricsForDpi(long long)
+@ stdcall GetSystemMetricsForDpi(long long)
 @ stdcall -stub GetWindowDpiAwarenessContext(ptr)
 @ stdcall -stub GetDpiAwarenessContextForProcess(ptr)
 @ stdcall -stub GetWindowDpiHostingBehavior(ptr)

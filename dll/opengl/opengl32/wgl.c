@@ -11,6 +11,11 @@
 
 WINE_DEFAULT_DEBUG_CHANNEL(wgl);
 
+/* WGL_ARB_make_current_read */
+#ifndef ERROR_INCOMPATIBLE_DEVICE_CONTEXTS_ARB
+#define ERROR_INCOMPATIBLE_DEVICE_CONTEXTS_ARB 0x2054
+#endif
+
 static CRITICAL_SECTION dc_data_cs = {NULL, -1, 0, 0, 0, 0};
 static struct wgl_dc_data* dc_data_list = NULL;
 
@@ -23,7 +28,9 @@ get_dc_data_ex(HDC hdc, INT format, UINT size, PIXELFORMATDESCRIPTOR *descr)
 {
     HWND hwnd = NULL;
     struct wgl_dc_data* data;
+    struct wgl_dc_data* existing;
     DWORD objType = GetObjectType(hdc);
+    DWORD icd_error = 0;
     ULONG flags = 0;
     union
     {
@@ -54,19 +61,20 @@ get_dc_data_ex(HDC hdc, INT format, UINT size, PIXELFORMATDESCRIPTOR *descr)
     data = dc_data_list;
     while(data)
     {
-        if(data->owner.u == id.u)
+        if(data->owner.u == id.u && data->flags == flags)
         {
             LeaveCriticalSection(&dc_data_cs);
             return data;
         }
         data = data->next;
     }
-    data= HeapAlloc(GetProcessHeap(), 0, sizeof(*data));
+    LeaveCriticalSection(&dc_data_cs);
+
+    /* The ICD may call back into us from another thread while holding its
+     * own locks, so never call it with dc_data_cs held. */
+    data = HeapAlloc(GetProcessHeap(), 0, sizeof(*data));
     if(!data)
-    {
-        LeaveCriticalSection(&dc_data_cs);
         return NULL;
-    }
     /* initialize the structure */
     data->owner.u = id.u;
     data->flags = flags;
@@ -74,13 +82,31 @@ get_dc_data_ex(HDC hdc, INT format, UINT size, PIXELFORMATDESCRIPTOR *descr)
     data->sw_data = NULL;
     /* Load the driver */
     data->icd_data = IntGetIcdData(hdc);
+    data->format_icd_data = data->icd_data;
     /* Get the number of available formats for this DC once and for all */
     if(data->icd_data)
+    {
         data->nb_icd_formats = data->icd_data->DrvDescribePixelFormat(hdc, format, size, descr);
+        icd_error = GetLastError();
+    }
     else
         data->nb_icd_formats = 0;
-    TRACE("ICD %S has %u formats for HDC %x.\n", data->icd_data ? data->icd_data->DriverName : NULL, data->nb_icd_formats, hdc);
     data->nb_sw_formats = sw_DescribePixelFormat(hdc, 0, 0, NULL);
+    TRACE("OpenGL formats: pid=%lu hdc=%p icd=%d software=%d error=0x%lx describe=%p\n",
+          GetCurrentProcessId(), hdc, data->nb_icd_formats, data->nb_sw_formats,
+          icd_error, data->icd_data ? data->icd_data->DrvDescribePixelFormat : NULL);
+
+    EnterCriticalSection(&dc_data_cs);
+    for(existing = dc_data_list; existing; existing = existing->next)
+    {
+        if(existing->owner.u == id.u && existing->flags == flags)
+        {
+            /* Another thread completed the same DC while we queried it. */
+            LeaveCriticalSection(&dc_data_cs);
+            HeapFree(GetProcessHeap(), 0, data);
+            return existing;
+        }
+    }
     data->next = dc_data_list;
     dc_data_list = data;
     LeaveCriticalSection(&dc_data_cs);
@@ -148,10 +174,9 @@ INT WINAPI wglDescribePixelFormat(HDC hdc, INT format, UINT size, PIXELFORMATDES
     /* Query ICD if needed */
     if(format <= dc_data->nb_icd_formats)
     {
-        struct ICD_Data* icd_data = dc_data->icd_data;
-        /* SetPixelFormat may have NULLified this */
-        if (!icd_data)
-            icd_data = IntGetIcdData(hdc);
+        /* Not icd_data: SetPixelFormat may have NULLified it */
+        struct ICD_Data* icd_data = dc_data->format_icd_data;
+
         if(!icd_data->DrvDescribePixelFormat(hdc, format, size, descr))
         {
             ret = 0;
@@ -404,7 +429,8 @@ HGLRC WINAPI wglCreateContext(HDC hdc)
 
     if(!dc_data->icd_data)
     {
-        TRACE("Calling SW implementation.\n");
+        ERR("Using OpenGL software implementation for HDC %p (pid=%lu)\n",
+            hdc, GetCurrentProcessId());
         dhglrc = sw_CreateContext(dc_data);
         TRACE("done\n");
     }
@@ -541,7 +567,12 @@ BOOL WINAPI wglDeleteContext(HGLRC hglrc)
     }
 
     if(context->icd_data)
+    {
+        TRACE("Calling DrvDeleteContext pid=%lu tid=%lu currentDC=%p hglrc=%p dhglrc=%p\n",
+              GetCurrentProcessId(), GetCurrentThreadId(), IntGetCurrentDC(),
+              hglrc, context->dhglrc);
         context->icd_data->DrvDeleteContext(context->dhglrc);
+    }
     else
         sw_DeleteContext(context->dhglrc);
 
@@ -628,6 +659,133 @@ INT WINAPI wglGetPixelFormat(HDC hdc)
     return ret;
 }
 
+/* Release the drawable binding through the implementation that established it.
+ * A same-context rebind must keep thread ownership throughout the transition. */
+static
+VOID
+IntReleaseContext(struct wgl_context* ctx, BOOL keep_ownership)
+{
+    if(ctx->icd_data)
+        ctx->icd_data->DrvReleaseContext(ctx->dhglrc);
+    else
+        sw_ReleaseContext(ctx->dhglrc);
+    if(!keep_ownership)
+        InterlockedExchange(&ctx->thread_id, 0);
+}
+
+static
+PFN_WGL_MAKE_CONTEXT_CURRENT_ARB
+IntGetMakeContextCurrentARB(struct ICD_Data* icd_data)
+{
+    PFN_WGL_MAKE_CONTEXT_CURRENT_ARB entry = icd_data->MakeContextCurrentARB;
+
+    if(!entry)
+    {
+        entry = (PFN_WGL_MAKE_CONTEXT_CURRENT_ARB)icd_data->DrvGetProcAddress("wglMakeContextCurrentARB");
+        if(entry)
+            InterlockedCompareExchangePointer((PVOID*)&icd_data->MakeContextCurrentARB, (PVOID)entry, NULL);
+    }
+    return entry;
+}
+
+/* WGL_ARB_make_current_read binds the drawables in the ICD, but the thread's
+ * current context, its DC, its GL dispatch and the context's thread ownership
+ * are opengl32 state exactly as for wglMakeCurrent. Validate before touching
+ * that state, hand ownership over, and let the ICD bind once. */
+static
+BOOL
+WINAPI
+IntMakeContextCurrentARB(HDC hDrawDC, HDC hReadDC, HGLRC hglrc)
+{
+    struct wgl_context* ctx;
+    struct wgl_context* old_ctx = get_context(IntGetCurrentRC());
+    struct wgl_dc_data* draw_data;
+    struct wgl_dc_data* read_data;
+    const GLCLTPROCTABLE* table;
+    PFN_WGL_MAKE_CONTEXT_CURRENT_ARB make_current;
+    LONG thread_id = (LONG)GetCurrentThreadId();
+    LONG owner_thread;
+
+    if(!hglrc)
+    {
+        if(old_ctx)
+        {
+            IntReleaseContext(old_ctx, FALSE);
+            IntMakeCurrent(NULL, NULL, NULL);
+            IntSetCurrentDispatchTable(IntGetNoContextDispatchTable());
+        }
+        return TRUE;
+    }
+
+    ctx = get_context(hglrc);
+    if(!ctx)
+    {
+        SetLastError(ERROR_INVALID_HANDLE);
+        return FALSE;
+    }
+
+    /* A DC released with its window is no longer a drawable. */
+    draw_data = get_dc_data(hDrawDC);
+    read_data = (!hReadDC || hReadDC == hDrawDC) ? draw_data : get_dc_data(hReadDC);
+    if(!draw_data || !read_data)
+    {
+        SetLastError(ERROR_INVALID_HANDLE);
+        return FALSE;
+    }
+
+    /* The software implementation does not expose this extension. */
+    make_current = ctx->icd_data ? IntGetMakeContextCurrentARB(ctx->icd_data) : NULL;
+    if(!make_current)
+    {
+        SetLastError(ERROR_INVALID_FUNCTION);
+        return FALSE;
+    }
+
+    /* Only DrvSetContext returns the ICD's dispatch table, so an ICD that has
+     * never been bound by wglMakeCurrent in this process cannot be bound here. */
+    table = ctx->icd_data->ProcTable;
+    if(!table)
+    {
+        WARN("ICD %S has no dispatch table yet.\n", ctx->icd_data->DriverName);
+        SetLastError(ERROR_INVALID_OPERATION);
+        return FALSE;
+    }
+
+    if((draw_data->icd_data != ctx->icd_data) || (draw_data->pixelformat != ctx->pixelformat))
+    {
+        SetLastError(ERROR_INVALID_PIXEL_FORMAT);
+        return FALSE;
+    }
+    if(read_data->icd_data != ctx->icd_data)
+    {
+        SetLastError(ERROR_INCOMPATIBLE_DEVICE_CONTEXTS_ARB);
+        return FALSE;
+    }
+
+    owner_thread = InterlockedCompareExchange(&ctx->thread_id, thread_id, 0);
+    if(owner_thread != 0 && owner_thread != thread_id)
+    {
+        SetLastError(ERROR_BUSY);
+        return FALSE;
+    }
+
+    if(old_ctx)
+        IntReleaseContext(old_ctx, old_ctx == ctx);
+
+    if(!make_current(hDrawDC, hReadDC, hglrc))
+    {
+        /* As for wglMakeCurrent, a failed bind leaves nothing current. */
+        InterlockedExchange(&ctx->thread_id, 0);
+        IntMakeCurrent(NULL, NULL, NULL);
+        IntSetCurrentDispatchTable(IntGetNoContextDispatchTable());
+        return FALSE;
+    }
+
+    IntSetCurrentDispatchTable(&table->glDispatchTable);
+    IntMakeCurrent(hglrc, hDrawDC, draw_data);
+    return TRUE;
+}
+
 PROC WINAPI wglGetProcAddress(LPCSTR name)
 {
     struct wgl_context* context = get_context(IntGetCurrentRC());
@@ -640,12 +798,19 @@ PROC WINAPI wglGetProcAddress(LPCSTR name)
 
     /* Forward */
     if(context->icd_data)
+    {
+        if(!strcmp(name, "wglMakeContextCurrentARB"))
+            return IntGetMakeContextCurrentARB(context->icd_data) ? (PROC)IntMakeContextCurrentARB : NULL;
         return context->icd_data->DrvGetProcAddress(name);
+    }
     return sw_GetProcAddress(name);
 }
 
 void APIENTRY set_api_table(const GLCLTPROCTABLE* table)
 {
+    TRACE("set_api_table pid=%lu table=%p cEntries=%d TexImage1D=%p\n",
+          GetCurrentProcessId(), table, table ? table->cEntries : -1,
+          table ? table->glDispatchTable.TexImage1D : NULL);
     IntSetCurrentDispatchTable(&table->glDispatchTable);
 }
 
@@ -655,6 +820,7 @@ BOOL WINAPI wglMakeCurrent(HDC hdc, HGLRC hglrc)
     struct wgl_context* old_ctx = get_context(IntGetCurrentRC());
     const GLCLTPROCTABLE* apiTable;
     LONG thread_id = (LONG)GetCurrentThreadId();
+    LONG owner_thread;
 
     if(ctx)
     {
@@ -676,40 +842,52 @@ BOOL WINAPI wglMakeCurrent(HDC hdc, HGLRC hglrc)
             return FALSE;
         }
 
-        /* Set the thread ID */
-        if(InterlockedCompareExchange(&ctx->thread_id, thread_id, 0) != 0)
+        /* Claim an unbound context, or rebind our current context to this DC. */
+        owner_thread = InterlockedCompareExchange(&ctx->thread_id, thread_id, 0);
+        if(owner_thread != 0 && owner_thread != thread_id)
         {
-            /* Already current for a thread. Maybe it's us ? */
             release_dc_data(dc_data);
-            if(ctx->thread_id != thread_id)
-                SetLastError(ERROR_BUSY);
-            return (ctx->thread_id == thread_id);
+            SetLastError(ERROR_BUSY);
+            return FALSE;
         }
 
-        if(old_ctx)
+        /* Nothing to do for the same window. The handle of the DC is not enough
+         * to know it: a cached DC goes from one window to another. */
+        if(ctx == old_ctx && hdc == IntGetCurrentDC() && dc_data == IntGetCurrentDcData())
         {
-            /* Unset it */
-            if(old_ctx->icd_data)
-                old_ctx->icd_data->DrvReleaseContext(old_ctx->dhglrc);
-            else
-                sw_ReleaseContext(old_ctx->dhglrc);
-            InterlockedExchange(&old_ctx->thread_id, 0);
+            release_dc_data(dc_data);
+            return TRUE;
         }
+
+        /* The ICD must drop the previous drawable before DrvSetContext even for
+         * the same context, which keeps its thread ownership meanwhile. */
+        if(old_ctx)
+            IntReleaseContext(old_ctx, old_ctx == ctx);
 
         /* Call the ICD or SW implementation */
         if(ctx->icd_data)
         {
+            TRACE("Calling DrvSetContext pid=%lu tid=%lu hdc=%p dhglrc=%p\n",
+                  GetCurrentProcessId(), GetCurrentThreadId(), hdc, ctx->dhglrc);
             apiTable = ctx->icd_data->DrvSetContext(hdc, ctx->dhglrc, set_api_table);
+            if (apiTable && !apiTable->glDispatchTable.TexImage1D)
+            {
+                ERR("ICD TexImage1D is NULL; DrvGetProcAddress returns %p\n",
+                    ctx->icd_data->DrvGetProcAddress("glTexImage1D"));
+            }
             if(!apiTable)
             {
                 ERR("DrvSetContext failed!\n");
                 /* revert */
                 InterlockedExchange(&ctx->thread_id, 0);
-                IntSetCurrentDispatchTable(NULL);
+                IntMakeCurrent(NULL, NULL, NULL);
+                IntSetCurrentDispatchTable(IntGetNoContextDispatchTable());
                 SetLastError(ERROR_INVALID_PARAMETER);
                 return FALSE;
             }
             set_api_table(apiTable);
+            if(ctx->icd_data->ProcTable != apiTable)
+                InterlockedExchangePointer((PVOID*)&ctx->icd_data->ProcTable, (PVOID)apiTable);
             /* Make it current */
             IntMakeCurrent(hglrc, hdc, dc_data);
         }
@@ -722,6 +900,7 @@ BOOL WINAPI wglMakeCurrent(HDC hdc, HGLRC hglrc)
                 ERR("sw_SetContext failed!\n");
                 /* revert */
                 IntMakeCurrent(NULL, NULL, NULL);
+                IntSetCurrentDispatchTable(IntGetNoContextDispatchTable());
                 InterlockedExchange(&ctx->thread_id, 0);
                 SetLastError(ERROR_INVALID_PARAMETER);
                 return FALSE;
@@ -730,14 +909,10 @@ BOOL WINAPI wglMakeCurrent(HDC hdc, HGLRC hglrc)
     }
     else if(old_ctx)
     {
-        if(old_ctx->icd_data)
-            old_ctx->icd_data->DrvReleaseContext(old_ctx->dhglrc);
-        else
-            sw_ReleaseContext(old_ctx->dhglrc);
-        InterlockedExchange(&old_ctx->thread_id, 0);
+        IntReleaseContext(old_ctx, FALSE);
         /* Unset it */
         IntMakeCurrent(NULL, NULL, NULL);
-        IntSetCurrentDispatchTable(NULL);
+        IntSetCurrentDispatchTable(IntGetNoContextDispatchTable());
         /* Test conformance (extreme cases) */
         return hglrc == NULL;
     }
@@ -841,7 +1016,8 @@ BOOL WINAPI wglSetPixelFormat(HDC hdc, INT format, const PIXELFORMATDESCRIPTOR *
 
     if(format <= dc_data->nb_icd_formats)
     {
-        TRACE("Calling ICD.\n");
+        TRACE("Selecting ICD pixel format %d for HDC %p (pid=%lu)\n",
+              format, hdc, GetCurrentProcessId());
         ret = dc_data->icd_data->DrvSetPixelFormat(hdc, format);
         if(ret)
         {
@@ -854,7 +1030,8 @@ BOOL WINAPI wglSetPixelFormat(HDC hdc, INT format, const PIXELFORMATDESCRIPTOR *
     sw_format = format - dc_data->nb_icd_formats;
     if(sw_format <= dc_data->nb_sw_formats)
     {
-        TRACE("Calling SW implementation.\n");
+        ERR("Selecting software pixel format %d (requested=%d, icd formats=%d, pid=%lu)\n",
+            sw_format, format, dc_data->nb_icd_formats, GetCurrentProcessId());
         ret = sw_SetPixelFormat(hdc, dc_data, sw_format);
         if(ret)
         {
@@ -882,9 +1059,8 @@ BOOL WINAPI wglShareLists(HGLRC hglrcSrc, HGLRC hglrcDst)
         return FALSE;
     }
 
-    /* Check this is the same pixel format */
-    if((ctx_dst->icd_data != ctx_src->icd_data) ||
-        (ctx_dst->pixelformat != ctx_src->pixelformat))
+    /* The driver decides about contexts of different formats */
+    if(ctx_dst->icd_data != ctx_src->icd_data)
     {
         SetLastError(ERROR_INVALID_PIXEL_FORMAT);
         return FALSE;
@@ -918,14 +1094,61 @@ BOOL WINAPI DECLSPEC_HOTPATCH wglSwapBuffers(HDC hdc)
     return sw_SwapBuffers(hdc, dc_data);
 }
 
+static BOOL
+IntSwapPlanes(HDC hdc, struct wgl_dc_data* dc_data, UINT planes)
+{
+    if(dc_data->icd_data)
+        return dc_data->icd_data->DrvSwapLayerBuffers(hdc, planes);
+    /* The software formats have no layer planes. */
+    if(!(planes & WGL_SWAP_MAIN_PLANE))
+        return TRUE;
+    return sw_SwapBuffers(hdc, dc_data);
+}
+
 BOOL WINAPI wglSwapLayerBuffers(HDC hdc, UINT fuPlanes)
 {
-    return FALSE;
+    struct wgl_dc_data* dc_data = get_dc_data(hdc);
+
+    if(!dc_data || !dc_data->pixelformat)
+    {
+        SetLastError(ERROR_INVALID_PIXEL_FORMAT);
+        return FALSE;
+    }
+
+    return IntSwapPlanes(hdc, dc_data, fuPlanes);
 }
 
 DWORD WINAPI wglSwapMultipleBuffers(UINT count, CONST WGLSWAP * toSwap)
 {
-    return 0;
+    struct wgl_dc_data* dc_data;
+    DWORD swapped = 0;
+    DWORD type;
+    BOOL done;
+
+    if(count > WGL_SWAPMULTIPLE_MAX)
+    {
+        SetLastError(ERROR_INVALID_FUNCTION);
+        return 0;
+    }
+
+    while(count-- != 0)
+    {
+        type = GetObjectType(toSwap[count].hdc);
+        if(type != OBJ_DC && type != OBJ_MEMDC)
+        {
+            SetLastError(ERROR_INVALID_HANDLE);
+            continue;
+        }
+        dc_data = get_dc_data(toSwap[count].hdc);
+        if(dc_data && dc_data->pixelformat)
+            done = IntSwapPlanes(toSwap[count].hdc, dc_data, toSwap[count].uiFlags);
+        else
+            done = (type == OBJ_MEMDC);
+        if(done)
+            swapped |= 1u << count;
+    }
+
+    return swapped;
 }
 
 /* Clean up on DLL unload */
@@ -937,8 +1160,10 @@ IntDeleteAllContexts(void)
 
     while (Entry != &ContextListHead)
     {
+        LIST_ENTRY* Next = Entry->Flink;
+
         context = CONTAINING_RECORD(Entry, struct wgl_context, ListEntry);
         wglDeleteContext((HGLRC)context);
-        Entry = Entry->Flink;
+        Entry = Next;
     }
 }

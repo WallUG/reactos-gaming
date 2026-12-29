@@ -2000,6 +2000,122 @@ cleanup:
 }
 
 
+/* A key gets it after all the keys under it, so if this does not finish it is done again */
+static
+LONG
+SetKeyTreeSecurity(
+    _In_ HKEY hKey,
+    _In_ PSECURITY_DESCRIPTOR pSecurity)
+{
+    LONG Error, SubError = ERROR_SUCCESS;
+    DWORD dwIndex, dwLength;
+    WCHAR szName[256];
+    HKEY hSubKey;
+
+    for (dwIndex = 0; ; dwIndex++)
+    {
+        dwLength = ARRAYSIZE(szName);
+        Error = RegEnumKeyExW(hKey, dwIndex, szName, &dwLength, NULL, NULL, NULL, NULL);
+        if (Error != ERROR_SUCCESS)
+            break;
+
+        Error = RegOpenKeyExW(hKey,
+                              szName,
+                              REG_OPTION_OPEN_LINK,
+                              KEY_ENUMERATE_SUB_KEYS | READ_CONTROL | WRITE_DAC,
+                              &hSubKey);
+        if (Error == ERROR_SUCCESS)
+        {
+            Error = SetKeyTreeSecurity(hSubKey, pSecurity);
+            RegCloseKey(hSubKey);
+        }
+        if (Error != ERROR_SUCCESS)
+            SubError = Error;
+    }
+
+    Error = RegSetKeySecurity(hKey, DACL_SECURITY_INFORMATION, pSecurity);
+    return (Error != ERROR_SUCCESS) ? Error : SubError;
+}
+
+/*
+ * The hive of a user belongs to that user. A new one is a copy of the hive of the
+ * default user, that lets write only the system and the administrators.
+ */
+static
+LONG
+SetUserHiveSecurity(
+    _In_ PCWSTR pszSid)
+{
+    WCHAR szSecurity[512];
+    PSECURITY_DESCRIPTOR pSecurity = NULL;
+    PSID pSid = NULL;
+    BOOL bPresent, bDefaulted, bFound = FALSE;
+    PACCESS_ALLOWED_ACE pAce;
+    PACL pDacl = NULL;
+    DWORD dwSize = 0, i;
+    LONG Error;
+    HKEY hKey;
+
+    Error = RegOpenKeyExW(HKEY_USERS,
+                          pszSid,
+                          0,
+                          KEY_ENUMERATE_SUB_KEYS | READ_CONTROL | WRITE_DAC,
+                          &hKey);
+    if (Error != ERROR_SUCCESS)
+        return Error;
+
+    /* Somebody may have changed it. It is fine if the user is in it. */
+    Error = RegGetKeySecurity(hKey, DACL_SECURITY_INFORMATION, NULL, &dwSize);
+    if (Error == ERROR_INSUFFICIENT_BUFFER)
+        pSecurity = HeapAlloc(GetProcessHeap(), 0, dwSize);
+    if (pSecurity && ConvertStringSidToSidW(pszSid, &pSid))
+    {
+        Error = RegGetKeySecurity(hKey, DACL_SECURITY_INFORMATION, pSecurity, &dwSize);
+        if (Error == ERROR_SUCCESS &&
+            GetSecurityDescriptorDacl(pSecurity, &bPresent, &pDacl, &bDefaulted) && bPresent)
+        {
+            /* Without a DACL everybody can write */
+            bFound = (pDacl == NULL);
+            for (i = 0; pDacl && i < pDacl->AceCount && !bFound; i++)
+            {
+                if (GetAce(pDacl, i, (PVOID*)&pAce) &&
+                    pAce->Header.AceType == ACCESS_ALLOWED_ACE_TYPE &&
+                    EqualSid((PSID)&pAce->SidStart, pSid))
+                {
+                    bFound = TRUE;
+                }
+            }
+        }
+        LocalFree(pSid);
+    }
+    if (pSecurity) HeapFree(GetProcessHeap(), 0, pSecurity);
+
+    if (bFound)
+    {
+        RegCloseKey(hKey);
+        return ERROR_SUCCESS;
+    }
+
+    StringCbPrintfW(szSecurity, sizeof(szSecurity),
+                    L"D:(A;CI;KA;;;%s)(A;CI;KA;;;SY)(A;CI;KA;;;BA)(A;CI;KR;;;RC)",
+                    pszSid);
+    if (ConvertStringSecurityDescriptorToSecurityDescriptorW(szSecurity,
+                                                             SDDL_REVISION_1,
+                                                             &pSecurity,
+                                                             NULL))
+    {
+        Error = SetKeyTreeSecurity(hKey, pSecurity);
+        LocalFree(pSecurity);
+    }
+    else
+    {
+        Error = GetLastError();
+    }
+
+    RegCloseKey(hKey);
+    return Error;
+}
+
 BOOL
 WINAPI
 LoadUserProfileW(
@@ -2143,6 +2259,13 @@ LoadUserProfileW(
             goto cleanup;
         }
 
+        dwError = SetUserHiveSecurity(SidString.Buffer);
+        if (dwError != ERROR_SUCCESS)
+        {
+            DPRINT1("SetUserHiveSecurity() failed (Error %ld)\n", dwError);
+            dwError = ERROR_SUCCESS;
+        }
+
         SetProfileData(SidString.Buffer,
                        lpProfileInfo->dwFlags,
                        hToken);
@@ -2189,7 +2312,7 @@ cleanup:
     {
         // TODO: Use a localized *.mc resource message* error.
         ReportError(lpProfileInfo->dwFlags,
-                    L"ReactOS could not load the locally stored user profile. "
+                    L"ReactOS Gaming could not load the locally stored user profile. "
                     L"Possible causes of this error include insufficient security rights or a corrupt local profile.\n"
                     L"\nError: %lu\n",
                     dwError);

@@ -105,30 +105,44 @@ HvGetCellSize(IN PHHIVE Hive,
     return Size;
 }
 
-BOOLEAN CMAPI
-HvMarkCellDirty(
+/*
+ * Marks all the blocks of a cell in use: a value can take several of them. Of a
+ * free cell only the header matters. The caller has the writer lock of the hive.
+ */
+static VOID CMAPI
+HvpMarkCellDirty(
     PHHIVE RegistryHive,
-    HCELL_INDEX CellIndex,
-    BOOLEAN HoldingLock)
+    HCELL_INDEX CellIndex)
 {
+    LONG CellSize;
     ULONG CellBlock;
     ULONG CellLastBlock;
 
-    ASSERT(RegistryHive->ReadOnly == FALSE);
-
-    CMLTRACE(CMLIB_HCELL_DEBUG, "%s - Hive 0x%p, CellIndex 0x%x, HoldingLock %u\n",
-             __FUNCTION__, RegistryHive, CellIndex, HoldingLock);
-
     if (HvGetCellType(CellIndex) != Stable)
-        return TRUE;
+        return;
+
+    CellSize = -HvpGetCellHeader(RegistryHive, CellIndex)->Size;
+    if (CellSize < (LONG)sizeof(HCELL))
+        CellSize = sizeof(HCELL);
 
     CellBlock     = HvGetCellBlock(CellIndex);
-    CellLastBlock = HvGetCellBlock(CellIndex + HBLOCK_SIZE - 1);
+    CellLastBlock = HvGetCellBlock(CellIndex + (ULONG)CellSize - 1);
+
+    /* The damaged size of a cell must not reach past the hive */
+    if (CellBlock >= RegistryHive->DirtyVector.SizeOfBitMap)
+        return;
+    if (CellLastBlock >= RegistryHive->DirtyVector.SizeOfBitMap)
+        CellLastBlock = RegistryHive->DirtyVector.SizeOfBitMap - 1;
 
     RtlSetBits(&RegistryHive->DirtyVector,
-               CellBlock, CellLastBlock - CellBlock);
+               CellBlock, CellLastBlock - CellBlock + 1);
     RegistryHive->DirtyCount++;
+}
 
+static VOID CMAPI
+HvpRequestLazyFlush(
+    PHHIVE RegistryHive)
+{
     /*
      * FIXME: Querying a lazy flush operation is needed to
      * ensure that the dirty data is being flushed to disk
@@ -145,7 +159,30 @@ HvMarkCellDirty(
     {
         CmpLazyFlush();
     }
+#else
+    UNREFERENCED_PARAMETER(RegistryHive);
 #endif
+}
+
+BOOLEAN CMAPI
+HvMarkCellDirty(
+    PHHIVE RegistryHive,
+    HCELL_INDEX CellIndex,
+    BOOLEAN HoldingLock)
+{
+    ASSERT(RegistryHive->ReadOnly == FALSE);
+
+    CMLTRACE(CMLIB_HCELL_DEBUG, "%s - Hive 0x%p, CellIndex 0x%x, HoldingLock %u\n",
+             __FUNCTION__, RegistryHive, CellIndex, HoldingLock);
+
+    if (HvGetCellType(CellIndex) != Stable)
+        return TRUE;
+
+    HvLockHiveWriter(RegistryHive);
+    HvpMarkCellDirty(RegistryHive, CellIndex);
+    HvUnlockHiveWriter(RegistryHive);
+
+    HvpRequestLazyFlush(RegistryHive);
     return TRUE;
 }
 
@@ -163,8 +200,10 @@ HvIsCellDirty(IN PHHIVE Hive,
         return TRUE;
 
     /* Check if the dirty bit is set */
+    HvLockHiveWriter(Hive);
     if (RtlCheckBit(&Hive->DirtyVector, Cell / HBLOCK_SIZE))
         IsDirty = TRUE;
+    HvUnlockHiveWriter(Hive);
 
     /* Return result as boolean*/
     return IsDirty;
@@ -353,22 +392,16 @@ HvpCreateHiveFreeCellList(
     return STATUS_SUCCESS;
 }
 
-HCELL_INDEX CMAPI
-HvAllocateCell(
+static HCELL_INDEX CMAPI
+HvpAllocateCell(
     PHHIVE RegistryHive,
     ULONG Size,
-    HSTORAGE_TYPE Storage,
-    HCELL_INDEX Vicinity)
+    HSTORAGE_TYPE Storage)
 {
     PHCELL FreeCell;
     HCELL_INDEX FreeCellOffset;
     PHCELL NewCell;
     PHBIN Bin;
-
-    ASSERT(RegistryHive->ReadOnly == FALSE);
-
-    CMLTRACE(CMLIB_HCELL_DEBUG, "%s - Hive 0x%p, Size 0x%x, %s, Vicinity 0x%x\n",
-             __FUNCTION__, RegistryHive, Size, (Storage == 0) ? "Stable" : "Volatile", Vicinity);
 
     /* Round to 16 bytes multiple. */
     Size = ROUND_UP(Size + sizeof(HCELL), 16);
@@ -401,15 +434,37 @@ HvAllocateCell(
         NewCell->Size = FreeCell->Size - Size;
         FreeCell->Size = Size;
         HvpAddFree(RegistryHive, NewCell, FreeCellOffset + Size);
-        if (Storage == Stable)
-            HvMarkCellDirty(RegistryHive, FreeCellOffset + Size, FALSE);
+        HvpMarkCellDirty(RegistryHive, FreeCellOffset + Size);
     }
-
-    if (Storage == Stable)
-        HvMarkCellDirty(RegistryHive, FreeCellOffset, FALSE);
 
     FreeCell->Size = -FreeCell->Size;
     RtlZeroMemory(FreeCell + 1, Size - sizeof(HCELL));
+
+    HvpMarkCellDirty(RegistryHive, FreeCellOffset);
+
+    return FreeCellOffset;
+}
+
+HCELL_INDEX CMAPI
+HvAllocateCell(
+    PHHIVE RegistryHive,
+    ULONG Size,
+    HSTORAGE_TYPE Storage,
+    HCELL_INDEX Vicinity)
+{
+    HCELL_INDEX FreeCellOffset;
+
+    ASSERT(RegistryHive->ReadOnly == FALSE);
+
+    CMLTRACE(CMLIB_HCELL_DEBUG, "%s - Hive 0x%p, Size 0x%x, %s, Vicinity 0x%x\n",
+             __FUNCTION__, RegistryHive, Size, (Storage == 0) ? "Stable" : "Volatile", Vicinity);
+
+    HvLockHiveWriter(RegistryHive);
+    FreeCellOffset = HvpAllocateCell(RegistryHive, Size, Storage);
+    HvUnlockHiveWriter(RegistryHive);
+
+    if (FreeCellOffset != HCELL_NIL && Storage == Stable)
+        HvpRequestLazyFlush(RegistryHive);
 
     CMLTRACE(CMLIB_HCELL_DEBUG, "%s - CellIndex 0x%x\n",
              __FUNCTION__, FreeCellOffset);
@@ -464,8 +519,8 @@ HvReallocateCell(
     return CellIndex;
 }
 
-VOID CMAPI
-HvFreeCell(
+static VOID CMAPI
+HvpFreeCell(
     PHHIVE RegistryHive,
     HCELL_INDEX CellIndex)
 {
@@ -474,11 +529,6 @@ HvFreeCell(
     PHBIN Bin;
     ULONG CellType;
     ULONG CellBlock;
-
-    ASSERT(RegistryHive->ReadOnly == FALSE);
-
-    CMLTRACE(CMLIB_HCELL_DEBUG, "%s - Hive 0x%p, CellIndex 0x%x\n",
-             __FUNCTION__, RegistryHive, CellIndex);
 
     Free = HvpGetCellHeader(RegistryHive, CellIndex);
 
@@ -526,9 +576,7 @@ HvFreeCell(
                 else
                     Neighbor->Size += Free->Size;
 
-                if (CellType == Stable)
-                    HvMarkCellDirty(RegistryHive, NeighborCellIndex, FALSE);
-
+                HvpMarkCellDirty(RegistryHive, NeighborCellIndex);
                 return;
             }
             Neighbor = (PHCELL)((ULONG_PTR)Neighbor + Neighbor->Size);
@@ -541,9 +589,25 @@ HvFreeCell(
 
     /* Add block to the list of free blocks */
     HvpAddFree(RegistryHive, Free, CellIndex);
+    HvpMarkCellDirty(RegistryHive, CellIndex);
+}
 
-    if (CellType == Stable)
-        HvMarkCellDirty(RegistryHive, CellIndex, FALSE);
+VOID CMAPI
+HvFreeCell(
+    PHHIVE RegistryHive,
+    HCELL_INDEX CellIndex)
+{
+    ASSERT(RegistryHive->ReadOnly == FALSE);
+
+    CMLTRACE(CMLIB_HCELL_DEBUG, "%s - Hive 0x%p, CellIndex 0x%x\n",
+             __FUNCTION__, RegistryHive, CellIndex);
+
+    HvLockHiveWriter(RegistryHive);
+    HvpFreeCell(RegistryHive, CellIndex);
+    HvUnlockHiveWriter(RegistryHive);
+
+    if (HvGetCellType(CellIndex) == Stable)
+        HvpRequestLazyFlush(RegistryHive);
 }
 
 

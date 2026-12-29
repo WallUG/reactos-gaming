@@ -1,0 +1,133 @@
+add_definitions(
+    -D_CRT_DECLARE_NONSTDC_NAMES=1
+    -D_USE_MATH_DEFINES
+    -DLIBVKD3D_SHADER_SOURCE
+    -DWINE_NO_NAMELESS_EXTENSION)
+
+BISON_TARGET(dx_vkd3d_hlsl_parser
+    libs/vkd3d-shader/hlsl.y
+    ${CMAKE_CURRENT_BINARY_DIR}/hlsl.tab.c)
+FLEX_TARGET(dx_vkd3d_hlsl_scanner
+    libs/vkd3d-shader/hlsl.l
+    ${CMAKE_CURRENT_BINARY_DIR}/hlsl.yy.c)
+ADD_FLEX_BISON_DEPENDENCY(dx_vkd3d_hlsl_scanner dx_vkd3d_hlsl_parser)
+
+BISON_TARGET(dx_vkd3d_preproc_parser
+    libs/vkd3d-shader/preproc.y
+    ${CMAKE_CURRENT_BINARY_DIR}/preproc.tab.c)
+FLEX_TARGET(dx_vkd3d_preproc_scanner
+    libs/vkd3d-shader/preproc.l
+    ${CMAKE_CURRENT_BINARY_DIR}/preproc.yy.c)
+ADD_FLEX_BISON_DEPENDENCY(dx_vkd3d_preproc_scanner dx_vkd3d_preproc_parser)
+
+set(VKD3D_INCLUDE_DIRECTORIES
+    ${CMAKE_CURRENT_SOURCE_DIR}
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/private
+    ${CMAKE_CURRENT_SOURCE_DIR}/libs/vkd3d-common
+    ${CMAKE_CURRENT_SOURCE_DIR}/libs/vkd3d-shader
+    ${CMAKE_CURRENT_SOURCE_DIR}/libs/vkd3d-utils
+    ${CMAKE_CURRENT_SOURCE_DIR}/libs/vkd3d
+    ${CMAKE_CURRENT_BINARY_DIR})
+
+list(APPEND SHADER_CORE_SOURCE
+    libs/vkd3d-common/blob.c
+    libs/vkd3d-common/debug.c
+    libs/vkd3d-common/error.c
+    libs/vkd3d-common/memory.c
+    libs/vkd3d-common/utf8.c
+    libs/vkd3d-shader/checksum.c
+    libs/vkd3d-shader/d3d_asm.c
+    libs/vkd3d-shader/d3dbc.c
+    libs/vkd3d-shader/dxbc.c
+    libs/vkd3d-shader/dxil.c
+    libs/vkd3d-shader/fx.c
+    libs/vkd3d-shader/glsl.c
+    libs/vkd3d-shader/hlsl.c
+    libs/vkd3d-shader/hlsl_codegen.c
+    libs/vkd3d-shader/hlsl_constant_ops.c
+    libs/vkd3d-shader/ir.c
+    libs/vkd3d-shader/msl.c
+    libs/vkd3d-shader/spirv.c
+    libs/vkd3d-shader/tpf.c
+    libs/vkd3d-shader/vkd3d_shader_main.c
+    libs/vkd3d/private_store.c
+    libs/vkd3d/root_signature.c
+    libs/vkd3d/shader_cache.c
+    ${BISON_dx_vkd3d_hlsl_parser_OUTPUTS}
+    ${FLEX_dx_vkd3d_hlsl_scanner_OUTPUTS}
+    ${BISON_dx_vkd3d_preproc_parser_OUTPUTS}
+    ${FLEX_dx_vkd3d_preproc_scanner_OUTPUTS})
+
+add_library(vkd3d_shader_core STATIC ${SHADER_CORE_SOURCE})
+add_dependencies(vkd3d_shader_core dx_runtime_headers)
+target_link_libraries(vkd3d_shader_core PUBLIC libucrtbase d3d12_runtime)
+target_compile_definitions(vkd3d_shader_core PRIVATE LIBVKD3D_SOURCE)
+target_include_directories(vkd3d_shader_core
+    PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/include
+    PRIVATE
+        ${VKD3D_INCLUDE_DIRECTORIES})
+
+list(APPEND SOURCE
+    libs/vkd3d-utils/vkd3d_utils_main.c
+    libs/vkd3d/command.c
+    libs/vkd3d/device.c
+    libs/vkd3d/resource.c
+    libs/vkd3d/state.c
+    libs/vkd3d/utils.c
+    libs/vkd3d/vkd3d_main.c)
+
+add_library(dx_vkd3d STATIC ${SOURCE})
+add_dependencies(dx_vkd3d dx_runtime_headers)
+target_link_libraries(dx_vkd3d PUBLIC vkd3d_shader_core libucrtbase d3d12_runtime)
+target_compile_definitions(dx_vkd3d PRIVATE
+    LIBVKD3D_SOURCE
+    LIBVKD3D_UTILS_SOURCE)
+target_include_directories(dx_vkd3d
+    PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/include
+    PRIVATE
+        ${VKD3D_INCLUDE_DIRECTORIES})
+
+add_library(vkd3d_shader INTERFACE)
+target_link_libraries(vkd3d_shader INTERFACE vkd3d_shader_core)
+
+add_library(vkd3d_compiler STATIC
+    libs/vkd3d-utils/vkd3d_utils_main.c)
+add_dependencies(vkd3d_compiler dx_runtime_headers)
+target_compile_definitions(vkd3d_compiler PRIVATE
+    LIBVKD3D_UTILS_SOURCE
+    D3DCompile=vkd3d_D3DCompile
+    D3DCompile2=vkd3d_D3DCompile2
+    D3DCompile2VKD3D=vkd3d_D3DCompile2VKD3D
+    D3DCreateBlob=vkd3d_D3DCreateBlob
+    D3DDisassemble=vkd3d_D3DDisassemble
+    D3DGetBlobPart=vkd3d_D3DGetBlobPart
+    D3DGetDebugInfo=vkd3d_D3DGetDebugInfo
+    D3DGetInputAndOutputSignatureBlob=vkd3d_D3DGetInputAndOutputSignatureBlob
+    D3DGetInputSignatureBlob=vkd3d_D3DGetInputSignatureBlob
+    D3DGetOutputSignatureBlob=vkd3d_D3DGetOutputSignatureBlob
+    D3DPreprocess=vkd3d_D3DPreprocess
+    D3DStripShader=vkd3d_D3DStripShader)
+target_include_directories(vkd3d_compiler PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/private
+    ${CMAKE_CURRENT_SOURCE_DIR}/libs/vkd3d-common
+    ${CMAKE_CURRENT_SOURCE_DIR}/libs/vkd3d-shader
+    ${CMAKE_CURRENT_SOURCE_DIR}/libs/vkd3d-utils
+    ${CMAKE_CURRENT_SOURCE_DIR}/libs/vkd3d)
+target_link_libraries(vkd3d_compiler PUBLIC vkd3d)
+
+if(CMAKE_C_COMPILER_ID STREQUAL "Clang")
+    target_compile_options(vkd3d_shader_core PRIVATE -Wno-unused-but-set-variable)
+    target_compile_options(vkd3d PRIVATE -Wno-unused-but-set-variable)
+endif()
+
+if(MSVC)
+    foreach(_target vkd3d_shader_core vkd3d vkd3d_compiler)
+        remove_target_compile_option(${_target} "/we4047")
+        remove_target_compile_option(${_target} "/we4098")
+        remove_target_compile_option(${_target} "/we4133")
+    endforeach()
+endif()

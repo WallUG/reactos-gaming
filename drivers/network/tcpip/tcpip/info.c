@@ -20,6 +20,13 @@ VOID AddEntity(ULONG EntityType, PVOID Context, ULONG Flags)
 
     TcpipAcquireSpinLock(&EntityListLock, &OldIrql);
 
+    if (EntityCount >= EntityMax)
+    {
+        TcpipReleaseSpinLock(&EntityListLock, OldIrql);
+        DbgPrint("WARNING: EntityList full (%lu/%lu)\n", EntityCount, EntityMax);
+        return;
+    }
+
     while (!ChoseIndex)
     {
          ChoseIndex = TRUE;

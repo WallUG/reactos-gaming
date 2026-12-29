@@ -1091,7 +1091,8 @@ UserServerHardError(
     WCHAR LocalCaptionBuffer[256];
     NTSTATUS Status;
 
-    ASSERT(ThreadData->Process != NULL);
+    /* CSRSS does not know the thread if the error happened before it was told of it */
+    ASSERT(!ThreadData || ThreadData->Process);
 
     /* Default to not handled */
     Message->Response = ResponseNotHandled;

@@ -561,6 +561,20 @@ BaseInitializeStaticServerData(IN PCSR_SERVER_DLL LoadedServerDll)
                                      &ObjectAttributes);
     ASSERT(NT_SUCCESS(Status));
 
+    /*
+     * A driver may have created the directory while the system was booting
+     * (dxgkrnl does, for the miniports that publish named objects). It then
+     * has the default security of the kernel, which only lets the system
+     * create objects there: put ours.
+     */
+    if (Status == STATUS_OBJECT_NAME_EXISTS)
+    {
+        Status = NtSetSecurityObject(BaseSrvNamedObjectDirectory,
+                                     DACL_SECURITY_INFORMATION,
+                                     BnoSd);
+        ASSERT(NT_SUCCESS(Status));
+    }
+
     /* Check if we are session 0 */
     if (SessionId == 0)
     {

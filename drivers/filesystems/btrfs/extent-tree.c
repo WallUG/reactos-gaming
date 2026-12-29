@@ -1913,18 +1913,42 @@ void update_extent_flags(device_extension* Vcb, uint64_t address, uint64_t flags
     ei->flags = flags;
 }
 
+void insert_changed_extent_sorted(chunk* c, changed_extent* ce) {
+    LIST_ENTRY* le = c->changed_extents.Blink;
+
+    while (le != &c->changed_extents) {
+        changed_extent* existing = CONTAINING_RECORD(le, changed_extent, list_entry);
+
+        if (existing->address <= ce->address)
+            break;
+
+        le = le->Blink;
+    }
+
+    InsertHeadList(le, &ce->list_entry);
+}
+
 static changed_extent* get_changed_extent_item(chunk* c, uint64_t address, uint64_t size, bool no_csum) {
     LIST_ENTRY* le;
+    LIST_ENTRY* insert_after = NULL;
     changed_extent* ce;
 
-    le = c->changed_extents.Flink;
+    le = c->changed_extents.Blink;
     while (le != &c->changed_extents) {
         ce = CONTAINING_RECORD(le, changed_extent, list_entry);
 
         if (ce->address == address && ce->size == size)
             return ce;
 
-        le = le->Flink;
+        /* Preserve FIFO order for equal addresses (e.g. delete then reallocate
+         * at the same physical address with a different size in one transaction). */
+        if (ce->address <= address && !insert_after)
+            insert_after = le;
+
+        if (ce->address < address)
+            break;
+
+        le = le->Blink;
     }
 
     ce = ExAllocatePoolWithTag(PagedPool, sizeof(changed_extent), ALLOC_TAG);
@@ -1943,7 +1967,7 @@ static changed_extent* get_changed_extent_item(chunk* c, uint64_t address, uint6
     InitializeListHead(&ce->refs);
     InitializeListHead(&ce->old_refs);
 
-    InsertTailList(&c->changed_extents, &ce->list_entry);
+    InsertHeadList(insert_after ? insert_after : le, &ce->list_entry);
 
     return ce;
 }

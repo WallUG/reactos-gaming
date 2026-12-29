@@ -84,7 +84,8 @@ typedef enum _ROT_BAR_TYPE
 {
     RB_UNSPECIFIED,
     RB_SQUARE_CELLS,
-    RB_PROGRESS_BAR
+    RB_PROGRESS_BAR,
+    RB_GAMING
 } ROT_BAR_TYPE;
 
 static BOOLEAN RotBarThreadActive = FALSE;
@@ -126,6 +127,32 @@ typedef struct tagBITMAPINFOHEADER
 /*******************************/
 
 static RGBQUAD MainPalette[16];
+
+#ifndef BI_RLE4
+#define BI_RLE4 2
+#endif
+
+static UCHAR GamingPaletteBitmap[sizeof(BITMAPINFOHEADER) + sizeof(MainPalette)];
+static ULONG GamingTick = 0;
+static BOOLEAN GamingLeds = FALSE;
+static ULONG GamingLedsLit = 0;
+
+static VOID
+DrawGamingFrame(
+    _In_ ULONG Tick);
+
+static VOID
+DrawGamingLed(
+    _In_ ULONG Led,
+    _In_ UCHAR Color)
+{
+    ULONG Left = VID_GAMING_LED_LEFT + Led * VID_GAMING_LED_PITCH;
+
+    VidSolidColorFill(Left, VID_GAMING_LED_TOP,
+                      Left + VID_GAMING_LED_WIDTH - 1,
+                      VID_GAMING_LED_TOP + VID_GAMING_LED_HEIGHT - 1,
+                      Color);
+}
 
 #define PALETTE_FADE_STEPS  12
 #define PALETTE_FADE_TIME   (15 * 1000) /* 15 ms */
@@ -325,6 +352,19 @@ BootAnimTickProgressBar(
            InbvBootDriverInstalled &&
            (InbvGetDisplayState() == INBV_DISPLAY_STATE_OWNED));
 
+    if (GamingLeds)
+    {
+        FillCount = min(VID_GAMING_LED_COUNT * SubPercentTimes100 / (100 * 100),
+                        VID_GAMING_LED_COUNT);
+        InbvAcquireLock();
+        while (GamingLedsLit < FillCount)
+        {
+            DrawGamingLed(GamingLedsLit++, VID_GAMING_COLOR_LED_ON);
+        }
+        InbvReleaseLock();
+        return;
+    }
+
     /* Compute fill count */
     FillCount = VID_PROGRESS_BAR_WIDTH * SubPercentTimes100 / (100 * 100);
 
@@ -415,6 +455,12 @@ InbvRotationThread(
             }
             Index++;
         }
+        else if (RotBarSelection == RB_GAMING)
+        {
+            Delay.QuadPart = -800000LL; // 80 ms
+            if (InbvGetDisplayState() == INBV_DISPLAY_STATE_OWNED)
+                DrawGamingFrame(GamingTick++);
+        }
         else if (RotBarSelection == RB_PROGRESS_BAR)
         {
             Delay.QuadPart = -600000LL; // 60 ms
@@ -433,7 +479,13 @@ InbvRotationThread(
 
         InbvReleaseLock();
     }
-    if(InbvBootDriverInstalled) FinalizeBootLogo();
+    if (InbvBootDriverInstalled)
+    {
+        InbvAcquireLock();
+        PltRotBarStatus = RBS_STOP_ANIMATE;
+        RotBarThreadActive = FALSE;
+        InbvReleaseLock();
+    }
     PsTerminateSystemThread(STATUS_SUCCESS);
 }
 
@@ -501,6 +553,120 @@ IsXmasTime(VOID)
 
 #endif // REACTOS_FANCY_BOOT
 
+static BOOLEAN
+IsGamingBitmap(
+    _In_opt_ PVOID Image,
+    _In_ LONG Width,
+    _In_ LONG Height)
+{
+    PBITMAPINFOHEADER BitmapInfoHeader = Image;
+
+    return (BitmapInfoHeader &&
+            BitmapInfoHeader->biSize == sizeof(BITMAPINFOHEADER) &&
+            BitmapInfoHeader->biBitCount == 4 &&
+            BitmapInfoHeader->biPlanes == 1 &&
+            BitmapInfoHeader->biCompression == BI_RLE4 &&
+            BitmapInfoHeader->biClrUsed == RTL_NUMBER_OF(MainPalette) &&
+            BitmapInfoHeader->biWidth == Width &&
+            BitmapInfoHeader->biHeight == Height);
+}
+
+CODE_SEG("INIT")
+static BOOLEAN
+DrawGamingScreen(VOID)
+{
+    PBITMAPINFOHEADER Header, Footer, PaletteBitmap;
+    ULONG Led, Left;
+
+    Header = (PBITMAPINFOHEADER)InbvGetResourceAddress(IDB_GAMING_HEADER);
+    Footer = (PBITMAPINFOHEADER)InbvGetResourceAddress(IDB_GAMING_FOOTER);
+    if (!IsGamingBitmap(Header, SCREEN_WIDTH, VID_GAMING_HEADER_HEIGHT) ||
+        !IsGamingBitmap(Footer, SCREEN_WIDTH, VID_GAMING_FOOTER_HEIGHT))
+    {
+        return FALSE;
+    }
+
+    PaletteBitmap = (PBITMAPINFOHEADER)GamingPaletteBitmap;
+    RtlZeroMemory(PaletteBitmap, sizeof(BITMAPINFOHEADER));
+    PaletteBitmap->biSize = sizeof(BITMAPINFOHEADER);
+    PaletteBitmap->biBitCount = 4;
+    PaletteBitmap->biClrUsed = RTL_NUMBER_OF(MainPalette);
+    RtlCopyMemory(GamingPaletteBitmap + sizeof(BITMAPINFOHEADER),
+                  (PUCHAR)Header + Header->biSize,
+                  sizeof(MainPalette));
+
+    InbvBitBlt((PUCHAR)Header, 0, 0);
+    InbvSolidColorFill(0, VID_GAMING_HEADER_HEIGHT,
+                       SCREEN_WIDTH - 1, SCREEN_HEIGHT - VID_GAMING_FOOTER_HEIGHT - 1,
+                       VID_GAMING_BACKGROUND);
+    InbvBitBlt((PUCHAR)Footer, 0, SCREEN_HEIGHT - VID_GAMING_FOOTER_HEIGHT);
+
+    InbvAcquireLock();
+    for (Led = 0; Led < VID_GAMING_LED_COUNT; Led++)
+    {
+        Left = VID_GAMING_LED_LEFT + Led * VID_GAMING_LED_PITCH;
+        VidSolidColorFill(Left - 1, VID_GAMING_LED_TOP - 1,
+                          Left + VID_GAMING_LED_WIDTH,
+                          VID_GAMING_LED_TOP + VID_GAMING_LED_HEIGHT,
+                          VID_GAMING_COLOR_LED_FRAME);
+        DrawGamingLed(Led, (Led < GamingLedsLit) ? VID_GAMING_COLOR_LED_ON
+                                                 : VID_GAMING_COLOR_LED_OFF);
+    }
+    InbvReleaseLock();
+
+    GamingLeds = TRUE;
+    InbvSetProgressBarCoordinates(VID_PROGRESS_BAR_LEFT, VID_PROGRESS_BAR_TOP);
+    return TRUE;
+}
+
+static VOID
+SetGamingColor(
+    _In_ ULONG Index,
+    _In_ ULONG Rgb)
+{
+    LPRGBQUAD Palette = (LPRGBQUAD)(GamingPaletteBitmap + sizeof(BITMAPINFOHEADER));
+
+    Palette[Index].rgbRed = (UCHAR)(Rgb >> 16);
+    Palette[Index].rgbGreen = (UCHAR)(Rgb >> 8);
+    Palette[Index].rgbBlue = (UCHAR)Rgb;
+}
+
+static VOID
+DrawGamingFrame(
+    _In_ ULONG Tick)
+{
+    static const UCHAR HeartBeat[12] = { 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    static const ULONG FanSlots[3] = { VID_GAMING_FAN_SLOT_0,
+                                       VID_GAMING_FAN_SLOT_1,
+                                       VID_GAMING_FAN_SLOT_2 };
+    static const ULONG FanColors[3] = { VID_GAMING_RGB_BLADE,
+                                        VID_GAMING_RGB_BLADE_MID,
+                                        VID_GAMING_RGB_BLADE_GAP };
+    ULONG Slot, Activity;
+
+    for (Slot = 0; Slot < 3; Slot++)
+    {
+        SetGamingColor(FanSlots[Slot], FanColors[(Slot + 3 - Tick % 3) % 3]);
+    }
+
+    if (GamingLedsLit >= VID_GAMING_LED_COUNT)
+    {
+        SetGamingColor(VID_GAMING_COLOR_LED_ON,
+                       HeartBeat[Tick % 12] ? VID_GAMING_RGB_LED_ON
+                                            : VID_GAMING_RGB_LED_DIM);
+    }
+
+    VidBitBlt(GamingPaletteBitmap, 0, 0);
+
+    Activity = (0xB38D >> (Tick % 16)) & 1;
+    if (Tick == 0 || Activity != ((0xB38D >> ((Tick + 15) % 16)) & 1))
+    {
+        VidSolidColorFill(VID_GAMING_ACT_LED_LEFT, VID_GAMING_ACT_LED_TOP,
+                          VID_GAMING_ACT_LED_RIGHT, VID_GAMING_ACT_LED_BOTTOM,
+                          Activity ? VID_GAMING_COLOR_LED_ON : VID_GAMING_COLOR_LED_OFF);
+    }
+}
+
 CODE_SEG("INIT")
 VOID
 NTAPI
@@ -533,9 +699,18 @@ DisplayBootBitmap(
 #endif
 
     ShowProgressBar = FALSE;
+    GamingLeds = FALSE;
 
-    /* Check if this is text mode */
-    if (TextMode)
+    if (TextMode && InbvBootDriverInstalled && DrawGamingScreen())
+    {
+        InbvSetTextColor(BV_COLOR_WHITE);
+        InbvSetScrollRegion(VID_SCROLL_AREA_LEFT, VID_SCROLL_AREA_TOP,
+                            VID_SCROLL_AREA_RIGHT, VID_SCROLL_AREA_BOTTOM);
+#ifdef INBV_ROTBAR_IMPLEMENTED
+        TempRotBarSelection = RB_GAMING;
+#endif
+    }
+    else if (TextMode)
     {
         /*
          * Make the kernel resource section temporarily writable,
@@ -599,6 +774,15 @@ DisplayBootBitmap(
 
         /* Is the boot driver installed? */
         if (!InbvBootDriverInstalled) return;
+
+        if (DrawGamingScreen())
+        {
+#ifdef INBV_ROTBAR_IMPLEMENTED
+            TempRotBarSelection = RB_GAMING;
+#endif
+            InbvInstallDisplayStringFilter(DisplayFilter);
+            goto StartAnimation;
+        }
 
         /*
          * Make the kernel resource section temporarily writable,
@@ -756,37 +940,37 @@ DisplayBootBitmap(
         /* Display the boot logo and fade it in */
         BootLogoFadeIn();
 
-#ifdef INBV_ROTBAR_IMPLEMENTED
-        if (!RotBarThreadActive && TempRotBarSelection != RB_UNSPECIFIED)
-        {
-            /* Start the animation thread */
-            Status = PsCreateSystemThread(&ThreadHandle,
-                                          0,
-                                          NULL,
-                                          NULL,
-                                          NULL,
-                                          InbvRotationThread,
-                                          NULL);
-            if (NT_SUCCESS(Status))
-            {
-                /* The thread has started, close the handle as we don't need it */
-                RotBarThreadActive = TRUE;
-                ObCloseHandle(ThreadHandle, KernelMode);
-            }
-        }
-#endif // INBV_ROTBAR_IMPLEMENTED
-
         /* Set filter which will draw text display if needed */
         InbvInstallDisplayStringFilter(DisplayFilter);
     }
 
+StartAnimation:
 #ifdef INBV_ROTBAR_IMPLEMENTED
+    if (!RotBarThreadActive && TempRotBarSelection != RB_UNSPECIFIED)
+    {
+        /* Start the animation thread */
+        Status = PsCreateSystemThread(&ThreadHandle,
+                                      0,
+                                      NULL,
+                                      NULL,
+                                      NULL,
+                                      InbvRotationThread,
+                                      NULL);
+        if (NT_SUCCESS(Status))
+        {
+            /* The thread has started, close the handle as we don't need it */
+            RotBarThreadActive = TRUE;
+            ObCloseHandle(ThreadHandle, KernelMode);
+        }
+    }
+
     /* Do we have the animation thread? */
     if (RotBarThreadActive)
     {
         /* We do, initialize the progress bar */
         InbvAcquireLock();
         RotBarSelection = TempRotBarSelection;
+        GamingTick = 0;
         InbvRotBarInit();
         InbvReleaseLock();
     }

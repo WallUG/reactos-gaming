@@ -1,7 +1,7 @@
 
 add_subdirectory(nt_0600)
 
-spec2def(ntdll.dll def/ntdll.spec ADD_IMPORTLIB)
+wddm_spec2def(ntdll.dll def/ntdll.spec def/ntdll_nt10.spec)
 
 # Link GCC stack protector lib
 if (STACK_PROTECTOR)
@@ -37,7 +37,11 @@ list(APPEND SOURCE
     ldr/ldrcor.c
     ldr/ldrpe.c
     ldr/ldrutils.c
-    ldr/verifier.c)
+    ldr/ldrwow64.c
+    ldr/verifier.c
+    rtl/xstate.c
+    rtl/xstate_wow64.c
+    wow64.c)
 
 if(ARCH STREQUAL "i386")
     list(APPEND ASM_SOURCE dispatch/i386/dispatch.S)
@@ -74,8 +78,18 @@ if(DLL_EXPORT_VERSION GREATER_EQUAL 0x600)
     target_link_libraries(ntdll cryptlib ntdllsys_nt6)
 endif()
 
+if(NT6_WDDM_LIBERNT)
+    target_link_libraries(ntdll atan2)
+endif()
+
 if (STACK_PROTECTOR)
     target_link_libraries(ntdll gcc_ssp_nt)
+endif()
+
+# The i386 ntdll of WoW64 (nested i386 build of an amd64 WoW64 tree)
+if(WOW64_I386_RUNTIME)
+    target_compile_definitions(ntdll PRIVATE WOW64_I386_RUNTIME)
+    target_compile_definitions(rtl_um PRIVATE WOW64_I386_RUNTIME)
 endif()
 
 add_pch(ntdll include/ntdll.h "${PCH_SKIP_SOURCE}")

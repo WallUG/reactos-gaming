@@ -45,6 +45,7 @@
 #define TAG_AFD_DISCONNECT_OPTIONS         'odfA'
 #define TAG_AFD_SUPER_CONNECT_BUFFER       'sdfA'
 #define TAG_AFD_ACCEPT_QUEUE               'qafA'
+#define TAG_AFD_SUPER_ACCEPT               'xafA'
 #define TAG_AFD_POLL_HANDLE                'hpfA'
 #define TAG_AFD_FCB                        'cffA'
 #define TAG_AFD_ACTIVE_POLL                'pafA'
@@ -98,11 +99,76 @@ typedef struct IPADDR_ENTRY {
 					   * for ancillary data on packet
 					   * requests. */
 
-/* XXX This is a hack we should clean up later
- * We do this in order to get some storage for the locked handle table
- * Maybe I'll use some tail item in the irp instead */
-#define AFD_HANDLES(x) ((PAFD_HANDLE)(x)->Exclusive)
-#define SET_AFD_HANDLES(x,y) (((x)->Exclusive) = (ULONG_PTR)(y))
+/* The locked handle table of a poll */
+#define AFD_HANDLES(Irp) ((PAFD_HANDLE)(Irp)->Tail.Overlay.DriverContext[1])
+#define SET_AFD_HANDLES(Irp,y) ((Irp)->Tail.Overlay.DriverContext[1] = (y))
+
+/* The requests of 32-bit processes, whose pointers and handles are shorter.
+ * lock.c has the ones that send and receive. */
+static __inline BOOLEAN
+AfdIs32bitIoctl(PIRP Irp)
+{
+#ifdef _WIN64
+    PIO_STACK_LOCATION IrpSp = IoGetCurrentIrpStackLocation(Irp);
+    return (IrpSp->MajorFunction == IRP_MJ_DEVICE_CONTROL ||
+            IrpSp->MajorFunction == IRP_MJ_INTERNAL_DEVICE_CONTROL) && IoIs32bitProcess(Irp);
+#else
+    UNREFERENCED_PARAMETER(Irp);
+    return FALSE;
+#endif
+}
+
+typedef struct _AFD_HANDLE32 {
+    ULONG Handle;
+    ULONG Events;
+    NTSTATUS Status;
+} AFD_HANDLE32, *PAFD_HANDLE32;
+
+typedef struct _AFD_POLL_INFO32 {
+    LARGE_INTEGER Timeout;
+    ULONG HandleCount;
+    ULONG Exclusive;
+    AFD_HANDLE32 Handles[1];
+} AFD_POLL_INFO32, *PAFD_POLL_INFO32;
+
+typedef struct _AFD_ACCEPT_DATA32 {
+    ULONG UseSAN;
+    ULONG SequenceNumber;
+    ULONG ListenHandle;
+} AFD_ACCEPT_DATA32, *PAFD_ACCEPT_DATA32;
+
+typedef struct _AFD_SUPER_ACCEPT_INFO32 {
+    ULONG AcceptHandle;
+    ULONG OutputBuffer;
+    ULONG ReceiveDataLength;
+    ULONG LocalAddressLength;
+    ULONG RemoteAddressLength;
+} AFD_SUPER_ACCEPT_INFO32, *PAFD_SUPER_ACCEPT_INFO32;
+
+typedef struct _AFD_EVENT_SELECT_INFO32 {
+    ULONG EventObject;
+    ULONG Events;
+} AFD_EVENT_SELECT_INFO32, *PAFD_EVENT_SELECT_INFO32;
+
+typedef struct _AFD_ENUM_NETWORK_EVENTS_INFO32 {
+    ULONG Event;
+    ULONG PollEvents;
+    NTSTATUS EventStatus[AFD_MAX_EVENTS];
+} AFD_ENUM_NETWORK_EVENTS_INFO32, *PAFD_ENUM_NETWORK_EVENTS_INFO32;
+
+typedef struct _AFD_TDI_HANDLE_DATA32 {
+    ULONG TdiAddressHandle;
+    ULONG TdiConnectionHandle;
+} AFD_TDI_HANDLE_DATA32, *PAFD_TDI_HANDLE_DATA32;
+
+C_ASSERT(FIELD_OFFSET(AFD_POLL_INFO, Handles) == 16);
+C_ASSERT(FIELD_OFFSET(AFD_POLL_INFO32, Handles) == 16);
+C_ASSERT(sizeof(AFD_HANDLE32) == 12);
+C_ASSERT(sizeof(AFD_ACCEPT_DATA32) == 12);
+C_ASSERT(sizeof(AFD_SUPER_ACCEPT_INFO32) == 20);
+C_ASSERT(sizeof(AFD_EVENT_SELECT_INFO32) == 8);
+C_ASSERT(FIELD_OFFSET(AFD_ENUM_NETWORK_EVENTS_INFO32, EventStatus) == 8);
+C_ASSERT(sizeof(AFD_TDI_HANDLE_DATA32) == 8);
 
 typedef struct _AFD_MAPBUF {
     PVOID BufferAddress;
@@ -118,11 +184,12 @@ typedef struct _AFD_DEVICE_EXTENSION {
 typedef struct _AFD_ACTIVE_POLL {
     LIST_ENTRY ListEntry;
     PIRP Irp;
-    PAFD_DEVICE_EXTENSION DeviceExt;
     KDPC TimeoutDpc;
     KTIMER Timer;
     PKEVENT EventObject;
+    LONG References;
     BOOLEAN Exclusive;
+    BOOLEAN Active;
 } AFD_ACTIVE_POLL, *PAFD_ACTIVE_POLL;
 
 typedef struct _IRP_LIST {
@@ -179,6 +246,9 @@ typedef struct _AFD_FCB {
     AFD_IN_FLIGHT_REQUEST ConnectIrp, ListenIrp, ReceiveIrp, SendIrp, DisconnectIrp;
     AFD_DATA_WINDOW Send, Recv;
     KMUTEX Mutex;
+    volatile LONG LockWaiters;
+    BOOLEAN Closing;
+    KEVENT CleanupEvent;
     PKEVENT EventSelect;
     DWORD EventSelectTriggers;
     DWORD EventSelectDisabled;
@@ -283,12 +353,18 @@ NTSTATUS AfdListenSocket(PDEVICE_OBJECT DeviceObject, PIRP Irp,
 NTSTATUS AfdAccept( PDEVICE_OBJECT DeviceObject, PIRP Irp,
 		    PIO_STACK_LOCATION IrpSp );
 
+NTSTATUS AfdSuperAccept( PDEVICE_OBJECT DeviceObject, PIRP Irp,
+                         PIO_STACK_LOCATION IrpSp );
+
+VOID AfdSuperAcceptRelease( PIRP Irp );
+VOID AfdFreeQueuedConnection( PAFD_TDI_OBJECT_QELT Qelt, BOOLEAN CloseConnection );
+
 /* lock.c */
 
 PAFD_WSABUF LockBuffers( PAFD_WSABUF Buf, UINT Count,
 			 PVOID AddressBuf, PINT AddressLen,
 			 BOOLEAN Write, BOOLEAN LockAddress,
-             KPROCESSOR_MODE LockMode );
+             KPROCESSOR_MODE LockMode, BOOLEAN Is32Bit );
 VOID UnlockBuffers( PAFD_WSABUF Buf, UINT Count, BOOL Address );
 BOOLEAN SocketAcquireStateLock( PAFD_FCB FCB );
 NTSTATUS NTAPI UnlockAndMaybeComplete
@@ -296,7 +372,7 @@ NTSTATUS NTAPI UnlockAndMaybeComplete
   UINT Information );
 VOID SocketStateUnlock( PAFD_FCB FCB );
 NTSTATUS LostSocket( PIRP Irp );
-PAFD_HANDLE LockHandles( PAFD_HANDLE HandleArray, UINT HandleCount );
+PAFD_HANDLE LockHandles( PAFD_HANDLE HandleArray, UINT HandleCount, PDEVICE_OBJECT DeviceObject );
 VOID UnlockHandles( PAFD_HANDLE HandleArray, UINT HandleCount );
 PVOID LockRequest( PIRP Irp, PIO_STACK_LOCATION IrpSp, BOOLEAN Output, KPROCESSOR_MODE *LockMode );
 VOID UnlockRequest( PIRP Irp, PIO_STACK_LOCATION IrpSp );
@@ -340,9 +416,10 @@ VOID KillSelectsForFCB( PAFD_DEVICE_EXTENSION DeviceExt,
                         PFILE_OBJECT FileObject, BOOLEAN ExclusiveOnly );
 VOID ZeroEvents( PAFD_HANDLE HandleArray,
 		 UINT HandleCount );
-VOID SignalSocket(
+BOOLEAN SignalSocket(
    PAFD_ACTIVE_POLL Poll OPTIONAL, PIRP _Irp OPTIONAL,
-   PAFD_POLL_INFO PollReq, NTSTATUS Status);
+   PAFD_POLL_INFO PollReq OPTIONAL, NTSTATUS Status,
+   BOOLEAN CancelOwner);
 
 /* write.c */
 

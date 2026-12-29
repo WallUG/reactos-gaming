@@ -176,10 +176,10 @@ KeUpdateRunTime(IN PKTRAP_FRAME TrapFrame,
 
 #if DBG
             /* Update the DPC time */
-            Prcb->DebugDpcTime++;
+            Prcb->DpcTimeCount++;
 
             /* Check if we have timed out */
-            if (Prcb->DebugDpcTime == KiDPCTimeout)
+            if (Prcb->DpcTimeCount == KiDPCTimeout)
             {
                 /* We did! */
                 DbgPrint("*** DPC routine > 1 sec --- This is not a break in KeUpdateSystemTime\n");
@@ -188,7 +188,7 @@ KeUpdateRunTime(IN PKTRAP_FRAME TrapFrame,
                 if (KdDebuggerEnabled) DbgBreakPoint();
 
                 /* Clear state */
-                Prcb->DebugDpcTime = 0;
+                Prcb->DpcTimeCount = 0;
             }
 #endif
         }

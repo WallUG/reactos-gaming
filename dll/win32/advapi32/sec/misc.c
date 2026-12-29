@@ -684,11 +684,18 @@ LookupAccountNameW(LPCWSTR lpSystemName,
 
         dwDomainNameLength = ReferencedDomains->Domains->Name.Length / sizeof(WCHAR);
 
-        if (*cbSid < dwSidLength ||
-            *cchReferencedDomainName < dwDomainNameLength + 1)
+        /*
+         * The domain name is optional: a caller that only wants the SID may
+         * pass NULL for ReferencedDomainName and for cchReferencedDomainName.
+         */
+        if (Sid == NULL ||
+            *cbSid < dwSidLength ||
+            (cchReferencedDomainName != NULL &&
+             *cchReferencedDomainName < dwDomainNameLength + 1))
         {
             *cbSid = dwSidLength;
-            *cchReferencedDomainName = dwDomainNameLength + 1;
+            if (cchReferencedDomainName != NULL)
+                *cchReferencedDomainName = dwDomainNameLength + 1;
 
             bResult = FALSE;
         }
@@ -698,12 +705,16 @@ LookupAccountNameW(LPCWSTR lpSystemName,
             *GetSidSubAuthorityCount(Sid) = nSubAuthorities + 1;
             *GetSidSubAuthority(Sid, (DWORD)nSubAuthorities) = TranslatedSid->RelativeId;
 
-            RtlCopyMemory(ReferencedDomainName, ReferencedDomains->Domains->Name.Buffer, dwDomainNameLength * sizeof(WCHAR));
-            ReferencedDomainName[dwDomainNameLength] = L'\0';
+            if (ReferencedDomainName != NULL)
+            {
+                RtlCopyMemory(ReferencedDomainName, ReferencedDomains->Domains->Name.Buffer, dwDomainNameLength * sizeof(WCHAR));
+                ReferencedDomainName[dwDomainNameLength] = L'\0';
 
-            *cchReferencedDomainName = dwDomainNameLength;
+                *cchReferencedDomainName = dwDomainNameLength;
+            }
 
-            *peUse = TranslatedSid->Use;
+            if (peUse != NULL)
+                *peUse = TranslatedSid->Use;
 
             bResult = TRUE;
         }

@@ -82,14 +82,14 @@ NTSTATUS
 NTKRNLVISTAAPI
 NTAPI
 EtwUnregister(
-  _In_ REGHANDLE RegHandle);
+  _In_ ULONG RegHandle);
 
 _IRQL_requires_max_(HIGH_LEVEL)
 BOOLEAN
 NTKERNELAPI
 NTAPI
 EtwEventEnabled(
-  _In_ REGHANDLE RegHandle,
+  _In_ ULONG RegHandle,
   _In_ PCEVENT_DESCRIPTOR EventDescriptor);
 
 _IRQL_requires_max_(HIGH_LEVEL)
@@ -97,7 +97,7 @@ BOOLEAN
 NTKERNELAPI
 NTAPI
 EtwProviderEnabled(
-  _In_ REGHANDLE RegHandle,
+  _In_ ULONG RegHandle,
   _In_ UCHAR Level,
   _In_ ULONGLONG Keyword);
 
@@ -115,7 +115,7 @@ NTSTATUS
 NTKRNLVISTAAPI
 NTAPI
 EtwWrite(
-  _In_ REGHANDLE RegHandle,
+  _In_ ULONG RegHandle,
   _In_ PCEVENT_DESCRIPTOR EventDescriptor,
   _In_opt_ LPCGUID ActivityId,
   _In_ ULONG UserDataCount,
@@ -126,7 +126,7 @@ NTSTATUS
 NTKERNELAPI
 NTAPI
 EtwWriteTransfer(
-  _In_ REGHANDLE RegHandle,
+  _In_ ULONG RegHandle,
   _In_ PCEVENT_DESCRIPTOR EventDescriptor,
   _In_opt_ LPCGUID ActivityId,
   _In_opt_ LPCGUID RelatedActivityId,
@@ -138,7 +138,7 @@ NTSTATUS
 NTKERNELAPI
 NTAPI
 EtwWriteString(
-  _In_ REGHANDLE RegHandle,
+  _In_ ULONG RegHandle,
   _In_ UCHAR Level,
   _In_ ULONGLONG Keyword,
   _In_opt_ LPCGUID ActivityId,
@@ -152,7 +152,7 @@ NTSTATUS
 NTKERNELAPI
 NTAPI
 EtwWriteEx(
-  _In_ REGHANDLE RegHandle,
+  _In_ ULONG RegHandle,
   _In_ PCEVENT_DESCRIPTOR EventDescriptor,
   _In_ ULONG64 Filter,
   _In_ ULONG Flags,

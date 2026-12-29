@@ -184,6 +184,13 @@ PspReapRoutine(IN PVOID Context)
             /* Get the first Thread Entry */
             Thread = CONTAINING_RECORD(NextEntry, ETHREAD, ReaperLink);
 
+#ifdef CONFIG_SMP
+            /* It queued itself before it left its processor. Until it has
+               switched to another thread, it is still using the stack. */
+            while (*(volatile BOOLEAN *)&Thread->Tcb.SwapBusy)
+                YieldProcessor();
+#endif
+
             /* Delete this entry's kernel stack */
             MmDeleteKernelStack((PVOID)Thread->Tcb.StackBase,
                                 Thread->Tcb.LargeStack);
@@ -378,14 +385,12 @@ PspDeleteProcess(IN PVOID ObjectBody)
     /* Dereference the Device Map */
     ObDereferenceDeviceMap(Process);
 
-#if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
-    /* Check if this is a WOW64 process */
-    if (Process->Wow64Process && !IS_WOW64_PROCESS_INITIALIZING(Process))
+#ifdef BUILD_WOW64_ENABLED
+    /* Free the kernel side of a WoW64 process (its PEB32 goes with the address space) */
+    if (Process->Wow64Process)
     {
-        /* Free WOW64_PROCESS structure */
         ExFreePoolWithTag(Process->Wow64Process, TAG_PS_WOW64);
-
-        PsReturnProcessNonPagedPoolQuota(Process, sizeof(WOW64_PROCESS));
+        Process->Wow64Process = NULL;
     }
 #endif
 
@@ -402,7 +407,7 @@ NTAPI
 PspDeleteThread(IN PVOID ObjectBody)
 {
     PETHREAD Thread = (PETHREAD)ObjectBody;
-    PEPROCESS Process = Thread->ThreadsProcess;
+    PEPROCESS Process = THREAD_TO_PROCESS(Thread);
     PAGED_CODE();
     PSTRACE(PS_KILL_DEBUG, "ObjectBody: %p\n", ObjectBody);
     PSREFTRACE(Thread);
@@ -485,7 +490,7 @@ PspExitThread(IN NTSTATUS ExitStatus)
 
     /* Get the Current Thread and Process */
     Thread = PsGetCurrentThread();
-    CurrentProcess = Thread->ThreadsProcess;
+    CurrentProcess = THREAD_TO_PROCESS(Thread);
     ASSERT((Thread) == PsGetCurrentThread());
 
     /* Can't terminate a thread if it attached another process */
@@ -506,11 +511,13 @@ PspExitThread(IN NTSTATUS ExitStatus)
      * cached on this CPU, release ownership now. Otherwise a later #NM
      * would dereference this ETHREAD after it is freed. The state itself
      * is discarded; nobody can legitimately use it anymore. */
+#ifdef _M_IX86
     if (KeGetCurrentPrcb()->NpxThread == &Thread->Tcb)
     {
         KeGetCurrentPrcb()->NpxThread = NULL;
         Thread->Tcb.NpxState = NPX_STATE_NOT_LOADED;
     }
+#endif
 
     /* TEMP-DEBUG (APC-leak hunt): log APC-disable count at thread-exit
      * entry and (below) before the CombinedApcDisable==0 assert, to tell
@@ -725,8 +732,8 @@ PspExitThread(IN NTSTATUS ExitStatus)
         } while (TerminationPort);
     }
     else if (((ExitStatus == STATUS_THREAD_IS_TERMINATING) &&
-              (Thread->DeadThread)) ||
-             !(Thread->DeadThread))
+              !(Thread->ThreadInserted)) ||
+             (Thread->ThreadInserted))
     {
         /*
          * This case is special and deserves some extra comments. What
@@ -801,8 +808,8 @@ PspExitThread(IN NTSTATUS ExitStatus)
     /* Rundown Timers */
     ExTimerRundown();
 
-    /* FIXME: Rundown Registry Notifications (NtChangeNotify)
-    CmNotifyRunDown(Thread); */
+    /* Rundown Registry Notifications (NtNotifyChangeKey) */
+    CmNotifyRunDown(Thread);
 
     /* Rundown Mutexes */
     KeRundownThread();
@@ -812,7 +819,7 @@ PspExitThread(IN NTSTATUS ExitStatus)
     if (Teb)
     {
         /* Check if the thread is still alive */
-        if (!Thread->DeadThread)
+        if (Thread->ThreadInserted)
         {
             /* Check if we need to free its stack */
             if (Teb->FreeStackOnTermination)
@@ -827,6 +834,42 @@ PspExitThread(IN NTSTATUS ExitStatus)
                                     &Dummy,
                                     MEM_RELEASE);
             }
+#ifdef BUILD_WOW64_ENABLED
+            else if (CurrentProcess->Wow64Process)
+            {
+                /*
+                 * The 32-bit code of a WoW64 thread asks for it in its TEB32
+                 * (ExitThread of the i386 kernel32). Both stacks are the
+                 * thread's: the 32-bit one, and the native one wow64 runs on.
+                 */
+                PTEB32 Teb32 = PS_GET_TEB32_FROM_TEB(Teb);
+                PVOID Stack32 = NULL;
+
+                _SEH2_TRY
+                {
+                    if (Teb32->FreeStackOnTermination)
+                        Stack32 = UlongToPtr(Teb32->DeallocationStack);
+                }
+                _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+                {
+                    Stack32 = NULL;
+                }
+                _SEH2_END;
+
+                if (Stack32)
+                {
+                    Dummy = 0;
+                    ZwFreeVirtualMemory(NtCurrentProcess(), &Stack32, &Dummy, MEM_RELEASE);
+
+                    DeallocationStack = Teb->DeallocationStack;
+                    if (DeallocationStack)
+                    {
+                        Dummy = 0;
+                        ZwFreeVirtualMemory(NtCurrentProcess(), &DeallocationStack, &Dummy, MEM_RELEASE);
+                    }
+                }
+            }
+#endif
 
             /* Free the debug handle */
             if (Teb->DbgSsReserved[1]) ObCloseHandle(Teb->DbgSsReserved[1],
@@ -899,7 +942,7 @@ PspExitThread(IN NTSTATUS ExitStatus)
     KeEnterCriticalRegion();
 
     /* Disable APC queueing, force a resumption */
-    Thread->Tcb.ApcQueueable = FALSE;
+    InterlockedBitTestAndReset(&Thread->Tcb.ThreadFlags, KTHREAD_APC_QUEUEABLE_BIT);
     KeForceResumeThread(&Thread->Tcb);
 
     /* Re-enable APCs */
@@ -1044,7 +1087,7 @@ PspTerminateThreadByPointer(IN PETHREAD Thread,
         /* Break to debugger */
         PspCatchCriticalBreak("Terminating critical thread 0x%p (in %s)\n",
                               Thread,
-                              Thread->ThreadsProcess->ImageFileName);
+                              THREAD_TO_PROCESS(Thread)->ImageFileName);
     }
 
     /* Check if we are already inside the thread */
@@ -1169,7 +1212,7 @@ PspExitProcess(IN BOOLEAN LastThread,
             /* Check if we are part of a job that has a completion port
                and do I/O completion if needed */
             if (Process->Job->CompletionPort &&
-                !FlagOn(Process->JobStatus, PSP_JOB_NOT_REALLY_ACTIVE))
+                !FlagOn(Process->Flags2, PSP_JOB_NOT_REALLY_ACTIVE))
             {
                 (VOID)PspSendJobMessageLocked(Process->Job,
                                               JOB_OBJECT_MSG_EXIT_PROCESS,

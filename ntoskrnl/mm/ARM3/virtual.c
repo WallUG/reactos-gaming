@@ -84,7 +84,7 @@ MiCalculatePageCommitment(IN ULONG_PTR StartingAddress,
             if (PointerPxe->u.Long == 0)
             {
                 PointerPxe++;
-                PointerPte = MiPxeToPte(PointerPde);
+                PointerPte = MiPxeToPte(PointerPxe);
                 continue;
             }
 
@@ -364,12 +364,15 @@ MiDeleteSystemPageableVm(IN PMMPTE PointerPte,
     return ActualPages;
 }
 
-VOID
-NTAPI
-MiDeletePte(IN PMMPTE PointerPte,
-            IN PVOID VirtualAddress,
-            IN PEPROCESS CurrentProcess,
-            IN PMMPTE PrototypePte)
+/* Deletes a PTE and what it holds. The caller has to flush the address from the
+   TBs before it releases the PFN lock, unless this returns FALSE. */
+static
+BOOLEAN
+MiDeletePteWithoutFlush(
+    _In_ PMMPTE PointerPte,
+    _In_ PVOID VirtualAddress,
+    _In_ PEPROCESS CurrentProcess,
+    _In_opt_ PMMPTE PrototypePte)
 {
     PMMPFN Pfn1;
     MMPTE TempPte;
@@ -417,6 +420,7 @@ MiDeletePte(IN PMMPTE PointerPte,
 
             /* Delete the PFN */
             MI_SET_PFN_DELETED(Pfn1);
+            MiReturnPrivatePage(CurrentProcess, PointerPte);
 
             /* It must be either free (refcount == 0) or being written (refcount == 1) */
             ASSERT(Pfn1->u3.e2.ReferenceCount == Pfn1->u3.e1.WriteInProgress);
@@ -434,7 +438,7 @@ MiDeletePte(IN PMMPTE PointerPte,
                 /* This will put it back in free list and clean properly up */
                 MiDecrementReferenceCount(Pfn1, PageFrameIndex);
             }
-            return;
+            return FALSE;
         }
     }
 
@@ -516,13 +520,31 @@ MiDeletePte(IN PMMPTE PointerPte,
         /* Mark the PFN for deletion and dereference what should be the last ref */
         MI_SET_PFN_DELETED(Pfn1);
         MiDecrementShareCount(Pfn1, PageFrameIndex);
+        MiReturnPrivatePage(CurrentProcess, PointerPte);
 
         /* We should eventually do this */
         //CurrentProcess->NumberOfPrivatePages--;
     }
 
+    return TRUE;
+}
+
+VOID
+NTAPI
+MiDeletePte(IN PMMPTE PointerPte,
+            IN PVOID VirtualAddress,
+            IN PEPROCESS CurrentProcess,
+            IN PMMPTE PrototypePte)
+{
+    if (!MiDeletePteWithoutFlush(PointerPte, VirtualAddress, CurrentProcess, PrototypePte))
+        return;
+
     /* Flush the TLB */
+#ifdef CONFIG_SMP
+    KeFlushSingleTb(VirtualAddress, TRUE);
+#else
     KeFlushCurrentTb();
+#endif
 }
 
 VOID
@@ -544,6 +566,7 @@ MiDeleteVirtualAddresses(
     PEPROCESS CurrentProcess;
     KIRQL OldIrql;
     BOOLEAN AddressGap = FALSE;
+    BOOLEAN FlushTb;
     PSUBSECTION Subsection;
 
     /* We should never get RosMm memory areas here */
@@ -657,6 +680,7 @@ MiDeleteVirtualAddresses(
 
         /* Lock the PFN Database while we delete the PTEs */
         OldIrql = MiAcquirePfnLock();
+        FlushTb = FALSE;
         PointerPte = MiAddressToPte(Va);
         do
         {
@@ -700,10 +724,13 @@ MiDeleteVirtualAddresses(
                     else
                     {
                         /* Delete the PTE proper */
-                        MiDeletePte(PointerPte,
-                                    (PVOID)Va,
-                                    CurrentProcess,
-                                    PrototypePte);
+                        if (MiDeletePteWithoutFlush(PointerPte,
+                                                    (PVOID)Va,
+                                                    CurrentProcess,
+                                                    PrototypePte))
+                        {
+                            FlushTb = TRUE;
+                        }
                     }
                 }
                 else
@@ -718,6 +745,7 @@ MiDeleteVirtualAddresses(
 
                     /* Delete the PDE proper */
                     MiDeletePde(PointerPde, CurrentProcess);
+                    FlushTb = TRUE;
 
                     /* Continue with the next PDE */
                     Va = (ULONG_PTR)MiPdeToAddress(PointerPde + 1);
@@ -735,6 +763,17 @@ MiDeleteVirtualAddresses(
             PointerPte++;
             PrototypePte++;
         } while ((Va & (PDE_MAPPED_VA - 1)) && (Va <= EndingAddress));
+
+        /* Flush once for all the pages that were freed. Nobody can take them
+           before the lock is released. */
+        if (FlushTb)
+        {
+#ifdef CONFIG_SMP
+            MiFlushProcessTb();
+#else
+            KeFlushCurrentTb();
+#endif
+        }
 
         /* Release the lock */
         MiReleasePfnLock(OldIrql);
@@ -1346,9 +1385,7 @@ MmFlushVirtualMemory(IN PEPROCESS Process,
 {
     PAGED_CODE();
 
-    UNIMPLEMENTED;
-
-    // Report actual state.
+    UNIMPLEMENTED_ONCE;
     IoStatusBlock->Status = STATUS_NOT_IMPLEMENTED;
     IoStatusBlock->Information = 0;
 
@@ -1471,6 +1508,40 @@ MiGetPageProtection(IN PMMPTE PointerPte)
     return MmProtectToValue[TempPte.u.Soft.Protection];
 }
 
+/* The protection of a page in a view of a section. A valid PTE has other things
+   where an invalid one has it, and the PFN has the one of the section. */
+static
+ULONG
+MiGetMappedPageProtection(
+    _In_ PMMPTE PointerPte,
+    _In_ PMMVAD Vad)
+{
+    ULONG Protection, ViewProtection = Vad->u.VadFlags.Protection;
+    MMPTE TempPte = *PointerPte;
+
+    /* Nobody has touched it, nor changed it */
+    if (TempPte.u.Long == 0) return MmProtectToValue[ViewProtection];
+
+    if (!TempPte.u.Hard.Valid) return MiGetPageProtection(PointerPte);
+
+    if (MI_IS_PAGE_COPY_ON_WRITE(&TempPte))
+        Protection = MM_WRITECOPY;
+    else if (MI_IS_PAGE_WRITEABLE(&TempPte))
+        Protection = MM_READWRITE;
+    else
+        Protection = MM_READONLY;
+
+    /* Without NX every page can be executed, and the view tells */
+    if ((ViewProtection & MM_EXECUTE) && MI_IS_PAGE_EXECUTABLE(&TempPte))
+        Protection |= MM_EXECUTE;
+
+    /* The cache attributes are of the whole view */
+    if (ViewProtection & MM_PROTECT_ACCESS)
+        Protection |= ViewProtection & MM_PROTECT_SPECIAL;
+
+    return MmProtectToValue[Protection];
+}
+
 ULONG
 NTAPI
 MiQueryAddressState(IN PVOID Va,
@@ -1493,6 +1564,15 @@ MiQueryAddressState(IN PVOID Va,
     ULONG State = MEM_RESERVE, Protect = 0;
     ASSERT((Vad->StartingVpn <= ((ULONG_PTR)Va >> PAGE_SHIFT)) &&
            (Vad->EndingVpn >= ((ULONG_PTR)Va >> PAGE_SHIFT)));
+
+    /* Device physical memory VADs (e.g. MmMapLockedPagesSpecifyCache user mappings)
+     * are contiguous committed mappings across the entire VAD range. */
+    if (Vad->u.VadFlags.VadType == VadDevicePhysicalMemory)
+    {
+        *ReturnedProtect = MmProtectToValue[Vad->u.VadFlags.Protection];
+        *NextVa = (PVOID)((ULONG_PTR)(Vad->EndingVpn + 1) << PAGE_SHIFT);
+        return MEM_COMMIT;
+    }
 
     /* Only normal VADs supported */
     ASSERT(Vad->u.VadFlags.VadType == VadNone);
@@ -1599,16 +1679,21 @@ MiQueryAddressState(IN PVOID Va,
                 ASSERT(Vad->u.VadFlags.VadType != VadAwe);
 
                 /* Get protection state of this page */
-                Protect = MiGetPageProtection(PointerPte);
+                if ((Vad->u.VadFlags.PrivateMemory == 0) && (Vad->ControlArea))
+                    Protect = MiGetMappedPageProtection(PointerPte, Vad);
+                else
+                    Protect = MiGetPageProtection(PointerPte);
 
-                /* Check if this is an image-backed VAD */
+                /* Prototype PTE in a section-backed VAD: MiGetPageProtection
+                 * already resolved the underlying protection; treat zero
+                 * protection (decommitted/unbacked) as reserved. */
                 if ((TempPte.u.Soft.Valid == 0) &&
                     (TempPte.u.Soft.Prototype == 1) &&
                     (Vad->u.VadFlags.PrivateMemory == 0) &&
                     (Vad->ControlArea))
                 {
-                    DPRINT1("Not supported\n");
-                    ASSERT(FALSE);
+                    if (Protect == 0)
+                        State = MEM_RESERVE;
                 }
             }
         }
@@ -1924,7 +2009,7 @@ MiQueryMemoryBasicInformation(IN HANDLE ProcessHandle,
         MemoryInfo.BaseAddress = Address;
         MemoryInfo.AllocationBase = (PVOID)(Vad->StartingVpn << PAGE_SHIFT);
         MemoryInfo.AllocationProtect = MmProtectToValue[Vad->u.VadFlags.Protection];
-        MemoryInfo.Type = MEM_PRIVATE;
+        MemoryInfo.Type = (!Vad->u.VadFlags.PrivateMemory && Vad->ControlArea) ? MEM_MAPPED : MEM_PRIVATE;
 
         /* Acquire the working set lock (shared is enough) */
         MiLockProcessWorkingSetShared(TargetProcess, PsGetCurrentThread());
@@ -2052,7 +2137,7 @@ MiIsEntireRangeCommitted(IN ULONG_PTR StartingAddress,
                 if (!Vad->u.VadFlags.MemCommit) return FALSE;
 
                 PointerPxe++;
-                PointerPte = MiPxeToPte(PointerPte);
+                PointerPte = MiPxeToPte(PointerPxe);
                 continue;
             }
         }
@@ -2153,6 +2238,209 @@ MiIsEntireRangeCommitted(IN ULONG_PTR StartingAddress,
 
     /* All PTEs seem valid, and no VAD checks failed, the range is okay */
     return TRUE;
+}
+
+/* Changes the protection of a valid PTE with a private page */
+static
+VOID
+MiProtectPrivatePage(
+    _In_ PMMVAD Vad,
+    _In_ PMMPTE PointerPte,
+    _In_ ULONG ProtectionMask)
+{
+    MMPTE PteContents = *PointerPte;
+    PMMPFN Pfn1 = MiGetPfnEntry(PFN_FROM_PTE(&PteContents));
+
+    ASSERT(PteContents.u.Hard.Valid == 1);
+    ASSERT(Pfn1->u3.e1.PrototypePte == 0);
+
+    /* Check if the page should not be accessible at all */
+    if ((ProtectionMask == MM_NOACCESS) ||
+        ((ProtectionMask & MM_PROTECT_SPECIAL) == MM_GUARDPAGE))
+    {
+        KIRQL OldIrql = MiAcquirePfnLock();
+
+        /* Mark the PTE as transition and change its protection */
+        PteContents.u.Hard.Valid = 0;
+        PteContents.u.Soft.Transition = 1;
+        PteContents.u.Trans.Protection = ProtectionMask;
+        /* Decrease PFN share count and write the PTE */
+        MiDecrementShareCount(Pfn1, PFN_FROM_PTE(&PteContents));
+        // FIXME: remove the page from the WS
+        MI_WRITE_INVALID_PTE(PointerPte, PteContents);
+#ifdef CONFIG_SMP
+        MiFlushProcessTb();
+#else
+        KeInvalidateTlbEntry(MiPteToAddress(PointerPte));
+#endif
+
+        /* We are done for this PTE */
+        MiReleasePfnLock(OldIrql);
+    }
+    else
+    {
+        /* Write the protection mask and write it with a TLB flush */
+        Pfn1->OriginalPte.u.Soft.Protection = ProtectionMask;
+        MiFlushTbAndCapture(Vad,
+                            PointerPte,
+                            ProtectionMask,
+                            Pfn1,
+                            TRUE);
+    }
+}
+
+/* Makes the PTE readable, if its page table exists. The page table is not
+   created: one that ends up without entries is never freed. */
+static
+BOOLEAN
+MiMakePageTableValidIfPresent(
+    _In_ PEPROCESS Process,
+    _In_ PMMPTE PointerPte)
+{
+    PMMPDE PointerPde = MiPteToPde(PointerPte);
+#if _MI_PAGING_LEVELS >= 3
+    PMMPPE PointerPpe = MiPdeToPpe(PointerPde);
+#endif
+#if _MI_PAGING_LEVELS == 4
+    PMMPXE PointerPxe = MiPdeToPxe(PointerPde);
+
+    if (PointerPxe->u.Long == 0) return FALSE;
+    if (!PointerPxe->u.Hard.Valid) MiMakeSystemAddressValid(PointerPpe, Process);
+#endif
+
+#if _MI_PAGING_LEVELS >= 3
+    if (PointerPpe->u.Long == 0) return FALSE;
+    if (!PointerPpe->u.Hard.Valid) MiMakeSystemAddressValid(PointerPde, Process);
+#endif
+
+    if (PointerPde->u.Long == 0) return FALSE;
+    if (!PointerPde->u.Hard.Valid) MiMakeSystemAddressValid(PointerPte, Process);
+    return TRUE;
+}
+
+/* Changes the protection of some pages in a view of a section. The protection
+   of a page that is not valid is in its PTE, that has to say then that the
+   prototype PTE has to be looked up: see MiCompleteProtoPteFault. */
+static
+NTSTATUS
+MiProtectMappedView(
+    _In_ PEPROCESS Process,
+    _In_ PMMVAD Vad,
+    _In_ ULONG_PTR StartingAddress,
+    _In_ ULONG_PTR EndingAddress,
+    _In_ ULONG ProtectionMask,
+    _Out_ PULONG OldProtect)
+{
+    PETHREAD Thread = PsGetCurrentThread();
+    PMMPTE PointerPte, FirstPte, LastPte, NextPte, ProtoPte, LastProtoPte;
+    ULONG PrivateMask = ProtectionMask, NewProtect = MmProtectToValue[ProtectionMask];
+    MMPTE TempPte, LookupPte;
+    PMMPFN Pfn1;
+    KIRQL OldIrql;
+
+    if (!MiIsViewProtectionCompatible(Vad->u.VadFlags.Protection, ProtectionMask))
+        return STATUS_INVALID_PAGE_PROTECTION;
+
+    /* Check that all the pages are committed. They can't be decommitted. */
+    LastProtoPte = MI_GET_PROTOTYPE_PTE_FOR_VPN(Vad, EndingAddress >> PAGE_SHIFT);
+    for (ProtoPte = MI_GET_PROTOTYPE_PTE_FOR_VPN(Vad, StartingAddress >> PAGE_SHIFT);
+         ProtoPte <= LastProtoPte;
+         ProtoPte++)
+    {
+        if (ProtoPte->u.Long == 0) return STATUS_NOT_COMMITTED;
+    }
+
+    LookupPte = PrototypePte;
+    LookupPte.u.Soft.Protection = ProtectionMask;
+
+    /* A page that was copied already is only ours: do not copy it again */
+    if ((ProtectionMask & MM_WRITECOPY) == MM_WRITECOPY)
+        PrivateMask = (ProtectionMask & ~MM_WRITECOPY) | MM_READWRITE;
+
+    MiLockProcessWorkingSetUnsafe(Process, Thread);
+
+    ProtoPte = MI_GET_PROTOTYPE_PTE_FOR_VPN(Vad, StartingAddress >> PAGE_SHIFT);
+    FirstPte = MiAddressToPte(StartingAddress);
+    LastPte = MiAddressToPte(EndingAddress);
+
+    /* Without a page table, all the pages have the protection of the view */
+    *OldProtect = MmProtectToValue[Vad->u.VadFlags.Protection];
+    if (MiMakePageTableValidIfPresent(Process, FirstPte))
+        *OldProtect = MiGetMappedPageProtection(FirstPte, Vad);
+
+    for (PointerPte = FirstPte; PointerPte <= LastPte; PointerPte++, ProtoPte++)
+    {
+        /* Check if we are in a new page table */
+        while (((PointerPte == FirstPte) || MiIsPteOnPdeBoundary(PointerPte)) &&
+               !MiMakePageTableValidIfPresent(Process, PointerPte))
+        {
+            if (ProtectionMask != Vad->u.VadFlags.Protection)
+            {
+                /* All of its PTEs in the range are written below */
+                MiMakePdeExistAndMakeValid(MiPteToPde(PointerPte), Process, MM_NOIRQL);
+                break;
+            }
+
+            /* There is nothing to change here, go to the next one */
+            NextPte = MiPdeToPte(MiPteToPde(PointerPte) + 1);
+            ProtoPte += NextPte - PointerPte;
+            PointerPte = NextPte;
+            if (PointerPte > LastPte) goto Done;
+        }
+
+        /* Do not flush the TBs of everybody for nothing */
+        TempPte = *PointerPte;
+        if ((TempPte.u.Long != 0) &&
+            (MiGetMappedPageProtection(PointerPte, Vad) == NewProtect))
+        {
+            continue;
+        }
+
+        if (TempPte.u.Long == 0)
+        {
+            /* An empty PTE has the protection of the view */
+            if (ProtectionMask != Vad->u.VadFlags.Protection)
+            {
+                MiIncrementPageTableReferences(MiPteToAddress(PointerPte));
+                MI_WRITE_INVALID_PTE(PointerPte, LookupPte);
+            }
+        }
+        else if (TempPte.u.Hard.Valid)
+        {
+            Pfn1 = MiGetPfnEntry(PFN_FROM_PTE(&TempPte));
+            if (!Pfn1->u3.e1.PrototypePte)
+            {
+                MiProtectPrivatePage(Vad, PointerPte, PrivateMask);
+            }
+            else if (ProtectionMask & MM_PROTECT_SPECIAL)
+            {
+                /* Unmap it: the next access will see the PTE */
+                OldIrql = MiAcquirePfnLock();
+                MiDeletePte(PointerPte, MiPteToAddress(PointerPte), Process, ProtoPte);
+                MI_WRITE_INVALID_PTE(PointerPte, LookupPte);
+                MiReleasePfnLock(OldIrql);
+            }
+            else
+            {
+                MiFlushTbAndCapture(Vad, PointerPte, ProtectionMask, Pfn1, TRUE);
+            }
+        }
+        else if (TempPte.u.Soft.Prototype)
+        {
+            ASSERT(TempPte.u.Soft.PageFileHigh == MI_PTE_LOOKUP_NEEDED);
+            MI_WRITE_INVALID_PTE(PointerPte, LookupPte);
+        }
+        else
+        {
+            /* A private page in transition, or in the page file */
+            TempPte.u.Soft.Protection = PrivateMask;
+            MI_WRITE_INVALID_PTE(PointerPte, TempPte);
+        }
+    }
+
+Done:
+    MiUnlockProcessWorkingSetUnsafe(Process, Thread);
+    return STATUS_SUCCESS;
 }
 
 NTSTATUS
@@ -2284,16 +2572,15 @@ MiProtectVirtualMemory(IN PEPROCESS Process,
             goto FailPath;
         }
 
-        /* Check if data or page file mapping protection PTE is compatible */
-        if (!Vad->ControlArea->u.Flags.Image)
-        {
-            /* Not yet */
-            DPRINT1("Fixme: Not checking for valid protection\n");
-        }
-
-        /* This is a section, and this is not yet supported */
-        DPRINT1("Section protection not yet supported\n");
-        OldProtect = 0;
+        /* ARM3 only has sections of the page file */
+        ASSERT(!Vad->ControlArea->u.Flags.Image);
+        Status = MiProtectMappedView(Process,
+                                     Vad,
+                                     StartingAddress,
+                                     EndingAddress,
+                                     ProtectionMask,
+                                     &OldProtect);
+        if (!NT_SUCCESS(Status)) goto FailPath;
     }
     else
     {
@@ -2366,45 +2653,7 @@ MiProtectVirtualMemory(IN PEPROCESS Process,
             /* Check what kind of PTE we are dealing with */
             if (PteContents.u.Hard.Valid == 1)
             {
-                /* Get the PFN entry */
-                Pfn1 = MiGetPfnEntry(PFN_FROM_PTE(&PteContents));
-
-                /* We don't support this yet */
-                ASSERT(Pfn1->u3.e1.PrototypePte == 0);
-
-                /* Check if the page should not be accessible at all */
-                if ((NewAccessProtection & PAGE_NOACCESS) ||
-                    (NewAccessProtection & PAGE_GUARD))
-                {
-                    KIRQL OldIrql = MiAcquirePfnLock();
-
-                    /* Mark the PTE as transition and change its protection */
-                    PteContents.u.Hard.Valid = 0;
-                    PteContents.u.Soft.Transition = 1;
-                    PteContents.u.Trans.Protection = ProtectionMask;
-                    /* Decrease PFN share count and write the PTE */
-                    MiDecrementShareCount(Pfn1, PFN_FROM_PTE(&PteContents));
-                    // FIXME: remove the page from the WS
-                    MI_WRITE_INVALID_PTE(PointerPte, PteContents);
-#ifdef CONFIG_SMP
-                    // FIXME: Should invalidate entry in every CPU TLB
-                    ASSERT(KeNumberProcessors == 1);
-#endif
-                    KeInvalidateTlbEntry(MiPteToAddress(PointerPte));
-
-                    /* We are done for this PTE */
-                    MiReleasePfnLock(OldIrql);
-                }
-                else
-                {
-                    /* Write the protection mask and write it with a TLB flush */
-                    Pfn1->OriginalPte.u.Soft.Protection = ProtectionMask;
-                    MiFlushTbAndCapture(Vad,
-                                        PointerPte,
-                                        ProtectionMask,
-                                        Pfn1,
-                                        TRUE);
-                }
+                MiProtectPrivatePage(Vad, PointerPte, ProtectionMask);
             }
             else
             {
@@ -2572,6 +2821,7 @@ MiProcessValidPteList(IN PMMPTE *ValidPteList,
         MiDecrementShareCount(Pfn2, Pfn1->u4.PteFrame);
         MI_SET_PFN_DELETED(Pfn1);
         MiDecrementShareCount(Pfn1, PageFrameIndex);
+        MiReturnPrivatePage(PsGetCurrentProcess(), ValidPteList[i]);
 
         //
         // Make the page decommitted
@@ -2583,7 +2833,11 @@ MiProcessValidPteList(IN PMMPTE *ValidPteList,
     // All the PTEs have been dereferenced and made invalid, flush the TLB now
     // and then release the PFN lock
     //
+#ifdef CONFIG_SMP
+    MiFlushProcessTb();
+#else
     KeFlushCurrentTb();
+#endif
     MiReleasePfnLock(OldIrql);
 }
 
@@ -4442,7 +4696,7 @@ NtQueryVirtualMemory(IN HANDLE ProcessHandle,
         case MemoryWorkingSetList:
         case MemoryBasicVlmInformation:
         default:
-            DPRINT1("Unhandled memory information class %d\n", MemoryInformationClass);
+            DPRINT("Unhandled memory information class %d\n", MemoryInformationClass);
             break;
     }
 
@@ -4481,7 +4735,7 @@ NtAllocateVirtualMemory(IN HANDLE ProcessHandle,
     PAGED_CODE();
 
     /* Check for valid Zero bits */
-    if (ZeroBits > MI_MAX_ZERO_BITS)
+    if (MiZeroBitsHighestAddress(ZeroBits) == 0)
     {
         DPRINT1("Too many zero bits\n");
         return STATUS_INVALID_PARAMETER_3;
@@ -4592,7 +4846,7 @@ NtAllocateVirtualMemory(IN HANDLE ProcessHandle,
     /* Make sure the allocation isn't past the VAD area */
     if (PBaseAddress > MM_HIGHEST_VAD_ADDRESS)
     {
-        DPRINT1("Virtual allocation base above User Space\n");
+        DPRINT("Virtual allocation base above User Space\n");
         return STATUS_INVALID_PARAMETER_2;
     }
 
@@ -4711,14 +4965,9 @@ NtAllocateVirtualMemory(IN HANDLE ProcessHandle,
             if (ZeroBits != 0)
             {
                 //
-                // Calculate the highest address and check if it's valid
+                // Calculate the highest address (already validated above)
                 //
-                HighestAddress = MAXULONG_PTR >> ZeroBits;
-                if (HighestAddress > (ULONG_PTR)MM_HIGHEST_VAD_ADDRESS)
-                {
-                    Status = STATUS_INVALID_PARAMETER_3;
-                    goto FailPathNoLock;
-                }
+                HighestAddress = MiZeroBitsHighestAddress(ZeroBits);
             }
         }
         else
@@ -4771,7 +5020,7 @@ NtAllocateVirtualMemory(IN HANDLE ProcessHandle,
                                AllocationType);
         if (!NT_SUCCESS(Status))
         {
-            DPRINT1("Failed to insert the VAD!\n");
+            DPRINT("Failed to insert the VAD!\n");
             ExFreePoolWithTag(Vad, 'SdaV');
             goto FailPathNoLock;
         }
@@ -4879,7 +5128,7 @@ NtAllocateVirtualMemory(IN HANDLE ProcessHandle,
     //
     if (MI_IS_ROSMM_VAD(FoundVad))
     {
-        DPRINT1("Illegal commit of non-ARM3 section!\n");
+        DPRINT("Illegal commit of non-ARM3 section!\n");
         Status = STATUS_ALREADY_COMMITTED;
         goto FailPath;
     }
@@ -4990,9 +5239,22 @@ NtAllocateVirtualMemory(IN HANDLE ProcessHandle,
         KeReleaseGuardedMutexUnsafe(&MmSectionCommitMutex);
 
         //
-        // We are done with committing the section pages
+        // We are done with committing the section pages. Give them the protection
+        // that was asked for. Vista takes one that the view does not allow, and
+        // leaves the pages as they are.
         //
         Status = STATUS_SUCCESS;
+        if (MiIsViewProtectionCompatible(FoundVad->u.VadFlags.Protection, ProtectionMask))
+        {
+            ULONG OldProtect;
+
+            Status = MiProtectMappedView(Process,
+                                         FoundVad,
+                                         StartingAddress,
+                                         EndingAddress,
+                                         ProtectionMask,
+                                         &OldProtect);
+        }
         goto FailPath;
     }
 
@@ -5031,16 +5293,9 @@ NtAllocateVirtualMemory(IN HANDLE ProcessHandle,
     LastPte = MiAddressToPte(EndingAddress);
 
     //
-    // Update the commit charge in the VAD as well as in the process, and check
-    // if this commit charge was now higher than the last recorded peak, in which
-    // case we also update the peak
+    // The pages that are committed below are counted in QuotaCharge
     //
-    FoundVad->u.VadFlags.CommitCharge += (1 + LastPte - PointerPte);
-    Process->CommitCharge += (1 + LastPte - PointerPte);
-    if (Process->CommitCharge > Process->CommitChargePeak)
-    {
-        Process->CommitChargePeak = Process->CommitCharge;
-    }
+    QuotaCharge = 0;
 
     //
     // Lock the working set while we play with user pages and page tables
@@ -5077,6 +5332,12 @@ NtAllocateVirtualMemory(IN HANDLE ProcessHandle,
             MiIncrementPageTableReferences(MiPteToAddress(PointerPte));
 
             //
+            // In a VAD that was committed as a whole, an empty PTE is a page
+            // that is already committed and has not been touched yet
+            //
+            if (!FoundVad->u.VadFlags.MemCommit) QuotaCharge++;
+
+            //
             // And now write the invalid demand-zero PTE as requested
             //
             MI_WRITE_INVALID_PTE(PointerPte, TempPte);
@@ -5088,6 +5349,7 @@ NtAllocateVirtualMemory(IN HANDLE ProcessHandle,
             // but to write the new demand-zero PTE
             //
             MI_WRITE_INVALID_PTE(PointerPte, TempPte);
+            QuotaCharge++;
         }
         else if (!(ChangeProtection) && (Protect != MiGetPageProtection(PointerPte)))
         {
@@ -5111,6 +5373,18 @@ NtAllocateVirtualMemory(IN HANDLE ProcessHandle,
         // Move to the next PTE
         //
         PointerPte++;
+    }
+
+    //
+    // Update the commit charge in the VAD as well as in the process, and check
+    // if this commit charge was now higher than the last recorded peak, in which
+    // case we also update the peak
+    //
+    FoundVad->u.VadFlags.CommitCharge += QuotaCharge;
+    Process->CommitCharge += QuotaCharge;
+    if (Process->CommitCharge > Process->CommitChargePeak)
+    {
+        Process->CommitChargePeak = Process->CommitCharge;
     }
 
     //
@@ -5394,6 +5668,11 @@ NtFreeVirtualMemory(IN HANDLE ProcessHandle,
             EndingAddress = (Vad->EndingVpn << PAGE_SHIFT) | (PAGE_SIZE - 1);
 
             //
+            // Everything the VAD had committed goes away with it
+            //
+            CommitReduction = Vad->u.VadFlags.CommitCharge;
+
+            //
             // Finally lock the working set and remove the VAD from the VAD tree
             //
             MiLockProcessWorkingSetUnsafe(Process, CurrentThread);
@@ -5429,6 +5708,7 @@ NtFreeVirtualMemory(IN HANDLE ProcessHandle,
                     // the code path above when the caller sets a zero region size
                     // and the whole VAD is destroyed
                     //
+                    CommitReduction = Vad->u.VadFlags.CommitCharge;
                     MiLockProcessWorkingSetUnsafe(Process, CurrentThread);
                     ASSERT(Process->VadRoot.NumberGenericTableElements >= 1);
                     MiRemoveNode((PMMADDRESS_NODE)Vad, &Process->VadRoot);

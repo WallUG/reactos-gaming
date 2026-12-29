@@ -494,6 +494,26 @@ LoadLogFiles(HKEY eventlogKey)
 }
 
 
+static BOOL
+IsMiniNT(VOID)
+{
+    HKEY hKey;
+    LONG Result;
+
+    Result = RegOpenKeyExW(HKEY_LOCAL_MACHINE,
+                           L"SYSTEM\\CurrentControlSet\\Control\\MiniNT",
+                           0,
+                           KEY_QUERY_VALUE,
+                           &hKey);
+    if (Result == ERROR_SUCCESS)
+    {
+        RegCloseKey(hKey);
+        return TRUE;
+    }
+
+    return FALSE;
+}
+
 int wmain(int argc, WCHAR* argv[])
 {
     INT RetCode = 0;
@@ -505,8 +525,13 @@ int wmain(int argc, WCHAR* argv[])
     InitEventSourceList();
 
     GetSystemWindowsDirectoryW(LogPath, ARRAYSIZE(LogPath));
+    if (LogPath[0] != UNICODE_NULL && LogPath[1] == L':')
+    {
+        LogPath[2] = L'\\';
+        LogPath[3] = UNICODE_NULL;
+    }
 
-    if (GetDriveTypeW(LogPath) == DRIVE_CDROM)
+    if (GetDriveTypeW(LogPath) == DRIVE_CDROM || IsMiniNT())
     {
         DPRINT("LiveCD detected\n");
         onLiveCD = TRUE;
@@ -529,7 +554,7 @@ int wmain(int argc, WCHAR* argv[])
     }
 
     EventLogSource = GetEventSourceByName(L"EventLog");
-    if (!EventLogSource)
+    if (!EventLogSource && !onLiveCD)
     {
         DPRINT1("The 'EventLog' source is unavailable. The EventLog service will not be able to log its own events.\n");
     }

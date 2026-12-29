@@ -15,6 +15,10 @@
 #define MODULE_INVOLVED_IN_ARM3
 #include <mm/ARM3/miarm.h>
 
+#ifdef BUILD_WOW64_ENABLED
+#include <reactos/wow64shared.h>
+#endif
+
 /* GLOBALS ********************************************************************/
 
 ULONG MmProcessColorSeed = 0x12345678;
@@ -24,10 +28,18 @@ ULONG MmRotatingUniprocessorNumber = 0;
 
 /* PRIVATE FUNCTIONS **********************************************************/
 
+/*
+ * Allocate a committed, read-write, non-changeable block for a PEB or a TEB.
+ * HighestAddressLimit is the highest address the block may end at: the
+ * structures that 32-bit code reaches in a WoW64 process (the PEB32, and the
+ * TEB with the TEB32 that follows it) have to live in the 32-bit user space
+ * (MM_HIGHEST_USER_ADDRESS_WOW64, 2 GB).
+ */
+static
 NTSTATUS
-NTAPI
 MiCreatePebOrTeb(IN PEPROCESS Process,
                  IN ULONG Size,
+                 IN ULONG_PTR HighestAddressLimit,
                  OUT PULONG_PTR BaseAddress)
 {
     PMMVAD_LONG Vad;
@@ -35,9 +47,6 @@ MiCreatePebOrTeb(IN PEPROCESS Process,
     ULONG_PTR HighestAddress, RandomBase;
     ULONG AlignedSize;
     LARGE_INTEGER CurrentTime;
-#if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
-    BOOLEAN IsWow64;
-#endif
     BOOLEAN IsPeb;
 
     C_ASSERT(sizeof(TEB) != sizeof(PEB));
@@ -73,39 +82,12 @@ MiCreatePebOrTeb(IN PEPROCESS Process,
     Vad->ControlArea = NULL; // For Memory-Area hack
     Vad->FirstPrototypePte = NULL;
 
-    HighestAddress = (ULONG_PTR)MM_HIGHEST_VAD_ADDRESS;
-
-#if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
-    IsWow64 = FALSE;
-
-    if (Process->SectionBaseAddress != NULL)
-    {
-        PIMAGE_NT_HEADERS NtHeader = RtlImageNtHeader(Process->SectionBaseAddress);
-
-        if (NtHeader != NULL && NtHeader->FileHeader.Machine != IMAGE_FILE_MACHINE_AMD64)
-        {
-            IsWow64 = TRUE;
-        }
-    }
-
-    if (IsWow64)
-    {
-        /* Make sure the structure resides in the 32-bit address space */
-        HighestAddress = MM_HIGHEST_USER_ADDRESS_WOW64;
-    }
-#endif
+    ASSERT(HighestAddressLimit <= (ULONG_PTR)MM_HIGHEST_VAD_ADDRESS);
+    HighestAddress = HighestAddressLimit;
 
     /* Check if this is a PEB creation */
     if (IsPeb)
     {
-#if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
-        /* If this is a WOW64 process, allocate enough space for the 32 bit PEB */
-        if (IsWow64)
-        {
-            Size = ROUND_TO_PAGES(Size) + ROUND_TO_PAGES(sizeof(PEB32));
-        }
-#endif
-
         /* Create a random value to select one page in a 64k region */
         KeQueryTickCount(&CurrentTime);
         CurrentTime.LowPart &= (_64K / PAGE_SIZE) - 1;
@@ -124,16 +106,6 @@ MiCreatePebOrTeb(IN PEPROCESS Process,
         /* Calculate the highest allowed address */
         HighestAddress = RandomBase + AlignedSize - 1;
     }
-    else
-    {
-#if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
-        /* If this is a WOW64 process, allocate enough space for the 32 bit TEB */
-        if (IsWow64)
-        {
-            Size = ROUND_TO_PAGES(Size) + ROUND_TO_PAGES(sizeof(TEB32));
-        }
-#endif
-    }
 
     *BaseAddress = 0;
     Status = MiInsertVadEx((PMMVAD)Vad,
@@ -148,13 +120,6 @@ MiCreatePebOrTeb(IN PEPROCESS Process,
         Status = STATUS_NO_MEMORY;
         goto FailPath;
     }
-
-#if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
-    if (IsPeb && IsWow64)
-    {
-        Process->Wow64Process = UlongToPtr(1);
-    }
-#endif
 
     /* Success */
     return STATUS_SUCCESS;
@@ -179,8 +144,8 @@ MmDeleteTeb(IN PEPROCESS Process,
     /* TEB is one page */
     TebEnd = (ULONG_PTR)Teb + ROUND_TO_PAGES(sizeof(TEB)) - 1;
 
-#if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
-    /* If this is a WOW64 process, the TEB is followed by a TEB32 */
+#ifdef BUILD_WOW64_ENABLED
+    /* In a WoW64 process the TEB is followed by the TEB32, in the same block */
     if (Process->Wow64Process)
     {
         TebEnd += ROUND_TO_PAGES(sizeof(TEB32));
@@ -191,7 +156,7 @@ MmDeleteTeb(IN PEPROCESS Process,
     KeAttachProcess(&Process->Pcb);
 
     /* Lock the process address space */
-    KeAcquireGuardedMutex(&Process->AddressCreationLock);
+    MiAcquireAddressCreationLock(Process);
 
     /* Find the VAD, make sure it's a TEB VAD */
     Vad = MiLocateAddress(Teb);
@@ -224,6 +189,10 @@ MmDeleteTeb(IN PEPROCESS Process,
         /* Release the working set */
         MiUnlockProcessWorkingSetUnsafe(Process, Thread);
 
+        /* Return what MiInsertVadEx charged */
+        Process->CommitCharge -= Vad->u.VadFlags.CommitCharge;
+        Process->VirtualSize -= (Vad->EndingVpn - Vad->StartingVpn + 1) << PAGE_SHIFT;
+
         /* Remove the VAD */
         ExFreePool(Vad);
 
@@ -232,7 +201,7 @@ MmDeleteTeb(IN PEPROCESS Process,
     }
 
     /* Release the address space lock */
-    KeReleaseGuardedMutex(&Process->AddressCreationLock);
+    MiReleaseAddressCreationLock(Process);
 
     /* Detach */
     KeDetachProcess();
@@ -580,9 +549,14 @@ MmCreatePeb(IN PEPROCESS Process,
     SIZE_T ViewSize = 0;
     PVOID TableBase = NULL;
     PIMAGE_NT_HEADERS NtHeaders;
-    PIMAGE_LOAD_CONFIG_DIRECTORY ImageConfigData;
+    PVOID ImageConfigData;
     NTSTATUS Status;
     USHORT Characteristics;
+    USHORT OptionalMagic = 0;
+    USHORT ImageSubsystem, ImageSubsystemMajor, ImageSubsystemMinor;
+    ULONG Win32VersionValue;
+    USHORT CsdVersion = 0;
+    ULONG_PTR AffinityOverride = 0;
     SectionOffset.QuadPart = (ULONGLONG)0;
     *BasePeb = NULL;
 
@@ -615,7 +589,10 @@ MmCreatePeb(IN PEPROCESS Process,
     //
     // Allocate the PEB
     //
-    Status = MiCreatePebOrTeb(Process, sizeof(PEB), (PULONG_PTR)&Peb);
+    Status = MiCreatePebOrTeb(Process,
+                              sizeof(PEB),
+                              (ULONG_PTR)MM_HIGHEST_VAD_ADDRESS,
+                              (PULONG_PTR)&Peb);
     DPRINT("PEB at: %p\n", Peb);
     if (!NT_SUCCESS(Status))
     {
@@ -699,6 +676,7 @@ MmCreatePeb(IN PEPROCESS Process,
         //
         NtHeaders = RtlImageNtHeader(Peb->ImageBaseAddress);
         Characteristics = NtHeaders->FileHeader.Characteristics;
+        OptionalMagic = NtHeaders->OptionalHeader.Magic;
     }
     _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
     {
@@ -727,49 +705,80 @@ MmCreatePeb(IN PEPROCESS Process,
                                                            TRUE,
                                                            IMAGE_DIRECTORY_ENTRY_LOAD_CONFIG,
                                                            (PULONG)&ViewSize);
-            if (ImageConfigData)
+
+            //
+            // A 64-bit kernel also maps PE32 images (WoW64): their optional
+            // header and load configuration have the 32-bit layout, which
+            // differs from the native one after the first fields.
+            //
+            if (OptionalMagic == IMAGE_NT_OPTIONAL_HDR32_MAGIC)
             {
-                //
-                // Probe it
-                //
-                ProbeForRead(ImageConfigData,
-                             sizeof(IMAGE_LOAD_CONFIG_DIRECTORY),
-                             sizeof(ULONG));
+                PIMAGE_NT_HEADERS32 NtHeaders32 = (PIMAGE_NT_HEADERS32)NtHeaders;
+
+                ImageSubsystem = NtHeaders32->OptionalHeader.Subsystem;
+                ImageSubsystemMajor = NtHeaders32->OptionalHeader.MajorSubsystemVersion;
+                ImageSubsystemMinor = NtHeaders32->OptionalHeader.MinorSubsystemVersion;
+                Win32VersionValue = NtHeaders32->OptionalHeader.Win32VersionValue;
+
+                if (ImageConfigData)
+                {
+                    PIMAGE_LOAD_CONFIG_DIRECTORY32 Config32 = ImageConfigData;
+
+                    ProbeForRead(Config32, sizeof(IMAGE_LOAD_CONFIG_DIRECTORY32), sizeof(ULONG));
+                    CsdVersion = Config32->CSDVersion;
+                    AffinityOverride = Config32->ProcessAffinityMask;
+                }
+            }
+            else
+            {
+                ImageSubsystem = NtHeaders->OptionalHeader.Subsystem;
+                ImageSubsystemMajor = NtHeaders->OptionalHeader.MajorSubsystemVersion;
+                ImageSubsystemMinor = NtHeaders->OptionalHeader.MinorSubsystemVersion;
+                Win32VersionValue = NtHeaders->OptionalHeader.Win32VersionValue;
+
+                if (ImageConfigData)
+                {
+                    PIMAGE_LOAD_CONFIG_DIRECTORY Config = ImageConfigData;
+
+                    ProbeForRead(Config, sizeof(IMAGE_LOAD_CONFIG_DIRECTORY), sizeof(ULONG));
+                    CsdVersion = Config->CSDVersion;
+                    AffinityOverride = Config->ProcessAffinityMask;
+                }
             }
 
             //
             // Write subsystem data
             //
-            Peb->ImageSubsystem = NtHeaders->OptionalHeader.Subsystem;
-            Peb->ImageSubsystemMajorVersion = NtHeaders->OptionalHeader.MajorSubsystemVersion;
-            Peb->ImageSubsystemMinorVersion = NtHeaders->OptionalHeader.MinorSubsystemVersion;
+            Peb->ImageSubsystem = ImageSubsystem;
+            Peb->ImageSubsystemMajorVersion = ImageSubsystemMajor;
+            Peb->ImageSubsystemMinorVersion = ImageSubsystemMinor;
 
             //
             // Check for version data
             //
-            if (NtHeaders->OptionalHeader.Win32VersionValue)
+            if (Win32VersionValue)
             {
                 //
                 // Extract values and write them
                 //
-                Peb->OSMajorVersion = NtHeaders->OptionalHeader.Win32VersionValue & 0xFF;
-                Peb->OSMinorVersion = (NtHeaders->OptionalHeader.Win32VersionValue >> 8) & 0xFF;
-                Peb->OSBuildNumber = (NtHeaders->OptionalHeader.Win32VersionValue >> 16) & 0x3FFF;
-                Peb->OSPlatformId = (NtHeaders->OptionalHeader.Win32VersionValue >> 30) ^ 2;
+                Peb->OSMajorVersion = Win32VersionValue & 0xFF;
+                Peb->OSMinorVersion = (Win32VersionValue >> 8) & 0xFF;
+                Peb->OSBuildNumber = (Win32VersionValue >> 16) & 0x3FFF;
+                Peb->OSPlatformId = (Win32VersionValue >> 30) ^ 2;
 
                 /* Process CSD version override */
-                if ((ImageConfigData) && (ImageConfigData->CSDVersion))
+                if (CsdVersion)
                 {
                     /* Take the value from the image configuration directory */
-                    Peb->OSCSDVersion = ImageConfigData->CSDVersion;
+                    Peb->OSCSDVersion = CsdVersion;
                 }
             }
 
             /* Process optional process affinity mask override */
-            if ((ImageConfigData) && (ImageConfigData->ProcessAffinityMask))
+            if (AffinityOverride)
             {
                 /* Take the value from the image configuration directory */
-                Peb->ImageProcessAffinityMask = ImageConfigData->ProcessAffinityMask;
+                Peb->ImageProcessAffinityMask = AffinityOverride;
             }
 
             //
@@ -804,15 +813,146 @@ MmCreatePeb(IN PEPROCESS Process,
     return STATUS_SUCCESS;
 }
 
+#ifdef BUILD_WOW64_ENABLED
+/* The WOW64INFO and the 32-bit heap array share the page of the PEB32 */
+C_ASSERT(sizeof(PEB32) <= WOW64_PEB32_LAYOUT_SIZE);
+C_ASSERT(WOW64_PEB32_LAYOUT_SIZE + sizeof(WOW64INFO) < PAGE_SIZE);
+
+/*
+ * Create the PEB32 of a WoW64 process, the PEB that its 32-bit code sees.
+ * Modelled on LiberNT (ntos/mm/nt/ntprocess.c, MmCreatePeb32). It is built
+ * after the native PEB and copies its values, which already include the
+ * overrides that the image headers ask for.
+ */
+NTSTATUS
+NTAPI
+MmCreatePeb32(IN PEPROCESS Process,
+              IN USHORT Machine,
+              OUT PEB32 **BasePeb)
+{
+    PPEB NativePeb = Process->Peb;
+    PEB32 *Peb = NULL;
+    PWOW64INFO Wow64Info;
+    LARGE_INTEGER SectionOffset;
+    SIZE_T ViewSize = 0;
+    PVOID TableBase = NULL;
+    NTSTATUS Status;
+
+    *BasePeb = NULL;
+    SectionOffset.QuadPart = 0;
+
+    KeAttachProcess(&Process->Pcb);
+
+    /*
+     * The NLS tables are reached through 32-bit pointers: map a view of them
+     * in the 32-bit address space (ZeroBits as a mask). The native PEB is
+     * switched to that view too, so both sides read the same tables.
+     */
+    Status = MmMapViewOfSection(ExpNlsSectionPointer,
+                                Process,
+                                &TableBase,
+                                MM_HIGHEST_USER_ADDRESS_WOW64,
+                                0,
+                                &SectionOffset,
+                                &ViewSize,
+                                ViewShare,
+                                MEM_TOP_DOWN,
+                                PAGE_READONLY);
+    if (NT_SUCCESS(Status))
+    {
+        Status = MiCreatePebOrTeb(Process,
+                                  PAGE_SIZE,
+                                  MM_HIGHEST_USER_ADDRESS_WOW64,
+                                  (PULONG_PTR)&Peb);
+    }
+
+    if (!NT_SUCCESS(Status))
+    {
+        KeDetachProcess();
+        return Status;
+    }
+
+    _SEH2_TRY
+    {
+        RtlZeroMemory(Peb, PAGE_SIZE);
+
+        NativePeb->AnsiCodePageData = (PCHAR)TableBase + ExpAnsiCodePageDataOffset;
+        NativePeb->OemCodePageData = (PCHAR)TableBase + ExpOemCodePageDataOffset;
+        NativePeb->UnicodeCaseTableData = (PCHAR)TableBase + ExpUnicodeCaseTableDataOffset;
+
+        Peb->InheritedAddressSpace = NativePeb->InheritedAddressSpace;
+        Peb->BeingDebugged = NativePeb->BeingDebugged;
+        Peb->ImageUsesLargePages = NativePeb->ImageUsesLargePages;
+        Peb->Mutant = HandleToUlong(NativePeb->Mutant);
+        Peb->ImageBaseAddress = PtrToUlong(NativePeb->ImageBaseAddress);
+        Peb->AnsiCodePageData = PtrToUlong(NativePeb->AnsiCodePageData);
+        Peb->OemCodePageData = PtrToUlong(NativePeb->OemCodePageData);
+        Peb->UnicodeCaseTableData = PtrToUlong(NativePeb->UnicodeCaseTableData);
+        Peb->OSMajorVersion = NativePeb->OSMajorVersion;
+        Peb->OSMinorVersion = NativePeb->OSMinorVersion;
+        Peb->OSBuildNumber = NativePeb->OSBuildNumber;
+        Peb->OSPlatformId = NativePeb->OSPlatformId;
+        Peb->OSCSDVersion = NativePeb->OSCSDVersion;
+        Peb->NumberOfProcessors = NativePeb->NumberOfProcessors;
+        Peb->ImageProcessAffinityMask = (ULONG)NativePeb->ImageProcessAffinityMask;
+        Peb->NtGlobalFlag = NativePeb->NtGlobalFlag;
+        Peb->HeapSegmentReserve = (ULONG)NativePeb->HeapSegmentReserve;
+        Peb->HeapSegmentCommit = (ULONG)NativePeb->HeapSegmentCommit;
+        Peb->HeapDeCommitTotalFreeThreshold = (ULONG)NativePeb->HeapDeCommitTotalFreeThreshold;
+        Peb->HeapDeCommitFreeBlockThreshold = (ULONG)NativePeb->HeapDeCommitFreeBlockThreshold;
+        Peb->CriticalSectionTimeout = NativePeb->CriticalSectionTimeout;
+        Peb->MinimumStackCommit = (ULONG)NativePeb->MinimumStackCommit;
+        Peb->ImageSubsystem = NativePeb->ImageSubsystem;
+        Peb->ImageSubsystemMajorVersion = NativePeb->ImageSubsystemMajorVersion;
+        Peb->ImageSubsystemMinorVersion = NativePeb->ImageSubsystemMinorVersion;
+        Peb->SessionId = NativePeb->SessionId;
+
+        /* The runtime looks for it right after a Windows 11 PEB32 */
+        Wow64Info = (PWOW64INFO)((PUCHAR)Peb + WOW64_PEB32_LAYOUT_SIZE);
+        Wow64Info->NativeSystemPageSize = PAGE_SIZE;
+        Wow64Info->NativeMachineType = IMAGE_FILE_MACHINE_NATIVE;
+        Wow64Info->EmulatedMachineType = Machine;
+
+        /* The 32-bit heap pointers fill the rest of the page */
+        Peb->MaximumNumberOfHeaps = (PAGE_SIZE - WOW64_PEB32_LAYOUT_SIZE - sizeof(WOW64INFO)) / sizeof(ULONG);
+        Peb->ProcessHeaps = PtrToUlong(Wow64Info + 1);
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = _SEH2_GetExceptionCode();
+    }
+    _SEH2_END;
+
+    KeDetachProcess();
+
+    if (NT_SUCCESS(Status)) *BasePeb = Peb;
+    return Status;
+}
+#endif
+
 NTSTATUS
 NTAPI
 MmCreateTeb(IN PEPROCESS Process,
             IN PCLIENT_ID ClientId,
             IN PINITIAL_TEB InitialTeb,
+            IN PINITIAL_TEB Wow64InitialTeb OPTIONAL,
+            IN PVOID Wow64CpuArea OPTIONAL,
             OUT PTEB *BaseTeb)
 {
     PTEB Teb;
     NTSTATUS Status = STATUS_SUCCESS;
+    ULONG TebSize = sizeof(TEB);
+    ULONG_PTR HighestAddress = (ULONG_PTR)MM_HIGHEST_VAD_ADDRESS;
+#ifdef BUILD_WOW64_ENABLED
+    /* A WoW64 thread has its TEB32 right after the native TEB, both below 2 GB */
+    const ULONG Teb32Offset = ROUND_TO_PAGES(sizeof(TEB));
+
+    if (Process->Wow64Process)
+    {
+        TebSize = Teb32Offset + ROUND_TO_PAGES(sizeof(TEB32));
+        HighestAddress = MM_HIGHEST_USER_ADDRESS_WOW64;
+    }
+#endif
     *BaseTeb = NULL;
 
     //
@@ -823,7 +963,7 @@ MmCreateTeb(IN PEPROCESS Process,
     //
     // Allocate the TEB
     //
-    Status = MiCreatePebOrTeb(Process, sizeof(TEB), (PULONG_PTR)&Teb);
+    Status = MiCreatePebOrTeb(Process, TebSize, HighestAddress, (PULONG_PTR)&Teb);
     if (!NT_SUCCESS(Status))
     {
         /* Cleanup and exit */
@@ -837,9 +977,9 @@ MmCreateTeb(IN PEPROCESS Process,
     _SEH2_TRY
     {
         //
-        // Initialize the PEB
+        // Initialize the TEB (and the TEB32 of a WoW64 thread)
         //
-        RtlZeroMemory(Teb, sizeof(TEB));
+        RtlZeroMemory(Teb, TebSize);
 
         //
         // Set TIB Data
@@ -891,6 +1031,45 @@ MmCreateTeb(IN PEPROCESS Process,
         //
         Teb->StaticUnicodeString.MaximumLength = sizeof(Teb->StaticUnicodeBuffer);
         Teb->StaticUnicodeString.Buffer = Teb->StaticUnicodeBuffer;
+
+#ifdef BUILD_WOW64_ENABLED
+        if (Process->Wow64Process)
+        {
+            PTEB32 Teb32 = (PTEB32)((PUCHAR)Teb + Teb32Offset);
+
+            /* As on Windows, ExceptionList of the native TEB of a WoW64 thread points to its TEB32 */
+            Teb->NtTib.ExceptionList = (PVOID)Teb32;
+
+            Teb32->NtTib.ExceptionList = PtrToUlong(EXCEPTION_CHAIN_END);
+            Teb32->NtTib.Self = PtrToUlong(Teb32);
+            Teb32->NtTib.Version = 30 << 8;
+            Teb32->ClientId.UniqueProcess = HandleToUlong(ClientId->UniqueProcess);
+            Teb32->ClientId.UniqueThread = HandleToUlong(ClientId->UniqueThread);
+            Teb32->RealClientId = Teb32->ClientId;
+            Teb32->ProcessEnvironmentBlock = PtrToUlong(Process->Wow64Process->Peb);
+            Teb32->CurrentLocale = PsDefaultThreadLocaleId;
+            Teb32->StaticUnicodeString.MaximumLength = sizeof(Teb32->StaticUnicodeBuffer);
+            Teb32->StaticUnicodeString.Buffer = PtrToUlong(Teb32->StaticUnicodeBuffer);
+
+            /* The TEB32 keeps the address of the native TEB in GdiBatchCount */
+            Teb32->GdiBatchCount = PtrToUlong(Teb);
+
+            /* WowTebOffset: how the runtime goes from one TEB to the other */
+            C_ASSERT(FIELD_OFFSET(TEB, WowTebOffset) == WOW64_TEB64_WOWTEBOFFSET_OFFSET);
+            C_ASSERT(FIELD_OFFSET(TEB32, WowTebOffset) == WOW64_TEB32_WOWTEBOFFSET_OFFSET);
+            Teb->WowTebOffset = (LONG)Teb32Offset;
+            Teb32->WowTebOffset = -(LONG)Teb32Offset;
+
+            /* A thread that runs 32-bit code: its 32-bit stack and its CPU area */
+            if (Wow64InitialTeb != NULL)
+            {
+                Teb32->NtTib.StackBase = PtrToUlong(Wow64InitialTeb->StackBase);
+                Teb32->NtTib.StackLimit = PtrToUlong(Wow64InitialTeb->StackLimit);
+                Teb32->DeallocationStack = PtrToUlong(Wow64InitialTeb->AllocatedStackBase);
+            }
+            Teb->TlsSlots[WOW64_TLS_CPURESERVED] = Wow64CpuArea;
+        }
+#endif
     }
     _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
     {
@@ -1012,7 +1191,7 @@ MmInitializeProcessAddressSpace(IN PEPROCESS Process,
 #endif
 
     /* We should have a PDE */
-    ASSERT(Process->Pcb.DirectoryTableBase[0] != 0);
+    ASSERT(Process->Pcb.DirectoryTableBase != 0);
     ASSERT(Process->PdeUpdateNeeded == FALSE);
 
     /* Attach to the process */
@@ -1023,7 +1202,7 @@ MmInitializeProcessAddressSpace(IN PEPROCESS Process,
     Process->AddressSpaceInitialized = 2;
 
     /* Initialize the Addresss Space lock */
-    KeInitializeGuardedMutex(&Process->AddressCreationLock);
+    ExInitializePushLock(&Process->AddressCreationLock);
     Process->Vm.WorkingSetExpansionLinks.Flink = NULL;
 
     /* Initialize AVL tree */
@@ -1045,7 +1224,7 @@ MmInitializeProcessAddressSpace(IN PEPROCESS Process,
     PointerPte = MiAddressToPte(PDE_BASE);
 #endif
     PageFrameNumber = PFN_FROM_PTE(PointerPte);
-    ASSERT(Process->Pcb.DirectoryTableBase[0] == PageFrameNumber * PAGE_SIZE);
+    ASSERT(Process->Pcb.DirectoryTableBase == PageFrameNumber * PAGE_SIZE);
     MiInitializePfn(PageFrameNumber, PointerPte, TRUE);
 
     /* Do the same for hyperspace */
@@ -1053,7 +1232,7 @@ MmInitializeProcessAddressSpace(IN PEPROCESS Process,
     PageFrameNumber = PFN_FROM_PTE(PointerPde);
     MiInitializePfn(PageFrameNumber, (PMMPTE)PointerPde, TRUE);
 #if (_MI_PAGING_LEVELS == 2)
-    ASSERT(Process->Pcb.DirectoryTableBase[1] == PageFrameNumber * PAGE_SIZE);
+    ASSERT(Process->Pcb.DirectoryTableBaseArray[1] == PageFrameNumber * PAGE_SIZE);
 #endif
 
 #if (_MI_PAGING_LEVELS >= 3)
@@ -1061,14 +1240,14 @@ MmInitializeProcessAddressSpace(IN PEPROCESS Process,
     PageFrameNumber = PFN_FROM_PTE(PointerPpe);
     MiInitializePfn(PageFrameNumber, PointerPpe, TRUE);
 #if (_MI_PAGING_LEVELS == 3)
-    ASSERT(Process->Pcb.DirectoryTableBase[1] == PageFrameNumber * PAGE_SIZE);
+    ASSERT(Process->Pcb.DirectoryTableBaseArray[1] == PageFrameNumber * PAGE_SIZE);
 #endif
 #endif
 #if (_MI_PAGING_LEVELS == 4)
     PointerPxe = MiAddressToPxe((PVOID)HYPER_SPACE);
     PageFrameNumber = PFN_FROM_PTE(PointerPxe);
     MiInitializePfn(PageFrameNumber, PointerPxe, TRUE);
-    ASSERT(Process->Pcb.DirectoryTableBase[1] == PageFrameNumber * PAGE_SIZE);
+    ASSERT(Process->Pcb.DirectoryTableBaseArray[1] == PageFrameNumber * PAGE_SIZE);
 #endif
 
     /* Do the same for the Working set list */
@@ -1087,7 +1266,7 @@ MmInitializeProcessAddressSpace(IN PEPROCESS Process,
     MiInitializeWorkingSetList(&Process->Vm);
 
     /* The rule is that the owner process is always in the FLINK of the PDE's PFN entry */
-    Pfn = MiGetPfnEntry(Process->Pcb.DirectoryTableBase[0] >> PAGE_SHIFT);
+    Pfn = MiGetPfnEntry(Process->Pcb.DirectoryTableBase >> PAGE_SHIFT);
     ASSERT(Pfn->u4.PteFrame == MiGetPfnEntryIndex(Pfn));
     ASSERT(Pfn->u1.WsIndex == 0);
     Pfn->u1.Event = (PKEVENT)Process;
@@ -1184,11 +1363,11 @@ MmInitializeHandBuiltProcess(IN PEPROCESS Process,
                              IN PULONG_PTR DirectoryTableBase)
 {
     /* Share the directory base with the idle process */
-    DirectoryTableBase[0] = PsGetCurrentProcess()->Pcb.DirectoryTableBase[0];
-    DirectoryTableBase[1] = PsGetCurrentProcess()->Pcb.DirectoryTableBase[1];
+    DirectoryTableBase[0] = PsGetCurrentProcess()->Pcb.DirectoryTableBase;
+    DirectoryTableBase[1] = PsGetCurrentProcess()->Pcb.DirectoryTableBaseArray[1];
 
     /* Initialize the Addresss Space */
-    KeInitializeGuardedMutex(&Process->AddressCreationLock);
+    ExInitializePushLock(&Process->AddressCreationLock);
     KeInitializeSpinLock(&Process->HyperSpaceLock);
     Process->Vm.WorkingSetExpansionLinks.Flink = NULL;
     ASSERT(Process->VadRoot.NumberGenericTableElements == 0);
@@ -1223,12 +1402,12 @@ MmCreateProcessAddressSpace(IN ULONG MinWs,
     ULONG Color;
 
     /* Make sure we don't already have a page directory setup */
-    ASSERT(Process->Pcb.DirectoryTableBase[0] == 0);
-    ASSERT(Process->Pcb.DirectoryTableBase[1] == 0);
+    ASSERT(Process->Pcb.DirectoryTableBase == 0);
+    ASSERT(Process->Pcb.DirectoryTableBaseArray[1] == 0);
     ASSERT(Process->WorkingSetPage == 0);
 
     /* Choose a process color */
-    Process->NextPageColor = (USHORT)RtlRandom(&MmProcessColorSeed);
+    Process->Vm.NextPageColor = (USHORT)RtlRandom(&MmProcessColorSeed);
 
     /* Setup the hyperspace lock */
     KeInitializeSpinLock(&Process->HyperSpaceLock);
@@ -1504,202 +1683,6 @@ MmDeleteProcessAddressSpace(IN PEPROCESS Process)
         RemoveEntryList(&Process->Vm.WorkingSetExpansionLinks);
     MiReleaseExpansionLock(OldIrql);
 
-    /* Attach-aware diagnostics: PspDeleteProcess often runs foreign-
-     * detached (System cleaning Halo). Without attach, self-map reads show
-     * the EXECUTOR's tables (this misled us for days: the static idx0/idx498
-     * pair was System's, not the victim's!). Attach to the victim when
-     * foreign + passive + unattached + APCs enabled; dump/sweep are
-     * skipped otherwise (they would lie). */
-    PETHREAD DiagThread = PsGetCurrentThread();
-    KAPC_STATE DiagApcState;
-    BOOLEAN DiagAttached = FALSE;
-    BOOLEAN DiagInVictim =
-        (PsGetCurrentProcess() == Process) ||
-        (KeIsAttachedProcess() &&
-         (DiagThread->Tcb.ApcState.Process == (PKPROCESS)&Process->Pcb));
-    if (!DiagInVictim && (KeGetCurrentIrql() == PASSIVE_LEVEL) &&
-        !KeIsAttachedProcess() &&
-        (DiagThread->Tcb.CombinedApcDisable == 0))
-    {
-        KeStackAttachProcess(&Process->Pcb, &DiagApcState);
-        DiagAttached = TRUE;
-        DiagInVictim = TRUE;
-    }
-
-    /* TEMP-DEBUG (teardown table-leak hunt): dump valid user PDEs.
-     * Runs at PASSIVE without locks (diagnostic only; counts may race).
-     * Tables with refs but no covering VAD (or unexpected owners) are
-     * the leak. Placed BEFORE the PFN lock: debug prints must not run
-     * at DISPATCH. */
-    if (DiagInVictim)
-    {
-        ULONG_PTR Va;
-        PPEB Peb = Process->Peb;
-        /* NOTE: never dereference Peb fields here: this can run lazily in a
-         * FOREIGN process context (PspDeleteProcess <- Ob delete <- handle
-         * rundown) after the address space is gone; any user-VA touch
-         * faults (0x7FFD4094 seen). Pointer value only. */
-        DPRINT("PDETBL pid=%lx peb=%p\n", (ULONG)HandleToUlong(Process->UniqueProcessId), Peb);
-        for (Va = 0; Va < (ULONG_PTR)MmHighestUserAddress; Va += 0x400000)
-        {
-            PMMPTE Pte = MiAddressToPte((PVOID)Va);
-            PMMPDE Pde = MiPteToPde(Pte);
-            if (Pde->u.Long != 0)
-            {
-                if (Pde->u.Hard.Valid && !Pde->u.Hard.LargePage)
-                {
-                    PMMPFN PfnT = MiGetPfnEntry(Pde->u.Hard.PageFrameNumber);
-                        ULONG vi;
-                        ULONG ValidPtes = 0;
-                        ULONG_PTR FirstValid = 0;
-                        ULONG ProtoPtes = 0;
-                        ULONG_PTR FirstPteVal = 0;
-                        for (vi = 0; vi < 1024; vi++)
-                        {
-                            PMMPTE Sub = Pte + vi;
-                            if (Sub->u.Hard.Valid)
-                            {
-                                if (!FirstValid)
-                                {
-                                    FirstValid = Va + (vi << PAGE_SHIFT);
-                                    FirstPteVal = Sub->u.Long;
-                                }
-                                if (Sub->u.Hard.Prototype) ProtoPtes++;
-                                ValidPtes++;
-                            }
-                        }
-                        DPRINT("PDETBL pid=%lx idx=%lu va=%08lx share=%u ref=%lu validptes=%lu first=%08lx proto=%lu firstpte=%08lx\n",
-                                (ULONG)HandleToUlong(Process->UniqueProcessId),
-                                (ULONG)(Va >> 22), Va,
-                                (unsigned)PfnT->u2.ShareCount,
-                                (ULONG)PfnT->u3.e2.ReferenceCount,
-                                ValidPtes, FirstValid, ProtoPtes, FirstPteVal);
-                }
-                else
-                {
-                    DPRINT("PDETBL pid=%lx idx=%lu va=%08lx raw=%08lx (large/invalid)\n",
-                            (ULONG)HandleToUlong(Process->UniqueProcessId),
-                            (ULONG)(Va >> 22), Va, Pde->u.Long);
-                }
-            }
-        }
-    }
-    else
-    {
-        DPRINT("PDETBL pid=%lx SKIPPED (not attached to victim)\n",
-                (ULONG)HandleToUlong(Process->UniqueProcessId));
-    }
-
-    /* Safety net (moved here from MmCleanProcessAddressSpace): the VAD
-     * loop can leave valid PTEs with no covering VAD, and LATE mappers
-     * (teardown-time activity on sibling threads) can add more AFTER the
-     * VAD loop ran -- sweeping earlier provably misses them. This is the
-     * latest point where the tables still exist: anything still valid here
-     * has no owner left. Walk per TABLE, no skip-ahead: map paged-out
-     * tables in, drop prototype PTEs directly, let the generic path
-     * handle the rest of each table.
-     * CONTEXT: PspDeleteProcess usually ATTACHES to the victim, so user
-     * tables are reachable even when the executor is a foreign (System)
-     * thread -- PsGetCurrentProcess() == Process is the WRONG test (it
-     * skipped exactly the lazy Halo deletions that need sweeping).
-     * Correct test: executor is victim, or attached TO victim. */
-    {
-        if (DiagInVictim && (KeGetCurrentIrql() == PASSIVE_LEVEL))
-        {
-        ULONG_PTR TblVa;
-        ULONG SweptProto = 0, SweptTables = 0, SweptSkip = 0;
-        KIRQL SweepIrql;
-        /* WS-unsafe lock needs all APCs disabled (miarm.h:1183): the VAD
-         * loop inherits this from its caller, but our attached context
-         * runs fully enabled. Guarded region around the WS usage. */
-        KeEnterGuardedRegion();
-        MiLockProcessWorkingSetUnsafe(Process, DiagThread);
-        for (TblVa = 0; TblVa < (ULONG_PTR)MmHighestUserAddress; TblVa += 0x400000)
-        {
-            PMMPDE Pde = MiPteToPde(MiAddressToPte((PVOID)TblVa));
-            ULONG vi;
-            ULONG HaveLeft = 0;
-            ULONG TableGone = 0;
-            if (!Pde->u.Long)
-                continue;
-            if (!Pde->u.Hard.Valid)
-            {
-                MiMakeSystemAddressValid(MiPteToAddress(Pde), Process);
-                if (!Pde->u.Hard.Valid || Pde->u.Hard.LargePage)
-                {
-                    SweptSkip++;
-                    continue;
-                }
-            }
-            else if (Pde->u.Hard.LargePage)
-            {
-                SweptSkip++;
-                continue;
-            }
-            ULONG ValidHere = 0;
-            for (vi = 0; vi < 1024; vi++)
-            {
-                PMMPTE Sub = MiAddressToPte((PVOID)(TblVa + (vi << PAGE_SHIFT)));
-                if (Sub->u.Hard.Valid) ValidHere++;
-            }
-            if (ValidHere == 0)
-            {
-                /* Empty table the generic path never frees (its free only
-                 * triggers via per-PTE decs hitting 0): free it outright so
-                 * the directory drains. Seen on every TerminateProcess exit
-                 * (debug assert; silent leak in release). */
-                SweepIrql = MiAcquirePfnLock();
-                MiDeletePde(Pde, Process);
-                MiReleasePfnLock(SweepIrql);
-                TableGone = 1;
-                SweptTables++;
-                continue;
-            }
-            SweepIrql = MiAcquirePfnLock();
-            for (vi = 0; vi < 1024; vi++)
-            {
-                PMMPTE Sub = MiAddressToPte((PVOID)(TblVa + (vi << PAGE_SHIFT)));
-                if (Sub->u.Hard.Valid && Sub->u.Hard.Prototype)
-                {
-                    MI_ERASE_PTE(Sub);
-                    SweptProto++;
-                    if (MiDecrementPageTableReferences((PVOID)(TblVa + (vi << PAGE_SHIFT))) == 0)
-                    {
-                        MiDeletePde(Pde, Process);
-                        TableGone = 1;
-                        break;
-                    }
-                }
-                else if (Sub->u.Long != 0)
-                {
-                    HaveLeft = 1;
-                }
-            }
-            MiReleasePfnLock(SweepIrql);
-            if (!TableGone && HaveLeft)
-            {
-                MiDeleteVirtualAddresses(TblVa,
-                                         TblVa | (0x400000 - 1),
-                                         NULL);
-                SweptTables++;
-            }
-        }
-        MiUnlockProcessWorkingSetUnsafe(Process, DiagThread);
-        KeLeaveGuardedRegion();
-        DPRINT("MmDeleteProcessAddressSpace: safety net pid=%lx swept %lu proto, %lu tables, %lu skipped\n",
-                (ULONG)HandleToUlong(Process->UniqueProcessId),
-                SweptProto, SweptTables, SweptSkip);
-    }
-    else
-    {
-        DPRINT("MmDeleteProcessAddressSpace: safety net pid=%lx SKIPPED\n",
-                (ULONG)HandleToUlong(Process->UniqueProcessId));
-    }
-    }
-
-    if (DiagAttached)
-        KeUnstackDetachProcess(&DiagApcState);
-
     /* Acquire the PFN lock */
     OldIrql = MiAcquirePfnLock();
 
@@ -1717,7 +1700,7 @@ MmDeleteProcessAddressSpace(IN PEPROCESS Process)
         ASSERT((Pfn1->u3.e2.ReferenceCount == 0) || (Pfn1->u3.e1.WriteInProgress));
 
         /* Now map hyperspace and its page table */
-        PageFrameIndex = Process->Pcb.DirectoryTableBase[1] >> PAGE_SHIFT;
+        PageFrameIndex = Process->Pcb.DirectoryTableBaseArray[1] >> PAGE_SHIFT;
         Pfn1 = MiGetPfnEntry(PageFrameIndex);
         Pfn2 = MiGetPfnEntry(Pfn1->u4.PteFrame);
 
@@ -1728,7 +1711,7 @@ MmDeleteProcessAddressSpace(IN PEPROCESS Process)
         ASSERT((Pfn1->u3.e2.ReferenceCount == 0) || (Pfn1->u3.e1.WriteInProgress));
 
         /* Finally, nuke the PDE itself */
-        PageFrameIndex = Process->Pcb.DirectoryTableBase[0] >> PAGE_SHIFT;
+        PageFrameIndex = Process->Pcb.DirectoryTableBase >> PAGE_SHIFT;
         Pfn1 = MiGetPfnEntry(PageFrameIndex);
         MI_SET_PFN_DELETED(Pfn1);
         MiDecrementShareCount(Pfn1, PageFrameIndex);
@@ -1750,8 +1733,8 @@ MmDeleteProcessAddressSpace(IN PEPROCESS Process)
     if (Process->Session) MiReleaseProcessReferenceToSessionDataPage(Process->Session);
 
     /* Clear out the PDE pages */
-    Process->Pcb.DirectoryTableBase[0] = 0;
-    Process->Pcb.DirectoryTableBase[1] = 0;
+    Process->Pcb.DirectoryTableBase = 0;
+    Process->Pcb.DirectoryTableBaseArray[1] = 0;
 }
 
 

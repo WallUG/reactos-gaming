@@ -23,10 +23,19 @@ KiContinuePreviousModeUser(
     _Out_ PKTRAP_FRAME TrapFrame)
 {
     CONTEXT LocalContext;
+#ifdef _M_AMD64
+    NTSTATUS Status;
+#endif
 
     /* We'll have to make a copy and probe it */
     ProbeForRead(Context, sizeof(CONTEXT), sizeof(ULONG));
     RtlCopyMemory(&LocalContext, Context, sizeof(CONTEXT));
+
+#ifdef _M_AMD64
+    /* The YMM registers. If they are wrong, nothing changes */
+    Status = KiContinueExtendedState(Context, LocalContext.ContextFlags, UserMode);
+    if (!NT_SUCCESS(Status)) ExRaiseStatus(Status);
+#endif
     Context = &LocalContext;
 
     /* Convert the context into Exception/Trap Frames */
@@ -98,6 +107,10 @@ KiRaiseException(
     CONTEXT LocalContext;
     EXCEPTION_RECORD LocalExceptionRecord;
     ULONG ParameterCount, Size;
+#ifdef _M_AMD64
+    PCONTEXT UserContext = NULL;
+    NTSTATUS Status;
+#endif
 
     /* Check if we need to probe */
     if (PreviousMode != KernelMode)
@@ -121,6 +134,11 @@ KiRaiseException(
                 /* Too large */
                 _SEH2_YIELD(return STATUS_INVALID_PARAMETER);
             }
+
+#ifdef _M_AMD64
+            /* The YMM registers of the context, for a debugger that continues the thread */
+            UserContext = Context;
+#endif
 
             /* Probe the entire parameters now*/
             Size = (sizeof(EXCEPTION_RECORD) -
@@ -146,6 +164,14 @@ KiRaiseException(
         }
         _SEH2_END;
     }
+
+#ifdef _M_AMD64
+    if (UserContext)
+    {
+        Status = KiContinueExtendedState(UserContext, Context->ContextFlags, PreviousMode);
+        if (!NT_SUCCESS(Status)) return Status;
+    }
+#endif
 
     /* Convert the context record */
     KeContextToTrapFrame(Context,
@@ -192,7 +218,7 @@ NtRaiseException(
 
     /* Set exception list */
 #ifdef _M_IX86
-    KeGetPcr()->NtTib.ExceptionList = TrapFrame->ExceptionList;
+    __writefsdword(FIELD_OFFSET(KPCR, NtTib.ExceptionList), (ULONG)TrapFrame->ExceptionList);
 #endif
 
     /* Raise the exception */

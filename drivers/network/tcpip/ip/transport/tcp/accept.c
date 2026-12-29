@@ -38,6 +38,8 @@ NTSTATUS TCPCheckPeerForAccept(PVOID Context,
                                                  &RemoteAddress->Address[0].Address[0].sin_port));
 
     RemoteAddress->Address[0].Address[0].in_addr = ipaddr.addr;
+    RemoteAddress->Address[0].Address[0].sin_port =
+        htons(RemoteAddress->Address[0].Address[0].sin_port);
 
     return Status;
 }

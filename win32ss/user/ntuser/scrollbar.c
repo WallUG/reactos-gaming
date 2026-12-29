@@ -278,7 +278,8 @@ co_IntGetScrollInfo(PWND Window, INT nBar, PSBDATA pSBData, LPSCROLLINFO lpsi)
 
    if (!Window->pSBInfo)
    {
-      ERR("IntGetScrollInfo No window scrollbar info\n");
+      TRACE("IntGetScrollInfo No window scrollbar info\n");
+      EngSetLastError(ERROR_NO_SCROLLBARS);
       return FALSE;
    }
 
@@ -1207,11 +1208,15 @@ NtUserSBGetParms(
 
    _SEH2_TRY
    {
-      ProbeForWrite(lpsi, sizeof(SCROLLINFO), 1);      
-      ProbeForRead(pSBData, sizeof(SBDATA), 1);
-
+      ProbeForWrite(lpsi, sizeof(SCROLLINFO), 1);
       RtlCopyMemory(&psi, lpsi, sizeof(SCROLLINFO));
-      RtlCopyMemory(&SBDataSafe, pSBData, sizeof(SBDATA));
+
+      /* The 32-bit user32 does not see the data of the window and passes NULL */
+      if (pSBData)
+      {
+         ProbeForRead(pSBData, sizeof(SBDATA), 1);
+         RtlCopyMemory(&SBDataSafe, pSBData, sizeof(SBDATA));
+      }
    }
    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
    {
@@ -1225,6 +1230,19 @@ NtUserSBGetParms(
    {
       ERR("NtUserGetScrollInfo Bad window\n");
       goto Exit; // Return FALSE
+   }
+
+   if (!pSBData)
+   {
+      PSBDATA pKernelSBData = NULL;
+
+      if ((fnBar == SB_HORZ || fnBar == SB_VERT) && Window->pSBInfo)
+         pKernelSBData = IntGetSBData(Window, fnBar);
+
+      if (pKernelSBData)
+         SBDataSafe = *pKernelSBData;
+      else
+         RtlZeroMemory(&SBDataSafe, sizeof(SBDataSafe));
    }
 
    UserRefObjectCo(Window, &Ref);

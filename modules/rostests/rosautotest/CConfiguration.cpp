@@ -30,7 +30,7 @@ CConfiguration::CConfiguration()
 
     /* Check if we are running under ReactOS by calling our versionhelper function.
        We cannot use the name of the SystemRoot folder, because bootcdregtest is using "c:\Windows".
-       Note: "IsReactOS()" without "::" would resolve to CConfiguration::IsReactOS(). */
+       Note: "IsReactOS Gaming()" without "::" would resolve to CConfiguration::IsReactOS(). */
     m_IsReactOS = ::IsReactOS();
 
     if(GetEnvironmentVariableW(L"WINETEST_INTERACTIVE", Interactive, _countof(Interactive)))

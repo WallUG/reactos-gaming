@@ -521,18 +521,24 @@ Return Value:
 
     if (TypeOfOpen == VirtualVolumeFile) {
 
+#ifndef __REACTOS__
         LBO DirtyLbo;
         LBO CleanLbo;
+#endif
 
         VBO DirtyVbo;
         VBO StartingDirtyVbo;
 
         ULONG DirtyByteCount;
+#ifndef __REACTOS__
         ULONG CleanByteCount;
+#endif
 
         ULONG WriteLength;
 
+#ifndef __REACTOS__
         BOOLEAN MoreDirtyRuns = TRUE;
+#endif
 
         IO_STATUS_BLOCK RaiseIosb;
 
@@ -570,6 +576,35 @@ Return Value:
 
         NT_ASSERT( (FsRtlNumberOfRunsInLargeMcb( &Vcb->DirtyFatMcb ) & 1) == 0);
 
+#ifdef __REACTOS__
+        //
+        //  DirtyFatMcb can't be trusted here. The original code relies on the
+        //  cache manager not writing pinned data: ours does, so a sector can
+        //  be marked dirty while it is being written, and the mark would be
+        //  removed below. That cluster chain never got to the disk, and
+        //  after a restart its clusters were given to another file.
+        //
+        //  Mm already knows which pages are dirty: write all the FAT sectors in
+        //  them. The first and last page may have other things besides the FAT.
+        //
+
+        DirtyVbo = FatReservedBytes( &Vcb->Bpb );
+        DirtyByteCount = FatBytesPerFat( &Vcb->Bpb );
+
+        StartingDirtyVbo = max( StartingVbo, DirtyVbo );
+        DirtyVbo = min( StartingVbo + ByteCount, DirtyVbo + DirtyByteCount );
+
+        if (StartingDirtyVbo >= DirtyVbo) {
+
+            DebugTrace(0, DEBUG_TRACE_DEBUG_HOOKS,
+                       "No fat sectors in the write range.\n", 0);
+
+            FatCompleteRequest( IrpContext, Irp, STATUS_SUCCESS );
+            return STATUS_SUCCESS;
+        }
+
+        WriteLength = DirtyVbo - StartingDirtyVbo;
+#else
         //
         //  We need to skip over any clean sectors at the start of the write.
         //
@@ -743,6 +778,7 @@ Return Value:
         //
 
         WriteLength = (DirtyVbo + DirtyByteCount) - StartingDirtyVbo;
+#endif
 
         //
         // We must now assume that the write will complete with success,

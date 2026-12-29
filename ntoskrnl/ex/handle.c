@@ -281,7 +281,6 @@ ExpFreeHandleTableEntry(IN PHANDLE_TABLE HandleTable,
                         IN PHANDLE_TABLE_ENTRY HandleTableEntry)
 {
     ULONG OldValue, *Free;
-    ULONG LockIndex;
     PAGED_CODE();
 
     /* Sanity checks */
@@ -294,27 +293,19 @@ ExpFreeHandleTableEntry(IN PHANDLE_TABLE HandleTable,
     /* Mark the handle as free */
     Handle.TagBits = 0;
 
-    /* Check if we're FIFO */
-    if (!HandleTable->StrictFIFO)
-    {
-        /* Select a lock index */
-        LockIndex = Handle.Index % 4;
-
-        /* Select which entry to use */
-        Free = (HandleTable->HandleTableLock[LockIndex].Locked) ?
-                &HandleTable->FirstFree : &HandleTable->LastFree;
-    }
-    else
-    {
-        /* No need to worry about locking, take the last entry */
-        Free = &HandleTable->LastFree;
-    }
+    /*
+     * Always push freed handles onto LastFree so ExpAllocateHandleTableEntry
+     * cannot hit an ABA race on FirstFree while holding HandleTableLock[i].
+     * ExpMoveFreeHandles waits for all HandleTableLock[0..3] readers to drain
+     * before recycling LastFree into FirstFree.
+     */
+    Free = &HandleTable->LastFree;
 
     /* Start value change loop */
     for (;;)
     {
         /* Get the current value and write */
-        OldValue = *Free;
+        OldValue = *(volatile ULONG*)Free;
         HandleTableEntry->NextFreeTableEntry = OldValue;
         if (InterlockedCompareExchange((PLONG)Free, Handle.AsULONG, OldValue) == OldValue)
         {
@@ -693,7 +684,7 @@ ExpAllocateHandleTableEntry(IN PHANDLE_TABLE HandleTable,
     for (;;)
     {
         /* Get the current link */
-        OldValue = HandleTable->FirstFree;
+        OldValue = *(volatile ULONG*)&HandleTable->FirstFree;
         while (!OldValue)
         {
             /* No free entries remain, lock the handle table */
@@ -701,7 +692,7 @@ ExpAllocateHandleTableEntry(IN PHANDLE_TABLE HandleTable,
             ExAcquirePushLockExclusive(&HandleTable->HandleTableLock[0]);
 
             /* Check the value again */
-            OldValue = HandleTable->FirstFree;
+            OldValue = *(volatile ULONG*)&HandleTable->FirstFree;
             if (OldValue)
             {
                 /* Another thread has already created a new level, bail out */
@@ -726,7 +717,7 @@ ExpAllocateHandleTableEntry(IN PHANDLE_TABLE HandleTable,
             /* Unlock the table and get the value now */
             ExReleasePushLockExclusive(&HandleTable->HandleTableLock[0]);
             KeLeaveCriticalRegion();
-            OldValue = HandleTable->FirstFree;
+            OldValue = *(volatile ULONG*)&HandleTable->FirstFree;
 
             /* Check if allocation failed */
             if (!Result)

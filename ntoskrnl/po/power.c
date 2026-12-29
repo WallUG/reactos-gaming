@@ -327,6 +327,54 @@ PopSetSystemPowerStateTraverse(PDEVICE_NODE DeviceNode,
 #endif
 }
 
+static
+NTSTATUS
+PopTraverseDeviceTreePostOrder(
+    _In_ PDEVICE_NODE RootNode,
+    _In_ DEVICETREE_TRAVERSE_ROUTINE Action,
+    _In_ PVOID Context)
+{
+    PDEVICE_NODE Current = RootNode;
+    PDEVICE_NODE Next;
+    NTSTATUS Status = STATUS_SUCCESS;
+
+    while (Current->Child != NULL)
+        Current = Current->Child;
+
+    for (;;)
+    {
+        PDEVICE_NODE NodeToVisit = Current;
+
+        if (Current == RootNode)
+        {
+            Next = NULL;
+        }
+        else if (Current->Sibling != NULL)
+        {
+            Next = Current->Sibling;
+            while (Next->Child != NULL)
+                Next = Next->Child;
+        }
+        else
+        {
+            Next = Current->Parent;
+        }
+
+        ObReferenceObject(NodeToVisit->PhysicalDeviceObject);
+        Status = Action(NodeToVisit, Context);
+        ObDereferenceObject(NodeToVisit->PhysicalDeviceObject);
+        if (!NT_SUCCESS(Status))
+            break;
+
+        if (Next == NULL)
+            break;
+
+        Current = Next;
+    }
+
+    return Status;
+}
+
 NTSTATUS
 NTAPI
 PopSetSystemPowerState(SYSTEM_POWER_STATE PowerState, POWER_ACTION PowerAction)
@@ -358,25 +406,41 @@ PopSetSystemPowerState(SYSTEM_POWER_STATE PowerState, POWER_ACTION PowerAction)
     PowerContext.SystemPowerState = PowerState;
     PowerContext.PowerDevice = Fdo;
 
-    /* Query for system power change */
-    IopInitDeviceTreeTraverseContext(&Context,
-                                     IopRootDeviceNode,
-                                     PopQuerySystemPowerStateTraverse,
-                                     &PowerContext);
-
-    Status = IopTraverseDeviceTree(&Context);
+    /* Query for system power change (bottom-up when powering down, top-down when waking) */
+    if (PowerState != PowerSystemWorking)
+    {
+        Status = PopTraverseDeviceTreePostOrder(IopRootDeviceNode,
+                                                PopQuerySystemPowerStateTraverse,
+                                                &PowerContext);
+    }
+    else
+    {
+        IopInitDeviceTreeTraverseContext(&Context,
+                                         IopRootDeviceNode,
+                                         PopQuerySystemPowerStateTraverse,
+                                         &PowerContext);
+        Status = IopTraverseDeviceTree(&Context);
+    }
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("Query system power state failed; changing state anyway\n");
     }
 
-    /* Set system power change */
-    IopInitDeviceTreeTraverseContext(&Context,
-                                     IopRootDeviceNode,
-                                     PopSetSystemPowerStateTraverse,
-                                     &PowerContext);
-
-    IopTraverseDeviceTree(&Context);
+    /* Set system power change (children before parents when powering down) */
+    if (PowerState != PowerSystemWorking)
+    {
+        PopTraverseDeviceTreePostOrder(IopRootDeviceNode,
+                                       PopSetSystemPowerStateTraverse,
+                                       &PowerContext);
+    }
+    else
+    {
+        IopInitDeviceTreeTraverseContext(&Context,
+                                         IopRootDeviceNode,
+                                         PopSetSystemPowerStateTraverse,
+                                         &PowerContext);
+        IopTraverseDeviceTree(&Context);
+    }
 
     if (!PopAcpiPresent) return STATUS_NOT_IMPLEMENTED;
 
@@ -1001,23 +1065,30 @@ NtPowerInformation(IN POWER_INFORMATION_LEVEL PowerInformationLevel,
         case ProcessorInformation:
         {
             PPROCESSOR_POWER_INFORMATION PowerInformation = (PPROCESSOR_POWER_INFORMATION)OutputBuffer;
+            ULONG MaxCount, Count, i;
 
             if (InputBuffer != NULL)
                 return STATUS_INVALID_PARAMETER;
             if (OutputBufferLength < sizeof(PROCESSOR_POWER_INFORMATION))
                 return STATUS_BUFFER_TOO_SMALL;
 
-            /* FIXME: return structures for all processors */
+            MaxCount = OutputBufferLength / sizeof(PROCESSOR_POWER_INFORMATION);
+            Count = min((ULONG)KeNumberProcessors, MaxCount);
 
             _SEH2_TRY
             {
-                /* FIXME: some values are hardcoded */
-                PowerInformation->Number = 0;
-                PowerInformation->MaxMhz = 1000;
-                PowerInformation->CurrentMhz = KeGetCurrentPrcb()->MHz;
-                PowerInformation->MhzLimit = 1000;
-                PowerInformation->MaxIdleState = 0;
-                PowerInformation->CurrentIdleState = 0;
+                for (i = 0; i < Count; i++)
+                {
+                    PKPRCB Prcb = KiProcessorBlock[i];
+                    ULONG Mhz = (Prcb && Prcb->MHz) ? Prcb->MHz : 1000;
+
+                    PowerInformation[i].Number = i;
+                    PowerInformation[i].MaxMhz = Mhz;
+                    PowerInformation[i].CurrentMhz = Mhz;
+                    PowerInformation[i].MhzLimit = Mhz;
+                    PowerInformation[i].MaxIdleState = 0;
+                    PowerInformation[i].CurrentIdleState = 0;
+                }
 
                 Status = STATUS_SUCCESS;
             }
@@ -1030,11 +1101,45 @@ NtPowerInformation(IN POWER_INFORMATION_LEVEL PowerInformationLevel,
             break;
         }
 
-        default:
-            Status = STATUS_NOT_IMPLEMENTED;
-            DPRINT1("PowerInformationLevel 0x%x is UNIMPLEMENTED! Have a nice day.\n",
-                    PowerInformationLevel);
+        case SystemPowerInformation:
+        {
+            SYSTEM_POWER_INFORMATION PowerInformation;
+
+            if (InputBuffer != NULL)
+                return STATUS_INVALID_PARAMETER;
+            if (OutputBufferLength < sizeof(SYSTEM_POWER_INFORMATION))
+                return STATUS_BUFFER_TOO_SMALL;
+
+            RtlZeroMemory(&PowerInformation, sizeof(PowerInformation));
+
+            _SEH2_TRY
+            {
+                RtlCopyMemory(OutputBuffer, &PowerInformation, sizeof(PowerInformation));
+                Status = STATUS_SUCCESS;
+            }
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            {
+                Status = _SEH2_GetExceptionCode();
+            }
+            _SEH2_END;
+
             break;
+        }
+
+        default:
+        {
+            static ULONG ReportedLevels[4];
+            ULONG Index = (ULONG)PowerInformationLevel;
+
+            Status = STATUS_NOT_IMPLEMENTED;
+            if (Index >= 128 ||
+                !(InterlockedOr((PLONG)&ReportedLevels[Index / 32], 1 << (Index % 32)) & (1 << (Index % 32))))
+            {
+                DPRINT1("PowerInformationLevel 0x%x is UNIMPLEMENTED! Have a nice day.\n",
+                        PowerInformationLevel);
+            }
+            break;
+        }
     }
 
     return Status;

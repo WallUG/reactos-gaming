@@ -10,6 +10,7 @@
 /* INCLUDES *****************************************************************/
 
 #include <ntoskrnl.h>
+#include <ndk/nt6funcs.h>
 #define NDEBUG
 #include <debug.h>
 
@@ -440,6 +441,41 @@ NtQueryIoCompletion(IN  HANDLE IoCompletionHandle,
     return Status;
 }
 
+/* Takes what a completion says out of its packet or its IRP, and frees that */
+static
+VOID
+IopUnpackCompletionEntry(
+    _In_ PLIST_ENTRY ListEntry,
+    _Out_ PVOID *KeyContext,
+    _Out_ PVOID *ApcContext,
+    _Out_ PIO_STATUS_BLOCK IoStatus)
+{
+    PIOP_MINI_COMPLETION_PACKET Packet;
+    PIRP Irp;
+
+    Packet = CONTAINING_RECORD(ListEntry, IOP_MINI_COMPLETION_PACKET, ListEntry);
+
+    /* Check if this is piggybacked on an IRP */
+    if (Packet->PacketType == IopCompletionPacketIrp)
+    {
+        Irp = CONTAINING_RECORD(ListEntry, IRP, Tail.Overlay.ListEntry);
+        *KeyContext = Irp->Tail.CompletionKey;
+        *ApcContext = Irp->Overlay.AsynchronousParameters.UserApcContext;
+        *IoStatus = Irp->IoStatus;
+        IoFreeIrp(Irp);
+    }
+    else
+    {
+        *KeyContext = Packet->KeyContext;
+        *ApcContext = Packet->ApcContext;
+        /* The status is shorter than what it shares its place with */
+        IoStatus->Pointer = NULL;
+        IoStatus->Status = Packet->IoStatus;
+        IoStatus->Information = Packet->IoStatusInformation;
+        IopFreeMiniPacket(Packet);
+    }
+}
+
 NTSTATUS
 NTAPI
 NtRemoveIoCompletion(IN HANDLE IoCompletionHandle,
@@ -450,11 +486,9 @@ NtRemoveIoCompletion(IN HANDLE IoCompletionHandle,
 {
     LARGE_INTEGER SafeTimeout;
     PKQUEUE Queue;
-    PIOP_MINI_COMPLETION_PACKET Packet;
     PLIST_ENTRY ListEntry;
     KPROCESSOR_MODE PreviousMode = ExGetPreviousMode();
     NTSTATUS Status;
-    PIRP Irp;
     PVOID Apc, Key;
     IO_STATUS_BLOCK IoStatus;
     PAGED_CODE();
@@ -507,38 +541,7 @@ NtRemoveIoCompletion(IN HANDLE IoCompletionHandle,
         }
         else
         {
-            /* Get the Packet Data */
-            Packet = CONTAINING_RECORD(ListEntry,
-                                       IOP_MINI_COMPLETION_PACKET,
-                                       ListEntry);
-
-            /* Check if this is piggybacked on an IRP */
-            if (Packet->PacketType == IopCompletionPacketIrp)
-            {
-                /* Get the IRP */
-                Irp = CONTAINING_RECORD(ListEntry,
-                                        IRP,
-                                        Tail.Overlay.ListEntry);
-
-                /* Save values */
-                Key = Irp->Tail.CompletionKey;
-                Apc = Irp->Overlay.AsynchronousParameters.UserApcContext;
-                IoStatus = Irp->IoStatus;
-
-                /* Free the IRP */
-                IoFreeIrp(Irp);
-            }
-            else
-            {
-                /* Save values */
-                Key = Packet->KeyContext;
-                Apc = Packet->ApcContext;
-                IoStatus.Status = Packet->IoStatus;
-                IoStatus.Information = Packet->IoStatusInformation;
-
-                /* Free the packet */
-                IopFreeMiniPacket(Packet);
-            }
+            IopUnpackCompletionEntry(ListEntry, &Key, &Apc, &IoStatus);
 
             /* Enter SEH to write back the values */
             _SEH2_TRY
@@ -561,6 +564,110 @@ NtRemoveIoCompletion(IN HANDLE IoCompletionHandle,
     }
 
     /* Return status */
+    return Status;
+}
+
+/*
+ * Takes up to Count completions of a port, and only waits for the first one.
+ * New in NT 6.0.
+ */
+NTSTATUS
+NTAPI
+NtRemoveIoCompletionEx(
+    _In_ HANDLE IoCompletionHandle,
+    _Out_writes_to_(Count, *NumEntriesRemoved) PFILE_IO_COMPLETION_INFORMATION IoCompletionInformation,
+    _In_ ULONG Count,
+    _Out_ PULONG NumEntriesRemoved,
+    _In_opt_ PLARGE_INTEGER Timeout,
+    _In_ BOOLEAN Alertable)
+{
+    KPROCESSOR_MODE PreviousMode = ExGetPreviousMode();
+    FILE_IO_COMPLETION_INFORMATION Information;
+    LARGE_INTEGER SafeTimeout, NoWait;
+    PLIST_ENTRY ListEntry;
+    PKQUEUE Queue;
+    ULONG Removed;
+    NTSTATUS Status;
+    PAGED_CODE();
+
+    if (Count == 0) return STATUS_INVALID_PARAMETER;
+
+    if (PreviousMode != KernelMode)
+    {
+        _SEH2_TRY
+        {
+            if (Count > MAXULONG_PTR / sizeof(*IoCompletionInformation))
+                ExRaiseStatus(STATUS_INVALID_PARAMETER);
+
+            ProbeForWrite(IoCompletionInformation,
+                          (SIZE_T)Count * sizeof(*IoCompletionInformation),
+                          TYPE_ALIGNMENT(FILE_IO_COMPLETION_INFORMATION));
+            ProbeForWriteUlong(NumEntriesRemoved);
+            if (Timeout)
+            {
+                SafeTimeout = ProbeForReadLargeInteger(Timeout);
+                Timeout = &SafeTimeout;
+            }
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            _SEH2_YIELD(return _SEH2_GetExceptionCode());
+        }
+        _SEH2_END;
+    }
+
+    Status = ObReferenceObjectByHandle(IoCompletionHandle,
+                                       IO_COMPLETION_MODIFY_STATE,
+                                       IoCompletionType,
+                                       PreviousMode,
+                                       (PVOID*)&Queue,
+                                       NULL);
+    if (!NT_SUCCESS(Status)) return Status;
+
+    NoWait.QuadPart = 0;
+    for (Removed = 0; Removed < Count; Removed++)
+    {
+        ListEntry = KiRemoveQueue(Queue,
+                                  PreviousMode,
+                                  Removed ? FALSE : Alertable,
+                                  Removed ? &NoWait : Timeout);
+        if (((NTSTATUS)(ULONG_PTR)ListEntry == STATUS_TIMEOUT) ||
+            ((NTSTATUS)(ULONG_PTR)ListEntry == STATUS_USER_APC) ||
+            ((NTSTATUS)(ULONG_PTR)ListEntry == STATUS_ALERTED))
+        {
+            /* With something to give back, this is a success */
+            if (!Removed) Status = (NTSTATUS)(ULONG_PTR)ListEntry;
+            break;
+        }
+
+        IopUnpackCompletionEntry(ListEntry,
+                                 &Information.KeyContext,
+                                 &Information.ApcContext,
+                                 &Information.IoStatusBlock);
+        _SEH2_TRY
+        {
+            IoCompletionInformation[Removed] = Information;
+        }
+        _SEH2_EXCEPT(ExSystemExceptionFilter())
+        {
+            Status = _SEH2_GetExceptionCode();
+        }
+        _SEH2_END;
+        if (!NT_SUCCESS(Status)) break;
+    }
+
+    ObDereferenceObject(Queue);
+
+    _SEH2_TRY
+    {
+        *NumEntriesRemoved = Removed;
+    }
+    _SEH2_EXCEPT(ExSystemExceptionFilter())
+    {
+        Status = _SEH2_GetExceptionCode();
+    }
+    _SEH2_END;
+
     return Status;
 }
 

@@ -75,7 +75,7 @@ EngAllocUserMem(
 
     Status = ZwAllocateVirtualMemory(NtCurrentProcess(),
                                      &pvBaseAddress,
-                                     0,
+                                     W32kUserZeroBits(PsGetCurrentProcess()),
                                      &cjMemSize,
                                      MEM_COMMIT | MEM_RESERVE,
                                      PAGE_READWRITE);

@@ -20,13 +20,13 @@
     #include <string.h>
 
     // NTDDI_xxx versions we allude to in the library (see psdk/sdkddkver.h)
-    #define NTDDI_WS03SP4                       0x05020400
     #define NTDDI_WIN6                          0x06000000
+    #define NTDDI_VISTASP2                      0x06000200
     #define NTDDI_LONGHORN                      NTDDI_WIN6
     #define NTDDI_VISTA                         NTDDI_WIN6
     #define NTDDI_WIN7                          0x06010000
 
-    #define NTDDI_VERSION   NTDDI_WS03SP4 // This is the ReactOS NT kernel version
+    #define NTDDI_VERSION   NTDDI_VISTASP2 // This is the ReactOS NT kernel version
 
     /* C_ASSERT Definition */
     #define C_ASSERT(expr) extern char (*c_assert(void)) [(expr) ? 1 : -1]
@@ -546,6 +546,23 @@ HvReleaseFreeCellRefArray(
  * Private functions.
  */
 
+/*
+ * The lock of a key does not cover what the keys of a hive share: the free
+ * cells, the blocks and what is dirty. The kernel serializes the changes.
+ */
+#if defined(CMLIB_HOST) || defined(_BLDR_)
+#define HvLockHiveWriter(Hive)      ((void)(Hive))
+#define HvUnlockHiveWriter(Hive)    ((void)(Hive))
+#else
+VOID CMAPI
+HvLockHiveWriter(
+    _In_ PHHIVE RegistryHive);
+
+VOID CMAPI
+HvUnlockHiveWriter(
+    _In_ PHHIVE RegistryHive);
+#endif
+
 PCELL_DATA CMAPI
 HvpGetCellData(
     _In_ PHHIVE Hive,
@@ -886,10 +903,28 @@ CmpRemoveSecurityCellList(
 
 VOID
 NTAPI
+CmpDereferenceSecurityCell(
+    IN PHHIVE Hive,
+    IN HCELL_INDEX SecurityCell
+);
+
+VOID
+NTAPI
 CmpFreeSecurityDescriptor(
     IN PHHIVE Hive,
     IN HCELL_INDEX Cell
 );
+
+/* Only the kernel shares the security of a hive between threads and caches it */
+#if defined(CMLIB_HOST) || defined(_BLDR_)
+#define CmpLockHiveSecurity(Hive)                       ((void)(Hive))
+#define CmpUnlockHiveSecurity(Hive)                     ((void)(Hive))
+#define CmpRemoveFromSecurityCache(Hive, SecurityCell)  ((void)(SecurityCell))
+#else
+VOID NTAPI CmpLockHiveSecurity(IN PHHIVE Hive);
+VOID NTAPI CmpUnlockHiveSecurity(IN PHHIVE Hive);
+VOID NTAPI CmpRemoveFromSecurityCache(IN PHHIVE Hive, IN HCELL_INDEX SecurityCell);
+#endif
 
 /******************************************************************************/
 

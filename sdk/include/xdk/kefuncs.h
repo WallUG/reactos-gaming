@@ -1171,6 +1171,7 @@ $if (_WDMDDK_)
 #if (NTDDI_VERSION >= NTDDI_WS08)
 
 _IRQL_requires_max_(APC_LEVEL)
+NTKERNELAPI
 PVOID
 NTAPI
 KeRegisterProcessorChangeCallback(
@@ -1179,6 +1180,7 @@ KeRegisterProcessorChangeCallback(
   _In_ ULONG Flags);
 
 _IRQL_requires_max_(APC_LEVEL)
+NTKERNELAPI
 VOID
 NTAPI
 KeDeregisterProcessorChangeCallback(
@@ -1331,12 +1333,14 @@ KeRestoreExtendedProcessorState(
   _In_ _Requires_lock_held_(*_Curr_) _Releases_lock_(*_Curr_)
     PXSTATE_SAVE XStateSave);
 
+NTKERNELAPI
 NTSTATUS
 NTAPI
 KeGetProcessorNumberFromIndex(
   _In_ ULONG ProcIndex,
   _Out_ PPROCESSOR_NUMBER ProcNumber);
 
+NTKERNELAPI
 ULONG
 NTAPI
 KeGetProcessorIndexFromNumber(

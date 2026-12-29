@@ -409,6 +409,22 @@ static LRESULT MDISetMenu( HWND hwnd, HMENU hmenuFrame,
 /**********************************************************************
  *            MDIRefreshMenu
  */
+/* A maximized child just created: its system menu and the frame title (LiberNT) */
+void MDI_UpdateMaximizedChildFrame( HWND client, HWND child )
+{
+    MDICLIENTINFO *ci = get_client_info( client );
+
+    if (ci && ci->hwndChildMaximized == child)
+    {
+        HWND frame = GetParent(client);
+
+        if (GetWindowLongW(child, GWL_STYLE) & WS_VISIBLE)
+            MDI_AugmentFrameMenu(frame, child);
+        if (get_client_info(client) != ci) return;
+        MDI_UpdateFrameText(frame, client, TRUE, NULL);
+    }
+}
+
 static LRESULT MDI_RefreshMenu(MDICLIENTINFO *ci)
 {
     UINT i, count, visible, id;

@@ -29,7 +29,7 @@
 @ stdcall AddAuditAccessAceEx(ptr long long long ptr long long)
 @ stdcall AddAuditAccessObjectAce(ptr long long long ptr ptr ptr long long)
 @ stdcall AddUsersToEncryptedFile(wstr ptr)
-@ stdcall AddMandatoryAce(ptr long long long ptr) ntdll.RtlAddMandatoryAce
+@ stdcall AddMandatoryAce(ptr long long long ptr)
 @ stdcall AdjustTokenGroups(long long ptr long ptr ptr)
 @ stdcall AdjustTokenPrivileges(long long ptr long ptr ptr)
 @ stdcall AllocateAndInitializeSid(ptr long long long long long long long long long ptr)
@@ -66,7 +66,7 @@
 @ stdcall CloseEncryptedFileRaw(ptr)
 @ stdcall CloseEventLog(long)
 @ stdcall CloseServiceHandle(long)
-@ stub CloseTrace
+@ stdcall CloseTrace(int64)
 @ stdcall CommandLineFromMsiDescriptor(wstr ptr ptr)
 @ stub ComputeAccessTokenFromCodeAuthzLevel
 @ stdcall ControlService(long long ptr)
@@ -74,14 +74,14 @@
 @ stdcall -version=0x600+ ControlTraceA(double str ptr long) EtwControlTraceA
 @ stdcall -version=0x502 ControlTraceW(double wstr ptr long) ntdll.EtwControlTraceW
 @ stdcall -version=0x600+ ControlTraceW(double wstr ptr long) EtwControlTraceW
-@ stub ConvertAccessToSecurityDescriptorA
-@ stub ConvertAccessToSecurityDescriptorW
+@ stdcall ConvertAccessToSecurityDescriptorA(long str long ptr ptr ptr)
+@ stdcall ConvertAccessToSecurityDescriptorW(long wstr long ptr ptr ptr)
 @ stub ConvertSDToStringSDRootDomainA
 @ stub ConvertSDToStringSDRootDomainW
-@ stub ConvertSecurityDescriptorToAccessA
-@ stub ConvertSecurityDescriptorToAccessNamedA #ConvertSecurityDescriptorToAccessA
-@ stub ConvertSecurityDescriptorToAccessNamedW #ConvertSecurityDescriptorToAccessW
-@ stub ConvertSecurityDescriptorToAccessW
+@ stdcall ConvertSecurityDescriptorToAccessA(ptr ptr str long)
+@ stdcall ConvertSecurityDescriptorToAccessNamedA(ptr ptr ptr long long)
+@ stdcall ConvertSecurityDescriptorToAccessNamedW(ptr wstr ptr long long)
+@ stdcall ConvertSecurityDescriptorToAccessW(ptr ptr wstr long)
 @ stdcall ConvertSecurityDescriptorToStringSecurityDescriptorA(ptr long long ptr ptr)
 @ stdcall ConvertSecurityDescriptorToStringSecurityDescriptorW(ptr long long ptr ptr)
 @ stdcall ConvertSidToStringSidA(ptr ptr)
@@ -225,6 +225,19 @@
 @ stdcall EqualDomainSid(ptr ptr ptr)
 @ stdcall EqualPrefixSid(ptr ptr)
 @ stdcall EqualSid(ptr ptr)
+@ stdcall -version=0x600+ EventActivityIdControl(long ptr) ntdll.EtwEventActivityIdControl
+@ stdcall -version=0x600+ EventEnabled(int64 ptr) ntdll.EtwEventEnabled
+@ stdcall -version=0x600+ EventProviderEnabled(int64 long int64) ntdll.EtwEventProviderEnabled
+@ stdcall -version=0x600+ EventRegister(ptr ptr ptr ptr) ntdll.EtwEventRegister
+@ stdcall -version=0x600+ EventSetInformation(int64 long ptr long) ntdll.EtwEventSetInformation
+@ stdcall -version=0x600+ EventUnregister(int64) ntdll.EtwEventUnregister
+@ stdcall -version=0x600+ EventWrite(int64 ptr long ptr) ntdll.EtwEventWrite
+@ stdcall -version=0x600+ EventWriteEndScenario(int64 ptr long ptr) ntdll.EtwEventWriteEndScenario
+@ stdcall -version=0x600+ EventWriteEx(int64 ptr int64 long ptr ptr long ptr) ntdll.EtwEventWriteEx
+@ stdcall -version=0x600+ EventWriteFull(int64 ptr long ptr ptr long ptr) ntdll.EtwEventWriteFull
+@ stdcall -version=0x600+ EventWriteStartScenario(int64 ptr long ptr) ntdll.EtwEventWriteStartScenario
+@ stdcall -version=0x600+ EventWriteString(int64 long int64 wstr) ntdll.EtwEventWriteString
+@ stdcall -version=0x600+ EventWriteTransfer(int64 ptr ptr ptr long ptr) ntdll.EtwEventWriteTransfer
 @ stdcall FileEncryptionStatusA(str ptr)
 @ stdcall FileEncryptionStatusW(wstr ptr)
 @ stdcall FindFirstFreeAce(ptr ptr)
@@ -236,8 +249,8 @@
 @ stdcall FreeEncryptionCertificateHashList(ptr)
 @ stdcall FreeInheritedFromArray(ptr long ptr)
 @ stdcall FreeSid(ptr)
-@ stub GetAccessPermissionsForObjectA
-@ stub GetAccessPermissionsForObjectW
+@ stdcall GetAccessPermissionsForObjectA(ptr long ptr ptr long)
+@ stdcall GetAccessPermissionsForObjectW(wstr long ptr ptr long)
 @ stdcall GetAce(ptr long ptr)
 @ stdcall GetAclInformation(ptr ptr long long)
 @ stdcall GetAuditedPermissionsFromAclA(ptr ptr ptr ptr)

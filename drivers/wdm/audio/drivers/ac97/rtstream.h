@@ -12,7 +12,7 @@
 
 #include "shared.h"
 
-#if (NTDDI_VERSION >= NTDDI_VISTA)
+#if AC97_USE_WAVERT
 
 //*****************************************************************************
 // Defines
@@ -111,7 +111,7 @@ public:
     );
 };
 
-#endif          // (NTDDI_VERSION >= NTDDI_VISTA)
+#endif          // AC97_USE_WAVERT
 
 #endif          // _RTSTREAM_H_
 

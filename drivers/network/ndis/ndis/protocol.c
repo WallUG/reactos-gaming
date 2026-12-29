@@ -78,6 +78,12 @@ ProSendAndFreePnPEvent(
   {
      AdapterBinding = CONTAINING_RECORD(CurrentEntry, ADAPTER_BINDING, AdapterListEntry);
 
+     if (!AdapterBinding->ProtocolBinding->Chars.PnPEventHandler)
+     {
+         CurrentEntry = CurrentEntry->Flink;
+         continue;
+     }
+
      Status = (*AdapterBinding->ProtocolBinding->Chars.PnPEventHandler)(
       AdapterBinding->NdisOpenBlock.ProtocolBindingContext,
       PnPEvent);
@@ -239,6 +245,61 @@ NdisCompleteUnbindAdapter(
   ExInterlockedRemoveEntryList(&Protocol->ListEntry, &ProtocolListLock);
 }
 
+VOID
+NTAPI
+ndisUnbindProtocolsFromAdapter(
+    IN PLOGICAL_ADAPTER Adapter)
+{
+    KIRQL OldIrql;
+    PLIST_ENTRY Entry;
+    PADAPTER_BINDING Binding;
+    UNBIND_HANDLER UnbindHandler;
+    NDIS_HANDLE ProtocolBindingContext;
+    NDIS_STATUS Status;
+
+    for (;;)
+    {
+        KeAcquireSpinLock(&Adapter->NdisMiniportBlock.Lock, &OldIrql);
+        if (IsListEmpty(&Adapter->ProtocolListHead))
+        {
+            KeReleaseSpinLock(&Adapter->NdisMiniportBlock.Lock, OldIrql);
+            break;
+        }
+        Entry = Adapter->ProtocolListHead.Flink;
+        Binding = CONTAINING_RECORD(Entry, ADAPTER_BINDING, AdapterListEntry);
+        UnbindHandler = Binding->ProtocolBinding->Chars.UnbindAdapterHandler;
+        ProtocolBindingContext = Binding->NdisOpenBlock.ProtocolBindingContext;
+        if (!UnbindHandler)
+        {
+            RemoveEntryList(&Binding->AdapterListEntry);
+            KeReleaseSpinLock(&Adapter->NdisMiniportBlock.Lock, OldIrql);
+            ExInterlockedRemoveEntryList(&Binding->ProtocolListEntry,
+                                         &Binding->ProtocolBinding->Lock);
+            ExFreePool(Binding);
+            continue;
+        }
+        KeReleaseSpinLock(&Adapter->NdisMiniportBlock.Lock, OldIrql);
+
+        Status = NDIS_STATUS_SUCCESS;
+        UnbindHandler(&Status, ProtocolBindingContext, Binding);
+
+        KeAcquireSpinLock(&Adapter->NdisMiniportBlock.Lock, &OldIrql);
+        if (!IsListEmpty(&Adapter->ProtocolListHead) &&
+            Adapter->ProtocolListHead.Flink == Entry)
+        {
+            RemoveEntryList(&Binding->AdapterListEntry);
+            KeReleaseSpinLock(&Adapter->NdisMiniportBlock.Lock, OldIrql);
+            ExInterlockedRemoveEntryList(&Binding->ProtocolListEntry,
+                                         &Binding->ProtocolBinding->Lock);
+            ExFreePool(Binding);
+        }
+        else
+        {
+            KeReleaseSpinLock(&Adapter->NdisMiniportBlock.Lock, OldIrql);
+        }
+    }
+}
+
 NDIS_STATUS
 ProIndicatePacket(
     PLOGICAL_ADAPTER Adapter,
@@ -335,12 +396,7 @@ ProRequest(
   MiniQueueWorkItem(Adapter, NdisWorkItemRequest, NdisRequest, FALSE);
   return NDIS_STATUS_PENDING;
 #else
-  if (MiniIsBusy(Adapter, NdisWorkItemRequest)) {
-      MiniQueueWorkItem(Adapter, NdisWorkItemRequest, NdisRequest, FALSE);
-      return NDIS_STATUS_PENDING;
-  }
-
-  return MiniDoRequest(Adapter, NdisRequest);
+  return MiniQueueOrStartRequest(Adapter, NdisRequest);
 #endif
 }
 
@@ -394,13 +450,12 @@ proSendPacketToMiniport(PLOGICAL_ADAPTER Adapter, PNDIS_PACKET Packet)
 #else
    KIRQL RaiseOldIrql;
    NDIS_STATUS NdisStatus;
+   BOOLEAN Entered;
 
    NDIS_DbgPrint(MAX_TRACE, ("Called.\n"));
 
-   if(MiniIsBusy(Adapter, NdisWorkItemSend)) {
+   if (MiniQueueSendIfBusy(Adapter, Packet)) {
       NDIS_DbgPrint(MID_TRACE, ("Busy: NdisWorkItemSend.\n"));
-
-      MiniQueueWorkItem(Adapter, NdisWorkItemSend, Packet, FALSE);
       return NDIS_STATUS_PENDING;
    }
 
@@ -419,18 +474,22 @@ proSendPacketToMiniport(PLOGICAL_ADAPTER Adapter, PNDIS_PACKET Packet)
         } else {
             /* SendPackets is called at DISPATCH_LEVEL for all serialized miniports */
             KeRaiseIrql(DISPATCH_LEVEL, &RaiseOldIrql);
+            Entered = MiniEnter(Adapter);
             {
                NDIS_DbgPrint(MAX_TRACE, ("Calling miniport's SendPackets handler\n"));
                (*Adapter->NdisMiniportBlock.DriverHandle->MiniportCharacteristics.SendPacketsHandler)(
                 Adapter->NdisMiniportBlock.MiniportAdapterContext, &Packet, 1);
             }
-            KeLowerIrql(RaiseOldIrql);
 
+            /* Queued before the miniport can complete the packets that fill it:
+             * the completion of one of them sends this one */
             NdisStatus = NDIS_GET_PACKET_STATUS(Packet);
             if (NdisStatus == NDIS_STATUS_RESOURCES) {
                 MiniQueueWorkItem(Adapter, NdisWorkItemSend, Packet, TRUE);
                 NdisStatus = NDIS_STATUS_PENDING;
             }
+            MiniLeave(Adapter, Entered);
+            KeLowerIrql(RaiseOldIrql);
         }
 
         if (NdisStatus != NDIS_STATUS_PENDING) {
@@ -448,16 +507,20 @@ proSendPacketToMiniport(PLOGICAL_ADAPTER Adapter, PNDIS_PACKET Packet)
         } else {
             /* Send is called at DISPATCH_LEVEL for all serialized miniports */
             KeRaiseIrql(DISPATCH_LEVEL, &RaiseOldIrql);
+            Entered = MiniEnter(Adapter);
             NDIS_DbgPrint(MAX_TRACE, ("Calling miniport's Send handler\n"));
             NdisStatus = (*Adapter->NdisMiniportBlock.DriverHandle->MiniportCharacteristics.SendHandler)(
                           Adapter->NdisMiniportBlock.MiniportAdapterContext, Packet, Packet->Private.Flags);
             NDIS_DbgPrint(MAX_TRACE, ("back from miniport's send handler\n"));
-            KeLowerIrql(RaiseOldIrql);
 
+            /* Queued before the miniport can complete the packets that fill it:
+             * the completion of one of them sends this one */
             if (NdisStatus == NDIS_STATUS_RESOURCES) {
                 MiniQueueWorkItem(Adapter, NdisWorkItemSend, Packet, TRUE);
                 NdisStatus = NDIS_STATUS_PENDING;
             }
+            MiniLeave(Adapter, Entered);
+            KeLowerIrql(RaiseOldIrql);
         }
 
         if (NdisStatus != NDIS_STATUS_PENDING) {
@@ -525,6 +588,12 @@ ProSend(
         return ProIndicatePacket(Adapter, Packet);
 #endif
     } else {
+        if (Adapter->Ndis6.IsNdis6)
+        {
+            /* NDIS 6 miniport: the packet goes down as a NET_BUFFER_LIST */
+            return Ndis6SendPackets(Adapter, &Packet, 1, FALSE);
+        }
+
         if (Adapter->NdisMiniportBlock.ScatterGatherListSize != 0)
         {
             NDIS_DbgPrint(MID_TRACE, ("Using Scatter/Gather DMA\n"));
@@ -583,7 +652,18 @@ ProSendPackets(
     PLOGICAL_ADAPTER Adapter = AdapterBinding->Adapter;
     KIRQL RaiseOldIrql;
     NDIS_STATUS NdisStatus;
+    BOOLEAN Entered;
     UINT i;
+
+    if (Adapter->Ndis6.IsNdis6)
+    {
+        /* MiniSendComplete finds the binding in Reserved[1], as for ProSend */
+        for (i = 0; i < NumberOfPackets; i++)
+            PacketArray[i]->Reserved[1] = (ULONG_PTR)NdisBindingHandle;
+
+        Ndis6SendPackets(Adapter, PacketArray, NumberOfPackets, TRUE);
+        return;
+    }
 
     if(Adapter->NdisMiniportBlock.DriverHandle->MiniportCharacteristics.SendPacketsHandler)
     {
@@ -596,8 +676,10 @@ ProSendPackets(
        {
           /* SendPackets is called at DISPATCH_LEVEL for all serialized miniports */
           KeRaiseIrql(DISPATCH_LEVEL, &RaiseOldIrql);
+          Entered = MiniEnter(Adapter);
           (*Adapter->NdisMiniportBlock.DriverHandle->MiniportCharacteristics.SendPacketsHandler)(
            Adapter->NdisMiniportBlock.MiniportAdapterContext, PacketArray, NumberOfPackets);
+          MiniLeave(Adapter, Entered);
           KeLowerIrql(RaiseOldIrql);
           for (i = 0; i < NumberOfPackets; i++)
           {
@@ -623,6 +705,7 @@ ProSendPackets(
        {
          /* Send is called at DISPATCH_LEVEL for all serialized miniports */
          KeRaiseIrql(DISPATCH_LEVEL, &RaiseOldIrql);
+         Entered = MiniEnter(Adapter);
          for (i = 0; i < NumberOfPackets; i++)
          {
             NdisStatus = (*Adapter->NdisMiniportBlock.DriverHandle->MiniportCharacteristics.SendHandler)(
@@ -630,6 +713,7 @@ ProSendPackets(
             if (NdisStatus != NDIS_STATUS_PENDING)
                 MiniSendComplete(Adapter, PacketArray[i], NdisStatus);
          }
+         MiniLeave(Adapter, Entered);
          KeLowerIrql(RaiseOldIrql);
        }
      }
@@ -674,6 +758,14 @@ ProTransferData(
                                    0,
                                    BytesTransferred);
         return NDIS_STATUS_SUCCESS;
+    }
+
+    if (Adapter->Ndis6.IsNdis6)
+    {
+        /* NDIS 6 miniports have no MiniportTransferData: only the indicated copy exists */
+        NDIS_DbgPrint(MIN_TRACE, ("TransferData outside a receive indication\n"));
+        *BytesTransferred = 0;
+        return NDIS_STATUS_FAILURE;
     }
 
     ASSERT(Adapter->NdisMiniportBlock.DriverHandle->MiniportCharacteristics.TransferDataHandler);

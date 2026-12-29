@@ -78,6 +78,54 @@ HRESULT WINAPI GetDpiForMonitor(HMONITOR monitor, MONITOR_DPI_TYPE type, UINT *x
     if (GetDpiForMonitorInternal( monitor, type, x, y )) return S_OK;
     return HRESULT_FROM_WIN32( GetLastError() );
 }
+#else
+BOOL WINAPI IsProcessDPIAware(void);
+BOOL WINAPI SetProcessDPIAware(void);
+
+HRESULT WINAPI GetProcessDpiAwareness(HANDLE process, PROCESS_DPI_AWARENESS *value)
+{
+    if (!value)
+        return E_INVALIDARG;
+    if (process && process != GetCurrentProcess() && GetProcessId(process) != GetCurrentProcessId())
+        return E_ACCESSDENIED;
+
+    *value = IsProcessDPIAware() ? PROCESS_SYSTEM_DPI_AWARE : PROCESS_DPI_UNAWARE;
+    return S_OK;
+}
+
+HRESULT WINAPI SetProcessDpiAwareness(PROCESS_DPI_AWARENESS value)
+{
+    if (value < PROCESS_DPI_UNAWARE || value > PROCESS_PER_MONITOR_DPI_AWARE)
+        return E_INVALIDARG;
+    if (IsProcessDPIAware())
+        return E_ACCESSDENIED;
+    if (value == PROCESS_DPI_UNAWARE)
+        return S_OK;
+    if (!SetProcessDPIAware())
+        return HRESULT_FROM_WIN32(GetLastError());
+    return S_OK;
+}
+
+HRESULT WINAPI GetDpiForMonitor(HMONITOR monitor, MONITOR_DPI_TYPE type, UINT *x, UINT *y)
+{
+    HDC hdc;
+
+    if (!x || !y)
+        return E_INVALIDARG;
+    if (!monitor || type < MDT_EFFECTIVE_DPI || type > MDT_RAW_DPI)
+    {
+        *x = *y = 0;
+        return E_INVALIDARG;
+    }
+
+    hdc = GetDC(NULL);
+    if (!hdc)
+        return HRESULT_FROM_WIN32(GetLastError());
+    *x = GetDeviceCaps(hdc, LOGPIXELSX);
+    *y = GetDeviceCaps(hdc, LOGPIXELSY);
+    ReleaseDC(NULL, hdc);
+    return S_OK;
+}
 #endif /* __REACTOS__ */
 
 HRESULT WINAPI GetScaleFactorForMonitor(HMONITOR monitor, DEVICE_SCALE_FACTOR *scale)

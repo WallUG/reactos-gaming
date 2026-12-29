@@ -2816,7 +2816,7 @@ NTSTATUS read_file(fcb* fcb, uint8_t* data, uint64_t start, uint64_t length, ULO
 
     pool_type = fcb->Header.Flags2 & FSRTL_FLAG2_IS_PAGING_FILE ? NonPagedPool : PagedPool;
 
-    le = fcb->extents.Flink;
+    le = extents_scan_start(fcb, start);
 
     last_end = start;
 

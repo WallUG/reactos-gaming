@@ -320,7 +320,9 @@ PDEVOBJ_pSurface(
     {
         /* Call the drivers DrvEnableSurface */
         TRACE("DrvEnableSurface(dhpdev %p)\n", ppdev->dhpdev);
-        DPRINT1("DDITRACE enter DrvEnableSurface dhpdev=%p ppdev=%p\n", ppdev->dhpdev, ppdev);
+        DPRINT1("DDITRACE enter DrvEnableSurface dhpdev=%p ppdev=%p driver='%wZ'\n",
+                ppdev->dhpdev, ppdev,
+                ppdev->pldev->pGdiDriverInfo ? &ppdev->pldev->pGdiDriverInfo->DriverName : NULL);
         hsurf = ppdev->pfn.EnableSurface(ppdev->dhpdev);
         DPRINT1("DDITRACE exit DrvEnableSurface => hsurf %p\n", hsurf);
         TRACE("DrvEnableSurface(dhpdev %p) => hsurf %p\n", ppdev->dhpdev, hsurf);
@@ -477,8 +479,31 @@ PDEVOBJ_Create(
     PPDEVOBJ ppdev, ppdevMatch = NULL;
     PLDEVOBJ pldev;
     PSURFACE pSurface;
+    BOOLEAN bCdd = FALSE;
+    static DEVMODEW dmCdd;
 
     TRACE("PDEVOBJ_Create(%p %p %d)\n", pGraphicsDevice, pdm, ldevtype);
+
+    /* With a WDDM adapter GDI draws on the shadow primary of dxgkrnl,
+     * whatever the display driver of the graphics device is */
+    if (ldevtype == LDEV_DEVICE_DISPLAY && pdm)
+    {
+        ULONG ulWidth, ulHeight, ulBitsPerPel, ulFrequency;
+
+        if (CddQueryShadow(&ulWidth, &ulHeight, &ulBitsPerPel, &ulFrequency))
+        {
+            RtlCopyMemory(&dmCdd, pdm, sizeof(DEVMODEW));
+            dmCdd.dmDriverExtra = 0;
+            dmCdd.dmFields |= DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL | DM_DISPLAYFREQUENCY;
+            dmCdd.dmFields &= ~(DM_PANNINGWIDTH | DM_PANNINGHEIGHT);
+            dmCdd.dmPelsWidth = ulWidth;
+            dmCdd.dmPelsHeight = ulHeight;
+            dmCdd.dmBitsPerPel = ulBitsPerPel;
+            dmCdd.dmDisplayFrequency = ulFrequency;
+            pdm = &dmCdd;
+            bCdd = TRUE;
+        }
+    }
 
     if (ldevtype != LDEV_DEVICE_META)
     {
@@ -519,6 +544,8 @@ PDEVOBJ_Create(
     /* Try to get a display driver */
     if (ldevtype == LDEV_DEVICE_META)
         pldev = LDEVOBJ_pLoadInternal(MultiEnableDriver, ldevtype);
+    else if (bCdd)
+        pldev = LDEVOBJ_pLoadInternal(CddEnableDriver, ldevtype);
     else
         pldev = LDEVOBJ_pLoadDriver(pdm->dmDeviceName, ldevtype);
     if (!pldev)
@@ -566,7 +593,7 @@ PDEVOBJ_Create(
     ppdev->dwAccelerationLevel = dwAccelerationLevel;
 
     /* Copy the function table */
-    if (ldevtype == LDEV_DEVICE_DISPLAY && (dwAccelerationLevel >= 5 ||
+    if (ldevtype == LDEV_DEVICE_DISPLAY && !bCdd && (dwAccelerationLevel >= 5 ||
         pdm->dmFields & (DM_PANNINGWIDTH | DM_PANNINGHEIGHT)))
     {
         ULONG i;
@@ -716,11 +743,28 @@ PDEVOBJ_bSwitchModeUnsafe(
     PPDEVOBJ ppdevTmp;
     PSURFACE pSurface;
     BOOL retval = FALSE;
+    BOOL bCddModeChanged = FALSE;
+    ULONG ulCddWidth = 0, ulCddHeight = 0, ulCddFrequency = 0;
 
     DPRINT1("PDEVOBJ_bSwitchMode, ppdev = %p, pSurface = %p\n", ppdev, ppdev->pSurface);
 
     // Lookup the GraphicsDevice + select DEVMODE
     // pdm = LDEVOBJ_bProbeAndCaptureDevmode(ppdev, pdm);
+
+    /* Si CDD/WDDM esta activo y el modo solicitado difiere de la sombra actual,
+     * pedir a dxgkrnl el VidPn modeset real antes de crear el nuevo PDEV. */
+    if (pdm &&
+        CddQueryShadow(&ulCddWidth, &ulCddHeight, NULL, &ulCddFrequency) &&
+        (pdm->dmPelsWidth != ulCddWidth || pdm->dmPelsHeight != ulCddHeight))
+    {
+        if (!CddSetDisplayMode(pdm->dmPelsWidth, pdm->dmPelsHeight, pdm->dmDisplayFrequency))
+        {
+            DPRINT1("PDEVOBJ_bSwitchMode: CddSetDisplayMode(%lux%lu) failed\n",
+                    pdm->dmPelsWidth, pdm->dmPelsHeight);
+            goto leave;
+        }
+        bCddModeChanged = TRUE;
+    }
 
     /* 1. Temporarily disable the current PDEV and reset video to its default mode */
     if (!PDEVOBJ_bDisableDisplay(ppdev))
@@ -767,6 +811,9 @@ PDEVOBJ_bSwitchModeUnsafe(
     /* Release temp PDEV */
     PDEVOBJ_vRelease(ppdevTmp);
 
+    if (bCddModeChanged)
+        CddReleaseRetiredShadow();
+
     /* Re-initialize DirectDraw data */
     ppdev->pEDDgpl->hDev = (HDEV)ppdev;
     ppdev->pEDDgpl->dhpdev = ppdev->dhpdev;
@@ -785,6 +832,16 @@ leave2:
     PDEVOBJ_vEnableDisplay(ppdev);
 
 leave:
+    if (!retval && bCddModeChanged)
+    {
+        /* La sombra antigua sigue viva porque no se llamo a
+         * CddReleaseRetiredShadow: restaurar el VidPn que el PDEV conserva. */
+        if (!CddSetDisplayMode(ulCddWidth, ulCddHeight, ulCddFrequency))
+        {
+            DPRINT1("PDEVOBJ_bSwitchMode: no se pudo restaurar %lux%lu@%lu\n",
+                    ulCddWidth, ulCddHeight, ulCddFrequency);
+        }
+    }
     DPRINT1("leave, ppdev = %p, pSurface = %p\n", ppdev, ppdev->pSurface);
 
     return retval;
@@ -1183,7 +1240,11 @@ EngGetDriverName(_In_ HDEV hdev)
 
     ASSERT(ppdev);
     ASSERT(ppdev->pldev);
-    ASSERT(ppdev->pldev->pGdiDriverInfo);
+
+    /* An internal driver has no image */
+    if (!ppdev->pldev->pGdiDriverInfo)
+        return L"cdd";
+
     ASSERT(ppdev->pldev->pGdiDriverInfo->DriverName.Buffer);
 
     return ppdev->pldev->pGdiDriverInfo->DriverName.Buffer;

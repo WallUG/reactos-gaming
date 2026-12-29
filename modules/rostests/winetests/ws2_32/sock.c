@@ -7206,7 +7206,7 @@ static void test_write_watch(void)
 #ifdef __REACTOS__
     if (!base)
     {
-        skip("VirtualAlloc(MEM_WRITE_WATCH) is not supported yet on ReactOS\n");
+        skip("VirtualAlloc(MEM_WRITE_WATCH) is not supported yet on ReactOS Gaming\n");
         skip("Skipping tests due to hang. See ROSTESTS-385\n");
         return;
     }
@@ -11826,7 +11826,7 @@ START_TEST( sock )
 #ifdef __REACTOS__
     if (!winetest_interactive)
     {
-        skip("WSPAcceptEx(), WSPConnectEx() and WSPDisconnectEx() are UNIMPLEMENTED on ReactOS\n");
+        skip("WSPAcceptEx(), WSPConnectEx() and WSPDisconnectEx() are UNIMPLEMENTED on ReactOS Gaming\n");
         skip("Skipping tests due to hang. See ROSTESTS-385\n");
     }
     else

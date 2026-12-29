@@ -1,0 +1,39 @@
+LANGUAGE LANG_ITALIAN, SUBLANG_NEUTRAL
+
+STRINGTABLE
+{
+1000, "Aster"
+1001, "Aster"
+}
+
+STRINGTABLE
+{
+2000, "Aster"
+2001, "Aster"
+}
+
+STRINGTABLE
+{
+3000, "Normale"
+3001, "Caratteri grandi"
+3002, "Caratteri molto grandi"
+}
+
+STRINGTABLE
+{
+4000, "Normale"
+4001, "Caratteri grandi"
+4002, "Caratteri molto grandi"
+}
+
+STRINGTABLE
+{
+5000, "Aster"
+5001, "Stile di visualizzazione"
+5002, "ReactOS Project"
+5003, "Aster, an original ReactOS visual style"
+5004, "GPL-3.0-or-later; derived from Modern (2018)"
+5005, "https://reactos.org/"
+5006, "1.0"
+5007, "Aster theme for ReactOS"
+}

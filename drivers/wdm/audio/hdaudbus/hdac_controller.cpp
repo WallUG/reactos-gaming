@@ -75,8 +75,9 @@ NTSTATUS GetHDACapabilities(PFDO_CONTEXT fdoCtx) {
 		"chipset global capabilities = 0x%x\n", gcap);
 
 	fdoCtx->is64BitOK = !!(gcap & 0x1);
+	fdoCtx->isStripingSupported = (((gcap & HDA_GCAP_NSDO) >> 1) > 0);
 	SklHdAudBusPrint(DEBUG_LEVEL_INFO, DBG_INIT,
-		"64 bit OK? %d\n", fdoCtx->is64BitOK);
+		"64 bit OK? %d, striping? %d\n", fdoCtx->is64BitOK, fdoCtx->isStripingSupported);
 
 	fdoCtx->hwVersion = (hda_read8(fdoCtx, VMAJ) << 8) | hda_read8(fdoCtx, VMIN);
 
@@ -250,7 +251,7 @@ NTSTATUS RunSingleHDACmd(PFDO_CONTEXT fdoCtx, ULONG val, ULONG* res) {
 	HDAUDIO_CODEC_TRANSFER transfer = { 0 };
 	transfer.Output.Command = val;
 
-	SklHdAudBusPrint(DEBUG_LEVEL_ERROR, DBG_IOCTL,
+	SklHdAudBusPrint(DEBUG_LEVEL_VERBOSE, DBG_IOCTL,
 		"%s: Called. Command: 0x%x\n", __func__, val);
 
 	NTSTATUS status = SendHDACmds(fdoCtx, 1, &transfer);
@@ -302,7 +303,7 @@ static void HDAFlushRIRB(PFDO_CONTEXT fdoCtx) {
 			response.IsUnsolicitedResponse = 1;
 			response.IsValid = 1;
 
-			SklHdAudBusPrint(DEBUG_LEVEL_ERROR, DBG_IOCTL,
+			SklHdAudBusPrint(DEBUG_LEVEL_VERBOSE, DBG_IOCTL,
 				"Unsol response on 0x%x: 0x%x\n", addr, response.Response);
 
 			PPDO_DEVICE_DATA codec = fdoCtx->codecs[addr];
@@ -322,7 +323,7 @@ static void HDAFlushRIRB(PFDO_CONTEXT fdoCtx) {
 				codecXfer->xfer[0]->Input.Response = rirb.response;
 				codecXfer->xfer[0]->Input.IsValid = 1;
 
-				SklHdAudBusPrint(DEBUG_LEVEL_ERROR, DBG_IOCTL,
+				SklHdAudBusPrint(DEBUG_LEVEL_VERBOSE, DBG_IOCTL,
 					"Got response on 0x%x for 0x%x: 0x%x\n", addr, codecXfer->xfer[0]->Output.Command, rirb.response);
 			}
 			else {

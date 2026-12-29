@@ -301,6 +301,7 @@ typedef struct _DUAL
     ULONG Length;
     PHMAP_DIRECTORY Map;
     PHMAP_ENTRY BlockList; // PHMAP_TABLE SmallDir;
+    ULONG BlockListCapacity; // The entry after these ones is the link to the previous list
     ULONG Guard;
     HCELL_INDEX FreeDisplay[24]; // FREE_DISPLAY FreeDisplay[24];
     ULONG FreeSummary;
@@ -339,6 +340,11 @@ typedef struct _HHIVE
 #endif
     BOOLEAN DirtyFlag;
 #if (NTDDI_VERSION >= NTDDI_VISTA) // NTDDI_LONGHORN
+    /* Windows NT 6.0 has padding here. ReactOS still keeps one log and one
+     * alternate file per hive, so their flags live in it and the members
+     * below stay at their Windows offsets. */
+    BOOLEAN Log:1;
+    BOOLEAN Alternate:1;
     ULONG HvBinHeadersUse;
     ULONG HvFreeCellsUse;
     ULONG HvUsedCellsUse;

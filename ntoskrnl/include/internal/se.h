@@ -53,6 +53,7 @@ typedef struct _OBJECT_TYPE_LIST_INTERNAL
     GUID ObjectTypeGuid;
     USHORT Level;
     ACCESS_CHECK_RIGHTS ObjectAccessRights;
+    ACCESS_MASK UnrestrictedAccessRights;
 } OBJECT_TYPE_LIST_INTERNAL, *POBJECT_TYPE_LIST_INTERNAL;
 
 typedef enum _ACCESS_CHECK_RIGHT_TYPE
@@ -892,6 +893,19 @@ SeFastTraverseCheck(
     _In_ PACCESS_STATE AccessState,
     _In_ ACCESS_MASK DesiredAccess,
     _In_ KPROCESSOR_MODE AccessMode);
+
+//
+// Code integrity functions (NT6_DRIVER_SIGNING)
+//
+NTSTATUS
+NTAPI
+SeValidateDriverImage(
+    _In_ HANDLE FileHandle,
+    _In_ PCUNICODE_STRING FileName);
+
+ULONG
+NTAPI
+SeQueryCodeIntegrityOptions(VOID);
 
 #endif
 

@@ -79,7 +79,10 @@ CmpDoFlushNextHive(_In_  BOOLEAN ForceFlush,
                 /* Do the sync */
                 DPRINT("Flushing: %wZ\n", &CmHive->FileFullPath);
                 DPRINT("Handle: %p\n", CmHive->FileHandles[HFILE_TYPE_PRIMARY]);
-                Status = HvSyncHive(&CmHive->Hive);
+                /* A change made while the hive is written would be taken as written */
+                CmpLockHiveFlusherExclusive(CmHive);
+                Status = HvSyncHive(&CmHive->Hive) ? STATUS_SUCCESS : STATUS_REGISTRY_IO_FAILED;
+                CmpUnlockHiveFlusher(CmHive);
                 if (!NT_SUCCESS(Status))
                 {
                     /* Let them know we failed */
@@ -255,7 +258,15 @@ CmpCmdInit(IN BOOLEAN SetupBoot)
     KeSetTimer(&CmpEnableLazyFlushTimer, DueTime, &CmpEnableLazyFlushDpc);
 
     /* Setup flush variables */
-    CmpNoWrite = CmpMiniNTBoot;
+    /*
+     * In PE mode the hives are not written back to disk, because they only
+     * live in memory. However, a setup boot is a special case: the installer
+     * creates the hives of the system it is installing on the installation
+     * media, so the writes have to be performed. Otherwise the hives are
+     * created empty, the installation reports no error, and the installed
+     * system cannot be booted afterwards (its registry is not readable).
+     */
+    CmpNoWrite = (CmpMiniNTBoot && !SetupBoot);
     CmpWasSetupBoot = SetupBoot;
 
     /* Testing: Force Lazy Flushing */

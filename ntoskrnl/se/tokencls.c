@@ -55,7 +55,84 @@ static const INFORMATION_CLASS_INFO SeTokenInformationClass[] = {
     IQS_SAME(TOKEN_AUDIT_POLICY_INFORMATION, ULONG, ICIF_SET | ICIF_SET_SIZE_VARIABLE),
     /* TokenOrigin */
     IQS_SAME(TOKEN_ORIGIN, ULONG, ICIF_QUERY | ICIF_SET),
+    /* TokenElevationType */
+    IQS_SAME(ULONG, ULONG, ICIF_QUERY),
+    /* TokenLinkedToken */
+    IQS_NONE,
+    /* TokenElevation */
+    IQS_SAME(TOKEN_ELEVATION, ULONG, ICIF_QUERY),
+    /* TokenHasRestrictions */
+    IQS_NONE,
+    /* TokenAccessInformation */
+    IQS_NONE,
+    /* TokenVirtualizationAllowed */
+    IQS_NONE,
+    /* TokenVirtualizationEnabled */
+    IQS_NONE,
+    /* TokenIntegrityLevel */
+    IQS_SAME(TOKEN_MANDATORY_LABEL, ULONG, ICIF_QUERY | ICIF_SET | ICIF_SIZE_VARIABLE),
+    /* TokenUIAccess */
+    IQS_NONE,
+    /* TokenMandatoryPolicy */
+    IQS_NONE,
+    /* TokenLogonSid */
+    IQS_SAME(TOKEN_GROUPS, ULONG, ICIF_QUERY | ICIF_QUERY_SIZE_VARIABLE),
+    /* TokenIsAppContainer */
+    IQS_SAME(ULONG, ULONG, ICIF_QUERY),
+    /* TokenCapabilities */
+    IQS_NONE,
+    /* TokenAppContainerSid */
+    IQS_NONE,
+    /* TokenAppContainerNumber */
+    IQS_NONE,
+    /* TokenUserClaimAttributes */
+    IQS_NONE,
+    /* TokenDeviceClaimAttributes */
+    IQS_NONE,
+    /* TokenRestrictedUserClaimAttributes */
+    IQS_NONE,
+    /* TokenRestrictedDeviceClaimAttributes */
+    IQS_NONE,
+    /* TokenDeviceGroups */
+    IQS_NONE,
+    /* TokenRestrictedDeviceGroups */
+    IQS_NONE,
+    /* TokenSecurityAttributes */
+    IQS_SAME(ULONG, ULONG, ICIF_QUERY | ICIF_QUERY_SIZE_VARIABLE),
 };
+
+typedef struct _SEP_TOKEN_SECURITY_ATTRIBUTES_INFORMATION
+{
+    USHORT Version;
+    USHORT Reserved;
+    ULONG AttributeCount;
+    PVOID Attributes;
+} SEP_TOKEN_SECURITY_ATTRIBUTES_INFORMATION, *PSEP_TOKEN_SECURITY_ATTRIBUTES_INFORMATION;
+
+static
+ULONG
+SepGetTokenIntegrityRid(
+    _In_ PTOKEN Token)
+{
+    ULONG Index;
+
+    if (Token->IntegrityLevelRid)
+        return Token->IntegrityLevelRid;
+
+    if (RtlEqualSid(Token->UserAndGroups[0].Sid, SeLocalSystemSid))
+        return SECURITY_MANDATORY_SYSTEM_RID;
+
+    for (Index = 1; Index < Token->UserAndGroupCount; Index++)
+    {
+        if ((Token->UserAndGroups[Index].Attributes & SE_GROUP_ENABLED) &&
+            RtlEqualSid(Token->UserAndGroups[Index].Sid, SeAliasAdminsSid))
+        {
+            return SECURITY_MANDATORY_HIGH_RID;
+        }
+    }
+
+    return SECURITY_MANDATORY_MEDIUM_RID;
+}
 
 /* PUBLIC FUNCTIONS *****************************************************************/
 
@@ -150,10 +227,10 @@ SeQueryInformationToken(
             PSID Sid;
 
             DPRINT("SeQueryInformationToken(TokenGroups)\n");
-            RequiredLength = sizeof(tg->GroupCount) +
+            RequiredLength = FIELD_OFFSET(TOKEN_GROUPS, Groups) +
                 RtlLengthSidAndAttributes(Token->UserAndGroupCount - 1, &Token->UserAndGroups[1]);
 
-            SidLen = RequiredLength - sizeof(tg->GroupCount) -
+            SidLen = RequiredLength - FIELD_OFFSET(TOKEN_GROUPS, Groups) -
                 ((Token->UserAndGroupCount - 1) * sizeof(SID_AND_ATTRIBUTES));
 
             /* Allocate the output buffer */
@@ -164,7 +241,7 @@ SeQueryInformationToken(
                 break;
             }
 
-            Sid = (PSID)((ULONG_PTR)tg + sizeof(tg->GroupCount) +
+            Sid = (PSID)((ULONG_PTR)tg + FIELD_OFFSET(TOKEN_GROUPS, Groups) +
                          ((Token->UserAndGroupCount - 1) * sizeof(SID_AND_ATTRIBUTES)));
 
             tg->GroupCount = Token->UserAndGroupCount - 1;
@@ -562,16 +639,16 @@ NtQueryInformationToken(
                 PTOKEN_GROUPS tg = (PTOKEN_GROUPS)TokenInformation;
 
                 DPRINT("NtQueryInformationToken(TokenGroups)\n");
-                RequiredLength = sizeof(tg->GroupCount) +
+                RequiredLength = FIELD_OFFSET(TOKEN_GROUPS, Groups) +
                     RtlLengthSidAndAttributes(Token->UserAndGroupCount - 1, &Token->UserAndGroups[1]);
 
                 _SEH2_TRY
                 {
                     if (TokenInformationLength >= RequiredLength)
                     {
-                        ULONG SidLen = RequiredLength - sizeof(tg->GroupCount) -
+                        ULONG SidLen = RequiredLength - FIELD_OFFSET(TOKEN_GROUPS, Groups) -
                             ((Token->UserAndGroupCount - 1) * sizeof(SID_AND_ATTRIBUTES));
-                        PSID Sid = (PSID_AND_ATTRIBUTES)((ULONG_PTR)tg + sizeof(tg->GroupCount) +
+                        PSID Sid = (PSID_AND_ATTRIBUTES)((ULONG_PTR)tg + FIELD_OFFSET(TOKEN_GROUPS, Groups) +
                                                          ((Token->UserAndGroupCount - 1) * sizeof(SID_AND_ATTRIBUTES)));
 
                         tg->GroupCount = Token->UserAndGroupCount - 1;
@@ -988,16 +1065,16 @@ NtQueryInformationToken(
                 PTOKEN_GROUPS tg = (PTOKEN_GROUPS)TokenInformation;
 
                 DPRINT("NtQueryInformationToken(TokenRestrictedSids)\n");
-                RequiredLength = sizeof(tg->GroupCount) +
+                RequiredLength = FIELD_OFFSET(TOKEN_GROUPS, Groups) +
                 RtlLengthSidAndAttributes(Token->RestrictedSidCount, Token->RestrictedSids);
 
                 _SEH2_TRY
                 {
                     if (TokenInformationLength >= RequiredLength)
                     {
-                        ULONG SidLen = RequiredLength - sizeof(tg->GroupCount) -
+                        ULONG SidLen = RequiredLength - FIELD_OFFSET(TOKEN_GROUPS, Groups) -
                             (Token->RestrictedSidCount * sizeof(SID_AND_ATTRIBUTES));
-                        PSID Sid = (PSID)((ULONG_PTR)tg + sizeof(tg->GroupCount) +
+                        PSID Sid = (PSID)((ULONG_PTR)tg + FIELD_OFFSET(TOKEN_GROUPS, Groups) +
                                           (Token->RestrictedSidCount * sizeof(SID_AND_ATTRIBUTES)));
 
                         tg->GroupCount = Token->RestrictedSidCount;
@@ -1037,6 +1114,143 @@ NtQueryInformationToken(
                     /* Buffer size was already verified, no need to check here again */
                     *(PULONG)TokenInformation = IsTokenSandBoxInert;
                     *ReturnLength = sizeof(ULONG);
+                }
+                _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+                {
+                    Status = _SEH2_GetExceptionCode();
+                }
+                _SEH2_END;
+
+                break;
+            }
+
+            case TokenElevationType:
+            case TokenElevation:
+            case TokenIsAppContainer:
+            {
+                ULONG Value;
+
+                if (TokenInformationClass == TokenElevationType)
+                    Value = 1;
+                else if (TokenInformationClass == TokenElevation)
+                    Value = SepGetTokenIntegrityRid(Token) >= SECURITY_MANDATORY_HIGH_RID;
+                else
+                    Value = 0;
+
+                RequiredLength = sizeof(ULONG);
+                _SEH2_TRY
+                {
+                    if (TokenInformationLength >= RequiredLength)
+                        *(PULONG)TokenInformation = Value;
+                    else
+                        Status = STATUS_BUFFER_TOO_SMALL;
+                    *ReturnLength = RequiredLength;
+                }
+                _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+                {
+                    Status = _SEH2_GetExceptionCode();
+                }
+                _SEH2_END;
+                break;
+            }
+
+            case TokenLogonSid:
+            {
+                PTOKEN_GROUPS Groups = (PTOKEN_GROUPS)TokenInformation;
+                ULONG Index;
+
+                for (Index = 1; Index < Token->UserAndGroupCount; Index++)
+                {
+                    if (Token->UserAndGroups[Index].Attributes & SE_GROUP_LOGON_ID)
+                        break;
+                }
+                if (Index >= Token->UserAndGroupCount)
+                {
+                    Status = STATUS_NOT_FOUND;
+                    break;
+                }
+
+                RequiredLength = sizeof(TOKEN_GROUPS) + RtlLengthSid(Token->UserAndGroups[Index].Sid);
+                _SEH2_TRY
+                {
+                    if (TokenInformationLength >= RequiredLength)
+                    {
+                        Groups->GroupCount = 1;
+                        Status = RtlCopySidAndAttributesArray(1,
+                                                              &Token->UserAndGroups[Index],
+                                                              RequiredLength - sizeof(TOKEN_GROUPS),
+                                                              &Groups->Groups[0],
+                                                              (PSID)(Groups + 1),
+                                                              &Unused.PSid,
+                                                              &Unused.Ulong);
+                    }
+                    else
+                    {
+                        Status = STATUS_BUFFER_TOO_SMALL;
+                    }
+                    *ReturnLength = RequiredLength;
+                }
+                _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+                {
+                    Status = _SEH2_GetExceptionCode();
+                }
+                _SEH2_END;
+                break;
+            }
+
+            case TokenSecurityAttributes:
+            {
+                PSEP_TOKEN_SECURITY_ATTRIBUTES_INFORMATION Info = (PSEP_TOKEN_SECURITY_ATTRIBUTES_INFORMATION)TokenInformation;
+
+                RequiredLength = sizeof(SEP_TOKEN_SECURITY_ATTRIBUTES_INFORMATION);
+                _SEH2_TRY
+                {
+                    if (TokenInformationLength >= RequiredLength)
+                    {
+                        Info->Version = 1;
+                        Info->Reserved = 0;
+                        Info->AttributeCount = 0;
+                        Info->Attributes = NULL;
+                    }
+                    else
+                    {
+                        Status = STATUS_BUFFER_TOO_SMALL;
+                    }
+                    *ReturnLength = RequiredLength;
+                }
+                _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+                {
+                    Status = _SEH2_GetExceptionCode();
+                }
+                _SEH2_END;
+                break;
+            }
+
+            case TokenIntegrityLevel:
+            {
+                PTOKEN_MANDATORY_LABEL Label = (PTOKEN_MANDATORY_LABEL)TokenInformation;
+                SID_IDENTIFIER_AUTHORITY MandatoryAuthority = {SECURITY_MANDATORY_LABEL_AUTHORITY};
+                ULONG Rid = SepGetTokenIntegrityRid(Token);
+
+                RequiredLength = sizeof(TOKEN_MANDATORY_LABEL) + RtlLengthRequiredSid(1);
+
+                _SEH2_TRY
+                {
+                    if (TokenInformationLength >= RequiredLength)
+                    {
+                        PSID Sid = (PSID)(Label + 1);
+
+                        RtlInitializeSid(Sid, &MandatoryAuthority, 1);
+                        *RtlSubAuthoritySid(Sid, 0) = Rid;
+                        Label->Label.Sid = Sid;
+                        Label->Label.Attributes = SE_GROUP_INTEGRITY | SE_GROUP_INTEGRITY_ENABLED;
+                    }
+                    else
+                    {
+                        Status = STATUS_BUFFER_TOO_SMALL;
+                    }
+
+                    *ReturnLength = RequiredLength;
                 }
                 _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
                 {
@@ -1467,6 +1681,53 @@ NtSetInformationToken(
                 {
                     Status = STATUS_INFO_LENGTH_MISMATCH;
                 }
+                break;
+            }
+
+            case TokenIntegrityLevel:
+            {
+                SID_IDENTIFIER_AUTHORITY MandatoryAuthority = {SECURITY_MANDATORY_LABEL_AUTHORITY};
+                PSID InputSid = NULL, CapturedSid;
+                ULONG Rid;
+
+                _SEH2_TRY
+                {
+                    InputSid = ((PTOKEN_MANDATORY_LABEL)TokenInformation)->Label.Sid;
+                }
+                _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+                {
+                    Status = _SEH2_GetExceptionCode();
+                    _SEH2_YIELD(goto Cleanup);
+                }
+                _SEH2_END;
+
+                Status = SepCaptureSid(InputSid, PreviousMode, PagedPool, FALSE, &CapturedSid);
+                if (!NT_SUCCESS(Status))
+                    break;
+
+                if (*RtlSubAuthorityCountSid(CapturedSid) != 1 ||
+                    !RtlEqualMemory(RtlIdentifierAuthoritySid(CapturedSid), &MandatoryAuthority, sizeof(MandatoryAuthority)))
+                {
+                    SepReleaseSid(CapturedSid, PreviousMode, FALSE);
+                    Status = STATUS_INVALID_PARAMETER;
+                    break;
+                }
+
+                Rid = *RtlSubAuthoritySid(CapturedSid, 0);
+                SepReleaseSid(CapturedSid, PreviousMode, FALSE);
+
+                SepAcquireTokenLockExclusive(Token);
+                if (Rid > SepGetTokenIntegrityRid(Token) &&
+                    !SeSinglePrivilegeCheck(SeTcbPrivilege, PreviousMode))
+                {
+                    Status = STATUS_PRIVILEGE_NOT_HELD;
+                }
+                else
+                {
+                    Token->IntegrityLevelRid = Rid;
+                    ExAllocateLocallyUniqueId(&Token->ModifiedId);
+                }
+                SepReleaseTokenLock(Token);
                 break;
             }
 

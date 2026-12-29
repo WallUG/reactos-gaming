@@ -103,9 +103,9 @@ C_ASSERT(SYSTEM_PD_SIZE == PAGE_SIZE);
 // Cache flags
 //
 #define PTE_ENABLE_CACHE        0
-#define PTE_DISABLE_CACHE       0x10
-#define PTE_WRITECOMBINED_CACHE 0x10
-#define PTE_PROTECT_MASK        0x612
+#define PTE_DISABLE_CACHE       0x18 /* Index 3 of the PAT, UC */
+#define PTE_WRITECOMBINED_CACHE 0x10 /* Index 2, WC */
+#define PTE_PROTECT_MASK        0x61A
 #elif defined(_M_AMD64)
 //
 // Access Flags
@@ -130,9 +130,9 @@ C_ASSERT(SYSTEM_PD_SIZE == PAGE_SIZE);
 // Cache flags
 //
 #define PTE_ENABLE_CACHE        0x0000000000000000ULL
-#define PTE_DISABLE_CACHE       0x0000000000000010ULL
-#define PTE_WRITECOMBINED_CACHE 0x0000000000000010ULL
-#define PTE_PROTECT_MASK        0x8000000000000612ULL
+#define PTE_DISABLE_CACHE       0x0000000000000018ULL /* Index 3 of the PAT, UC */
+#define PTE_WRITECOMBINED_CACHE 0x0000000000000008ULL /* Index 1 of the PAT */
+#define PTE_PROTECT_MASK        0x800000000000061AULL
 #elif defined(_M_ARM)
 #define PTE_READONLY            0x200
 #define PTE_EXECUTE             0 // Not worrying about NX yet
@@ -234,7 +234,7 @@ extern const ULONG MmProtectToValue[32];
 //
 #define MI_GET_PAGE_COLOR(x)                ((x) & MmSecondaryColorMask)
 #define MI_GET_NEXT_COLOR()                 (MI_GET_PAGE_COLOR(++MmSystemPageColor))
-#define MI_GET_NEXT_PROCESS_COLOR(x)        (MI_GET_PAGE_COLOR(++(x)->NextPageColor))
+#define MI_GET_NEXT_PROCESS_COLOR(x)        (MI_GET_PAGE_COLOR(++(x)->Vm.NextPageColor))
 
 //
 // Prototype PTEs that don't yet have a pagefile association
@@ -730,6 +730,20 @@ BOOLEAN
 MiIsUserPte(PVOID Address)
 {
     return (Address >= (PVOID)PTE_BASE) && (Address <= (PVOID)MiHighestUserPte);
+}
+#endif
+
+#ifdef CONFIG_SMP
+//
+// Flushes the TB of the processors that run the current process, which is enough
+// for its user addresses, its page tables and its hyperspace. The others flush
+// theirs when they switch to it.
+//
+FORCEINLINE
+VOID
+MiFlushProcessTb(VOID)
+{
+    KeFlushEntireTb(TRUE, FALSE);
 }
 #endif
 
@@ -1570,6 +1584,32 @@ MI_GET_PROTOTYPE_PTE_FOR_VPN(IN PMMVAD Vad,
     ProtoPte = Vad->FirstPrototypePte + (Vpn - Vad->StartingVpn);
     ASSERT(ProtoPte <= Vad->LastContiguousPte);
     return ProtoPte;
+}
+
+//
+// A page of a view can only get the accesses that the view was mapped with. A
+// view that copies on write only reads the section.
+//
+FORCEINLINE
+BOOLEAN
+MiIsViewProtectionCompatible(IN ULONG ViewProtection,
+                             IN ULONG NewProtection)
+{
+    /* 1 is to read, 2 to write and 4 to execute */
+    static const UCHAR Access[MM_PROTECT_ACCESS + 1] =
+    {
+        0,          /* MM_ZERO_ACCESS */
+        1,          /* MM_READONLY */
+        1 | 4,      /* MM_EXECUTE */
+        1 | 4,      /* MM_EXECUTE_READ */
+        1 | 2,      /* MM_READWRITE */
+        1,          /* MM_WRITECOPY */
+        1 | 2 | 4,  /* MM_EXECUTE_READWRITE */
+        1 | 4       /* MM_EXECUTE_WRITECOPY */
+    };
+
+    return (Access[NewProtection & MM_PROTECT_ACCESS] &
+            ~Access[ViewProtection & MM_PROTECT_ACCESS]) == 0;
 }
 
 //
@@ -2558,6 +2598,46 @@ MiDeletePde(
 #endif
     }
 #endif
+}
+
+/*
+ * The private pages of user mode are not in the working set list yet, so
+ * Vm.WorkingSetSize does not have them. Count them apart, to tell how much
+ * memory a process really uses. The PFN lock protects the counter.
+ */
+FORCEINLINE
+VOID
+MiChargePrivatePage(
+    _Inout_ PEPROCESS Process,
+    _In_ PMMPTE PointerPte)
+{
+    SIZE_T WorkingSetSize;
+
+    MI_ASSERT_PFN_LOCK_HELD();
+
+    /* The page tables are not counted */
+    if (PointerPte > MiHighestUserPte) return;
+
+    Process->Vm.WorkingSetPrivateSize++;
+    WorkingSetSize = MmGetProcessWorkingSetSize(Process);
+    if (WorkingSetSize > Process->Vm.PeakWorkingSetSize)
+    {
+        Process->Vm.PeakWorkingSetSize = (ULONG)min(WorkingSetSize, MAXULONG);
+    }
+}
+
+FORCEINLINE
+VOID
+MiReturnPrivatePage(
+    _Inout_ PEPROCESS Process,
+    _In_ PMMPTE PointerPte)
+{
+    MI_ASSERT_PFN_LOCK_HELD();
+
+    if (PointerPte > MiHighestUserPte) return;
+
+    ASSERT(Process->Vm.WorkingSetPrivateSize != 0);
+    Process->Vm.WorkingSetPrivateSize--;
 }
 
 /* EOF */

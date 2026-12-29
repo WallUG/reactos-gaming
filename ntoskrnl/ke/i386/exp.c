@@ -1095,6 +1095,12 @@ FASTCALL
 KiSystemFatalException(IN ULONG ExceptionCode,
                        IN PKTRAP_FRAME TrapFrame)
 {
+    /*
+     * Diagnostico del fallo. Se imprime aqui y no en el manejador de
+     * excepciones: desde el manejador, la salida por el puerto serie
+     * rompe el contexto de excepciones y el sistema se queda sin
+     * arrancar.
+     */
     /* Bugcheck the system */
     KeBugCheckWithTf(UNEXPECTED_KERNEL_MODE_TRAP,
                      ExceptionCode,

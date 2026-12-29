@@ -13,7 +13,32 @@
 #define NDEBUG
 #include <debug.h>
 
+/* GLOBALS *******************************************************************/
+
+/* Set when the session manager has run the programs that check the volumes */
+BOOLEAN FsRtlpVolumeStartupApplicationsComplete = FALSE;
+
 /* PUBLIC FUNCTIONS **********************************************************/
+
+/*++
+ * @name FsRtlAreVolumeStartupApplicationsComplete
+ * @implemented
+ *
+ * Tells a file system whether the programs that work on the volumes at boot
+ * (autochk) have finished. Until then, a program that opens a volume to write
+ * to it can let others read it.
+ *
+ * @return TRUE if they have finished, FALSE otherwise
+ *
+ * @remarks Only present in NT 6+.
+ *
+ *--*/
+BOOLEAN
+NTAPI
+FsRtlAreVolumeStartupApplicationsComplete(VOID)
+{
+    return FsRtlpVolumeStartupApplicationsComplete;
+}
 
 /*++
  * @name FsRtlNotifyVolumeEvent
@@ -47,6 +72,15 @@ FsRtlNotifyVolumeEvent(IN PFILE_OBJECT FileObject,
     if (!NT_SUCCESS(Status))
     {
         return Status;
+    }
+
+    /* Newly created or non-PnP volume devices (e.g. during setup partition
+     * creation) may not have a PnP DeviceNode yet; calling
+     * IoReportTargetDeviceChange* on a non-PDO triggers BugCheck 0xCA (0x2). */
+    if (!IopIsValidPhysicalDeviceObject(DeviceObject))
+    {
+        ObDereferenceObject(DeviceObject);
+        return STATUS_SUCCESS;
     }
 
     Status = STATUS_INVALID_PARAMETER;

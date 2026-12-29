@@ -958,6 +958,57 @@ HalpDebugPciDumpBus(IN PBUS_HANDLER BusHandler,
         DbgPrint("\n");
     }
 
+    /*
+     * El registro del ROM de expansion (0x30). Para una tarjeta de display
+     * es donde vive la VBIOS: si el driver propietario no la puede leer,
+     * no inicializa la GPU. Se imprime su contenido (direccion y bit de
+     * habilitacion) para saber si la firmware la ha programado.
+     */
+    if (HeaderType == PCI_DEVICE_TYPE)
+    {
+        ULONG RomRegister = 0;
+
+        HalpReadPCIConfig(BusHandler,
+                          PciSlot,
+                          &RomRegister,
+                          0x30,
+                          sizeof(ULONG));
+
+        if (RomRegister)
+        {
+            DbgPrint("\tExpansion ROM register %08lx (direccion %08lx, %s)",
+                     RomRegister,
+                     RomRegister & 0xFFFFF800,
+                     (RomRegister & 0x2) ? "habilitado" : "deshabilitado");
+            DbgPrint("\n");
+
+            /*
+             * Habilitar el ROM de expansion (bit 1 del registro 0x30). La
+             * firmware deja la direccion puesta pero el bit apagado, y un
+             * driver de display (como el propietario de NVIDIA) necesita
+             * leer la VBIOS de ahi para poder inicializar la GPU: sin esto
+             * se lo lleva por delante y revienta la pila.
+             *
+             * Se hace aqui, en la deteccion, porque es antes de que se
+             * cargue ningun driver: el StartDevice del bus llega tarde
+             * (el DriverEntry del miniport ya se ha ejecutado).
+             */
+            if (!(RomRegister & 0x2) && (RomRegister & 0xFFFFF800))
+            {
+                ULONG Enabled = RomRegister | 0x2;
+
+                HalpWritePCIConfig(BusHandler,
+                                   PciSlot,
+                                   &Enabled,
+                                   0x30,
+                                   sizeof(ULONG));
+
+                DbgPrint("\tExpansion ROM habilitado (%08lx)\n",
+                         Enabled & 0xFFFFF800);
+            }
+        }
+    }
+
     /* Scan addresses */
     Size = 0;
     for (b = 0; b < (HeaderType == PCI_DEVICE_TYPE ? PCI_TYPE0_ADDRESSES : PCI_TYPE1_ADDRESSES); b++)
@@ -1561,6 +1612,23 @@ HalGetBusDataByOffset(IN BUS_DATA_TYPE BusDataType,
                                  Offset,
                                  Length);
 
+    /*
+     * Modo de prueba: el dispositivo de pruebas de QEMU (1b36:0002) se
+     * presenta como una NVIDIA GeForce GT 710 (10de:128b). Asi el driver
+     * propietario se carga y se puede depurar el camino del miniport sin
+     * la GPU de verdad; el resto del espacio de configuracion es el real.
+     */
+    if (BusDataType == PCIConfiguration && Status >= 4 && Offset == 0)
+    {
+        PUSHORT Config = (PUSHORT)Buffer;
+
+        if (Config[0] == 0x1B36)
+        {
+            Config[0] = 0x10DE;
+            Config[1] = 0x128B;
+        }
+    }
+
     /* Dereference the handler and return */
     HalDereferenceBusHandler(Handler);
     return Status;
@@ -1696,6 +1764,18 @@ HalTranslateBusAddress(IN INTERFACE_TYPE InterfaceType,
                                        AddressSpace,
                                        TranslatedAddress);
     }
+}
+
+/* Without ACPI nothing says where the PM timer is */
+CODE_SEG("INIT")
+BOOLEAN
+NTAPI
+HalpGetPmTimer(
+    _Out_ PULONG Port,
+    _Out_ PULONG Mask)
+{
+    *Port = *Mask = 0;
+    return FALSE;
 }
 
 /* EOF */

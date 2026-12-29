@@ -21,6 +21,129 @@ NTSTATUS
 KiConvertToGuiThread(
     VOID);
 
+extern PVOID KeUserPopEntrySListFault;
+extern PVOID KeUserPopEntrySListResume;
+VOID NTAPI ExpInterlockedPopEntrySListFault(VOID);
+VOID NTAPI ExpInterlockedPopEntrySListResume(VOID);
+VOID NTAPI ExpInterlockedPopEntrySListFault16(VOID);
+VOID NTAPI ExpInterlockedPopEntrySListResume16(VOID);
+
+/*
+ * A pop of an S-List reads the Next pointer of the first entry before it knows
+ * whether that entry is still the first one. When another processor popped it
+ * and freed its memory in between, the read faults. The header has changed then
+ * (at least its sequence number), so the pop only needs to start again. See
+ * KiCheckForSListFault in ke/i386/traphdlr.c for the whole explanation.
+ *
+ * Returns TRUE if the trap frame is ready to restart the pop. In any other case
+ * it is a normal page fault, for example of a paged lookaside list whose first
+ * entry is not in memory.
+ */
+BOOLEAN
+NTAPI
+KiCheckForSListFault(
+    _Inout_ PKTRAP_FRAME TrapFrame)
+{
+    ULONG64 Rip = TrapFrame->Rip;
+    ULONG64 Header[2];
+
+    if (!(TrapFrame->SegCs & MODE_MASK))
+    {
+        /* The header is not freed while it is in use, and it was just read */
+        if (Rip == (ULONG64)ExpInterlockedPopEntrySListFault16)
+        {
+            Header[0] = ((volatile ULONG64*)TrapFrame->R8)[0];
+            Header[1] = ((volatile ULONG64*)TrapFrame->R8)[1];
+            if ((Header[0] == TrapFrame->Rax) && (Header[1] == TrapFrame->Rdx))
+                return FALSE;
+
+            TrapFrame->Rdx = Header[1];
+            TrapFrame->Rip = (ULONG64)ExpInterlockedPopEntrySListResume16;
+        }
+        else if (Rip == (ULONG64)ExpInterlockedPopEntrySListFault)
+        {
+            Header[0] = *(volatile ULONG64*)TrapFrame->Rcx;
+            if (Header[0] == TrapFrame->Rax)
+                return FALSE;
+
+            TrapFrame->Rip = (ULONG64)ExpInterlockedPopEntrySListResume;
+        }
+        else
+        {
+            return FALSE;
+        }
+
+        /* The resume points expect the current header in the registers */
+        TrapFrame->Rax = Header[0];
+    }
+    else if ((TrapFrame->SegCs | RPL_MASK) == (KGDT64_R3_CMCODE | RPL_MASK))
+    {
+        /* "mov ebx, [eax]" and "lock cmpxchg8b [ebp]" of the x86 function. There
+           is one per copy of the code, so look at the instructions instead of
+           the address, and only after the cheap checks */
+        static const UCHAR PopCode[] = { 0x8B, 0x18, 0xF0, 0x0F, 0xC7, 0x4D, 0x00 };
+        BOOLEAN Changed = FALSE;
+
+        if (TrapFrame->FaultAddress != (ULONG)TrapFrame->Rax)
+            return FALSE;
+
+        _SEH2_TRY
+        {
+            ProbeForRead((PVOID)Rip, sizeof(PopCode), 1);
+            if (RtlEqualMemory((PVOID)Rip, PopCode, sizeof(PopCode)))
+            {
+                PULONG UserHeader = (PULONG)(ULONG64)(ULONG)TrapFrame->Rbp;
+
+                ProbeForRead(UserHeader, 2 * sizeof(ULONG), sizeof(ULONG));
+                Changed = (UserHeader[0] != (ULONG)TrapFrame->Rax) ||
+                          (UserHeader[1] != (ULONG)TrapFrame->Rdx);
+            }
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            Changed = FALSE;
+        }
+        _SEH2_END;
+
+        if (!Changed)
+            return FALSE;
+
+        /* Skip the read: the exchange fails and loads the current header */
+        TrapFrame->Rip = Rip + 2;
+    }
+    else if ((Rip == (ULONG64)KeUserPopEntrySListFault) && (Rip != 0))
+    {
+        /* ntdll exports the labels of the 16 byte header */
+        _SEH2_TRY
+        {
+            ProbeForRead((PVOID)TrapFrame->R8, sizeof(Header), sizeof(ULONG64));
+            Header[0] = ((volatile ULONG64*)TrapFrame->R8)[0];
+            Header[1] = ((volatile ULONG64*)TrapFrame->R8)[1];
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            /* Not a valid header: the fault is for the program */
+            Header[0] = TrapFrame->Rax;
+            Header[1] = TrapFrame->Rdx;
+        }
+        _SEH2_END;
+
+        if ((Header[0] == TrapFrame->Rax) && (Header[1] == TrapFrame->Rdx))
+            return FALSE;
+
+        TrapFrame->Rax = Header[0];
+        TrapFrame->Rdx = Header[1];
+        TrapFrame->Rip = (ULONG64)KeUserPopEntrySListResume;
+    }
+    else
+    {
+        return FALSE;
+    }
+
+    KeGetCurrentThread()->SListFaultCount++;
+    return TRUE;
+}
+
 _Requires_lock_not_held_(Prcb->PrcbLock)
 VOID
 NTAPI
@@ -57,26 +180,45 @@ KiDpcInterruptHandler(VOID)
     }
     else if (Prcb->NextThread)
     {
+#ifdef CONFIG_SMP
+        /* The PRCB lock is taken at SYNCH_LEVEL */
+        KfRaiseIrql(SYNCH_LEVEL);
+#endif
+
         /* Acquire the PRCB lock */
         KiAcquirePrcbLock(Prcb);
 
-        /* Capture current thread data */
+        /* Capture current thread data. Another processor may have taken the
+           next thread away before we had the lock. */
         OldThread = Prcb->CurrentThread;
         NewThread = Prcb->NextThread;
+        if (NewThread)
+        {
+            /* Nobody can switch to the old thread until we have left it */
+            KiSetThreadSwapBusy(OldThread);
 
-        /* Set new thread data */
-        Prcb->NextThread = NULL;
-        Prcb->CurrentThread = NewThread;
+            /* Set new thread data */
+            Prcb->NextThread = NULL;
+            Prcb->CurrentThread = NewThread;
 
-        /* The thread is now running */
-        NewThread->State = Running;
-        OldThread->WaitReason = WrDispatchInt;
+            /* The thread is now running */
+            NewThread->State = Running;
+            OldThread->WaitReason = WrDispatchInt;
 
-        /* Make the old thread ready */
-        KxQueueReadyThread(OldThread, Prcb);
+            /* Make the old thread ready */
+            KxQueueReadyThread(OldThread, Prcb);
 
-        /* Swap to the new thread */
-        KiSwapContext(APC_LEVEL, OldThread);
+            /* Swap to the new thread */
+            KiSwapContext(APC_LEVEL, OldThread);
+        }
+        else
+        {
+            KiReleasePrcbLock(Prcb);
+        }
+
+#ifdef CONFIG_SMP
+        KeLowerIrql(DISPATCH_LEVEL);
+#endif
     }
 
     /* Disable interrupts and go back to old irql */
@@ -135,17 +277,16 @@ NtSyscallFailure(void)
 
 PVOID
 KiSystemCallHandler(
-    VOID)
+    _Inout_ PKTRAP_FRAME TrapFrame)
 {
-    PKTRAP_FRAME TrapFrame;
     PKSERVICE_TABLE_DESCRIPTOR DescriptorTable;
     PKTHREAD Thread;
     PULONG64 KernelParams, UserParams;
     ULONG ServiceNumber, TableIndex, Count;
     ULONG64 UserRsp;
 
-    /* Get a pointer to the trap frame */
-    TrapFrame = (PKTRAP_FRAME)((PULONG64)_AddressOfReturnAddress() + 1 + MAX_SYSCALL_PARAMS);
+    /* trap.S pasa el marco explicitamente: la intrinseca del compilador no es
+     * fiable con el prologo personalizado de KiSystemCallEntry64. */
 
     /* Increase system call count */
     __addgsdword(FIELD_OFFSET(KIPCR, Prcb.KeSystemCalls), 1);
@@ -201,14 +342,15 @@ KiSystemCallHandler(
     }
 
     /* Get descriptor table */
-    DescriptorTable = &((PKSERVICE_TABLE_DESCRIPTOR)Thread->ServiceTable)[TableIndex];
+    DescriptorTable = KiIsGuiThread(Thread) ? KeServiceDescriptorTableShadow : KeServiceDescriptorTable;
+    DescriptorTable += TableIndex;
 
     /* Validate the system call number */
     if (ServiceNumber >= DescriptorTable->Limit)
     {
         /* Check if this is a GUI call and this is not a GUI thread yet */
         if ((TableIndex == WIN32K_SERVICE_INDEX) &&
-            (Thread->ServiceTable == KeServiceDescriptorTable))
+            !KiIsGuiThread(Thread))
         {
             /* Convert this thread to a GUI thread.
                It is invalid to change the stack in the middle of a C function,

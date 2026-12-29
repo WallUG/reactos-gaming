@@ -92,7 +92,8 @@ PortClsPnp(
             Status = DeviceExt->StartDevice(DeviceObject, Irp, resource_list);
             if (!NT_SUCCESS(Status))
             {
-                DPRINT("StartDevice returned a failure code [0x%8x]\n", Status);
+                DPRINT1("PortCls: StartDevice returned a failure code [0x%08lx]\n", Status);
+                resource_list->Release();
                 Irp->IoStatus.Status = Status;
                 IoCompleteRequest(Irp, IO_NO_INCREMENT);
                 return Status;
@@ -135,6 +136,16 @@ PortClsPnp(
 
             return PcCompleteIrp(DeviceObject, Irp, Status);
 
+        case IRP_MN_QUERY_REMOVE_DEVICE:
+        case IRP_MN_CANCEL_REMOVE_DEVICE:
+        case IRP_MN_QUERY_STOP_DEVICE:
+        case IRP_MN_CANCEL_STOP_DEVICE:
+        case IRP_MN_STOP_DEVICE:
+        case IRP_MN_SURPRISE_REMOVAL:
+            Irp->IoStatus.Status = STATUS_SUCCESS;
+            IoSkipCurrentIrpStackLocation(Irp);
+            return IoCallDriver(DeviceExt->PrevDeviceObject, Irp);
+
         case IRP_MN_QUERY_INTERFACE:
             DPRINT("IRP_MN_QUERY_INTERFACE\n");
             Status = PcForwardIrpSynchronous(DeviceObject, Irp);
@@ -157,10 +168,9 @@ PortClsPnp(
             return PcCompleteIrp(DeviceObject, Irp, Status);
     }
 
-    DPRINT("unhandled function %u\n", IoStack->MinorFunction);
-    Status = Irp->IoStatus.Status;
-    IoCompleteRequest(Irp, IO_NO_INCREMENT);
-    return Status;
+    DPRINT("forwarding unhandled PnP minor function %u\n", IoStack->MinorFunction);
+    IoSkipCurrentIrpStackLocation(Irp);
+    return IoCallDriver(DeviceExt->PrevDeviceObject, Irp);
 }
 
 VOID
@@ -231,24 +241,9 @@ PortClsPower(
         // request for device power state
         if (DeviceExtension->DevicePowerState == IoStack->Parameters.Power.State.DeviceState)
         {
-            // nothing has changed
-            if (IoStack->MinorFunction == IRP_MN_QUERY_POWER)
-            {
-                // only forward query requests; we can forget about them
-                PoStartNextPowerIrp(Irp);
-                IoSkipCurrentIrpStackLocation(Irp);
-                return PoCallDriver(DeviceExtension->PrevDeviceObject, Irp);
-            }
-
-            // start next power irp
             PoStartNextPowerIrp(Irp);
-
-            // complete request
-            Irp->IoStatus.Status = Status;
-            IoCompleteRequest(Irp, IO_NO_INCREMENT);
-
-            // done
-            return Status;
+            IoSkipCurrentIrpStackLocation(Irp);
+            return PoCallDriver(DeviceExtension->PrevDeviceObject, Irp);
         }
 
         if (IoStack->MinorFunction == IRP_MN_QUERY_POWER)
@@ -277,28 +272,37 @@ PortClsPower(
         }
         else
         {
-            // set power state
             PowerState = IoStack->Parameters.Power.State;
-            PoSetPowerState(DeviceObject, DevicePowerState, PowerState);
-
-            // check if there is a registered adapter power management
-            if (DeviceExtension->AdapterPowerManagement)
+            if (PowerState.DeviceState == PowerDeviceD0)
             {
-                // notify of a power change state
-                DeviceExtension->AdapterPowerManagement->PowerChangeState(PowerState);
+                Status = PcForwardIrpSynchronous(DeviceObject, Irp);
+                if (NT_SUCCESS(Status))
+                {
+                    if (DeviceExtension->AdapterPowerManagement)
+                    {
+                        DeviceExtension->AdapterPowerManagement->PowerChangeState(PowerState);
+                    }
+                    DeviceExtension->DevicePowerState = PowerState.DeviceState;
+                    PoSetPowerState(DeviceObject, DevicePowerState, PowerState);
+                }
+                PoStartNextPowerIrp(Irp);
+                Irp->IoStatus.Status = Status;
+                IoCompleteRequest(Irp, IO_NO_INCREMENT);
+                return Status;
             }
+            else
+            {
+                PoSetPowerState(DeviceObject, DevicePowerState, PowerState);
+                if (DeviceExtension->AdapterPowerManagement)
+                {
+                    DeviceExtension->AdapterPowerManagement->PowerChangeState(PowerState);
+                }
+                DeviceExtension->DevicePowerState = PowerState.DeviceState;
 
-            // FIXME call all registered IPowerNotify interfaces via ISubdevice interface
-
-            // store new power state
-            DeviceExtension->DevicePowerState = IoStack->Parameters.Power.State.DeviceState;
-
-            // complete request
-            Irp->IoStatus.Status = Status;
-            IoCompleteRequest(Irp, IO_NO_INCREMENT);
-
-            // done
-            return Status;
+                PoStartNextPowerIrp(Irp);
+                IoSkipCurrentIrpStackLocation(Irp);
+                return PoCallDriver(DeviceExtension->PrevDeviceObject, Irp);
+            }
         }
     }
     else

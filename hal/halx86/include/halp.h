@@ -242,11 +242,20 @@ DECLSPEC_NORETURN VOID FASTCALL HalpDispatchInterrupt2ndEntry(IN PKTRAP_FRAME Tr
 /* profil.c */
 extern BOOLEAN HalpProfilingStopped;
 
+/* madt.c */
+extern ULONG HalpPicVectorRedirect[16];
+extern UCHAR HalpPicPolarity[16];
+extern UCHAR HalpPicTrigger[16];
+
 /* timer.c */
 CODE_SEG("INIT") VOID NTAPI HalpInitializeClock(VOID);
 VOID __cdecl HalpClockInterrupt(VOID);
 VOID __cdecl HalpClockIpi(VOID);
 VOID __cdecl HalpProfileInterrupt(VOID);
+#ifndef _M_AMD64
+VOID __cdecl HalpSpuriousInterrupt(VOID);
+VOID __cdecl HalpIpiInterrupt(VOID);
+#endif
 
 typedef struct _HALP_ROLLOVER
 {
@@ -635,3 +644,10 @@ extern IDTUsageFlags HalpIDTUsageFlags[MAXIMUM_IDTVECTOR+1];
 
 extern BOOLEAN HalBootViaEfi;
 extern const USHORT HalpBuildType;
+extern ULONG HalpStallScaleFactor;
+
+BOOLEAN
+NTAPI
+HalpGetPmTimer(
+    _Out_ PULONG Port,
+    _Out_ PULONG Mask);

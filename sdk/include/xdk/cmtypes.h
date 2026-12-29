@@ -18,6 +18,7 @@ typedef int CM_RESOURCE_TYPE;
 #define CmResourceTypeDevicePrivate     129
 #define CmResourceTypePcCardConfig      130
 #define CmResourceTypeMfCardConfig      131
+#define CmResourceTypeConnection        132
 
 /* KEY_VALUE_Xxx.Type */
 #define REG_NONE                           0
@@ -124,6 +125,9 @@ typedef int CM_RESOURCE_TYPE;
 #define REG_NOTIFY_CHANGE_LAST_SET      (0x00000004L)
 #define REG_NOTIFY_CHANGE_SECURITY      (0x00000008L)
 
+/* The watch goes on when the thread that asked for it ends */
+#define REG_NOTIFY_THREAD_AGNOSTIC      (0x10000000L)
+
 #define REG_LEGAL_CHANGE_FILTER                 \
                 (REG_NOTIFY_CHANGE_NAME          |\
                  REG_NOTIFY_CHANGE_ATTRIBUTES    |\
@@ -215,6 +219,16 @@ typedef struct _CM_PARTIAL_RESOURCE_DESCRIPTOR {
       PHYSICAL_ADDRESS Start;
       ULONG Length64;
     } Memory64;
+#endif
+#if (NTDDI_VERSION >= NTDDI_WIN8)
+    struct {
+      UCHAR Class;
+      UCHAR Type;
+      UCHAR Reserved1;
+      UCHAR Reserved2;
+      ULONG IdLowPart;
+      ULONG IdHighPart;
+    } Connection;
 #endif
   } u;
 } CM_PARTIAL_RESOURCE_DESCRIPTOR, *PCM_PARTIAL_RESOURCE_DESCRIPTOR;
@@ -621,7 +635,7 @@ typedef struct _KEY_WRITE_TIME_INFORMATION {
   LARGE_INTEGER LastWriteTime;
 } KEY_WRITE_TIME_INFORMATION, *PKEY_WRITE_TIME_INFORMATION;
 
-#if (NTDDI_VERSION < NTDDI_VISTA)
+#if (NTDDI_VERSION < NTDDI_VISTA) || defined(__REACTOS__)
 typedef struct _KEY_USER_FLAGS_INFORMATION {
     ULONG   UserFlags;
 } KEY_USER_FLAGS_INFORMATION, *PKEY_USER_FLAGS_INFORMATION;

@@ -78,7 +78,7 @@ BOOLEAN ChewCreate(VOID (*Worker)(PVOID), PVOID WorkerContext)
         Item->WorkerContext = WorkerContext;
         ExInterlockedInsertTailList(&WorkQueue, &Item->Entry, &WorkQueueLock);
         KeClearEvent(&WorkQueueClear);
-        IoQueueWorkItem(Item->WorkItem, ChewWorkItem, DelayedWorkQueue, Item);
+        IoQueueWorkItem(Item->WorkItem, ChewWorkItem, CriticalWorkQueue, Item);
 
         return TRUE;
     }

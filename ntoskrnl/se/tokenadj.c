@@ -12,6 +12,15 @@
 #define NDEBUG
 #include <debug.h>
 
+/* PRIVATE TYPES **************************************************************/
+
+/* A change that a call is about to make in a token */
+typedef struct _SEP_TOKEN_CHANGE
+{
+    ULONG Index;
+    ULONG Attributes;
+} SEP_TOKEN_CHANGE, *PSEP_TOKEN_CHANGE;
+
 /* PRIVATE FUNCTIONS *********************************************************/
 
 /**
@@ -163,242 +172,6 @@ SepAdjustPrivileges(
     /* Check if we missed some */
     if (!DisableAllPrivileges && (PrivilegeCount < NewStateCount))
     {
-        return STATUS_NOT_ALL_ASSIGNED;
-    }
-
-    return STATUS_SUCCESS;
-}
-
-/**
- * @brief
- * Private routine that iterates over the groups of an
- * access token to be adjusted as per on request by the
- * caller, where a group can be enabled or disabled.
- *
- * @param[in] Token
- * Access token where its groups are to be enabled or disabled.
- *
- * @param[in] NewState
- * A list of groups with new state attributes to be assigned to
- * the token.
- *
- * @param[in] NewStateCount
- * The captured count number of groups in the list.
- *
- * @param[in] ApplyChanges
- * If set to FALSE, the function will only iterate over the token's
- * groups without performing any kind of modification. If set to TRUE,
- * the changes will be applied immediately when the function has done
- * looping the groups.
- *
- * @param[in] ResetToDefaultStates
- * The function will reset the groups in an access token to default
- * states if set to TRUE. In such scenario the function ignores
- * NewState outright. Otherwise if set to FALSE, the function will
- * use NewState to assign the newly attributes to adjust the token's
- * groups. SE_GROUP_ENABLED_BY_DEFAULT is a flag indicator that is used
- * for such purpose.
- *
- * @param[out] ChangesMade
- * Returns TRUE if changes to token's groups have been made, otherwise
- * FALSE is returned. Bear in mind such changes aren't always deterministic.
- * See remarks for further details.
- *
- * @param[out] PreviousGroupsState
- * If requested by the caller, the function will return the previous state
- * of groups in an access token prior taking action on adjusting the token.
- * This is a UM (user mode) pointer and it's prone to raise exceptions
- * if such pointer address is not valid.
- *
- * @param[out] ChangedGroups
- * Returns the total number of changed groups in an access token. This
- * argument could also indicate the number of groups to be changed if
- * the calling thread hasn't chosen to apply the changes yet. A number
- * of 0 indicates no groups have been or to be changed because the groups'
- * attributes in a token are the same as the ones from NewState given by
- * the caller.
- *
- * @return
- * STATUS_SUCCESS is returned if the function has successfully completed
- * the operation of adjusting groups in a token. STATUS_CANT_DISABLE_MANDATORY
- * is returned if there was an attempt to disable a mandatory group which is
- * not possible. STATUS_CANT_ENABLE_DENY_ONLY is returned if there was an attempt
- * to enable a "use for Deny only" group which is not allowed, that is, a restricted
- * group. STATUS_NOT_ALL_ASSIGNED is returned if not all the groups are actually
- * assigned to the token.
- *
- * @remarks
- * Token groups adjusting can be judged to be deterministic or not based on the
- * NT status code value. That is, STATUS_SUCCESS indicates the function not only
- * has iterated over the whole groups in a token, it also has applied the changes
- * thoroughly without impediment and the results perfectly match with the request
- * desired by the caller. In this situation the condition is deemed deterministic.
- * In a different situation however, if the status code was STATUS_NOT_ALL_ASSIGNED,
- * the function would still continue looping the groups in a token and apply the
- * changes whenever possible where the respective groups actually exist in the
- * token. This kind of situation is deemed as indeterministic.
- * For STATUS_CANT_DISABLE_MANDATORY and STATUS_CANT_ENABLE_DENY_ONLY the scenario
- * is even more indeterministic as the iteration of groups comes to a halt thus
- * leaving all other possible groups to be adjusted.
- */
-static
-NTSTATUS
-SepAdjustGroups(
-    _In_ PTOKEN Token,
-    _In_opt_ PSID_AND_ATTRIBUTES NewState,
-    _In_ ULONG NewStateCount,
-    _In_ BOOLEAN ApplyChanges,
-    _In_ BOOLEAN ResetToDefaultStates,
-    _Out_ PBOOLEAN ChangesMade,
-    _Out_opt_ PTOKEN_GROUPS PreviousGroupsState,
-    _Out_ PULONG ChangedGroups)
-{
-    ULONG GroupsInToken, GroupsInList;
-    ULONG ChangeCount, GroupsCount, NewAttributes;
-
-    PAGED_CODE();
-
-    /* Ensure that the token we get is valid */
-    ASSERT(Token);
-
-    /* Initialize the counters and begin the work */
-    *ChangesMade = FALSE;
-    GroupsCount = 0;
-    ChangeCount = 0;
-
-    /* Begin looping all the groups in the token */
-    for (GroupsInToken = 0; GroupsInToken < Token->UserAndGroupCount; GroupsInToken++)
-    {
-        /* Does the caller want to reset groups to default states? */
-        if (ResetToDefaultStates)
-        {
-            /*
-             * SE_GROUP_ENABLED_BY_DEFAULT is a special indicator that informs us
-             * if a certain group has been enabled by default or not. In case
-             * a group is enabled by default but it is not currently enabled then
-             * at that point we must enable it back by default. For now just
-             * assign the respective SE_GROUP_ENABLED attribute as we'll do the
-             * eventual work later.
-             */
-            if ((Token->UserAndGroups[GroupsInToken].Attributes & SE_GROUP_ENABLED_BY_DEFAULT) &&
-                (Token->UserAndGroups[GroupsInToken].Attributes & SE_GROUP_ENABLED) == 0)
-            {
-                NewAttributes = Token->UserAndGroups[GroupsInToken].Attributes |= SE_GROUP_ENABLED;
-            }
-
-            /*
-             * Unlike the case above, a group that hasn't been enabled by
-             * default but it's currently enabled then we must disable
-             * it back.
-             */
-            if ((Token->UserAndGroups[GroupsInToken].Attributes & SE_GROUP_ENABLED_BY_DEFAULT) == 0 &&
-                (Token->UserAndGroups[GroupsInToken].Attributes & SE_GROUP_ENABLED))
-            {
-                NewAttributes = Token->UserAndGroups[GroupsInToken].Attributes & ~SE_GROUP_ENABLED;
-            }
-        }
-        else
-        {
-            /* Loop the provided groups in the list then */
-            for (GroupsInList = 0; GroupsInList < NewStateCount; GroupsInList++)
-            {
-                /* Does this group exist in the token? */
-                if (RtlEqualSid(&Token->UserAndGroups[GroupsInToken].Sid,
-                                &NewState[GroupsInList].Sid))
-                {
-                    /*
-                     * This is the group that we're looking for.
-                     * However, it could be that the group is a
-                     * mandatory group which we are not allowed
-                     * and cannot disable it.
-                     */
-                    if ((Token->UserAndGroups[GroupsInToken].Attributes & SE_GROUP_MANDATORY) &&
-                        (NewState[GroupsInList].Attributes & SE_GROUP_ENABLED) == 0)
-                    {
-                        /* It is mandatory, forget about this group */
-                        DPRINT1("SepAdjustGroups(): The SID group is mandatory!\n");
-                        return STATUS_CANT_DISABLE_MANDATORY;
-                    }
-
-                    /*
-                     * We've to ensure that apart the group mustn't be
-                     * mandatory, it mustn't be a restricted group as
-                     * well. That is, the group is marked with
-                     * SE_GROUP_USE_FOR_DENY_ONLY flag and no one
-                     * can enable it because it's for "deny" use only.
-                     */
-                    if ((Token->UserAndGroups[GroupsInToken].Attributes & SE_GROUP_USE_FOR_DENY_ONLY) &&
-                        (NewState[GroupsInList].Attributes & SE_GROUP_ENABLED))
-                    {
-                        /* This group is restricted, forget about it */
-                        DPRINT1("SepAdjustGroups(): The SID group is for use deny only!\n");
-                        return STATUS_CANT_ENABLE_DENY_ONLY;
-                    }
-
-                    /* Copy the attributes and stop searching */
-                    NewAttributes = NewState[GroupsInList].Attributes;
-                    NewAttributes &= SE_GROUP_ENABLED;
-                    NewAttributes = Token->UserAndGroups[GroupsInToken].Attributes & ~SE_GROUP_ENABLED;
-                    break;
-                }
-
-                /* Did we find the specific group we wanted? */
-                if (GroupsInList == NewStateCount)
-                {
-                    /* We didn't, continue with the next token's group */
-                    continue;
-                }
-            }
-
-            /* Count the group that we found it */
-            GroupsCount++;
-
-            /* Does the token have the same attributes as the caller requested them? */
-            if (Token->UserAndGroups[GroupsInToken].Attributes != NewAttributes)
-            {
-                /*
-                 * No, then it's time to make some adjustment to the
-                 * token's groups. Does the caller want the previous states
-                 * of groups?
-                 */
-                if (PreviousGroupsState != NULL)
-                {
-                    PreviousGroupsState->Groups[ChangeCount] = Token->UserAndGroups[GroupsInToken];
-                }
-
-                /* Time to apply the changes now? */
-                if (ApplyChanges)
-                {
-                    /* The caller gave us consent, apply and report that we made changes! */
-                    Token->UserAndGroups[GroupsInToken].Attributes = NewAttributes;
-                    *ChangesMade = TRUE;
-                }
-
-                /* Increment the count change */
-                ChangeCount++;
-            }
-        }
-    }
-
-    /* Report the number of previous saved groups */
-    if (PreviousGroupsState != NULL)
-    {
-        PreviousGroupsState->GroupCount = ChangeCount;
-    }
-
-    /* Report the number of changed groups */
-    *ChangedGroups = ChangeCount;
-
-    /* Did we miss some groups? */
-    if (!ResetToDefaultStates && (GroupsCount < NewStateCount))
-    {
-        /*
-         * If we're at this stage then we are in a situation
-         * where the adjust changes done to token's groups is
-         * not deterministic as the caller might have wanted
-         * as per NewState parameter.
-         */
-        DPRINT1("SepAdjustGroups(): The token hasn't all the groups assigned!\n");
         return STATUS_NOT_ALL_ASSIGNED;
     }
 
@@ -695,94 +468,248 @@ NTAPI
 NtAdjustGroupsToken(
     _In_ HANDLE TokenHandle,
     _In_ BOOLEAN ResetToDefault,
-    _In_ PTOKEN_GROUPS NewState,
-    _In_ ULONG BufferLength,
-    _Out_writes_bytes_to_opt_(BufferLength, *ReturnLength)
-    PTOKEN_GROUPS PreviousState,
+    _In_opt_ PTOKEN_GROUPS NewState,
+    _In_opt_ ULONG BufferLength,
+    _Out_writes_bytes_to_opt_(BufferLength, *ReturnLength) PTOKEN_GROUPS PreviousState,
     _When_(PreviousState != NULL, _Out_) PULONG ReturnLength)
 {
-    PTOKEN Token;
-    NTSTATUS Status;
-    KPROCESSOR_MODE PreviousMode;
-    ULONG ChangeCount, RequiredLength;
-    ULONG CapturedCount = 0;
+    KPROCESSOR_MODE PreviousMode = ExGetPreviousMode();
+    ACCESS_MASK Required = TOKEN_ADJUST_GROUPS;
+    PSID_AND_ATTRIBUTES Request = NULL;
+    PSEP_TOKEN_CHANGE Changes = NULL;
+    BOOLEAN AllAssigned = TRUE;
+    NTSTATUS Status = STATUS_SUCCESS;
     ULONG CapturedLength = 0;
-    ULONG NewStateSize = 0;
-    PSID_AND_ATTRIBUTES CapturedGroups = NULL;
-    BOOLEAN ChangesMade = FALSE;
+    ULONG RequestCount = 0;
+    ULONG ChangeCount = 0;
+    ULONG SidsLength = 0;
+    ULONG MaxChanges;
+    ULONG Needed;
+    ULONG Index;
+    ULONG Entry;
+    PTOKEN Token;
+    PUCHAR Cursor;
 
     PAGED_CODE();
 
-    /*
-     * If the caller doesn't want to reset the groups of an
-     * access token to default states then at least we must
-     * expect a list of groups to be adjusted based on NewState
-     * parameter. Otherwise bail out because the caller has
-     * no idea what they're doing.
-     */
-    if (!ResetToDefault && !NewState)
-    {
-        DPRINT1("NtAdjustGroupsToken(): The caller hasn't provided any list of groups to adjust!\n");
-        return STATUS_INVALID_PARAMETER;
-    }
+    if (!ResetToDefault && NewState == NULL) return STATUS_INVALID_PARAMETER;
 
-    PreviousMode = ExGetPreviousMode();
+    if (PreviousState != NULL) Required |= TOKEN_QUERY;
 
     if (PreviousMode != KernelMode)
     {
         _SEH2_TRY
         {
-            /* Probe NewState */
-            if (!ResetToDefault)
-            {
-                /* Probe the header */
-                ProbeForRead(NewState, sizeof(*NewState), sizeof(ULONG));
-
-                CapturedCount = NewState->GroupCount;
-                NewStateSize = FIELD_OFFSET(TOKEN_GROUPS, Groups[CapturedCount]);
-
-                ProbeForRead(NewState, NewStateSize, sizeof(ULONG));
-            }
-
             if (PreviousState != NULL)
             {
-                ProbeForWrite(PreviousState, BufferLength, sizeof(ULONG));
-                ProbeForWrite(ReturnLength, sizeof(*ReturnLength), sizeof(ULONG));
+                ProbeForWrite(PreviousState,
+                              BufferLength,
+                              TYPE_ALIGNMENT(TOKEN_GROUPS));
+            }
+
+            if (ReturnLength != NULL) ProbeForWriteUlong(ReturnLength);
+
+            if (!ResetToDefault)
+            {
+                ProbeForRead(NewState,
+                             FIELD_OFFSET(TOKEN_GROUPS, Groups),
+                             TYPE_ALIGNMENT(TOKEN_GROUPS));
+                RequestCount = NewState->GroupCount;
             }
         }
         _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
         {
-            /* Return the exception code */
-            _SEH2_YIELD(return _SEH2_GetExceptionCode());
+            Status = _SEH2_GetExceptionCode();
         }
         _SEH2_END;
+
+        if (!NT_SUCCESS(Status)) return Status;
     }
-    else
+    else if (!ResetToDefault)
     {
-        /*
-         * We're calling directly from the kernel, just retrieve
-         * the number count of captured groups outright.
-         */
-        if (!ResetToDefault)
+        RequestCount = NewState->GroupCount;
+    }
+
+    Status = ObReferenceObjectByHandle(TokenHandle,
+                                       Required,
+                                       SeTokenObjectType,
+                                       PreviousMode,
+                                       (PVOID *)&Token,
+                                       NULL);
+    if (!NT_SUCCESS(Status)) return Status;
+
+    if (!ResetToDefault && RequestCount != 0)
+    {
+        /* The identifiers arrive as pointers into the caller's memory, so the
+         * whole array is taken out of it before the token is touched */
+        Status = SeCaptureSidAndAttributesArray(NewState->Groups,
+                                                RequestCount,
+                                                PreviousMode,
+                                                NULL,
+                                                0,
+                                                PagedPool,
+                                                TRUE,
+                                                &Request,
+                                                &CapturedLength);
+        if (!NT_SUCCESS(Status))
         {
-            CapturedCount = NewState->GroupCount;
+            ObDereferenceObject(Token);
+            return Status;
         }
     }
 
-    /* Time to capture the NewState list */
-    if (!ResetToDefault)
+    SepAcquireTokenLockExclusive(Token);
+
+    /* Entry zero is the user, so at most everything after it can change */
+    MaxChanges = ResetToDefault ? Token->UserAndGroupCount : RequestCount;
+    if (MaxChanges != 0)
+    {
+        Changes = ExAllocatePoolWithTag(PagedPool,
+                                        (SIZE_T)MaxChanges * sizeof(SEP_TOKEN_CHANGE),
+                                        TAG_SE);
+        if (Changes == NULL)
+        {
+            SepReleaseTokenLock(Token);
+            if (Request != NULL)
+                SeReleaseSidAndAttributesArray(Request, PreviousMode, TRUE);
+            ObDereferenceObject(Token);
+            return STATUS_INSUFFICIENT_RESOURCES;
+        }
+    }
+
+    if (ResetToDefault)
+    {
+        for (Index = 1; Index < Token->UserAndGroupCount; Index++)
+        {
+            ULONG Attributes = Token->UserAndGroups[Index].Attributes;
+            ULONG Wanted = Attributes & ~SE_GROUP_ENABLED;
+
+            if ((Attributes & SE_GROUP_ENABLED_BY_DEFAULT) &&
+                !(Attributes & SE_GROUP_USE_FOR_DENY_ONLY))
+            {
+                Wanted |= SE_GROUP_ENABLED;
+            }
+
+            if (Wanted == Attributes) continue;
+
+            Changes[ChangeCount].Index = Index;
+            Changes[ChangeCount].Attributes = Wanted;
+            ChangeCount++;
+        }
+    }
+    else
+    {
+        for (Entry = 0; Entry < RequestCount; Entry++)
+        {
+            BOOLEAN Found = FALSE;
+
+            for (Index = 1; Index < Token->UserAndGroupCount; Index++)
+            {
+                ULONG Attributes = Token->UserAndGroups[Index].Attributes;
+
+                if (!RtlEqualSid(Token->UserAndGroups[Index].Sid,
+                                 Request[Entry].Sid))
+                {
+                    continue;
+                }
+
+                Found = TRUE;
+
+                /* A group the token must always carry cannot be turned off */
+                if ((Attributes & SE_GROUP_MANDATORY) &&
+                    !(Request[Entry].Attributes & SE_GROUP_ENABLED))
+                {
+                    SepReleaseTokenLock(Token);
+                    ExFreePoolWithTag(Changes, TAG_SE);
+                    SeReleaseSidAndAttributesArray(Request, PreviousMode, TRUE);
+                    ObDereferenceObject(Token);
+                    return STATUS_CANT_DISABLE_MANDATORY;
+                }
+
+                if ((Attributes & SE_GROUP_USE_FOR_DENY_ONLY) &&
+                    (Request[Entry].Attributes & SE_GROUP_ENABLED))
+                {
+                    SepReleaseTokenLock(Token);
+                    ExFreePoolWithTag(Changes, TAG_SE);
+                    SeReleaseSidAndAttributesArray(Request, PreviousMode, TRUE);
+                    ObDereferenceObject(Token);
+                    return STATUS_CANT_ENABLE_DENY_ONLY;
+                }
+
+                Changes[ChangeCount].Index = Index;
+
+                if (Request[Entry].Attributes & SE_GROUP_ENABLED)
+                    Changes[ChangeCount].Attributes = Attributes | SE_GROUP_ENABLED;
+                else
+                    Changes[ChangeCount].Attributes = Attributes & ~SE_GROUP_ENABLED;
+
+                ChangeCount++;
+                break;
+            }
+
+            if (!Found) AllAssigned = FALSE;
+        }
+    }
+
+    /* The answer carries the identifiers themselves, not pointers into the
+     * token, so it needs room for them after the array */
+    for (Index = 0; Index < ChangeCount; Index++)
+    {
+        SidsLength += (ULONG)RtlLengthSid(
+            Token->UserAndGroups[Changes[Index].Index].Sid);
+    }
+
+    Needed = (ULONG)(FIELD_OFFSET(TOKEN_GROUPS, Groups) +
+                     (SIZE_T)ChangeCount * sizeof(SID_AND_ATTRIBUTES) +
+                     SidsLength);
+
+    if (PreviousState != NULL && BufferLength < Needed)
+    {
+        SepReleaseTokenLock(Token);
+
+        if (Changes != NULL) ExFreePoolWithTag(Changes, TAG_SE);
+        if (Request != NULL)
+            SeReleaseSidAndAttributesArray(Request, PreviousMode, TRUE);
+        ObDereferenceObject(Token);
+
+        if (ReturnLength != NULL)
+        {
+            _SEH2_TRY
+            {
+                *ReturnLength = Needed;
+            }
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            {
+            }
+            _SEH2_END;
+        }
+
+        return STATUS_BUFFER_TOO_SMALL;
+    }
+
+    if (PreviousState != NULL)
     {
         _SEH2_TRY
         {
-            Status = SeCaptureSidAndAttributesArray(NewState->Groups,
-                                                    CapturedCount,
-                                                    PreviousMode,
-                                                    NULL,
-                                                    0,
-                                                    PagedPool,
-                                                    TRUE,
-                                                    &CapturedGroups,
-                                                    &CapturedLength);
+            PreviousState->GroupCount = ChangeCount;
+
+            Cursor = (PUCHAR)PreviousState +
+                     FIELD_OFFSET(TOKEN_GROUPS, Groups) +
+                     (SIZE_T)ChangeCount * sizeof(SID_AND_ATTRIBUTES);
+
+            for (Index = 0; Index < ChangeCount; Index++)
+            {
+                PSID_AND_ATTRIBUTES Group =
+                    &Token->UserAndGroups[Changes[Index].Index];
+                ULONG Length = (ULONG)RtlLengthSid(Group->Sid);
+
+                RtlCopyMemory(Cursor, Group->Sid, Length);
+
+                PreviousState->Groups[Index].Sid = (PSID)Cursor;
+                PreviousState->Groups[Index].Attributes = Group->Attributes;
+
+                Cursor += Length;
+            }
         }
         _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
         {
@@ -792,119 +719,46 @@ NtAdjustGroupsToken(
 
         if (!NT_SUCCESS(Status))
         {
-            DPRINT1("NtAdjustGroupsToken(): Failed to capture the NewState list of groups (Status 0x%lx)\n", Status);
+            SepReleaseTokenLock(Token);
+            if (Changes != NULL) ExFreePoolWithTag(Changes, TAG_SE);
+            if (Request != NULL)
+                SeReleaseSidAndAttributesArray(Request, PreviousMode, TRUE);
+            ObDereferenceObject(Token);
             return Status;
         }
     }
 
-    /* Time to reference the token */
-    Status = ObReferenceObjectByHandle(TokenHandle,
-                                       TOKEN_ADJUST_GROUPS | (PreviousState != NULL ? TOKEN_QUERY : 0),
-                                       SeTokenObjectType,
-                                       PreviousMode,
-                                       (PVOID*)&Token,
-                                       NULL);
-    if (!NT_SUCCESS(Status))
+    for (Index = 0; Index < ChangeCount; Index++)
     {
-        /* We couldn't reference the access token, bail out */
-        DPRINT1("NtAdjustGroupsToken(): Failed to reference the token (Status 0x%lx)\n", Status);
-
-        if (CapturedGroups != NULL)
-        {
-            SeReleaseSidAndAttributesArray(CapturedGroups,
-                                           PreviousMode,
-                                           TRUE);
-        }
-
-        return Status;
+        Token->UserAndGroups[Changes[Index].Index].Attributes =
+            Changes[Index].Attributes;
     }
 
-    /* Lock the token */
-    SepAcquireTokenLockExclusive(Token);
-
-    /* Count the number of groups to be changed */
-    Status = SepAdjustGroups(Token,
-                             CapturedGroups,
-                             CapturedCount,
-                             FALSE,
-                             ResetToDefault,
-                             &ChangesMade,
-                             NULL,
-                             &ChangeCount);
-
-    /* Does the caller want the previous state of groups? */
-    if (PreviousState != NULL)
+    if (ChangeCount != 0)
     {
-        /* Calculate the required length */
-        RequiredLength = FIELD_OFFSET(TOKEN_GROUPS, Groups[ChangeCount]);
+        ExAllocateLocallyUniqueId(&Token->ModifiedId);
+    }
 
-        /* Return the required length to the caller */
+    SepReleaseTokenLock(Token);
+
+    if (Changes != NULL) ExFreePoolWithTag(Changes, TAG_SE);
+    if (Request != NULL)
+        SeReleaseSidAndAttributesArray(Request, PreviousMode, TRUE);
+    ObDereferenceObject(Token);
+
+    if (ReturnLength != NULL)
+    {
         _SEH2_TRY
         {
-            *ReturnLength = RequiredLength;
+            *ReturnLength = Needed;
         }
         _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
         {
-            /* Bail out and return the exception code */
-            Status = _SEH2_GetExceptionCode();
-            _SEH2_YIELD(goto Quit);
         }
         _SEH2_END;
-
-        /* The buffer length provided is smaller than the required length, bail out */
-        if (BufferLength < RequiredLength)
-        {
-            Status = STATUS_BUFFER_TOO_SMALL;
-            goto Quit;
-        }
     }
 
-    /*
-     * Now it's time to apply changes. Wrap the code
-     * in SEH as we are returning the old groups state
-     * list to the caller since PreviousState is a
-     * UM pointer.
-     */
-    _SEH2_TRY
-    {
-        Status = SepAdjustGroups(Token,
-                                 CapturedGroups,
-                                 CapturedCount,
-                                 TRUE,
-                                 ResetToDefault,
-                                 &ChangesMade,
-                                 PreviousState,
-                                 &ChangeCount);
-    }
-    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-    {
-        /* Bail out and return the exception code */
-        Status = _SEH2_GetExceptionCode();
-
-        /* Force the write as we touched the token still */
-        ChangesMade = TRUE;
-        _SEH2_YIELD(goto Quit);
-    }
-    _SEH2_END;
-
-Quit:
-    /* Allocate a new ID for the token as we made changes */
-    if (ChangesMade)
-        ExAllocateLocallyUniqueId(&Token->ModifiedId);
-
-    /* Unlock and dereference the token */
-    SepReleaseTokenLock(Token);
-    ObDereferenceObject(Token);
-
-    /* Release the captured groups */
-    if (CapturedGroups != NULL)
-    {
-        SeReleaseSidAndAttributesArray(CapturedGroups,
-                                       PreviousMode,
-                                       TRUE);
-    }
-
-    return Status;
+    return AllAssigned ? STATUS_SUCCESS : STATUS_NOT_ALL_ASSIGNED;
 }
 
 /* EOF */

@@ -290,7 +290,7 @@ DetectPnpBios(PCONFIGURATION_COMPONENT_DATA SystemKey, ULONG *BusNumber)
     // e.g. look: https://web.archive.org/web/20080329010332/http://my.execpc.com/~geezer/osd/pnp/pnp16.c
     if (x != 0 || NodeSize == 0 || NodeCount == 0)
     {
-        ERR("PnP-BIOS failed to enumerate device nodes\n");
+        TRACE("PnP-BIOS failed to enumerate device nodes\n");
         return;
     }
     TRACE("MaxNodeSize %u  NodeCount %u\n", NodeSize, NodeCount);

@@ -243,33 +243,12 @@ IopWriteAsyncUserIosb(PIRP Irp)
         /* Use SEH to make sure we don't write somewhere invalid */
         _SEH2_TRY
         {
-#if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
-            PIO_STATUS_BLOCK32 Iosb32 = (PIO_STATUS_BLOCK32)Irp->UserIosb->Pointer;
-
             /*
-             * If this is a 32-bit process, and UserIosb falls within the
-             * 32-bit address space, assume UserIosb->Pointer is a 32-bit IOSB
-             * that has to be filled.
+             * A WoW64 caller's request on a file opened for asynchronous I/O
+             * took its 32-bit block when it was made (IRP_WOW64_IOSB32); any
+             * other request writes the native block it was given.
              */
-            if (Irp->RequestorMode == UserMode &&
-                /*
-                 * This is an APC - we're running in the correct thread context,
-                 * and Irp->Tail is trashed. Don't bother with getting the thread
-                 * from the IRP then. The process mode still should be checked.
-                 */
-                IoIs32bitProcess(NULL) &&
-                Iosb32 != NULL && (ULONG_PTR)Iosb32 <= MAXULONG)
-            {
-                InterlockedExchangePointer(&Irp->UserIosb->Pointer, NULL);
-
-                Iosb32->Information = Irp->IoStatus.Information;
-                Iosb32->Status = Irp->IoStatus.Status;
-            }
-            else
-#endif
-            {
-                *Irp->UserIosb = Irp->IoStatus;
-            }
+            IopWriteUserIoStatusBlock(Irp->UserIosb, &Irp->IoStatus, Irp->Flags);
         }
         _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
         {
@@ -432,7 +411,8 @@ IopCompleteRequest(IN PKAPC Apc,
         else if (FileObject)
         {
             /* Signal the file object and set the status */
-            KeSetEvent(&FileObject->Event, 0, FALSE);
+            if (!(FileObject->Flags & FO_SKIP_SET_EVENT))
+                KeSetEvent(&FileObject->Event, 0, FALSE);
             FileObject->FinalStatus = Irp->IoStatus.Status;
 
             /*
@@ -492,7 +472,11 @@ IopCompleteRequest(IN PKAPC Apc,
             KeInsertQueueApc(&Irp->Tail.Apc, Irp->UserIosb, NULL, 2);
         }
         else if ((Port) &&
-                 (Irp->Overlay.AsynchronousParameters.UserApcContext))
+                 (Irp->Overlay.AsynchronousParameters.UserApcContext) &&
+                 !(!(Irp->PendingReturned) &&
+                   NT_SUCCESS(Irp->IoStatus.Status) &&
+                   (FileObject) &&
+                   (FileObject->Flags & FO_SKIP_COMPLETION_PORT)))
         {
             /* We have an I/O Completion setup... create the special Overlay */
             Irp->Tail.CompletionKey = Key;
@@ -524,7 +508,7 @@ IopCompleteRequest(IN PKAPC Apc,
             if (Irp->Flags & IRP_SYNCHRONOUS_API)
             {
                 /* Yes, this IRP was synchronous, so return the I/O Status */
-                *Irp->UserIosb = Irp->IoStatus;
+                IopWriteUserIoStatusBlock(Irp->UserIosb, &Irp->IoStatus, Irp->Flags);
 
                 /* Now check if the user gave an event */
                 if (Irp->UserEvent)
@@ -930,6 +914,9 @@ IoBuildDeviceIoControlRequest(IN ULONG IoControlCode,
 
     /* Get the Stack */
     StackPtr = IoGetNextIrpStackLocation(Irp);
+
+    /* The caller of this function is a driver, so it is a kernel caller */
+    Irp->RequestorMode = KernelMode;
 
     /* Set the DevCtl Type */
     StackPtr->MajorFunction = InternalDeviceIoControl ?
@@ -1818,7 +1805,7 @@ IoGetRequestorProcess(IN PIRP Irp)
     {
         if (Irp->ApcEnvironment == OriginalApcEnvironment)
         {
-            return Irp->Tail.Overlay.Thread->ThreadsProcess;
+            return THREAD_TO_PROCESS(Irp->Tail.Overlay.Thread);
         }
         else if (Irp->ApcEnvironment == AttachedApcEnvironment)
         {
@@ -1858,7 +1845,7 @@ IoGetRequestorSessionId(IN PIRP Irp,
     /* Return the session */
     if (Irp->Tail.Overlay.Thread)
     {
-        Process = Irp->Tail.Overlay.Thread->ThreadsProcess;
+        Process = THREAD_TO_PROCESS(Irp->Tail.Overlay.Thread);
         *pSessionId = MmGetSessionId(Process);
         return STATUS_SUCCESS;
     }
@@ -2065,13 +2052,7 @@ IoIs32bitProcess(
 
     pProcess = CONTAINING_RECORD(pThread->Tcb.Process, EPROCESS, Pcb);
 
-    /* FIXME: A two-part hack: delay setting Process->Wow64Process, so 64-bit
-       NTDLL can use IO to init stuff. */
-    if (pProcess->Wow64Process == UlongToPtr(1))
-    {
-        return FALSE;
-    }
-
+    /* A WoW64 process is one made from a 32-bit image (PspCreateProcess) */
     return pProcess->Wow64Process != NULL;
 }
 #endif

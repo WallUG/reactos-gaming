@@ -13,6 +13,9 @@
 #include <ntoskrnl.h>
 #include <wmidata.h>
 #include <wmistr.h>
+#include <aux_klib.h>
+
+#define TAG_AUXK 'AuxK'
 #define NDEBUG
 #include <debug.h>
 
@@ -808,6 +811,7 @@ QSI_DEF(SystemPerformanceInformation)
     Spi->CcDataFlushes = CcDataFlushes;
     Spi->CcDataPages = CcDataPages;
 
+    /* NT 6.0 does not count the TB fills anymore */
     Spi->ContextSwitches = 0;
     Spi->FirstLevelTbFills = 0;
     Spi->SecondLevelTbFills = 0;
@@ -818,8 +822,6 @@ QSI_DEF(SystemPerformanceInformation)
         if (Prcb)
         {
             Spi->ContextSwitches += KeGetContextSwitches(Prcb);
-            Spi->FirstLevelTbFills += Prcb->KeFirstLevelTbFills;
-            Spi->SecondLevelTbFills += Prcb->KeSecondLevelTbFills;
             Spi->SystemCalls += Prcb->KeSystemCalls;
         }
     }
@@ -892,6 +894,7 @@ ExpQuerySystemProcessInformation(
 {
     const ULONG ThreadInfoSize = Extended ? sizeof(SYSTEM_EXTENDED_THREAD_INFORMATION) : sizeof(SYSTEM_THREAD_INFORMATION);
     PSYSTEM_PROCESS_INFORMATION SpiCurrent;
+    PSYSTEM_PROCESS_INFORMATION SpiLast = NULL;
     PSYSTEM_THREAD_INFORMATION ThreadInfo;
     PSYSTEM_EXTENDED_THREAD_INFORMATION ThreadInfoEx;
     PEPROCESS Process = NULL, SystemProcess;
@@ -945,8 +948,8 @@ ExpQuerySystemProcessInformation(
                 !(Process->ActiveThreads) &&
                 (IsListEmpty(&Process->Pcb.ThreadListHead)))
             {
-                DPRINT1("Process %p (%s:%p) is a zombie\n",
-                        Process, Process->ImageFileName, Process->UniqueProcessId);
+                DPRINT("Process %p (%s:%p) is a zombie\n",
+                       Process, Process->ImageFileName, Process->UniqueProcessId);
                 CurrentSize = 0;
                 ImageNameMaximumLength = 0;
 
@@ -1052,14 +1055,15 @@ ExpQuerySystemProcessInformation(
                 SpiCurrent->VirtualSize = Process->VirtualSize;
                 SpiCurrent->PageFaultCount = Process->Vm.PageFaultCount;
                 SpiCurrent->PeakWorkingSetSize = Process->Vm.PeakWorkingSetSize;
-                SpiCurrent->WorkingSetSize = Process->Vm.WorkingSetSize;
+                SpiCurrent->WorkingSetSize = MmGetProcessWorkingSetSize(Process);
+                SpiCurrent->WorkingSetPrivateSize.QuadPart = (LONGLONG)Process->Vm.WorkingSetPrivateSize << PAGE_SHIFT;
                 SpiCurrent->QuotaPeakPagedPoolUsage = Process->QuotaPeak[PsPagedPool];
                 SpiCurrent->QuotaPagedPoolUsage = Process->QuotaUsage[PsPagedPool];
                 SpiCurrent->QuotaPeakNonPagedPoolUsage = Process->QuotaPeak[PsNonPagedPool];
                 SpiCurrent->QuotaNonPagedPoolUsage = Process->QuotaUsage[PsNonPagedPool];
-                SpiCurrent->PagefileUsage = Process->QuotaUsage[PsPageFile];
-                SpiCurrent->PeakPagefileUsage = Process->QuotaPeak[PsPageFile];
-                SpiCurrent->PrivatePageCount = Process->CommitCharge;
+                SpiCurrent->PagefileUsage = Process->CommitCharge << PAGE_SHIFT;
+                SpiCurrent->PeakPagefileUsage = Process->CommitChargePeak << PAGE_SHIFT;
+                SpiCurrent->PrivatePageCount = Process->CommitCharge << PAGE_SHIFT;
 
                 /* Now do the threads */
                 ThreadInfo = (PSYSTEM_THREAD_INFORMATION)(SpiCurrent + 1);
@@ -1097,6 +1101,7 @@ ExpQuerySystemProcessInformation(
                 TotalKernel = KeQueryRuntimeProcess(&Process->Pcb, &TotalUser);
                 SpiCurrent->UserTime.QuadPart = UInt32x32To64(TotalUser, KeMaximumIncrement);
                 SpiCurrent->KernelTime.QuadPart = UInt32x32To64(TotalKernel, KeMaximumIncrement);
+                SpiLast = SpiCurrent;
             }
 
             if (ProcessImageName)
@@ -1118,8 +1123,8 @@ Skip:
             ThreadsCount = 0;
             if ((Process == SystemProcess) || (Process == NULL))
             {
-                if (!Overflow)
-                    SpiCurrent->NextEntryOffset = 0;
+                if (!Overflow && SpiLast)
+                    SpiLast->NextEntryOffset = 0;
                 break;
             }
             else
@@ -1812,7 +1817,7 @@ QSI_DEF(SystemExceptionInformation)
         (PSYSTEM_EXCEPTION_INFORMATION)Buffer;
     PKPRCB Prcb;
     ULONG AlignmentFixupCount = 0, ExceptionDispatchCount = 0;
-    ULONG FloatingEmulationCount = 0, ByteWordEmulationCount = 0;
+    ULONG FloatingEmulationCount = 0, ByteWordEmulationCount = 0; /* Not counted since NT 6.0 */
     CHAR i;
 
     /* Check size of a buffer, it must match our expectations */
@@ -1827,9 +1832,6 @@ QSI_DEF(SystemExceptionInformation)
         {
             AlignmentFixupCount += Prcb->KeAlignmentFixupCount;
             ExceptionDispatchCount += Prcb->KeExceptionDispatchCount;
-#ifndef _M_ARM
-            FloatingEmulationCount += Prcb->KeFloatingEmulationCount;
-#endif // _M_ARM
         }
     }
 
@@ -2073,19 +2075,51 @@ QSI_DEF(SystemVerifierRemoveDriverInformation)
     return STATUS_NOT_IMPLEMENTED;
 }
 
-/* Class 42 - Power Information */
+typedef struct _SYSTEM_PROCESSOR_IDLE_INFORMATION
+{
+    ULONGLONG IdleTime;
+    ULONGLONG C1Time;
+    ULONGLONG C2Time;
+    ULONGLONG C3Time;
+    ULONG C1Transitions;
+    ULONG C2Transitions;
+    ULONG C3Transitions;
+    ULONG Padding;
+} SYSTEM_PROCESSOR_IDLE_INFORMATION, *PSYSTEM_PROCESSOR_IDLE_INFORMATION;
+
+C_ASSERT(sizeof(SYSTEM_PROCESSOR_IDLE_INFORMATION) == 48);
+
+/* Class 42 - Processor Idle Information */
 QSI_DEF(SystemProcessorIdleInformation)
 {
-    *ReqSize = sizeof(PROCESSOR_POWER_INFORMATION) * KeNumberProcessors;
+    PSYSTEM_PROCESSOR_IDLE_INFORMATION IdleInfo =
+        (PSYSTEM_PROCESSOR_IDLE_INFORMATION)Buffer;
+    ULONG MaxCount, Count, i;
+    PKPRCB Prcb;
+    ULONG TotalIdleTicks;
 
-    if (sizeof(PROCESSOR_POWER_INFORMATION) * KeNumberProcessors > Size)
+    if (Size < sizeof(SYSTEM_PROCESSOR_IDLE_INFORMATION))
     {
+        *ReqSize = sizeof(SYSTEM_PROCESSOR_IDLE_INFORMATION) * KeNumberProcessors;
         return STATUS_INFO_LENGTH_MISMATCH;
     }
 
-    /* FIXME */
-    DPRINT1("NtQuerySystemInformation - SystemPowerInformation not implemented\n");
-    return STATUS_NOT_IMPLEMENTED;
+    MaxCount = Size / sizeof(SYSTEM_PROCESSOR_IDLE_INFORMATION);
+    Count = min((ULONG)KeNumberProcessors, MaxCount);
+    *ReqSize = Count * sizeof(SYSTEM_PROCESSOR_IDLE_INFORMATION);
+
+    RtlZeroMemory(IdleInfo, *ReqSize);
+    for (i = 0; i < Count; i++)
+    {
+        Prcb = KiProcessorBlock[i];
+        if (Prcb && Prcb->IdleThread)
+        {
+            TotalIdleTicks = Prcb->IdleThread->KernelTime + Prcb->IdleThread->UserTime;
+            IdleInfo[i].IdleTime = UInt32x32To64(TotalIdleTicks, KeMaximumIncrement);
+        }
+    }
+
+    return STATUS_SUCCESS;
 }
 
 /* Class 43 */
@@ -2546,7 +2580,8 @@ QSI_DEF(SystemEmulationBasicInformation)
     Sbi->HighestPhysicalPageNumber = (ULONG)MmHighestPhysicalPage;
     Sbi->AllocationGranularity = MM_VIRTMEM_GRANULARITY; /* hard coded on Intel? */
     Sbi->MinimumUserModeAddress = 0x10000; /* Top of 64k */
-    Sbi->MaximumUserModeAddress = (ULONG_PTR)0xFFFFFFFF; /* FIXME */
+    /* What 32-bit code may use: 2 GB, as for an image that is not large address aware */
+    Sbi->MaximumUserModeAddress = (ULONG_PTR)MM_HIGHEST_USER_ADDRESS_WOW64;
     Sbi->ActiveProcessorsAffinityMask = KeActiveProcessors;
     Sbi->NumberOfProcessors = KeNumberProcessors;
 
@@ -2942,6 +2977,23 @@ QSI_DEF(SystemProcessorIdleCycleTimeInformation)
     return STATUS_SUCCESS;
 }
 
+/* Class 90 - Boot environment */
+QSI_DEF(SystemBootEnvironmentInformation)
+{
+    PSYSTEM_BOOT_ENVIRONMENT_INFORMATION BootInfo = Buffer;
+
+    /* The structure grew after NT 6.0: a bigger buffer is a newer program */
+    *ReqSize = sizeof(*BootInfo);
+    if (Size < *ReqSize)
+        return STATUS_INFO_LENGTH_MISMATCH;
+
+    /* FreeLdr does not hand over the identifier of the boot entry */
+    RtlZeroMemory(Buffer, Size);
+    BootInfo->FirmwareType = ExpFirmwareType;
+
+    return STATUS_SUCCESS;
+}
+
 /* Class 105 - Processor Brand String */
 QSI_DEF(SystemProcessorBrandString)
 {
@@ -2967,6 +3019,24 @@ QSI_DEF(SystemProcessorBrandString)
 
     /* Copy the brand string to the user buffer */
     RtlCopyMemory(Buffer, BrandString, *ReqSize);
+
+    return STATUS_SUCCESS;
+}
+
+/* Class 103 - Whether the drivers need a signature */
+QSI_DEF(SystemCodeIntegrityInformation)
+{
+    PSYSTEM_CODEINTEGRITY_INFORMATION Information = Buffer;
+
+    *ReqSize = sizeof(*Information);
+    if (Size != sizeof(*Information) || Information->Length != sizeof(*Information))
+        return STATUS_INFO_LENGTH_MISMATCH;
+
+#ifdef NT6_DRIVER_SIGNING
+    Information->CodeIntegrityOptions = SeQueryCodeIntegrityOptions();
+#else
+    Information->CodeIntegrityOptions = 0;
+#endif
 
     return STATUS_SUCCESS;
 }
@@ -3074,6 +3144,8 @@ CallQS[] =
     // Vista and later
     SI_QX(SystemModuleInformationEx),
     SI_QX(SystemProcessorIdleCycleTimeInformation),
+    SI_QX(SystemBootEnvironmentInformation),
+    SI_QX(SystemCodeIntegrityInformation),
     SI_QX(SystemProcessorBrandString),
 };
 
@@ -3161,6 +3233,177 @@ NtQuerySystemInformation(
     return Status;
 }
 
+/*
+ * One record of SystemSupportedProcessorArchitectures (Windows SDK
+ * SYSTEM_SUPPORTED_PROCESSOR_ARCHITECTURES_INFORMATION, which the kernel
+ * headers of this tree do not carry). The SDK names KernelMode and UserMode
+ * are macros of the i386 asm.h here, so these two bits are named otherwise.
+ */
+typedef struct _EXP_SUPPORTED_MACHINE
+{
+    ULONG Machine : 16;
+    ULONG KernelModeBit : 1;
+    ULONG UserModeBit : 1;
+    ULONG Native : 1;
+    ULONG Process : 1;
+    ULONG WoW64Container : 1;
+    ULONG ReservedZero0 : 11;
+} EXP_SUPPORTED_MACHINE;
+C_ASSERT(sizeof(EXP_SUPPORTED_MACHINE) == sizeof(ULONG));
+
+#define EXP_SYSTEM_SUPPORTED_PROCESSOR_ARCHITECTURES ((SYSTEM_INFORMATION_CLASS)181)
+
+/*
+ * The machines user code can run as, and which one the process the caller
+ * names runs as. The list ends with an empty record. As in LiberNT
+ * (ntos/ex/exsysinfo.c), without the emulated machines of ARM64.
+ */
+static
+NTSTATUS
+ExpQuerySupportedProcessorArchitectures(
+    _In_reads_bytes_(InputBufferLength) PVOID InputBuffer,
+    _In_ ULONG InputBufferLength,
+    _Out_writes_bytes_opt_(Length) PVOID SystemInformation,
+    _In_ ULONG Length,
+    _Out_opt_ PULONG ResultLength,
+    _In_ KPROCESSOR_MODE PreviousMode)
+{
+    EXP_SUPPORTED_MACHINE Machines[3];
+    USHORT ProcessMachine = 0;
+    HANDLE ProcessHandle;
+    PEPROCESS Process;
+    ULONG Count = 0;
+    ULONG Needed;
+    NTSTATUS Status = STATUS_SUCCESS;
+
+    if (InputBuffer == NULL || InputBufferLength != sizeof(HANDLE))
+        return STATUS_INVALID_PARAMETER;
+
+    _SEH2_TRY
+    {
+        ProcessHandle = *(PHANDLE)InputBuffer;
+    }
+    _SEH2_EXCEPT(ExSystemExceptionFilter())
+    {
+        _SEH2_YIELD(return _SEH2_GetExceptionCode());
+    }
+    _SEH2_END;
+
+    if (ProcessHandle != NULL)
+    {
+        Status = ObReferenceObjectByHandle(ProcessHandle,
+                                           PROCESS_QUERY_INFORMATION,
+                                           PsProcessType,
+                                           PreviousMode,
+                                           (PVOID*)&Process,
+                                           NULL);
+        if (!NT_SUCCESS(Status)) return Status;
+
+        ProcessMachine = IMAGE_FILE_MACHINE_NATIVE;
+#ifdef BUILD_WOW64_ENABLED
+        if (Process->Wow64Process) ProcessMachine = Process->Wow64Process->Machine;
+#endif
+        ObDereferenceObject(Process);
+    }
+
+    RtlZeroMemory(Machines, sizeof(Machines));
+
+    Machines[Count].Machine = IMAGE_FILE_MACHINE_NATIVE;
+    Machines[Count].KernelModeBit = 1;
+    Machines[Count].UserModeBit = 1;
+    Machines[Count].Native = 1;
+    Machines[Count].Process = (ProcessMachine == IMAGE_FILE_MACHINE_NATIVE);
+    Count++;
+
+#ifdef BUILD_WOW64_ENABLED
+    /* 32-bit x86 programs run under WoW64 */
+    Machines[Count].Machine = IMAGE_FILE_MACHINE_I386;
+    Machines[Count].UserModeBit = 1;
+    Machines[Count].WoW64Container = 1;
+    Machines[Count].Process = (ProcessMachine == IMAGE_FILE_MACHINE_I386);
+    Count++;
+#endif
+
+    ASSERT(Count < RTL_NUMBER_OF(Machines));
+    Needed = (Count + 1) * sizeof(Machines[0]);
+
+    _SEH2_TRY
+    {
+        if (ResultLength != NULL)
+        {
+            if (PreviousMode != KernelMode) ProbeForWriteUlong(ResultLength);
+            *ResultLength = Needed;
+        }
+
+        if (Length < Needed)
+        {
+            Status = STATUS_BUFFER_TOO_SMALL;
+        }
+        else
+        {
+            if (PreviousMode != KernelMode) ProbeForWrite(SystemInformation, Needed, sizeof(ULONG));
+            RtlCopyMemory(SystemInformation, Machines, Needed);
+        }
+    }
+    _SEH2_EXCEPT(ExSystemExceptionFilter())
+    {
+        Status = _SEH2_GetExceptionCode();
+    }
+    _SEH2_END;
+
+    return Status;
+}
+
+/*
+ * The same questions as NtQuerySystemInformation, asked about something the
+ * caller names. Only SystemSupportedProcessorArchitectures takes an input of
+ * its own here; the other classes are the question the plain form asks.
+ */
+__kernel_entry
+NTSTATUS
+NTAPI
+NtQuerySystemInformationEx(
+    _In_ SYSTEM_INFORMATION_CLASS SystemInformationClass,
+    _In_reads_bytes_(InputBufferLength) PVOID InputBuffer,
+    _In_ ULONG InputBufferLength,
+    _Out_writes_bytes_opt_(Length) PVOID SystemInformation,
+    _In_ ULONG Length,
+    _Out_opt_ PULONG ResultLength)
+{
+    KPROCESSOR_MODE PreviousMode = ExGetPreviousMode();
+
+    PAGED_CODE();
+
+    if (PreviousMode != KernelMode)
+    {
+        _SEH2_TRY
+        {
+            if ((InputBuffer != NULL) && (InputBufferLength != 0))
+                ProbeForRead(InputBuffer, InputBufferLength, sizeof(USHORT));
+        }
+        _SEH2_EXCEPT(ExSystemExceptionFilter())
+        {
+            _SEH2_YIELD(return _SEH2_GetExceptionCode());
+        }
+        _SEH2_END;
+    }
+
+    if (SystemInformationClass == EXP_SYSTEM_SUPPORTED_PROCESSOR_ARCHITECTURES)
+    {
+        return ExpQuerySupportedProcessorArchitectures(InputBuffer,
+                                                       InputBufferLength,
+                                                       SystemInformation,
+                                                       Length,
+                                                       ResultLength,
+                                                       PreviousMode);
+    }
+
+    return NtQuerySystemInformation(SystemInformationClass,
+                                    SystemInformation,
+                                    Length,
+                                    ResultLength);
+}
+
 __kernel_entry
 NTSTATUS
 NTAPI
@@ -3224,4 +3467,130 @@ ExGetPreviousMode(VOID)
 {
     /* Just use Ke */
     return KeGetPreviousMode();
+}
+
+/*
+ * RtlQueryModuleInformation: devuelve la lista de modulos cargados con el
+ * formato de Windows (AUX_MODULE_EXTENDED_INFO), que es el que espera el
+ * cargador de WDF para localizar la imagen de un modulo.
+ *
+ * En Windows esta funcion la exporta ntoskrnl y la usa el controlador de
+ * WDF a traves de MmGetSystemRoutineAddress. Sin ella, el cargador no
+ * encuentra la imagen del modulo y trabaja con un puntero nulo.
+ */
+NTSTATUS
+NTAPI
+RtlQueryModuleInformation(
+    _Out_ PULONG InformationLength,
+    _In_ ULONG SizePerModule,
+    _Inout_ PAUX_MODULE_EXTENDED_INFO ModuleInfo)
+{
+    RTL_PROCESS_MODULES ModulesOnStack;
+    PRTL_PROCESS_MODULES ProcessModules = &ModulesOnStack;
+    ULONG SysInfoLength = sizeof(ModulesOnStack);
+    ULONG ResultLength;
+    ULONG ModuleCount;
+    ULONG Index;
+    NTSTATUS Status;
+
+    if (!InformationLength || !SizePerModule)
+        return STATUS_INVALID_PARAMETER;
+
+    /* Solo se aceptan los dos formatos que define el WDK. */
+    if ((SizePerModule != sizeof(AUX_MODULE_BASIC_INFO)) &&
+        (SizePerModule != sizeof(AUX_MODULE_EXTENDED_INFO)))
+    {
+        return STATUS_INVALID_PARAMETER_2;
+    }
+
+    if ((ULONG_PTR)ModuleInfo & (TYPE_ALIGNMENT(AUX_MODULE_EXTENDED_INFO) - 1))
+    {
+        return STATUS_INVALID_PARAMETER_3;
+    }
+
+    /* La lista de modulos se pide al PnP, que es quien la tiene. */
+    for (;;)
+    {
+        Status = ZwQuerySystemInformation(SystemModuleInformation,
+                                          ProcessModules,
+                                          SysInfoLength,
+                                          &ResultLength);
+
+        if (Status != STATUS_INFO_LENGTH_MISMATCH)
+            break;
+
+        if (ProcessModules != &ModulesOnStack)
+        {
+            ExFreePoolWithTag(ProcessModules, TAG_AUXK);
+            ProcessModules = NULL;
+        }
+
+        ProcessModules = ExAllocatePoolWithQuotaTag(PagedPool,
+                                                     ResultLength,
+                                                     TAG_AUXK);
+        if (!ProcessModules)
+        {
+            return STATUS_INSUFFICIENT_RESOURCES;
+        }
+
+        SysInfoLength = ResultLength;
+    }
+
+    if (!NT_SUCCESS(Status))
+    {
+        goto Cleanup;
+    }
+
+    ModuleCount = ProcessModules->NumberOfModules;
+
+    if (!ModuleInfo)
+    {
+        /* El llamante solo quiere saber cuanto ocupa. */
+        *InformationLength = ModuleCount * SizePerModule;
+        Status = STATUS_SUCCESS;
+        goto Cleanup;
+    }
+
+    for (Index = 0; Index < ModuleCount; Index++)
+    {
+        PRTL_PROCESS_MODULE_INFORMATION Source = &ProcessModules->Modules[Index];
+
+        if (SizePerModule == sizeof(AUX_MODULE_BASIC_INFO))
+        {
+            PAUX_MODULE_BASIC_INFO Basic =
+                (PAUX_MODULE_BASIC_INFO)(ModuleInfo + Index);
+
+            Basic->ImageBase = Source->ImageBase;
+        }
+        else
+        {
+            PAUX_MODULE_EXTENDED_INFO Extended =
+                (PAUX_MODULE_EXTENDED_INFO)(ModuleInfo + Index);
+
+            Extended->BasicInfo.ImageBase = Source->ImageBase;
+            Extended->ImageSize = Source->ImageSize;
+
+            /*
+             * FileNameOffset es el desplazamiento del nombre del fichero
+             * dentro de FullPathName. Con el valor correcto, el que busca
+             * el modulo (el cargador de WDF) puede comparar la ruta.
+             */
+            Extended->FileNameOffset =
+                (USHORT)Source->OffsetToFileName;
+            RtlCopyMemory(Extended->FullPathName,
+                           Source->FullPathName,
+                           sizeof(Extended->FullPathName));
+        }
+    }
+
+    *InformationLength = ModuleCount * SizePerModule;
+    Status = STATUS_SUCCESS;
+
+Cleanup:
+    if (ProcessModules && (ProcessModules != &ModulesOnStack))
+    {
+        ExFreePoolWithTag(ProcessModules, TAG_AUXK);
+    }
+
+    return Status;
 }

@@ -26,6 +26,9 @@
 /* INCLUDES ******************************************************************/
 
 #include <ntoskrnl.h>
+#ifdef NT6_WDDM_LIBERNT
+#include "../../nt10/nt10int.h"
+#endif
 #define NDEBUG
 #include <debug.h>
 
@@ -503,6 +506,9 @@ PiAttachFilterDriversCallback(
                     break;
                 case STATUS_ILL_FORMED_SERVICE_ENTRY:
                     PiSetDevNodeProblem(context->DeviceNode, CM_PROB_DRIVER_SERVICE_KEY_INVALID);
+                    break;
+                case STATUS_INVALID_IMAGE_HASH:
+                    PiSetDevNodeProblem(context->DeviceNode, CM_PROB_UNSIGNED_DRIVER);
                     break;
                 default:
                     PiSetDevNodeProblem(context->DeviceNode, CM_PROB_DRIVER_FAILED_LOAD);
@@ -1635,6 +1641,10 @@ PiStartDeviceFinal(
 
     PiSetDevNodeState(DeviceNode, DeviceNodeStarted);
 
+#ifdef NT6_WDDM_LIBERNT
+    PopFxNotifyDeviceStarted(DeviceNode->PhysicalDeviceObject);
+#endif
+
     return STATUS_SUCCESS;
 }
 
@@ -1739,10 +1749,13 @@ IopSendRemoveDevice(IN PDEVICE_OBJECT DeviceObject)
 
     PiSetDevNodeState(DeviceNode, DeviceNodeRemoved);
     PiNotifyTargetDeviceChange(&GUID_TARGET_DEVICE_REMOVE_COMPLETE, DeviceObject, NULL);
-    LONG_PTR refCount = ObDereferenceObject(DeviceObject);
-    if (refCount != 0)
+    if (DeviceNode->Flags & DNF_DEVICE_GONE)
     {
-        DPRINT1("Leaking device %wZ, refCount = %d\n", &DeviceNode->InstancePath, (INT32)refCount);
+        LONG_PTR refCount = ObDereferenceObject(DeviceObject);
+        if (refCount != 0)
+        {
+            DPRINT1("Leaking device %wZ, refCount = %d\n", &DeviceNode->InstancePath, (INT32)refCount);
+        }
     }
 }
 
@@ -1750,13 +1763,18 @@ static
 VOID
 IopSendRemoveDeviceRelations(PDEVICE_RELATIONS DeviceRelations)
 {
-    /* This function DOES dereference the device objects in all cases */
-
     ULONG i;
 
     for (i = 0; i < DeviceRelations->Count; i++)
     {
-        IopSendRemoveDevice(DeviceRelations->Objects[i]);
+        PDEVICE_OBJECT DevObj = DeviceRelations->Objects[i];
+        PDEVICE_NODE DevNode = IopGetDeviceNode(DevObj);
+        BOOLEAN WasGone = (DevNode != NULL) && BooleanFlagOn(DevNode->Flags, DNF_DEVICE_GONE);
+        IopSendRemoveDevice(DevObj);
+        if (!WasGone)
+        {
+            ObDereferenceObject(DevObj);
+        }
         DeviceRelations->Objects[i] = NULL;
     }
 
@@ -1774,10 +1792,33 @@ IopSendRemoveChildDevices(PDEVICE_NODE ParentDeviceNode)
     ChildDeviceNode = ParentDeviceNode->Child;
     while (ChildDeviceNode != NULL)
     {
+        PDEVICE_OBJECT ChildPdo;
+        BOOLEAN AlreadyRemoved;
+        BOOLEAN DerefOnly = FALSE;
+
         NextDeviceNode = ChildDeviceNode->Sibling;
+        ChildPdo = ChildDeviceNode->PhysicalDeviceObject;
+        AlreadyRemoved = (ChildDeviceNode->State == DeviceNodeRemoved);
+        if (!AlreadyRemoved)
+        {
+            /* The parent FDO is being removed, so its child PDOs will be deleted. */
+            ChildDeviceNode->Flags |= DNF_DEVICE_GONE;
+        }
+        else if (!(ChildDeviceNode->Flags & DNF_DEVICE_GONE))
+        {
+            ChildDeviceNode->Flags |= DNF_DEVICE_GONE;
+            DerefOnly = TRUE;
+        }
         KeReleaseSpinLock(&IopDeviceTreeLock, OldIrql);
 
-        IopSendRemoveDevice(ChildDeviceNode->PhysicalDeviceObject);
+        if (!AlreadyRemoved)
+        {
+            IopSendRemoveDevice(ChildPdo);
+        }
+        else if (DerefOnly)
+        {
+            ObDereferenceObject(ChildPdo);
+        }
 
         ChildDeviceNode = NextDeviceNode;
 
@@ -1919,6 +1960,11 @@ IopQueryRemoveChildDevices(PDEVICE_NODE ParentDeviceNode, BOOLEAN Force)
     while (ChildDeviceNode != NULL)
     {
         NextDeviceNode = ChildDeviceNode->Sibling;
+        if (ChildDeviceNode->State == DeviceNodeRemoved)
+        {
+            ChildDeviceNode = NextDeviceNode;
+            continue;
+        }
         KeReleaseSpinLock(&IopDeviceTreeLock, OldIrql);
         PiSetDevNodeState(ChildDeviceNode, DeviceNodeAwaitingQueuedRemoval);
 
@@ -2078,8 +2124,10 @@ IopRemoveDevice(PDEVICE_NODE DeviceNode)
     DPRINT("Removing device: %wZ\n", &DeviceNode->InstancePath);
 
     BOOLEAN surpriseRemoval = (_Bool)(DeviceNode->Flags & DNF_DEVICE_GONE);
+    BOOLEAN forceRemoval = surpriseRemoval ||
+                           (DeviceNode->PreviousState == DeviceNodeStartCompletion);
 
-    Status = IopPrepareDeviceForRemoval(DeviceNode->PhysicalDeviceObject, surpriseRemoval);
+    Status = IopPrepareDeviceForRemoval(DeviceNode->PhysicalDeviceObject, forceRemoval);
 
     if (surpriseRemoval)
     {
@@ -2534,6 +2582,8 @@ ActionToStr(
             return "PiActionStartDevice";
         case PiActionQueryState:
             return "PiActionQueryState";
+        case PiActionRemoveDevice:
+            return "PiActionRemoveDevice";
         default:
             return "(request unknown)";
     }
@@ -2627,6 +2677,27 @@ PipDeviceActionWorker(
                 }
                 // TODO: Windows may return STATUS_DELETE_PENDING here
                 status = STATUS_SUCCESS;
+                break;
+
+            case PiActionRemoveDevice:
+                if (deviceNode->State == DeviceNodeRemoved ||
+                    deviceNode->State == DeviceNodeUninitialized ||
+                    deviceNode->State == DeviceNodeInitialized ||
+                    deviceNode->State == DeviceNodeDeleted)
+                {
+                    status = STATUS_SUCCESS;
+                }
+                else
+                {
+                    PNP_DEVNODE_STATE PrevState = deviceNode->State;
+                    PiSetDevNodeState(deviceNode, DeviceNodeAwaitingQueuedRemoval);
+                    status = IopRemoveDevice(deviceNode);
+                    if (!NT_SUCCESS(status))
+                    {
+                        PiSetDevNodeState(deviceNode, PrevState);
+                        status = STATUS_PLUGPLAY_QUERY_VETOED;
+                    }
+                }
                 break;
 
             default:

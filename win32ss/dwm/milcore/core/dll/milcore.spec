@@ -115,3 +115,5 @@
 @ stdcall MilGraphicsStream_Open(ptr ptr ptr)
 @ stdcall MilGraphicsStream_SetTransformHint(ptr)
 @ stdcall MilGraphicsStream_GetTransformHint(long ptr)
+@ stdcall MilCoreCompositor_Start(ptr)
+@ stdcall MilCoreCompositor_Stop()

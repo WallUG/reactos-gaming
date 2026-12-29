@@ -18,8 +18,11 @@ EXTERN KiSystemFatalException:PROC
 EXTERN KiNpxNotAvailableFaultHandler:PROC
 EXTERN KiGeneralProtectionFaultHandler:PROC
 EXTERN KiXmmExceptionHandler:PROC
+EXTERN KiSystemCall32Handler:PROC
 EXTERN KiDeliverApc:PROC
 EXTERN KiDpcInterruptHandler:PROC
+EXTERN KiIpiProcessRequests:PROC
+EXTERN KiCheckForSListFault:PROC
 EXTERN PsConvertToGuiThread:PROC
 EXTERN MmCreateKernelStack:PROC
 EXTERN MmDeleteKernelStack:PROC
@@ -387,17 +390,67 @@ FUNC KiStackFault
     /* We have an error code */
     EnterTrap (TF_HAS_ERROR_CODE OR TF_SAVE_ALL)
 
+    /* A stack fault of user code (32-bit code under WoW64 included) is its exception */
+    test word ptr [rbp + KTRAP_FRAME_SegCs], 3
+    jnz KiStackFaultUserMode
+
     /* Bugcheck */
     Fatal EXCEPTION_STACK_FAULT
     jmp $
+
+KiStackFaultUserMode:
+    /* As LiberNT: an access violation the process can handle */
+    sti
+    DispatchException STATUS_ACCESS_VIOLATION, 2, 0, -1, 0
+    ExitTrap (TF_SAVE_ALL OR TF_CHECKUSERAPC)
 ENDFUNC
 
 
 PUBLIC KiGeneralProtectionFault
 FUNC KiGeneralProtectionFault
     /* We have an error code */
+    .pushframe code
+    .endprolog
+
+    /* An IRETQ that faults on its way to user mode does so after SWAPGS */
+    test byte ptr [rsp + 8 + MfSegCs], 1
+    jnz KiGeneralProtectionFaultTrap
+    push rax
+    mov rax, [rsp + 16 + MfRip]
+    cmp word ptr [rax], HEX(0CF48)
+    jne KiGpfKernelFault
+
+    /* rax = the frame that it was going to load */
+    mov rax, [rsp + 16 + MfRsp]
+    test byte ptr [rax + MfSegCs], 1
+    jz KiGpfKernelFault
+
+    /* Put the error code below that frame: the fault is of the user context */
+    push rcx
+    mov rcx, [rsp + 8]
+    mov [rax - 16], rcx
+    mov rcx, [rsp + 16]
+    mov [rax - 8], rcx
+    pop rcx
+    lea rsp, [rax - 16]
+    pop rax
+    jmp KiUserIretqFault
+
+KiGpfKernelFault:
+    pop rax
+    jmp KiGeneralProtectionFaultTrap
+ENDFUNC
+
+FUNC KiGeneralProtectionFaultTrap
+    /* We have an error code */
     EnterTrap (TF_HAS_ERROR_CODE OR TF_SAVE_ALL)
 
+    /* Enable interrupts, unless they were disabled */
+    test dword ptr [rbp + KTRAP_FRAME_EFlags], EFLAGS_IF_MASK
+    jz KiGpfHandler
+    sti
+
+KiGpfHandler:
     /* Call the C handler */
     mov rcx, rbp
     call KiGeneralProtectionFaultHandler
@@ -421,7 +474,22 @@ DispatchAccessViolation:
 
 KiGpfExit:
     /* Return */
-    ExitTrap TF_SAVE_ALL
+    ExitTrap (TF_SAVE_ALL OR TF_CHECKUSERAPC)
+ENDFUNC
+
+/* The user context that IRETQ could not load, for example with a RIP that is not canonical */
+FUNC KiUserIretqFault
+    /* We have an error code */
+    EnterTrap (TF_HAS_ERROR_CODE OR TF_SAVE_ALL)
+
+    /* Enable interrupts, unless they were disabled */
+    test dword ptr [rbp + KTRAP_FRAME_EFlags], EFLAGS_IF_MASK
+    jz KiUserIretqFaultDispatch
+    sti
+
+KiUserIretqFaultDispatch:
+    DispatchException STATUS_ACCESS_VIOLATION, 2, 0, -1, 0
+    ExitTrap (TF_SAVE_ALL OR TF_CHECKUSERAPC)
 ENDFUNC
 
 
@@ -443,7 +511,14 @@ FUNC KiPageFault
 
 IntsDisabled:
 
+    /* Check for a pop of an S-List that lost the race against another processor */
+    mov rcx, rbp
+    call KiCheckForSListFault
+    test al, al
+    jnz PageFaultReturn
+
     /* Call page fault handler */
+    mov rdx, [rbp + KTRAP_FRAME_FaultAddress]
     mov ecx, [rbp + KTRAP_FRAME_ErrorCode] // FaultCode
     // rdx == Address
     mov r8b, [rbp + KTRAP_FRAME_SegCs] // Mode
@@ -590,11 +665,31 @@ FUNC KiDebugServiceTrap
     /* Increase Rip to skip the int3 */
     inc qword ptr [rbp + KTRAP_FRAME_Rip]
 
+    /* 32-bit code has the component and the level in ebx and edi, and garbage in the high halves */
+    cmp word ptr [rbp + KTRAP_FRAME_SegCs], (KGDT64_R3_CMCODE OR RPL_MASK)
+    jne KiDebugServiceDispatch
+    mov eax, dword ptr [rbp + KTRAP_FRAME_Rax]
+    mov [rbp + KTRAP_FRAME_Rax], rax
+    mov eax, dword ptr [rbp + KTRAP_FRAME_Rcx]
+    mov [rbp + KTRAP_FRAME_Rcx], rax
+    mov eax, dword ptr [rbp + KTRAP_FRAME_Rdx]
+    mov [rbp + KTRAP_FRAME_Rdx], rax
+    mov eax, ebx
+    mov [rbp + KTRAP_FRAME_R8], rax
+    mov eax, edi
+    mov [rbp + KTRAP_FRAME_R9], rax
+
+KiDebugServiceDispatch:
+    test byte ptr [rbp + KTRAP_FRAME_SegCs], 1
+    jz KiDebugServiceKernelMode
+    sti
+
+KiDebugServiceKernelMode:
     /* Dispatch the exception (Params = service, buffer, legth) */
     DispatchException STATUS_BREAKPOINT, 3, [rbp+KTRAP_FRAME_Rax], [rbp+KTRAP_FRAME_Rcx], [rbp+KTRAP_FRAME_Rdx]
 
     /* Return */
-    ExitTrap TF_SAVE_ALL
+    ExitTrap (TF_SAVE_ALL OR TF_CHECKUSERAPC)
 ENDFUNC
 
 
@@ -692,10 +787,15 @@ PUBLIC KiIpiInterrupt
     /* End the interrupt */
     mov dword ptr [APIC_EOI], 0
 
-    int 3
+    /* Do what the other processors ask */
+    call KiIpiProcessRequests
+
+    /* Go back to the old IRQL, with the interrupts disabled until the iretq */
+    movzx eax, byte ptr [rbp + KTRAP_FRAME_PreviousIrql]
+    mov cr8, rax
 
     /* Return */
-    ExitTrap (TF_SAVE_ALL or TF_IRQL)
+    ExitTrap (TF_SAVE_ALL)
 .ENDP
 
 
@@ -834,6 +934,15 @@ PUBLIC KiSystemCallEntry64
     mov rax, gs:[PcUserRsp]
     mov [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_Rsp], rax
 
+    /*
+     * SYSCALL comes from 64-bit user code. Say so in the frame: the slot
+     * otherwise keeps the CS of the last interrupt (0x23 if the thread was
+     * running 32-bit WoW64 code), which a CONTEXT taken from this frame (a
+     * user APC) would bring back on an IRETQ exit. As LiberNT.
+     */
+    mov word ptr [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_SegCs], (KGDT64_R3_CODE OR RPL_MASK)
+    mov word ptr [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_SegSs], (KGDT64_R3_DATA OR RPL_MASK)
+
     /* Set sane segments */
     mov ax, (KGDT64_R3_DATA or RPL_MASK)
     mov ds, ax
@@ -862,7 +971,9 @@ PUBLIC KiSystemCallEntry64
 
 GLOBAL_LABEL KiSystemCall64Again
 
-    /* Call the C-handler (will enable interrupts) */
+    /* Pasar el marco explicitamente. La intrinseca del compilador calcula una
+     * direccion incorrecta con el prologo personalizado de esta entrada. */
+    lea rcx, [rsp + MAX_SYSCALL_PARAM_SIZE]
     call KiSystemCallHandler
 
     /* The return value from KiSystemCallHandler is the address of the Nt-function */
@@ -921,6 +1032,11 @@ NoUserApcPending:
     mov rcx, [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_Rip]
     mov r11, [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_EFlags]
 
+    /* SYSRET to an address outside the user range faults in kernel mode on Intel CPUs */
+    mov rdx, rcx
+    shr rdx, 47
+    jnz KiSystemServiceExitIretq
+
     /* Load user mode stack (It was copied to the trap frame) */
     mov rsp, [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_Rsp]
 
@@ -945,6 +1061,24 @@ NoUserApcPending:
 
     /* return to user mode */
     sysretq
+
+KiSystemServiceExitIretq:
+    /* IRETQ faults too, and KiGeneralProtectionFault gives that to the thread */
+    mov word ptr [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_SegCs], (KGDT64_R3_CODE OR RPL_MASK)
+    mov word ptr [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_SegSs], (KGDT64_R3_DATA OR RPL_MASK)
+    mov r8, [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_Rsp]
+    mov r9, rbp
+    add rsp, MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_Rip
+    swapgs
+    pxor xmm0, xmm0
+    pxor xmm1, xmm1
+    pxor xmm2, xmm2
+    pxor xmm3, xmm3
+    pxor xmm4, xmm4
+    pxor xmm5, xmm5
+    xor edx, edx
+    xor r10, r10
+    iretq
 
 .ENDP
 
@@ -999,10 +1133,50 @@ PUBLIC KiServiceExit3
 .ENDP
 
 
+/*
+ * SYSCALL executed by 32-bit code (compatibility mode, AMD processors: an
+ * Intel processor raises #UD instead). RCX holds the return address, R11 the
+ * flags, RSP is still the user stack. Build the machine frame the processor
+ * builds for an interrupt from compatibility mode and take the trap path, so
+ * that the frame is a complete KTRAP_FRAME and the return is an IRETQ back to
+ * compatibility mode.
+ */
 PUBLIC KiSystemCallEntry32
 KiSystemCallEntry32:
+    /* Interrupts are off (MSR_SYSCALL_MASK); get the kernel stack */
     swapgs
-    int 3
+    mov gs:[PcUserRsp], rsp
+    mov rsp, gs:[PcRspBase]
+
+    /* SS, RSP, RFLAGS, CS, RIP of the caller */
+    push (KGDT64_R3_DATA OR RPL_MASK)
+    push qword ptr gs:[PcUserRsp]
+    push r11
+    push (KGDT64_R3_CMCODE OR RPL_MASK)
+    push rcx
+
+    /* The trap entry swaps gs itself for a user mode frame */
+    swapgs
+    jmp KiSystemCall32Trap
+
+FUNC KiSystemCall32Trap
+    EnterTrap TF_SAVE_ALL
+
+    /* Enable interrupts */
+    sti
+
+    /* Send the call where a 32-bit system call goes (KiSystemCall32Handler) */
+    mov rcx, rbp
+    call KiSystemCall32Handler
+
+    /* Or raise the exception it returns */
+    test eax, eax
+    jz KiSystemCall32Exit
+    DispatchException eax, 0, 0, 0, 0
+
+KiSystemCall32Exit:
+    ExitTrap TF_SAVE_ALL
+ENDFUNC
 
 
 PUBLIC KiZwSystemService

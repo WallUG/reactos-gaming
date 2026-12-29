@@ -453,7 +453,8 @@ public:
         if (SHRestricted(REST_NOSAVESET))
             return;
 
-        SendMessage(m_DesktopWnd, WM_PROGMAN_SAVESTATE, 0, 0);
+        if (m_DesktopWnd && ::IsWindow(m_DesktopWnd))
+            ::SendMessage(m_DesktopWnd, WM_PROGMAN_SAVESTATE, 0, 0);
 
         if (SHRestricted(REST_CLEARRECENTDOCSONEXIT))
             ClearRecentAndMru();
@@ -740,7 +741,8 @@ public:
 
     VOID HideStartMenu()
     {
-        m_StartMenuPopup->OnSelect(MPOS_CANCELLEVEL);
+        if (m_StartMenuPopup)
+            m_StartMenuPopup->OnSelect(MPOS_CANCELLEVEL);
     }
 
     VOID ShowFolder(INT csidl, BOOL bExplore)

@@ -54,9 +54,6 @@ RpcServerThread(LPVOID lpParameter)
 
     DPRINT("RpcServerThread() called\n");
 
-    InitializeListHead(&NotificationListHead);
-    RtlInitializeResource(&NotificationListLock);
-
 #if 0
     /* 2k/XP/2k3-compatible protocol sequence/endpoint */
     Status = RpcServerUseProtseqEpW(L"ncacn_np",
@@ -144,6 +141,9 @@ NtStatusToCrError(NTSTATUS Status)
             return CR_BUFFER_SMALL;
 
         case STATUS_OBJECT_NAME_NOT_FOUND:
+            return CR_NO_SUCH_VALUE;
+
+        case STATUS_NOT_SUPPORTED:
             return CR_NO_SUCH_VALUE;
 
         default:
@@ -1916,6 +1916,8 @@ PNP_GetDeviceRegProp(
     HKEY hKey = NULL;
     LONG lError;
     NTSTATUS Status;
+    PNP_PROP_SIZE BufferSize;
+    PNP_PROP_SIZE RequiredSize;
 
     UNREFERENCED_PARAMETER(hBinding);
 
@@ -1942,8 +1944,11 @@ PNP_GetDeviceRegProp(
         goto done;
     }
 
-    if (*pulLength < *pulTransferLen)
-        *pulLength = *pulTransferLen;
+    /* The stub of the RPC reserved the output buffer with the size that the
+       client sent in *pulTransferLen (the size_is of the IDL). That is the
+       only size that can be used: announcing a bigger one would let the
+       registry or the kernel write past the end of the buffer. */
+    BufferSize = *pulTransferLen;
 
     *pulTransferLen = 0;
 
@@ -2121,12 +2126,14 @@ PNP_GetDeviceRegProp(
             goto done;
         }
 
+        RequiredSize = BufferSize;
         lError = RegQueryValueExW(hKey,
                                   lpValueName,
                                   NULL,
                                   pulRegDataType,
                                   Buffer,
-                                  pulLength);
+                                  &RequiredSize);
+        *pulLength = RequiredSize;
         if (lError != ERROR_SUCCESS)
         {
             if (lError == ERROR_MORE_DATA)
@@ -2139,6 +2146,12 @@ PNP_GetDeviceRegProp(
                 ret = CR_NO_SUCH_VALUE;
             }
         }
+        else if (RequiredSize > BufferSize)
+        {
+            /* The registry gave more data than the buffer that the stub of
+               the RPC reserved, so it cannot be transferred */
+            ret = CR_BUFFER_SMALL;
+        }
     }
     else
     {
@@ -2146,7 +2159,7 @@ PNP_GetDeviceRegProp(
         RtlInitUnicodeString(&PlugPlayData.DeviceInstance,
                              pDeviceID);
         PlugPlayData.Buffer = Buffer;
-        PlugPlayData.BufferSize = *pulLength;
+        PlugPlayData.BufferSize = BufferSize;
 
         Status = NtPlugPlayControl(PlugPlayControlProperty,
                                    (PVOID)&PlugPlayData,
@@ -2496,6 +2509,245 @@ done:
 }
 
 
+static
+BOOL
+IsCallerAuthorized(
+    _In_ handle_t hBinding)
+{
+    SID_IDENTIFIER_AUTHORITY NtAuthority = {SECURITY_NT_AUTHORITY};
+    PRIVILEGE_SET PrivSet;
+    HANDLE hToken = NULL;
+    PSID pSystemSid = NULL;
+    PSID pAdminsSid = NULL;
+    BOOL bAuthorized = FALSE;
+    RPC_STATUS RpcStatus;
+
+    if (hBinding == NULL)
+        return TRUE;
+
+    RpcStatus = RpcImpersonateClient(hBinding);
+    if (RpcStatus != RPC_S_OK)
+        return FALSE;
+
+    if (OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &hToken))
+    {
+        PrivSet.PrivilegeCount = 1;
+        PrivSet.Control = PRIVILEGE_SET_ALL_NECESSARY;
+        PrivSet.Privilege[0].Luid = LoadDriverPrivilege;
+        PrivSet.Privilege[0].Attributes = 0;
+
+        if (!PrivilegeCheck(hToken, &PrivSet, &bAuthorized))
+            bAuthorized = FALSE;
+
+        if (!bAuthorized &&
+            AllocateAndInitializeSid(&NtAuthority,
+                                     1,
+                                     SECURITY_LOCAL_SYSTEM_RID,
+                                     0, 0, 0, 0, 0, 0, 0,
+                                     &pSystemSid))
+        {
+            if (!CheckTokenMembership(hToken, pSystemSid, &bAuthorized))
+                bAuthorized = FALSE;
+        }
+
+        if (!bAuthorized &&
+            AllocateAndInitializeSid(&NtAuthority,
+                                     2,
+                                     SECURITY_BUILTIN_DOMAIN_RID,
+                                     DOMAIN_ALIAS_RID_ADMINS,
+                                     0, 0, 0, 0, 0, 0,
+                                     &pAdminsSid))
+        {
+            if (!CheckTokenMembership(hToken, pAdminsSid, &bAuthorized))
+                bAuthorized = FALSE;
+        }
+
+        CloseHandle(hToken);
+    }
+
+    RpcRevertToSelf();
+
+    if (pSystemSid != NULL)
+        FreeSid(pSystemSid);
+
+    if (pAdminsSid != NULL)
+        FreeSid(pAdminsSid);
+
+    return bAuthorized;
+}
+
+
+static
+BOOL
+HasRegistryKeyPrefix(
+    _In_ LPCWSTR pszPath,
+    _In_ LPCWSTR pszPrefix)
+{
+    SIZE_T cchPrefix = wcslen(pszPrefix);
+
+    if (_wcsnicmp(pszPath, pszPrefix, cchPrefix) != 0)
+        return FALSE;
+
+    return (pszPath[cchPrefix] == UNICODE_NULL || pszPath[cchPrefix] == L'\\');
+}
+
+
+static
+BOOL
+HasUnsafeRegistryPath(
+    _In_ LPCWSTR pszPath)
+{
+    LPCWSTR p = pszPath;
+
+    if (pszPath == NULL || pszPath[0] == UNICODE_NULL || pszPath[0] == L'\\')
+        return TRUE;
+
+    while (*p != UNICODE_NULL)
+    {
+        LPCWSTR pEnd = wcschr(p, L'\\');
+        SIZE_T cch = (pEnd != NULL) ? (SIZE_T)(pEnd - p) : wcslen(p);
+
+        if (cch == 0)
+            return TRUE;
+
+        if ((cch == 1 && p[0] == L'.') ||
+            (cch == 2 && p[0] == L'.' && p[1] == L'.'))
+            return TRUE;
+
+        if (pEnd == NULL)
+            break;
+
+        p = pEnd + 1;
+    }
+
+    return FALSE;
+}
+
+
+static
+LPCWSTR
+GetHardwareProfileSuffix(
+    _In_ LPCWSTR pszParentKey)
+{
+    static const WCHAR szHwProfilesPrefix[] = L"System\\CurrentControlSet\\Hardware Profiles\\";
+    SIZE_T cchPrefix = ARRAYSIZE(szHwProfilesPrefix) - 1;
+    LPCWSTR pAfterProfile;
+
+    if (_wcsnicmp(pszParentKey, szHwProfilesPrefix, cchPrefix) != 0)
+        return NULL;
+
+    pAfterProfile = wcschr(pszParentKey + cchPrefix, L'\\');
+    if (pAfterProfile == NULL || pAfterProfile == pszParentKey + cchPrefix)
+        return NULL;
+
+    pAfterProfile++;
+    if (HasRegistryKeyPrefix(pAfterProfile, L"System\\CurrentControlSet\\Enum") ||
+        HasRegistryKeyPrefix(pAfterProfile, L"System\\CurrentControlSet\\Control\\Class"))
+        return pAfterProfile;
+
+    return NULL;
+}
+
+
+static
+BOOL
+IsValidPnPRegistryPath(
+    _In_ LPCWSTR pszParentKey,
+    _In_ LPCWSTR pszChildKey)
+{
+    if (HasUnsafeRegistryPath(pszParentKey) || HasUnsafeRegistryPath(pszChildKey))
+        return FALSE;
+
+    if (HasRegistryKeyPrefix(pszParentKey, L"System\\CurrentControlSet\\Enum") ||
+        HasRegistryKeyPrefix(pszParentKey, L"System\\CurrentControlSet\\Control\\Class") ||
+        HasRegistryKeyPrefix(pszParentKey, L"System\\CurrentControlSet\\Services"))
+        return TRUE;
+
+    if (GetHardwareProfileSuffix(pszParentKey) != NULL)
+        return TRUE;
+
+    return FALSE;
+}
+
+
+static
+CONFIGRET
+DeleteSubKeyAndEmptyIntermediate(
+    _In_ HKEY hParentKey,
+    _In_ LPCWSTR pszChildKey)
+{
+    HKEY hCheckKey = NULL;
+    DWORD dwError;
+    PCWSTR pSep;
+
+    dwError = RegOpenKeyExW(hParentKey,
+                            pszChildKey,
+                            0,
+                            KEY_READ,
+                            &hCheckKey);
+    if (dwError != ERROR_SUCCESS)
+    {
+        if (dwError == ERROR_FILE_NOT_FOUND)
+            return CR_NO_SUCH_REGISTRY_KEY;
+        if (dwError == ERROR_ACCESS_DENIED)
+            return CR_ACCESS_DENIED;
+        return CR_REGISTRY_ERROR;
+    }
+    RegCloseKey(hCheckKey);
+
+    dwError = SHDeleteKeyW(hParentKey, pszChildKey);
+    if (dwError != ERROR_SUCCESS)
+    {
+        if (dwError == ERROR_FILE_NOT_FOUND)
+            return CR_NO_SUCH_REGISTRY_KEY;
+        if (dwError == ERROR_ACCESS_DENIED)
+            return CR_ACCESS_DENIED;
+        return CR_REGISTRY_ERROR;
+    }
+
+    pSep = wcsrchr(pszChildKey, L'\\');
+    if (pSep != NULL)
+    {
+        WCHAR szIntermediate[MAX_DEVICE_ID_LEN];
+        SIZE_T cch = (SIZE_T)(pSep - pszChildKey);
+        if (cch > 0 && cch < ARRAYSIZE(szIntermediate))
+        {
+            HKEY hMidKey = NULL;
+            DWORD dwSubKeys = 0, dwValues = 0;
+
+            CopyMemory(szIntermediate, pszChildKey, cch * sizeof(WCHAR));
+            szIntermediate[cch] = UNICODE_NULL;
+
+            if (RegOpenKeyExW(hParentKey,
+                              szIntermediate,
+                              0,
+                              KEY_QUERY_VALUE | KEY_ENUMERATE_SUB_KEYS,
+                              &hMidKey) == ERROR_SUCCESS)
+            {
+                if (RegQueryInfoKeyW(hMidKey,
+                                     NULL, NULL, NULL,
+                                     &dwSubKeys,
+                                     NULL, NULL,
+                                     &dwValues,
+                                     NULL, NULL, NULL, NULL) == ERROR_SUCCESS &&
+                    dwSubKeys == 0 &&
+                    dwValues == 0)
+                {
+                    RegCloseKey(hMidKey);
+                    hMidKey = NULL;
+                    RegDeleteKeyW(hParentKey, szIntermediate);
+                }
+
+                if (hMidKey != NULL)
+                    RegCloseKey(hMidKey);
+            }
+        }
+    }
+
+    return CR_SUCCESS;
+}
+
+
 /* Function 17 */
 DWORD
 WINAPI
@@ -2506,8 +2758,123 @@ PNP_DeleteRegistryKey(
     LPWSTR pszChildKey,
     DWORD ulFlags)
 {
-    UNIMPLEMENTED;
-    return CR_CALL_NOT_IMPLEMENTED;
+    HKEY hParentKey = NULL;
+    DWORD dwError;
+    CONFIGRET ret;
+
+    DPRINT("PNP_DeleteRegistryKey(%p %S %S %S 0x%08lx)\n",
+           hBinding, pszDeviceID, pszParentKey, pszChildKey, ulFlags);
+
+    if (pszDeviceID == NULL || pszParentKey == NULL || pszChildKey == NULL)
+        return CR_INVALID_POINTER;
+
+    if (!IsValidDeviceInstanceID(pszDeviceID))
+        return CR_INVALID_DEVINST;
+
+    if (ulFlags != 0xFFFFFFFF && ulFlags > MAX_CONFIG_VALUE)
+        return CR_INVALID_FLAG;
+
+    if (!IsCallerAuthorized(hBinding))
+        return CR_ACCESS_DENIED;
+
+    if (!IsValidPnPRegistryPath(pszParentKey, pszChildKey))
+        return CR_INVALID_DATA;
+
+    if (IsRootDeviceInstanceID(pszDeviceID) &&
+        HasRegistryKeyPrefix(pszParentKey, L"System\\CurrentControlSet\\Enum"))
+        return CR_INVALID_DEVINST;
+
+    if (ulFlags == 0xFFFFFFFF)
+    {
+        LPCWSTR pszSuffix = GetHardwareProfileSuffix(pszParentKey);
+        HKEY hProfilesKey = NULL;
+        WCHAR szProfileName[MAX_PROFILE_LEN];
+        WCHAR szProfileParent[MAX_PATH * 2];
+        DWORD dwIndex;
+        BOOL bDeletedAny = FALSE;
+        CONFIGRET LastError = CR_NO_SUCH_REGISTRY_KEY;
+
+        if (pszSuffix == NULL)
+            return CR_INVALID_DATA;
+
+        dwError = RegOpenKeyExW(HKEY_LOCAL_MACHINE,
+                                L"System\\CurrentControlSet\\Hardware Profiles",
+                                0,
+                                KEY_ENUMERATE_SUB_KEYS,
+                                &hProfilesKey);
+        if (dwError != ERROR_SUCCESS)
+        {
+            if (dwError == ERROR_FILE_NOT_FOUND)
+                return CR_NO_SUCH_REGISTRY_KEY;
+            if (dwError == ERROR_ACCESS_DENIED)
+                return CR_ACCESS_DENIED;
+            return CR_REGISTRY_ERROR;
+        }
+
+        for (dwIndex = 0; ; dwIndex++)
+        {
+            DWORD dwNameLen = ARRAYSIZE(szProfileName);
+            HKEY hProfileParent = NULL;
+
+            dwError = RegEnumKeyExW(hProfilesKey,
+                                    dwIndex,
+                                    szProfileName,
+                                    &dwNameLen,
+                                    NULL,
+                                    NULL,
+                                    NULL,
+                                    NULL);
+            if (dwError == ERROR_NO_MORE_ITEMS)
+                break;
+            if (dwError != ERROR_SUCCESS)
+                continue;
+
+            if (_snwprintf(szProfileParent,
+                           ARRAYSIZE(szProfileParent),
+                           L"%ls\\%ls",
+                           szProfileName,
+                           pszSuffix) < 0)
+                continue;
+            szProfileParent[ARRAYSIZE(szProfileParent) - 1] = UNICODE_NULL;
+
+            dwError = RegOpenKeyExW(hProfilesKey,
+                                    szProfileParent,
+                                    0,
+                                    KEY_READ | KEY_WRITE | DELETE,
+                                    &hProfileParent);
+            if (dwError != ERROR_SUCCESS)
+                continue;
+
+            ret = DeleteSubKeyAndEmptyIntermediate(hProfileParent, pszChildKey);
+            RegCloseKey(hProfileParent);
+
+            if (ret == CR_SUCCESS)
+                bDeletedAny = TRUE;
+            else if (ret != CR_NO_SUCH_REGISTRY_KEY)
+                LastError = ret;
+        }
+
+        RegCloseKey(hProfilesKey);
+        return bDeletedAny ? CR_SUCCESS : LastError;
+    }
+
+    dwError = RegOpenKeyExW(HKEY_LOCAL_MACHINE,
+                            pszParentKey,
+                            0,
+                            KEY_READ | KEY_WRITE | DELETE,
+                            &hParentKey);
+    if (dwError != ERROR_SUCCESS)
+    {
+        if (dwError == ERROR_FILE_NOT_FOUND)
+            return CR_NO_SUCH_REGISTRY_KEY;
+        if (dwError == ERROR_ACCESS_DENIED)
+            return CR_ACCESS_DENIED;
+        return CR_REGISTRY_ERROR;
+    }
+
+    ret = DeleteSubKeyAndEmptyIntermediate(hParentKey, pszChildKey);
+    RegCloseKey(hParentKey);
+    return ret;
 }
 
 
@@ -2911,6 +3278,8 @@ PNP_GetClassRegProp(
     HKEY hInstKey = NULL;
     HKEY hPropKey = NULL;
     LONG lError;
+    PNP_RPC_STRING_LEN BufferSize;
+    PNP_RPC_STRING_LEN RequiredSize;
 
     UNREFERENCED_PARAMETER(hBinding);
 
@@ -2930,8 +3299,11 @@ PNP_GetClassRegProp(
         goto done;
     }
 
-    if (*pulLength < *pulTransferLen)
-        *pulLength = *pulTransferLen;
+    /* The stub of the RPC reserved the output buffer with the size that the
+       client sent in *pulTransferLen (the size_is of the IDL). That is the
+       only size that can be used: announcing a bigger one would let the
+       registry write past the end of the buffer. */
+    BufferSize = *pulTransferLen;
 
     *pulTransferLen = 0;
 
@@ -2984,12 +3356,14 @@ PNP_GetClassRegProp(
         goto done;
     }
 
+    RequiredSize = BufferSize;
     lError = RegQueryValueExW(hPropKey,
                               lpValueName,
                               NULL,
                               pulRegDataType,
                               Buffer,
-                              pulLength);
+                              &RequiredSize);
+    *pulLength = RequiredSize;
     if (lError != ERROR_SUCCESS)
     {
         if (lError == ERROR_MORE_DATA)
@@ -3001,6 +3375,12 @@ PNP_GetClassRegProp(
             *pulLength = 0;
             ret = CR_NO_SUCH_VALUE;
         }
+    }
+    else if (RequiredSize > BufferSize)
+    {
+        /* The registry gave more data than the buffer that the stub of the
+           RPC reserved, so it cannot be transferred */
+        ret = CR_BUFFER_SMALL;
     }
 
 done:
@@ -3498,6 +3878,175 @@ EnableDeviceInstance(
 }
 
 
+static BOOL
+HasNonEmptyRegSzValue(
+    _In_ HKEY hKey,
+    _In_ LPCWSTR pszValueName)
+{
+    WCHAR szBuf[MAX_PATH];
+    DWORD dwType = 0;
+    DWORD dwSize = sizeof(szBuf) - sizeof(WCHAR);
+
+    if (RegQueryValueExW(hKey,
+                         pszValueName,
+                         NULL,
+                         &dwType,
+                         (LPBYTE)szBuf,
+                         &dwSize) != ERROR_SUCCESS)
+        return FALSE;
+
+    if (dwType != REG_SZ || dwSize < sizeof(WCHAR))
+        return FALSE;
+
+    szBuf[dwSize / sizeof(WCHAR)] = UNICODE_NULL;
+    return (szBuf[0] != UNICODE_NULL);
+}
+
+
+static VOID
+RetryInstallSingleDevice(
+    _In_ LPWSTR pszDeviceInstance,
+    _Inout_ PULONG pulQueued)
+{
+    HKEY hDeviceKey = NULL;
+    DWORD ulStatus = 0;
+    DWORD ulProblem = 0;
+    DWORD dwConfigFlags = 0;
+    DWORD dwSize;
+    BOOL bHasDriver;
+    BOOL bHasService;
+    BOOL bNeedsRetry;
+
+    if (IsRootDeviceInstanceID(pszDeviceInstance))
+        return;
+
+    if (GetDeviceStatus(pszDeviceInstance, &ulStatus, &ulProblem) != CR_SUCCESS)
+        return;
+
+    if (RegOpenKeyExW(hEnumKey,
+                      pszDeviceInstance,
+                      0,
+                      KEY_QUERY_VALUE | KEY_SET_VALUE,
+                      &hDeviceKey) != ERROR_SUCCESS)
+        return;
+
+    dwSize = sizeof(dwConfigFlags);
+    if (RegQueryValueExW(hDeviceKey,
+                         L"ConfigFlags",
+                         NULL,
+                         NULL,
+                         (LPBYTE)&dwConfigFlags,
+                         &dwSize) != ERROR_SUCCESS)
+    {
+        dwConfigFlags = 0;
+    }
+
+    if ((dwConfigFlags & CONFIGFLAG_DISABLED) ||
+        ((ulStatus & DN_HAS_PROBLEM) &&
+         (ulProblem == CM_PROB_DISABLED || ulProblem == CM_PROB_HARDWARE_DISABLED)))
+    {
+        RegCloseKey(hDeviceKey);
+        return;
+    }
+
+    bHasDriver = HasNonEmptyRegSzValue(hDeviceKey, L"Driver");
+    bHasService = HasNonEmptyRegSzValue(hDeviceKey, L"Service");
+
+    bNeedsRetry = FALSE;
+    if ((dwConfigFlags & (CONFIGFLAG_FAILEDINSTALL | CONFIGFLAG_REINSTALL)) != 0)
+    {
+        bNeedsRetry = TRUE;
+    }
+    else if ((ulStatus & DN_HAS_PROBLEM) &&
+             (ulProblem == CM_PROB_FAILED_INSTALL ||
+              ulProblem == CM_PROB_REINSTALL ||
+              ulProblem == CM_PROB_NOT_CONFIGURED))
+    {
+        bNeedsRetry = TRUE;
+    }
+    else if (!(ulStatus & DN_STARTED) && !bHasDriver && !bHasService)
+    {
+        bNeedsRetry = TRUE;
+    }
+
+    if (!bNeedsRetry)
+    {
+        RegCloseKey(hDeviceKey);
+        return;
+    }
+
+    if (dwConfigFlags & (CONFIGFLAG_FAILEDINSTALL | CONFIGFLAG_REINSTALL))
+    {
+        DWORD dwNewConfigFlags = dwConfigFlags & ~(CONFIGFLAG_FAILEDINSTALL | CONFIGFLAG_REINSTALL);
+        RegSetValueExW(hDeviceKey,
+                       L"ConfigFlags",
+                       0,
+                       REG_DWORD,
+                       (const BYTE *)&dwNewConfigFlags,
+                       sizeof(dwNewConfigFlags));
+    }
+
+    RegCloseKey(hDeviceKey);
+
+    if ((ulStatus & DN_HAS_PROBLEM) &&
+        (ulProblem == CM_PROB_FAILED_INSTALL ||
+         ulProblem == CM_PROB_REINSTALL ||
+         ulProblem == CM_PROB_NOT_CONFIGURED))
+    {
+        ClearDeviceStatus(pszDeviceInstance, DN_HAS_PROBLEM, ulProblem);
+    }
+
+    if (bHasDriver && bHasService && !(dwConfigFlags & CONFIGFLAG_REINSTALL))
+    {
+        EnableDeviceInstance(pszDeviceInstance);
+        return;
+    }
+
+    if (QueueDeviceInstall(pszDeviceInstance))
+        (*pulQueued)++;
+}
+
+
+static VOID
+RetryInstallSubtree(
+    _In_ LPWSTR pszDeviceInstance,
+    _In_ ULONG ulDepth,
+    _Inout_ PULONG pulQueued)
+{
+    WCHAR szChild[MAX_DEVICE_ID_LEN];
+    WCHAR szNext[MAX_DEVICE_ID_LEN];
+    PNP_RPC_STRING_LEN ulLength;
+    CONFIGRET cr;
+
+    if (ulDepth >= 64)
+        return;
+
+    RetryInstallSingleDevice(pszDeviceInstance, pulQueued);
+
+    ulLength = ARRAYSIZE(szChild);
+    cr = PNP_GetRelatedDeviceInstance(NULL,
+                                      PNP_GET_CHILD_DEVICE_INSTANCE,
+                                      pszDeviceInstance,
+                                      szChild,
+                                      &ulLength,
+                                      0);
+    while (cr == CR_SUCCESS)
+    {
+        RetryInstallSubtree(szChild, ulDepth + 1, pulQueued);
+
+        ulLength = ARRAYSIZE(szNext);
+        cr = PNP_GetRelatedDeviceInstance(NULL,
+                                          PNP_GET_SIBLING_DEVICE_INSTANCE,
+                                          szChild,
+                                          szNext,
+                                          &ulLength,
+                                          0);
+        if (cr == CR_SUCCESS)
+            wcscpy(szChild, szNext);
+    }
+}
+
+
 static CONFIGRET
 ReenumerateDeviceInstance(
     _In_ LPWSTR pszDeviceInstance,
@@ -3507,16 +4056,14 @@ ReenumerateDeviceInstance(
     CONFIGRET ret = CR_SUCCESS;
     NTSTATUS Status;
 
-    DPRINT1("ReenumerateDeviceInstance(%S 0x%08lx)\n",
+    DPRINT("ReenumerateDeviceInstance(%S 0x%08lx)\n",
            pszDeviceInstance, ulMinorAction);
 
     if (ulMinorAction & ~CM_REENUMERATE_BITS)
         return CR_INVALID_FLAG;
 
-    if (ulMinorAction & CM_REENUMERATE_RETRY_INSTALLATION)
-    {
-        DPRINT1("CM_REENUMERATE_RETRY_INSTALLATION not implemented!\n");
-    }
+    if (!IsValidDeviceInstanceID(pszDeviceInstance))
+        return CR_INVALID_DEVINST;
 
     RtlInitUnicodeString(&EnumerateDeviceData.DeviceInstance,
                          pszDeviceInstance);
@@ -3526,7 +4073,24 @@ ReenumerateDeviceInstance(
                                &EnumerateDeviceData,
                                sizeof(PLUGPLAY_CONTROL_ENUMERATE_DEVICE_DATA));
     if (!NT_SUCCESS(Status))
-        ret = NtStatusToCrError(Status);
+        return NtStatusToCrError(Status);
+
+    if (ulMinorAction & CM_REENUMERATE_RETRY_INSTALLATION)
+    {
+        ULONG ulQueued = 0;
+
+        RetryInstallSubtree(pszDeviceInstance, 0, &ulQueued);
+
+        if (ulQueued > 0 &&
+            (ulMinorAction & CM_REENUMERATE_SYNCHRONOUS) &&
+            !(ulMinorAction & CM_REENUMERATE_ASYNCHRONOUS) &&
+            hInstallEvent != NULL &&
+            hNoPendingInstalls != NULL &&
+            WaitForSingleObject(hInstallEvent, 0) == WAIT_OBJECT_0)
+        {
+            WaitForSingleObject(hNoPendingInstalls, 30000);
+        }
+    }
 
     return ret;
 }
@@ -3746,8 +4310,70 @@ PNP_UninstallDevInst(
     LPWSTR pDeviceID,
     DWORD ulFlags)
 {
-    UNIMPLEMENTED;
-    return CR_CALL_NOT_IMPLEMENTED;
+    HKEY hDeviceKey = NULL;
+    WCHAR szDriver[MAX_PATH];
+    DWORD dwSize, dwType, dwError;
+    PWSTR pSep;
+
+    UNREFERENCED_PARAMETER(hBinding);
+
+    DPRINT("PNP_UninstallDevInst(%p %S 0x%08lx)\n", hBinding, pDeviceID, ulFlags);
+
+    if (ulFlags != 0)
+        return CR_INVALID_FLAG;
+
+    if (!IsValidDeviceInstanceID(pDeviceID) ||
+        IsRootDeviceInstanceID(pDeviceID))
+        return CR_INVALID_DEVINST;
+
+    dwError = RegOpenKeyExW(hEnumKey,
+                            pDeviceID,
+                            0,
+                            KEY_QUERY_VALUE,
+                            &hDeviceKey);
+    if (dwError != ERROR_SUCCESS)
+    {
+        if (dwError == ERROR_FILE_NOT_FOUND)
+            return CR_NO_SUCH_DEVNODE;
+        return CR_REGISTRY_ERROR;
+    }
+
+    dwSize = sizeof(szDriver) - sizeof(WCHAR);
+    dwType = 0;
+    if (RegQueryValueExW(hDeviceKey,
+                         L"Driver",
+                         NULL,
+                         &dwType,
+                         (LPBYTE)szDriver,
+                         &dwSize) == ERROR_SUCCESS &&
+        dwType == REG_SZ &&
+        dwSize >= sizeof(WCHAR))
+    {
+        szDriver[dwSize / sizeof(WCHAR)] = UNICODE_NULL;
+        if (szDriver[0] != UNICODE_NULL)
+            SHDeleteKeyW(hClassKey, szDriver);
+    }
+
+    RegCloseKey(hDeviceKey);
+
+    dwError = SHDeleteKeyW(hEnumKey, pDeviceID);
+    if (dwError != ERROR_SUCCESS && dwError != ERROR_FILE_NOT_FOUND)
+        return CR_REGISTRY_ERROR;
+
+    pSep = wcsrchr(pDeviceID, L'\\');
+    if (pSep != NULL)
+    {
+        WCHAR szParent[MAX_DEVICE_ID_LEN];
+        SIZE_T cchParent = (SIZE_T)(pSep - pDeviceID);
+        if (cchParent > 0 && cchParent < ARRAYSIZE(szParent))
+        {
+            CopyMemory(szParent, pDeviceID, cchParent * sizeof(WCHAR));
+            szParent[cchParent] = UNICODE_NULL;
+            RegDeleteKeyW(hEnumKey, szParent);
+        }
+    }
+
+    return CR_SUCCESS;
 }
 
 
@@ -3965,8 +4591,20 @@ PNP_QueryRemove(
     Status = NtPlugPlayControl(PlugPlayControlQueryAndRemoveDevice,
                                &PlugPlayData,
                                sizeof(PlugPlayData));
-    if (!NT_SUCCESS(Status))
+    if (Status == STATUS_NO_SUCH_DEVICE)
+    {
+        ret = CR_NO_SUCH_DEVNODE;
+    }
+    else if (Status == STATUS_PLUGPLAY_QUERY_VETOED)
+    {
+        if (pVetoType != NULL)
+            *pVetoType = PlugPlayData.VetoType;
+        ret = CR_REMOVE_VETOED;
+    }
+    else if (!NT_SUCCESS(Status))
+    {
         ret = NtStatusToCrError(Status);
+    }
 
     return ret;
 }
@@ -4013,8 +4651,20 @@ PNP_RequestDeviceEject(
     Status = NtPlugPlayControl(PlugPlayControlQueryAndRemoveDevice,
                                &PlugPlayData,
                                sizeof(PlugPlayData));
-    if (!NT_SUCCESS(Status))
+    if (Status == STATUS_NO_SUCH_DEVICE)
+    {
+        ret = CR_NO_SUCH_DEVNODE;
+    }
+    else if (Status == STATUS_PLUGPLAY_QUERY_VETOED)
+    {
+        if (pVetoType != NULL)
+            *pVetoType = PlugPlayData.VetoType;
+        ret = CR_REMOVE_VETOED;
+    }
+    else if (!NT_SUCCESS(Status))
+    {
         ret = NtStatusToCrError(Status);
+    }
 
     return ret;
 }
@@ -5450,6 +6100,8 @@ PNP_GetCustomDevProp(
     HKEY hParamKey = NULL;
     LONG lError;
     CONFIGRET ret = CR_SUCCESS;
+    PNP_RPC_STRING_LEN BufferSize;
+    PNP_RPC_STRING_LEN RequiredSize;
 
     UNREFERENCED_PARAMETER(hBinding);
 
@@ -5470,8 +6122,11 @@ PNP_GetCustomDevProp(
     if (!IsValidDeviceInstanceID(pDeviceID))
         return CR_INVALID_DEVINST;
 
-    if (*pulLength < *pulTransferLen)
-        *pulLength = *pulTransferLen;
+    /* The stub of the RPC reserved the output buffer with the size that the
+       client sent in *pulLength (the size_is of the IDL). That is the only
+       size that can be used: announcing a bigger one would let the registry
+       write past the end of the buffer. */
+    BufferSize = *pulLength;
 
     *pulTransferLen = 0;
 
@@ -5497,12 +6152,14 @@ PNP_GetCustomDevProp(
         goto done;
     }
 
+    RequiredSize = BufferSize;
     lError = RegQueryValueExW(hParamKey,
                               CustomPropName,
                               NULL,
                               pulRegDataType,
                               Buffer,
-                              pulLength);
+                              &RequiredSize);
+    *pulLength = RequiredSize;
     if (lError != ERROR_SUCCESS)
     {
         if (lError == ERROR_MORE_DATA)
@@ -5514,6 +6171,12 @@ PNP_GetCustomDevProp(
             *pulLength = 0;
             ret = CR_NO_SUCH_VALUE;
         }
+    }
+    else if (RequiredSize > BufferSize)
+    {
+        /* The registry gave more data than the buffer that the stub of the
+           RPC reserved, so it cannot be transferred */
+        ret = CR_BUFFER_SMALL;
     }
 
 done:
@@ -5590,6 +6253,162 @@ PNP_GetServerSideDeviceInstallFlags(
 /* Function 65 */
 DWORD
 WINAPI
+PNP_GetDevicePropertyData(
+    handle_t hBinding,
+    LPWSTR pDeviceID,
+    DEVPROPKEY PropertyKey,
+    DWORD *pulPropertyType,
+    BYTE *Buffer,
+    PNP_PROP_SIZE *pulTransferLen,
+    PNP_PROP_SIZE *pulLength,
+    DWORD ulFlags)
+{
+    PLUGPLAY_CONTROL_DEVICE_PROPERTY_DATA PlugPlayData;
+    CONFIGRET ret = CR_SUCCESS;
+    NTSTATUS Status;
+    PNP_PROP_SIZE BufferSize;
+
+    UNREFERENCED_PARAMETER(hBinding);
+
+    DPRINT("PNP_GetDevicePropertyData(%p %S %p %p %p %p %p 0x%08lx)\n",
+           hBinding, pDeviceID, &PropertyKey, pulPropertyType, Buffer,
+           pulTransferLen, pulLength, ulFlags);
+
+    if (pulPropertyType == NULL || pulTransferLen == NULL || pulLength == NULL)
+    {
+        ret = CR_INVALID_POINTER;
+        goto done;
+    }
+
+    if (ulFlags != 0)
+    {
+        ret = CR_INVALID_FLAG;
+        goto done;
+    }
+
+    /* Check pDeviceID */
+    if (!IsValidDeviceInstanceID(pDeviceID))
+    {
+        ret = CR_INVALID_DEVINST;
+        goto done;
+    }
+
+    /* The stub of the RPC reserved the output buffer with the size that the
+       client sent in *pulLength (the size_is of the IDL). That is the only
+       size that can be used: announcing a bigger one would let the kernel
+       write past the end of the buffer. */
+    BufferSize = *pulLength;
+
+    *pulTransferLen = 0;
+    *pulLength = 0;
+    *pulPropertyType = DEVPROP_TYPE_EMPTY;
+
+    RtlInitUnicodeString(&PlugPlayData.DeviceInstance,
+                         pDeviceID);
+    PlugPlayData.PropertyKey = PropertyKey;
+    PlugPlayData.Buffer = Buffer;
+    PlugPlayData.BufferSize = BufferSize;
+    PlugPlayData.RequiredSize = 0;
+    PlugPlayData.PropertyType = DEVPROP_TYPE_EMPTY;
+
+    Status = NtPlugPlayControl(PlugPlayControlGetDevicePropertyData,
+                               (PVOID)&PlugPlayData,
+                               sizeof(PLUGPLAY_CONTROL_DEVICE_PROPERTY_DATA));
+    if (!NT_SUCCESS(Status))
+    {
+        ret = NtStatusToCrError(Status);
+        if (ret == CR_BUFFER_SMALL)
+        {
+            /* The caller needs to know how much data the property has, and
+               what type it is */
+            *pulLength = PlugPlayData.RequiredSize;
+            *pulPropertyType = PlugPlayData.PropertyType;
+        }
+        goto done;
+    }
+
+    /* The kernel tells how much data the property has */
+    *pulPropertyType = PlugPlayData.PropertyType;
+    *pulLength = PlugPlayData.RequiredSize;
+
+done:
+    if (pulTransferLen)
+        *pulTransferLen = (ret == CR_SUCCESS) ? *pulLength : 0;
+
+    DPRINT("PNP_GetDevicePropertyData() done (returns %lx)\n", ret);
+
+    return ret;
+}
+
+
+/* Function 66 */
+DWORD
+WINAPI
+PNP_SetDevicePropertyData(
+    handle_t hBinding,
+    LPWSTR pDeviceID,
+    DEVPROPKEY PropertyKey,
+    DWORD ulPropertyType,
+    BYTE *Buffer,
+    PNP_PROP_SIZE ulLength,
+    DWORD ulFlags)
+{
+    PLUGPLAY_CONTROL_DEVICE_PROPERTY_DATA PlugPlayData;
+    CONFIGRET ret = CR_SUCCESS;
+    NTSTATUS Status;
+
+    UNREFERENCED_PARAMETER(hBinding);
+
+    DPRINT("PNP_SetDevicePropertyData(%p %S %p %lu %p %lu 0x%08lx)\n",
+           hBinding, pDeviceID, &PropertyKey, ulPropertyType, Buffer,
+           ulLength, ulFlags);
+
+    if (ulFlags != 0)
+    {
+        return CR_INVALID_FLAG;
+    }
+
+    /* Check pDeviceID */
+    if (!IsValidDeviceInstanceID(pDeviceID))
+    {
+        return CR_INVALID_DEVINST;
+    }
+
+    if ((ulLength != 0) && (Buffer == NULL))
+    {
+        return CR_INVALID_POINTER;
+    }
+
+    RtlInitUnicodeString(&PlugPlayData.DeviceInstance,
+                         pDeviceID);
+    PlugPlayData.PropertyKey = PropertyKey;
+    PlugPlayData.Buffer = Buffer;
+    PlugPlayData.BufferSize = ulLength;
+    PlugPlayData.RequiredSize = 0;
+    PlugPlayData.PropertyType = ulPropertyType;
+
+    Status = NtPlugPlayControl(PlugPlayControlSetDevicePropertyData,
+                               (PVOID)&PlugPlayData,
+                               sizeof(PLUGPLAY_CONTROL_DEVICE_PROPERTY_DATA));
+    if (!NT_SUCCESS(Status))
+    {
+        ret = NtStatusToCrError(Status);
+    }
+
+    DPRINT("PNP_SetDevicePropertyData() done (returns %lx)\n", ret);
+
+    return ret;
+}
+
+
+/*
+ * The functions from 67 to 76 are the Vista ones, see r63565. They are not
+ * part of the interface definition, so they are not reachable.
+ */
+
+/* Function 67 */
+DWORD
+WINAPI
 PNP_GetObjectPropKeys(
     handle_t hBinding,
     LPWSTR ObjectName,
@@ -5605,7 +6424,7 @@ PNP_GetObjectPropKeys(
 }
 
 
-/* Function 66 */
+/* Function 68 */
 DWORD
 WINAPI
 PNP_GetObjectProp(
@@ -5625,7 +6444,7 @@ PNP_GetObjectProp(
 }
 
 
-/* Function 67 */
+/* Function 69 */
 DWORD
 WINAPI
 PNP_SetObjectProp(
@@ -5644,7 +6463,7 @@ PNP_SetObjectProp(
 }
 
 
-/* Function 68 */
+/* Function 70 */
 DWORD
 WINAPI
 PNP_InstallDevInst(
@@ -5655,7 +6474,7 @@ PNP_InstallDevInst(
 }
 
 
-/* Function 69 */
+/* Function 71 */
 DWORD
 WINAPI
 PNP_ApplyPowerSettings(
@@ -5666,7 +6485,7 @@ PNP_ApplyPowerSettings(
 }
 
 
-/* Function 70 */
+/* Function 72 */
 DWORD
 WINAPI
 PNP_DriverStoreAddDriverPackage(
@@ -5677,7 +6496,7 @@ PNP_DriverStoreAddDriverPackage(
 }
 
 
-/* Function 71 */
+/* Function 73 */
 DWORD
 WINAPI
 PNP_DriverStoreDeleteDriverPackage(
@@ -5688,7 +6507,7 @@ PNP_DriverStoreDeleteDriverPackage(
 }
 
 
-/* Function 72 */
+/* Function 74 */
 DWORD
 WINAPI
 PNP_RegisterServiceNotification(
@@ -5699,7 +6518,7 @@ PNP_RegisterServiceNotification(
 }
 
 
-/* Function 73 */
+/* Function 75 */
 DWORD
 WINAPI
 PNP_SetActiveService(
@@ -5712,7 +6531,7 @@ PNP_SetActiveService(
 }
 
 
-/* Function 74 */
+/* Function 76 */
 DWORD
 WINAPI
 PNP_DeleteServiceDevices(

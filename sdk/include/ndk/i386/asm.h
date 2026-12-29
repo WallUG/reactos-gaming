@@ -84,37 +84,37 @@ Author:
 #define KTSS_IO_MAPS                            0x68
 
 //
-// KTHREAD Offsets
+// KTHREAD Offsets of NT 6.0 (ntoskrnl.h checks them)
 //
 #define KTHREAD_DEBUG_ACTIVE                    0x03
-#define KTHREAD_INITIAL_STACK                   0x18
-#define KTHREAD_STACK_LIMIT                     0x1C
-#define KTHREAD_TEB                             0x74
-#define KTHREAD_KERNEL_STACK                    0x20
-#define KTHREAD_ALERTED                         0x5E
-#define KTHREAD_APCSTATE_PROCESS                0x28 + 0x10
-#define KTHREAD_PENDING_USER_APC                0x28 + 0x16
-#define KTHREAD_PENDING_KERNEL_APC              0x28 + 0x15
-#define KTHREAD_CONTEXT_SWITCHES                0x48
-#define KTHREAD_STATE_                          0x4C
-#define KTHREAD_NPX_STATE                       0x4D
-#define KTHREAD_WAIT_IRQL                       0x4E
-#define KTHREAD_NEXT_PROCESSOR                  0x40
-#define KTHREAD_WAIT_REASON                     0x5A
-#define KTHREAD_PRIORITY                        0x5B
-#define KTHREAD_SWAP_BUSY                       0x5D
-#define KTHREAD_SERVICE_TABLE                   0x118
-#define KTHREAD_PREVIOUS_MODE                   0xD7
-#define KTHREAD_COMBINED_APC_DISABLE            0x70
-#define KTHREAD_SPECIAL_APC_DISABLE             0x72
-#define KTHREAD_LARGE_STACK                     0x107
-#define KTHREAD_TRAP_FRAME                      0x110
-#define KTHREAD_CALLBACK_STACK                  0x114
-#define KTHREAD_APC_STATE_INDEX                 0x11C
-#define KTHREAD_STACK_BASE                      0x158
-#define KTHREAD_QUANTUM                         0x15D
-#define KTHREAD_KERNEL_TIME                     0x160
-#define KTHREAD_USER_TIME                       0x18C
+#define KTHREAD_INITIAL_STACK                   0x28
+#define KTHREAD_STACK_LIMIT                     0x2C
+#define KTHREAD_TEB                             0x84
+#define KTHREAD_KERNEL_STACK                    0x30
+#define KTHREAD_ALERTED                         0x6E
+#define KTHREAD_APCSTATE_PROCESS                0x38 + 0x10
+#define KTHREAD_PENDING_USER_APC                0x38 + 0x16
+#define KTHREAD_PENDING_KERNEL_APC              0x38 + 0x15
+#define KTHREAD_CONTEXT_SWITCHES                0x58
+#define KTHREAD_STATE_                          0x5C
+#define KTHREAD_NPX_STATE                       0x5D
+#define KTHREAD_WAIT_IRQL                       0x5E
+#define KTHREAD_NEXT_PROCESSOR                  0x50
+#define KTHREAD_WAIT_REASON                     0x6C
+#define KTHREAD_PRIORITY                        0x4F
+#define KTHREAD_SWAP_BUSY                       0x6D
+#define KTHREAD_SERVICE_TABLE                   0x12C
+#define KTHREAD_PREVIOUS_MODE                   0xE7
+#define KTHREAD_COMBINED_APC_DISABLE            0x80
+#define KTHREAD_SPECIAL_APC_DISABLE             0x82
+#define KTHREAD_LARGE_STACK                     0x117
+#define KTHREAD_TRAP_FRAME                      0x120
+#define KTHREAD_CALLBACK_STACK                  0x128
+#define KTHREAD_APC_STATE_INDEX                 0x130
+#define KTHREAD_STACK_BASE                      0x174
+#define KTHREAD_QUANTUM                         0x179
+#define KTHREAD_KERNEL_TIME                     0x17C
+#define KTHREAD_USER_TIME                       0x1A8
 
 //
 // KPROCESS Offsets
@@ -126,7 +126,7 @@ Author:
 #define KPROCESS_INT21_DESCRIPTOR1              0x2C
 #define KPROCESS_IOPM_OFFSET                    0x30
 #define KPROCESS_ACTIVE_PROCESSORS              0x34
-#define EPROCESS_VDM_OBJECTS                    0x144
+#define EPROCESS_VDM_OBJECTS                    0x130
 
 //
 // KTIMER_TABLE Offsets
@@ -147,8 +147,8 @@ Author:
 #define KPRCB_DR3                               0x304
 #define KPRCB_DR6                               0x308
 #define KPRCB_DR7                               0x30C
-#define KPRCB_TIMER_HAND                        0x964
-#define KPRCB_TIMER_REQUEST                     0x968
+#define KPRCB_TIMER_HAND                        0x9AC
+#define KPRCB_TIMER_REQUEST                     0x9B0
 
 //
 // KPCR Offsets
@@ -181,7 +181,7 @@ Author:
 #define KPCR_PROCESSOR_NUMBER                   0x130
 #define KPCR_PRCB_SET_MEMBER                    0x134
 #define KPCR_PRCB_CPU_TYPE                      0x138
-#define KPCR_PRCB_PRCB_LOCK                     0xA7C
+#define KPCR_PRCB_PRCB_LOCK                     0xAC4
 #define KPCR_NPX_THREAD                         0x640
 #define KPCR_DR6                                0x428
 #define KPCR_DR7                                0x42C
@@ -189,24 +189,24 @@ Author:
 #define KPCR_PRCB_KERNEL_TIME                   0x648
 #define KPCR_PRCB_USER_TIME                     0x64C
 #define KPCR_PRCB_DPC_TIME                      0x650
-#define KPCR_PRCB_DEBUG_DPC_TIME                0x654
+#define KPCR_PRCB_DPC_TIME_COUNT                0x654
 #define KPCR_PRCB_INTERRUPT_TIME                0x658
 #define KPCR_PRCB_ADJUST_DPC_THRESHOLD          0x65C
 #define KPCR_PRCB_SKIP_TICK                     0x664
-#define KPCR_SYSTEM_CALLS                       0x6B8
-#define KPCR_PRCB_DPC_QUEUE_DEPTH               0xA4C
-#define KPCR_PRCB_DPC_COUNT                     0xA50
-#define KPCR_PRCB_DPC_STACK                     0xA68
-#define KPCR_PRCB_MAXIMUM_DPC_QUEUE_DEPTH       0xA6C
-#define KPCR_PRCB_DPC_REQUEST_RATE              0xA70
-#define KPCR_PRCB_DPC_INTERRUPT_REQUESTED       0xA78
-#define KPCR_PRCB_DPC_ROUTINE_ACTIVE            0xA7A
-#define KPCR_PRCB_DPC_LAST_COUNT                0xA80
-#define KPCR_PRCB_TIMER_REQUEST                 0xA88
-#define KPCR_PRCB_QUANTUM_END                   0xAA1
-#define KPCR_PRCB_IDLE_SCHEDULE                 0xAA3
-#define KPCR_PRCB_DEFERRED_READY_LIST_HEAD      0xC10
-#define KPCR_PRCB_POWER_STATE_IDLE_FUNCTION     0xEC0
+#define KPCR_SYSTEM_CALLS                       0x730
+#define KPCR_PRCB_DPC_QUEUE_DEPTH               0xA8C
+#define KPCR_PRCB_DPC_COUNT                     0xA90
+#define KPCR_PRCB_DPC_STACK                     0xAB0
+#define KPCR_PRCB_MAXIMUM_DPC_QUEUE_DEPTH       0xAB4
+#define KPCR_PRCB_DPC_REQUEST_RATE              0xAB8
+#define KPCR_PRCB_DPC_INTERRUPT_REQUESTED       0xAC0
+#define KPCR_PRCB_DPC_ROUTINE_ACTIVE            0xAC2
+#define KPCR_PRCB_DPC_LAST_COUNT                0xAC8
+#define KPCR_PRCB_TIMER_REQUEST                 0xAD0
+#define KPCR_PRCB_QUANTUM_END                   0xAE9
+#define KPCR_PRCB_IDLE_SCHEDULE                 0xAEB
+#define KPCR_PRCB_DEFERRED_READY_LIST_HEAD      0xB58
+#define KPCR_PRCB_POWER_STATE_IDLE_FUNCTION     0xF10
 
 //
 // KINTERRUPT Offsets

@@ -329,16 +329,32 @@ IopFreeDeviceNode(
 {
     KIRQL OldIrql;
     PDEVICE_NODE PrevSibling = NULL;
+    BOOLEAN HadLiveChildren = FALSE;
 
     ASSERT(DeviceNode->PhysicalDeviceObject);
-    /* All children must be deleted before a parent is deleted */
-    ASSERT(DeviceNode->Child == NULL);
     /* This is the only state where we are allowed to remove the node */
     ASSERT(DeviceNode->State == DeviceNodeRemoved);
     /* No notifications should be registered for this device */
     ASSERT(IsListEmpty(&DeviceNode->TargetDeviceNotify));
 
     KeAcquireSpinLock(&IopDeviceTreeLock, &OldIrql);
+
+    /* Detach any child nodes still kept alive by an open handle so removing
+     * a parent bus/USB device does not bugcheck or leave dangling pointers. */
+    if (DeviceNode->Child != NULL)
+    {
+        PDEVICE_NODE Child = DeviceNode->Child;
+        HadLiveChildren = TRUE;
+        while (Child != NULL)
+        {
+            PDEVICE_NODE NextChild = Child->Sibling;
+            Child->Parent = NULL;
+            Child->Sibling = NULL;
+            Child = NextChild;
+        }
+        DeviceNode->Child = NULL;
+        DeviceNode->LastChild = NULL;
+    }
 
     /* Get previous sibling */
     if (DeviceNode->Parent && DeviceNode->Parent->Child != DeviceNode)
@@ -366,6 +382,12 @@ IopFreeDeviceNode(
         PrevSibling->Sibling = DeviceNode->Sibling;
 
     KeReleaseSpinLock(&IopDeviceTreeLock, OldIrql);
+
+    if (HadLiveChildren)
+    {
+        DPRINT1("IopFreeDeviceNode: detached lingering children while freeing %wZ\n",
+                &DeviceNode->InstancePath);
+    }
 
     RtlFreeUnicodeString(&DeviceNode->InstancePath);
 

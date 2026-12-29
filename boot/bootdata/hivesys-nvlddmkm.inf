@@ -1,0 +1,41 @@
+[Version]
+Signature = "$Windows NT$"
+
+[AddReg]
+
+; Driver propietario de NVIDIA (365.19) para probar el camino WDDM sin la
+; GPU de verdad: en QEMU el dispositivo de pruebas (1b36:0002) se presenta
+; como una GeForce GT 710 (10de:128b) y este servicio lo carga.
+HKLM,"SYSTEM\CurrentControlSet\Services\NVLDDMKM","DisplayName",0x00000000,"NVIDIA GeForce GT 710"
+HKLM,"SYSTEM\CurrentControlSet\Services\NVLDDMKM","ErrorControl",0x00010001,0x00000000
+HKLM,"SYSTEM\CurrentControlSet\Services\NVLDDMKM","Group",0x00000000,"Video"
+HKLM,"SYSTEM\CurrentControlSet\Services\NVLDDMKM","ImagePath",0x00020000,"System32\drivers\nvlddmkm.sys"
+HKLM,"SYSTEM\CurrentControlSet\Services\NVLDDMKM","Start",0x00010001,0x00000003
+HKLM,"SYSTEM\CurrentControlSet\Services\NVLDDMKM","Type",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\NVLDDMKM","Tag",0x00010001,0x00000001
+
+; A/B del trabajador MAKE_CURRENT_ASYNC de nvoglv32. La opcion se lee en la
+; raiz del servicio del miniport, no en Device0.
+HKLM,"SYSTEM\CurrentControlSet\Services\NVLDDMKM","OGL_THREAD_OPTIMIZATION_GEFORCE",0x00010001,0x00000000
+
+; Prueba A/B del fallo ST_VA_UPDATE de GPU Caps. Opcion del registro del miniport;
+; no cambia el contrato WDDM ni sustituye el soporte sparse pendiente.
+HKLM,"SYSTEM\CurrentControlSet\Services\NVLDDMKM\Parameters","EnableSparseTexture",0x00010001,0x00000000
+
+; El PnP engancha el driver al dispositivo con estos IDs. En QEMU el
+; dispositivo de pruebas se presenta como 10de:128b (ver el HAL).
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#VEN_10DE&DEV_128B","Service",0x00000000,"NVLDDMKM"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#VEN_10DE&DEV_128B","ClassGUID",0x00000000,"{4D36E968-E325-11CE-BFC1-08002BE10318}"
+
+HKLM,"SYSTEM\CurrentControlSet\Services\NVLDDMKM\Device0","Device Description",0x00000000,"NVIDIA GeForce GT 710"
+HKLM,"SYSTEM\CurrentControlSet\Services\NVLDDMKM\Device0","InstalledDisplayDrivers",0x00010000,"nvd3dum","nvwgf2um"
+HKLM,"SYSTEM\CurrentControlSet\Services\NVLDDMKM\Device0","UserModeDriverName",0x00010000,"nvd3dum.dll","nvwgf2um.dll","nvwgf2um.dll"
+HKLM,"SYSTEM\CurrentControlSet\Services\NVLDDMKM\Device0","OpenGLDriverName",0x00010000,"nvoglv32.dll"
+HKLM,"SYSTEM\CurrentControlSet\Services\NVLDDMKM\Device0","OpenGLFlags",0x00010001,0x00000003
+HKLM,"SYSTEM\CurrentControlSet\Services\NVLDDMKM\Device0","OpenGLVersion",0x00010001,0x00001000
+
+; El servicio DXGKrnl ya se registra en hivesys-dxgkrnl.inf con Start=3 (carga
+; a la demanda). Marcarlo tambien aqui como driver de arranque (Start=0) hacia
+; que se cargara dos veces: al arrancar y al enumerar el dispositivo por PnP, y
+; la segunda creacion de \Device\DxgKrnl devolvia STATUS_OBJECT_NAME_COLLISION
+; (0xc0000035) y el sistema acababa en 0x7e. No repetir el registro.

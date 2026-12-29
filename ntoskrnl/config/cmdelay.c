@@ -220,19 +220,15 @@ CmpDelayDerefKCBDpcRoutine(IN PKDPC Dpc,
     ExQueueWorkItem(&CmpDelayDerefKCBWorkItem, DelayedWorkQueue);
 }
 
-_Function_class_(WORKER_THREAD_ROUTINE)
+/* Lets go of the KCBs of the keys that were closed. The caller has the registry
+ * lock and none of the KCB locks. */
 VOID
 NTAPI
-CmpDelayDerefKCBWorker(IN PVOID Context)
+CmpDrainDelayDerefKCBs(VOID)
 {
     PCM_DELAY_DEREF_KCB_ITEM Entry;
     PAGED_CODE();
 
-    /* Sanity check */
-    ASSERT(CmpDelayDerefKCBWorkItemActive);
-
-    /* Lock the registry and and list lock */
-    CmpLockRegistry();
     KeAcquireGuardedMutex(&CmpDelayDerefKCBLock);
 
     /* Check if the list is empty */
@@ -256,9 +252,27 @@ CmpDelayDerefKCBWorker(IN PVOID Context)
         KeAcquireGuardedMutex(&CmpDelayDerefKCBLock);
     }
 
-    /* We're done */
+    KeReleaseGuardedMutex(&CmpDelayDerefKCBLock);
+}
+
+_Function_class_(WORKER_THREAD_ROUTINE)
+VOID
+NTAPI
+CmpDelayDerefKCBWorker(IN PVOID Context)
+{
+    PAGED_CODE();
+
+    /* Sanity check */
+    ASSERT(CmpDelayDerefKCBWorkItemActive);
+
+    CmpLockRegistry();
+
+    /* Whoever queues a KCB from now on has to arm the timer again */
+    KeAcquireGuardedMutex(&CmpDelayDerefKCBLock);
     CmpDelayDerefKCBWorkItemActive = FALSE;
     KeReleaseGuardedMutex(&CmpDelayDerefKCBLock);
+
+    CmpDrainDelayDerefKCBs();
     CmpUnlockRegistry();
 }
 

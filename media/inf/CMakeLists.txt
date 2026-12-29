@@ -31,6 +31,13 @@ list(APPEND INF_FILES
     wdmaudio.inf
     wmiacpi.inf)
 
+# The Realtek binaries of the image are PE32, see boot/bootdata
+if(ARCH STREQUAL "i386")
+    list(APPEND INF_FILES
+        netrtlh86.inf
+        rtkhda.inf)
+endif()
+
 list(APPEND UTF8_INF_FILES
     defltwk.inf
     font.inf

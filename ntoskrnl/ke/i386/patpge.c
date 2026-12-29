@@ -55,13 +55,45 @@ Ki386EnableGlobalPage(IN ULONG_PTR Context)
     return 0;
 }
 
+static
+ULONG_PTR
+NTAPI
+Ki386InitializePatOnCpu(IN ULONG_PTR Context)
+{
+    BOOLEAN Enable;
+    ULONG Cr0;
+    /* Slot 0 (PCD=0,PWT=0): WB (0x06)
+     * Slot 1 (PCD=0,PWT=1): WT (0x04)
+     * Slot 2 (PCD=1,PWT=0): WC (0x01) -- matches MiWriteCombined (iosup.c/mdlsup.c)
+     * Slot 3 (PCD=1,PWT=1): UC (0x00) -- matches MiNonCached
+     * Slots 4..7 mirror 0..3. */
+    const ULONGLONG PatValue = 0x0001040600010406ULL;
+
+    UNREFERENCED_PARAMETER(Context);
+
+    Enable = KeDisableInterrupts();
+
+    /* Intel SDM 11.12.4: disable caches, flush caches/TLB, write IA32_PAT (0x277) */
+    Cr0 = __readcr0();
+    __writecr0((Cr0 | CR0_CD) & ~CR0_NW);
+    __wbinvd();
+    __writecr3(__readcr3());
+    __writemsr(0x277, PatValue);
+    __wbinvd();
+    __writecr3(__readcr3());
+    __writecr0(Cr0);
+
+    KeRestoreInterrupts(Enable);
+    return 0;
+}
+
 CODE_SEG("INIT")
 VOID
 NTAPI
 KiInitializePAT(VOID)
 {
-    /* FIXME: Support this */
-    DPRINT("PAT support detected but not yet taken advantage of\n");
+    KeIpiGenericCall(Ki386InitializePatOnCpu, 0);
+    DPRINT1("PAT initialized on all CPUs (IA32_PAT=0x0001040600010406, slot 2 = WC)\n");
 }
 
 CODE_SEG("INIT")

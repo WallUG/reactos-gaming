@@ -50,14 +50,51 @@ CmpRemoveSecurityCellList(IN PHHIVE Hive,
     /* Unlink the security block and free it */
     FlinkCell->Blink = SecurityData->Blink;
     BlinkCell->Flink = SecurityData->Flink;
-#ifdef USE_CM_CACHE
     CmpRemoveFromSecurityCache(Hive, SecurityCell);
-#endif
 
     /* Release the cells */
     HvReleaseCell(Hive, SecurityData->Blink);
     HvReleaseCell(Hive, SecurityData->Flink);
     HvReleaseCell(Hive, SecurityCell);
+}
+
+/* One key less uses this cell. The security of the hive is locked. */
+VOID
+NTAPI
+CmpDereferenceSecurityCell(IN PHHIVE Hive,
+                           IN HCELL_INDEX SecurityCell)
+{
+    PCM_KEY_SECURITY SecurityData;
+
+    PAGED_CODE();
+
+    if (!HvIsCellAllocated(Hive, SecurityCell)) return;
+
+    SecurityData = (PCM_KEY_SECURITY)HvGetCell(Hive, SecurityCell);
+    if (!SecurityData) return;
+
+    /* The other keys that use a damaged cell keep it */
+    if (SecurityData->Signature != CM_KEY_SECURITY_SIGNATURE)
+    {
+        DPRINT1("Security cell 0x%08x is not valid\n", SecurityCell);
+        HvReleaseCell(Hive, SecurityCell);
+        return;
+    }
+
+    HvMarkCellDirty(Hive, SecurityCell, FALSE);
+
+    if (SecurityData->ReferenceCount > 1)
+    {
+        SecurityData->ReferenceCount--;
+        HvReleaseCell(Hive, SecurityCell);
+        return;
+    }
+
+    HvMarkCellDirty(Hive, SecurityData->Flink, FALSE);
+    HvMarkCellDirty(Hive, SecurityData->Blink, FALSE);
+    CmpRemoveSecurityCellList(Hive, SecurityCell);
+    HvReleaseCell(Hive, SecurityCell);
+    HvFreeCell(Hive, SecurityCell);
 }
 
 VOID
@@ -66,49 +103,22 @@ CmpFreeSecurityDescriptor(IN PHHIVE Hive,
                           IN HCELL_INDEX Cell)
 {
     PCM_KEY_NODE CellData;
-    PCM_KEY_SECURITY SecurityData;
 
     PAGED_CODE();
-
-    // ASSERT( (((PCMHIVE)Hive)->HiveSecurityLockOwner == KeGetCurrentThread()) || (CmpTestRegistryLockExclusive() == TRUE) );
 
     CellData = (PCM_KEY_NODE)HvGetCell(Hive, Cell);
     if (!CellData) return;
 
     ASSERT(CellData->Signature == CM_KEY_NODE_SIGNATURE);
 
-    // FIXME: ReactOS-specific: check whether this key has a security block.
-    // On Windows there is no such check, all keys seem to have a valid
-    // security block.
-    // If we remove this check on ReactOS (and continue running) then we get
-    // a BSOD at the end...
-    if (CellData->Security == HCELL_NIL)
+    /* The keys that setup makes, and those that say nothing, have no security block */
+    if (CellData->Security != HCELL_NIL)
     {
-        DPRINT("Cell 0x%08x (data 0x%p) has no security block!\n", Cell, CellData);
-        HvReleaseCell(Hive, Cell);
-        return;
+        CmpLockHiveSecurity(Hive);
+        CmpDereferenceSecurityCell(Hive, CellData->Security);
+        CellData->Security = HCELL_NIL;
+        CmpUnlockHiveSecurity(Hive);
     }
 
-    SecurityData = (PCM_KEY_SECURITY)HvGetCell(Hive, CellData->Security);
-    if (!SecurityData)
-    {
-        HvReleaseCell(Hive, Cell);
-        return;
-    }
-
-    ASSERT(SecurityData->Signature == CM_KEY_SECURITY_SIGNATURE);
-
-    if (SecurityData->ReferenceCount > 1)
-    {
-        SecurityData->ReferenceCount--;
-    }
-    else // if (SecurityData->ReferenceCount <= 1)
-    {
-        CmpRemoveSecurityCellList(Hive, CellData->Security);
-        HvFreeCell(Hive, CellData->Security);
-    }
-
-    CellData->Security = HCELL_NIL;
-    HvReleaseCell(Hive, CellData->Security);
     HvReleaseCell(Hive, Cell);
 }

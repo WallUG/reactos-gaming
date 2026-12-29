@@ -71,7 +71,11 @@ if(ARCH STREQUAL "i386")
 
 elseif(ARCH STREQUAL "amd64")
 
-    add_hal(hal SOURCES ${HAL_SOURCE} COMPONENTS generic acpi up apic)
+    if(NT6_AMD64_SMP)
+        add_hal(hal SOURCES ${HAL_SOURCE} COMPONENTS generic acpi smp apic)
+    else()
+        add_hal(hal SOURCES ${HAL_SOURCE} COMPONENTS generic acpi up apic)
+    endif()
     add_hal(halmp SOURCES ${HAL_SOURCE} COMPONENTS generic acpi smp apic)
 
 endif()

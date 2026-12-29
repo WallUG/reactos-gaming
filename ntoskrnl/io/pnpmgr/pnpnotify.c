@@ -97,6 +97,28 @@ PiReferencePnpNotifyEntry(
     Entry->RefCount++;
 }
 
+static
+CODE_SEG("PAGE")
+PKGUARDED_MUTEX
+PiGetPnpNotifyLock(
+    _In_ IO_NOTIFICATION_EVENT_CATEGORY EventCategory)
+{
+    PAGED_CODE();
+
+    switch (EventCategory)
+    {
+        case EventCategoryDeviceInterfaceChange:
+            return &PiNotifyDeviceInterfaceLock;
+        case EventCategoryHardwareProfileChange:
+            return &PiNotifyHwProfileLock;
+        case EventCategoryTargetDeviceChange:
+            return &PiNotifyTargetDeviceLock;
+        default:
+            UNREACHABLE;
+            return NULL;
+    }
+}
+
 /**
  * @brief Calls PnP notification routine and makes some checks to detect faulty drivers
  */
@@ -487,21 +509,8 @@ IoUnregisterPlugPlayNotification(
 
     DPRINT("%s(NotificationEntry %p) called\n", __FUNCTION__, Entry);
 
-    switch (Entry->EventCategory)
-    {
-        case EventCategoryDeviceInterfaceChange:
-            Lock = &PiNotifyDeviceInterfaceLock;
-            break;
-        case EventCategoryHardwareProfileChange:
-            Lock = &PiNotifyHwProfileLock;
-            break;
-        case EventCategoryTargetDeviceChange:
-            Lock = &PiNotifyTargetDeviceLock;
-            break;
-        default:
-            UNREACHABLE;
-            return STATUS_NOT_SUPPORTED;
-    }
+    Lock = PiGetPnpNotifyLock(Entry->EventCategory);
+    if (!Lock) return STATUS_NOT_SUPPORTED;
 
     KeAcquireGuardedMutex(Lock);
     if (!Entry->Deleted)
@@ -516,4 +525,45 @@ IoUnregisterPlugPlayNotification(
     KeReleaseGuardedMutex(Lock);
 
     return STATUS_SUCCESS;
+}
+
+/*
+ * Also waits for a notification routine that is already running (WDK): the
+ * driver may unload as soon as this returns.
+ */
+CODE_SEG("PAGE")
+NTSTATUS
+NTAPI
+IoUnregisterPlugPlayNotificationEx(
+    _In_ PVOID NotificationEntry)
+{
+    PPNP_NOTIFY_ENTRY Entry = NotificationEntry;
+    PKGUARDED_MUTEX Lock;
+    LARGE_INTEGER Interval;
+    NTSTATUS Status;
+
+    PAGED_CODE();
+
+    Lock = PiGetPnpNotifyLock(Entry->EventCategory);
+    if (!Lock) return STATUS_NOT_SUPPORTED;
+
+    /* Keep the entry while the ones that use it finish */
+    KeAcquireGuardedMutex(Lock);
+    PiReferencePnpNotifyEntry(Entry);
+    KeReleaseGuardedMutex(Lock);
+
+    Status = IoUnregisterPlugPlayNotification(NotificationEntry);
+
+    Interval.QuadPart = -10 * 1000;
+    KeAcquireGuardedMutex(Lock);
+    while (Entry->RefCount > 1)
+    {
+        KeReleaseGuardedMutex(Lock);
+        KeDelayExecutionThread(KernelMode, FALSE, &Interval);
+        KeAcquireGuardedMutex(Lock);
+    }
+    PiDereferencePnpNotifyEntry(Entry);
+    KeReleaseGuardedMutex(Lock);
+
+    return Status;
 }

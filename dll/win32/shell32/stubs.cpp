@@ -24,6 +24,14 @@ CheckDiskSpace(VOID)
     FIXME("CheckDiskSpace() stub\n");
 }
 
+EXTERN_C BOOL
+WINAPI
+InitNetworkAddressControl(VOID)
+{
+    FIXME("InitNetworkAddressControl() stub\n");
+    return TRUE;
+}
+
 /*
  * Unimplemented
  */
@@ -786,26 +794,6 @@ GetAppPathFromLink(IShellItem* pItem,
                    DWORD dwBufferLen)
 {
     FIXME("GetAppPathFromLink() stub\n");
-    return S_OK;
-}
-
-/*
- * Unimplemented
- */
-EXTERN_C HRESULT
-WINAPI
-GetCurrentProcessExplicitAppUserModelID(PWSTR *AppID)
-{
-    return SHStrDupW(L"ROS FixMe", AppID);
-}
-
-/*
- * Unimplemented
- */
-HRESULT WINAPI
-SetCurrentProcessExplicitAppUserModelID(PCWSTR AppID)
-{
-    FIXME("SetCurrentProcessExplicitAppUserModelID stub\n");
     return S_OK;
 }
 

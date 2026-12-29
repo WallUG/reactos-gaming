@@ -293,7 +293,18 @@ MmDeleteVirtualMappingEx(
         PointerPte = MiAddressToPte(Address);
         OldPte.u.Long = InterlockedExchangePte(PointerPte, 0);
 
+#ifdef CONFIG_SMP
+        if (OldPte.u.Hard.Valid)
+        {
+            KeFlushSingleTb(Address, TRUE);
+        }
+        else
+        {
+            KeInvalidateTlbEntry(Address);
+        }
+#else
         KeInvalidateTlbEntry(Address);
+#endif
 
         if (OldPte.u.Long != 0)
         {
@@ -880,7 +891,13 @@ MmSetPageProtect(PEPROCESS Process, PVOID Address, ULONG flProtect)
     }
 
     if (OldPte.u.Long != TempPte.u.Long)
+    {
+#ifdef CONFIG_SMP
+        KeFlushSingleTb(Address, TRUE);
+#else
         KeInvalidateTlbEntry(Address);
+#endif
+    }
 
     MiUnlockProcessWorkingSetUnsafe(Process, PsGetCurrentThread());
 }
@@ -914,7 +931,13 @@ MmSetDirtyBit(PEPROCESS Process, PVOID Address, BOOLEAN Bit)
     PointerPte->u.Hard.Dirty = !!Bit;
 
     if (!Bit)
+    {
+#ifdef CONFIG_SMP
+        KeFlushSingleTb(Address, TRUE);
+#else
         KeInvalidateTlbEntry(Address);
+#endif
+    }
 
     MiUnlockProcessWorkingSetUnsafe(Process, PsGetCurrentThread());
 }

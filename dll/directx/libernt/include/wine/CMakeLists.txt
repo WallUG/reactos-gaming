@@ -1,0 +1,3 @@
+
+add_idl_headers(dx_runtime_wine_idl winedxgi.idl)
+add_dependencies(dx_runtime_wine_idl dx_runtime_idl)

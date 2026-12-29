@@ -1603,6 +1603,8 @@ SmpInitializeKnownDllsInternal(IN PUNICODE_STRING Directory,
         else if (!(ImageCharacteristics & IMAGE_FILE_DLL))
         {
             /* An invalid known DLL entry will also kill SMSS */
+            DPRINT1("SMSS: KnownDll no es DLL (name=%wZ value=%wZ, Characteristics=0x%x)\n",
+                    &RegEntry->Name, &RegEntry->Value, ImageCharacteristics);
             RtlInitUnicodeString(&ErrorResponse,
                                  L"Non-DLL file included in KnownDLL list.");
             ErrorParameters[0] = (ULONG_PTR)&ErrorResponse;

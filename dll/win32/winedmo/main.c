@@ -125,7 +125,10 @@ BOOL WINAPI DllMain( HINSTANCE instance, DWORD reason, void *reserved )
             .read_callback = (UINT_PTR)_read_callback,
         };
 
-        if (!LoadFFmpeg()) return FALSE;
+        /* The module loads even without FFmpeg: the media functions report
+         * the problem when they are used. Failing here would make the shell
+         * fail to register the media types. */
+        LoadFFmpeg();
 
 #else
         struct process_attach_params params =

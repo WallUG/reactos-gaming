@@ -4,6 +4,7 @@ add_subdirectory(redirptest)
 add_message_headers(ANSI FormatMessage.mc)
 
 list(APPEND SOURCE
+    CheckForReadOnlyResource.c
     ConsoleCP.c
     CreateProcess.c
     DefaultActCtx.c
@@ -20,6 +21,7 @@ list(APPEND SOURCE
     GetDriveType.c
     GetEnvironmentVariable.c
     GetFinalPathNameByHandle.c
+    GetQueuedCompletionStatusEx.c
     GetLocaleInfo.c
     GetModuleFileName.c
     GetVolumeInformation.c
@@ -40,12 +42,14 @@ list(APPEND SOURCE
     ReadFile.c
     SetComputerNameExW.c
     SetConsoleWindowInfo.c
+    SetFileInformationByHandle.c
     SetCurrentDirectory.c
     SetUnhandledExceptionFilter.c
     SystemFirmware.c
     TerminateProcess.c
     TunnelCache.c
     UEFIFirmware.c
+    VistaResourceAndTimer.c
     WideCharToMultiByte.c
     WriteFile.c
 )

@@ -578,6 +578,16 @@ IopCheckResourceDescriptor(
                but only one is allowed and it must be the last one in the list! */
             PCM_PARTIAL_RESOURCE_DESCRIPTOR ResDesc2 = &ResList->PartialDescriptors[ii];
 
+            /* El mismo descriptor no puede estar en conflicto consigo mismo.
+               Cuando se comparan dos listas y una es la misma que la otra
+               (por ejemplo al traducir los recursos de un dispositivo), el
+               descriptor que se esta comprobando aparece tambien en la
+               lista contra la que se compara, y se detectaba como un
+               conflicto falso: el dispositivo se quedaba sin recursos
+               asignados. */
+            if (ResDesc2 == ResDesc)
+                continue;
+
             /* We don't care about shared resources */
             if (ResDesc->ShareDisposition == CmResourceShareShared &&
                 ResDesc2->ShareDisposition == CmResourceShareShared)
@@ -641,6 +651,14 @@ IopCheckResourceDescriptor(
                 {
                     if (ResDesc->u.Interrupt.Vector == ResDesc2->u.Interrupt.Vector)
                     {
+                        if (ResDesc->u.Interrupt.Level == ResDesc2->u.Interrupt.Level &&
+                            ResDesc->ShareDisposition == CmResourceShareShared &&
+                            ResDesc2->ShareDisposition == CmResourceShareShared &&
+                            (ResDesc->Flags & CM_RESOURCE_INTERRUPT_LEVEL_SENSITIVE) &&
+                            (ResDesc2->Flags & CM_RESOURCE_INTERRUPT_LEVEL_SENSITIVE))
+                        {
+                            break;
+                        }
                         if (!Silent)
                         {
                             DPRINT1("Resource conflict: IRQ (0x%x 0x%x vs. 0x%x 0x%x)\n",

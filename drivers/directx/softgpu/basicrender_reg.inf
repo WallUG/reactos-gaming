@@ -1,0 +1,60 @@
+; BasicRender: the software adapter of WDDM. It has no display, so it can be
+; installed next to any display driver. Its user mode drivers come in the
+; package that NT6_BASICRENDER_DIR names.
+
+[AddReg]
+HKLM,"SYSTEM\CurrentControlSet\Services\BasicRender","ErrorControl",0x00010001,0x00000000
+HKLM,"SYSTEM\CurrentControlSet\Services\BasicRender","Group",0x00000000,"Video"
+HKLM,"SYSTEM\CurrentControlSet\Services\BasicRender","ImagePath",0x00020000,"system32\drivers\BasicRender.sys"
+HKLM,"SYSTEM\CurrentControlSet\Services\BasicRender","Start",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\BasicRender","Type",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\BasicRender","Tag",0x00010001,0x00000004
+HKLM,"SYSTEM\CurrentControlSet\Services\BasicRender","UserModeDriverName",0x00010000,"<>","softgpud3d.dll","softgpud3d.dll","softgpud3d12.dll"
+HKLM,"SYSTEM\CurrentControlSet\Services\BasicRender","UserModeDriverNameWow",0x00010000,"<>","softgpud3d.dll","softgpud3d.dll","softgpud3d12.dll"
+HKLM,"SYSTEM\CurrentControlSet\Services\BasicRender","VulkanDriverName",0x00010000,"%SystemRoot%\System32\lvp_icd.json"
+HKLM,"SYSTEM\CurrentControlSet\Services\BasicRender","VulkanDriverNameWow",0x00010000,"%SystemRoot%\SysWOW64\lvp_icd.json"
+HKLM,"SYSTEM\CurrentControlSet\Services\BasicRender","OpenGLDriverName",0x00000000,"mesa_llvmpipe.dll"
+HKLM,"SYSTEM\CurrentControlSet\Services\BasicRender","OpenGLDriverNameWow",0x00000000,"mesa_llvmpipe.dll"
+HKLM,"SYSTEM\CurrentControlSet\Services\BasicRender","OpenGLVersion",0x00010001,0x00000002
+HKLM,"SYSTEM\CurrentControlSet\Services\BasicRender","OpenGLVersionWow",0x00010001,0x00000002
+HKLM,"SYSTEM\CurrentControlSet\Services\BasicRender","OpenGLFlags",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\BasicRender","OpenGLFlagsWow",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\BasicRender\Video","Service",0x00000000,"BasicRender"
+HKLM,"SYSTEM\CurrentControlSet\Services\BasicRender\Device0","Device Description",0x00000000,"ReactOS Gaming Basic Render Driver"
+HKLM,"SYSTEM\CurrentControlSet\Services\BasicRender\Device0","UserModeDriverName",0x00010000,"<>","softgpud3d.dll","softgpud3d.dll","softgpud3d12.dll"
+HKLM,"SYSTEM\CurrentControlSet\Services\BasicRender\Device0","UserModeDriverNameWow",0x00010000,"<>","softgpud3d.dll","softgpud3d.dll","softgpud3d12.dll"
+HKLM,"SYSTEM\CurrentControlSet\Services\BasicRender\Device0","VulkanDriverName",0x00010000,"%SystemRoot%\System32\lvp_icd.json"
+HKLM,"SYSTEM\CurrentControlSet\Services\BasicRender\Device0","VulkanDriverNameWow",0x00010000,"%SystemRoot%\SysWOW64\lvp_icd.json"
+HKLM,"SYSTEM\CurrentControlSet\Services\BasicRender\Device0","OpenGLDriverName",0x00000000,"mesa_llvmpipe.dll"
+HKLM,"SYSTEM\CurrentControlSet\Services\BasicRender\Device0","OpenGLDriverNameWow",0x00000000,"mesa_llvmpipe.dll"
+HKLM,"SYSTEM\CurrentControlSet\Services\BasicRender\Device0","OpenGLVersion",0x00010001,0x00000002
+HKLM,"SYSTEM\CurrentControlSet\Services\BasicRender\Device0","OpenGLVersionWow",0x00010001,0x00000002
+HKLM,"SYSTEM\CurrentControlSet\Services\BasicRender\Device0","OpenGLFlags",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\BasicRender\Device0","OpenGLFlagsWow",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\BasicRender\Device0","VgaCompatible",0x00010001,0x00000000
+
+HKLM,"SYSTEM\CurrentControlSet\Enum\ROOT\BASICRENDER\0000","DeviceDesc",0x00000000,"ReactOS Gaming Basic Render Driver"
+HKLM,"SYSTEM\CurrentControlSet\Enum\ROOT\BASICRENDER\0000","HardwareID",0x00010000,"ROOT\BASICRENDER"
+HKLM,"SYSTEM\CurrentControlSet\Enum\ROOT\BASICRENDER\0000","Service",0x00000000,"BasicRender"
+HKLM,"SYSTEM\CurrentControlSet\Enum\ROOT\BASICRENDER\0000","Class",0x00000000,"System"
+HKLM,"SYSTEM\CurrentControlSet\Enum\ROOT\BASICRENDER\0000","ClassGUID",0x00000000,"{4D36E97D-E325-11CE-BFC1-08002BE10318}"
+HKLM,"SYSTEM\CurrentControlSet\Enum\ROOT\BASICRENDER\0000","Driver",0x00000000,"{4D36E97D-E325-11CE-BFC1-08002BE10318}\BasicRender"
+HKLM,"SYSTEM\CurrentControlSet\Enum\ROOT\BASICRENDER\0000","ConfigFlags",0x00010001,0x00000000
+
+HKLM,"SYSTEM\CurrentControlSet\Control\Class\{4D36E97D-E325-11CE-BFC1-08002BE10318}\BasicRender","Device Description",0x00000000,"ReactOS Gaming Basic Render Driver"
+HKLM,"SYSTEM\CurrentControlSet\Control\Class\{4D36E97D-E325-11CE-BFC1-08002BE10318}\BasicRender","UserModeDriverName",0x00010000,"<>","softgpud3d.dll","softgpud3d.dll","softgpud3d12.dll"
+HKLM,"SYSTEM\CurrentControlSet\Control\Class\{4D36E97D-E325-11CE-BFC1-08002BE10318}\BasicRender","UserModeDriverNameWow",0x00010000,"<>","softgpud3d.dll","softgpud3d.dll","softgpud3d12.dll"
+HKLM,"SYSTEM\CurrentControlSet\Control\Class\{4D36E97D-E325-11CE-BFC1-08002BE10318}\BasicRender","VulkanDriverName",0x00010000,"%SystemRoot%\System32\lvp_icd.json"
+HKLM,"SYSTEM\CurrentControlSet\Control\Class\{4D36E97D-E325-11CE-BFC1-08002BE10318}\BasicRender","VulkanDriverNameWow",0x00010000,"%SystemRoot%\SysWOW64\lvp_icd.json"
+HKLM,"SYSTEM\CurrentControlSet\Control\Class\{4D36E97D-E325-11CE-BFC1-08002BE10318}\BasicRender","OpenGLDriverName",0x00000000,"mesa_llvmpipe.dll"
+HKLM,"SYSTEM\CurrentControlSet\Control\Class\{4D36E97D-E325-11CE-BFC1-08002BE10318}\BasicRender","OpenGLDriverNameWow",0x00000000,"mesa_llvmpipe.dll"
+HKLM,"SYSTEM\CurrentControlSet\Control\Class\{4D36E97D-E325-11CE-BFC1-08002BE10318}\BasicRender","OpenGLVersion",0x00010001,0x00000002
+HKLM,"SYSTEM\CurrentControlSet\Control\Class\{4D36E97D-E325-11CE-BFC1-08002BE10318}\BasicRender","OpenGLVersionWow",0x00010001,0x00000002
+HKLM,"SYSTEM\CurrentControlSet\Control\Class\{4D36E97D-E325-11CE-BFC1-08002BE10318}\BasicRender","OpenGLFlags",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Control\Class\{4D36E97D-E325-11CE-BFC1-08002BE10318}\BasicRender","OpenGLFlagsWow",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Control\Class\{4D36E97D-E325-11CE-BFC1-08002BE10318}\BasicRender","VgaCompatible",0x00010001,0x00000000
+HKLM,"SYSTEM\CurrentControlSet\Control\Class\{4D36E97D-E325-11CE-BFC1-08002BE10318}\BasicRender","DriverDesc",0x00000000,"ReactOS Gaming Basic Render Driver"
+HKLM,"SYSTEM\CurrentControlSet\Control\Class\{4D36E97D-E325-11CE-BFC1-08002BE10318}\BasicRender","DriverVersion",0x00000000,"10.0.0.0"
+HKLM,"SYSTEM\CurrentControlSet\Control\Class\{4D36E97D-E325-11CE-BFC1-08002BE10318}\BasicRender","HardwareInformation.AdapterString",0x00000000,"ReactOS Gaming Basic Render Driver"
+HKLM,"SYSTEM\CurrentControlSet\Control\Class\{4D36E97D-E325-11CE-BFC1-08002BE10318}\BasicRender","HardwareInformation.ChipType",0x00000000,"LLVMpipe"
+HKLM,"SYSTEM\CurrentControlSet\Control\Class\{4D36E97D-E325-11CE-BFC1-08002BE10318}\BasicRender","MatchingDeviceId",0x00000000,"root\basicrender"

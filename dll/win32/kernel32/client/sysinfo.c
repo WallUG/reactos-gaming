@@ -262,6 +262,205 @@ GetLogicalProcessorInformation(OUT PSYSTEM_LOGICAL_PROCESSOR_INFORMATION Buffer,
  */
 BOOL
 WINAPI
+GetLogicalProcessorInformationEx(
+    _In_ LOGICAL_PROCESSOR_RELATIONSHIP RelationshipType,
+    _Out_writes_bytes_to_opt_(*ReturnedLength, *ReturnedLength) PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX Buffer,
+    _Inout_ PDWORD ReturnedLength)
+{
+    SYSTEM_INFO SysInfo;
+    PSYSTEM_LOGICAL_PROCESSOR_INFORMATION LegacyInfo = NULL;
+    DWORD LegacyLen = 0;
+    DWORD LegacyCount = 0;
+    ULONG_PTR AllMask;
+    DWORD RequiredSize = 0;
+    DWORD i;
+    PUCHAR Cursor;
+    DWORD CoreEntrySize;
+    DWORD NumaEntrySize;
+    DWORD GroupEntrySize;
+
+    if (!ReturnedLength)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    if (RelationshipType != RelationProcessorCore &&
+        RelationshipType != RelationNumaNode &&
+        RelationshipType != RelationCache &&
+        RelationshipType != RelationProcessorPackage &&
+        RelationshipType != RelationGroup &&
+        RelationshipType != RelationAll)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    GetSystemInfo(&SysInfo);
+    AllMask = SysInfo.dwActiveProcessorMask;
+    if (!AllMask)
+        AllMask = 1;
+
+    if (!GetLogicalProcessorInformation(NULL, &LegacyLen) &&
+        GetLastError() == ERROR_INSUFFICIENT_BUFFER &&
+        LegacyLen >= sizeof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION))
+    {
+        LegacyInfo = RtlAllocateHeap(RtlGetProcessHeap(), 0, LegacyLen);
+        if (LegacyInfo)
+        {
+            if (GetLogicalProcessorInformation(LegacyInfo, &LegacyLen))
+                LegacyCount = LegacyLen / sizeof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION);
+            else
+            {
+                RtlFreeHeap(RtlGetProcessHeap(), 0, LegacyInfo);
+                LegacyInfo = NULL;
+            }
+        }
+    }
+
+    CoreEntrySize = (FIELD_OFFSET(SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX, Processor.GroupMask) +
+                     sizeof(GROUP_AFFINITY) + sizeof(ULONG_PTR) - 1) & ~(sizeof(ULONG_PTR) - 1);
+    NumaEntrySize = (FIELD_OFFSET(SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX, NumaNode) +
+                     sizeof(NUMA_NODE_RELATIONSHIP) + sizeof(ULONG_PTR) - 1) & ~(sizeof(ULONG_PTR) - 1);
+    GroupEntrySize = (FIELD_OFFSET(SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX, Group.GroupInfo) +
+                      sizeof(PROCESSOR_GROUP_INFO) + sizeof(ULONG_PTR) - 1) & ~(sizeof(ULONG_PTR) - 1);
+
+    if (RelationshipType == RelationProcessorCore || RelationshipType == RelationAll)
+    {
+        DWORD Cores = 0;
+        for (i = 0; i < LegacyCount; i++)
+        {
+            if (LegacyInfo[i].Relationship == RelationProcessorCore)
+                Cores++;
+        }
+        if (Cores == 0)
+            Cores = SysInfo.dwNumberOfProcessors ? SysInfo.dwNumberOfProcessors : 1;
+        RequiredSize += Cores * CoreEntrySize;
+    }
+
+    if (RelationshipType == RelationProcessorPackage || RelationshipType == RelationAll)
+    {
+        RequiredSize += CoreEntrySize;
+    }
+
+    if (RelationshipType == RelationNumaNode || RelationshipType == RelationAll)
+    {
+        RequiredSize += NumaEntrySize;
+    }
+
+    if (RelationshipType == RelationGroup || RelationshipType == RelationAll)
+    {
+        RequiredSize += GroupEntrySize;
+    }
+
+    if (RequiredSize == 0)
+    {
+        if (LegacyInfo)
+            RtlFreeHeap(RtlGetProcessHeap(), 0, LegacyInfo);
+        *ReturnedLength = 0;
+        return TRUE;
+    }
+
+    if (!Buffer || *ReturnedLength < RequiredSize)
+    {
+        if (LegacyInfo)
+            RtlFreeHeap(RtlGetProcessHeap(), 0, LegacyInfo);
+        *ReturnedLength = RequiredSize;
+        SetLastError(ERROR_INSUFFICIENT_BUFFER);
+        return FALSE;
+    }
+
+    RtlZeroMemory(Buffer, RequiredSize);
+    Cursor = (PUCHAR)Buffer;
+
+    if (RelationshipType == RelationProcessorCore || RelationshipType == RelationAll)
+    {
+        DWORD Written = 0;
+        for (i = 0; i < LegacyCount; i++)
+        {
+            if (LegacyInfo[i].Relationship == RelationProcessorCore)
+            {
+                PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX Entry =
+                    (PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX)Cursor;
+                Entry->Relationship = RelationProcessorCore;
+                Entry->Size = CoreEntrySize;
+                Entry->Processor.Flags = LegacyInfo[i].ProcessorCore.Flags;
+                Entry->Processor.GroupCount = 1;
+                Entry->Processor.GroupMask[0].Mask = LegacyInfo[i].ProcessorMask;
+                Entry->Processor.GroupMask[0].Group = 0;
+                Cursor += CoreEntrySize;
+                Written++;
+            }
+        }
+        if (Written == 0)
+        {
+            DWORD Count = SysInfo.dwNumberOfProcessors ? SysInfo.dwNumberOfProcessors : 1;
+            for (i = 0; i < Count; i++)
+            {
+                PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX Entry =
+                    (PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX)Cursor;
+                Entry->Relationship = RelationProcessorCore;
+                Entry->Size = CoreEntrySize;
+                Entry->Processor.Flags = 0;
+                Entry->Processor.GroupCount = 1;
+                Entry->Processor.GroupMask[0].Mask = ((ULONG_PTR)1 << i);
+                Entry->Processor.GroupMask[0].Group = 0;
+                Cursor += CoreEntrySize;
+            }
+        }
+    }
+
+    if (RelationshipType == RelationProcessorPackage || RelationshipType == RelationAll)
+    {
+        PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX Entry =
+            (PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX)Cursor;
+        Entry->Relationship = RelationProcessorPackage;
+        Entry->Size = CoreEntrySize;
+        Entry->Processor.GroupCount = 1;
+        Entry->Processor.GroupMask[0].Mask = AllMask;
+        Entry->Processor.GroupMask[0].Group = 0;
+        Cursor += CoreEntrySize;
+    }
+
+    if (RelationshipType == RelationNumaNode || RelationshipType == RelationAll)
+    {
+        PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX Entry =
+            (PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX)Cursor;
+        Entry->Relationship = RelationNumaNode;
+        Entry->Size = NumaEntrySize;
+        Entry->NumaNode.NodeNumber = 0;
+        Entry->NumaNode.GroupMask.Mask = AllMask;
+        Entry->NumaNode.GroupMask.Group = 0;
+        Cursor += NumaEntrySize;
+    }
+
+    if (RelationshipType == RelationGroup || RelationshipType == RelationAll)
+    {
+        PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX Entry =
+            (PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX)Cursor;
+        UCHAR ActiveProcs = (UCHAR)(SysInfo.dwNumberOfProcessors ? SysInfo.dwNumberOfProcessors : 1);
+        Entry->Relationship = RelationGroup;
+        Entry->Size = GroupEntrySize;
+        Entry->Group.MaximumGroupCount = 1;
+        Entry->Group.ActiveGroupCount = 1;
+        Entry->Group.GroupInfo[0].MaximumProcessorCount = ActiveProcs;
+        Entry->Group.GroupInfo[0].ActiveProcessorCount = ActiveProcs;
+        Entry->Group.GroupInfo[0].ActiveProcessorMask = AllMask;
+        Cursor += GroupEntrySize;
+    }
+
+    if (LegacyInfo)
+        RtlFreeHeap(RtlGetProcessHeap(), 0, LegacyInfo);
+
+    *ReturnedLength = RequiredSize;
+    return TRUE;
+}
+
+/*
+ * @implemented
+ */
+BOOL
+WINAPI
 GetNumaHighestNodeNumber(OUT PULONG HighestNodeNumber)
 {
     NTSTATUS Status;

@@ -1862,9 +1862,11 @@ KdpTimeSlipWork(IN PVOID Context)
     LARGE_INTEGER DueTime;
 
     /* Update the System time from the CMOS */
-    ExAcquireTimeRefreshLock(FALSE);
-    ExUpdateSystemTimeFromCmos(FALSE, 0);
-    ExReleaseTimeRefreshLock();
+    if (ExAcquireTimeRefreshLock(FALSE))
+    {
+        ExUpdateSystemTimeFromCmos(FALSE, 0);
+        ExReleaseTimeRefreshLock();
+    }
 
     /* Check if we have a registered Time Slip Event and signal it */
     KeAcquireSpinLock(&KdpTimeSlipEventLock, &OldIrql);
@@ -1893,12 +1895,16 @@ KdpQueryPerformanceCounter(IN PKTRAP_FRAME TrapFrame)
     return KeQueryPerformanceCounter(NULL);
 }
 
+static PKPRCB volatile KdpPortLockOwner = NULL;
+static ULONG KdpPortLockRecursion = 0;
+
 BOOLEAN
 NTAPI
 KdEnterDebugger(IN PKTRAP_FRAME TrapFrame,
                 IN PKEXCEPTION_FRAME ExceptionFrame)
 {
     BOOLEAN Enable;
+    PKPRCB CurrentPrcb;
 
     /* Check if we have a trap frame */
     if (TrapFrame)
@@ -1920,8 +1926,29 @@ KdEnterDebugger(IN PKTRAP_FRAME TrapFrame,
     /* Freeze all CPUs, raising also the IRQL to HIGH_LEVEL */
     Enable = KeFreezeExecution(TrapFrame, ExceptionFrame);
 
+    CurrentPrcb = KeGetCurrentPrcb();
+
     /* Lock the port, save its state and set the debugger entered flag */
-    KdpPortLocked = KeTryToAcquireSpinLockAtDpcLevel(&KdpDebuggerLock);
+    if (KdpPortLockOwner == CurrentPrcb)
+    {
+        KdpPortLockRecursion++;
+    }
+    else
+    {
+        ULONG Spin = 0;
+        BOOLEAN Acquired = KeTryToAcquireSpinLockAtDpcLevel(&KdpDebuggerLock);
+        while (!Acquired && (++Spin < 100000UL))
+        {
+            YieldProcessor();
+            KeMemoryBarrier();
+            Acquired = KeTryToAcquireSpinLockAtDpcLevel(&KdpDebuggerLock);
+        }
+        KdpPortLocked = Acquired;
+        if (Acquired)
+        {
+            KdpPortLockOwner = CurrentPrcb;
+        }
+    }
     KdSave(FALSE);
     KdEnteredDebugger = TRUE;
 
@@ -1940,7 +1967,8 @@ KdEnterDebugger(IN PKTRAP_FRAME TrapFrame,
     }
 
     /* Make sure we acquired the port */
-    if (!KdpPortLocked) KdpDprintf("Port lock was not acquired!\n");
+    if (!KdpPortLocked && (KdpPortLockOwner != CurrentPrcb))
+        KdpDprintf("Port lock was not acquired!\n");
 
     /* Return if interrupts needs to be re-enabled */
     return Enable;
@@ -1951,14 +1979,31 @@ NTAPI
 KdExitDebugger(IN BOOLEAN Enable)
 {
     ULONG TimeSlip;
+    PKPRCB CurrentPrcb = KeGetCurrentPrcb();
 
     /* Reset the debugger entered flag, restore the port state and unlock it */
-    KdEnteredDebugger = FALSE;
-    KdRestore(FALSE);
-    if (KdpPortLocked) KdpPortUnlock();
+    if (KdpPortLockRecursion > 0)
+    {
+        KdpPortLockRecursion--;
+    }
+    else
+    {
+        KdEnteredDebugger = FALSE;
+        KdRestore(FALSE);
+        if (KdpPortLocked && (KdpPortLockOwner == CurrentPrcb))
+        {
+            KdpPortLocked = FALSE;
+            KdpPortLockOwner = NULL;
+            KdpPortUnlock();
+        }
+    }
 
     /* Unfreeze the CPUs, restoring also the IRQL */
     KeThawExecution(Enable);
+
+#ifdef KDBG
+    KdbSymFlushDeferred();
+#endif
 
     /* Compare time with the one from KdEnterDebugger */
     if (!KdTimerStop.QuadPart)

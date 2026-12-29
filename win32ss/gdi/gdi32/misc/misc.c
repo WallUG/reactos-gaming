@@ -745,7 +745,7 @@ GdiFixUpHandle(HGDIOBJ hGdiObj)
     Entry = GdiHandleTable + GDI_HANDLE_GET_INDEX(hGdiObj);
 
     /* Rebuild handle for Object */
-    return (HGDIOBJ)(((ULONG_PTR)(hGdiObj)) | (Entry->Type << GDI_ENTRY_UPPER_SHIFT));
+    return (HGDIOBJ)LongToHandle((LONG)(HandleToUlong(hGdiObj) | ((ULONG)Entry->Type << GDI_ENTRY_UPPER_SHIFT)));
 }
 
 /*
@@ -776,7 +776,11 @@ BOOL GdiGetHandleUserData(HGDIOBJ hGdiObj, DWORD ObjectType, PVOID *UserData)
         return FALSE;
     }
 
+#ifdef WOW64_I386_RUNTIME
+    *UserData = (PVOID)(ULONG_PTR)Entry->UserData;
+#else
     *UserData = Entry->UserData;
+#endif
     return TRUE;
 }
 
@@ -1102,4 +1106,3 @@ GdiAddGlsRecord(HDC hdc,
     SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
     return 0;
 }
-

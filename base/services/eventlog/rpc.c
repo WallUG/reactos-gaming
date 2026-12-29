@@ -98,6 +98,12 @@ ElfCreateEventLogHandle(PLOGHANDLE* LogHandle,
     LogsActive = LogfListItemCount();
     if (LogsActive == 0)
     {
+        if (onLiveCD)
+        {
+            pLogHandle->LogFile = NULL;
+            pLogHandle->CurrentRecord = 0;
+            goto Done;
+        }
         DPRINT1("EventLog service reports no log files!\n");
         Status = STATUS_UNSUCCESSFUL;
         goto Done;
@@ -273,7 +279,8 @@ ElfDeleteEventLogHandle(PIELF_HANDLE LogHandle)
     RemoveEntryList(&pLogHandle->LogHandleListEntry);
     LeaveCriticalSection(&LogHandleListCs);
 
-    LogfClose(pLogHandle->LogFile, FALSE);
+    if (pLogHandle->LogFile)
+        LogfClose(pLogHandle->LogFile, FALSE);
 
     HeapFree(GetProcessHeap(), 0, pLogHandle);
 
@@ -302,6 +309,9 @@ ElfrClearELFW(
     if (pLogHandle->Flags & LOG_HANDLE_BACKUP_FILE)
         return STATUS_INVALID_HANDLE;
 
+    if (!pLogHandle->LogFile)
+        return STATUS_SUCCESS;
+
     return LogfClearFile(pLogHandle->LogFile,
                          (PUNICODE_STRING)BackupFileName);
 }
@@ -321,6 +331,9 @@ ElfrBackupELFW(
     pLogHandle = ElfGetLogHandleEntryByHandle(LogHandle);
     if (!pLogHandle)
         return STATUS_INVALID_HANDLE;
+
+    if (!pLogHandle->LogFile)
+        return STATUS_UNSUCCESSFUL;
 
     return LogfBackupFile(pLogHandle->LogFile,
                           (PUNICODE_STRING)BackupFileName);
@@ -368,6 +381,11 @@ ElfrNumberOfRecords(
         return STATUS_INVALID_PARAMETER;
 
     pLogFile = pLogHandle->LogFile;
+    if (!pLogFile)
+    {
+        *NumberOfRecords = 0;
+        return STATUS_SUCCESS;
+    }
 
     /* Lock the log file shared */
     RtlAcquireResourceShared(&pLogFile->Lock, TRUE);
@@ -414,6 +432,11 @@ ElfrOldestRecord(
         return STATUS_INVALID_PARAMETER;
 
     pLogFile = pLogHandle->LogFile;
+    if (!pLogFile)
+    {
+        *OldestRecordNumber = 0;
+        return STATUS_SUCCESS;
+    }
 
     /* Lock the log file shared */
     RtlAcquireResourceShared(&pLogFile->Lock, TRUE);
@@ -557,6 +580,15 @@ ElfrReadELW(
         RecordNumber = RecordOffset;
     }
 
+    if (!pLogHandle->LogFile)
+    {
+        if (NumberOfBytesRead)
+            *NumberOfBytesRead = 0;
+        if (MinNumberOfBytesNeeded)
+            *MinNumberOfBytesNeeded = 0;
+        return STATUS_END_OF_FILE;
+    }
+
     Status = LogfReadEvents(pLogHandle->LogFile,
                             ReadFlags,
                             &RecordNumber,
@@ -646,6 +678,15 @@ ElfrIntReportEventW(
                 break;
         }
         dwStringsSize += Strings[i]->Length + sizeof(UNICODE_NULL);
+    }
+
+    if (!pLogHandle->LogFile)
+    {
+        if (RecordNumber)
+            *RecordNumber = 0;
+        if (TimeWritten)
+            *TimeWritten = Time;
+        return STATUS_SUCCESS;
     }
 
     lpStrings = HeapAlloc(GetProcessHeap(), 0, dwStringsSize);
@@ -967,6 +1008,15 @@ ElfrReadELA(
         RecordNumber = RecordOffset;
     }
 
+    if (!pLogHandle->LogFile)
+    {
+        if (NumberOfBytesRead)
+            *NumberOfBytesRead = 0;
+        if (MinNumberOfBytesNeeded)
+            *MinNumberOfBytesNeeded = 0;
+        return STATUS_END_OF_FILE;
+    }
+
     Status = LogfReadEvents(pLogHandle->LogFile,
                             ReadFlags,
                             &RecordNumber,
@@ -1157,6 +1207,23 @@ ElfrGetLogInformation(
         return STATUS_INVALID_HANDLE;
 
     pLogFile = pLogHandle->LogFile;
+    if (!pLogFile)
+    {
+        switch (InfoLevel)
+        {
+            case EVENTLOG_FULL_INFO:
+            {
+                LPEVENTLOG_FULL_INFORMATION efi = (LPEVENTLOG_FULL_INFORMATION)Buffer;
+                *pcbBytesNeeded = sizeof(EVENTLOG_FULL_INFORMATION);
+                if (cbBufSize < sizeof(EVENTLOG_FULL_INFORMATION))
+                    return STATUS_BUFFER_TOO_SMALL;
+                efi->dwFull = FALSE;
+                return STATUS_SUCCESS;
+            }
+            default:
+                return STATUS_INVALID_LEVEL;
+        }
+    }
 
     /* Lock the log file shared */
     RtlAcquireResourceShared(&pLogFile->Lock, TRUE);
@@ -1205,6 +1272,8 @@ ElfrFlushEL(
         return STATUS_INVALID_HANDLE;
 
     pLogFile = pLogHandle->LogFile;
+    if (!pLogFile)
+        return STATUS_SUCCESS;
 
     /* Lock the log file exclusive */
     RtlAcquireResourceExclusive(&pLogFile->Lock, TRUE);

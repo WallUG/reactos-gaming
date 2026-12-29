@@ -116,6 +116,7 @@ typedef struct __COMMON_DEVICE_EXTENSION__
 
 #define USBSTOR_FDO_FLAGS_DEVICE_RESETTING   0x00000001 // hard reset is in progress
 #define USBSTOR_FDO_FLAGS_IRP_LIST_FREEZE    0x00000002 // the irp list is freezed
+#define USBSTOR_FDO_FLAGS_STARTIO_BUSY       0x00000004 // DeviceObject->DeviceQueue is busy
 
 typedef struct
 {

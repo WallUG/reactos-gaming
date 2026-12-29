@@ -9,6 +9,12 @@
 //
 // Define this if you want debugging support
 //
+#define PSP_PROCESS_ALL_ACCESS (STANDARD_RIGHTS_REQUIRED | SYNCHRONIZE | 0xFFFF)
+#define PSP_THREAD_ALL_ACCESS  (STANDARD_RIGHTS_REQUIRED | SYNCHRONIZE | 0xFFFF)
+#ifndef PROCESS_QUERY_LIMITED_INFORMATION
+#define PROCESS_QUERY_LIMITED_INFORMATION 0x1000
+#endif
+
 #define _PS_DEBUG_                                      0x00
 
 //
@@ -100,7 +106,14 @@
 #define PSP_PAGED_POOL_QUOTA_THRESHOLD                  0x80000
 
 //
-// Flags for JobStatus in EPROCESS
+// The process that owns a thread, whatever the thread is attached to.
+// It is a field of KTHREAD since NT 6.0 (ETHREAD.ThreadsProcess is gone).
+//
+#define THREAD_TO_PROCESS(Thread) \
+    CONTAINING_RECORD((Thread)->Tcb.Process, EPROCESS, Pcb)
+
+//
+// Job flags in the Flags2 member of EPROCESS
 //
 // These are based on the layout of bit fields in the Flags2 set
 // introduced in version 6.0
@@ -129,7 +142,26 @@ typedef struct _GET_SET_CTX_CONTEXT
     KEVENT Event;
     KPROCESSOR_MODE Mode;
     CONTEXT Context;
+#ifdef _M_AMD64
+    PVOID XState; // Extended state that goes with the context, or NULL
+#endif
 } GET_SET_CTX_CONTEXT, *PGET_SET_CTX_CONTEXT;
+
+#ifdef _M_AMD64
+NTSTATUS
+NTAPI
+PspCaptureXStateContext(
+    _In_ PCONTEXT_EX ContextEx,
+    _In_ KPROCESSOR_MODE PreviousMode,
+    _In_ BOOLEAN SetContext,
+    _Out_ PVOID *XState);
+
+NTSTATUS
+NTAPI
+PspCompleteXStateContext(
+    _In_opt_ PVOID XState,
+    _In_ BOOLEAN CopyOut);
+#endif
 
 //
 // Initialization Functions
@@ -206,7 +238,49 @@ PspCreateProcess(
     IN HANDLE SectionHandle OPTIONAL,
     IN HANDLE DebugPort OPTIONAL,
     IN HANDLE ExceptionPort OPTIONAL,
-    IN BOOLEAN InJob
+    IN BOOLEAN InJob,
+    IN PVOID ImageSection OPTIONAL,
+    OUT PEPROCESS *CreatedProcess OPTIONAL
+);
+
+NTSTATUS
+NTAPI
+PspTerminateProcess(
+    IN PEPROCESS Process,
+    IN NTSTATUS ExitStatus
+);
+
+NTSTATUS
+NTAPI
+PspCreateThread(
+    OUT PHANDLE ThreadHandle,
+    IN ACCESS_MASK DesiredAccess,
+    IN POBJECT_ATTRIBUTES ObjectAttributes OPTIONAL,
+    IN HANDLE ProcessHandle,
+    IN PEPROCESS TargetProcess,
+    OUT PCLIENT_ID ClientId,
+    IN PCONTEXT ThreadContext,
+    IN PINITIAL_TEB InitialTeb,
+    IN ULONG CreateFlags,
+    IN PKSTART_ROUTINE StartRoutine OPTIONAL,
+    IN PVOID StartContext OPTIONAL,
+    OUT PTEB *ThreadTeb OPTIONAL
+);
+
+/* ps/userproc.c */
+NTSTATUS
+NTAPI
+PspAllocateUserStack(
+    IN SIZE_T Reserve,
+    IN SIZE_T Commit,
+    IN ULONG_PTR ZeroBits,
+    OUT PINITIAL_TEB InitialTeb
+);
+
+VOID
+NTAPI
+PspFreeUserStack(
+    IN PINITIAL_TEB InitialTeb
 );
 
 //
@@ -286,6 +360,13 @@ PspTerminateThreadByPointer(
     IN PETHREAD Thread,
     IN NTSTATUS ExitStatus,
     IN BOOLEAN bSelf
+);
+
+NTSTATUS
+NTAPI
+PspNotifyProcessRoutines(
+    _In_ PEPROCESS Process,
+    _In_ BOOLEAN Create
 );
 
 VOID
@@ -497,6 +578,82 @@ PsSuspendThread(
     OUT PULONG PreviousCount OPTIONAL
 );
 
+/* ps/debug.c */
+NTSTATUS
+NTAPI
+PspGetOrSetUserContextThread(
+    IN PETHREAD Thread,
+    IN OUT PCONTEXT Context,
+    IN PVOID XState OPTIONAL,
+    IN BOOLEAN Set
+);
+
+#ifdef BUILD_WOW64_ENABLED
+/* ps/wow64.c */
+CODE_SEG("INIT")
+VOID
+NTAPI
+PspLocateWow64SystemDll(VOID);
+
+NTSTATUS
+NTAPI
+PspMapWow64SystemDll(
+    IN PEPROCESS Process,
+    IN PVOID NativeSystemDllBase
+);
+
+NTSTATUS
+NTAPI
+PspSetupWow64Thread(
+    IN PEPROCESS Process,
+    IN PCONTEXT ThreadContext,
+    IN PINITIAL_TEB InitialTeb,
+    OUT PCONTEXT NativeContext,
+    OUT PINITIAL_TEB NativeTeb,
+    OUT PINITIAL_TEB Wow64Teb,
+    OUT PVOID *CpuArea,
+    OUT PULONG Wow64StartAddress,
+    OUT PBOOLEAN IsWow64Thread
+);
+
+BOOLEAN
+NTAPI
+PspIsWow64StartRoutine(
+    IN PEPROCESS Process,
+    IN PVOID StartRoutine
+);
+
+VOID
+NTAPI
+PspInitializeWow64ThreadContext(
+    IN PEPROCESS Process,
+    OUT PCONTEXT Context,
+    IN PVOID StartRoutine,
+    IN PVOID Argument,
+    IN PVOID StackBase
+);
+
+VOID
+NTAPI
+PspCleanupWow64Thread(
+    IN PEPROCESS Process,
+    IN PINITIAL_TEB NativeTeb,
+    IN PINITIAL_TEB Wow64Teb,
+    IN BOOLEAN NativeStackIsOurs
+);
+
+struct _WOW64_I386_CONTEXT;
+NTSTATUS
+NTAPI
+PspGetSetWow64Context(
+    IN PETHREAD Thread,
+    IN OUT struct _WOW64_I386_CONTEXT *Context,
+    IN PVOID XState OPTIONAL,
+    IN BOOLEAN Set
+);
+#endif
+
+
 VOID
 NTAPI
 PspGetOrSetContextKernelRoutine(
@@ -547,6 +704,7 @@ extern BOOLEAN PsImageNotifyEnabled;
 extern PKWIN32_PROCESS_CALLOUT PspW32ProcessCallout;
 extern PKWIN32_THREAD_CALLOUT PspW32ThreadCallout;
 extern PVOID PspSystemDllEntryPoint;
+extern PVOID PspRtlUserThreadStart;
 extern PVOID PspSystemDllBase;
 extern BOOLEAN PspUseJobSchedulingClasses;
 extern CHAR PspJobSchedulingClasses[PSP_JOB_SCHEDULING_CLASSES];

@@ -483,6 +483,42 @@ ObpChargeQuotaForObject(IN POBJECT_HEADER ObjectHeader,
     return STATUS_SUCCESS;
 }
 
+static
+BOOLEAN
+ObpSaclHasOnlyLowMandatoryLabels(IN PSECURITY_DESCRIPTOR SecurityDescriptor)
+{
+    BOOLEAN Present, Defaulted;
+    PACL Sacl;
+    PACE_HEADER Ace;
+    PSID Sid;
+    ULONG i;
+
+    if (!NT_SUCCESS(RtlGetSaclSecurityDescriptor(SecurityDescriptor, &Present, &Sacl, &Defaulted)) ||
+        !Present || !Sacl || !Sacl->AceCount)
+    {
+        return FALSE;
+    }
+
+    for (i = 0; i < Sacl->AceCount; i++)
+    {
+        if (!NT_SUCCESS(RtlGetAce(Sacl, i, (PVOID*)&Ace)) ||
+            Ace->AceType != SYSTEM_MANDATORY_LABEL_ACE_TYPE)
+        {
+            return FALSE;
+        }
+
+        Sid = (PSID)&((PSYSTEM_MANDATORY_LABEL_ACE)Ace)->SidStart;
+        if (RtlIdentifierAuthoritySid(Sid)->Value[5] != 16 ||
+            *RtlSubAuthorityCountSid(Sid) != 1 ||
+            *RtlSubAuthoritySid(Sid, 0) > SECURITY_MANDATORY_MEDIUM_RID)
+        {
+            return FALSE;
+        }
+    }
+
+    return TRUE;
+}
+
 NTSTATUS
 NTAPI
 ObpValidateAccessMask(IN PACCESS_STATE AccessState)
@@ -495,7 +531,8 @@ ObpValidateAccessMask(IN PACCESS_STATE AccessState)
     {
         /* Check if the SD has a system ACL but hasn't been granted access to get/set it */
         if ((SecurityDescriptor->Control & SE_SACL_PRESENT) &&
-            !(AccessState->PreviouslyGrantedAccess & ACCESS_SYSTEM_SECURITY))
+            !(AccessState->PreviouslyGrantedAccess & ACCESS_SYSTEM_SECURITY) &&
+            !ObpSaclHasOnlyLowMandatoryLabels(SecurityDescriptor))
         {
             /* We're gonna need access */
             AccessState->RemainingDesiredAccess |= ACCESS_SYSTEM_SECURITY;
@@ -3553,6 +3590,32 @@ ObIsKernelHandle(IN HANDLE Handle)
 {
     /* Use the inlined version. We know we are in kernel mode. */
     return ObpIsKernelHandle(Handle, KernelMode);
+}
+
+NTSTATUS
+NTAPI
+NtCompareObjects(IN HANDLE FirstObjectHandle,
+                 IN HANDLE SecondObjectHandle)
+{
+    KPROCESSOR_MODE PreviousMode = ExGetPreviousMode();
+    PVOID FirstObject, SecondObject;
+    NTSTATUS Status;
+
+    Status = ObReferenceObjectByHandle(FirstObjectHandle, 0, NULL, PreviousMode, &FirstObject, NULL);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Status = ObReferenceObjectByHandle(SecondObjectHandle, 0, NULL, PreviousMode, &SecondObject, NULL);
+    if (!NT_SUCCESS(Status))
+    {
+        ObDereferenceObject(FirstObject);
+        return Status;
+    }
+
+    Status = (FirstObject == SecondObject) ? STATUS_SUCCESS : STATUS_NOT_SAME_OBJECT;
+    ObDereferenceObject(SecondObject);
+    ObDereferenceObject(FirstObject);
+    return Status;
 }
 
 /* EOF */

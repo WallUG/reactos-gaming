@@ -176,7 +176,9 @@ PUBLIC KiUserThreadStartupExit
     .allocstack (6 * 8)
     .endprolog
 
-    /* Wait for SwapBusy */
+    /* Wait for SwapBusy, unless the thread that is still busy is this one */
+    cmp rdx, r8
+    je .SwapBusyClear
 .SwapBusySet:
     cmp byte ptr [r8 + ThSwapBusy], 0
     je .SwapBusyClear
@@ -266,9 +268,9 @@ PUBLIC KiReloadWow64Fs
 .PROC KiReloadWow64Fs
     .endprolog
 
-    /* Force reloading of FS */
-    push fs
-    pop fs
+    /* Load the TEB32 selector, whatever FS held: this reloads its base */
+    mov eax, (KGDT64_R3_CMTEB OR RPL_MASK)
+    mov fs, ax
 
     ret
 .ENDP

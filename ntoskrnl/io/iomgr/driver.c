@@ -102,6 +102,8 @@ IopDeleteDriver(IN PVOID ObjectBody)
     {
         /* Unload it */
         MmUnloadSystemImage(DriverObject->DriverSection);
+        DriverObject->DriverSection = NULL;
+        KeFlushEntireTb(TRUE, TRUE);
     }
 
     /* Check if it has a name */
@@ -483,7 +485,7 @@ IopInitializeDriverModule(
     Status = ZwQueryKey(ServiceHandle, KeyNameInformation, NULL, 0, &infoLength);
     if (Status == STATUS_BUFFER_TOO_SMALL)
     {
-        nameInfo = ExAllocatePoolWithTag(NonPagedPool, infoLength, TAG_IO);
+        nameInfo = ExAllocatePoolWithTag(NonPagedPool, infoLength + sizeof(UNICODE_NULL), TAG_IO);
         if (nameInfo)
         {
             Status = ZwQueryKey(ServiceHandle,
@@ -494,8 +496,9 @@ IopInitializeDriverModule(
             if (NT_SUCCESS(Status))
             {
                 RegistryPath.Length = nameInfo->NameLength;
-                RegistryPath.MaximumLength = nameInfo->NameLength;
+                RegistryPath.MaximumLength = nameInfo->NameLength + sizeof(UNICODE_NULL);
                 RegistryPath.Buffer = nameInfo->Name;
+                RegistryPath.Buffer[RegistryPath.Length / sizeof(WCHAR)] = UNICODE_NULL;
             }
             else
             {

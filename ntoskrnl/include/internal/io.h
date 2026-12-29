@@ -306,6 +306,14 @@ typedef struct _IO_UNLOAD_SAFE_COMPLETION_CONTEXT
 //
 // I/O Wrapper around the Executive Work Item
 //
+#define IOP_WI_STAT_SLOTS 64
+typedef struct _IOP_WI_STAT
+{
+    PVOID Routine;
+    volatile LONG Count;
+} IOP_WI_STAT;
+extern IOP_WI_STAT IopWorkItemStat[IOP_WI_STAT_SLOTS];
+
 typedef struct _IO_WORKITEM
 {
     WORK_QUEUE_ITEM Item;
@@ -528,6 +536,7 @@ typedef enum _DEVICE_ACTION
     PiActionAddBootDevices,
     PiActionStartDevice,
     PiActionQueryState,
+    PiActionRemoveDevice,
 } DEVICE_ACTION;
 
 //
@@ -645,6 +654,39 @@ IopInitiatePnpIrp(
     IN PIO_STATUS_BLOCK IoStatusBlock,
     IN UCHAR MinorFunction,
     IN PIO_STACK_LOCATION Stack
+);
+
+NTSTATUS
+NTAPI
+PnpDeviceObjectToDeviceInstance(
+    IN PDEVICE_OBJECT DeviceObject,
+    OUT PHANDLE DeviceInstanceHandle,
+    IN ACCESS_MASK DesiredAccess
+);
+
+NTSTATUS
+NTAPI
+IoGetDevicePropertyData(
+    _In_ PDEVICE_OBJECT Pdo,
+    _In_ CONST DEVPROPKEY *PropertyKey,
+    _In_ LCID Lcid,
+    _Reserved_ ULONG Flags,
+    _In_ ULONG Size,
+    _Out_ PVOID Data,
+    _Out_ PULONG RequiredSize,
+    _Out_ PDEVPROPTYPE Type
+);
+
+NTSTATUS
+NTAPI
+IoSetDevicePropertyData(
+    _In_ PDEVICE_OBJECT Pdo,
+    _In_ CONST DEVPROPKEY *PropertyKey,
+    _In_ LCID Lcid,
+    _In_ ULONG Flags,
+    _In_ DEVPROPTYPE Type,
+    _In_ ULONG Size,
+    _In_reads_bytes_opt_(Size) PVOID Data
 );
 
 PDEVICE_NODE
@@ -1009,6 +1051,16 @@ IoInitCancelHandling(
 //
 // I/O Completion
 //
+#ifdef BUILD_WOW64_ENABLED
+BOOLEAN
+NTAPI
+IopCaptureWow64IoStatusBlock(
+    IN PFILE_OBJECT FileObject OPTIONAL,
+    IN KPROCESSOR_MODE PreviousMode,
+    IN OUT PIO_STATUS_BLOCK *IoStatusBlock
+);
+#endif
+
 VOID
 NTAPI
 IopCompleteRequest(

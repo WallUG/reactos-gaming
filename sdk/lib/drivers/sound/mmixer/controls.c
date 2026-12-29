@@ -461,13 +461,10 @@ MMixerCountMixerControls(
          * b) the request is from an alternative mixer
               alternative mixer code scans all pins which have not been used and tries to build lines
          */
-        DPRINT1("MMixerCountMixerControls PinId %lu is not connected by any node\n", PinId);
-        MMixerPrintTopology(Topology);
+        DPRINT("MMixerCountMixerControls PinId %lu is not connected by any node\n", PinId);
+        MixerContext->Free(Nodes);
         return MM_STATUS_UNSUCCESSFUL;
     }
-
-    /* assume no topology split before getting line terminator */
-    ASSERT(NodesCount == 1);
 
     /* get first node */
     NodeIndex = Nodes[0];
@@ -571,17 +568,19 @@ MMixerGetChannelCountEnhanced(
 
                 if (Header->Flags & KSPROPERTY_MEMBER_FLAG_BASICSUPPORT_MULTICHANNEL)
                 {
-                    /* found enhanced flag */
-                    ASSERT(Header->MembersCount > 1);
-
-                    /* store channel count */
-                    *MaxChannels = Header->MembersCount;
-
-                    /* free description */
-                    MixerContext->Free(NewDescription);
-
-                    /* done */
-                    return MM_STATUS_SUCCESS;
+                    if (Header->MembersCount > 1)
+                    {
+                        *MaxChannels = Header->MembersCount;
+                        MixerContext->Free(NewDescription);
+                        return MM_STATUS_SUCCESS;
+                    }
+                    else if (Header->MembersCount == 1 &&
+                             !(Header->Flags & KSPROPERTY_MEMBER_FLAG_BASICSUPPORT_UNIFORM))
+                    {
+                        *MaxChannels = 1;
+                        MixerContext->Free(NewDescription);
+                        return MM_STATUS_SUCCESS;
+                    }
                 }
             }
 
@@ -1541,7 +1540,19 @@ MMixerInitializeFilter(
             Status = MMixerGetDeviceNameWithComponentId(MixerContext, MixerData->hDevice, MixerInfo->MixCaps.szPname);
             if (Status != MM_STATUS_SUCCESS)
             {
-                MixerInfo->MixCaps.szPname[0] = L'\0';
+                LPWSTR RefName = MixerData->DeviceName ? wcsrchr(MixerData->DeviceName, L'\\') : NULL;
+                if (RefName && RefName[1] != L'\0')
+                {
+                    SIZE_T CopyLen = wcslen(RefName + 1);
+                    if (CopyLen >= MAXPNAMELEN)
+                        CopyLen = MAXPNAMELEN - 1;
+                    MixerContext->Copy(MixerInfo->MixCaps.szPname, RefName + 1, CopyLen * sizeof(WCHAR));
+                    MixerInfo->MixCaps.szPname[CopyLen] = L'\0';
+                }
+                else
+                {
+                    MixerInfo->MixCaps.szPname[0] = L'\0';
+                }
             }
         }
 
@@ -1572,15 +1583,27 @@ MMixerInitializeFilter(
     PinsFound = 0;
     MMixerGetAllUpOrDownstreamPinsFromNodeIndex(MixerContext, Topology, NodeIndex, !bInputMixer, &PinsFound, Pins);
 
-    /* if there is no pin found, we have a broken topology */
-    ASSERT(PinsFound != 0);
+    if (PinsFound == 0)
+    {
+        if (NewMixerInfo)
+        {
+            MixerData->MixerInfo = NULL;
+            MixerContext->Free(MixerInfo);
+        }
+        MixerContext->Free(Pins);
+        return MM_STATUS_UNSUCCESSFUL;
+    }
 
     /* now create a wave info struct */
     Status = MMixerInitializeWaveInfo(MixerContext, MixerList, MixerData, MixerInfo->MixCaps.szPname, bInputMixer, PinsFound, Pins);
     if (Status != MM_STATUS_SUCCESS)
     {
         /* failed to create wave info struct */
-        MixerContext->Free(MixerInfo);
+        if (NewMixerInfo)
+        {
+            MixerData->MixerInfo = NULL;
+            MixerContext->Free(MixerInfo);
+        }
         MixerContext->Free(Pins);
         return Status;
     }
@@ -1614,11 +1637,16 @@ MMixerInitializeFilter(
     PinsFound = 0;
     MMixerGetAllUpOrDownstreamPinsFromNodeIndex(MixerContext, Topology, NodeIndex, bInputMixer, &PinsFound, Pins);
 
-    /* if there is no pin found, we have a broken topology */
-    ASSERT(PinsFound != 0);
-
-    /* there should be exactly one bridge pin */
-    ASSERT(PinsFound == 1);
+    if (PinsFound == 0)
+    {
+        if (NewMixerInfo)
+        {
+            MixerData->MixerInfo = NULL;
+            MixerContext->Free(MixerInfo);
+        }
+        MixerContext->Free(Pins);
+        return MM_STATUS_UNSUCCESSFUL;
+    }
 
     DPRINT("BridgePin %lu bInputMixer %lu\n", Pins[0], bInputMixer);
 

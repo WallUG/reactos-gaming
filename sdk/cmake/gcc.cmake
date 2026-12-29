@@ -53,6 +53,14 @@ add_compile_options("$<$<NOT:$<COMPILE_LANGUAGE:CXX>>:-nostdinc>")
 
 if(CMAKE_C_COMPILER_ID STREQUAL "GNU")
     add_compile_options(-fno-aggressive-loop-optimizations)
+
+    # PSEH3 functions are returns_twice, so every call ends its block with an abnormal edge.
+    # The control dependence DCE of GCC 8 does not look for the condition behind a block that
+    # ends like that, and removes it: "if (!Buffer) return FALSE;" returned always.
+    if(ARCH STREQUAL "i386")
+        add_compile_options(-fno-tree-dce)
+    endif()
+
     if (DBG)
         add_compile_options("$<$<COMPILE_LANGUAGE:C>:-Wold-style-declaration>")
     endif()
@@ -397,7 +405,8 @@ endfunction()
 function(set_module_type_toolchain MODULE TYPE)
     # Set the PE image version numbers from the NT OS version ReactOS is based on
     target_link_options(${MODULE} PRIVATE
-        -Wl,--major-image-version,5 -Wl,--minor-image-version,01 -Wl,--major-os-version,5 -Wl,--minor-os-version,01)
+        -Wl,--major-image-version,${REACTOS_TARGET_NT_MAJOR} -Wl,--minor-image-version,${REACTOS_TARGET_NT_MINOR}
+        -Wl,--major-os-version,${REACTOS_TARGET_NT_MAJOR} -Wl,--minor-os-version,${REACTOS_TARGET_NT_MINOR})
 
     if(TYPE IN_LIST KERNEL_MODULE_TYPES)
         # "kmdfdriver" is treated the same way as "wdmdriver" in toolchain-specific set_module_type

@@ -492,19 +492,19 @@ KiSystemStartup(IN PLOADER_PARAMETER_BLOCK LoaderBlock)
     ULONG64 InitialStack;
     PKIPCR Pcr;
 
-    /* Boot cycles timestamp */
-    BootCycles = __rdtsc();
-
-    /* HACK */
-    FrLdrDbgPrint = LoaderBlock->u.I386.CommonDataArea;
-    //FrLdrDbgPrint("Hello from KiSystemStartup!!!\n");
-
-    /* Get the current CPU number */
-    Cpu = KeNumberProcessors++; // FIXME
+    /* The processors start one by one: only the first finds none before it */
+    Cpu = KeNumberProcessors;
 
     /* LoaderBlock initialization for Cpu 0 */
     if (Cpu == 0)
     {
+        /* Boot cycles timestamp */
+        BootCycles = __rdtsc();
+
+        /* HACK */
+        FrLdrDbgPrint = LoaderBlock->u.I386.CommonDataArea;
+        //FrLdrDbgPrint("Hello from KiSystemStartup!!!\n");
+
         /* Save the loader block */
         KeLoaderBlock = LoaderBlock;
 
@@ -515,8 +515,10 @@ KiSystemStartup(IN PLOADER_PARAMETER_BLOCK LoaderBlock)
     /* Get Pcr from loader block */
     Pcr = CONTAINING_RECORD(LoaderBlock->Prcb, KIPCR, Prcb);
 
-    /* Set the PRCB for this Processor */
+    /* Set the PRCB for this Processor, and only then count the processor */
     KiProcessorBlock[Cpu] = &Pcr->Prcb;
+    KeMemoryBarrier();
+    KeNumberProcessors = Cpu + 1;
 
     /* Save the initial thread */
     InitialThread = (PKTHREAD)LoaderBlock->Thread;
@@ -551,8 +553,9 @@ KiSystemStartup(IN PLOADER_PARAMETER_BLOCK LoaderBlock)
     /* Initialize the Processor with HAL */
     HalInitializeProcessor(Cpu, KeLoaderBlock);
 
-    /* Set processor as active */
-    KeActiveProcessors |= 1ULL << Cpu;
+    /* Set the boot processor as active. The others are when they can take an
+       IPI (see KiSystemStartupBootStack). */
+    if (Cpu == 0) KeActiveProcessors |= 1ULL << Cpu;
 
     /* Release lock */
     InterlockedAnd64((PLONG64)&KiFreezeExecutionLock, 0);
@@ -577,6 +580,7 @@ KiSystemStartup(IN PLOADER_PARAMETER_BLOCK LoaderBlock)
 
     /* Initialize extended state management */
     KiInitializeXStateConfiguration(Cpu);
+    if (Cpu == 0) KiInitializeMxCsrMask();
 
     /* Calculate the initial stack pointer */
     InitialStack = ALIGN_DOWN_BY(LoaderBlock->KernelStack - KeXStateLength, 64);

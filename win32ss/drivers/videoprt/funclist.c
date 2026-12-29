@@ -96,7 +96,12 @@ const VIDEO_PORT_FUNCTION_TABLE VideoPortExports[] =
     MAKE_ENTRY(VideoPortGetVersion),
     MAKE_ENTRY(VideoPortRegisterBugcheckCallback),
 #if (NTDDI_VERSION >= NTDDI_VISTA)
+#ifdef _WIN64
     MAKE_ENTRY(VideoPortQuerySystemTime),
+#else
+    /* On 32-bit it is a forwarder to the kernel, see videoprt.spec */
+    { "VideoPortQuerySystemTime", KeQuerySystemTime },
+#endif
 #endif
 };
 #undef MAKE_ENTRY

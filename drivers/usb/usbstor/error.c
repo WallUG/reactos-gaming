@@ -79,13 +79,33 @@ USBSTOR_ResetPipeWorkItemRoutine(
     NTSTATUS Status;
     PFDO_DEVICE_EXTENSION FDODeviceExtension = (PFDO_DEVICE_EXTENSION)Ctx;
     PIRP_CONTEXT Context = &FDODeviceExtension->CurrentIrpContext;
+    PIRP Irp = Context->Irp;
 
     // clear stall on the corresponding pipe
     Status = USBSTOR_ResetPipeWithHandle(FDODeviceExtension->LowerDeviceObject, Context->Urb.UrbBulkOrInterruptTransfer.PipeHandle);
     DPRINT1("USBSTOR_ResetPipeWithHandle Status %x\n", Status);
 
+    if (!NT_SUCCESS(Status))
+    {
+        PIO_STACK_LOCATION IoStack = IoGetCurrentIrpStackLocation(Irp);
+        PSCSI_REQUEST_BLOCK Request = FDODeviceExtension->ActiveSrb;
+
+        if (Request)
+        {
+            IoStack->Parameters.Scsi.Srb = Request;
+            Request->SrbStatus = SRB_STATUS_BUS_RESET;
+        }
+        Irp->IoStatus.Information = 0;
+        Irp->IoStatus.Status = STATUS_IO_DEVICE_ERROR;
+
+        USBSTOR_QueueTerminateRequest(FdoDevice, Irp);
+        USBSTOR_QueueResetDevice(FDODeviceExtension);
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+        return;
+    }
+
     // now resend the csw as the stall got cleared
-    USBSTOR_SendCSWRequest(FDODeviceExtension, Context->Irp);
+    USBSTOR_SendCSWRequest(FDODeviceExtension, Irp);
 }
 
 VOID
@@ -123,9 +143,9 @@ USBSTOR_ResetDeviceWorkItemRoutine(
         }
     }
 
-    KeAcquireSpinLock(&FDODeviceExtension->CommonLock, &OldIrql);
+    KeAcquireSpinLock(&FDODeviceExtension->IrpListLock, &OldIrql);
     FDODeviceExtension->Flags &= ~USBSTOR_FDO_FLAGS_DEVICE_RESETTING;
-    KeReleaseSpinLock(&FDODeviceExtension->CommonLock, OldIrql);
+    KeReleaseSpinLock(&FDODeviceExtension->IrpListLock, OldIrql);
 
     USBSTOR_QueueNextRequest(FdoDevice);
 }
@@ -152,9 +172,13 @@ USBSTOR_QueueResetDevice(
 
     DPRINT("USBSTOR_QueueResetDevice\n");
 
-    KeAcquireSpinLock(&FDODeviceExtension->CommonLock, &OldIrql);
+    KeAcquireSpinLock(&FDODeviceExtension->IrpListLock, &OldIrql);
     FDODeviceExtension->Flags |= USBSTOR_FDO_FLAGS_DEVICE_RESETTING;
-    KeReleaseSpinLock(&FDODeviceExtension->CommonLock, OldIrql);
+    KeReleaseSpinLock(&FDODeviceExtension->IrpListLock, OldIrql);
+
+    // Release DeviceQueue if it was busy from the failed IRP so retry IRPs
+    // queue cleanly into IrpListHead until the reset completes.
+    USBSTOR_QueueNextRequest(FDODeviceExtension->FunctionalDeviceObject);
 
     IoQueueWorkItem(FDODeviceExtension->ResetDeviceWorkItem,
                     USBSTOR_ResetDeviceWorkItemRoutine,

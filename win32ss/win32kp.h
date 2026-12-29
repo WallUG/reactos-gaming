@@ -16,6 +16,25 @@
 #define DBG_ENABLE_EVENT_LOGGING 0
 #define DBG_ENABLE_SERVICE_HOOKS 0
 
+/*
+ * The ZeroBits of what win32k maps or reserves in a process for its user-mode
+ * code to read: in a WoW64 process the 32-bit user32 and gdi32 read the shared
+ * USER heap, the desktop heap, the GDI handle table, the GDI pools and the
+ * bits of DIBs, so those stay below 2 GB (the mask wow64.dll passes for the
+ * allocations of 32-bit code). 0, anywhere, for a native process.
+ */
+FORCEINLINE
+ULONG_PTR
+W32kUserZeroBits(_In_ PEPROCESS Process)
+{
+#ifdef _WIN64
+    return PsGetProcessWow64Process(Process) ? 0x7FFFFFFF : 0;
+#else
+    UNREFERENCED_PARAMETER(Process);
+    return 0;
+#endif
+}
+
 /* Internal NtGdi Headers */
 typedef struct _DC *PDC;
 #include "gdi/ntgdi/rect.h"

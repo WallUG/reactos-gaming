@@ -1392,6 +1392,8 @@ cards_nvidia_binary[] =
     {"GT 740M",                     CARD_NVIDIA_GEFORCE_GT740M},    /* Geforce 700 - midend mobile */
     {"GT 730M",                     CARD_NVIDIA_GEFORCE_GT730M},    /* Geforce 700 - midend mobile */
     {"GT 730",                      CARD_NVIDIA_GEFORCE_GT730},     /* Geforce 700 - lowend */
+    {"GT 720",                      CARD_NVIDIA_GEFORCE_GT720},     /* Geforce 700 - lowend */
+    {"GT 710",                      CARD_NVIDIA_GEFORCE_GT710},     /* Geforce 700 - lowend */
     {"GTX 690",                     CARD_NVIDIA_GEFORCE_GTX690},    /* Geforce 600 - highend */
     {"GTX 680",                     CARD_NVIDIA_GEFORCE_GTX680},    /* Geforce 600 - highend */
     {"GTX 675MX",                   CARD_NVIDIA_GEFORCE_GTX675MX_1},/* Geforce 600 - highend */
@@ -3794,6 +3796,8 @@ static BOOL wined3d_adapter_init_gl_caps(struct wined3d_adapter_gl *adapter_gl,
     }
 
     gl_vendor = wined3d_guess_gl_vendor(gl_info, gl_vendor_str, gl_renderer_str, gl_version_str);
+    gl_info->software_renderer = strstr(gl_renderer_str, "llvmpipe") || strstr(gl_renderer_str, "softpipe")
+            || strstr(gl_renderer_str, "SW Implementation");
     TRACE("Guessed GL vendor %#x.\n", gl_vendor);
 
     if (!(caps_gl_ctx->gpu_description = query_gpu_description(gl_info, &caps_gl_ctx->vram_bytes)))
@@ -3968,85 +3972,107 @@ static void wined3d_adapter_init_fb_cfgs(struct wined3d_adapter_gl *adapter_gl, 
     const struct wined3d_gl_info *gl_info = &adapter_gl->gl_info;
     int i;
 
-    if (gl_info->supported[WGL_ARB_PIXEL_FORMAT])
+    adapter_gl->pixel_format_count = 0;
+
+    if (gl_info->supported[WGL_ARB_PIXEL_FORMAT] && GL_EXTCALL(wglGetPixelFormatAttribivARB))
     {
         UINT attrib_count = 0;
-        GLint cfg_count;
+        GLint cfg_count = 0;
         int attribs[12];
         int values[12];
         int attribute;
 
         attribute = WGL_NUMBER_PIXEL_FORMATS_ARB;
-        GL_EXTCALL(wglGetPixelFormatAttribivARB(dc, 0, 0, 1, &attribute, &cfg_count));
-
-        adapter_gl->pixel_formats = calloc(cfg_count, sizeof(*adapter_gl->pixel_formats));
-        attribs[attrib_count++] = WGL_RED_BITS_ARB;
-        attribs[attrib_count++] = WGL_GREEN_BITS_ARB;
-        attribs[attrib_count++] = WGL_BLUE_BITS_ARB;
-        attribs[attrib_count++] = WGL_ALPHA_BITS_ARB;
-        attribs[attrib_count++] = WGL_COLOR_BITS_ARB;
-        attribs[attrib_count++] = WGL_DEPTH_BITS_ARB;
-        attribs[attrib_count++] = WGL_STENCIL_BITS_ARB;
-        attribs[attrib_count++] = WGL_DRAW_TO_WINDOW_ARB;
-        attribs[attrib_count++] = WGL_PIXEL_TYPE_ARB;
-        attribs[attrib_count++] = WGL_DOUBLE_BUFFER_ARB;
-        attribs[attrib_count++] = WGL_AUX_BUFFERS_ARB;
-        attribs[attrib_count++] = WGL_SWAP_METHOD_ARB;
-
-        for (i = 0, adapter_gl->pixel_format_count = 0; i < cfg_count; ++i)
+        if (GL_EXTCALL(wglGetPixelFormatAttribivARB(dc, 0, 0, 1, &attribute, &cfg_count)) && cfg_count > 0)
         {
-            struct wined3d_pixel_format *cfg = &adapter_gl->pixel_formats[adapter_gl->pixel_format_count];
-            int format_id = i + 1;
-
-            if (!GL_EXTCALL(wglGetPixelFormatAttribivARB(dc, format_id, 0, attrib_count, attribs, values)))
-                continue;
-
-            cfg->iPixelFormat = format_id;
-            cfg->redSize = values[0];
-            cfg->greenSize = values[1];
-            cfg->blueSize = values[2];
-            cfg->alphaSize = values[3];
-            cfg->colorSize = values[4];
-            cfg->depthSize = values[5];
-            cfg->stencilSize = values[6];
-            cfg->windowDrawable = values[7];
-            cfg->iPixelType = values[8];
-            cfg->doubleBuffer = values[9];
-            cfg->auxBuffers = values[10];
-            cfg->swap_method = values[11];
-
-            cfg->numSamples = 0;
-            /* Check multisample support. */
-            if (gl_info->supported[ARB_MULTISAMPLE])
+            adapter_gl->pixel_formats = calloc(cfg_count, sizeof(*adapter_gl->pixel_formats));
+            if (adapter_gl->pixel_formats)
             {
-                int attribs[2] = {WGL_SAMPLE_BUFFERS_ARB, WGL_SAMPLES_ARB};
-                int values[2];
+                attribs[attrib_count++] = WGL_RED_BITS_ARB;
+                attribs[attrib_count++] = WGL_GREEN_BITS_ARB;
+                attribs[attrib_count++] = WGL_BLUE_BITS_ARB;
+                attribs[attrib_count++] = WGL_ALPHA_BITS_ARB;
+                attribs[attrib_count++] = WGL_COLOR_BITS_ARB;
+                attribs[attrib_count++] = WGL_DEPTH_BITS_ARB;
+                attribs[attrib_count++] = WGL_STENCIL_BITS_ARB;
+                attribs[attrib_count++] = WGL_DRAW_TO_WINDOW_ARB;
+                attribs[attrib_count++] = WGL_PIXEL_TYPE_ARB;
+                attribs[attrib_count++] = WGL_DOUBLE_BUFFER_ARB;
+                attribs[attrib_count++] = WGL_AUX_BUFFERS_ARB;
+                attribs[attrib_count++] = WGL_SWAP_METHOD_ARB;
 
-                if (GL_EXTCALL(wglGetPixelFormatAttribivARB(dc, format_id, 0, 2, attribs, values)))
+                for (i = 0, adapter_gl->pixel_format_count = 0; i < cfg_count; ++i)
                 {
-                    /* values[0] = WGL_SAMPLE_BUFFERS_ARB which tells whether
-                     * multisampling is supported. values[1] = number of
-                     * multisample buffers. */
-                    if (values[0])
-                        cfg->numSamples = values[1];
+                    struct wined3d_pixel_format *cfg = &adapter_gl->pixel_formats[adapter_gl->pixel_format_count];
+                    int format_id = i + 1;
+
+                    if (!GL_EXTCALL(wglGetPixelFormatAttribivARB(dc, format_id, 0, attrib_count, attribs, values)))
+                        continue;
+
+                    cfg->iPixelFormat = format_id;
+                    cfg->redSize = values[0];
+                    cfg->greenSize = values[1];
+                    cfg->blueSize = values[2];
+                    cfg->alphaSize = values[3];
+                    cfg->colorSize = values[4];
+                    cfg->depthSize = values[5];
+                    cfg->stencilSize = values[6];
+                    cfg->windowDrawable = values[7];
+                    cfg->iPixelType = values[8];
+                    cfg->doubleBuffer = values[9];
+                    cfg->auxBuffers = values[10];
+                    cfg->swap_method = values[11];
+
+                    cfg->numSamples = 0;
+                    /* Check multisample support. */
+                    if (gl_info->supported[ARB_MULTISAMPLE])
+                    {
+                        int ms_attribs[2] = {WGL_SAMPLE_BUFFERS_ARB, WGL_SAMPLES_ARB};
+                        int ms_values[2];
+
+                        if (GL_EXTCALL(wglGetPixelFormatAttribivARB(dc, format_id, 0, 2, ms_attribs, ms_values)))
+                        {
+                            /* ms_values[0] = WGL_SAMPLE_BUFFERS_ARB which tells whether
+                             * multisampling is supported. ms_values[1] = number of
+                             * multisample buffers. */
+                            if (ms_values[0])
+                                cfg->numSamples = ms_values[1];
+                        }
+                    }
+
+                    TRACE("iPixelFormat=%d, iPixelType=%#x, doubleBuffer=%d, RGBA=%d/%d/%d/%d, "
+                            "depth=%d, stencil=%d, samples=%d, windowDrawable=%d\n",
+                            cfg->iPixelFormat, cfg->iPixelType, cfg->doubleBuffer,
+                            cfg->redSize, cfg->greenSize, cfg->blueSize, cfg->alphaSize,
+                            cfg->depthSize, cfg->stencilSize, cfg->numSamples, cfg->windowDrawable);
+
+                    ++adapter_gl->pixel_format_count;
                 }
             }
+        }
 
-            TRACE("iPixelFormat=%d, iPixelType=%#x, doubleBuffer=%d, RGBA=%d/%d/%d/%d, "
-                    "depth=%d, stencil=%d, samples=%d, windowDrawable=%d\n",
-                    cfg->iPixelFormat, cfg->iPixelType, cfg->doubleBuffer,
-                    cfg->redSize, cfg->greenSize, cfg->blueSize, cfg->alphaSize,
-                    cfg->depthSize, cfg->stencilSize, cfg->numSamples, cfg->windowDrawable);
-
-            ++adapter_gl->pixel_format_count;
+        if (!adapter_gl->pixel_format_count)
+        {
+            ERR("WGL_ARB_pixel_format returned 0 usable formats (cfg_count=%d); falling back to DescribePixelFormat.\n",
+                    cfg_count);
+            free(adapter_gl->pixel_formats);
+            adapter_gl->pixel_formats = NULL;
         }
     }
-    else
+
+    if (!adapter_gl->pixel_format_count)
     {
         int cfg_count;
 
         cfg_count = DescribePixelFormat(dc, 0, 0, 0);
+        if (cfg_count <= 0)
+        {
+            ERR("DescribePixelFormat(dc=%p) returned %d (err=%lu).\n", dc, cfg_count, GetLastError());
+            return;
+        }
         adapter_gl->pixel_formats = calloc(cfg_count, sizeof(*adapter_gl->pixel_formats));
+        if (!adapter_gl->pixel_formats)
+            return;
 
         for (i = 0, adapter_gl->pixel_format_count = 0; i < cfg_count; ++i)
         {
@@ -4054,6 +4080,8 @@ static void wined3d_adapter_init_fb_cfgs(struct wined3d_adapter_gl *adapter_gl, 
             PIXELFORMATDESCRIPTOR pfd;
             int format_id = i + 1;
 
+            memset(&pfd, 0, sizeof(pfd));
+            pfd.nSize = sizeof(pfd);
             if (!DescribePixelFormat(dc, format_id, sizeof(pfd), &pfd))
                 continue;
 
@@ -5017,23 +5045,14 @@ static float wined3d_adapter_find_fill_offset(struct wined3d_caps_gl_ctx *ctx)
 }
 
 #ifdef __REACTOS__
-static DWORD WINAPI wined3d_no_3d_warning_proc(void *param)
-{
-    MessageBoxW(NULL,
-            L"ReactOS DirectX Needs at least OpenGL 2.0 or better\n\n"
-            L"Install a display driver that provides an OpenGL ICD to enable 3D "
-            L"acceleration. Or install Mesa3D from RAPPS",
-            L"ReactOS - no 3D acceleration",
-            MB_OK | MB_ICONWARNING | MB_SETFOREGROUND | MB_TOPMOST);
-    return 0;
-}
-
 static void wined3d_warn_no_3d(void)
 {
-    HANDLE thread;
-
-    if ((thread = CreateThread(NULL, 0, wined3d_no_3d_warning_proc, NULL, 0, NULL)))
-        CloseHandle(thread);
+    static BOOL warned = FALSE;
+    if (!warned)
+    {
+        warned = TRUE;
+        WARN("DirectX needs OpenGL 2.0 or better; no hardware/ICD 3D acceleration available for this process.\n");
+    }
 }
 #endif /* __REACTOS__ */
 
@@ -5175,7 +5194,8 @@ static BOOL wined3d_adapter_gl_init(struct wined3d_adapter_gl *adapter_gl,
      * case of GDI software rendering, which is pretty useless anyway. */
     if (!adapter_gl->pixel_format_count)
     {
-        WARN("No suitable pixel formats found.\n");
+        ERR("No suitable pixel formats found (WGL_ARB_PIXEL_FORMAT=%d).\n",
+                gl_info->supported[WGL_ARB_PIXEL_FORMAT]);
         wined3d_caps_gl_ctx_destroy(&caps_gl_ctx);
         free(adapter_gl->pixel_formats);
         return FALSE;
@@ -5192,6 +5212,10 @@ static BOOL wined3d_adapter_gl_init(struct wined3d_adapter_gl *adapter_gl,
     wined3d_caps_gl_ctx_destroy(&caps_gl_ctx);
 
     wined3d_adapter_init_ffp_attrib_ops(adapter_gl);
+
+    FIXME("GAMING-PERF adapter_gl_init OK: fl=%#x pf=%u outputs=%Iu luid=%08lx:%08lx.\n",
+            adapter_gl->a.d3d_info.feature_level, adapter_gl->pixel_format_count,
+            adapter_gl->a.output_count, adapter_gl->a.luid.HighPart, adapter_gl->a.luid.LowPart);
 
     return TRUE;
 }

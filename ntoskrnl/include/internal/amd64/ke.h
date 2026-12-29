@@ -424,6 +424,37 @@ VOID KiDebugServiceTrap(VOID);
 VOID KiDpcInterrupt(VOID);
 VOID KiIpiInterrupt(VOID);
 
+extern PKPRCB KiFreezeOwner;
+extern volatile LONG KiTbFlushTimeStamp;
+
+VOID
+NTAPI
+KiIpiProcessRequests(VOID);
+
+VOID
+NTAPI
+KiFlushTb(
+    _In_opt_ PVOID Address,
+    _In_ KAFFINITY TargetSet);
+
+VOID
+NTAPI
+KiFreezeIfRequested(VOID);
+
+CODE_SEG("INIT")
+VOID
+KiInitializeProcessorBootStructures(
+    _In_ ULONG ProcessorNumber,
+    _Out_ PKIPCR Pcr,
+    _In_ PKGDTENTRY64 GdtBase,
+    _In_ PKIDTENTRY64 IdtBase,
+    _In_ PKTSS64 TssBase,
+    _In_ PKTHREAD IdleThread,
+    _In_ PVOID KernelStack,
+    _In_ PVOID DpcStack,
+    _In_ PVOID DoubleFaultStack,
+    _In_ PVOID NmiStack);
+
 VOID KiGdtPrepareForApplicationProcessorInit(ULONG Id);
 VOID Ki386InitializeLdt(VOID);
 VOID Ki386SetProcessorFeatures(VOID);
@@ -513,6 +544,65 @@ VOID
 NTAPI
 KiInitializeXStateConfiguration(
     _In_ ULONG Processor);
+
+extern ULONG KiMxCsrMask;
+
+VOID
+NTAPI
+KiInitializeMxCsrMask(VOID);
+
+ULONG64
+NTAPI
+KiGetUserXStateFeatures(VOID);
+
+ULONG
+NTAPI
+KiGetUserXStateLength(
+    _In_ ULONG64 Layout,
+    _In_ ULONG64 Features);
+
+ULONG
+NTAPI
+KiGetUserXStateMaximumLength(VOID);
+
+ULONG
+NTAPI
+KiGetUserXStateScratchSize(VOID);
+
+ULONG64
+NTAPI
+KiGetUserXStateSetFeatures(
+    _In_ PXSAVE_AREA_HEADER Header);
+
+NTSTATUS
+NTAPI
+KiSaveUserXState(
+    _Inout_updates_bytes_(Length) PUCHAR XState,
+    _In_ ULONG Length,
+    _Out_ PVOID Scratch);
+
+VOID
+NTAPI
+KiRestoreUserXState(
+    _In_ PUCHAR XState,
+    _Out_ PVOID Scratch);
+
+NTSTATUS
+NTAPI
+KiContinueExtendedState(
+    _In_ PCONTEXT SourceContext,
+    _In_ ULONG ContextFlags,
+    _In_ KPROCESSOR_MODE PreviousMode);
+
+VOID
+NTAPI
+KiCaptureUserLegacyFloatingState(
+    _Out_ PXSAVE_FORMAT FltSave);
+
+VOID
+NTAPI
+KiRestoreUserLegacyFloatingState(
+    _In_ PXSAVE_FORMAT FltSave);
 
 #ifdef __cplusplus
 } // extern "C"

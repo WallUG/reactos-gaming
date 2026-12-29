@@ -26,6 +26,7 @@
 
 #define NDEBUG
 #include <debug.h>
+#include <strsafe.h>
 
 //DWORD WINAPI
 //CMP_WaitNoPendingInstallEvents(DWORD dwTimeout);
@@ -65,7 +66,7 @@ FatalError(char *pszFmt,...)
     strcat(szBuffer, "\nRebooting now!");
     MessageBoxA(NULL,
                 szBuffer,
-                "ReactOS Setup",
+                "ReactOS Gaming Setup",
                 MB_OK);
 }
 
@@ -535,6 +536,148 @@ InstallSysSetupInfComponents(VOID)
 }
 
 
+
+#ifdef _WIN64
+
+static HANDLE hWow64Registration = NULL;
+
+/*
+ * Registers one 32-bit DLL with the regsvr32 of SysWOW64. A process for each
+ * one: a DLL that fails or crashes does not take the next ones with it.
+ */
+static BOOL
+RegisterWow64Dll(
+    _In_ PCWSTR Wow64Dir,
+    _In_ PCWSTR FileName,
+    _In_ INT Flags)
+{
+    WCHAR Program[MAX_PATH], CommandLine[3 * MAX_PATH];
+    PROCESS_INFORMATION ProcessInformation;
+    STARTUPINFOW StartupInfo;
+    DWORD ExitCode = 0;
+
+    if (FAILED(StringCchPrintfW(Program, ARRAYSIZE(Program), L"%s\\regsvr32.exe", Wow64Dir)) ||
+        FAILED(StringCchPrintfW(CommandLine, ARRAYSIZE(CommandLine), L"\"%s\" /s%s%s \"%s\"",
+                                Program,
+                                (Flags & 1) ? L"" : L" /n",
+                                (Flags & 2) ? L" /i" : L"",
+                                FileName)))
+    {
+        return FALSE;
+    }
+
+    ZeroMemory(&StartupInfo, sizeof(StartupInfo));
+    StartupInfo.cb = sizeof(StartupInfo);
+    if (!CreateProcessW(Program, CommandLine, NULL, NULL, FALSE, 0, NULL, Wow64Dir,
+                        &StartupInfo, &ProcessInformation))
+    {
+        DPRINT1("Could not start '%S' (Error %lu)\n", Program, GetLastError());
+        return FALSE;
+    }
+
+    if (WaitForSingleObject(ProcessInformation.hProcess, 60000) != WAIT_OBJECT_0)
+        TerminateProcess(ProcessInformation.hProcess, WAIT_TIMEOUT);
+    GetExitCodeProcess(ProcessInformation.hProcess, &ExitCode);
+
+    CloseHandle(ProcessInformation.hThread);
+    CloseHandle(ProcessInformation.hProcess);
+    return ExitCode == 0;
+}
+
+static DWORD WINAPI
+Wow64RegistrationThread(
+    _In_ PVOID Parameter)
+{
+    WCHAR Wow64Dir[MAX_PATH], SectionName[64], SubDir[MAX_PATH], Name[MAX_PATH], FileName[MAX_PATH];
+    struct { INT Flags; WCHAR FileName[MAX_PATH]; } *Failed;
+    ULONG i, FailedCount = 0, MaxFailed = 64;
+    INFCONTEXT Context;
+    HINF hInf;
+    INT Flags;
+
+    if (!GetSystemWow64DirectoryW(Wow64Dir, ARRAYSIZE(Wow64Dir)))
+        return 0;
+
+    hInf = SetupOpenInfFileW(L"syssetup.inf", NULL, INF_STYLE_WIN4, NULL);
+    if (hInf == INVALID_HANDLE_VALUE)
+        return 0;
+
+    Failed = HeapAlloc(GetProcessHeap(), 0, MaxFailed * sizeof(*Failed));
+
+    /* The same DLLs as the native ones, those that have a 32-bit version */
+    if (SetupFindFirstLineW(hInf, L"RegistrationPhase2", L"RegisterDlls", &Context) &&
+        SetupGetStringFieldW(&Context, 1, SectionName, ARRAYSIZE(SectionName), NULL) &&
+        SetupFindFirstLineW(hInf, SectionName, NULL, &Context))
+    {
+        do
+        {
+            if (!SetupGetStringFieldW(&Context, 2, SubDir, ARRAYSIZE(SubDir), NULL))
+                SubDir[0] = UNICODE_NULL;
+            if (!SetupGetStringFieldW(&Context, 3, Name, ARRAYSIZE(Name), NULL) ||
+                !SetupGetIntField(&Context, 4, &Flags) ||
+                FAILED(StringCchPrintfW(FileName, ARRAYSIZE(FileName), L"%s%s%s\\%s", Wow64Dir,
+                                        SubDir[0] ? L"\\" : L"", SubDir, Name)) ||
+                GetFileAttributesW(FileName) == INVALID_FILE_ATTRIBUTES)
+            {
+                continue;
+            }
+
+            if (!RegisterWow64Dll(Wow64Dir, FileName, Flags) && Failed && FailedCount < MaxFailed)
+            {
+                Failed[FailedCount].Flags = Flags;
+                wcscpy(Failed[FailedCount++].FileName, FileName);
+            }
+        } while (SetupFindNextLine(&Context, &Context));
+    }
+
+    /* Some need the classes of another one that is further down the list */
+    for (i = 0; i < FailedCount; i++)
+    {
+        if (!RegisterWow64Dll(Wow64Dir, Failed[i].FileName, Failed[i].Flags))
+            DPRINT1("The registration of '%S' failed\n", Failed[i].FileName);
+    }
+
+    if (Failed) HeapFree(GetProcessHeap(), 0, Failed);
+
+    SetupCloseInfFile(hInf);
+    return 0;
+}
+
+/* The 32-bit DLLs of SysWOW64 are registered while the native ones are */
+VOID
+StartWow64Registration(VOID)
+{
+    /* The children inherit it: a DLL that crashes does not stop the setup */
+    SetErrorMode(SetErrorMode(0) | SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+
+    if (!hWow64Registration)
+        hWow64Registration = CreateThread(NULL, 0, Wow64RegistrationThread, NULL, 0, NULL);
+}
+
+VOID
+WaitWow64Registration(VOID)
+{
+    if (!hWow64Registration)
+        return;
+
+    WaitForSingleObject(hWow64Registration, INFINITE);
+    CloseHandle(hWow64Registration);
+    hWow64Registration = NULL;
+}
+
+#else
+
+VOID
+StartWow64Registration(VOID)
+{
+}
+
+VOID
+WaitWow64Registration(VOID)
+{
+}
+
+#endif /* _WIN64 */
 
 BOOL
 RegisterTypeLibraries(
@@ -1158,6 +1301,7 @@ InstallLiveCD(VOID)
     }
 
     /* Register components */
+    StartWow64Registration();
     _SEH2_TRY
     {
         if (!SetupInstallFromInfSectionW(NULL,
@@ -1175,6 +1319,7 @@ InstallLiveCD(VOID)
         DPRINT1("Catching exception\n");
     }
     _SEH2_END;
+    WaitWow64Registration();
 
     SetupCloseInfFile(hSysSetupInf);
 
@@ -1203,7 +1348,7 @@ error:
     MessageBoxW(
         NULL,
         L"Failed to load LiveCD! You can shutdown your computer, or press ENTER to reboot.",
-        L"ReactOS LiveCD",
+        L"ReactOS Gaming LiveCD",
         MB_OK);
     return 0;
 }
@@ -1286,6 +1431,134 @@ HotkeyThread(LPVOID Parameter)
     return 0;
 }
 
+
+#ifdef _WIN64
+static
+VOID
+SetStringValues(
+    _In_ HKEY hKey,
+    _In_reads_(Count) const PCWSTR *Names,
+    _In_reads_(Count) const PCWSTR *Values,
+    _In_ ULONG Count)
+{
+    ULONG Index;
+    LONG Error;
+
+    for (Index = 0; Index < Count; Index++)
+    {
+        Error = RegSetValueExW(hKey,
+                               Names[Index],
+                               0,
+                               REG_SZ,
+                               (LPBYTE)Values[Index],
+                               (wcslen(Values[Index]) + 1) * sizeof(WCHAR));
+        if (Error != ERROR_SUCCESS)
+            DPRINT1("Warning: %S: %lu\n", Names[Index], Error);
+    }
+}
+
+/*
+ * The Program Files of the 32-bit programs (WoW64), as on Windows x64: the
+ * native key also names them ("ProgramFilesDir (x86)") and the native ones
+ * ("ProgramW6432Dir"), from which userenv makes ProgramFiles(x86) and
+ * ProgramW6432; the 32-bit view (Wow6432Node) gives 32-bit programs the
+ * (x86) folder as their ProgramFilesDir. As LiberNT (syssetup/install.c).
+ */
+static
+VOID
+InitializeWow64ProgramFilesDir(
+    _In_z_ PCWSTR NativeProgramFiles,
+    _In_z_ PCWSTR NativeCommonFiles)
+{
+    static const PCWSTR NativeNames[] =
+    {
+        L"ProgramFilesDir (x86)",
+        L"CommonFilesDir (x86)",
+        L"ProgramW6432Dir",
+        L"CommonW6432Dir",
+    };
+    static const PCWSTR Wow64Names[] =
+    {
+        L"ProgramFilesDir",
+        L"CommonFilesDir",
+        L"ProgramFilesDir (x86)",
+        L"CommonFilesDir (x86)",
+        L"ProgramW6432Dir",
+        L"CommonW6432Dir",
+    };
+    WCHAR szProgramFiles[MAX_PATH];
+    WCHAR szCommonFiles[MAX_PATH];
+    WCHAR szCommonName[MAX_PATH];
+    PCWSTR NativeValues[4];
+    PCWSTR Wow64Values[6];
+    HKEY hKey;
+    LONG Error;
+
+    if (!LoadStringW(hDllInstance, IDS_COMMONFILES, szCommonName, ARRAYSIZE(szCommonName)))
+        return;
+
+    /* "<Program Files> (x86)" and its "Common Files" */
+    if ((_snwprintf(szProgramFiles, ARRAYSIZE(szProgramFiles), L"%s (x86)", NativeProgramFiles) < 0) ||
+        (_snwprintf(szCommonFiles, ARRAYSIZE(szCommonFiles), L"%s\\%s", szProgramFiles, szCommonName) < 0))
+    {
+        return;
+    }
+    szProgramFiles[ARRAYSIZE(szProgramFiles) - 1] = UNICODE_NULL;
+    szCommonFiles[ARRAYSIZE(szCommonFiles) - 1] = UNICODE_NULL;
+
+    NativeValues[0] = szProgramFiles;
+    NativeValues[1] = szCommonFiles;
+    NativeValues[2] = NativeProgramFiles;
+    NativeValues[3] = NativeCommonFiles;
+
+    Error = RegOpenKeyExW(HKEY_LOCAL_MACHINE,
+                          L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion",
+                          0,
+                          KEY_SET_VALUE,
+                          &hKey);
+    if (Error == ERROR_SUCCESS)
+    {
+        SetStringValues(hKey, NativeNames, NativeValues, ARRAYSIZE(NativeNames));
+        RegCloseKey(hKey);
+    }
+    else
+    {
+        DPRINT1("Warning: %lu\n", Error);
+    }
+
+    Wow64Values[0] = szProgramFiles;
+    Wow64Values[1] = szCommonFiles;
+    Wow64Values[2] = szProgramFiles;
+    Wow64Values[3] = szCommonFiles;
+    Wow64Values[4] = NativeProgramFiles;
+    Wow64Values[5] = NativeCommonFiles;
+
+    Error = RegCreateKeyExW(HKEY_LOCAL_MACHINE,
+                            L"SOFTWARE\\Wow6432Node\\Microsoft\\Windows\\CurrentVersion",
+                            0,
+                            NULL,
+                            0,
+                            KEY_SET_VALUE,
+                            NULL,
+                            &hKey,
+                            NULL);
+    if (Error == ERROR_SUCCESS)
+    {
+        SetStringValues(hKey, Wow64Names, Wow64Values, ARRAYSIZE(Wow64Names));
+        RegCloseKey(hKey);
+    }
+    else
+    {
+        DPRINT1("Warning: %lu\n", Error);
+    }
+
+    // FIXME: Security!
+    if (!CreateDirectoryW(szProgramFiles, NULL) && (GetLastError() != ERROR_ALREADY_EXISTS))
+        DPRINT1("Warning: %lu\n", GetLastError());
+    if (!CreateDirectoryW(szCommonFiles, NULL) && (GetLastError() != ERROR_ALREADY_EXISTS))
+        DPRINT1("Warning: %lu\n", GetLastError());
+}
+#endif
 
 static
 BOOL
@@ -1397,6 +1670,11 @@ InitializeProgramFilesDir(VOID)
             // return FALSE;
         }
     }
+
+#ifdef _WIN64
+    /* The 32-bit programs of WoW64 have their own Program Files */
+    InitializeWow64ProgramFilesDir(szProgramFilesDirPath, szCommonFilesDirPath);
+#endif
 
     return TRUE;
 }
@@ -1595,7 +1873,7 @@ InstallReactOS(VOID)
     BOOL ret;
 
     InitializeSetupActionLog(FALSE);
-    LogItem(NULL, L"Installing ReactOS");
+    LogItem(NULL, L"Installing ReactOS Gaming");
 
     CreateTempDir(L"TEMP");
     CreateTempDir(L"TMP");
@@ -1689,7 +1967,7 @@ InstallReactOS(VOID)
         CloseHandle(hHotkeyThread);
     }
 
-    LogItem(NULL, L"Installing ReactOS done");
+    LogItem(NULL, L"Installing ReactOS Gaming done");
     TerminateSetupActionLog();
 
     if (AdminInfo.Name != NULL)

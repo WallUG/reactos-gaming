@@ -124,6 +124,48 @@ IsMiniNT(VOID)
     return (rc == ERROR_SUCCESS);
 }
 
+/**
+ * @brief   Check whether the LiveCD has to start without any user interaction.
+ *
+ * The LiveCD normally shows a dialog asking the user whether to install
+ * ReactOS or to run the live environment. That dialog needs somebody to
+ * answer it, so the live environment can not be started unattended (which is
+ * required for automated testing, or when the graphical output is not
+ * available at all).
+ *
+ * When the "Headless" value of the "HKLM\SOFTWARE\ReactOS\LiveCD" key is set
+ * to a non-zero value, the dialogs are skipped and the live environment is
+ * started directly.
+ **/
+BOOL
+IsLiveCDHeadless(VOID)
+{
+    HKEY hKey;
+    LONG rc;
+    DWORD dwType = 0, dwValue = 0, cbData = sizeof(dwValue);
+
+    rc = RegOpenKeyExW(HKEY_LOCAL_MACHINE,
+                       L"SOFTWARE\\ReactOS\\LiveCD",
+                       0,
+                       KEY_QUERY_VALUE,
+                       &hKey);
+    if (rc != ERROR_SUCCESS)
+        return FALSE;
+
+    rc = RegQueryValueExW(hKey,
+                          L"Headless",
+                          NULL,
+                          &dwType,
+                          (LPBYTE)&dwValue,
+                          &cbData);
+    RegCloseKey(hKey);
+
+    if (rc != ERROR_SUCCESS || dwType != REG_DWORD)
+        return FALSE;
+
+    return (dwValue != 0);
+}
+
 
 static BOOL CALLBACK
 LocalesEnumProc(LPTSTR lpLocale)
@@ -691,7 +733,7 @@ LocaleDlgProc(
                         static WCHAR szMsg[RC_STRING_MAX_SIZE];
                         INT ret;
                         LoadStringW(GetModuleHandle(NULL), IDS_CANCEL_CONFIRM, szMsg, ARRAYSIZE(szMsg));
-                        ret = MessageBoxW(hwndDlg, szMsg, L"ReactOS LiveCD", MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON2);
+                        ret = MessageBoxW(hwndDlg, szMsg, L"ReactOS Gaming LiveCD", MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON2);
                         if (ret == IDOK || ret == IDYES)
                         {
                             pState->NextPage = DONE;
@@ -787,7 +829,7 @@ StartDlgProc(
                             static WCHAR szMsg[RC_STRING_MAX_SIZE];
                             INT ret;
                             LoadStringW(GetModuleHandle(NULL), IDS_CANCEL_CONFIRM, szMsg, ARRAYSIZE(szMsg));
-                            ret = MessageBoxW(hwndDlg, szMsg, L"ReactOS LiveCD", MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON2);
+                            ret = MessageBoxW(hwndDlg, szMsg, L"ReactOS Gaming LiveCD", MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON2);
                             if (ret == IDOK || ret == IDYES)
                             {
                                 pState->NextPage = DONE;
@@ -995,9 +1037,9 @@ RunLiveCD(
     if (!ExpandInstallerPath(L"reactos.exe", Installer, _countof(Installer)))
         *Installer = UNICODE_NULL;
     if (*Installer)
-        TRACE("ReactOS Installer: '%S'\n", Installer);
+        TRACE("ReactOS Gaming Installer: '%S'\n", Installer);
     else
-        WARN("Could not find the ReactOS Installer\n");
+        WARN("Could not find the ReactOS Gaming Installer\n");
 
     /* If the ReactOS Installer was located, use its path for the
      * unattended file; otherwise, use the current ReactOS directory. */

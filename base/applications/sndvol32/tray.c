@@ -73,16 +73,60 @@ OnTrayInitMixer(
     MIXERCONTROLDETAILS_BOOLEAN mxcdBool;
     DWORD i;
 
+    UINT NumMixers = mixerGetNumDevs();
+    UINT MixerId = 0;
+    UINT idx;
+
+    if (mixerGetID((HMIXEROBJ)0, &MixerId, MIXER_OBJECTF_WAVEOUT) != MMSYSERR_NOERROR || MixerId >= NumMixers)
+        MixerId = 0;
+
+    for (idx = 0; idx < NumMixers; idx++)
+    {
+        UINT TryId = (idx == 0) ? MixerId : (idx - 1 == MixerId ? idx : idx - 1);
+        HMIXER hTest;
+        if (TryId >= NumMixers)
+            continue;
+        if (mixerOpen(&hTest, TryId, 0, 0, MIXER_OBJECTF_MIXER) == MMSYSERR_NOERROR)
+        {
+            ZeroMemory(&mxln, sizeof(mxln));
+            mxln.cbStruct = sizeof(MIXERLINE);
+            mxln.dwComponentType = MIXERLINE_COMPONENTTYPE_DST_SPEAKERS;
+            if (mixerGetLineInfo((HMIXEROBJ)hTest, &mxln, MIXER_OBJECTF_HMIXER | MIXER_GETLINEINFOF_COMPONENTTYPE) == MMSYSERR_NOERROR)
+            {
+                mixerClose(hTest);
+                MixerId = TryId;
+                break;
+            }
+            ZeroMemory(&mxln, sizeof(mxln));
+            mxln.cbStruct = sizeof(MIXERLINE);
+            mxln.dwComponentType = MIXERLINE_COMPONENTTYPE_DST_HEADPHONES;
+            if (mixerGetLineInfo((HMIXEROBJ)hTest, &mxln, MIXER_OBJECTF_HMIXER | MIXER_GETLINEINFOF_COMPONENTTYPE) == MMSYSERR_NOERROR)
+            {
+                mixerClose(hTest);
+                MixerId = TryId;
+                break;
+            }
+            mixerClose(hTest);
+        }
+    }
+
     /* Open the mixer */
-    if (mixerOpen(&pDialogData->hMixer, 0, PtrToUlong(hwndDlg), 0, MIXER_OBJECTF_MIXER | CALLBACK_WINDOW) != MMSYSERR_NOERROR)
+    if (mixerOpen(&pDialogData->hMixer, MixerId, PtrToUlong(hwndDlg), 0, MIXER_OBJECTF_MIXER | CALLBACK_WINDOW) != MMSYSERR_NOERROR)
         return;
 
     /* Retrieve the mixer information */
+    ZeroMemory(&mxln, sizeof(mxln));
     mxln.cbStruct = sizeof(MIXERLINE);
     mxln.dwComponentType = MIXERLINE_COMPONENTTYPE_DST_SPEAKERS;
 
     if (mixerGetLineInfo((HMIXEROBJ)pDialogData->hMixer, &mxln, MIXER_OBJECTF_HMIXER | MIXER_GETLINEINFOF_COMPONENTTYPE) != MMSYSERR_NOERROR)
-        return;
+    {
+        ZeroMemory(&mxln, sizeof(mxln));
+        mxln.cbStruct = sizeof(MIXERLINE);
+        mxln.dwComponentType = MIXERLINE_COMPONENTTYPE_DST_HEADPHONES;
+        if (mixerGetLineInfo((HMIXEROBJ)pDialogData->hMixer, &mxln, MIXER_OBJECTF_HMIXER | MIXER_GETLINEINFOF_COMPONENTTYPE) != MMSYSERR_NOERROR)
+            return;
+    }
 
     pDialogData->volumeChannels = mxln.cChannels;
 
@@ -101,6 +145,8 @@ OnTrayInitMixer(
     pDialogData->volumeMinimum = mxc.Bounds.dwMinimum;
     pDialogData->volumeMaximum = mxc.Bounds.dwMaximum;
     pDialogData->volumeStep = (pDialogData->volumeMaximum - pDialogData->volumeMinimum) / (VOLUME_MAX - VOLUME_MIN);
+    if (pDialogData->volumeStep == 0)
+        pDialogData->volumeStep = 1;
 
     /* Allocate a buffer for all channel volume values */
     pDialogData->volumeInitValues = HeapAlloc(GetProcessHeap(),

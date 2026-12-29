@@ -15,7 +15,15 @@
 WINE_DEFAULT_DEBUG_CHANNEL(user32);
 
 void MDI_CalcDefaultChildPos( HWND hwndClient, INT total, LPPOINT lpPos, INT delta, UINT *id );
+void MDI_UpdateMaximizedChildFrame( HWND client, HWND child );
 extern LPCWSTR FASTCALL ClassNameToVersion(const void *lpszClass, LPCWSTR lpszMenuName, LPCWSTR *plpLibFileName, HANDLE *pContext, BOOL bAnsi);
+
+#ifdef WOW64_I386_RUNTIME
+static BOOL wow64_is_current_process_window(HWND hWnd)
+{
+    return NtUserQueryWindow(hWnd, QUERY_WINDOW_UNIQUE_PROCESS_ID) == PtrToUlong(NtCurrentTeb()->ClientId.UniqueProcess);
+}
+#endif
 
 /* FUNCTIONS *****************************************************************/
 
@@ -343,6 +351,16 @@ cleanup:
 }
 
 
+#ifdef WOW64_I386_RUNTIME
+static BOOL
+IntIsMdiClientWindow(HWND hWnd)
+{
+    WCHAR szClass[16];
+
+    return GetClassNameW(hWnd, szClass, ARRAYSIZE(szClass)) && !_wcsicmp(szClass, L"MDIClient");
+}
+#endif
+
 /*
  * @implemented
  */
@@ -376,6 +394,18 @@ CreateWindowExA(DWORD dwExStyle,
         POINT mPos[2];
         UINT id = 0;
         HWND top_child;
+        DWORD dwParentStyle;
+#ifdef WOW64_I386_RUNTIME
+        if (!IsWindow(hWndParent)) return NULL;
+
+        if (!IntIsMdiClientWindow(hWndParent))
+        {
+           WARN("WS_EX_MDICHILD, but parent %p is not MDIClient\n", hWndParent);
+           return NULL;
+        }
+
+        dwParentStyle = GetWindowLongW(hWndParent, GWL_STYLE);
+#else
         PWND pWndParent;
 
         pWndParent = ValidateHwnd(hWndParent);
@@ -385,8 +415,11 @@ CreateWindowExA(DWORD dwExStyle,
         if (pWndParent->fnid != FNID_MDICLIENT) // wine uses WIN_ISMDICLIENT
         {
            WARN("WS_EX_MDICHILD, but parent %p is not MDIClient\n", hWndParent);
-           goto skip_mdi;
+           return NULL;
         }
+
+        dwParentStyle = pWndParent->style;
+#endif
 
         /* lpParams of WM_[NC]CREATE is different for MDI children.
         * MDICREATESTRUCT members have the originally passed values.
@@ -403,7 +436,7 @@ CreateWindowExA(DWORD dwExStyle,
 
         lpParam = (LPVOID)&mdi;
 
-        if (pWndParent->style & MDIS_ALLCHILDSTYLES)
+        if (dwParentStyle & MDIS_ALLCHILDSTYLES)
         {
             if (dwStyle & WS_POPUP)
             {
@@ -451,7 +484,6 @@ CreateWindowExA(DWORD dwExStyle,
         }
     }
 
-skip_mdi:
     hwnd = User32CreateWindowEx(dwExStyle,
                                 lpClassName,
                                 lpWindowName,
@@ -465,6 +497,8 @@ skip_mdi:
                                 hInstance,
                                 lpParam,
                                 NUCWE_ANSI);
+    if (hwnd && lpParam == (LPVOID)&mdi)
+        MDI_UpdateMaximizedChildFrame(hWndParent, hwnd);
     return hwnd;
 }
 
@@ -502,6 +536,18 @@ CreateWindowExW(DWORD dwExStyle,
         POINT mPos[2];
         UINT id = 0;
         HWND top_child;
+        DWORD dwParentStyle;
+#ifdef WOW64_I386_RUNTIME
+        if (!IsWindow(hWndParent)) return NULL;
+
+        if (!IntIsMdiClientWindow(hWndParent))
+        {
+           WARN("WS_EX_MDICHILD, but parent %p is not MDIClient\n", hWndParent);
+           return NULL;
+        }
+
+        dwParentStyle = GetWindowLongW(hWndParent, GWL_STYLE);
+#else
         PWND pWndParent;
 
         pWndParent = ValidateHwnd(hWndParent);
@@ -511,8 +557,11 @@ CreateWindowExW(DWORD dwExStyle,
         if (pWndParent->fnid != FNID_MDICLIENT)
         {
            WARN("WS_EX_MDICHILD, but parent %p is not MDIClient\n", hWndParent);
-           goto skip_mdi;
+           return NULL;
         }
+
+        dwParentStyle = pWndParent->style;
+#endif
 
         /* lpParams of WM_[NC]CREATE is different for MDI children.
         * MDICREATESTRUCT members have the originally passed values.
@@ -529,7 +578,7 @@ CreateWindowExW(DWORD dwExStyle,
 
         lpParam = (LPVOID)&mdi;
 
-        if (pWndParent->style & MDIS_ALLCHILDSTYLES)
+        if (dwParentStyle & MDIS_ALLCHILDSTYLES)
         {
             if (dwStyle & WS_POPUP)
             {
@@ -577,7 +626,6 @@ CreateWindowExW(DWORD dwExStyle,
         }
     }
 
-skip_mdi:
     hwnd = User32CreateWindowEx(dwExStyle,
                                 (LPCSTR)lpClassName,
                                 (LPCSTR)lpWindowName,
@@ -591,6 +639,8 @@ skip_mdi:
                                 hInstance,
                                 lpParam,
                                 0);
+    if (hwnd && lpParam == (LPVOID)&mdi)
+        MDI_UpdateMaximizedChildFrame(hWndParent, hwnd);
     return hwnd;
 }
 
@@ -627,6 +677,9 @@ EndDeferWindowPos(HDWP hWinPosInfo)
 HWND WINAPI
 GetDesktopWindow(VOID)
 {
+#ifdef WOW64_I386_RUNTIME
+    return (HWND)NtUserCallOneParam(0, ONEPARAM_ROUTINE_ROS_GETDESKTOPWINDOW);
+#else
     PWND Wnd;
     HWND Ret = NULL;
 
@@ -643,6 +696,7 @@ GetDesktopWindow(VOID)
     _SEH2_END;
 
     return Ret;
+#endif
 }
 
 
@@ -928,6 +982,9 @@ GetAltTabInfoW(HWND hwnd,
 HWND WINAPI
 GetAncestor(_In_ HWND hwnd, _In_ UINT uType)
 {
+#ifdef WOW64_I386_RUNTIME
+    return NtUserGetAncestor(hwnd, uType);
+#else
     PWND pWnd = ValidateHwnd(hwnd);
     if (!pWnd || pWnd == GetThreadDesktopWnd())
         return NULL;
@@ -956,6 +1013,7 @@ GetAncestor(_In_ HWND hwnd, _In_ UINT uType)
     }
 
     return NtUserGetAncestor(hwnd, uType);
+#endif
 }
 
 /*
@@ -964,6 +1022,9 @@ GetAncestor(_In_ HWND hwnd, _In_ UINT uType)
 BOOL WINAPI
 GetClientRect(HWND hWnd, LPRECT lpRect)
 {
+#ifdef WOW64_I386_RUNTIME
+    return (BOOL)NtUserCallHwndParam(hWnd, (DWORD_PTR)lpRect, HWNDPARAM_ROUTINE_ROS_GETCLIENTRECT);
+#else
     PWND Wnd = ValidateHwnd(hWnd);
 
     if (!Wnd) return FALSE;
@@ -993,6 +1054,7 @@ GetClientRect(HWND hWnd, LPRECT lpRect)
         lpRect->bottom = GetSystemMetrics(SM_CYSCREEN);
 */    }
     return TRUE;
+#endif
 }
 
 
@@ -1002,6 +1064,9 @@ GetClientRect(HWND hWnd, LPRECT lpRect)
 HWND WINAPI
 GetLastActivePopup(HWND hWnd)
 {
+#ifdef WOW64_I386_RUNTIME
+    return (HWND)NtUserCallHwnd(hWnd, HWND_ROUTINE_ROS_GETLASTACTIVEPOPUP);
+#else
     PWND Wnd;
     HWND Ret = hWnd;
 
@@ -1023,6 +1088,7 @@ GetLastActivePopup(HWND hWnd)
         _SEH2_END;
     }
     return Ret;
+#endif
 }
 
 
@@ -1032,6 +1098,15 @@ GetLastActivePopup(HWND hWnd)
 HWND WINAPI
 GetParent(HWND hWnd)
 {
+#ifdef WOW64_I386_RUNTIME
+    LONG_PTR Style;
+
+    if (!IsWindow(hWnd)) return NULL;
+    Style = GetWindowLongPtrW(hWnd, GWL_STYLE);
+    if (Style & WS_POPUP) return GetWindow(hWnd, GW_OWNER);
+    if (Style & WS_CHILD) return NtUserGetAncestor(hWnd, GA_PARENT);
+    return NULL;
+#else
     PWND Wnd, WndParent;
     HWND Ret = NULL;
 
@@ -1063,6 +1138,7 @@ GetParent(HWND hWnd)
     }
 
     return Ret;
+#endif
 }
 
 
@@ -1083,6 +1159,9 @@ HWND WINAPI
 GetWindow(HWND hWnd,
           UINT uCmd)
 {
+#ifdef WOW64_I386_RUNTIME
+    return ULongToHandle(NtUserCallHwndParam(hWnd, uCmd, HWNDPARAM_ROUTINE_ROS_GETWINDOW));
+#else
     PWND Wnd, FoundWnd;
     HWND Ret = NULL;
 
@@ -1154,6 +1233,7 @@ GetWindow(HWND hWnd,
     _SEH2_END;
 
     return Ret;
+#endif
 }
 
 
@@ -1184,6 +1264,45 @@ GetWindowInfo(HWND hWnd,
 
     if ( !pwi || pwi->cbSize != sizeof(WINDOWINFO))
        SetLastError(ERROR_INVALID_PARAMETER); // Just set the error and go!
+
+#ifdef WOW64_I386_RUNTIME
+    {
+        ROS_WINDOWINFO Info;
+
+        if (!Wow64GetWindowInfo(hWnd, &Info))
+            return FALSE;
+
+        UserGetWindowBorders(Info.style, Info.ExStyle, &Size, FALSE);
+
+        _SEH2_TRY
+        {
+            pwi->rcWindow = Info.rcWindow;
+            pwi->rcClient = Info.rcClient;
+            pwi->dwStyle = Info.style;
+            pwi->dwExStyle = Info.ExStyle;
+            pwi->cxWindowBorders = Size.cx;
+            pwi->cyWindowBorders = Size.cy;
+            pwi->dwWindowStatus = ((Info.state & WNDS_ACTIVEFRAME) || GetActiveWindow() == hWnd) ? WS_ACTIVECAPTION : 0;
+            pwi->atomWindowType = Info.atomClassName;
+            if (Info.state2 & WNDS2_WIN50COMPAT)
+                pwi->wCreatorVersion = 0x500;
+            else if (Info.state2 & WNDS2_WIN40COMPAT)
+                pwi->wCreatorVersion = 0x400;
+            else if (Info.state2 & WNDS2_WIN31COMPAT)
+                pwi->wCreatorVersion = 0x30A;
+            else
+                pwi->wCreatorVersion = 0x300;
+            Ret = TRUE;
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            /* Do nothing */
+        }
+        _SEH2_END;
+
+        return Ret;
+    }
+#endif
 
     pWnd = ValidateHwnd(hWnd);
     if (!pWnd)
@@ -1242,12 +1361,21 @@ GetWindowModuleFileNameA(HWND hwnd,
                          LPSTR lpszFileName,
                          UINT cchFileNameMax)
 {
+#ifdef WOW64_I386_RUNTIME
+    ROS_WINDOWINFO Info;
+
+    if (!Wow64GetWindowInfo(hwnd, &Info))
+        return 0;
+
+    return GetModuleFileNameA((HINSTANCE)(ULONG_PTR)Info.hModule, lpszFileName, cchFileNameMax);
+#else
     PWND Wnd = ValidateHwnd(hwnd);
 
     if (!Wnd)
         return 0;
 
     return GetModuleFileNameA(Wnd->hModule, lpszFileName, cchFileNameMax);
+#endif
 }
 
 
@@ -1259,12 +1387,21 @@ GetWindowModuleFileNameW(HWND hwnd,
                          LPWSTR lpszFileName,
                          UINT cchFileNameMax)
 {
+#ifdef WOW64_I386_RUNTIME
+    ROS_WINDOWINFO Info;
+
+    if (!Wow64GetWindowInfo(hwnd, &Info))
+        return 0;
+
+    return GetModuleFileNameW((HINSTANCE)(ULONG_PTR)Info.hModule, lpszFileName, cchFileNameMax);
+#else
        PWND Wnd = ValidateHwnd(hwnd);
 
     if (!Wnd)
         return 0;
 
     return GetModuleFileNameW( Wnd->hModule, lpszFileName, cchFileNameMax );
+#endif
 }
 
 /*
@@ -1274,6 +1411,9 @@ BOOL WINAPI
 GetWindowRect(HWND hWnd,
               LPRECT lpRect)
 {
+#ifdef WOW64_I386_RUNTIME
+    return (BOOL)NtUserCallHwndParam(hWnd, (DWORD_PTR)lpRect, HWNDPARAM_ROUTINE_ROS_GETWINDOWRECT);
+#else
     PWND Wnd = ValidateHwnd(hWnd);
 
     if (!Wnd) return FALSE;
@@ -1291,6 +1431,7 @@ GetWindowRect(HWND hWnd,
         lpRect->bottom = GetSystemMetrics(SM_CYSCREEN);
 */    }
     return TRUE;
+#endif
 }
 
 /*
@@ -1299,6 +1440,23 @@ GetWindowRect(HWND hWnd,
 int WINAPI
 GetWindowTextA(HWND hWnd, LPSTR lpString, int nMaxCount)
 {
+#ifdef WOW64_I386_RUNTIME
+    WCHAR *Buffer;
+    INT Length;
+
+    if (lpString == NULL || nMaxCount <= 0) return 0;
+    lpString[0] = '\0';
+
+    if (wow64_is_current_process_window(hWnd)) return SendMessageA(hWnd, WM_GETTEXT, nMaxCount, (LPARAM)lpString);
+    if (!(Buffer = HeapAlloc(GetProcessHeap(), 0, nMaxCount * sizeof(*Buffer)))) return 0;
+
+    Buffer[0] = L'\0';
+    NtUserInternalGetWindowText(hWnd, Buffer, nMaxCount);
+    if (!WideCharToMultiByte(CP_ACP, 0, Buffer, -1, lpString, nMaxCount, NULL, NULL)) lpString[nMaxCount - 1] = '\0';
+    Length = strlen(lpString);
+    HeapFree(GetProcessHeap(), 0, Buffer);
+    return Length;
+#else
     PWND Wnd;
     INT Length = 0;
 
@@ -1329,6 +1487,7 @@ GetWindowTextA(HWND hWnd, LPSTR lpString, int nMaxCount)
     }
     //ERR("GWTA Len %d : %s\n",Length,lpString);
     return Length;
+#endif
 }
 
 /*
@@ -1337,6 +1496,13 @@ GetWindowTextA(HWND hWnd, LPSTR lpString, int nMaxCount)
 int WINAPI
 GetWindowTextLengthA(HWND hWnd)
 {
+#ifdef WOW64_I386_RUNTIME
+    CPINFO Info;
+
+    if (wow64_is_current_process_window(hWnd)) return SendMessageA(hWnd, WM_GETTEXTLENGTH, 0, 0);
+    if (!GetCPInfo(CP_ACP, &Info)) return 0;
+    return NtUserInternalGetWindowText(hWnd, NULL, 0) * Info.MaxCharSize;
+#else
     PWND Wnd;
 
     Wnd = ValidateHwnd(hWnd);
@@ -1351,6 +1517,7 @@ GetWindowTextLengthA(HWND hWnd)
     {
         return SendMessageA(hWnd, WM_GETTEXTLENGTH, 0, 0);
     }
+#endif
 }
 
 /*
@@ -1359,6 +1526,10 @@ GetWindowTextLengthA(HWND hWnd)
 int WINAPI
 GetWindowTextLengthW(HWND hWnd)
 {
+#ifdef WOW64_I386_RUNTIME
+    if (wow64_is_current_process_window(hWnd)) return SendMessageW(hWnd, WM_GETTEXTLENGTH, 0, 0);
+    return NtUserInternalGetWindowText(hWnd, NULL, 0);
+#else
     PWND Wnd;
 
     Wnd = ValidateHwnd(hWnd);
@@ -1373,6 +1544,7 @@ GetWindowTextLengthW(HWND hWnd)
     {
         return SendMessageW(hWnd, WM_GETTEXTLENGTH, 0, 0);
     }
+#endif
 }
 
 /*
@@ -1381,6 +1553,12 @@ GetWindowTextLengthW(HWND hWnd)
 int WINAPI
 GetWindowTextW(HWND hWnd, LPWSTR lpString, int nMaxCount)
 {
+#ifdef WOW64_I386_RUNTIME
+    if (lpString == NULL || nMaxCount <= 0) return 0;
+    lpString[0] = L'\0';
+    if (wow64_is_current_process_window(hWnd)) return SendMessageW(hWnd, WM_GETTEXT, nMaxCount, (LPARAM)lpString);
+    return NtUserInternalGetWindowText(hWnd, lpString, nMaxCount);
+#else
     PWND Wnd;
     INT Length = 0;
 
@@ -1411,12 +1589,20 @@ GetWindowTextW(HWND hWnd, LPWSTR lpString, int nMaxCount)
     }
     //ERR("GWTW Len %d : %S\n",Length,lpString);
     return Length;
+#endif
 }
 
 DWORD WINAPI
 GetWindowThreadProcessId(HWND hWnd,
                          LPDWORD lpdwProcessId)
 {
+#ifdef WOW64_I386_RUNTIME
+    DWORD Ret = NtUserQueryWindow(hWnd, QUERY_WINDOW_UNIQUE_THREAD_ID);
+
+    if (Ret && lpdwProcessId)
+        *lpdwProcessId = NtUserQueryWindow(hWnd, QUERY_WINDOW_UNIQUE_PROCESS_ID);
+    return Ret;
+#else
     DWORD Ret = 0;
     PTHREADINFO ti;
     PWND pWnd = ValidateHwnd(hWnd);
@@ -1443,6 +1629,7 @@ GetWindowThreadProcessId(HWND hWnd,
         }
     }
     return Ret;
+#endif
 }
 
 
@@ -1453,6 +1640,17 @@ BOOL WINAPI
 IsChild(HWND hWndParent,
     HWND hWnd)
 {
+#ifdef WOW64_I386_RUNTIME
+    if (!IsWindow(hWndParent) || !IsWindow(hWnd)) return FALSE;
+
+    while ((GetWindowLongPtrW(hWnd, GWL_STYLE) & (WS_POPUP | WS_CHILD)) == WS_CHILD)
+    {
+        hWnd = NtUserGetAncestor(hWnd, GA_PARENT);
+        if (!hWnd) return FALSE;
+        if (hWnd == hWndParent) return TRUE;
+    }
+    return FALSE;
+#else
     PWND WndParent, DesktopWnd,  Wnd;
     BOOL Ret = FALSE;
 
@@ -1492,6 +1690,7 @@ IsChild(HWND hWndParent,
     _SEH2_END;
 
     return Ret;
+#endif
 }
 
 
@@ -1501,12 +1700,16 @@ IsChild(HWND hWndParent,
 BOOL WINAPI
 IsIconic(HWND hWnd)
 {
+#ifdef WOW64_I386_RUNTIME
+    return (GetWindowLongW(hWnd, GWL_STYLE) & WS_MINIMIZE) != 0;
+#else
     PWND Wnd = ValidateHwnd(hWnd);
 
     if (Wnd != NULL)
         return (Wnd->style & WS_MINIMIZE) != 0;
 
     return FALSE;
+#endif
 }
 
 
@@ -1529,8 +1732,12 @@ WINAPI
 IsServerSideWindow(
     _In_ HWND hWnd)
 {
+#ifdef WOW64_I386_RUNTIME
+    return !!(NtUserCallHwnd(hWnd, HWND_ROUTINE_ROS_GETWINDOWSTATE) & WNDS_SERVERSIDEWINDOWPROC);
+#else
     PWND Wnd = ValidateHwnd(hWnd);
     return Wnd && (Wnd->state & WNDS_SERVERSIDEWINDOWPROC);
+#endif
 }
 
 
@@ -1540,6 +1747,9 @@ IsServerSideWindow(
 BOOL WINAPI
 IsWindow(HWND hWnd)
 {
+#ifdef WOW64_I386_RUNTIME
+    return !!NtUserCallHwnd(hWnd, HWND_ROUTINE_ROS_ISWINDOW);
+#else
     PWND Wnd = ValidateHwndNoErr(hWnd);
     if (Wnd != NULL)
     {
@@ -1549,6 +1759,7 @@ IsWindow(HWND hWnd)
     }
 
     return FALSE;
+#endif
 }
 
 
@@ -1558,12 +1769,16 @@ IsWindow(HWND hWnd)
 BOOL WINAPI
 IsWindowUnicode(HWND hWnd)
 {
+#ifdef WOW64_I386_RUNTIME
+    return !!NtUserCallHwnd(hWnd, HWND_ROUTINE_ROS_ISWINDOWUNICODE);
+#else
     PWND Wnd = ValidateHwnd(hWnd);
 
     if (Wnd != NULL)
         return Wnd->Unicode;
 
     return FALSE;
+#endif
 }
 
 
@@ -1573,6 +1788,9 @@ IsWindowUnicode(HWND hWnd)
 BOOL WINAPI
 IsWindowVisible(HWND hWnd)
 {
+#ifdef WOW64_I386_RUNTIME
+    return !!NtUserCallHwnd(hWnd, HWND_ROUTINE_ROS_ISWINDOWVISIBLE);
+#else
     BOOL Ret = FALSE;
     PWND Wnd = ValidateHwnd(hWnd);
 
@@ -1605,6 +1823,7 @@ IsWindowVisible(HWND hWnd)
     }
 
     return Ret;
+#endif
 }
 
 
@@ -1725,6 +1944,10 @@ DECLSPEC_HOTPATCH
 SetWindowTextA(HWND hWnd,
                LPCSTR lpString)
 {
+#ifdef WOW64_I386_RUNTIME
+  if (!IsWindow(hWnd)) return FALSE;
+  return (SendMessageA(hWnd, WM_SETTEXT, 0, (LPARAM)lpString) >= 0);
+#else
   PWND pwnd;
 
   pwnd = ValidateHwnd(hWnd);
@@ -1738,6 +1961,7 @@ SetWindowTextA(HWND hWnd,
      return (SendMessageA(hWnd, WM_SETTEXT, 0, (LPARAM)lpString) >= 0);
   }
   return FALSE;
+#endif
 }
 
 
@@ -1750,6 +1974,10 @@ DECLSPEC_HOTPATCH
 SetWindowTextW(HWND hWnd,
                LPCWSTR lpString)
 {
+#ifdef WOW64_I386_RUNTIME
+  if (!IsWindow(hWnd)) return FALSE;
+  return (SendMessageW(hWnd, WM_SETTEXT, 0, (LPARAM)lpString) >= 0);
+#else
   PWND pwnd;
 
   pwnd = ValidateHwnd(hWnd);
@@ -1763,6 +1991,7 @@ SetWindowTextW(HWND hWnd,
      return (SendMessageW(hWnd, WM_SETTEXT, 0, (LPARAM)lpString) >= 0);
   }
   return FALSE;
+#endif
 }
 
 
@@ -1848,6 +2077,67 @@ DWORD WINAPI
 GetWindowContextHelpId(HWND hwnd)
 {
     return NtUserxGetWindowContextHelpId(hwnd);
+}
+
+HICON WINAPI
+InternalGetWindowIcon(HWND hWnd, UINT iconType)
+{
+#ifndef WOW64_I386_RUNTIME
+    PWND pWnd;
+#endif
+    HICON hIcon;
+    ATOM atomIcon, atomIconSm;
+    BOOL bSmallCopy = FALSE;
+
+#ifdef WOW64_I386_RUNTIME
+    if (!wow64_is_current_process_window(hWnd))
+        return NULL;
+#else
+    pWnd = ValidateHwnd(hWnd);
+    if (!pWnd)
+        return NULL;
+
+    if (!TestWindowProcess(pWnd))
+        return NULL;
+#endif
+
+    atomIcon = (ATOM)UserGetServerInfo(atomIconProp, ROS_SERVERINFO_ATOMICONPROP);
+    atomIconSm = (ATOM)UserGetServerInfo(atomIconSmProp, ROS_SERVERINFO_ATOMICONSMPROP);
+
+    switch (iconType)
+    {
+        case ICON_BIG:
+            hIcon = UserGetProp(hWnd, atomIcon, TRUE);
+            if (!hIcon)
+                hIcon = (HICON)GetClassLongPtrW(hWnd, GCLP_HICON);
+            break;
+
+        case ICON_SMALL:
+        case ICON_SMALL2:
+            hIcon = UserGetProp(hWnd, atomIconSm, TRUE);
+            if (!hIcon && (hIcon = UserGetProp(hWnd, atomIcon, TRUE)))
+                bSmallCopy = TRUE;
+            if (!hIcon)
+                hIcon = (HICON)GetClassLongPtrW(hWnd, GCLP_HICONSM);
+            if (!hIcon && (hIcon = (HICON)GetClassLongPtrW(hWnd, GCLP_HICON)))
+                bSmallCopy = TRUE;
+            break;
+
+        default:
+            SetLastError(ERROR_INVALID_PARAMETER);
+            return NULL;
+    }
+
+    if (!hIcon)
+    {
+        hIcon = LoadImageW(NULL, (LPCWSTR)IDI_APPLICATION, IMAGE_ICON, 0, 0,
+                           LR_SHARED | LR_DEFAULTSIZE);
+    }
+
+    return CopyImage(hIcon, IMAGE_ICON,
+                     bSmallCopy ? GetSystemMetrics(SM_CXSMICON) : 0,
+                     bSmallCopy ? GetSystemMetrics(SM_CYSMICON) : 0,
+                     0);
 }
 
 /*
@@ -2007,11 +2297,17 @@ AnyPopup(VOID)
 BOOL WINAPI
 IsWindowInDestroy(HWND hWnd)
 {
+#ifdef WOW64_I386_RUNTIME
+    ROS_WINDOWINFO Info;
+
+    return Wow64GetWindowInfo(hWnd, &Info) && (Info.state2 & WNDS2_INDESTROY);
+#else
     PWND pwnd;
     pwnd = ValidateHwnd(hWnd);
     if (!pwnd)
        return FALSE;
     return ((pwnd->state2 & WNDS2_INDESTROY) == WNDS2_INDESTROY);
+#endif
 }
 
 /*
@@ -2024,4 +2320,3 @@ DisableProcessWindowsGhosting(VOID)
 }
 
 /* EOF */
-

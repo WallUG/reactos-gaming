@@ -68,6 +68,7 @@ NtUserCallNoParam(DWORD Routine)
         case NOPARAM_ROUTINE_GETMSESSAGEPOS:
         case NOPARAM_ROUTINE_GETIMESHOWSTATUS:
         case NOPARAM_ROUTINE_ISCONSOLEMODE:
+        case NOPARAM_ROUTINE_ROS_GETCURRENTHOOK:
             UserEnterShared();
             break;
         default:
@@ -135,6 +136,20 @@ NtUserCallNoParam(DWORD Routine)
             Result = (ScreenDeviceContext == NULL);
             break;
 
+        /*
+         * ReactOS only: the type of the hook being called (1 for WH_MINHOOK),
+         * for CallNextHookEx of the 32-bit user32 under WoW64, which cannot
+         * read the current hook from its TEB. As LiberNT (80df049cf3f).
+         */
+        case NOPARAM_ROUTINE_ROS_GETCURRENTHOOK:
+        {
+            PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
+
+            if (pti && pti->sphkCurrent)
+                Result = pti->sphkCurrent->HookId - WH_MINHOOK + 1;
+            break;
+        }
+
         case NOPARAM_ROUTINE_UPDATEPERUSERIMMENABLING:
             if (UserIsIMMEnabled())
                 gpsi->dwSRVIFlags |= SRVINFO_IMM32;
@@ -174,6 +189,13 @@ NtUserCallOneParam(
     switch (Routine)
     {
         case ONEPARAM_ROUTINE_GETDESKTOPMAPPING:
+        case ONEPARAM_ROUTINE_ROS_GETGRAYBRUSH:
+        case ONEPARAM_ROUTINE_ROS_GETSYSCOLOR:
+        case ONEPARAM_ROUTINE_ROS_GETSYSCOLORBRUSH:
+        case ONEPARAM_ROUTINE_ROS_GETSYSTEMMETRICS:
+        case ONEPARAM_ROUTINE_ROS_GETDESKTOPWINDOW:
+        case ONEPARAM_ROUTINE_ROS_GETSHELLWINDOW:
+        case ONEPARAM_ROUTINE_ROS_GETSERVERINFO:
         case ONEPARAM_ROUTINE_WINDOWFROMDC:
         case ONEPARAM_ROUTINE_GETKEYBOARDTYPE:
         case ONEPARAM_ROUTINE_GETKEYBOARDLAYOUT:
@@ -266,6 +288,70 @@ NtUserCallOneParam(
         case ONEPARAM_ROUTINE_WINDOWFROMDC:
             Result = (DWORD_PTR)IntWindowFromDC((HDC)Param);
             break;
+
+        case ONEPARAM_ROUTINE_ROS_GETSYSTEMMETRICS:
+            Result = UserGetSystemMetrics((ULONG)Param);
+            break;
+
+        case ONEPARAM_ROUTINE_ROS_GETSYSCOLOR:
+            Result = IntGetSysColor((INT)Param);
+            break;
+
+        case ONEPARAM_ROUTINE_ROS_GETSYSCOLORBRUSH:
+            Result = (DWORD_PTR)IntGetSysColorBrush((INT)Param);
+            break;
+
+        case ONEPARAM_ROUTINE_ROS_GETGRAYBRUSH:
+            Result = (DWORD_PTR)gpsi->hbrGray;
+            break;
+
+        case ONEPARAM_ROUTINE_ROS_GETSERVERINFO:
+            switch (Param)
+            {
+                case ROS_SERVERINFO_INSTALLEDEVENTHOOKS:
+                    Result = gpsi->dwInstalledEventHooks;
+                    break;
+                case ROS_SERVERINFO_LASTRITEVENTTICKCOUNT:
+                    Result = gpsi->dwLastRITEventTickCount;
+                    break;
+                case ROS_SERVERINFO_PUSIFLAGS:
+                    Result = gpsi->PUSIFlags;
+                    break;
+                case ROS_SERVERINFO_BITCOUNT:
+                    Result = gpsi->BitCount;
+                    break;
+                case ROS_SERVERINFO_HICONSMWINDOWS:
+                    Result = (DWORD_PTR)gpsi->hIconSmWindows;
+                    break;
+                case ROS_SERVERINFO_HICONWINDOWS:
+                    Result = (DWORD_PTR)gpsi->hIconWindows;
+                    break;
+                case ROS_SERVERINFO_ATOMICONPROP:
+                    Result = gpsi->atomIconProp;
+                    break;
+                case ROS_SERVERINFO_ATOMICONSMPROP:
+                    Result = gpsi->atomIconSmProp;
+                    break;
+                default:
+                    EngSetLastError(ERROR_INVALID_PARAMETER);
+                    Result = 0;
+                    break;
+            }
+            break;
+
+        case ONEPARAM_ROUTINE_ROS_GETDESKTOPWINDOW:
+        {
+            PWND pwndDesktop = UserGetDesktopWindow();
+            Result = (DWORD_PTR)(pwndDesktop ? UserHMGetHandle(pwndDesktop) : NULL);
+            break;
+        }
+
+        case ONEPARAM_ROUTINE_ROS_GETSHELLWINDOW:
+        {
+            PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
+            Result = (DWORD_PTR)((pti && pti->pDeskInfo) ? pti->pDeskInfo->hShellWindow : NULL);
+            break;
+        }
 
         case ONEPARAM_ROUTINE_SWAPMOUSEBUTTON:
         {
@@ -469,6 +555,66 @@ NtUserCallTwoParam(
 
     switch (Routine)
     {
+        case TWOPARAM_ROUTINE_ROS_QUERYMENU:
+        {
+            PMENU Menu = UserGetMenuObject((HMENU)Param1);
+            ROS_MENUQUERY Query;
+
+            Ret = FALSE;
+            if (!Menu)
+                break;
+            if (UserObjectMarkedDestroy((HANDLE)Param1))
+            {
+                EngSetLastError(ERROR_INVALID_MENU_HANDLE);
+                break;
+            }
+
+            Query.hbrBack = (ULONG_PTR)Menu->hbrBack;
+            Query.dwMenuData = Menu->dwMenuData;
+            Query.cItems = Menu->cItems;
+            Query.fFlags = Menu->fFlags;
+            Query.dwContextHelpId = Menu->dwContextHelpId;
+            Query.cyMax = Menu->cyMax;
+            Ret = TRUE;
+            _SEH2_TRY
+            {
+                ProbeForWrite((PVOID)Param2, sizeof(Query), sizeof(ULONG));
+                RtlCopyMemory((PVOID)Param2, &Query, sizeof(Query));
+            }
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            {
+                SetLastNtError(_SEH2_GetExceptionCode());
+                Ret = FALSE;
+            }
+            _SEH2_END;
+            break;
+        }
+
+        case TWOPARAM_ROUTINE_ROS_GETCALLPROCINFO:
+        {
+            WNDPROC_INFO ProcInfo;
+            ROS_CALLPROCINFO Info = { 0 };
+
+            Ret = UserGetCallProcInfo((HANDLE)Param1, &ProcInfo);
+            if (!Ret)
+                break;
+
+            Info.WindowProc = (ULONG_PTR)ProcInfo.WindowProc;
+            Info.IsUnicode = ProcInfo.IsUnicode;
+            _SEH2_TRY
+            {
+                ProbeForWrite((PVOID)Param2, sizeof(Info), sizeof(ULONG));
+                RtlCopyMemory((PVOID)Param2, &Info, sizeof(Info));
+            }
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            {
+                SetLastNtError(_SEH2_GetExceptionCode());
+                Ret = FALSE;
+            }
+            _SEH2_END;
+            break;
+        }
+
         case TWOPARAM_ROUTINE_REDRAWTITLE:
         {
             Window = UserGetWindowObject((HWND)Param1);
@@ -792,11 +938,123 @@ NtUserCallHwnd(
             UserLeave();
             return (DWORD_PTR)pWnd;
         }
+
+        case HWND_ROUTINE_ROS_GETDIALOGPOINTER:
+        {
+            PWND Window;
+            DWORD_PTR DialogPointer = 0;
+
+            UserEnterShared();
+            Window = UserGetWindowObject(hWnd);
+            if (Window && Window->head.pti->ppi == PsGetCurrentProcessWin32Process()) DialogPointer = (DWORD_PTR)Window->DialogPointer;
+            UserLeave();
+            return DialogPointer;
+        }
+
+        case HWND_ROUTINE_ROS_ISWINDOW:
+            return IntIsWindow(hWnd);
+
+        case HWND_ROUTINE_ROS_ISWINDOWVISIBLE:
+        {
+            PWND Window;
+            BOOL Visible = FALSE;
+
+            UserEnterShared();
+            Window = UserGetWindowObject(hWnd);
+            if (Window)
+                Visible = IntIsWindowVisible(Window);
+            UserLeave();
+            return Visible;
+        }
+
+        case HWND_ROUTINE_ROS_GETLASTACTIVEPOPUP:
+        {
+            PWND Window;
+            HWND Ret = hWnd;
+
+            UserEnterShared();
+            Window = UserGetWindowObject(hWnd);
+            if (Window && Window->spwndLastActive)
+                Ret = UserHMGetHandle(Window->spwndLastActive);
+            UserLeave();
+            return (DWORD_PTR)Ret;
+        }
+
+        case HWND_ROUTINE_ROS_ISWINDOWUNICODE:
+        {
+            PWND Window;
+            BOOL Unicode = FALSE;
+
+            UserEnterShared();
+            Window = UserGetWindowObject(hWnd);
+            if (Window)
+                Unicode = Window->Unicode;
+            UserLeave();
+            return Unicode;
+        }
+
+        case HWND_ROUTINE_ROS_GETWINDOWSTATE:
+        {
+            PWND Window;
+            DWORD State = 0;
+
+            UserEnterShared();
+            Window = UserGetWindowObject(hWnd);
+            if (Window) State = Window->state;
+            UserLeave();
+            return State;
+        }
     }
 
     STUB;
 
     return 0;
+}
+
+/*
+ * The window procedure that SendMessage can call without going through win32k,
+ * on the same conditions as in user32: a window of the calling thread, without
+ * WH_CALLWNDPROC hooks nor a procedure on the server side. A 32-bit user32
+ * cannot check them.
+ */
+static DECLSPEC_NOINLINE BOOL
+IntGetDirectSendProc(HWND hWnd, PROS_DIRECTSENDPROC UserInfo)
+{
+    const ULONG Hooks = HOOKID_TO_FLAG(WH_CALLWNDPROC) | HOOKID_TO_FLAG(WH_CALLWNDPROCRET);
+    ROS_DIRECTSENDPROC Info = { 0 };
+    PTHREADINFO pti;
+    PWND Window;
+    BOOL Ret = FALSE;
+
+    UserEnterShared();
+    pti = PsGetCurrentThreadWin32Thread();
+    Window = UserGetWindowObject(hWnd);
+    if (Window && Window->head.pti == pti &&
+        !(Window->state & WNDS_SERVERSIDEWINDOWPROC) &&
+        !(pti->fsHooks & Hooks) &&
+        !(pti->pDeskInfo && (pti->pDeskInfo->fsHooks & Hooks)))
+    {
+        Info.WindowProc = (ULONG_PTR)Window->lpfnWndProc;
+        Info.IsAnsi = !Window->Unicode;
+        Ret = TRUE;
+    }
+    UserLeave();
+
+    if (Ret)
+    {
+        _SEH2_TRY
+        {
+            ProbeForWrite(UserInfo, sizeof(Info), sizeof(ULONG));
+            RtlCopyMemory(UserInfo, &Info, sizeof(Info));
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            Ret = FALSE;
+        }
+        _SEH2_END;
+    }
+
+    return Ret;
 }
 
 DWORD
@@ -809,6 +1067,224 @@ NtUserCallHwndParam(
 
     switch (Routine)
     {
+        case HWNDPARAM_ROUTINE_ROS_GETWINDOW:
+        {
+            HWND Ret;
+
+            UserEnterShared();
+            if (Param == GW_ENABLEDPOPUP)
+            {
+                PWND Window = UserGetWindowObject(hWnd);
+
+                Window = Window ? DWP_GetEnabledPopup(Window) : NULL;
+                Ret = Window ? UserHMGetHandle(Window) : NULL;
+            }
+            else
+            {
+                Ret = IntGetWindow(hWnd, (UINT)Param);
+            }
+            UserLeave();
+            return HandleToUlong(Ret);
+        }
+
+        case HWNDPARAM_ROUTINE_ROS_GETDLGITEM:
+        {
+            PWND Window;
+            PWND Child;
+            HWND Ret = NULL;
+
+            UserEnterShared();
+            Window = UserGetWindowObject(hWnd);
+            if (Window)
+            {
+                for (Child = Window->spwndChild; Child; Child = Child->spwndNext)
+                {
+                    if ((INT_PTR)Child->IDMenu == (INT)Param)
+                    {
+                        Ret = UserHMGetHandle(Child);
+                        break;
+                    }
+                }
+            }
+            UserLeave();
+            return HandleToUlong(Ret);
+        }
+
+        case HWNDPARAM_ROUTINE_ROS_GETCLIENTRECT:
+        case HWNDPARAM_ROUTINE_ROS_GETWINDOWRECT:
+        {
+            PWND Window;
+            RECT Rect;
+            BOOL Ret = FALSE;
+
+            UserEnterShared();
+            Window = UserGetWindowObject(hWnd);
+            if (Window)
+            {
+                if (Routine == HWNDPARAM_ROUTINE_ROS_GETCLIENTRECT)
+                {
+                    Rect.left = Rect.top = 0;
+                    if (Window->style & WS_MINIMIZED)
+                    {
+                        Rect.right = UserGetSystemMetrics(SM_CXMINIMIZED);
+                        Rect.bottom = UserGetSystemMetrics(SM_CYMINIMIZED);
+                    }
+                    else
+                    {
+                        Rect.right = Window->rcClient.right - Window->rcClient.left;
+                        Rect.bottom = Window->rcClient.bottom - Window->rcClient.top;
+                    }
+                }
+                else
+                {
+                    Rect = Window->rcWindow;
+                }
+                Ret = TRUE;
+            }
+            UserLeave();
+
+            if (Ret)
+            {
+                _SEH2_TRY
+                {
+                    ProbeForWrite((PRECT)Param, sizeof(Rect), 1);
+                    *(PRECT)Param = Rect;
+                }
+                _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+                {
+                    Ret = FALSE;
+                }
+                _SEH2_END;
+            }
+            return Ret;
+        }
+
+        case HWNDPARAM_ROUTINE_ROS_GETWINDOWINFO:
+        {
+            PWND Window;
+            ROS_WINDOWINFO Info = { { 0 } };
+            BOOL Ret = FALSE;
+
+            UserEnterShared();
+            Window = UserGetWindowObject(hWnd);
+            if (Window)
+            {
+                Info.rcWindow = Window->rcWindow;
+                Info.rcClient = Window->rcClient;
+                Info.style = Window->style;
+                Info.ExStyle = Window->ExStyle;
+                Info.state = Window->state;
+                Info.state2 = Window->state2;
+                Info.atomClassName = Window->pcls ? Window->pcls->atomClassName : 0;
+                Info.fnid = Window->fnid;
+                Info.hImc = HandleToUlong(Window->hImc);
+                Info.hrgnClip = HandleToUlong(Window->hrgnClip);
+                Info.hModule = (ULONG_PTR)Window->hModule;
+                Ret = TRUE;
+            }
+            UserLeave();
+
+            if (Ret)
+            {
+                _SEH2_TRY
+                {
+                    ProbeForWrite((PVOID)Param, sizeof(Info), sizeof(ULONG));
+                    RtlCopyMemory((PVOID)Param, &Info, sizeof(Info));
+                }
+                _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+                {
+                    SetLastNtError(_SEH2_GetExceptionCode());
+                    Ret = FALSE;
+                }
+                _SEH2_END;
+            }
+            return Ret;
+        }
+
+        case HWNDPARAM_ROUTINE_ROS_GETPROP:
+        {
+            PWND Window;
+            HANDLE Data = NULL;
+
+            UserEnterShared();
+            Window = UserGetWindowObject(hWnd);
+            if (Window)
+                Data = UserGetProp(Window, LOWORD(Param), !!(Param & ROS_GETPROP_SYSTEM));
+            UserLeave();
+            return (DWORD_PTR)Data;
+        }
+
+        case HWNDPARAM_ROUTINE_ROS_GETDIRECTSENDPROC:
+            return IntGetDirectSendProc(hWnd, (PROS_DIRECTSENDPROC)Param);
+
+        case HWNDPARAM_ROUTINE_ROS_GETCLASSLONGA:
+        case HWNDPARAM_ROUTINE_ROS_GETCLASSLONGW:
+        case HWNDPARAM_ROUTINE_ROS_GETCLASSWORD:
+        {
+            PWND Window;
+            ULONG_PTR Ret = 0;
+
+            UserEnterExclusive();
+            Window = UserGetWindowObject(hWnd);
+            if (Window && Window->pcls)
+            {
+                if (Routine == HWNDPARAM_ROUTINE_ROS_GETCLASSWORD)
+                    Ret = UserGetClassWord(Window, (INT)Param);
+                else
+                    Ret = UserGetClassLongPtr(Window, (INT)Param, Routine == HWNDPARAM_ROUTINE_ROS_GETCLASSLONGA);
+            }
+            UserLeave();
+            return Ret;
+        }
+
+        case HWNDPARAM_ROUTINE_ROS_GETWINDOWLONGA:
+        case HWNDPARAM_ROUTINE_ROS_GETWINDOWLONGW:
+        case HWNDPARAM_ROUTINE_ROS_GETWINDOWWORD:
+        {
+            PWND Window;
+            PWND RelatedWindow;
+            LONG_PTR Ret = 0;
+            INT Index = (INT)Param;
+            BOOL Ansi = Routine == HWNDPARAM_ROUTINE_ROS_GETWINDOWLONGA;
+            ULONG Size = (Routine == HWNDPARAM_ROUTINE_ROS_GETWINDOWWORD) ? sizeof(WORD) : sizeof(ULONG);
+
+            UserEnterExclusive();
+            Window = UserGetWindowObject(hWnd);
+            if (!Window) goto GetWindowLongExit;
+
+            if (Index >= 0)
+            {
+                if ((ULONG)Index > Window->cbwndExtra || Window->cbwndExtra - (ULONG)Index < Size)
+                {
+                    EngSetLastError(ERROR_INVALID_INDEX);
+                    goto GetWindowLongExit;
+                }
+                RtlCopyMemory(&Ret, (PUCHAR)(Window + 1) + Index, Size);
+                goto GetWindowLongExit;
+            }
+
+            switch (Index)
+            {
+                case GWL_EXSTYLE: Ret = (LONG)Window->ExStyle; break;
+                case GWL_STYLE: Ret = (LONG)Window->style; break;
+                case GWLP_ID: Ret = (LONG)Window->IDMenu; break;
+                case GWLP_HINSTANCE: Ret = (LONG_PTR)Window->hModule; break;
+                case GWLP_USERDATA: Ret = Window->dwUserData; break;
+                case GWLP_WNDPROC: Ret = (LONG_PTR)IntGetWindowProc(Window, Ansi); break;
+                case GWLP_HWNDPARENT:
+                    RelatedWindow = (Window->style & WS_CHILD) ? Window->spwndParent : Window->spwndOwner;
+                    Ret = RelatedWindow ? (LONG_PTR)UserHMGetHandle(RelatedWindow) : 0;
+                    break;
+                default:
+                    EngSetLastError(ERROR_INVALID_INDEX);
+                    break;
+            }
+
+GetWindowLongExit:
+            UserLeave();
+            return (DWORD)Ret;
+        }
+
         case HWNDPARAM_ROUTINE_KILLSYSTEMTIMER:
         {
             DWORD ret;

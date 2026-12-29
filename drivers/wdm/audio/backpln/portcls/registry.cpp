@@ -374,7 +374,10 @@ PcNewRegistryKey(
     // check for success
     if (!NT_SUCCESS(Status))
     {
-        DPRINT1("PcNewRegistryKey failed with %lx\n", Status);
+        if (Status == STATUS_OBJECT_NAME_NOT_FOUND)
+            DPRINT("PcNewRegistryKey failed with %lx\n", Status);
+        else
+            DPRINT1("PcNewRegistryKey failed with %lx\n", Status);
         return Status;
     }
 

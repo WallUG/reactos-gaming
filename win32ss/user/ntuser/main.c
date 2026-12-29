@@ -7,6 +7,9 @@
  */
 
 #include <win32k.h>
+#ifdef _WIN64
+#include <reactos/wow64shared.h> /* WOW64_TEB_WOWTEBOFFSET */
+#endif
 #include <napi.h>
 #include <winbase_undoc.h>
 
@@ -59,12 +62,17 @@ AllocW32Process(IN  PEPROCESS Process,
                 OUT PPROCESSINFO* W32Process)
 {
     PPROCESSINFO ppiCurrent;
+    NTSTATUS Status;
 
     TRACE_CH(UserProcess, "In AllocW32Process(0x%p)\n", Process);
 
     /* Check that we were not called with an already existing Win32 process info */
     ppiCurrent = PsGetProcessWin32Process(Process);
-    if (ppiCurrent) return STATUS_SUCCESS;
+    if (ppiCurrent)
+    {
+        *W32Process = ppiCurrent;
+        return STATUS_SUCCESS;
+    }
 
     /* Allocate a new Win32 process info */
     ppiCurrent = ExAllocatePoolWithTag(NonPagedPool,
@@ -82,7 +90,15 @@ AllocW32Process(IN  PEPROCESS Process,
 
     RtlZeroMemory(ppiCurrent, sizeof(*ppiCurrent));
 
-    PsSetProcessWin32Process(Process, ppiCurrent, NULL);
+    /* This fails for a process that is being terminated */
+    Status = PsSetProcessWin32Process(Process, ppiCurrent, NULL);
+    if (!NT_SUCCESS(Status))
+    {
+        ExFreePoolWithTag(ppiCurrent, USERTAG_PROCESSINFO);
+        return Status;
+    }
+
+    ppiCurrent->peProcess = Process;
     IntReferenceProcessInfo(ppiCurrent);
 
     *W32Process = ppiCurrent;
@@ -113,6 +129,9 @@ UserDeleteW32Process(
         DbgUserDumpHandleTable();
     }
 #endif
+
+    if (ppiCurrent->ClientProcs)
+        ExFreePoolWithTag(ppiCurrent->ClientProcs, USERTAG_PROCESSINFO);
 
     /* Free the PROCESSINFO */
     ExFreePoolWithTag(ppiCurrent, USERTAG_PROCESSINFO);
@@ -190,6 +209,7 @@ UserProcessDestroy(PEPROCESS Process)
 
     /* Destroy user objects */
     UserDestroyObjectsForOwner(gHandleTable, ppiCurrent);
+    RawInputCleanupProcess(ppiCurrent);
 
     TRACE_CH(UserProcess, "Freeing ppi 0x%p\n", ppiCurrent);
 #if DBG
@@ -248,10 +268,14 @@ InitProcessCallback(PEPROCESS Process)
     Status = AllocW32Process(Process, &ppiCurrent);
     if (!NT_SUCCESS(Status))
     {
-        ERR_CH(UserProcess, "Failed to allocate ppi for PID:0x%lx\n",
-               HandleToUlong(Process->UniqueProcessId));
+        ERR_CH(UserProcess, "Failed to allocate ppi for PID:0x%lx, Status 0x%08lx\n",
+               HandleToUlong(Process->UniqueProcessId), Status);
         return Status;
     }
+
+    /* Add the process to the global list, where ExitProcessCallback looks for it */
+    ppiCurrent->ppiNext = gppiList;
+    gppiList = ppiCurrent;
 
 #if DBG
     DbgInitDebugChannels();
@@ -286,10 +310,6 @@ InitProcessCallback(PEPROCESS Process)
         ERR_CH(UserProcess, "GdiProcessCreate failed, Status 0x%08lx\n", Status);
         goto error;
     }
-
-    /* Add the process to the global list */
-    ppiCurrent->ppiNext = gppiList;
-    gppiList = ppiCurrent;
 
     return STATUS_SUCCESS;
 
@@ -452,6 +472,73 @@ UserThreadDestroy(PETHREAD Thread)
     return STATUS_SUCCESS;
 }
 
+/*
+ * The i386 user32 of a WoW64 thread reads its CLIENTINFO in the TEB32; win32k
+ * keeps the native one, so the 32-bit copy is refreshed from it. As in
+ * LiberNT (win32ss/user/ntuser/main.c).
+ */
+VOID
+UserSyncWow64ClientInfo(PTHREADINFO pti)
+{
+#ifdef _WIN64
+    PTEB Teb;
+    PTEB32 Teb32;
+    PCLIENTINFO Source;
+    PCLIENTINFO32 Destination;
+    LONG WowTebOffset;
+
+    if (!PsGetCurrentProcessWow64Process()) return;
+
+    Teb = NtCurrentTeb();
+    if (!Teb) return;
+
+    _SEH2_TRY
+    {
+        ProbeForRead(&WOW64_TEB_WOWTEBOFFSET(Teb), sizeof(LONG), sizeof(LONG));
+        WowTebOffset = WOW64_TEB_WOWTEBOFFSET(Teb);
+        if (WowTebOffset <= 0) _SEH2_LEAVE;
+
+        Source = pti->pClientInfo;
+        Teb32 = (PTEB32)((PUCHAR)Teb + WowTebOffset);
+        ProbeForWrite(Teb32, sizeof(*Teb32), sizeof(ULONG));
+        Destination = (PCLIENTINFO32)Teb32->Win32ClientInfo;
+
+        Teb32->Win32ThreadInfo = PtrToUlong(pti);
+        Destination->dwExpWinVer = Source->dwExpWinVer;
+        Destination->dwCompatFlags = Source->dwCompatFlags;
+        Destination->dwCompatFlags2 = Source->dwCompatFlags2;
+        Destination->dwTIFlags = Source->dwTIFlags;
+        Destination->pDeskInfo = PtrToUlong(Source->pDeskInfo);
+        Destination->ulClientDelta = (ULONG)Source->ulClientDelta;
+        Destination->phkCurrent = PtrToUlong(Source->phkCurrent);
+        Destination->fsHooks = Source->fsHooks;
+        Destination->CallbackWnd.hWnd = PtrToUlong(Source->CallbackWnd.hWnd);
+        Destination->CallbackWnd.pWnd = PtrToUlong(Source->CallbackWnd.pWnd);
+        Destination->CallbackWnd.pActCtx = PtrToUlong(Source->CallbackWnd.pActCtx);
+        Destination->dwHookCurrent = Source->dwHookCurrent;
+        Destination->cInDDEMLCallback = Source->cInDDEMLCallback;
+        Destination->pClientThreadInfo = PtrToUlong(Source->pClientThreadInfo);
+        Destination->dwKeyCache = Source->dwKeyCache;
+        RtlCopyMemory(Destination->afKeyState, Source->afKeyState, sizeof(Destination->afKeyState));
+        Destination->dwAsyncKeyCache = Source->dwAsyncKeyCache;
+        RtlCopyMemory(Destination->afAsyncKeyState, Source->afAsyncKeyState, sizeof(Destination->afAsyncKeyState));
+        RtlCopyMemory(Destination->afAsyncKeyStateRecentDow, Source->afAsyncKeyStateRecentDow,
+                      sizeof(Destination->afAsyncKeyStateRecentDow));
+        Destination->hKL = PtrToUlong(Source->hKL);
+        Destination->CodePage = Source->CodePage;
+        RtlCopyMemory(Destination->achDbcsCF, Source->achDbcsCF, sizeof(Destination->achDbcsCF));
+        Destination->ppi = PtrToUlong(Source->ppi);
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        DPRINT1("UserSyncWow64ClientInfo: the TEB32 cannot be written (0x%lx)\n", _SEH2_GetExceptionCode());
+    }
+    _SEH2_END;
+#else
+    UNREFERENCED_PARAMETER(pti);
+#endif
+}
+
 NTSTATUS NTAPI
 InitThreadCallback(PETHREAD Thread)
 {
@@ -465,7 +552,7 @@ InitThreadCallback(PETHREAD Thread)
     PKL pDefKL;
     BOOLEAN bFirstThread;
 
-    Process = Thread->ThreadsProcess;
+    Process = PsGetThreadProcess(Thread);
 
     pTeb = NtCurrentTeb();
     ASSERT(pTeb);
@@ -686,6 +773,7 @@ InitThreadCallback(PETHREAD Thread)
         ptiCurrent->TIF_flags |= TIF_ALLOWFOREGROUNDACTIVATE;
     }
     ptiCurrent->pClientInfo->dwTIFlags = ptiCurrent->TIF_flags;
+    UserSyncWow64ClientInfo(ptiCurrent);
 
     /* Create the default input context */
     if (IS_IMM_MODE())
@@ -735,7 +823,7 @@ ExitThreadCallback(PETHREAD Thread)
     PTHREADINFO ptiCurrent;
     PWINDOWLIST pwl, pwlNext;
 
-    Process = Thread->ThreadsProcess;
+    Process = PsGetThreadProcess(Thread);
 
     /* Get the Win32 Thread */
     ptiCurrent = PsGetThreadWin32Thread(Thread);
@@ -764,7 +852,8 @@ ExitThreadCallback(PETHREAD Thread)
     ptiCurrent->TIF_flags |= TIF_DONTATTACHQUEUE;
     ptiCurrent->pClientInfo->dwTIFlags = ptiCurrent->TIF_flags;
 
-    UserCloseClipboard();
+    if (UserGetProcessWindowStation())
+        UserCloseClipboard();
 
     /* Decrement thread count and check if its 0 */
     ppiCurrent->cThreads--;
@@ -804,6 +893,7 @@ ExitThreadCallback(PETHREAD Thread)
         DestroyTimersForThread(ptiCurrent);
         KeSetEvent(ptiCurrent->pEventQueueServer, IO_NO_INCREMENT, FALSE);
         UnregisterThreadHotKeys(ptiCurrent);
+        RawInputCleanupThread(ptiCurrent);
 
         if (!UserDestroyObjectsForOwner(gHandleTable, ptiCurrent))
         {
@@ -1074,6 +1164,9 @@ DriverEntry(
     NT_ROF(InitPDEVImpl());
     NT_ROF(InitLDEVImpl());
     NT_ROF(InitDeviceImpl());
+#ifdef NT6_WDDM_LIBERNT
+    EngpRegisterAdapterNotification(DriverObject);
+#endif
     NT_ROF(InitDcImpl());
     USERLOCK_AND_ROF(InitUserImpl());
     NT_ROF(InitWindowStationImpl());

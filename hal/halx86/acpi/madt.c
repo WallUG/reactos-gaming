@@ -44,10 +44,6 @@ HALP_APIC_INFO_TABLE HalpApicInfoTable;
 static PROCESSOR_IDENTITY HalpStaticProcessorIdentity[MAXIMUM_PROCESSORS];
 const PPROCESSOR_IDENTITY HalpProcessorIdentity = HalpStaticProcessorIdentity;
 
-#if 0
-extern ULONG HalpPicVectorRedirect[16];
-#endif
-
 /* FUNCTIONS ******************************************************************/
 
 // Note: HalpParseApicTables() is called early, so its DPRINT*() do nothing.
@@ -128,7 +124,7 @@ HalpParseApicTables(
                 if (AcpiHeader->Length != sizeof(*LocalApic))
                 {
                     DPRINT01("Type/Length mismatch: %p, %u\n", AcpiHeader, AcpiHeader->Length);
-                    return;
+                    break;
                 }
 
                 DPRINT00(" Local Apic, Processor %lu: ProcessorId %u, Id %u, LapicFlags %08X\n",
@@ -164,7 +160,7 @@ HalpParseApicTables(
                 if (AcpiHeader->Length != sizeof(*IoApic))
                 {
                     DPRINT01("Type/Length mismatch: %p, %u\n", AcpiHeader, AcpiHeader->Length);
-                    return;
+                    break;
                 }
 
                 DPRINT00(" Io Apic: Id %u, Address %08X, GlobalIrqBase %08X\n",
@@ -193,7 +189,7 @@ HalpParseApicTables(
                 if (AcpiHeader->Length != sizeof(*InterruptOverride))
                 {
                     DPRINT01("Type/Length mismatch: %p, %u\n", AcpiHeader, AcpiHeader->Length);
-                    return;
+                    break;
                 }
 
                 DPRINT00(" Interrupt Override: Bus %u, SourceIrq %u, GlobalIrq %08X, IntiFlags %04X / UNIMPLEMENTED\n",
@@ -207,9 +203,7 @@ HalpParseApicTables(
                 }
 
 #if 1
-                // TODO: Implement it.
-#else // TODO: Is that correct?
-                if (InterruptOverride->SourceIrq > _countof(HalpPicVectorRedirect))
+                if (InterruptOverride->SourceIrq >= _countof(HalpPicVectorRedirect))
                 {
                     DPRINT01("Invalid SourceIrq: %p, %u\n",
                              InterruptOverride, InterruptOverride->SourceIrq);
@@ -218,7 +212,21 @@ HalpParseApicTables(
 
                 // Note: GlobalIrq is not validated in any way (yet).
                 HalpPicVectorRedirect[InterruptOverride->SourceIrq] = InterruptOverride->GlobalIrq;
-                // TODO: What about 'InterruptOverride->IntiFlags'?
+                HalpPicPolarity[InterruptOverride->SourceIrq] =
+                    (UCHAR)(InterruptOverride->IntiFlags & 0x3);
+                HalpPicTrigger[InterruptOverride->SourceIrq] =
+                    (UCHAR)((InterruptOverride->IntiFlags >> 2) & 0x3);
+
+                /*
+                 * The identity entry of the target global IRQ would shadow
+                 * this override when the target is lower than the source
+                 * (11 -> 9 would be found as IRQ 9 first). Invalidate it.
+                 */
+                if (InterruptOverride->GlobalIrq < _countof(HalpPicVectorRedirect) &&
+                    InterruptOverride->GlobalIrq != InterruptOverride->SourceIrq)
+                {
+                    HalpPicVectorRedirect[InterruptOverride->GlobalIrq] = 0xFF;
+                }
 #endif
 
                 break;
@@ -227,7 +235,7 @@ HalpParseApicTables(
             {
                 DPRINT01(" UNIMPLEMENTED: Type %u, Length %u\n",
                          AcpiHeader->Type, AcpiHeader->Length);
-                return;
+                break;
             }
         }
 

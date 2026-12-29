@@ -52,8 +52,16 @@ PciDispatchDeviceControl(
     switch (IrpSp->Parameters.DeviceIoControl.IoControlCode)
     {
         default:
+            /*
+             * Un IOCTL que el bus no conoce se rechaza con
+             * STATUS_INVALID_DEVICE_REQUEST, que es lo que hace Windows y lo
+             * que los drivers esperan. nvlddmkm manda IOCTL_ACPI_ENUM_CHILDREN
+             * (0x32C020) al PDO y solo sigue adelante con ese codigo ("no
+             * hay ACPI debajo"): con STATUS_NOT_IMPLEMENTED aborta su
+             * StartDevice.
+             */
             DPRINT("Unknown IOCTL 0x%X\n", IrpSp->Parameters.DeviceIoControl.IoControlCode);
-            Status = STATUS_NOT_IMPLEMENTED;
+            Status = STATUS_INVALID_DEVICE_REQUEST;
             break;
     }
 

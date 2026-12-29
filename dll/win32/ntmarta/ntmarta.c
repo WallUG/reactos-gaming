@@ -860,6 +860,20 @@ AccRewriteSetHandleRights(HANDLE handle,
             Ret = (DWORD)RegSetKeySecurity((HKEY)handle,
                                            SecurityInfo,
                                            pSecurityDescriptor);
+            if (Ret == ERROR_ACCESS_DENIED)
+            {
+                HKEY Reopened;
+                ACCESS_MASK Access;
+
+                SetSecurityAccessMask(SecurityInfo, &Access);
+                if (RegOpenKeyExW((HKEY)handle, NULL, 0, Access, &Reopened) == ERROR_SUCCESS)
+                {
+                    Ret = (DWORD)RegSetKeySecurity(Reopened,
+                                                   SecurityInfo,
+                                                   pSecurityDescriptor);
+                    RegCloseKey(Reopened);
+                }
+            }
             break;
         }
 

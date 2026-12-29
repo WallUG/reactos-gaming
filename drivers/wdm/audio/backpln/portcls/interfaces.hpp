@@ -681,6 +681,8 @@ typedef IPortPinWavePci *PPORTPINWAVEPCI;
 typedef IPortWaveRT *PPORTWAVERT;
 #endif
 
+struct IPortPinWaveRT;
+
 DECLARE_INTERFACE_(IPortFilterWaveRT, IIrpTarget)
 {
     DEFINE_ABSTRACT_UNKNOWN()
@@ -689,6 +691,9 @@ DECLARE_INTERFACE_(IPortFilterWaveRT, IIrpTarget)
 
     STDMETHOD_(NTSTATUS, Init)(THIS_
         IN PPORTWAVERT Port)PURE;
+
+    STDMETHOD_(NTSTATUS, FreePin)(THIS_
+        IN struct IPortPinWaveRT* Pin)PURE;
 };
 
 typedef IPortFilterWaveRT *PPORTFILTERWAVERT;
@@ -696,7 +701,9 @@ typedef IPortFilterWaveRT *PPORTFILTERWAVERT;
 #define IMP_IPortFilterWaveRT               \
     IMP_IIrpTarget;                         \
     STDMETHODIMP_(NTSTATUS) Init(THIS_      \
-        IN PPORTWAVERT Port)
+        IN PPORTWAVERT Port);               \
+    STDMETHODIMP_(NTSTATUS) FreePin(THIS_   \
+        IN struct IPortPinWaveRT* Pin)
 
 
 /*****************************************************************************

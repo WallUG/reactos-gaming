@@ -804,6 +804,10 @@ IntGetClassLongW(PWND Wnd, PCLS Class, int nIndex)
 DWORD WINAPI
 GetClassLongA(HWND hWnd, int nIndex)
 {
+#ifdef WOW64_I386_RUNTIME
+    TRACE("%p %d\n", hWnd, nIndex);
+    return (DWORD)NtUserCallHwndParam(hWnd, (DWORD_PTR)nIndex, HWNDPARAM_ROUTINE_ROS_GETCLASSLONGA);
+#else
     PWND Wnd;
     PCLS Class;
     ULONG_PTR Ret = 0;
@@ -852,6 +856,7 @@ GetClassLongA(HWND hWnd, int nIndex)
     _SEH2_END;
 
     return (DWORD)Ret;
+#endif
 }
 
 /*
@@ -860,6 +865,10 @@ GetClassLongA(HWND hWnd, int nIndex)
 DWORD WINAPI
 GetClassLongW(HWND hWnd, int nIndex)
 {
+#ifdef WOW64_I386_RUNTIME
+    TRACE("%p %d\n", hWnd, nIndex);
+    return (DWORD)NtUserCallHwndParam(hWnd, (DWORD_PTR)nIndex, HWNDPARAM_ROUTINE_ROS_GETCLASSLONGW);
+#else
     PWND Wnd;
     PCLS Class;
     ULONG_PTR Ret = 0;
@@ -908,6 +917,7 @@ GetClassLongW(HWND hWnd, int nIndex)
     _SEH2_END;
 
     return (DWORD)Ret;
+#endif
 }
 
 #ifdef _WIN64
@@ -1056,12 +1066,17 @@ GetClassWord(
   HWND hwnd,
   int offset)
 {
+#ifndef WOW64_I386_RUNTIME
     PWND Wnd;
     PCLS class;
     WORD retvalue = 0;
+#endif
 
     if (offset < 0) return GetClassLongA( hwnd, offset );
 
+#ifdef WOW64_I386_RUNTIME
+    return (WORD)NtUserCallHwndParam(hwnd, (DWORD_PTR)offset, HWNDPARAM_ROUTINE_ROS_GETCLASSWORD);
+#else
     Wnd = ValidateHwnd(hwnd);
     if (!Wnd)
         return 0;
@@ -1075,6 +1090,7 @@ GetClassWord(
         SetLastError( ERROR_INVALID_INDEX );
 
     return retvalue;
+#endif
 }
 
 #define PUBLIC_EXSTYLE ( \
@@ -1088,6 +1104,18 @@ GetClassWord(
 
 LONG_PTR IntGetWindowLong( HWND hwnd, INT offset, UINT size, BOOL unicode )
 {
+    if (size < sizeof(LONG_PTR) &&
+        (offset == GWLP_WNDPROC || offset == GWLP_HINSTANCE || offset == GWLP_HWNDPARENT))
+    {
+        SetLastError( ERROR_INVALID_INDEX );
+        return 0;
+    }
+
+#ifdef WOW64_I386_RUNTIME
+    if (size == sizeof(WORD))
+        return (LONG_PTR)NtUserCallHwndParam(hwnd, (DWORD_PTR)offset, HWNDPARAM_ROUTINE_ROS_GETWINDOWWORD);
+    return (LONG_PTR)NtUserCallHwndParam(hwnd, (DWORD_PTR)offset, unicode ? HWNDPARAM_ROUTINE_ROS_GETWINDOWLONGW : HWNDPARAM_ROUTINE_ROS_GETWINDOWLONGA);
+#else
     LONG_PTR retvalue = 0;
     WND *wndPtr;
 
@@ -1154,6 +1182,7 @@ LONG_PTR IntGetWindowLong( HWND hwnd, INT offset, UINT size, BOOL unicode )
         break;
     }
     return retvalue;
+#endif
 
 }
 /*
@@ -1607,7 +1636,7 @@ SetClassLongW(HWND hWnd,
 
 #ifdef _WIN64
 /*
- * @unimplemented
+ * @implemented
  */
 ULONG_PTR
 WINAPI
@@ -1615,14 +1644,46 @@ SetClassLongPtrA(HWND hWnd,
                  INT nIndex,
                  LONG_PTR dwNewLong)
 {
-    return NtUserSetClassLongPtr(hWnd,
-                                 nIndex,
-                                 dwNewLong,
-                                 TRUE);
+    PSTR lpStr = (PSTR)dwNewLong;
+    UNICODE_STRING Value = {0};
+    ULONG_PTR Ret;
+
+    /* Only SetClassLong can change the class atom */
+    if (nIndex == GCW_ATOM)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+
+    /* win32k takes the menu name, a string or a number, in a UNICODE_STRING */
+    if (nIndex == GCLP_MENUNAME && lpStr != NULL)
+    {
+        if (IS_INTRESOURCE(lpStr))
+        {
+            Value.Buffer = (PWSTR)lpStr;
+        }
+        else if (!RtlCreateUnicodeStringFromAsciiz(&Value, lpStr))
+        {
+            SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+            return 0;
+        }
+
+        dwNewLong = (LONG_PTR)&Value;
+    }
+
+    Ret = NtUserSetClassLongPtr(hWnd,
+                                nIndex,
+                                dwNewLong,
+                                TRUE);
+
+    if (!IS_INTRESOURCE(Value.Buffer))
+        RtlFreeUnicodeString(&Value);
+
+    return Ret;
 }
 
 /*
- * @unimplemented
+ * @implemented
  */
 ULONG_PTR
 WINAPI
@@ -1630,6 +1691,27 @@ SetClassLongPtrW(HWND hWnd,
                  INT nIndex,
                  LONG_PTR dwNewLong)
 {
+    PWSTR lpStr = (PWSTR)dwNewLong;
+    UNICODE_STRING Value = {0};
+
+    /* Only SetClassLong can change the class atom */
+    if (nIndex == GCW_ATOM)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+
+    /* win32k takes the menu name, a string or a number, in a UNICODE_STRING */
+    if (nIndex == GCLP_MENUNAME && lpStr != NULL)
+    {
+        if (IS_INTRESOURCE(lpStr))
+            Value.Buffer = lpStr;
+        else
+            RtlInitUnicodeString(&Value, lpStr);
+
+        dwNewLong = (LONG_PTR)&Value;
+    }
+
     return NtUserSetClassLongPtr(hWnd,
                                  nIndex,
                                  dwNewLong,

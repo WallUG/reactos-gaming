@@ -2779,7 +2779,7 @@ static void test_lcmapstring_unicode(lcmapstring_wrapper func_ptr, const char *f
     /* test contents with short buffer */
 #if defined(__REACTOS__) && defined(_WIN64)
     if (is_reactos()) {
-        ok(FALSE, "FIXME: These tests crash on ReactOS x64\n");
+        ok(FALSE, "FIXME: These tests crash on ReactOS Gaming x64\n");
     } else {
 #endif
     memset( buf, 0xcc, sizeof(buf) );
@@ -2993,7 +2993,7 @@ static void test_LocaleNameToLCID(void)
     }
 #if defined(__REACTOS__) && defined(_WIN64)
     if (is_reactos()) {
-        ok(FALSE, "FIXME: Most of test_LocaleNameToLCID() crashes on ReactOS x64\n");
+        ok(FALSE, "FIXME: Most of test_LocaleNameToLCID() crashes on ReactOS Gaming x64\n");
         return;
     }
 #endif
@@ -6057,7 +6057,7 @@ static void test_GetLocaleInfoEx(void)
 
 #if defined(__REACTOS__) && defined(_WIN64)
         if (is_reactos()) {
-            ok(FALSE, "FIXME: These tests crash on ReactOS x64\n");
+            ok(FALSE, "FIXME: These tests crash on ReactOS Gaming x64\n");
         } else {
 #endif
         while (*ptr->name)

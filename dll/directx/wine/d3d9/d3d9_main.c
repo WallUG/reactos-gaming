@@ -34,6 +34,7 @@ void WINAPI DebugSetMute(void) {
 
 IDirect3D9 * WINAPI DECLSPEC_HOTPATCH Direct3DCreate9(UINT sdk_version)
 {
+    static LONG log_count = 0;
     struct d3d9 *object;
 
     TRACE("sdk_version %#x.\n", sdk_version);
@@ -43,18 +44,20 @@ IDirect3D9 * WINAPI DECLSPEC_HOTPATCH Direct3DCreate9(UINT sdk_version)
 
     if (!d3d9_init(object, FALSE, FALSE))
     {
-        WARN("Failed to initialize d3d9.\n");
+        ERR("Direct3DCreate9(sdk=%#x) failed.\n", sdk_version);
         free(object);
         return NULL;
     }
 
-    TRACE("Created d3d9 object %p.\n", object);
+    if (InterlockedIncrement(&log_count) <= 6)
+        FIXME("Direct3DCreate9(sdk=%#x) -> %p.\n", sdk_version, object);
 
     return (IDirect3D9 *)&object->IDirect3D9Ex_iface;
 }
 
 HRESULT WINAPI DECLSPEC_HOTPATCH Direct3DCreate9Ex(UINT sdk_version, IDirect3D9Ex **d3d9ex)
 {
+    static LONG log_count = 0;
     struct d3d9 *object;
 
     TRACE("sdk_version %#x, d3d9ex %p.\n", sdk_version, d3d9ex);
@@ -64,12 +67,13 @@ HRESULT WINAPI DECLSPEC_HOTPATCH Direct3DCreate9Ex(UINT sdk_version, IDirect3D9E
 
     if (!d3d9_init(object, TRUE, FALSE))
     {
-        WARN("Failed to initialize d3d9.\n");
+        ERR("Direct3DCreate9Ex(sdk=%#x) failed.\n", sdk_version);
         free(object);
         return D3DERR_NOTAVAILABLE;
     }
 
-    TRACE("Created d3d9 object %p.\n", object);
+    if (InterlockedIncrement(&log_count) <= 6)
+        FIXME("Direct3DCreate9Ex(sdk=%#x) -> %p.\n", sdk_version, object);
     *d3d9ex = &object->IDirect3D9Ex_iface;
 
     return D3D_OK;
